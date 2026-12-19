@@ -9,6 +9,9 @@
  * - Phase 11: Full Magic System (4 traditions, Prepared/Flexible/Spontaneous/Focus/Innate/Rituals/Staves/Wands/Scrolls,
  *   Heightening, Counterspell, Templates & Combat/World-Time/Sustained Durations), All 16 Remaster Class Subsystems,
  *   and All 9 Official Variant Rules.
+ * - Phase 12: Bilingual PF2e Remaster Compendium Engine (RU+EN, Delve Wiki & Foundry VTT Ingestors, < 15 ms search),
+ *   Step-by-step Character Creation & Level-Up Wizard (1–20), Pathbuilder 2e & Foundry PF2e Importers,
+ *   Encounter Builder (GM Core XP & Weak/Elite Spawner) & Treasure Hoard / Merchant Shop Generator.
  */
 export * from './constants/index.js';
 export * from './rules/modifiers/index.js';
@@ -21,4 +24,6 @@ export * from './variants/index.js';
 export * from './inventory/index.js';
 export * from './schemas/index.js';
 export * from './actors/index.js';
+export * from './compendium/index.js';
+export * from './tools/index.js';
 export * from './plugin/index.js';

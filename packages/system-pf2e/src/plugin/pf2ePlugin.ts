@@ -1,4 +1,9 @@
-import type { ActorDocument, ItemDocument, TokenDocument } from '@delve/shared';
+import {
+  createDocument,
+  type ActorDocument,
+  type ItemDocument,
+  type TokenDocument,
+} from '@delve/shared';
 import type {
   DelvePluginManifest,
   GameSystemContext,
@@ -23,6 +28,11 @@ import {
   formatSignedModifier,
 } from '../rules/modifiers/index.js';
 import {
+  PF2E_CORE_COMPENDIUM_ENTRIES,
+  Pf2eBilingualCompendium,
+  type Pf2eCompendiumEntry,
+} from '../compendium/index.js';
+import {
   PF2E_ACTOR_DEFINITIONS,
   PF2E_ITEM_DEFINITIONS,
 } from '../schemas/index.js';
@@ -35,7 +45,7 @@ import {
 } from '../actors/index.js';
 
 export const PF2E_SYSTEM_ID = 'delve.system.pf2e';
-export const SYSTEM_PF2E_PACKAGE_VERSION = '0.12.0';
+export const SYSTEM_PF2E_PACKAGE_VERSION = '0.13.0';
 
 export const PF2E_SYSTEM_MANIFEST: DelvePluginManifest & { kind: 'system' } = {
   id: PF2E_SYSTEM_ID,
@@ -139,6 +149,8 @@ export const PF2E_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
 export interface CreatePf2ePluginOptions {
   /** Optional provider for resolving cross-actor references (Familiar -> Master, Party -> Members). */
   getWorldActors?: () => ReadonlyMap<string, ActorDocument> | readonly ActorDocument[];
+  /** Optional extra PF2e compendium entries (e.g., full compiled Delve Wiki or Foundry JSON pack). */
+  extraCompendiumEntries?: readonly Pf2eCompendiumEntry[];
 }
 
 function resolveInitiativeFormulaForActor(actor: ActorDocument | null): string {
@@ -355,6 +367,42 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
         templates: PF2E_RULE_PRESET_TEMPLATES,
         validateRule: validateRuleElementJson,
       });
+
+      // 11. Built-in Bilingual PF2e Remaster Compendium Packs (RU + EN)
+      const compendium = new Pf2eBilingualCompendium([
+        ...PF2E_CORE_COMPENDIUM_ENTRIES,
+        ...(options.extraCompendiumEntries ?? []),
+      ]);
+
+      const itemEntries = compendium.toGlobalSearchEntries('pf2e-remaster-items', 'Item');
+      const itemsPack = createDocument(
+        'CompendiumPack',
+        {
+          label: 'PF2e Remaster: Предметы, Заклинания, Черты и Классы (RU/EN)',
+          documentType: 'Item',
+          system: PF2E_SYSTEM_ID,
+          packageId: PF2E_SYSTEM_ID,
+          locked: true,
+          entryCount: itemEntries.length,
+        },
+        { id: 'pf2e-remaster-items' },
+      );
+      ctx.registerCompendiumPack({ pack: itemsPack, entries: itemEntries });
+
+      const actorEntries = compendium.toGlobalSearchEntries('pf2e-remaster-actors', 'Actor');
+      const actorsPack = createDocument(
+        'CompendiumPack',
+        {
+          label: 'PF2e Remaster: Бестиарий, Опасности и Транспорт (RU/EN)',
+          documentType: 'Actor',
+          system: PF2E_SYSTEM_ID,
+          packageId: PF2E_SYSTEM_ID,
+          locked: true,
+          entryCount: actorEntries.length,
+        },
+        { id: 'pf2e-remaster-actors' },
+      );
+      ctx.registerCompendiumPack({ pack: actorsPack, entries: actorEntries });
     },
   };
 }

@@ -1,4 +1,4 @@
-export const ENGINE_PACKAGE_VERSION = '0.12.0';
+export const ENGINE_PACKAGE_VERSION = '0.13.0';
 
 export * from './preferences/index.js';
 export * from './scheduler/index.js';

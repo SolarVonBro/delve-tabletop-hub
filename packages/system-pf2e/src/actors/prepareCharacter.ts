@@ -398,13 +398,14 @@ export function prepareCharacterData(
     prelimOptions,
   ).totalModifier;
 
-  const bulkSummary = calculateInventoryBulk(bulkItems, sys.coins, abilities.str, {
+  let bulkSummary = calculateInventoryBulk(bulkItems, sys.coins, abilities.str, {
     size: effectiveSize,
     encumberedBonus,
     maxBulkBonus,
     investedMaxBonus,
   });
 
+  const baseConditionEncumbered = Boolean(activeConditions['encumbered']);
   if (bulkSummary.isEncumbered) {
     activeConditions['encumbered'] = true;
   }
@@ -484,6 +485,47 @@ export function prepareCharacterData(
   const finalEffectiveSize: CreatureSize =
     synthetics.battleForm?.size ?? synthetics.sizeOverride ?? effectiveSize;
   const mergedIwr = mergeIwrWithSynthetics(workingSys.attributes.iwr, synthetics);
+
+  // Re-evaluate Bulk thresholds after Rule Elements (e.g. Hefty Hauler, Enlarge, Invested-Max feats)
+  const finalEncumberedBonus = resolveStatisticModifiers(
+    'bulk-encumbered',
+    'Encumbered Bulk Limit',
+    collectBySelector(domainModifiers, 'bulk-encumbered'),
+    finalRollOptions,
+  ).totalModifier;
+  const finalMaxBulkBonus = resolveStatisticModifiers(
+    'bulk-max',
+    'Max Bulk Limit',
+    collectBySelector(domainModifiers, 'bulk-max'),
+    finalRollOptions,
+  ).totalModifier;
+  const finalInvestedMaxBonus = resolveStatisticModifiers(
+    'invested-max',
+    'Max Invested Items',
+    collectBySelector(domainModifiers, 'invested-max'),
+    finalRollOptions,
+  ).totalModifier;
+
+  if (
+    finalEncumberedBonus !== encumberedBonus ||
+    finalMaxBulkBonus !== maxBulkBonus ||
+    finalInvestedMaxBonus !== investedMaxBonus ||
+    finalEffectiveSize !== effectiveSize
+  ) {
+    bulkSummary = calculateInventoryBulk(bulkItems, workingSys.coins, abilities.str, {
+      size: finalEffectiveSize,
+      encumberedBonus: finalEncumberedBonus,
+      maxBulkBonus: finalMaxBulkBonus,
+      investedMaxBonus: finalInvestedMaxBonus,
+    });
+    if (!baseConditionEncumbered && !bulkSummary.isEncumbered && activeConditions['encumbered']) {
+      delete activeConditions['encumbered'];
+      finalRollOptions.delete('self:condition:encumbered');
+    } else if (bulkSummary.isEncumbered && !activeConditions['encumbered']) {
+      activeConditions['encumbered'] = true;
+      finalRollOptions.add('self:condition:encumbered');
+    }
+  }
 
   // 6. Armor & Shield Derived Mechanics
   const armorCategory = equippedArmor?.sys.category ?? 'unarmored';
