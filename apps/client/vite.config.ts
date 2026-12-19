@@ -13,6 +13,9 @@ export default defineConfig({
       '@delve/engine': fileURLToPath(
         new URL('../../packages/engine/src/index.ts', import.meta.url),
       ),
+      '@delve/networking': fileURLToPath(
+        new URL('../../packages/networking/src/index.ts', import.meta.url),
+      ),
     },
   },
   build: {

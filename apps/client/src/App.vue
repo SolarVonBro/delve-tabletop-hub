@@ -2,11 +2,16 @@
 import { computed, markRaw, onMounted, onUnmounted, ref, shallowRef } from 'vue';
 import {
   GRID_TYPES,
+  MemoryStorageAdapter,
+  OWNERSHIP_LEVELS,
   PERFORMANCE_PROFILES,
+  USER_ROLES,
+  createDocument,
   defaultI18n,
   type GridType,
   type MeasuredTemplateDocument,
   type PerformanceProfile,
+  type SceneDocument,
   type SceneLevel,
 } from '@delve/shared';
 import {
@@ -20,6 +25,19 @@ import {
   type StatusIconLayout,
   type WallPresetType,
 } from '@delve/engine';
+import {
+  ClientSessionController,
+  HostSessionController,
+  createMemoryTransportPair,
+  parseJoinCode,
+  type AssetTransferProgress,
+  type AuthMethod,
+  type HostSessionInfo,
+  type LobbyCharacterChoice,
+  type LobbyPlayerInfo,
+  type TransportKind,
+} from '@delve/networking';
+import LobbyModal from './components/LobbyModal.vue';
 
 const canvasHost = ref<HTMLElement | null>(null);
 const engineRef = shallowRef<VttCanvasEngine | null>(null);
@@ -43,6 +61,39 @@ const isGm = ref(true);
 const theme = ref<'dark' | 'light'>('dark');
 const showDiagnostics = ref(true);
 const toastText = ref('');
+
+// Phase 5 — Zero-Config Multiplayer Lobby & Session State
+const lobbyOpen = ref(false);
+const lobbyInitialTab = ref<'host' | 'join'>('host');
+const lobbyInitialJoinCode = ref('');
+const lobbyBusy = ref(false);
+const lobbyError = ref('');
+
+const currentSceneRef = shallowRef<SceneDocument | null>(null);
+const hostSessionRef = shallowRef<HostSessionController | null>(null);
+const clientSessionRef = shallowRef<ClientSessionController | null>(null);
+const simulatedPeers: ClientSessionController[] = [];
+
+const hostInfo = shallowRef<HostSessionInfo | null>(null);
+const clientConnected = ref(false);
+const clientRoomCode = ref('');
+const clientTransport = ref<TransportKind>('memory');
+const clientRttMs = ref(0);
+const lobbyPlayers = shallowRef<LobbyPlayerInfo[]>([]);
+const availableCharacters = shallowRef<LobbyCharacterChoice[]>([]);
+const selectedCharacterId = ref<string | null>(null);
+const assetProgress = shallowRef<AssetTransferProgress | null>(null);
+let simPeerCounter = 0;
+
+const activeSessionLabel = computed(() => {
+  if (hostInfo.value) {
+    return `${hostInfo.value.roomCode} · ${lobbyPlayers.value.length} игр.`;
+  }
+  if (clientConnected.value) {
+    return `${clientRoomCode.value} · ${clientRttMs.value} мс`;
+  }
+  return 'Лобби / P2P';
+});
 
 const GRID_LABELS: Record<GridType, string> = {
   square: 'Квадратная',
@@ -103,10 +154,12 @@ function loadDemoScene(kind: 'tavern' | 'citadel8k'): void {
   if (!engine) return;
 
   const demo = kind === 'tavern' ? createMultiStoryTavernScene() : createBenchmark8kScene(50);
+  currentSceneRef.value = demo.scene;
   engine.loadScene(demo.scene, {
     resourcesByTokenId: demo.resourcesByTokenId,
     journalsById: demo.journalsById,
   });
+  hostSessionRef.value?.state.upsertDocument('Scene', demo.scene);
   levels.value = engine.levels.getLevels();
   activeLevelId.value = engine.levels.getActiveLevel()?.id ?? 'all';
   darknessPct.value = Math.round(demo.scene.darkness * 100);
@@ -189,6 +242,213 @@ function fitScene(): void {
   engineRef.value?.fitToScene();
 }
 
+async function openHostSession(payload: {
+  worldTitle: string;
+  roomCode: string;
+  password: string;
+  signalingUrl: string;
+  lanUrl: string;
+}): Promise<void> {
+  lobbyError.value = '';
+  lobbyBusy.value = true;
+  try {
+    closeActiveSessions();
+    const storage = new MemoryStorageAdapter();
+    await storage.open();
+
+    const scene = currentSceneRef.value ?? createMultiStoryTavernScene().scene;
+    const world = createDocument('World', {
+      title: payload.worldTitle,
+      activeSceneId: scene.id,
+    });
+    const gmUser = createDocument('User', {
+      name: 'Мастер',
+      role: USER_ROLES.GM,
+      color: '#c9b07a',
+    });
+
+    const controller = markRaw(
+      new HostSessionController({
+        world,
+        gmUser,
+        storage,
+        roomCode: payload.roomCode || undefined,
+        password: payload.password || null,
+        signalingUrl: payload.signalingUrl || null,
+        lanUrl: payload.lanUrl || null,
+        publicBaseUrl: window.location.origin + window.location.pathname,
+      }),
+    );
+
+    // Seed current scene + playable hero characters for lobby selection
+    controller.state.upsertDocument('Scene', scene, { broadcast: false });
+    for (const token of scene.tokens.filter((t) => !t.hidden && t.disposition === 'friendly')) {
+      const hero = createDocument('Actor', {
+        id: token.actorId ?? undefined,
+        name: token.name,
+        type: 'character',
+        ownership: { default: OWNERSHIP_LEVELS.OWNER, users: {} },
+      });
+      controller.state.upsertDocument('Actor', hero, { broadcast: false });
+    }
+
+    controller.state.onRosterChange((list) => {
+      lobbyPlayers.value = list;
+    });
+
+    const info = await controller.open();
+    hostSessionRef.value = controller;
+    hostInfo.value = info;
+    lobbyPlayers.value = controller.getPlayers();
+    showToast(`Сессия ${info.roomCode} открыта!`);
+  } catch (err) {
+    lobbyError.value = err instanceof Error ? err.message : 'Не удалось открыть сессию.';
+  } finally {
+    lobbyBusy.value = false;
+  }
+}
+
+async function addSimulatedPeer(): Promise<void> {
+  const host = hostSessionRef.value;
+  if (!host || !hostInfo.value) return;
+  simPeerCounter += 1;
+  const peerStorage = new MemoryStorageAdapter();
+  await peerStorage.open();
+
+  const pair = createMemoryTransportPair(`sim_peer_${simPeerCounter}`, {
+    oneWayLatencyMs: 8 + (simPeerCounter % 3) * 4,
+    transportKind: simPeerCounter % 2 === 0 ? 'webrtc-turn' : 'webrtc-p2p',
+  });
+  host.attachDirectPeer(pair.hostLink);
+
+  const guest = markRaw(
+    new ClientSessionController({
+      roomCodeOrUrl: hostInfo.value.roomCode,
+      storage: peerStorage,
+      directLink: pair.clientLink,
+      pingIntervalMs: 0,
+      auth: {
+        displayName: `Игрок ${simPeerCounter}`,
+        authMethod: simPeerCounter % 2 === 0 ? 'delve' : 'guest',
+      },
+    }),
+  );
+  await guest.connect();
+  const chars = guest.state.getAvailableCharacters();
+  if (chars.length > 0) {
+    await guest.state.selectCharacter(chars[(simPeerCounter - 1) % chars.length]!.actorId);
+  }
+  simulatedPeers.push(guest);
+  lobbyPlayers.value = host.getPlayers();
+  showToast(`Игрок ${simPeerCounter} подключился по P2P`);
+}
+
+async function joinMultiplayerSession(payload: {
+  roomCodeOrUrl: string;
+  signalingUrl: string;
+  authMethod: AuthMethod;
+  displayName: string;
+  email: string;
+  password: string;
+}): Promise<void> {
+  lobbyError.value = '';
+  lobbyBusy.value = true;
+  try {
+    const parsedCode = parseJoinCode(payload.roomCodeOrUrl);
+    if (!parsedCode) {
+      throw new Error('Введите корректный код формата DLV-XXXX или ссылку #join/DLV-XXXX.');
+    }
+
+    const storage = new MemoryStorageAdapter();
+    await storage.open();
+
+    // If joining an active local host room in the same tab, connect over loopback P2P directly
+    let directLink = undefined;
+    if (hostSessionRef.value && hostInfo.value?.roomCode === parsedCode && !payload.signalingUrl) {
+      const pair = createMemoryTransportPair(`local_join_${Date.now()}`, {
+        oneWayLatencyMs: 6,
+        transportKind: 'webrtc-p2p',
+      });
+      hostSessionRef.value.attachDirectPeer(pair.hostLink);
+      directLink = pair.clientLink;
+    }
+
+    const client = markRaw(
+      new ClientSessionController({
+        roomCodeOrUrl: parsedCode,
+        signalingUrl: payload.signalingUrl || null,
+        directLink,
+        storage,
+        auth: {
+          displayName: payload.displayName,
+          authMethod: payload.authMethod,
+          email: payload.email || undefined,
+          password: payload.password || undefined,
+        },
+      }),
+    );
+
+    client.state.onRosterChange((players) => {
+      lobbyPlayers.value = players;
+      availableCharacters.value = client.state.getAvailableCharacters();
+    });
+    client.assets.onProgress((p) => {
+      assetProgress.value = p;
+    });
+
+    const status = await client.connect();
+    clientSessionRef.value = client;
+    clientConnected.value = true;
+    clientRoomCode.value = status.roomCode;
+    clientTransport.value = status.transportKind;
+    clientRttMs.value = status.rttMs;
+    lobbyPlayers.value = status.players;
+    availableCharacters.value = status.availableCharacters;
+    assetProgress.value = status.assetProgress;
+    isGm.value = false;
+    engineRef.value?.setViewerIsGm(false);
+    showToast(`Подключено к ${status.roomCode} (${status.transportKind})`);
+  } catch (err) {
+    lobbyError.value = err instanceof Error ? err.message : 'Ошибка подключения к сессии.';
+  } finally {
+    lobbyBusy.value = false;
+  }
+}
+
+async function onSelectCharacter(actorId: string | null): Promise<void> {
+  if (!clientSessionRef.value) return;
+  try {
+    await clientSessionRef.value.state.selectCharacter(actorId);
+    selectedCharacterId.value = actorId;
+    showToast('Персонаж выбран');
+  } catch (err) {
+    lobbyError.value = err instanceof Error ? err.message : 'Не удалось выбрать персонажа.';
+  }
+}
+
+function copyJoinLink(url: string): void {
+  void navigator.clipboard?.writeText(url).catch(() => {});
+  showToast('Ссылка приглашения скопирована');
+}
+
+function closeActiveSessions(): void {
+  for (const sim of simulatedPeers) sim.disconnect();
+  simulatedPeers.length = 0;
+
+  clientSessionRef.value?.disconnect();
+  clientSessionRef.value = null;
+  clientConnected.value = false;
+  clientRoomCode.value = '';
+  availableCharacters.value = [];
+  selectedCharacterId.value = null;
+  assetProgress.value = null;
+
+  hostSessionRef.value?.close();
+  hostSessionRef.value = null;
+  hostInfo.value = null;
+  lobbyPlayers.value = [];
+}
+
 onMounted(async () => {
   document.documentElement.setAttribute('data-theme', theme.value);
   if (!canvasHost.value) return;
@@ -218,9 +478,18 @@ onMounted(async () => {
 
   await engine.init();
   loadDemoScene(activeDemo.value);
+
+  // Auto-open Join Lobby if opened via `#join/DLV-XXXX` invitation link
+  const hashCode = parseJoinCode(window.location.hash);
+  if (hashCode) {
+    lobbyInitialJoinCode.value = hashCode;
+    lobbyInitialTab.value = 'join';
+    lobbyOpen.value = true;
+  }
 });
 
 onUnmounted(() => {
+  closeActiveSessions();
   engineRef.value?.destroy();
   engineRef.value = null;
 });
@@ -353,6 +622,13 @@ onUnmounted(() => {
         </button>
         <button
           class="btn"
+          :class="{ active: Boolean(hostInfo) || clientConnected }"
+          @click="lobbyOpen = true"
+        >
+          {{ activeSessionLabel }}
+        </button>
+        <button
+          class="btn"
           :class="{ active: showDiagnostics }"
           @click="showDiagnostics = !showDiagnostics"
         >
@@ -362,6 +638,32 @@ onUnmounted(() => {
     </header>
 
     <div ref="canvasHost" class="canvas-stage" />
+
+    <LobbyModal
+      :open="lobbyOpen"
+      :initial-tab="lobbyInitialTab"
+      :initial-join-code="lobbyInitialJoinCode"
+      :world-title="activeDemo === 'tavern' ? 'Таверна Полуночи' : 'Цитадель 8K'"
+      :host-info="hostInfo"
+      :client-connected="clientConnected"
+      :client-room-code="clientRoomCode"
+      :client-transport="clientTransport"
+      :client-rtt-ms="clientRttMs"
+      :players="lobbyPlayers"
+      :available-characters="availableCharacters"
+      :selected-character-id="selectedCharacterId"
+      :asset-progress="assetProgress"
+      :error-text="lobbyError"
+      :busy="lobbyBusy"
+      @close="lobbyOpen = false"
+      @open-host="openHostSession"
+      @close-host="closeActiveSessions"
+      @simulate-peer="addSimulatedPeer"
+      @join-session="joinMultiplayerSession"
+      @leave-session="closeActiveSessions"
+      @select-character="onSelectCharacter"
+      @copy-link="copyJoinLink"
+    />
 
     <div v-if="toastText" class="toast-banner">{{ toastText }}</div>
 

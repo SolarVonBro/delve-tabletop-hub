@@ -1,0 +1,347 @@
+import type { CoreDocumentType, RollMode, UserRole } from '@delve/shared';
+
+export const PROTOCOL_VERSION = 1;
+
+export type TransportChannel = 'state' | 'ephemeral';
+
+export type TransportKind = 'webrtc-p2p' | 'webrtc-turn' | 'lan-ws' | 'relay' | 'memory';
+
+export const ASSET_PRIORITIES = {
+  CRITICAL: 0, // Low-LOD map preview + visible viewport tiles
+  HIGH: 1, // Active scene token portraits & dynamic ring art
+  NORMAL: 2, // Remaining background map tiles
+  LOW: 3, // Audio files & secondary preloaded scenes
+} as const;
+
+export type AssetPriority = (typeof ASSET_PRIORITIES)[keyof typeof ASSET_PRIORITIES];
+
+export type AuthMethod = 'guest' | 'delve';
+
+export interface LobbyCharacterChoice {
+  actorId: string;
+  name: string;
+  img: string | null;
+  claimedByUserId: string | null;
+}
+
+export interface LobbyPlayerInfo {
+  peerId: string;
+  userId: string;
+  name: string;
+  role: UserRole;
+  color: string;
+  authMethod: AuthMethod;
+  characterId: string | null;
+  online: boolean;
+  transportKind: TransportKind;
+  rttMs: number;
+  lastSeenAt: number;
+}
+
+export interface AssetManifestEntry {
+  hash: string;
+  size: number;
+  mimeType: string;
+  priority: AssetPriority;
+  filename?: string;
+  /** Optional public Delve / Firebase CDN URL so clients fetch directly without taxing host upload. */
+  cdnUrl?: string;
+}
+
+export type WireDeltaOp =
+  | {
+      kind: 'doc.put';
+      collection: CoreDocumentType;
+      id: string;
+      doc: Record<string, unknown>;
+    }
+  | {
+      kind: 'doc.patch';
+      collection: CoreDocumentType;
+      id: string;
+      diff: Record<string, unknown>;
+    }
+  | {
+      kind: 'doc.delete';
+      collection: CoreDocumentType;
+      id: string;
+    }
+  | {
+      kind: 'embedded.put';
+      collection: CoreDocumentType;
+      parentId: string;
+      field: string;
+      id: string;
+      doc: Record<string, unknown>;
+    }
+  | {
+      kind: 'embedded.patch';
+      collection: CoreDocumentType;
+      parentId: string;
+      field: string;
+      id: string;
+      diff: Record<string, unknown>;
+    }
+  | {
+      kind: 'embedded.delete';
+      collection: CoreDocumentType;
+      parentId: string;
+      field: string;
+      id: string;
+    };
+
+export type ClientCommandAction =
+  | {
+      type: 'doc.create';
+      collection: CoreDocumentType;
+      data: Record<string, unknown>;
+    }
+  | {
+      type: 'doc.update';
+      collection: CoreDocumentType;
+      id: string;
+      patch: Record<string, unknown>;
+    }
+  | {
+      type: 'doc.delete';
+      collection: CoreDocumentType;
+      id: string;
+    }
+  | {
+      type: 'embedded.create';
+      collection: CoreDocumentType;
+      parentId: string;
+      field: string;
+      data: Record<string, unknown>;
+    }
+  | {
+      type: 'embedded.update';
+      collection: CoreDocumentType;
+      parentId: string;
+      field: string;
+      id: string;
+      patch: Record<string, unknown>;
+    }
+  | {
+      type: 'embedded.delete';
+      collection: CoreDocumentType;
+      parentId: string;
+      field: string;
+      id: string;
+    }
+  | {
+      type: 'token.move';
+      sceneId: string;
+      tokenId: string;
+      x: number;
+      y: number;
+      elevation?: number;
+      rotation?: number;
+    }
+  | {
+      type: 'door.toggle';
+      sceneId: string;
+      wallId: string;
+      state?: 'closed' | 'open' | 'locked';
+    }
+  | {
+      type: 'target.set';
+      sceneId: string;
+      tokenId: string;
+      targeted: boolean;
+    }
+  | {
+      type: 'chat.send';
+      content: string;
+      flavor?: string;
+      rollMode?: RollMode;
+      whisper?: string[];
+      speaker?: {
+        sceneId?: string | null;
+        actorId?: string | null;
+        tokenId?: string | null;
+        alias?: string | null;
+      };
+    }
+  | {
+      type: 'chat.roll';
+      formula: string;
+      flavor?: string;
+      rollMode?: RollMode;
+      whisper?: string[];
+      speaker?: {
+        sceneId?: string | null;
+        actorId?: string | null;
+        tokenId?: string | null;
+        alias?: string | null;
+      };
+    }
+  | {
+      type: 'scene.activate';
+      sceneId: string;
+    }
+  | {
+      type: 'world.pause';
+      paused: boolean;
+    }
+  | {
+      type: 'user.selectCharacter';
+      actorId: string | null;
+    };
+
+export interface ClientCommand {
+  cmdId: string;
+  clientTime: number;
+  action: ClientCommandAction;
+}
+
+export type StateWireMessage =
+  | {
+      type: 'auth.join';
+      protocolVersion: number;
+      displayName: string;
+      authMethod: AuthMethod;
+      delveUid?: string;
+      email?: string;
+      passwordHash?: string;
+      resumeUserId?: string;
+      lastSeq?: number;
+      preferredRole?: UserRole;
+    }
+  | {
+      type: 'auth.welcome';
+      protocolVersion: number;
+      userId: string;
+      role: UserRole;
+      worldId: string;
+      worldTitle: string;
+      seq: number;
+      resumed: boolean;
+      players: LobbyPlayerInfo[];
+      availableCharacters: LobbyCharacterChoice[];
+    }
+  | {
+      type: 'auth.error';
+      code: 'BAD_PASSWORD' | 'PROTOCOL_MISMATCH' | 'BANNED' | 'WORLD_FULL' | 'INVALID_NAME';
+      message: string;
+    }
+  | {
+      type: 'lobby.players';
+      players: LobbyPlayerInfo[];
+      availableCharacters?: LobbyCharacterChoice[];
+    }
+  | {
+      type: 'snapshot';
+      seq: number;
+      worldId: string;
+      collections: Partial<Record<CoreDocumentType, Record<string, unknown>[]>>;
+    }
+  | {
+      type: 'delta.batch';
+      fromSeq: number;
+      toSeq: number;
+      serverTime: number;
+      ops: WireDeltaOp[];
+      ackCmdIds?: string[];
+    }
+  | {
+      type: 'cmd';
+      command: ClientCommand;
+    }
+  | {
+      type: 'cmd.ack';
+      cmdId: string;
+      seq: number;
+      result?: unknown;
+    }
+  | {
+      type: 'cmd.reject';
+      cmdId: string;
+      code:
+        | 'FORBIDDEN'
+        | 'NOT_FOUND'
+        | 'VALIDATION_FAILED'
+        | 'PAUSED'
+        | 'COLLISION_BLOCKED'
+        | 'INTERNAL_ERROR';
+      message: string;
+      correction?: WireDeltaOp;
+    }
+  | {
+      type: 'sync.resume';
+      lastSeq: number;
+    }
+  | {
+      type: 'sync.resyncRequired';
+      reason: 'BUFFER_EVICTED' | 'SEQ_AHEAD' | 'INITIAL';
+      currentSeq: number;
+    }
+  | {
+      type: 'asset.manifest';
+      sceneId?: string;
+      entries: AssetManifestEntry[];
+    }
+  | {
+      type: 'asset.request';
+      items: Array<{ hash: string; priority: AssetPriority }>;
+    }
+  | {
+      type: 'asset.chunk';
+      hash: string;
+      index: number;
+      totalChunks: number;
+      totalBytes: number;
+      mimeType: string;
+      data: Uint8Array;
+    }
+  | {
+      type: 'asset.error';
+      hash: string;
+      code: 'NOT_FOUND' | 'TOO_LARGE' | 'CANCELLED';
+      message: string;
+    }
+  | {
+      type: 'ping';
+      t: number;
+    }
+  | {
+      type: 'pong';
+      t: number;
+      serverTime: number;
+    };
+
+export type EphemeralWireMessage =
+  | {
+      type: 'cursor';
+      userId: string;
+      sceneId: string;
+      x: number;
+      y: number;
+      color: string;
+    }
+  | {
+      type: 'token.drag';
+      userId: string;
+      sceneId: string;
+      tokenId: string;
+      x: number;
+      y: number;
+      elevation: number;
+    }
+  | {
+      type: 'ruler.preview';
+      userId: string;
+      sceneId: string;
+      waypoints: Array<{ x: number; y: number }>;
+      color: string;
+      label: string;
+    }
+  | {
+      type: 'ping.map';
+      userId: string;
+      sceneId: string;
+      x: number;
+      y: number;
+      style: 'pulse' | 'alert' | 'pull';
+      color: string;
+    };

@@ -1,0 +1,1372 @@
+import {
+  DEFAULT_WORLD_ACL_POLICY,
+  DiceEngine,
+  OWNERSHIP_LEVELS,
+  USER_ROLES,
+  canControlToken,
+  canCreateDocument,
+  canDelete,
+  canEdit,
+  cloneDefault,
+  createDocument,
+  filterCollectionForUser,
+  generateId,
+  isGamemaster,
+  resolveOwnership,
+  safeDeepMerge,
+  sha256Hex,
+  type AclUser,
+  type ActorDocument,
+  type ChatMessageDocument,
+  type CoreDocumentType,
+  type CoreDocumentTypeMap,
+  type HostFilterContext,
+  type JournalEntryDocument,
+  type SceneDocument,
+  type StorageAdapter,
+  type TokenDocument,
+  type UserDocument,
+  type UserRole,
+  type WorldAclPolicy,
+  type WorldDocument,
+} from '@delve/shared';
+import {
+  PROTOCOL_VERSION,
+  decodeEphemeralMessage,
+  decodeStateMessage,
+  encodeEphemeralMessage,
+  encodeStateMessage,
+  type ClientCommand,
+  type EphemeralWireMessage,
+  type LobbyCharacterChoice,
+  type LobbyPlayerInfo,
+  type StateWireMessage,
+  type WireDeltaOp,
+} from '../protocol/index.js';
+import type { PeerLink } from '../transport/index.js';
+import { DeltaRingBuffer, computeFilteredOpsForUser } from './deltaLog.js';
+
+export type TokenMoveValidator = (params: {
+  scene: SceneDocument;
+  token: TokenDocument;
+  x: number;
+  y: number;
+  elevation: number;
+  user: AclUser;
+}) => { allowed: boolean; x?: number; y?: number; elevation?: number; reason?: string };
+
+export interface HostStateEngineOptions {
+  world: WorldDocument;
+  gmUser: UserDocument;
+  storage?: StorageAdapter;
+  aclPolicy?: WorldAclPolicy;
+  /** Optional room password (stored hashed in memory — never transmitted in cleartext). */
+  password?: string | null;
+  /** Delta batching interval in ms (default 16 ms; set 0 for immediate flush). */
+  batchWindowMs?: number;
+  maxDeltaHistory?: number;
+  maxPeers?: number;
+  tokenMoveValidator?: TokenMoveValidator;
+  diceEngine?: DiceEngine;
+}
+
+interface ConnectedPeerSession {
+  peerId: string;
+  link: PeerLink;
+  user: UserDocument | null;
+  authenticated: boolean;
+  authMethod: 'guest' | 'delve';
+  rttMs: number;
+  lastSeenAt: number;
+  pendingOps: WireDeltaOp[];
+  pendingAckCmdIds: string[];
+  pendingFromSeq: number | null;
+  pendingToSeq: number;
+  unsubFrame: () => void;
+  unsubState: () => void;
+}
+
+const DEFAULT_PLAYER_COLORS = [
+  '#c9b07a',
+  '#5fa8d3',
+  '#7bc96f',
+  '#e07a5f',
+  '#b5838d',
+  '#f2cc8f',
+  '#81b29a',
+  '#a890fe',
+];
+
+const EMBEDDED_TYPE_BY_FIELD: Record<string, Record<string, string>> = {
+  Scene: {
+    tokens: 'Token',
+    walls: 'Wall',
+    lights: 'AmbientLight',
+    sounds: 'AmbientSound',
+    tiles: 'Tile',
+    drawings: 'Drawing',
+    templates: 'MeasuredTemplate',
+    notes: 'Note',
+    regions: 'Region',
+  },
+  JournalEntry: { pages: 'JournalPage' },
+  RollTable: { results: 'TableResult' },
+  Cards: { cards: 'Card' },
+  Playlist: { sounds: 'PlaylistSound' },
+  Combat: { combatants: 'Combatant' },
+};
+
+const ALL_COLLECTIONS: readonly CoreDocumentType[] = [
+  'World',
+  'User',
+  'Scene',
+  'Actor',
+  'Item',
+  'JournalEntry',
+  'RollTable',
+  'Cards',
+  'Macro',
+  'Playlist',
+  'Combat',
+  'ChatMessage',
+  'Folder',
+  'CompendiumPack',
+  'FogExploration',
+  'Setting',
+];
+
+export async function hashSessionPassword(
+  password: string,
+  salt = 'delve-room-v1',
+): Promise<string> {
+  const bytes = new TextEncoder().encode(`${salt}:${password}`);
+  return sha256Hex(bytes);
+}
+
+/**
+ * Host-Authoritative VTT State Engine.
+ *
+ * Responsibilities:
+ * - Single source of truth for all VTT documents + monotonic `seq` DeltaRingBuffer.
+ * - Strict ACL validation on every incoming command (`@delve/shared`).
+ * - Strict host-side secret filtering (`filterDocumentForUser`) on snapshots, live deltas, and replayed deltas.
+ * - 16 ms delta batching per connected peer.
+ * - Guest & Delve account authentication, password verification, lobby roster & character assignment.
+ * - Validated ephemeral packet forwarding (cursors, drag previews, ruler previews, pings).
+ */
+export class HostStateEngine {
+  readonly worldId: string;
+  private readonly gmUser: UserDocument;
+  private readonly storage?: StorageAdapter;
+  private readonly aclPolicy: WorldAclPolicy;
+  private readonly batchWindowMs: number;
+  private readonly maxPeers: number;
+  private readonly tokenMoveValidator?: TokenMoveValidator;
+  private readonly diceEngine: DiceEngine;
+  private readonly deltaLog: DeltaRingBuffer;
+
+  private passwordHashPromise: Promise<string | null>;
+  private hasPasswordFlag: boolean;
+
+  private readonly collections = new Map<CoreDocumentType, Map<string, Record<string, unknown>>>();
+  private readonly peers = new Map<string, ConnectedPeerSession>();
+  private batchTimer: ReturnType<typeof setTimeout> | null = null;
+  private colorCursor = 0;
+
+  private readonly stateMsgHooks = new Set<(peerId: string, msg: StateWireMessage) => void>();
+  private readonly ephemeralHooks = new Set<(peerId: string, msg: EphemeralWireMessage) => void>();
+  private readonly rosterHooks = new Set<(players: LobbyPlayerInfo[]) => void>();
+  private readonly mutationHooks = new Set<
+    (event: { seq: number; collection: CoreDocumentType; id: string }) => void
+  >();
+
+  constructor(options: HostStateEngineOptions) {
+    this.worldId = options.world.id;
+    this.gmUser = cloneDefault(options.gmUser);
+    this.storage = options.storage;
+    this.aclPolicy = options.aclPolicy ?? DEFAULT_WORLD_ACL_POLICY;
+    this.batchWindowMs = options.batchWindowMs ?? 16;
+    this.maxPeers = options.maxPeers ?? 24;
+    this.tokenMoveValidator = options.tokenMoveValidator;
+    this.diceEngine = options.diceEngine ?? new DiceEngine();
+    this.deltaLog = new DeltaRingBuffer(options.maxDeltaHistory ?? 2048);
+
+    this.hasPasswordFlag = Boolean(options.password && options.password.length > 0);
+    this.passwordHashPromise = this.hasPasswordFlag
+      ? hashSessionPassword(options.password!)
+      : Promise.resolve(null);
+
+    for (const col of ALL_COLLECTIONS) {
+      this.collections.set(col, new Map());
+    }
+
+    this.putDocumentInternal('World', options.world, false);
+    this.putDocumentInternal('User', { ...this.gmUser, active: true }, false);
+  }
+
+  hasPassword(): boolean {
+    return this.hasPasswordFlag;
+  }
+
+  setPassword(password: string | null): void {
+    this.hasPasswordFlag = Boolean(password && password.length > 0);
+    this.passwordHashPromise = this.hasPasswordFlag
+      ? hashSessionPassword(password!)
+      : Promise.resolve(null);
+  }
+
+  getSeq(): number {
+    return this.deltaLog.getSeq();
+  }
+
+  getWorld(): WorldDocument {
+    return this.getDocument('World', this.worldId)!;
+  }
+
+  getDocument<K extends CoreDocumentType>(
+    collection: K,
+    id: string,
+  ): CoreDocumentTypeMap[K] | null {
+    const raw = this.collections.get(collection)?.get(id);
+    return raw ? (cloneDefault(raw) as CoreDocumentTypeMap[K]) : null;
+  }
+
+  listDocuments<K extends CoreDocumentType>(collection: K): CoreDocumentTypeMap[K][] {
+    const map = this.collections.get(collection);
+    if (!map) return [];
+    const out: CoreDocumentTypeMap[K][] = [];
+    for (const doc of map.values()) {
+      out.push(cloneDefault(doc) as CoreDocumentTypeMap[K]);
+    }
+    return out;
+  }
+
+  /**
+   * Seeds or mutates an authoritative document directly from the host (GM).
+   * Records a delta in `DeltaRingBuffer` and schedules ACL-filtered broadcast to all connected peers.
+   */
+  upsertDocument<K extends CoreDocumentType>(
+    collection: K,
+    doc: CoreDocumentTypeMap[K],
+    options?: { broadcast?: boolean; cmdId?: string; originUserId?: string },
+  ): number {
+    const before = this.getDocument(collection, doc.id);
+    this.putDocumentInternal(collection, doc, true);
+    if (options?.broadcast === false) {
+      return this.deltaLog.getSeq();
+    }
+    return this.recordAndQueueMutation(collection, doc.id, before, doc, options);
+  }
+
+  deleteDocument<K extends CoreDocumentType>(
+    collection: K,
+    id: string,
+    options?: { broadcast?: boolean; cmdId?: string; originUserId?: string },
+  ): boolean {
+    const before = this.getDocument(collection, id);
+    if (!before) return false;
+    this.collections.get(collection)?.delete(id);
+    if (this.storage?.isOpen()) {
+      void this.storage.deleteDocument(this.worldId, collection, id).catch(() => {});
+    }
+    if (options?.broadcast !== false) {
+      this.recordAndQueueMutation(collection, id, before, null, options);
+    }
+    return true;
+  }
+
+  /**
+   * Attaches an incoming remote peer link (WebRTC, LAN WebSocket, Relay, or Memory).
+   */
+  attachPeer(link: PeerLink): void {
+    const existing = this.peers.get(link.peerId);
+    if (existing) {
+      existing.unsubFrame();
+      existing.unsubState();
+    }
+
+    const session: ConnectedPeerSession = {
+      peerId: link.peerId,
+      link,
+      user: existing?.user ?? null,
+      authenticated: false,
+      authMethod: existing?.authMethod ?? 'guest',
+      rttMs: link.getMetrics().rttMs,
+      lastSeenAt: Date.now(),
+      pendingOps: [],
+      pendingAckCmdIds: [],
+      pendingFromSeq: null,
+      pendingToSeq: this.deltaLog.getSeq(),
+      unsubFrame: () => {},
+      unsubState: () => {},
+    };
+
+    session.unsubFrame = link.onFrame((channel, bytes) => {
+      session.lastSeenAt = Date.now();
+      if (channel === 'state') {
+        try {
+          const msg = decodeStateMessage(bytes);
+          void this.handleStateMessage(session, msg);
+        } catch {
+          // Ignore malformed frame
+        }
+      } else {
+        try {
+          const msg = decodeEphemeralMessage(bytes);
+          this.handleEphemeralMessage(session, msg);
+        } catch {
+          // Ignore malformed ephemeral frame
+        }
+      }
+    });
+
+    session.unsubState = link.onStateChange((state) => {
+      if (state === 'disconnected' || state === 'failed') {
+        this.markPeerOffline(session);
+      }
+    });
+
+    this.peers.set(link.peerId, session);
+  }
+
+  detachPeer(peerId: string): void {
+    const session = this.peers.get(peerId);
+    if (!session) return;
+    session.unsubFrame();
+    session.unsubState();
+    this.markPeerOffline(session);
+    this.peers.delete(peerId);
+    this.broadcastRoster();
+  }
+
+  getPeerLink(peerId: string): PeerLink | null {
+    return this.peers.get(peerId)?.link ?? null;
+  }
+
+  sendStateMessageToPeer(peerId: string, msg: StateWireMessage): boolean {
+    const session = this.peers.get(peerId);
+    if (!session) return false;
+    return session.link.send('state', encodeStateMessage(msg));
+  }
+
+  broadcastStateMessage(msg: StateWireMessage, excludePeerId?: string): void {
+    const frame = encodeStateMessage(msg);
+    for (const session of this.peers.values()) {
+      if (session.authenticated && session.peerId !== excludePeerId) {
+        session.link.send('state', frame);
+      }
+    }
+  }
+
+  getLobbyPlayers(): LobbyPlayerInfo[] {
+    const players: LobbyPlayerInfo[] = [
+      {
+        peerId: 'host',
+        userId: this.gmUser.id,
+        name: this.gmUser.name,
+        role: this.gmUser.role,
+        color: this.gmUser.color,
+        authMethod: 'delve',
+        characterId: this.gmUser.characterId,
+        online: true,
+        transportKind: 'memory',
+        rttMs: 0,
+        lastSeenAt: Date.now(),
+      },
+    ];
+
+    for (const session of this.peers.values()) {
+      if (!session.user) continue;
+      players.push({
+        peerId: session.peerId,
+        userId: session.user.id,
+        name: session.user.name,
+        role: session.user.role,
+        color: session.user.color,
+        authMethod: session.authMethod,
+        characterId: session.user.characterId,
+        online: session.authenticated && session.link.getState() === 'connected',
+        transportKind: session.link.transportKind,
+        rttMs: session.rttMs || session.link.getMetrics().rttMs,
+        lastSeenAt: session.lastSeenAt,
+      });
+    }
+    return players;
+  }
+
+  getAvailableCharacters(forUser: AclUser): LobbyCharacterChoice[] {
+    const actors = this.listDocuments('Actor');
+    const users = this.listDocuments('User');
+    const claimedByActor = new Map<string, string>();
+    for (const u of users) {
+      if (u.characterId) claimedByActor.set(u.characterId, u.id);
+    }
+
+    const choices: LobbyCharacterChoice[] = [];
+    for (const actor of actors) {
+      if (actor.type !== 'character') continue;
+      const level = resolveOwnership(actor.ownership, forUser);
+      if (isGamemaster(forUser) || level >= OWNERSHIP_LEVELS.OWNER) {
+        choices.push({
+          actorId: actor.id,
+          name: actor.name,
+          img: actor.img,
+          claimedByUserId: claimedByActor.get(actor.id) ?? null,
+        });
+      }
+    }
+    return choices;
+  }
+
+  /**
+   * Immediately flushes all queued delta batches across all connected peers.
+   */
+  flushNow(): void {
+    if (this.batchTimer) {
+      clearTimeout(this.batchTimer);
+      this.batchTimer = null;
+    }
+
+    const now = Date.now();
+    for (const session of this.peers.values()) {
+      if (!session.authenticated || session.link.getState() !== 'connected') {
+        session.pendingOps.length = 0;
+        session.pendingAckCmdIds.length = 0;
+        session.pendingFromSeq = null;
+        continue;
+      }
+      if (session.pendingOps.length === 0 && session.pendingAckCmdIds.length === 0) {
+        continue;
+      }
+
+      const batch: StateWireMessage = {
+        type: 'delta.batch',
+        fromSeq: session.pendingFromSeq ?? session.pendingToSeq,
+        toSeq: session.pendingToSeq,
+        serverTime: now,
+        ops: session.pendingOps.splice(0, session.pendingOps.length),
+        ackCmdIds:
+          session.pendingAckCmdIds.length > 0
+            ? session.pendingAckCmdIds.splice(0, session.pendingAckCmdIds.length)
+            : undefined,
+      };
+      session.pendingFromSeq = null;
+      session.link.send('state', encodeStateMessage(batch));
+    }
+  }
+
+  onStateMessage(handler: (peerId: string, msg: StateWireMessage) => void): () => void {
+    this.stateMsgHooks.add(handler);
+    return () => this.stateMsgHooks.delete(handler);
+  }
+
+  onEphemeral(handler: (peerId: string, msg: EphemeralWireMessage) => void): () => void {
+    this.ephemeralHooks.add(handler);
+    return () => this.ephemeralHooks.delete(handler);
+  }
+
+  onRosterChange(handler: (players: LobbyPlayerInfo[]) => void): () => void {
+    this.rosterHooks.add(handler);
+    return () => this.rosterHooks.delete(handler);
+  }
+
+  onMutation(
+    handler: (event: { seq: number; collection: CoreDocumentType; id: string }) => void,
+  ): () => void {
+    this.mutationHooks.add(handler);
+    return () => this.mutationHooks.delete(handler);
+  }
+
+  dispose(): void {
+    if (this.batchTimer) {
+      clearTimeout(this.batchTimer);
+      this.batchTimer = null;
+    }
+    for (const session of this.peers.values()) {
+      session.unsubFrame();
+      session.unsubState();
+    }
+    this.peers.clear();
+  }
+
+  private putDocumentInternal<K extends CoreDocumentType>(
+    collection: K,
+    doc: CoreDocumentTypeMap[K],
+    persist: boolean,
+  ): void {
+    const colMap = this.collections.get(collection)!;
+    colMap.set(doc.id, cloneDefault(doc) as unknown as Record<string, unknown>);
+    if (persist && this.storage?.isOpen()) {
+      void this.storage.putDocument(this.worldId, collection, doc).catch(() => {});
+    }
+  }
+
+  private buildHostFilterContext(): HostFilterContext {
+    const actorsById = new Map<string, ActorDocument>();
+    for (const [id, raw] of this.collections.get('Actor')!.entries()) {
+      actorsById.set(id, raw as unknown as ActorDocument);
+    }
+    const journalsById = new Map<string, JournalEntryDocument>();
+    for (const [id, raw] of this.collections.get('JournalEntry')!.entries()) {
+      journalsById.set(id, raw as unknown as JournalEntryDocument);
+    }
+    return { actorsById, journalsById };
+  }
+
+  private recordAndQueueMutation<K extends CoreDocumentType>(
+    collection: K,
+    id: string,
+    beforeDoc: CoreDocumentTypeMap[K] | null,
+    afterDoc: CoreDocumentTypeMap[K] | null,
+    options?: { cmdId?: string; originUserId?: string },
+  ): number {
+    const entry = this.deltaLog.append({
+      timestamp: Date.now(),
+      collection,
+      id,
+      beforeDoc,
+      afterDoc,
+      cmdId: options?.cmdId,
+      originUserId: options?.originUserId,
+    });
+
+    const ctx = this.buildHostFilterContext();
+
+    for (const session of this.peers.values()) {
+      if (!session.authenticated || !session.user) continue;
+      const aclUser: AclUser = { id: session.user.id, role: session.user.role };
+      const ops = computeFilteredOpsForUser(collection, id, beforeDoc, afterDoc, aclUser, ctx);
+      const isOrigin = Boolean(options?.cmdId && options.originUserId === session.user.id);
+
+      if (ops.length > 0 || isOrigin) {
+        if (session.pendingFromSeq === null) {
+          session.pendingFromSeq = entry.seq;
+        }
+        session.pendingToSeq = entry.seq;
+        session.pendingOps.push(...ops);
+        if (isOrigin && options?.cmdId) {
+          session.pendingAckCmdIds.push(options.cmdId);
+        }
+      }
+    }
+
+    for (const cb of this.mutationHooks) {
+      cb({ seq: entry.seq, collection, id });
+    }
+
+    if (this.batchWindowMs <= 0) {
+      this.flushNow();
+    } else if (!this.batchTimer) {
+      this.batchTimer = setTimeout(() => this.flushNow(), this.batchWindowMs);
+    }
+
+    return entry.seq;
+  }
+
+  private buildFilteredSnapshot(user: AclUser): StateWireMessage {
+    const ctx = this.buildHostFilterContext();
+    const filtered: Partial<Record<CoreDocumentType, Record<string, unknown>[]>> = {};
+
+    for (const col of ALL_COLLECTIONS) {
+      const docs = this.listDocuments(col);
+      if (docs.length === 0) continue;
+      const visible = filterCollectionForUser(
+        col,
+        docs as CoreDocumentTypeMap[typeof col][],
+        user,
+        ctx,
+      );
+      if (visible.length > 0) {
+        filtered[col] = visible as unknown as Record<string, unknown>[];
+      }
+    }
+
+    return {
+      type: 'snapshot',
+      seq: this.deltaLog.getSeq(),
+      worldId: this.worldId,
+      collections: filtered,
+    };
+  }
+
+  private markPeerOffline(session: ConnectedPeerSession): void {
+    session.authenticated = false;
+    if (session.user && session.user.active) {
+      const updated: UserDocument = { ...session.user, active: false, updatedAt: Date.now() };
+      session.user = updated;
+      this.upsertDocument('User', updated);
+    }
+    this.broadcastRoster();
+  }
+
+  private broadcastRoster(): void {
+    const players = this.getLobbyPlayers();
+    for (const cb of this.rosterHooks) cb(players);
+    for (const session of this.peers.values()) {
+      if (!session.authenticated || !session.user) continue;
+      const aclUser: AclUser = { id: session.user.id, role: session.user.role };
+      session.link.send(
+        'state',
+        encodeStateMessage({
+          type: 'lobby.players',
+          players,
+          availableCharacters: this.getAvailableCharacters(aclUser),
+        }),
+      );
+    }
+  }
+
+  private async handleStateMessage(
+    session: ConnectedPeerSession,
+    msg: StateWireMessage,
+  ): Promise<void> {
+    if (msg.type === 'ping') {
+      session.link.send(
+        'state',
+        encodeStateMessage({ type: 'pong', t: msg.t, serverTime: Date.now() }),
+      );
+      return;
+    }
+
+    if (msg.type === 'pong') {
+      session.rttMs = Math.max(0, Math.round(Date.now() - msg.t));
+      return;
+    }
+
+    if (msg.type === 'auth.join') {
+      await this.handleAuthJoin(session, msg);
+      return;
+    }
+
+    if (!session.authenticated || !session.user) {
+      return;
+    }
+
+    if (msg.type === 'sync.resume') {
+      this.handleSyncResume(session, msg.lastSeq);
+      return;
+    }
+
+    if (msg.type === 'cmd') {
+      this.handleClientCommand(session, msg.command);
+      return;
+    }
+
+    // Forward extension messages (e.g. `asset.request`) to attached subsystems
+    for (const cb of this.stateMsgHooks) {
+      cb(session.peerId, msg);
+    }
+  }
+
+  private async handleAuthJoin(
+    session: ConnectedPeerSession,
+    msg: Extract<StateWireMessage, { type: 'auth.join' }>,
+  ): Promise<void> {
+    if (msg.protocolVersion !== PROTOCOL_VERSION) {
+      session.link.send(
+        'state',
+        encodeStateMessage({
+          type: 'auth.error',
+          code: 'PROTOCOL_MISMATCH',
+          message: `Protocol version ${msg.protocolVersion} does not match host version ${PROTOCOL_VERSION}.`,
+        }),
+      );
+      return;
+    }
+
+    const expectedHash = await this.passwordHashPromise;
+    if (expectedHash && msg.passwordHash !== expectedHash) {
+      session.link.send(
+        'state',
+        encodeStateMessage({
+          type: 'auth.error',
+          code: 'BAD_PASSWORD',
+          message: 'Неверный пароль сессии.',
+        }),
+      );
+      return;
+    }
+
+    const cleanName = msg.displayName.trim().slice(0, 64);
+    if (!cleanName) {
+      session.link.send(
+        'state',
+        encodeStateMessage({
+          type: 'auth.error',
+          code: 'INVALID_NAME',
+          message: 'Укажите имя игрока.',
+        }),
+      );
+      return;
+    }
+
+    const activeCount = Array.from(this.peers.values()).filter((p) => p.authenticated).length;
+    if (!session.authenticated && activeCount >= this.maxPeers) {
+      session.link.send(
+        'state',
+        encodeStateMessage({
+          type: 'auth.error',
+          code: 'WORLD_FULL',
+          message: 'В комнате достигнут лимит игроков.',
+        }),
+      );
+      return;
+    }
+
+    // Look up returning user by `resumeUserId` or `delveUid`
+    let existingUser: UserDocument | null = null;
+    if (msg.resumeUserId) {
+      existingUser = this.getDocument('User', msg.resumeUserId);
+    }
+    if (!existingUser && msg.delveUid) {
+      existingUser = this.listDocuments('User').find((u) => u.delveUid === msg.delveUid) ?? null;
+    }
+
+    let userDoc: UserDocument;
+    if (existingUser) {
+      userDoc = {
+        ...existingUser,
+        name: cleanName,
+        active: true,
+        updatedAt: Date.now(),
+      };
+    } else {
+      // Never allow untrusted clients to self-escalate to GM/Assistant!
+      const safeRole: UserRole =
+        msg.preferredRole === USER_ROLES.TRUSTED ? USER_ROLES.TRUSTED : USER_ROLES.PLAYER;
+      const color = DEFAULT_PLAYER_COLORS[this.colorCursor % DEFAULT_PLAYER_COLORS.length]!;
+      this.colorCursor += 1;
+      userDoc = createDocument('User', {
+        name: cleanName,
+        role: safeRole,
+        color,
+        active: true,
+        delveUid: msg.delveUid ?? null,
+        email: msg.email ?? null,
+      });
+    }
+
+    session.user = userDoc;
+    session.authMethod = msg.authMethod;
+    session.authenticated = true;
+
+    this.upsertDocument('User', userDoc);
+    this.flushNow();
+
+    const aclUser: AclUser = { id: userDoc.id, role: userDoc.role };
+    const canResume =
+      typeof msg.lastSeq === 'number' &&
+      msg.lastSeq >= 0 &&
+      this.deltaLog.getSince(msg.lastSeq) !== null;
+
+    const world = this.getWorld();
+    session.link.send(
+      'state',
+      encodeStateMessage({
+        type: 'auth.welcome',
+        protocolVersion: PROTOCOL_VERSION,
+        userId: userDoc.id,
+        role: userDoc.role,
+        worldId: this.worldId,
+        worldTitle: world.title,
+        seq: this.deltaLog.getSeq(),
+        resumed: canResume,
+        players: this.getLobbyPlayers(),
+        availableCharacters: this.getAvailableCharacters(aclUser),
+      }),
+    );
+
+    if (canResume && typeof msg.lastSeq === 'number') {
+      this.handleSyncResume(session, msg.lastSeq);
+    } else {
+      session.link.send('state', encodeStateMessage(this.buildFilteredSnapshot(aclUser)));
+    }
+
+    this.broadcastRoster();
+  }
+
+  private handleSyncResume(session: ConnectedPeerSession, lastSeq: number): void {
+    if (!session.user) return;
+    const aclUser: AclUser = { id: session.user.id, role: session.user.role };
+    const missed = this.deltaLog.getSince(lastSeq);
+
+    if (missed === null) {
+      session.link.send(
+        'state',
+        encodeStateMessage({
+          type: 'sync.resyncRequired',
+          reason: lastSeq > this.deltaLog.getSeq() ? 'SEQ_AHEAD' : 'BUFFER_EVICTED',
+          currentSeq: this.deltaLog.getSeq(),
+        }),
+      );
+      session.link.send('state', encodeStateMessage(this.buildFilteredSnapshot(aclUser)));
+      return;
+    }
+
+    if (missed.length === 0) {
+      return;
+    }
+
+    const ctx = this.buildHostFilterContext();
+    const ops: WireDeltaOp[] = [];
+    for (const entry of missed) {
+      const filteredOps = computeFilteredOpsForUser(
+        entry.collection,
+        entry.id,
+        entry.beforeDoc,
+        entry.afterDoc,
+        aclUser,
+        ctx,
+      );
+      ops.push(...filteredOps);
+    }
+
+    session.link.send(
+      'state',
+      encodeStateMessage({
+        type: 'delta.batch',
+        fromSeq: missed[0]!.seq,
+        toSeq: missed[missed.length - 1]!.seq,
+        serverTime: Date.now(),
+        ops,
+      }),
+    );
+  }
+
+  private rejectCmd(
+    session: ConnectedPeerSession,
+    cmdId: string,
+    code: Extract<StateWireMessage, { type: 'cmd.reject' }>['code'],
+    message: string,
+    correction?: WireDeltaOp,
+  ): void {
+    session.link.send(
+      'state',
+      encodeStateMessage({
+        type: 'cmd.reject',
+        cmdId,
+        code,
+        message,
+        correction,
+      }),
+    );
+  }
+
+  private handleClientCommand(session: ConnectedPeerSession, cmd: ClientCommand): void {
+    const user = session.user!;
+    const aclUser: AclUser = { id: user.id, role: user.role };
+    const world = this.getWorld();
+    const gm = isGamemaster(aclUser);
+    const action = cmd.action;
+
+    try {
+      switch (action.type) {
+        case 'world.pause': {
+          if (!gm) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Only GM can pause or unpause.');
+            return;
+          }
+          const updated: WorldDocument = { ...world, paused: action.paused, updatedAt: Date.now() };
+          this.upsertDocument('World', updated, { cmdId: cmd.cmdId, originUserId: user.id });
+          return;
+        }
+
+        case 'scene.activate': {
+          if (!gm) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Only GM can activate scenes.');
+            return;
+          }
+          const target = this.getDocument('Scene', action.sceneId);
+          if (!target) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Scene not found.');
+            return;
+          }
+          for (const scene of this.listDocuments('Scene')) {
+            const shouldBeActive = scene.id === action.sceneId;
+            if (scene.active !== shouldBeActive) {
+              this.upsertDocument(
+                'Scene',
+                { ...scene, active: shouldBeActive, updatedAt: Date.now() },
+                { cmdId: shouldBeActive ? cmd.cmdId : undefined, originUserId: user.id },
+              );
+            }
+          }
+          this.upsertDocument(
+            'World',
+            { ...world, activeSceneId: action.sceneId, updatedAt: Date.now() },
+            { cmdId: cmd.cmdId, originUserId: user.id },
+          );
+          return;
+        }
+
+        case 'user.selectCharacter': {
+          if (action.actorId !== null) {
+            const actor = this.getDocument('Actor', action.actorId);
+            if (!actor) {
+              this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Character actor not found.');
+              return;
+            }
+            if (!gm && !canEdit(actor, aclUser)) {
+              this.rejectCmd(
+                session,
+                cmd.cmdId,
+                'FORBIDDEN',
+                'No ownership over selected character.',
+              );
+              return;
+            }
+          }
+          const updated: UserDocument = {
+            ...user,
+            characterId: action.actorId,
+            updatedAt: Date.now(),
+          };
+          session.user = updated;
+          this.upsertDocument('User', updated, { cmdId: cmd.cmdId, originUserId: user.id });
+          this.broadcastRoster();
+          return;
+        }
+
+        case 'token.move': {
+          const scene = this.getDocument('Scene', action.sceneId);
+          if (!scene) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Scene not found.');
+            return;
+          }
+          const idx = scene.tokens.findIndex((t) => t.id === action.tokenId);
+          if (idx < 0) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Token not found.');
+            return;
+          }
+          const token = scene.tokens[idx]!;
+          const makeCorrection = (): WireDeltaOp => ({
+            kind: 'embedded.patch',
+            collection: 'Scene',
+            parentId: scene.id,
+            field: 'tokens',
+            id: token.id,
+            diff: { x: token.x, y: token.y, elevation: token.elevation, rotation: token.rotation },
+          });
+
+          if (world.paused && !gm) {
+            this.rejectCmd(session, cmd.cmdId, 'PAUSED', 'Game is paused.', makeCorrection());
+            return;
+          }
+          const actor = token.actorId ? this.getDocument('Actor', token.actorId) : null;
+          if (!canControlToken(token, actor, aclUser)) {
+            this.rejectCmd(
+              session,
+              cmd.cmdId,
+              'FORBIDDEN',
+              'You do not have permission to move this token.',
+              token.hidden ? undefined : makeCorrection(),
+            );
+            return;
+          }
+
+          let nextX = action.x;
+          let nextY = action.y;
+          let nextElev = action.elevation ?? token.elevation;
+          if (this.tokenMoveValidator) {
+            const check = this.tokenMoveValidator({
+              scene,
+              token,
+              x: nextX,
+              y: nextY,
+              elevation: nextElev,
+              user: aclUser,
+            });
+            if (!check.allowed) {
+              this.rejectCmd(
+                session,
+                cmd.cmdId,
+                'COLLISION_BLOCKED',
+                check.reason ?? 'Movement blocked.',
+                makeCorrection(),
+              );
+              return;
+            }
+            nextX = check.x ?? nextX;
+            nextY = check.y ?? nextY;
+            nextElev = check.elevation ?? nextElev;
+          }
+
+          const updatedTokens = [...scene.tokens];
+          updatedTokens[idx] = {
+            ...token,
+            x: nextX,
+            y: nextY,
+            elevation: nextElev,
+            rotation: action.rotation ?? token.rotation,
+          };
+          this.upsertDocument(
+            'Scene',
+            { ...scene, tokens: updatedTokens, updatedAt: Date.now() },
+            { cmdId: cmd.cmdId, originUserId: user.id },
+          );
+          return;
+        }
+
+        case 'door.toggle': {
+          if (world.paused && !gm) {
+            this.rejectCmd(session, cmd.cmdId, 'PAUSED', 'Game is paused.');
+            return;
+          }
+          const scene = this.getDocument('Scene', action.sceneId);
+          if (!scene) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Scene not found.');
+            return;
+          }
+          const idx = scene.walls.findIndex((w) => w.id === action.wallId);
+          if (idx < 0) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Wall not found.');
+            return;
+          }
+          const wall = scene.walls[idx]!;
+          if (wall.door === 'none') {
+            this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'Wall is not a door.');
+            return;
+          }
+          if (!gm && (wall.ds === 'locked' || (wall.door === 'secret' && wall.ds !== 'open'))) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Door is locked or secret.');
+            return;
+          }
+          const nextState =
+            action.state && (gm || action.state !== 'locked')
+              ? action.state
+              : wall.ds === 'open'
+                ? 'closed'
+                : 'open';
+
+          const updatedWalls = [...scene.walls];
+          updatedWalls[idx] = { ...wall, ds: nextState };
+          this.upsertDocument(
+            'Scene',
+            { ...scene, walls: updatedWalls, updatedAt: Date.now() },
+            { cmdId: cmd.cmdId, originUserId: user.id },
+          );
+          return;
+        }
+
+        case 'target.set': {
+          const scene = this.getDocument('Scene', action.sceneId);
+          if (!scene) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Scene not found.');
+            return;
+          }
+          const token = scene.tokens.find((t) => t.id === action.tokenId);
+          if (!token || (token.hidden && !gm)) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Token not found.');
+            return;
+          }
+          const existingTargets = Array.isArray(user.flags?.['core']?.['targets'])
+            ? (user.flags['core']['targets'] as string[])
+            : [];
+          const currentTargets = new Set<string>(existingTargets);
+          if (action.targeted) currentTargets.add(action.tokenId);
+          else currentTargets.delete(action.tokenId);
+
+          const updatedUser: UserDocument = {
+            ...user,
+            flags: {
+              ...user.flags,
+              core: {
+                ...(user.flags['core'] ?? {}),
+                targets: Array.from(currentTargets),
+              },
+            },
+            updatedAt: Date.now(),
+          };
+          session.user = updatedUser;
+          this.upsertDocument('User', updatedUser, { cmdId: cmd.cmdId, originUserId: user.id });
+          return;
+        }
+
+        case 'chat.send': {
+          const rollMode = action.rollMode ?? 'public';
+          const msgDoc: ChatMessageDocument = createDocument('ChatMessage', {
+            author: user.id,
+            content: action.content,
+            flavor: action.flavor ?? '',
+            rollMode,
+            blind: rollMode === 'blindroll',
+            whisper: action.whisper ?? [],
+            speaker: {
+              scene: action.speaker?.sceneId ?? world.activeSceneId,
+              actor: action.speaker?.actorId ?? user.characterId,
+              token: action.speaker?.tokenId ?? null,
+              alias: action.speaker?.alias ?? user.name,
+            },
+          });
+          this.upsertDocument('ChatMessage', msgDoc, { cmdId: cmd.cmdId, originUserId: user.id });
+          return;
+        }
+
+        case 'chat.roll': {
+          const evaluated = this.diceEngine.roll(action.formula);
+          const rollMode = action.rollMode ?? 'public';
+          const msgDoc: ChatMessageDocument = createDocument('ChatMessage', {
+            author: user.id,
+            style: 'roll',
+            content: `${evaluated.total}`,
+            flavor: action.flavor ?? '',
+            rollMode,
+            blind: rollMode === 'blindroll',
+            whisper: action.whisper ?? [],
+            rolls: [
+              {
+                formula: evaluated.formula,
+                total: evaluated.total,
+                terms: evaluated.terms.map((t) => ({
+                  expression: t.expression,
+                  total: t.kind === 'number' ? t.value : t.total,
+                  faces: t.kind === 'die' ? t.faces : undefined,
+                  results:
+                    t.kind === 'die'
+                      ? t.results.map((r) => ({
+                          value: r.value,
+                          active: r.active,
+                          exploded: r.exploded,
+                          rerolled: r.rerolled,
+                          success: r.success,
+                          failure: r.failure,
+                        }))
+                      : undefined,
+                })),
+              },
+            ],
+            speaker: {
+              scene: action.speaker?.sceneId ?? world.activeSceneId,
+              actor: action.speaker?.actorId ?? user.characterId,
+              token: action.speaker?.tokenId ?? null,
+              alias: action.speaker?.alias ?? user.name,
+            },
+          });
+          this.upsertDocument('ChatMessage', msgDoc, { cmdId: cmd.cmdId, originUserId: user.id });
+          return;
+        }
+
+        case 'doc.create': {
+          if (!canCreateDocument(action.collection, aclUser, this.aclPolicy)) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', `Cannot create ${action.collection}.`);
+            return;
+          }
+          const created = createDocument(action.collection, action.data as Record<string, unknown>);
+          this.upsertDocument(action.collection, created, {
+            cmdId: cmd.cmdId,
+            originUserId: user.id,
+          });
+          return;
+        }
+
+        case 'doc.update': {
+          const existing = this.getDocument(action.collection, action.id);
+          if (!existing) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', `${action.collection} not found.`);
+            return;
+          }
+          const owned = existing as unknown as { ownership?: UserDocument['flags'] };
+          if (!gm && !canEdit(owned as Parameters<typeof canEdit>[0], aclUser)) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', `Cannot edit ${action.collection}.`);
+            return;
+          }
+          const merged = safeDeepMerge(
+            existing as unknown as Record<string, unknown>,
+            action.patch,
+          );
+          merged['id'] = existing.id;
+          merged['updatedAt'] = Date.now();
+          // Non-GMs may not overwrite `gmNotes` or `ownership`
+          if (!gm) {
+            if ('gmNotes' in existing)
+              merged['gmNotes'] = (existing as Record<string, unknown>)['gmNotes'];
+            if ('ownership' in existing) {
+              merged['ownership'] = (existing as Record<string, unknown>)['ownership'];
+            }
+          }
+          this.upsertDocument(
+            action.collection,
+            merged as unknown as CoreDocumentTypeMap[typeof action.collection],
+            { cmdId: cmd.cmdId, originUserId: user.id },
+          );
+          return;
+        }
+
+        case 'doc.delete': {
+          const existing = this.getDocument(action.collection, action.id);
+          if (!existing) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', `${action.collection} not found.`);
+            return;
+          }
+          if (!gm && !canDelete(existing as Parameters<typeof canDelete>[0], aclUser)) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', `Cannot delete ${action.collection}.`);
+            return;
+          }
+          this.deleteDocument(action.collection, action.id, {
+            cmdId: cmd.cmdId,
+            originUserId: user.id,
+          });
+          return;
+        }
+
+        case 'embedded.create': {
+          const parent = this.getDocument(action.collection, action.parentId);
+          if (!parent) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Parent document not found.');
+            return;
+          }
+          const embeddedType = EMBEDDED_TYPE_BY_FIELD[action.collection]?.[action.field];
+          if (!embeddedType) {
+            this.rejectCmd(
+              session,
+              cmd.cmdId,
+              'VALIDATION_FAILED',
+              `Unsupported embedded field ${action.field}.`,
+            );
+            return;
+          }
+          const allowed =
+            gm ||
+            ((embeddedType === 'Drawing' ||
+              embeddedType === 'MeasuredTemplate' ||
+              embeddedType === 'Token') &&
+              canCreateDocument(embeddedType, aclUser, this.aclPolicy));
+          if (!allowed) {
+            this.rejectCmd(
+              session,
+              cmd.cmdId,
+              'FORBIDDEN',
+              `Cannot create embedded ${embeddedType}.`,
+            );
+            return;
+          }
+          const parentRec = cloneDefault(parent) as unknown as Record<string, unknown>;
+          const list = Array.isArray(parentRec[action.field])
+            ? [...(parentRec[action.field] as Array<Record<string, unknown>>)]
+            : [];
+          const newItem = {
+            ...cloneDefault(action.data),
+            id: typeof action.data['id'] === 'string' ? action.data['id'] : generateId(),
+            author: user.id,
+          };
+          list.push(newItem);
+          parentRec[action.field] = list;
+          parentRec['updatedAt'] = Date.now();
+          this.upsertDocument(
+            action.collection,
+            parentRec as unknown as CoreDocumentTypeMap[typeof action.collection],
+            { cmdId: cmd.cmdId, originUserId: user.id },
+          );
+          return;
+        }
+
+        case 'embedded.update': {
+          const parent = this.getDocument(action.collection, action.parentId);
+          if (!parent) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Parent document not found.');
+            return;
+          }
+          const parentRec = cloneDefault(parent) as unknown as Record<string, unknown>;
+          const list = Array.isArray(parentRec[action.field])
+            ? [...(parentRec[action.field] as Array<Record<string, unknown>>)]
+            : [];
+          const idx = list.findIndex((item) => item['id'] === action.id);
+          if (idx < 0) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Embedded document not found.');
+            return;
+          }
+          const existingItem = list[idx]!;
+          const isAuthor = existingItem['author'] === user.id;
+          if (!gm && !isAuthor) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Cannot edit embedded document.');
+            return;
+          }
+          const updatedItem = safeDeepMerge(existingItem, action.patch);
+          updatedItem['id'] = action.id;
+          list[idx] = updatedItem;
+          parentRec[action.field] = list;
+          parentRec['updatedAt'] = Date.now();
+          this.upsertDocument(
+            action.collection,
+            parentRec as unknown as CoreDocumentTypeMap[typeof action.collection],
+            { cmdId: cmd.cmdId, originUserId: user.id },
+          );
+          return;
+        }
+
+        case 'embedded.delete': {
+          const parent = this.getDocument(action.collection, action.parentId);
+          if (!parent) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Parent document not found.');
+            return;
+          }
+          const parentRec = cloneDefault(parent) as unknown as Record<string, unknown>;
+          const list = Array.isArray(parentRec[action.field])
+            ? [...(parentRec[action.field] as Array<Record<string, unknown>>)]
+            : [];
+          const idx = list.findIndex((item) => item['id'] === action.id);
+          if (idx < 0) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Embedded document not found.');
+            return;
+          }
+          const existingItem = list[idx]!;
+          if (!gm && existingItem['author'] !== user.id) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Cannot delete embedded document.');
+            return;
+          }
+          list.splice(idx, 1);
+          parentRec[action.field] = list;
+          parentRec['updatedAt'] = Date.now();
+          this.upsertDocument(
+            action.collection,
+            parentRec as unknown as CoreDocumentTypeMap[typeof action.collection],
+            { cmdId: cmd.cmdId, originUserId: user.id },
+          );
+          return;
+        }
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Command execution failed';
+      this.rejectCmd(session, cmd.cmdId, 'INTERNAL_ERROR', message);
+    }
+  }
+
+  private handleEphemeralMessage(session: ConnectedPeerSession, msg: EphemeralWireMessage): void {
+    if (!session.authenticated || !session.user) return;
+    const aclUser: AclUser = { id: session.user.id, role: session.user.role };
+    const gm = isGamemaster(aclUser);
+
+    // Stamp authoritative userId so peers cannot spoof another user
+    let sanitized: EphemeralWireMessage = { ...msg, userId: session.user.id };
+
+    if (sanitized.type === 'ping.map' && sanitized.style === 'pull' && !gm) {
+      sanitized = { ...sanitized, style: 'pulse' };
+    }
+
+    if (sanitized.type === 'token.drag') {
+      const scene = this.getDocument('Scene', sanitized.sceneId);
+      const token = scene?.tokens.find((t) => t.id === sanitized.tokenId);
+      if (!token) return;
+      const actor = token.actorId ? this.getDocument('Actor', token.actorId) : null;
+      if (!canControlToken(token, actor, aclUser)) return;
+    }
+
+    for (const cb of this.ephemeralHooks) {
+      cb(session.peerId, sanitized);
+    }
+
+    const encoded = encodeEphemeralMessage(sanitized);
+    for (const other of this.peers.values()) {
+      if (!other.authenticated || !other.user || other.peerId === session.peerId) continue;
+      // Never leak hidden token drag previews to non-GM players
+      if (sanitized.type === 'token.drag') {
+        const scene = this.getDocument('Scene', sanitized.sceneId);
+        const token = scene?.tokens.find((t) => t.id === sanitized.tokenId);
+        if (token?.hidden && !isGamemaster({ id: other.user.id, role: other.user.role })) {
+          continue;
+        }
+      }
+      other.link.send('ephemeral', encoded);
+    }
+  }
+}

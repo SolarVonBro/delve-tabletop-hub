@@ -8,6 +8,10 @@
       "@/*": ["./src/*"]
     }
   },
-  "references": [{ "path": "../../packages/shared" }, { "path": "../../packages/engine" }],
+  "references": [
+    { "path": "../../packages/shared" },
+    { "path": "../../packages/engine" },
+    { "path": "../../packages/networking" }
+  ],
   "include": ["src/**/*.ts", "src/**/*.d.ts", "src/**/*.vue", "vite.config.ts"]
 }

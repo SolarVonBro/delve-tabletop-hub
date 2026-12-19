@@ -42,5 +42,5 @@ delve-tabletop-hub/
 
 ## Статус
 
-**Текущая версия:** `0.5.0` — **Фазы 1–4 выполнены** (`@delve/shared` ядро документов, ACL, DiceEngine, i18n, History, StorageAdapter + `@delve/engine` 2D Canvas-движок на PixiJS v8 с on-demand рендером 0% GPU в простое, 8K тайловой пирамидой, 6 сетками, токенами, стенами/дверями + Web Worker BVH `< 2 мс`, динамическим светом/тьмой, туманом войны, многоуровневостью Levels, Регионами с 10 поведениями, шаблонами PF2e, умной линейкой 5-10-5 + A*, рисунками, пинами и пингами).  
-Следующий шаг: **Фаза 5 — Zero-Config Сеть (WebRTC P2P + Signaling Worker + авто-TURN + LAN + Chunked Asset Sync + Delta-Sync)** (см. [docs/MASTER_PLAN.md](./docs/MASTER_PLAN.md)).
+**Текущая версия:** `0.6.0` — **Фазы 1–5 выполнены** (`@delve/shared` ядро документов, ACL, DiceEngine, i18n, History, StorageAdapter + `@delve/engine` 2D Canvas-движок на PixiJS v8 с on-demand рендером 0% GPU в простое, 8K тайловой пирамидой, 6 сетками, токенами, стенами/дверями + Web Worker BVH `< 2 мс`, светом/тьмой, туманом, Levels, Регионами, шаблонами PF2e, линейкой 5-10-5 + A*, рисунками/пинами/пингами + `@delve/signaling` Cloudflare Worker + `@delve/networking` Zero-Config WebRTC P2P / Auto-TURN / LAN WS / Relay Fallback, Host-Authoritative Delta-Sync, SHA-256 64 КБ чанковая передача ассетов и Лобби).  
+Следующий шаг: **Фаза 6 — Полное ядро VTT-инструментов (Бой/Инициатива, Чат, Журналы, Таблицы, Колоды, Макросы, Компендиумы + Ctrl+K, Аудио + Комнаты Delve)** (см. [docs/MASTER_PLAN.md](./docs/MASTER_PLAN.md)).

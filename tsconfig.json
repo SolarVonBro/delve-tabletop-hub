@@ -6,6 +6,7 @@
     { "path": "./packages/networking" },
     { "path": "./packages/sdk" },
     { "path": "./packages/delve-sync" },
-    { "path": "./packages/system-pf2e" }
+    { "path": "./packages/system-pf2e" },
+    { "path": "./apps/signaling" }
   ]
 }

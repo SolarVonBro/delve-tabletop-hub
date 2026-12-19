@@ -1,0 +1,581 @@
+import {
+  cloneDefault,
+  generateId,
+  type CoreDocumentType,
+  type CoreDocumentTypeMap,
+  type SceneDocument,
+  type UserRole,
+} from '@delve/shared';
+import {
+  PROTOCOL_VERSION,
+  decodeEphemeralMessage,
+  decodeStateMessage,
+  encodeEphemeralMessage,
+  encodeStateMessage,
+  type AuthMethod,
+  type ClientCommand,
+  type ClientCommandAction,
+  type EphemeralWireMessage,
+  type LobbyCharacterChoice,
+  type LobbyPlayerInfo,
+  type StateWireMessage,
+  type WireDeltaOp,
+} from '../protocol/index.js';
+import type { ConnectionState, PeerLink } from '../transport/index.js';
+import { applyWireDeltaOp } from './deltaLog.js';
+import { hashSessionPassword } from './hostEngine.js';
+
+export interface ClientAuthConfig {
+  displayName: string;
+  authMethod: AuthMethod;
+  delveUid?: string;
+  email?: string;
+  password?: string;
+  preferredRole?: UserRole;
+}
+
+export interface ClientStateEngineOptions {
+  auth: ClientAuthConfig;
+  /** Throttle interval in ms for 30 Hz ephemeral updates (default 33 ms). */
+  ephemeralThrottleMs?: number;
+  /** Ping keepalive / RTT interval in ms (default 5000 ms; 0 disables auto-ping timer). */
+  pingIntervalMs?: number;
+}
+
+interface PendingOptimisticMove {
+  cmdId: string;
+  sceneId: string;
+  tokenId: string;
+  prevX: number;
+  prevY: number;
+  prevElevation: number;
+  prevRotation: number;
+  targetX: number;
+  targetY: number;
+  targetElevation: number;
+}
+
+export interface ReconcileEvent {
+  cmdId: string;
+  reason: string;
+  code: string;
+  sceneId?: string;
+  tokenId?: string;
+}
+
+/**
+ * Client-Side VTT State Engine with:
+ * - Filtered authoritative world mirror + monotonic `lastSeq` tracking.
+ * - Optimistic local token movement prediction + smooth reconciliation on reject/divergence.
+ * - 30 Hz throttled ephemeral channel sender (`cursor`, `token.drag`, `ruler.preview`, `ping.map`).
+ * - Seamless mid-session reconnection (`sync.resume(lastSeq)`) with zero page reloads.
+ */
+export class ClientStateEngine {
+  private readonly auth: ClientAuthConfig;
+  private readonly ephemeralThrottleMs: number;
+  private readonly pingIntervalMs: number;
+
+  private link: PeerLink | null = null;
+  private unsubFrame: (() => void) | null = null;
+  private unsubState: (() => void) | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+
+  private userId: string | null = null;
+  private role: UserRole | null = null;
+  private worldId: string | null = null;
+  private worldTitle = '';
+  private lastSeq = 0;
+  private rttMs = 0;
+  private hasInitialSnapshot = false;
+  private resumedLastReconnect = false;
+
+  private players: LobbyPlayerInfo[] = [];
+  private availableCharacters: LobbyCharacterChoice[] = [];
+
+  private readonly collections = new Map<CoreDocumentType, Map<string, Record<string, unknown>>>();
+  private readonly pendingOptimistic = new Map<string, PendingOptimisticMove>();
+  private readonly pendingCmdResolvers = new Map<
+    string,
+    { resolve: () => void; reject: (err: Error) => void }
+  >();
+  private readonly lastEphemeralSentAt = new Map<string, number>();
+
+  private welcomeResolver: {
+    resolve: (msg: Extract<StateWireMessage, { type: 'auth.welcome' }>) => void;
+    reject: (err: Error) => void;
+  } | null = null;
+
+  private readonly deltaHooks = new Set<(ops: WireDeltaOp[], seq: number) => void>();
+  private readonly snapshotHooks = new Set<(seq: number) => void>();
+  private readonly ephemeralHooks = new Set<(msg: EphemeralWireMessage) => void>();
+  private readonly stateMsgHooks = new Set<(msg: StateWireMessage) => void>();
+  private readonly rosterHooks = new Set<(players: LobbyPlayerInfo[]) => void>();
+  private readonly reconcileHooks = new Set<(ev: ReconcileEvent) => void>();
+  private readonly connectionHooks = new Set<(state: ConnectionState) => void>();
+
+  constructor(options: ClientStateEngineOptions) {
+    this.auth = options.auth;
+    this.ephemeralThrottleMs = options.ephemeralThrottleMs ?? 33;
+    this.pingIntervalMs = options.pingIntervalMs ?? 0;
+  }
+
+  getUserId(): string | null {
+    return this.userId;
+  }
+
+  getRole(): UserRole | null {
+    return this.role;
+  }
+
+  getWorldId(): string | null {
+    return this.worldId;
+  }
+
+  getWorldTitle(): string {
+    return this.worldTitle;
+  }
+
+  getLastSeq(): number {
+    return this.lastSeq;
+  }
+
+  getRttMs(): number {
+    return this.rttMs || this.link?.getMetrics().rttMs || 0;
+  }
+
+  didResumeLastReconnect(): boolean {
+    return this.resumedLastReconnect;
+  }
+
+  getLobbyPlayers(): LobbyPlayerInfo[] {
+    return [...this.players];
+  }
+
+  getAvailableCharacters(): LobbyCharacterChoice[] {
+    return [...this.availableCharacters];
+  }
+
+  getDocument<K extends CoreDocumentType>(
+    collection: K,
+    id: string,
+  ): CoreDocumentTypeMap[K] | null {
+    const raw = this.collections.get(collection)?.get(id);
+    return raw ? (cloneDefault(raw) as CoreDocumentTypeMap[K]) : null;
+  }
+
+  listDocuments<K extends CoreDocumentType>(collection: K): CoreDocumentTypeMap[K][] {
+    const colMap = this.collections.get(collection);
+    if (!colMap) return [];
+    const out: CoreDocumentTypeMap[K][] = [];
+    for (const doc of colMap.values()) {
+      out.push(cloneDefault(doc) as CoreDocumentTypeMap[K]);
+    }
+    return out;
+  }
+
+  /**
+   * Attaches a `PeerLink` (initial connect or replacement link after reconnect)
+   * and performs authentication + automatic delta catch-up (`sync.resume(lastSeq)`).
+   */
+  async connect(link: PeerLink): Promise<Extract<StateWireMessage, { type: 'auth.welcome' }>> {
+    this.detachCurrentLink();
+    this.link = link;
+
+    this.unsubFrame = link.onFrame((channel, bytes) => {
+      if (channel === 'state') {
+        try {
+          this.handleStateMessage(decodeStateMessage(bytes));
+        } catch {
+          // Ignore corrupted state frame
+        }
+      } else {
+        try {
+          const msg = decodeEphemeralMessage(bytes);
+          for (const cb of this.ephemeralHooks) cb(msg);
+        } catch {
+          // Ignore corrupted ephemeral frame
+        }
+      }
+    });
+
+    this.unsubState = link.onStateChange((state) => {
+      for (const cb of this.connectionHooks) cb(state);
+      if (state === 'connected' && this.hasInitialSnapshot) {
+        // Same link came back online after a transient drop -> resume seamlessly!
+        void this.sendJoinHandshake();
+      }
+    });
+
+    if (this.pingIntervalMs > 0) {
+      this.pingTimer = setInterval(() => this.sendPing(), this.pingIntervalMs);
+    }
+
+    const welcomePromise = new Promise<Extract<StateWireMessage, { type: 'auth.welcome' }>>(
+      (resolve, reject) => {
+        this.welcomeResolver = { resolve, reject };
+      },
+    );
+
+    await this.sendJoinHandshake();
+    return welcomePromise;
+  }
+
+  sendRawStateMessage(msg: StateWireMessage): boolean {
+    if (!this.link || this.link.getState() !== 'connected') return false;
+    return this.link.send('state', encodeStateMessage(msg));
+  }
+
+  sendPing(): boolean {
+    return this.sendRawStateMessage({ type: 'ping', t: Date.now() });
+  }
+
+  /**
+   * Sends a validated command to the host and resolves once acknowledged (or rejects on ACL/error).
+   */
+  sendCommand(action: ClientCommandAction): Promise<void> {
+    if (!this.link || this.link.getState() !== 'connected') {
+      return Promise.reject(new Error('Not connected to host'));
+    }
+
+    const cmdId = generateId();
+    const command: ClientCommand = {
+      cmdId,
+      clientTime: Date.now(),
+      action,
+    };
+
+    const promise = new Promise<void>((resolve, reject) => {
+      this.pendingCmdResolvers.set(cmdId, { resolve, reject });
+    });
+
+    const sent = this.link.send('state', encodeStateMessage({ type: 'cmd', command }));
+    if (!sent) {
+      this.pendingCmdResolvers.delete(cmdId);
+      return Promise.reject(new Error('Failed to transmit command over state channel'));
+    }
+    return promise;
+  }
+
+  /**
+   * Moves a token optimistically on the local client for instant (< 1 ms) responsiveness,
+   * while sending the authoritative `token.move` command to the host.
+   * Automatically reconciles smoothly if the host rejects or adjusts the position.
+   */
+  moveTokenOptimistic(
+    sceneId: string,
+    tokenId: string,
+    x: number,
+    y: number,
+    elevation?: number,
+    rotation?: number,
+  ): Promise<void> {
+    const scene = this.getDocument('Scene', sceneId);
+    const token = scene?.tokens.find((t) => t.id === tokenId);
+    const cmdId = generateId();
+
+    if (scene && token) {
+      this.pendingOptimistic.set(cmdId, {
+        cmdId,
+        sceneId,
+        tokenId,
+        prevX: token.x,
+        prevY: token.y,
+        prevElevation: token.elevation,
+        prevRotation: token.rotation,
+        targetX: x,
+        targetY: y,
+        targetElevation: elevation ?? token.elevation,
+      });
+
+      const localOp: WireDeltaOp = {
+        kind: 'embedded.patch',
+        collection: 'Scene',
+        parentId: sceneId,
+        field: 'tokens',
+        id: tokenId,
+        diff: {
+          x,
+          y,
+          ...(elevation !== undefined ? { elevation } : {}),
+          ...(rotation !== undefined ? { rotation } : {}),
+        },
+      };
+      applyWireDeltaOp(this.collections, localOp);
+      for (const cb of this.deltaHooks) cb([localOp], this.lastSeq);
+    }
+
+    if (!this.link || this.link.getState() !== 'connected') {
+      return Promise.reject(new Error('Not connected to host'));
+    }
+
+    const promise = new Promise<void>((resolve, reject) => {
+      this.pendingCmdResolvers.set(cmdId, { resolve, reject });
+    });
+
+    this.link.send(
+      'state',
+      encodeStateMessage({
+        type: 'cmd',
+        command: {
+          cmdId,
+          clientTime: Date.now(),
+          action: {
+            type: 'token.move',
+            sceneId,
+            tokenId,
+            x,
+            y,
+            elevation,
+            rotation,
+          },
+        },
+      }),
+    );
+
+    return promise;
+  }
+
+  selectCharacter(actorId: string | null): Promise<void> {
+    return this.sendCommand({ type: 'user.selectCharacter', actorId });
+  }
+
+  /**
+   * Sends high-frequency ephemeral messages (`cursor`, `token.drag`, `ruler.preview`, `ping.map`)
+   * over the unreliable `ephemeral` channel with automatic 30 Hz throttling for continuous streams.
+   */
+  sendEphemeral(msg: EphemeralWireMessage, force = false): boolean {
+    if (!this.link || this.link.getState() !== 'connected') return false;
+
+    const isContinuous =
+      msg.type === 'cursor' || msg.type === 'token.drag' || msg.type === 'ruler.preview';
+    if (isContinuous && !force && this.ephemeralThrottleMs > 0) {
+      const now = Date.now();
+      const key = msg.type === 'token.drag' ? `drag:${msg.tokenId}` : msg.type;
+      const last = this.lastEphemeralSentAt.get(key) ?? 0;
+      if (now - last < this.ephemeralThrottleMs) {
+        return false;
+      }
+      this.lastEphemeralSentAt.set(key, now);
+    }
+
+    return this.link.send('ephemeral', encodeEphemeralMessage(msg));
+  }
+
+  onDelta(handler: (ops: WireDeltaOp[], seq: number) => void): () => void {
+    this.deltaHooks.add(handler);
+    return () => this.deltaHooks.delete(handler);
+  }
+
+  onSnapshot(handler: (seq: number) => void): () => void {
+    this.snapshotHooks.add(handler);
+    return () => this.snapshotHooks.delete(handler);
+  }
+
+  onEphemeral(handler: (msg: EphemeralWireMessage) => void): () => void {
+    this.ephemeralHooks.add(handler);
+    return () => this.ephemeralHooks.delete(handler);
+  }
+
+  onStateMessage(handler: (msg: StateWireMessage) => void): () => void {
+    this.stateMsgHooks.add(handler);
+    return () => this.stateMsgHooks.delete(handler);
+  }
+
+  onRosterChange(handler: (players: LobbyPlayerInfo[]) => void): () => void {
+    this.rosterHooks.add(handler);
+    return () => this.rosterHooks.delete(handler);
+  }
+
+  onReconcile(handler: (ev: ReconcileEvent) => void): () => void {
+    this.reconcileHooks.add(handler);
+    return () => this.reconcileHooks.delete(handler);
+  }
+
+  onConnectionChange(handler: (state: ConnectionState) => void): () => void {
+    this.connectionHooks.add(handler);
+    return () => this.connectionHooks.delete(handler);
+  }
+
+  getActiveScene(): SceneDocument | null {
+    const scenes = this.listDocuments('Scene');
+    return scenes.find((s) => s.active) ?? scenes[0] ?? null;
+  }
+
+  dispose(): void {
+    this.detachCurrentLink();
+    for (const pending of this.pendingCmdResolvers.values()) {
+      pending.reject(new Error('ClientStateEngine disposed'));
+    }
+    this.pendingCmdResolvers.clear();
+    this.pendingOptimistic.clear();
+  }
+
+  private detachCurrentLink(): void {
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    this.unsubFrame?.();
+    this.unsubState?.();
+    this.unsubFrame = null;
+    this.unsubState = null;
+  }
+
+  private async sendJoinHandshake(): Promise<void> {
+    if (!this.link) return;
+    const passwordHash = this.auth.password
+      ? await hashSessionPassword(this.auth.password)
+      : undefined;
+
+    this.link.send(
+      'state',
+      encodeStateMessage({
+        type: 'auth.join',
+        protocolVersion: PROTOCOL_VERSION,
+        displayName: this.auth.displayName,
+        authMethod: this.auth.authMethod,
+        delveUid: this.auth.delveUid,
+        email: this.auth.email,
+        passwordHash,
+        resumeUserId: this.userId ?? undefined,
+        lastSeq: this.hasInitialSnapshot ? this.lastSeq : undefined,
+        preferredRole: this.auth.preferredRole,
+      }),
+    );
+  }
+
+  private handleStateMessage(msg: StateWireMessage): void {
+    switch (msg.type) {
+      case 'pong':
+        this.rttMs = Math.max(0, Math.round(Date.now() - msg.t));
+        return;
+
+      case 'auth.welcome':
+        this.userId = msg.userId;
+        this.role = msg.role;
+        this.worldId = msg.worldId;
+        this.worldTitle = msg.worldTitle;
+        this.resumedLastReconnect = msg.resumed;
+        this.players = msg.players;
+        this.availableCharacters = msg.availableCharacters;
+        if (this.welcomeResolver) {
+          const r = this.welcomeResolver;
+          this.welcomeResolver = null;
+          r.resolve(msg);
+        }
+        for (const cb of this.rosterHooks) cb(this.players);
+        return;
+
+      case 'auth.error':
+        if (this.welcomeResolver) {
+          const r = this.welcomeResolver;
+          this.welcomeResolver = null;
+          r.reject(new Error(`${msg.code}: ${msg.message}`));
+        }
+        return;
+
+      case 'lobby.players':
+        this.players = msg.players;
+        if (msg.availableCharacters) {
+          this.availableCharacters = msg.availableCharacters;
+        }
+        for (const cb of this.rosterHooks) cb(this.players);
+        return;
+
+      case 'snapshot':
+        this.collections.clear();
+        for (const [col, docs] of Object.entries(msg.collections)) {
+          const map = new Map<string, Record<string, unknown>>();
+          for (const doc of docs ?? []) {
+            if (typeof doc['id'] === 'string') {
+              map.set(doc['id'], cloneDefault(doc));
+            }
+          }
+          this.collections.set(col as CoreDocumentType, map);
+        }
+        this.lastSeq = msg.seq;
+        this.hasInitialSnapshot = true;
+        this.pendingOptimistic.clear();
+        for (const cb of this.snapshotHooks) cb(msg.seq);
+        return;
+
+      case 'delta.batch': {
+        for (const op of msg.ops) {
+          applyWireDeltaOp(this.collections, op);
+        }
+        this.lastSeq = Math.max(this.lastSeq, msg.toSeq);
+
+        if (msg.ackCmdIds) {
+          for (const cmdId of msg.ackCmdIds) {
+            this.pendingOptimistic.delete(cmdId);
+            const resolver = this.pendingCmdResolvers.get(cmdId);
+            if (resolver) {
+              this.pendingCmdResolvers.delete(cmdId);
+              resolver.resolve();
+            }
+          }
+        }
+        for (const cb of this.deltaHooks) cb(msg.ops, this.lastSeq);
+        return;
+      }
+
+      case 'cmd.ack': {
+        this.pendingOptimistic.delete(msg.cmdId);
+        const resolver = this.pendingCmdResolvers.get(msg.cmdId);
+        if (resolver) {
+          this.pendingCmdResolvers.delete(msg.cmdId);
+          resolver.resolve();
+        }
+        return;
+      }
+
+      case 'cmd.reject': {
+        const opt = this.pendingOptimistic.get(msg.cmdId);
+        this.pendingOptimistic.delete(msg.cmdId);
+
+        if (msg.correction) {
+          applyWireDeltaOp(this.collections, msg.correction);
+          for (const cb of this.deltaHooks) cb([msg.correction], this.lastSeq);
+        } else if (opt) {
+          const rollbackOp: WireDeltaOp = {
+            kind: 'embedded.patch',
+            collection: 'Scene',
+            parentId: opt.sceneId,
+            field: 'tokens',
+            id: opt.tokenId,
+            diff: {
+              x: opt.prevX,
+              y: opt.prevY,
+              elevation: opt.prevElevation,
+              rotation: opt.prevRotation,
+            },
+          };
+          applyWireDeltaOp(this.collections, rollbackOp);
+          for (const cb of this.deltaHooks) cb([rollbackOp], this.lastSeq);
+        }
+
+        for (const cb of this.reconcileHooks) {
+          cb({
+            cmdId: msg.cmdId,
+            code: msg.code,
+            reason: msg.message,
+            sceneId: opt?.sceneId,
+            tokenId: opt?.tokenId,
+          });
+        }
+
+        const resolver = this.pendingCmdResolvers.get(msg.cmdId);
+        if (resolver) {
+          this.pendingCmdResolvers.delete(msg.cmdId);
+          resolver.reject(new Error(`${msg.code}: ${msg.message}`));
+        }
+        return;
+      }
+
+      default:
+        // Forward asset messages and extensions
+        for (const cb of this.stateMsgHooks) cb(msg);
+        return;
+    }
+  }
+}

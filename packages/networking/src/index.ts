@@ -1,5 +1,11 @@
 /**
- * @delve/networking — Zero-Config P2P WebRTC DataChannel, LAN WebSocket, Delta-Sync, Chunked Asset Transfer.
- * Implementation starts in Phase 5.
+ * @delve/networking — Zero-Config P2P WebRTC DataChannel, LAN WebSocket, Relay Fallback,
+ * Host-Authoritative Delta-Sync, and SHA-256 Chunked Asset Transfer.
  */
-export const NETWORKING_PACKAGE_VERSION = '0.5.0';
+export const NETWORKING_PACKAGE_VERSION = '0.6.0';
+
+export * from './protocol/index.js';
+export * from './transport/index.js';
+export * from './sync/index.js';
+export * from './assets/index.js';
+export * from './session/index.js';

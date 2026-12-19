@@ -13,6 +13,7 @@ export default defineConfig({
       '@delve/sdk': resolveFromRoot('./packages/sdk/src/index.ts'),
       '@delve/delve-sync': resolveFromRoot('./packages/delve-sync/src/index.ts'),
       '@delve/system-pf2e': resolveFromRoot('./packages/system-pf2e/src/index.ts'),
+      '@delve/signaling': resolveFromRoot('./apps/signaling/src/index.ts'),
     },
   },
   test: {
