@@ -41,6 +41,10 @@ export interface RenderDiagnostics {
   tokenCount: number;
   selectedTokenCount: number;
   targetedTokenCount: number;
+  wallCount: number;
+  lightCount: number;
+  visibilityComputeMs: number;
+  fogExploredPct: number;
 }
 
 export type DiagnosticsSource = Partial<
@@ -57,6 +61,10 @@ export type DiagnosticsSource = Partial<
     | 'tokenCount'
     | 'selectedTokenCount'
     | 'targetedTokenCount'
+    | 'wallCount'
+    | 'lightCount'
+    | 'visibilityComputeMs'
+    | 'fogExploredPct'
   >
 >;
 
@@ -186,6 +194,10 @@ export class OnDemandRenderScheduler {
       tokenCount: ext.tokenCount ?? 0,
       selectedTokenCount: ext.selectedTokenCount ?? 0,
       targetedTokenCount: ext.targetedTokenCount ?? 0,
+      wallCount: ext.wallCount ?? 0,
+      lightCount: ext.lightCount ?? 0,
+      visibilityComputeMs: ext.visibilityComputeMs ?? 0,
+      fogExploredPct: ext.fogExploredPct ?? 0,
     };
   }
 

@@ -42,5 +42,5 @@ delve-tabletop-hub/
 
 ## Статус
 
-**Текущая версия:** `0.3.0` — **Фазы 1 и 2 выполнены** (`@delve/shared` ядро документов, ACL, DiceEngine, i18n, History, StorageAdapter + `@delve/engine` 2D Canvas-движок на PixiJS v8 WebGPU/WebGL2 с on-demand рендером 0% GPU в простое, тайловой пирамидой 512px WebP и LRU VRAM кэшем, всеми 6 сетками + калибратором по 2 точкам, 15 RenderGroup-слоями и системой токенов + интерактивный `@delve/client`).  
-Следующий шаг: **Фаза 3 — Стены, анимированные двери, зрение, динамический свет, настоящая тьма и туман войны (Web Worker / BVH)** (см. [docs/MASTER_PLAN.md](./docs/MASTER_PLAN.md)).
+**Текущая версия:** `0.4.0` — **Фазы 1–3 выполнены** (`@delve/shared` ядро документов, ACL, DiceEngine, i18n, History, StorageAdapter + `@delve/engine` 2D Canvas-движок на PixiJS v8 с on-demand рендером 0% GPU в простое, тайловой пирамидой 8K LOD, всеми 6 сетками, токенами, редактором стен/дверей с BVH, Web Worker видимостью/зрением `< 2 мс`, динамическим светом, Настоящей Тьмой и персистентным Туманом войны).  
+Следующий шаг: **Фаза 4 — Многоуровневые карты (Levels), Регионы (Regions), тайлы/крыши, шаблоны PF2e, рисунки, заметки, пинги и умная линейка** (см. [docs/MASTER_PLAN.md](./docs/MASTER_PLAN.md)).

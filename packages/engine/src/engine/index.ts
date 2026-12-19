@@ -1,4 +1,8 @@
-export { VttCanvasEngine, type VttCanvasEngineOptions } from './vttCanvasEngine.js';
+export {
+  VttCanvasEngine,
+  type CanvasToolMode,
+  type VttCanvasEngineOptions,
+} from './vttCanvasEngine.js';
 
 export {
   DEFAULT_BENCHMARK_PROFILE,

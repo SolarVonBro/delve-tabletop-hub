@@ -1,10 +1,13 @@
 import {
   createDocument,
+  type AmbientLightDocument,
   type PerformanceProfile,
   type SceneDocument,
   type TokenDocument,
+  type WallDocument,
 } from '@delve/shared';
 import type { TokenResourceValue } from '../tokens/index.js';
+import { createWallFromPreset } from '../walls/index.js';
 
 export interface DemoSceneBundle {
   scene: SceneDocument;
@@ -88,6 +91,29 @@ export function createBenchmark8kScene(tokenCount = 50): DemoSceneBundle {
         ringColor: isHero ? '#c9b07a' : '#d96b6b',
         backgroundColor: '#1c1c1e',
       },
+      sight: {
+        enabled: isHero,
+        range: isHero ? 60 : 30,
+        visionMode: i === 1 ? 'darkvision' : 'basic',
+      },
+      detectionModes:
+        i === 0
+          ? [{ id: 'lowLightVision', enabled: true, range: 60 }]
+          : i === 1
+            ? [{ id: 'darkvision', enabled: true, range: 60 }]
+            : i === 2
+              ? [{ id: 'greaterDarkvision', enabled: true, range: 60 }]
+              : [],
+      light:
+        i === 0
+          ? {
+              bright: 20,
+              dim: 40,
+              color: '#ff9d47',
+              alpha: 0.55,
+              animation: { type: 'torch', speed: 5, intensity: 4, reverse: false },
+            }
+          : undefined,
       statusEffects,
     });
 
@@ -109,6 +135,77 @@ export function createBenchmark8kScene(tokenCount = 50): DemoSceneBundle {
     ]);
   }
 
+  // Architectural dungeon walls, animated doors, secret door, window, and terrain cliff
+  const walls: WallDocument[] = [
+    // Chamber 1 perimeter (600,600 -> 2400,2000) with east doorway
+    createWallFromPreset('normal', [600, 600, 2400, 600]),
+    createWallFromPreset('normal', [600, 600, 600, 2000]),
+    createWallFromPreset('normal', [600, 2000, 1400, 2000]),
+    createWallFromPreset('window', [1400, 2000, 1700, 2000]),
+    createWallFromPreset('normal', [1700, 2000, 2400, 2000]),
+    createWallFromPreset('normal', [2400, 600, 2400, 1500]),
+    createWallFromPreset('door', [2400, 1500, 2400, 1900]),
+    createWallFromPreset('normal', [2400, 1900, 2400, 2000]),
+
+    // Central Grand Hall (2800,1200 -> 5400,3200) with secret north door & locked east door
+    createWallFromPreset('normal', [2800, 1200, 4000, 1200]),
+    createWallFromPreset('secretDoor', [4000, 1200, 4300, 1200]),
+    createWallFromPreset('normal', [4300, 1200, 5400, 1200]),
+    createWallFromPreset('normal', [2800, 1200, 2800, 1500]),
+    createWallFromPreset('door', [2800, 1500, 2800, 1900], { ds: 'open' }),
+    createWallFromPreset('normal', [2800, 1900, 2800, 3200]),
+    createWallFromPreset('normal', [5400, 1200, 5400, 1700]),
+    createWallFromPreset('lockedDoor', [5400, 1700, 5400, 2100]),
+    createWallFromPreset('normal', [5400, 2100, 5400, 3200]),
+    createWallFromPreset('normal', [2800, 3200, 3600, 3200]),
+    createWallFromPreset('normal', [4100, 3200, 5400, 3200]),
+
+    // Terrain pillar ridge inside Grand Hall (allows seeing past 1st, blocks 2nd)
+    createWallFromPreset('terrain', [3500, 1900, 3900, 1900]),
+    createWallFromPreset('terrain', [3900, 1900, 3900, 2300]),
+    createWallFromPreset('terrain', [3900, 2300, 3500, 2300]),
+    createWallFromPreset('terrain', [3500, 2300, 3500, 1900]),
+  ];
+
+  // Dynamic lights + True Darkness source
+  const lights: AmbientLightDocument[] = [
+    createDocument('AmbientLight', {
+      x: 1100,
+      y: 1100,
+      config: {
+        bright: 25,
+        dim: 50,
+        color: '#ffb05c',
+        alpha: 0.55,
+        animation: { type: 'torch', speed: 5, intensity: 4, reverse: false },
+      },
+    }),
+    createDocument('AmbientLight', {
+      x: 3300,
+      y: 1700,
+      config: {
+        bright: 30,
+        dim: 60,
+        color: '#ffe0a3',
+        alpha: 0.5,
+        animation: { type: 'pulse', speed: 3, intensity: 3, reverse: false },
+      },
+    }),
+    createDocument('AmbientLight', {
+      x: 4700,
+      y: 2300,
+      config: {
+        negative: true,
+        darknessRank: 2,
+        bright: 25,
+        dim: 25,
+        color: '#06040d',
+        alpha: 0.95,
+        animation: { type: 'roiling', speed: 4, intensity: 4, reverse: false },
+      },
+    }),
+  ];
+
   const scene = createDocument('Scene', {
     id: 'bench-scene-8k',
     name: 'Цитадель Дезремона (8192×8192)',
@@ -116,6 +213,10 @@ export function createBenchmark8kScene(tokenCount = 50): DemoSceneBundle {
     width: 8192,
     height: 8192,
     padding: 0.25,
+    darkness: 0.45,
+    tokenVision: true,
+    fogExploration: true,
+    sharedFog: true,
     grid: {
       type: 'square',
       size: gridSize,
@@ -136,6 +237,8 @@ export function createBenchmark8kScene(tokenCount = 50): DemoSceneBundle {
       format: 'webp',
       baseHash: 'procedural-8k-citadel',
     },
+    walls,
+    lights,
     tokens,
   });
 
