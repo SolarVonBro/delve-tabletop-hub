@@ -23,6 +23,10 @@ export default tseslint.config(
         parser: tseslint.parser,
       },
     },
+    rules: {
+      // TypeScript / vue-tsc already checks DOM & TS globals strictly
+      'no-undef': 'off',
+    },
   },
   {
     rules: {

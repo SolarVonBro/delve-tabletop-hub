@@ -1,6 +1,6 @@
 {
   "name": "delve-tabletop-hub",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Delve Tabletop Hub — high-performance, zero-config P2P Virtual Tabletop and PF2e Remaster engine with native Delve Platform sync.",
   "type": "module",
@@ -10,7 +10,7 @@
   ],
   "scripts": {
     "dev": "npm run dev --workspace=@delve/client",
-    "typecheck": "tsc -b --noEmit && npm run typecheck --workspace=@delve/client",
+    "typecheck": "tsc -b && npm run typecheck --workspace=@delve/client",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

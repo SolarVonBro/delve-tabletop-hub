@@ -1,0 +1,198 @@
+import { describe, expect, it } from 'vitest';
+import { createDocument } from '@delve/shared';
+import type { GridConfig } from '../grid/index.js';
+import {
+  TokenManager,
+  computeStatusIconLayout,
+  isVideoTokenSource,
+  resolveDisplayVisibility,
+  resolveTokenVideoPolicy,
+} from './index.js';
+
+const SQUARE_GRID: GridConfig = {
+  type: 'square',
+  size: 100,
+  distance: 5,
+  units: 'фт',
+  color: '#c9b07a',
+  alpha: 0.2,
+  offsetX: 0,
+  offsetY: 0,
+  thickness: 1,
+  diagonals: '5-10-5',
+};
+
+describe('TokenManager (Sizes, Selection, Group Drag, Esc Cancel, Targeting, Tweens, Video Policy)', () => {
+  it('manages sizes (Tiny to Gargantuan), flip, rotation, elevation sorting, and GM/Player hidden isolation', () => {
+    const mgr = new TokenManager({ grid: SQUARE_GRID, isGm: true });
+    const tiny = createDocument('Token', {
+      id: 't-tiny',
+      name: 'Фея',
+      x: 0,
+      y: 0,
+      width: 0.5,
+      height: 0.5,
+      elevation: 15,
+    });
+    const huge = createDocument('Token', {
+      id: 't-garg',
+      name: 'Дракон',
+      x: 200,
+      y: 200,
+      width: 4,
+      height: 4,
+      elevation: 0,
+    });
+    const hidden = createDocument('Token', {
+      id: 't-hid',
+      name: 'Ассасин',
+      x: 100,
+      y: 100,
+      hidden: true,
+    });
+
+    mgr.setTokens([tiny, huge, hidden]);
+    expect(mgr.getVisibleTokensSorted().map((t) => t.id)).toEqual(['t-garg', 't-hid', 't-tiny']); // elevation asc
+
+    // Player cannot see hidden tokens
+    mgr.setViewerIsGm(false);
+    expect(mgr.getVisibleTokensSorted().map((t) => t.id)).toEqual(['t-garg', 't-tiny']);
+
+    // Flip & rotation
+    const flipped = mgr.flipToken('t-garg', 'x')!;
+    expect(flipped.texture.scaleX).toBe(-1);
+    const rotated = mgr.rotateToken('t-garg', 405)!;
+    expect(rotated.rotation).toBe(45);
+  });
+
+  it('supports marquee multi-selection, group drag (snapped & Shift free), and Esc rollback', () => {
+    const mgr = new TokenManager({ grid: SQUARE_GRID, isGm: true });
+    const t1 = createDocument('Token', { id: 't1', x: 100, y: 100, width: 1, height: 1 });
+    const t2 = createDocument('Token', { id: 't2', x: 200, y: 100, width: 1, height: 1 });
+    const t3 = createDocument('Token', { id: 't3', x: 800, y: 800, width: 1, height: 1 });
+    mgr.setTokens([t1, t2, t3]);
+
+    // Box marquee selects t1 & t2
+    mgr.beginMarquee({ x: 50, y: 50 });
+    mgr.updateMarquee({ x: 320, y: 220 });
+    expect(mgr.commitMarquee().sort()).toEqual(['t1', 't2']);
+
+    // Start group drag and then cancel with Esc -> reverts both tokens cleanly!
+    expect(mgr.beginDrag('t1', { x: 150, y: 150 })).toBe(true);
+    mgr.updateDrag({ x: 350, y: 250 }, false);
+    expect(mgr.getVisibleTokensSorted().find((t) => t.id === 't1')?.renderX).toBe(300);
+    expect(mgr.getVisibleTokensSorted().find((t) => t.id === 't2')?.renderX).toBe(400);
+
+    const cancelled = mgr.cancelMovement();
+    expect(cancelled.sort()).toEqual(['t1', 't2']);
+    expect(mgr.getToken('t1')?.x).toBe(100);
+    expect(mgr.getToken('t2')?.x).toBe(200);
+
+    // Group drag with Shift free-move commits unsnapped offset
+    mgr.beginDrag('t1', { x: 150, y: 150 });
+    mgr.updateDrag({ x: 187, y: 173 }, true);
+    const committed = mgr.commitDrag();
+    expect(committed).toHaveLength(2);
+    expect(mgr.getToken('t1')?.x).toBe(137);
+    expect(mgr.getToken('t1')?.y).toBe(123);
+    expect(mgr.getToken('t2')?.x).toBe(237);
+  });
+
+  it('interpolates smooth movement tweens and cancels mid-flight tweens on Esc', () => {
+    const mgr = new TokenManager({ grid: SQUARE_GRID });
+    mgr.setTokens([createDocument('Token', { id: 'hero', x: 100, y: 100 })]);
+
+    mgr.moveToken('hero', 500, 100, { animate: true, durationMs: 200 });
+    expect(mgr.hasActiveTweens).toBe(true);
+
+    expect(mgr.updateTweens(100)).toBe(true);
+    const midX = mgr.getVisibleTokensSorted()[0]!.renderX;
+    expect(midX).toBeGreaterThan(250);
+    expect(midX).toBeLessThan(500);
+
+    // Escape mid-flight reverts token back to origin (100, 100)
+    mgr.cancelMovement();
+    expect(mgr.hasActiveTweens).toBe(false);
+    expect(mgr.getToken('hero')?.x).toBe(100);
+    expect(mgr.getVisibleTokensSorted()[0]!.renderX).toBe(100);
+
+    // Completed tween finishes cleanly
+    mgr.moveToken('hero', 400, 300, { animate: true, durationMs: 200 });
+    expect(mgr.updateTweens(250)).toBe(false);
+    expect(mgr.hasActiveTweens).toBe(false);
+    expect(mgr.getVisibleTokensSorted()[0]!.renderX).toBe(400);
+    expect(mgr.getVisibleTokensSorted()[0]!.renderY).toBe(300);
+  });
+
+  it('handles multi-user targeting, display visibility rules, grid/radial status icons, and video eco policy', () => {
+    const mgr = new TokenManager({ grid: SQUARE_GRID, profile: 'ultra' });
+    const webmToken = createDocument('Token', {
+      id: 'boss',
+      name: 'Элементаль',
+      texture: { src: 'assets/fire-elemental.webm' },
+      statusEffects: ['frightened:2', 'off-guard', 'burning:1d6'],
+    });
+    mgr.setTokens([webmToken]);
+
+    // Video token plays in ultra/balanced and freezes to static frame in eco
+    expect(isVideoTokenSource('assets/fire-elemental.webm')).toBe(true);
+    expect(isVideoTokenSource('assets/goblin.webp')).toBe(false);
+    expect(resolveTokenVideoPolicy('ultra')).toBe('play');
+    expect(resolveTokenVideoPolicy('balanced')).toBe('play');
+    expect(resolveTokenVideoPolicy('eco')).toBe('freeze-frame');
+    expect(mgr.hasPlayingVideoTokens()).toBe(true);
+    mgr.setProfile('eco');
+    expect(mgr.hasPlayingVideoTokens()).toBe(false);
+
+    // Multi-player targeting with per-player colors
+    mgr.toggleTarget('boss', 'alice', '#5fb878', true);
+    mgr.toggleTarget('boss', 'bob', '#5cc8ff', true);
+    const vis = mgr.getVisibleTokensSorted()[0]!;
+    expect(vis.targets).toHaveLength(2);
+    expect(mgr.getTotalTargetedCount()).toBe(1);
+    mgr.clearTargets('alice');
+    expect(mgr.getVisibleTokensSorted()[0]!.targets).toHaveLength(1);
+
+    // Grid & radial status icon layouts
+    const gridIcons = computeStatusIconLayout(webmToken.statusEffects, 100, 100, 'grid');
+    const radialIcons = computeStatusIconLayout(webmToken.statusEffects, 100, 100, 'radial');
+    expect(gridIcons).toHaveLength(3);
+    expect(gridIcons[0]?.count).toBe(2);
+    expect(radialIcons).toHaveLength(3);
+    expect(radialIcons[0]?.x).not.toBe(radialIcons[1]?.x);
+
+    // Bar/nameplate visibility matrix
+    expect(
+      resolveDisplayVisibility('ownerHover', {
+        isGm: false,
+        isOwner: true,
+        hovered: true,
+        controlled: false,
+      }),
+    ).toBe(true);
+    expect(
+      resolveDisplayVisibility('ownerHover', {
+        isGm: false,
+        isOwner: false,
+        hovered: true,
+        controlled: false,
+      }),
+    ).toBe(false);
+    expect(
+      resolveDisplayVisibility('control', {
+        isGm: true,
+        isOwner: true,
+        hovered: true,
+        controlled: false,
+      }),
+    ).toBe(false);
+    expect(
+      resolveDisplayVisibility('always', {
+        isGm: false,
+        isOwner: false,
+        hovered: false,
+        controlled: false,
+      }),
+    ).toBe(true);
+  });
+});
