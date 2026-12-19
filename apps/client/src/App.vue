@@ -73,11 +73,27 @@ import {
   type LobbyPlayerInfo,
   type TransportKind,
 } from '@delve/networking';
+import {
+  PluginManager,
+  SDK_PACKAGE_VERSION,
+  autoImportFoundryJson,
+  createSampleUvttPayload,
+  exportWorldBackupZip,
+  importUvttScene,
+  importWorldBackupZip,
+  type DelvePlugin,
+  type InstalledPluginRecord,
+  type PluginErrorRecord,
+  type ToolbarToolRegistration,
+} from '@delve/sdk';
 import CombatMiniCarousel from './components/CombatMiniCarousel.vue';
 import Dice3dOverlay from './components/Dice3dOverlay.vue';
 import FloatingWindow from './components/FloatingWindow.vue';
 import HotbarDock from './components/HotbarDock.vue';
 import LobbyModal from './components/LobbyModal.vue';
+import ModulesAndImportModal, {
+  type ImportSummaryReport,
+} from './components/ModulesAndImportModal.vue';
 import QuickInsertModal from './components/QuickInsertModal.vue';
 import RightSidebar, { type SidebarTabId } from './components/RightSidebar.vue';
 import SceneNavBar from './components/SceneNavBar.vue';
@@ -277,6 +293,7 @@ function resetFog(): void {
 function toggleRole(): void {
   isGm.value = !isGm.value;
   engineRef.value?.setViewerIsGm(isGm.value);
+  syncPluginState();
   refreshWorkspaceState();
 }
 
@@ -551,6 +568,319 @@ const newMacroName = ref('Мой макрос');
 const newMacroType = ref<'chat' | 'script'>('chat');
 const newMacroCommand = ref('/r 1d20+5 # Проверка атаки');
 const sceneIdToDemoKind = new Map<string, 'tavern' | 'citadel8k'>();
+const importedScenesById = new Map<string, SceneDocument>();
+
+// Phase 8 — Modular SDK, Live Plugins, UVTT / Foundry Importers & ZIP World Backup
+const LOCAL_WORLD_ID = 'world_local_delve';
+const localWorldStorage = markRaw(new MemoryStorageAdapter());
+const pluginManager = markRaw(
+  new PluginManager({ coreVersion: SDK_PACKAGE_VERSION, i18n: defaultI18n }),
+);
+const sdkModalOpen = ref(false);
+const installedPlugins = shallowRef<InstalledPluginRecord[]>([]);
+const pluginErrors = shallowRef<PluginErrorRecord[]>([]);
+const pluginToolbarTools = shallowRef<ToolbarToolRegistration[]>([]);
+const lastImportReport = shallowRef<ImportSummaryReport | null>(null);
+const sdkStatusMsg = ref('');
+const sdkErrorMsg = ref('');
+
+function syncPluginState(): void {
+  installedPlugins.value = pluginManager.listPlugins();
+  pluginErrors.value = [...pluginManager.registry.getErrors()];
+  pluginToolbarTools.value = pluginManager.registry
+    .getToolbarTools()
+    .filter((tool) => isGm.value || !tool.gmOnly);
+}
+
+pluginManager.onChange(syncPluginState);
+
+function loadSceneIntoCanvas(scene: SceneDocument): void {
+  const engine = engineRef.value;
+  if (!engine) return;
+  importedScenesById.set(scene.id, scene);
+  currentSceneRef.value = scene;
+  engine.loadScene(scene);
+  hostSessionRef.value?.state.upsertDocument('Scene', scene);
+  sceneNavCtrl.registerScene(scene);
+  sceneNavCtrl.activateScene(scene.id);
+  levels.value = engine.levels.getLevels();
+  activeLevelId.value = engine.levels.getActiveLevel()?.id ?? 'all';
+  darknessPct.value = Math.round(scene.darkness * 100);
+  fogEnabled.value = scene.fogExploration;
+  sharedFog.value = scene.sharedFog;
+  gridType.value = scene.grid.type;
+  diagnostics.value = engine.getDiagnostics();
+  rebuildSearchIndex();
+  refreshWorkspaceState();
+}
+
+async function handleInstallSamplePlugin(): Promise<void> {
+  sdkErrorMsg.value = '';
+  const samplePlugin: DelvePlugin = {
+    manifest: {
+      id: 'sample-blessing-roller',
+      name: 'Благословение и Атмосфера (Тестовый модуль)',
+      version: '1.0.0',
+      kind: 'module',
+      author: 'Delve Community',
+      description:
+        'Добавляет кнопку быстрого броска Благословения (+1d4) на верхнюю панель без перезапуска.',
+      minCoreVersion: '0.9.0',
+      entry: 'index.js',
+      permissions: ['ui', 'chat'],
+      dependencies: {},
+      conflicts: [],
+      languages: [],
+    },
+    activate(ctx) {
+      ctx.registerI18n('ru', {
+        sampleBlessing: { toast: 'Благословение применено!' },
+      });
+      ctx.registerSetting({
+        key: 'bonusDie',
+        name: 'Кость благословения',
+        scope: 'world',
+        type: 'string',
+        default: '1d4',
+      });
+      ctx.registerToolbarTool({
+        id: 'sample-blessing-btn',
+        label: '✦ +1d4',
+        icon: 'sparkles',
+        group: 'custom',
+        onActivate: () => {
+          const die = ctx.getSetting<string>('bonusDie') || '1d4';
+          void handleSendChat(`/r ${die} # Благословение (SDK модуль)`);
+        },
+      });
+    },
+  };
+
+  pluginManager.installPlugin(samplePlugin, 'catalog');
+  await pluginManager.enablePlugin(samplePlugin.manifest.id, LOCAL_WORLD_ID);
+  sdkStatusMsg.value = `Модуль «${samplePlugin.manifest.name}» установлен и включён без перезапуска!`;
+  showToast('Тестовый модуль SDK активирован');
+}
+
+async function handleTogglePlugin(payload: { id: string; enable: boolean }): Promise<void> {
+  sdkErrorMsg.value = '';
+  sdkStatusMsg.value = '';
+  try {
+    if (payload.enable) {
+      await pluginManager.enablePlugin(payload.id, LOCAL_WORLD_ID);
+      sdkStatusMsg.value = `Модуль "${payload.id}" включён без перезапуска.`;
+    } else {
+      await pluginManager.disablePlugin(payload.id, LOCAL_WORLD_ID);
+      sdkStatusMsg.value = `Модуль "${payload.id}" выключен, все ресурсы очищены.`;
+    }
+  } catch (err) {
+    sdkErrorMsg.value = err instanceof Error ? err.message : 'Ошибка переключения модуля.';
+  }
+}
+
+async function handleUninstallPlugin(id: string): Promise<void> {
+  sdkErrorMsg.value = '';
+  await pluginManager.uninstallPlugin(id);
+  sdkStatusMsg.value = `Модуль "${id}" удалён.`;
+}
+
+async function handleInstallZipPlugin(file: File): Promise<void> {
+  sdkErrorMsg.value = '';
+  sdkStatusMsg.value = '';
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const rec = await pluginManager.installFromZip(bytes);
+    await pluginManager.enablePlugin(rec.manifest.id, LOCAL_WORLD_ID);
+    sdkStatusMsg.value = `ZIP-модуль «${rec.manifest.name}» (${rec.manifest.version}) установлен и включён.`;
+  } catch (err) {
+    sdkErrorMsg.value = err instanceof Error ? err.message : 'Ошибка установки ZIP-модуля.';
+  }
+}
+
+async function handleImportSampleUvtt(): Promise<void> {
+  sdkErrorMsg.value = '';
+  sdkStatusMsg.value = '';
+  try {
+    const result = await importUvttScene(createSampleUvttPayload(), {
+      name: 'Крипта Древних (.dd2vtt)',
+      storage: localWorldStorage,
+      animateLights: true,
+    });
+    loadSceneIntoCanvas(result.scene);
+    lastImportReport.value = {
+      title: `UVTT: ${result.scene.name}`,
+      kind: 'uvtt',
+      details: `Стены: ${result.stats.wallCount}, объекты: ${result.stats.objectWallCount}, двери/порталы: ${result.stats.portalCount}, свет: ${result.stats.lightCount}, сетка: ${result.scene.grid.size}px.`,
+      durationMs: result.stats.durationMs,
+      warnings: result.warnings,
+    };
+    sdkStatusMsg.value = `Карта .dd2vtt импортирована за ${result.stats.durationMs} мс и загружена на стол!`;
+    showToast(`Импортирована сцена «${result.scene.name}»`);
+  } catch (err) {
+    sdkErrorMsg.value = err instanceof Error ? err.message : 'Ошибка импорта .dd2vtt.';
+  }
+}
+
+async function handleImportUvttFile(file: File): Promise<void> {
+  sdkErrorMsg.value = '';
+  sdkStatusMsg.value = '';
+  try {
+    const text = await file.text();
+    const baseName = file.name.replace(/\.(dd2vtt|uvtt|json)$/i, '');
+    const result = await importUvttScene(text, {
+      name: baseName,
+      storage: localWorldStorage,
+      animateLights: false,
+    });
+    loadSceneIntoCanvas(result.scene);
+    lastImportReport.value = {
+      title: `UVTT: ${result.scene.name}`,
+      kind: 'uvtt',
+      details: `Стены: ${result.stats.wallCount}, объекты: ${result.stats.objectWallCount}, порталы: ${result.stats.portalCount}, свет: ${result.stats.lightCount}.`,
+      durationMs: result.stats.durationMs,
+      warnings: result.warnings,
+    };
+    sdkStatusMsg.value = `Файл ${file.name} импортирован за ${result.stats.durationMs} мс.`;
+  } catch (err) {
+    sdkErrorMsg.value = err instanceof Error ? err.message : 'Ошибка разбора файла .dd2vtt/.uvtt.';
+  }
+}
+
+async function handleImportFoundryFile(file: File): Promise<void> {
+  sdkErrorMsg.value = '';
+  sdkStatusMsg.value = '';
+  const started = performance.now();
+  try {
+    const text = await file.text();
+    const res = autoImportFoundryJson(text);
+    const durationMs = Math.round((performance.now() - started) * 100) / 100;
+
+    if (res.documentType === 'Scene') {
+      loadSceneIntoCanvas(res.document);
+    } else if (res.documentType === 'JournalEntry') {
+      journalCtrl.loadEntry(res.document);
+      rebuildSearchIndex();
+      refreshWorkspaceState();
+    } else if (res.documentType === 'RollTable') {
+      tableCtrl.loadTable(res.document);
+      rebuildSearchIndex();
+      refreshWorkspaceState();
+    } else if (res.documentType === 'Playlist') {
+      audioCtrl.loadPlaylist(res.document);
+      refreshWorkspaceState();
+    }
+
+    lastImportReport.value = {
+      title: `Foundry ${res.documentType}: ${res.document.name}`,
+      kind: 'foundry',
+      details: `Документ типа ${res.documentType} успешно сконвертирован в формат Delve.`,
+      durationMs,
+      warnings: res.warnings,
+    };
+    sdkStatusMsg.value = `Foundry ${res.documentType} «${res.document.name}» импортирован за ${durationMs} мс.`;
+  } catch (err) {
+    sdkErrorMsg.value = err instanceof Error ? err.message : 'Ошибка импорта Foundry JSON.';
+  }
+}
+
+async function syncCurrentWorkspaceToStorage(): Promise<void> {
+  const worldDoc = createDocument(
+    'World',
+    {
+      title: activeDemo.value === 'tavern' ? 'Таверна Полуночи' : 'Цитадель 8K',
+      slug: 'delve-world',
+      coreVersion: SDK_PACKAGE_VERSION,
+      activeSceneId: currentSceneRef.value?.id ?? null,
+      activeModules: pluginManager.getWorldEnabledPluginIds(LOCAL_WORLD_ID),
+    },
+    { id: LOCAL_WORLD_ID },
+  );
+  await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'World', worldDoc);
+  if (currentSceneRef.value) {
+    await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Scene', currentSceneRef.value);
+  }
+  for (const s of importedScenesById.values()) {
+    await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Scene', s);
+  }
+  for (const j of journalCtrl.listEntries()) {
+    await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'JournalEntry', j);
+  }
+  for (const t of tableCtrl.listTables()) {
+    await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'RollTable', t);
+  }
+  for (const pl of audioCtrl.listPlaylists()) {
+    await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Playlist', pl);
+  }
+}
+
+async function handleExportWorldBackup(): Promise<void> {
+  sdkErrorMsg.value = '';
+  sdkStatusMsg.value = '';
+  const started = performance.now();
+  try {
+    await syncCurrentWorkspaceToStorage();
+    const res = await exportWorldBackupZip(localWorldStorage, LOCAL_WORLD_ID, {
+      coreVersion: SDK_PACKAGE_VERSION,
+    });
+    const blobBytes = new Uint8Array(res.bytes.byteLength);
+    blobBytes.set(res.bytes);
+    const blob = new Blob([blobBytes], { type: 'application/zip' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = res.filename;
+    a.click();
+    URL.revokeObjectURL(url);
+
+    const durationMs = Math.round((performance.now() - started) * 100) / 100;
+    lastImportReport.value = {
+      title: `Экспорт: ${res.filename}`,
+      kind: 'backup',
+      details: `Документов: ${res.manifest.documentCount}, ассетов: ${res.manifest.assetCount}, размер архива: ${(res.bytes.byteLength / 1024).toFixed(1)} КБ.`,
+      durationMs,
+      warnings: [],
+    };
+    sdkStatusMsg.value = `Бэкап ${res.filename} успешно сформирован (${res.manifest.documentCount} док., ${res.manifest.assetCount} ассет.).`;
+  } catch (err) {
+    sdkErrorMsg.value = err instanceof Error ? err.message : 'Ошибка экспорта мира.';
+  }
+}
+
+async function handleImportWorldBackup(file: File): Promise<void> {
+  sdkErrorMsg.value = '';
+  sdkStatusMsg.value = '';
+  const started = performance.now();
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const result = await importWorldBackupZip(localWorldStorage, bytes, {
+      overwrite: true,
+      targetWorldId: LOCAL_WORLD_ID,
+    });
+
+    const scenes = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Scene');
+    for (const sc of scenes) {
+      importedScenesById.set(sc.id, sc);
+      sceneNavCtrl.registerScene(sc);
+    }
+    if (scenes.length > 0) {
+      loadSceneIntoCanvas(scenes[0]!);
+    }
+    const journals = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'JournalEntry');
+    for (const j of journals) journalCtrl.loadEntry(j);
+    const tables = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'RollTable');
+    for (const t of tables) tableCtrl.loadTable(t);
+    const playlists = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Playlist');
+    for (const pl of playlists) audioCtrl.loadPlaylist(pl);
+
+    rebuildSearchIndex();
+    refreshWorkspaceState();
+    const durationMs = Math.round((performance.now() - started) * 100) / 100;
+    sdkStatusMsg.value = `Мир восстановлен из ${file.name}: ${result.documentsImported} док., ${result.assetsImported} ассет. (${durationMs} мс).`;
+  } catch (err) {
+    sdkErrorMsg.value =
+      err instanceof Error ? err.message : 'Ошибка восстановления .delveworld.zip.';
+  }
+}
 
 function refreshWorkspaceState(): void {
   const viewer = { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER };
@@ -1109,6 +1439,11 @@ function handleQuickInsertSelect(hit: SearchHit): void {
 
 function handleViewScene(sceneId: string): void {
   sceneNavCtrl.viewScene(sceneId);
+  const imported = importedScenesById.get(sceneId);
+  if (imported) {
+    loadSceneIntoCanvas(imported);
+    return;
+  }
   const demoKind = sceneIdToDemoKind.get(sceneId);
   if (demoKind && demoKind !== activeDemo.value) {
     loadDemoScene(demoKind);
@@ -1118,6 +1453,12 @@ function handleViewScene(sceneId: string): void {
 
 function handleActivateScene(sceneId: string): void {
   sceneNavCtrl.activateScene(sceneId);
+  const imported = importedScenesById.get(sceneId);
+  if (imported) {
+    loadSceneIntoCanvas(imported);
+    showToast(`Сцена «${imported.name}» активирована для всех игроков`);
+    return;
+  }
   const demoKind = sceneIdToDemoKind.get(sceneId);
   if (demoKind && demoKind !== activeDemo.value) {
     loadDemoScene(demoKind);
@@ -1240,9 +1581,11 @@ onMounted(async () => {
   engineRef.value = engine;
   engine.setUsePathfinding(usePathfinding.value);
 
+  await localWorldStorage.open();
   await engine.init();
   loadDemoScene(activeDemo.value);
   seedPhase6World();
+  syncPluginState();
   window.addEventListener('keydown', onGlobalKeyDown);
 
   // Auto-open Join Lobby if opened via `#join/DLV-XXXX` invitation link
@@ -1398,6 +1741,24 @@ onUnmounted(() => {
             </option>
           </select>
         </label>
+
+        <button
+          v-for="ptool in pluginToolbarTools"
+          :key="ptool.id"
+          class="btn active"
+          :title="`Инструмент SDK-модуля: ${ptool.label}`"
+          @click="ptool.onActivate()"
+        >
+          {{ ptool.label }}
+        </button>
+
+        <button
+          class="btn"
+          :class="{ active: installedPlugins.some((p) => p.active) }"
+          @click="sdkModalOpen = true"
+        >
+          Модули / Импорт
+        </button>
 
         <button
           class="btn"
@@ -1975,6 +2336,27 @@ onUnmounted(() => {
       @leave-session="closeActiveSessions"
       @select-character="onSelectCharacter"
       @copy-link="copyJoinLink"
+    />
+
+    <ModulesAndImportModal
+      :open="sdkModalOpen"
+      :core-version="SDK_PACKAGE_VERSION"
+      :plugins="installedPlugins"
+      :plugin-errors="pluginErrors"
+      :active-tool-count="pluginToolbarTools.length"
+      :last-import-report="lastImportReport"
+      :status-message="sdkStatusMsg"
+      :error-message="sdkErrorMsg"
+      @close="sdkModalOpen = false"
+      @toggle-plugin="handleTogglePlugin"
+      @uninstall-plugin="handleUninstallPlugin"
+      @install-sample-plugin="handleInstallSamplePlugin"
+      @install-zip-plugin="handleInstallZipPlugin"
+      @import-uvtt-file="handleImportUvttFile"
+      @import-sample-uvtt="handleImportSampleUvtt"
+      @import-foundry-file="handleImportFoundryFile"
+      @export-world-backup="handleExportWorldBackup"
+      @import-world-backup="handleImportWorldBackup"
     />
 
     <div v-if="toastText" class="toast-banner">{{ toastText }}</div>

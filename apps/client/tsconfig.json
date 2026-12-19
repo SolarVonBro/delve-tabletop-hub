@@ -11,7 +11,8 @@
   "references": [
     { "path": "../../packages/shared" },
     { "path": "../../packages/engine" },
-    { "path": "../../packages/networking" }
+    { "path": "../../packages/networking" },
+    { "path": "../../packages/sdk" }
   ],
   "include": ["src/**/*.ts", "src/**/*.d.ts", "src/**/*.vue", "vite.config.ts"]
 }
