@@ -9,6 +9,7 @@ import {
   ClientStateEngine,
   HostStateEngine,
   type ClientAuthConfig,
+  type DelveIdentityVerifier,
   type TokenMoveValidator,
 } from '../sync/index.js';
 import {
@@ -40,6 +41,8 @@ export interface OpenHostSessionOptions {
   tokenMoveValidator?: TokenMoveValidator;
   webSocketFactory?: WebSocketFactory;
   rtcFactory?: RtcPeerConnectionFactory;
+  /** Verifies Delve identities of joining players (host bound to a Delve world); see `HostStateEngineOptions`. */
+  delveIdentity?: DelveIdentityVerifier;
 }
 
 export interface HostSessionInfo {
@@ -90,6 +93,7 @@ export class HostSessionController {
       batchWindowMs: options.batchWindowMs ?? 16,
       maxPeers: options.maxPeers,
       tokenMoveValidator: options.tokenMoveValidator,
+      delveIdentity: options.delveIdentity,
     });
 
     this.assets = new HostAssetServer({

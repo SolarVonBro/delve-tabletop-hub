@@ -419,9 +419,9 @@ describe('DelveSyncEngine — push and conflicts', () => {
     siteEdit(b, 'city', '<p>Сайт проиграл</p>');
     await engine.syncNow();
     await engine.resolveConflict(linkKey('article', 'city'), 'local');
-    const r3 = await engine.syncNow();
-    expect(r3.pushed).toBe(1);
+    // The chosen version is already in Delve when resolveConflict() returns.
     expect(b.read(`worlds/${W}/bodies/city`)!.html).toBe('<p>VTT победил</p>');
+    expect(await engine.syncNow()).toMatchObject({ pushed: 0, conflicts: 0 });
     expect(cur).not.toBe('');
   });
 
@@ -525,6 +525,73 @@ describe('DelveSyncEngine — push and conflicts', () => {
     });
     expect(b.read(`worlds/${W}/bodies/${id}`)!.html).toBe('<p>Эль и драки.</p>');
     expect(await engine.syncNow()).toMatchObject({ pulled: 0, pushed: 0 });
+  });
+});
+
+describe('DelveSyncEngine — table roster', () => {
+  it('seats the Delve game at the VTT table: users by delveUid, characters owned by their players', async () => {
+    const b = seedWorld();
+    b.addAccount('bob', 'bob@example.test', 'pw-bob', 'Боб');
+    b.seed(`worlds/${W}/members/bob`, {
+      uid: 'bob',
+      role: 'player',
+      displayName: 'Боб',
+      characterIds: [],
+    });
+    b.patch(`worlds/${W}/members/alice`, { displayName: 'Алиса', characterIds: ['hero'] });
+    b.seed('campaigns/c1', {
+      name: 'Пепел',
+      worldId: W,
+      ownerId: 'gm',
+      gmUids: ['gm'],
+      memberUids: ['gm', 'alice'],
+      characters: { alice: ['hero'] },
+      updatedAt: T0,
+    });
+    b.seed('campaigns/c1/participants/gm', { uid: 'gm', role: 'gm', displayName: 'Мастер' });
+    b.seed('campaigns/c1/participants/alice', {
+      uid: 'alice',
+      role: 'player',
+      displayName: 'Алиса',
+    });
+    seedArticle(b, 'letter', {
+      type: 'note',
+      name: 'Письмо Бобу',
+      html: '<p>Тсс.</p>',
+      visibility: 'custom',
+      allowedUids: ['bob'],
+    });
+    const { engine, storage } = await connect(b, 'gm@example.test', 'pw-gm');
+    await engine.syncNow();
+    const heroBefore = (await storage.listDocuments(VTT, 'Actor')).find(
+      (a) => a.delveSync?.delveId === 'hero',
+    )!;
+    expect(heroBefore.ownership.users['u-alice']).toBeUndefined();
+    expect((await journalFor(storage, 'letter'))!.ownership).toEqual({ default: 0, users: {} });
+
+    // The game's roster: Alice (already a VTT user) plays the hero.
+    expect(await engine.syncRoster({ campaignId: 'c1' })).toEqual({
+      players: 1,
+      created: 0,
+      updated: 1,
+    });
+    const alice = (await storage.getDocument(VTT, 'User', 'u-alice'))!;
+    expect(alice).toMatchObject({ characterId: heroBefore.id, delveUid: 'alice' });
+    const hero = (await storage.getDocument(VTT, 'Actor', heroBefore.id))!;
+    expect(hero.ownership.users['u-alice']).toBe(3);
+    expect(engine.rosterSource).toEqual({ campaignId: 'c1' });
+
+    // The whole world: Bob gets a VTT user and his custom-visible letter.
+    expect(await engine.syncRoster({ world: true })).toMatchObject({ players: 2, created: 1 });
+    const bob = (await storage.listDocuments(VTT, 'User')).find((u) => u.delveUid === 'bob')!;
+    expect(bob).toMatchObject({ name: 'Боб', role: USER_ROLES.PLAYER });
+    expect((await journalFor(storage, 'letter'))!.ownership.users[bob.id]).toBe(2);
+    // Ownership survives later pulls of the article, and nothing about it is pushed to Delve.
+    siteEdit(b, 'hero', '<p>Паладин, уже рыцарь.</p>');
+    expect(await engine.syncNow()).toMatchObject({ pushed: 0 });
+    expect(
+      (await storage.getDocument(VTT, 'Actor', heroBefore.id))!.ownership.users['u-alice'],
+    ).toBe(3);
   });
 });
 

@@ -1,6 +1,6 @@
 {
   "name": "@delve/signaling",
-  "version": "0.14.0",
+  "version": "0.14.1",
   "private": true,
   "type": "module",
   "description": "Zero-storage Cloudflare Worker + Durable Objects WebRTC signaling and ephemeral TURN credential broker for Delve Tabletop Hub.",

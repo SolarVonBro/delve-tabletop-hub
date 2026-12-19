@@ -1,5 +1,6 @@
 import type { PerformanceProfile, StorageAdapter } from '@delve/shared';
 import type { DelveActorMapper } from '@delve/sdk';
+import { preloadGoogleSignIn, signInWithGooglePopup } from './googleSignIn';
 import {
   DELVE_FIREBASE_PROJECT_ID,
   DELVE_SITE_URL,
@@ -49,6 +50,8 @@ export interface DelveClientState {
   maps: Array<{ id: string; name: string; linked: boolean }>;
   calendars: Array<{ id: string; name: string; linked: boolean }>;
   calendarId: string | null;
+  /** «Состав стола»: a Delve game id, `'world'` (every member) or `null` (not seated yet). */
+  rosterSource: string | null;
   online: boolean;
 }
 
@@ -106,7 +109,7 @@ export class DelveClient {
 
   constructor(
     private readonly host: DelveClientHost,
-    apiKey: string | undefined,
+    private readonly apiKey: string | undefined,
   ) {
     this.state = {
       configured: Boolean(apiKey),
@@ -129,6 +132,7 @@ export class DelveClient {
       maps: [],
       calendars: [],
       calendarId: null,
+      rosterSource: null,
       online: typeof navigator === 'undefined' ? true : navigator.onLine,
     };
     if (apiKey) {
@@ -257,51 +261,26 @@ export class DelveClient {
     });
   }
 
+  /** Starts loading the Google sign-in SDK chunk while the sign-in screen is open. */
+  preloadGoogle(): void {
+    if (this.auth && !this.state.user) preloadGoogleSignIn();
+  }
+
   /**
-   * Google sign-in in a popup: Google redirects back to this app with `?delve-auth=1`, the popup posts
-   * its URL to us and closes (see `main.ts`). The origin must be an authorized domain of the Firebase
-   * project (localhost is by default).
+   * Google sign-in in a Firebase popup (`googleSignIn.ts`); the REST client then owns the session. The page's
+   * origin must be an authorized domain of the Firebase project (localhost is by default).
    */
   async signInWithGoogle(): Promise<void> {
-    if (!this.auth) return;
-    // Opened synchronously inside the click handler, otherwise popup blockers stop it.
-    const popup = window.open('about:blank', 'delve-google-signin', 'width=520,height=680');
+    if (!this.auth || !this.apiKey) return;
+    const apiKey = this.apiKey;
     await this.run(async () => {
-      if (!popup)
-        throw new Error('Браузер заблокировал окно входа Google — разрешите всплывающие окна.');
-      const continueUri = `${location.origin}${location.pathname}?delve-auth=1`;
-      let started: { authUri: string; sessionId: string };
-      try {
-        started = await this.auth!.startGoogleSignIn(continueUri);
-      } catch (err) {
-        popup.close();
-        throw err;
-      }
-      const { authUri, sessionId } = started;
-      popup.location.href = authUri;
-      const redirectUrl = await new Promise<string>((resolve, reject) => {
-        const timer = setInterval(() => {
-          if (popup.closed) {
-            cleanup();
-            reject(new Error('Окно входа Google закрыто.'));
-          }
-        }, 500);
-        const onMessage = (ev: MessageEvent) => {
-          if (
-            ev.origin !== location.origin ||
-            (ev.data as { type?: string })?.type !== 'delve-auth'
-          )
-            return;
-          cleanup();
-          resolve(String((ev.data as { url: string }).url));
-        };
-        const cleanup = () => {
-          clearInterval(timer);
-          window.removeEventListener('message', onMessage);
-        };
-        window.addEventListener('message', onMessage);
+      const g = await signInWithGooglePopup(apiKey);
+      await this.auth!.signInWithRefreshToken(g.refreshToken, {
+        email: g.email,
+        displayName: g.displayName,
+        photoUrl: g.photoUrl,
+        providerId: 'google.com',
       });
-      await this.auth!.completeGoogleSignIn(redirectUrl, sessionId);
       await this.refreshLists();
       this.state.info = 'Вход через Google выполнен.';
     });
@@ -369,6 +348,45 @@ export class DelveClient {
     await this.host.flushWorkspace();
     await engine.start();
     this.refreshEngineState();
+    // Keep the seated players fresh (names, characters) — a couple of reads per bind.
+    const roster = engine.rosterSource;
+    if (roster) await engine.syncRoster(roster).catch(() => undefined);
+    this.refreshEngineState();
+  }
+
+  /** Seats the players of a Delve game (or every world member) at the VTT table. */
+  async setRoster(source: string | null): Promise<void> {
+    const engine = this.engine;
+    if (!engine || !source) return;
+    await this.run(async () => {
+      const report = await engine.syncRoster(
+        source === 'world' ? { world: true } : { campaignId: source },
+      );
+      this.state.info = `Состав стола: ${report.players} игрок(ов), новых ${report.created}, обновлено ${report.updated}.`;
+      this.refreshEngineState();
+    });
+  }
+
+  /** Delve account the VTT is signed in with (`null` when signed out). */
+  get delveUid(): string | null {
+    return this.state.user?.uid ?? null;
+  }
+
+  /** Player side: answers the host's challenge by writing it into our own member record of its world. */
+  async proveVttIdentity(delveWorldId: string, nonce: string): Promise<void> {
+    if (!this.repo || !this.state.user) throw new Error('Не выполнен вход в Delve.');
+    await this.repo.writeVttProof(delveWorldId, nonce);
+  }
+
+  /** Host side: verifies joining players against the bound Delve world (masters only, they may read members). */
+  identityVerifier(): {
+    delveWorldId: string;
+    verify(uid: string, nonce: string): Promise<boolean>;
+  } | null {
+    const repo = this.repo;
+    const wid = this.state.boundWorldId;
+    if (!repo || !wid || !isDelveMasterRole(this.state.boundRole as never)) return null;
+    return { delveWorldId: wid, verify: (uid, nonce) => repo.checkVttProof(wid, uid, nonce) };
   }
 
   unbindWorld(): void {
@@ -534,6 +552,8 @@ export class DelveClient {
     this.state.maps = engine.listRemote('map');
     this.state.calendars = engine.listRemote('calendar');
     this.state.calendarId = engine.calendarId;
+    const roster = engine.rosterSource;
+    this.state.rosterSource = !roster ? null : 'world' in roster ? 'world' : roster.campaignId;
     this.emit();
   }
 

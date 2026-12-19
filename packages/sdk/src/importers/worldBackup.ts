@@ -142,7 +142,7 @@ export async function exportWorldBackupZip(
     worldId,
     worldTitle,
     exportedAt: snapshot.exportedAt,
-    coreVersion: options.coreVersion ?? '0.14.0',
+    coreVersion: options.coreVersion ?? '0.14.1',
     documentCount,
     assetCount: assetIndex.length,
     totalAssetBytes,

@@ -1,6 +1,6 @@
 import type { CoreDocumentType, RollMode, UserRole } from '@delve/shared';
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 export type TransportChannel = 'state' | 'ephemeral';
 
@@ -205,8 +205,21 @@ export type StateWireMessage =
       email?: string;
       passwordHash?: string;
       resumeUserId?: string;
+      /** Secret from the last `auth.welcome`: only its holder may take `resumeUserId` back. */
+      resumeToken?: string;
       lastSeq?: number;
       preferredRole?: UserRole;
+    }
+  | {
+      /** Host → peer: prove the claimed Delve account by writing `nonce` into your member record of the world. */
+      type: 'auth.delveChallenge';
+      delveWorldId: string;
+      nonce: string;
+    }
+  | {
+      /** Peer → host: the challenge was answered (`ok`) or could not be (join continues as a guest). */
+      type: 'auth.delveProof';
+      ok: boolean;
     }
   | {
       type: 'auth.welcome';
@@ -219,6 +232,10 @@ export type StateWireMessage =
       resumed: boolean;
       players: LobbyPlayerInfo[];
       availableCharacters: LobbyCharacterChoice[];
+      /** One-time secret for reconnecting as the same user (stored hashed on the host only). */
+      resumeToken?: string;
+      /** The Delve account the host verified for this peer (`null` = joined as a guest). */
+      verifiedDelveUid?: string | null;
     }
   | {
       type: 'auth.error';

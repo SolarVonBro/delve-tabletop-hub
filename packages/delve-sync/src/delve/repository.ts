@@ -22,6 +22,7 @@ import {
   normalizeRoomTrack,
   normalizeSecrets,
   normalizeWorld,
+  normalizeWorldMember,
 } from './normalize.js';
 import {
   isDelveMasterRole,
@@ -42,6 +43,7 @@ import {
   type DelveSecrets,
   type DelveVisibility,
   type DelveWorld,
+  type DelveWorldMember,
   type DelveWorldSummary,
 } from './types.js';
 
@@ -181,9 +183,57 @@ export class DelveRepository {
     return { wid, uid, role };
   }
 
+  /** Members of a world with the characters they play (any member may list them). */
+  async listWorldMembers(wid: string): Promise<DelveWorldMember[]> {
+    const rows = await this.fs.list(`worlds/${wid}/members`);
+    return rows
+      .map((d) => normalizeWorldMember(d.id, d.data))
+      .filter((m): m is DelveWorldMember => m !== null);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Proof of a Delve identity for the VTT host (no token ever leaves the player)
+  // ---------------------------------------------------------------------------
+  /**
+   * The joining player writes the host's one-time challenge into their own member record of the world.
+   * `firestore.rules` let only the member themselves change it, so the host reading it back proves that the
+   * peer controls that Delve account — without sending an ID token to the host.
+   */
+  async writeVttProof(wid: string, nonce: string): Promise<void> {
+    const uid = this.uid();
+    await this.fs.commit([
+      {
+        type: 'update',
+        path: `worlds/${wid}/members/${uid}`,
+        patch: { vttProof: { nonce, at: now() } },
+        precondition: { exists: true },
+      },
+    ]);
+  }
+
+  /** Host side: `true` when `delveUid` answered this nonce recently (default: within 5 minutes). */
+  async checkVttProof(
+    wid: string,
+    delveUid: string,
+    nonce: string,
+    maxAgeMs = 5 * 60_000,
+  ): Promise<boolean> {
+    if (!nonce || !delveUid) return false;
+    const d = await this.fs.get(`worlds/${wid}/members/${delveUid}`);
+    const proof = d?.data.vttProof as { nonce?: unknown; at?: unknown } | undefined;
+    if (!proof || proof.nonce !== nonce) return false;
+    const at = typeof proof.at === 'number' ? proof.at : 0;
+    return Math.abs(now() - at) <= maxAgeMs;
+  }
+
   // ---------------------------------------------------------------------------
   // Campaigns (games): participants and the session journal
   // ---------------------------------------------------------------------------
+  async getCampaign(cid: string): Promise<DelveCampaign | null> {
+    const d = await this.fs.get(`campaigns/${cid}`);
+    return d ? normalizeCampaign(cid, d.data) : null;
+  }
+
   async listCampaignParticipants(cid: string): Promise<DelveCampaignParticipant[]> {
     const rows = await this.fs.list(`campaigns/${cid}/participants`);
     return rows.map((d) => normalizeParticipant(d.id, d.data));
@@ -310,7 +360,10 @@ export class DelveRepository {
   ): Promise<Map<string, Versioned<DelveEntity> | null>> {
     const out = new Map<string, Versioned<DelveEntity> | null>();
     if (!ids.length) return out;
-    const { docs } = await this.fs.batchGet(ids.map((id) => `worlds/${wid}/entities/${id}`));
+    const { docs } = await this.fs.batchGet(
+      ids.map((id) => `worlds/${wid}/entities/${id}`),
+      { deniedAsMissing: true },
+    );
     for (const id of ids) {
       const d = docs.get(`worlds/${wid}/entities/${id}`);
       out.set(id, d ? { value: normalizeEntity(id, d.data), updateTime: d.updateTime } : null);
@@ -331,7 +384,7 @@ export class DelveRepository {
       paths.push(`worlds/${access.wid}/bodies/${id}`);
       if (master) paths.push(`worlds/${access.wid}/secrets/${id}`);
     }
-    const { docs } = await this.fs.batchGet(paths);
+    const { docs } = await this.fs.batchGet(paths, { deniedAsMissing: true });
     for (const id of ids) {
       const b = docs.get(`worlds/${access.wid}/bodies/${id}`);
       const s = master ? docs.get(`worlds/${access.wid}/secrets/${id}`) : null;
@@ -686,7 +739,10 @@ export class DelveRepository {
   async getImageMetas(wid: string, ids: readonly string[]): Promise<Map<string, DelveImageMeta>> {
     const out = new Map<string, DelveImageMeta>();
     for (const part of chunked([...new Set(ids)], 100)) {
-      const { docs } = await this.fs.batchGet(part.map((id) => `worlds/${wid}/images/${id}`));
+      const { docs } = await this.fs.batchGet(
+        part.map((id) => `worlds/${wid}/images/${id}`),
+        { deniedAsMissing: true },
+      );
       for (const id of part) {
         const d = docs.get(`worlds/${wid}/images/${id}`);
         if (d && d.data.deleted !== true) out.set(id, normalizeImageMeta(id, d.data));

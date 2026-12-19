@@ -1,5 +1,5 @@
 /** Collections of the VTT that hold Delve-linked documents. */
-export type LinkedCollection = 'JournalEntry' | 'Actor' | 'Scene' | 'World';
+export type LinkedCollection = 'JournalEntry' | 'Actor' | 'Scene' | 'World' | 'User';
 
 export interface LocalRef {
   readonly collection: LinkedCollection;

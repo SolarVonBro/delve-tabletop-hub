@@ -29,6 +29,11 @@ export interface ClientAuthConfig {
   displayName: string;
   authMethod: AuthMethod;
   delveUid?: string;
+  /**
+   * Answers the host's Delve identity challenge: write `nonce` into your own member record of the host's
+   * Delve world (`DelveRepository.writeVttProof`). Without it a `delve` join continues as a guest.
+   */
+  proveDelveIdentity?: (delveWorldId: string, nonce: string) => Promise<void>;
   email?: string;
   password?: string;
   preferredRole?: UserRole;
@@ -81,6 +86,8 @@ export class ClientStateEngine {
   private pingTimer: ReturnType<typeof setInterval> | null = null;
 
   private userId: string | null = null;
+  private resumeToken: string | null = null;
+  private verifiedDelveUid: string | null = null;
   private role: UserRole | null = null;
   private worldId: string | null = null;
   private worldTitle = '';
@@ -421,6 +428,24 @@ export class ClientStateEngine {
     this.unsubState = null;
   }
 
+  private async answerDelveChallenge(delveWorldId: string, nonce: string): Promise<void> {
+    let ok = false;
+    if (this.auth.proveDelveIdentity) {
+      try {
+        await this.auth.proveDelveIdentity(delveWorldId, nonce);
+        ok = true;
+      } catch {
+        ok = false;
+      }
+    }
+    this.link?.send('state', encodeStateMessage({ type: 'auth.delveProof', ok }));
+  }
+
+  /** Delve account the host verified for this player (`null` = joined as a guest). */
+  getVerifiedDelveUid(): string | null {
+    return this.verifiedDelveUid;
+  }
+
   private async sendJoinHandshake(): Promise<void> {
     if (!this.link) return;
     const passwordHash = this.auth.password
@@ -438,6 +463,7 @@ export class ClientStateEngine {
         email: this.auth.email,
         passwordHash,
         resumeUserId: this.userId ?? undefined,
+        resumeToken: this.resumeToken ?? undefined,
         lastSeq: this.hasInitialSnapshot ? this.lastSeq : undefined,
         preferredRole: this.auth.preferredRole,
       }),
@@ -450,8 +476,13 @@ export class ClientStateEngine {
         this.rttMs = Math.max(0, Math.round(Date.now() - msg.t));
         return;
 
+      case 'auth.delveChallenge':
+        void this.answerDelveChallenge(msg.delveWorldId, msg.nonce);
+        return;
       case 'auth.welcome':
         this.userId = msg.userId;
+        this.resumeToken = msg.resumeToken ?? null;
+        this.verifiedDelveUid = msg.verifiedDelveUid ?? null;
         this.role = msg.role;
         this.worldId = msg.worldId;
         this.worldTitle = msg.worldTitle;

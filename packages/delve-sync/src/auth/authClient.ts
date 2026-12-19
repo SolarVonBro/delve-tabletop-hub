@@ -218,8 +218,10 @@ export class DelveAuthClient {
   }
 
   /**
-   * Step 1 of Google sign-in: returns the Google consent URL. `continueUri` must be an authorized
-   * domain of the Delve Firebase project (the VTT origin or the desktop loopback address).
+   * Step 1 of a redirect-based Google sign-in: returns the Google consent URL. `continueUri` must be an
+   * authorized domain of the Delve Firebase project **and** a registered redirect URI of the project's
+   * Google OAuth client — today only `https://<authDomain>/__/auth/handler` is, so the browser client signs
+   * in through the Firebase SDK popup + `signInWithRefreshToken` instead (kept for a desktop loopback flow).
    */
   async startGoogleSignIn(continueUri: string): Promise<GoogleAuthStart> {
     const j = await this.identityCall<{ authUri?: string; sessionId?: string }>(
@@ -283,6 +285,35 @@ export class DelveAuthClient {
       expiresAt: refreshed.expiresAt,
     });
     return { user, worldId: parsed.worldId, worldName: parsed.worldName };
+  }
+
+  /**
+   * Adopts a session obtained elsewhere (Google sign-in through the Firebase SDK popup): the refresh token is
+   * exchanged here and from then on this client owns the tokens, exactly like after an e-mail sign-in.
+   */
+  async signInWithRefreshToken(
+    refreshToken: string,
+    profile: {
+      email?: string | null;
+      displayName?: string | null;
+      photoUrl?: string | null;
+      providerId?: DelveUser['providerId'];
+    } = {},
+  ): Promise<DelveUser> {
+    if (!refreshToken) throw new DelveSyncError('invalid', 'Пустой токен входа.');
+    const refreshed = await this.exchangeRefreshToken(refreshToken);
+    return this.setSession({
+      user: {
+        uid: refreshed.uid,
+        email: profile.email ?? '',
+        displayName: profile.displayName || profile.email || 'Delve',
+        photoUrl: profile.photoUrl ?? null,
+        providerId: profile.providerId ?? 'google.com',
+      },
+      idToken: refreshed.idToken,
+      refreshToken: refreshed.refreshToken,
+      expiresAt: refreshed.expiresAt,
+    });
   }
 
   /** Current ID token, transparently refreshed (concurrent callers share one refresh request). */

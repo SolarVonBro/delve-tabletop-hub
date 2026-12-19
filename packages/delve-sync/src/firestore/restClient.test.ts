@@ -254,6 +254,26 @@ describe('DelveAuthClient', () => {
     });
   });
 
+  it('adopts a refresh token from the Firebase SDK Google popup and owns the session from then on', async () => {
+    const backend = new FakeDelveBackend();
+    const rt = backend.issueRefreshToken('gm');
+    const auth = new DelveAuthClient({ apiKey: backend.apiKey, fetch: backend.fetch });
+    const user = await auth.signInWithRefreshToken(rt, {
+      email: 'gm@example.test',
+      displayName: 'Мастер',
+      photoUrl: null,
+    });
+    expect(user).toMatchObject({ uid: 'gm', displayName: 'Мастер', providerId: 'google.com' });
+    expect(auth.currentUser?.uid).toBe('gm');
+    expect(await auth.getIdToken(true)).toBeTruthy();
+    backend.revokeRefreshTokens('gm');
+    await expect(
+      new DelveAuthClient({ apiKey: backend.apiKey, fetch: backend.fetch }).signInWithRefreshToken(
+        rt,
+      ),
+    ).rejects.toThrow();
+  });
+
   it('starts the Google sign-in flow through createAuthUri', async () => {
     const backend = new FakeDelveBackend();
     backend.addAccount('gm', 'gm@example.test', 'pw', 'GM');

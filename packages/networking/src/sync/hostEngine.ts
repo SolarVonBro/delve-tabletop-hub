@@ -55,7 +55,19 @@ export type TokenMoveValidator = (params: {
   user: AclUser;
 }) => { allowed: boolean; x?: number; y?: number; elevation?: number; reason?: string };
 
+/**
+ * Verifies that a joining peer controls the Delve account it claims (`auth.join.delveUid`). The host issues a
+ * one-time nonce, the peer writes it into its own `worlds/{delveWorldId}/members/{uid}` record (only that
+ * account may), and `verify` reads it back. Without a verifier, claims are ignored and peers join as guests.
+ */
+export interface DelveIdentityVerifier {
+  readonly delveWorldId: string;
+  verify(delveUid: string, nonce: string): Promise<boolean>;
+}
+
 export interface HostStateEngineOptions {
+  /** Proof of Delve identity for joining players (host signed in to Delve with the world bound). */
+  delveIdentity?: DelveIdentityVerifier;
   world: WorldDocument;
   gmUser: UserDocument;
   storage?: StorageAdapter;
@@ -76,6 +88,13 @@ interface ConnectedPeerSession {
   user: UserDocument | null;
   authenticated: boolean;
   authMethod: 'guest' | 'delve';
+  /** A join waiting for the answer to its Delve identity challenge. */
+  pendingDelve?: {
+    msg: Extract<StateWireMessage, { type: 'auth.join' }>;
+    cleanName: string;
+    nonce: string;
+    expiresAt: number;
+  };
   rttMs: number;
   lastSeenAt: number;
   pendingOps: WireDeltaOp[];
@@ -135,6 +154,19 @@ const ALL_COLLECTIONS: readonly CoreDocumentType[] = [
   'Setting',
 ];
 
+const DELVE_PROOF_TIMEOUT_MS = 60_000;
+
+function randomSecret(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Resume secrets are kept only as hashes (`User.sessionToken`, which the ACL filter never sends). */
+export function hashResumeToken(token: string): Promise<string> {
+  return hashSessionPassword(token, 'delve-resume-v1');
+}
+
 export async function hashSessionPassword(
   password: string,
   salt = 'delve-room-v1',
@@ -162,6 +194,7 @@ export class HostStateEngine {
   private readonly batchWindowMs: number;
   private readonly maxPeers: number;
   private readonly tokenMoveValidator?: TokenMoveValidator;
+  private readonly delveIdentity: DelveIdentityVerifier | null;
   private readonly diceEngine: DiceEngine;
   private readonly deltaLog: DeltaRingBuffer;
 
@@ -188,6 +221,7 @@ export class HostStateEngine {
     this.batchWindowMs = options.batchWindowMs ?? 16;
     this.maxPeers = options.maxPeers ?? 24;
     this.tokenMoveValidator = options.tokenMoveValidator;
+    this.delveIdentity = options.delveIdentity ?? null;
     this.diceEngine = options.diceEngine ?? new DiceEngine();
     this.deltaLog = new DeltaRingBuffer(options.maxDeltaHistory ?? 2048);
 
@@ -638,6 +672,11 @@ export class HostStateEngine {
       return;
     }
 
+    if (msg.type === 'auth.delveProof') {
+      await this.handleDelveProof(session, msg.ok);
+      return;
+    }
+
     if (!session.authenticated || !session.user) {
       return;
     }
@@ -713,13 +752,74 @@ export class HostStateEngine {
       return;
     }
 
-    // Look up returning user by `resumeUserId` or `delveUid`
-    let existingUser: UserDocument | null = null;
-    if (msg.resumeUserId) {
-      existingUser = this.getDocument('User', msg.resumeUserId);
+    // A returning peer takes its user back only with the secret it got in `auth.welcome`; a Delve account
+    // claim needs a proof first (it would otherwise let anyone take over a seated player's character).
+    const resumed = await this.resumableUser(msg);
+    if (!resumed && msg.authMethod === 'delve' && msg.delveUid && this.delveIdentity) {
+      const nonce = randomSecret();
+      session.pendingDelve = {
+        msg,
+        cleanName,
+        nonce,
+        expiresAt: Date.now() + DELVE_PROOF_TIMEOUT_MS,
+      };
+      session.link.send(
+        'state',
+        encodeStateMessage({
+          type: 'auth.delveChallenge',
+          delveWorldId: this.delveIdentity.delveWorldId,
+          nonce,
+        }),
+      );
+      return;
     }
-    if (!existingUser && msg.delveUid) {
-      existingUser = this.listDocuments('User').find((u) => u.delveUid === msg.delveUid) ?? null;
+    await this.completeJoin(session, msg, cleanName, resumed, null);
+  }
+
+  /** The user a reconnecting peer may resume: its own non-GM user, proven by the resume secret. */
+  /** Id of the host's own (GM) user: never handed to a peer. */
+  get gmUserId(): string {
+    return this.gmUser.id;
+  }
+
+  private async resumableUser(
+    msg: Extract<StateWireMessage, { type: 'auth.join' }>,
+  ): Promise<UserDocument | null> {
+    if (!msg.resumeUserId || !msg.resumeToken) return null;
+    const user = this.getDocument('User', msg.resumeUserId);
+    if (!user || user.id === this.gmUser.id || !user.sessionToken) return null;
+    return user.sessionToken === (await hashResumeToken(msg.resumeToken)) ? user : null;
+  }
+
+  private async handleDelveProof(session: ConnectedPeerSession, ok: boolean): Promise<void> {
+    const pending = session.pendingDelve;
+    if (!pending || session.authenticated) return;
+    session.pendingDelve = undefined;
+    let verifiedUid: string | null = null;
+    if (ok && Date.now() <= pending.expiresAt && this.delveIdentity && pending.msg.delveUid) {
+      try {
+        if (await this.delveIdentity.verify(pending.msg.delveUid, pending.nonce))
+          verifiedUid = pending.msg.delveUid;
+      } catch {
+        verifiedUid = null;
+      }
+    }
+    await this.completeJoin(session, pending.msg, pending.cleanName, null, verifiedUid);
+  }
+
+  private async completeJoin(
+    session: ConnectedPeerSession,
+    msg: Extract<StateWireMessage, { type: 'auth.join' }>,
+    cleanName: string,
+    resumed: UserDocument | null,
+    verifiedDelveUid: string | null,
+  ): Promise<void> {
+    let existingUser: UserDocument | null = resumed;
+    if (!existingUser && verifiedDelveUid) {
+      existingUser =
+        this.listDocuments('User').find(
+          (u) => u.delveUid === verifiedDelveUid && u.id !== this.gmUser.id,
+        ) ?? null;
     }
 
     let userDoc: UserDocument;
@@ -741,13 +841,15 @@ export class HostStateEngine {
         role: safeRole,
         color,
         active: true,
-        delveUid: msg.delveUid ?? null,
+        delveUid: verifiedDelveUid,
         email: msg.email ?? null,
       });
     }
+    const resumeToken = randomSecret();
+    userDoc = { ...userDoc, sessionToken: await hashResumeToken(resumeToken) };
 
     session.user = userDoc;
-    session.authMethod = msg.authMethod;
+    session.authMethod = userDoc.delveUid ? 'delve' : 'guest';
     session.authenticated = true;
 
     this.upsertDocument('User', userDoc);
@@ -773,6 +875,8 @@ export class HostStateEngine {
         resumed: canResume,
         players: this.getLobbyPlayers(),
         availableCharacters: this.getAvailableCharacters(aclUser),
+        resumeToken,
+        verifiedDelveUid: userDoc.delveUid,
       }),
     );
 

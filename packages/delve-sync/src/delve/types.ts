@@ -174,6 +174,15 @@ export interface DelveCampaign {
   updatedAt: number;
 }
 
+/** `worlds/{wid}/members/{uid}`: a member of a Delve world and the characters they play there. */
+export interface DelveWorldMember {
+  uid: string;
+  role: DelveRole;
+  displayName: string;
+  photoURL: string | null;
+  characterIds: string[];
+}
+
 export interface DelveCampaignParticipant {
   uid: string;
   role: 'gm' | 'player';

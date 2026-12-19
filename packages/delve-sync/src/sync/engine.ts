@@ -1,8 +1,11 @@
 import {
   OWNERSHIP_LEVELS,
+  USER_ROLES,
   createDocument,
   generateId,
   type ActorDocument,
+  type UserDocument,
+  type UserRole,
   type DelveSyncMetadata,
   type FolderDocument,
   type JournalEntryDocument,
@@ -67,11 +70,12 @@ import {
 import {
   EMPTY_USER_DIRECTORY,
   createUserDirectory,
+  delveCharacterIdsOf,
   delveVisibilityToOwnership,
   ownershipToDelveVisibility,
   type UserDirectory,
 } from '../mapping/visibility.js';
-import { hashPayload } from './hash.js';
+import { hashPayload, stableStringify } from './hash.js';
 import { mergePayload3 } from './merge.js';
 import {
   MemorySyncStatePersistence,
@@ -119,6 +123,25 @@ export interface DelveSyncStats {
   writes: number;
   lastError: string | null;
 }
+
+/** Who sits at the VTT table: the players of one Delve game, or every member of the world. */
+export type DelveRosterSource = { readonly campaignId: string } | { readonly world: true };
+
+export interface DelveRosterReport {
+  readonly players: number;
+  readonly created: number;
+  readonly updated: number;
+}
+
+/** Delve visibility of a synced article, kept in the link so ownership can be recomputed locally. */
+interface AclBasis {
+  readonly id: string;
+  readonly visibility: DelveVisibility;
+  readonly allowedUids: readonly string[];
+  readonly createdBy: string;
+}
+
+const ROSTER_COLORS = ['#7fb3d5', '#c39bd3', '#82e0aa', '#f0b27a', '#f1948a', '#76d7c4', '#f7dc6f'];
 
 export interface DelveSyncPassReport {
   pulled: number;
@@ -439,7 +462,102 @@ export class DelveSyncEngine {
     }
     await this.saveState();
     this.emitChanged();
-    this.schedulePush(0);
+    // Wait for the chosen version to reach Delve, so the conflict dialog closes on the final state and a
+    // failure is reported to the caller; offline it stays queued for the reconnect retry.
+    if (!this.state.dirty.includes(key)) return;
+    if (this.status === 'offline') return;
+    await this.pushOnly();
+  }
+
+  /**
+   * Seats the Delve game (or the whole world) at the VTT table: one VTT user per Delve account, matched by
+   * `User.delveUid`, with the characters they play. Synced journals and characters immediately follow
+   * (custom-visible articles for those players, their characters owned by them). A joining peer is
+   * matched to such a user only after proving the Delve identity to the host (see `checkVttProof`).
+   */
+  async syncRoster(source: DelveRosterSource): Promise<DelveRosterReport> {
+    await this.ensureLoaded();
+    if (this.running) await this.running.catch(() => undefined);
+    const access = await this.ensureAccess();
+    const repo = this.opts.repo;
+    let people: Array<{ uid: string; name: string; role: UserRole; characterIds: string[] }>;
+    if ('campaignId' in source) {
+      const [campaign, participants] = await Promise.all([
+        repo.getCampaign(source.campaignId),
+        repo.listCampaignParticipants(source.campaignId),
+      ]);
+      if (!campaign) throw new DelveSyncError('not-found', 'Игра не найдена в Delve.');
+      people = participants.map((p) => ({
+        uid: p.uid,
+        name: p.displayName,
+        role: p.role === 'gm' ? USER_ROLES.ASSISTANT : USER_ROLES.PLAYER,
+        characterIds: campaign.characters[p.uid] ?? (p.characterId ? [p.characterId] : []),
+      }));
+    } else {
+      const members = await repo.listWorldMembers(access.wid);
+      people = members.map((m) => ({
+        uid: m.uid,
+        name: m.displayName,
+        role: m.role === 'player' ? USER_ROLES.PLAYER : USER_ROLES.ASSISTANT,
+        characterIds: m.characterIds,
+      }));
+    }
+    people = people.filter((p) => p.uid && p.uid !== access.uid);
+
+    const users = await this.opts.storage.listDocuments(this.opts.worldId, 'User');
+    const actorFor = (entityId: string): string | null =>
+      this.state.links[linkKey('character', entityId)]?.localId ?? null;
+    let created = 0;
+    let updated = 0;
+    for (const [i, p] of people.entries()) {
+      const existing = users.find((u) => u.delveUid === p.uid) ?? null;
+      const delveFlags = { ...((existing?.flags.delve as Record<string, unknown>) ?? {}) };
+      delveFlags.characterIds = p.characterIds;
+      const characterId =
+        p.characterIds.map(actorFor).find((id): id is string => Boolean(id)) ??
+        existing?.characterId ??
+        null;
+      if (existing) {
+        const next: UserDocument = {
+          ...existing,
+          name: p.name.slice(0, 80) || existing.name,
+          characterId,
+          flags: { ...existing.flags, delve: delveFlags },
+        };
+        if (stableStringify(next) === stableStringify(existing)) continue;
+        await this.opts.storage.putDocument(this.opts.worldId, 'User', {
+          ...next,
+          updatedAt: this.now(),
+        });
+        updated++;
+      } else {
+        const user = createDocument(
+          'User',
+          {
+            name: p.name.slice(0, 80) || 'Игрок',
+            role: p.role,
+            color: ROSTER_COLORS[i % ROSTER_COLORS.length]!,
+            delveUid: p.uid,
+            characterId,
+            flags: { delve: delveFlags },
+          },
+          { id: generateId(this.now()), now: this.now() },
+        );
+        await this.opts.storage.putDocument(this.opts.worldId, 'User', user);
+        created++;
+      }
+    }
+    this.state.extra = { ...(this.state.extra ?? {}), roster: source };
+    if (created || updated) this.changed.add('User');
+    await this.reloadUsers();
+    await this.saveState();
+    this.emitChanged();
+    return { players: people.length, created, updated };
+  }
+
+  /** The roster source chosen last for this world (restored after a restart). */
+  get rosterSource(): DelveRosterSource | null {
+    return (this.state.extra?.roster as DelveRosterSource | undefined) ?? null;
   }
 
   /** Imports a Delve map as a VTT scene (layers + pins) and keeps it in sync. */
@@ -550,7 +668,7 @@ export class DelveSyncEngine {
       }
       const world = await this.opts.repo.getWorld(access.wid);
       if (!world) throw new DelveSyncError('not-found', 'Мир Delve не найден.');
-      this.users = await this.loadUsers();
+      await this.reloadUsers();
       const full =
         forceFull ||
         this.state.cursors.entities === 0 ||
@@ -734,6 +852,7 @@ export class DelveSyncEngine {
       const key = linkKey(kind, e.id);
       if (this.state.ignored[key]) continue;
       const link = this.state.links[key];
+      if (link) link.extra.acl = aclBasisOf(e);
       if (
         link &&
         !full &&
@@ -761,6 +880,7 @@ export class DelveSyncEngine {
         );
         this.state.links[key]!.extra.pendingCreate = true;
       }
+      this.state.links[key]!.extra.acl = aclBasisOf(e);
     }
 
     let applied = 0;
@@ -1745,11 +1865,67 @@ export class DelveSyncEngine {
   private async loadUsers(): Promise<UserDirectory> {
     if (this.opts.users) return this.opts.users();
     const users = await this.opts.storage.listDocuments(this.opts.worldId, 'User');
-    return createUserDirectory(users.map((u) => ({ id: u.id, delveUid: u.delveUid })));
+    return createUserDirectory(
+      users.map((u) => ({
+        id: u.id,
+        delveUid: u.delveUid,
+        characterIds: delveCharacterIdsOf(u.flags),
+      })),
+    );
   }
 
-  private ownershipFor(e: DelveEntity): OwnershipConfig {
-    return delveVisibilityToOwnership(e.visibility, e.allowedUids, e.createdBy, this.users);
+  /** Reloads the VTT ↔ Delve user directory; when it changed, ownership of synced documents follows. */
+  private async reloadUsers(): Promise<void> {
+    this.users = await this.loadUsers();
+    const users = await this.opts.storage.listDocuments(this.opts.worldId, 'User');
+    const signature = stableStringify(
+      users
+        .filter((u) => u.delveUid)
+        .map((u) => [u.id, u.delveUid, delveCharacterIdsOf(u.flags)])
+        .sort(),
+    );
+    if (signature === this.state.extra?.usersSignature) return;
+    this.state.extra = { ...(this.state.extra ?? {}), usersSignature: signature };
+    await this.refreshOwnership();
+  }
+
+  /**
+   * Recomputes ownership of every synced journal / character from its Delve visibility and the current
+   * users (roster, characters they play). Local only: ownership is never part of what is pushed to Delve.
+   */
+  private async refreshOwnership(): Promise<number> {
+    let changed = 0;
+    for (const link of Object.values(this.state.links)) {
+      if (link.kind !== 'article' && link.kind !== 'character') continue;
+      const acl = link.extra.acl as AclBasis | undefined;
+      if (!acl) continue;
+      const collection = link.localCollection === 'Actor' ? 'Actor' : 'JournalEntry';
+      const doc = await this.opts.storage.getDocument(this.opts.worldId, collection, link.localId);
+      if (!doc) continue;
+      const ownership = this.ownershipFor(acl);
+      if (stableStringify(doc.ownership) === stableStringify(ownership)) continue;
+      await this.opts.storage.putDocument(this.opts.worldId, collection, {
+        ...doc,
+        ownership,
+        updatedAt: this.now(),
+      } as never);
+      this.changed.add(collection);
+      changed++;
+    }
+    return changed;
+  }
+
+  private ownershipFor(e: AclBasis): OwnershipConfig {
+    const ownership = delveVisibilityToOwnership(
+      e.visibility,
+      e.allowedUids,
+      e.createdBy,
+      this.users,
+    );
+    // Whoever plays this character in the game owns the VTT copy (sheet, token control).
+    for (const userId of this.users.userIdsPlaying(e.id))
+      ownership.users[userId] = OWNERSHIP_LEVELS.OWNER;
+    return ownership;
   }
 
   private mappingContext(): DelveActorMappingContext {
@@ -1903,6 +2079,15 @@ function sanitizeStrings(value: unknown): unknown {
     return out;
   }
   return value;
+}
+
+function aclBasisOf(e: DelveEntity): AclBasis {
+  return {
+    id: e.id,
+    visibility: e.visibility,
+    allowedUids: [...e.allowedUids],
+    createdBy: e.createdBy,
+  };
 }
 
 function anchorOf(link: SyncLink): CalendarAnchor {

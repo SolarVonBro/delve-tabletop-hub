@@ -6,6 +6,12 @@
  * (`VITE_DELVE_FIREBASE_API_KEY` in `apps/client`, or the Tauri config in Phase 14).
  */
 export const DELVE_FIREBASE_PROJECT_ID = 'dezremon-wiki-6118';
+/**
+ * Firebase Auth handler domain of the Delve project. Google's OAuth client of the project accepts only this
+ * handler as `redirect_uri`, so Google sign-in goes through it (Firebase JS SDK popup), not through a
+ * `createAuthUri` redirect back to the VTT page.
+ */
+export const DELVE_FIREBASE_AUTH_DOMAIN = 'dezremon-wiki-6118.firebaseapp.com';
 export const DELVE_SITE_URL = 'https://solarvonbro.github.io/dezremon-wiki/';
 
 export interface DelveFirebaseConfig {

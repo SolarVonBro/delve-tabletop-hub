@@ -67,6 +67,8 @@ export interface DelveSyncState {
   lastPullAt: number;
   lastPushAt: number;
   lastFullSyncAt: number;
+  /** Small bookkeeping values (user directory signature, roster source); optional for old states. */
+  extra?: Record<string, unknown>;
 }
 
 export function createSyncState(delveWorldId: string): DelveSyncState {

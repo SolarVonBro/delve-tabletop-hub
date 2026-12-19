@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, markRaw, onMounted, onUnmounted, ref, shallowRef } from 'vue';
+import { computed, markRaw, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import {
   AudioPlaylistController,
   CardsController,
@@ -43,6 +43,7 @@ import {
   type SceneLevel,
   type SceneNavItem,
   type SearchHit,
+  type UserDocument,
 } from '@delve/shared';
 import {
   DICE_3D_THEMES,
@@ -362,6 +363,8 @@ async function openHostSession(payload: {
         signalingUrl: payload.signalingUrl || null,
         lanUrl: payload.lanUrl || null,
         publicBaseUrl: window.location.origin + window.location.pathname,
+        // Players who sign in with Delve prove their account before taking a seat of the game roster.
+        delveIdentity: delveClient.identityVerifier() ?? undefined,
       }),
     );
 
@@ -376,6 +379,7 @@ async function openHostSession(payload: {
       });
       controller.state.upsertDocument('Actor', hero, { broadcast: false });
     }
+    await seedDelveIntoHost(controller);
 
     controller.state.onRosterChange((list) => {
       lobbyPlayers.value = list;
@@ -391,6 +395,43 @@ async function openHostSession(payload: {
   } finally {
     lobbyBusy.value = false;
   }
+}
+
+/** The Delve table goes to the session: seated players (roster users) and synced Delve documents. */
+async function seedDelveIntoHost(controller: HostSessionController): Promise<void> {
+  for (const u of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'User'))
+    if (u.delveUid) seatDelveUser(controller, u, false);
+  for (const j of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'JournalEntry'))
+    if (j.delveSync) controller.state.upsertDocument('JournalEntry', j, { broadcast: false });
+  for (const a of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Actor'))
+    if (a.delveSync) controller.state.upsertDocument('Actor', a, { broadcast: false });
+}
+
+/** Puts a roster user into the session, keeping what the host owns (resume secret, presence). */
+function seatDelveUser(controller: HostSessionController, u: UserDocument, broadcast = true): void {
+  const live = controller.state.getDocument('User', u.id);
+  if (u.id === controller.state.gmUserId) return;
+  controller.state.upsertDocument(
+    'User',
+    live
+      ? { ...live, name: u.name, delveUid: u.delveUid, characterId: u.characterId, flags: u.flags }
+      : u,
+    { broadcast },
+  );
+}
+
+/** Joining «через Delve»: the signed-in Delve account answers the host's identity challenge. */
+function delveJoinIdentity(method: AuthMethod): {
+  delveUid?: string;
+  proveDelveIdentity?: (delveWorldId: string, nonce: string) => Promise<void>;
+} {
+  const uid = delveClient.delveUid;
+  if (method !== 'delve') return {};
+  if (!uid)
+    throw new Error(
+      'Чтобы войти через Delve, сначала войдите в аккаунт (кнопка «Delve» на панели).',
+    );
+  return { delveUid: uid, proveDelveIdentity: (w, n) => delveClient.proveVttIdentity(w, n) };
 }
 
 async function addSimulatedPeer(): Promise<void> {
@@ -469,6 +510,7 @@ async function joinMultiplayerSession(payload: {
           authMethod: payload.authMethod,
           email: payload.email || undefined,
           password: payload.password || undefined,
+          ...delveJoinIdentity(payload.authMethod),
         },
       }),
     );
@@ -652,6 +694,9 @@ const delveClient = markRaw(
   ),
 );
 const delveState = shallowRef(delveClient.snapshot());
+watch(delveSyncOpen, (open) => {
+  if (open) delveClient.preloadGoogle();
+});
 delveClient.onChange((s) => {
   delveState.value = s;
 });
@@ -705,6 +750,10 @@ async function reloadDelveDocuments(collections: string[]): Promise<void> {
         void openDelveScene(sc.id);
       }
     }
+  }
+  if (collections.includes('User')) {
+    for (const u of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'User'))
+      if (u.delveUid && host) seatDelveUser(host, u);
   }
   if (collections.includes('World')) {
     const world = await localWorldStorage.getDocument(LOCAL_WORLD_ID, 'World', LOCAL_WORLD_ID);
@@ -2629,6 +2678,7 @@ onUnmounted(() => {
       @unbind-room="delveClient.unbindRoom()"
       @export-session="handleDelveExportSession"
       @advance-time="handleAdvanceWorldTime"
+      @set-roster="(src) => delveClient.setRoster(src)"
     />
 
     <ModulesAndImportModal

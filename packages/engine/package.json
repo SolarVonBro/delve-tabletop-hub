@@ -1,6 +1,6 @@
 {
   "name": "@delve/engine",
-  "version": "0.14.0",
+  "version": "0.14.1",
   "private": true,
   "type": "module",
   "description": "2D VTT Canvas engine (PixiJS v8 WebGPU/WebGL2, tiled pyramids, walls/BVH, vision, lighting, fog, levels, regions).",
@@ -13,7 +13,7 @@
     }
   },
   "dependencies": {
-    "@delve/shared": "0.14.0",
+    "@delve/shared": "0.14.1",
     "pixi.js": "^8.24.0"
   },
   "scripts": {

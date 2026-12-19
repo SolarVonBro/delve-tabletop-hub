@@ -10,27 +10,45 @@ export interface UserDirectory {
   userIdForDelveUid(delveUid: string): string | null;
   /** Delve account of a VTT user. */
   delveUidForUserId(userId: string): string | null;
+  /** VTT users who play the Delve character article `entityId` (game roster / member characters). */
+  userIdsPlaying(entityId: string): readonly string[];
 }
 
 export const EMPTY_USER_DIRECTORY: UserDirectory = {
   userIdForDelveUid: () => null,
   delveUidForUserId: () => null,
+  userIdsPlaying: () => [],
 };
 
 export function createUserDirectory(
-  users: ReadonlyArray<{ id: string; delveUid: string | null }>,
+  users: ReadonlyArray<{
+    id: string;
+    delveUid: string | null;
+    characterIds?: readonly string[];
+  }>,
 ): UserDirectory {
   const byDelve = new Map<string, string>();
   const byUser = new Map<string, string>();
+  const players = new Map<string, string[]>();
   for (const u of users) {
     if (!u.delveUid) continue;
     byDelve.set(u.delveUid, u.id);
     byUser.set(u.id, u.delveUid);
+    for (const cid of u.characterIds ?? []) players.set(cid, [...(players.get(cid) ?? []), u.id]);
   }
   return {
     userIdForDelveUid: (uid) => byDelve.get(uid) ?? null,
     delveUidForUserId: (id) => byUser.get(id) ?? null,
+    userIdsPlaying: (entityId) => players.get(entityId) ?? [],
   };
+}
+
+/** Delve character ids a VTT user plays (`flags.delve.characterIds`, written by the roster sync). */
+export function delveCharacterIdsOf(flags: Record<string, unknown> | undefined): string[] {
+  const delve = flags?.delve as { characterIds?: unknown } | undefined;
+  return Array.isArray(delve?.characterIds)
+    ? delve.characterIds.filter((x): x is string => typeof x === 'string')
+    : [];
 }
 
 export function delveVisibilityToOwnership(

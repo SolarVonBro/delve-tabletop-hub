@@ -1,6 +1,6 @@
 {
   "name": "delve-tabletop-hub",
-  "version": "0.14.0",
+  "version": "0.14.1",
   "private": true,
   "description": "Delve Tabletop Hub — high-performance, zero-config P2P Virtual Tabletop and PF2e Remaster engine with native Delve Platform sync.",
   "type": "module",
@@ -17,6 +17,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:delve-emulator": "node scripts/test-delve-emulator.mjs",
     "build:packages": "tsc -b",
     "build": "npm run build:packages && npm run build --workspace=@delve/client"
   },

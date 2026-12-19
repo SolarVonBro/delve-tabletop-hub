@@ -36,6 +36,7 @@ const emit = defineEmits<{
   (e: 'unbind-room'): void;
   (e: 'export-session', payload: { campaignId: string; title: string }): void;
   (e: 'advance-time', deltaSeconds: number): void;
+  (e: 'set-roster', source: string): void;
 }>();
 
 type Tab = 'account' | 'sync' | 'conflicts' | 'music';
@@ -353,6 +354,28 @@ function resolve(resolution: ConflictResolution): void {
               </button>
             </div>
           </div>
+
+          <template v-if="isMaster">
+            <h3>Состав стола</h3>
+            <p class="muted">
+              Игроки получают пользователей VTT по аккаунту Delve: свои персонажи, статьи «для
+              избранных» и вход в сессию по аккаунту (с проверкой через Delve, без пароля).
+            </p>
+            <div class="row">
+              <select
+                :value="state.rosterSource ?? ''"
+                :disabled="state.busy"
+                aria-label="Состав стола"
+                @change="emit('set-roster', ($event.target as HTMLSelectElement).value)"
+              >
+                <option value="" disabled>Выберите игру…</option>
+                <option v-for="c in boundCampaigns" :key="c.id" :value="c.id">
+                  Игра «{{ c.name }}»
+                </option>
+                <option value="world">Все участники мира</option>
+              </select>
+            </div>
+          </template>
 
           <h3>Карты Delve → сцены</h3>
           <p v-if="!state.maps.length" class="muted">В мире нет интерактивных карт.</p>

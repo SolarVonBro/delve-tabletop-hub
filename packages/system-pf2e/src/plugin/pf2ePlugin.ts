@@ -47,7 +47,7 @@ import {
 import { PF2E_DELVE_ACTOR_MAPPER } from '../delve/delveActorMapper.js';
 
 export const PF2E_SYSTEM_ID = 'delve.system.pf2e';
-export const SYSTEM_PF2E_PACKAGE_VERSION = '0.14.0';
+export const SYSTEM_PF2E_PACKAGE_VERSION = '0.14.1';
 
 export const PF2E_SYSTEM_MANIFEST: DelvePluginManifest & { kind: 'system' } = {
   id: PF2E_SYSTEM_ID,

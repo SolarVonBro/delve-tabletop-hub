@@ -15,6 +15,7 @@ import type {
   DelveRoomTrack,
   DelveSecrets,
   DelveVisibility,
+  DelveWorldMember,
   DelveWorld,
 } from './types.js';
 
@@ -230,6 +231,21 @@ export function normalizeCampaign(id: string, d: Raw): DelveCampaign {
     roomId: strOrNull(d.roomId),
     characters: chars,
     updatedAt: num(d.updatedAt),
+  };
+}
+
+export function normalizeWorldMember(uid: string, d: Raw): DelveWorldMember | null {
+  const role = normalizeRole(d.role);
+  if (!role) return null;
+  const legacy = strOrNull(d.characterId);
+  const characterIds = strArr(d.characterIds);
+  return {
+    uid: str(d.uid, uid) || uid,
+    role,
+    displayName: str(d.displayName, 'Игрок') || 'Игрок',
+    photoURL: strOrNull(d.photoURL),
+    characterIds:
+      legacy && !characterIds.includes(legacy) ? [...characterIds, legacy] : characterIds,
   };
 }
 

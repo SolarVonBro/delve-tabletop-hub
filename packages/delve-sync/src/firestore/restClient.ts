@@ -1,4 +1,4 @@
-import { DelveSyncError, classifyHttpError } from '../errors.js';
+import { DelveSyncError, classifyHttpError, isDelveSyncError } from '../errors.js';
 import {
   decodeFields,
   docPathFromName,
@@ -192,18 +192,39 @@ export class FirestoreRestClient {
     return raw ? this.toDoc(raw) : null;
   }
 
-  /** Reads many documents in one round trip; missing documents map to `null`. */
+  /**
+   * Reads many documents in one round trip; missing documents map to `null`.
+   *
+   * Firestore rejects the whole batch when the rules deny any one document. With `deniedAsMissing` such a
+   * batch is re-read document by document and the denied ones map to `null` too — for id lists that come
+   * from content (mentions, gallery images), where one master-only record must not break a player's sync.
+   */
   async batchGet(
     paths: readonly string[],
+    options: { deniedAsMissing?: boolean } = {},
   ): Promise<{ docs: Map<string, FirestoreDoc | null>; readTime: string | null }> {
     const docs = new Map<string, FirestoreDoc | null>();
     let readTime: string | null = null;
     const unique = [...new Set(paths)];
     for (let i = 0; i < unique.length; i += 100) {
       const chunk = unique.slice(i, i + 100);
-      const res = await this.request<
-        Array<{ found?: RawDocument; missing?: string; readTime?: string }>
-      >('POST', ':batchGet', { documents: chunk.map((p) => this.docName(p)) });
+      let res: Array<{ found?: RawDocument; missing?: string; readTime?: string }> | null;
+      try {
+        res = await this.request<
+          Array<{ found?: RawDocument; missing?: string; readTime?: string }>
+        >('POST', ':batchGet', { documents: chunk.map((p) => this.docName(p)) });
+      } catch (err) {
+        if (!options.deniedAsMissing || !isDelveSyncError(err, 'permission-denied')) throw err;
+        for (const p of chunk) {
+          try {
+            docs.set(p, await this.get(p));
+          } catch (e) {
+            if (!isDelveSyncError(e, 'permission-denied')) throw e;
+            docs.set(p, null);
+          }
+        }
+        continue;
+      }
       for (const item of res ?? []) {
         if (item.readTime) readTime = item.readTime;
         if (item.found) {
@@ -372,7 +393,7 @@ export class FirestoreRestClient {
       const errObj = (Array.isArray(json) ? json[0] : json) as {
         error?: { message?: string; status?: string };
       } | null;
-      const message = errObj?.error?.message ?? `HTTP ${res.status}`;
+      const message = errObj?.error?.message || errObj?.error?.status || `HTTP ${res.status}`;
       const code = classifyHttpError(res.status, errObj?.error?.status ?? '', message);
       if (code === 'unauthenticated' && this.opts.getIdToken && attempt === 0) {
         attempt++;
