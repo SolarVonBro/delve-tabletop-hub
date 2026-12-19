@@ -1,0 +1,661 @@
+import { s, type Infer } from '../schema/index.js';
+import {
+  BaseDocumentShape,
+  ColorHexSchema,
+  EmbeddedBaseShape,
+  GRID_TYPES,
+  IdSchema,
+  InheritableOwnershipSchema,
+  OWNERSHIP_LEVELS,
+  OwnedDocumentShape,
+  OwnershipSchema,
+  PERFORMANCE_PROFILES,
+  ROLL_MODES,
+  USER_ROLES,
+  USER_ROLE_VALUES,
+} from './base.js';
+import {
+  AmbientLightSchema,
+  AmbientSoundSchema,
+  DrawingSchema,
+  MeasuredTemplateSchema,
+  NoteSchema,
+  RegionSchema,
+  TileSchema,
+  TokenSchema,
+  WallSchema,
+} from './embedded.js';
+
+// ---------------------------------------------------------------------------
+// World
+// ---------------------------------------------------------------------------
+export const WorldSchema = s.object({
+  ...BaseDocumentShape,
+  title: s.string({ nonEmpty: true, maxLength: 160 }).default('Новый мир'),
+  slug: s.string({ nonEmpty: true, maxLength: 80 }).default('new-world'),
+  description: s.string().default(''),
+  system: s.string({ nonEmpty: true }).default('generic'),
+  systemVersion: s.string().default('0.1.0'),
+  coreVersion: s.string().default('0.2.0'),
+  activeSceneId: IdSchema.nullable().default(null),
+  paused: s.boolean().default(false),
+  worldTime: s.number({ int: true }).default(0),
+  defaultLocale: s.enum(['ru', 'en'] as const).default('ru'),
+  theme: s.enum(['dark', 'light', 'system'] as const).default('dark'),
+  performanceDefault: s.enum(PERFORMANCE_PROFILES).default('balanced'),
+  activeModules: s.array(s.string({ nonEmpty: true })).default(() => []),
+  delveWorldId: s.string().nullable().default(null),
+  delveCampaignId: s.string().nullable().default(null),
+  delveRoomId: s.string().nullable().default(null),
+});
+export type WorldDocument = Infer<typeof WorldSchema>;
+
+// ---------------------------------------------------------------------------
+// User
+// ---------------------------------------------------------------------------
+export const UserSchema = s.object({
+  ...BaseDocumentShape,
+  name: s.string({ nonEmpty: true, maxLength: 80 }).default('Игрок'),
+  role: s.enum(USER_ROLE_VALUES).default(USER_ROLES.PLAYER),
+  color: ColorHexSchema.default('#c9b07a'),
+  avatar: s.string().nullable().default(null),
+  characterId: IdSchema.nullable().default(null),
+  active: s.boolean().default(false),
+  delveUid: s.string().nullable().default(null),
+  // Private fields — stripped by host ACL filter before broadcast to other clients
+  email: s.string().nullable().default(null),
+  passwordHash: s.string().nullable().default(null),
+  sessionToken: s.string().nullable().default(null),
+  hotbar: s.record(IdSchema.nullable()).default(() => ({})),
+  preferences: s
+    .object({
+      locale: s.enum(['ru', 'en'] as const).default('ru'),
+      theme: s.enum(['dark', 'light'] as const).default('dark'),
+      performanceProfile: s.enum(PERFORMANCE_PROFILES).default('balanced'),
+      diceTheme: s.string().default('delve-brass'),
+    })
+    .default(() => ({
+      locale: 'ru' as const,
+      theme: 'dark' as const,
+      performanceProfile: 'balanced' as const,
+      diceTheme: 'delve-brass',
+    })),
+});
+export type UserDocument = Infer<typeof UserSchema>;
+
+// ---------------------------------------------------------------------------
+// ActiveEffect (lightweight core effect container embedded on Actor / Item)
+// ---------------------------------------------------------------------------
+export const CoreEffectSchema = s.object({
+  ...EmbeddedBaseShape,
+  name: s.string({ nonEmpty: true }).default('Эффект'),
+  img: s.string().default(''),
+  disabled: s.boolean().default(false),
+  transfer: s.boolean().default(true),
+  origin: s.string().nullable().default(null),
+  statuses: s.array(s.string()).default(() => []),
+  duration: s
+    .object({
+      rounds: s.number({ int: true, min: 0 }).nullable().default(null),
+      turns: s.number({ int: true, min: 0 }).nullable().default(null),
+      seconds: s.number({ int: true, min: 0 }).nullable().default(null),
+      startTime: s.number({ int: true }).nullable().default(null),
+      startRound: s.number({ int: true }).nullable().default(null),
+      startTurn: s.number({ int: true }).nullable().default(null),
+    })
+    .default(() => ({
+      rounds: null,
+      turns: null,
+      seconds: null,
+      startTime: null,
+      startRound: null,
+      startTurn: null,
+    })),
+  changes: s
+    .array(
+      s.object({
+        key: s.string({ nonEmpty: true }),
+        mode: s.enum(['custom', 'multiply', 'add', 'downgrade', 'upgrade', 'override'] as const),
+        value: s.unknown(),
+        priority: s.number({ int: true }).default(20),
+      }),
+    )
+    .default(() => []),
+  system: s.record(s.unknown()).default(() => ({})),
+});
+export type CoreEffectDocument = Infer<typeof CoreEffectSchema>;
+
+// ---------------------------------------------------------------------------
+// Item (system-agnostic)
+// ---------------------------------------------------------------------------
+export const ItemSchema = s.object({
+  ...OwnedDocumentShape,
+  name: s.string({ nonEmpty: true, maxLength: 160 }).default('Предмет'),
+  type: s.string({ nonEmpty: true }).default('base'),
+  img: s.string().default(''),
+  system: s.record(s.unknown()).default(() => ({})),
+  effects: s.array(CoreEffectSchema).default(() => []),
+  gmNotes: s.string().default(''),
+});
+export type ItemDocument = Infer<typeof ItemSchema>;
+
+// ---------------------------------------------------------------------------
+// Actor (system-agnostic — PF2e & other systems plug in via `type` + `system`)
+// ---------------------------------------------------------------------------
+export const PrototypeTokenSchema = s
+  .object({
+    name: s.string().default('Токен'),
+    displayName: TokenSchema.shape.displayName,
+    actorLink: s.boolean().default(false),
+    width: TokenSchema.shape.width,
+    height: TokenSchema.shape.height,
+    disposition: TokenSchema.shape.disposition,
+    texture: TokenSchema.shape.texture,
+    ring: TokenSchema.shape.ring,
+    bars: TokenSchema.shape.bars,
+    sight: TokenSchema.shape.sight,
+    detectionModes: TokenSchema.shape.detectionModes,
+    light: TokenSchema.shape.light,
+    auras: TokenSchema.shape.auras,
+  })
+  .default(() => ({
+    name: 'Токен',
+    displayName: 'hover' as const,
+    actorLink: false,
+    width: 1,
+    height: 1,
+    disposition: 'neutral' as const,
+    texture: { src: '', assetHash: null, scaleX: 1, scaleY: 1, tint: null },
+    ring: {
+      enabled: false,
+      subjectSrc: null,
+      subjectScale: 1,
+      ringColor: '#c9b07a',
+      backgroundColor: '#1c1c1e',
+      effects: 1,
+    },
+    bars: [],
+    sight: {
+      enabled: true,
+      range: 0,
+      angle: 360,
+      visionMode: 'basic' as const,
+      color: null,
+      attenuation: 0.1,
+      brightness: 0,
+      saturation: 0,
+      contrast: 0,
+    },
+    detectionModes: [],
+    light: {
+      negative: false,
+      darknessRank: 0,
+      priority: 0,
+      alpha: 0.5,
+      angle: 360,
+      bright: 0,
+      dim: 0,
+      color: null,
+      attenuation: 0.5,
+      luminosity: 0.5,
+      saturation: 0,
+      contrast: 0,
+      shadows: 0,
+      animation: { type: 'none' as const, speed: 5, intensity: 5, reverse: false },
+      darkness: { min: 0, max: 1 },
+    },
+    auras: [],
+  }));
+export type PrototypeToken = Infer<typeof PrototypeTokenSchema>;
+
+export const ActorSchema = s.object({
+  ...OwnedDocumentShape,
+  name: s.string({ nonEmpty: true, maxLength: 160 }).default('Актор'),
+  type: s.string({ nonEmpty: true }).default('base'),
+  img: s.string().default(''),
+  prototypeToken: PrototypeTokenSchema,
+  system: s.record(s.unknown()).default(() => ({})),
+  items: s.array(ItemSchema).default(() => []),
+  effects: s.array(CoreEffectSchema).default(() => []),
+  gmNotes: s.string().default(''),
+});
+export type ActorDocument = Infer<typeof ActorSchema>;
+
+// ---------------------------------------------------------------------------
+// Scene (with Tile Pyramid LOD, All 6 Grids, Built-in Levels, All Embedded Docs)
+// ---------------------------------------------------------------------------
+export const SceneLevelSchema = s.object({
+  id: IdSchema,
+  name: s.string({ nonEmpty: true }),
+  bottom: s.number(),
+  top: s.number(),
+  visibleByDefault: s.boolean().default(true),
+});
+export type SceneLevel = Infer<typeof SceneLevelSchema>;
+
+export const TilePyramidSchema = s.object({
+  tileSize: s.number({ int: true, min: 128, max: 2048 }).default(512),
+  maxLod: s.number({ int: true, min: 0, max: 8 }).default(0),
+  width: s.number({ int: true, min: 1 }),
+  height: s.number({ int: true, min: 1 }),
+  format: s.enum(['webp', 'png', 'avif'] as const).default('webp'),
+  baseHash: s.string({ nonEmpty: true }),
+});
+export type TilePyramidMetadata = Infer<typeof TilePyramidSchema>;
+
+export const SceneGridSchema = s
+  .object({
+    type: s.enum(GRID_TYPES).default('square'),
+    size: s.number({ min: 16, max: 1024 }).default(100),
+    distance: s.number({ min: 0.1 }).default(5),
+    units: s.string().default('фт'),
+    color: ColorHexSchema.default('#c9b07a'),
+    alpha: s.number({ min: 0, max: 1 }).default(0.2),
+    offsetX: s.number().default(0),
+    offsetY: s.number().default(0),
+    thickness: s.number({ min: 0.5, max: 10 }).default(1),
+    diagonals: s.enum(['5-10-5', '5-5-5', 'euclidean', 'manhattan'] as const).default('5-10-5'),
+  })
+  .default(() => ({
+    type: 'square' as const,
+    size: 100,
+    distance: 5,
+    units: 'фт',
+    color: '#c9b07a',
+    alpha: 0.2,
+    offsetX: 0,
+    offsetY: 0,
+    thickness: 1,
+    diagonals: '5-10-5' as const,
+  }));
+
+export const SceneSchema = s.object({
+  ...OwnedDocumentShape,
+  name: s.string({ nonEmpty: true, maxLength: 160 }).default('Новая сцена'),
+  active: s.boolean().default(false),
+  navigation: s.boolean().default(true),
+  navOrder: s.number({ int: true }).default(0),
+  navName: s.string().default(''),
+  background: s
+    .object({
+      src: s.string().default(''),
+      assetHash: s.string().nullable().default(null),
+      color: ColorHexSchema.default('#1c1c1e'),
+      offsetX: s.number().default(0),
+      offsetY: s.number().default(0),
+      scaleX: s.number().default(1),
+      scaleY: s.number().default(1),
+      rotation: s.number().default(0),
+    })
+    .default(() => ({
+      src: '',
+      assetHash: null,
+      color: '#1c1c1e',
+      offsetX: 0,
+      offsetY: 0,
+      scaleX: 1,
+      scaleY: 1,
+      rotation: 0,
+    })),
+  foreground: s.string().nullable().default(null),
+  foregroundElevation: s.number().default(20),
+  tilePyramid: TilePyramidSchema.nullable().default(null),
+  width: s.number({ int: true, min: 100 }).default(4000),
+  height: s.number({ int: true, min: 100 }).default(3000),
+  padding: s.number({ min: 0, max: 1 }).default(0.25),
+  grid: SceneGridSchema,
+  levels: s.array(SceneLevelSchema).default(() => []),
+  tokenVision: s.boolean().default(true),
+  fogExploration: s.boolean().default(true),
+  sharedFog: s.boolean().default(false),
+  globalLight: s
+    .object({
+      enabled: s.boolean().default(false),
+      darknessMin: s.number({ min: 0, max: 1 }).default(0),
+      darknessMax: s.number({ min: 0, max: 1 }).default(1),
+    })
+    .default(() => ({ enabled: false, darknessMin: 0, darknessMax: 1 })),
+  darkness: s.number({ min: 0, max: 1 }).default(0),
+  weather: s.enum(['none', 'rain', 'snow', 'fog', 'leaves', 'embers'] as const).default('none'),
+  playlistId: IdSchema.nullable().default(null),
+  playlistSoundId: IdSchema.nullable().default(null),
+  journalId: IdSchema.nullable().default(null),
+  initialView: s
+    .object({
+      x: s.number().nullable().default(null),
+      y: s.number().nullable().default(null),
+      scale: s.number({ min: 0.05, max: 10 }).default(1),
+    })
+    .default(() => ({ x: null, y: null, scale: 1 })),
+  tokens: s.array(TokenSchema).default(() => []),
+  walls: s.array(WallSchema).default(() => []),
+  lights: s.array(AmbientLightSchema).default(() => []),
+  sounds: s.array(AmbientSoundSchema).default(() => []),
+  tiles: s.array(TileSchema).default(() => []),
+  drawings: s.array(DrawingSchema).default(() => []),
+  templates: s.array(MeasuredTemplateSchema).default(() => []),
+  notes: s.array(NoteSchema).default(() => []),
+  regions: s.array(RegionSchema).default(() => []),
+  gmNotes: s.string().default(''),
+});
+export type SceneDocument = Infer<typeof SceneSchema>;
+
+// ---------------------------------------------------------------------------
+// JournalEntry & JournalPage (Multi-Page Journals + TipTap HTML + Secret Isolation)
+// ---------------------------------------------------------------------------
+const JournalPageBase = {
+  ...EmbeddedBaseShape,
+  name: s.string({ nonEmpty: true }).default('Страница'),
+  sort: s.number({ int: true }).default(0),
+  ownership: InheritableOwnershipSchema,
+  title: s
+    .object({
+      show: s.boolean().default(true),
+      level: s.number({ int: true, min: 1, max: 4 }).default(1),
+    })
+    .default(() => ({ show: true, level: 1 })),
+  gmNotes: s.string().default(''),
+};
+
+export const JournalPageSchema = s.discriminatedUnion('type', {
+  text: s.object({
+    ...JournalPageBase,
+    type: s.literal('text'),
+    content: s.string().default(''),
+    secretHtml: s.string().default(''),
+    format: s.enum(['html', 'markdown'] as const).default('html'),
+  }),
+  image: s.object({
+    ...JournalPageBase,
+    type: s.literal('image'),
+    src: s.string().default(''),
+    assetHash: s.string().nullable().default(null),
+    caption: s.string().default(''),
+  }),
+  pdf: s.object({
+    ...JournalPageBase,
+    type: s.literal('pdf'),
+    src: s.string().default(''),
+    assetHash: s.string().nullable().default(null),
+    pageNumber: s.number({ int: true, min: 1 }).default(1),
+  }),
+  video: s.object({
+    ...JournalPageBase,
+    type: s.literal('video'),
+    src: s.string().default(''),
+    controls: s.boolean().default(true),
+    loop: s.boolean().default(false),
+    autoplay: s.boolean().default(false),
+    volume: s.number({ min: 0, max: 1 }).default(0.5),
+  }),
+});
+export type JournalPageDocument = Infer<typeof JournalPageSchema>;
+
+export const JournalEntrySchema = s.object({
+  ...OwnedDocumentShape,
+  name: s.string({ nonEmpty: true, maxLength: 160 }).default('Новый журнал'),
+  img: s.string().nullable().default(null),
+  pages: s.array(JournalPageSchema).default(() => []),
+  gmNotes: s.string().default(''),
+});
+export type JournalEntryDocument = Infer<typeof JournalEntrySchema>;
+
+// ---------------------------------------------------------------------------
+// RollTable & TableResult
+// ---------------------------------------------------------------------------
+export const TableResultSchema = s.object({
+  ...EmbeddedBaseShape,
+  type: s.enum(['text', 'document', 'compendium'] as const).default('text'),
+  text: s.string().default(''),
+  img: s.string().default(''),
+  documentCollection: s.string().nullable().default(null),
+  documentId: IdSchema.nullable().default(null),
+  weight: s.number({ int: true, min: 1 }).default(1),
+  range: s
+    .tuple([s.number({ int: true }), s.number({ int: true })])
+    .refine(([min, max]) => min <= max, 'Table result range min must be <= max')
+    .default([1, 1]),
+  drawn: s.boolean().default(false),
+});
+export type TableResultDocument = Infer<typeof TableResultSchema>;
+
+export const RollTableSchema = s.object({
+  ...OwnedDocumentShape,
+  name: s.string({ nonEmpty: true, maxLength: 160 }).default('Таблица бросков'),
+  img: s.string().default(''),
+  description: s.string().default(''),
+  formula: s.string({ nonEmpty: true }).default('1d20'),
+  replacement: s.boolean().default(true),
+  displayRoll: s.boolean().default(true),
+  results: s.array(TableResultSchema).default(() => []),
+});
+export type RollTableDocument = Infer<typeof RollTableSchema>;
+
+// ---------------------------------------------------------------------------
+// Cards (Deck / Hand / Pile) & Card
+// ---------------------------------------------------------------------------
+export const CardFaceSchema = s.object({
+  name: s.string().default(''),
+  text: s.string().default(''),
+  img: s.string().default(''),
+});
+
+export const CardSchema = s.object({
+  ...EmbeddedBaseShape,
+  name: s.string({ nonEmpty: true }).default('Карта'),
+  description: s.string().default(''),
+  type: s.string().default('base'),
+  suit: s.string().default(''),
+  value: s.number().nullable().default(null),
+  faces: s.array(CardFaceSchema).default(() => []),
+  face: s.number({ int: true, min: 0 }).nullable().default(0),
+  back: CardFaceSchema.default(() => ({ name: '', text: '', img: '' })),
+  origin: IdSchema.nullable().default(null),
+  drawn: s.boolean().default(false),
+  sort: s.number({ int: true }).default(0),
+});
+export type CardDocument = Infer<typeof CardSchema>;
+
+export const CardsSchema = s.object({
+  ...OwnedDocumentShape,
+  name: s.string({ nonEmpty: true, maxLength: 160 }).default('Колода'),
+  type: s.enum(['deck', 'hand', 'pile'] as const).default('deck'),
+  description: s.string().default(''),
+  img: s.string().default(''),
+  width: s.number({ min: 1 }).nullable().default(null),
+  height: s.number({ min: 1 }).nullable().default(null),
+  rotation: s.number().default(0),
+  displayCount: s.boolean().default(true),
+  cards: s.array(CardSchema).default(() => []),
+});
+export type CardsDocument = Infer<typeof CardsSchema>;
+
+// ---------------------------------------------------------------------------
+// Macro
+// ---------------------------------------------------------------------------
+export const MacroSchema = s.object({
+  ...OwnedDocumentShape,
+  name: s.string({ nonEmpty: true, maxLength: 160 }).default('Макрос'),
+  type: s.enum(['chat', 'script', 'visual'] as const).default('chat'),
+  author: IdSchema.nullable().default(null),
+  img: s.string().default(''),
+  scope: s.enum(['global', 'actors'] as const).default('global'),
+  command: s.string().default(''),
+});
+export type MacroDocument = Infer<typeof MacroSchema>;
+
+// ---------------------------------------------------------------------------
+// Playlist & PlaylistSound (+ Native Delve Music Room link)
+// ---------------------------------------------------------------------------
+export const PlaylistSoundSchema = s.object({
+  ...EmbeddedBaseShape,
+  name: s.string({ nonEmpty: true }).default('Трек'),
+  description: s.string().default(''),
+  path: s.string().default(''),
+  assetHash: s.string().nullable().default(null),
+  playing: s.boolean().default(false),
+  pausedTime: s.number({ min: 0 }).nullable().default(null),
+  repeat: s.boolean().default(false),
+  volume: s.number({ min: 0, max: 1 }).default(0.5),
+  fade: s.number({ int: true, min: 0 }).nullable().default(null),
+  sort: s.number({ int: true }).default(0),
+});
+export type PlaylistSoundDocument = Infer<typeof PlaylistSoundSchema>;
+
+export const PlaylistSchema = s.object({
+  ...OwnedDocumentShape,
+  name: s.string({ nonEmpty: true, maxLength: 160 }).default('Плейлист'),
+  description: s.string().default(''),
+  channel: s.enum(['music', 'environment', 'interface'] as const).default('music'),
+  mode: s
+    .enum(['sequential', 'shuffle', 'simultaneous', 'disabled'] as const)
+    .default('sequential'),
+  playing: s.boolean().default(false),
+  fade: s.number({ int: true, min: 0 }).default(500),
+  sorting: s.enum(['a', 'm'] as const).default('a'),
+  sounds: s.array(PlaylistSoundSchema).default(() => []),
+  delveMusicRoomId: s.string().nullable().default(null),
+});
+export type PlaylistDocument = Infer<typeof PlaylistSchema>;
+
+// ---------------------------------------------------------------------------
+// Combat & Combatant
+// ---------------------------------------------------------------------------
+export const CombatantSchema = s.object({
+  ...EmbeddedBaseShape,
+  actorId: IdSchema.nullable().default(null),
+  tokenId: IdSchema.nullable().default(null),
+  sceneId: IdSchema.nullable().default(null),
+  name: s.string().default('Участник'),
+  img: s.string().default(''),
+  initiative: s.number().nullable().default(null),
+  hidden: s.boolean().default(false),
+  defeated: s.boolean().default(false),
+  delayed: s.boolean().default(false),
+  isNpc: s.boolean().default(true),
+  sort: s.number({ int: true }).default(0),
+  gmNotes: s.string().default(''),
+});
+export type CombatantDocument = Infer<typeof CombatantSchema>;
+
+export const CombatSchema = s.object({
+  ...BaseDocumentShape,
+  sceneId: IdSchema.nullable().default(null),
+  active: s.boolean().default(false),
+  started: s.boolean().default(false),
+  round: s.number({ int: true, min: 0 }).default(0),
+  turn: s.number({ int: true, min: 0 }).nullable().default(null),
+  sort: s.number({ int: true }).default(0),
+  combatants: s.array(CombatantSchema).default(() => []),
+});
+export type CombatDocument = Infer<typeof CombatSchema>;
+
+// ---------------------------------------------------------------------------
+// ChatMessage
+// ---------------------------------------------------------------------------
+export const ChatSpeakerSchema = s
+  .object({
+    scene: IdSchema.nullable().default(null),
+    actor: IdSchema.nullable().default(null),
+    token: IdSchema.nullable().default(null),
+    alias: s.string().nullable().default(null),
+  })
+  .default(() => ({ scene: null, actor: null, token: null, alias: null }));
+
+export const ChatMessageSchema = s.object({
+  ...BaseDocumentShape,
+  author: IdSchema,
+  timestamp: s.number({ int: true, min: 0 }).default(() => Date.now()),
+  style: s.enum(['ic', 'ooc', 'emote', 'roll', 'system'] as const).default('ooc'),
+  rollMode: s.enum(ROLL_MODES).default('public'),
+  whisper: s.array(IdSchema).default(() => []),
+  blind: s.boolean().default(false),
+  blindRedacted: s.boolean().default(false),
+  speaker: ChatSpeakerSchema,
+  flavor: s.string().default(''),
+  content: s.string().default(''),
+  rolls: s.array(s.record(s.unknown())).default(() => []),
+  sound: s.string().nullable().default(null),
+  gmNotes: s.string().default(''),
+});
+export type ChatMessageDocument = Infer<typeof ChatMessageSchema>;
+
+// ---------------------------------------------------------------------------
+// Folder
+// ---------------------------------------------------------------------------
+export const FolderSchema = s.object({
+  ...BaseDocumentShape,
+  name: s.string({ nonEmpty: true, maxLength: 160 }).default('Новая папка'),
+  type: s.enum([
+    'Scene',
+    'Actor',
+    'Item',
+    'JournalEntry',
+    'RollTable',
+    'Cards',
+    'Macro',
+    'Playlist',
+    'CompendiumPack',
+  ] as const),
+  parentId: IdSchema.nullable().default(null),
+  color: ColorHexSchema.nullable().default(null),
+  sorting: s.enum(['a', 'm'] as const).default('a'),
+  sort: s.number({ int: true }).default(0),
+  description: s.string().default(''),
+});
+export type FolderDocument = Infer<typeof FolderSchema>;
+
+// ---------------------------------------------------------------------------
+// CompendiumPack
+// ---------------------------------------------------------------------------
+export const CompendiumPackSchema = s.object({
+  ...BaseDocumentShape,
+  label: s.string({ nonEmpty: true, maxLength: 160 }),
+  documentType: s.enum([
+    'Actor',
+    'Item',
+    'JournalEntry',
+    'Macro',
+    'Playlist',
+    'RollTable',
+    'Scene',
+    'Cards',
+  ] as const),
+  system: s.string().nullable().default(null),
+  packageId: s.string({ nonEmpty: true }).default('world'),
+  locked: s.boolean().default(true),
+  private: s.boolean().default(false),
+  ownership: OwnershipSchema.default(() => ({ default: OWNERSHIP_LEVELS.OBSERVER, users: {} })),
+  folder: IdSchema.nullable().default(null),
+  sort: s.number({ int: true }).default(0),
+  entryCount: s.number({ int: true, min: 0 }).default(0),
+});
+export type CompendiumPackDocument = Infer<typeof CompendiumPackSchema>;
+
+// ---------------------------------------------------------------------------
+// FogExploration
+// ---------------------------------------------------------------------------
+export const FogExplorationSchema = s.object({
+  ...BaseDocumentShape,
+  sceneId: IdSchema,
+  userId: IdSchema.nullable().default(null),
+  shared: s.boolean().default(false),
+  encoding: s.enum(['rle-base64', 'png-base64', 'asset-hash'] as const).default('rle-base64'),
+  explored: s.string().default(''),
+  positions: s.record(s.tuple([s.number(), s.number()])).default(() => ({})),
+  timestamp: s.number({ int: true, min: 0 }).default(() => Date.now()),
+});
+export type FogExplorationDocument = Infer<typeof FogExplorationSchema>;
+
+// ---------------------------------------------------------------------------
+// Setting
+// ---------------------------------------------------------------------------
+export const SettingSchema = s.object({
+  ...BaseDocumentShape,
+  namespace: s.string({ nonEmpty: true, maxLength: 80 }),
+  key: s.string({ nonEmpty: true, maxLength: 120 }),
+  scope: s.enum(['world', 'client', 'user'] as const).default('world'),
+  userId: IdSchema.nullable().default(null),
+  value: s.unknown(),
+});
+export type SettingDocument = Infer<typeof SettingSchema>;

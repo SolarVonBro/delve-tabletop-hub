@@ -37,7 +37,7 @@
 ## Общий статус фаз
 
 - [x] **Фаза 0:** Исследование Foundry VTT v12/v13 + PF2e Remaster, архитектура, создание репозитория и полной документации
-- [ ] **Фаза 1:** Фундамент монорепозитория, ядро документов (DataModel), система прав (ACL), движок костей и локальное хранилище
+- [x] **Фаза 1:** Фундамент монорепозитория, ядро документов (DataModel), система прав (ACL), движок костей и локальное хранилище
 - [ ] **Фаза 2:** Сверхбыстрый 2D Canvas-движок (PixiJS v8 WebGPU/WebGL2), тайловая пирамида карт, сетки, камера, слои и токены
 - [ ] **Фаза 3:** Стены (все типы), двери с анимацией, зрение, динамический свет, настоящая тьма, туман войны (Web Worker / BVH)
 - [ ] **Фаза 4:** Многоуровневые карты (Levels / Высоты), Регионы с триггерами (Regions), тайлы/крыши, рисунки, шаблоны, пинги и линейка PF2e
@@ -59,19 +59,19 @@
 ### Фаза 1 — Фундамент монорепозитория, ядро документов, права и движок костей
 **Цель:** рабочее headless-ядро данных, формул и тестов без UI-зависимостей.
 
-- [ ] Настроить npm workspaces, Vite 6/8, Vitest, TypeScript strict, ESLint/Prettier для всех пакетов в `packages/*` и `apps/client`.
-- [ ] `packages/shared`:
-  - [ ] Базовые типы сущностей и UUID/ULID генератор.
-  - [ ] Схема всех core-документов VTT (`World`, `User`, `Scene`, `Actor`, `Item`, `JournalEntry` + `JournalPage`, `RollTable`, `Cards` + `Card`, `Macro`, `Playlist` + `PlaylistSound`, `Combat` + `Combatant`, `ChatMessage`, `Folder`, `CompendiumPack`, `AmbientLight`, `AmbientSound`, `Wall`, `Tile`, `Token`, `Drawing`, `MeasuredTemplate`, `Note`, `Region` + `RegionBehavior`, `FogExploration`, `Setting`).
-  - [ ] Строгая валидация схем (Zod или легковесная zero-dep DataModel с миграцией версий схемы).
-  - [ ] Система ролей и прав доступа (ACL): `NONE`, `LIMITED`, `OBSERVER`, `OWNER`, роли (`GM`, `ASSISTANT`, `TRUSTED`, `PLAYER`), per-document ownership и хост-фильтрация секретов.
-  - [ ] Полноценный движок формул костей (`DiceEngine`):
+- [x] Настроить npm workspaces, Vite 6/8, Vitest, TypeScript strict, ESLint/Prettier для всех пакетов в `packages/*` и `apps/client`.
+- [x] `packages/shared`:
+  - [x] Базовые типы сущностей и UUID/ULID генератор.
+  - [x] Схема всех core-документов VTT (`World`, `User`, `Scene`, `Actor`, `Item`, `JournalEntry` + `JournalPage`, `RollTable`, `Cards` + `Card`, `Macro`, `Playlist` + `PlaylistSound`, `Combat` + `Combatant`, `ChatMessage`, `Folder`, `CompendiumPack`, `AmbientLight`, `AmbientSound`, `Wall`, `Tile`, `Token`, `Drawing`, `MeasuredTemplate`, `Note`, `Region` + `RegionBehavior`, `FogExploration`, `Setting`).
+  - [x] Строгая валидация схем (Zod или легковесная zero-dep DataModel с миграцией версий схемы).
+  - [x] Система ролей и прав доступа (ACL): `NONE`, `LIMITED`, `OBSERVER`, `OWNER`, роли (`GM`, `ASSISTANT`, `TRUSTED`, `PLAYER`), per-document ownership и хост-фильтрация секретов.
+  - [x] Полноценный движок формул костей (`DiceEngine`):
     - Криптостойкий ГСЧ (`crypto.getRandomValues`) + опциональный seeded PRNG для тестов.
     - Полный синтаксис Foundry + расширение RU: `NdM`, `kh`/`kl`/`dh`/`dl`, `r`/`ro`/`rr`, `!`/`!!`/`!p`, `cs`/`cf`, `min`/`max`, `ms`, `even`/`odd`, пулы `{4d6kh3, 3d6}kh1`, именованные теги `[fire]`, математика (`floor`, `ceil`, `round`, `min`, `max`, `abs`, `@actor.level`, тернарники), режимы видимости (`public`, `gmroll`, `blindroll`, `selfroll`).
-  - [ ] Система локализации `i18n` (RU по умолчанию + EN словарь, плюрализация, подстановки).
-  - [ ] Локальный EventBus + Undo/Redo стек (per-scene и document-level).
-- [ ] Временный адаптер хранения (`StorageAdapter`): единый интерфейс, за которым в браузере стоит `IndexedDB + OPFS`, а в Tauri (Фаза 14) — нативный `SQLite (WAL + FTS5) + файловая система`.
-- [ ] **Критерий готовности Фазы 1:** 100% юнит-тестов на DataModel, ACL-фильтрацию, миграции, DiceEngine и StorageAdapter.
+  - [x] Система локализации `i18n` (RU по умолчанию + EN словарь, плюрализация, подстановки).
+  - [x] Локальный EventBus + Undo/Redo стек (per-scene и document-level).
+- [x] Временный адаптер хранения (`StorageAdapter`): единый интерфейс, за которым в браузере стоит `IndexedDB + OPFS`, а в Tauri (Фаза 14) — нативный `SQLite (WAL + FTS5) + файловая система`.
+- [x] **Критерий готовности Фазы 1:** 100% юнит-тестов на DataModel, ACL-фильтрацию, миграции, DiceEngine и StorageAdapter.
 
 ---
 
@@ -284,3 +284,4 @@
 | Дата | Сессия | Что сделано | Следующий шаг |
 | --- | --- | --- | --- |
 | 2026-12-19 | Сессия 1 | Зафиксированы требования пользователя, выполнен аудит Foundry VTT v12/v13 и PF2e Remaster, создан репозиторий `delve-tabletop-hub` и написана полная архитектурная документация (Фаза 0) | Начать **Фазу 1**: инициализация workspace-пакетов `shared`, DataModel, ACL, DiceEngine, StorageAdapter и юнит-тесты |
+| 2026-12-19 | Сессия 2 | Завершена **Фаза 1 (v0.2.0)**: настроен монорепозиторий (npm workspaces, Vite 8, Vitest 5, TS strict, ESLint 10 с правилом изоляции `@delve/system-pf2e`, Prettier), полностью реализовано и покрыто тестами ядро `@delve/shared` (ULID/UUID, zero-dep DataModel + миграции + diff, 31 схема core/embedded документов VTT, ACL + хост-фильтрация секретов, DiceEngine Foundry+RU, i18n RU/EN с плюрализацией, EventBus, Undo/Redo, StorageAdapter Memory + IndexedDB/OPFS) | Начать **Фазу 2**: 2D Canvas-движок `@delve/engine` (PixiJS v8 WebGPU/WebGL2, on-demand рендер, пресеты `ultra`/`balanced`/`eco`, тайловая пирамида, сетки, камера, слои и токены) |

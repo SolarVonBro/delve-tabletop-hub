@@ -1,0 +1,17 @@
+{
+  "name": "@delve/client",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Delve Tabletop Hub client (Vue 3 + TypeScript + Delve UI) for browser and Tauri desktop.",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "vue-tsc --noEmit",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@delve/shared": "0.2.0",
+    "vue": "^3.5.48"
+  }
+}

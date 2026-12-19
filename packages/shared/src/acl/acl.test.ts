@@ -1,0 +1,434 @@
+import { describe, expect, it } from 'vitest';
+import { OWNERSHIP_LEVELS, USER_ROLES, createDocument } from '../documents/index.js';
+import {
+  canControlToken,
+  canCreateDocument,
+  canEdit,
+  canObserve,
+  canView,
+  filterCollectionForUser,
+  filterDocumentForUser,
+  resolveOwnership,
+  stripSecretHtml,
+  type AclUser,
+} from './index.js';
+
+const GM: AclUser = { id: 'u-gm', role: USER_ROLES.GM };
+const ASSISTANT: AclUser = { id: 'u-asst', role: USER_ROLES.ASSISTANT };
+const TRUSTED: AclUser = { id: 'u-trusted', role: USER_ROLES.TRUSTED };
+const PLAYER_A: AclUser = { id: 'u-alice', role: USER_ROLES.PLAYER };
+const PLAYER_B: AclUser = { id: 'u-bob', role: USER_ROLES.PLAYER };
+const GUEST: AclUser = { id: 'u-guest', role: USER_ROLES.NONE };
+
+describe('ACL Permissions & Host-Side Secret Filtering', () => {
+  it('resolves role hierarchy and ownership inheritance', () => {
+    const parentOwnership = {
+      default: OWNERSHIP_LEVELS.OBSERVER,
+      users: { [PLAYER_A.id]: OWNERSHIP_LEVELS.OWNER },
+    };
+    const pageInherit = { default: OWNERSHIP_LEVELS.INHERIT, users: {} };
+    const pageRestricted = {
+      default: OWNERSHIP_LEVELS.NONE,
+      users: { [PLAYER_A.id]: OWNERSHIP_LEVELS.OBSERVER },
+    };
+
+    expect(resolveOwnership(pageRestricted, GM, parentOwnership)).toBe(OWNERSHIP_LEVELS.OWNER);
+    expect(resolveOwnership(pageRestricted, ASSISTANT, parentOwnership)).toBe(
+      OWNERSHIP_LEVELS.OWNER,
+    );
+    expect(resolveOwnership(pageInherit, PLAYER_A, parentOwnership)).toBe(OWNERSHIP_LEVELS.OWNER);
+    expect(resolveOwnership(pageInherit, PLAYER_B, parentOwnership)).toBe(
+      OWNERSHIP_LEVELS.OBSERVER,
+    );
+    expect(resolveOwnership(pageRestricted, PLAYER_A, parentOwnership)).toBe(
+      OWNERSHIP_LEVELS.OBSERVER,
+    );
+    expect(resolveOwnership(pageRestricted, PLAYER_B, parentOwnership)).toBe(OWNERSHIP_LEVELS.NONE);
+    expect(resolveOwnership(pageInherit, GUEST, parentOwnership)).toBe(OWNERSHIP_LEVELS.NONE);
+
+    const actor = createDocument('Actor', {
+      name: 'Герой Алисы',
+      ownership: {
+        default: OWNERSHIP_LEVELS.LIMITED,
+        users: { [PLAYER_A.id]: OWNERSHIP_LEVELS.OWNER },
+      },
+    });
+    expect(canEdit(actor, PLAYER_A)).toBe(true);
+    expect(canEdit(actor, PLAYER_B)).toBe(false);
+    expect(canObserve(actor, PLAYER_B)).toBe(false);
+    expect(canView(actor, PLAYER_B)).toBe(true);
+
+    const visibleToken = createDocument('Token', { actorId: actor.id, hidden: false });
+    const hiddenToken = createDocument('Token', { actorId: actor.id, hidden: true });
+    expect(canControlToken(visibleToken, actor, PLAYER_A)).toBe(true);
+    expect(canControlToken(visibleToken, actor, PLAYER_B)).toBe(false);
+    expect(canControlToken(hiddenToken, actor, PLAYER_A)).toBe(false);
+    expect(canControlToken(hiddenToken, actor, GM)).toBe(true);
+
+    expect(canCreateDocument('Scene', GM)).toBe(true);
+    expect(canCreateDocument('Scene', PLAYER_A)).toBe(false);
+    expect(canCreateDocument('Actor', TRUSTED)).toBe(true);
+    expect(canCreateDocument('Actor', PLAYER_A)).toBe(false);
+    expect(canCreateDocument('ChatMessage', PLAYER_A)).toBe(true);
+    expect(canCreateDocument('ChatMessage', GUEST)).toBe(false);
+  });
+
+  it('strips Foundry & Delve secret HTML blocks safely even with nested tags', () => {
+    const html = [
+      '<p>Публичный текст</p>',
+      '<section class="secret"><h2>Тайна</h2><section>Вложенная секция</section></section>',
+      '<div data-secret="true"><div class="inner">Секрет Delve</div></div>',
+      '<div data-delve-secret>Скрытый абзац</div>',
+      '<aside class="box gm-only">Заметка мастера</aside>',
+      '<p>Конец статьи</p>',
+    ].join('\n');
+
+    const cleaned = stripSecretHtml(html);
+    expect(cleaned).toContain('Публичный текст');
+    expect(cleaned).toContain('Конец статьи');
+    expect(cleaned).not.toContain('Тайна');
+    expect(cleaned).not.toContain('Вложенная секция');
+    expect(cleaned).not.toContain('Секрет Delve');
+    expect(cleaned).not.toContain('Скрытый абзац');
+    expect(cleaned).not.toContain('Заметка мастера');
+  });
+
+  it('isolates Scene secrets: hidden tokens, closed secret doors, hidden lights/notes, and GM regions', () => {
+    const secretJournal = createDocument('JournalEntry', {
+      name: 'Секрет мастера',
+      ownership: { default: OWNERSHIP_LEVELS.NONE, users: {} },
+    });
+    const publicJournal = createDocument('JournalEntry', {
+      name: 'Объявление',
+      ownership: { default: OWNERSHIP_LEVELS.OBSERVER, users: {} },
+    });
+    const aliceActor = createDocument('Actor', {
+      name: 'Алиса',
+      ownership: {
+        default: OWNERSHIP_LEVELS.NONE,
+        users: { [PLAYER_A.id]: OWNERSHIP_LEVELS.OWNER },
+      },
+    });
+
+    const scene = createDocument('Scene', {
+      name: 'Подземелье',
+      active: true,
+      gmNotes: 'Босс появится на 3 раунде',
+      flags: { __gm: { trapDc: 25 }, core: { mood: 'dark' } },
+      tokens: [
+        createDocument('Token', {
+          name: 'Алиса',
+          actorId: aliceActor.id,
+          hidden: false,
+          gmNotes: 'Секрет на токене',
+          auras: [
+            { id: 'a1', name: 'Публичная', visibility: 'all' },
+            { id: 'a2', name: 'Только владелец', visibility: 'owner' },
+            { id: 'a3', name: 'Только мастер', visibility: 'gm' },
+          ],
+        }),
+        createDocument('Token', { name: 'Скрытый ассасин', hidden: true }),
+      ],
+      walls: [
+        createDocument('Wall', { door: 'secret', ds: 'closed', doorSound: 'stone-grind.ogg' }),
+        createDocument('Wall', { door: 'secret', ds: 'open' }),
+        createDocument('Wall', { door: 'door', ds: 'locked' }),
+      ],
+      lights: [
+        createDocument('AmbientLight', { hidden: false }),
+        createDocument('AmbientLight', { hidden: true }),
+      ],
+      sounds: [
+        createDocument('AmbientSound', { hidden: false }),
+        createDocument('AmbientSound', { hidden: true }),
+      ],
+      tiles: [createDocument('Tile', { hidden: false }), createDocument('Tile', { hidden: true })],
+      drawings: [
+        createDocument('Drawing', { hidden: false }),
+        createDocument('Drawing', { hidden: true }),
+      ],
+      templates: [
+        createDocument('MeasuredTemplate', { hidden: false }),
+        createDocument('MeasuredTemplate', { hidden: true }),
+      ],
+      notes: [
+        createDocument('Note', { entryId: publicJournal.id, hidden: false }),
+        createDocument('Note', { entryId: secretJournal.id, hidden: false }),
+        createDocument('Note', { entryId: publicJournal.id, hidden: true }),
+      ],
+      regions: [
+        createDocument('Region', { name: 'Скрытая ловушка', visibility: 'gm' }),
+        createDocument('Region', {
+          name: 'Болото',
+          visibility: 'always',
+          behaviors: [
+            createDocument('RegionBehavior', { type: 'movementCost', multiplier: 2 }),
+            createDocument('RegionBehavior', { type: 'notify', message: 'GM alert', gmOnly: true }),
+            createDocument('RegionBehavior', { type: 'executeMacro', script: 'secretApi()' }),
+          ],
+        }),
+      ],
+    });
+
+    const ctx = {
+      actorsById: new Map([[aliceActor.id, aliceActor]]),
+      journalsById: new Map([
+        [secretJournal.id, secretJournal],
+        [publicJournal.id, publicJournal],
+      ]),
+    };
+
+    const forAlice = filterDocumentForUser('Scene', scene, PLAYER_A, ctx)!;
+    const forBob = filterDocumentForUser('Scene', scene, PLAYER_B, ctx)!;
+    const forGm = filterDocumentForUser('Scene', scene, GM, ctx)!;
+
+    // GM sees everything
+    expect(forGm.tokens).toHaveLength(2);
+    expect(forGm.walls[0]?.door).toBe('secret');
+    expect(forGm.regions).toHaveLength(2);
+    expect(forGm.gmNotes).toBe('Босс появится на 3 раунде');
+
+    // Hidden token physically absent for players
+    expect(forAlice.tokens).toHaveLength(1);
+    expect(forAlice.tokens[0]?.name).toBe('Алиса');
+    expect(forAlice.tokens[0]?.gmNotes).toBe('');
+    expect(forAlice.tokens[0]?.auras.map((a) => a.id)).toEqual(['a1', 'a2']);
+    expect(forBob.tokens[0]?.auras.map((a) => a.id)).toEqual(['a1']); // Bob is not owner
+
+    // Closed secret door disguised as ordinary wall; open secret door remains visible
+    expect(forAlice.walls[0]?.door).toBe('none');
+    expect(forAlice.walls[0]?.doorSound).toBeNull();
+    expect(forAlice.walls[1]?.door).toBe('secret');
+    expect(forAlice.walls[2]?.door).toBe('door');
+
+    // Hidden embedded docs stripped
+    expect(forAlice.lights).toHaveLength(1);
+    expect(forAlice.sounds).toHaveLength(1);
+    expect(forAlice.tiles).toHaveLength(1);
+    expect(forAlice.drawings).toHaveLength(1);
+    expect(forAlice.templates).toHaveLength(1);
+    expect(forAlice.notes).toHaveLength(1); // Only publicJournal non-hidden note
+    expect(forAlice.notes[0]?.entryId).toBe(publicJournal.id);
+
+    // GM region removed; visible region strips gmOnly notify & macro script
+    expect(forAlice.regions).toHaveLength(1);
+    expect(forAlice.regions[0]?.behaviors).toHaveLength(2);
+    const macroBehavior = forAlice.regions[0]?.behaviors.find((b) => b.type === 'executeMacro');
+    expect(macroBehavior?.type === 'executeMacro' ? macroBehavior.script : 'x').toBe('');
+
+    // GM notes & GM flags stripped, original scene untouched
+    expect(forAlice.gmNotes).toBe('');
+    expect(forAlice.flags.__gm).toBeUndefined();
+    expect(forAlice.flags.core).toEqual({ mood: 'dark' });
+    expect(scene.tokens).toHaveLength(2);
+    expect(scene.walls[0]?.door).toBe('secret');
+  });
+
+  it('enforces ChatMessage privacy for public, gmroll, blindroll, selfroll, and whispers', () => {
+    const blindMsg = createDocument('ChatMessage', {
+      author: PLAYER_A.id,
+      rollMode: 'blindroll',
+      blind: true,
+      flavor: 'Проверка Скрытности',
+      content: 'Выпало 19!',
+      rolls: [{ total: 19 }],
+    });
+
+    const blindForGm = filterDocumentForUser('ChatMessage', blindMsg, GM)!;
+    expect(blindForGm.rolls).toHaveLength(1);
+    expect(blindForGm.blindRedacted).toBe(false);
+
+    const blindForAlice = filterDocumentForUser('ChatMessage', blindMsg, PLAYER_A)!;
+    expect(blindForAlice.blindRedacted).toBe(true);
+    expect(blindForAlice.rolls).toEqual([]);
+    expect(blindForAlice.content).toBe('');
+    expect(blindForAlice.flavor).toBe('Проверка Скрытности');
+
+    expect(filterDocumentForUser('ChatMessage', blindMsg, PLAYER_B)).toBeNull();
+
+    const selfMsg = createDocument('ChatMessage', {
+      author: PLAYER_A.id,
+      rollMode: 'selfroll',
+      content: 'Мой личный бросок',
+    });
+    expect(filterDocumentForUser('ChatMessage', selfMsg, PLAYER_A)).not.toBeNull();
+    expect(filterDocumentForUser('ChatMessage', selfMsg, GM)).toBeNull();
+    expect(filterDocumentForUser('ChatMessage', selfMsg, PLAYER_B)).toBeNull();
+
+    const gmMsg = createDocument('ChatMessage', {
+      author: PLAYER_A.id,
+      rollMode: 'gmroll',
+      content: 'Мастеру на ушко',
+    });
+    expect(filterDocumentForUser('ChatMessage', gmMsg, GM)).not.toBeNull();
+    expect(filterDocumentForUser('ChatMessage', gmMsg, PLAYER_A)).not.toBeNull();
+    expect(filterDocumentForUser('ChatMessage', gmMsg, PLAYER_B)).toBeNull();
+
+    const whisperMsg = createDocument('ChatMessage', {
+      author: PLAYER_A.id,
+      rollMode: 'public',
+      whisper: [PLAYER_B.id],
+      content: 'Шёпот Бобу',
+    });
+    expect(filterDocumentForUser('ChatMessage', whisperMsg, PLAYER_A)).not.toBeNull();
+    expect(filterDocumentForUser('ChatMessage', whisperMsg, PLAYER_B)).not.toBeNull();
+    expect(filterDocumentForUser('ChatMessage', whisperMsg, TRUSTED)).toBeNull();
+    expect(filterDocumentForUser('ChatMessage', whisperMsg, GM)).not.toBeNull();
+  });
+
+  it('filters Actors, Journals, Cards, Combat, FogExploration, and User credentials', () => {
+    const npc = createDocument('Actor', {
+      name: 'Лич',
+      type: 'npc',
+      system: { hp: 300, secretWeakness: 'phylactery' },
+      gmNotes: 'Прячет филактерию в склепе',
+      ownership: { default: OWNERSHIP_LEVELS.LIMITED, users: {} },
+    });
+    const limitedNpc = filterDocumentForUser('Actor', npc, PLAYER_A)!;
+    expect(limitedNpc.name).toBe('Лич');
+    expect(limitedNpc.system).toEqual({});
+    expect(limitedNpc.gmNotes).toBe('');
+
+    const journal = createDocument('JournalEntry', {
+      name: 'Хроника',
+      ownership: { default: OWNERSHIP_LEVELS.OBSERVER, users: {} },
+      pages: [
+        createDocument('JournalPage', {
+          type: 'text',
+          name: 'Глава 1',
+          content: '<p>Открыто</p><section class="secret">Секрет</section>',
+          secretHtml: '<p>Только мастеру</p>',
+        }),
+        createDocument('JournalPage', {
+          type: 'text',
+          name: 'Секретная глава',
+          ownership: { default: OWNERSHIP_LEVELS.NONE, users: {} },
+          content: '<p>Не должно утечь</p>',
+        }),
+      ],
+    });
+    const filteredJournal = filterDocumentForUser('JournalEntry', journal, PLAYER_A)!;
+    expect(filteredJournal.pages).toHaveLength(1);
+    const page0 = filteredJournal.pages[0]!;
+    expect(page0.type === 'text' ? page0.content : '').toBe('<p>Открыто</p>');
+    expect(page0.type === 'text' ? page0.secretHtml : 'x').toBe('');
+
+    const hand = createDocument('Cards', {
+      name: 'Рука Алисы',
+      type: 'hand',
+      ownership: {
+        default: OWNERSHIP_LEVELS.LIMITED,
+        users: { [PLAYER_A.id]: OWNERSHIP_LEVELS.OWNER },
+      },
+      cards: [createDocument('Card', { name: 'Туз пик', suit: 'spades', value: 14 })],
+    });
+    expect(filterDocumentForUser('Cards', hand, PLAYER_A)!.cards[0]?.name).toBe('Туз пик');
+    expect(filterDocumentForUser('Cards', hand, PLAYER_B)!.cards[0]?.name).toBe('');
+
+    const combat = createDocument('Combat', {
+      combatants: [
+        createDocument('Combatant', { name: 'Алиса', hidden: false }),
+        createDocument('Combatant', { name: 'Невидимый враг', hidden: true }),
+      ],
+    });
+    expect(filterDocumentForUser('Combat', combat, PLAYER_A)!.combatants).toHaveLength(1);
+
+    const aliceFog = createDocument('FogExploration', {
+      sceneId: 's1',
+      userId: PLAYER_A.id,
+      shared: false,
+      explored: 'abc',
+    });
+    const sharedFog = createDocument('FogExploration', {
+      sceneId: 's1',
+      userId: null,
+      shared: true,
+      explored: 'xyz',
+    });
+    expect(filterCollectionForUser('FogExploration', [aliceFog, sharedFog], PLAYER_B)).toHaveLength(
+      1,
+    );
+
+    const fullUser = createDocument('User', {
+      id: PLAYER_A.id,
+      name: 'Алиса',
+      email: 'alice@example.com',
+      passwordHash: 'argon2-secret',
+      sessionToken: 'tok-secret',
+    });
+    const userSeenBySelf = filterDocumentForUser('User', fullUser, PLAYER_A)!;
+    expect(userSeenBySelf.passwordHash).toBeNull();
+    expect(userSeenBySelf.sessionToken).toBeNull();
+    expect(userSeenBySelf.email).toBe('alice@example.com');
+
+    const userSeenByBob = filterDocumentForUser('User', fullUser, PLAYER_B)!;
+    expect(userSeenByBob.email).toBeNull();
+    expect(userSeenByBob.passwordHash).toBeNull();
+  });
+
+  it('filters Item, CompendiumPack, Setting, RollTable, Macro, Playlist, and inactive Scenes', () => {
+    const inactivePrivateScene = createDocument('Scene', {
+      name: 'Секретная арена',
+      active: false,
+      navigation: false,
+      ownership: { default: OWNERSHIP_LEVELS.NONE, users: {} },
+    });
+    expect(filterDocumentForUser('Scene', inactivePrivateScene, PLAYER_A)).toBeNull();
+    expect(filterDocumentForUser('Scene', inactivePrivateScene, GM)).not.toBeNull();
+
+    const item = createDocument('Item', {
+      name: 'Клинок тьмы',
+      system: { cursed: true },
+      gmNotes: 'Проклят',
+      ownership: {
+        default: OWNERSHIP_LEVELS.LIMITED,
+        users: { [PLAYER_A.id]: OWNERSHIP_LEVELS.OBSERVER },
+      },
+    });
+    expect(filterDocumentForUser('Item', item, PLAYER_B)?.system).toEqual({});
+    expect(filterDocumentForUser('Item', item, PLAYER_A)?.system).toEqual({ cursed: true });
+    expect(filterDocumentForUser('Item', item, PLAYER_A)?.gmNotes).toBe('');
+
+    const privatePack = createDocument('CompendiumPack', {
+      label: 'Секреты кампании',
+      documentType: 'Actor',
+      private: true,
+    });
+    expect(filterDocumentForUser('CompendiumPack', privatePack, PLAYER_A)).toBeNull();
+    expect(filterDocumentForUser('CompendiumPack', privatePack, GM)).not.toBeNull();
+
+    const worldSetting = createDocument('Setting', {
+      namespace: 'core',
+      key: 'theme',
+      scope: 'world',
+      value: 'dark',
+    });
+    const userSetting = createDocument('Setting', {
+      namespace: 'core',
+      key: 'volume',
+      scope: 'user',
+      userId: PLAYER_A.id,
+      value: 0.7,
+    });
+    expect(filterDocumentForUser('Setting', worldSetting, PLAYER_B)).not.toBeNull();
+    expect(filterDocumentForUser('Setting', userSetting, PLAYER_A)).not.toBeNull();
+    expect(filterDocumentForUser('Setting', userSetting, PLAYER_B)).toBeNull();
+    expect(filterDocumentForUser('Setting', userSetting, GM)).not.toBeNull();
+
+    const secretTable = createDocument('RollTable', {
+      name: 'Тайные находки',
+      ownership: { default: OWNERSHIP_LEVELS.NONE, users: {} },
+    });
+    const publicMacro = createDocument('Macro', {
+      name: 'Бросок инициативы',
+      ownership: { default: OWNERSHIP_LEVELS.OBSERVER, users: {} },
+    });
+    const publicPlaylist = createDocument('Playlist', {
+      name: 'Бой',
+      ownership: { default: OWNERSHIP_LEVELS.LIMITED, users: {} },
+    });
+    expect(filterDocumentForUser('RollTable', secretTable, PLAYER_A)).toBeNull();
+    expect(filterDocumentForUser('Macro', publicMacro, PLAYER_A)).not.toBeNull();
+    expect(filterDocumentForUser('Playlist', publicPlaylist, PLAYER_A)).not.toBeNull();
+  });
+});
