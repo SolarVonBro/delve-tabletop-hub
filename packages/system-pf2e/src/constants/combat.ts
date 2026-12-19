@@ -1,0 +1,179 @@
+import type { BilingualLabel } from './attributes.js';
+
+/**
+ * PF2e Remaster Damage, Weapon, Armor, Magic, Action & Exploration Vocabularies.
+ */
+
+export const DAMAGE_TYPES = [
+  'bludgeoning',
+  'piercing',
+  'slashing',
+  'bleed',
+  'acid',
+  'cold',
+  'electricity',
+  'fire',
+  'force',
+  'sonic',
+  'vitality',
+  'void',
+  'mental',
+  'poison',
+  'spirit',
+  'untyped',
+] as const;
+export type DamageType = (typeof DAMAGE_TYPES)[number];
+
+export const DAMAGE_TYPE_LABELS: Record<DamageType, BilingualLabel> = {
+  bludgeoning: { ru: 'Дробящий', en: 'Bludgeoning' },
+  piercing: { ru: 'Колющий', en: 'Piercing' },
+  slashing: { ru: 'Рубящий', en: 'Slashing' },
+  bleed: { ru: 'Кровотечение', en: 'Bleed' },
+  acid: { ru: 'Кислота', en: 'Acid' },
+  cold: { ru: 'Холод', en: 'Cold' },
+  electricity: { ru: 'Электричество', en: 'Electricity' },
+  fire: { ru: 'Огонь', en: 'Fire' },
+  force: { ru: 'Силовое поле', en: 'Force' },
+  sonic: { ru: 'Звук', en: 'Sonic' },
+  vitality: { ru: 'Жизненная энергия', en: 'Vitality' },
+  void: { ru: 'Пустота', en: 'Void' },
+  mental: { ru: 'Психический', en: 'Mental' },
+  poison: { ru: 'Яд', en: 'Poison' },
+  spirit: { ru: 'Духовный', en: 'Spirit' },
+  untyped: { ru: 'Без типа', en: 'Untyped' },
+};
+
+export const DAMAGE_CATEGORIES = ['persistent', 'precision', 'splash'] as const;
+export type DamageCategory = (typeof DAMAGE_CATEGORIES)[number];
+
+export const WEAPON_CATEGORIES = ['unarmed', 'simple', 'martial', 'advanced'] as const;
+export type WeaponCategory = (typeof WEAPON_CATEGORIES)[number];
+
+export const WEAPON_GROUPS = [
+  'axe',
+  'bomb',
+  'bow',
+  'brawling',
+  'club',
+  'crossbow',
+  'dart',
+  'firearm',
+  'flail',
+  'hammer',
+  'knife',
+  'pick',
+  'polearm',
+  'shield',
+  'sling',
+  'spear',
+  'sword',
+] as const;
+export type WeaponGroup = (typeof WEAPON_GROUPS)[number];
+
+export const ARMOR_CATEGORIES = ['unarmored', 'light', 'medium', 'heavy'] as const;
+export type ArmorCategory = (typeof ARMOR_CATEGORIES)[number];
+
+export const ARMOR_GROUPS = [
+  'chain',
+  'cloth',
+  'composite',
+  'leather',
+  'plate',
+  'skeletal',
+  'wood',
+] as const;
+export type ArmorGroup = (typeof ARMOR_GROUPS)[number];
+
+export const CARRY_TYPES = ['worn', 'held', 'stowed', 'dropped'] as const;
+export type CarryType = (typeof CARRY_TYPES)[number];
+
+export const MAGIC_TRADITIONS = ['arcane', 'divine', 'occult', 'primal'] as const;
+export type MagicTradition = (typeof MAGIC_TRADITIONS)[number];
+
+export const MAGIC_TRADITION_LABELS: Record<MagicTradition, BilingualLabel> = {
+  arcane: { ru: 'Арканная', en: 'Arcane' },
+  divine: { ru: 'Божественная', en: 'Divine' },
+  occult: { ru: 'Оккультная', en: 'Occult' },
+  primal: { ru: 'Природная', en: 'Primal' },
+};
+
+export const SPELLCASTING_TYPES = [
+  'prepared',
+  'spontaneous',
+  'focus',
+  'innate',
+  'items',
+  'ritual',
+] as const;
+export type SpellcastingType = (typeof SPELLCASTING_TYPES)[number];
+
+export const ACTION_TYPES = ['action', 'reaction', 'free', 'passive'] as const;
+export type ActionType = (typeof ACTION_TYPES)[number];
+
+export const FEAT_CATEGORIES = [
+  'ancestry',
+  'ancestryfeature',
+  'class',
+  'classfeature',
+  'skill',
+  'general',
+  'archetype',
+  'mythic',
+  'bonus',
+  'calling',
+  'cursebound',
+] as const;
+export type FeatCategory = (typeof FEAT_CATEGORIES)[number];
+
+export const CONSUMABLE_CATEGORIES = [
+  'ammo',
+  'catalyst',
+  'drug',
+  'elixir',
+  'fulu',
+  'gadget',
+  'mutagen',
+  'oil',
+  'other',
+  'poison',
+  'potion',
+  'scroll',
+  'snare',
+  'talisman',
+  'toolkit',
+  'wand',
+  'bomb',
+] as const;
+export type ConsumableCategory = (typeof CONSUMABLE_CATEGORIES)[number];
+
+export const AFFLICTION_CATEGORIES = ['disease', 'poison', 'curse'] as const;
+export type AfflictionCategory = (typeof AFFLICTION_CATEGORIES)[number];
+
+export const EXPLORATION_ACTIVITIES = [
+  'avoid-notice',
+  'defend',
+  'detect-magic',
+  'follow-the-expert',
+  'hustle',
+  'investigate',
+  'repeat-a-spell',
+  'scout',
+  'search',
+  'track',
+] as const;
+export type ExplorationActivity = (typeof EXPLORATION_ACTIVITIES)[number];
+
+export const DEGREE_OF_SUCCESS = [
+  'criticalFailure',
+  'failure',
+  'success',
+  'criticalSuccess',
+] as const;
+export type DegreeOfSuccess = (typeof DEGREE_OF_SUCCESS)[number];
+
+export const DEGREE_OF_SUCCESS_LABELS: Record<DegreeOfSuccess, BilingualLabel> = {
+  criticalFailure: { ru: 'Критический провал', en: 'Critical Failure' },
+  failure: { ru: 'Провал', en: 'Failure' },
+  success: { ru: 'Успех', en: 'Success' },
+  criticalSuccess: { ru: 'Критический успех', en: 'Critical Success' },
+};

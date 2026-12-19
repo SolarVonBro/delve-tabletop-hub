@@ -10,12 +10,20 @@ export interface ImportSummaryReport {
   warnings: string[];
 }
 
+export interface ActiveSystemSummary {
+  actorTypeCount: number;
+  itemTypeCount: number;
+  gridDistanceRule: string | null;
+  settingsCount: number;
+}
+
 defineProps<{
   open: boolean;
   coreVersion: string;
   plugins: InstalledPluginRecord[];
   pluginErrors: PluginErrorRecord[];
   activeToolCount: number;
+  systemSummary: ActiveSystemSummary;
   lastImportReport: ImportSummaryReport | null;
   statusMessage: string;
   errorMessage: string;
@@ -116,6 +124,13 @@ function onBackupZipPicked(ev: Event): void {
             <input type="file" accept=".zip" @change="onPluginZipPicked" />
           </label>
           <span class="meta-pill">Активных инструментов SDK: {{ activeToolCount }}</span>
+          <span v-if="systemSummary.actorTypeCount > 0" class="meta-pill">
+            Система: {{ systemSummary.actorTypeCount }} акт. · {{ systemSummary.itemTypeCount }}
+            предм.
+            <template v-if="systemSummary.gridDistanceRule">
+              · сетка {{ systemSummary.gridDistanceRule }}
+            </template>
+          </span>
         </div>
 
         <div v-if="pluginErrors.length > 0" class="error-isolation-box">

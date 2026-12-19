@@ -1,0 +1,43 @@
+import type { ActorDocument } from '@delve/shared';
+import { prepareCharacterData, type Pf2ePrepareOptions } from './prepareCharacter.js';
+import { prepareNpcData } from './prepareNpc.js';
+import {
+  prepareFamiliarData,
+  prepareHazardData,
+  prepareLootData,
+  preparePartyData,
+  prepareVehicleData,
+} from './prepareOtherActors.js';
+
+export * from './dcMath.js';
+export * from './prepareItem.js';
+export * from './prepareCharacter.js';
+export * from './prepareNpc.js';
+export * from './prepareOtherActors.js';
+
+/**
+ * Unified PF2e Actor Preparation Dispatcher covering all 7 PF2e Remaster actor types.
+ */
+export function preparePf2eActor(
+  actor: ActorDocument,
+  options: Pf2ePrepareOptions = {},
+): ActorDocument {
+  switch (actor.type) {
+    case 'character':
+      return prepareCharacterData(actor, options);
+    case 'npc':
+      return prepareNpcData(actor, options);
+    case 'hazard':
+      return prepareHazardData(actor);
+    case 'loot':
+      return prepareLootData(actor);
+    case 'vehicle':
+      return prepareVehicleData(actor);
+    case 'familiar':
+      return prepareFamiliarData(actor, options);
+    case 'party':
+      return preparePartyData(actor, options);
+    default:
+      return actor;
+  }
+}

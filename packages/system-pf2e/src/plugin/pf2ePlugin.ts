@@ -1,0 +1,334 @@
+import type { ActorDocument, ItemDocument, TokenDocument } from '@delve/shared';
+import type {
+  DelvePluginManifest,
+  GameSystemContext,
+  GameSystemPlugin,
+  SettingDefinition,
+  SystemHudAction,
+} from '@delve/sdk';
+import {
+  PF2E_I18N_EN,
+  PF2E_I18N_RU,
+  SAVE_LABELS,
+  SAVE_TYPES,
+  SKILL_SLUGS,
+} from '../constants/index.js';
+import {
+  formatCheckFormula,
+  formatSignedModifier,
+} from '../rules/modifiers/index.js';
+import {
+  PF2E_ACTOR_DEFINITIONS,
+  PF2E_ITEM_DEFINITIONS,
+} from '../schemas/index.js';
+import {
+  preparePf2eActor,
+  preparePf2eItem,
+  type CharacterDerivedData,
+  type HazardDerivedData,
+  type NpcDerivedData,
+} from '../actors/index.js';
+
+export const PF2E_SYSTEM_ID = 'delve.system.pf2e';
+export const SYSTEM_PF2E_PACKAGE_VERSION = '0.10.0';
+
+export const PF2E_SYSTEM_MANIFEST: DelvePluginManifest & { kind: 'system' } = {
+  id: PF2E_SYSTEM_ID,
+  name: 'Pathfinder 2e Remaster',
+  version: SYSTEM_PF2E_PACKAGE_VERSION,
+  kind: 'system',
+  minCoreVersion: '0.9.0',
+  description:
+    'Полный движок Pathfinder 2e Remaster (RU + EN): 7 типов акторов, 23 типа предметов, TEML-профессии, Bulk/контейнеры, руны, модификаторы, селекторы, предикаты и Roll Inspector.',
+  author: 'Delve Tabletop Hub',
+  dependencies: {},
+  conflicts: [],
+  permissions: ['documents', 'ui', 'canvas', 'chat'],
+  entry: './dist/index.js',
+  languages: [],
+};
+
+export const PF2E_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
+  {
+    key: 'proficiencyWithoutLevel',
+    name: 'Мастерство без уровня (Proficiency Without Level)',
+    hint: 'Убирает +уровень из всех бонусов мастерства и корректирует КС.',
+    scope: 'world',
+    type: 'boolean',
+    default: false,
+  },
+  {
+    key: 'automaticBonusProgression',
+    name: 'Автоматическая прогрессия бонусов (ABP)',
+    hint: 'Заменяет фундаментальные руны потенции, удара, защиты и стойкости встроенной прогрессией по уровню.',
+    scope: 'world',
+    type: 'boolean',
+    default: false,
+  },
+  {
+    key: 'freeArchetype',
+    name: 'Свободный архетип (Free Archetype)',
+    hint: 'Добавляет слоты черт архетипа на чётных уровнях.',
+    scope: 'world',
+    type: 'boolean',
+    default: false,
+  },
+  {
+    key: 'gradualAbilityBoosts',
+    name: 'Постепенное повышение характеристик (Gradual Ability Boosts)',
+    scope: 'world',
+    type: 'boolean',
+    default: false,
+  },
+  {
+    key: 'stamina',
+    name: 'Очки выносливости (Stamina)',
+    scope: 'world',
+    type: 'boolean',
+    default: false,
+  },
+  {
+    key: 'dualClass',
+    name: 'Двойной класс (Dual Class)',
+    scope: 'world',
+    type: 'boolean',
+    default: false,
+  },
+  {
+    key: 'ancestryParagon',
+    name: 'Образец родословной (Ancestry Paragon)',
+    scope: 'world',
+    type: 'boolean',
+    default: false,
+  },
+  {
+    key: 'mythic',
+    name: 'Мифические правила (Mythic)',
+    scope: 'world',
+    type: 'boolean',
+    default: false,
+  },
+  {
+    key: 'relics',
+    name: 'Реликвии (Relics)',
+    scope: 'world',
+    type: 'boolean',
+    default: false,
+  },
+  {
+    key: 'defaultHeroPoints',
+    name: 'Очки героизма в начале сессии',
+    scope: 'world',
+    type: 'number',
+    default: 1,
+  },
+  {
+    key: 'metagameShowDcs',
+    name: 'Показывать КС игрокам',
+    scope: 'world',
+    type: 'boolean',
+    default: false,
+  },
+];
+
+export interface CreatePf2ePluginOptions {
+  /** Optional provider for resolving cross-actor references (Familiar -> Master, Party -> Members). */
+  getWorldActors?: () => ReadonlyMap<string, ActorDocument> | readonly ActorDocument[];
+}
+
+function resolveInitiativeFormulaForActor(actor: ActorDocument | null): string {
+  if (!actor) return '1d20';
+  const prepared =
+    actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
+
+  if (prepared.type === 'character') {
+    const d = prepared.system.derived as CharacterDerivedData;
+    return formatCheckFormula(d.initiativeModifier);
+  }
+  if (prepared.type === 'npc') {
+    const d = prepared.system.derived as NpcDerivedData;
+    return formatCheckFormula(d.perception.totalModifier);
+  }
+  if (prepared.type === 'hazard') {
+    const d = prepared.system.derived as HazardDerivedData;
+    return formatCheckFormula(d.stealthBonus);
+  }
+  return '1d20';
+}
+
+function buildHudActionsForPf2eActor(
+  _token: TokenDocument,
+  actor: ActorDocument | null,
+): SystemHudAction[] {
+  if (!actor) return [];
+  const prepared = actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
+  const actions: SystemHudAction[] = [];
+
+  if (prepared.type === 'character') {
+    const d = prepared.system.derived as CharacterDerivedData;
+
+    for (const strike of d.strikes) {
+      actions.push({
+        id: `pf2e-strike-${strike.itemId}`,
+        category: 'attacks',
+        label: strike.name,
+        formula: formatCheckFormula(strike.attackModifier),
+        subtitle: `${formatSignedModifier(strike.attackModifier)} · MAP ${strike.map[1]}/${strike.map[2]} · ${strike.damage.formula}`,
+      });
+    }
+
+    actions.push({
+      id: 'pf2e-perception',
+      category: 'skills',
+      label: 'Внимание',
+      formula: d.perception.formula,
+      subtitle: `${formatSignedModifier(d.perception.totalModifier)} (КС ${d.perception.dc})`,
+    });
+
+    for (const save of SAVE_TYPES) {
+      const rep = d.saves[save];
+      actions.push({
+        id: `pf2e-save-${save}`,
+        category: 'actions',
+        label: SAVE_LABELS[save].ru,
+        formula: rep.formula,
+        subtitle: formatSignedModifier(rep.totalModifier),
+      });
+    }
+
+    for (const slug of SKILL_SLUGS) {
+      const sk = d.skills[slug];
+      if (sk.rank === 0) continue;
+      actions.push({
+        id: `pf2e-skill-${slug}`,
+        category: 'skills',
+        label: sk.labelRu,
+        formula: sk.inspector.formula,
+        subtitle: formatSignedModifier(sk.totalModifier),
+      });
+    }
+
+    for (const lore of d.loreSkills) {
+      actions.push({
+        id: `pf2e-lore-${lore.slug}`,
+        category: 'skills',
+        label: lore.labelRu,
+        formula: lore.inspector.formula,
+        subtitle: formatSignedModifier(lore.totalModifier),
+      });
+    }
+  } else if (prepared.type === 'npc') {
+    const d = prepared.system.derived as NpcDerivedData;
+    for (const strike of d.strikes) {
+      actions.push({
+        id: `pf2e-npc-strike-${strike.itemId}`,
+        category: 'attacks',
+        label: strike.name,
+        formula: formatCheckFormula(strike.attackModifier),
+        subtitle: `${formatSignedModifier(strike.attackModifier)} · ${strike.damageRolls[0]?.damage ?? ''}`,
+      });
+    }
+    actions.push({
+      id: 'pf2e-npc-perception',
+      category: 'skills',
+      label: 'Внимание',
+      formula: d.perception.formula,
+      subtitle: formatSignedModifier(d.perception.totalModifier),
+    });
+    for (const save of SAVE_TYPES) {
+      actions.push({
+        id: `pf2e-npc-save-${save}`,
+        category: 'actions',
+        label: SAVE_LABELS[save].ru,
+        formula: d.saves[save].formula,
+        subtitle: formatSignedModifier(d.saves[save].totalModifier),
+      });
+    }
+  }
+
+  return actions;
+}
+
+/**
+ * Official Pathfinder 2e Remaster `GameSystemPlugin` registered strictly through `@delve/sdk`.
+ * Core packages and `apps/client` never import `@delve/system-pf2e` directly.
+ */
+export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): GameSystemPlugin {
+  return {
+    manifest: PF2E_SYSTEM_MANIFEST,
+
+    activate(ctx: GameSystemContext): void {
+      // 1. Bilingual RU + EN i18n bundles
+      ctx.registerI18n('ru', PF2E_I18N_RU);
+      ctx.registerI18n('en', PF2E_I18N_EN);
+
+      // 2. World Settings (PF2e Remaster Variant Rules & defaults)
+      ctx.registerWorldSettings(PF2E_WORLD_SETTINGS);
+
+      // 3. All 7 PF2e Actor Types
+      for (const actorDef of PF2E_ACTOR_DEFINITIONS) {
+        ctx.defineActorType(actorDef);
+      }
+
+      // 4. All 23 PF2e Item Types
+      for (const itemDef of PF2E_ITEM_DEFINITIONS) {
+        ctx.defineItemType(itemDef);
+      }
+
+      // 5. Derived Data Pipeline (respects live world settings for PWL & ABP)
+      ctx.registerDataPipeline({
+        prepareActorData: (actor: ActorDocument) =>
+          preparePf2eActor(actor, {
+            proficiencyWithoutLevel: Boolean(ctx.getSetting<boolean>('proficiencyWithoutLevel')),
+            automaticBonusProgression: Boolean(
+              ctx.getSetting<boolean>('automaticBonusProgression'),
+            ),
+            worldActors: options.getWorldActors?.(),
+          }),
+        prepareItemData: (item: ItemDocument, parentActor?: ActorDocument | null) =>
+          preparePf2eItem(item, parentActor),
+      });
+
+      // 6. PF2e Grid & Drag Ruler Rules (5-10-5 diagonals, 3-action color bands)
+      ctx.registerGridRules({
+        gridDistanceRule: '5-10-5',
+        defaultGridDistance: 5,
+        defaultUnits: 'ft',
+        actionCostBands: [
+          { actions: 1, color: '#4ea86d', multiplier: 1 },
+          { actions: 2, color: '#c9b07a', multiplier: 2 },
+          { actions: 3, color: '#d4784a', multiplier: 3 },
+        ],
+      });
+
+      // 7. PF2e Combat Hooks (Perception/Skill initiative, NPC-first tie-breaker)
+      ctx.registerCombatHooks({
+        initiativeFormula: resolveInitiativeFormulaForActor,
+        tieBreaker: 'npc-first',
+      });
+
+      // 8. PF2e Sheets descriptors for all 7 actor types & items
+      for (const actorDef of PF2E_ACTOR_DEFINITIONS) {
+        ctx.registerSheet({
+          id: `pf2e-sheet-actor-${actorDef.type}`,
+          documentType: 'Actor',
+          types: [actorDef.type],
+          label: `Лист PF2e: ${actorDef.label}`,
+          isDefault: true,
+        });
+      }
+      ctx.registerSheet({
+        id: 'pf2e-sheet-item-default',
+        documentType: 'Item',
+        label: 'Лист предмета PF2e',
+        isDefault: true,
+      });
+
+      // 9. PF2e Token Action HUD Provider
+      ctx.registerHudProvider({
+        id: 'pf2e-core-hud',
+        getActionsForToken: buildHudActionsForPf2eActor,
+      });
+    },
+  };
+}

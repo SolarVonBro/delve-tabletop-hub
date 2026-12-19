@@ -92,6 +92,7 @@ import FloatingWindow from './components/FloatingWindow.vue';
 import HotbarDock from './components/HotbarDock.vue';
 import LobbyModal from './components/LobbyModal.vue';
 import ModulesAndImportModal, {
+  type ActiveSystemSummary,
   type ImportSummaryReport,
 } from './components/ModulesAndImportModal.vue';
 import QuickInsertModal from './components/QuickInsertModal.vue';
@@ -580,6 +581,12 @@ const sdkModalOpen = ref(false);
 const installedPlugins = shallowRef<InstalledPluginRecord[]>([]);
 const pluginErrors = shallowRef<PluginErrorRecord[]>([]);
 const pluginToolbarTools = shallowRef<ToolbarToolRegistration[]>([]);
+const activeSystemSummary = shallowRef<ActiveSystemSummary>({
+  actorTypeCount: 0,
+  itemTypeCount: 0,
+  gridDistanceRule: null,
+  settingsCount: 0,
+});
 const lastImportReport = shallowRef<ImportSummaryReport | null>(null);
 const sdkStatusMsg = ref('');
 const sdkErrorMsg = ref('');
@@ -590,6 +597,12 @@ function syncPluginState(): void {
   pluginToolbarTools.value = pluginManager.registry
     .getToolbarTools()
     .filter((tool) => isGm.value || !tool.gmOnly);
+  activeSystemSummary.value = {
+    actorTypeCount: pluginManager.registry.getActorTypes().length,
+    itemTypeCount: pluginManager.registry.getItemTypes().length,
+    gridDistanceRule: pluginManager.registry.getGridRules()?.gridDistanceRule ?? null,
+    settingsCount: pluginManager.registry.listSettings().length,
+  };
 }
 
 pluginManager.onChange(syncPluginState);
@@ -2344,6 +2357,7 @@ onUnmounted(() => {
       :plugins="installedPlugins"
       :plugin-errors="pluginErrors"
       :active-tool-count="pluginToolbarTools.length"
+      :system-summary="activeSystemSummary"
       :last-import-report="lastImportReport"
       :status-message="sdkStatusMsg"
       :error-message="sdkErrorMsg"
