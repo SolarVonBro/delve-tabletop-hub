@@ -53,6 +53,10 @@ import {
   type RollInspectionReport,
 } from '../rules/modifiers/index.js';
 import {
+  computeSpellcastingStatistics,
+  type SpellcastingStatistics,
+} from '../magic/index.js';
+import {
   CharacterSystemSchema,
   type AncestrySystemData,
   type ArmorSystemData,
@@ -64,8 +68,14 @@ import {
   type Pf2eCustomModifierData,
   type Pf2eSenseEntry,
   type ShieldSystemData,
+  type SpellcastingEntrySystemData,
   type WeaponSystemData,
 } from '../schemas/index.js';
+import {
+  calculateStaminaPools,
+  mergeDualClassProfiles,
+  type MergedDualClassProfile,
+} from '../variants/index.js';
 import { calculateAbpBonuses } from './dcMath.js';
 import { preparePf2eItem, type PreparedItemDerived } from './prepareItem.js';
 
@@ -74,6 +84,10 @@ export interface Pf2ePrepareOptions {
   readonly proficiencyWithoutLevel?: boolean;
   /** Variant rule: Automatic Bonus Progression. */
   readonly automaticBonusProgression?: boolean;
+  /** Variant rule: Stamina (SP + HP split + Resolve Points). */
+  readonly stamina?: boolean;
+  /** Variant rule: Dual Class (merges 2 embedded `class` items). */
+  readonly dualClass?: boolean;
   /** Additional RollOptions injected at preparation time. */
   readonly extraRollOptions?: readonly string[];
   /** Override toggles merged on top of `actor.system.rollOptionToggles`. */
@@ -140,6 +154,7 @@ export interface CharacterDerivedData {
   readonly maxHp: number;
   readonly currentHp: number;
   readonly tempHp: number;
+  readonly stamina: { readonly value: number; readonly max: number; readonly maxResolve: number } | null;
   readonly ac: RollInspectionReport;
   readonly armorCategory: string;
   readonly armorDexCap: number | null;
@@ -155,6 +170,7 @@ export interface CharacterDerivedData {
   readonly senses: readonly Pf2eSenseEntry[];
   readonly bulk: InventoryBulkSummary;
   readonly strikes: readonly PreparedWeaponStrike[];
+  readonly spellcasting: readonly SpellcastingStatistics[];
   readonly initiative: RollInspectionReport;
   readonly initiativeModifier: number;
   readonly initiativeStatistic: string;
@@ -237,9 +253,9 @@ export function prepareCharacterData(
   const pwl = options.proficiencyWithoutLevel ?? false;
   const abp = options.automaticBonusProgression ? calculateAbpBonuses(level) : null;
 
-  // 1. Extract structural items (Ancestry, Class, Armor, Shield, Apex, Feats, Lore, Conditions)
+  // 1. Extract structural items (Ancestry, Class[es], Armor, Shield, Apex, Feats, Lore, Spellcasting, Conditions)
   let ancestryItem: AncestrySystemData | null = null;
-  let classItem: ClassSystemData | null = null;
+  const classItems: ClassSystemData[] = [];
   let equippedArmor: { item: ItemDocument; sys: ArmorSystemData; derived: PreparedItemDerived } | null =
     null;
   let equippedShield: { item: ItemDocument; sys: ShieldSystemData; derived: PreparedItemDerived } | null =
@@ -248,6 +264,7 @@ export function prepareCharacterData(
   let hasUntrainedImprovisation = false;
 
   const loreItems: Array<{ item: ItemDocument; sys: LoreSystemData }> = [];
+  const spellcastingItems: Array<{ item: ItemDocument; sys: SpellcastingEntrySystemData }> = [];
   const activeConditions: Record<string, number | boolean> = { ...sys.conditions };
   const domainModifiers = new Map<string, Pf2eModifierInput[]>();
 
@@ -263,7 +280,9 @@ export function prepareCharacterData(
     if (item.type === 'ancestry') {
       ancestryItem = isys as unknown as AncestrySystemData;
     } else if (item.type === 'class') {
-      classItem = isys as unknown as ClassSystemData;
+      classItems.push(isys as unknown as ClassSystemData);
+    } else if (item.type === 'spellcastingEntry') {
+      spellcastingItems.push({ item, sys: isys as unknown as SpellcastingEntrySystemData });
     } else if (item.type === 'armor' && isys.equipped === true && derived) {
       equippedArmor = { item, sys: isys as unknown as ArmorSystemData, derived };
     } else if (item.type === 'shield' && isys.equipped === true && derived) {
@@ -303,6 +322,12 @@ export function prepareCharacterData(
       }
     }
   }
+
+  // Resolve single class or Dual Class merged profile
+  const classItem: ClassSystemData | MergedDualClassProfile | null =
+    options.dualClass && classItems.length >= 2
+      ? mergeDualClassProfiles(classItems[0]!, classItems[1]!)
+      : (classItems[0] ?? null);
 
   // 2. Attributes (with Apex item rule: +1 or raise to +4, whichever is higher)
   const abilities: Record<AttributeSlug, number> = { ...sys.abilities };
@@ -840,14 +865,31 @@ export function prepareCharacterData(
     finalRollOptions,
   ).totalModifier;
   const drainedLoss = drainedValue * level;
-  const maxHp = Math.max(
-    1,
-    ancestryHp +
-      Math.max(1, classHp + abilities.con) * level +
-      workingSys.attributes.hp.flatBonus +
-      hpExtra -
-      drainedLoss,
-  );
+  let maxHp: number;
+  let staminaDerived: CharacterDerivedData['stamina'] = null;
+
+  if (options.stamina) {
+    const pools = calculateStaminaPools({
+      ancestryHp,
+      classHp,
+      conMod: abilities.con,
+      keyAttributeMod: abilities[keyAttr],
+      level,
+      flatHpBonus: workingSys.attributes.hp.flatBonus + hpExtra,
+    });
+    maxHp = Math.max(1, pools.maxHp - drainedLoss);
+    const spVal = Math.min(workingSys.attributes.sp.value, pools.maxSp);
+    staminaDerived = { value: spVal, max: pools.maxSp, maxResolve: pools.maxResolve };
+  } else {
+    maxHp = Math.max(
+      1,
+      ancestryHp +
+        Math.max(1, classHp + abilities.con) * level +
+        workingSys.attributes.hp.flatBonus +
+        hpExtra -
+        drainedLoss,
+    );
+  }
   const currentHp = Math.min(workingSys.attributes.hp.value, maxHp);
   const synthTempHp = synthetics.tempHp.reduce((best, t) => Math.max(best, t.value), 0);
   const effectiveTempHp = Math.max(workingSys.attributes.hp.temp, synthTempHp);
@@ -1314,6 +1356,34 @@ export function prepareCharacterData(
     strikes.splice(0, strikes.length, ...bfStrikes);
   }
 
+  // 16b. Spellcasting Entries (Spell Attack & Spell DC through Modifier/Inspector Engine)
+  const spellcasting: SpellcastingStatistics[] = spellcastingItems.map(({ item, sys: scSys }) =>
+    computeSpellcastingStatistics({
+      entryId: item.id,
+      name: item.name,
+      tradition: scSys.tradition,
+      preparedType: scSys.preparedType,
+      attribute: scSys.attribute,
+      attributeMod: abilities[scSys.attribute],
+      proficiencyRank: scSys.proficiencyRank,
+      actorLevel: level,
+      proficiencyWithoutLevel: pwl,
+      extraAttackModifiers: applyModifierAdjustments(
+        'spell-attack-roll',
+        collectBySelector(domainModifiers, 'spell-attack-roll'),
+        synthetics.modifierAdjustments,
+        finalRollOptions,
+      ),
+      extraDcModifiers: applyModifierAdjustments(
+        'spell-dc',
+        collectBySelector(domainModifiers, 'spell-dc'),
+        synthetics.modifierAdjustments,
+        finalRollOptions,
+      ),
+      rollOptions: finalRollOptions,
+    }),
+  );
+
   // 17. Initiative (defaults to Perception, or any core/lore skill chosen by character)
   // Resolved in a single StatisticModifier combining the base statistic's modifiers + `initiative`-specific
   // modifiers so broad penalties (e.g. Frightened) are NEVER double-counted and circumstance bonuses stack cleanly!
@@ -1379,6 +1449,7 @@ export function prepareCharacterData(
     maxHp,
     currentHp,
     tempHp: effectiveTempHp,
+    stamina: staminaDerived,
     ac: acReport,
     armorCategory,
     armorDexCap,
@@ -1394,6 +1465,7 @@ export function prepareCharacterData(
     senses,
     bulk: bulkSummary,
     strikes,
+    spellcasting,
     initiative: initiativeReport,
     initiativeModifier,
     initiativeStatistic: initStat,
@@ -1419,6 +1491,9 @@ export function prepareCharacterData(
           max: maxHp,
           temp: effectiveTempHp,
         },
+        ...(staminaDerived
+          ? { sp: { value: staminaDerived.value, max: staminaDerived.max } }
+          : {}),
       },
       derived,
     },
