@@ -1,0 +1,440 @@
+import { filterDocumentForUser, type AclUser } from '../../acl/index.js';
+import { DiceEngine, type RollResult } from '../../dice/index.js';
+import {
+  createDocument,
+  type ChatMessageDocument,
+  type RollMode,
+  type UserDocument,
+} from '../../documents/index.js';
+import { cloneDefault } from '../../schema/index.js';
+
+export type ChatStyle = ChatMessageDocument['style'];
+
+export interface ChatBubbleEvent {
+  tokenId: string;
+  sceneId: string | null;
+  alias: string;
+  text: string;
+  style: ChatStyle;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export type ChatCardActionType =
+  | 'applyDamage'
+  | 'applyHalfDamage'
+  | 'applyDoubleDamage'
+  | 'applyHealing'
+  | 'applyEffect'
+  | 'reroll'
+  | string;
+
+export interface ChatCardActionPayload {
+  messageId: string;
+  action: ChatCardActionType;
+  amount?: number;
+  damageType?: string;
+  effectSlug?: string;
+  targetTokenIds?: string[];
+  userId: string;
+}
+
+export type ChatCardActionHandler = (
+  payload: ChatCardActionPayload,
+  message: ChatMessageDocument,
+) => void | Promise<void>;
+
+export interface ParsedChatCommand {
+  kind: 'message' | 'roll' | 'whisper' | 'macro' | 'clear' | 'help';
+  style: ChatStyle;
+  rollMode: RollMode;
+  formula?: string;
+  content: string;
+  flavor?: string;
+  whisperTargetNames?: string[];
+  macroName?: string;
+}
+
+export interface PostChatContext {
+  author: AclUser & { name: string };
+  defaultRollMode?: RollMode;
+  users?: readonly Pick<UserDocument, 'id' | 'name' | 'role'>[];
+  speaker?: {
+    scene?: string | null;
+    actor?: string | null;
+    token?: string | null;
+    alias?: string | null;
+  };
+  rollData?: Record<string, unknown>;
+}
+
+export interface ChatPostResult {
+  message: ChatMessageDocument | null;
+  command: ParsedChatCommand;
+  bubble?: ChatBubbleEvent;
+}
+
+const INLINE_ROLL_REGEX =
+  /\[\[(\/(?:r|roll|gmr|gmroll|br|broll|blindroll|sr|selfroll)\s+)?([^\]]+)\]\]/gi;
+
+/**
+ * Parses Foundry-compatible slash commands (`/r`, `/gmroll`, `/blindroll`, `/selfroll`,
+ * `/w`, `/ic`, `/ooc`, `/em`, `/macro`, `/clear`, `/help`).
+ */
+export function parseChatInput(
+  raw: string,
+  defaultRollMode: RollMode = 'public',
+): ParsedChatCommand {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/')) {
+    return {
+      kind: 'message',
+      style: 'ooc',
+      rollMode: defaultRollMode,
+      content: trimmed,
+    };
+  }
+
+  const spaceIdx = trimmed.indexOf(' ');
+  const cmd = (spaceIdx < 0 ? trimmed.slice(1) : trimmed.slice(1, spaceIdx)).toLowerCase();
+  const rest = spaceIdx < 0 ? '' : trimmed.slice(spaceIdx + 1).trim();
+
+  const splitFormulaAndFlavor = (expr: string): { formula: string; flavor?: string } => {
+    const hashIdx = expr.indexOf('#');
+    if (hashIdx < 0) return { formula: expr.trim() };
+    return {
+      formula: expr.slice(0, hashIdx).trim(),
+      flavor: expr.slice(hashIdx + 1).trim() || undefined,
+    };
+  };
+
+  switch (cmd) {
+    case 'r':
+    case 'roll': {
+      const { formula, flavor } = splitFormulaAndFlavor(rest);
+      return {
+        kind: 'roll',
+        style: 'roll',
+        rollMode: defaultRollMode,
+        formula,
+        content: rest,
+        flavor,
+      };
+    }
+    case 'gmr':
+    case 'gmroll': {
+      const { formula, flavor } = splitFormulaAndFlavor(rest);
+      return { kind: 'roll', style: 'roll', rollMode: 'gmroll', formula, content: rest, flavor };
+    }
+    case 'br':
+    case 'broll':
+    case 'blindroll': {
+      const { formula, flavor } = splitFormulaAndFlavor(rest);
+      return { kind: 'roll', style: 'roll', rollMode: 'blindroll', formula, content: rest, flavor };
+    }
+    case 'sr':
+    case 'selfroll': {
+      const { formula, flavor } = splitFormulaAndFlavor(rest);
+      return { kind: 'roll', style: 'roll', rollMode: 'selfroll', formula, content: rest, flavor };
+    }
+    case 'w':
+    case 'whisper': {
+      // Supports `/w [Игрок 1, Мастер] текст` or `/w Ария текст`
+      let targetNames: string[] = [];
+      let content = rest;
+      if (rest.startsWith('[')) {
+        const closeIdx = rest.indexOf(']');
+        if (closeIdx > 0) {
+          targetNames = rest
+            .slice(1, closeIdx)
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          content = rest.slice(closeIdx + 1).trim();
+        }
+      } else {
+        const nextSpace = rest.indexOf(' ');
+        if (nextSpace > 0) {
+          targetNames = [rest.slice(0, nextSpace).trim()];
+          content = rest.slice(nextSpace + 1).trim();
+        }
+      }
+      return {
+        kind: 'whisper',
+        style: 'ooc',
+        rollMode: 'public',
+        content,
+        whisperTargetNames: targetNames,
+      };
+    }
+    case 'ic':
+      return { kind: 'message', style: 'ic', rollMode: 'public', content: rest };
+    case 'ooc':
+      return { kind: 'message', style: 'ooc', rollMode: 'public', content: rest };
+    case 'em':
+    case 'emote':
+    case 'me':
+      return { kind: 'message', style: 'emote', rollMode: 'public', content: rest };
+    case 'macro':
+      return { kind: 'macro', style: 'system', rollMode: 'public', content: rest, macroName: rest };
+    case 'clear':
+      return { kind: 'clear', style: 'system', rollMode: 'public', content: '' };
+    case 'help':
+      return { kind: 'help', style: 'system', rollMode: 'public', content: '' };
+    default:
+      return { kind: 'message', style: 'ooc', rollMode: defaultRollMode, content: trimmed };
+  }
+}
+
+function serializeRoll(result: RollResult): Record<string, unknown> {
+  const breakdown = result.terms
+    .map((t) =>
+      t.kind === 'die'
+        ? `${t.expression} [${t.results.map((r) => r.value).join(', ')}]`
+        : t.expression,
+    )
+    .join(' ');
+  return {
+    formula: result.formula,
+    total: result.total,
+    breakdown,
+    terms: result.terms.map((t) => ({
+      kind: t.kind,
+      expression: t.expression,
+      total: t.kind === 'number' ? t.value : t.total,
+      faces: t.kind === 'die' ? t.faces : undefined,
+      results:
+        t.kind === 'die'
+          ? t.results.map((r) => ({
+              value: r.value,
+              active: r.active,
+              discarded: r.discarded,
+              exploded: r.exploded,
+              rerolled: r.rerolled,
+              criticalSuccess: r.criticalSuccess,
+              criticalFailure: r.criticalFailure,
+            }))
+          : undefined,
+    })),
+  };
+}
+
+/**
+ * Core VTT Chat Controller:
+ * - Full Foundry + RU slash commands (`/r`, `/gmr`, `/br`, `/sr`, `/w`, `/ic`, `/em`, `/ooc`).
+ * - Inline roll evaluation (`[[/r 2d6+4]]`).
+ * - Interactive chat card actions (damage, ½, ×2, heal, effect, reroll).
+ * - Token speech bubbles (`onBubble`), ACL-filtered feeds, and log export (`txt`/`markdown`/`json`).
+ */
+export class ChatController {
+  private readonly diceEngine: DiceEngine;
+  private readonly maxMessages: number;
+  private readonly messages: ChatMessageDocument[] = [];
+  private readonly actionHandlers = new Map<ChatCardActionType, Set<ChatCardActionHandler>>();
+  private readonly messageListeners = new Set<(msg: ChatMessageDocument) => void>();
+  private readonly bubbleListeners = new Set<(bubble: ChatBubbleEvent) => void>();
+
+  constructor(options?: { diceEngine?: DiceEngine; maxMessages?: number }) {
+    this.diceEngine = options?.diceEngine ?? new DiceEngine();
+    this.maxMessages = Math.max(100, options?.maxMessages ?? 10_000);
+  }
+
+  onMessage(handler: (msg: ChatMessageDocument) => void): () => void {
+    this.messageListeners.add(handler);
+    return () => this.messageListeners.delete(handler);
+  }
+
+  onBubble(handler: (bubble: ChatBubbleEvent) => void): () => void {
+    this.bubbleListeners.add(handler);
+    return () => this.bubbleListeners.delete(handler);
+  }
+
+  registerCardAction(action: ChatCardActionType, handler: ChatCardActionHandler): () => void {
+    let set = this.actionHandlers.get(action);
+    if (!set) {
+      set = new Set();
+      this.actionHandlers.set(action, set);
+    }
+    set.add(handler);
+    return () => set.delete(handler);
+  }
+
+  async triggerCardAction(payload: ChatCardActionPayload): Promise<boolean> {
+    const msg = this.messages.find((m) => m.id === payload.messageId);
+    if (!msg) return false;
+    const handlers = this.actionHandlers.get(payload.action);
+    if (!handlers || handlers.size === 0) return false;
+    for (const handler of handlers) {
+      await handler(payload, cloneDefault(msg));
+    }
+    return true;
+  }
+
+  /**
+   * Parses and posts user input (plain chat, slash commands, whispers, inline rolls).
+   */
+  postInput(rawInput: string, ctx: PostChatContext): ChatPostResult {
+    const parsed = parseChatInput(rawInput, ctx.defaultRollMode ?? 'public');
+
+    if (parsed.kind === 'clear') {
+      this.clearLog();
+      return { message: null, command: parsed };
+    }
+
+    if (parsed.kind === 'help') {
+      const helpMsg = this.appendMessage(
+        createDocument('ChatMessage', {
+          author: ctx.author.id,
+          style: 'system',
+          rollMode: 'selfroll',
+          content:
+            'Команды: /r [формула], /gmr [формула], /br [слепой], /sr [себе], /w [имя] [текст], /ic, /ooc, /em, /macro [имя], /clear',
+          speaker: { alias: 'Система' },
+        }),
+      );
+      return { message: helpMsg, command: parsed };
+    }
+
+    if (parsed.kind === 'macro') {
+      return { message: null, command: parsed };
+    }
+
+    if (parsed.kind === 'roll') {
+      const evaluated = this.diceEngine.roll(parsed.formula || '1d20', { data: ctx.rollData });
+      const msg = this.appendMessage(
+        createDocument('ChatMessage', {
+          author: ctx.author.id,
+          style: 'roll',
+          rollMode: parsed.rollMode,
+          blind: parsed.rollMode === 'blindroll',
+          flavor: parsed.flavor ?? '',
+          content: `${evaluated.total}`,
+          rolls: [serializeRoll(evaluated)],
+          speaker: {
+            scene: ctx.speaker?.scene ?? null,
+            actor: ctx.speaker?.actor ?? null,
+            token: ctx.speaker?.token ?? null,
+            alias: ctx.speaker?.alias ?? ctx.author.name,
+          },
+        }),
+      );
+      return { message: msg, command: parsed };
+    }
+
+    // Resolve whisper recipients by case-insensitive user name or "gm" / "мастер"
+    const whisperIds: string[] = [];
+    if (parsed.kind === 'whisper' && parsed.whisperTargetNames && ctx.users) {
+      for (const targetName of parsed.whisperTargetNames) {
+        const lower = targetName.toLowerCase();
+        if (lower === 'gm' || lower === 'мастер') {
+          for (const u of ctx.users) {
+            if (u.role >= 3 && !whisperIds.includes(u.id)) whisperIds.push(u.id);
+          }
+        } else {
+          const found = ctx.users.find((u) => u.name.toLowerCase() === lower);
+          if (found && !whisperIds.includes(found.id)) whisperIds.push(found.id);
+        }
+      }
+    }
+
+    // Expand inline rolls `[[/r 2d6+4]]`
+    const inlineRolls: Record<string, unknown>[] = [];
+    const expandedContent = parsed.content.replace(
+      INLINE_ROLL_REGEX,
+      (_full, _prefix: string | undefined, expr: string) => {
+        try {
+          const ev = this.diceEngine.roll(expr.trim(), { data: ctx.rollData });
+          inlineRolls.push(serializeRoll(ev));
+          return `[${ev.formula} = ${ev.total}]`;
+        } catch {
+          return _full;
+        }
+      },
+    );
+
+    const msg = this.appendMessage(
+      createDocument('ChatMessage', {
+        author: ctx.author.id,
+        style: parsed.style,
+        rollMode: parsed.rollMode,
+        whisper: whisperIds,
+        content: expandedContent,
+        rolls: inlineRolls,
+        speaker: {
+          scene: ctx.speaker?.scene ?? null,
+          actor: ctx.speaker?.actor ?? null,
+          token: ctx.speaker?.token ?? null,
+          alias: ctx.speaker?.alias ?? ctx.author.name,
+        },
+      }),
+    );
+
+    let bubble: ChatBubbleEvent | undefined;
+    if ((parsed.style === 'ic' || parsed.style === 'emote') && ctx.speaker?.token) {
+      const now = Date.now();
+      bubble = {
+        tokenId: ctx.speaker.token,
+        sceneId: ctx.speaker.scene ?? null,
+        alias: ctx.speaker.alias ?? ctx.author.name,
+        text: expandedContent,
+        style: parsed.style,
+        createdAt: now,
+        expiresAt: now + Math.max(3000, Math.min(9000, expandedContent.length * 70)),
+      };
+      for (const cb of this.bubbleListeners) cb(bubble);
+    }
+
+    return { message: msg, command: parsed, bubble };
+  }
+
+  appendMessage(doc: ChatMessageDocument): ChatMessageDocument {
+    const copy = cloneDefault(doc);
+    this.messages.push(copy);
+    if (this.messages.length > this.maxMessages) {
+      this.messages.shift();
+    }
+    for (const cb of this.messageListeners) cb(cloneDefault(copy));
+    return cloneDefault(copy);
+  }
+
+  getMessagesForUser(user: AclUser): ChatMessageDocument[] {
+    const out: ChatMessageDocument[] = [];
+    for (const msg of this.messages) {
+      const filtered = filterDocumentForUser('ChatMessage', msg, user);
+      if (filtered) out.push(filtered);
+    }
+    return out;
+  }
+
+  getAllMessages(): ChatMessageDocument[] {
+    return this.messages.map((m) => cloneDefault(m));
+  }
+
+  clearLog(): void {
+    this.messages.length = 0;
+  }
+
+  exportLog(format: 'txt' | 'markdown' | 'json', user?: AclUser): string {
+    const list = user ? this.getMessagesForUser(user) : this.getAllMessages();
+    if (format === 'json') {
+      return JSON.stringify(list, null, 2);
+    }
+
+    return list
+      .map((m) => {
+        const time = new Date(m.timestamp).toISOString().slice(11, 19);
+        const speaker = m.speaker.alias ?? m.author;
+        const rollSummary =
+          m.rolls.length > 0
+            ? ` (${m.rolls
+                .map((r) => `${String(r['formula'] ?? '')} = ${String(r['total'] ?? '')}`)
+                .join(', ')})`
+            : '';
+        if (format === 'markdown') {
+          return `- **${time}** _${speaker}_: ${m.flavor ? `${m.flavor} — ` : ''}${m.content}${rollSummary}`;
+        }
+        return `[${time}] ${speaker}: ${m.flavor ? `${m.flavor} — ` : ''}${m.content}${rollSummary}`;
+      })
+      .join('\n');
+  }
+}

@@ -1,18 +1,48 @@
 <script setup lang="ts">
 import { computed, markRaw, onMounted, onUnmounted, ref, shallowRef } from 'vue';
 import {
+  AudioPlaylistController,
+  CardsController,
+  ChatController,
+  CombatTrackerEngine,
+  DelveMusicRoomController,
+  FolderTreeManager,
   GRID_TYPES,
+  GamePauseController,
+  GlobalSearchIndex,
+  HOTBAR_PAGES,
+  HotbarManager,
+  HotkeyManager,
+  JournalController,
+  MacroController,
   MemoryStorageAdapter,
   OWNERSHIP_LEVELS,
   PERFORMANCE_PROFILES,
+  RollTableController,
+  SceneNavController,
   USER_ROLES,
+  WindowManager,
   createDocument,
   defaultI18n,
+  enrichJournalHtml,
+  type CardsDocument,
+  type ChatBubbleEvent,
+  type ChatMessageDocument,
+  type CombatDocument,
+  type CompendiumPackDocument,
+  type FolderDocument,
   type GridType,
+  type JournalEntryDocument,
+  type ManagedWindowState,
   type MeasuredTemplateDocument,
   type PerformanceProfile,
+  type PlaylistDocument,
+  type RollMode,
+  type RollTableDocument,
   type SceneDocument,
   type SceneLevel,
+  type SceneNavItem,
+  type SearchHit,
 } from '@delve/shared';
 import {
   VttCanvasEngine,
@@ -37,7 +67,13 @@ import {
   type LobbyPlayerInfo,
   type TransportKind,
 } from '@delve/networking';
+import CombatMiniCarousel from './components/CombatMiniCarousel.vue';
+import FloatingWindow from './components/FloatingWindow.vue';
+import HotbarDock from './components/HotbarDock.vue';
 import LobbyModal from './components/LobbyModal.vue';
+import QuickInsertModal from './components/QuickInsertModal.vue';
+import RightSidebar, { type SidebarTabId } from './components/RightSidebar.vue';
+import SceneNavBar from './components/SceneNavBar.vue';
 
 const canvasHost = ref<HTMLElement | null>(null);
 const engineRef = shallowRef<VttCanvasEngine | null>(null);
@@ -226,6 +262,7 @@ function resetFog(): void {
 function toggleRole(): void {
   isGm.value = !isGm.value;
   engineRef.value?.setViewerIsGm(isGm.value);
+  refreshWorkspaceState();
 }
 
 function toggleStatusLayout(): void {
@@ -449,6 +486,589 @@ function closeActiveSessions(): void {
   lobbyPlayers.value = [];
 }
 
+// ---------------------------------------------------------------------------
+// Phase 6 — Full VTT Core Tools (Combat, Chat, Journals, Tables, Cards, Macros, Search, Audio, Windows)
+// ---------------------------------------------------------------------------
+const viewerUserId = ref('user_gm_local');
+const sidebarCollapsed = ref(false);
+const sidebarTab = ref<SidebarTabId>('chat');
+const chatRollMode = ref<RollMode>('public');
+const quickInsertOpen = ref(false);
+const quickInsertResults = shallowRef<SearchHit[]>([]);
+const quickInsertMs = ref(0);
+const quickInsertTotal = ref(0);
+
+const combatCtrl = markRaw(new CombatTrackerEngine());
+const chatCtrl = markRaw(new ChatController());
+const journalCtrl = markRaw(new JournalController());
+const tableCtrl = markRaw(new RollTableController());
+const cardsCtrl = markRaw(new CardsController());
+const macroCtrl = markRaw(new MacroController());
+const hotbarMgr = markRaw(new HotbarManager());
+const folderMgr = markRaw(new FolderTreeManager());
+const searchIdx = markRaw(new GlobalSearchIndex());
+const audioCtrl = markRaw(new AudioPlaylistController());
+const delveRoomCtrl = markRaw(new DelveMusicRoomController());
+const sceneNavCtrl = markRaw(new SceneNavController());
+const pauseCtrl = markRaw(new GamePauseController(false));
+const windowMgr = markRaw(new WindowManager());
+const hotkeyMgr = markRaw(new HotkeyManager());
+
+const sceneNavItems = shallowRef<SceneNavItem[]>([]);
+const gamePaused = ref(false);
+const chatMessages = shallowRef<ChatMessageDocument[]>([]);
+const activeBubbles = shallowRef<ChatBubbleEvent[]>([]);
+const combatsList = shallowRef<CombatDocument[]>([]);
+const activeCombat = shallowRef<CombatDocument | null>(null);
+const journalsList = shallowRef<JournalEntryDocument[]>([]);
+const tablesList = shallowRef<RollTableDocument[]>([]);
+const cardStacksList = shallowRef<CardsDocument[]>([]);
+const foldersList = shallowRef<FolderDocument[]>([]);
+const packsList = shallowRef<CompendiumPackDocument[]>([]);
+const playlistsList = shallowRef<PlaylistDocument[]>([]);
+const audioMixer = shallowRef(audioCtrl.getMixerState());
+const delveRoomState = shallowRef(delveRoomCtrl.getState());
+const hotbarPage = ref(1);
+const hotbarSlots = shallowRef(hotbarMgr.getCurrentPageSlots());
+const managedWindows = shallowRef<ManagedWindowState[]>([]);
+
+const newMacroName = ref('Мой макрос');
+const newMacroType = ref<'chat' | 'script'>('chat');
+const newMacroCommand = ref('/r 1d20+5 # Проверка атаки');
+const sceneIdToDemoKind = new Map<string, 'tavern' | 'citadel8k'>();
+
+function refreshWorkspaceState(): void {
+  const viewer = { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER };
+  sceneNavItems.value = sceneNavCtrl.getNavBarItems(isGm.value);
+  gamePaused.value = pauseCtrl.isPaused();
+  chatMessages.value = chatCtrl.getMessagesForUser(viewer);
+  combatsList.value = combatCtrl.listCombats();
+  activeCombat.value = combatCtrl.getActiveCombat();
+  journalsList.value = journalCtrl.listEntries(viewer);
+  tablesList.value = tableCtrl.listTables();
+  cardStacksList.value = cardsCtrl.listStacks();
+  foldersList.value = folderMgr.listFolders();
+  packsList.value = searchIdx.listPacks();
+  playlistsList.value = audioCtrl.listPlaylists();
+  audioMixer.value = audioCtrl.getMixerState();
+  delveRoomState.value = delveRoomCtrl.getState();
+  hotbarPage.value = hotbarMgr.getPage();
+  hotbarSlots.value = hotbarMgr.getCurrentPageSlots();
+  managedWindows.value = windowMgr.listWindows();
+  quickInsertTotal.value = searchIdx.size();
+}
+
+function rebuildSearchIndex(): void {
+  searchIdx.clear();
+  for (const s of sceneNavCtrl.getNavBarItems(true)) {
+    searchIdx.upsert({
+      id: s.id,
+      documentType: 'Scene',
+      name: s.name,
+      subtitle: s.active ? 'Активная сцена' : 'Сцена мира',
+      source: 'world',
+    });
+  }
+  for (const j of journalCtrl.listEntries()) {
+    searchIdx.upsert({
+      id: j.id,
+      documentType: 'JournalEntry',
+      name: j.name,
+      subtitle: `${j.pages.length} стр.`,
+      body: j.pages.map((p) => (p.type === 'text' ? p.content : p.name)).join(' '),
+      source: 'world',
+    });
+  }
+  for (const t of tableCtrl.listTables()) {
+    searchIdx.upsert({
+      id: t.id,
+      documentType: 'RollTable',
+      name: t.name,
+      subtitle: t.formula,
+      source: 'world',
+    });
+  }
+  for (const c of cardsCtrl.listStacks()) {
+    searchIdx.upsert({
+      id: c.id,
+      documentType: 'Cards',
+      name: c.name,
+      subtitle: `${c.type} · ${c.cards.length} карт`,
+      source: 'world',
+    });
+  }
+  for (const m of macroCtrl.listMacros()) {
+    searchIdx.upsert({
+      id: m.id,
+      documentType: 'Macro',
+      name: m.name,
+      subtitle: m.type,
+      source: 'world',
+    });
+  }
+  // Sample bilingual compendium entries for immediate Ctrl+K verification
+  const sampleCompendium = [
+    {
+      id: 'cmp_fireball',
+      documentType: 'Item',
+      name: 'Огненный шар',
+      altName: 'Fireball',
+      subtitle: 'Заклинание 3 ранга',
+      tags: ['огонь', 'заклинание'],
+    },
+    {
+      id: 'cmp_heal',
+      documentType: 'Item',
+      name: 'Исцеление',
+      altName: 'Heal',
+      subtitle: 'Заклинание 1 ранга',
+      tags: ['лечение', 'заклинание'],
+    },
+    {
+      id: 'cmp_goblin',
+      documentType: 'Actor',
+      name: 'Гоблин-воин',
+      altName: 'Goblin Warrior',
+      subtitle: 'Существо -1',
+      tags: ['гоблин', 'гуманоид'],
+    },
+    {
+      id: 'cmp_dragon',
+      documentType: 'Actor',
+      name: 'Красный дракон',
+      altName: 'Red Dragon',
+      subtitle: 'Существо 14',
+      tags: ['дракон', 'огонь'],
+    },
+    {
+      id: 'cmp_potion',
+      documentType: 'Item',
+      name: 'Зелье исцеления (малое)',
+      altName: 'Minor Healing Potion',
+      subtitle: 'Расходник',
+      tags: ['зелье', 'лечение'],
+    },
+  ];
+  for (const item of sampleCompendium) {
+    searchIdx.upsert({
+      ...item,
+      source: 'compendium',
+      packId: 'delve-core-pack',
+    });
+  }
+  quickInsertTotal.value = searchIdx.size();
+}
+
+function seedPhase6World(): void {
+  const tavernDemo = createMultiStoryTavernScene();
+  const citadelDemo = createBenchmark8kScene(50);
+  sceneNavCtrl.registerScene({ ...tavernDemo.scene, active: true, navigation: true, navOrder: 1 });
+  sceneNavCtrl.registerScene({
+    ...citadelDemo.scene,
+    active: false,
+    navigation: true,
+    navOrder: 2,
+  });
+  sceneIdToDemoKind.set(tavernDemo.scene.id, 'tavern');
+  sceneIdToDemoKind.set(citadelDemo.scene.id, 'citadel8k');
+
+  // Combat encounter
+  const encounter = combatCtrl.createCombat({ sceneId: tavernDemo.scene.id, activate: true });
+  combatCtrl.addCombatant(encounter.id, { name: 'Элара (Рейнджер)', initiative: 19, isNpc: false });
+  combatCtrl.addCombatant(encounter.id, { name: 'Капитан стражи', initiative: 15, isNpc: true });
+  combatCtrl.addCombatant(encounter.id, {
+    name: 'Тёмный лазутчик',
+    initiative: 12,
+    isNpc: true,
+    hidden: true,
+  });
+  combatCtrl.startCombat(encounter.id);
+
+  combatCtrl.on('onTurnStart', (ev) => {
+    if (ev.combatant) {
+      showToast(`Раунд ${ev.round}: ход ${ev.combatant.name}`);
+    }
+  });
+
+  // Folders & Compendium Pack
+  const loreFolder = folderMgr.createFolder({
+    name: 'Сюжет и Локации',
+    type: 'JournalEntry',
+    color: '#c9b07a',
+  });
+  folderMgr.createFolder({ name: 'Случайные события', type: 'RollTable', color: '#5fa8d3' });
+  searchIdx.registerPack(
+    createDocument('CompendiumPack', {
+      id: 'delve-core-pack',
+      label: 'Базовый компендиум Delve (RU+EN)',
+      documentType: 'Item',
+      entryCount: 5,
+      locked: true,
+    }),
+  );
+
+  // Multi-page Journal with TipTap HTML, secrets, inline rolls, @Check, @Damage, @mention
+  const mainJournal = journalCtrl.createEntry({
+    name: 'Хроники таверны «У Трёх Огней»',
+    folder: loreFolder.id,
+    ownership: { default: OWNERSHIP_LEVELS.OBSERVER, users: {} },
+    pages: [
+      createDocument('JournalPage', {
+        type: 'text',
+        name: 'Слухи в зале',
+        content:
+          '<p>Трактирщик @Борис шепчет о странных звуках в подвале. Проверка @Check[type:perception|dc:18]{Внимание КС 18}. Если ловушка сработает: @Damage[2d6+3]{Колющий урон} или бросок [[/r 1d20+6]].</p><section class="secret"><strong>Секрет ГМ:</strong> За бочками скрыт проход в катакомбы культистов!</section>',
+      }),
+      createDocument('JournalPage', {
+        type: 'text',
+        name: 'Подвал и сокровища',
+        title: { show: true, level: 2 },
+        content:
+          '<p>В старом сундуке хранятся серебряные кубки и записка с печатью @UUID[JournalEntry.secret]{Тайного ордена}.</p>',
+      }),
+    ],
+  });
+  journalCtrl.onShowToPlayers((ev) => {
+    windowMgr.open({
+      id: `handout:${ev.entryId}`,
+      title: `👁 Материал для игроков: ${ev.entryName}`,
+      kind: 'handout',
+      payloadId: ev.entryId,
+    });
+    refreshWorkspaceState();
+  });
+
+  // Nested RollTables
+  const treasureTable = tableCtrl.createTable({
+    name: 'Тайник с сокровищами',
+    formula: '1d4',
+    results: [
+      { text: 'Зелье исцеления (2d8+5 HP)', weight: 2 },
+      { text: 'Кошель с 35 золотыми', weight: 1 },
+      { text: 'Руна усиления +1', weight: 1 },
+    ],
+  });
+  tableCtrl.createTable({
+    name: 'События в таверне',
+    replacement: false,
+    results: [
+      { text: 'Завязывается шумная драка у камина!', weight: 1 },
+      { text: 'Таинственный курьер передаёт письмо героям', weight: 1 },
+      {
+        type: 'document',
+        text: 'Находка тайника (вложенная таблица)',
+        documentCollection: 'RollTable',
+        documentId: treasureTable.id,
+        weight: 1,
+      },
+    ],
+  });
+
+  // Cards: Hero Points Deck + Player Hand + Discard Pile
+  const heroDeck = cardsCtrl.createPresetDeck('hero-points');
+  const playerHand = cardsCtrl.createStack({ name: 'Рука игрока', type: 'hand' });
+  cardsCtrl.createStack({ name: 'Сброс', type: 'pile' });
+  cardsCtrl.shuffle(heroDeck.id);
+  cardsCtrl.deal(heroDeck.id, [playerHand.id], 2);
+
+  // Macros & Hotbar slots 1..3
+  const mAttack = macroCtrl.createMacro({
+    name: 'Удар клинком',
+    type: 'chat',
+    command: '/r 1d20+9 # Удар клинком\n/r 2d8+4 # Рубящий урон',
+  });
+  const mPerception = macroCtrl.createVisualMacro({
+    name: 'Осмотр',
+    steps: [
+      { kind: 'roll', formula: '1d20+7', flavor: 'Внимание' },
+      { kind: 'notify', message: 'Проверка внимания выполнена' },
+    ],
+  });
+  const mBuff = macroCtrl.createMacro({
+    name: 'Боевой клич',
+    type: 'script',
+    command:
+      'await api.chat("/ic Вперёд, к победе! [[/r 1d4]] вдохновения"); api.notify("Клич прозвучал!");',
+  });
+  hotbarMgr.bindSlot(1, { kind: 'macro', targetId: mAttack.id, label: mAttack.name });
+  hotbarMgr.bindSlot(2, { kind: 'macro', targetId: mPerception.id, label: mPerception.name });
+  hotbarMgr.bindSlot(3, { kind: 'macro', targetId: mBuff.id, label: mBuff.name });
+  hotbarMgr.bindSlot(4, { kind: 'journal', targetId: mainJournal.id, label: 'Слухи' });
+
+  // Audio Playlists + Native Delve Music Room
+  audioCtrl.createPlaylist({
+    name: 'Боевая музыка',
+    channel: 'music',
+    mode: 'sequential',
+    sounds: [
+      { name: 'Схватка на мосту', path: 'audio/bridge-clash.ogg' },
+      { name: 'Тени подземелья', path: 'audio/dungeon-shadows.ogg' },
+    ],
+  });
+  delveRoomCtrl.bindRoom('delve_room_tavern', 'Таверна «У Трёх Огней»', [
+    {
+      id: 'yt1',
+      videoId: 'dQw4w9WgXcQ',
+      title: 'Medieval Tavern Ambience & Lute',
+      durationSec: 212,
+    },
+    { id: 'yt2', videoId: 'jfKfPfyJRdk', title: 'Midnight Rain over Stone Keep', durationSec: 264 },
+  ]);
+  delveRoomCtrl.toggleAmbientLayer('hearth', true);
+
+  // Chat welcome & card action handler
+  chatCtrl.onBubble((b) => {
+    activeBubbles.value = [...activeBubbles.value, b];
+    setTimeout(
+      () => {
+        activeBubbles.value = activeBubbles.value.filter((item) => item !== b);
+      },
+      Math.max(2500, b.expiresAt - b.createdAt),
+    );
+  });
+  chatCtrl.registerCardAction('applyDamage', (p) =>
+    showToast(`Применён урон: −${p.amount ?? 0} HP`),
+  );
+  chatCtrl.registerCardAction('applyHalfDamage', (p) =>
+    showToast(`Половина урона: −${p.amount ?? 0} HP`),
+  );
+  chatCtrl.registerCardAction('applyDoubleDamage', (p) =>
+    showToast(`Двойной урон: −${p.amount ?? 0} HP`),
+  );
+  chatCtrl.registerCardAction('applyHealing', (p) => showToast(`Исцеление: +${p.amount ?? 0} HP`));
+
+  chatCtrl.postInput('Добро пожаловать в Delve Tabletop Hub! Попробуйте /r 1d20+5 или Ctrl+K.', {
+    author: { id: viewerUserId.value, name: 'Система', role: USER_ROLES.GM },
+  });
+
+  rebuildSearchIndex();
+  refreshWorkspaceState();
+}
+
+function handleSendChat(raw: string): void {
+  const author = {
+    id: viewerUserId.value,
+    name: isGm.value ? 'Мастер' : 'Игрок',
+    role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
+  };
+  const res = chatCtrl.postInput(raw, {
+    author,
+    defaultRollMode: chatRollMode.value,
+    speaker: {
+      scene: currentSceneRef.value?.id ?? null,
+      token: currentSceneRef.value?.tokens[0]?.id ?? null,
+      alias: author.name,
+    },
+  });
+  if (res.command.kind === 'macro' && res.command.macroName) {
+    const found = macroCtrl.findByName(res.command.macroName);
+    if (found) void executeMacroById(found.id);
+    else showToast(`Макрос «${res.command.macroName}» не найден`);
+  }
+  refreshWorkspaceState();
+}
+
+async function executeMacroById(macroId: string): Promise<void> {
+  const res = await macroCtrl.execute(macroId, {
+    userId: viewerUserId.value,
+    sceneId: currentSceneRef.value?.id ?? null,
+    chat: (txt) => handleSendChat(txt),
+    roll: (formula, flavor) => {
+      const posted = chatCtrl.postInput(`/r ${formula}${flavor ? ` # ${flavor}` : ''}`, {
+        author: {
+          id: viewerUserId.value,
+          name: isGm.value ? 'Мастер' : 'Игрок',
+          role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
+        },
+        defaultRollMode: chatRollMode.value,
+      });
+      refreshWorkspaceState();
+      return Number(posted.message?.rolls[0]?.['total'] ?? 0);
+    },
+    notify: (msg) => showToast(msg),
+    drawTable: (tableId) => handleRollTable(tableId),
+    togglePause: (p) => {
+      if (p !== undefined) pauseCtrl.setPaused(p, viewerUserId.value, isGm.value);
+      else pauseCtrl.toggle(viewerUserId.value, isGm.value);
+      refreshWorkspaceState();
+    },
+  });
+  if (!res.ok && res.error) {
+    showToast(`Ошибка макроса: ${res.error}`);
+  }
+}
+
+function handleActivateHotbarSlot(slot: number): void {
+  const binding = hotbarMgr.getSlot(slot);
+  if (!binding) return;
+  if (binding.kind === 'macro') {
+    void executeMacroById(binding.targetId);
+  } else if (binding.kind === 'rollTable') {
+    handleRollTable(binding.targetId);
+  } else if (binding.kind === 'journal') {
+    handlePopoutJournal(binding.targetId);
+  }
+}
+
+function handleRollTable(tableId: string): void {
+  const outcome = tableCtrl.draw(tableId);
+  if (outcome.exhausted) {
+    showToast(`Таблица «${outcome.tableName}» исчерпана — сбросьте результаты`);
+    return;
+  }
+  const summary = outcome.items.map((i) => i.result.text).join(' → ');
+  chatCtrl.postInput(`🎲 Таблица «${outcome.tableName}» (${outcome.roll.total}): ${summary}`, {
+    author: {
+      id: viewerUserId.value,
+      name: isGm.value ? 'Мастер' : 'Игрок',
+      role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
+    },
+  });
+  refreshWorkspaceState();
+}
+
+function handlePopoutJournal(entryId: string): void {
+  const entry = journalCtrl.getEntry(entryId, {
+    id: viewerUserId.value,
+    role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
+  });
+  if (!entry) return;
+  windowMgr.open({
+    id: `journal:${entry.id}`,
+    title: `📖 ${entry.name}`,
+    kind: 'journal',
+    payloadId: entry.id,
+  });
+  refreshWorkspaceState();
+}
+
+function handleQuickInsertQuery(payload: { text: string; documentType: string | null }): void {
+  const t0 = performance.now();
+  quickInsertResults.value = searchIdx.search(payload.text, {
+    documentTypes: payload.documentType ? [payload.documentType] : undefined,
+    limit: 40,
+  });
+  quickInsertMs.value = performance.now() - t0;
+}
+
+function handleQuickInsertSelect(hit: SearchHit): void {
+  const e = hit.entry;
+  if (e.documentType === 'Scene') {
+    handleViewScene(e.id);
+  } else if (e.documentType === 'JournalEntry') {
+    handlePopoutJournal(e.id);
+  } else if (e.documentType === 'RollTable') {
+    handleRollTable(e.id);
+  } else if (e.documentType === 'Macro') {
+    void executeMacroById(e.id);
+  } else {
+    showToast(`Выбрано: ${e.name} (${e.documentType})`);
+  }
+}
+
+function handleViewScene(sceneId: string): void {
+  sceneNavCtrl.viewScene(sceneId);
+  const demoKind = sceneIdToDemoKind.get(sceneId);
+  if (demoKind && demoKind !== activeDemo.value) {
+    loadDemoScene(demoKind);
+  }
+  refreshWorkspaceState();
+}
+
+function handleActivateScene(sceneId: string): void {
+  sceneNavCtrl.activateScene(sceneId);
+  const demoKind = sceneIdToDemoKind.get(sceneId);
+  if (demoKind && demoKind !== activeDemo.value) {
+    loadDemoScene(demoKind);
+  }
+  showToast('Сцена активирована для всех игроков');
+  refreshWorkspaceState();
+}
+
+function handleTogglePause(): void {
+  pauseCtrl.toggle(viewerUserId.value, isGm.value);
+  refreshWorkspaceState();
+}
+
+function handleExportChat(): void {
+  const md = chatCtrl.exportLog('markdown');
+  void navigator.clipboard?.writeText(md).catch(() => {});
+  showToast('Лог чата скопирован в формате Markdown');
+}
+
+function createAndBindNewMacro(): void {
+  const name = newMacroName.value.trim();
+  const cmd = newMacroCommand.value.trim();
+  if (!name || !cmd) return;
+  const created = macroCtrl.createMacro({ name, type: newMacroType.value, command: cmd });
+  // Place in first free slot on active hotbar page
+  const pageSlots = hotbarMgr.getCurrentPageSlots();
+  const free = pageSlots.find((s) => !s.binding);
+  if (free) {
+    hotbarMgr.bindSlot(free.slot, { kind: 'macro', targetId: created.id, label: created.name });
+  }
+  windowMgr.close('macro-editor');
+  rebuildSearchIndex();
+  refreshWorkspaceState();
+  showToast(`Макрос «${created.name}» создан`);
+}
+
+function getWindowJournalHtml(entryId?: string): string {
+  if (!entryId) return '';
+  const entry = journalCtrl.getEntry(entryId, {
+    id: viewerUserId.value,
+    role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
+  });
+  if (!entry) return '';
+  const viewer = { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER };
+  return entry.pages
+    .map((p) => {
+      if (p.type !== 'text') return `<h4>${p.name}</h4>`;
+      return `<h4>${p.name}</h4>${enrichJournalHtml(p.content, { viewer }).html}`;
+    })
+    .join('<hr/>');
+}
+
+function onGlobalKeyDown(ev: KeyboardEvent): void {
+  const target = ev.target as HTMLElement | null;
+  const isTyping =
+    target !== null &&
+    (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
+
+  const action = hotkeyMgr.resolveAction(ev);
+  if (action === 'search.quickInsert') {
+    ev.preventDefault();
+    quickInsertOpen.value = !quickInsertOpen.value;
+    return;
+  }
+  if (isTyping) return;
+
+  if (action === 'game.pause' && isGm.value) {
+    ev.preventDefault();
+    handleTogglePause();
+    return;
+  }
+  if (action === 'combat.nextTurn' && activeCombat.value) {
+    ev.preventDefault();
+    combatCtrl.nextTurn(activeCombat.value.id);
+    refreshWorkspaceState();
+    return;
+  }
+  if (action?.startsWith('sidebar.')) {
+    ev.preventDefault();
+    sidebarCollapsed.value = false;
+    sidebarTab.value = action.slice('sidebar.'.length) as SidebarTabId;
+    return;
+  }
+  if (!ev.ctrlKey && !ev.altKey && !ev.metaKey && /^[0-9]$/.test(ev.key)) {
+    const binding = hotbarMgr.resolveHotkey(ev.key);
+    if (binding) {
+      ev.preventDefault();
+      handleActivateHotbarSlot(binding.slot);
+    }
+  }
+}
+
 onMounted(async () => {
   document.documentElement.setAttribute('data-theme', theme.value);
   if (!canvasHost.value) return;
@@ -478,6 +1098,8 @@ onMounted(async () => {
 
   await engine.init();
   loadDemoScene(activeDemo.value);
+  seedPhase6World();
+  window.addEventListener('keydown', onGlobalKeyDown);
 
   // Auto-open Join Lobby if opened via `#join/DLV-XXXX` invitation link
   const hashCode = parseJoinCode(window.location.hash);
@@ -489,6 +1111,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', onGlobalKeyDown);
   closeActiveSessions();
   engineRef.value?.destroy();
   engineRef.value = null;
@@ -637,7 +1260,460 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <div ref="canvasHost" class="canvas-stage" />
+    <SceneNavBar
+      :scenes="sceneNavItems"
+      :is-gm="isGm"
+      :paused="gamePaused"
+      @view-scene="handleViewScene"
+      @activate-scene="handleActivateScene"
+      @preload-scene="
+        (id) => {
+          sceneNavCtrl.markPreloaded(id);
+          showToast('Ассеты сцены поставлены в предзагрузку');
+          refreshWorkspaceState();
+        }
+      "
+      @toggle-pause="handleTogglePause"
+      @open-quick-insert="quickInsertOpen = true"
+    />
+
+    <div class="vtt-workspace">
+      <div class="canvas-wrapper">
+        <div ref="canvasHost" class="canvas-stage" />
+
+        <CombatMiniCarousel
+          :combat="activeCombat"
+          :is-gm="isGm"
+          @next-turn="
+            if (activeCombat) {
+              combatCtrl.nextTurn(activeCombat.id);
+              refreshWorkspaceState();
+            }
+          "
+          @prev-turn="
+            if (activeCombat) {
+              combatCtrl.previousTurn(activeCombat.id);
+              refreshWorkspaceState();
+            }
+          "
+          @delay="
+            if (activeCombat) {
+              combatCtrl.delayTurn(activeCombat.id);
+              refreshWorkspaceState();
+            }
+          "
+          @resume-delayed="
+            (id) => {
+              if (activeCombat) {
+                combatCtrl.resumeDelayedTurn(activeCombat.id, id);
+                refreshWorkspaceState();
+              }
+            }
+          "
+        />
+
+        <div v-if="gamePaused" class="pause-banner">⏸ ИГРА НА ПАУЗЕ</div>
+
+        <div v-if="activeBubbles.length > 0" class="bubbles-stack">
+          <div
+            v-for="b in activeBubbles"
+            :key="`${b.tokenId}:${b.createdAt}`"
+            class="speech-bubble"
+          >
+            <strong>{{ b.alias }}:</strong> {{ b.text }}
+          </div>
+        </div>
+
+        <HotbarDock
+          :page="hotbarPage"
+          :total-pages="HOTBAR_PAGES"
+          :slots="hotbarSlots"
+          @prev-page="
+            hotbarMgr.prevPage();
+            refreshWorkspaceState();
+          "
+          @next-page="
+            hotbarMgr.nextPage();
+            refreshWorkspaceState();
+          "
+          @activate-slot="handleActivateHotbarSlot"
+          @clear-slot="
+            (slot) => {
+              hotbarMgr.clearSlot(slot);
+              refreshWorkspaceState();
+            }
+          "
+          @open-macro-editor="
+            windowMgr.open({ id: 'macro-editor', title: '⚡ Редактор макросов', kind: 'macro' });
+            refreshWorkspaceState();
+          "
+        />
+
+        <div v-if="hoveredNote" class="note-preview">
+          <strong>{{ hoveredNote.title }}</strong>
+          <p v-if="hoveredNote.excerpt">{{ hoveredNote.excerpt }}</p>
+        </div>
+
+        <aside v-if="showDiagnostics && diagnostics" class="diag-panel">
+          <div class="diag-header">
+            <span>Диагностика Canvas</span>
+            <span class="status-pill" :class="{ idle: diagnostics.isIdle }">
+              {{ diagnostics.isIdle ? 'ПРОСТОЙ (0% GPU)' : 'АКТИВЕН' }}
+            </span>
+          </div>
+          <div class="diag-grid">
+            <span>Рендерер</span>
+            <strong>
+              {{ diagnostics.rendererType.toUpperCase() }} (DPR
+              {{ diagnostics.resolution.toFixed(2) }})
+            </strong>
+            <span>Кадры / сек</span>
+            <strong>{{ diagnostics.fps }} FPS (всего: {{ diagnostics.totalRenders }})</strong>
+            <span>Время кадра</span>
+            <strong>{{ diagnostics.lastFrameDurationMs.toFixed(2) }} мс</strong>
+            <span>BVH Worker</span>
+            <strong>{{ diagnostics.visibilityComputeMs.toFixed(2) }} мс</strong>
+            <span>VRAM тайлов</span>
+            <strong>{{ vramMb }} / {{ vramBudgetMb }} МБ</strong>
+            <span>Тайлы (вид / кэш)</span>
+            <strong>{{ diagnostics.visibleTiles }} / {{ diagnostics.cachedTiles }}</strong>
+            <span>Стены / Свет</span>
+            <strong>{{ diagnostics.wallCount }} / {{ diagnostics.lightCount }}</strong>
+            <span>Туман открыто</span>
+            <strong>{{ diagnostics.fogExploredPct }}%</strong>
+            <span>Токены / выбр / цели</span>
+            <strong>
+              {{ diagnostics.tokenCount }} / {{ diagnostics.selectedTokenCount }} /
+              {{ diagnostics.targetedTokenCount }}
+            </strong>
+          </div>
+          <p class="diag-hint">
+            Ctrl+K — поиск · Space — пауза · 1–0 — Hotbar · Пинг + Shift (ГМ) — перетянуть камеру
+          </p>
+        </aside>
+      </div>
+
+      <RightSidebar
+        :collapsed="sidebarCollapsed"
+        :active-tab="sidebarTab"
+        :is-gm="isGm"
+        :viewer-user-id="viewerUserId"
+        :messages="chatMessages"
+        :roll-mode="chatRollMode"
+        :combats="combatsList"
+        :active-combat="activeCombat"
+        :journals="journalsList"
+        :tables="tablesList"
+        :card-stacks="cardStacksList"
+        :folders="foldersList"
+        :packs="packsList"
+        :playlists="playlistsList"
+        :mixer="audioMixer"
+        :delve-room="delveRoomState"
+        @toggle-collapse="sidebarCollapsed = !sidebarCollapsed"
+        @change-tab="(t) => (sidebarTab = t)"
+        @change-roll-mode="(m) => (chatRollMode = m)"
+        @send-chat="handleSendChat"
+        @chat-action="
+          (p) => {
+            void chatCtrl.triggerCardAction({ ...p, userId: viewerUserId });
+          }
+        "
+        @export-chat="handleExportChat"
+        @clear-chat="
+          () => {
+            chatCtrl.clearLog();
+            refreshWorkspaceState();
+          }
+        "
+        @create-combat="
+          () => {
+            combatCtrl.createCombat({ sceneId: currentSceneRef?.id ?? null, activate: true });
+            refreshWorkspaceState();
+          }
+        "
+        @select-combat="
+          (id) => {
+            combatCtrl.setActiveCombat(id);
+            refreshWorkspaceState();
+          }
+        "
+        @roll-init="
+          (target) => {
+            if (activeCombat) {
+              combatCtrl.rollInitiative(activeCombat.id, target);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @start-combat="
+          () => {
+            if (activeCombat) {
+              combatCtrl.startCombat(activeCombat.id);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @next-turn="
+          () => {
+            if (activeCombat) {
+              combatCtrl.nextTurn(activeCombat.id);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @prev-turn="
+          () => {
+            if (activeCombat) {
+              combatCtrl.previousTurn(activeCombat.id);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @end-combat="
+          () => {
+            if (activeCombat) {
+              combatCtrl.endCombat(activeCombat.id);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @delay-turn="
+          (id) => {
+            if (activeCombat) {
+              combatCtrl.delayTurn(activeCombat.id, id);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @resume-turn="
+          (id) => {
+            if (activeCombat) {
+              combatCtrl.resumeDelayedTurn(activeCombat.id, id);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @move-combatant="
+          (p) => {
+            if (activeCombat) {
+              combatCtrl.reorderCombatant(activeCombat.id, p.id, p.toIndex);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @toggle-combatant-hidden="
+          (id) => {
+            if (activeCombat) {
+              combatCtrl.toggleHidden(activeCombat.id, id);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @toggle-combatant-defeated="
+          (id) => {
+            if (activeCombat) {
+              combatCtrl.toggleDefeated(activeCombat.id, id);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @create-journal="
+          (name) => {
+            journalCtrl.createEntry({ name });
+            rebuildSearchIndex();
+            refreshWorkspaceState();
+          }
+        "
+        @add-journal-page="
+          (p) => {
+            journalCtrl.addPage(p.entryId, {
+              type: 'text',
+              name: p.name,
+              content: '<p>Текст страницы...</p>',
+            });
+            refreshWorkspaceState();
+          }
+        "
+        @update-journal-page="
+          (p) => {
+            journalCtrl.updateTextPage(p.entryId, p.pageId, { content: p.content });
+            rebuildSearchIndex();
+            refreshWorkspaceState();
+          }
+        "
+        @show-journal-to-players="
+          (p) => {
+            journalCtrl.showToPlayers(p.entryId, { pageId: p.pageId, shownByUserId: viewerUserId });
+          }
+        "
+        @popout-journal="handlePopoutJournal"
+        @inline-roll="(formula) => handleSendChat(`/r ${formula}`)"
+        @roll-table="handleRollTable"
+        @reset-table="
+          (id) => {
+            tableCtrl.resetResults(id);
+            refreshWorkspaceState();
+          }
+        "
+        @create-preset-deck="
+          (preset) => {
+            cardsCtrl.createPresetDeck(preset);
+            rebuildSearchIndex();
+            refreshWorkspaceState();
+          }
+        "
+        @shuffle-deck="
+          (id) => {
+            cardsCtrl.shuffle(id);
+            showToast('Колода перемешана');
+            refreshWorkspaceState();
+          }
+        "
+        @deal-card="
+          (p) => {
+            cardsCtrl.deal(p.fromId, [p.toId], 1);
+            refreshWorkspaceState();
+          }
+        "
+        @play-card="
+          (p) => {
+            cardsCtrl.pass(p.fromId, p.toId, [p.cardId]);
+            refreshWorkspaceState();
+          }
+        "
+        @flip-card="
+          (p) => {
+            cardsCtrl.flip(p.stackId, p.cardId);
+            refreshWorkspaceState();
+          }
+        "
+        @recall-deck="
+          (id) => {
+            cardsCtrl.recall(id);
+            refreshWorkspaceState();
+          }
+        "
+        @toggle-pack-lock="
+          (id) => {
+            const p = packsList.find((x) => x.id === id);
+            if (p) searchIdx.setPackLocked(id, !p.locked);
+            refreshWorkspaceState();
+          }
+        "
+        @open-quick-insert="quickInsertOpen = true"
+        @set-channel-volume="
+          (p) => {
+            audioCtrl.setChannelVolume(p.channel, p.volume);
+            refreshWorkspaceState();
+          }
+        "
+        @toggle-playlist="
+          (id) => {
+            const pl = audioCtrl.getPlaylist(id);
+            if (pl?.playing) audioCtrl.stopPlaylist(id);
+            else audioCtrl.playPlaylist(id);
+            refreshWorkspaceState();
+          }
+        "
+        @next-playlist-track="
+          (id) => {
+            audioCtrl.nextTrack(id);
+            refreshWorkspaceState();
+          }
+        "
+        @toggle-delve-play="
+          () => {
+            delveRoomCtrl.togglePlayPause();
+            refreshWorkspaceState();
+          }
+        "
+        @skip-delve-track="
+          () => {
+            delveRoomCtrl.skipNext();
+            refreshWorkspaceState();
+          }
+        "
+        @toggle-delve-ambient="
+          (id) => {
+            delveRoomCtrl.toggleAmbientLayer(id);
+            refreshWorkspaceState();
+          }
+        "
+        @set-delve-ambient-vol="
+          (p) => {
+            delveRoomCtrl.setAmbientLayerVolume(p.layerId, p.volume);
+            refreshWorkspaceState();
+          }
+        "
+      />
+    </div>
+
+    <FloatingWindow
+      v-for="win in managedWindows"
+      :key="win.id"
+      :win="win"
+      @focus="
+        (id) => {
+          windowMgr.focus(id);
+          refreshWorkspaceState();
+        }
+      "
+      @move="
+        (p) => {
+          windowMgr.move(p.id, p.x, p.y);
+          refreshWorkspaceState();
+        }
+      "
+      @toggle-minimize="
+        (id) => {
+          windowMgr.toggleMinimize(id);
+          refreshWorkspaceState();
+        }
+      "
+      @close="
+        (id) => {
+          windowMgr.close(id);
+          refreshWorkspaceState();
+        }
+      "
+    >
+      <div
+        v-if="win.kind === 'journal' || win.kind === 'handout'"
+        class="window-journal"
+        v-html="getWindowJournalHtml(win.payloadId)"
+      />
+      <div v-else-if="win.kind === 'macro'" class="macro-editor-form">
+        <label>
+          Название
+          <input v-model="newMacroName" type="text" />
+        </label>
+        <label>
+          Тип
+          <select v-model="newMacroType">
+            <option value="chat">Чат-макрос</option>
+            <option value="script">JS-скрипт (песочница)</option>
+          </select>
+        </label>
+        <label>
+          Команда / Скрипт
+          <textarea v-model="newMacroCommand" rows="6" />
+        </label>
+        <button class="btn active" @click="createAndBindNewMacro">
+          Сохранить и добавить на Hotbar
+        </button>
+      </div>
+    </FloatingWindow>
+
+    <QuickInsertModal
+      :open="quickInsertOpen"
+      :results="quickInsertResults"
+      :search-duration-ms="quickInsertMs"
+      :total-indexed="quickInsertTotal"
+      @close="quickInsertOpen = false"
+      @query="handleQuickInsertQuery"
+      @select="handleQuickInsertSelect"
+    />
 
     <LobbyModal
       :open="lobbyOpen"
@@ -666,49 +1742,6 @@ onUnmounted(() => {
     />
 
     <div v-if="toastText" class="toast-banner">{{ toastText }}</div>
-
-    <div v-if="hoveredNote" class="note-preview">
-      <strong>{{ hoveredNote.title }}</strong>
-      <p v-if="hoveredNote.excerpt">{{ hoveredNote.excerpt }}</p>
-    </div>
-
-    <aside v-if="showDiagnostics && diagnostics" class="diag-panel">
-      <div class="diag-header">
-        <span>Диагностика Canvas</span>
-        <span class="status-pill" :class="{ idle: diagnostics.isIdle }">
-          {{ diagnostics.isIdle ? 'ПРОСТОЙ (0% GPU)' : 'АКТИВЕН' }}
-        </span>
-      </div>
-      <div class="diag-grid">
-        <span>Рендерер</span>
-        <strong>
-          {{ diagnostics.rendererType.toUpperCase() }} (DPR {{ diagnostics.resolution.toFixed(2) }})
-        </strong>
-        <span>Кадры / сек</span>
-        <strong>{{ diagnostics.fps }} FPS (всего: {{ diagnostics.totalRenders }})</strong>
-        <span>Время кадра</span>
-        <strong>{{ diagnostics.lastFrameDurationMs.toFixed(2) }} мс</strong>
-        <span>BVH Worker</span>
-        <strong>{{ diagnostics.visibilityComputeMs.toFixed(2) }} мс</strong>
-        <span>VRAM тайлов</span>
-        <strong>{{ vramMb }} / {{ vramBudgetMb }} МБ</strong>
-        <span>Тайлы (вид / кэш)</span>
-        <strong>{{ diagnostics.visibleTiles }} / {{ diagnostics.cachedTiles }}</strong>
-        <span>Стены / Свет</span>
-        <strong>{{ diagnostics.wallCount }} / {{ diagnostics.lightCount }}</strong>
-        <span>Туман открыто</span>
-        <strong>{{ diagnostics.fogExploredPct }}%</strong>
-        <span>Токены / выбр / цели</span>
-        <strong>
-          {{ diagnostics.tokenCount }} / {{ diagnostics.selectedTokenCount }} /
-          {{ diagnostics.targetedTokenCount }}
-        </strong>
-      </div>
-      <p class="diag-hint">
-        Перетаскивание токена включает линейку PF2e (5-10-5) · ПКМ/Space — точка маршрута · Пинг +
-        Shift (ГМ) — перетянуть камеру
-      </p>
-    </aside>
   </div>
 </template>
 
@@ -799,11 +1832,96 @@ select:hover {
   color: var(--delve-accent);
 }
 
+.vtt-workspace {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+
+.canvas-wrapper {
+  flex: 1;
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
 .canvas-stage {
   flex: 1;
   position: relative;
   min-height: 0;
   overflow: hidden;
+}
+
+.pause-banner {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: 0.7rem 1.8rem;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--delve-surface) 88%, transparent);
+  border: 2px solid var(--delve-accent);
+  color: var(--delve-accent);
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  pointer-events: none;
+  z-index: 22;
+}
+
+.bubbles-stack {
+  position: absolute;
+  left: 16px;
+  bottom: 72px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  z-index: 21;
+  pointer-events: none;
+}
+
+.speech-bubble {
+  max-width: 300px;
+  padding: 0.45rem 0.75rem;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--delve-surface-elevated) 95%, transparent);
+  border: 1px solid var(--delve-accent);
+  color: var(--delve-text);
+  font-size: 0.78rem;
+}
+
+.macro-editor-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.macro-editor-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.78rem;
+  color: var(--delve-text-muted);
+}
+
+.macro-editor-form input,
+.macro-editor-form select,
+.macro-editor-form textarea {
+  background: var(--delve-bg);
+  border: 1px solid var(--delve-border);
+  color: var(--delve-text);
+  border-radius: 6px;
+  padding: 0.4rem 0.55rem;
+}
+
+.window-journal :deep(section.secret) {
+  padding: 0.4rem 0.6rem;
+  border-left: 3px solid #d97757;
+  background: rgba(217, 119, 87, 0.14);
 }
 
 .toast-banner {
