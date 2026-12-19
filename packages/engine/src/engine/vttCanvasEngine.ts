@@ -13,6 +13,8 @@ import {
   type SceneLevel,
   type StorageAdapter,
   type TileDocument,
+  type TokenAura,
+  type TokenDocument,
   type WallDocument,
 } from '@delve/shared';
 import {
@@ -24,6 +26,7 @@ import {
   type NoteHoverPreview,
   type PingStyle,
 } from '../annotations/index.js';
+import { AuraLayerRenderer, AuraManager, type EvaluatedAura } from '../auras/index.js';
 import { CameraController } from '../camera/index.js';
 import { FogLayerRenderer, FogOfWarManager } from '../fog/index.js';
 import {
@@ -46,6 +49,12 @@ import {
 import { clamp, normalizeRect, parseHexColor, type Point } from '../math/index.js';
 import { PreferenceManager } from '../preferences/index.js';
 import { RegionEngine, RegionLayerRenderer, type RegionActionResult } from '../regions/index.js';
+import {
+  DynamicRingController,
+  RING_STYLE_PRESETS,
+  type RingFlashType,
+  type RingStylePreset,
+} from '../rings/index.js';
 import { RulerLayerRenderer, SmartRuler } from '../ruler/index.js';
 import { OnDemandRenderScheduler, type RenderDiagnostics } from '../scheduler/index.js';
 import {
@@ -68,6 +77,12 @@ import {
   type StatusIconLayout,
   type TokenResourceValue,
 } from '../tokens/index.js';
+import {
+  EffectSequencer,
+  VfxLayerRenderer,
+  type EffectTrajectoryMode,
+  type ProceduralEffectType,
+} from '../vfx/index.js';
 import {
   VisibilityWorkerClient,
   type ComputedLightPolygon,
@@ -105,6 +120,7 @@ export interface VttCanvasEngineOptions {
   onGridCalibrated?: (result: CalibrationResult) => void;
   onNoteHover?: (preview: NoteHoverPreview | null) => void;
   onRegionNotification?: (message: string, gmOnly: boolean) => void;
+  onSelectionChange?: (selectedTokenIds: string[]) => void;
 }
 
 /**
@@ -127,6 +143,9 @@ export class VttCanvasEngine {
   public readonly regions: RegionEngine;
   public readonly ruler: SmartRuler;
   public readonly pings: PingSystem;
+  public readonly rings: DynamicRingController;
+  public readonly auras: AuraManager;
+  public readonly vfx: EffectSequencer;
   public readonly visibility: VisibilityWorkerClient;
   public readonly scheduler: OnDemandRenderScheduler;
 
@@ -135,6 +154,7 @@ export class VttCanvasEngine {
   private readonly gridRenderer: GridRenderer;
   private readonly tileRenderer: TilePyramidRenderer;
   private readonly tileOverlayRenderer: TileOverlayRenderer;
+  private readonly auraRenderer: AuraLayerRenderer;
   private readonly tokenRenderer: TokenLayerRenderer;
   private readonly wallRenderer: WallLayerRenderer;
   private readonly regionRenderer: RegionLayerRenderer;
@@ -145,10 +165,14 @@ export class VttCanvasEngine {
   private readonly pingRenderer: PingLayerRenderer;
   private readonly lightingRenderer: LightingLayerRenderer;
   private readonly fogRenderer: FogLayerRenderer;
+  private readonly vfxRenderer: VfxLayerRenderer;
   private readonly calibrationOverlay: Graphics;
   private readonly onGridCalibrated?: (result: CalibrationResult) => void;
   private readonly onNoteHover?: (preview: NoteHoverPreview | null) => void;
   private readonly onRegionNotification?: (message: string, gmOnly: boolean) => void;
+  private readonly onSelectionChange?: (selectedTokenIds: string[]) => void;
+  private lastSelectedSignature = '';
+  private lastEvaluatedAuras: EvaluatedAura[] = [];
 
   private app: Application | null = null;
   private rendererType: 'webgpu' | 'webgl' | 'headless' = 'headless';
@@ -218,6 +242,7 @@ export class VttCanvasEngine {
     this.onGridCalibrated = options.onGridCalibrated;
     this.onNoteHover = options.onNoteHover;
     this.onRegionNotification = options.onRegionNotification;
+    this.onSelectionChange = options.onSelectionChange;
 
     this.preferences = new PreferenceManager(options.initialProfile ?? 'balanced');
     this.currentGrid = {
@@ -246,6 +271,7 @@ export class VttCanvasEngine {
     this.gridRenderer = new GridRenderer();
     this.tileRenderer = new TilePyramidRenderer();
     this.tileOverlayRenderer = new TileOverlayRenderer();
+    this.auraRenderer = new AuraLayerRenderer();
     this.tokenRenderer = new TokenLayerRenderer();
     this.wallRenderer = new WallLayerRenderer();
     this.regionRenderer = new RegionLayerRenderer();
@@ -256,6 +282,7 @@ export class VttCanvasEngine {
     this.pingRenderer = new PingLayerRenderer();
     this.lightingRenderer = new LightingLayerRenderer();
     this.fogRenderer = new FogLayerRenderer();
+    this.vfxRenderer = new VfxLayerRenderer();
     this.calibrationOverlay = new Graphics();
     this.calibrationOverlay.label = 'delve-grid-calibrator';
 
@@ -267,12 +294,14 @@ export class VttCanvasEngine {
       .addChild(this.drawingRenderer.underView, this.regionRenderer.view);
     this.layers.getLayer('grid').addChild(this.gridRenderer.view);
     this.layers.getLayer('templates').addChild(this.templateRenderer.view);
+    this.layers.getLayer('auras').addChild(this.auraRenderer.graphics);
     this.layers.getLayer('tokens').addChild(this.tokenRenderer.tokensLayer);
     this.layers.getLayer('tilesOverhead').addChild(this.tileOverlayRenderer.overheadView);
     this.layers.getLayer('drawingsOver').addChild(this.drawingRenderer.overView);
     this.layers.getLayer('walls').addChild(this.wallRenderer.wallsView);
     this.layers.getLayer('lighting').addChild(this.lightingRenderer.view);
     this.layers.getLayer('fog').addChild(this.fogRenderer.view);
+    this.layers.getLayer('vfx').addChild(this.vfxRenderer.graphics);
     this.layers
       .getLayer('interface')
       .addChild(
@@ -292,6 +321,15 @@ export class VttCanvasEngine {
     this.regions = new RegionEngine();
     this.ruler = new SmartRuler(this.viewerId, this.viewerColor);
     this.pings = new PingSystem();
+    this.rings = new DynamicRingController();
+    this.auras = new AuraManager();
+    this.vfx = new EffectSequencer({
+      profile: options.initialProfile ?? 'balanced',
+      onWake: () => {
+        this.syncAnimationLeases();
+        this.scheduler.markDirty();
+      },
+    });
     this.visibility = new VisibilityWorkerClient();
 
     this.pings.on('ping:cameraPull', ({ x, y, scale }) => {
@@ -756,7 +794,243 @@ export class VttCanvasEngine {
   toggleTargetSelected(): void {
     for (const id of this.tokens.getSelectedIds()) {
       this.tokens.toggleTarget(id, this.viewerId, this.viewerColor, true);
+      this.rings.triggerFlash(id, 'target');
     }
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+  }
+
+  // -------------------------------------------------------------------------
+  // Phase 7 — Dynamic Rings, Auras, Procedural VFX, and Smart Token HUD API
+  // -------------------------------------------------------------------------
+  triggerTokenRingFlash(tokenId: string, type: RingFlashType): void {
+    this.rings.triggerFlash(tokenId, type);
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+  }
+
+  setActiveTurnToken(tokenId: string | null): void {
+    this.rings.setActiveTurnToken(tokenId);
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+  }
+
+  updateTokenRing(
+    tokenId: string,
+    patch: {
+      enabled?: boolean;
+      style?: RingStylePreset;
+      ringColor?: string;
+      backgroundColor?: string;
+      subjectScale?: number;
+      effects?: number;
+    },
+  ): TokenDocument | null {
+    const doc = this.tokens.getToken(tokenId);
+    if (!doc) return null;
+    const preset = patch.style ? RING_STYLE_PRESETS[patch.style] : null;
+    doc.ring = {
+      ...doc.ring,
+      enabled: patch.enabled ?? doc.ring.enabled,
+      ringColor: patch.ringColor ?? preset?.ringColor ?? doc.ring.ringColor,
+      backgroundColor: patch.backgroundColor ?? preset?.backgroundColor ?? doc.ring.backgroundColor,
+      subjectScale: patch.subjectScale ?? preset?.subjectScale ?? doc.ring.subjectScale,
+      effects: patch.effects ?? preset?.effects ?? doc.ring.effects,
+    };
+    if (patch.style) {
+      doc.flags = {
+        ...doc.flags,
+        delve: { ...(doc.flags['delve'] ?? {}), ringStyle: patch.style },
+      };
+    }
+    this.tokens.upsertToken(doc);
+    this.scheduler.markDirty();
+    return doc;
+  }
+
+  toggleTokenAura(tokenId: string, aura: TokenAura): TokenDocument | null {
+    const doc = this.tokens.getToken(tokenId);
+    if (!doc) return null;
+    const exists = doc.auras.some((a) => a.id === aura.id);
+    doc.auras = exists ? doc.auras.filter((a) => a.id !== aura.id) : [...doc.auras, aura];
+    this.tokens.upsertToken(doc);
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+    return doc;
+  }
+
+  getEvaluatedAuras(): readonly EvaluatedAura[] {
+    return this.lastEvaluatedAuras;
+  }
+
+  adjustTokenHp(tokenId: string, delta: number): TokenResourceValue | null {
+    const state = this.tokens.getVisualState(tokenId);
+    if (!state) return null;
+    const list = state.resources.map((r) => ({ ...r }));
+    let hp = list[0];
+    if (!hp) {
+      hp = {
+        attribute: 'hp',
+        value: 40,
+        max: 40,
+        color: '#5fb878',
+        visibility: 'always',
+        showValues: 'all',
+      };
+      list.push(hp);
+    }
+    hp.value = clamp(hp.value + delta, 0, hp.max);
+    this.tokens.setTokenResources(tokenId, list);
+    if (delta < 0) this.rings.triggerFlash(tokenId, 'damage');
+    else if (delta > 0) this.rings.triggerFlash(tokenId, 'heal');
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+    return hp;
+  }
+
+  adjustTokenElevation(tokenId: string, delta: number): number | null {
+    const doc = this.tokens.getToken(tokenId);
+    if (!doc) return null;
+    doc.elevation += delta;
+    this.tokens.upsertToken(doc);
+    this.scheduleVisibilityRecompute();
+    this.scheduler.markDirty();
+    return doc.elevation;
+  }
+
+  toggleTokenHidden(tokenId: string): boolean | null {
+    const doc = this.tokens.getToken(tokenId);
+    if (!doc) return null;
+    doc.hidden = !doc.hidden;
+    this.tokens.upsertToken(doc);
+    this.scheduleVisibilityRecompute();
+    this.scheduler.markDirty();
+    return doc.hidden;
+  }
+
+  toggleTokenStatus(
+    tokenId: string,
+    status: { id: string; label: string; color: string; value?: number | null },
+  ): void {
+    const doc = this.tokens.getToken(tokenId);
+    if (!doc) return;
+    const encoded = status.value != null ? `${status.id}:${status.value}` : status.id;
+    const existingIdx = doc.statusEffects.findIndex(
+      (s) => s === status.id || s.startsWith(`${status.id}:`),
+    );
+    if (existingIdx >= 0) {
+      doc.statusEffects = doc.statusEffects.filter((_, i) => i !== existingIdx);
+    } else {
+      doc.statusEffects = [...doc.statusEffects, encoded];
+    }
+    this.tokens.upsertToken(doc);
+    this.rings.triggerFlash(tokenId, 'status');
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+  }
+
+  playEffectBetweenTokens(params: {
+    fromTokenId?: string | null;
+    toTokenId?: string | null;
+    effect: ProceduralEffectType;
+    mode?: EffectTrajectoryMode;
+    radiusPx?: number;
+    impactFlash?: RingFlashType;
+    onImpact?: () => void;
+  }): boolean {
+    const all = this.tokens.getVisibleTokensSorted();
+    const fromState = params.fromTokenId
+      ? this.tokens.getVisualState(params.fromTokenId)
+      : (all.find((t) => t.selected) ?? all[0] ?? null);
+    const toState = params.toTokenId
+      ? this.tokens.getVisualState(params.toTokenId)
+      : (all.find((t) => t.targets.length > 0 && t.id !== fromState?.id) ??
+        all.find((t) => t.id !== fromState?.id) ??
+        fromState);
+
+    if (!fromState || !toState) return false;
+
+    const fromPt = {
+      x: fromState.renderX + fromState.footprint.widthPx * 0.5,
+      y: fromState.renderY + fromState.footprint.heightPx * 0.5,
+    };
+    const toPt = {
+      x: toState.renderX + toState.footprint.widthPx * 0.5,
+      y: toState.renderY + toState.footprint.heightPx * 0.5,
+    };
+
+    const mode = params.mode;
+    const isSelfEffect = params.effect === 'heal' || params.effect === 'shield';
+    const seq = this.vfx.sequence();
+
+    if (isSelfEffect && (!params.toTokenId || params.toTokenId === fromState.id)) {
+      seq
+        .effect(params.effect, { mode: mode ?? 'impact', radiusPx: params.radiusPx })
+        .atLocation(toPt)
+        .onComplete(() => {
+          if (params.impactFlash) this.rings.triggerFlash(toState.id, params.impactFlash);
+          params.onImpact?.();
+          this.syncAnimationLeases();
+          this.scheduler.markDirty();
+        });
+    } else if (params.effect === 'fire' && (!mode || mode === 'projectile')) {
+      // Classic fireball projectile -> fiery burst on target -> damage flash!
+      seq
+        .effect('fire', { mode: 'projectile' })
+        .atLocation(fromPt)
+        .stretchTo(toPt)
+        .thenEffect('fire', { mode: 'burst', radiusPx: params.radiusPx ?? 145 })
+        .atLocation(toPt)
+        .onComplete(() => {
+          if (params.impactFlash) this.rings.triggerFlash(toState.id, params.impactFlash);
+          params.onImpact?.();
+          this.syncAnimationLeases();
+          this.scheduler.markDirty();
+        });
+    } else {
+      seq
+        .effect(params.effect, { mode, radiusPx: params.radiusPx })
+        .atLocation(fromPt)
+        .stretchTo(toPt)
+        .onComplete(() => {
+          if (params.impactFlash) this.rings.triggerFlash(toState.id, params.impactFlash);
+          params.onImpact?.();
+          this.syncAnimationLeases();
+          this.scheduler.markDirty();
+        });
+    }
+
+    seq.play();
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+    return true;
+  }
+
+  getSelectedTokenDetail(): {
+    document: TokenDocument;
+    hp: TokenResourceValue | null;
+    statuses: Array<{ id: string; label: string; color: string; value?: number | null }>;
+    targeted: boolean;
+  } | null {
+    const firstId = this.tokens.getSelectedIds()[0];
+    if (!firstId) return null;
+    const state = this.tokens.getVisualState(firstId);
+    if (!state) return null;
+    return {
+      document: structuredClone(state.document),
+      hp: state.resources[0] ? { ...state.resources[0] } : null,
+      statuses: state.document.statusEffects.map((raw) => {
+        const [id, rawVal] = raw.split(':');
+        const parsed = rawVal !== undefined ? Number.parseInt(rawVal, 10) : Number.NaN;
+        return {
+          id: id ?? raw,
+          label: raw,
+          color: '#c9b07a',
+          value: Number.isFinite(parsed) ? parsed : null,
+        };
+      }),
+      targeted: state.targets.length > 0,
+    };
   }
 
   getDiagnostics(): RenderDiagnostics {
@@ -778,6 +1052,11 @@ export class VttCanvasEngine {
     this.visibility.destroy();
     this.tileStreamer?.destroy();
     this.tileRenderer.destroy();
+    this.auraRenderer.destroy();
+    this.vfxRenderer.destroy();
+    this.rings.clear();
+    this.auras.clear();
+    this.vfx.clear();
     this.tileOverlayRenderer.destroy();
     this.gridRenderer.destroy();
     this.tokenRenderer.destroy();
@@ -907,6 +1186,7 @@ export class VttCanvasEngine {
   private applyPreferences(profile: PerformanceProfile): void {
     const cfg = this.preferences.getConfig();
     this.tokens.setProfile(profile);
+    this.vfx.setProfile(profile);
     this.tileStreamer?.setVramBudget(cfg.tileVramBudgetBytes);
     this.scheduler.setMaxContinuousFps(cfg.animatedLightFps);
 
@@ -962,6 +1242,26 @@ export class VttCanvasEngine {
     } else {
       this.scheduler.releaseLease('animated-lights');
     }
+
+    const now = performance.now();
+    const profile = this.preferences.getProfile();
+    if (this.rings.hasActiveAnimations(now, profile)) {
+      this.scheduler.acquireLease('ring-flashes');
+    } else {
+      this.scheduler.releaseLease('ring-flashes');
+    }
+
+    if (this.vfx.hasActiveEffects(now)) {
+      this.scheduler.acquireLease('vfx');
+    } else {
+      this.scheduler.releaseLease('vfx');
+    }
+
+    if (this.auras.hasPulsingAura(profile)) {
+      this.scheduler.acquireLease('aura-pulse');
+    } else {
+      this.scheduler.releaseLease('aura-pulse');
+    }
   }
 
   private stepAnimations(deltaMs: number): boolean {
@@ -983,7 +1283,15 @@ export class VttCanvasEngine {
     const pingsActive = this.pings.update(deltaMs);
     if (!pingsActive) this.scheduler.releaseLease('pings');
 
-    return camMoving || tokensMoving || doorsMoving || pingsActive;
+    const now = performance.now();
+    const profile = this.preferences.getProfile();
+    const ringsActive = this.rings.hasActiveAnimations(now, profile);
+    if (!ringsActive) this.scheduler.releaseLease('ring-flashes');
+
+    const vfxActive = this.vfx.hasActiveEffects(now);
+    if (!vfxActive) this.scheduler.releaseLease('vfx');
+
+    return camMoving || tokensMoving || doorsMoving || pingsActive || ringsActive || vfxActive;
   }
 
   private renderFrame(): void {
@@ -1070,6 +1378,32 @@ export class VttCanvasEngine {
       bvh: this.localWallBvh,
     });
 
+    const nowMs = performance.now();
+    const profile = this.preferences.getProfile();
+
+    // Notify selection listeners whenever selection changes
+    const selectedIds = this.tokens.getSelectedIds();
+    const selSig = selectedIds.join(',');
+    if (selSig !== this.lastSelectedSignature) {
+      this.lastSelectedSignature = selSig;
+      this.onSelectionChange?.(selectedIds);
+    }
+
+    // Unified Visual + Mechanical Auras on Layer 5 (`auras`)
+    const hoveredToken = filteredTokens.find((t) => t.hovered)?.id ?? null;
+    this.lastEvaluatedAuras = this.auras.evaluate({
+      tokens: filteredTokens.map((t) => ({
+        ...t.document,
+        x: t.renderX,
+        y: t.renderY,
+      })),
+      grid: this.currentGrid,
+      wallBvh: this.localWallBvh,
+      viewerIsGm: this.isGm,
+      hoveredTokenId: hoveredToken,
+    });
+    this.auraRenderer.sync(this.lastEvaluatedAuras, visibleBounds, nowMs, profile);
+
     this.tokenRenderer.sync({
       tokens: filteredTokens,
       visibleBounds,
@@ -1077,7 +1411,14 @@ export class VttCanvasEngine {
       isGm: this.isGm,
       statusLayout: this.tokens.iconLayout,
       marqueeRect: this.tokens.currentMarquee,
+      ringController: this.rings,
+      nowMs,
+      profile,
     });
+
+    // Declarative Procedural VFX on Layer 13 (`vfx`)
+    const activeVfx = this.vfx.evaluate(nowMs);
+    this.vfxRenderer.sync(activeVfx, profile);
 
     this.drawingRenderer.render(this.drawings, {
       isGm: this.isGm,

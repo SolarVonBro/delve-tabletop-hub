@@ -45,13 +45,19 @@ import {
   type SearchHit,
 } from '@delve/shared';
 import {
+  DICE_3D_THEMES,
+  DICE_THEME_PRESETS,
   VttCanvasEngine,
   createBenchmark8kScene,
   createMultiStoryTavernScene,
   type CalibrationResult,
   type CanvasToolMode,
+  type Dice3dThemeId,
+  type Dice3dType,
+  type DiceRollSpec,
   type NoteHoverPreview,
   type RenderDiagnostics,
+  type RingStylePreset,
   type StatusIconLayout,
   type WallPresetType,
 } from '@delve/engine';
@@ -68,12 +74,15 @@ import {
   type TransportKind,
 } from '@delve/networking';
 import CombatMiniCarousel from './components/CombatMiniCarousel.vue';
+import Dice3dOverlay from './components/Dice3dOverlay.vue';
 import FloatingWindow from './components/FloatingWindow.vue';
 import HotbarDock from './components/HotbarDock.vue';
 import LobbyModal from './components/LobbyModal.vue';
 import QuickInsertModal from './components/QuickInsertModal.vue';
 import RightSidebar, { type SidebarTabId } from './components/RightSidebar.vue';
 import SceneNavBar from './components/SceneNavBar.vue';
+import TokenActionHud, { type HudCombatAction } from './components/TokenActionHud.vue';
+import TokenMiniHud from './components/TokenMiniHud.vue';
 
 const canvasHost = ref<HTMLElement | null>(null);
 const engineRef = shallowRef<VttCanvasEngine | null>(null);
@@ -97,6 +106,12 @@ const isGm = ref(true);
 const theme = ref<'dark' | 'light'>('dark');
 const showDiagnostics = ref(true);
 const toastText = ref('');
+
+// Phase 7 — Dynamic Rings, 3D Dice, VFX & Smart Token HUD
+const dice3dRef = ref<InstanceType<typeof Dice3dOverlay> | null>(null);
+const diceTheme = ref<Dice3dThemeId>('delve-brass');
+const diceSleeping = ref(true);
+const selectedTokenDetail = shallowRef<ReturnType<VttCanvasEngine['getSelectedTokenDetail']>>(null);
 
 // Phase 5 — Zero-Config Multiplayer Lobby & Session State
 const lobbyOpen = ref(false);
@@ -865,7 +880,133 @@ function handleSendChat(raw: string): void {
     if (found) void executeMacroById(found.id);
     else showToast(`Макрос «${res.command.macroName}» не найден`);
   }
+  if (res.message && res.message.rolls.length > 0 && !res.message.blindRedacted) {
+    launch3dDiceFromChatRoll(res.message);
+  }
   refreshWorkspaceState();
+}
+
+function mapFacesToDice3dType(faces: unknown): Dice3dType {
+  if (faces === 'F') return 'dF';
+  const n = Number(faces);
+  if (n === 4) return 'd4';
+  if (n === 6) return 'd6';
+  if (n === 8) return 'd8';
+  if (n === 10) return 'd10';
+  if (n === 12) return 'd12';
+  if (n === 100) return 'd100';
+  return 'd20';
+}
+
+function launch3dDiceFromChatRoll(msg: ChatMessageDocument): void {
+  const specs: DiceRollSpec[] = [];
+  for (const rollObj of msg.rolls) {
+    const terms = Array.isArray(rollObj['terms'])
+      ? (rollObj['terms'] as Record<string, unknown>[])
+      : [];
+    for (const term of terms) {
+      if (term['kind'] !== 'die') continue;
+      const dType = mapFacesToDice3dType(term['faces']);
+      const results = Array.isArray(term['results'])
+        ? (term['results'] as Record<string, unknown>[])
+        : [];
+      for (const r of results) {
+        const val = Number(r['value']);
+        if (Number.isFinite(val)) {
+          specs.push({ type: dType, targetValue: val, theme: diceTheme.value });
+        }
+      }
+    }
+  }
+  if (specs.length > 0) {
+    dice3dRef.value?.rollDice(specs.slice(0, 12));
+  }
+}
+
+function syncSelectedTokenHud(): void {
+  selectedTokenDetail.value = engineRef.value?.getSelectedTokenDetail() ?? null;
+}
+
+function handleActionHudTrigger(act: HudCombatAction): void {
+  const detail = selectedTokenDetail.value;
+  if (!detail) return;
+  const fromId = detail.document.id;
+
+  // 1. Cryptographic roll + Chat card + 3D Dice Tray
+  handleSendChat(`/r ${act.formula} # ${act.label}`);
+  let dmgTotal = 0;
+  if (act.damageFormula) {
+    const dmgRes = chatCtrl.postInput(`/r ${act.damageFormula} # Урон: ${act.label}`, {
+      author: {
+        id: viewerUserId.value,
+        name: detail.document.name,
+        role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
+      },
+      defaultRollMode: chatRollMode.value,
+    });
+    if (dmgRes.message) {
+      dmgTotal = Number(dmgRes.message.rolls[0]?.['total'] ?? 0);
+      launch3dDiceFromChatRoll(dmgRes.message);
+    }
+    refreshWorkspaceState();
+  } else if (act.hpSign) {
+    const last = chatMessages.value[chatMessages.value.length - 1];
+    dmgTotal = Number(last?.rolls[0]?.['total'] ?? 8);
+  }
+
+  // 2. Declarative VFX to target + Dynamic Token Ring impact flash + HP update!
+  const all = engineRef.value?.tokens.getVisibleTokensSorted() ?? [];
+  const targetState =
+    act.effect === 'heal' || act.effect === 'shield'
+      ? (engineRef.value?.tokens.getVisualState(fromId) ?? null)
+      : (all.find((t) => t.targets.length > 0 && t.id !== fromId) ??
+        all.find((t) => t.id !== fromId) ??
+        null);
+
+  engineRef.value?.playEffectBetweenTokens({
+    fromTokenId: fromId,
+    toTokenId: targetState?.id ?? fromId,
+    effect: act.effect,
+    mode: act.mode,
+    impactFlash: act.impactFlash,
+    onImpact: () => {
+      if (targetState && act.hpSign && dmgTotal > 0) {
+        engineRef.value?.adjustTokenHp(targetState.id, act.hpSign * dmgTotal);
+        syncSelectedTokenHud();
+      }
+    },
+  });
+}
+
+function handleToggleHudAura(): void {
+  const detail = selectedTokenDetail.value;
+  if (!detail) return;
+  engineRef.value?.toggleTokenAura(detail.document.id, {
+    id: 'aura_courage',
+    name: 'Аура храбрости',
+    radius: 15,
+    color: '#c9b07a',
+    opacity: 0.22,
+    borderStyle: 'runes',
+    visibility: 'all',
+    wallsBlock: true,
+    systemSlug: 'aura-courage',
+  });
+  syncSelectedTokenHud();
+}
+
+function handleUpdateHudRing(patch: {
+  enabled: boolean;
+  style: RingStylePreset;
+  ringColor: string;
+  backgroundColor: string;
+  subjectScale: number;
+  effects: number;
+}): void {
+  const detail = selectedTokenDetail.value;
+  if (!detail) return;
+  engineRef.value?.updateTokenRing(detail.document.id, patch);
+  syncSelectedTokenHud();
 }
 
 async function executeMacroById(macroId: string): Promise<void> {
@@ -1091,6 +1232,9 @@ onMounted(async () => {
       onRegionNotification: (msg) => {
         showToast(msg);
       },
+      onSelectionChange: () => {
+        syncSelectedTokenHud();
+      },
     }),
   );
   engineRef.value = engine;
@@ -1243,6 +1387,18 @@ onUnmounted(() => {
         <button class="btn" @click="toggleTheme">
           {{ theme === 'dark' ? 'Светлая' : 'Тёмная' }}
         </button>
+        <label class="control">
+          <span>Кости:</span>
+          <select
+            :value="diceTheme"
+            @change="diceTheme = ($event.target as HTMLSelectElement).value as Dice3dThemeId"
+          >
+            <option v-for="dt in DICE_3D_THEMES" :key="dt" :value="dt">
+              {{ DICE_THEME_PRESETS[dt].label }}
+            </option>
+          </select>
+        </label>
+
         <button
           class="btn"
           :class="{ active: Boolean(hostInfo) || clientConnected }"
@@ -1324,6 +1480,82 @@ onUnmounted(() => {
           </div>
         </div>
 
+        <TokenMiniHud
+          :token="selectedTokenDetail?.document ?? null"
+          :hp="selectedTokenDetail?.hp ?? null"
+          :statuses="selectedTokenDetail?.statuses ?? []"
+          :targeted="selectedTokenDetail?.targeted ?? false"
+          :is-gm="isGm"
+          @adjust-hp="
+            (delta) => {
+              if (selectedTokenDetail) {
+                engineRef?.adjustTokenHp(selectedTokenDetail.document.id, delta);
+                syncSelectedTokenHud();
+              }
+            }
+          "
+          @adjust-elevation="
+            (delta) => {
+              if (selectedTokenDetail) {
+                engineRef?.adjustTokenElevation(selectedTokenDetail.document.id, delta);
+                syncSelectedTokenHud();
+              }
+            }
+          "
+          @toggle-status="
+            (st) => {
+              if (selectedTokenDetail) {
+                engineRef?.toggleTokenStatus(selectedTokenDetail.document.id, st);
+                syncSelectedTokenHud();
+              }
+            }
+          "
+          @set-light="
+            (preset) => {
+              if (selectedTokenDetail) {
+                if (preset === 'none') {
+                  const doc = engineRef?.tokens.getToken(selectedTokenDetail.document.id);
+                  if (doc) {
+                    doc.light = { ...doc.light, dim: 0, bright: 0 };
+                    engineRef?.tokens.upsertToken(doc);
+                  }
+                } else {
+                  engineRef?.attachTokenLightPreset(selectedTokenDetail.document.id, preset);
+                }
+                syncSelectedTokenHud();
+              }
+            }
+          "
+          @toggle-aura="handleToggleHudAura"
+          @toggle-target="
+            () => {
+              engineRef?.toggleTargetSelected();
+              syncSelectedTokenHud();
+            }
+          "
+          @toggle-hidden="
+            () => {
+              if (selectedTokenDetail) {
+                engineRef?.toggleTokenHidden(selectedTokenDetail.document.id);
+                syncSelectedTokenHud();
+              }
+            }
+          "
+          @update-ring="handleUpdateHudRing"
+        />
+
+        <TokenActionHud
+          :token-name="selectedTokenDetail?.document.name ?? null"
+          @trigger-action="handleActionHudTrigger"
+        />
+
+        <Dice3dOverlay
+          ref="dice3dRef"
+          :profile="profile"
+          :theme="diceTheme"
+          @sleep-change="(s) => (diceSleeping = s)"
+        />
+
         <HotbarDock
           :page="hotbarPage"
           :total-pages="HOTBAR_PAGES"
@@ -1381,6 +1613,10 @@ onUnmounted(() => {
             <strong>{{ diagnostics.wallCount }} / {{ diagnostics.lightCount }}</strong>
             <span>Туман открыто</span>
             <strong>{{ diagnostics.fogExploredPct }}%</strong>
+            <span>3D-кости</span>
+            <strong>{{
+              diceSleeping ? 'Сон (0% GPU)' : profile === 'eco' ? '2D Эко' : '3D Активны'
+            }}</strong>
             <span>Токены / выбр / цели</span>
             <strong>
               {{ diagnostics.tokenCount }} / {{ diagnostics.selectedTokenCount }} /

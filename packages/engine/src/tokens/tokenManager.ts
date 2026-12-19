@@ -817,6 +817,39 @@ export class TokenManager {
   // -------------------------------------------------------------------------
   // Render Snapshot
   // -------------------------------------------------------------------------
+  getVisualState(id: string): TokenVisualState | null {
+    const doc = this.tokens.get(id);
+    if (!doc) return null;
+    if (!this.isGm && doc.hidden) return null;
+    const pos = this.renderPositions.get(doc.id) ?? {
+      x: doc.x,
+      y: doc.y,
+      rotation: doc.rotation,
+    };
+    const footprint = getTokenFootprint(pos.x, pos.y, doc.width, doc.height, this.grid);
+    const targets: TokenTargetIndicator[] = [];
+    for (const [userId, entry] of this.targetsByUser.entries()) {
+      if (entry.tokenIds.has(doc.id)) {
+        targets.push({ userId, color: entry.color });
+      }
+    }
+    return {
+      id: doc.id,
+      document: doc,
+      renderX: pos.x,
+      renderY: pos.y,
+      renderRotation: pos.rotation,
+      footprint,
+      selected: this.selectedIds.has(doc.id),
+      hovered: this.hoveredId === doc.id,
+      isDragging: this.activeDrag?.entries.has(doc.id) ?? false,
+      isVideo: isVideoTokenSource(doc.texture.src),
+      videoPolicy: resolveTokenVideoPolicy(this.profile),
+      resources: this.resourceOverrides.get(doc.id) ?? [],
+      targets,
+    };
+  }
+
   getVisibleTokensSorted(): TokenVisualState[] {
     const videoPolicy = resolveTokenVideoPolicy(this.profile);
     const list: TokenVisualState[] = [];

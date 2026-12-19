@@ -1,4 +1,4 @@
-export const ENGINE_PACKAGE_VERSION = '0.7.0';
+export const ENGINE_PACKAGE_VERSION = '0.8.0';
 
 export * from './preferences/index.js';
 export * from './scheduler/index.js';
@@ -16,5 +16,9 @@ export * from './regions/index.js';
 export * from './templates/index.js';
 export * from './ruler/index.js';
 export * from './annotations/index.js';
+export * from './rings/index.js';
+export * from './auras/index.js';
+export * from './vfx/index.js';
+export * from './dice3d/index.js';
 export * from './tokens/index.js';
 export * from './engine/index.js';

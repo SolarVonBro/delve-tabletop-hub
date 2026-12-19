@@ -1,5 +1,5 @@
 import { Container, Graphics, Sprite, Text, Texture } from 'pixi.js';
-import type { TokenDocument } from '@delve/shared';
+import type { PerformanceProfile, TokenDocument } from '@delve/shared';
 import {
   clamp,
   parseHexColor,
@@ -7,6 +7,7 @@ import {
   type Rect,
   boundsIntersectsRect,
 } from '../math/index.js';
+import type { DynamicRingController, EvaluatedTokenRing } from '../rings/index.js';
 import {
   computeStatusIconLayout,
   resolveDisplayVisibility,
@@ -42,6 +43,9 @@ export interface TokenRendererSyncOptions {
   ownerTokenIds?: ReadonlySet<string>;
   statusLayout: StatusIconLayout;
   marqueeRect: Rect | null;
+  ringController?: DynamicRingController;
+  nowMs?: number;
+  profile?: PerformanceProfile;
 }
 
 /**
@@ -104,8 +108,18 @@ export class TokenLayerRenderer {
       node.root.zIndex = zIndex++;
       node.root.alpha = state.document.hidden ? state.document.alpha * 0.45 : state.document.alpha;
 
-      this.syncVideoOrTexture(node, state);
-      this.drawTokenBody(node, state);
+      const dispColor = DISPOSITION_COLORS[state.document.disposition];
+      const evaluatedRing = opts.ringController
+        ? opts.ringController.evaluate(
+            state.document,
+            opts.nowMs ?? performance.now(),
+            opts.profile ?? 'balanced',
+            dispColor,
+          )
+        : null;
+
+      this.syncVideoOrTexture(node, state, evaluatedRing);
+      this.drawTokenBody(node, state, evaluatedRing);
       this.drawResourceBars(node, state, opts);
       this.drawStatusIcons(node, state, opts.statusLayout);
       this.drawSelectionAndTargets(node, state, opts.zoomIndependentScale);
@@ -173,8 +187,12 @@ export class TokenLayerRenderer {
     };
   }
 
-  private syncVideoOrTexture(node: TokenDisplayNode, state: TokenVisualState): void {
-    const src = state.document.texture.src;
+  private syncVideoOrTexture(
+    node: TokenDisplayNode,
+    state: TokenVisualState,
+    ring: EvaluatedTokenRing | null,
+  ): void {
+    const src = ring?.enabled && ring.subjectSrc ? ring.subjectSrc : state.document.texture.src;
     const w = state.footprint.widthPx;
     const h = state.footprint.heightPx;
 
@@ -228,10 +246,12 @@ export class TokenLayerRenderer {
     }
 
     if (node.sprite) {
+      const subjectScale = ring?.enabled ? ring.subjectScale * (ring.popOut ? 1.08 : 0.88) : 1;
+      const boost = ring?.scaleBoost ?? 1;
       node.sprite.x = w * 0.5;
-      node.sprite.y = h * 0.5;
-      node.sprite.width = w * Math.abs(state.document.texture.scaleX);
-      node.sprite.height = h * Math.abs(state.document.texture.scaleY);
+      node.sprite.y = h * 0.5 - (ring?.popOut ? h * 0.06 : 0);
+      node.sprite.width = w * Math.abs(state.document.texture.scaleX) * subjectScale * boost;
+      node.sprite.height = h * Math.abs(state.document.texture.scaleY) * subjectScale * boost;
       node.sprite.scale.x =
         Math.abs(node.sprite.scale.x) * (state.document.texture.scaleX < 0 ? -1 : 1);
       node.sprite.scale.y =
@@ -240,32 +260,80 @@ export class TokenLayerRenderer {
     }
   }
 
-  private drawTokenBody(node: TokenDisplayNode, state: TokenVisualState): void {
+  private drawTokenBody(
+    node: TokenDisplayNode,
+    state: TokenVisualState,
+    ring: EvaluatedTokenRing | null,
+  ): void {
     const w = state.footprint.widthPx;
     const h = state.footprint.heightPx;
     const cx = w * 0.5;
     const cy = h * 0.5;
-    const r = Math.min(w, h) * 0.45;
+    const boost = ring?.scaleBoost ?? 1;
+    const r = Math.min(w, h) * 0.45 * boost;
     const dispColor = DISPOSITION_COLORS[state.document.disposition];
-    const ringColor = state.document.ring.enabled
-      ? parseHexColor(state.document.ring.ringColor, dispColor)
-      : dispColor;
-    const bgColor = state.document.ring.enabled
-      ? parseHexColor(state.document.ring.backgroundColor, 0x242427)
-      : 0x242427;
+    const ringColor = ring
+      ? ring.ringColor
+      : state.document.ring.enabled
+        ? parseHexColor(state.document.ring.ringColor, dispColor)
+        : dispColor;
+    const bgColor = ring
+      ? ring.backgroundColor
+      : state.document.ring.enabled
+        ? parseHexColor(state.document.ring.backgroundColor, 0x242427)
+        : 0x242427;
 
     const g = node.body;
     g.clear();
 
-    // Base token disc / ring
+    // Base token disc
     g.circle(cx, cy, r);
-    g.fill({ color: bgColor, alpha: 0.92 });
-    g.stroke({ color: ringColor, width: Math.max(2.5, r * 0.09), alpha: 0.95 });
+    g.fill({ color: bgColor, alpha: 0.94 });
 
-    // Subtle brass inner bevel when dynamic ring is enabled
-    if (state.document.ring.enabled) {
-      g.circle(cx, cy, r * 0.84);
-      g.stroke({ color: 0xc9b07a, width: 1.5, alpha: 0.5 });
+    // Background inner wave / radial gradient accent
+    if (ring?.enabled && ring.hasBackgroundWave) {
+      g.circle(cx, cy, r * 0.72);
+      g.fill({ color: ringColor, alpha: 0.14 });
+    }
+
+    // Main outer ring stroke
+    const ringWidth = Math.max(2.5, r * (ring?.enabled ? 0.13 : 0.09));
+    g.circle(cx, cy, r);
+    g.stroke({ color: ringColor, width: ringWidth, alpha: 0.96 });
+
+    // Dynamic Ring stylistic overlays (brass bevel, double ring, runic/ornate glyphs)
+    if (ring?.enabled || state.document.ring.enabled) {
+      const style = ring?.style ?? 'brass';
+      if (style === 'brass' || style === 'double' || style === 'ornate') {
+        g.circle(cx, cy, r * 0.84);
+        g.stroke({ color: ringColor, width: 1.6, alpha: 0.58 });
+      }
+      if (style === 'runic' || style === 'ornate') {
+        const ticks = style === 'ornate' ? 8 : 12;
+        for (let i = 0; i < ticks; i++) {
+          const ang = (i * Math.PI * 2) / ticks;
+          const x1 = cx + Math.cos(ang) * (r * 0.86);
+          const y1 = cy + Math.sin(ang) * (r * 0.86);
+          const x2 = cx + Math.cos(ang) * (r * 1.03);
+          const y2 = cy + Math.sin(ang) * (r * 1.03);
+          g.moveTo(x1, y1);
+          g.lineTo(x2, y2);
+        }
+        g.stroke({ color: ringColor, width: 1.8, alpha: 0.85 });
+      }
+    }
+
+    // Active combat turn golden halo
+    if (ring?.isActiveTurn && ring.turnPulseAlpha > 0) {
+      g.circle(cx, cy, r + 5);
+      g.stroke({ color: 0xe6c16a, width: 3, alpha: ring.turnPulseAlpha });
+    }
+
+    // Reactive damage / heal / status flash
+    if (ring?.flashColor !== null && ring && ring.flashAlpha > 0) {
+      g.circle(cx, cy, r + 2);
+      g.fill({ color: ring.flashColor, alpha: ring.flashAlpha * 0.34 });
+      g.stroke({ color: ring.flashColor, width: 4.5, alpha: ring.flashAlpha });
     }
 
     // Orientation pointer notch showing facing angle when rotated or unlocked
