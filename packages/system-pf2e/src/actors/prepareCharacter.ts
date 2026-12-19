@@ -14,12 +14,15 @@ import {
   slugifyLoreSkill,
   slugifyPf2e,
   type AttributeSlug,
+  type CreatureSize,
   type DamageType,
   type ProficiencyRank,
   type SaveType,
   type SkillSlug,
   type SpeedType,
 } from '../constants/index.js';
+import type { IwrProfile } from '../combat/iwr.js';
+import { collectConditionModifiers } from '../conditions/index.js';
 import {
   calculateInventoryBulk,
   type BulkInventoryItem,
@@ -27,8 +30,21 @@ import {
   type WeaponPropertyRuneDamage,
 } from '../inventory/index.js';
 import {
+  applyDotPathChange,
+  applyModifierAdjustments,
+  mergeIwrWithSynthetics,
+  processRuleElements,
+  stepDamageDie,
+  type BattleFormState,
+  type Pf2eAuraDefinition,
+  type RuleElementSourceBatch,
+  type RuleElementSynthetics,
+  type TokenOverridesState,
+} from '../rules/elements/index.js';
+import {
   buildRollOptions,
   collectBySelector,
+  evaluatePredicate,
   getWeaponAttackDomains,
   inspectStatistic,
   resolveStatisticModifiers,
@@ -142,6 +158,12 @@ export interface CharacterDerivedData {
   readonly initiative: RollInspectionReport;
   readonly initiativeModifier: number;
   readonly initiativeStatistic: string;
+  readonly effectiveSize: CreatureSize;
+  readonly iwr: IwrProfile;
+  readonly auras: readonly Pf2eAuraDefinition[];
+  readonly battleForm: BattleFormState | null;
+  readonly tokenOverrides: TokenOverridesState;
+  readonly synthetics: RuleElementSynthetics;
   readonly rollOptions: readonly string[];
 }
 
@@ -179,135 +201,14 @@ function addToDomainMap(
 }
 
 /**
- * Adds standard PF2e Remaster condition modifiers to the domain map so conditions
- * (`frightened`, `sickened`, `clumsy`, `enfeebled`, `stupefied`, `drained`, `off-guard`, `encumbered`)
- * automatically flow through the strict PF2e stacking engine and Roll Inspector.
+ * Registers all 42 PF2e Remaster conditions (with transitive dependency chains) into `domainMap`.
  */
 export function registerConditionModifiers(
   conditions: Readonly<Record<string, number | boolean>>,
   domainMap: Map<string, Pf2eModifierInput[]>,
 ): { drainedValue: number } {
-  const numVal = (key: string): number => {
-    const raw = conditions[key];
-    if (typeof raw === 'number' && raw > 0) return Math.trunc(raw);
-    if (raw === true) return 1;
-    return 0;
-  };
-
-  const frightened = numVal('frightened');
-  if (frightened > 0) {
-    addToDomainMap(domainMap, {
-      slug: 'condition-frightened',
-      label: `Испуг ${frightened}`,
-      labelRu: `Испуг ${frightened}`,
-      labelEn: `Frightened ${frightened}`,
-      selector: 'all',
-      type: 'status',
-      modifier: -frightened,
-      source: 'condition:frightened',
-    });
-  }
-
-  const sickened = numVal('sickened');
-  if (sickened > 0) {
-    addToDomainMap(domainMap, {
-      slug: 'condition-sickened',
-      label: `Тошнота ${sickened}`,
-      labelRu: `Тошнота ${sickened}`,
-      labelEn: `Sickened ${sickened}`,
-      selector: 'all',
-      type: 'status',
-      modifier: -sickened,
-      source: 'condition:sickened',
-    });
-  }
-
-  const encumbered = Boolean(conditions['encumbered']);
-  const clumsy = Math.max(numVal('clumsy'), encumbered ? 1 : 0);
-  if (clumsy > 0) {
-    addToDomainMap(domainMap, {
-      slug: 'condition-clumsy',
-      label: `Неуклюжесть ${clumsy}`,
-      labelRu: `Неуклюжесть ${clumsy}`,
-      labelEn: `Clumsy ${clumsy}`,
-      selector: 'dex-based',
-      type: 'status',
-      modifier: -clumsy,
-      source: encumbered && numVal('clumsy') === 0 ? 'condition:encumbered' : 'condition:clumsy',
-    });
-  }
-
-  const enfeebled = numVal('enfeebled');
-  if (enfeebled > 0) {
-    addToDomainMap(domainMap, {
-      slug: 'condition-enfeebled',
-      label: `Ослабленность ${enfeebled}`,
-      labelRu: `Ослабленность ${enfeebled}`,
-      labelEn: `Enfeebled ${enfeebled}`,
-      selector: 'str-based',
-      type: 'status',
-      modifier: -enfeebled,
-      source: 'condition:enfeebled',
-    });
-  }
-
-  const stupefied = numVal('stupefied');
-  if (stupefied > 0) {
-    for (const domain of ['int-based', 'wis-based', 'cha-based']) {
-      addToDomainMap(domainMap, {
-        slug: `condition-stupefied-${domain}`,
-        label: `Одурманенность ${stupefied}`,
-        labelRu: `Одурманенность ${stupefied}`,
-        labelEn: `Stupefied ${stupefied}`,
-        selector: domain,
-        type: 'status',
-        modifier: -stupefied,
-        source: 'condition:stupefied',
-      });
-    }
-  }
-
-  const drainedValue = numVal('drained');
-  if (drainedValue > 0) {
-    addToDomainMap(domainMap, {
-      slug: 'condition-drained',
-      label: `Истощение ${drainedValue}`,
-      labelRu: `Истощение ${drainedValue}`,
-      labelEn: `Drained ${drainedValue}`,
-      selector: 'con-based',
-      type: 'status',
-      modifier: -drainedValue,
-      source: 'condition:drained',
-    });
-  }
-
-  if (conditions['off-guard'] || conditions['flat-footed']) {
-    addToDomainMap(domainMap, {
-      slug: 'condition-off-guard',
-      label: 'Застигнут врасплох',
-      labelRu: 'Застигнут врасплох',
-      labelEn: 'Off-Guard',
-      selector: 'ac',
-      type: 'circumstance',
-      modifier: -2,
-      source: 'condition:off-guard',
-    });
-  }
-
-  if (encumbered) {
-    addToDomainMap(domainMap, {
-      slug: 'condition-encumbered-speed',
-      label: 'Перегрузка',
-      labelRu: 'Перегрузка',
-      labelEn: 'Encumbered',
-      selector: 'speed',
-      type: 'untyped',
-      modifier: -10,
-      source: 'condition:encumbered',
-    });
-  }
-
-  return { drainedValue };
+  const expanded = collectConditionModifiers(conditions, domainMap);
+  return { drainedValue: expanded.drainedValue };
 }
 
 const PHYSICAL_ITEM_TYPES = new Set([
@@ -483,7 +384,34 @@ export function prepareCharacterData(
     activeConditions['encumbered'] = true;
   }
 
-  // 4. Register condition & armor property rune modifiers
+  // 4. Collect Rule Element batches from Actor + all active items and run all 38 Rule Elements!
+  const ruleBatches: RuleElementSourceBatch[] = [];
+  if (Array.isArray(sys.rules) && sys.rules.length > 0) {
+    ruleBatches.push({ source: `actor:${actor.name}`, itemLevel: level, rules: sys.rules });
+  }
+  for (const item of preparedItems) {
+    const isys = item.system as Record<string, unknown>;
+    const isPhysical = PHYSICAL_ITEM_TYPES.has(item.type);
+    const itemActive =
+      !isPhysical ||
+      (isys.carryType !== 'dropped' &&
+        (isys.equipped === true || isys.invested === true || item.type === 'backpack'));
+    if (!itemActive) continue;
+    if (item.type === 'effect' && isys.expired === true) continue;
+    if (item.type === 'condition' && isys.active === false) continue;
+
+    if (Array.isArray(isys.rules) && isys.rules.length > 0) {
+      const pf2eFlags = (item.flags?.pf2e as { rulesSelections?: Record<string, string | number> } | undefined);
+      ruleBatches.push({
+        source: `item:${item.name}`,
+        itemLevel: typeof isys.level === 'number' ? isys.level : level,
+        rules: isys.rules as Record<string, unknown>[],
+        selections: pf2eFlags?.rulesSelections,
+      });
+    }
+  }
+
+  // Register condition & armor property rune modifiers
   const { drainedValue } = registerConditionModifiers(activeConditions, domainModifiers);
   if (equippedArmor?.derived.armor) {
     for (const runeMod of equippedArmor.derived.armor.runes.extraModifiers) {
@@ -491,8 +419,8 @@ export function prepareCharacterData(
     }
   }
 
-  // 5. Build final RollOptions (now knowing exact encumbered state, HP, armor, shield)
-  const finalRollOptions = buildRollOptions({
+  // 5. Build RollOptions & process all 38 PF2e Rule Elements
+  const preRuleOptions = buildRollOptions({
     self: {
       type: 'character',
       level,
@@ -507,10 +435,41 @@ export function prepareCharacterData(
     extra: options.extraRollOptions,
   });
 
+  const synthetics = processRuleElements({
+    actorLevel: level,
+    abilities,
+    rollOptions: preRuleOptions,
+    toggles: { ...sys.rollOptionToggles, ...options.toggles },
+    batches: ruleBatches,
+  });
+
+  // Merge Rule Element modifiers & RollOptions
+  const finalRollOptions = new Set<string>(preRuleOptions);
+  for (const opt of synthetics.rollOptions) finalRollOptions.add(opt);
+  for (const [domain, list] of synthetics.modifiers.entries()) {
+    for (const mod of list) addToDomainMap(domainModifiers, { ...mod, selector: domain });
+  }
+
+  // Apply ActiveEffectLike dot-path updates onto a working copy of sys
+  const workingSys = structuredClone(sys);
+  for (const ael of synthetics.activeEffectLikes) {
+    applyDotPathChange(workingSys as unknown as Record<string, unknown>, ael.path, ael.mode, ael.value);
+  }
+
+  const finalEffectiveSize: CreatureSize =
+    synthetics.battleForm?.size ?? synthetics.sizeOverride ?? effectiveSize;
+  const mergedIwr = mergeIwrWithSynthetics(workingSys.attributes.iwr, synthetics);
+
   // 6. Armor & Shield Derived Mechanics
   const armorCategory = equippedArmor?.sys.category ?? 'unarmored';
   const armorDerived = equippedArmor?.derived.armor;
-  const armorDexCap = equippedArmor ? equippedArmor.sys.dexCap : null;
+  let armorDexCap = equippedArmor ? equippedArmor.sys.dexCap : null;
+  if (synthetics.dexterityModifierCap !== null) {
+    armorDexCap =
+      armorDexCap === null
+        ? synthetics.dexterityModifierCap
+        : Math.min(armorDexCap, synthetics.dexterityModifierCap);
+  }
   const meetsArmorStr =
     !equippedArmor ||
     armorDerived?.adjustedStrengthReq === null ||
@@ -612,9 +571,39 @@ export function prepareCharacterData(
     });
   }
   acMods.push(...collectBySelector(domainModifiers, 'ac'));
-  const acReport = inspectStatistic('ac', 'Класс Брони', acMods, finalRollOptions, {
-    baseValue: 10,
-  });
+  const adjustedAcMods = applyModifierAdjustments(
+    'ac',
+    acMods,
+    synthetics.modifierAdjustments,
+    finalRollOptions,
+  );
+  const acReport = synthetics.battleForm
+    ? inspectStatistic(
+        'ac',
+        `Класс Брони (${synthetics.battleForm.label})`,
+        applyModifierAdjustments(
+          'ac',
+          [
+            {
+              slug: 'battle-form-ac',
+              label: synthetics.battleForm.label,
+              type: 'untyped',
+              modifier: synthetics.battleForm.ac,
+              stackable: true,
+            },
+            ...collectBySelector(domainModifiers, 'ac').filter(
+              (m) => m.type === 'status' || m.type === 'circumstance',
+            ),
+          ],
+          synthetics.modifierAdjustments,
+          finalRollOptions,
+        ),
+        finalRollOptions,
+        { baseValue: 0 },
+      )
+    : inspectStatistic('ac', 'Класс Брони', adjustedAcMods, finalRollOptions, {
+        baseValue: 10,
+      });
 
   // 8. Saving Throws (Fortitude / Reflex / Will)
   const resilientBonus = abp
@@ -658,7 +647,12 @@ export function prepareCharacterData(
       });
     }
     mods.push(...collectBySelector(domainModifiers, save));
-    saves[save] = inspectStatistic(save, SAVE_LABELS[save].ru, mods, finalRollOptions);
+    saves[save] = inspectStatistic(
+      save,
+      SAVE_LABELS[save].ru,
+      applyModifierAdjustments(save, mods, synthetics.modifierAdjustments, finalRollOptions),
+      finalRollOptions,
+    );
   }
 
   // 9. Perception
@@ -696,7 +690,12 @@ export function prepareCharacterData(
     });
   }
   percMods.push(...collectBySelector(domainModifiers, 'perception'));
-  const perceptionReport = inspectStatistic('perception', 'Внимание', percMods, finalRollOptions);
+  const perceptionReport = inspectStatistic(
+    'perception',
+    'Внимание',
+    applyModifierAdjustments('perception', percMods, synthetics.modifierAdjustments, finalRollOptions),
+    finalRollOptions,
+  );
 
   // 10. Class DC
   const keyAttr = sys.details.keyAttribute;
@@ -766,15 +765,25 @@ export function prepareCharacterData(
       });
     }
     mods.push(...collectBySelector(domainModifiers, slug));
-    const report = inspectStatistic(slug, def.ru, mods, finalRollOptions);
+    const report = inspectStatistic(
+      slug,
+      def.ru,
+      applyModifierAdjustments(slug, mods, synthetics.modifierAdjustments, finalRollOptions),
+      finalRollOptions,
+    );
+    const battleFormSkillMin = synthetics.battleForm?.skills[slug];
+    const effectiveSkillMod =
+      typeof battleFormSkillMin === 'number'
+        ? Math.max(report.totalModifier, battleFormSkillMin)
+        : report.totalModifier;
     skills[slug] = {
       slug,
       labelRu: def.ru,
       labelEn: def.en,
       attribute: def.attribute,
       rank,
-      totalModifier: report.totalModifier,
-      dc: report.dc,
+      totalModifier: effectiveSkillMod,
+      dc: 10 + effectiveSkillMod,
       isLore: false,
       inspector: report,
     };
@@ -833,19 +842,31 @@ export function prepareCharacterData(
   const drainedLoss = drainedValue * level;
   const maxHp = Math.max(
     1,
-    ancestryHp + Math.max(1, classHp + abilities.con) * level + sys.attributes.hp.flatBonus + hpExtra - drainedLoss,
+    ancestryHp +
+      Math.max(1, classHp + abilities.con) * level +
+      workingSys.attributes.hp.flatBonus +
+      hpExtra -
+      drainedLoss,
   );
-  const currentHp = Math.min(sys.attributes.hp.value, maxHp);
+  const currentHp = Math.min(workingSys.attributes.hp.value, maxHp);
+  const synthTempHp = synthetics.tempHp.reduce((best, t) => Math.max(best, t.value), 0);
+  const effectiveTempHp = Math.max(workingSys.attributes.hp.temp, synthTempHp);
 
-  // 14. Speeds (Land / Fly / Swim / Climb / Burrow)
-  const baseLand = ancestryItem?.speed ?? sys.attributes.speed.land;
+  // 14. Speeds (Land / Fly / Swim / Climb / Burrow — merged with BaseSpeed & BattleForm)
+  const baseLand = ancestryItem?.speed ?? workingSys.attributes.speed.land;
   const baseSpeeds: Record<SpeedType, number> = {
-    land: baseLand,
-    fly: sys.attributes.speed.fly,
-    swim: sys.attributes.speed.swim,
-    climb: sys.attributes.speed.climb,
-    burrow: sys.attributes.speed.burrow,
+    land: Math.max(baseLand, synthetics.baseSpeeds.land ?? 0),
+    fly: Math.max(workingSys.attributes.speed.fly, synthetics.baseSpeeds.fly ?? 0),
+    swim: Math.max(workingSys.attributes.speed.swim, synthetics.baseSpeeds.swim ?? 0),
+    climb: Math.max(workingSys.attributes.speed.climb, synthetics.baseSpeeds.climb ?? 0),
+    burrow: Math.max(workingSys.attributes.speed.burrow, synthetics.baseSpeeds.burrow ?? 0),
   };
+  if (synthetics.battleForm) {
+    for (const st of SPEED_TYPES) {
+      const bfSp = synthetics.battleForm.speeds[st];
+      if (typeof bfSp === 'number') baseSpeeds[st] = bfSp;
+    }
+  }
   const speeds = {} as Record<SpeedType, number>;
   for (const st of SPEED_TYPES) {
     const baseVal = baseSpeeds[st];
@@ -884,9 +905,18 @@ export function prepareCharacterData(
     speeds[st] = Math.max(5, baseVal + delta);
   }
 
-  // 15. Senses (merged from ancestry + character)
+  // 15. Senses (merged from ancestry + character + Sense Rule Elements + BattleForm)
   const senseMap = new Map<string, Pf2eSenseEntry>();
-  for (const sEntry of [...(ancestryItem?.senses ?? []), ...sys.senses]) {
+  for (const sEntry of [
+    ...(ancestryItem?.senses ?? []),
+    ...workingSys.senses,
+    ...synthetics.senses.map((sr) => ({
+      type: sr.selector,
+      acuity: sr.acuity,
+      range: sr.range,
+    })),
+    ...(synthetics.battleForm?.senses ?? []),
+  ]) {
     senseMap.set(sEntry.type, sEntry);
   }
   const senses = Array.from(senseMap.values());
@@ -1116,6 +1146,174 @@ export function prepareCharacterData(
     });
   }
 
+  // Synthetic Strikes from `Strike` Rule Elements (e.g. Jaws, Claws, Elemental Blast)
+  for (const synStrike of synthetics.strikes) {
+    if (synStrike.predicate.length > 0 && !evaluatePredicate(synStrike.predicate, finalRollOptions)) {
+      continue;
+    }
+    const sAttr: AttributeSlug =
+      synStrike.ability ??
+      (synStrike.traits.includes('finesse') && abilities.dex > abilities.str ? 'dex' : 'str');
+    const sRank = Math.max(
+      sys.proficiencies.attacks[synStrike.category],
+      classItem?.attacks[synStrike.category] ?? 0,
+    ) as ProficiencyRank;
+    const sMods: Pf2eModifierInput[] =
+      synStrike.attackModifierOverride !== undefined
+        ? [
+            {
+              slug: `synthetic-strike-${synStrike.slug}`,
+              label: synStrike.label,
+              type: 'untyped',
+              modifier: synStrike.attackModifierOverride,
+              stackable: true,
+            },
+          ]
+        : [
+            {
+              slug: `ability-${sAttr}`,
+              label: ATTRIBUTE_LABELS[sAttr].ru,
+              type: 'ability',
+              ability: sAttr,
+              modifier: abilities[sAttr],
+            },
+            {
+              slug: `proficiency-${synStrike.category}`,
+              label: PROFICIENCY_RANK_LABELS[sRank].ru,
+              type: 'proficiency',
+              modifier: calculateProficiencyBonus(level, sRank, { proficiencyWithoutLevel: pwl }),
+            },
+          ];
+    for (const domain of getWeaponAttackDomains(`syn-${synStrike.slug}`, synStrike.slug, sAttr)) {
+      const list = domainModifiers.get(domain);
+      if (list) sMods.push(...list);
+    }
+    const sReport = inspectStatistic(`${synStrike.slug}-attack`, synStrike.label, sMods, finalRollOptions);
+    const flatDmg = synStrike.damage.modifier ?? abilities.str;
+    const dmgFormula =
+      flatDmg === 0
+        ? `${synStrike.damage.dice}${synStrike.damage.die}`
+        : flatDmg > 0
+          ? `${synStrike.damage.dice}${synStrike.damage.die} + ${flatDmg}`
+          : `${synStrike.damage.dice}${synStrike.damage.die} - ${Math.abs(flatDmg)}`;
+    strikes.push({
+      itemId: `rule-strike-${synStrike.slug}`,
+      slug: synStrike.slug,
+      name: synStrike.label,
+      category: synStrike.category,
+      group: synStrike.group,
+      traits: synStrike.traits,
+      isRanged: synStrike.range !== null && synStrike.range > 0,
+      range: synStrike.range,
+      attackAttribute: sAttr,
+      proficiencyRank: sRank,
+      attackModifier: sReport.totalModifier,
+      map: synStrike.traits.includes('agile') ? [0, -4, -8] : [0, -5, -10],
+      damage: {
+        dice: synStrike.damage.dice,
+        die: synStrike.damage.die,
+        flatBonus: flatDmg,
+        damageType: synStrike.damage.damageType,
+        formula: dmgFormula,
+        extraDamage: [],
+      },
+      inspector: sReport,
+    });
+  }
+
+  // Apply `AdjustStrike` Rule Elements (add/remove traits, upgrade damage die)
+  if (synthetics.strikeAdjustments.length > 0) {
+    for (let i = 0; i < strikes.length; i++) {
+      const st = strikes[i]!;
+      const stOpts = new Set(finalRollOptions);
+      stOpts.add(`item:slug:${st.slug}`);
+      stOpts.add(`item:category:${st.category}`);
+      for (const t of st.traits) stOpts.add(`item:trait:${t}`);
+      let nextTraits = [...st.traits];
+      let nextDie = st.damage.die as 'd4' | 'd6' | 'd8' | 'd10' | 'd12';
+      for (const adj of synthetics.strikeAdjustments) {
+        if (adj.predicate.length > 0 && !evaluatePredicate(adj.predicate, stOpts)) continue;
+        if (adj.definition.length > 0 && !evaluatePredicate(adj.definition, stOpts)) continue;
+        if ((adj.property === 'traits' || adj.property === 'weapon-traits') && typeof adj.value === 'string') {
+          const tv = adj.value.toLowerCase();
+          if (adj.mode === 'add' && !nextTraits.includes(tv)) nextTraits.push(tv);
+          else if (adj.mode === 'remove') nextTraits = nextTraits.filter((t) => t !== tv);
+        } else if (adj.property === 'damage-die' && adj.mode === 'upgrade') {
+          nextDie = stepDamageDie(nextDie, 1);
+        }
+      }
+      if (nextTraits.length !== st.traits.length || nextDie !== st.damage.die) {
+        const flat = st.damage.flatBonus;
+        const nextFormula =
+          flat === 0
+            ? `${st.damage.dice}${nextDie}`
+            : flat > 0
+              ? `${st.damage.dice}${nextDie} + ${flat}`
+              : `${st.damage.dice}${nextDie} - ${Math.abs(flat)}`;
+        strikes[i] = {
+          ...st,
+          traits: nextTraits,
+          map: nextTraits.includes('agile') ? [0, -4, -8] : [0, -5, -10],
+          damage: { ...st.damage, die: nextDie, formula: nextFormula },
+        };
+      }
+    }
+  }
+
+  // BattleForm overrides strikes when active (Wild Shape / Animal Form / Dragon Form!)
+  if (synthetics.battleForm && synthetics.battleForm.strikes.length > 0) {
+    const bfStrikes: PreparedWeaponStrike[] = synthetics.battleForm.strikes.map((bfs) => {
+      const bfReport = inspectStatistic(
+        `${bfs.slug}-attack`,
+        bfs.label,
+        [
+          {
+            slug: `battle-form-strike-${bfs.slug}`,
+            label: synthetics.battleForm!.label,
+            type: 'untyped',
+            modifier: bfs.modifier,
+            stackable: true,
+          },
+          ...collectBySelector(domainModifiers, 'strike-attack-roll').filter(
+            (m) => m.type === 'status' || m.type === 'circumstance',
+          ),
+        ],
+        finalRollOptions,
+      );
+      const flat = bfs.damage.modifier;
+      const formula =
+        flat === 0
+          ? `${bfs.damage.dice}${bfs.damage.die}`
+          : flat > 0
+            ? `${bfs.damage.dice}${bfs.damage.die} + ${flat}`
+            : `${bfs.damage.dice}${bfs.damage.die} - ${Math.abs(flat)}`;
+      return {
+        itemId: `battle-form-${bfs.slug}`,
+        slug: bfs.slug,
+        name: bfs.label,
+        category: 'unarmed',
+        group: 'brawling',
+        traits: bfs.traits,
+        isRanged: bfs.range !== null && bfs.range > 0,
+        range: bfs.range,
+        attackAttribute: 'str',
+        proficiencyRank: 1,
+        attackModifier: bfReport.totalModifier,
+        map: bfs.traits.includes('agile') ? [0, -4, -8] : [0, -5, -10],
+        damage: {
+          dice: bfs.damage.dice,
+          die: bfs.damage.die,
+          flatBonus: flat,
+          damageType: bfs.damage.damageType,
+          formula,
+          extraDamage: [],
+        },
+        inspector: bfReport,
+      };
+    });
+    strikes.splice(0, strikes.length, ...bfStrikes);
+  }
+
   // 17. Initiative (defaults to Perception, or any core/lore skill chosen by character)
   // Resolved in a single StatisticModifier combining the base statistic's modifiers + `initiative`-specific
   // modifiers so broad penalties (e.g. Frightened) are NEVER double-counted and circumstance bonuses stack cleanly!
@@ -1180,7 +1378,7 @@ export function prepareCharacterData(
     apexApplied: apexAttr,
     maxHp,
     currentHp,
-    tempHp: sys.attributes.hp.temp,
+    tempHp: effectiveTempHp,
     ac: acReport,
     armorCategory,
     armorDexCap,
@@ -1199,6 +1397,12 @@ export function prepareCharacterData(
     initiative: initiativeReport,
     initiativeModifier,
     initiativeStatistic: initStat,
+    effectiveSize: finalEffectiveSize,
+    iwr: mergedIwr,
+    auras: synthetics.auras,
+    battleForm: synthetics.battleForm,
+    tokenOverrides: synthetics.tokenOverrides,
+    synthetics,
     rollOptions: Array.from(finalRollOptions).sort(),
   };
 
@@ -1206,13 +1410,14 @@ export function prepareCharacterData(
     ...actor,
     items: preparedItems,
     system: {
-      ...sys,
+      ...workingSys,
       attributes: {
-        ...sys.attributes,
+        ...workingSys.attributes,
         hp: {
-          ...sys.attributes.hp,
+          ...workingSys.attributes.hp,
           value: currentHp,
           max: maxHp,
+          temp: effectiveTempHp,
         },
       },
       derived,

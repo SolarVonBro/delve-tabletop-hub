@@ -518,6 +518,10 @@ export class PluginManager {
           for (const fn of cleanups) fn();
         });
       },
+      registerRuleBuilderConfig: (config) => {
+        requirePerm('ui', 'registerRuleBuilderConfig');
+        return track(this.registry.registerRuleBuilderConfig(pluginId, config));
+      },
     };
   }
 

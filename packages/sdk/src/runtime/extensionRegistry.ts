@@ -19,6 +19,7 @@ import type {
   ItemTypeDefinition,
   LifecycleHookEvents,
   RegionBehaviorHandler,
+  RuleBuilderConfig,
   SettingDefinition,
   SheetRegistration,
   SheetTabRegistration,
@@ -73,6 +74,7 @@ export class ExtensionRegistry {
   private readonly compendiumPacks = new Map<string, ScopedEntry<CompendiumPackRegistration>>();
   private gridRules: ScopedEntry<GridRulesDefinition> | null = null;
   private combatHooks: ScopedEntry<CombatHooksDefinition> | null = null;
+  private ruleBuilderConfig: ScopedEntry<RuleBuilderConfig> | null = null;
 
   private readonly errorLog: PluginErrorRecord[] = [];
   private readonly errorListeners = new Set<(err: PluginErrorRecord) => void>();
@@ -463,6 +465,19 @@ export class ExtensionRegistry {
 
   getCompendiumPacks(): CompendiumPackRegistration[] {
     return Array.from(this.compendiumPacks.values()).map((e) => e.item);
+  }
+
+  registerRuleBuilderConfig(pluginId: string, config: RuleBuilderConfig): Disposable {
+    this.ruleBuilderConfig = { pluginId, item: config };
+    return () => {
+      if (this.ruleBuilderConfig?.pluginId === pluginId) {
+        this.ruleBuilderConfig = null;
+      }
+    };
+  }
+
+  getRuleBuilderConfig(): RuleBuilderConfig | null {
+    return this.ruleBuilderConfig?.item ?? null;
   }
 
   private removeFromArray<T>(arr: T[], item: T): void {

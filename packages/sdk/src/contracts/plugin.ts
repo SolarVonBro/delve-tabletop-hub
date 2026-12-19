@@ -176,6 +176,46 @@ export interface CompendiumPackRegistration {
   entries: SearchableEntry[];
 }
 
+export interface RuleBuilderFieldSpec {
+  readonly name: string;
+  readonly labelRu: string;
+  readonly labelEn: string;
+  readonly type: 'text' | 'number' | 'boolean' | 'select' | 'string-list' | 'json';
+  readonly default?: unknown;
+  readonly placeholder?: string;
+  readonly options?: readonly {
+    readonly value: string;
+    readonly labelRu: string;
+    readonly labelEn: string;
+  }[];
+}
+
+export interface RuleBuilderKeySpec {
+  readonly key: string;
+  readonly category: string;
+  readonly labelRu: string;
+  readonly labelEn: string;
+  readonly descriptionRu: string;
+  readonly fields: readonly RuleBuilderFieldSpec[];
+}
+
+export interface RuleBuilderTemplateSpec {
+  readonly id: string;
+  readonly labelRu: string;
+  readonly labelEn: string;
+  readonly descriptionRu: string;
+  readonly category: string;
+  readonly rule: Record<string, unknown>;
+}
+
+export interface RuleBuilderConfig {
+  readonly systemId: string;
+  readonly titleRu?: string;
+  readonly keys: readonly RuleBuilderKeySpec[];
+  readonly templates: readonly RuleBuilderTemplateSpec[];
+  readonly validateRule?: (raw: unknown) => { ok: boolean; error?: string };
+}
+
 // ---------------------------------------------------------------------------
 // Scoped PluginContext & GameSystemContext (auto-cleaned on disable/hot-reload)
 // ---------------------------------------------------------------------------
@@ -218,6 +258,7 @@ export interface GameSystemContext extends PluginContext {
   registerCombatHooks(hooks: CombatHooksDefinition): Disposable;
   registerCompendiumPack(reg: CompendiumPackRegistration): Disposable;
   registerWorldSettings(settings: ReadonlyArray<SettingDefinition<unknown>>): Disposable;
+  registerRuleBuilderConfig(config: RuleBuilderConfig): Disposable;
 }
 
 export interface DelvePlugin {

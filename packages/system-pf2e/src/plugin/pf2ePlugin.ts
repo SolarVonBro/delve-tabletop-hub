@@ -14,6 +14,11 @@ import {
   SKILL_SLUGS,
 } from '../constants/index.js';
 import {
+  PF2E_RULE_KEY_DESCRIPTORS,
+  PF2E_RULE_PRESET_TEMPLATES,
+  validateRuleElementJson,
+} from '../rules/elements/index.js';
+import {
   formatCheckFormula,
   formatSignedModifier,
 } from '../rules/modifiers/index.js';
@@ -30,7 +35,7 @@ import {
 } from '../actors/index.js';
 
 export const PF2E_SYSTEM_ID = 'delve.system.pf2e';
-export const SYSTEM_PF2E_PACKAGE_VERSION = '0.10.0';
+export const SYSTEM_PF2E_PACKAGE_VERSION = '0.11.0';
 
 export const PF2E_SYSTEM_MANIFEST: DelvePluginManifest & { kind: 'system' } = {
   id: PF2E_SYSTEM_ID,
@@ -328,6 +333,15 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
       ctx.registerHudProvider({
         id: 'pf2e-core-hud',
         getActionsForToken: buildHudActionsForPf2eActor,
+      });
+
+      // 10. PF2e Visual Rule Element Constructor (all 38 keys + 1-click presets + JSON validator)
+      ctx.registerRuleBuilderConfig({
+        systemId: PF2E_SYSTEM_ID,
+        titleRu: 'Конструктор Rule Elements (PF2e Remaster — 38 ключей)',
+        keys: PF2E_RULE_KEY_DESCRIPTORS,
+        templates: PF2E_RULE_PRESET_TEMPLATES,
+        validateRule: validateRuleElementJson,
       });
     },
   };

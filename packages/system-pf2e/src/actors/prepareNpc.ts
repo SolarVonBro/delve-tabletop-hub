@@ -7,6 +7,14 @@ import {
   slugifyPf2e,
   type SaveType,
 } from '../constants/index.js';
+import type { IwrProfile } from '../combat/iwr.js';
+import {
+  mergeIwrWithSynthetics,
+  processRuleElements,
+  type Pf2eAuraDefinition,
+  type RuleElementSourceBatch,
+  type RuleElementSynthetics,
+} from '../rules/elements/index.js';
 import {
   buildRollOptions,
   collectBySelector,
@@ -119,6 +127,9 @@ export interface NpcDerivedData {
   readonly spellAttack: number | null;
   readonly recallKnowledgeDC: number;
   readonly strikes: readonly PreparedNpcStrike[];
+  readonly iwr: IwrProfile;
+  readonly auras: readonly Pf2eAuraDefinition[];
+  readonly synthetics: RuleElementSynthetics;
   readonly rollOptions: readonly string[];
 }
 
@@ -188,7 +199,7 @@ export function prepareNpcData(
   }
   registerConditionModifiers(activeConditions, domainMap);
 
-  const rollOptions = buildRollOptions({
+  const baseRollOptions = buildRollOptions({
     self: {
       type: 'npc',
       level: effectiveLevel,
@@ -199,6 +210,34 @@ export function prepareNpcData(
     toggles: { ...sys.rollOptionToggles, ...options.toggles },
     extra: options.extraRollOptions,
   });
+
+  const npcRuleBatches: RuleElementSourceBatch[] = [];
+  if (Array.isArray(sys.rules) && sys.rules.length > 0) {
+    npcRuleBatches.push({ source: `npc:${actor.name}`, itemLevel: effectiveLevel, rules: sys.rules });
+  }
+  for (const item of preparedItems) {
+    const isys = item.system as Record<string, unknown>;
+    if (Array.isArray(isys.rules) && isys.rules.length > 0) {
+      npcRuleBatches.push({
+        source: `item:${item.name}`,
+        itemLevel: effectiveLevel,
+        rules: isys.rules as Record<string, unknown>[],
+      });
+    }
+  }
+  const synthetics = processRuleElements({
+    actorLevel: effectiveLevel,
+    abilities: sys.abilities,
+    rollOptions: baseRollOptions,
+    toggles: { ...sys.rollOptionToggles, ...options.toggles },
+    batches: npcRuleBatches,
+  });
+  const rollOptions = new Set<string>(baseRollOptions);
+  for (const opt of synthetics.rollOptions) rollOptions.add(opt);
+  for (const [domain, list] of synthetics.modifiers.entries()) {
+    for (const mod of list) addMod({ ...mod, selector: domain });
+  }
+  const mergedIwr = mergeIwrWithSynthetics(sys.attributes.iwr, synthetics);
 
   const makeTemplateMod = (selector: string): Pf2eModifierInput[] =>
     deltas.statDelta !== 0
@@ -361,6 +400,9 @@ export function prepareNpcData(
     spellAttack,
     recallKnowledgeDC,
     strikes,
+    iwr: mergedIwr,
+    auras: synthetics.auras,
+    synthetics,
     rollOptions: Array.from(rollOptions).sort(),
   };
 

@@ -84,6 +84,7 @@ import {
   type DelvePlugin,
   type InstalledPluginRecord,
   type PluginErrorRecord,
+  type RuleBuilderConfig,
   type ToolbarToolRegistration,
 } from '@delve/sdk';
 import CombatMiniCarousel from './components/CombatMiniCarousel.vue';
@@ -97,6 +98,7 @@ import ModulesAndImportModal, {
 } from './components/ModulesAndImportModal.vue';
 import QuickInsertModal from './components/QuickInsertModal.vue';
 import RightSidebar, { type SidebarTabId } from './components/RightSidebar.vue';
+import RuleBuilderModal from './components/RuleBuilderModal.vue';
 import SceneNavBar from './components/SceneNavBar.vue';
 import TokenActionHud, { type HudCombatAction } from './components/TokenActionHud.vue';
 import TokenMiniHud from './components/TokenMiniHud.vue';
@@ -578,6 +580,9 @@ const pluginManager = markRaw(
   new PluginManager({ coreVersion: SDK_PACKAGE_VERSION, i18n: defaultI18n }),
 );
 const sdkModalOpen = ref(false);
+const ruleBuilderOpen = ref(false);
+const ruleBuilderConfig = shallowRef<RuleBuilderConfig | null>(null);
+const customAutomationRules = shallowRef<Record<string, unknown>[]>([]);
 const installedPlugins = shallowRef<InstalledPluginRecord[]>([]);
 const pluginErrors = shallowRef<PluginErrorRecord[]>([]);
 const pluginToolbarTools = shallowRef<ToolbarToolRegistration[]>([]);
@@ -603,6 +608,16 @@ function syncPluginState(): void {
     gridDistanceRule: pluginManager.registry.getGridRules()?.gridDistanceRule ?? null,
     settingsCount: pluginManager.registry.listSettings().length,
   };
+  ruleBuilderConfig.value = pluginManager.registry.getRuleBuilderConfig();
+}
+
+function handleAddAutomationRule(rule: Record<string, unknown>): void {
+  customAutomationRules.value = [...customAutomationRules.value, rule];
+  showToast(`Правило ${String(rule.key ?? '')} добавлено`);
+}
+
+function handleRemoveAutomationRule(index: number): void {
+  customAutomationRules.value = customAutomationRules.value.filter((_, idx) => idx !== index);
 }
 
 pluginManager.onChange(syncPluginState);
@@ -1775,6 +1790,14 @@ onUnmounted(() => {
 
         <button
           class="btn"
+          :class="{ active: customAutomationRules.length > 0 }"
+          @click="ruleBuilderOpen = true"
+        >
+          Правила ({{ customAutomationRules.length }})
+        </button>
+
+        <button
+          class="btn"
           :class="{ active: Boolean(hostInfo) || clientConnected }"
           @click="lobbyOpen = true"
         >
@@ -2371,6 +2394,16 @@ onUnmounted(() => {
       @import-foundry-file="handleImportFoundryFile"
       @export-world-backup="handleExportWorldBackup"
       @import-world-backup="handleImportWorldBackup"
+    />
+
+    <RuleBuilderModal
+      :open="ruleBuilderOpen"
+      :config="ruleBuilderConfig"
+      :target-name="selectedTokenDetail?.document.name ?? 'Активный эффект'"
+      :rules="customAutomationRules"
+      @close="ruleBuilderOpen = false"
+      @add-rule="handleAddAutomationRule"
+      @remove-rule="handleRemoveAutomationRule"
     />
 
     <div v-if="toastText" class="toast-banner">{{ toastText }}</div>
