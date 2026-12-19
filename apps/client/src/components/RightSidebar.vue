@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { resolveDelveImages } from '@delve/delve-sync';
 import { computed, ref } from 'vue';
 import {
   buildJournalToc,
@@ -49,6 +50,8 @@ const props = defineProps<{
     channels: Record<AudioChannel, AudioChannelState>;
   };
   delveRoom: DelveMusicRoomState;
+  /** Delve gallery image id → cached object URL (pictures inside synced wiki articles). */
+  delveImageUrls?: Record<string, string>;
 }>();
 
 const emit = defineEmits<{
@@ -178,9 +181,13 @@ const activePage = computed(() => {
 const enrichedPageHtml = computed(() => {
   const page = activePage.value;
   if (!page || page.type !== 'text') return '';
-  return enrichJournalHtml(page.content, {
-    viewer: { id: props.viewerUserId, role: props.isGm ? 4 : 1 },
-  }).html;
+  const urls = props.delveImageUrls ?? {};
+  return resolveDelveImages(
+    enrichJournalHtml(page.content, {
+      viewer: { id: props.viewerUserId, role: props.isGm ? 4 : 1 },
+    }).html,
+    (id) => urls[id] ?? null,
+  );
 });
 
 function startEditPage(): void {

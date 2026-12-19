@@ -17,6 +17,9 @@ export default defineConfig({
         new URL('../../packages/networking/src/index.ts', import.meta.url),
       ),
       '@delve/sdk': fileURLToPath(new URL('../../packages/sdk/src/index.ts', import.meta.url)),
+      '@delve/delve-sync': fileURLToPath(
+        new URL('../../packages/delve-sync/src/index.ts', import.meta.url),
+      ),
     },
   },
   build: {

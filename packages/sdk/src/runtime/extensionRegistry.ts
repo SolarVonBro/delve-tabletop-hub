@@ -12,6 +12,7 @@ import type {
   ChatCardActionRegistration,
   CombatHooksDefinition,
   CompendiumPackRegistration,
+  DelveActorMapper,
   DiceThemeRegistration,
   Disposable,
   GridRulesDefinition,
@@ -75,6 +76,7 @@ export class ExtensionRegistry {
   private gridRules: ScopedEntry<GridRulesDefinition> | null = null;
   private combatHooks: ScopedEntry<CombatHooksDefinition> | null = null;
   private ruleBuilderConfig: ScopedEntry<RuleBuilderConfig> | null = null;
+  private delveActorMapper: ScopedEntry<DelveActorMapper> | null = null;
 
   private readonly errorLog: PluginErrorRecord[] = [];
   private readonly errorListeners = new Set<(err: PluginErrorRecord) => void>();
@@ -478,6 +480,20 @@ export class ExtensionRegistry {
 
   getRuleBuilderConfig(): RuleBuilderConfig | null {
     return this.ruleBuilderConfig?.item ?? null;
+  }
+
+  registerDelveActorMapper(pluginId: string, mapper: DelveActorMapper): Disposable {
+    this.delveActorMapper = { pluginId, item: mapper };
+    return () => {
+      if (this.delveActorMapper?.pluginId === pluginId) {
+        this.delveActorMapper = null;
+      }
+    };
+  }
+
+  /** Actor mapper of the active game system for Delve Platform sync (`null` = system-neutral actors). */
+  getDelveActorMapper(): DelveActorMapper | null {
+    return this.delveActorMapper?.item ?? null;
   }
 
   private removeFromArray<T>(arr: T[], item: T): void {

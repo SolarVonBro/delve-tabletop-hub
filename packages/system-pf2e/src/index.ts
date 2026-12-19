@@ -27,3 +27,4 @@ export * from './actors/index.js';
 export * from './compendium/index.js';
 export * from './tools/index.js';
 export * from './plugin/index.js';
+export * from './delve/delveActorMapper.js';

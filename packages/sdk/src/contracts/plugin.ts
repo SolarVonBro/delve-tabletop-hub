@@ -217,6 +217,71 @@ export interface RuleBuilderConfig {
 }
 
 // ---------------------------------------------------------------------------
+// Delve Platform actor mapping (Phase 13 — `@delve/delve-sync` stays system-agnostic)
+// ---------------------------------------------------------------------------
+export interface DelveActorMappingContext {
+  readonly delveWorldId: string;
+  readonly locale: 'ru' | 'en';
+  /** Resolves a Delve gallery image id to a VTT image reference ('' while the image is not cached yet). */
+  resolveImage(imageId: string | null | undefined): string;
+  /** The actor already mirroring this record, so the system can keep runtime state (HP, conditions). */
+  readonly existingActor?: ActorDocument | null;
+}
+
+/** A Delve `character` article (entities, type = character) as handed to the active game system. */
+export interface DelveCharacterArticle {
+  readonly id: string;
+  readonly name: string;
+  /** «PC» / «NPC» or a free subtype. */
+  readonly kind: string;
+  readonly imageId: string | null;
+  readonly fields: Readonly<Record<string, unknown>>;
+  /** Readable HTML (secret blocks already removed — safe for system fields players may see). */
+  readonly readableHtml: string;
+  readonly excerpt: string;
+}
+
+export interface DelveMappedActor {
+  readonly type: string;
+  readonly name?: string;
+  readonly img?: string;
+  readonly system: Record<string, unknown>;
+  readonly items?: ItemDocument[];
+  readonly gmNotes?: string;
+  readonly tokenImg?: string;
+}
+
+/**
+ * Registered by a game system so Delve characters and NPC Studio statblocks become fully prepared actors
+ * of that system, and so statblock edits made in the VTT flow back to Delve.
+ */
+export interface DelveActorMapper {
+  readonly systemId: string;
+  /** Delve character article → actor type + system data (`null` = keep the system-neutral actor). */
+  mapCharacterArticle?(
+    article: DelveCharacterArticle,
+    ctx: DelveActorMappingContext,
+  ): DelveMappedActor | null;
+  /** Delve NPC Studio record (`worlds/{wid}/pf2eNpcs/{id}`) → actor. */
+  mapNpcRecord?(
+    record: Readonly<Record<string, unknown>>,
+    ctx: DelveActorMappingContext,
+  ): DelveMappedActor | null;
+  /**
+   * Two-way fields of an NPC record as stored on Delve (keys may be dotted paths, e.g. `hp.max`).
+   * Must return the same keys as `npcRecordPatchFromActor`.
+   */
+  projectNpcRecord?(record: Readonly<Record<string, unknown>>): Record<string, unknown>;
+  /** The same two-way fields read from the VTT actor — written back to Delve as an update patch. */
+  npcRecordPatchFromActor?(
+    actor: ActorDocument,
+    record: Readonly<Record<string, unknown>>,
+  ): Record<string, unknown>;
+  /** Dotted path inside the actor where the readable article text is mirrored (e.g. `system.details.biography`). */
+  articleHtmlPath?(actorType: string): string | null;
+}
+
+// ---------------------------------------------------------------------------
 // Scoped PluginContext & GameSystemContext (auto-cleaned on disable/hot-reload)
 // ---------------------------------------------------------------------------
 export interface PluginContext {
@@ -259,6 +324,7 @@ export interface GameSystemContext extends PluginContext {
   registerCompendiumPack(reg: CompendiumPackRegistration): Disposable;
   registerWorldSettings(settings: ReadonlyArray<SettingDefinition<unknown>>): Disposable;
   registerRuleBuilderConfig(config: RuleBuilderConfig): Disposable;
+  registerDelveActorMapper(mapper: DelveActorMapper): Disposable;
 }
 
 export interface DelvePlugin {

@@ -1,5 +1,24 @@
-/**
- * @delve/delve-sync — Bidirectional autosync with the Delve Platform (Firebase dezremon-wiki-6118).
- * Implementation starts in Phase 13.
- */
-export const DELVE_SYNC_PACKAGE_VERSION = '0.13.0';
+export const DELVE_SYNC_PACKAGE_VERSION = '0.14.0';
+
+export * from './config.js';
+export * from './errors.js';
+export * from './firestore/codec.js';
+export * from './firestore/restClient.js';
+export * from './auth/authClient.js';
+export * from './delve/types.js';
+export * from './delve/html.js';
+export * from './delve/calendar.js';
+export * from './delve/normalize.js';
+export * from './delve/repository.js';
+export * from './mapping/links.js';
+export * from './mapping/visibility.js';
+export * from './mapping/htmlBridge.js';
+export * from './mapping/journals.js';
+export * from './mapping/actors.js';
+export * from './mapping/scenes.js';
+export * from './mapping/calendar.js';
+export * from './sync/hash.js';
+export * from './sync/merge.js';
+export * from './sync/state.js';
+export * from './sync/engine.js';
+export * from './music/musicRoomBridge.js';

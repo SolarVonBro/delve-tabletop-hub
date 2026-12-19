@@ -34,3 +34,5 @@ export {
   createProceduralBattlemapTileLoader,
   createStorageTileLoader,
 } from './tileRenderer.js';
+
+export { sliceImageAssetToPyramid, type SliceImageAssetOptions } from './tileSlicerClient.js';

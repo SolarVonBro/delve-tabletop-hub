@@ -332,7 +332,12 @@ export interface DelveMusicTrack {
   videoId: string;
   title: string;
   artist?: string;
+  /** 0 = unknown length (Delve rooms add videos before YouTube reports their duration). */
   durationSec: number;
+  /** Play from this second of the video. */
+  startSec?: number;
+  /** Playback rate (0.25…2). */
+  rate?: number;
 }
 
 export interface DelveAmbientLayer {
@@ -353,6 +358,25 @@ export interface DelveMusicRoomState {
   updatedAt: number;
   queue: DelveMusicTrack[];
   ambientLayers: DelveAmbientLayer[];
+  /** Main music volume 0..1. */
+  volume?: number;
+  /** State mirrored from a live Delve room (the room is the source of truth). */
+  live?: boolean;
+}
+
+/** Snapshot of a live Delve room, already converted to the local clock. */
+export interface DelveMusicRemoteSnapshot {
+  roomId: string;
+  roomName: string;
+  currentTrack: DelveMusicTrack | null;
+  queue: DelveMusicTrack[];
+  playing: boolean;
+  /** Seconds into the current track, valid at local time `atMs`. */
+  positionSec: number;
+  atMs: number;
+  volume?: number;
+  /** Room layer players; omitted = keep the local ambient layers. */
+  ambientLayers?: DelveAmbientLayer[];
 }
 
 const DEFAULT_AMBIENT_LAYERS: DelveAmbientLayer[] = [
@@ -407,7 +431,47 @@ export class DelveMusicRoomController {
     return this.getState();
   }
 
+  /**
+   * Mirrors the state of a live Delve room (host polling). Emits only when something a player would
+   * notice changed, so a quiet room costs no re-render.
+   */
+  applyRemoteState(snapshot: DelveMusicRemoteSnapshot): boolean {
+    const next: DelveMusicRoomState = {
+      roomId: snapshot.roomId,
+      roomName: snapshot.roomName,
+      connected: true,
+      currentTrack: snapshot.currentTrack ? { ...snapshot.currentTrack } : null,
+      playing: snapshot.playing && snapshot.currentTrack !== null,
+      positionSec: Math.max(0, snapshot.positionSec),
+      updatedAt: snapshot.atMs,
+      queue: snapshot.queue.map((t) => ({ ...t })),
+      ambientLayers: snapshot.ambientLayers
+        ? snapshot.ambientLayers.map((l) => ({ ...l }))
+        : this.state.ambientLayers.map((l) => ({ ...l })),
+      volume: snapshot.volume ?? this.state.volume ?? 1,
+      live: true,
+    };
+    const prevPos = this.getSyncedPositionSec(snapshot.atMs);
+    const drift = Math.abs(prevPos - next.positionSec);
+    const same =
+      this.state.roomId === next.roomId &&
+      this.state.connected &&
+      this.state.playing === next.playing &&
+      this.state.currentTrack?.id === next.currentTrack?.id &&
+      this.state.currentTrack?.videoId === next.currentTrack?.videoId &&
+      this.state.volume === next.volume &&
+      this.state.roomName === next.roomName &&
+      JSON.stringify(this.state.queue) === JSON.stringify(next.queue) &&
+      JSON.stringify(this.state.ambientLayers) === JSON.stringify(next.ambientLayers) &&
+      drift < 1.5;
+    if (same) return false;
+    this.state = next;
+    this.emit();
+    return true;
+  }
+
   unbindRoom(): void {
+    this.state.live = false;
     this.state.roomId = null;
     this.state.roomName = '';
     this.state.connected = false;
@@ -470,10 +534,12 @@ export class DelveMusicRoomController {
    * Computes exact synchronized YouTube playback position accounting for wall-clock elapsed time.
    */
   getSyncedPositionSec(nowMs = Date.now()): number {
-    if (!this.state.currentTrack) return 0;
+    const track = this.state.currentTrack;
+    if (!track) return 0;
     if (!this.state.playing) return this.state.positionSec;
-    const elapsedSec = Math.max(0, (nowMs - this.state.updatedAt) / 1000);
-    return Math.min(this.state.currentTrack.durationSec, this.state.positionSec + elapsedSec);
+    const elapsedSec = Math.max(0, (nowMs - this.state.updatedAt) / 1000) * (track.rate ?? 1);
+    const pos = this.state.positionSec + elapsedSec;
+    return track.durationSec > 0 ? Math.min(track.durationSec, pos) : pos;
   }
 
   toggleAmbientLayer(layerId: string, enabled?: boolean): void {

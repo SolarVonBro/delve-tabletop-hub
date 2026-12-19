@@ -60,7 +60,11 @@ import {
   type RingStylePreset,
   type StatusIconLayout,
   type WallPresetType,
+  createStorageTileLoader,
+  sliceImageAssetToPyramid,
+  type TilePyramidManifest,
 } from '@delve/engine';
+import { parseDelveImageRef, sanitizeDelveHtml, type ConflictResolution } from '@delve/delve-sync';
 import {
   ClientSessionController,
   HostSessionController,
@@ -92,6 +96,8 @@ import Dice3dOverlay from './components/Dice3dOverlay.vue';
 import FloatingWindow from './components/FloatingWindow.vue';
 import HotbarDock from './components/HotbarDock.vue';
 import LobbyModal from './components/LobbyModal.vue';
+import DelveSyncModal from './components/DelveSyncModal.vue';
+import { DelveClient } from './delve/delveClient';
 import ModulesAndImportModal, {
   type ActiveSystemSummary,
   type ImportSummaryReport,
@@ -131,6 +137,13 @@ const dice3dRef = ref<InstanceType<typeof Dice3dOverlay> | null>(null);
 const diceTheme = ref<Dice3dThemeId>('delve-brass');
 const diceSleeping = ref(true);
 const selectedTokenDetail = shallowRef<ReturnType<VttCanvasEngine['getSelectedTokenDetail']>>(null);
+
+// Phase 13 — Delve Platform autosync
+const delveSyncOpen = ref(false);
+/** `World.worldTime` (seconds): bound to the Delve calendar and the canvas day/night cycle. */
+const worldTimeSec = ref(0);
+const delveImageUrls = shallowRef<Record<string, string>>({});
+const delvePyramids = new Map<string, TilePyramidManifest>();
 
 // Phase 5 — Zero-Config Multiplayer Lobby & Session State
 const lobbyOpen = ref(false);
@@ -622,12 +635,220 @@ function handleRemoveAutomationRule(index: number): void {
 
 pluginManager.onChange(syncPluginState);
 
-function loadSceneIntoCanvas(scene: SceneDocument): void {
+const delveClient = markRaw(
+  new DelveClient(
+    {
+      storage: localWorldStorage,
+      worldId: LOCAL_WORLD_ID,
+      flushWorkspace: () => syncCurrentWorkspaceToStorage(),
+      onDocumentsChanged: (collections) => {
+        void reloadDelveDocuments(collections);
+      },
+      actorMapper: () => pluginManager.registry.getDelveActorMapper(),
+      profile: () => profile.value,
+      musicTarget: delveRoomCtrl,
+    },
+    import.meta.env.VITE_DELVE_FIREBASE_API_KEY,
+  ),
+);
+const delveState = shallowRef(delveClient.snapshot());
+delveClient.onChange((s) => {
+  delveState.value = s;
+});
+delveRoomCtrl.onChange((s) => {
+  delveRoomState.value = s;
+});
+
+const delveButtonLabel = computed(() => {
+  const s = delveState.value;
+  if (!s.user) return 'Delve';
+  if (!s.boundWorldId) return 'Delve · вход';
+  if (s.conflicts.length) return `Delve · конфликты: ${s.conflicts.length}`;
+  if (s.stats?.status === 'offline') return 'Delve · офлайн';
+  if (s.stats?.status === 'syncing' || s.busy) return 'Delve · ⟳';
+  return 'Delve · ✓';
+});
+
+const delveJournalChoices = computed(() =>
+  journalsList.value.map((j) => ({
+    id: j.id,
+    name: j.name,
+    linked: Boolean(j.delveSync && j.delveSync.syncDirection !== 'none'),
+  })),
+);
+
+/** Re-reads documents the Delve sync wrote into the world storage and shares them with players. */
+async function reloadDelveDocuments(collections: string[]): Promise<void> {
+  const host = hostSessionRef.value;
+  if (collections.includes('JournalEntry')) {
+    const journals = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'JournalEntry');
+    for (const j of journals) {
+      journalCtrl.loadEntry(j);
+      host?.state.upsertDocument('JournalEntry', j);
+    }
+    await delveClient.warmImages(
+      journals.flatMap((j) => [j.img, ...j.pages.map((p) => (p.type === 'text' ? p.content : ''))]),
+    );
+  }
+  if (collections.includes('Actor')) {
+    const actors = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Actor');
+    for (const a of actors) if (a.delveSync) host?.state.upsertDocument('Actor', a);
+    await delveClient.warmImages(actors.map((a) => a.img));
+  }
+  if (collections.includes('Scene')) {
+    const scenes = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Scene');
+    for (const sc of scenes) {
+      if (!sc.delveSync) continue;
+      importedScenesById.set(sc.id, sc);
+      sceneNavCtrl.registerScene(sc);
+      if (currentSceneRef.value?.id === sc.id && currentSceneRef.value.updatedAt < sc.updatedAt) {
+        void openDelveScene(sc.id);
+      }
+    }
+  }
+  if (collections.includes('World')) {
+    const world = await localWorldStorage.getDocument(LOCAL_WORLD_ID, 'World', LOCAL_WORLD_ID);
+    if (world) applyWorldTime(world.worldTime);
+  }
+  delveImageUrls.value = delveClient.imageUrlMap();
+  rebuildSearchIndex();
+  refreshWorkspaceState();
+}
+
+/** Opens a scene imported from a Delve map: the map image becomes a worker-sliced tile pyramid. */
+async function openDelveScene(sceneId: string): Promise<void> {
+  const scene = await localWorldStorage.getDocument(LOCAL_WORLD_ID, 'Scene', sceneId);
+  if (!scene) return;
+  const imageId = parseDelveImageRef(scene.background.src);
+  const hash = scene.background.assetHash ?? (imageId ? delveClient.imageAssetHash(imageId) : null);
+  let manifest = hash ? (delvePyramids.get(hash) ?? null) : null;
+  if (hash && !manifest) {
+    const asset = await localWorldStorage.getAsset(hash);
+    if (asset) {
+      showToast('Нарезка карты Delve на тайлы…');
+      manifest = await sliceImageAssetToPyramid(
+        asset.data,
+        asset.meta.mimeType,
+        localWorldStorage,
+        { baseHash: hash },
+      );
+      delvePyramids.set(hash, manifest);
+    }
+  }
+  loadSceneIntoCanvas(
+    scene,
+    manifest
+      ? { tileManifest: manifest, tileLoader: createStorageTileLoader(localWorldStorage, manifest) }
+      : {},
+  );
+}
+
+function applyWorldTime(seconds: number): void {
+  worldTimeSec.value = seconds;
+  engineRef.value?.setWorldTime(seconds);
+}
+
+/** GM moves game time: the canvas day/night follows and the bound Delve calendar date is pushed. */
+async function handleAdvanceWorldTime(deltaSec: number): Promise<void> {
+  await syncCurrentWorkspaceToStorage();
+  const world = await localWorldStorage.getDocument(LOCAL_WORLD_ID, 'World', LOCAL_WORLD_ID);
+  if (!world) return;
+  const next = {
+    ...world,
+    worldTime: Math.max(0, world.worldTime + deltaSec),
+    updatedAt: Date.now(),
+  };
+  await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'World', next);
+  applyWorldTime(next.worldTime);
+  await delveClient.notifyLocalChange('World', LOCAL_WORLD_ID);
+}
+
+async function handleDelveImportMap(mapId: string): Promise<void> {
+  const sceneId = await delveClient.importMap(mapId);
+  if (sceneId) {
+    await openDelveScene(sceneId);
+    delveSyncOpen.value = false;
+  }
+}
+
+async function handleDelveExportSession(payload: {
+  campaignId: string;
+  title: string;
+}): Promise<void> {
+  const gmViewer = { id: viewerUserId.value, role: USER_ROLES.GM };
+  const lines = chatCtrl
+    .getMessagesForUser(gmViewer)
+    .filter((m) => !m.blind && m.whisper.length === 0)
+    .slice(-300)
+    .map(
+      (m) =>
+        `<p><strong>${escapeChatHtml(m.speaker.alias ?? 'Игрок')}:</strong> ${sanitizeDelveHtml(m.content)}</p>`,
+    );
+  const html = `<h2>${escapeChatHtml(payload.title)}</h2>${lines.join('') || '<p>Сессия без сообщений чата.</p>'}`;
+  await delveClient.exportSession(payload.campaignId, payload.title, html);
+}
+
+function escapeChatHtml(text: string): string {
+  return text.replace(
+    /[&<>"]/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!,
+  );
+}
+
+function handleDelveMusicPlayPause(): void {
+  const bridge = delveClient.musicBridge;
+  if (!bridge) {
+    delveRoomCtrl.togglePlayPause();
+    refreshWorkspaceState();
+    return;
+  }
+  void (delveRoomCtrl.getState().playing ? bridge.pause() : bridge.play());
+}
+
+function handleDelveMusicSkip(): void {
+  const bridge = delveClient.musicBridge;
+  if (!bridge) {
+    delveRoomCtrl.skipNext();
+    refreshWorkspaceState();
+    return;
+  }
+  void bridge.next();
+}
+
+function handleDelveAmbientToggle(id: string): void {
+  const bridge = delveClient.musicBridge;
+  const layer = delveRoomCtrl.getState().ambientLayers.find((l) => l.id === id);
+  if (bridge && layer) {
+    void bridge.setLayerPlaying(id, !layer.enabled);
+    return;
+  }
+  delveRoomCtrl.toggleAmbientLayer(id);
+  refreshWorkspaceState();
+}
+
+function handleDelveAmbientVolume(p: { layerId: string; volume: number }): void {
+  const bridge = delveClient.musicBridge;
+  if (bridge && delveRoomCtrl.getState().live) {
+    void bridge.setVolume(p.volume, p.layerId);
+    return;
+  }
+  delveRoomCtrl.setAmbientLayerVolume(p.layerId, p.volume);
+  refreshWorkspaceState();
+}
+
+function handleDelveResolve(p: { key: string; resolution: ConflictResolution }): void {
+  void delveClient.resolveConflict(p.key, p.resolution);
+}
+
+function loadSceneIntoCanvas(
+  scene: SceneDocument,
+  options: Parameters<VttCanvasEngine['loadScene']>[1] = {},
+): void {
   const engine = engineRef.value;
   if (!engine) return;
   importedScenesById.set(scene.id, scene);
   currentSceneRef.value = scene;
-  engine.loadScene(scene);
+  engine.loadScene(scene, options);
   hostSessionRef.value?.state.upsertDocument('Scene', scene);
   sceneNavCtrl.registerScene(scene);
   sceneNavCtrl.activateScene(scene.id);
@@ -812,6 +1033,8 @@ async function handleImportFoundryFile(file: File): Promise<void> {
 }
 
 async function syncCurrentWorkspaceToStorage(): Promise<void> {
+  // Keep fields owned by other subsystems (game time bound to the Delve calendar, Delve ids).
+  const stored = await localWorldStorage.getDocument(LOCAL_WORLD_ID, 'World', LOCAL_WORLD_ID);
   const worldDoc = createDocument(
     'World',
     {
@@ -820,17 +1043,29 @@ async function syncCurrentWorkspaceToStorage(): Promise<void> {
       coreVersion: SDK_PACKAGE_VERSION,
       activeSceneId: currentSceneRef.value?.id ?? null,
       activeModules: pluginManager.getWorldEnabledPluginIds(LOCAL_WORLD_ID),
+      worldTime: stored?.worldTime ?? 0,
+      delveWorldId: delveState.value.boundWorldId ?? stored?.delveWorldId ?? null,
+      delveRoomId: delveState.value.boundRoomId ?? stored?.delveRoomId ?? null,
     },
     { id: LOCAL_WORLD_ID },
   );
+  if (stored) worldDoc.createdAt = stored.createdAt;
   await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'World', worldDoc);
-  if (currentSceneRef.value) {
-    await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Scene', currentSceneRef.value);
-  }
-  for (const s of importedScenesById.values()) {
-    await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Scene', s);
+  // The Delve sync writes journals and scenes straight into storage: never overwrite a newer stored
+  // copy with the UI's older one (the next scan would push the stale text back to the wiki).
+  const scenes = new Map(importedScenesById);
+  if (currentSceneRef.value) scenes.set(currentSceneRef.value.id, currentSceneRef.value);
+  for (const sc of scenes.values()) {
+    const prev = await localWorldStorage.getDocument(LOCAL_WORLD_ID, 'Scene', sc.id);
+    if (prev && prev.updatedAt > sc.updatedAt) continue;
+    await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Scene', sc);
   }
   for (const j of journalCtrl.listEntries()) {
+    const prev = await localWorldStorage.getDocument(LOCAL_WORLD_ID, 'JournalEntry', j.id);
+    if (prev && prev.updatedAt > j.updatedAt) {
+      journalCtrl.loadEntry(prev);
+      continue;
+    }
     await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'JournalEntry', j);
   }
   for (const t of tableCtrl.listTables()) {
@@ -1614,6 +1849,7 @@ onMounted(async () => {
   loadDemoScene(activeDemo.value);
   seedPhase6World();
   syncPluginState();
+  void delveClient.init();
   window.addEventListener('keydown', onGlobalKeyDown);
 
   // Auto-open Join Lobby if opened via `#join/DLV-XXXX` invitation link
@@ -1628,6 +1864,7 @@ onMounted(async () => {
 onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalKeyDown);
   closeActiveSessions();
+  delveClient.dispose();
   engineRef.value?.destroy();
   engineRef.value = null;
 });
@@ -1778,6 +2015,18 @@ onUnmounted(() => {
           @click="ptool.onActivate()"
         >
           {{ ptool.label }}
+        </button>
+
+        <button
+          class="btn"
+          :class="{
+            active: Boolean(delveState.boundWorldId),
+            alert: delveState.conflicts.length > 0,
+          }"
+          title="Синхронизация с Delve Platform"
+          @click="delveSyncOpen = true"
+        >
+          {{ delveButtonLabel }}
         </button>
 
         <button
@@ -2043,6 +2292,7 @@ onUnmounted(() => {
         :playlists="playlistsList"
         :mixer="audioMixer"
         :delve-room="delveRoomState"
+        :delve-image-urls="delveImageUrls"
         @toggle-collapse="sidebarCollapsed = !sidebarCollapsed"
         @change-tab="(t) => (sidebarTab = t)"
         @change-roll-mode="(m) => (chatRollMode = m)"
@@ -2173,6 +2423,7 @@ onUnmounted(() => {
             journalCtrl.updateTextPage(p.entryId, p.pageId, { content: p.content });
             rebuildSearchIndex();
             refreshWorkspaceState();
+            void delveClient.notifyLocalChange('JournalEntry', p.entryId);
           }
         "
         @show-journal-to-players="
@@ -2255,30 +2506,10 @@ onUnmounted(() => {
             refreshWorkspaceState();
           }
         "
-        @toggle-delve-play="
-          () => {
-            delveRoomCtrl.togglePlayPause();
-            refreshWorkspaceState();
-          }
-        "
-        @skip-delve-track="
-          () => {
-            delveRoomCtrl.skipNext();
-            refreshWorkspaceState();
-          }
-        "
-        @toggle-delve-ambient="
-          (id) => {
-            delveRoomCtrl.toggleAmbientLayer(id);
-            refreshWorkspaceState();
-          }
-        "
-        @set-delve-ambient-vol="
-          (p) => {
-            delveRoomCtrl.setAmbientLayerVolume(p.layerId, p.volume);
-            refreshWorkspaceState();
-          }
-        "
+        @toggle-delve-play="handleDelveMusicPlayPause"
+        @skip-delve-track="handleDelveMusicSkip"
+        @toggle-delve-ambient="handleDelveAmbientToggle"
+        @set-delve-ambient-vol="handleDelveAmbientVolume"
       />
     </div>
 
@@ -2372,6 +2603,32 @@ onUnmounted(() => {
       @leave-session="closeActiveSessions"
       @select-character="onSelectCharacter"
       @copy-link="copyJoinLink"
+    />
+
+    <DelveSyncModal
+      :open="delveSyncOpen"
+      :state="delveState"
+      :journals="delveJournalChoices"
+      :campaign-default-title="`Сессия ${new Date().toLocaleDateString('ru-RU')}`"
+      :world-time="worldTimeSec"
+      @close="delveSyncOpen = false"
+      @sign-in-email="(p) => delveClient.signInWithEmail(p.email, p.password)"
+      @sign-in-google="delveClient.signInWithGoogle()"
+      @sign-in-key="(k) => delveClient.signInWithConnectionKey(k)"
+      @reset-password="(e) => delveClient.sendPasswordReset(e)"
+      @sign-out="delveClient.signOut()"
+      @refresh-lists="delveClient.refreshLists()"
+      @bind-world="(id) => delveClient.bindWorld(id)"
+      @unbind-world="delveClient.unbindWorld()"
+      @sync-now="(full) => delveClient.syncNow(full)"
+      @resolve-conflict="handleDelveResolve"
+      @import-map="handleDelveImportMap"
+      @bind-calendar="(id) => delveClient.bindCalendar(id)"
+      @publish-journal="(id) => delveClient.publishJournal(id)"
+      @bind-room="(id) => delveClient.bindRoom(id)"
+      @unbind-room="delveClient.unbindRoom()"
+      @export-session="handleDelveExportSession"
+      @advance-time="handleAdvanceWorldTime"
     />
 
     <ModulesAndImportModal
@@ -2495,6 +2752,11 @@ select:hover {
 .btn.active {
   border-color: var(--delve-accent);
   color: var(--delve-accent);
+}
+
+.btn.alert {
+  border-color: var(--delve-danger);
+  color: var(--delve-danger);
 }
 
 .vtt-workspace {

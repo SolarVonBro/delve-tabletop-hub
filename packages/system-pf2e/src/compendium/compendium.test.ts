@@ -144,7 +144,7 @@ describe('Phase 12 — Bilingual PF2e Remaster Compendium (RU + EN)', () => {
   });
 
   it('registers bilingual PF2e compendium packs via @delve/sdk PluginManager and indexes them into GlobalSearchIndex', async () => {
-    const pm = new PluginManager({ coreVersion: '0.13.0' });
+    const pm = new PluginManager({ coreVersion: '0.14.0' });
     const plugin = createPf2eSystemPlugin();
     pm.installPlugin(plugin);
     await pm.enablePlugin(plugin.manifest.id);

@@ -12,7 +12,8 @@
     { "path": "../../packages/shared" },
     { "path": "../../packages/engine" },
     { "path": "../../packages/networking" },
-    { "path": "../../packages/sdk" }
+    { "path": "../../packages/sdk" },
+    { "path": "../../packages/delve-sync" }
   ],
   "include": ["src/**/*.ts", "src/**/*.d.ts", "src/**/*.vue", "vite.config.ts"]
 }

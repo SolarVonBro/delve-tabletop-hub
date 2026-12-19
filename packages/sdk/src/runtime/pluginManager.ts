@@ -522,6 +522,10 @@ export class PluginManager {
         requirePerm('ui', 'registerRuleBuilderConfig');
         return track(this.registry.registerRuleBuilderConfig(pluginId, config));
       },
+      registerDelveActorMapper: (mapper) => {
+        requirePerm('documents', 'registerDelveActorMapper');
+        return track(this.registry.registerDelveActorMapper(pluginId, mapper));
+      },
     };
   }
 

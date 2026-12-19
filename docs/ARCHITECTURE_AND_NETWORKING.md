@@ -106,6 +106,17 @@ flowchart TB
    - При одновременной правке с обеих сторон — ненавязчивый диалог сравнения («Оставить версию VTT / Принять из вики Delve / Объединить»).
    - При потере интернета VTT продолжает работать полностью локально; очередь изменений досинхронизируется при восстановлении связи.
 
+### 3.1. Реализация (v0.14.0)
+
+- **Без Firebase SDK.** `FirestoreRestClient` (REST v1: `get` / `batchGet` / `list` / `runQuery` / `commit` с `updateTime`-предусловиями и транзакционными `REQUEST_TIME` / `increment`) и `DelveAuthClient` (Identity Toolkit + Secure Token REST). Клиент считает чтения/записи (`usage`) — они видны в окне «Delve» для контроля лимитов Spark. API-ключ Firebase берётся из `VITE_DELVE_FIREBASE_API_KEY` (`apps/client/.env.local`, в git не попадает); вход через Google работает только с доменов из Authorized domains проекта.
+- **Правила видимости Delve повторены в `DelveRepository`:** игрок получает статьи тремя запросами (`visibility in [public, members]`, `allowedUids array-contains uid`, `createdBy == uid`) и читает только `bodies/*` (текст без секретных блоков); `secrets/*` (полный HTML, `gmNotes`, атрибуты) и `pf2eNpcs` читает только мастер/владелец. Секреты, таким образом, не попадают даже в локальное хранилище игрока, а хостовый ACL (`filterDocumentForUser`) дополнительно режет `data-secret` и `gmNotes` при раздаче по P2P.
+- **Состояние синхронизации** (`DelveSyncState`) хранится в Setting-документах мира (scope `user`): связи `delveId ↔ localId` с `remoteUpdatedAt`, `remoteUpdateTime` (ревизия Firestore), `baseHash` (FNV от канонического JSON синхронизируемых полей), курсоры delta-pull, очередь грязных ключей и конфликты; базы для трёхстороннего merge — в отдельном документе.
+- **Алгоритм прохода:** `getAccess → getWorld → pull (delta по updatedAt с перекрытием 15 мин; полная ресинхронизация раз в сутки, при смене роли или aclVersion) → scan локальных изменений → push → докачка картинок`. Изменение только с одной стороны применяется молча; с обеих — по политике (`ask` по умолчанию → диалог; `merge` — поблочный diff3 HTML). Перед записью статьи движок перечитывает документ, и при сдвиге `updateTime` сначала сверяет версии, а не перезаписывает.
+- **Квоты Spark:** debounce 2 с, коалесценция проходов, фоновый pull раз в 60 с (120 с в `eco`), ревизия статьи пишется не чаще раза в 10 минут, картинки качаются пачками по 8 (4 в `eco`) и кэшируются как ассеты по хешу.
+- **Безопасность HTML:** весь HTML из Delve (статьи и тексты статблоков NPC) проходит `sanitizeDelveHtml` до записи в журнал/актор: удаляются `script`/`iframe`/`svg`/`object`/формы, обработчики `on*`, `srcdoc`, опасные URL-схемы (в т.ч. обфусцированные сущностями) и `style` с `expression`/`javascript:`.
+- **Музыкальные комнаты:** `DelveMusicRoomBridge` опрашивает `rooms/{id}/tracks` (3–8 с в зависимости от `PerformanceProfile`, реже в фоне), вычисляет позицию `start + position + (serverNow − at) × rate` по сглаженному смещению серверных часов и отдаёт снимок в `DelveMusicRoomController`; команды плеера пишутся обратно в трек комнаты.
+- **Системная независимость:** ядро не знает PF2e — маппинг акторов идёт через контракт `DelveActorMapper` (`ctx.registerDelveActorMapper` в `GameSystemPlugin`), реализация — `PF2E_DELVE_ACTOR_MAPPER` в `@delve/system-pf2e`.
+
 ---
 
 ## 4. Модульная архитектура и Plugin / Game-System SDK (`packages/sdk`)
