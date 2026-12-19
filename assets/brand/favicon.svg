@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <style>
+    .ring { stroke: #132039; }
+    @media (prefers-color-scheme: dark) {
+      .ring { stroke: #ECEAE4; }
+    }
+  </style>
+  <defs>
+    <mask id="ring-gap">
+      <rect width="64" height="64" fill="#fff"/>
+      <polygon points="32,0 49,32 32,64 15,32" fill="#000"/>
+    </mask>
+    <mask id="crystal-facets">
+      <rect width="64" height="64" fill="#fff"/>
+      <g fill="none" stroke="#000" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+        <path d="M22.5 25L32 32L41.5 25"/>
+        <path d="M22.5 39L32 32L41.5 39"/>
+        <path d="M32 3L22.5 25M32 3L41.5 25"/>
+        <path d="M32 61L22.5 39M32 61L41.5 39"/>
+      </g>
+    </mask>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F7CA34"/>
+      <stop offset="55%" stop-color="#E8AF09"/>
+      <stop offset="100%" stop-color="#CE9204"/>
+    </linearGradient>
+  </defs>
+
+  <g mask="url(#ring-gap)" fill="none" class="ring" stroke-linecap="round">
+    <circle cx="32" cy="32" r="24.5" stroke-width="4.2"/>
+    <circle cx="32" cy="32" r="17.5" stroke-width="2.4"/>
+    <path d="M7.5 32h5.5M51 32h5.5M13.5 19.5l3.8 2.2M50.5 19.5l-3.8 2.2M13.5 44.5l3.8-2.2M50.5 44.5l-3.8-2.2" stroke-width="2.4"/>
+  </g>
+
+  <polygon points="32,2 47,32 32,62 17,32" fill="url(#gold)" mask="url(#crystal-facets)"/>
+</svg>

@@ -1,0 +1,20 @@
+{
+  "name": "delve-tabletop-hub",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Delve Tabletop Hub — high-performance, zero-config P2P Virtual Tabletop and PF2e Remaster engine with native Delve Platform sync.",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "echo \"Bootstrap Phase 1 packages before running dev\"",
+    "typecheck": "echo \"Bootstrap Phase 1 packages before running typecheck\"",
+    "test": "echo \"Bootstrap Phase 1 packages before running tests\"",
+    "build": "echo \"Bootstrap Phase 1 packages before running build\""
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
