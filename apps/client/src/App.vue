@@ -5,13 +5,17 @@ import {
   PERFORMANCE_PROFILES,
   defaultI18n,
   type GridType,
+  type MeasuredTemplateDocument,
   type PerformanceProfile,
+  type SceneLevel,
 } from '@delve/shared';
 import {
   VttCanvasEngine,
   createBenchmark8kScene,
+  createMultiStoryTavernScene,
   type CalibrationResult,
   type CanvasToolMode,
+  type NoteHoverPreview,
   type RenderDiagnostics,
   type StatusIconLayout,
   type WallPresetType,
@@ -20,19 +24,25 @@ import {
 const canvasHost = ref<HTMLElement | null>(null);
 const engineRef = shallowRef<VttCanvasEngine | null>(null);
 const diagnostics = shallowRef<RenderDiagnostics | null>(null);
+const hoveredNote = shallowRef<NoteHoverPreview | null>(null);
+const levels = shallowRef<SceneLevel[]>([]);
+const activeLevelId = ref<string>('all');
 
+const activeDemo = ref<'tavern' | 'citadel8k'>('tavern');
 const profile = ref<PerformanceProfile>('balanced');
 const gridType = ref<GridType>('square');
 const toolMode = ref<CanvasToolMode>('select');
 const wallPreset = ref<WallPresetType>('normal');
-const darknessPct = ref(45);
-const fogEnabled = ref(true);
+const templateType = ref<MeasuredTemplateDocument['t']>('cone');
+const usePathfinding = ref(true);
+const darknessPct = ref(25);
+const fogEnabled = ref(false);
 const sharedFog = ref(true);
 const statusLayout = ref<StatusIconLayout>('grid');
 const isGm = ref(true);
 const theme = ref<'dark' | 'light'>('dark');
 const showDiagnostics = ref(true);
-const lastCalibrationText = ref('');
+const toastText = ref('');
 
 const GRID_LABELS: Record<GridType, string> = {
   square: 'Квадратная',
@@ -45,10 +55,14 @@ const GRID_LABELS: Record<GridType, string> = {
 
 const TOOL_LABELS: Array<{ id: CanvasToolMode; label: string }> = [
   { id: 'select', label: 'Токены' },
+  { id: 'ruler', label: 'Линейка' },
+  { id: 'template', label: 'Шаблон' },
+  { id: 'draw', label: 'Кисть' },
+  { id: 'ping', label: 'Пинг' },
   { id: 'walls', label: 'Стены' },
   { id: 'fogReveal', label: 'Туман +' },
   { id: 'fogHide', label: 'Туман −' },
-  { id: 'calibrate', label: 'Калибратор 2т' },
+  { id: 'calibrate', label: 'Калибр.' },
 ];
 
 const WALL_PRESETS: Array<{ id: WallPresetType; label: string }> = [
@@ -62,12 +76,50 @@ const WALL_PRESETS: Array<{ id: WallPresetType; label: string }> = [
   { id: 'ethereal', label: 'Эфирная' },
 ];
 
+const TEMPLATE_LABELS: Array<{ id: MeasuredTemplateDocument['t']; label: string }> = [
+  { id: 'cone', label: 'Конус PF2e' },
+  { id: 'circle', label: 'Взрыв/Круг' },
+  { id: 'ray', label: 'Луч' },
+  { id: 'rect', label: 'Квадрат' },
+];
+
 const vramMb = computed(() =>
   diagnostics.value ? (diagnostics.value.vramBytes / (1024 * 1024)).toFixed(1) : '0.0',
 );
 const vramBudgetMb = computed(() =>
   diagnostics.value ? (diagnostics.value.vramBudgetBytes / (1024 * 1024)).toFixed(0) : '64',
 );
+
+function showToast(msg: string): void {
+  toastText.value = msg;
+  setTimeout(() => {
+    if (toastText.value === msg) toastText.value = '';
+  }, 3200);
+}
+
+function loadDemoScene(kind: 'tavern' | 'citadel8k'): void {
+  activeDemo.value = kind;
+  const engine = engineRef.value;
+  if (!engine) return;
+
+  const demo = kind === 'tavern' ? createMultiStoryTavernScene() : createBenchmark8kScene(50);
+  engine.loadScene(demo.scene, {
+    resourcesByTokenId: demo.resourcesByTokenId,
+    journalsById: demo.journalsById,
+  });
+  levels.value = engine.levels.getLevels();
+  activeLevelId.value = engine.levels.getActiveLevel()?.id ?? 'all';
+  darknessPct.value = Math.round(demo.scene.darkness * 100);
+  fogEnabled.value = demo.scene.fogExploration;
+  sharedFog.value = demo.scene.sharedFog;
+  gridType.value = demo.scene.grid.type;
+  diagnostics.value = engine.getDiagnostics();
+}
+
+function onLevelChange(id: string): void {
+  activeLevelId.value = id;
+  engineRef.value?.setActiveLevel(id === 'all' ? null : id);
+}
 
 function onProfileChange(next: PerformanceProfile): void {
   profile.value = next;
@@ -89,6 +141,21 @@ function onWallPresetChange(next: WallPresetType): void {
   engineRef.value?.setWallPreset(next);
 }
 
+function onTemplateTypeChange(next: MeasuredTemplateDocument['t']): void {
+  templateType.value = next;
+  engineRef.value?.setTemplateType(next);
+}
+
+function togglePathfinding(): void {
+  usePathfinding.value = !usePathfinding.value;
+  engineRef.value?.setUsePathfinding(usePathfinding.value);
+}
+
+function autoTargetTemplates(): void {
+  const hits = engineRef.value?.autoTargetActiveTemplates() ?? [];
+  showToast(`Выбрано целями по шаблону: ${hits.length}`);
+}
+
 function onDarknessChange(val: number): void {
   darknessPct.value = val;
   engineRef.value?.setGlobalDarkness(val / 100);
@@ -97,11 +164,6 @@ function onDarknessChange(val: number): void {
 function toggleFog(): void {
   fogEnabled.value = !fogEnabled.value;
   engineRef.value?.setFogEnabled(fogEnabled.value);
-}
-
-function toggleSharedFog(): void {
-  sharedFog.value = !sharedFog.value;
-  engineRef.value?.setSharedFog(sharedFog.value);
 }
 
 function resetFog(): void {
@@ -127,14 +189,6 @@ function fitScene(): void {
   engineRef.value?.fitToScene();
 }
 
-function flyToHero(): void {
-  engineRef.value?.flyToToken('bench-token-01', 1.15);
-}
-
-function targetSelected(): void {
-  engineRef.value?.toggleTargetSelected();
-}
-
 onMounted(async () => {
   document.documentElement.setAttribute('data-theme', theme.value);
   if (!canvasHost.value) return;
@@ -149,16 +203,21 @@ onMounted(async () => {
       },
       onGridCalibrated: (res: CalibrationResult) => {
         toolMode.value = 'select';
-        lastCalibrationText.value = `${res.size}px (${res.offsetX}, ${res.offsetY})`;
+        showToast(`Сетка откалибрована: ${res.size}px`);
+      },
+      onNoteHover: (preview) => {
+        hoveredNote.value = preview;
+      },
+      onRegionNotification: (msg) => {
+        showToast(msg);
       },
     }),
   );
   engineRef.value = engine;
+  engine.setUsePathfinding(usePathfinding.value);
 
   await engine.init();
-  const demo = createBenchmark8kScene(50);
-  engine.loadScene(demo.scene, { resourcesByTokenId: demo.resourcesByTokenId });
-  diagnostics.value = engine.getDiagnostics();
+  loadDemoScene(activeDemo.value);
 });
 
 onUnmounted(() => {
@@ -173,7 +232,15 @@ onUnmounted(() => {
       <div class="brand">
         <span class="brand-dot" />
         <strong>Delve Tabletop Hub</strong>
-        <span class="badge">8K · BVH Свет/Туман</span>
+        <select
+          :value="activeDemo"
+          @change="
+            loadDemoScene(($event.target as HTMLSelectElement).value as 'tavern' | 'citadel8k')
+          "
+        >
+          <option value="tavern">Таверна (2 этажа · Levels · Regions)</option>
+          <option value="citadel8k">Цитадель 8K (50 токенов · Туман)</option>
+        </select>
       </div>
 
       <div class="controls">
@@ -189,8 +256,21 @@ onUnmounted(() => {
           </button>
         </div>
 
+        <label v-if="levels.length > 0" class="control">
+          <span>Этаж:</span>
+          <select
+            :value="activeLevelId"
+            @change="onLevelChange(($event.target as HTMLSelectElement).value)"
+          >
+            <option value="all">Все этажи</option>
+            <option v-for="lvl in levels" :key="lvl.id" :value="lvl.id">
+              {{ lvl.name }}
+            </option>
+          </select>
+        </label>
+
         <label v-if="toolMode === 'walls'" class="control">
-          <span>Тип:</span>
+          <span>Стена:</span>
           <select
             :value="wallPreset"
             @change="
@@ -202,6 +282,26 @@ onUnmounted(() => {
             </option>
           </select>
         </label>
+
+        <template v-if="toolMode === 'template'">
+          <select
+            :value="templateType"
+            @change="
+              onTemplateTypeChange(
+                ($event.target as HTMLSelectElement).value as MeasuredTemplateDocument['t'],
+              )
+            "
+          >
+            <option v-for="tpl in TEMPLATE_LABELS" :key="tpl.id" :value="tpl.id">
+              {{ tpl.label }}
+            </option>
+          </select>
+          <button class="btn" @click="autoTargetTemplates">Цели по шаблону</button>
+        </template>
+
+        <button class="btn" :class="{ active: usePathfinding }" @click="togglePathfinding">
+          A* Путь
+        </button>
 
         <label class="control">
           <span>Профиль:</span>
@@ -242,11 +342,8 @@ onUnmounted(() => {
         </label>
 
         <button class="btn" :class="{ active: fogEnabled }" @click="toggleFog">Туман</button>
-        <button class="btn" :class="{ active: sharedFog }" @click="toggleSharedFog">Общий</button>
-        <button class="btn" @click="resetFog">Сброс тумана</button>
+        <button class="btn" @click="resetFog">Сброс</button>
         <button class="btn" @click="fitScene">Вся карта</button>
-        <button class="btn" @click="flyToHero">К герою</button>
-        <button class="btn" @click="targetSelected">Цель (T)</button>
         <button class="btn" @click="toggleStatusLayout">
           Статусы: {{ statusLayout === 'grid' ? 'Сетка' : 'Радиус' }}
         </button>
@@ -265,6 +362,13 @@ onUnmounted(() => {
     </header>
 
     <div ref="canvasHost" class="canvas-stage" />
+
+    <div v-if="toastText" class="toast-banner">{{ toastText }}</div>
+
+    <div v-if="hoveredNote" class="note-preview">
+      <strong>{{ hoveredNote.title }}</strong>
+      <p v-if="hoveredNote.excerpt">{{ hoveredNote.excerpt }}</p>
+    </div>
 
     <aside v-if="showDiagnostics && diagnostics" class="diag-panel">
       <div class="diag-header">
@@ -292,18 +396,15 @@ onUnmounted(() => {
         <strong>{{ diagnostics.wallCount }} / {{ diagnostics.lightCount }}</strong>
         <span>Туман открыто</span>
         <strong>{{ diagnostics.fogExploredPct }}%</strong>
-        <span>Draw calls (оценка)</span>
-        <strong>{{ diagnostics.drawCalls }}</strong>
         <span>Токены / выбр / цели</span>
         <strong>
           {{ diagnostics.tokenCount }} / {{ diagnostics.selectedTokenCount }} /
           {{ diagnostics.targetedTokenCount }}
         </strong>
       </div>
-      <p v-if="lastCalibrationText" class="diag-hint">Калибровка: {{ lastCalibrationText }}</p>
       <p class="diag-hint">
-        Клик по двери — открыть · ПКМ по двери (ГМ) — замок · ПКМ/Space — панорама · Shift — сквозь
-        стены/без сетки · Esc — отмена
+        Перетаскивание токена включает линейку PF2e (5-10-5) · ПКМ/Space — точка маршрута · Пинг +
+        Shift (ГМ) — перетянуть камеру
       </p>
     </aside>
   </div>
@@ -325,8 +426,8 @@ onUnmounted(() => {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.6rem;
-  padding: 0.45rem 0.85rem;
+  gap: 0.5rem;
+  padding: 0.42rem 0.8rem;
   background: var(--delve-surface);
   border-bottom: 1px solid var(--delve-border);
   z-index: 10;
@@ -337,7 +438,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 0.5rem;
   color: var(--delve-text);
-  font-size: 0.88rem;
+  font-size: 0.86rem;
 }
 
 .brand-dot {
@@ -347,24 +448,17 @@ onUnmounted(() => {
   background: var(--delve-accent);
 }
 
-.badge {
-  padding: 0.12rem 0.45rem;
-  border-radius: 999px;
-  border: 1px solid var(--delve-border);
-  color: var(--delve-accent);
-  font-size: 0.72rem;
-}
-
 .controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.32rem;
 }
 
 .tool-group {
   display: inline-flex;
-  gap: 0.25rem;
+  flex-wrap: wrap;
+  gap: 0.22rem;
   padding-right: 0.25rem;
   border-right: 1px solid var(--delve-border);
 }
@@ -372,13 +466,13 @@ onUnmounted(() => {
 .control {
   display: flex;
   align-items: center;
-  gap: 0.3rem;
-  font-size: 0.76rem;
+  gap: 0.28rem;
+  font-size: 0.75rem;
   color: var(--delve-text-muted);
 }
 
 .slider {
-  width: 68px;
+  width: 64px;
   accent-color: var(--delve-accent);
 }
 
@@ -388,8 +482,8 @@ select,
   color: var(--delve-text);
   border: 1px solid var(--delve-border);
   border-radius: 6px;
-  padding: 0.26rem 0.5rem;
-  font-size: 0.76rem;
+  padding: 0.24rem 0.46rem;
+  font-size: 0.75rem;
   cursor: pointer;
 }
 
@@ -408,6 +502,40 @@ select:hover {
   position: relative;
   min-height: 0;
   overflow: hidden;
+}
+
+.toast-banner {
+  position: absolute;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0.45rem 0.9rem;
+  border-radius: 8px;
+  background: var(--delve-surface-elevated);
+  border: 1px solid var(--delve-accent);
+  color: var(--delve-text);
+  font-size: 0.82rem;
+  z-index: 30;
+}
+
+.note-preview {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  max-width: 320px;
+  padding: 0.65rem 0.85rem;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--delve-surface) 94%, transparent);
+  border: 1px solid var(--delve-accent);
+  color: var(--delve-text);
+  font-size: 0.78rem;
+  z-index: 25;
+}
+
+.note-preview p {
+  margin: 0.35rem 0 0;
+  color: var(--delve-text-muted);
+  line-height: 1.4;
 }
 
 .diag-panel {

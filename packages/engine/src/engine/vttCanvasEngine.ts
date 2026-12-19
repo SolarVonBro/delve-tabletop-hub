@@ -1,12 +1,29 @@
 import { Application, Graphics, type Texture } from 'pixi.js';
-import type {
-  AmbientLightDocument,
-  GridType,
-  PerformanceProfile,
-  SceneDocument,
-  StorageAdapter,
-  WallDocument,
+import {
+  createDocument,
+  type AmbientLightDocument,
+  type DrawingDocument,
+  type GridType,
+  type JournalEntryDocument,
+  type MeasuredTemplateDocument,
+  type NoteDocument,
+  type PerformanceProfile,
+  type RegionDocument,
+  type SceneDocument,
+  type SceneLevel,
+  type StorageAdapter,
+  type TileDocument,
+  type WallDocument,
 } from '@delve/shared';
+import {
+  buildNotePreview,
+  DrawingLayerRenderer,
+  NoteLayerRenderer,
+  PingLayerRenderer,
+  PingSystem,
+  type NoteHoverPreview,
+  type PingStyle,
+} from '../annotations/index.js';
 import { CameraController } from '../camera/index.js';
 import { FogLayerRenderer, FogOfWarManager } from '../fog/index.js';
 import {
@@ -16,6 +33,7 @@ import {
   type GridConfig,
 } from '../grid/index.js';
 import { LayerStack } from '../layers/index.js';
+import { LevelManager, TileOverlayRenderer } from '../levels/index.js';
 import {
   collectActiveLightSources,
   computeDayNightState,
@@ -27,7 +45,14 @@ import {
 } from '../lighting/index.js';
 import { clamp, normalizeRect, parseHexColor, type Point } from '../math/index.js';
 import { PreferenceManager } from '../preferences/index.js';
+import { RegionEngine, RegionLayerRenderer, type RegionActionResult } from '../regions/index.js';
+import { RulerLayerRenderer, SmartRuler } from '../ruler/index.js';
 import { OnDemandRenderScheduler, type RenderDiagnostics } from '../scheduler/index.js';
+import {
+  getTokensAffectedByTemplate,
+  snapTemplatePlacement,
+  TemplateLayerRenderer,
+} from '../templates/index.js';
 import {
   buildTilePyramidSpec,
   createProceduralBattlemapTileLoader,
@@ -53,11 +78,21 @@ import {
   DoorController,
   dragSharedVertex,
   snapWallPoint,
+  WallBvh,
   WallLayerRenderer,
   type WallPresetType,
 } from '../walls/index.js';
 
-export type CanvasToolMode = 'select' | 'walls' | 'calibrate' | 'fogReveal' | 'fogHide';
+export type CanvasToolMode =
+  | 'select'
+  | 'ruler'
+  | 'template'
+  | 'draw'
+  | 'ping'
+  | 'walls'
+  | 'calibrate'
+  | 'fogReveal'
+  | 'fogHide';
 
 export interface VttCanvasEngineOptions {
   container: HTMLElement;
@@ -68,6 +103,8 @@ export interface VttCanvasEngineOptions {
   storage?: StorageAdapter;
   onDiagnostics?: (stats: RenderDiagnostics) => void;
   onGridCalibrated?: (result: CalibrationResult) => void;
+  onNoteHover?: (preview: NoteHoverPreview | null) => void;
+  onRegionNotification?: (message: string, gmOnly: boolean) => void;
 }
 
 /**
@@ -77,7 +114,8 @@ export interface VttCanvasEngineOptions {
  * - Zero idle GPU/CPU render loop (Pixi ticker disabled; all rendering via OnDemandRenderScheduler).
  * - Automatic 512x512 LOD tile pyramid streaming + LRU VRAM eviction for maps > 2048px.
  * - Off-main-thread Web Worker BVH + Sweep-Line Visibility Polygons + static light cache.
- * - Strict 15-layer RenderGroup z-order & full PerformanceProfile enforcement ('ultra' | 'balanced' | 'eco').
+ * - Built-in Multi-Level Maps (Levels + Roof Occlusion), Scene Regions, PF2e Templates & Drag Ruler + A*,
+ *   Drawings, Journal Map Pins, and Pings / GM Camera Pull.
  */
 export class VttCanvasEngine {
   public readonly preferences: PreferenceManager;
@@ -85,6 +123,10 @@ export class VttCanvasEngine {
   public readonly layers: LayerStack;
   public readonly tokens: TokenManager;
   public readonly doors: DoorController;
+  public readonly levels: LevelManager;
+  public readonly regions: RegionEngine;
+  public readonly ruler: SmartRuler;
+  public readonly pings: PingSystem;
   public readonly visibility: VisibilityWorkerClient;
   public readonly scheduler: OnDemandRenderScheduler;
 
@@ -92,12 +134,21 @@ export class VttCanvasEngine {
   private readonly storage?: StorageAdapter;
   private readonly gridRenderer: GridRenderer;
   private readonly tileRenderer: TilePyramidRenderer;
+  private readonly tileOverlayRenderer: TileOverlayRenderer;
   private readonly tokenRenderer: TokenLayerRenderer;
   private readonly wallRenderer: WallLayerRenderer;
+  private readonly regionRenderer: RegionLayerRenderer;
+  private readonly templateRenderer: TemplateLayerRenderer;
+  private readonly rulerRenderer: RulerLayerRenderer;
+  private readonly drawingRenderer: DrawingLayerRenderer;
+  private readonly noteRenderer: NoteLayerRenderer;
+  private readonly pingRenderer: PingLayerRenderer;
   private readonly lightingRenderer: LightingLayerRenderer;
   private readonly fogRenderer: FogLayerRenderer;
   private readonly calibrationOverlay: Graphics;
   private readonly onGridCalibrated?: (result: CalibrationResult) => void;
+  private readonly onNoteHover?: (preview: NoteHoverPreview | null) => void;
+  private readonly onRegionNotification?: (message: string, gmOnly: boolean) => void;
 
   private app: Application | null = null;
   private rendererType: 'webgpu' | 'webgl' | 'headless' = 'headless';
@@ -106,6 +157,12 @@ export class VttCanvasEngine {
   private currentScene: SceneDocument | null = null;
   private currentGrid: GridConfig;
   private walls: WallDocument[] = [];
+  private localWallBvh = new WallBvh();
+  private tiles: TileDocument[] = [];
+  private templates: MeasuredTemplateDocument[] = [];
+  private drawings: DrawingDocument[] = [];
+  private notes: NoteDocument[] = [];
+  private journalsById = new Map<string, JournalEntryDocument>();
   private ambientLights: AmbientLightDocument[] = [];
   private activeLightSources: ResolvedLightSource[] = [];
   private lightPolygonsById = new Map<string, ComputedLightPolygon>();
@@ -136,6 +193,14 @@ export class VttCanvasEngine {
   private fogBrushCursor: Point | null = null;
   private isPaintingFog = false;
 
+  private templateType: MeasuredTemplateDocument['t'] = 'cone';
+  private templateDraftId: string | null = null;
+  private drawDraftPoints: Point[] = [];
+  private isDrawingFreehand = false;
+  private hoveredNoteId: string | null = null;
+  private usePathfinding = false;
+  private tokenSpeed = 25;
+
   private spacePressed = false;
   private isPanning = false;
   private lastPanScreen: Point = { x: 0, y: 0 };
@@ -151,6 +216,8 @@ export class VttCanvasEngine {
     this.viewerColor = options.viewerColor ?? '#c9b07a';
     this.isGm = options.isGm ?? true;
     this.onGridCalibrated = options.onGridCalibrated;
+    this.onNoteHover = options.onNoteHover;
+    this.onRegionNotification = options.onRegionNotification;
 
     this.preferences = new PreferenceManager(options.initialProfile ?? 'balanced');
     this.currentGrid = {
@@ -178,16 +245,31 @@ export class VttCanvasEngine {
     this.layers = new LayerStack();
     this.gridRenderer = new GridRenderer();
     this.tileRenderer = new TilePyramidRenderer();
+    this.tileOverlayRenderer = new TileOverlayRenderer();
     this.tokenRenderer = new TokenLayerRenderer();
     this.wallRenderer = new WallLayerRenderer();
+    this.regionRenderer = new RegionLayerRenderer();
+    this.templateRenderer = new TemplateLayerRenderer();
+    this.rulerRenderer = new RulerLayerRenderer();
+    this.drawingRenderer = new DrawingLayerRenderer();
+    this.noteRenderer = new NoteLayerRenderer();
+    this.pingRenderer = new PingLayerRenderer();
     this.lightingRenderer = new LightingLayerRenderer();
     this.fogRenderer = new FogLayerRenderer();
     this.calibrationOverlay = new Graphics();
     this.calibrationOverlay.label = 'delve-grid-calibrator';
 
+    // Strict canonical 15-layer z-order placement
     this.layers.getLayer('background').addChild(this.tileRenderer.view);
+    this.layers.getLayer('tilesUnderfoot').addChild(this.tileOverlayRenderer.underfootView);
+    this.layers
+      .getLayer('drawingsUnder')
+      .addChild(this.drawingRenderer.underView, this.regionRenderer.view);
     this.layers.getLayer('grid').addChild(this.gridRenderer.view);
+    this.layers.getLayer('templates').addChild(this.templateRenderer.view);
     this.layers.getLayer('tokens').addChild(this.tokenRenderer.tokensLayer);
+    this.layers.getLayer('tilesOverhead').addChild(this.tileOverlayRenderer.overheadView);
+    this.layers.getLayer('drawingsOver').addChild(this.drawingRenderer.overView);
     this.layers.getLayer('walls').addChild(this.wallRenderer.wallsView);
     this.layers.getLayer('lighting').addChild(this.lightingRenderer.view);
     this.layers.getLayer('fog').addChild(this.fogRenderer.view);
@@ -195,6 +277,10 @@ export class VttCanvasEngine {
       .getLayer('interface')
       .addChild(
         this.wallRenderer.doorControlsView,
+        this.noteRenderer.view,
+        this.rulerRenderer.view,
+        this.pingRenderer.view,
+        this.drawingRenderer.draftOverlay,
         this.tokenRenderer.interfaceOverlay,
         this.fogRenderer.brushOverlay,
         this.calibrationOverlay,
@@ -202,7 +288,26 @@ export class VttCanvasEngine {
     this.layers.applyViewerRole(this.isGm);
 
     this.doors = new DoorController();
+    this.levels = new LevelManager();
+    this.regions = new RegionEngine();
+    this.ruler = new SmartRuler(this.viewerId, this.viewerColor);
+    this.pings = new PingSystem();
     this.visibility = new VisibilityWorkerClient();
+
+    this.pings.on('ping:cameraPull', ({ x, y, scale }) => {
+      this.camera.flyTo({
+        x,
+        y,
+        scale: scale ?? Math.max(0.85, this.camera.getState().scale),
+        durationMs: 420,
+      });
+      this.syncAnimationLeases();
+      this.scheduler.markDirty();
+    });
+
+    this.regions.on('region:notify', (ev) => {
+      this.onRegionNotification?.(ev.message, ev.gmOnly);
+    });
 
     this.tokens = new TokenManager({
       grid: this.currentGrid,
@@ -219,7 +324,8 @@ export class VttCanvasEngine {
         reason === 'upsert' ||
         reason === 'remove' ||
         reason === 'hidden' ||
-        reason === 'rotate'
+        reason === 'rotate' ||
+        reason === 'elevation'
       ) {
         this.scheduleVisibilityRecompute();
       }
@@ -296,8 +402,8 @@ export class VttCanvasEngine {
   }
 
   /**
-   * Loads a VTT Scene document, initializes its 512x512 LOD tile pyramid streamer,
-   * syncs walls into the BVH Web Worker, sets up lighting & Fog of War, and renders on demand.
+   * Loads a VTT Scene document with tile pyramids, levels, regions, walls, lights,
+   * templates, drawings, map notes, tokens, and Fog of War.
    */
   loadScene(
     scene: SceneDocument,
@@ -305,15 +411,24 @@ export class VttCanvasEngine {
       tileLoader?: TileLoader<Texture>;
       tileManifest?: TilePyramidManifest;
       resourcesByTokenId?: ReadonlyMap<string, TokenResourceValue[]>;
+      journalsById?: ReadonlyMap<string, JournalEntryDocument>;
     } = {},
   ): void {
     this.currentScene = structuredClone(scene);
     this.currentGrid = { ...scene.grid };
     this.walls = structuredClone(scene.walls);
+    this.localWallBvh.rebuild(this.walls);
+    this.tiles = structuredClone(scene.tiles);
+    this.templates = structuredClone(scene.templates);
+    this.drawings = structuredClone(scene.drawings);
+    this.notes = structuredClone(scene.notes);
+    this.journalsById = new Map(options.journalsById ?? []);
     this.ambientLights = structuredClone(scene.lights);
     this.globalDarkness = scene.darkness;
     this.globalLightEnabled = scene.globalLight.enabled;
     this.fogEnabled = scene.fogExploration;
+    this.ruler.clear();
+    this.pings.clear();
 
     if (this.app) {
       this.app.renderer.background.color = parseHexColor(scene.background.color, 0x1c1c1e);
@@ -321,6 +436,18 @@ export class VttCanvasEngine {
 
     this.camera.setSceneDimensions(scene.width, scene.height, scene.padding);
     this.doors.syncWalls(this.walls);
+    this.levels.setLevels(scene.levels);
+    if (scene.levels.length > 0) {
+      const groundLevel = scene.levels.find((l) => l.bottom === 0) ?? scene.levels[0]!;
+      this.levels.setActiveLevel(groundLevel.id);
+    } else {
+      this.levels.setActiveLevel(null);
+    }
+
+    this.regions.setRegions(scene.regions);
+    this.regions.seedTokens(scene.tokens, scene.grid.size);
+    this.regions.triggerSceneActivate();
+
     this.fogManager = new FogOfWarManager({
       sceneId: scene.id,
       sceneWidth: scene.width,
@@ -380,7 +507,7 @@ export class VttCanvasEngine {
   }
 
   // -------------------------------------------------------------------------
-  // Public Engine Controls (Phase 2 + Phase 3)
+  // Public Engine Controls (Phases 2–4)
   // -------------------------------------------------------------------------
   setProfile(profile: PerformanceProfile): void {
     this.preferences.setProfile(profile);
@@ -420,9 +547,15 @@ export class VttCanvasEngine {
     this.toolMode = mode;
     this.wallDraftPoints = [];
     this.wallDraftCursor = null;
+    this.drawDraftPoints = [];
+    this.isDrawingFreehand = false;
+    this.templateDraftId = null;
     this.calibrationStart = null;
     this.calibrationEnd = null;
     this.calibrationOverlay.clear();
+    if (mode !== 'ruler') {
+      this.ruler.clear();
+    }
     if (mode !== 'fogReveal' && mode !== 'fogHide') {
       this.fogBrushCursor = null;
     }
@@ -437,6 +570,68 @@ export class VttCanvasEngine {
     this.wallPreset = preset;
   }
 
+  setActiveLevel(levelId: string | null): SceneLevel | null {
+    const lvl = this.levels.setActiveLevel(levelId);
+    this.scheduleVisibilityRecompute();
+    this.scheduler.markDirty();
+    return lvl;
+  }
+
+  setTemplateType(type: MeasuredTemplateDocument['t']): void {
+    this.templateType = type;
+  }
+
+  setUsePathfinding(enabled: boolean): void {
+    this.usePathfinding = enabled;
+    this.scheduler.markDirty();
+  }
+
+  setTokenSpeed(speed: number): void {
+    this.tokenSpeed = Math.max(5, speed);
+    this.scheduler.markDirty();
+  }
+
+  /**
+   * 1-click Auto-Targeting for all active MeasuredTemplates on the scene!
+   */
+  autoTargetActiveTemplates(): string[] {
+    const hitIds = new Set<string>();
+    const allTokens = this.tokens.getVisibleTokensSorted().map((t) => t.document);
+    for (const tpl of this.templates) {
+      const affected = getTokensAffectedByTemplate(tpl, allTokens, this.currentGrid, {
+        bvh: this.localWallBvh,
+        isGm: this.isGm,
+      });
+      for (const tok of affected) {
+        hitIds.add(tok.id);
+      }
+    }
+    this.tokens.clearTargets(this.viewerId);
+    for (const id of hitIds) {
+      this.tokens.toggleTarget(id, this.viewerId, this.viewerColor, true);
+    }
+    this.scheduler.markDirty();
+    return Array.from(hitIds);
+  }
+
+  clearTemplates(): void {
+    this.templates = [];
+    this.scheduler.markDirty();
+  }
+
+  triggerPing(x: number, y: number, style: PingStyle = 'pulse'): void {
+    this.pings.triggerPing({
+      x,
+      y,
+      style,
+      userId: this.viewerId,
+      color: style === 'alert' ? '#d96b6b' : this.viewerColor,
+      isGm: this.isGm,
+    });
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+  }
+
   getWalls(): WallDocument[] {
     return structuredClone(this.walls);
   }
@@ -445,10 +640,15 @@ export class VttCanvasEngine {
     return structuredClone(this.ambientLights);
   }
 
+  getRegions(): RegionDocument[] {
+    return this.regions.getRegions();
+  }
+
   async addWalls(newWalls: readonly WallDocument[]): Promise<void> {
     if (newWalls.length === 0) return;
     const cloned = newWalls.map((w) => structuredClone(w));
     this.walls.push(...cloned);
+    this.localWallBvh.rebuild(this.walls);
     this.doors.syncWalls(this.walls);
     await this.visibility.patchWalls(cloned, []);
     this.scheduleVisibilityRecompute();
@@ -465,6 +665,7 @@ export class VttCanvasEngine {
     if (!res.changed || !res.wall) return false;
 
     this.walls[idx] = res.wall;
+    this.localWallBvh.rebuild(this.walls);
     await this.visibility.patchWalls([res.wall], []);
     this.scheduleVisibilityRecompute();
     this.syncAnimationLeases();
@@ -577,9 +778,16 @@ export class VttCanvasEngine {
     this.visibility.destroy();
     this.tileStreamer?.destroy();
     this.tileRenderer.destroy();
+    this.tileOverlayRenderer.destroy();
     this.gridRenderer.destroy();
     this.tokenRenderer.destroy();
     this.wallRenderer.destroy();
+    this.regionRenderer.destroy();
+    this.templateRenderer.destroy();
+    this.rulerRenderer.destroy();
+    this.drawingRenderer.destroy();
+    this.noteRenderer.destroy();
+    this.pingRenderer.destroy();
     this.lightingRenderer.destroy();
     this.fogRenderer.destroy();
     this.calibrationOverlay.destroy();
@@ -607,6 +815,7 @@ export class VttCanvasEngine {
     try {
       while (this.visibilityDirty && !this.destroyed) {
         this.visibilityDirty = false;
+        const activeLevel = this.levels.getActiveLevel();
         const visibleTokens = this.tokens.getVisibleTokensSorted().map((t) => ({
           ...t.document,
           x: t.renderX,
@@ -614,8 +823,12 @@ export class VttCanvasEngine {
           rotation: t.renderRotation,
         }));
 
+        const lightsForFloor = activeLevel
+          ? this.levels.filterLightsForElevation(this.ambientLights, activeLevel.bottom)
+          : this.ambientLights;
+
         const activeSources = collectActiveLightSources(
-          this.ambientLights,
+          lightsForFloor,
           visibleTokens,
           this.currentGrid,
           this.globalDarkness,
@@ -640,7 +853,6 @@ export class VttCanvasEngine {
         this.lightPolygonsById = nextPolys;
         this.activeDarknessPolygons = nextDarknessPolys;
 
-        // Compute live vision polygons for sight-enabled tokens
         const visionRequests: Array<{ tokenId: string; request: VisibilityPolygonRequest }> = [];
         const fallbackVisionRadius = Math.max(
           this.currentGrid.size * 12,
@@ -674,7 +886,6 @@ export class VttCanvasEngine {
 
         this.liveVisionPolygons = visionBatch.results.map((r) => r.result.points);
 
-        // Reveal persistent Fog of War from live vision polygons
         if (this.fogManager && this.fogEnabled) {
           for (const poly of this.liveVisionPolygons) {
             this.fogManager.revealPolygon(this.viewerId, poly);
@@ -734,13 +945,18 @@ export class VttCanvasEngine {
       this.scheduler.releaseLease('door-animations');
     }
 
+    if (this.pings.hasActivePings) {
+      this.scheduler.acquireLease('pings');
+    } else {
+      this.scheduler.releaseLease('pings');
+    }
+
     if (this.tokens.hasPlayingVideoTokens()) {
       this.scheduler.acquireLease('video-tokens');
     } else {
       this.scheduler.releaseLease('video-tokens');
     }
 
-    // Eco profile guarantees ZERO animated light render loop!
     if (hasAnyAnimatedLight(this.activeLightSources, this.preferences.getProfile())) {
       this.scheduler.acquireLease('animated-lights');
     } else {
@@ -752,9 +968,7 @@ export class VttCanvasEngine {
     this.elapsedAnimTimeMs += deltaMs;
 
     const camMoving = this.camera.update(deltaMs);
-    if (!camMoving) {
-      this.scheduler.releaseLease('camera-fly');
-    }
+    if (!camMoving) this.scheduler.releaseLease('camera-fly');
 
     const tokensMoving = this.tokens.updateTweens(deltaMs);
     if (tokensMoving) {
@@ -764,11 +978,12 @@ export class VttCanvasEngine {
     }
 
     const doorsMoving = this.doors.update(deltaMs);
-    if (!doorsMoving) {
-      this.scheduler.releaseLease('door-animations');
-    }
+    if (!doorsMoving) this.scheduler.releaseLease('door-animations');
 
-    return camMoving || tokensMoving || doorsMoving;
+    const pingsActive = this.pings.update(deltaMs);
+    if (!pingsActive) this.scheduler.releaseLease('pings');
+
+    return camMoving || tokensMoving || doorsMoving || pingsActive;
   }
 
   private renderFrame(): void {
@@ -784,6 +999,8 @@ export class VttCanvasEngine {
     const cfg = this.preferences.getConfig();
     const resolution = this.app.renderer.resolution;
     const zoomUiScale = this.camera.getZoomIndependentScale();
+    const activeLevel = this.levels.getActiveLevel();
+    const activeElevation = activeLevel ? activeLevel.bottom : null;
 
     if (this.tileStreamer) {
       const renderableTiles = this.tileStreamer.updateViewport(
@@ -805,8 +1022,56 @@ export class VttCanvasEngine {
       );
     }
 
+    const allVisibleTokens = this.tokens.getVisibleTokensSorted();
+    // Multi-level visibility filtering when a floor band is active
+    const filteredTokens = activeLevel
+      ? allVisibleTokens.filter((t) =>
+          this.levels.isElevationVisible(t.document.elevation, activeLevel.bottom, {
+            targetPoint: {
+              x: t.renderX + t.footprint.widthPx * 0.5,
+              y: t.renderY + t.footprint.heightPx * 0.5,
+            },
+            overheadTiles: this.tiles,
+          }),
+        )
+      : allVisibleTokens;
+
+    // Evaluate underfoot & overhead roof tile occlusion using controlled/visible observer tokens
+    const observerPoints = allVisibleTokens
+      .filter((t) => t.document.sight.enabled || t.selected)
+      .map((t) => ({
+        point: {
+          x: t.renderX + t.footprint.widthPx * 0.5,
+          y: t.renderY + t.footprint.heightPx * 0.5,
+        },
+        elevation: t.document.elevation,
+        visionRadiusPx:
+          (t.document.sight.range / Math.max(0.1, this.currentGrid.distance)) *
+          this.currentGrid.size,
+      }));
+
+    const evaluatedTiles = this.levels.evaluateTiles(this.tiles, {
+      observerPoints,
+      activeLevel,
+      isGm: this.isGm,
+    });
+    this.tileOverlayRenderer.sync(evaluatedTiles);
+
+    this.regionRenderer.render(this.regions.getRegions(), {
+      isGm: this.isGm,
+      showLayerRegions: this.toolMode === 'walls' || this.toolMode === 'ruler',
+      activeElevation,
+      zoomIndependentScale: zoomUiScale,
+    });
+
+    this.templateRenderer.render(this.templates, this.currentGrid, {
+      isGm: this.isGm,
+      zoomIndependentScale: zoomUiScale,
+      bvh: this.localWallBvh,
+    });
+
     this.tokenRenderer.sync({
-      tokens: this.tokens.getVisibleTokensSorted(),
+      tokens: filteredTokens,
       visibleBounds,
       zoomIndependentScale: zoomUiScale,
       isGm: this.isGm,
@@ -814,7 +1079,18 @@ export class VttCanvasEngine {
       marqueeRect: this.tokens.currentMarquee,
     });
 
-    this.wallRenderer.render(this.walls, this.doors, {
+    this.drawingRenderer.render(this.drawings, {
+      isGm: this.isGm,
+      activeElevation,
+      draftPoints: this.drawDraftPoints,
+      draftColor: this.viewerColor,
+    });
+
+    const visibleWalls = activeLevel
+      ? this.levels.filterWallsForElevation(this.walls, activeLevel.bottom)
+      : this.walls;
+
+    this.wallRenderer.render(visibleWalls, this.doors, {
       isGm: this.isGm,
       showWallEditor: this.toolMode === 'walls' || this.isGm,
       zoomIndependentScale: zoomUiScale,
@@ -827,6 +1103,26 @@ export class VttCanvasEngine {
             }
           : null,
     });
+
+    this.noteRenderer.render(this.notes, {
+      isGm: this.isGm,
+      hoveredNoteId: this.hoveredNoteId,
+      zoomIndependentScale: zoomUiScale,
+    });
+
+    const measuredRuler = this.ruler.isActive
+      ? this.ruler.measure({
+          grid: this.currentGrid,
+          speed: this.tokenSpeed,
+          bvh: this.localWallBvh,
+          usePathfinding: this.usePathfinding,
+          getTerrainCostMultiplier: (pt, elev) =>
+            this.regions.getMovementCostMultiplierAt(pt, elev),
+        })
+      : null;
+    this.rulerRenderer.render(measuredRuler, this.ruler.getRemoteRulers(), zoomUiScale);
+
+    this.pingRenderer.render(this.pings.getActivePings(), zoomUiScale);
 
     if (this.currentScene) {
       this.lightingRenderer.render({
@@ -946,16 +1242,21 @@ export class VttCanvasEngine {
       const screen = getScreenPoint(ev);
       const world = this.camera.screenToWorld(screen.x, screen.y);
       const zoomUiScale = this.camera.getZoomIndependentScale();
+      const activeElevation = this.levels.getActiveLevel()?.bottom ?? 0;
       canvas.setPointerCapture?.(ev.pointerId);
 
-      // Right-click on door by GM toggles lock; otherwise right-click pans
+      // Right-click during active ruler or token drag drops a waypoint!
       if (ev.button === 2) {
+        if (this.ruler.isActive) {
+          this.ruler.addWaypoint(world, activeElevation);
+          this.scheduler.markDirty();
+          return;
+        }
         const hitDoor = this.wallRenderer.hitTestDoor(this.walls, world, this.isGm, zoomUiScale);
         if (hitDoor && this.isGm) {
           void this.toggleDoor(hitDoor.id, true);
           return;
         }
-        // Right-click finishes an active wall chain cleanly
         if (this.toolMode === 'walls' && this.wallDraftPoints.length > 0) {
           this.wallDraftPoints = [];
           this.wallDraftCursor = null;
@@ -975,7 +1276,55 @@ export class VttCanvasEngine {
 
       if (ev.button !== 0) return;
 
-      // Door click works in select mode for both GM and players!
+      // Ping Tool (Shift = GM Camera Pull, Alt = Alert Ping)
+      if (this.toolMode === 'ping') {
+        const style: PingStyle = ev.shiftKey && this.isGm ? 'pull' : ev.altKey ? 'alert' : 'pulse';
+        this.triggerPing(world.x, world.y, style);
+        return;
+      }
+
+      // Standalone Smart Ruler tool
+      if (this.toolMode === 'ruler') {
+        if (!this.ruler.isActive) {
+          this.ruler.start(world, activeElevation);
+        } else {
+          this.ruler.addWaypoint(world, activeElevation);
+        }
+        this.scheduler.markDirty();
+        return;
+      }
+
+      // Measured Template click-drag placement with PF2e snapping
+      if (this.toolMode === 'template') {
+        const snapped = snapTemplatePlacement(world, this.templateType, 0, this.currentGrid, true);
+        const tpl = createDocument('MeasuredTemplate', {
+          author: this.viewerId,
+          t: this.templateType,
+          x: snapped.x,
+          y: snapped.y,
+          elevation: activeElevation,
+          distance: 15,
+          direction: snapped.direction,
+          angle: 90,
+          width: this.currentGrid.distance,
+          borderColor: '#e89149',
+          fillColor: '#ff8a3d',
+        });
+        this.templates.push(tpl);
+        this.templateDraftId = tpl.id;
+        this.scheduler.markDirty();
+        return;
+      }
+
+      // Freehand Drawing tool
+      if (this.toolMode === 'draw') {
+        this.isDrawingFreehand = true;
+        this.drawDraftPoints = [world];
+        this.scheduler.markDirty();
+        return;
+      }
+
+      // Door click in select mode
       if (this.toolMode === 'select') {
         const hitDoor = this.wallRenderer.hitTestDoor(this.walls, world, this.isGm, zoomUiScale);
         if (hitDoor) {
@@ -999,7 +1348,7 @@ export class VttCanvasEngine {
         return;
       }
 
-      // Smart Wall Chain Drawing + Shared-Vertex Dragging
+      // Smart Wall Chain Drawing
       if (this.toolMode === 'walls') {
         if (ev.altKey) {
           const hitVertex = this.wallRenderer.hitTestVertex(this.walls, world, zoomUiScale);
@@ -1017,7 +1366,12 @@ export class VttCanvasEngine {
         if (this.wallDraftPoints.length >= 2) {
           const prev = this.wallDraftPoints[this.wallDraftPoints.length - 2]!;
           const curr = this.wallDraftPoints[this.wallDraftPoints.length - 1]!;
-          const segs = createWallChain([prev, curr], this.wallPreset);
+          const activeLvl = this.levels.getActiveLevel();
+          const segs = createWallChain([prev, curr], this.wallPreset, {
+            overrides: activeLvl
+              ? { elevation: { bottom: activeLvl.bottom, top: activeLvl.top } }
+              : undefined,
+          });
           void this.addWalls(segs);
         }
         this.wallDraftCursor = snapped.point;
@@ -1039,7 +1393,14 @@ export class VttCanvasEngine {
         if (ev.shiftKey) {
           this.tokens.selectToken(hit.id, true);
         } else {
-          this.tokens.beginDrag(hit.id, world, false);
+          const started = this.tokens.beginDrag(hit.id, world, false);
+          if (started) {
+            const center = {
+              x: hit.x + hit.width * this.currentGrid.size * 0.5,
+              y: hit.y + hit.height * this.currentGrid.size * 0.5,
+            };
+            this.ruler.start(center, hit.elevation, hit.id);
+          }
         }
       } else {
         if (!ev.shiftKey) {
@@ -1061,6 +1422,39 @@ export class VttCanvasEngine {
           screen.y - this.lastPanScreen.y,
         );
         this.lastPanScreen = screen;
+        return;
+      }
+
+      if (this.toolMode === 'ruler' && this.ruler.isActive) {
+        this.ruler.updateDestination(world);
+        this.scheduler.markDirty();
+        return;
+      }
+
+      if (this.toolMode === 'template' && this.templateDraftId) {
+        const tpl = this.templates.find((t) => t.id === this.templateDraftId);
+        if (tpl) {
+          const dx = world.x - tpl.x;
+          const dy = world.y - tpl.y;
+          const distPx = Math.hypot(dx, dy);
+          const rawUnits = Math.max(
+            this.currentGrid.distance,
+            Math.round(((distPx / this.currentGrid.size) * this.currentGrid.distance) / 5) * 5,
+          );
+          const deg = ((Math.atan2(dy, dx) * 180) / Math.PI + 90 + 360) % 360;
+          tpl.distance = rawUnits;
+          tpl.direction = tpl.t === 'cone' ? (Math.round(deg / 45) * 45) % 360 : Math.round(deg);
+          this.scheduler.markDirty();
+        }
+        return;
+      }
+
+      if (this.isDrawingFreehand) {
+        const last = this.drawDraftPoints[this.drawDraftPoints.length - 1];
+        if (!last || Math.hypot(world.x - last.x, world.y - last.y) >= 4) {
+          this.drawDraftPoints.push(world);
+          this.scheduler.markDirty();
+        }
         return;
       }
 
@@ -1087,6 +1481,7 @@ export class VttCanvasEngine {
         const moved = dragSharedVertex(this.walls, this.draggingWallVertex, snapped.point, 3);
         if (moved.movedCount > 0) {
           this.walls = moved.walls;
+          this.localWallBvh.rebuild(this.walls);
           this.draggingWallVertex = snapped.point;
           void this.visibility.syncWalls(this.walls).then(() => {
             this.scheduleVisibilityRecompute();
@@ -1116,12 +1511,26 @@ export class VttCanvasEngine {
 
       if (this.tokens.isDragging) {
         this.tokens.updateDrag(world, ev.shiftKey);
+        if (this.ruler.isActive) {
+          this.ruler.updateDestination(world);
+        }
         return;
       }
 
       if (this.isMarqueeSelecting) {
         this.tokens.updateMarquee(world);
         return;
+      }
+
+      // Map Pin hover preview
+      const hoveredNote = this.noteRenderer.hitTestNote(this.notes, world, {
+        isGm: this.isGm,
+        zoomIndependentScale: zoomUiScale,
+      });
+      if ((hoveredNote?.id ?? null) !== this.hoveredNoteId) {
+        this.hoveredNoteId = hoveredNote?.id ?? null;
+        this.onNoteHover?.(hoveredNote ? buildNotePreview(hoveredNote, this.journalsById) : null);
+        this.scheduler.markDirty();
       }
 
       const hovered = this.tokens.hitTestToken(world);
@@ -1131,6 +1540,52 @@ export class VttCanvasEngine {
     const onPointerUp = (ev: PointerEvent) => {
       if (this.isPanning) {
         this.isPanning = false;
+        return;
+      }
+
+      if (this.templateDraftId) {
+        this.templateDraftId = null;
+        this.scheduler.markDirty();
+        return;
+      }
+
+      if (this.isDrawingFreehand) {
+        this.isDrawingFreehand = false;
+        if (this.drawDraftPoints.length >= 2) {
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          for (const p of this.drawDraftPoints) {
+            if (p.x < minX) minX = p.x;
+            if (p.y < minY) minY = p.y;
+            if (p.x > maxX) maxX = p.x;
+            if (p.y > maxY) maxY = p.y;
+          }
+          const flat: number[] = [];
+          for (const p of this.drawDraftPoints) {
+            flat.push(p.x - minX, p.y - minY);
+          }
+          this.drawings.push(
+            createDocument('Drawing', {
+              author: this.viewerId,
+              x: minX,
+              y: minY,
+              elevation: this.levels.getActiveLevel()?.bottom ?? 0,
+              shape: {
+                type: 'freehand',
+                width: Math.max(1, maxX - minX),
+                height: Math.max(1, maxY - minY),
+                points: flat,
+              },
+              strokeColor: this.viewerColor,
+              strokeWidth: 4,
+              overhead: true,
+            }),
+          );
+        }
+        this.drawDraftPoints = [];
+        this.scheduler.markDirty();
         return;
       }
 
@@ -1163,9 +1618,11 @@ export class VttCanvasEngine {
       if (this.tokens.isDragging) {
         const bypassWalls = this.isGm && ev.shiftKey;
         const moves = this.tokens.commitDrag(false);
-        if (!bypassWalls && moves.length > 0) {
-          void this.enforceWallCollisions(moves);
+        this.ruler.clear();
+        if (moves.length > 0) {
+          void this.handleCommittedTokenMoves(moves, bypassWalls);
         }
+        this.scheduler.markDirty();
         return;
       }
 
@@ -1180,11 +1637,21 @@ export class VttCanvasEngine {
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
       if (ev.code === 'Space') {
+        if (this.ruler.isActive) {
+          ev.preventDefault();
+          this.ruler.addWaypoint();
+          this.scheduler.markDirty();
+          return;
+        }
         this.spacePressed = true;
         return;
       }
 
       if (ev.key === 'Escape') {
+        if (this.ruler.isActive) {
+          this.ruler.clear();
+          this.scheduler.markDirty();
+        }
         if (this.wallDraftPoints.length > 0) {
           this.wallDraftPoints = [];
           this.wallDraftCursor = null;
@@ -1236,17 +1703,18 @@ export class VttCanvasEngine {
                 durationMs: 200,
                 freeMove: true,
               });
+              this.applyRegionTriggersForToken(id);
             } else {
               void this.visibility
                 .checkMovement(fromCenter, toCenter, doc.elevation)
                 .then((res) => {
-                  if (this.destroyed) return;
-                  if (res.blocked) return;
+                  if (this.destroyed || res.blocked) return;
                   this.tokens.moveToken(id, doc.x + dx, doc.y + dy, {
                     animate: true,
                     durationMs: 200,
                     freeMove: false,
                   });
+                  this.applyRegionTriggersForToken(id);
                   this.syncAnimationLeases();
                   this.scheduler.markDirty();
                 });
@@ -1283,27 +1751,64 @@ export class VttCanvasEngine {
     ];
   }
 
-  private async enforceWallCollisions(
+  private async handleCommittedTokenMoves(
     moves: ReadonlyArray<{ id: string; fromX: number; fromY: number; toX: number; toY: number }>,
+    bypassWalls: boolean,
   ): Promise<void> {
     for (const m of moves) {
       const doc = this.tokens.getToken(m.id);
       if (!doc) continue;
-      const halfW = doc.width * this.currentGrid.size * 0.5;
-      const halfH = doc.height * this.currentGrid.size * 0.5;
-      const check = await this.visibility.checkMovement(
-        { x: m.fromX + halfW, y: m.fromY + halfH },
-        { x: m.toX + halfW, y: m.toY + halfH },
-        doc.elevation,
-      );
-      if (this.destroyed) return;
-      if (check.blocked) {
-        // Snap smoothly back to collision slide point (or origin)
-        this.tokens.moveToken(m.id, check.resolvedPoint.x - halfW, check.resolvedPoint.y - halfH, {
+      if (!bypassWalls) {
+        const halfW = doc.width * this.currentGrid.size * 0.5;
+        const halfH = doc.height * this.currentGrid.size * 0.5;
+        const check = await this.visibility.checkMovement(
+          { x: m.fromX + halfW, y: m.fromY + halfH },
+          { x: m.toX + halfW, y: m.toY + halfH },
+          doc.elevation,
+        );
+        if (this.destroyed) return;
+        if (check.blocked) {
+          this.tokens.moveToken(
+            m.id,
+            check.resolvedPoint.x - halfW,
+            check.resolvedPoint.y - halfH,
+            { animate: false, snap: false },
+          );
+        }
+      }
+      this.applyRegionTriggersForToken(m.id);
+    }
+  }
+
+  private applyRegionTriggersForToken(tokenId: string): RegionActionResult[] {
+    const doc = this.tokens.getToken(tokenId);
+    if (!doc) return [];
+    const center = {
+      x: doc.x + doc.width * this.currentGrid.size * 0.5,
+      y: doc.y + doc.height * this.currentGrid.size * 0.5,
+    };
+    const actions = this.regions.evaluateTokenMovement(doc, center);
+    for (const act of actions) {
+      if (act.behaviorType === 'elevation' && act.newElevation !== undefined) {
+        this.tokens.setTokenElevation(tokenId, act.newElevation);
+        this.levels.syncActiveLevelToElevation(act.newElevation);
+      } else if (
+        act.behaviorType === 'teleport' &&
+        act.teleportTarget &&
+        !act.teleportTarget.sceneId &&
+        act.teleportTarget.x !== null &&
+        act.teleportTarget.y !== null
+      ) {
+        this.tokens.moveToken(tokenId, act.teleportTarget.x, act.teleportTarget.y, {
           animate: false,
           snap: false,
         });
+        if (act.teleportTarget.elevation !== null) {
+          this.tokens.setTokenElevation(tokenId, act.teleportTarget.elevation);
+          this.levels.syncActiveLevelToElevation(act.teleportTarget.elevation);
+        }
       }
     }
+    return actions;
   }
 }

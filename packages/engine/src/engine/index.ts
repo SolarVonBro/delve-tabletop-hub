@@ -7,5 +7,6 @@ export {
 export {
   DEFAULT_BENCHMARK_PROFILE,
   createBenchmark8kScene,
+  createMultiStoryTavernScene,
   type DemoSceneBundle,
 } from './demoScene.js';

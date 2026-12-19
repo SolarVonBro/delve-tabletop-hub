@@ -42,5 +42,5 @@ delve-tabletop-hub/
 
 ## Статус
 
-**Текущая версия:** `0.4.0` — **Фазы 1–3 выполнены** (`@delve/shared` ядро документов, ACL, DiceEngine, i18n, History, StorageAdapter + `@delve/engine` 2D Canvas-движок на PixiJS v8 с on-demand рендером 0% GPU в простое, тайловой пирамидой 8K LOD, всеми 6 сетками, токенами, редактором стен/дверей с BVH, Web Worker видимостью/зрением `< 2 мс`, динамическим светом, Настоящей Тьмой и персистентным Туманом войны).  
-Следующий шаг: **Фаза 4 — Многоуровневые карты (Levels), Регионы (Regions), тайлы/крыши, шаблоны PF2e, рисунки, заметки, пинги и умная линейка** (см. [docs/MASTER_PLAN.md](./docs/MASTER_PLAN.md)).
+**Текущая версия:** `0.5.0` — **Фазы 1–4 выполнены** (`@delve/shared` ядро документов, ACL, DiceEngine, i18n, History, StorageAdapter + `@delve/engine` 2D Canvas-движок на PixiJS v8 с on-demand рендером 0% GPU в простое, 8K тайловой пирамидой, 6 сетками, токенами, стенами/дверями + Web Worker BVH `< 2 мс`, динамическим светом/тьмой, туманом войны, многоуровневостью Levels, Регионами с 10 поведениями, шаблонами PF2e, умной линейкой 5-10-5 + A*, рисунками, пинами и пингами).  
+Следующий шаг: **Фаза 5 — Zero-Config Сеть (WebRTC P2P + Signaling Worker + авто-TURN + LAN + Chunked Asset Sync + Delta-Sync)** (см. [docs/MASTER_PLAN.md](./docs/MASTER_PLAN.md)).
