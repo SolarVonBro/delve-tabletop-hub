@@ -15,7 +15,7 @@ export async function sha256Hex(data: Uint8Array): Promise<string> {
   return toHex(new Uint8Array(digest));
 }
 
-function toHex(bytes: Uint8Array): string {
+export function toHex(bytes: Uint8Array): string {
   let hex = '';
   for (let i = 0; i < bytes.length; i++) {
     hex += bytes[i]!.toString(16).padStart(2, '0');
@@ -36,6 +36,11 @@ const K = new Uint32Array([
 
 /** Pure-JS SHA-256 (FIPS 180-4), used only where Web Crypto is unavailable. */
 export function sha256HexSync(data: Uint8Array): string {
+  return toHex(sha256BytesSync(data));
+}
+
+/** Pure-JS SHA-256 returning the raw 32-byte digest (HMAC/PBKDF2 building block). */
+export function sha256BytesSync(data: Uint8Array): Uint8Array {
   const h = new Uint32Array([
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
   ]);
@@ -92,5 +97,5 @@ export function sha256HexSync(data: Uint8Array): string {
   const out = new Uint8Array(32);
   const outView = new DataView(out.buffer);
   for (let i = 0; i < 8; i++) outView.setUint32(i * 4, h[i]!);
-  return toHex(out);
+  return out;
 }

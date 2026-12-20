@@ -3,6 +3,7 @@ import { createDelveUi, registerDelveFonts } from '@delve/ui';
 import { createApp } from 'vue';
 import App from './App.vue';
 import { initDesktopRuntime } from './desktop/runtime';
+import { appMessagesEn, appMessagesRu } from './i18n/appMessages';
 
 async function boot(): Promise<void> {
   const params = new URLSearchParams(window.location.search);
@@ -29,7 +30,10 @@ async function boot(): Promise<void> {
     await runDesktopSelftest(desktop);
     return;
   }
-  createApp(App).use(createDelveUi()).mount('#app');
+  const ui = createDelveUi();
+  ui.i18n.registerMessages('ru', appMessagesRu);
+  ui.i18n.registerMessages('en', appMessagesEn);
+  createApp(App).use(ui).mount('#app');
 }
 
 void boot();

@@ -1,9 +1,10 @@
-export const SHARED_PACKAGE_VERSION = '1.1.0';
+export const SHARED_PACKAGE_VERSION = '1.2.0';
 
 export * from './ids/index.js';
 export * from './schema/index.js';
 export * from './documents/index.js';
 export * from './acl/index.js';
+export * from './auth/index.js';
 export * from './dice/index.js';
 export * from './i18n/index.js';
 export * from './events/index.js';

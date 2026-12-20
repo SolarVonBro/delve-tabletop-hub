@@ -2,7 +2,7 @@
  * @delve/networking — Zero-Config P2P WebRTC DataChannel, LAN WebSocket, Relay Fallback,
  * Host-Authoritative Delta-Sync, and SHA-256 Chunked Asset Transfer.
  */
-export const NETWORKING_PACKAGE_VERSION = '1.1.0';
+export const NETWORKING_PACKAGE_VERSION = '1.2.0';
 
 export * from './protocol/index.js';
 export * from './transport/index.js';

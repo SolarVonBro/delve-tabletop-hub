@@ -1,0 +1,107 @@
+{
+  "format": "delve-package-registry",
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-20T00:00:00Z",
+  "packages": [
+    {
+      "id": "pf2e",
+      "kind": "system",
+      "name": "Pathfinder 2e Remaster",
+      "description": "Full Pathfinder Second Edition Remaster ruleset (RU + EN): 7 actor types, 38 Rule Elements, magic, combat automation, and bilingual compendium.",
+      "author": "Delve Team",
+      "version": "1.2.0",
+      "minCoreVersion": "1.0.0",
+      "homepage": "https://github.com/SolarVonBro/delve-tabletop-hub",
+      "manifestUrl": "",
+      "downloadUrl": "",
+      "sha256": "",
+      "dependencies": {},
+      "conflicts": [],
+      "tags": ["pf2e", "remaster", "fantasy", "d20"],
+      "languages": ["ru", "en"],
+      "bundled": true,
+      "official": true,
+      "i18n": {
+        "ru": {
+          "name": "Pathfinder 2e Remaster",
+          "description": "Полная система правил Pathfinder 2e Remaster (RU + EN): 7 типов актёров, 38 Rule Elements, магия, автоматизация боя и двуязычный компендиум."
+        }
+      }
+    },
+    {
+      "id": "generic",
+      "kind": "system",
+      "name": "Universal (Systemless)",
+      "description": "Lightweight system-agnostic tabletop mode for any TTRPG: maps, lighting, walls, tokens, journals, dice, and combat tracker.",
+      "author": "Delve Team",
+      "version": "1.2.0",
+      "minCoreVersion": "1.0.0",
+      "homepage": "https://github.com/SolarVonBro/delve-tabletop-hub",
+      "manifestUrl": "",
+      "downloadUrl": "",
+      "sha256": "",
+      "dependencies": {},
+      "conflicts": [],
+      "tags": ["generic", "universal", "sandbox"],
+      "languages": ["ru", "en"],
+      "bundled": true,
+      "official": true,
+      "i18n": {
+        "ru": {
+          "name": "Универсальная (без системы)",
+          "description": "Системно-независимый виртуальный стол для любой НРИ: карты, стены, свет, токены, журналы, кости и трекер боя."
+        }
+      }
+    },
+    {
+      "id": "delve-roll-tables",
+      "kind": "module",
+      "name": "Roll Tables",
+      "description": "Weighted random tables with nested draws, draw-without-replacement, and loot generation.",
+      "author": "Delve Team",
+      "version": "1.2.0",
+      "minCoreVersion": "1.0.0",
+      "homepage": "https://github.com/SolarVonBro/delve-tabletop-hub",
+      "manifestUrl": "",
+      "downloadUrl": "",
+      "sha256": "",
+      "dependencies": {},
+      "conflicts": [],
+      "tags": ["tables", "gm-tools"],
+      "languages": ["ru", "en"],
+      "bundled": true,
+      "official": true,
+      "i18n": {
+        "ru": {
+          "name": "Таблицы бросков",
+          "description": "Таблицы случайных бросков с весами, вложенными таблицами и выдачей без повторений."
+        }
+      }
+    },
+    {
+      "id": "delve-card-decks",
+      "kind": "module",
+      "name": "Card Decks",
+      "description": "Decks, player hands, discard piles, and ready-to-use Hero Point, Critical, and Harrow presets.",
+      "author": "Delve Team",
+      "version": "1.2.0",
+      "minCoreVersion": "1.0.0",
+      "homepage": "https://github.com/SolarVonBro/delve-tabletop-hub",
+      "manifestUrl": "",
+      "downloadUrl": "",
+      "sha256": "",
+      "dependencies": {},
+      "conflicts": [],
+      "tags": ["cards", "harrow", "hero-points"],
+      "languages": ["ru", "en"],
+      "bundled": true,
+      "official": true,
+      "i18n": {
+        "ru": {
+          "name": "Колоды карт",
+          "description": "Колоды, руки игроков, сбросы и готовые наборы (Очки героя, Криты, Харроу)."
+        }
+      }
+    }
+  ]
+}

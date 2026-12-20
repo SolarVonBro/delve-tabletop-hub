@@ -1,4 +1,4 @@
-import type { CoreDocumentType, CoreDocumentTypeMap } from '../documents/index.js';
+import type { CoreDocumentType, CoreDocumentTypeMap, WorldDocument } from '../documents/index.js';
 
 export interface DocumentQuery {
   ids?: readonly string[];
@@ -104,6 +104,8 @@ export interface StorageAdapter {
     collection: CoreDocumentType,
     query?: DocumentQuery,
   ): Promise<number>;
+
+  listWorlds(): Promise<WorldDocument[]>;
 
   deleteWorld(worldId: string): Promise<void>;
 

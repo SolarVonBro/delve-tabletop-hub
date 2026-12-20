@@ -1,6 +1,8 @@
 import {
   cloneDefault,
+  deriveUserPasswordVerifier,
   generateId,
+  userPasswordProof,
   type CoreDocumentType,
   type CoreDocumentTypeMap,
   type SceneDocument,
@@ -20,14 +22,75 @@ import {
   type LobbyPlayerInfo,
   type StateWireMessage,
   type WireDeltaOp,
+  type WorldJoinInfo,
 } from '../protocol/index.js';
 import type { ConnectionState, PeerLink } from '../transport/index.js';
 import { applyWireDeltaOp } from './deltaLog.js';
 import { hashSessionPassword } from './hostEngine.js';
 
+/**
+ * Probes an already-connected host link for public lobby metadata (world cover, title, system,
+ * guest policy, and selectable world users) before the player picks how to sign in.
+ * Leaves the `PeerLink` open so `ClientStateEngine.connect(link)` can reuse it directly.
+ */
+export function probeHostWorldInfo(link: PeerLink, timeoutMs = 8_000): Promise<WorldJoinInfo> {
+  return new Promise<WorldJoinInfo>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      unsubFrame();
+      unsubState();
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('HOST_TIMEOUT: Host did not respond to world info probe.'));
+    }, timeoutMs);
+
+    const unsubFrame = link.onFrame((channel, bytes) => {
+      if (settled || channel !== 'state') return;
+      try {
+        const msg = decodeStateMessage(bytes);
+        if (msg.type === 'auth.worldInfo') {
+          settled = true;
+          cleanup();
+          const { type: _t, ...info } = msg;
+          resolve(info);
+        }
+      } catch {
+        // Ignore non-state or malformed frames during probe
+      }
+    });
+
+    const unsubState = link.onStateChange((state, reason) => {
+      if (settled) return;
+      if (state === 'disconnected' || state === 'failed') {
+        settled = true;
+        cleanup();
+        reject(new Error(reason || 'HOST_OFFLINE: Connection closed before world info arrived.'));
+      }
+    });
+
+    const ok = link.send(
+      'state',
+      encodeStateMessage({ type: 'auth.hello', protocolVersion: PROTOCOL_VERSION }),
+    );
+    if (!ok && !settled) {
+      settled = true;
+      cleanup();
+      reject(new Error('HOST_OFFLINE: Link is not connected.'));
+    }
+  });
+}
+
 export interface ClientAuthConfig {
   displayName: string;
   authMethod: AuthMethod;
+  /** World user id when `authMethod === 'user'`. */
+  targetUserId?: string;
+  /** Password of the chosen world user (answered via PBKDF2 + HMAC challenge, never sent in cleartext). */
+  userPassword?: string;
   delveUid?: string;
   /**
    * Answers the host's Delve identity challenge: write `nonce` into your own member record of the host's
@@ -35,6 +98,7 @@ export interface ClientAuthConfig {
    */
   proveDelveIdentity?: (delveWorldId: string, nonce: string) => Promise<void>;
   email?: string;
+  /** Optional session room password (separate from per-user passwords). */
   password?: string;
   preferredRole?: UserRole;
 }
@@ -458,6 +522,19 @@ export class ClientStateEngine {
     this.link?.send('state', encodeStateMessage({ type: 'auth.delveProof', ok }));
   }
 
+  private async answerUserChallenge(worldId: string, userId: string, nonce: string): Promise<void> {
+    let proof = '';
+    if (this.auth.userPassword !== undefined) {
+      try {
+        const verifier = await deriveUserPasswordVerifier(this.auth.userPassword, worldId, userId);
+        proof = userPasswordProof(verifier, nonce);
+      } catch {
+        proof = '';
+      }
+    }
+    this.link?.send('state', encodeStateMessage({ type: 'auth.userProof', proof }));
+  }
+
   /** Delve account the host verified for this player (`null` = joined as a guest). */
   getVerifiedDelveUid(): string | null {
     return this.verifiedDelveUid;
@@ -476,6 +553,7 @@ export class ClientStateEngine {
         protocolVersion: PROTOCOL_VERSION,
         displayName: this.auth.displayName,
         authMethod: this.auth.authMethod,
+        targetUserId: this.auth.targetUserId,
         delveUid: this.auth.delveUid,
         email: this.auth.email,
         passwordHash,
@@ -495,6 +573,9 @@ export class ClientStateEngine {
 
       case 'auth.delveChallenge':
         void this.answerDelveChallenge(msg.delveWorldId, msg.nonce);
+        return;
+      case 'auth.userChallenge':
+        void this.answerUserChallenge(msg.worldId, msg.userId, msg.nonce);
         return;
       case 'auth.welcome':
         this.userId = msg.userId;

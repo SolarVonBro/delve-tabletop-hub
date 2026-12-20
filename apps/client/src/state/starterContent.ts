@@ -1,0 +1,406 @@
+import {
+  OWNERSHIP_LEVELS,
+  createDocument,
+  type ActorDocument,
+  type CombatDocument,
+  type FolderDocument,
+  type JournalEntryDocument,
+  type PlaylistDocument,
+  type SceneDocument,
+} from '@delve/shared';
+
+export interface StarterWorldBundle {
+  scenes: SceneDocument[];
+  actors: ActorDocument[];
+  journals: JournalEntryDocument[];
+  folders: FolderDocument[];
+  combats: CombatDocument[];
+  playlists: PlaylistDocument[];
+}
+
+/**
+ * Original starter materials for a newly created world (no third-party / Paizo characters).
+ * Phase 21 will upgrade the scene background with a procedural textured map and heraldic portraits.
+ */
+export function buildStarterContent(locale: string, worldTitle: string): StarterWorldBundle {
+  const isRu = locale.startsWith('ru');
+
+  const hero1 = createDocument('Actor', {
+    name: isRu ? 'Ронан из Серого Брода' : 'Ronan of Greyford',
+    type: 'character',
+    ownership: { default: OWNERSHIP_LEVELS.OWNER, users: {} },
+    prototypeToken: {
+      name: isRu ? 'Ронан' : 'Ronan',
+      displayName: 'hover',
+      actorLink: true,
+      width: 1,
+      height: 1,
+      disposition: 'friendly',
+      texture: { src: '', assetHash: null, scaleX: 1, scaleY: 1, tint: null },
+      ring: {
+        enabled: true,
+        subjectSrc: null,
+        subjectScale: 1,
+        ringColor: '#c9b07a',
+        backgroundColor: '#1f2a33',
+        effects: 1,
+      },
+      bars: [
+        {
+          attribute: 'attributes.hp',
+          color: '#7fbf8e',
+          visibility: 'always',
+          showValues: 'all',
+        },
+      ],
+      sight: {
+        enabled: true,
+        range: 60,
+        angle: 360,
+        visionMode: 'basic',
+        color: null,
+        attenuation: 0.1,
+        brightness: 0,
+        saturation: 0,
+        contrast: 0,
+      },
+      detectionModes: [],
+      light: {
+        negative: false,
+        darknessRank: 0,
+        priority: 0,
+        alpha: 0.5,
+        angle: 360,
+        bright: 20,
+        dim: 40,
+        color: '#f5b864',
+        attenuation: 0.5,
+        luminosity: 0.5,
+        saturation: 0,
+        contrast: 0,
+        shadows: 0,
+        animation: { type: 'torch', speed: 5, intensity: 4, reverse: false },
+        darkness: { min: 0, max: 1 },
+      },
+      auras: [],
+    },
+    system: {
+      summary: isRu ? 'Следопыт · Уровень 1' : 'Wayfarer · Level 1',
+      hp: { value: 24, max: 24 },
+    },
+  });
+
+  const hero2 = createDocument('Actor', {
+    name: isRu ? 'Мира Вечерняя' : 'Mira Duskward',
+    type: 'character',
+    ownership: { default: OWNERSHIP_LEVELS.OWNER, users: {} },
+    prototypeToken: {
+      name: isRu ? 'Мира' : 'Mira',
+      displayName: 'hover',
+      actorLink: true,
+      width: 1,
+      height: 1,
+      disposition: 'friendly',
+      texture: { src: '', assetHash: null, scaleX: 1, scaleY: 1, tint: null },
+      ring: {
+        enabled: true,
+        subjectSrc: null,
+        subjectScale: 1,
+        ringColor: '#82aee0',
+        backgroundColor: '#242236',
+        effects: 1,
+      },
+      bars: [
+        {
+          attribute: 'attributes.hp',
+          color: '#7fbf8e',
+          visibility: 'always',
+          showValues: 'all',
+        },
+      ],
+      sight: {
+        enabled: true,
+        range: 60,
+        angle: 360,
+        visionMode: 'lightAmplification',
+        color: null,
+        attenuation: 0.1,
+        brightness: 0,
+        saturation: 0,
+        contrast: 0,
+      },
+      detectionModes: [],
+      light: {
+        negative: false,
+        darknessRank: 0,
+        priority: 0,
+        alpha: 0.5,
+        angle: 360,
+        bright: 0,
+        dim: 0,
+        color: null,
+        attenuation: 0.5,
+        luminosity: 0.5,
+        saturation: 0,
+        contrast: 0,
+        shadows: 0,
+        animation: { type: 'none', speed: 5, intensity: 5, reverse: false },
+        darkness: { min: 0, max: 1 },
+      },
+      auras: [],
+    },
+    system: {
+      summary: isRu ? 'Чародейка · Уровень 1' : 'Arcanist · Level 1',
+      hp: { value: 18, max: 18 },
+    },
+  });
+
+  const npcCaptain = createDocument('Actor', {
+    name: isRu ? 'Капитан Корвин' : 'Captain Corvin',
+    type: 'npc',
+    ownership: { default: OWNERSHIP_LEVELS.NONE, users: {} },
+    system: {
+      summary: isRu ? 'Страж переправы · Уровень 2' : 'Bridge Warden · Level 2',
+      hp: { value: 30, max: 30 },
+    },
+  });
+
+  const npcScout = createDocument('Actor', {
+    name: isRu ? 'Ночной разведчик' : 'Night Scout',
+    type: 'npc',
+    ownership: { default: OWNERSHIP_LEVELS.NONE, users: {} },
+    system: {
+      summary: isRu ? 'Скрытый наблюдатель · Уровень 1' : 'Shadowy Scout · Level 1',
+      hp: { value: 16, max: 16 },
+    },
+  });
+
+  const loreFolder = createDocument('Folder', {
+    name: isRu ? 'Материалы старта' : 'Starter Materials',
+    type: 'JournalEntry',
+    color: '#c9b07a',
+  });
+
+  const guideJournal = createDocument('JournalEntry', {
+    name: isRu ? `Добро пожаловать в «${worldTitle}»` : `Welcome to "${worldTitle}"`,
+    folder: loreFolder.id,
+    ownership: { default: OWNERSHIP_LEVELS.OBSERVER, users: {} },
+    pages: [
+      createDocument('JournalPage', {
+        type: 'text',
+        name: isRu ? 'Как начать игру' : 'How to start playing',
+        content: isRu
+          ? '<p>Этот мир создан со стартовой сценой <strong>«Постоялый двор у Старого моста»</strong>. Вы можете перетаскивать токены, открывать двери щелчком и бросать кубы в чате командой <code>/r 1d20+5</code>.</p><p>Нажмите на логотип слева сверху (или клавишу <strong>Esc</strong>), чтобы открыть игровое меню, пригласить игроков по LAN или вернуться к списку миров.</p><section class="secret"><strong>Заметка мастера:</strong> За северной дверью постоялого двора притаился ночной разведчик — игроки его не видят, пока вы не раскроете токен.</section>'
+          : '<p>This world includes the starter scene <strong>"Old Bridge Wayhouse"</strong>. Drag tokens across the grid, click doors to open them, and roll dice in chat with <code>/r 1d20+5</code>.</p><p>Click the top-left logo (or press <strong>Esc</strong>) to open the game menu, invite players over LAN, or return to the worlds screen.</p><section class="secret"><strong>GM Note:</strong> A hidden Night Scout waits behind the north door — players cannot see hidden tokens until you reveal them.</section>',
+      }),
+      createDocument('JournalPage', {
+        type: 'text',
+        name: isRu ? 'Зацепка для сцены' : 'Scene hook',
+        title: { show: true, level: 2 },
+        content: isRu
+          ? '<p>Капитан Корвин просит героев проверить, кто гасит сигнальный фонарь на старом мосту после полуночи. Проверка @Check[type:perception|dc:15]{Внимание КС 15} заметит свежие следы у северного крыльца.</p>'
+          : '<p>Captain Corvin asks the party to investigate who keeps extinguishing the lantern on the old bridge after midnight. A @Check[type:perception|dc:15]{Perception DC 15} check spots fresh tracks by the north porch.</p>',
+      }),
+    ],
+  });
+
+  const scene = createDocument('Scene', {
+    name: isRu ? 'Постоялый двор у Старого моста' : 'Old Bridge Wayhouse',
+    active: true,
+    navigation: true,
+    navOrder: 1,
+    width: 1800,
+    height: 1200,
+    padding: 0.15,
+    background: {
+      src: '',
+      assetHash: null,
+      color: '#1f2326',
+      offsetX: 0,
+      offsetY: 0,
+      scaleX: 1,
+      scaleY: 1,
+      rotation: 0,
+    },
+    darkness: 0.25,
+    globalLight: { enabled: false, darknessMin: 0, darknessMax: 1 },
+    fogExploration: true,
+    sharedFog: true,
+    grid: {
+      type: 'square',
+      size: 100,
+      distance: 5,
+      units: isRu ? 'фт' : 'ft',
+      diagonals: '5-10-5',
+      color: '#c9b07a',
+      alpha: 0.16,
+      thickness: 1,
+      offsetX: 0,
+      offsetY: 0,
+    },
+    walls: [
+      // Outer stone hall perimeter (400,200) -> (1400,1000)
+      createDocument('Wall', { c: [400, 200, 900, 200] }),
+      createDocument('Wall', { c: [900, 200, 1000, 200], door: 'door', ds: 'closed' }),
+      createDocument('Wall', { c: [1000, 200, 1400, 200] }),
+      createDocument('Wall', { c: [1400, 200, 1400, 1000] }),
+      createDocument('Wall', { c: [1400, 1000, 900, 1000] }),
+      createDocument('Wall', { c: [900, 1000, 800, 1000], door: 'door', ds: 'open' }),
+      createDocument('Wall', { c: [800, 1000, 400, 1000] }),
+      createDocument('Wall', { c: [400, 1000, 400, 200] }),
+      // Inner partition separating the hearth room and storage room
+      createDocument('Wall', { c: [900, 200, 900, 500] }),
+      createDocument('Wall', { c: [900, 500, 900, 600], door: 'door', ds: 'closed' }),
+      createDocument('Wall', { c: [900, 600, 900, 1000] }),
+    ],
+    lights: [
+      createDocument('AmbientLight', {
+        x: 650,
+        y: 600,
+        config: {
+          bright: 25,
+          dim: 45,
+          color: '#f5b864',
+          alpha: 0.45,
+          animation: { type: 'torch', speed: 4, intensity: 4, reverse: false },
+        },
+      }),
+      createDocument('AmbientLight', {
+        x: 1150,
+        y: 550,
+        config: {
+          bright: 20,
+          dim: 35,
+          color: '#d9c28f',
+          alpha: 0.35,
+          animation: { type: 'none', speed: 5, intensity: 5, reverse: false },
+        },
+      }),
+    ],
+    tokens: [
+      createDocument('Token', {
+        name: hero1.prototypeToken.name,
+        actorId: hero1.id,
+        actorLink: true,
+        x: 600,
+        y: 700,
+        disposition: 'friendly',
+        ring: hero1.prototypeToken.ring,
+        bars: hero1.prototypeToken.bars,
+        sight: hero1.prototypeToken.sight,
+        light: hero1.prototypeToken.light,
+      }),
+      createDocument('Token', {
+        name: hero2.prototypeToken.name,
+        actorId: hero2.id,
+        actorLink: true,
+        x: 700,
+        y: 700,
+        disposition: 'friendly',
+        ring: hero2.prototypeToken.ring,
+        bars: hero2.prototypeToken.bars,
+        sight: hero2.prototypeToken.sight,
+      }),
+      createDocument('Token', {
+        name: npcCaptain.name,
+        actorId: npcCaptain.id,
+        x: 600,
+        y: 400,
+        disposition: 'neutral',
+        ring: {
+          enabled: true,
+          subjectSrc: null,
+          subjectScale: 1,
+          ringColor: '#d9c26f',
+          backgroundColor: '#29261d',
+          effects: 1,
+        },
+        bars: [
+          {
+            attribute: 'attributes.hp',
+            color: '#d9c26f',
+            visibility: 'owner',
+            showValues: 'owner',
+          },
+        ],
+      }),
+      createDocument('Token', {
+        name: npcScout.name,
+        actorId: npcScout.id,
+        x: 1100,
+        y: 300,
+        disposition: 'hostile',
+        hidden: true,
+        ring: {
+          enabled: true,
+          subjectSrc: null,
+          subjectScale: 1,
+          ringColor: '#e06f6f',
+          backgroundColor: '#2e1d1d',
+          effects: 1,
+        },
+        bars: [
+          {
+            attribute: 'attributes.hp',
+            color: '#e06f6f',
+            visibility: 'none',
+            showValues: 'none',
+          },
+        ],
+      }),
+    ],
+    notes: [
+      createDocument('Note', {
+        entryId: guideJournal.id,
+        x: 650,
+        y: 500,
+        text: isRu ? 'Заметки о постоялом дворе' : 'Wayhouse notes',
+      }),
+    ],
+  });
+
+  const combat = createDocument('Combat', {
+    sceneId: scene.id,
+    active: true,
+    started: false,
+    round: 0,
+    turn: 0,
+    combatants: [
+      createDocument('Combatant', {
+        actorId: hero1.id,
+        name: hero1.name,
+        initiative: 18,
+        isNpc: false,
+      }),
+      createDocument('Combatant', {
+        actorId: hero2.id,
+        name: hero2.name,
+        initiative: 15,
+        isNpc: false,
+      }),
+      createDocument('Combatant', {
+        actorId: npcScout.id,
+        name: npcScout.name,
+        initiative: 13,
+        isNpc: true,
+        hidden: true,
+      }),
+    ],
+  });
+
+  const playlist = createDocument('Playlist', {
+    name: isRu ? 'Атмосфера таверны' : 'Wayhouse Ambience',
+    channel: 'environment',
+    mode: 'sequential',
+    sounds: [],
+  });
+
+  return {
+    scenes: [scene],
+    actors: [hero1, hero2, npcCaptain, npcScout],
+    journals: [guideJournal],
+    folders: [loreFolder],
+    combats: [combat],
+    playlists: [playlist],
+  };
+}

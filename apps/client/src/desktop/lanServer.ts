@@ -22,6 +22,12 @@ export interface DesktopLanInfo {
   loopbackOnly: boolean;
 }
 
+export interface DesktopLanAdapter {
+  name: string;
+  ip: string;
+  isPrivate: boolean;
+}
+
 /**
  * A LAN player connected to the desktop host's WebSocket server. Frames to the player are queued and sent
  * in order, batched into one IPC call while the previous one is in flight (state messages must never be
@@ -157,8 +163,13 @@ export class DesktopLanServer {
     return this.info;
   }
 
+  async listAdapters(): Promise<DesktopLanAdapter[]> {
+    return this.ipc.invoke<DesktopLanAdapter[]>('lan_list_adapters');
+  }
+
   async start(options: {
     port?: number;
+    bindIp?: string | null;
     loopbackOnly?: boolean;
     onPeer: (link: DesktopLanPeerLink) => void;
   }): Promise<DesktopLanInfo> {
@@ -168,6 +179,7 @@ export class DesktopLanServer {
     );
     this.info = await this.ipc.invoke<DesktopLanInfo>('lan_start', {
       port: options.port ?? null,
+      bindIp: options.bindIp ?? null,
       loopbackOnly: options.loopbackOnly ?? false,
       events,
     });

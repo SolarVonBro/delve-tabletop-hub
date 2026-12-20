@@ -15,6 +15,7 @@ import {
   resolveOwnership,
   safeDeepMerge,
   sha256Hex,
+  verifyUserPasswordProof,
   type AclUser,
   type ActorDocument,
   type ChatMessageDocument,
@@ -37,12 +38,15 @@ import {
   decodeStateMessage,
   encodeEphemeralMessage,
   encodeStateMessage,
+  type AuthMethod,
   type ClientCommand,
   type EphemeralWireMessage,
+  type JoinUserOption,
   type LobbyCharacterChoice,
   type LobbyPlayerInfo,
   type StateWireMessage,
   type WireDeltaOp,
+  type WorldJoinInfo,
 } from '../protocol/index.js';
 import type { PeerLink } from '../transport/index.js';
 import { DeltaRingBuffer, computeFilteredOpsForUser } from './deltaLog.js';
@@ -88,11 +92,18 @@ interface ConnectedPeerSession {
   link: PeerLink;
   user: UserDocument | null;
   authenticated: boolean;
-  authMethod: 'guest' | 'delve';
+  authMethod: AuthMethod;
   /** A join waiting for the answer to its Delve identity challenge. */
   pendingDelve?: {
     msg: Extract<StateWireMessage, { type: 'auth.join' }>;
     cleanName: string;
+    nonce: string;
+    expiresAt: number;
+  };
+  /** A join waiting for the HMAC password proof of a world user. */
+  pendingUser?: {
+    msg: Extract<StateWireMessage, { type: 'auth.join' }>;
+    targetUserId: string;
     nonce: string;
     expiresAt: number;
   };
@@ -270,6 +281,52 @@ export class HostStateEngine {
 
   getWorld(): WorldDocument {
     return this.getDocument('World', this.worldId)!;
+  }
+
+  /**
+   * Public lobby info for the player Join Screen (`auth.hello` → `auth.worldInfo`).
+   * Never includes GM credentials, password verifiers, session tokens, or hidden actors.
+   */
+  getWorldJoinInfo(): WorldJoinInfo {
+    const world = this.getWorld();
+    const actorsById = new Map<string, ActorDocument>();
+    for (const actor of this.listDocuments('Actor')) {
+      actorsById.set(actor.id, actor);
+    }
+    const onlineIds = new Set<string>();
+    for (const s of this.peers.values()) {
+      if (s.authenticated && s.user) onlineIds.add(s.user.id);
+    }
+    const users: JoinUserOption[] = [];
+    for (const u of this.listDocuments('User')) {
+      // GM seat is never selectable over the network.
+      if (u.id === this.gmUser.id || u.role === USER_ROLES.GM) continue;
+      const charDoc = u.characterId ? actorsById.get(u.characterId) : null;
+      users.push({
+        userId: u.id,
+        name: u.name,
+        role: u.role,
+        color: u.color,
+        avatar: u.avatar,
+        hasPassword: Boolean(u.passwordHash),
+        hasDelveAccount: Boolean(u.delveUid),
+        online: onlineIds.has(u.id),
+        characterId: u.characterId,
+        characterName: charDoc?.name ?? null,
+      });
+    }
+    return {
+      protocolVersion: PROTOCOL_VERSION,
+      worldId: world.id,
+      worldTitle: world.title,
+      worldDescription: world.description,
+      worldCover: world.cover ?? null,
+      systemId: world.system,
+      allowGuests: world.allowGuests ?? true,
+      hasRoomPassword: this.hasPasswordFlag,
+      delveWorldId: this.delveIdentity?.delveWorldId ?? world.delveWorldId ?? null,
+      users,
+    };
   }
 
   getDocument<K extends CoreDocumentType>(
@@ -768,6 +825,17 @@ export class HostStateEngine {
       return;
     }
 
+    if (msg.type === 'auth.hello') {
+      session.link.send(
+        'state',
+        encodeStateMessage({
+          type: 'auth.worldInfo',
+          ...this.getWorldJoinInfo(),
+        }),
+      );
+      return;
+    }
+
     if (msg.type === 'auth.join') {
       await this.handleAuthJoin(session, msg);
       return;
@@ -775,6 +843,11 @@ export class HostStateEngine {
 
     if (msg.type === 'auth.delveProof') {
       await this.handleDelveProof(session, msg.ok);
+      return;
+    }
+
+    if (msg.type === 'auth.userProof') {
+      await this.handleUserProof(session, msg.proof);
       return;
     }
 
@@ -828,7 +901,7 @@ export class HostStateEngine {
     }
 
     const cleanName = msg.displayName.trim().slice(0, 64);
-    if (!cleanName) {
+    if (!cleanName && msg.authMethod !== 'user') {
       session.link.send(
         'state',
         encodeStateMessage({
@@ -854,9 +927,68 @@ export class HostStateEngine {
     }
 
     // A returning peer takes its user back only with the secret it got in `auth.welcome`; a Delve account
-    // claim needs a proof first (it would otherwise let anyone take over a seated player's character).
+    // claim or password-protected user seat needs a proof first.
     const resumed = await this.resumableUser(msg);
-    if (!resumed && msg.authMethod === 'delve' && msg.delveUid && this.delveIdentity) {
+    if (resumed) {
+      await this.completeJoin(
+        session,
+        msg,
+        cleanName || resumed.name,
+        resumed,
+        resumed.delveUid,
+        resumed.delveUid ? 'delve' : msg.authMethod,
+      );
+      return;
+    }
+
+    if (msg.authMethod === 'user') {
+      const target = msg.targetUserId ? this.getDocument('User', msg.targetUserId) : null;
+      if (!target || target.id === this.gmUser.id || target.role === USER_ROLES.GM) {
+        session.link.send(
+          'state',
+          encodeStateMessage({
+            type: 'auth.error',
+            code: 'USER_NOT_FOUND',
+            message: 'Выбранный игрок не найден в этом мире.',
+          }),
+        );
+        return;
+      }
+      if (this.isUserOnlineElsewhere(target.id, session.peerId)) {
+        session.link.send(
+          'state',
+          encodeStateMessage({
+            type: 'auth.error',
+            code: 'USER_IN_USE',
+            message: 'Этот игрок уже подключён к игре.',
+          }),
+        );
+        return;
+      }
+      if (target.passwordHash) {
+        const nonce = randomSecret();
+        session.pendingUser = {
+          msg,
+          targetUserId: target.id,
+          nonce,
+          expiresAt: Date.now() + DELVE_PROOF_TIMEOUT_MS,
+        };
+        session.link.send(
+          'state',
+          encodeStateMessage({
+            type: 'auth.userChallenge',
+            worldId: this.worldId,
+            userId: target.id,
+            nonce,
+          }),
+        );
+        return;
+      }
+      await this.completeJoin(session, msg, target.name, target, target.delveUid, 'user');
+      return;
+    }
+
+    if (msg.authMethod === 'delve' && msg.delveUid && this.delveIdentity) {
       const nonce = randomSecret();
       session.pendingDelve = {
         msg,
@@ -874,10 +1006,36 @@ export class HostStateEngine {
       );
       return;
     }
-    await this.completeJoin(session, msg, cleanName, resumed, null);
+
+    const world = this.getWorld();
+    const allowGuests = world.allowGuests ?? true;
+    if (!allowGuests) {
+      session.link.send(
+        'state',
+        encodeStateMessage({
+          type: 'auth.error',
+          code: msg.authMethod === 'delve' ? 'DELVE_AUTH_REQUIRED' : 'GUESTS_DISABLED',
+          message:
+            msg.authMethod === 'delve'
+              ? 'Не удалось подтвердить аккаунт Delve для этого мира.'
+              : 'Гостевой вход отключён мастером.',
+        }),
+      );
+      return;
+    }
+
+    await this.completeJoin(session, msg, cleanName, null, null, 'guest');
   }
 
-  /** The user a reconnecting peer may resume: its own non-GM user, proven by the resume secret. */
+  private isUserOnlineElsewhere(userId: string, exceptPeerId: string): boolean {
+    for (const s of this.peers.values()) {
+      if (s.peerId !== exceptPeerId && s.authenticated && s.user?.id === userId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Id of the host's own (GM) user: never handed to a peer. */
   get gmUserId(): string {
     return this.gmUser.id;
@@ -890,6 +1048,64 @@ export class HostStateEngine {
     const user = this.getDocument('User', msg.resumeUserId);
     if (!user || user.id === this.gmUser.id || !user.sessionToken) return null;
     return user.sessionToken === (await hashResumeToken(msg.resumeToken)) ? user : null;
+  }
+
+  private async handleUserProof(session: ConnectedPeerSession, proof: string): Promise<void> {
+    const pending = session.pendingUser;
+    if (!pending || session.authenticated) return;
+    session.pendingUser = undefined;
+
+    if (Date.now() > pending.expiresAt) {
+      session.link.send(
+        'state',
+        encodeStateMessage({
+          type: 'auth.error',
+          code: 'BAD_PASSWORD',
+          message: 'Время проверки пароля истекло. Попробуйте ещё раз.',
+        }),
+      );
+      return;
+    }
+
+    const target = this.getDocument('User', pending.targetUserId);
+    if (!target || target.id === this.gmUser.id || target.role === USER_ROLES.GM) {
+      session.link.send(
+        'state',
+        encodeStateMessage({
+          type: 'auth.error',
+          code: 'USER_NOT_FOUND',
+          message: 'Выбранный игрок не найден в этом мире.',
+        }),
+      );
+      return;
+    }
+    if (this.isUserOnlineElsewhere(target.id, session.peerId)) {
+      session.link.send(
+        'state',
+        encodeStateMessage({
+          type: 'auth.error',
+          code: 'USER_IN_USE',
+          message: 'Этот игрок уже подключён к игре.',
+        }),
+      );
+      return;
+    }
+    if (
+      !target.passwordHash ||
+      !verifyUserPasswordProof(target.passwordHash, pending.nonce, proof)
+    ) {
+      session.link.send(
+        'state',
+        encodeStateMessage({
+          type: 'auth.error',
+          code: 'BAD_PASSWORD',
+          message: 'Неверный пароль игрока.',
+        }),
+      );
+      return;
+    }
+
+    await this.completeJoin(session, pending.msg, target.name, target, target.delveUid, 'user');
   }
 
   private async handleDelveProof(session: ConnectedPeerSession, ok: boolean): Promise<void> {
@@ -905,7 +1121,26 @@ export class HostStateEngine {
         verifiedUid = null;
       }
     }
-    await this.completeJoin(session, pending.msg, pending.cleanName, null, verifiedUid);
+    const allowGuests = this.getWorld().allowGuests ?? true;
+    if (!verifiedUid && !allowGuests) {
+      session.link.send(
+        'state',
+        encodeStateMessage({
+          type: 'auth.error',
+          code: 'DELVE_AUTH_REQUIRED',
+          message: 'Не удалось подтвердить аккаунт Delve для этого мира.',
+        }),
+      );
+      return;
+    }
+    await this.completeJoin(
+      session,
+      pending.msg,
+      pending.cleanName,
+      null,
+      verifiedUid,
+      verifiedUid ? 'delve' : 'guest',
+    );
   }
 
   private async completeJoin(
@@ -914,6 +1149,7 @@ export class HostStateEngine {
     cleanName: string,
     resumed: UserDocument | null,
     verifiedDelveUid: string | null,
+    resolvedMethod?: AuthMethod,
   ): Promise<void> {
     let existingUser: UserDocument | null = resumed;
     if (!existingUser && verifiedDelveUid) {
@@ -950,7 +1186,7 @@ export class HostStateEngine {
     userDoc = { ...userDoc, sessionToken: await hashResumeToken(resumeToken) };
 
     session.user = userDoc;
-    session.authMethod = userDoc.delveUid ? 'delve' : 'guest';
+    session.authMethod = resolvedMethod ?? (userDoc.delveUid ? 'delve' : 'guest');
     session.authenticated = true;
 
     this.upsertDocument('User', userDoc);

@@ -33,14 +33,25 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(lan::LanState::default())
         .manage(files::OpenFiles::default())
-        .manage(commands::AppConfig {
-            selftest_report: selftest_report.clone(),
-        })
         .setup(move |app| {
+            let app_data = app.path().app_data_dir()?;
+            let default_data_dir = app_data.join("storage");
+            let config_path = app_data.join("config.json");
+            let custom_data_dir = std::fs::read_to_string(&config_path)
+                .ok()
+                .and_then(|txt| serde_json::from_str::<serde_json::Value>(&txt).ok())
+                .and_then(|v| v.get("dataDir")?.as_str().map(PathBuf::from))
+                .filter(|p| p.is_absolute());
+
             let data_dir = match &selftest_report {
                 Some(_) => std::env::temp_dir().join(format!("delve-selftest-{}", std::process::id())),
-                None => app.path().app_data_dir()?.join("storage"),
+                None => custom_data_dir.unwrap_or_else(|| default_data_dir.clone()),
             };
+            app.manage(commands::AppConfig {
+                selftest_report: selftest_report.clone(),
+                default_data_dir,
+                config_path,
+            });
             let store = storage::Store::open(&data_dir)
                 .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
             app.manage(Arc::new(store));
@@ -64,12 +75,16 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
+            commands::app_open_data_dir,
+            commands::app_set_data_dir,
+            commands::app_exit,
             commands::selftest_finish,
             commands::storage_get,
             commands::storage_put,
             commands::storage_delete,
             commands::storage_list,
             commands::storage_count,
+            commands::storage_list_worlds,
             commands::storage_delete_world,
             commands::storage_clear,
             commands::storage_apply,
@@ -87,6 +102,7 @@ pub fn run() {
             lan::lan_set_info,
             lan::lan_send,
             lan::lan_close_peer,
+            lan::lan_list_adapters,
             files::take_open_files,
             files::read_open_file,
         ])

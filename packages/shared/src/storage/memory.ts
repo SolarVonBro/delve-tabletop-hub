@@ -3,6 +3,7 @@ import {
   CORE_DOCUMENT_TYPES,
   type CoreDocumentType,
   type CoreDocumentTypeMap,
+  type WorldDocument,
 } from '../documents/index.js';
 import { sha256Hex } from './hash.js';
 import { applyDocumentQuery } from './query.js';
@@ -129,6 +130,19 @@ export class MemoryStorageAdapter implements StorageAdapter {
       limit: undefined,
     });
     return items.length;
+  }
+
+  async listWorlds(): Promise<WorldDocument[]> {
+    this.assertOpen();
+    const worlds: WorldDocument[] = [];
+    for (const [key, doc] of this.documents.entries()) {
+      const parts = key.split('\0');
+      if (parts[1] === 'World') {
+        worlds.push(cloneDefault(doc) as WorldDocument);
+      }
+    }
+    worlds.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    return worlds;
   }
 
   async deleteWorld(worldId: string): Promise<void> {

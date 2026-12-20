@@ -15,7 +15,33 @@ export const ASSET_PRIORITIES = {
 
 export type AssetPriority = (typeof ASSET_PRIORITIES)[keyof typeof ASSET_PRIORITIES];
 
-export type AuthMethod = 'guest' | 'delve';
+export type AuthMethod = 'guest' | 'delve' | 'user';
+
+export interface JoinUserOption {
+  userId: string;
+  name: string;
+  role: UserRole;
+  color: string;
+  avatar: string | null;
+  hasPassword: boolean;
+  hasDelveAccount: boolean;
+  online: boolean;
+  characterId: string | null;
+  characterName: string | null;
+}
+
+export interface WorldJoinInfo {
+  protocolVersion: number;
+  worldId: string;
+  worldTitle: string;
+  worldDescription: string;
+  worldCover: string | null;
+  systemId: string;
+  allowGuests: boolean;
+  hasRoomPassword: boolean;
+  delveWorldId: string | null;
+  users: JoinUserOption[];
+}
 
 export interface LobbyCharacterChoice {
   actorId: string;
@@ -197,10 +223,21 @@ export interface ClientCommand {
 
 export type StateWireMessage =
   | {
+      /** Peer → host (pre-join): requests public lobby info for the Join Screen. */
+      type: 'auth.hello';
+      protocolVersion: number;
+    }
+  | ({
+      /** Host → peer: public world metadata & selectable non-GM users (never secrets). */
+      type: 'auth.worldInfo';
+    } & WorldJoinInfo)
+  | {
       type: 'auth.join';
       protocolVersion: number;
       displayName: string;
       authMethod: AuthMethod;
+      /** Chosen world user when `authMethod === 'user'`. */
+      targetUserId?: string;
       delveUid?: string;
       email?: string;
       passwordHash?: string;
@@ -209,6 +246,18 @@ export type StateWireMessage =
       resumeToken?: string;
       lastSeq?: number;
       preferredRole?: UserRole;
+    }
+  | {
+      /** Host → peer: prove the chosen user's password with HMAC(PBKDF2_verifier, nonce). */
+      type: 'auth.userChallenge';
+      worldId: string;
+      userId: string;
+      nonce: string;
+    }
+  | {
+      /** Peer → host: one-time HMAC proof for `auth.userChallenge`. */
+      type: 'auth.userProof';
+      proof: string;
     }
   | {
       /** Host → peer: prove the claimed Delve account by writing `nonce` into your member record of the world. */
@@ -239,7 +288,16 @@ export type StateWireMessage =
     }
   | {
       type: 'auth.error';
-      code: 'BAD_PASSWORD' | 'PROTOCOL_MISMATCH' | 'BANNED' | 'WORLD_FULL' | 'INVALID_NAME';
+      code:
+        | 'BAD_PASSWORD'
+        | 'PROTOCOL_MISMATCH'
+        | 'BANNED'
+        | 'WORLD_FULL'
+        | 'INVALID_NAME'
+        | 'GUESTS_DISABLED'
+        | 'USER_NOT_FOUND'
+        | 'USER_IN_USE'
+        | 'DELVE_AUTH_REQUIRED';
       message: string;
     }
   | {

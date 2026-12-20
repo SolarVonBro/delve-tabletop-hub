@@ -1,4 +1,4 @@
-export { sha256Hex, sha256HexSync } from './hash.js';
+export { sha256BytesSync, sha256Hex, sha256HexSync, toHex } from './hash.js';
 export { isNativeTilePyramidSlicer, type NativeTilePyramidSlicer } from './native.js';
 export { runStorageConformance, type ConformanceResult } from './conformance.js';
 export { applyDocumentQuery } from './query.js';

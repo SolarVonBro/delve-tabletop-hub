@@ -10,6 +10,7 @@ import {
   type StorageStats,
   type StorageTransaction,
   type StoredAsset,
+  type WorldDocument,
   type WorldSnapshot,
 } from '@delve/shared';
 import { toBytes, type DesktopIpc } from './ipc.js';
@@ -121,6 +122,11 @@ export class DesktopStorageAdapter implements StorageAdapter, NativeTilePyramidS
     delete rest.offset;
     delete rest.limit;
     return this.ipc.invoke<number>('storage_count', { world: worldId, collection, query: rest });
+  }
+
+  async listWorlds(): Promise<WorldDocument[]> {
+    this.assertOpen();
+    return this.ipc.invoke<WorldDocument[]>('storage_list_worlds');
   }
 
   async deleteWorld(worldId: string): Promise<void> {

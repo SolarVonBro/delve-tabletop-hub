@@ -375,6 +375,16 @@ impl Store {
         Ok(())
     }
 
+    /// JSON texts of every stored `World` document, most recently updated first.
+    pub fn list_worlds(&self) -> AppResult<Vec<String>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached(
+            "SELECT data FROM documents WHERE collection = 'World' ORDER BY updated_num DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// Applies staged transaction writes atomically (all or nothing).
     pub fn apply(&self, world: &str, ops: &[TxOp], replace_world: bool) -> AppResult<()> {
         let mut conn = self.conn.lock();
@@ -670,6 +680,18 @@ mod tests {
         s.delete_world("world-1").unwrap();
         assert_eq!(s.count("world-1", "Actor", &DocQuery::default()).unwrap(), 0);
         assert_eq!(s.count("world-2", "Actor", &DocQuery::default()).unwrap(), 1);
+
+        s.put_many("world-a", "World", &[json!({"id": "world-a", "title": "A", "updatedAt": 100})])
+            .unwrap();
+        s.put_many("world-b", "World", &[json!({"id": "world-b", "title": "B", "updatedAt": 200})])
+            .unwrap();
+        let worlds: Vec<String> = s
+            .list_worlds()
+            .unwrap()
+            .into_iter()
+            .map(|d| serde_json::from_str::<Value>(&d).unwrap()["id"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(worlds, ["world-b", "world-a"]);
     }
 
     #[test]

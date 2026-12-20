@@ -5,6 +5,12 @@ export interface LanHostInfo {
   wsUrl: string;
   roomCode: string | null;
   worldTitle: string | null;
+  worldDescription: string | null;
+  worldCover: string | null;
+  systemId: string | null;
+  allowGuests: boolean | null;
+  hasRoomPassword: boolean | null;
+  delveWorldId: string | null;
   version: string | null;
 }
 
@@ -28,6 +34,12 @@ export async function detectLanHost(): Promise<LanHostInfo | null> {
       wsUrl: `ws://${window.location.host}${ws}`,
       roomCode: typeof info.roomCode === 'string' ? info.roomCode : null,
       worldTitle: typeof info.worldTitle === 'string' ? info.worldTitle : null,
+      worldDescription: typeof info.worldDescription === 'string' ? info.worldDescription : null,
+      worldCover: typeof info.worldCover === 'string' ? info.worldCover : null,
+      systemId: typeof info.systemId === 'string' ? info.systemId : null,
+      allowGuests: typeof info.allowGuests === 'boolean' ? info.allowGuests : null,
+      hasRoomPassword: typeof info.hasRoomPassword === 'boolean' ? info.hasRoomPassword : null,
+      delveWorldId: typeof info.delveWorldId === 'string' ? info.delveWorldId : null,
       version: typeof info.version === 'string' ? info.version : null,
     };
   } catch {

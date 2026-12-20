@@ -78,20 +78,49 @@ pub struct LanInfo {
     pub loopback_only: bool,
 }
 
-fn lan_addresses() -> Vec<String> {
-    let mut found: Vec<Ipv4Addr> = local_ip_address::list_afinet_netifas()
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanAdapter {
+    pub name: String,
+    pub ip: String,
+    pub is_private: bool,
+}
+
+fn lan_adapters() -> Vec<LanAdapter> {
+    let mut found: Vec<(bool, [u8; 4], LanAdapter)> = local_ip_address::list_afinet_netifas()
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|(_, ip)| match ip {
+        .filter_map(|(name, ip)| match ip {
             IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified() => {
-                Some(v4)
+                Some((
+                    !v4.is_private(),
+                    v4.octets(),
+                    LanAdapter {
+                        name,
+                        ip: v4.to_string(),
+                        is_private: v4.is_private(),
+                    },
+                ))
             }
             _ => None,
         })
         .collect();
-    found.sort_by_key(|ip| (!ip.is_private(), ip.octets()));
-    found.dedup();
-    found.into_iter().map(|ip| ip.to_string()).collect()
+    found.sort_by_key(|(not_priv, octets, _)| (*not_priv, *octets));
+    let mut seen = std::collections::HashSet::new();
+    found
+        .into_iter()
+        .map(|(_, _, a)| a)
+        .filter(|a| seen.insert(a.ip.clone()))
+        .collect()
+}
+
+fn lan_addresses() -> Vec<String> {
+    lan_adapters().into_iter().map(|a| a.ip).collect()
+}
+
+#[tauri::command]
+pub fn lan_list_adapters() -> Vec<LanAdapter> {
+    lan_adapters()
 }
 
 async fn ws_route(
@@ -231,9 +260,17 @@ async fn static_route(AxState(hub): AxState<Arc<Hub>>, uri: Uri) -> Response {
     }
 }
 
-async fn bind(loopback_only: bool, port: Option<u16>) -> AppResult<tokio::net::TcpListener> {
+async fn bind(
+    loopback_only: bool,
+    bind_ip: Option<&str>,
+    port: Option<u16>,
+) -> AppResult<tokio::net::TcpListener> {
     let ip: IpAddr = if loopback_only {
         Ipv4Addr::LOCALHOST.into()
+    } else if let Some(raw) = bind_ip.map(str::trim).filter(|s| !s.is_empty()) {
+        raw.parse::<Ipv4Addr>()
+            .map(IpAddr::V4)
+            .map_err(|_| AppError::msg(format!("LAN: неверный IP-адрес адаптера: {raw}")))?
     } else {
         Ipv4Addr::UNSPECIFIED.into()
     };
@@ -256,12 +293,14 @@ pub async fn lan_start(
     state: tauri::State<'_, LanState>,
     store: tauri::State<'_, Arc<Store>>,
     port: Option<u16>,
+    bind_ip: Option<String>,
     loopback_only: Option<bool>,
     events: Channel<InvokeResponseBody>,
 ) -> AppResult<LanInfo> {
     stop(&state);
     let loopback_only = loopback_only.unwrap_or(false);
-    let listener = bind(loopback_only, port).await?;
+    let clean_bind = bind_ip.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    let listener = bind(loopback_only, clean_bind.as_deref(), port).await?;
     let port = listener.local_addr()?.port();
     let hub = Arc::new(Hub {
         app: app.clone(),
@@ -290,6 +329,8 @@ pub async fn lan_start(
     });
     let addresses = if loopback_only {
         vec!["127.0.0.1".to_owned()]
+    } else if let Some(ip) = clean_bind {
+        vec![ip]
     } else {
         lan_addresses()
     };

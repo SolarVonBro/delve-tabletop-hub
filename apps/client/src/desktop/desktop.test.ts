@@ -49,6 +49,8 @@ function fakeShell() {
             return mem.listDocuments(world, col, q);
           case 'storage_count':
             return mem.countDocuments(world, col, q);
+          case 'storage_list_worlds':
+            return mem.listWorlds();
           case 'storage_delete_world':
             return mem.deleteWorld(world);
           case 'storage_clear':

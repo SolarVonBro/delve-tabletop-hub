@@ -125,9 +125,30 @@ const CHECKS: Check[] = [
         2,
         'count ignores limit',
       );
+      await s.putDocument(
+        'world-2',
+        'World',
+        createDocument('World', { id: 'world-2', title: 'Второй мир', updatedAt: 200 }),
+      );
+      await s.putDocument(
+        'world-1',
+        'World',
+        createDocument('World', { id: 'world-1', title: 'Первый мир', updatedAt: 100 }),
+      );
+      const worlds = await s.listWorlds();
+      eq(
+        worlds.map((w) => w.id),
+        ['world-2', 'world-1'],
+        'listWorlds ordered by updatedAt desc',
+      );
       await s.deleteWorld('world-1');
       eq(await s.countDocuments('world-1', 'Actor'), 0, 'world deleted');
       eq(await s.countDocuments('world-2', 'Actor'), 1, 'other world kept');
+      eq(
+        (await s.listWorlds()).map((w) => w.id),
+        ['world-2'],
+        'listWorlds after deleteWorld',
+      );
     },
   ],
   [

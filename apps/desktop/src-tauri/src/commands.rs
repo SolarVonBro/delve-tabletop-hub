@@ -47,6 +47,8 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> AppResult<T> + Send + '
 
 pub struct AppConfig {
     pub selftest_report: Option<PathBuf>,
+    pub default_data_dir: PathBuf,
+    pub config_path: PathBuf,
 }
 
 #[derive(Serialize)]
@@ -56,6 +58,7 @@ pub struct AppInfo {
     platform: &'static str,
     selftest: bool,
     data_dir: String,
+    default_data_dir: String,
     cpu_threads: usize,
 }
 
@@ -66,8 +69,63 @@ pub fn app_info(app: AppHandle, config: tauri::State<'_, AppConfig>, store: Stor
         platform: std::env::consts::OS,
         selftest: config.selftest_report.is_some(),
         data_dir: store.root().to_string_lossy().into_owned(),
+        default_data_dir: config.default_data_dir.to_string_lossy().into_owned(),
         cpu_threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
     }
+}
+
+/// Opens the current storage data directory in the OS file manager.
+#[tauri::command]
+pub fn app_open_data_dir(store: StoreState<'_>) -> AppResult<()> {
+    let dir = store.root().to_path_buf();
+    std::fs::create_dir_all(&dir)?;
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer").arg(&dir).spawn()?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(&dir).spawn()?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open").arg(&dir).spawn()?;
+    }
+    Ok(())
+}
+
+/// Saves a custom data directory (or resets to default when empty) for the next launch.
+#[tauri::command]
+pub fn app_set_data_dir(
+    config: tauri::State<'_, AppConfig>,
+    path: Option<String>,
+) -> AppResult<String> {
+    let cleaned = path.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
+    if let Some(parent) = config.config_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match cleaned {
+        Some(custom) => {
+            let target = PathBuf::from(&custom);
+            if !target.is_absolute() {
+                return Err(AppError::msg("Укажите полный (абсолютный) путь к папке данных."));
+            }
+            std::fs::create_dir_all(&target)?;
+            let body = serde_json::json!({ "dataDir": custom });
+            std::fs::write(&config.config_path, serde_json::to_vec_pretty(&body)?)?;
+            Ok(target.to_string_lossy().into_owned())
+        }
+        None => {
+            let _ = std::fs::remove_file(&config.config_path);
+            Ok(config.default_data_dir.to_string_lossy().into_owned())
+        }
+    }
+}
+
+/// Exits the desktop application cleanly from the in-game menu.
+#[tauri::command]
+pub fn app_exit(app: AppHandle) {
+    app.exit(0);
 }
 
 /// Ends a `DELVE_SELFTEST` run: writes the report next to the caller and exits with its status.
@@ -131,6 +189,13 @@ pub async fn storage_count(
 pub async fn storage_delete_world(store: StoreState<'_>, world: String) -> AppResult<()> {
     let store = store.inner().clone();
     blocking(move || store.delete_world(&world)).await
+}
+
+#[tauri::command]
+pub async fn storage_list_worlds(store: StoreState<'_>) -> AppResult<Response> {
+    let store = store.inner().clone();
+    let docs = blocking(move || store.list_worlds()).await?;
+    Ok(json(format!("[{}]", docs.join(","))))
 }
 
 #[tauri::command]

@@ -7,6 +7,7 @@ export interface DesktopAppInfo {
   platform: string;
   selftest: boolean;
   dataDir: string;
+  defaultDataDir?: string;
   cpuThreads: number;
 }
 
@@ -16,6 +17,9 @@ export interface DesktopRuntime {
   /** Persistent SQLite storage of the local world (the browser keeps it in memory). */
   storage: DesktopStorageAdapter;
   lan: DesktopLanServer;
+  openDataDir(): Promise<void>;
+  setDataDir(path: string | null): Promise<string>;
+  exitApp(): Promise<void>;
 }
 
 /**
@@ -35,7 +39,15 @@ export async function initDesktopRuntime(): Promise<DesktopRuntime | null> {
   const info = await ipc.invoke<DesktopAppInfo>('app_info');
   const storage = new DesktopStorageAdapter(ipc);
   await storage.open();
-  current = { ipc, info, storage, lan: new DesktopLanServer(ipc) };
+  current = {
+    ipc,
+    info,
+    storage,
+    lan: new DesktopLanServer(ipc),
+    openDataDir: () => ipc.invoke<void>('app_open_data_dir'),
+    setDataDir: (path) => ipc.invoke<string>('app_set_data_dir', { path }),
+    exitApp: () => ipc.invoke<void>('app_exit'),
+  };
   return current;
 }
 

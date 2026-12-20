@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { OWNERSHIP_LEVELS, USER_ROLES, createDocument, type UserDocument } from '@delve/shared';
+import {
+  OWNERSHIP_LEVELS,
+  USER_ROLES,
+  createDocument,
+  deriveUserPasswordVerifier,
+  type UserDocument,
+} from '@delve/shared';
 import {
   PROTOCOL_VERSION,
   decodeStateMessage,
@@ -7,7 +13,12 @@ import {
   type StateWireMessage,
 } from '../protocol/index.js';
 import { createMemoryTransportPair } from '../transport/index.js';
-import { ClientStateEngine, HostStateEngine, type DelveIdentityVerifier } from './index.js';
+import {
+  ClientStateEngine,
+  HostStateEngine,
+  probeHostWorldInfo,
+  type DelveIdentityVerifier,
+} from './index.js';
 
 /** A seated table: GM + Alice from the Delve game roster, with a letter only Alice may read. */
 function seatedHost(verifier?: DelveIdentityVerifier) {
@@ -155,5 +166,129 @@ describe('join identity — resume secrets and Delve account proofs', () => {
     });
     expect(refused.welcome.verifiedDelveUid).toBeNull();
     expect(refused.client.getDocument('JournalEntry', letter.id)).toBeNull();
+  });
+
+  it('probes world lobby info without leaking credentials or GM seats', async () => {
+    const world = createDocument('World', {
+      title: 'Тени Грейдир',
+      description: 'Кампания по PF2e',
+      system: 'pf2e',
+      allowGuests: false,
+      cover: 'preset:brass',
+    });
+    const gm = createDocument('User', {
+      name: 'Мастер',
+      role: USER_ROLES.GM,
+      passwordHash: await deriveUserPasswordVerifier('gm-secret', world.id, 'u-gm'),
+    });
+    const host = new HostStateEngine({ world, gmUser: gm, batchWindowMs: 0, password: 'room' });
+    const hero = createDocument('Actor', { name: 'Бран', type: 'character' });
+    host.upsertDocument('Actor', hero, { broadcast: false });
+    const playerId = 'user-bran';
+    const player = createDocument('User', {
+      id: playerId,
+      name: 'Илья',
+      role: USER_ROLES.PLAYER,
+      characterId: hero.id,
+      passwordHash: await deriveUserPasswordVerifier('sword123', world.id, playerId),
+    });
+    host.upsertDocument('User', player, { broadcast: false });
+
+    const pair = createMemoryTransportPair('probe-1');
+    host.attachPeer(pair.hostLink);
+    const info = await probeHostWorldInfo(pair.clientLink);
+    expect(info.worldTitle).toBe('Тени Грейдир');
+    expect(info.systemId).toBe('pf2e');
+    expect(info.allowGuests).toBe(false);
+    expect(info.hasRoomPassword).toBe(true);
+    expect(info.worldCover).toBe('preset:brass');
+    expect(info.users).toHaveLength(1);
+    expect(info.users[0]).toMatchObject({
+      userId: playerId,
+      name: 'Илья',
+      hasPassword: true,
+      online: false,
+      characterName: 'Бран',
+    });
+    // Ensure password verifier is not anywhere in serialized lobby info
+    expect(JSON.stringify(info)).not.toContain(player.passwordHash);
+  });
+
+  it('authenticates world users via PBKDF2/HMAC challenge and enforces allowGuests', async () => {
+    const world = createDocument('World', { title: 'Закрытый стол', allowGuests: false });
+    const gm = createDocument('User', { name: 'Мастер', role: USER_ROLES.GM });
+    const host = new HostStateEngine({ world, gmUser: gm, batchWindowMs: 0 });
+    const lockedId = 'u-locked';
+    const lockedUser = createDocument('User', {
+      id: lockedId,
+      name: 'Таня',
+      role: USER_ROLES.PLAYER,
+      passwordHash: await deriveUserPasswordVerifier('тайна-42', world.id, lockedId),
+    });
+    const openUser = createDocument('User', {
+      id: 'u-open',
+      name: 'Олег',
+      role: USER_ROLES.PLAYER,
+    });
+    host.upsertDocument('User', lockedUser, { broadcast: false });
+    host.upsertDocument('User', openUser, { broadcast: false });
+
+    const secretNote = createDocument('JournalEntry', {
+      name: 'Секрет Тани',
+      ownership: {
+        default: OWNERSHIP_LEVELS.NONE,
+        users: { [lockedId]: OWNERSHIP_LEVELS.OBSERVER },
+      },
+    });
+    host.upsertDocument('JournalEntry', secretNote, { broadcast: false });
+
+    // Guests rejected when allowGuests === false
+    await expect(
+      join(host, 'peer_g', { displayName: 'Случайный гость', authMethod: 'guest' }),
+    ).rejects.toThrow(/GUESTS_DISABLED/);
+
+    // GM user cannot be claimed through authMethod: 'user'
+    await expect(
+      join(host, 'peer_gm', { displayName: 'Мастер', authMethod: 'user', targetUserId: gm.id }),
+    ).rejects.toThrow(/USER_NOT_FOUND/);
+
+    // Wrong password rejected
+    await expect(
+      join(host, 'peer_bad', {
+        displayName: 'Таня',
+        authMethod: 'user',
+        targetUserId: lockedId,
+        userPassword: 'wrong',
+      }),
+    ).rejects.toThrow(/BAD_PASSWORD/);
+
+    // Correct password succeeds via challenge-response and grants private docs
+    const ok = await join(host, 'peer_tanya', {
+      displayName: 'Таня',
+      authMethod: 'user',
+      targetUserId: lockedId,
+      userPassword: 'тайна-42',
+    });
+    expect(ok.welcome.userId).toBe(lockedId);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(ok.client.getDocument('JournalEntry', secretNote.id)?.name).toBe('Секрет Тани');
+
+    // Second peer cannot hijack an already online user
+    await expect(
+      join(host, 'peer_tanya2', {
+        displayName: 'Таня',
+        authMethod: 'user',
+        targetUserId: lockedId,
+        userPassword: 'тайна-42',
+      }),
+    ).rejects.toThrow(/USER_IN_USE/);
+
+    // Open user without password joins directly
+    const open = await join(host, 'peer_oleg', {
+      displayName: 'Олег',
+      authMethod: 'user',
+      targetUserId: openUser.id,
+    });
+    expect(open.welcome.userId).toBe(openUser.id);
   });
 });
