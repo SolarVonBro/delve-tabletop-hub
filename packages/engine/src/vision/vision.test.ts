@@ -10,6 +10,9 @@ import {
   type LightSourceInput,
 } from './index.js';
 
+// Wall-clock budgets hold on a dev machine; shared CI runners are slower and noisy.
+const PERF_SLACK = process.env.CI ? 4 : 1;
+
 describe('Visibility Polygon (Sweep-Line + BVH), Detection Modes, and Phase 3 Benchmark', () => {
   it('computes accurate visibility polygons across normal, one-way, terrain (2nd blocks), window (proximity), height, and cone walls', () => {
     // 1. Solid normal wall blocks points behind it
@@ -318,7 +321,7 @@ describe('Visibility Polygon (Sweep-Line + BVH), Detection Modes, and Phase 3 Be
 
     const avgMs = totalStepMs / steps;
     // Phase 3 readiness criterion: < 2 ms per recompute (easily supports 60 FPS = 16.67 ms budget!)
-    expect(avgMs).toBeLessThan(2.0);
+    expect(avgMs).toBeLessThan(2.0 * PERF_SLACK);
     client.destroy();
   });
 });

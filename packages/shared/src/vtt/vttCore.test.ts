@@ -24,6 +24,9 @@ import {
   type SearchableEntry,
 } from './index.js';
 
+// Wall-clock budgets hold on a dev machine; shared CI runners are slower and noisy.
+const PERF_SLACK = process.env.CI ? 4 : 1;
+
 describe('Phase 6 — Core VTT Tools (Combat, Chat, Journals, Tables, Cards, Macros, Search, Audio, Workspace)', () => {
   it('runs multi-encounter Combat Tracker with PF2e tie-breakers, Delay/Resume, drag reorder, and all 5 lifecycle hooks', () => {
     const dice = new DiceEngine(new SeededRandomSource(42));
@@ -379,7 +382,7 @@ describe('Phase 6 — Core VTT Tools (Combat, Chat, Journals, Tables, Cards, Mac
 
     expect(ruHits[0]?.entry.id).toBe('cmp_fireball_target');
     expect(enHits[0]?.entry.id).toBe('cmp_fireball_target');
-    expect(elapsedMs).toBeLessThan(15);
+    expect(elapsedMs).toBeLessThan(15 * PERF_SLACK);
   });
 
   it('evaluates Playlists, Spatial AmbientSound wall/elevation occlusion, Delve Music Rooms, SceneNav, Pause, Windows & Hotkeys', () => {

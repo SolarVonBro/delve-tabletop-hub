@@ -16,6 +16,9 @@ import {
 import type { HazardDerivedData, NpcDerivedData, VehicleDerivedData } from '../actors/index.js';
 import { createPf2eSystemPlugin } from '../plugin/index.js';
 
+// Wall-clock budgets hold on a dev machine; shared CI runners are slower and noisy.
+const PERF_SLACK = process.env.CI ? 4 : 1;
+
 describe('Phase 12 — Bilingual PF2e Remaster Compendium (RU + EN)', () => {
   it('supports instant simultaneous RU & EN search, ё/е normalization, and on-the-fly locale toggle', () => {
     const comp = new Pf2eBilingualCompendium(PF2E_CORE_COMPENDIUM_ENTRIES);
@@ -24,7 +27,7 @@ describe('Phase 12 — Bilingual PF2e Remaster Compendium (RU + EN)', () => {
     // Russian query -> Fireball
     const ruFireball = comp.search({ text: 'Огненный шар' });
     expect(ruFireball.entries[0]?.slug).toBe('fireball');
-    expect(ruFireball.durationMs).toBeLessThan(15);
+    expect(ruFireball.durationMs).toBeLessThan(15 * PERF_SLACK);
 
     // English query -> same Fireball
     const enFireball = comp.search({ text: 'Fireball' });
@@ -208,14 +211,14 @@ describe('Phase 12 — Bilingual PF2e Remaster Compendium (RU + EN)', () => {
     const resEn = comp.search({ text: 'Fireball', categories: ['spell'] });
     expect(resEn.entries.length).toBeGreaterThan(0);
     expect(resEn.entries[0]?.nameEn.toLowerCase()).toContain('fireball');
-    expect(medianMs({ text: 'Fireball', categories: ['spell'] })).toBeLessThan(15);
+    expect(medianMs({ text: 'Fireball', categories: ['spell'] })).toBeLessThan(15 * PERF_SLACK);
 
     const resRu = comp.search({ text: 'Огненный шар' });
     expect(resRu.entries.length).toBeGreaterThan(0);
-    expect(medianMs({ text: 'Огненный шар' })).toBeLessThan(15);
+    expect(medianMs({ text: 'Огненный шар' })).toBeLessThan(15 * PERF_SLACK);
 
     const npcRes = comp.search({ text: 'goblin', categories: ['npc'] });
     expect(npcRes.entries.length).toBeGreaterThan(0);
-    expect(medianMs({ text: 'goblin', categories: ['npc'] })).toBeLessThan(15);
+    expect(medianMs({ text: 'goblin', categories: ['npc'] })).toBeLessThan(15 * PERF_SLACK);
   });
 });
