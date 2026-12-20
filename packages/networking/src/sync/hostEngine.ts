@@ -1,5 +1,9 @@
 import {
-  DEFAULT_WORLD_ACL_POLICY,
+  CORE_PERMISSIONS_SETTING,
+  DEFAULT_WORLD_PERMISSIONS,
+  hasWorldPermission,
+  normalizeWorldPermissions,
+  settingDocumentId,
   DiceEngine,
   OWNERSHIP_LEVELS,
   USER_ROLES,
@@ -31,7 +35,8 @@ import {
   type UserDocument,
   type UserRole,
   type WallDocument,
-  type WorldAclPolicy,
+  type WorldPermissionKey,
+  type WorldPermissionMatrix,
   type WorldDocument,
 } from '@delve/shared';
 import {
@@ -78,7 +83,11 @@ export interface HostStateEngineOptions {
   world: WorldDocument;
   gmUser: UserDocument;
   storage?: StorageAdapter;
-  aclPolicy?: WorldAclPolicy;
+  /**
+   * Role permissions used until the world setting `core.permissions` exists in the host state
+   * (that setting, edited in Settings -> Permissions, always wins).
+   */
+  permissions?: WorldPermissionMatrix;
   /** Optional room password (stored hashed in memory — never transmitted in cleartext). */
   password?: string | null;
   /** Delta batching interval in ms (default 16 ms; set 0 for immediate flush). */
@@ -267,7 +276,7 @@ export class HostStateEngine {
   readonly worldId: string;
   private readonly gmUser: UserDocument;
   private readonly storage?: StorageAdapter;
-  private readonly aclPolicy: WorldAclPolicy;
+  private readonly fallbackPermissions: WorldPermissionMatrix;
   private readonly batchWindowMs: number;
   private readonly maxPeers: number;
   private readonly tokenMoveValidator?: TokenMoveValidator;
@@ -295,7 +304,9 @@ export class HostStateEngine {
     this.worldId = options.world.id;
     this.gmUser = cloneDefault(options.gmUser);
     this.storage = options.storage;
-    this.aclPolicy = options.aclPolicy ?? DEFAULT_WORLD_ACL_POLICY;
+    this.fallbackPermissions = normalizeWorldPermissions(
+      options.permissions ?? DEFAULT_WORLD_PERMISSIONS,
+    );
     this.batchWindowMs = options.batchWindowMs ?? 16;
     this.maxPeers = options.maxPeers ?? 24;
     this.tokenMoveValidator = options.tokenMoveValidator;
@@ -325,6 +336,19 @@ export class HostStateEngine {
     this.passwordHashPromise = this.hasPasswordFlag
       ? hashSessionPassword(password!)
       : Promise.resolve(null);
+  }
+
+  /** Role permissions in force: the world setting `core.permissions`, else the engine's fallback. */
+  permissions(): WorldPermissionMatrix {
+    const doc = this.peekDocument(
+      'Setting',
+      settingDocumentId(CORE_PERMISSIONS_SETTING.namespace, CORE_PERMISSIONS_SETTING.key),
+    );
+    return doc ? normalizeWorldPermissions(doc.value) : this.fallbackPermissions;
+  }
+
+  private allowed(user: AclUser, key: WorldPermissionKey): boolean {
+    return hasWorldPermission(user, key, this.permissions());
   }
 
   getSeq(): number {
@@ -1501,6 +1525,10 @@ export class HostStateEngine {
         }
 
         case 'door.toggle': {
+          if (!this.allowed(aclUser, 'doorToggle')) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Not allowed to open doors.');
+            return;
+          }
           if (world.paused && !gm) {
             this.rejectCmd(session, cmd.cmdId, 'PAUSED', 'Game is paused.');
             return;
@@ -1542,6 +1570,10 @@ export class HostStateEngine {
         }
 
         case 'target.set': {
+          if (!this.allowed(aclUser, 'targetSet')) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Not allowed to target tokens.');
+            return;
+          }
           const scene = this.getDocument('Scene', action.sceneId);
           if (!scene) {
             this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Scene not found.');
@@ -1642,7 +1674,7 @@ export class HostStateEngine {
         }
 
         case 'doc.create': {
-          if (!canCreateDocument(action.collection, aclUser, this.aclPolicy)) {
+          if (!canCreateDocument(action.collection, aclUser, this.permissions())) {
             this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', `Cannot create ${action.collection}.`);
             return;
           }
@@ -1730,7 +1762,7 @@ export class HostStateEngine {
             ((embeddedType === 'Drawing' ||
               embeddedType === 'MeasuredTemplate' ||
               embeddedType === 'Token') &&
-              canCreateDocument(embeddedType, aclUser, this.aclPolicy));
+              canCreateDocument(embeddedType, aclUser, this.permissions()));
           if (!allowed) {
             this.rejectCmd(
               session,
@@ -1838,6 +1870,9 @@ export class HostStateEngine {
 
     // Stamp authoritative userId so peers cannot spoof another user
     let sanitized: EphemeralWireMessage = { ...msg, userId: session.user.id };
+
+    if (sanitized.type === 'ping.map' && !this.allowed(aclUser, 'pingMap')) return;
+    if (sanitized.type === 'cursor' && !this.allowed(aclUser, 'showCursor')) return;
 
     if (sanitized.type === 'ping.map' && sanitized.style === 'pull' && !gm) {
       sanitized = { ...sanitized, style: 'pulse' };

@@ -2,6 +2,52 @@ import type { MessageDictionary } from '@delve/shared';
 
 export const PF2E_I18N_RU: MessageDictionary = {
   pf2e: {
+    settings: {
+      proficiencyWithoutLevel: {
+        name: 'Мастерство без уровня (Proficiency Without Level)',
+        hint: 'Убирает уровень из бонусов мастерства и КС: слабые существа остаются опасными дольше.',
+      },
+      automaticBonusProgression: {
+        name: 'Автоматическая прогрессия бонусов (ABP)',
+        hint: 'Руны потенции, удара, защиты и стойкости заменяются бонусами по уровню персонажа.',
+      },
+      freeArchetype: {
+        name: 'Свободный архетип (Free Archetype)',
+        hint: 'Дополнительная черта архетипа на каждом чётном уровне.',
+      },
+      gradualAbilityBoosts: {
+        name: 'Постепенное повышение характеристик',
+        hint: 'Повышения характеристик даются по одному на уровнях вместо четырёх сразу.',
+      },
+      stamina: {
+        name: 'Выносливость (Stamina)',
+        hint: 'Очки выносливости и решимости отдельно от очков здоровья.',
+      },
+      dualClass: {
+        name: 'Двойной класс (Dual Class)',
+        hint: 'Персонаж берёт два класса и объединяет их владения.',
+      },
+      ancestryParagon: {
+        name: 'Образец родословной (Ancestry Paragon)',
+        hint: 'Дополнительные черты родословной.',
+      },
+      mythic: {
+        name: 'Мифические правила (Mythic)',
+        hint: 'Мифический ранг и мифические очки.',
+      },
+      relics: {
+        name: 'Реликвии (Relics)',
+        hint: 'Растущие вместе с героями реликвии.',
+      },
+      defaultHeroPoints: {
+        name: 'Очки героизма в начале сессии',
+        hint: 'Сколько очков героизма получает персонаж в начале игры (0–3).',
+      },
+      metagameShowDcs: {
+        name: 'Показывать КС игрокам',
+        hint: 'Карточки бросков показывают игрокам КС и степень успеха.',
+      },
+    },
     systemName: 'Pathfinder 2e Remaster',
     actorTypes: {
       character: 'Персонаж',
@@ -86,6 +132,52 @@ export const PF2E_I18N_RU: MessageDictionary = {
 
 export const PF2E_I18N_EN: MessageDictionary = {
   pf2e: {
+    settings: {
+      proficiencyWithoutLevel: {
+        name: 'Proficiency Without Level',
+        hint: 'Removes level from proficiency bonuses and DCs: weaker creatures stay dangerous for longer.',
+      },
+      automaticBonusProgression: {
+        name: 'Automatic Bonus Progression',
+        hint: 'Potency, striking, resilient and armor runes are replaced by level-based bonuses.',
+      },
+      freeArchetype: {
+        name: 'Free Archetype',
+        hint: 'An extra archetype feat at every even level.',
+      },
+      gradualAbilityBoosts: {
+        name: 'Gradual Ability Boosts',
+        hint: 'Ability boosts arrive one per level instead of four at once.',
+      },
+      stamina: {
+        name: 'Stamina',
+        hint: 'Stamina and Resolve Points separate from Hit Points.',
+      },
+      dualClass: {
+        name: 'Dual Class',
+        hint: 'A character takes two classes and merges their proficiencies.',
+      },
+      ancestryParagon: {
+        name: 'Ancestry Paragon',
+        hint: 'Extra ancestry feats.',
+      },
+      mythic: {
+        name: 'Mythic',
+        hint: 'Mythic rank and Mythic Points.',
+      },
+      relics: {
+        name: 'Relics',
+        hint: 'Relics that grow with the heroes.',
+      },
+      defaultHeroPoints: {
+        name: 'Hero Points at session start',
+        hint: 'Hero Points each character gets when play starts (0-3).',
+      },
+      metagameShowDcs: {
+        name: 'Show DCs to players',
+        hint: 'Roll cards show players the DC and the degree of success.',
+      },
+    },
     systemName: 'Pathfinder 2e Remaster',
     actorTypes: {
       character: 'Character',

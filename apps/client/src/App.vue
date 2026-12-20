@@ -229,6 +229,7 @@ onUnmounted(() => {
     :packages="packageHub"
     :desktop="desktop"
     :app-version="appVersion"
+    :delve="delveAccount"
     @return-to-menu="returnToMainMenu"
     @launch-demo="launchDeveloperDemo"
   />

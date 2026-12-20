@@ -11,6 +11,12 @@ export interface AppPreferences {
   catalogUrl: string;
   tourSeenMenu: boolean;
   tourSeenGame: boolean;
+  /** Rebound keys that differ from the defaults (`actionId` -> combo, `''` = unbound). */
+  hotkeyOverrides: Record<string, string>;
+  /** Master volume of scene music and sounds, 0..1. */
+  masterVolume: number;
+  /** How many heavy windows (sheets, journals) stay rendered at once; the rest show a light preview. */
+  heavyWindowLimit: number;
 }
 
 const STORAGE_KEY = 'delve.app.preferences.v1';
@@ -23,7 +29,12 @@ export const DEFAULT_APP_PREFERENCES: Readonly<AppPreferences> = {
   catalogUrl: DEFAULT_CATALOG_URL,
   tourSeenMenu: false,
   tourSeenGame: false,
+  hotkeyOverrides: {},
+  masterVolume: 0.85,
+  heavyWindowLimit: 4,
 };
+
+export const HEAVY_WINDOW_LIMIT_RANGE = { min: 1, max: 8 } as const;
 
 export function clampLanPort(value: number): number {
   if (!Number.isFinite(value)) return DEFAULT_APP_PREFERENCES.lanPort;
@@ -31,7 +42,7 @@ export function clampLanPort(value: number): number {
 }
 
 export function parseAppPreferences(raw: string | null): AppPreferences {
-  const out: AppPreferences = { ...DEFAULT_APP_PREFERENCES };
+  const out: AppPreferences = { ...DEFAULT_APP_PREFERENCES, hotkeyOverrides: {} };
   if (!raw) return out;
   try {
     const data = JSON.parse(raw) as Record<string, unknown>;
@@ -49,6 +60,20 @@ export function parseAppPreferences(raw: string | null): AppPreferences {
     }
     if (typeof data.tourSeenMenu === 'boolean') out.tourSeenMenu = data.tourSeenMenu;
     if (typeof data.tourSeenGame === 'boolean') out.tourSeenGame = data.tourSeenGame;
+    if (data.hotkeyOverrides && typeof data.hotkeyOverrides === 'object') {
+      for (const [id, combo] of Object.entries(data.hotkeyOverrides as Record<string, unknown>)) {
+        if (typeof combo === 'string' && id.length <= 64) out.hotkeyOverrides[id] = combo;
+      }
+    }
+    if (typeof data.masterVolume === 'number' && Number.isFinite(data.masterVolume)) {
+      out.masterVolume = Math.min(1, Math.max(0, data.masterVolume));
+    }
+    if (typeof data.heavyWindowLimit === 'number' && Number.isFinite(data.heavyWindowLimit)) {
+      out.heavyWindowLimit = Math.min(
+        HEAVY_WINDOW_LIMIT_RANGE.max,
+        Math.max(HEAVY_WINDOW_LIMIT_RANGE.min, Math.round(data.heavyWindowLimit)),
+      );
+    }
   } catch {
     // Corrupted localStorage: fall back cleanly to defaults
   }

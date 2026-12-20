@@ -25,11 +25,16 @@ import type { DesktopRuntime } from '../../desktop/runtime';
 import { checkDesktopUpdate, type DesktopUpdate } from '../../desktop/updater';
 import type { AppPreferencesController } from '../../state/appPreferences';
 
-const props = defineProps<{
-  appPrefs: AppPreferencesController;
-  desktop: DesktopRuntime | null;
-  appVersion: string;
-}>();
+const props = withDefaults(
+  defineProps<{
+    appPrefs: AppPreferencesController;
+    desktop: DesktopRuntime | null;
+    appVersion: string;
+    /** Inside the in-game Settings window: no page header, developer tools live on their own tab. */
+    embedded?: boolean;
+  }>(),
+  { embedded: false },
+);
 
 const emit = defineEmits<{
   launchDemo: [kind: 'tavern' | 'citadel8k'];
@@ -165,8 +170,8 @@ function openGallery(): void {
 </script>
 
 <template>
-  <section class="section">
-    <header class="section-head">
+  <section class="section" :class="{ embedded }">
+    <header v-if="!embedded" class="section-head">
       <h1 class="dui-title-lg section-title">{{ t('app.settings.title') }}</h1>
       <p class="section-sub">{{ t('app.settings.subtitle') }}</p>
     </header>
@@ -332,7 +337,7 @@ function openGallery(): void {
     </div>
 
     <!-- Developer Tools (Technical demos moved out of main app chrome) -->
-    <div class="group-card">
+    <div v-if="!embedded" class="group-card">
       <h2 class="group-title">
         <DuiIcon name="bug" :size="18" />
         <span>{{ t('app.settings.developerHeading') }}</span>
@@ -375,6 +380,11 @@ function openGallery(): void {
   flex-direction: column;
   gap: var(--dui-space-5);
   max-width: 56rem;
+}
+
+.section.embedded {
+  gap: var(--dui-space-4);
+  max-width: none;
 }
 
 .section-title {

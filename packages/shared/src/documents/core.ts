@@ -38,7 +38,7 @@ export const WorldSchema = s.object({
   coverAssetHash: s.string().nullable().default(null),
   system: s.string({ nonEmpty: true }).default('generic'),
   systemVersion: s.string().default('0.1.0'),
-  coreVersion: s.string().default('1.5.0'),
+  coreVersion: s.string().default('1.6.0'),
   activeSceneId: IdSchema.nullable().default(null),
   paused: s.boolean().default(false),
   worldTime: s.number({ int: true }).default(0),
@@ -664,3 +664,8 @@ export const SettingSchema = s.object({
   value: s.unknown(),
 });
 export type SettingDocument = Infer<typeof SettingSchema>;
+
+/** Stable id of the `Setting` document holding `namespace.key` (one per world for world settings). */
+export function settingDocumentId(namespace: string, key: string, userId?: string | null): string {
+  return userId ? `setting.${namespace}.${key}.${userId}` : `setting.${namespace}.${key}`;
+}

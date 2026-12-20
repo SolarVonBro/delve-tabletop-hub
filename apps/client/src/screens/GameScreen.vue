@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, markRaw, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { StorageAdapter, WorldDocument } from '@delve/shared';
 import { DuiDialog, DuiIcon, pushToast, useI18n, useWindows } from '@delve/ui';
 import type { DesktopRuntime } from '../desktop/runtime';
 import type { AppPreferencesController } from '../state/appPreferences';
 import type { ActivePlayerSession } from '../state/appRouter';
+import type { DelveAccountService } from '../state/delveAccount';
 import type { PackageHub } from '../state/packageHub';
+import { WorldRepository } from '../state/worldRepository';
 import GameMenuDialog from '../components/game/GameMenuDialog.vue';
 import InvitePlayersDialog from '../components/game/InvitePlayersDialog.vue';
-import AppSettingsSection from '../components/menu/AppSettingsSection.vue';
 import HelpSection from '../components/menu/HelpSection.vue';
+import SettingsDialog from '../components/settings/SettingsDialog.vue';
 import GameWorkspace from '../components/game/GameWorkspace.vue';
 
 const props = defineProps<{
@@ -22,6 +24,7 @@ const props = defineProps<{
   packages: PackageHub;
   desktop: DesktopRuntime | null;
   appVersion: string;
+  delve?: DelveAccountService | null;
 }>();
 
 const emit = defineEmits<{
@@ -49,6 +52,41 @@ watch(
     workspaceRef.value?.setPerformanceProfile(next);
   },
 );
+
+/** The GM manages the world's players in its storage; a joined player has none. */
+const worldRepo = props.mode === 'player' ? null : markRaw(new WorldRepository(props.storage));
+const settingsHost = computed(() => workspaceRef.value?.settingsHost ?? null);
+
+// Client settings that live in app preferences: rebound keys, volume, heavy window limit.
+let offHotkeys: (() => void) | null = null;
+watch(
+  settingsHost,
+  (host) => {
+    offHotkeys?.();
+    offHotkeys = null;
+    if (!host) return;
+    host.hotkeys.applyOverrides(props.appPrefs.state.hotkeyOverrides);
+    offHotkeys = host.hotkeys.onChange(() => {
+      props.appPrefs.patch({ hotkeyOverrides: host.hotkeys.exportOverrides() });
+    });
+    host.setMasterVolume(props.appPrefs.state.masterVolume);
+  },
+  { immediate: true },
+);
+watch(
+  () => props.appPrefs.state.masterVolume,
+  (volume) => settingsHost.value?.setMasterVolume(volume),
+);
+watch(
+  () => props.appPrefs.state.heavyWindowLimit,
+  (limit) => windows.stack.setHeavyLimit(limit),
+  { immediate: true },
+);
+
+function openInviteFromSettings(): void {
+  settingsOpen.value = false;
+  inviteOpen.value = true;
+}
 
 function onKeyDown(ev: KeyboardEvent): void {
   if (ev.key !== 'Escape' || ev.defaultPrevented) return;
@@ -81,6 +119,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeyDown);
+  offHotkeys?.();
 });
 
 async function handleStartSession(payload: {
@@ -156,6 +195,7 @@ function handleLaunchDemo(kind: 'tavern' | 'citadel8k'): void {
         :package-hub="packages"
         @open-game-menu="gameMenuOpen = true"
         @open-invite="inviteOpen = true"
+        @open-settings="settingsOpen = true"
       />
     </div>
 
@@ -186,14 +226,19 @@ function handleLaunchDemo(kind: 'tavern' | 'citadel8k'): void {
       @stop-session="handleStopSession"
     />
 
-    <DuiDialog v-model:open="settingsOpen" :title="t('app.settings.title')" size="lg">
-      <AppSettingsSection
-        :app-prefs="appPrefs"
-        :desktop="desktop"
-        :app-version="appVersion"
-        @launch-demo="handleLaunchDemo"
-      />
-    </DuiDialog>
+    <SettingsDialog
+      v-model:open="settingsOpen"
+      :host="settingsHost"
+      :world="world"
+      :system-name="systemName"
+      :app-prefs="appPrefs"
+      :desktop="desktop"
+      :app-version="appVersion"
+      :repo="worldRepo"
+      :delve="delve ?? null"
+      @launch-demo="handleLaunchDemo"
+      @invite="openInviteFromSettings"
+    />
 
     <DuiDialog v-model:open="helpOpen" :title="t('app.help.title')" size="lg">
       <HelpSection :app-version="appVersion" @start-tour="helpOpen = false" />

@@ -41,7 +41,7 @@ import {
 import { PF2E_DELVE_ACTOR_MAPPER } from '../delve/delveActorMapper.js';
 
 export const PF2E_SYSTEM_ID = 'delve.system.pf2e';
-export const SYSTEM_PF2E_PACKAGE_VERSION = '1.5.0';
+export const SYSTEM_PF2E_PACKAGE_VERSION = '1.6.0';
 
 export const PF2E_SYSTEM_MANIFEST: DelvePluginManifest & { kind: 'system' } = {
   id: PF2E_SYSTEM_ID,
@@ -59,83 +59,93 @@ export const PF2E_SYSTEM_MANIFEST: DelvePluginManifest & { kind: 'system' } = {
   languages: [],
 };
 
+/** PF2e world settings (variant rules and table options). Names and hints are i18n keys `pf2e.settings.*`. */
 export const PF2E_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
   {
     key: 'proficiencyWithoutLevel',
-    name: 'Мастерство без уровня (Proficiency Without Level)',
-    hint: 'Убирает +уровень из всех бонусов мастерства и корректирует КС.',
+    name: 'pf2e.settings.proficiencyWithoutLevel.name',
+    hint: 'pf2e.settings.proficiencyWithoutLevel.hint',
     scope: 'world',
     type: 'boolean',
     default: false,
   },
   {
     key: 'automaticBonusProgression',
-    name: 'Автоматическая прогрессия бонусов (ABP)',
-    hint: 'Заменяет фундаментальные руны потенции, удара, защиты и стойкости встроенной прогрессией по уровню.',
+    name: 'pf2e.settings.automaticBonusProgression.name',
+    hint: 'pf2e.settings.automaticBonusProgression.hint',
     scope: 'world',
     type: 'boolean',
     default: false,
   },
   {
     key: 'freeArchetype',
-    name: 'Свободный архетип (Free Archetype)',
-    hint: 'Добавляет слоты черт архетипа на чётных уровнях.',
+    name: 'pf2e.settings.freeArchetype.name',
+    hint: 'pf2e.settings.freeArchetype.hint',
     scope: 'world',
     type: 'boolean',
     default: false,
   },
   {
     key: 'gradualAbilityBoosts',
-    name: 'Постепенное повышение характеристик (Gradual Ability Boosts)',
+    name: 'pf2e.settings.gradualAbilityBoosts.name',
+    hint: 'pf2e.settings.gradualAbilityBoosts.hint',
     scope: 'world',
     type: 'boolean',
     default: false,
   },
   {
     key: 'stamina',
-    name: 'Очки выносливости (Stamina)',
+    name: 'pf2e.settings.stamina.name',
+    hint: 'pf2e.settings.stamina.hint',
     scope: 'world',
     type: 'boolean',
     default: false,
   },
   {
     key: 'dualClass',
-    name: 'Двойной класс (Dual Class)',
+    name: 'pf2e.settings.dualClass.name',
+    hint: 'pf2e.settings.dualClass.hint',
     scope: 'world',
     type: 'boolean',
     default: false,
   },
   {
     key: 'ancestryParagon',
-    name: 'Образец родословной (Ancestry Paragon)',
+    name: 'pf2e.settings.ancestryParagon.name',
+    hint: 'pf2e.settings.ancestryParagon.hint',
     scope: 'world',
     type: 'boolean',
     default: false,
   },
   {
     key: 'mythic',
-    name: 'Мифические правила (Mythic)',
+    name: 'pf2e.settings.mythic.name',
+    hint: 'pf2e.settings.mythic.hint',
     scope: 'world',
     type: 'boolean',
     default: false,
   },
   {
     key: 'relics',
-    name: 'Реликвии (Relics)',
+    name: 'pf2e.settings.relics.name',
+    hint: 'pf2e.settings.relics.hint',
     scope: 'world',
     type: 'boolean',
     default: false,
   },
   {
     key: 'defaultHeroPoints',
-    name: 'Очки героизма в начале сессии',
+    name: 'pf2e.settings.defaultHeroPoints.name',
+    hint: 'pf2e.settings.defaultHeroPoints.hint',
     scope: 'world',
     type: 'number',
     default: 1,
+    range: { min: 0, max: 3, step: 1 },
   },
   {
     key: 'metagameShowDcs',
-    name: 'Показывать КС игрокам',
+    name: 'pf2e.settings.metagameShowDcs.name',
+    hint: 'pf2e.settings.metagameShowDcs.hint',
     scope: 'world',
     type: 'boolean',
     default: false,

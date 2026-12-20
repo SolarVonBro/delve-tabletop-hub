@@ -14,6 +14,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  'open-settings': [];
   'open-game-menu': [];
   'open-invite': [];
   'open-delve': [];
@@ -35,6 +36,15 @@ const enabledSet = computed(() => new Set(props.enabledModuleIds));
         <span>{{ t('docs.settingsTab.worldHeading') }}</span>
       </div>
       <div class="set-btns">
+        <DuiButton
+          variant="primary"
+          icon="settings"
+          size="sm"
+          data-testid="open-settings"
+          @click="emit('open-settings')"
+        >
+          {{ t('docs.settingsTab.openSettings') }}
+        </DuiButton>
         <DuiButton variant="secondary" icon="menu" size="sm" @click="emit('open-game-menu')">
           {{ t('docs.settingsTab.openGameMenu') }}
         </DuiButton>

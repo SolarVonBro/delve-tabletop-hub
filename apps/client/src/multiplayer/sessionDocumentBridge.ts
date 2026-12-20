@@ -11,6 +11,7 @@ import {
   type ChatController,
   type ChatMessageDocument,
   type RollMode,
+  type SettingDocument,
   type StructuredRollCard,
 } from '@delve/shared';
 
@@ -32,6 +33,14 @@ export interface SessionDocumentSink {
   chat: Pick<ChatController, 'appendMessage' | 'getAllMessages' | 'onMessage'>;
   /** Called after the bridge changed actors or chat, so the screen can refresh once. */
   onChanged(what: { actors: boolean; chat: boolean }): void;
+  /**
+   * World settings (phase 20). Host: the documents to seed the session with (later changes are
+   * published as they happen). Player: receives the settings the host sent.
+   */
+  settings?: {
+    worldDocuments(): SettingDocument[];
+    applyRemote(docs: readonly SettingDocument[]): void;
+  };
 }
 
 export interface SessionDocumentBridge {
@@ -47,6 +56,9 @@ export function bindHostDocuments(
   sink: SessionDocumentSink,
 ): SessionDocumentBridge {
   const known = new Set<string>();
+  for (const doc of sink.settings?.worldDocuments() ?? []) {
+    host.upsertDocument('Setting', doc, { broadcast: false });
+  }
   for (const msg of sink.chat.getAllMessages()) {
     known.add(msg.id);
     host.upsertDocument('ChatMessage', msg, { broadcast: false });
@@ -126,13 +138,23 @@ export function bindClientDocuments(
     if (actors || chatChanged) sink.onChanged({ actors, chat: chatChanged });
   };
 
-  const offSnapshot = client.onSnapshot(() => pull(true, true));
+  const pullSettings = (): void => {
+    sink.settings?.applyRemote(client.listDocuments('Setting'));
+  };
+
+  const offSnapshot = client.onSnapshot(() => {
+    // Settings first: sheets prepared for the new actors already see the world's rules.
+    pullSettings();
+    pull(true, true);
+  });
   const offDelta = client.onDelta((ops) => {
     const touched = deltaCollections(ops);
+    if (touched.has('Setting')) pullSettings();
     const actors = touched.has('Actor');
     const chat = touched.has('ChatMessage');
     if (actors || chat) pull(actors, chat);
   });
+  pullSettings();
   pull(true, true);
 
   return {

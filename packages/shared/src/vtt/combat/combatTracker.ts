@@ -49,7 +49,8 @@ export interface AddCombatantInput {
  */
 export class CombatTrackerEngine {
   private readonly diceEngine: DiceEngine;
-  private readonly tieBreaker: InitiativeTieBreaker;
+  private tieBreaker: InitiativeTieBreaker;
+  private skipDefeated = true;
   private readonly defaultFormula: string;
 
   private readonly combats = new Map<string, CombatDocument>();
@@ -66,6 +67,22 @@ export class CombatTrackerEngine {
     this.diceEngine = options.diceEngine ?? new DiceEngine();
     this.tieBreaker = options.tieBreaker ?? 'npc-first';
     this.defaultFormula = options.defaultInitiativeFormula ?? '1d20';
+  }
+
+  /** Order of equal initiatives (world setting); re-sorts every combat. */
+  setTieBreaker(tieBreaker: InitiativeTieBreaker): void {
+    if (this.tieBreaker === tieBreaker) return;
+    this.tieBreaker = tieBreaker;
+    for (const combat of this.combats.values()) {
+      const activeId = this.getCurrentCombatantId(combat);
+      this.sortCombatantsInPlace(combat);
+      this.restoreTurnPointer(combat, activeId);
+    }
+  }
+
+  /** Whether "next turn" jumps over defeated combatants (world setting, on by default). */
+  setSkipDefeated(skip: boolean): void {
+    this.skipDefeated = skip;
   }
 
   on(event: CombatHookEvent, handler: CombatHookHandler): () => void {
@@ -340,7 +357,7 @@ export class CombatTrackerEngine {
     let wrapped = false;
 
     // Skip defeated combatants automatically if non-defeated combatants exist
-    const hasStanding = combat.combatants.some((c) => !c.defeated);
+    const hasStanding = this.skipDefeated && combat.combatants.some((c) => !c.defeated);
     for (let guard = 0; guard < combat.combatants.length; guard++) {
       if (nextIndex >= combat.combatants.length) {
         nextIndex = 0;

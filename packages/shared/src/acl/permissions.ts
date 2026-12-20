@@ -19,27 +19,79 @@ export interface OwnedLike {
   ownership?: OwnershipConfig | InheritableOwnershipConfig;
 }
 
-export interface WorldAclPolicy {
-  playerCreateDrawing: boolean;
-  playerCreateTemplate: boolean;
-  playerCreateToken: boolean;
-  trustedCreateActor: boolean;
-  trustedCreateJournal: boolean;
-  trustedCreateMacro: boolean;
-  trustedCreateDrawing: boolean;
-  trustedCreateTemplate: boolean;
+/**
+ * What players may do in a world besides owning documents (phase 20). The GM edits the matrix in
+ * Settings -> Permissions; it travels as the world setting `core.permissions` and the host checks it on
+ * every command. Assistants and the GM are game masters: they are always allowed.
+ */
+export const WORLD_PERMISSION_KEYS = [
+  'actorCreate',
+  'itemCreate',
+  'journalCreate',
+  'macroCreate',
+  'drawingCreate',
+  'templateCreate',
+  'tokenCreate',
+  'doorToggle',
+  'targetSet',
+  'pingMap',
+  'showCursor',
+] as const;
+export type WorldPermissionKey = (typeof WORLD_PERMISSION_KEYS)[number];
+
+/** Roles that can be granted a permission in the matrix (game masters always have all of them). */
+export const CONFIGURABLE_ROLES = [USER_ROLES.PLAYER, USER_ROLES.TRUSTED] as const;
+export type ConfigurableRole = (typeof CONFIGURABLE_ROLES)[number];
+
+/** Permission -> roles that have it. */
+export type WorldPermissionMatrix = Record<WorldPermissionKey, ConfigurableRole[]>;
+
+export const DEFAULT_WORLD_PERMISSIONS: Readonly<WorldPermissionMatrix> = Object.freeze({
+  actorCreate: [USER_ROLES.TRUSTED],
+  itemCreate: [],
+  journalCreate: [USER_ROLES.TRUSTED],
+  macroCreate: [USER_ROLES.TRUSTED],
+  drawingCreate: [USER_ROLES.PLAYER, USER_ROLES.TRUSTED],
+  templateCreate: [USER_ROLES.PLAYER, USER_ROLES.TRUSTED],
+  tokenCreate: [],
+  doorToggle: [USER_ROLES.PLAYER, USER_ROLES.TRUSTED],
+  targetSet: [USER_ROLES.PLAYER, USER_ROLES.TRUSTED],
+  pingMap: [USER_ROLES.PLAYER, USER_ROLES.TRUSTED],
+  showCursor: [USER_ROLES.PLAYER, USER_ROLES.TRUSTED],
+}) as Readonly<WorldPermissionMatrix>;
+
+/** Namespace and key of the world setting that holds the matrix. */
+export const CORE_PERMISSIONS_SETTING = { namespace: 'core', key: 'permissions' } as const;
+
+/**
+ * Reads a matrix from untrusted data (a stored setting or a peer): unknown keys and roles are dropped,
+ * missing permissions take their defaults.
+ */
+export function normalizeWorldPermissions(raw: unknown): WorldPermissionMatrix {
+  const out = {} as WorldPermissionMatrix;
+  const data = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  for (const key of WORLD_PERMISSION_KEYS) {
+    const value = data[key];
+    if (Array.isArray(value)) {
+      const roles = CONFIGURABLE_ROLES.filter((role) => value.includes(role));
+      out[key] = [...roles];
+    } else {
+      out[key] = [...DEFAULT_WORLD_PERMISSIONS[key]];
+    }
+  }
+  return out;
 }
 
-export const DEFAULT_WORLD_ACL_POLICY: WorldAclPolicy = {
-  playerCreateDrawing: true,
-  playerCreateTemplate: true,
-  playerCreateToken: false,
-  trustedCreateActor: true,
-  trustedCreateJournal: true,
-  trustedCreateMacro: true,
-  trustedCreateDrawing: true,
-  trustedCreateTemplate: true,
-};
+/** Whether a user may do `key` under `matrix`. Game masters always may; users without a role never. */
+export function hasWorldPermission(
+  user: AclUser,
+  key: WorldPermissionKey,
+  matrix: Readonly<WorldPermissionMatrix> = DEFAULT_WORLD_PERMISSIONS,
+): boolean {
+  if (isGamemaster(user)) return true;
+  if (user.role === USER_ROLES.NONE) return false;
+  return (matrix[key] as readonly number[]).includes(user.role);
+}
 
 export function isGamemaster(user: AclUser): boolean {
   return user.role >= USER_ROLES.ASSISTANT;
@@ -133,7 +185,7 @@ export function canControlToken(
 export function canCreateDocument(
   type: CoreDocumentType | 'Drawing' | 'MeasuredTemplate' | 'Token',
   user: AclUser,
-  policy: WorldAclPolicy = DEFAULT_WORLD_ACL_POLICY,
+  permissions: Readonly<WorldPermissionMatrix> = DEFAULT_WORLD_PERMISSIONS,
 ): boolean {
   if (isGamemaster(user)) return true;
   if (user.role === USER_ROLES.NONE) return false;
@@ -142,21 +194,19 @@ export function canCreateDocument(
     case 'ChatMessage':
       return true;
     case 'Drawing':
-      return user.role >= USER_ROLES.TRUSTED
-        ? policy.trustedCreateDrawing
-        : policy.playerCreateDrawing;
+      return hasWorldPermission(user, 'drawingCreate', permissions);
     case 'MeasuredTemplate':
-      return user.role >= USER_ROLES.TRUSTED
-        ? policy.trustedCreateTemplate
-        : policy.playerCreateTemplate;
+      return hasWorldPermission(user, 'templateCreate', permissions);
     case 'Token':
-      return policy.playerCreateToken;
+      return hasWorldPermission(user, 'tokenCreate', permissions);
     case 'Actor':
-      return user.role >= USER_ROLES.TRUSTED && policy.trustedCreateActor;
+      return hasWorldPermission(user, 'actorCreate', permissions);
+    case 'Item':
+      return hasWorldPermission(user, 'itemCreate', permissions);
     case 'JournalEntry':
-      return user.role >= USER_ROLES.TRUSTED && policy.trustedCreateJournal;
+      return hasWorldPermission(user, 'journalCreate', permissions);
     case 'Macro':
-      return user.role >= USER_ROLES.TRUSTED && policy.trustedCreateMacro;
+      return hasWorldPermission(user, 'macroCreate', permissions);
     default:
       return false;
   }

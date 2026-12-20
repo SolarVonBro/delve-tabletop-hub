@@ -101,7 +101,8 @@ export type SidebarModuleAction =
   | { type: 'flip-card'; stackId: string; cardId: string }
   | { type: 'recall-deck'; id: string };
 
-export type SidebarSettingsModal = 'game-menu' | 'invite' | 'delve' | 'modules' | 'rule-builder';
+export type SidebarSettingsModal =
+  'settings' | 'game-menu' | 'invite' | 'delve' | 'modules' | 'rule-builder';
 
 interface TabDef {
   id: string;
@@ -526,6 +527,7 @@ const macroItems = computed<DirectoryItem[]>(() =>
         :has-rule-builder="hasRuleBuilder"
         :get-module-display-name="getModuleDisplayName"
         :get-module-description="getModuleDescription"
+        @open-settings="emit('open-settings-modal', 'settings')"
         @open-game-menu="emit('open-settings-modal', 'game-menu')"
         @open-invite="emit('open-settings-modal', 'invite')"
         @open-delve="emit('open-settings-modal', 'delve')"

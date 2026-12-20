@@ -318,38 +318,87 @@ export class WindowManager {
 // ---------------------------------------------------------------------------
 // Rebindable Hotkey Manager
 // ---------------------------------------------------------------------------
+export type HotkeyGroup = 'general' | 'canvas' | 'layers' | 'hotbar' | 'combat' | 'sidebar';
+
 export interface HotkeyBinding {
   actionId: string;
+  /** Fallback label; the interface shows the i18n key `settings.controls.actions.<actionId>`. */
   label: string;
-  combo: string; // e.g., "Space", "Ctrl+K", "Alt+C"
+  /** Normalized combo such as `Space`, `Ctrl+K`, `Alt+Right`; an empty string means unbound. */
+  combo: string;
+  group?: HotkeyGroup;
 }
 
+const LAYER_HOTKEYS: HotkeyBinding[] = Array.from({ length: 9 }, (_, i) => ({
+  actionId: `layer.${i + 1}`,
+  label: `Слой ${i + 1}`,
+  combo: `Alt+${i + 1}`,
+  group: 'layers' as const,
+}));
+
+const HOTBAR_HOTKEYS: HotkeyBinding[] = Array.from({ length: 10 }, (_, i) => ({
+  actionId: `hotbar.${i + 1}`,
+  label: `Ячейка хотбара ${i + 1}`,
+  combo: String((i + 1) % 10),
+  group: 'hotbar' as const,
+}));
+
+/** Sidebar tabs have no default keys: `Alt+digit` belongs to scene layers. */
+const SIDEBAR_HOTKEYS: HotkeyBinding[] = [
+  'chat',
+  'combat',
+  'scenes',
+  'actors',
+  'items',
+  'journals',
+  'compendiums',
+  'playlists',
+  'macros',
+  'settings',
+].map((tab) => ({ actionId: `sidebar.${tab}`, label: tab, combo: '', group: 'sidebar' as const }));
+
 export const DEFAULT_HOTKEYS: readonly HotkeyBinding[] = [
-  { actionId: 'game.pause', label: 'Пауза игры', combo: 'Space' },
-  { actionId: 'search.quickInsert', label: 'Глобальный поиск (Quick Insert)', combo: 'Ctrl+K' },
-  { actionId: 'sidebar.chat', label: 'Открыть Чат', combo: 'Alt+1' },
-  { actionId: 'sidebar.combat', label: 'Открыть Трекер боя', combo: 'Alt+2' },
-  { actionId: 'sidebar.journals', label: 'Открыть Журналы', combo: 'Alt+3' },
-  { actionId: 'sidebar.tables', label: 'Открыть Таблицы бросков', combo: 'Alt+4' },
-  { actionId: 'sidebar.cards', label: 'Открыть Колоды карт', combo: 'Alt+5' },
-  { actionId: 'sidebar.audio', label: 'Открыть Аудио и Комнаты Delve', combo: 'Alt+6' },
-  { actionId: 'combat.nextTurn', label: 'Следующий ход боя', combo: 'Alt+Right' },
+  { actionId: 'game.pause', label: 'Пауза игры', combo: 'Space', group: 'general' },
+  { actionId: 'search.quickInsert', label: 'Быстрый поиск', combo: 'Ctrl+K', group: 'general' },
+  { actionId: 'edit.undo', label: 'Отменить', combo: 'Ctrl+Z', group: 'general' },
+  { actionId: 'edit.redo', label: 'Повторить', combo: 'Ctrl+Y', group: 'general' },
+  { actionId: 'canvas.fit', label: 'Вписать сцену', combo: 'F', group: 'canvas' },
+  { actionId: 'token.target', label: 'Выбрать цель', combo: 'T', group: 'canvas' },
+  { actionId: 'object.delete', label: 'Удалить выделенное', combo: 'Delete', group: 'canvas' },
+  ...LAYER_HOTKEYS,
+  ...HOTBAR_HOTKEYS,
+  { actionId: 'combat.nextTurn', label: 'Следующий ход', combo: 'Alt+Right', group: 'combat' },
+  { actionId: 'combat.prevTurn', label: 'Предыдущий ход', combo: 'Alt+Left', group: 'combat' },
+  ...SIDEBAR_HOTKEYS,
 ];
 
-export function normalizeKeyCombo(ev: {
+export interface HotkeyEventLike {
   key: string;
+  code?: string;
   ctrlKey?: boolean;
   metaKey?: boolean;
   altKey?: boolean;
   shiftKey?: boolean;
-}): string {
+}
+
+const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta', 'AltGraph', 'OS']);
+
+/**
+ * Combo string of a key event. Letters and digits come from the physical key (`event.code`), so `F`
+ * and `T` work in the Russian layout too.
+ */
+export function normalizeKeyCombo(ev: HotkeyEventLike): string {
   const parts: string[] = [];
   if (ev.ctrlKey || ev.metaKey) parts.push('Ctrl');
   if (ev.altKey) parts.push('Alt');
   if (ev.shiftKey) parts.push('Shift');
 
   let key = ev.key;
-  if (key === ' ') key = 'Space';
+  const letter = /^Key([A-Z])$/.exec(ev.code ?? '');
+  const digit = /^(?:Digit|Numpad)(\d)$/.exec(ev.code ?? '');
+  if (letter) key = letter[1]!;
+  else if (digit) key = digit[1]!;
+  else if (key === ' ' || ev.code === 'Space') key = 'Space';
   else if (key.length === 1) key = key.toUpperCase();
   else if (key.startsWith('Arrow')) key = key.slice(5);
 
@@ -357,51 +406,162 @@ export function normalizeKeyCombo(ev: {
   return parts.join('+');
 }
 
+/** Whether the event is only a modifier press (nothing to bind yet). */
+export function isModifierOnlyKey(ev: Pick<HotkeyEventLike, 'key'>): boolean {
+  return MODIFIER_KEYS.has(ev.key);
+}
+
+/** Canonical spelling of a typed combo: `ctrl + k` -> `Ctrl+K`, `alt+arrowright` -> `Alt+Right`. */
+export function normalizeComboString(combo: string): string {
+  const raw = combo
+    .split('+')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (raw.length === 0) return '';
+  const mods = new Set<string>();
+  let key = '';
+  for (const part of raw) {
+    const lower = part.toLowerCase();
+    if (lower === 'ctrl' || lower === 'control' || lower === 'meta' || lower === 'cmd')
+      mods.add('Ctrl');
+    else if (lower === 'alt' || lower === 'option') mods.add('Alt');
+    else if (lower === 'shift') mods.add('Shift');
+    else key = part;
+  }
+  if (!key) return '';
+  if (key.length === 1) key = key.toUpperCase();
+  else if (/^arrow/i.test(key)) key = key.slice(5);
+  else if (key.toLowerCase() === 'space') key = 'Space';
+  else key = key.charAt(0).toUpperCase() + key.slice(1);
+  if (/^(left|right|up|down)$/i.test(key))
+    key = key.charAt(0).toUpperCase() + key.slice(1).toLowerCase();
+  return [...['Ctrl', 'Alt', 'Shift'].filter((m) => mods.has(m)), key].join('+');
+}
+
+export interface HotkeyConflict {
+  combo: string;
+  actionIds: string[];
+}
+
 export class HotkeyManager {
   private readonly bindings = new Map<string, HotkeyBinding>();
+  private readonly defaults = new Map<string, HotkeyBinding>();
+  private readonly listeners = new Set<() => void>();
 
   constructor(defaults: readonly HotkeyBinding[] = DEFAULT_HOTKEYS) {
     for (const b of defaults) {
-      this.bindings.set(b.actionId, { ...b });
+      const clean = { ...b, combo: normalizeComboString(b.combo) };
+      this.defaults.set(b.actionId, clean);
+      this.bindings.set(b.actionId, { ...clean });
     }
+  }
+
+  onChange(cb: () => void): () => void {
+    this.listeners.add(cb);
+    return () => this.listeners.delete(cb);
   }
 
   rebind(actionId: string, combo: string): HotkeyBinding {
-    const existing = this.bindings.get(actionId);
+    const existing = this.bindings.get(actionId) ?? this.defaults.get(actionId);
     const updated: HotkeyBinding = {
       actionId,
       label: existing?.label ?? actionId,
-      combo: combo.trim(),
+      combo: normalizeComboString(combo),
+      group: existing?.group,
     };
     this.bindings.set(actionId, updated);
+    this.emit();
     return { ...updated };
   }
 
-  resolveAction(ev: {
-    key: string;
-    ctrlKey?: boolean;
-    metaKey?: boolean;
-    altKey?: boolean;
-    shiftKey?: boolean;
-  }): string | null {
-    const combo = normalizeKeyCombo(ev);
+  unbind(actionId: string): void {
+    this.rebind(actionId, '');
+  }
+
+  reset(actionId: string): void {
+    const def = this.defaults.get(actionId);
+    if (!def) return;
+    this.bindings.set(actionId, { ...def });
+    this.emit();
+  }
+
+  resetAll(): void {
+    for (const def of this.defaults.values()) this.bindings.set(def.actionId, { ...def });
+    this.emit();
+  }
+
+  defaultCombo(actionId: string): string {
+    return this.defaults.get(actionId)?.combo ?? '';
+  }
+
+  comboOf(actionId: string): string {
+    return this.bindings.get(actionId)?.combo ?? '';
+  }
+
+  /** First action bound to the event's combo (unbound actions never match). */
+  resolveAction(ev: HotkeyEventLike): string | null {
+    return this.resolveActions(ev)[0] ?? null;
+  }
+
+  /** Every action bound to the event's combo, in definition order. */
+  resolveActions(ev: HotkeyEventLike): string[] {
+    const combo = normalizeKeyCombo(ev).toLowerCase();
+    const out: string[] = [];
     for (const b of this.bindings.values()) {
-      if (b.combo.toLowerCase() === combo.toLowerCase()) {
-        return b.actionId;
-      }
+      if (b.combo && b.combo.toLowerCase() === combo) out.push(b.actionId);
     }
-    return null;
+    return out;
   }
 
   listBindings(): HotkeyBinding[] {
     return Array.from(this.bindings.values()).map((b) => ({ ...b }));
   }
 
+  /** Combos used by more than one action. */
+  findConflicts(): HotkeyConflict[] {
+    const byCombo = new Map<string, string[]>();
+    for (const b of this.bindings.values()) {
+      if (!b.combo) continue;
+      const k = b.combo.toLowerCase();
+      byCombo.set(k, [...(byCombo.get(k) ?? []), b.actionId]);
+    }
+    const out: HotkeyConflict[] = [];
+    for (const ids of byCombo.values()) {
+      if (ids.length > 1) out.push({ combo: this.bindings.get(ids[0]!)!.combo, actionIds: ids });
+    }
+    return out;
+  }
+
+  /** Actions other than `actionId` that already use `combo`. */
+  conflictsWith(actionId: string, combo: string): string[] {
+    const k = normalizeComboString(combo).toLowerCase();
+    if (!k) return [];
+    return Array.from(this.bindings.values())
+      .filter((b) => b.actionId !== actionId && b.combo.toLowerCase() === k)
+      .map((b) => b.actionId);
+  }
+
+  /** Only the bindings that differ from the defaults (what the client stores). */
   exportOverrides(): Record<string, string> {
     const out: Record<string, string> = {};
     for (const [id, b] of this.bindings.entries()) {
-      out[id] = b.combo;
+      if (b.combo !== (this.defaults.get(id)?.combo ?? '')) out[id] = b.combo;
     }
     return out;
+  }
+
+  /** Restores stored overrides on top of the defaults; unknown actions are ignored. */
+  applyOverrides(overrides: Readonly<Record<string, unknown>>): void {
+    for (const def of this.defaults.values()) this.bindings.set(def.actionId, { ...def });
+    for (const [id, combo] of Object.entries(overrides)) {
+      const def = this.defaults.get(id);
+      if (!def || typeof combo !== 'string') continue;
+      this.bindings.set(id, { ...def, combo: normalizeComboString(combo) });
+    }
+    this.emit();
+  }
+
+  private emit(): void {
+    for (const cb of this.listeners) cb();
   }
 }

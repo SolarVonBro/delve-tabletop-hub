@@ -476,6 +476,13 @@ export class PluginManager {
 
       getSetting: (key) => this.registry.getSetting(pluginId, key),
       setSetting: (key, value) => this.registry.setSetting(pluginId, key, value),
+      onSettingChange: (key, handler) =>
+        track(
+          this.registry.onSettingChange((change) => {
+            if (change.pluginId !== pluginId || change.key !== key) return;
+            handler(change.value as never, change.previous as never);
+          }),
+        ),
     };
 
     return {

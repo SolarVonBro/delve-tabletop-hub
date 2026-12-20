@@ -85,13 +85,32 @@ export interface DiceThemeRegistration {
 
 export interface SettingDefinition<T = unknown> {
   key: string;
+  /** Display name: an i18n key (shown translated when it exists) or plain text. */
   name: string;
+  /** Explanation under the field: an i18n key or plain text. */
   hint?: string;
+  /**
+   * `world`: kept by the GM and sent to every player (only game masters change it);
+   * `client`: this computer only; `user`: per user, kept by the GM.
+   */
   scope: 'world' | 'client' | 'user';
   type: 'boolean' | 'number' | 'string' | 'select' | 'object';
   default: T;
+  /** `select`: value -> label (i18n key or text). */
   choices?: Record<string, string>;
+  /** `number`: allowed range; values outside are clamped. */
+  range?: { min: number; max: number; step?: number };
+  /** Not shown in the Settings window (stored and synced all the same). */
+  hidden?: boolean;
   onChange?: (nextValue: T, prevValue: T) => void;
+}
+
+export interface SettingChange {
+  pluginId: string;
+  key: string;
+  scope: SettingDefinition['scope'];
+  value: unknown;
+  previous: unknown;
 }
 
 export interface LifecycleHookEvents {
@@ -527,6 +546,8 @@ export interface PluginContext {
 
   getSetting<T>(key: string, scope?: SettingDefinition['scope']): T;
   setSetting<T>(key: string, value: T, scope?: SettingDefinition['scope']): void;
+  /** Called after this plugin's setting changes (from the Settings window or from the GM over the network). */
+  onSettingChange<T>(key: string, handler: (value: T, previous: T) => void): Disposable;
 }
 
 export interface GameSystemContext extends PluginContext {

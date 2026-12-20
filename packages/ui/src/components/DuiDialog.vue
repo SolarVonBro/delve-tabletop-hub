@@ -9,7 +9,8 @@ const props = withDefaults(
     open: boolean;
     title: string;
     description?: string;
-    size?: 'sm' | 'md' | 'lg';
+    /** `xl`: wide windows with their own navigation (Settings). */
+    size?: 'sm' | 'md' | 'lg' | 'xl';
     /** Esc, the close button and a click on the backdrop close it. */
     dismissable?: boolean;
     /** Selector of the element focused on open (defaults to the first field or button). */
@@ -123,6 +124,16 @@ onBeforeUnmount(() => returnTo?.isConnected && returnTo.focus());
 }
 .s-lg {
   max-width: 46rem;
+}
+.s-xl {
+  max-width: 68rem;
+  height: min(48rem, calc(100vh - 3rem));
+}
+.s-xl .body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 .head {
   display: flex;

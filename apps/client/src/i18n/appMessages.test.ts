@@ -3,6 +3,7 @@ import { appMessagesEn, appMessagesRu } from './appMessages';
 import { phase17MessagesEn, phase17MessagesRu } from './phase17Messages';
 import { phase18MessagesEn, phase18MessagesRu } from './phase18Messages';
 import { phase19MessagesEn, phase19MessagesRu } from './phase19Messages';
+import { phase20MessagesEn, phase20MessagesRu } from './phase20Messages';
 
 function collectKeys(obj: Record<string, unknown>, prefix = ''): string[] {
   const keys: string[] = [];
@@ -23,5 +24,6 @@ describe('application i18n dictionaries', () => {
     expect(collectKeys(phase17MessagesRu)).toEqual(collectKeys(phase17MessagesEn));
     expect(collectKeys(phase18MessagesRu)).toEqual(collectKeys(phase18MessagesEn));
     expect(collectKeys(phase19MessagesRu)).toEqual(collectKeys(phase19MessagesEn));
+    expect(collectKeys(phase20MessagesRu)).toEqual(collectKeys(phase20MessagesEn));
   });
 });

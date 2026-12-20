@@ -800,3 +800,65 @@ describe('Phase 8 — Portable World Backup & Restore (.delveworld.zip)', () => 
     expect(trimmedExport.manifest.assetCount).toBe(1);
   });
 });
+
+describe('Phase 20 — settings: change events, coercion and teardown', () => {
+  it('tells plugins and the host about changes, coerces values and stops after disable', async () => {
+    const pm = new PluginManager({ coreVersion: SDK_PACKAGE_VERSION });
+    const seen: Array<[unknown, unknown]> = [];
+    const plugin: DelvePlugin = {
+      manifest: makeManifest({ id: 'settings-mod' }),
+      activate(ctx) {
+        ctx.registerSetting({
+          key: 'mode',
+          name: 'settings-mod.mode',
+          scope: 'world',
+          type: 'select',
+          default: 'calm',
+          choices: { calm: 'Calm', wild: 'Wild' },
+        });
+        ctx.registerSetting({
+          key: 'count',
+          name: 'Count',
+          scope: 'world',
+          type: 'number',
+          default: 2,
+          range: { min: 0, max: 5 },
+        });
+        ctx.onSettingChange<string>('mode', (value, previous) => seen.push([value, previous]));
+      },
+    };
+    pm.installPlugin(plugin, 'catalog');
+    // A value restored before the plugin registers (world storage) wins over the default.
+    pm.registry.setSetting('settings-mod', 'count', 4);
+    await pm.enablePlugin('settings-mod', 'world_1');
+    expect(pm.registry.getSetting('settings-mod', 'count')).toBe(4);
+
+    const changes: string[] = [];
+    const off = pm.registry.onSettingChange((c) =>
+      changes.push(`${c.pluginId}.${c.key}:${String(c.value)}`),
+    );
+    pm.registry.setSetting('settings-mod', 'mode', 'wild');
+    pm.registry.setSetting('settings-mod', 'mode', 'wild'); // same value: no event
+    pm.registry.setSetting('settings-mod', 'mode', 'chaos'); // not a choice: default
+    pm.registry.setSetting('settings-mod', 'count', 99);
+    pm.registry.setSetting('settings-mod', 'count', 'NaN');
+    expect(seen).toEqual([
+      ['wild', 'calm'],
+      ['calm', 'wild'],
+    ]);
+    expect(changes).toEqual([
+      'settings-mod.mode:wild',
+      'settings-mod.mode:calm',
+      'settings-mod.count:5',
+      'settings-mod.count:2',
+    ]);
+
+    pm.registry.resetSettingValues(['world']);
+    expect(pm.registry.getSetting('settings-mod', 'count')).toBe(2);
+
+    await pm.disablePlugin('settings-mod', 'world_1');
+    pm.registry.setSetting('settings-mod', 'mode', 'wild');
+    expect(seen).toHaveLength(2);
+    off();
+  });
+});

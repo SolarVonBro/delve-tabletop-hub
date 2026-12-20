@@ -38,7 +38,7 @@ export class LazyPf2eCompendiumStore {
     this.compendiumUrl = options.compendiumUrl ?? '';
     this.fetchImpl =
       options.fetchImpl ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : undefined);
-    this.versionStamp = options.versionStamp ?? '1.5.0';
+    this.versionStamp = options.versionStamp ?? '1.6.0';
   }
 
   get backendKind(): 'sqlite-fts5' | 'memory' {

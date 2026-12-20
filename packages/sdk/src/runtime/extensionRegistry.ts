@@ -22,6 +22,7 @@ import type {
   LifecycleHookEvents,
   RegionBehaviorHandler,
   RuleBuilderConfig,
+  SettingChange,
   SettingDefinition,
   SheetRegistration,
   SheetTabRegistration,
@@ -67,6 +68,7 @@ export class ExtensionRegistry {
   private readonly diceThemes = new Map<string, ScopedEntry<DiceThemeRegistration>>();
   private readonly settingsDefs = new Map<string, ScopedEntry<SettingDefinition<unknown>>>();
   private readonly settingValues = new Map<string, unknown>();
+  private readonly settingListeners = new Set<(change: SettingChange) => void>();
 
   // Game-System specific registrations
   private readonly actorTypes = new Map<string, ScopedEntry<ActorTypeDefinition<unknown>>>();
@@ -285,9 +287,13 @@ export class ExtensionRegistry {
       pluginId,
       item: def as SettingDefinition<unknown>,
     });
-    if (!this.settingValues.has(fullKey)) {
-      this.settingValues.set(fullKey, def.default);
-    }
+    // A value restored before the plugin registered (world storage, the host) wins over the default.
+    this.settingValues.set(
+      fullKey,
+      this.settingValues.has(fullKey)
+        ? coerceSettingValue(def as SettingDefinition<unknown>, this.settingValues.get(fullKey))
+        : def.default,
+    );
     return () => {
       this.settingsDefs.delete(fullKey);
     };
@@ -302,18 +308,66 @@ export class ExtensionRegistry {
     return def?.default as T;
   }
 
+  /**
+   * Stores a value. A registered setting's value is coerced to its definition (type, range, choices),
+   * so values from storage or the network cannot break a plugin. Values for settings not registered yet
+   * are kept and used once the plugin registers them.
+   */
   setSetting<T>(pluginId: string, key: string, value: T): void {
     const fullKey = `${pluginId}.${key}`;
     const def = this.settingsDefs.get(fullKey)?.item;
     const prev = this.getSetting<T>(pluginId, key);
-    this.settingValues.set(fullKey, value);
+    const next = (def ? coerceSettingValue(def, value) : value) as T;
+    if (Object.is(prev, next) || (isPlainData(prev) && isPlainData(next) && sameJson(prev, next))) {
+      this.settingValues.set(fullKey, next);
+      return;
+    }
+    this.settingValues.set(fullKey, next);
     if (def?.onChange) {
       try {
-        def.onChange(value, prev);
+        def.onChange(next, prev);
       } catch (err) {
         this.recordError(pluginId, 'hook', err);
       }
     }
+    const change: SettingChange = {
+      pluginId,
+      key,
+      scope: def?.scope ?? 'world',
+      value: next,
+      previous: prev,
+    };
+    for (const listener of [...this.settingListeners]) {
+      try {
+        listener(change);
+      } catch (err) {
+        this.recordError(pluginId, 'hook', err);
+      }
+    }
+  }
+
+  /** Every setting change of every plugin (the host persists and syncs world settings from here). */
+  onSettingChange(listener: (change: SettingChange) => void): Disposable {
+    this.settingListeners.add(listener);
+    return () => {
+      this.settingListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Silently returns settings of the given scopes to their defaults and forgets values of settings no
+   * plugin registers (opening another world must not inherit the previous world's rules).
+   */
+  resetSettingValues(scopes: ReadonlyArray<SettingDefinition['scope']>): void {
+    for (const fullKey of [...this.settingValues.keys()]) {
+      const def = this.settingsDefs.get(fullKey)?.item;
+      if (!def) this.settingValues.delete(fullKey);
+      else if (scopes.includes(def.scope)) this.settingValues.set(fullKey, def.default);
+    }
+  }
+
+  getSettingDefinition(pluginId: string, key: string): SettingDefinition<unknown> | null {
+    return this.settingsDefs.get(`${pluginId}.${key}`)?.item ?? null;
   }
 
   listSettings(
@@ -556,5 +610,43 @@ export class ExtensionRegistry {
   private removeFromArray<T>(arr: T[], item: T): void {
     const idx = arr.indexOf(item);
     if (idx >= 0) arr.splice(idx, 1);
+  }
+}
+
+function isPlainData(v: unknown): boolean {
+  return v !== null && typeof v === 'object';
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
+
+/** A value of the type the setting declares; anything else falls back to the default. */
+export function coerceSettingValue(def: SettingDefinition<unknown>, value: unknown): unknown {
+  switch (def.type) {
+    case 'boolean':
+      return typeof value === 'boolean' ? value : Boolean(def.default);
+    case 'number': {
+      const n = typeof value === 'number' ? value : Number(value);
+      if (!Number.isFinite(n)) return def.default;
+      if (!def.range) return n;
+      return Math.min(def.range.max, Math.max(def.range.min, n));
+    }
+    case 'string':
+      return typeof value === 'string' ? value : String(def.default ?? '');
+    case 'select': {
+      const key = typeof value === 'string' ? value : String(value);
+      return def.choices && Object.prototype.hasOwnProperty.call(def.choices, key)
+        ? key
+        : def.default;
+    }
+    case 'object':
+      return value !== null && typeof value === 'object' ? value : def.default;
+    default:
+      return value;
   }
 }

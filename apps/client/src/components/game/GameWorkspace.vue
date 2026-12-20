@@ -124,6 +124,8 @@ import {
   type DelveDragPayload,
 } from '../../state/dragDrop';
 import { soundPreview } from '../../state/soundPreview';
+import { WorldSettingsService } from '../../state/worldSettings';
+import type { GameSettingsHost } from '../settings/settingsHost';
 import { loadGameSystemForWorld, type LoadedGameSystemHandle } from '../../state/systemLoader';
 import {
   openCharacterBuilderWindow,
@@ -184,6 +186,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   openGameMenu: [];
   openInvite: [];
+  openSettings: [];
 }>();
 
 const appI18n = useI18n();
@@ -345,6 +348,45 @@ const enabledWorldModuleIds = shallowRef<string[]>([]);
 const LOCAL_WORLD_ID = props.world.id;
 const localWorldStorage: StorageAdapter = markRaw(props.storage);
 const pluginManager = markRaw(props.packageHub.manager);
+
+/** World settings (core, system, modules): stored by the GM, synced to players by the host session. */
+const worldSettings = markRaw(
+  new WorldSettingsService({
+    registry: pluginManager.registry,
+    storage: localWorldStorage,
+    worldId: LOCAL_WORLD_ID,
+    canEditWorld: () => isGm.value && props.mode !== 'player',
+    publish: (doc) => hostSessionRef.value?.state.upsertDocument('Setting', doc),
+  }),
+);
+let lastPlayerRollMode: RollMode | null = null;
+
+/** Applies world settings that live outside the registry (combat order, chat mode, sheets). */
+function applyWorldSettingEffects(): void {
+  combatCtrl.setSkipDefeated(worldSettings.get<boolean>('combatSkipDefeated') !== false);
+  const tieBreaker = worldSettings.get<string>('combatTieBreaker');
+  combatCtrl.setTieBreaker(
+    tieBreaker === 'npc-first' || tieBreaker === 'pc-first'
+      ? tieBreaker
+      : (pluginManager.registry.getCombatHooks()?.tieBreaker ?? 'npc-first'),
+  );
+  if (!isGm.value) {
+    const mode = worldSettings.playerRollMode();
+    if (mode !== lastPlayerRollMode) {
+      lastPlayerRollMode = mode;
+      chatRollMode.value = mode;
+    }
+  }
+  // System rules (PWL, ABP, ...) change prepared data: sheets re-read it.
+  editorRevision.value += 1;
+  refreshWorkspaceState();
+}
+watch(worldSettings.revision, applyWorldSettingEffects);
+
+/** Ownership of documents the GM creates, per the world's "player access" setting. */
+function defaultOwnership(): OwnershipConfig {
+  return { default: worldSettings.defaultOwnershipLevel(), users: {} };
+}
 const sdkModalOpen = ref(false);
 const ruleBuilderOpen = ref(false);
 const ruleBuilderConfig = shallowRef<RuleBuilderConfig | null>(null);
@@ -798,6 +840,8 @@ function handleCreateScene(): void {
     width: 2400,
     height: 1600,
     background: { src: '', color: '#1c1c1e', offsetX: 0, offsetY: 0, scaleX: 1, scaleY: 1 },
+    tokenVision: worldSettings.get<boolean>('tokenVisionDefault') !== false,
+    fogExploration: worldSettings.get<boolean>('fogExplorationDefault') !== false,
   });
   loadSceneIntoCanvas(created);
   notify(t('game.topBar.sceneCreated'), 'success');
@@ -1866,6 +1910,8 @@ function handleCreateSceneInFolder(folderId: string | null): void {
     width: 2400,
     height: 1600,
     background: { src: '', color: '#1c1c1e', offsetX: 0, offsetY: 0, scaleX: 1, scaleY: 1 },
+    tokenVision: worldSettings.get<boolean>('tokenVisionDefault') !== false,
+    fogExploration: worldSettings.get<boolean>('fogExplorationDefault') !== false,
   });
   loadSceneIntoCanvas(created);
   notify(t('game.topBar.sceneCreated'), 'success');
@@ -1912,6 +1958,7 @@ function handleCreateActor(folderId: string | null): void {
     name: t('docs.directory.docDefaultName', { n: actorsList.value.length + 1 }),
     type: 'character',
     folder: folderId,
+    ownership: defaultOwnership(),
   });
   actorsList.value = [...actorsList.value, doc];
   hostSessionRef.value?.state.upsertDocument('Actor', doc);
@@ -1994,6 +2041,7 @@ function handleCreateItem(folderId: string | null): void {
     name: t('docs.directory.docDefaultName', { n: itemsList.value.length + 1 }),
     type: 'equipment',
     folder: folderId,
+    ownership: defaultOwnership(),
   });
   itemsList.value = [...itemsList.value, doc];
   rebuildSearchIndex();
@@ -2028,6 +2076,7 @@ function handleCreateJournal(folderId: string | null): void {
   const created = journalCtrl.createEntry({
     name: t('docs.directory.docDefaultName', { n: journalsList.value.length + 1 }),
     folder: folderId,
+    ownership: defaultOwnership(),
   });
   rebuildSearchIndex();
   refreshWorkspaceState();
@@ -2306,7 +2355,8 @@ function handleSidebarFolderAction(action: SidebarFolderAction): void {
 }
 
 function handleSidebarSettingsModal(modal: SidebarSettingsModal): void {
-  if (modal === 'game-menu') emit('openGameMenu');
+  if (modal === 'settings') emit('openSettings');
+  else if (modal === 'game-menu') emit('openGameMenu');
   else if (modal === 'invite') emit('openInvite');
   else if (modal === 'delve') delveSyncOpen.value = true;
   else if (modal === 'modules') sdkModalOpen.value = true;
@@ -2793,6 +2843,10 @@ function makeDocumentSink(): SessionDocumentSink {
       actorsList.value = next;
     },
     chat: chatCtrl,
+    settings: {
+      worldDocuments: () => worldSettings.worldDocuments(),
+      applyRemote: (docs) => worldSettings.applyRemote(docs),
+    },
     onChanged: ({ actors }) => {
       if (actors) {
         rebuildSearchIndex();
@@ -3592,6 +3646,7 @@ async function loadPersistedWorld(): Promise<void> {
   loadSceneIntoCanvas(activeScene);
 
   chatCtrl.onBubble((b) => {
+    if (worldSettings.get<boolean>('chatBubbles') === false) return;
     activeBubbles.value = [...activeBubbles.value, b];
     window.setTimeout(
       () => {
@@ -3625,6 +3680,7 @@ function loadDevDemo(kind: 'tavern' | 'citadel8k'): void {
 // Global Keyboard Shortcuts (Ctrl+Z/Y, Alt+1..9, F, Space, Ctrl+K, 1..0)
 // ---------------------------------------------------------------------------
 function onGlobalKeyDown(ev: KeyboardEvent): void {
+  if (ev.defaultPrevented) return;
   const target = ev.target as HTMLElement | null;
   const isTyping =
     target !== null &&
@@ -3633,76 +3689,139 @@ function onGlobalKeyDown(ev: KeyboardEvent): void {
       target.tagName === 'SELECT' ||
       target.isContentEditable);
 
-  const action = hotkeyMgr.resolveAction(ev);
-  if (action === 'search.quickInsert') {
-    ev.preventDefault();
-    quickInsertOpen.value = !quickInsertOpen.value;
-    return;
-  }
-
-  // Undo / Redo (Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z)
-  if ((ev.ctrlKey || ev.metaKey) && !isTyping && isGm.value) {
-    const key = ev.key.toLowerCase();
-    if (key === 'z' && !ev.shiftKey) {
+  // Every key goes through the rebindable map (Settings -> Controls); the first action that applies wins.
+  for (const action of hotkeyMgr.resolveActions(ev)) {
+    if (runHotkeyAction(action, isTyping)) {
       ev.preventDefault();
-      handleUndo();
       return;
-    }
-    if (key === 'y' || (key === 'z' && ev.shiftKey)) {
-      ev.preventDefault();
-      handleRedo();
-      return;
-    }
-  }
-
-  if (isTyping) return;
-
-  // Alt+1..Alt+9 switch scene layers without conflicting with 1..0 hotbar!
-  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[1-9]$/.test(ev.key)) {
-    const idx = Number(ev.key) - 1;
-    const allVisible = getVisibleSceneLayers(isGm.value);
-    const chosen = allVisible[idx];
-    if (chosen) {
-      ev.preventDefault();
-      handleSelectLayer(chosen.id);
-      return;
-    }
-  }
-
-  if (!ev.ctrlKey && !ev.altKey && !ev.metaKey && (ev.key === 'f' || ev.key === 'F')) {
-    ev.preventDefault();
-    engineRef.value?.fitToScene();
-    return;
-  }
-
-  if (action === 'game.pause' && isGm.value) {
-    ev.preventDefault();
-    handleTogglePause();
-    return;
-  }
-
-  if (action === 'combat.nextTurn' && activeCombat.value) {
-    ev.preventDefault();
-    combatCtrl.nextTurn(activeCombat.value.id);
-    refreshWorkspaceState();
-    return;
-  }
-
-  if (action?.startsWith('sidebar.')) {
-    ev.preventDefault();
-    sidebarCollapsed.value = false;
-    sidebarTab.value = action.slice('sidebar.'.length) as GameSidebarTabId;
-    return;
-  }
-
-  if (!ev.ctrlKey && !ev.altKey && !ev.metaKey && /^[0-9]$/.test(ev.key)) {
-    const binding = hotbarMgr.resolveHotkey(ev.key);
-    if (binding) {
-      ev.preventDefault();
-      handleActivateHotbarSlot(binding.slot);
     }
   }
 }
+
+/** Runs a hotkey action; `false` when it does not apply right now (the next match gets a chance). */
+function runHotkeyAction(action: string, isTyping: boolean): boolean {
+  if (action === 'search.quickInsert') {
+    quickInsertOpen.value = !quickInsertOpen.value;
+    return true;
+  }
+  if (isTyping) return false;
+
+  const numbered = /^(layer|hotbar)\.(\d+)$/.exec(action);
+  if (numbered) {
+    const index = Number(numbered[2]);
+    if (numbered[1] === 'layer') {
+      const chosen = getVisibleSceneLayers(isGm.value)[index - 1];
+      if (!chosen) return false;
+      handleSelectLayer(chosen.id);
+      return true;
+    }
+    const binding = hotbarMgr.resolveHotkey(String(index % 10));
+    if (!binding) return false;
+    handleActivateHotbarSlot(binding.slot);
+    return true;
+  }
+
+  if (action.startsWith('sidebar.')) {
+    sidebarCollapsed.value = false;
+    sidebarTab.value = action.slice('sidebar.'.length) as GameSidebarTabId;
+    return true;
+  }
+
+  switch (action) {
+    case 'edit.undo':
+      if (!isGm.value) return false;
+      handleUndo();
+      return true;
+    case 'edit.redo':
+      if (!isGm.value) return false;
+      handleRedo();
+      return true;
+    case 'canvas.fit':
+      engineRef.value?.fitToScene();
+      return true;
+    case 'token.target':
+      engineRef.value?.toggleTargetSelected();
+      return true;
+    case 'object.delete':
+      return engineRef.value?.deleteSelectedObject() ?? false;
+    case 'game.pause':
+      if (!isGm.value) return false;
+      handleTogglePause();
+      return true;
+    case 'combat.nextTurn':
+    case 'combat.prevTurn':
+      if (!activeCombat.value || !isGm.value) return false;
+      if (action === 'combat.nextTurn') combatCtrl.nextTurn(activeCombat.value.id);
+      else combatCtrl.previousTurn(activeCombat.value.id);
+      refreshWorkspaceState();
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** The Settings window reads and changes the running game through this (GameScreen hosts the window). */
+const settingsHost: GameSettingsHost = markRaw({
+  registry: pluginManager.registry,
+  worldSettings,
+  hotkeys: hotkeyMgr,
+  worldId: LOCAL_WORLD_ID,
+  systemId: props.world.system,
+  get isGm() {
+    return isGm.value && props.mode !== 'player';
+  },
+  get paused() {
+    return gamePaused.value;
+  },
+  setPaused(paused: boolean) {
+    if (gamePaused.value !== paused) handleTogglePause();
+  },
+  get modules() {
+    const enabled = new Set(enabledWorldModuleIds.value);
+    return installedModulesOnly.value.map((rec) => ({
+      id: rec.manifest.id,
+      name: getModuleDisplayName(rec.manifest.id, rec.manifest.name),
+      description: getModuleDescription(rec.manifest.id, rec.manifest.description),
+      enabled: enabled.has(rec.manifest.id),
+    }));
+  },
+  setModuleEnabled: (id: string, enable: boolean) => handleTogglePlugin({ id, enable }),
+  openModuleManager() {
+    sdkModalOpen.value = true;
+  },
+  get diagnostics() {
+    return diagnostics.value;
+  },
+  get pluginErrors() {
+    return pluginErrors.value;
+  },
+  get actors() {
+    return actorsList.value.map((a) => ({ id: a.id, name: a.name }));
+  },
+  get layerLabelKeys() {
+    return getVisibleSceneLayers(isGm.value).map((layer) => layer.labelKey);
+  },
+  get onlineUserIds() {
+    return new Set(lobbyPlayers.value.filter((p) => p.online).map((p) => p.userId));
+  },
+  setMasterVolume(volume: number) {
+    audioCtrl.setMasterVolume(volume);
+  },
+  publishUsers(users, removedIds) {
+    const host = hostSessionRef.value?.state;
+    if (!host) return;
+    for (const u of users) {
+      if (u.role === USER_ROLES.GM) continue;
+      host.upsertDocument('User', u);
+    }
+    for (const id of removedIds) host.deleteDocument('User', id);
+  },
+  publishWorld(patch) {
+    const host = hostSessionRef.value?.state;
+    if (!host) return;
+    host.upsertDocument('World', { ...host.getWorld(), ...patch, updatedAt: Date.now() });
+  },
+});
 
 // ---------------------------------------------------------------------------
 // Desktop Autosave & Cleanup
@@ -3767,9 +3886,11 @@ async function saveAndClose(): Promise<void> {
   }
   try {
     await syncCurrentWorkspaceToStorage();
+    await worldSettings.flush();
   } catch (err) {
     console.warn('Delve save on close failed', err);
   }
+  worldSettings.dispose();
   if (autosaveTimer !== null) {
     window.clearInterval(autosaveTimer);
     autosaveTimer = null;
@@ -3843,6 +3964,7 @@ defineExpose({
   lobbyPlayers,
   lobbyBusy,
   lobbyError,
+  settingsHost,
 });
 
 onMounted(async () => {
@@ -3853,6 +3975,7 @@ onMounted(async () => {
       container: canvasHost.value,
       initialProfile: profile.value,
       isGm: isGm.value,
+      appHotkeys: true,
       onDiagnostics: (stats) => {
         diagnostics.value = stats;
       },
@@ -3895,6 +4018,11 @@ onMounted(async () => {
   await localWorldStorage.open();
   await engine.init();
   await activateWorldGameSystem();
+  // Players get world settings from the host; everyone restores their own client settings.
+  await worldSettings.load({ world: props.mode !== 'player' }).catch((err: unknown) => {
+    console.warn('Delve: loading world settings failed', err);
+  });
+  applyWorldSettingEffects();
 
   if (props.mode === 'player' && props.playerSession) {
     attachJoinedPlayerSession(props.playerSession);

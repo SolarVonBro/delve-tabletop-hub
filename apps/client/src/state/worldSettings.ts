@@ -1,0 +1,307 @@
+import { shallowRef, type ShallowRef } from 'vue';
+import {
+  CORE_PERMISSIONS_SETTING,
+  DEFAULT_WORLD_PERMISSIONS,
+  OWNERSHIP_LEVELS,
+  createDocument,
+  normalizeWorldPermissions,
+  settingDocumentId,
+  type InitiativeTieBreaker,
+  type OwnershipLevel,
+  type RollMode,
+  type SettingDocument,
+  type StorageAdapter,
+  type WorldPermissionMatrix,
+} from '@delve/shared';
+import type { ExtensionRegistry, SettingChange, SettingDefinition } from '@delve/sdk';
+
+/**
+ * World and client settings (phase 20).
+ *
+ * Every setting lives in the plugin registry (`@delve/sdk`): the core registers its own under the
+ * `core` namespace, systems and modules under their id. This service keeps the registry's values where
+ * they belong:
+ *
+ * - **world** (and **user**) settings: `Setting` documents in the world's storage, kept by the GM. The
+ *   host session holds the same documents, so every change reaches players in the snapshot or the next
+ *   delta; the host's ACL filter sends a player only world settings and their own user settings, and
+ *   players cannot write them.
+ * - **client** settings: this computer's `localStorage`.
+ */
+
+export const CORE_NAMESPACE = 'core';
+
+export type DefaultOwnershipChoice = 'none' | 'limited' | 'observer';
+export type TieBreakerChoice = 'system' | InitiativeTieBreaker;
+
+/** Core world settings shown on the World tab (the permission matrix has its own tab). */
+export const CORE_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
+  {
+    key: CORE_PERMISSIONS_SETTING.key,
+    name: 'settings.permissions.title',
+    scope: 'world',
+    type: 'object',
+    default: DEFAULT_WORLD_PERMISSIONS,
+    hidden: true,
+  },
+  {
+    key: 'defaultOwnership',
+    name: 'settings.world.defaultOwnership',
+    hint: 'settings.world.defaultOwnershipHint',
+    scope: 'world',
+    type: 'select',
+    default: 'none',
+    choices: {
+      none: 'settings.world.ownershipNone',
+      limited: 'settings.world.ownershipLimited',
+      observer: 'settings.world.ownershipObserver',
+    },
+  },
+  {
+    key: 'fogExplorationDefault',
+    name: 'settings.world.fogExplorationDefault',
+    hint: 'settings.world.fogExplorationDefaultHint',
+    scope: 'world',
+    type: 'boolean',
+    default: true,
+  },
+  {
+    key: 'tokenVisionDefault',
+    name: 'settings.world.tokenVisionDefault',
+    hint: 'settings.world.tokenVisionDefaultHint',
+    scope: 'world',
+    type: 'boolean',
+    default: true,
+  },
+  {
+    key: 'combatTieBreaker',
+    name: 'settings.world.combatTieBreaker',
+    hint: 'settings.world.combatTieBreakerHint',
+    scope: 'world',
+    type: 'select',
+    default: 'system',
+    choices: {
+      system: 'settings.world.tieBreakerSystem',
+      'npc-first': 'settings.world.tieBreakerNpcFirst',
+      'pc-first': 'settings.world.tieBreakerPcFirst',
+    },
+  },
+  {
+    key: 'combatSkipDefeated',
+    name: 'settings.world.combatSkipDefeated',
+    hint: 'settings.world.combatSkipDefeatedHint',
+    scope: 'world',
+    type: 'boolean',
+    default: true,
+  },
+  {
+    key: 'playerRollMode',
+    name: 'settings.world.playerRollMode',
+    hint: 'settings.world.playerRollModeHint',
+    scope: 'world',
+    type: 'select',
+    default: 'public',
+    choices: {
+      public: 'settings.world.rollPublic',
+      gmroll: 'settings.world.rollGm',
+      blindroll: 'settings.world.rollBlind',
+      selfroll: 'settings.world.rollSelf',
+    },
+  },
+  {
+    key: 'chatBubbles',
+    name: 'settings.world.chatBubbles',
+    hint: 'settings.world.chatBubblesHint',
+    scope: 'world',
+    type: 'boolean',
+    default: true,
+  },
+];
+
+const CLIENT_STORAGE_KEY = 'delve.settings.client.v1';
+
+export interface WorldSettingsServiceOptions {
+  registry: ExtensionRegistry;
+  storage: StorageAdapter;
+  worldId: string;
+  /** Game masters change world settings; for players they are read-only copies from the host. */
+  canEditWorld: () => boolean;
+  /** Sends a changed world setting into the running host session (no-op without one). */
+  publish?: (doc: SettingDocument) => void;
+  clientStorage?: Pick<Storage, 'getItem' | 'setItem'> | null;
+}
+
+export class WorldSettingsService {
+  /** Bumped on every change: read it in computed values to re-render settings. */
+  readonly revision: ShallowRef<number> = shallowRef(0);
+  private readonly registry: ExtensionRegistry;
+  private readonly clientStorage: Pick<Storage, 'getItem' | 'setItem'> | null;
+  private readonly cleanups: Array<() => void> = [];
+  private applying = 0;
+  private writeChain: Promise<void> = Promise.resolve();
+
+  constructor(private readonly options: WorldSettingsServiceOptions) {
+    this.registry = options.registry;
+    this.clientStorage =
+      options.clientStorage === undefined ? safeLocalStorage() : options.clientStorage;
+    for (const def of CORE_WORLD_SETTINGS) {
+      this.cleanups.push(this.registry.registerSetting(CORE_NAMESPACE, def));
+    }
+    this.cleanups.push(this.registry.onSettingChange((change) => this.onChange(change)));
+  }
+
+  /**
+   * Restores settings: world settings from the world's storage (`world: false` for a player, who gets
+   * them from the host instead) and client settings from this computer.
+   */
+  async load(options: { world?: boolean } = {}): Promise<void> {
+    this.registry.resetSettingValues(['world', 'user', 'client']);
+    if (options.world !== false) {
+      const docs = await this.options.storage.listDocuments(this.options.worldId, 'Setting');
+      this.applyDocuments(docs.filter((d) => d.scope !== 'client'));
+    }
+    const client = this.readClientValues();
+    this.silently(() => {
+      for (const [fullKey, value] of Object.entries(client)) {
+        const dot = fullKey.indexOf('.');
+        if (dot <= 0) continue;
+        this.registry.setSetting(fullKey.slice(0, dot), fullKey.slice(dot + 1), value);
+      }
+    });
+    this.bump();
+  }
+
+  /** Player side: settings the host sent (already filtered for this user). */
+  applyRemote(docs: readonly SettingDocument[]): void {
+    this.applyDocuments(docs.filter((d) => d.scope === 'world' || d.scope === 'user'));
+    this.bump();
+  }
+
+  /** World settings as documents, to seed a host session. */
+  worldDocuments(): SettingDocument[] {
+    return this.registry
+      .listSettings()
+      .filter((s) => s.scope === 'world')
+      .map((s) => this.toDocument(s.pluginId, s.key, 'world', s.value));
+  }
+
+  /** Waits for pending writes (tests, saving before leaving the world). */
+  flush(): Promise<void> {
+    return this.writeChain;
+  }
+
+  // --- Typed accessors for core settings -----------------------------------------------------------
+
+  get<T>(key: string): T {
+    return this.registry.getSetting<T>(CORE_NAMESPACE, key);
+  }
+
+  set(key: string, value: unknown): void {
+    this.registry.setSetting(CORE_NAMESPACE, key, value);
+  }
+
+  permissions(): WorldPermissionMatrix {
+    return normalizeWorldPermissions(this.get<unknown>(CORE_PERMISSIONS_SETTING.key));
+  }
+
+  defaultOwnershipLevel(): Exclude<OwnershipLevel, typeof OWNERSHIP_LEVELS.INHERIT> {
+    const choice = this.get<DefaultOwnershipChoice>('defaultOwnership');
+    if (choice === 'observer') return OWNERSHIP_LEVELS.OBSERVER;
+    if (choice === 'limited') return OWNERSHIP_LEVELS.LIMITED;
+    return OWNERSHIP_LEVELS.NONE;
+  }
+
+  playerRollMode(): RollMode {
+    const mode = this.get<string>('playerRollMode');
+    return mode === 'gmroll' || mode === 'blindroll' || mode === 'selfroll' ? mode : 'public';
+  }
+
+  dispose(): void {
+    for (const fn of this.cleanups.splice(0)) fn();
+  }
+
+  // --- Internals ----------------------------------------------------------------------------------
+
+  private onChange(change: SettingChange): void {
+    this.bump();
+    if (this.applying > 0) return;
+    if (change.scope === 'client') {
+      const values = this.readClientValues();
+      values[`${change.pluginId}.${change.key}`] = change.value;
+      try {
+        this.clientStorage?.setItem(CLIENT_STORAGE_KEY, JSON.stringify(values));
+      } catch {
+        // Quota or private mode: the value still applies for this session.
+      }
+      return;
+    }
+    if (!this.options.canEditWorld()) return;
+    const doc = this.toDocument(change.pluginId, change.key, change.scope, change.value);
+    this.writeChain = this.writeChain
+      .then(() => this.options.storage.putDocument(this.options.worldId, 'Setting', doc))
+      .then(() => undefined)
+      .catch((err: unknown) => console.warn('Delve: saving a world setting failed', err));
+    this.options.publish?.(doc);
+  }
+
+  private applyDocuments(docs: readonly SettingDocument[]): void {
+    this.silently(() => {
+      for (const doc of docs) this.registry.setSetting(doc.namespace, doc.key, doc.value);
+    });
+  }
+
+  private silently(fn: () => void): void {
+    this.applying += 1;
+    try {
+      fn();
+    } finally {
+      this.applying -= 1;
+    }
+  }
+
+  private toDocument(
+    namespace: string,
+    key: string,
+    scope: SettingDefinition['scope'],
+    value: unknown,
+  ): SettingDocument {
+    return createDocument('Setting', {
+      id: settingDocumentId(namespace, key),
+      namespace,
+      key,
+      scope: scope === 'client' ? 'world' : scope,
+      value: cloneValue(value),
+    });
+  }
+
+  private readClientValues(): Record<string, unknown> {
+    try {
+      const raw = this.clientStorage?.getItem(CLIENT_STORAGE_KEY);
+      const data = raw ? (JSON.parse(raw) as unknown) : null;
+      return data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private bump(): void {
+    this.revision.value += 1;
+  }
+}
+
+function cloneValue(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  try {
+    return structuredClone(value);
+  } catch {
+    return JSON.parse(JSON.stringify(value)) as unknown;
+  }
+}
+
+function safeLocalStorage(): Storage | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch {
+    return null;
+  }
+}

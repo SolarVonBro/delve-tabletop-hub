@@ -203,6 +203,12 @@ export interface VttCanvasEngineOptions {
   onObjectDoubleClick?: (ref: SceneObjectRef) => void;
   onObjectContextMenu?: (ev: CanvasContextMenuEvent) => void;
   onSceneMutated?: (reason: string) => void;
+  /**
+   * The app routes the rebindable keys (target, delete) through its own hotkey map and calls
+   * `toggleTargetSelected()` / `deleteSelectedObject()`; the engine keeps only tool keys
+   * (Space, Enter, Escape, arrows).
+   */
+  appHotkeys?: boolean;
 }
 
 /**
@@ -291,6 +297,7 @@ export class VttCanvasEngine {
   private viewerId: string;
   private viewerColor: string;
   private isGm: boolean;
+  private readonly appHotkeys: boolean;
   private resizeObserver: ResizeObserver | null = null;
   private destroyed = false;
 
@@ -371,6 +378,7 @@ export class VttCanvasEngine {
     this.viewerId = options.viewerId ?? 'local-gm';
     this.viewerColor = options.viewerColor ?? '#c9b07a';
     this.isGm = options.isGm ?? true;
+    this.appHotkeys = options.appHotkeys ?? false;
     this.onGridCalibrated = options.onGridCalibrated;
     this.onNoteHover = options.onNoteHover;
     this.onRegionNotification = options.onRegionNotification;
@@ -3666,7 +3674,7 @@ export class VttCanvasEngine {
         }
       }
 
-      if (ev.key === 'Delete' || ev.key === 'Backspace') {
+      if (!this.appHotkeys && (ev.key === 'Delete' || ev.key === 'Backspace')) {
         if (this.deleteSelectedObject()) {
           ev.preventDefault();
           return;
@@ -3703,7 +3711,10 @@ export class VttCanvasEngine {
         return;
       }
 
-      if (ev.key === 't' || ev.key === 'T' || ev.key === 'е' || ev.key === 'Е') {
+      if (
+        !this.appHotkeys &&
+        (ev.key === 't' || ev.key === 'T' || ev.key === 'е' || ev.key === 'Е')
+      ) {
         this.toggleTargetSelected();
         return;
       }

@@ -384,6 +384,16 @@ export class WindowStack {
     return structuredClone(this.memory);
   }
 
+  /** Forgets every remembered position and size (open windows keep theirs until closed). */
+  forgetLayouts(): void {
+    this.memory = {};
+    this.emit();
+  }
+
+  getHeavyLimit(): number {
+    return this.heavyLimit;
+  }
+
   private neighbours(id: string): Rect[] {
     const out: Rect[] = [];
     for (const w of this.windows.values()) {

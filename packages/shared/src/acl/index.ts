@@ -1,5 +1,8 @@
 export {
-  DEFAULT_WORLD_ACL_POLICY,
+  CONFIGURABLE_ROLES,
+  CORE_PERMISSIONS_SETTING,
+  DEFAULT_WORLD_PERMISSIONS,
+  WORLD_PERMISSION_KEYS,
   canControlToken,
   canCreateDocument,
   canDelete,
@@ -7,13 +10,17 @@ export {
   canObserve,
   canView,
   hasOwnership,
+  hasWorldPermission,
   isGamemaster,
   isPrimaryGamemaster,
   isTrustedOrHigher,
+  normalizeWorldPermissions,
   resolveOwnership,
   type AclUser,
+  type ConfigurableRole,
   type OwnedLike,
-  type WorldAclPolicy,
+  type WorldPermissionKey,
+  type WorldPermissionMatrix,
 } from './permissions.js';
 
 export {
