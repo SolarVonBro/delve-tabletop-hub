@@ -142,7 +142,7 @@ describe('PF2e Phase 9 — Predicate AST, Selectors, RollOptions, Stacking & Rol
   it('builds RollOptions automatically from Actor, Target, Item, Action, Scene and Toggles', () => {
     const hero = createPf2eActor(
       'character',
-      'Valeros',
+      'Ronan',
       {
         details: {
           level: 5,

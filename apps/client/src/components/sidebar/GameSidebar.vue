@@ -31,6 +31,7 @@ import PlaylistsTab from './PlaylistsTab.vue';
 import SettingsSidebarTab from './SettingsSidebarTab.vue';
 import TablesTab from './TablesTab.vue';
 import CardsTab from './CardsTab.vue';
+import { portraitFor } from '../../state/portraits';
 
 export type CoreSidebarTabId =
   | 'chat'
@@ -239,7 +240,7 @@ const actorItems = computed<DirectoryItem[]>(() =>
     folder: a.folder,
     sort: a.sort,
     updatedAt: a.updatedAt,
-    img: a.img || null,
+    img: portraitFor(a.id, a.name, a.img),
     subtitle: props.documentTypeLabel?.('Actor', a.type) ?? a.type,
     delveSynced: Boolean(a.delveSync && a.delveSync.syncDirection !== 'none'),
     ownership: a.ownership,
@@ -292,7 +293,7 @@ const macroItems = computed<DirectoryItem[]>(() =>
 </script>
 
 <template>
-  <aside class="game-sidebar" :class="{ collapsed }">
+  <aside class="game-sidebar" :class="{ collapsed }" data-tour="game-sidebar">
     <nav class="tab-strip" :aria-label="t('docs.tabs.navLabel')">
       <button
         v-for="tab in tabs"
@@ -304,6 +305,7 @@ const macroItems = computed<DirectoryItem[]>(() =>
         :aria-label="tab.label"
         :aria-pressed="activeTab === tab.id && !collapsed"
         :data-sidebar-tab="tab.id"
+        :data-tour="`game-tab-${tab.id}`"
         @click="
           if (collapsed) emit('toggle-collapse');
           emit('change-tab', tab.id);

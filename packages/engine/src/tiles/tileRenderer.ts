@@ -108,6 +108,22 @@ export function createStorageTileLoader(
   };
 }
 
+/** Plain scene-colour tiles, shown while a background image is still being prepared. */
+export function createSolidColorTileLoader(color: string): TileLoader<Texture> {
+  return async (tile: TileDescriptor, signal: AbortSignal): Promise<Texture> => {
+    if (signal.aborted) throw new Error('Aborted');
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.min(64, tile.pixelWidth));
+    canvas.height = Math.max(1, Math.min(64, tile.pixelHeight));
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = /^#[0-9a-f]{6}$/i.test(color) ? color : '#1c1c1e';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    return Texture.from(canvas);
+  };
+}
+
 /**
  * Creates a fast procedural Canvas tile loader for 8K+ demo/benchmark battlemaps
  * with subtle Delve graphite stonework, rooms, corridors, and crisp LOD detail.

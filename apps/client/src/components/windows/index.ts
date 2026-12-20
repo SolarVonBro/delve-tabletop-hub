@@ -36,8 +36,15 @@ import MacroEditorWindow from './MacroEditorWindow.vue';
 import DocumentSheetWindow from './DocumentSheetWindow.vue';
 import SystemBrowserWindow from './SystemBrowserWindow.vue';
 import CharacterBuilderWindow from './CharacterBuilderWindow.vue';
+import FileBrowserWindow, { type FileBrowserHostApi } from './FileBrowserWindow.vue';
+import SceneFromImageWindow, {
+  type SceneFromImageHostApi,
+  type SceneFromImageRequest,
+} from './SceneFromImageWindow.vue';
+import type { LibraryFile, MediaKind } from '../../state/assetLibrary';
 
 export type { SceneEditorContext } from './editorContext';
+export type { FileBrowserHostApi, SceneFromImageHostApi, SceneFromImageRequest };
 export type { JournalWindowHostApi } from './JournalWindow.vue';
 export type { CompendiumBrowserHostApi } from './CompendiumBrowserWindow.vue';
 export {
@@ -438,5 +445,51 @@ export function openCharacterBuilderWindow(
       builderComponent: reg.component as Component,
       ctx,
     },
+  });
+}
+
+/** World file library; in pick mode it calls `onPick` with an `asset:<hash>` reference. */
+export function openFileBrowserWindow(
+  windows: WindowManager,
+  host: FileBrowserHostApi,
+  i18n: Pick<DelveI18n, 't'>,
+  options: { accept?: MediaKind | 'all'; onPick?: (ref: string, file: LibraryFile) => void } = {},
+): void {
+  const picking = Boolean(options.onPick);
+  windows.open({
+    id: picking ? 'files:picker' : 'files:browser',
+    memoryKey: 'files:browser',
+    title: i18n.t(picking ? 'files.pickerTitle' : 'files.title'),
+    icon: 'folder-open',
+    width: 820,
+    height: 560,
+    minWidth: 560,
+    minHeight: 380,
+    component: FileBrowserWindow,
+    props: {
+      host,
+      accept: options.accept ?? 'all',
+      onPick: options.onPick ?? null,
+    },
+  });
+}
+
+export function openSceneFromImageWindow(
+  windows: WindowManager,
+  host: SceneFromImageHostApi,
+  i18n: Pick<DelveI18n, 't'>,
+  file: LibraryFile,
+): void {
+  windows.open({
+    id: `files:scene:${file.hash.slice(0, 16)}`,
+    memoryKey: 'files:scene',
+    title: i18n.t('files.scene.title'),
+    icon: 'map',
+    width: 860,
+    height: 580,
+    minWidth: 600,
+    minHeight: 420,
+    component: SceneFromImageWindow,
+    props: { host, file },
   });
 }

@@ -21,7 +21,7 @@ export interface DemoSceneBundle {
   journalsById?: Map<string, JournalEntryDocument>;
 }
 
-const HERO_NAMES = ['Валерос', 'Мерисиэль', 'Эзра', 'Кира', 'Фумбус', 'Амири', 'Сеони', 'Лини'];
+const HERO_NAMES = ['Ронан', 'Мира', 'Тали', 'Брана', 'Гримбольд', 'Ярна', 'Сельва', 'Олвен'];
 
 const FOE_NAMES = [
   'Гоблин-налётчик',
@@ -437,7 +437,7 @@ export function createMultiStoryTavernScene(): DemoSceneBundle {
   const tokens: TokenDocument[] = [
     createDocument('Token', {
       id: 'tavern-hero',
-      name: 'Валерос',
+      name: 'Ронан',
       displayName: 'always',
       x: 800,
       y: 1200,

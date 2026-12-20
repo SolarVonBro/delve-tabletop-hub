@@ -743,7 +743,7 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
     expect(i18n.t('pf2e.systemName')).toBe('Pathfinder 2e Remaster');
 
     // Run data pipeline via SDK + live world setting toggle (Proficiency Without Level)
-    const rogue = createPf2eActor('character', 'Мерисиэль', {
+    const rogue = createPf2eActor('character', 'Мира', {
       details: {
         level: 4,
         xp: { value: 0, max: 1000 },
@@ -794,7 +794,7 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
     expect((preparedPwl.system.derived as CharacterDerivedData).perception.totalModifier).toBe(6); // WIS 2 + Expert(4)
 
     // Collect HUD actions via SDK
-    const token = createDocument('Token', { name: 'Мерисиэль', actorId: rogue.id });
+    const token = createDocument('Token', { name: 'Мира', actorId: rogue.id });
     const hudActions = pm.registry.collectHudActions(token, preparedNormal);
     expect(hudActions.some((a) => a.id === 'pf2e-perception')).toBe(true);
     expect(hudActions.some((a) => a.id === 'pf2e-save-reflex')).toBe(true);

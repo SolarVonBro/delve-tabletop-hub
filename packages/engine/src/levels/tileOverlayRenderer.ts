@@ -1,5 +1,6 @@
 import { Container, Graphics, Sprite, Texture } from 'pixi.js';
 import { parseHexColor } from '../math/index.js';
+import { loadImageTexture } from '../assets/textureLoader.js';
 import type { EvaluatedTileVisual } from './levelManager.js';
 
 interface TileDisplayItem {
@@ -18,7 +19,8 @@ export class TileOverlayRenderer {
   public readonly overheadView: Container;
   private readonly nodes = new Map<string, TileDisplayItem>();
 
-  constructor() {
+  /** `onTextureReady` asks for a redraw once a tile image finished loading. */
+  constructor(private readonly onTextureReady: () => void = () => {}) {
     this.underfootView = new Container();
     this.underfootView.label = 'delve-tiles-underfoot';
     this.underfootView.sortableChildren = true;
@@ -73,13 +75,20 @@ export class TileOverlayRenderer {
           node.sprite = null;
         }
         if (tile.texture.src && typeof document !== 'undefined') {
-          const sprite = new Sprite(Texture.from(tile.texture.src));
+          const sprite = new Sprite(Texture.EMPTY);
+          sprite.visible = false;
           node.sprite = sprite;
           node.container.addChild(sprite);
+          void loadImageTexture(tile.texture.src).then((tex) => {
+            if (!tex || sprite.destroyed || node.sprite !== sprite) return;
+            sprite.texture = tex;
+            sprite.visible = true;
+            this.onTextureReady();
+          });
         }
       }
 
-      if (node.sprite) {
+      if (node.sprite?.visible) {
         node.sprite.width = tile.width;
         node.sprite.height = tile.height;
         node.fallbackRect.clear();

@@ -402,7 +402,7 @@ describe('PF2e Phase 10 — All 38 Rule Elements Engine & Visual Constructor Cat
 
     const druid = createPf2eActor(
       'character',
-      'Лини Друид',
+      'Олвен Друид',
       {
         details: {
           level: 5,

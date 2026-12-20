@@ -28,7 +28,7 @@ describe('Phase 12 — PF2e Character Builder, Importers, Encounter Builder & Tr
     it('builds a valid Level 5 Human Warrior Fighter with feats, Rule Elements, lore, and starting gear', () => {
       const built = buildCharacterFromPlan(
         {
-          name: 'Валерос',
+          name: 'Ронан',
           level: 5,
           ancestrySlug: 'human',
           heritageSlug: 'versatile-human',
@@ -165,7 +165,7 @@ describe('Phase 12 — PF2e Character Builder, Importers, Encounter Builder & Tr
       const pbJson = {
         success: true,
         build: {
-          name: 'Ezren',
+          name: 'Tali',
           class: 'Fighter',
           level: 5,
           keyability: 'str',
@@ -236,7 +236,7 @@ describe('Phase 12 — PF2e Character Builder, Importers, Encounter Builder & Tr
 
       const { actor, warnings } = importPathbuilder2eJson(pbJson);
       expect(warnings).toHaveLength(0);
-      expect(actor.name).toBe('Ezren');
+      expect(actor.name).toBe('Tali');
 
       const d = actor.system.derived as CharacterDerivedData;
       expect(d.abilities.str).toBe(4);
@@ -324,7 +324,7 @@ describe('Phase 12 — PF2e Character Builder, Importers, Encounter Builder & Tr
       expect(nd.iwr.resistances[0]?.type).toBe('cold');
 
       const fvttPc = {
-        name: 'Foundry Kyra',
+        name: 'Foundry Brana',
         type: 'character',
         system: {
           details: { level: { value: 3 }, keyability: { value: 'wis' } },

@@ -6,6 +6,7 @@ import {
   type Pf2eItemType,
 } from '../schemas/index.js';
 import { preparePf2eActor, preparePf2eItem } from '../actors/index.js';
+import { CompendiumSearchCore } from './searchCore.js';
 import type {
   CompendiumCategory,
   CompendiumSearchQuery,
@@ -14,47 +15,20 @@ import type {
 } from './types.js';
 
 /**
- * High-Speed Bilingual PF2e Compendium Index (RU + EN):
- * - Searches Russian and English names, slugs, and traits simultaneously in < 15 ms across 15,000+ entries!
- * - Switches display language (`ru` <-> `en`) instantaneously without reloading.
- * - Supports multi-facet filtering (category, level range, rarity, traits, tradition, source).
- * - Instantiates any entry into a fully validated & prepared `ActorDocument` or `ItemDocument`.
+ * Bilingual PF2e compendium on the main thread: search is delegated to `CompendiumSearchCore`
+ * (the same code the compendium worker runs); this class adds display helpers and turns entries
+ * into prepared Delve documents.
  */
-
-interface IndexedRecord {
-  readonly entry: Pf2eCompendiumEntry;
-  readonly searchBlob: string;
-  readonly nameRuLower: string;
-  readonly nameEnLower: string;
-  readonly traitSet: ReadonlySet<string>;
-}
-
-function normalizeRuEn(raw: string): string {
-  return raw.toLowerCase().replace(/ё/g, 'е');
-}
-
-function tokenizeQuery(raw: string): string[] {
-  return normalizeRuEn(raw)
-    .trim()
-    .split(/[\s,;:()[\]/]+/)
-    .filter((t) => t.length > 0);
-}
-
 export class Pf2eBilingualCompendium {
-  private readonly records: IndexedRecord[] = [];
-  private readonly byId = new Map<string, Pf2eCompendiumEntry>();
-  private readonly bySlug = new Map<string, Pf2eCompendiumEntry[]>();
-  private readonly byCategory = new Map<CompendiumCategory, IndexedRecord[]>();
+  private readonly core: CompendiumSearchCore;
   private locale: 'ru' | 'en' = 'ru';
 
   constructor(initialEntries: readonly Pf2eCompendiumEntry[] = []) {
-    if (initialEntries.length > 0) {
-      this.addEntries(initialEntries);
-    }
+    this.core = new CompendiumSearchCore(initialEntries);
   }
 
   get size(): number {
-    return this.records.length;
+    return this.core.size;
   }
 
   getLocale(): 'ru' | 'en' {
@@ -75,138 +49,29 @@ export class Pf2eBilingualCompendium {
   }
 
   addEntries(entries: readonly Pf2eCompendiumEntry[]): void {
-    for (const entry of entries) {
-      if (this.byId.has(entry.id)) continue;
-      const nameRuLower = normalizeRuEn(entry.nameRu);
-      const nameEnLower = normalizeRuEn(entry.nameEn);
-      const traitsLower = entry.traits.map((t) => normalizeRuEn(t));
-      const searchBlob = `${nameRuLower} ${nameEnLower} ${entry.slug.toLowerCase()} ${traitsLower.join(' ')}`;
+    this.core.addEntries(entries);
+  }
 
-      const rec: IndexedRecord = {
-        entry,
-        searchBlob,
-        nameRuLower,
-        nameEnLower,
-        traitSet: new Set(traitsLower),
-      };
-
-      this.records.push(rec);
-      this.byId.set(entry.id, entry);
-
-      let slugList = this.bySlug.get(entry.slug);
-      if (!slugList) {
-        slugList = [];
-        this.bySlug.set(entry.slug, slugList);
-      }
-      slugList.push(entry);
-
-      let catList = this.byCategory.get(entry.category);
-      if (!catList) {
-        catList = [];
-        this.byCategory.set(entry.category, catList);
-      }
-      catList.push(rec);
-    }
+  /** Swaps a summary for the full entry with the same id. */
+  replaceEntry(entry: Pf2eCompendiumEntry): void {
+    this.core.replaceEntry(entry);
   }
 
   getById(id: string): Pf2eCompendiumEntry | null {
-    return this.byId.get(id) ?? null;
+    return this.core.getById(id);
   }
 
   getBySlug(slug: string, category?: CompendiumCategory): Pf2eCompendiumEntry | null {
-    const list = this.bySlug.get(slug);
-    if (!list || list.length === 0) return null;
-    if (!category) return list[0]!;
-    return list.find((e) => e.category === category) ?? null;
+    return this.core.getBySlug(slug, category);
   }
 
   getByCategory(category: CompendiumCategory): Pf2eCompendiumEntry[] {
-    return (this.byCategory.get(category) ?? []).map((r) => r.entry);
+    return this.core.getByCategory(category);
   }
 
-  /**
-   * Instant dual-language RU + EN search with faceted filters & relevance scoring.
-   */
+  /** Instant dual-language RU + EN search with faceted filters & relevance scoring. */
   search(query: CompendiumSearchQuery = {}): CompendiumSearchResult {
-    const t0 = performance.now();
-    const tokens = query.text ? tokenizeQuery(query.text) : [];
-    const catFilter =
-      query.categories && query.categories.length > 0 ? new Set(query.categories) : null;
-    const rarityFilter =
-      query.rarities && query.rarities.length > 0 ? new Set(query.rarities) : null;
-    const requiredTraits = (query.traits ?? []).map((t) => t.toLowerCase());
-    const sourceFilter = query.source?.trim().toLowerCase() ?? null;
-    const limit = query.limit ?? 50;
-
-    // Narrow candidate pool immediately when filtering by 1 category
-    const pool: readonly IndexedRecord[] =
-      catFilter && catFilter.size === 1
-        ? (this.byCategory.get(Array.from(catFilter)[0]!) ?? [])
-        : this.records;
-
-    const scored: Array<{ entry: Pf2eCompendiumEntry; score: number }> = [];
-    const fullLower = normalizeRuEn(query.text?.trim() ?? '');
-
-    for (let i = 0; i < pool.length; i++) {
-      const rec = pool[i]!;
-      const e = rec.entry;
-
-      if (catFilter && !catFilter.has(e.category)) continue;
-      if (query.minLevel !== undefined && e.level < query.minLevel) continue;
-      if (query.maxLevel !== undefined && e.level > query.maxLevel) continue;
-      if (rarityFilter && !rarityFilter.has(e.rarity)) continue;
-      if (query.tradition && (!e.traditions || !e.traditions.includes(query.tradition))) continue;
-      if (sourceFilter && !e.source.toLowerCase().includes(sourceFilter)) continue;
-
-      if (requiredTraits.length > 0) {
-        let hasAllTraits = true;
-        for (const rt of requiredTraits) {
-          if (!rec.traitSet.has(rt)) {
-            hasAllTraits = false;
-            break;
-          }
-        }
-        if (!hasAllTraits) continue;
-      }
-
-      let score = 1;
-      if (tokens.length > 0) {
-        let matchesAll = true;
-        for (const tok of tokens) {
-          if (!rec.searchBlob.includes(tok)) {
-            matchesAll = false;
-            break;
-          }
-        }
-        if (!matchesAll) continue;
-
-        if (
-          rec.nameRuLower === fullLower ||
-          rec.nameEnLower === fullLower ||
-          e.slug === fullLower
-        ) {
-          score = 100;
-        } else if (rec.nameRuLower.startsWith(fullLower) || rec.nameEnLower.startsWith(fullLower)) {
-          score = 50;
-        } else if (rec.nameRuLower.includes(fullLower) || rec.nameEnLower.includes(fullLower)) {
-          score = 20;
-        } else {
-          score = 5;
-        }
-      }
-
-      scored.push({ entry: e, score });
-    }
-
-    if (tokens.length > 0) {
-      scored.sort((a, b) => b.score - a.score || a.entry.level - b.entry.level);
-    }
-
-    const totalMatches = scored.length;
-    const entries = scored.slice(0, limit).map((s) => s.entry);
-    const durationMs = Number((performance.now() - t0).toFixed(2));
-
-    return { entries, totalMatches, durationMs };
+    return this.core.search(query);
   }
 
   /**
@@ -228,20 +93,32 @@ export class Pf2eBilingualCompendium {
           ? entry.category
           : 'npc');
 
-      const embedded = (entry.embeddedItems ?? []).map((ei) =>
-        createPf2eItem(ei.type, ei.name, ei.system as Record<string, unknown>),
-      );
+      const embedded = (entry.embeddedItems ?? [])
+        .filter((ei) => !ei.compact)
+        .map((ei) => {
+          const itemSystem = { ...ei.system } as Record<string, unknown>;
+          const descRu =
+            typeof itemSystem.descriptionRu === 'string' ? itemSystem.descriptionRu : '';
+          delete itemSystem.descriptionRu;
+          if (locale === 'ru' && descRu) {
+            itemSystem.descriptionEn = itemSystem.description ?? '';
+            itemSystem.description = descRu;
+          }
+          const name = locale === 'ru' && ei.nameRu ? ei.nameRu : ei.name;
+          return createPf2eItem(ei.type, name, itemSystem, ei.id ? { id: ei.id } : {});
+        });
 
-      const actor = createPf2eActor(
-        actorType,
-        displayName,
-        {
-          ...entry.system,
-          rules: [...entry.rules],
-        } as Record<string, unknown>,
-        embedded,
-        { img: entry.img ?? '' },
-      );
+      const system: Record<string, unknown> = { ...entry.system, rules: [...entry.rules] };
+      if (desc) {
+        // Compendium actors carry their notes as the entry description (one copy, two languages).
+        const details = { ...((system.details as Record<string, unknown> | undefined) ?? {}) };
+        const key = actorType === 'npc' ? 'publicNotes' : 'description';
+        if (!details[key]) details[key] = desc;
+        system.details = details;
+      }
+      const actor = createPf2eActor(actorType, displayName, system, embedded, {
+        img: entry.img ?? '',
+      });
       return preparePf2eActor(actor);
     }
 
@@ -269,7 +146,7 @@ export class Pf2eBilingualCompendium {
    */
   toGlobalSearchEntries(packId: string, documentTypeFilter?: 'Actor' | 'Item'): SearchableEntry[] {
     const out: SearchableEntry[] = [];
-    for (const { entry } of this.records) {
+    for (const entry of this.core.allEntries()) {
       if (documentTypeFilter && entry.documentType !== documentTypeFilter) continue;
       out.push({
         id: entry.id,

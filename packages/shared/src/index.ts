@@ -1,4 +1,4 @@
-export const SHARED_PACKAGE_VERSION = '1.6.0';
+export const SHARED_PACKAGE_VERSION = '1.7.0';
 
 export * from './ids/index.js';
 export * from './schema/index.js';
@@ -11,3 +11,4 @@ export * from './events/index.js';
 export * from './history/index.js';
 export * from './storage/index.js';
 export * from './vtt/index.js';
+export * from './media/index.js';

@@ -32,6 +32,7 @@ export {
 export {
   TilePyramidRenderer,
   createProceduralBattlemapTileLoader,
+  createSolidColorTileLoader,
   createStorageTileLoader,
 } from './tileRenderer.js';
 

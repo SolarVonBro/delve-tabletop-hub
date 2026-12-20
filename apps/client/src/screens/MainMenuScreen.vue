@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { onMounted, ref } from 'vue';
 import type { WorldDocument } from '@delve/shared';
-import { DuiBadge, DuiButton, DuiDialog, DuiIcon, DuiLogo, useI18n } from '@delve/ui';
+import { DuiBadge, DuiButton, DuiIcon, DuiLogo, useI18n } from '@delve/ui';
 import type { DesktopRuntime } from '../desktop/runtime';
 import type { AppPreferencesController } from '../state/appPreferences';
 import type { MenuSectionId } from '../state/appRouter';
@@ -13,6 +13,8 @@ import DelveAccountSection from '../components/menu/DelveAccountSection.vue';
 import HelpSection from '../components/menu/HelpSection.vue';
 import PackagesSection from '../components/menu/PackagesSection.vue';
 import WorldsSection from '../components/menu/WorldsSection.vue';
+import GuidedTour from '../components/tour/GuidedTour.vue';
+import { MENU_TOUR_STEPS, type TourStep } from '../state/tourSteps';
 
 const props = defineProps<{
   section: MenuSectionId;
@@ -35,7 +37,6 @@ const emit = defineEmits<{
 const { t } = useI18n();
 
 const tourOpen = ref(false);
-const tourStep = ref(0);
 const worldsSectionRef = ref<InstanceType<typeof WorldsSection> | null>(null);
 
 const NAV_ITEMS: ReadonlyArray<{ id: MenuSectionId; icon: string; labelKey: string }> = [
@@ -47,57 +48,23 @@ const NAV_ITEMS: ReadonlyArray<{ id: MenuSectionId; icon: string; labelKey: stri
   { id: 'help', icon: 'circle-help', labelKey: 'app.nav.help' },
 ];
 
-const TOUR_STEPS = [
-  {
-    icon: 'globe',
-    titleKey: 'app.help.tour.step1Title',
-    bodyKey: 'app.help.tour.step1Body',
-    section: 'worlds' as MenuSectionId,
-  },
-  {
-    icon: 'swords',
-    titleKey: 'app.help.tour.step2Title',
-    bodyKey: 'app.help.tour.step2Body',
-    section: 'systems' as MenuSectionId,
-  },
-  {
-    icon: 'wifi',
-    titleKey: 'app.help.tour.step3Title',
-    bodyKey: 'app.help.tour.step3Body',
-    section: 'worlds' as MenuSectionId,
-  },
-  {
-    icon: 'link',
-    titleKey: 'app.help.tour.step4Title',
-    bodyKey: 'app.help.tour.step4Body',
-    section: 'account' as MenuSectionId,
-  },
-];
-
-const currentTour = computed(() => TOUR_STEPS[tourStep.value] ?? TOUR_STEPS[0]!);
-
 function startTour(): void {
-  tourStep.value = 0;
   tourOpen.value = true;
-  emit('update:section', TOUR_STEPS[0]!.section);
 }
 
-function advanceTour(delta: number): void {
-  const next = tourStep.value + delta;
-  if (next >= TOUR_STEPS.length) {
-    finishTour();
-    return;
-  }
-  if (next >= 0) {
-    tourStep.value = next;
-    emit('update:section', TOUR_STEPS[next]!.section);
-  }
+function onTourStep(step: TourStep): void {
+  if (step.section && step.section !== props.section) emit('update:section', step.section);
 }
 
 function finishTour(): void {
-  tourOpen.value = false;
   props.appPrefs.patch({ tourSeenMenu: true });
+  emit('update:section', 'worlds');
 }
+
+// First launch: the tour starts by itself once; it can be replayed from Help.
+onMounted(() => {
+  if (!props.appPrefs.state.tourSeenMenu) startTour();
+});
 
 defineExpose({
   reloadWorlds: () => worldsSectionRef.value?.reload(),
@@ -123,6 +90,7 @@ defineExpose({
           class="nav-item"
           :class="{ active: section === item.id }"
           :aria-current="section === item.id ? 'page' : undefined"
+          :data-tour="`menu-nav-${item.id}`"
           @click="emit('update:section', item.id)"
         >
           <DuiIcon :name="item.icon" :size="18" />
@@ -134,7 +102,13 @@ defineExpose({
       </nav>
 
       <div class="sidebar-footer">
-        <DuiButton variant="secondary" icon="log-in" block @click="emit('openJoin', '')">
+        <DuiButton
+          variant="secondary"
+          icon="log-in"
+          block
+          data-tour="menu-join"
+          @click="emit('openJoin', '')"
+        >
           {{ t('app.nav.joinGame') }}
         </DuiButton>
       </div>
@@ -177,40 +151,14 @@ defineExpose({
       </div>
     </main>
 
-    <DuiDialog
+    <GuidedTour
       v-model:open="tourOpen"
-      :title="t('app.help.tour.title')"
-      :description="
-        t('app.help.tour.stepCounter', { current: tourStep + 1, total: TOUR_STEPS.length })
-      "
-      size="sm"
-      @close="finishTour"
-    >
-      <div class="tour-body">
-        <span class="tour-icon">
-          <DuiIcon :name="currentTour.icon" :size="24" />
-        </span>
-        <h3 class="tour-title">{{ t(currentTour.titleKey) }}</h3>
-        <p class="tour-text">{{ t(currentTour.bodyKey) }}</p>
-      </div>
-      <template #footer>
-        <div class="tour-footer">
-          <DuiButton variant="ghost" size="sm" @click="finishTour">
-            {{ t('app.help.tour.skip') }}
-          </DuiButton>
-          <div class="tour-nav">
-            <DuiButton v-if="tourStep > 0" variant="secondary" size="sm" @click="advanceTour(-1)">
-              {{ t('app.common.back') }}
-            </DuiButton>
-            <DuiButton variant="primary" size="sm" @click="advanceTour(1)">
-              {{
-                tourStep + 1 >= TOUR_STEPS.length ? t('app.help.tour.finish') : t('app.common.next')
-              }}
-            </DuiButton>
-          </div>
-        </div>
-      </template>
-    </DuiDialog>
+      :steps="MENU_TOUR_STEPS"
+      title-key="tour.menuTitle"
+      @step="onTourStep"
+      @finish="finishTour"
+      @skip="finishTour"
+    />
   </div>
 </template>
 
@@ -311,45 +259,5 @@ defineExpose({
   max-width: 74rem;
   margin: 0 auto;
   padding: var(--dui-space-8) var(--dui-space-8) var(--dui-space-12);
-}
-
-.tour-body {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--dui-space-3);
-}
-
-.tour-icon {
-  display: grid;
-  place-items: center;
-  width: 3rem;
-  height: 3rem;
-  border-radius: var(--dui-radius-md);
-  background: var(--dui-accent-soft);
-  color: var(--dui-accent);
-}
-
-.tour-title {
-  margin: 0;
-  font-size: var(--dui-text-lg);
-}
-
-.tour-text {
-  margin: 0;
-  color: var(--dui-text-secondary);
-  line-height: 1.55;
-}
-
-.tour-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-}
-
-.tour-nav {
-  display: flex;
-  gap: var(--dui-space-2);
 }
 </style>

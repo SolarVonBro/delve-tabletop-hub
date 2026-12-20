@@ -44,8 +44,8 @@ describe('I18nManager (RU default, EN fallback, pluralization, interpolation)', 
 
   it('interpolates parameters and merges plugin message bundles without clobbering', () => {
     const i18n = new I18nManager('ru');
-    expect(i18n.t('dice.rolledSummary', { author: 'Валерос', formula: '1d20+9', total: 27 })).toBe(
-      'Валерос бросает 1d20+9: 27',
+    expect(i18n.t('dice.rolledSummary', { author: 'Ронан', formula: '1d20+9', total: 27 })).toBe(
+      'Ронан бросает 1d20+9: 27',
     );
 
     i18n.registerMessages('ru', {

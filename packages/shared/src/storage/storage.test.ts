@@ -115,7 +115,7 @@ function runStorageAdapterContractSuite(
       expect(adapter.backend).toBe(expectedBackend);
 
       const actor = createDocument('Actor', {
-        name: 'Эзра',
+        name: 'Тали',
         type: 'character',
         system: { hp: 24 },
       });
@@ -126,7 +126,7 @@ function runStorageAdapterContractSuite(
 
       const fetched = await adapter.getDocument('world-1', 'Actor', actor.id);
       expect(fetched).not.toBeNull();
-      expect(fetched!.name).toBe('Эзра');
+      expect(fetched!.name).toBe('Тали');
       expect(fetched!.system).toEqual({ hp: 24 });
 
       // World isolation
@@ -152,7 +152,7 @@ function runStorageAdapterContractSuite(
         sort: 10,
       });
       const a3 = createDocument('Actor', {
-        name: 'Валерос Воин',
+        name: 'Ведран Воин',
         type: 'character',
         folder: 'f-2',
         sort: 5,

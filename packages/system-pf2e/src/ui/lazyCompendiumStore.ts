@@ -3,6 +3,11 @@ import type { CompendiumBackendRecord, CompendiumSearchBackend } from '@delve/sd
 import {
   PF2E_CORE_COMPENDIUM_ENTRIES,
   Pf2eBilingualCompendium,
+  createCompendiumRuntimeClient,
+  embeddedRefIds,
+  expandEmbeddedRefs,
+  type CompendiumCategory,
+  type CompendiumRuntimeApi,
   type CompendiumSearchQuery,
   type Pf2eCompendiumEntry,
 } from '../compendium/index.js';
@@ -12,24 +17,45 @@ export interface LazyPf2eCompendiumOptions {
   backend?: CompendiumSearchBackend | null;
   fetchImpl?: typeof fetch;
   versionStamp?: string;
+  /** Starts the compendium Web Worker (set by the system bundle); tests run inline. */
+  workerFactory?: (() => Worker) | null;
 }
 
 const PACK_KEY = 'pf2e-remaster';
+const HYDRATED_LIMIT = 400;
+
+export interface CompendiumLoadState {
+  count: number;
+  backend: 'sqlite-fts5' | 'memory';
+  /** `full` when the built compendium (all books) is loaded, `core` for the built-in set only. */
+  content: 'full' | 'core';
+  /** `worker` when the index is parsed and searched off the UI thread. */
+  runtime: 'worker' | 'inline';
+}
 
 /**
- * Lazy-loaded PF2e Bilingual Compendium Store:
- * - Defers loading external `compendium.json` until first access (0 ms startup overhead).
- * - On Desktop (Tauri): seeds SQLite FTS5 (`CompendiumSearchBackend`) once per version stamp
- *   and delegates full-text search to SQLite FTS5 trigram!
- * - On Web / tests: searches the in-memory `Pf2eBilingualCompendium` in < 15 ms.
+ * Lazily loaded PF2e compendium.
+ *
+ * - Nothing is fetched until the first use.
+ * - The built compendium (`compendium.json`, segmented) is parsed and searched in a Web Worker;
+ *   full entries (texts, Rule Elements, NPC items) arrive segment by segment when opened.
+ * - Desktop (Tauri): summaries seed SQLite FTS5 once per content version.
+ * - Without a built compendium the built-in starter set is used on this thread.
  */
 export class LazyPf2eCompendiumStore {
+  /** Built-in entries plus every full entry hydrated so far (character builder lookups). */
   readonly compendium: Pf2eBilingualCompendium;
   private readonly backend: CompendiumSearchBackend | null;
   private readonly compendiumUrl: string;
   private readonly fetchImpl: typeof fetch | undefined;
   private readonly versionStamp: string;
-  private loadPromise: Promise<{ count: number; backend: 'sqlite-fts5' | 'memory' }> | null = null;
+  private readonly workerFactory: (() => Worker) | null;
+  private runtime: CompendiumRuntimeApi | null = null;
+  private full = false;
+  private contentVersion = '';
+  private fullCount = 0;
+  private readonly hydrated = new Map<string, Pf2eCompendiumEntry>();
+  private loadPromise: Promise<CompendiumLoadState> | null = null;
   private loaded = false;
 
   constructor(options: LazyPf2eCompendiumOptions = {}) {
@@ -38,53 +64,71 @@ export class LazyPf2eCompendiumStore {
     this.compendiumUrl = options.compendiumUrl ?? '';
     this.fetchImpl =
       options.fetchImpl ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : undefined);
-    this.versionStamp = options.versionStamp ?? '1.6.0';
+    this.versionStamp = options.versionStamp ?? '1.7.0';
+    this.workerFactory = options.workerFactory ?? null;
   }
 
   get backendKind(): 'sqlite-fts5' | 'memory' {
     return this.backend?.backend ?? 'memory';
   }
 
+  /** `true` once the full built compendium is loaded (not only the built-in set). */
+  get hasFullContent(): boolean {
+    return this.full;
+  }
+
   isLoaded(): boolean {
     return this.loaded;
   }
 
-  async ensureLoaded(): Promise<{ count: number; backend: 'sqlite-fts5' | 'memory' }> {
+  async ensureLoaded(): Promise<CompendiumLoadState> {
     if (this.loadPromise) return this.loadPromise;
     this.loadPromise = this.doLoad();
     return this.loadPromise;
   }
 
-  private async doLoad(): Promise<{ count: number; backend: 'sqlite-fts5' | 'memory' }> {
-    // 1. Lazily fetch external compiled compendium JSON if configured
+  dispose(): void {
+    this.runtime?.dispose();
+    this.runtime = null;
+  }
+
+  private async doLoad(): Promise<CompendiumLoadState> {
     if (this.compendiumUrl && this.fetchImpl) {
       try {
-        const res = await this.fetchImpl(this.compendiumUrl);
-        if (res.ok) {
-          const data = (await res.json()) as unknown;
-          const entries = Array.isArray(data)
-            ? (data as Pf2eCompendiumEntry[])
-            : Array.isArray((data as { entries?: unknown }).entries)
-              ? (data as { entries: Pf2eCompendiumEntry[] }).entries
-              : [];
-          if (entries.length > 0) {
-            this.compendium.addEntries(entries);
-          }
+        const runtime = createCompendiumRuntimeClient({
+          workerFactory: this.workerFactory,
+          fetchImpl: this.fetchImpl,
+        });
+        const info = await runtime.load(this.absoluteUrl(this.compendiumUrl));
+        if (info.schemaVersion === 2 && info.count > 0) {
+          this.runtime = runtime;
+          this.full = true;
+          this.contentVersion = info.version;
+          this.fullCount = info.count;
+        } else {
+          // Schema 1 file: the built-in set, already on this thread.
+          const extra = (await runtime.summaries()).filter((e) => !this.compendium.getById(e.id));
+          if (extra.length > 0) this.compendium.addEntries(extra);
+          runtime.dispose();
         }
       } catch {
-        // Offline / test fallback: built-in PF2E_CORE_COMPENDIUM_ENTRIES already loaded
+        // Offline / no built compendium: the built-in set is already loaded.
       }
     }
 
-    // 2. On Desktop (SQLite FTS5), seed the FTS5 index once per version stamp
     if (this.backend) {
       try {
+        const stamp = this.full
+          ? `${this.versionStamp}+${this.contentVersion}`
+          : `${this.versionStamp}+core`;
         const seededVersion = await this.backend.getSeededVersion(PACK_KEY);
-        const existingCount =
-          seededVersion === this.versionStamp ? await this.backend.count(PACK_KEY) : 0;
-        if (seededVersion !== this.versionStamp || existingCount === 0) {
-          const allEntries = this.compendium.search({ limit: 50_000 }).entries;
-          const records: CompendiumBackendRecord[] = allEntries.map((entry) => ({
+        const existingCount = seededVersion === stamp ? await this.backend.count(PACK_KEY) : 0;
+        if (seededVersion !== stamp || existingCount === 0) {
+          const entries =
+            this.full && this.runtime
+              ? await this.runtime.summaries()
+              : this.compendium.search({ limit: 50_000 }).entries;
+          const records: CompendiumBackendRecord[] = entries.map((entry) => ({
             id: entry.id,
             name: entry.nameRu || entry.nameEn,
             altName: entry.nameEn || entry.nameRu,
@@ -92,15 +136,35 @@ export class LazyPf2eCompendiumStore {
             description: `${entry.traits.join(' ')} ${entry.descRu} ${entry.descEn}`,
             payload: entry as unknown as Record<string, unknown>,
           }));
-          await this.backend.seedPack(PACK_KEY, this.versionStamp, records);
+          await this.backend.seedPack(PACK_KEY, stamp, records);
         }
       } catch {
-        // Fallback silently to in-memory index if FTS5 backend throws
+        // FTS5 unavailable: search falls back to the index.
       }
     }
 
     this.loaded = true;
-    return { count: this.compendium.size, backend: this.backendKind };
+    return {
+      count: this.full ? this.fullCount : this.compendium.size,
+      backend: this.backendKind,
+      content: this.full ? 'full' : 'core',
+      runtime: this.runtime?.mode ?? 'inline',
+    };
+  }
+
+  private absoluteUrl(url: string): string {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return url;
+    const base =
+      typeof document !== 'undefined' && document.baseURI
+        ? document.baseURI
+        : typeof location !== 'undefined'
+          ? location.href
+          : '';
+    try {
+      return base ? new URL(url, base).href : url;
+    } catch {
+      return url;
+    }
   }
 
   async searchEntries(query: CompendiumSearchQuery): Promise<{
@@ -112,7 +176,6 @@ export class LazyPf2eCompendiumStore {
     await this.ensureLoaded();
     const t0 = performance.now();
 
-    // When desktop SQLite FTS5 backend is available and user typed a text query, query FTS5 directly!
     if (this.backend && this.backend.backend === 'sqlite-fts5' && query.text?.trim()) {
       const singleCategory =
         query.categories && query.categories.length === 1 ? query.categories[0] : undefined;
@@ -145,7 +208,8 @@ export class LazyPf2eCompendiumStore {
       };
     }
 
-    const res = this.compendium.search(query);
+    const res =
+      this.full && this.runtime ? await this.runtime.search(query) : this.compendium.search(query);
     return {
       entries: [...res.entries],
       totalMatches: res.totalMatches,
@@ -154,13 +218,83 @@ export class LazyPf2eCompendiumStore {
     };
   }
 
+  /** Summaries of one category (lists); full entries when only the built-in set is loaded. */
+  async listCategory(category: CompendiumCategory): Promise<Pf2eCompendiumEntry[]> {
+    await this.ensureLoaded();
+    if (this.full && this.runtime) return this.runtime.listCategory(category);
+    return this.compendium.getByCategory(category);
+  }
+
+  /** The full entry (texts, rules, data), loading its segment when needed. */
+  async getEntry(entryId: string): Promise<Pf2eCompendiumEntry | null> {
+    const [entry] = await this.getEntries([entryId]);
+    return entry ?? null;
+  }
+
+  async getEntries(ids: readonly string[]): Promise<Pf2eCompendiumEntry[]> {
+    await this.ensureLoaded();
+    const out = new Map<string, Pf2eCompendiumEntry>();
+    const missing: string[] = [];
+    for (const id of ids) {
+      const known = this.hydrated.get(id) ?? this.compendium.getById(id);
+      if (known && !known.partial) out.set(id, known);
+      else missing.push(id);
+    }
+    if (missing.length > 0 && this.runtime) {
+      for (const entry of await this.runtime.getEntries(missing)) {
+        this.remember(entry);
+        out.set(entry.id, entry);
+      }
+    }
+    return ids.map((id) => out.get(id)).filter((e): e is Pf2eCompendiumEntry => Boolean(e));
+  }
+
+  /**
+   * Loads full entries of whole categories into `compendium`, so synchronous slug lookups
+   * (character builder) see the complete books. Returns how many entries were added.
+   */
+  async hydrateCategories(categories: readonly CompendiumCategory[]): Promise<number> {
+    await this.ensureLoaded();
+    if (!this.full || !this.runtime) return 0;
+    let added = 0;
+    for (const category of categories) {
+      for (const entry of await this.runtime.categoryEntries(category)) {
+        if (!this.compendium.getById(entry.id)) added++;
+        this.compendium.replaceEntry(entry);
+      }
+    }
+    return added;
+  }
+
+  /** Same as `getEntries`, but also makes the entries visible to `compendium` lookups. */
+  async hydrate(ids: readonly string[]): Promise<Pf2eCompendiumEntry[]> {
+    const entries = await this.getEntries(ids);
+    for (const entry of entries) this.compendium.replaceEntry(entry);
+    return entries;
+  }
+
+  private remember(entry: Pf2eCompendiumEntry): void {
+    this.hydrated.delete(entry.id);
+    this.hydrated.set(entry.id, entry);
+    while (this.hydrated.size > HYDRATED_LIMIT) {
+      const oldest = this.hydrated.keys().next().value;
+      if (oldest === undefined) break;
+      this.hydrated.delete(oldest);
+    }
+  }
+
   async instantiateEntry(
     entryId: string,
     locale: 'ru' | 'en' = 'ru',
   ): Promise<{ kind: 'Actor'; doc: ActorDocument } | { kind: 'Item'; doc: ItemDocument } | null> {
-    await this.ensureLoaded();
-    const entry = this.compendium.getById(entryId);
-    if (!entry) return null;
+    const stored = await this.getEntry(entryId);
+    if (!stored) return null;
+    // NPC spells and gear are stored as references to their own entries: load and expand them.
+    const refIds = embeddedRefIds(stored);
+    const refs = new Map(
+      refIds.length > 0 ? (await this.getEntries(refIds)).map((e) => [e.id, e]) : [],
+    );
+    const entry = expandEmbeddedRefs(stored, (id) => refs.get(id));
     const doc = this.compendium.instantiateDocument(entry, locale);
     if (entry.documentType === 'Actor') {
       return { kind: 'Actor', doc: doc as ActorDocument };

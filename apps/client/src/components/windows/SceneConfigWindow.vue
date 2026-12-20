@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 import {
   DuiButton,
   DuiColorPicker,
+  DuiIcon,
   DuiNumberField,
   DuiSelect,
   DuiSlider,
@@ -70,6 +71,16 @@ function patchScene(
 ): void {
   props.editor.engine.updateSceneConfig(patch);
   props.editor.commitSceneChange(t('game.history.sceneEdit'), coalesceKey);
+}
+
+function pickBackground(): void {
+  props.editor.pickAsset?.('image', (ref) => {
+    if (!scene.value) return;
+    patchScene({
+      background: { ...scene.value.background, src: ref, assetHash: ref.slice('asset:'.length) },
+    });
+    props.editor.refreshSceneBackground?.();
+  });
 }
 
 function patchGrid(patch: Partial<SceneDocument['grid']>, coalesceKey?: string): void {
@@ -142,14 +153,26 @@ function calibrateGrid(): void {
           :label="t('game.windows.scene.showInNav')"
           @update:model-value="patchScene({ navigation: $event })"
         />
-        <DuiTextField
-          :model-value="scene.background.src"
-          :label="t('game.windows.scene.bgSrc')"
-          size="sm"
-          @update:model-value="
-            patchScene({ background: { ...scene.background, src: $event } }, 'scene:bgSrc')
-          "
-        />
+        <div class="cfg-pick-row">
+          <DuiTextField
+            :model-value="scene.background.src"
+            :label="t('game.windows.scene.bgSrc')"
+            size="sm"
+            @update:model-value="
+              patchScene({ background: { ...scene.background, src: $event } }, 'scene:bgSrc')
+            "
+          />
+          <DuiButton
+            v-if="editor.pickAsset"
+            size="sm"
+            variant="secondary"
+            data-testid="scene-pick-background"
+            @click="pickBackground"
+          >
+            <DuiIcon name="folder-open" :size="14" />
+            {{ t('files.pickFromLibrary') }}
+          </DuiButton>
+        </div>
         <div class="cfg-grid-2">
           <DuiColorPicker
             :model-value="scene.background.color"

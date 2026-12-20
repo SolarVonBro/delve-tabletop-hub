@@ -13,6 +13,8 @@ import InvitePlayersDialog from '../components/game/InvitePlayersDialog.vue';
 import HelpSection from '../components/menu/HelpSection.vue';
 import SettingsDialog from '../components/settings/SettingsDialog.vue';
 import GameWorkspace from '../components/game/GameWorkspace.vue';
+import GuidedTour from '../components/tour/GuidedTour.vue';
+import { GAME_TOUR_STEPS, tourStepsFor } from '../state/tourSteps';
 
 const props = defineProps<{
   world: WorldDocument;
@@ -113,13 +115,33 @@ function onKeyDown(ev: KeyboardEvent): void {
   gameMenuOpen.value = !gameMenuOpen.value;
 }
 
+// Game screen tour: starts by itself on the first world entry, replayable from Help.
+const gameTourOpen = ref(false);
+const gameTourSteps = computed(() => tourStepsFor(GAME_TOUR_STEPS, props.mode !== 'player'));
+let tourTimer: ReturnType<typeof setTimeout> | null = null;
+
+function startGameTour(): void {
+  helpOpen.value = false;
+  gameMenuOpen.value = false;
+  gameTourOpen.value = true;
+}
+
+function finishGameTour(): void {
+  props.appPrefs.patch({ tourSeenGame: true });
+}
+
 onMounted(() => {
   window.addEventListener('keydown', onKeyDown);
+  if (!props.devDemo && !props.appPrefs.state.tourSeenGame) {
+    // Let the canvas, layers and sidebar mount first: the tour highlights them.
+    tourTimer = setTimeout(startGameTour, 900);
+  }
 });
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeyDown);
   offHotkeys?.();
+  if (tourTimer) clearTimeout(tourTimer);
 });
 
 async function handleStartSession(payload: {
@@ -241,8 +263,16 @@ function handleLaunchDemo(kind: 'tavern' | 'citadel8k'): void {
     />
 
     <DuiDialog v-model:open="helpOpen" :title="t('app.help.title')" size="lg">
-      <HelpSection :app-version="appVersion" @start-tour="helpOpen = false" />
+      <HelpSection :app-version="appVersion" @start-tour="startGameTour" />
     </DuiDialog>
+
+    <GuidedTour
+      v-model:open="gameTourOpen"
+      :steps="gameTourSteps"
+      title-key="tour.gameTitle"
+      @finish="finishGameTour"
+      @skip="finishGameTour"
+    />
   </div>
 </template>
 

@@ -47,8 +47,7 @@ import {
   VttCanvasEngine,
   createBenchmark8kScene,
   createMultiStoryTavernScene,
-  createStorageTileLoader,
-  sliceImageAssetToPyramid,
+  setEngineAssetResolver,
   type CalibrationResult,
   type CanvasContextMenuEvent,
   type CanvasToolMode,
@@ -60,9 +59,14 @@ import {
   type RenderDiagnostics,
   type SceneLayerId,
   type SceneObjectRef,
-  type TilePyramidManifest,
 } from '@delve/engine';
 import { parseDelveImageRef, sanitizeDelveHtml, type ConflictResolution } from '@delve/delve-sync';
+import {
+  SceneAssetCache,
+  requestAssetFromHost,
+  sceneBackgroundHash,
+} from '../../state/sceneAssets';
+import { AssetLibrary, type LibraryFile, type MediaKind } from '../../state/assetLibrary';
 import { DuiIcon, openContextMenu, pushToast, useI18n, useWindows } from '@delve/ui';
 import {
   ClientSessionController,
@@ -130,6 +134,8 @@ import { loadGameSystemForWorld, type LoadedGameSystemHandle } from '../../state
 import {
   openCharacterBuilderWindow,
   openCompendiumBrowserWindow,
+  openFileBrowserWindow,
+  openSceneFromImageWindow,
   openDocumentSheetWindow,
   openJournalWindow,
   openMacroEditorWindow,
@@ -139,7 +145,9 @@ import {
   openSceneConfigWindow,
   openSystemCompendiumBrowserWindow,
   type CompendiumBrowserHostApi,
+  type FileBrowserHostApi,
   type JournalWindowHostApi,
+  type SceneFromImageRequest,
   type SceneEditorContext,
 } from '../windows';
 import GameTopBar from './GameTopBar.vue';
@@ -266,7 +274,6 @@ const selectedTokenHud = shallowRef<TokenHudSnapshot | null>(null);
 const delveSyncOpen = ref(false);
 const worldTimeSec = ref(0);
 const delveImageUrls = shallowRef<Record<string, string>>({});
-const delvePyramids = new Map<string, TilePyramidManifest>();
 
 // Multiplayer & Lobby
 const lobbyOpen = ref(false);
@@ -347,6 +354,20 @@ const enabledWorldModuleIds = shallowRef<string[]>([]);
 
 const LOCAL_WORLD_ID = props.world.id;
 const localWorldStorage: StorageAdapter = markRaw(props.storage);
+// World assets: `asset:` images for tokens/tiles and tile pyramids of scene backgrounds.
+// Players fetch missing files from the host through the session's chunked transfer.
+const sceneAssets = markRaw(
+  new SceneAssetCache({
+    storage: localWorldStorage,
+    remote: () => {
+      const client = clientSessionRef.value;
+      return client ? (hash) => requestAssetFromHost(client.assets, hash) : null;
+    },
+    profile: () => profile.value,
+  }),
+);
+let backgroundLoadSeq = 0;
+const assetLibrary = markRaw(new AssetLibrary(localWorldStorage, LOCAL_WORLD_ID));
 const pluginManager = markRaw(props.packageHub.manager);
 
 /** World settings (core, system, modules): stored by the GM, synced to players by the host session. */
@@ -557,6 +578,13 @@ function makeEditorContext(): SceneEditorContext | null {
       void floatingWindows.close(windowId, { force: true });
     },
     getCurrentScene: () => engine.exportSceneDocument(),
+    pickAsset: isGm.value
+      ? (accept, onPick) => openFiles({ accept, onPick: (ref) => onPick(ref) })
+      : undefined,
+    refreshSceneBackground: () => {
+      const current = engine.exportSceneDocument();
+      if (current) applySceneBackground(current);
+    },
   };
 }
 
@@ -816,9 +844,11 @@ function loadSceneIntoCanvas(
   scenesById.set(copy.id, copy);
   currentSceneRef.value = copy;
   engine.loadScene(copy, {
+    ...(options.tileManifest ? {} : sceneBackgroundLoadOptions(copy)),
     ...options,
     journalsById: new Map(journalsList.value.map((j) => [j.id, j])),
   });
+  if (!options.tileManifest) attachSceneBackgroundLater(copy);
   sceneNavCtrl.registerScene(copy);
   if (copy.active || !activeSceneId.value) {
     activeSceneId.value = copy.id;
@@ -829,6 +859,103 @@ function loadSceneIntoCanvas(
   syncSceneMetaFromEngine();
   rebuildSearchIndex();
   refreshWorkspaceState();
+}
+
+function backgroundHashOf(scene: SceneDocument): string | null {
+  return sceneBackgroundHash(scene, (src) => {
+    const imageId = parseDelveImageRef(src);
+    return imageId ? delveClient.imageAssetHash(imageId) : null;
+  });
+}
+
+/** Cached pyramid right away; otherwise the plain scene colour until slicing finishes. */
+function sceneBackgroundLoadOptions(scene: SceneDocument) {
+  const hash = backgroundHashOf(scene);
+  if (!hash) return {};
+  const cached = sceneAssets.cachedPyramid(hash);
+  return cached ? sceneAssets.backgroundOptions(cached) : { plainBackground: true };
+}
+
+function attachSceneBackgroundLater(scene: SceneDocument): void {
+  const hash = backgroundHashOf(scene);
+  if (!hash || sceneAssets.cachedPyramid(hash)) return;
+  const seq = ++backgroundLoadSeq;
+  void sceneAssets.pyramid(hash).then((manifest) => {
+    if (seq !== backgroundLoadSeq || currentSceneRef.value?.id !== scene.id) return;
+    if (manifest) engineRef.value?.setSceneBackground(sceneAssets.backgroundOptions(manifest));
+  });
+}
+
+/** Re-reads the background of the scene shown now (its source changed in the scene config). */
+function applySceneBackground(scene: SceneDocument): void {
+  const engine = engineRef.value;
+  if (!engine) return;
+  engine.setSceneBackground(sceneBackgroundLoadOptions(scene));
+  attachSceneBackgroundLater(scene);
+}
+
+function fileBrowserHost(): FileBrowserHostApi {
+  return {
+    library: assetLibrary,
+    objectUrl: (hash) => sceneAssets.objectUrl(hash),
+    isGm: isGm.value,
+    onCreateScene: (file) => openSceneFromImage(file),
+  };
+}
+
+function openFiles(
+  options: { accept?: MediaKind | 'all'; onPick?: (ref: string, file: LibraryFile) => void } = {},
+): void {
+  openFileBrowserWindow(floatingWindows, fileBrowserHost(), { t }, options);
+}
+
+function openSceneFromImage(file: LibraryFile): void {
+  openSceneFromImageWindow(
+    floatingWindows,
+    {
+      objectUrl: (hash) => sceneAssets.objectUrl(hash),
+      createScene: (req) => createSceneFromImage(req),
+    },
+    { t },
+    file,
+  );
+}
+
+function handleCreateSceneFromImage(): void {
+  openFiles({ accept: 'image', onPick: (_ref, file) => openSceneFromImage(file) });
+}
+
+function createSceneFromImage(req: SceneFromImageRequest): void {
+  const hash = req.file.hash;
+  const created = createDocument('Scene', {
+    name: req.name,
+    navigation: true,
+    active: false,
+    width: req.width,
+    height: req.height,
+    padding: 0.15,
+    background: {
+      src: `asset:${hash}`,
+      assetHash: hash,
+      color: '#1c1c1e',
+      offsetX: 0,
+      offsetY: 0,
+      scaleX: 1,
+      scaleY: 1,
+    },
+    grid: {
+      type: 'square',
+      size: req.grid.size,
+      offsetX: req.grid.offsetX,
+      offsetY: req.grid.offsetY,
+      distance: req.distance,
+      units: t('files.scene.unitsFeet'),
+    },
+    tokenVision: worldSettings.get<boolean>('tokenVisionDefault') !== false,
+    fogExploration: worldSettings.get<boolean>('fogExplorationDefault') !== false,
+  });
+  loadSceneIntoCanvas(created);
+  notify(t('files.scene.created', { name: created.name }), 'success');
 }
 
 function handleCreateScene(): void {
@@ -891,7 +1018,8 @@ function showSessionScene(scene: SceneDocument): void {
   scenesById.set(copy.id, copy);
   currentSceneRef.value = copy;
   activeSceneId.value = copy.id;
-  engine.loadScene(copy);
+  engine.loadScene(copy, sceneBackgroundLoadOptions(copy));
+  attachSceneBackgroundLater(copy);
   sceneHistory.reset(copy);
   syncSceneMetaFromEngine();
 }
@@ -3119,27 +3247,9 @@ async function reloadDelveDocuments(collections: string[]): Promise<void> {
 async function openDelveScene(sceneId: string): Promise<void> {
   const scene = await localWorldStorage.getDocument(LOCAL_WORLD_ID, 'Scene', sceneId);
   if (!scene) return;
-  const imageId = parseDelveImageRef(scene.background.src);
-  const hash = scene.background.assetHash ?? (imageId ? delveClient.imageAssetHash(imageId) : null);
-  let manifest = hash ? (delvePyramids.get(hash) ?? null) : null;
-  if (hash && !manifest) {
-    const asset = await localWorldStorage.getAsset(hash);
-    if (asset) {
-      manifest = await sliceImageAssetToPyramid(
-        asset.data,
-        asset.meta.mimeType,
-        localWorldStorage,
-        { baseHash: hash, profile: profile.value },
-      );
-      delvePyramids.set(hash, manifest);
-    }
-  }
-  loadSceneIntoCanvas(
-    scene,
-    manifest
-      ? { tileManifest: manifest, tileLoader: createStorageTileLoader(localWorldStorage, manifest) }
-      : {},
-  );
+  const hash = backgroundHashOf(scene);
+  const manifest = hash ? await sceneAssets.pyramid(hash) : null;
+  loadSceneIntoCanvas(scene, manifest ? sceneAssets.backgroundOptions(manifest) : {});
 }
 
 function applyWorldTime(seconds: number): void {
@@ -3968,6 +4078,7 @@ defineExpose({
 });
 
 onMounted(async () => {
+  setEngineAssetResolver((src) => sceneAssets.objectUrl(src.slice('asset:'.length)));
   if (!canvasHost.value) return;
 
   const engine = markRaw(
@@ -4050,6 +4161,8 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  setEngineAssetResolver(null);
+  sceneAssets.dispose();
   void saveAndClose();
 });
 </script>
@@ -4057,7 +4170,7 @@ onUnmounted(() => {
 <template>
   <div class="game-workspace" :class="{ 'mobile-sidebar-open': mobileTab === 'sidebar' }">
     <div class="canvas-pane" @dragover.prevent @drop.prevent="handleCanvasDrop">
-      <div ref="canvasHost" class="canvas-stage" />
+      <div ref="canvasHost" class="canvas-stage" data-tour="game-canvas" />
 
       <GameTopBar
         :scenes="allScenesList"
@@ -4080,6 +4193,8 @@ onUnmounted(() => {
         @view-scene="handleViewScene"
         @activate-scene="handleActivateScene"
         @create-scene="handleCreateScene"
+        @create-scene-from-image="handleCreateSceneFromImage"
+        @open-files="openFiles()"
         @configure-scene="openSceneConfig"
         @toggle-pause="handleTogglePause"
         @undo="handleUndo"

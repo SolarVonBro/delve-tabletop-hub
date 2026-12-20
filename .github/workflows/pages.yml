@@ -25,6 +25,10 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: PF2e compendium (foundryvtt/pf2e packs + Delve Wiki RU overlay)
+        run: npm run compendium:fetch && npm run compendium:build
+        env:
+          DELVE_WIKI_PF2E_URL: ${{ vars.DELVE_WIKI_PF2E_URL }}
       - run: npm run build
         env:
           VITE_DELVE_FIREBASE_API_KEY: ${{ secrets.VITE_DELVE_FIREBASE_API_KEY }}

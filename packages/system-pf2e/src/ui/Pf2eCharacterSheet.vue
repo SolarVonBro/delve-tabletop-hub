@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { USER_ROLES, type ActorDocument, type ItemDocument } from '@delve/shared';
+import {
+  USER_ROLES,
+  heraldicPortraitDataUrl,
+  type ActorDocument,
+  type ItemDocument,
+} from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import {
   DuiAvatar,
@@ -482,7 +487,14 @@ function refocusPool(): void {
   <div v-if="preparedActor && derived" class="pf2e-sheet">
     <header class="pf2e-header">
       <div class="pf2e-head-top">
-        <DuiAvatar :src="preparedActor.img" :name="preparedActor.name" size="lg" />
+        <DuiAvatar
+          :src="
+            preparedActor.img ||
+            heraldicPortraitDataUrl({ seed: preparedActor.id, name: preparedActor.name, size: 128 })
+          "
+          :name="preparedActor.name"
+          size="lg"
+        />
 
         <div class="pf2e-head-main">
           <div class="pf2e-name-row">

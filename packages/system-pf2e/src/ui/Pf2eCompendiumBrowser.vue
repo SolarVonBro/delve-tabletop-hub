@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, shallowRef, watch } from 'vue';
 import type { CompendiumBrowserContext } from '@delve/sdk';
 import {
   DuiBadge,
@@ -14,7 +14,11 @@ import {
   useI18n,
 } from '@delve/ui';
 import { RARITIES, type MagicTradition, type Rarity } from '../constants/index.js';
-import type { CompendiumCategory, Pf2eCompendiumEntry } from '../compendium/index.js';
+import {
+  compendiumHtmlToText,
+  type CompendiumCategory,
+  type Pf2eCompendiumEntry,
+} from '../compendium/index.js';
 import type { LazyPf2eCompendiumStore } from './lazyCompendiumStore.js';
 import { getRarityLabel, getTraditionOptions } from './pf2eSheetHelpers.js';
 
@@ -84,10 +88,43 @@ const traditionOptions = computed<SelectOption<string>[]>(() => [
   ...getTraditionOptions(loc.value),
 ]);
 
-const selectedEntry = computed<Pf2eCompendiumEntry | null>(() => {
+const selectedSummary = computed<Pf2eCompendiumEntry | null>(() => {
   if (results.value.length === 0) return null;
   return results.value.find((e) => e.id === selectedId.value) ?? results.value[0] ?? null;
 });
+
+/** Search results are summaries; the full entry (texts, rules) comes from its segment. */
+const selectedFull = shallowRef<Pf2eCompendiumEntry | null>(null);
+const detailsLoading = ref(false);
+const selectedEntry = computed<Pf2eCompendiumEntry | null>(() => {
+  const summary = selectedSummary.value;
+  if (!summary) return null;
+  return selectedFull.value?.id === summary.id ? selectedFull.value : summary;
+});
+
+let detailsToken = 0;
+watch(
+  () => selectedSummary.value?.id ?? null,
+  async (id) => {
+    const token = ++detailsToken;
+    const summary = selectedSummary.value;
+    if (!id || !summary) return;
+    if (!summary.partial) {
+      selectedFull.value = summary;
+      return;
+    }
+    detailsLoading.value = true;
+    try {
+      const full = await props.store.getEntry(id);
+      if (token === detailsToken) selectedFull.value = full;
+    } catch {
+      // keep the summary
+    } finally {
+      if (token === detailsToken) detailsLoading.value = false;
+    }
+  },
+  { immediate: true },
+);
 
 async function runSearch(): Promise<void> {
   loading.value = true;
@@ -125,7 +162,9 @@ function displayName(entry: Pf2eCompendiumEntry): string {
 }
 
 function displayDesc(entry: Pf2eCompendiumEntry): string {
-  return contentLocale.value === 'ru' ? entry.descRu || entry.descEn : entry.descEn || entry.descRu;
+  const html =
+    contentLocale.value === 'ru' ? entry.descRu || entry.descEn : entry.descEn || entry.descRu;
+  return compendiumHtmlToText(html);
 }
 
 async function importSelected(spawnOnMap = false): Promise<void> {
@@ -261,7 +300,10 @@ function onDragStart(ev: DragEvent, entry: Pf2eCompendiumEntry): void {
             </span>
           </div>
 
-          <p class="pb-desc">{{ displayDesc(selectedEntry) }}</p>
+          <div v-if="detailsLoading && selectedEntry.partial" class="pb-center">
+            <DuiSpinner />
+          </div>
+          <p v-else class="pb-desc">{{ displayDesc(selectedEntry) }}</p>
 
           <div v-if="selectedEntry.rules.length > 0" class="pf2e-muted">
             {{ t('pf2e.browser.builtInRules') }} {{ selectedEntry.rules.length }}

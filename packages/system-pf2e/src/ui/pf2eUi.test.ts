@@ -352,7 +352,7 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
     let stored: unknown[] = [];
     const backend = {
       backend: 'sqlite-fts5' as const,
-      getSeededVersion: async () => (seeded.length ? '1.5.0' : null),
+      getSeededVersion: async () => seeded.at(-1) ?? null,
       seedPack: async (_k: string, v: string, records: readonly unknown[]) => {
         seeded.push(v);
         stored = [...records];
@@ -371,7 +371,8 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
     expect(first.backend).toBe('sqlite-fts5');
     expect(first.count).toBeGreaterThan(0);
     await store.ensureLoaded();
-    expect(seeded).toEqual(['1.5.0']);
+    // The stamp names the content too: the full books reseed FTS even on the same app version.
+    expect(seeded).toEqual(['1.5.0+core']);
 
     const anyName = (stored[0] as { altName: string }).altName.split(' ')[0]!;
     const res = await store.searchEntries({ text: anyName, limit: 10 });

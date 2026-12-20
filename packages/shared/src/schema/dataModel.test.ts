@@ -24,7 +24,7 @@ describe('Schema DSL & DataModel', () => {
     });
 
     const parsed = schema.parse({
-      name: '  Валерос  ',
+      name: '  Ронан  ',
       role: 'player',
       coords: [10, 25],
       meta: { hp: 20, cls: 'fighter' },
@@ -32,7 +32,7 @@ describe('Schema DSL & DataModel', () => {
     });
 
     expect(parsed).toEqual({
-      name: 'Валерос',
+      name: 'Ронан',
       level: 1,
       active: true,
       role: 'player',
@@ -185,7 +185,7 @@ describe('Schema DSL & DataModel', () => {
       schema,
     });
 
-    const doc1 = model.create({ name: 'Эзра', optionalTag: 'hero' }, { now: 100 });
+    const doc1 = model.create({ name: 'Тали', optionalTag: 'hero' }, { now: 100 });
     expect(doc1.createdAt).toBe(100);
     expect(doc1.stats).toEqual({ hp: 10, ac: 15 });
 

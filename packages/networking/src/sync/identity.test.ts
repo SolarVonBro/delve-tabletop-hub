@@ -104,10 +104,10 @@ describe('join identity — resume secrets and Delve account proofs', () => {
 
   it('lets a peer reconnect as itself with the secret from its welcome', async () => {
     const { host } = seatedHost();
-    const { welcome } = await join(host, 'peer_k1', { displayName: 'Кира', authMethod: 'guest' });
+    const { welcome } = await join(host, 'peer_k1', { displayName: 'Брана', authMethod: 'guest' });
     expect(welcome.resumeToken).toMatch(/^[0-9a-f]{48}$/);
     const again = await rawJoin(host, 'peer_k2', {
-      displayName: 'Кира',
+      displayName: 'Брана',
       resumeUserId: welcome.userId,
       resumeToken: welcome.resumeToken,
     });

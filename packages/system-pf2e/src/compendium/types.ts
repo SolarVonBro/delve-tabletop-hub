@@ -31,13 +31,26 @@ export interface Pf2eCompendiumEntry {
   /** Structured system payload for instantiating the Actor or Item document. */
   readonly system: Readonly<Record<string, unknown>>;
   /** Optional embedded items (e.g. NPC strikes/abilities). */
-  readonly embeddedItems?: readonly {
-    readonly name: string;
-    readonly type: Pf2eItemType;
-    readonly system: Readonly<Record<string, unknown>>;
-  }[];
+  readonly embeddedItems?: readonly Pf2eEmbeddedItem[];
   /** Optional actor type override when documentType === 'Actor'. */
   readonly actorType?: Pf2eActorType;
+  /** A search summary from the segmented index: texts, rules and data are not loaded yet. */
+  readonly partial?: boolean;
+}
+
+/** An item carried by a compendium actor (NPC strike, ability, spell, gear). */
+export interface Pf2eEmbeddedItem {
+  /** Source id, kept so spells stay linked to their spellcasting entry. */
+  readonly id?: string;
+  readonly name: string;
+  readonly nameRu?: string;
+  readonly type: Pf2eItemType;
+  /** Compendium entry this item was copied from (`fvtt-…`). */
+  readonly sourceRef?: string;
+  /** `system` holds only the fields that differ from `sourceRef`; expand before importing. */
+  readonly compact?: boolean;
+  /** Delve item system; `descriptionRu` holds the Russian text when there is one. */
+  readonly system: Readonly<Record<string, unknown>>;
 }
 
 export interface CompendiumSearchQuery {

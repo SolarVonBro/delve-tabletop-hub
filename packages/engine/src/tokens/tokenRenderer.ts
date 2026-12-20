@@ -1,5 +1,10 @@
 import { Container, Graphics, Sprite, Text, Texture } from 'pixi.js';
-import type { PerformanceProfile, TokenDocument } from '@delve/shared';
+import {
+  heraldicPortraitDataUrl,
+  type PerformanceProfile,
+  type TokenDocument,
+} from '@delve/shared';
+import { loadImageTexture } from '../assets/textureLoader.js';
 import {
   clamp,
   parseHexColor,
@@ -64,8 +69,10 @@ export class TokenLayerRenderer {
 
   private readonly nodes = new Map<string, TokenDisplayNode>();
   private renderedVisibleCount = 0;
+  private readonly heraldryUrls = new Map<string, string>();
 
-  constructor() {
+  /** `onTextureReady` asks for a redraw once an image finished loading. */
+  constructor(private readonly onTextureReady: () => void = () => {}) {
     this.tokensLayer = new Container();
     this.tokensLayer.label = 'delve-tokens-container';
     this.tokensLayer.sortableChildren = true;
@@ -192,7 +199,11 @@ export class TokenLayerRenderer {
     state: TokenVisualState,
     ring: EvaluatedTokenRing | null,
   ): void {
-    const src = ring?.enabled && ring.subjectSrc ? ring.subjectSrc : state.document.texture.src;
+    const doc = state.document;
+    const imageSrc = ring?.enabled && ring.subjectSrc ? ring.subjectSrc : doc.texture.src;
+    // Tokens without an image get a heraldic portrait of their actor.
+    const heraldryKey = `heraldry:${doc.actorId || doc.id}:${doc.name}`;
+    const src = imageSrc || heraldryKey;
     const w = state.footprint.widthPx;
     const h = state.footprint.heightPx;
 
@@ -224,10 +235,18 @@ export class TokenLayerRenderer {
           node.sprite = sprite;
           node.root.addChildAt(sprite, 1);
         } else {
-          const sprite = Sprite.from(src);
+          const sprite = new Sprite(Texture.EMPTY);
           sprite.anchor.set(0.5);
+          sprite.visible = false;
           node.sprite = sprite;
           node.root.addChildAt(sprite, 1);
+          const url = imageSrc || this.heraldryUrl(heraldryKey, doc.actorId || doc.id, doc.name);
+          void loadImageTexture(url).then((tex) => {
+            if (!tex || sprite.destroyed || node.sprite !== sprite) return;
+            sprite.texture = tex;
+            sprite.visible = true;
+            this.onTextureReady();
+          });
         }
       }
     }
@@ -245,7 +264,7 @@ export class TokenLayerRenderer {
       }
     }
 
-    if (node.sprite) {
+    if (node.sprite && node.sprite.texture !== Texture.EMPTY) {
       const subjectScale = ring?.enabled ? ring.subjectScale * (ring.popOut ? 1.08 : 0.88) : 1;
       const boost = ring?.scaleBoost ?? 1;
       node.sprite.x = w * 0.5;
@@ -258,6 +277,15 @@ export class TokenLayerRenderer {
         Math.abs(node.sprite.scale.y) * (state.document.texture.scaleY < 0 ? -1 : 1);
       node.sprite.angle = state.renderRotation;
     }
+  }
+
+  private heraldryUrl(key: string, seed: string, name: string): string {
+    let url = this.heraldryUrls.get(key);
+    if (!url) {
+      url = heraldicPortraitDataUrl({ seed, name, size: 256 });
+      this.heraldryUrls.set(key, url);
+    }
+    return url;
   }
 
   private drawTokenBody(

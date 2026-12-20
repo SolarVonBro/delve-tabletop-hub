@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import type { ActorDocument, ItemDocument } from '@delve/shared';
+import { heraldicPortraitDataUrl, type ActorDocument, type ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import {
   DuiAvatar,
@@ -164,7 +164,14 @@ function postAbility(item: ItemDocument): void {
   <div v-if="preparedNpc && derived" class="pf2e-sheet">
     <header class="pf2e-header">
       <div class="pf2e-head-top">
-        <DuiAvatar :src="preparedNpc.img" :name="preparedNpc.name" size="lg" />
+        <DuiAvatar
+          :src="
+            preparedNpc.img ||
+            heraldicPortraitDataUrl({ seed: preparedNpc.id, name: preparedNpc.name, size: 128 })
+          "
+          :name="preparedNpc.name"
+          size="lg"
+        />
         <div class="pf2e-head-main">
           <div class="pf2e-name-row">
             <DuiTextField

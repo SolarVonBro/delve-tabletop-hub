@@ -2,3 +2,8 @@ export * from './types.js';
 export * from './searchIndex.js';
 export * from './ingestors.js';
 export * from './coreDataset.js';
+export * from './searchCore.js';
+export * from './segmented.js';
+export * from './foundryMapper.js';
+export * from './compendiumClient.js';
+export * from './text.js';

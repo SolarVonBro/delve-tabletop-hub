@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, shallowRef, watch } from 'vue';
 import type { CharacterBuilderContext } from '@delve/sdk';
 import {
   DuiBadge,
@@ -18,6 +18,7 @@ import {
   type SkillSlug,
 } from '../constants/index.js';
 import type { CharacterDerivedData } from '../actors/index.js';
+import type { CompendiumCategory, Pf2eCompendiumEntry } from '../compendium/index.js';
 import { buildCharacterFromPlan, type BuiltCharacterResult } from '../tools/index.js';
 import type { LazyPf2eCompendiumStore } from './lazyCompendiumStore.js';
 import { formatSigned, getAttributeOptions, getAttributeShort } from './pf2eSheetHelpers.js';
@@ -49,32 +50,108 @@ const selectedSkills = ref<SkillSlug[]>([
 const selectedFeats = ref<string[]>([]);
 const selectedEquipment = ref<string[]>(['longsword', 'chain-shirt', 'steel-shield']);
 const ready = ref(false);
+/** Bumped whenever full entries reach `store.compendium` (the preview reads it synchronously). */
+const revision = ref(0);
+const featPool = shallowRef<Pf2eCompendiumEntry[]>([]);
+const gearPool = shallowRef<Pf2eCompendiumEntry[]>([]);
+const featQuery = ref('');
+const gearQuery = ref('');
+const LIST_LIMIT = 40;
 
 onMounted(async () => {
   await props.store.ensureLoaded();
+  // Full books: ancestries, heritages, backgrounds and classes are small enough to load whole;
+  // feats and gear stay summaries until picked.
+  await props.store.hydrateCategories(['ancestry', 'heritage', 'background', 'class']);
+  const lists = await Promise.all(
+    (['feat', 'weapon', 'armor', 'shield'] as CompendiumCategory[]).map((c) =>
+      props.store.listCategory(c),
+    ),
+  );
+  featPool.value = lists[0] ?? [];
+  gearPool.value = lists.slice(1).flat();
+  revision.value++;
   ready.value = true;
 });
 
-const ancestries = computed(() => props.store.compendium.getByCategory('ancestry'));
-const heritages = computed(() => props.store.compendium.getByCategory('heritage'));
-const backgrounds = computed(() => props.store.compendium.getByCategory('background'));
-const classes = computed(() => props.store.compendium.getByCategory('class'));
-const feats = computed(() =>
-  props.store.compendium.getByCategory('feat').filter((f) => f.level <= level.value),
-);
-const weaponsAndArmor = computed(() => [
-  ...props.store.compendium.getByCategory('weapon'),
-  ...props.store.compendium.getByCategory('armor'),
-  ...props.store.compendium.getByCategory('shield'),
-]);
+/** One entry per slug, preferring the full books over the built-in starter set. */
+function uniqueBySlug(list: readonly Pf2eCompendiumEntry[]): Pf2eCompendiumEntry[] {
+  const out = new Map<string, Pf2eCompendiumEntry>();
+  for (const e of list) {
+    const prev = out.get(e.slug);
+    if (!prev || (!prev.id.startsWith('fvtt-') && e.id.startsWith('fvtt-'))) out.set(e.slug, e);
+  }
+  return [...out.values()].sort((a, b) => entryName(a).localeCompare(entryName(b)));
+}
 
-const toOptions = (
-  list: ReturnType<typeof props.store.compendium.getByCategory>,
-): SelectOption<string>[] =>
-  list.map((e) => ({
-    value: e.slug,
-    label: loc.value === 'ru' ? e.nameRu || e.nameEn : e.nameEn || e.nameRu,
-  }));
+function entryName(e: Pf2eCompendiumEntry): string {
+  return loc.value === 'ru' ? e.nameRu || e.nameEn : e.nameEn || e.nameRu;
+}
+
+function matchesQuery(e: Pf2eCompendiumEntry, query: string): boolean {
+  const q = query
+    .trim()
+    .toLowerCase()
+    .replace(/\u0451/g, '\u0435');
+  if (!q) return true;
+  return `${e.nameRu} ${e.nameEn}`
+    .toLowerCase()
+    .replace(/\u0451/g, '\u0435')
+    .includes(q);
+}
+
+const byCategory = (category: CompendiumCategory) => {
+  void revision.value;
+  return uniqueBySlug(props.store.compendium.getByCategory(category));
+};
+
+const ancestries = computed(() => byCategory('ancestry'));
+const heritages = computed(() =>
+  byCategory('heritage').filter((h) => {
+    const owner = (h.system as { ancestrySlug?: string | null }).ancestrySlug;
+    return !owner || owner === ancestrySlug.value;
+  }),
+);
+const backgrounds = computed(() => byCategory('background'));
+const classes = computed(() => byCategory('class'));
+const feats = computed(() => {
+  const pool = featPool.value.length > 0 ? featPool.value : byCategory('feat');
+  const own = new Set([ancestrySlug.value, classSlug.value, 'general', 'skill']);
+  return uniqueBySlug(
+    pool.filter(
+      (f) =>
+        f.level <= level.value &&
+        !f.traits.includes('archetype') &&
+        f.traits.some((tr) => own.has(tr)) &&
+        matchesQuery(f, featQuery.value),
+    ),
+  ).slice(0, LIST_LIMIT);
+});
+const weaponsAndArmor = computed(() => {
+  const pool =
+    gearPool.value.length > 0
+      ? gearPool.value
+      : [...byCategory('weapon'), ...byCategory('armor'), ...byCategory('shield')];
+  return uniqueBySlug(
+    pool.filter((e) => e.level <= level.value && matchesQuery(e, gearQuery.value)),
+  ).slice(0, LIST_LIMIT);
+});
+
+// Picked feats and gear are loaded in full so the preview applies their rules.
+watch([selectedFeats, selectedEquipment], async ([featSlugs, gearSlugs]) => {
+  const ids = [
+    ...featPool.value.filter((e) => featSlugs.includes(e.slug)),
+    ...gearPool.value.filter((e) => gearSlugs.includes(e.slug)),
+  ]
+    .filter((e) => e.partial)
+    .map((e) => e.id);
+  if (ids.length === 0) return;
+  await props.store.hydrate(ids);
+  revision.value++;
+});
+
+const toOptions = (list: readonly Pf2eCompendiumEntry[]): SelectOption<string>[] =>
+  list.map((e) => ({ value: e.slug, label: entryName(e) }));
 
 const ancestryOptions = computed(() => toOptions(ancestries.value));
 const heritageOptions = computed(() => [
@@ -125,6 +202,7 @@ function toggleEquip(slug: string): void {
 
 const preview = computed<BuiltCharacterResult | null>(() => {
   void ready.value;
+  void revision.value;
   try {
     return buildCharacterFromPlan(
       {
@@ -322,28 +400,44 @@ function finish(): void {
           <div class="pf2e-card-head">{{ t('pf2e.builder.step4') }}</div>
           <div class="pf2e-row">
             <span class="pf2e-muted">{{ t('pf2e.builder.feats') }}</span>
+            <DuiTextField
+              v-model="featQuery"
+              size="sm"
+              :placeholder="t('pf2e.builder.filterFeats')"
+              data-testid="builder-feat-filter"
+            />
+          </div>
+          <div class="pf2e-row">
             <button
-              v-for="f in feats.slice(0, 12)"
+              v-for="f in feats"
               :key="f.slug"
               type="button"
               class="pf2e-roll-btn"
               :class="{ primary: selectedFeats.includes(f.slug) }"
               @click="toggleFeat(f.slug)"
             >
-              {{ loc === 'ru' ? f.nameRu : f.nameEn }}
+              {{ entryName(f) }}
             </button>
           </div>
           <div class="pf2e-row">
             <span class="pf2e-muted">{{ t('pf2e.builder.startingGear') }}</span>
+            <DuiTextField
+              v-model="gearQuery"
+              size="sm"
+              :placeholder="t('pf2e.builder.filterGear')"
+              data-testid="builder-gear-filter"
+            />
+          </div>
+          <div class="pf2e-row">
             <button
-              v-for="eq in weaponsAndArmor.slice(0, 12)"
+              v-for="eq in weaponsAndArmor"
               :key="eq.slug"
               type="button"
               class="pf2e-roll-btn"
               :class="{ primary: selectedEquipment.includes(eq.slug) }"
               @click="toggleEquip(eq.slug)"
             >
-              {{ loc === 'ru' ? eq.nameRu : eq.nameEn }}
+              {{ entryName(eq) }}
             </button>
           </div>
         </div>

@@ -160,7 +160,7 @@ describe('Phase 17 — VttCanvasEngine scene building & object CRUD', () => {
     expect(engine.getDrawings()[0]!.text).toBe('Trap Zone');
 
     // 9. Tokens
-    const token = engine.addToken({ name: 'Valeros', x: 300, y: 300 });
+    const token = engine.addToken({ name: 'Ronan', x: 300, y: 300 });
     expect(engine.tokens.tokenCount).toBe(1);
     engine.updateToken(token.id, { elevation: 10 });
     expect(engine.tokens.getToken(token.id)?.elevation).toBe(10);

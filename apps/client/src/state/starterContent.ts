@@ -18,12 +18,23 @@ export interface StarterWorldBundle {
   playlists: PlaylistDocument[];
 }
 
+export interface StarterContentOptions {
+  /** Content hash of the baked procedural map (see `starterMap.ts`); `null` = plain colour. */
+  backgroundAssetHash?: string | null;
+}
+
 /**
- * Original starter materials for a newly created world (no third-party / Paizo characters).
- * Phase 21 will upgrade the scene background with a procedural textured map and heraldic portraits.
+ * Original starter materials for a newly created world (no third-party / Paizo characters):
+ * a procedural textured map, three heroes, NPCs, a «How to play» journal and an example fight.
+ * Tokens without images get procedural heraldic portraits from the engine.
  */
-export function buildStarterContent(locale: string, worldTitle: string): StarterWorldBundle {
+export function buildStarterContent(
+  locale: string,
+  worldTitle: string,
+  options: StarterContentOptions = {},
+): StarterWorldBundle {
   const isRu = locale.startsWith('ru');
+  const backgroundHash = options.backgroundAssetHash ?? null;
 
   const hero1 = createDocument('Actor', {
     name: isRu ? 'Ронан из Серого Брода' : 'Ronan of Greyford',
@@ -355,6 +366,138 @@ export function buildStarterContent(locale: string, worldTitle: string): Starter
     },
   });
 
+  const hero3 = createDocument('Actor', {
+    name: isRu ? 'Ивва Тростник' : 'Ivva Reedwhistle',
+    type: 'character',
+    ownership: { default: OWNERSHIP_LEVELS.OWNER, users: {} },
+    prototypeToken: {
+      name: isRu ? 'Ивва' : 'Ivva',
+      displayName: 'hover',
+      actorLink: true,
+      width: 1,
+      height: 1,
+      disposition: 'friendly',
+      texture: { src: '', assetHash: null, scaleX: 1, scaleY: 1, tint: null },
+      ring: {
+        enabled: true,
+        subjectSrc: null,
+        subjectScale: 1,
+        ringColor: '#8fb7a0',
+        backgroundColor: '#1d2a24',
+        effects: 1,
+      },
+      bars: [
+        {
+          attribute: 'attributes.hp',
+          color: '#7fbf8e',
+          visibility: 'always',
+          showValues: 'all',
+        },
+      ],
+      sight: { enabled: true, range: 60, angle: 360, visionMode: 'basic' },
+    },
+    items: [
+      createDocument('Item', {
+        name: isRu ? 'Рапира' : 'Rapier',
+        type: 'weapon',
+        system: {
+          slug: 'rapier',
+          category: 'martial',
+          group: 'sword',
+          carryType: 'held',
+          damage: { dice: 1, die: 'd6', damageType: 'piercing', bonus: 0, splash: 0 },
+          traits: { value: ['deadly-d8', 'disarm', 'finesse'], rarity: 'common' },
+        },
+      }),
+      createDocument('Item', {
+        name: isRu ? 'Короткий лук' : 'Shortbow',
+        type: 'weapon',
+        system: {
+          slug: 'shortbow',
+          category: 'martial',
+          group: 'bow',
+          carryType: 'held',
+          range: 60,
+          damage: { dice: 1, die: 'd6', damageType: 'piercing', bonus: 0, splash: 0 },
+          traits: { value: ['deadly-d10'], rarity: 'common' },
+        },
+      }),
+      createDocument('Item', {
+        name: isRu ? 'Кожаная броня' : 'Leather Armor',
+        type: 'armor',
+        system: {
+          slug: 'leather-armor',
+          category: 'light',
+          carryType: 'worn',
+          equipped: true,
+          acBonus: 1,
+          dexCap: 4,
+        },
+      }),
+    ],
+    system: {
+      summary: isRu ? 'Плут-разведчица · Уровень 1' : 'Scout Rogue · Level 1',
+      hp: { value: 15, max: 15 },
+      details: { level: 1, keyAttribute: 'dex', ancestryHp: 6, classHp: 8 },
+      abilities: { str: 0, dex: 4, con: 1, int: 1, wis: 2, cha: 1 },
+      attributes: {
+        hp: { value: 15, temp: 0, flatBonus: 0 },
+        heroPoints: { value: 1, max: 3 },
+      },
+      proficiencies: {
+        perception: 2,
+        saves: { fortitude: 1, reflex: 2, will: 2 },
+        attacks: { unarmed: 1, simple: 1, martial: 1, advanced: 0 },
+        defenses: { unarmored: 1, light: 1, medium: 0, heavy: 0 },
+        skills: { stealth: 1, thievery: 1, acrobatics: 1, deception: 1, survival: 1 },
+      },
+      coins: { pp: 0, gp: 12, sp: 5, cp: 0 },
+    },
+  });
+
+  const npcCutthroat = createDocument('Actor', {
+    name: isRu ? 'Речной головорез' : 'River Cutthroat',
+    type: 'npc',
+    ownership: { default: OWNERSHIP_LEVELS.NONE, users: {} },
+    items: [
+      createDocument('Item', {
+        name: isRu ? 'Тесак' : 'Cleaver',
+        type: 'melee',
+        system: {
+          bonus: 7,
+          damageRolls: [{ damage: '1d6+2', damageType: 'slashing' }],
+          traits: { value: ['sweep'], rarity: 'common' },
+        },
+      }),
+      createDocument('Item', {
+        name: isRu ? 'Праща' : 'Sling',
+        type: 'melee',
+        system: {
+          bonus: 6,
+          damageRolls: [{ damage: '1d6', damageType: 'bludgeoning' }],
+          traits: { value: ['range-increment-50'], rarity: 'common' },
+        },
+      }),
+    ],
+    system: {
+      summary: isRu ? 'Разбойник с переправы · Уровень 0' : 'Ford Bandit · Level 0',
+      hp: { value: 15, max: 15 },
+      details: {
+        level: 0,
+        blurb: isRu
+          ? 'Требует «мостовую пошлину» с каждого путника.'
+          : 'Demands a "bridge toll" from every traveller.',
+      },
+      attributes: {
+        ac: 15,
+        hp: { value: 15, max: 15, temp: 0, details: '' },
+        perception: 5,
+        saves: { fortitude: 6, reflex: 7, will: 3, details: '' },
+      },
+      skills: { athletics: 6, intimidation: 4 },
+    },
+  });
+
   const loreFolder = createDocument('Folder', {
     name: isRu ? 'Материалы старта' : 'Starter Materials',
     type: 'JournalEntry',
@@ -384,6 +527,131 @@ export function buildStarterContent(locale: string, worldTitle: string): Starter
     ],
   });
 
+  const page = (name: string, content: string) =>
+    createDocument('JournalPage', { type: 'text', name, title: { show: true, level: 1 }, content });
+
+  const howToJournal = createDocument('JournalEntry', {
+    name: isRu ? 'Как играть в Delve Tabletop Hub' : 'How to play Delve Tabletop Hub',
+    folder: loreFolder.id,
+    ownership: { default: OWNERSHIP_LEVELS.OBSERVER, users: {} },
+    pages: isRu
+      ? [
+          page(
+            'Первые шаги',
+            '<p>Слева — <strong>слои сцены</strong> (токены, стены, свет, звуки, заметки, плитки, рисунки, шаблоны, области) и их инструменты. Справа — <strong>боковая панель</strong>: чат, бой, сцены, персонажи, предметы, журнал, компендиумы и настройки.</p><p>Колесо мыши масштабирует карту, перетаскивание правой кнопкой двигает её. Клавиша <strong>Esc</strong> открывает игровое меню, в нём есть <strong>Справка</strong> со статьями и повтором обучения.</p>',
+          ),
+          page(
+            'Сцена и токены',
+            '<p>Перетащите токен героя мышью: путь измеряется по правилу 5-10-5, стены и закрытые двери останавливают движение и зрение. Щелчок по двери открывает её. Двойной щелчок по токену открывает лист персонажа.</p><p>Каждый герой видит только то, что в поле его зрения; исследованное остаётся под туманом. Токены без картинки получают геральдический портрет — свою картинку можно выбрать в <strong>Библиотеке файлов</strong>.</p>',
+          ),
+          page(
+            'Броски и чат',
+            '<p>Бросайте кубы командой <code>/r 1d20+5</code> или прямо с листа: щелчок по навыку, спасброску или удару. В карточке броска в чате есть кнопки урона и лечения, они применяют результат к выбранным токенам.</p><p>Бросок, видимый только мастеру: <code>/gmroll 1d20</code>. Кнопки <strong>Урон</strong>, <strong>½</strong>, <strong>×2</strong> и <strong>Лечение</strong> учитывают иммунитеты, слабости и сопротивления.</p>',
+          ),
+          page(
+            'Пример боя: засада у моста',
+            '<p>На дороге к югу от постоялого двора стоят двое <strong>речных головорезов</strong>. Чтобы провести тестовый бой:</p><ol><li>Откройте вкладку <strong>Бой</strong> на правой панели — бой уже подготовлен.</li><li>Нажмите <strong>Инициатива: все</strong>, чтобы перебросить инициативу, или оставьте подготовленные значения.</li><li>Нажмите <strong>Начать бой</strong>. Активный участник подсвечен золотым кольцом.</li><li>В свой ход у героя три действия: шаг (перетащите токен до 25 фт), Удар с листа персонажа, ещё один Удар со штрафом за множественные атаки.</li><li>Примените урон из карточки броска в чате, затем нажмите <strong>След. ход</strong>.</li><li>Когда у головорезов кончатся ОЗ, нажмите <strong>Завершить бой</strong>.</li></ol>',
+          ),
+          page(
+            'Мастеру',
+            '<p>Скрытые токены, заметки мастера и тайные броски не передаются игрокам по сети. Пригласите игроков из игрового меню: пункт <strong>Пригласить игроков</strong> покажет, как подключиться.</p><p>Новая сцена из своей карты: кнопка <strong>Сцена из изображения</strong> на верхней панели, затем выровняйте сетку по клеткам карты. Картинки, музыка и видео хранятся в <strong>Библиотеке файлов</strong>. Компендиум PF2e открывается на вкладке <strong>Компендиумы</strong>; существ и предметы можно перетаскивать на сцену и на листы.</p>',
+          ),
+        ]
+      : [
+          page(
+            'First steps',
+            '<p>On the left are the <strong>scene layers</strong> (tokens, walls, lights, sounds, notes, tiles, drawings, templates, regions) and their tools. On the right is the <strong>sidebar</strong>: chat, combat, scenes, actors, items, journal, compendiums and settings.</p><p>The mouse wheel zooms the map; drag with the right button to pan. <strong>Esc</strong> opens the game menu, which has <strong>Help</strong> with articles and the tour replay.</p>',
+          ),
+          page(
+            'Scene and tokens',
+            '<p>Drag a hero token with the mouse: distance follows the 5-10-5 rule, and walls and closed doors stop movement and sight. Click a door to open it. Double-click a token to open its sheet.</p><p>Each hero sees only what is in their line of sight; explored areas stay under fog. Tokens without an image get a heraldic portrait; pick your own image in the <strong>File library</strong>.</p>',
+          ),
+          page(
+            'Rolls and chat',
+            '<p>Roll dice with <code>/r 1d20+5</code> or straight from a sheet: click a skill, save or Strike. The roll card in chat has damage and healing buttons that apply the result to the selected tokens.</p><p>A roll only the GM sees: <code>/gmroll 1d20</code>. The <strong>Damage</strong>, <strong>½</strong>, <strong>×2</strong> and <strong>Heal</strong> buttons respect immunities, weaknesses and resistances.</p>',
+          ),
+          page(
+            'Example fight: ambush at the bridge',
+            "<p>Two <strong>River Cutthroats</strong> wait on the road south of the wayhouse. To run a test fight:</p><ol><li>Open the <strong>Combat</strong> tab in the right sidebar: the encounter is ready.</li><li>Press <strong>Roll All</strong> to reroll initiative, or keep the prepared values.</li><li>Press <strong>Start Combat</strong>. The active combatant glows with a golden ring.</li><li>On a hero's turn you have three actions: Stride (drag the token up to 25 ft), Strike from the sheet, and another Strike with the multiple attack penalty.</li><li>Apply damage from the roll card in chat, then press <strong>Next Turn</strong>.</li><li>When the cutthroats drop to 0 HP, press <strong>End Combat</strong>.</li></ol>",
+          ),
+          page(
+            'For the GM',
+            '<p>Hidden tokens, GM notes and secret rolls never reach players over the network. Invite players from the game menu: <strong>Invite players</strong> shows how to connect.</p><p>A new scene from your own map: the <strong>Scene from image</strong> button in the top bar, then align the grid to the map squares. Images, music and video live in the <strong>File library</strong>. The PF2e compendium lives in the <strong>Compendiums</strong> tab; drag creatures and items onto the scene and onto sheets.</p>',
+          ),
+        ],
+  });
+
+  const tokenHero1 = createDocument('Token', {
+    name: hero1.prototypeToken.name,
+    actorId: hero1.id,
+    actorLink: true,
+    x: 600,
+    y: 700,
+    disposition: 'friendly',
+    ring: hero1.prototypeToken.ring,
+    bars: hero1.prototypeToken.bars,
+    sight: hero1.prototypeToken.sight,
+    light: hero1.prototypeToken.light,
+  });
+  const tokenHero2 = createDocument('Token', {
+    name: hero2.prototypeToken.name,
+    actorId: hero2.id,
+    actorLink: true,
+    x: 700,
+    y: 700,
+    disposition: 'friendly',
+    ring: hero2.prototypeToken.ring,
+    bars: hero2.prototypeToken.bars,
+    sight: hero2.prototypeToken.sight,
+  });
+  const tokenHero3 = createDocument('Token', {
+    name: hero3.prototypeToken.name,
+    actorId: hero3.id,
+    actorLink: true,
+    x: 700,
+    y: 800,
+    disposition: 'friendly',
+    ring: hero3.prototypeToken.ring,
+    bars: hero3.prototypeToken.bars,
+    sight: hero3.prototypeToken.sight,
+  });
+  const cutthroatRing = {
+    enabled: true,
+    subjectSrc: null,
+    subjectScale: 1,
+    ringColor: '#e06f6f',
+    backgroundColor: '#2e1d1d',
+    effects: 1,
+  };
+  const cutthroatBars = [
+    {
+      attribute: 'attributes.hp',
+      color: '#e06f6f',
+      visibility: 'owner' as const,
+      showValues: 'owner' as const,
+    },
+  ];
+  const tokenCutthroat1 = createDocument('Token', {
+    name: isRu ? 'Головорез 1' : 'Cutthroat 1',
+    actorId: npcCutthroat.id,
+    actorLink: false,
+    x: 1100,
+    y: 1100,
+    disposition: 'hostile',
+    ring: cutthroatRing,
+    bars: cutthroatBars,
+  });
+  const tokenCutthroat2 = createDocument('Token', {
+    name: isRu ? 'Головорез 2' : 'Cutthroat 2',
+    actorId: npcCutthroat.id,
+    actorLink: false,
+    x: 1300,
+    y: 1100,
+    disposition: 'hostile',
+    ring: cutthroatRing,
+    bars: cutthroatBars,
+  });
+
   const scene = createDocument('Scene', {
     name: isRu ? 'Постоялый двор у Старого моста' : 'Old Bridge Wayhouse',
     active: true,
@@ -393,9 +661,9 @@ export function buildStarterContent(locale: string, worldTitle: string): Starter
     height: 1200,
     padding: 0.15,
     background: {
-      src: '',
-      assetHash: null,
-      color: '#1f2326',
+      src: backgroundHash ? `asset:${backgroundHash}` : '',
+      assetHash: backgroundHash,
+      color: '#2f3a28',
       offsetX: 0,
       offsetY: 0,
       scaleX: 1,
@@ -435,7 +703,7 @@ export function buildStarterContent(locale: string, worldTitle: string): Starter
     ],
     lights: [
       createDocument('AmbientLight', {
-        x: 650,
+        x: 447,
         y: 600,
         config: {
           bright: 25,
@@ -456,31 +724,24 @@ export function buildStarterContent(locale: string, worldTitle: string): Starter
           animation: { type: 'none', speed: 5, intensity: 5, reverse: false },
         },
       }),
+      createDocument('AmbientLight', {
+        x: 1480,
+        y: 545,
+        config: {
+          bright: 5,
+          dim: 15,
+          color: '#f2c879',
+          alpha: 0.4,
+          animation: { type: 'torch', speed: 3, intensity: 3, reverse: false },
+        },
+      }),
     ],
     tokens: [
-      createDocument('Token', {
-        name: hero1.prototypeToken.name,
-        actorId: hero1.id,
-        actorLink: true,
-        x: 600,
-        y: 700,
-        disposition: 'friendly',
-        ring: hero1.prototypeToken.ring,
-        bars: hero1.prototypeToken.bars,
-        sight: hero1.prototypeToken.sight,
-        light: hero1.prototypeToken.light,
-      }),
-      createDocument('Token', {
-        name: hero2.prototypeToken.name,
-        actorId: hero2.id,
-        actorLink: true,
-        x: 700,
-        y: 700,
-        disposition: 'friendly',
-        ring: hero2.prototypeToken.ring,
-        bars: hero2.prototypeToken.bars,
-        sight: hero2.prototypeToken.sight,
-      }),
+      tokenHero1,
+      tokenHero2,
+      tokenHero3,
+      tokenCutthroat1,
+      tokenCutthroat2,
       createDocument('Token', {
         name: npcCaptain.name,
         actorId: npcCaptain.id,
@@ -539,6 +800,21 @@ export function buildStarterContent(locale: string, worldTitle: string): Starter
     ],
   });
 
+  const combatant = (
+    token: { id: string; name: string; actorId: string | null },
+    initiative: number,
+    isNpc: boolean,
+  ) =>
+    createDocument('Combatant', {
+      actorId: token.actorId,
+      tokenId: token.id,
+      sceneId: scene.id,
+      name: token.name,
+      initiative,
+      isNpc,
+    });
+
+  // Example fight «Ambush at the bridge»: prepared, not started (see the «How to play» journal).
   const combat = createDocument('Combat', {
     sceneId: scene.id,
     active: true,
@@ -546,25 +822,11 @@ export function buildStarterContent(locale: string, worldTitle: string): Starter
     round: 0,
     turn: 0,
     combatants: [
-      createDocument('Combatant', {
-        actorId: hero1.id,
-        name: hero1.name,
-        initiative: 18,
-        isNpc: false,
-      }),
-      createDocument('Combatant', {
-        actorId: hero2.id,
-        name: hero2.name,
-        initiative: 15,
-        isNpc: false,
-      }),
-      createDocument('Combatant', {
-        actorId: npcScout.id,
-        name: npcScout.name,
-        initiative: 13,
-        isNpc: true,
-        hidden: true,
-      }),
+      combatant(tokenHero3, 21, false),
+      combatant(tokenHero1, 18, false),
+      combatant(tokenCutthroat1, 16, true),
+      combatant(tokenHero2, 15, false),
+      combatant(tokenCutthroat2, 12, true),
     ],
   });
 
@@ -577,8 +839,8 @@ export function buildStarterContent(locale: string, worldTitle: string): Starter
 
   return {
     scenes: [scene],
-    actors: [hero1, hero2, npcCaptain, npcScout],
-    journals: [guideJournal],
+    actors: [hero1, hero2, hero3, npcCaptain, npcScout, npcCutthroat],
+    journals: [howToJournal, guideJournal],
     folders: [loreFolder],
     combats: [combat],
     playlists: [playlist],

@@ -135,7 +135,7 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
             name: 'Aria',
             color: '#6b9ed9',
             isGm: false,
-            characterName: 'Kyra',
+            characterName: 'Brana',
             status: 'connected',
             rttMs: 22,
             speaking: true,
@@ -143,7 +143,7 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
         ],
         pinnedCharacter: {
           tokenId: 'tok-1',
-          name: 'Kyra',
+          name: 'Brana',
           portraitSrc: null,
           hpCurrent: 32,
           hpMax: 44,
@@ -153,7 +153,7 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
     });
 
     expect(wrapper.find('[data-testid="pinned-character-card"]').exists()).toBe(true);
-    expect(wrapper.text()).toContain('Kyra');
+    expect(wrapper.text()).toContain('Brana');
     expect(wrapper.text()).toContain('32 / 44');
   });
 
@@ -168,7 +168,7 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
     const scene = createDocument('Scene', { name: 'Empty Sanctum', width: 2000, height: 1400 });
     engine.loadScene(scene);
 
-    const token = engine.addToken({ name: 'Merisiel', x: 200, y: 200 });
+    const token = engine.addToken({ name: 'Mira', x: 200, y: 200 });
     const wall = createDocument('Wall', { c: [100, 100, 500, 100], door: 'door', ds: 'closed' });
     await engine.addWalls([wall]);
     const light = engine.addLight({ x: 300, y: 300 });
@@ -257,7 +257,7 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
     });
     engine.loadScene(createDocument('Scene', { name: 'Hall' }));
 
-    const token = engine.addToken({ name: 'Seoni', x: 100, y: 100 });
+    const token = engine.addToken({ name: 'Selva', x: 100, y: 100 });
     const wall = createDocument('Wall', { c: [0, 0, 200, 0], door: 'door', ds: 'closed' });
     await engine.addWalls([wall]);
     const light = engine.addLight({ x: 120, y: 120 });

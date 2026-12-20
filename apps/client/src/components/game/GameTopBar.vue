@@ -36,6 +36,8 @@ const emit = defineEmits<{
   'view-scene': [sceneId: string];
   'activate-scene': [sceneId: string];
   'create-scene': [];
+  'create-scene-from-image': [];
+  'open-files': [];
   'configure-scene': [sceneId: string];
   'toggle-pause': [];
   undo: [];
@@ -88,13 +90,14 @@ function onSceneContextMenu(ev: MouseEvent, scene: SceneDocument): void {
         type="button"
         class="brand-btn"
         :aria-label="t('game.topBar.menu')"
+        data-tour="game-menu"
         @click="emit('open-menu')"
       >
         <DuiLogo :size="20" :show-wordmark="false" />
         <DuiIcon name="menu" :size="15" />
       </button>
 
-      <nav class="scene-nav" :aria-label="t('game.topBar.scenes')">
+      <nav class="scene-nav" :aria-label="t('game.topBar.scenes')" data-tour="game-scenes">
         <button
           v-for="scene in visibleScenes"
           :key="scene.id"
@@ -117,7 +120,16 @@ function onSceneContextMenu(ev: MouseEvent, scene: SceneDocument): void {
           icon="plus"
           size="sm"
           :label="t('game.topBar.createScene')"
+          data-tour="game-create-scene"
           @click="emit('create-scene')"
+        />
+        <DuiIconButton
+          v-if="isGm"
+          icon="image"
+          size="sm"
+          :label="t('files.sceneFromImage')"
+          data-testid="topbar-scene-from-image"
+          @click="emit('create-scene-from-image')"
         />
         <DuiIconButton
           v-if="isGm"
@@ -195,6 +207,16 @@ function onSceneContextMenu(ev: MouseEvent, scene: SceneDocument): void {
         size="sm"
         :label="t('game.topBar.modules')"
         @click="emit('open-modules')"
+      />
+
+      <DuiIconButton
+        v-if="isGm"
+        icon="folder-open"
+        size="sm"
+        :label="t('files.title')"
+        data-testid="topbar-files"
+        data-tour="game-files"
+        @click="emit('open-files')"
       />
 
       <DuiIconButton

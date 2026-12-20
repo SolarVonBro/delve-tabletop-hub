@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { USER_ROLES, createDocument, type ActorDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
+import { portraitFor } from '../../state/portraits';
 import {
   DuiAvatar,
   DuiBadge,
@@ -102,7 +103,7 @@ function rollCheck(): void {
 <template>
   <div v-if="actor" class="generic-sheet">
     <header class="gs-head">
-      <DuiAvatar :src="actor.img" :name="actor.name" size="lg" />
+      <DuiAvatar :src="portraitFor(actor.id, actor.name, actor.img)" :name="actor.name" size="lg" />
       <div class="gs-title-col">
         <DuiTextField
           v-if="ctx.editable"

@@ -41,7 +41,7 @@ describe('Core & Embedded VTT Document Schemas', () => {
     expect(user.preferences.performanceProfile).toBe('balanced');
 
     const actor = createDocument('Actor', {
-      name: 'Мерисиэль',
+      name: 'Мира',
       type: 'character',
       system: { level: 5, class: 'rogue' },
     });

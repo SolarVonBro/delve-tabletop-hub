@@ -88,7 +88,7 @@ describe('Phase 6 — Core VTT Tools (Combat, Chat, Journals, Tables, Cards, Mac
     chat.onBubble((b) => bubbles.push(b));
 
     const gm = { id: 'u_gm', name: 'Мастер', role: USER_ROLES.GM };
-    const p1 = { id: 'u_p1', name: 'Кира', role: USER_ROLES.PLAYER };
+    const p1 = { id: 'u_p1', name: 'Брана', role: USER_ROLES.PLAYER };
     const p2 = { id: 'u_p2', name: 'Бран', role: USER_ROLES.PLAYER };
     const users = [gm, p1, p2];
 
@@ -122,7 +122,7 @@ describe('Phase 6 — Core VTT Tools (Combat, Chat, Journals, Tables, Cards, Mac
     const icRes = chat.postInput('/ic Моя клятва крепка! [[/r 1d4+1]]', {
       author: p1,
       users,
-      speaker: { scene: 's_1', token: 'tok_kira', alias: 'Кира' },
+      speaker: { scene: 's_1', token: 'tok_kira', alias: 'Брана' },
     });
     expect(icRes.message?.content).toContain('=');
     expect(bubbles).toHaveLength(1);

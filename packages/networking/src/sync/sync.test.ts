@@ -124,7 +124,7 @@ describe('@delve/networking — Host-Authoritative Delta Sync, ACL & Reconnect',
     const pair = createMemoryTransportPair('peer_p1');
     host.attachPeer(pair.hostLink);
     const client = new ClientStateEngine({
-      auth: { displayName: 'Кира', authMethod: 'guest', password: 'dragon-password' },
+      auth: { displayName: 'Брана', authMethod: 'guest', password: 'dragon-password' },
     });
     const welcome = await client.connect(pair.clientLink);
     expect(welcome.worldTitle).toBe('Таверна Полуночи');
@@ -132,7 +132,7 @@ describe('@delve/networking — Host-Authoritative Delta Sync, ACL & Reconnect',
 
     // Select character in lobby
     await client.selectCharacter(heroActor.id);
-    expect(host.getLobbyPlayers().find((p) => p.name === 'Кира')?.characterId).toBe(heroActor.id);
+    expect(host.getLobbyPlayers().find((p) => p.name === 'Брана')?.characterId).toBe(heroActor.id);
 
     // Verify strict host-side secret filtering on initial snapshot
     const clientScene = client.getDocument('Scene', scene.id)!;

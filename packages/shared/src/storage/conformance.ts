@@ -40,14 +40,14 @@ const CHECKS: Check[] = [
     'document CRUD, deep-clone isolation, world isolation',
     async (s) => {
       const actor = createDocument('Actor', {
-        name: 'Эзра',
+        name: 'Тали',
         type: 'character',
         system: { hp: 24 },
       });
       await s.putDocument('world-1', 'Actor', actor);
       actor.name = 'Изменено локально';
       const fetched = await s.getDocument('world-1', 'Actor', actor.id);
-      eq(fetched?.name, 'Эзра', 'stored copy');
+      eq(fetched?.name, 'Тали', 'stored copy');
       eq(fetched?.system, { hp: 24 }, 'nested data');
       eq(await s.getDocument('world-2', 'Actor', actor.id), null, 'other world');
       eq(await s.deleteDocument('world-1', 'Actor', actor.id), true, 'delete');
@@ -71,7 +71,7 @@ const CHECKS: Check[] = [
         sort: 10,
       });
       const a3 = createDocument('Actor', {
-        name: 'Валерос Воин',
+        name: 'Ведран Воин',
         type: 'character',
         folder: 'f-2',
         sort: 5,

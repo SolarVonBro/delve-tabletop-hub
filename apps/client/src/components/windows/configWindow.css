@@ -76,3 +76,11 @@
   color: var(--dui-text-muted);
   font-size: var(--dui-text-xs);
 }
+
+/* Text field with a «pick from the file library» button */
+.cfg-pick-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--dui-space-2);
+  align-items: end;
+}

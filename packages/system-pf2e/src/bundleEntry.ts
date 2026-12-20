@@ -9,6 +9,7 @@ import type {
 } from '@delve/sdk';
 import { createPf2eSystemPlugin, PF2E_SYSTEM_MANIFEST } from './plugin/pf2ePlugin.js';
 import { LazyPf2eCompendiumStore } from './ui/lazyCompendiumStore.js';
+import CompendiumWorker from './compendium/compendiumWorker.ts?worker&inline';
 import Pf2eCharacterSheet from './ui/Pf2eCharacterSheet.vue';
 import Pf2eNpcSheet from './ui/Pf2eNpcSheet.vue';
 import Pf2eHazardSheet from './ui/Pf2eHazardSheet.vue';
@@ -38,6 +39,7 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
     backend: options.compendiumBackend,
     fetchImpl: options.fetchImpl,
     versionStamp: PF2E_SYSTEM_MANIFEST.version,
+    workerFactory: typeof Worker === 'undefined' ? null : () => new CompendiumWorker(),
   });
 
   // Bind store into Browser & Builder wrapper components cleanly without global state leaks

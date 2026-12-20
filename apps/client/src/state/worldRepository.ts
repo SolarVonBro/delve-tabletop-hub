@@ -15,7 +15,22 @@ import {
   type ExportWorldBackupResult,
   type ImportWorldBackupResult,
 } from '@delve/sdk';
+import { bakeProceduralMap } from '@delve/engine';
 import { buildStarterContent } from './starterContent';
+import { createWayhouseMapPlan } from './starterMap';
+
+/** Bakes the starter scene map; `null` keeps the plain scene colour (no canvas encoder). */
+export type StarterMapBaker = () => Promise<{ bytes: Uint8Array; mimeType: string } | null>;
+
+export const defaultStarterMapBaker: StarterMapBaker = () =>
+  bakeProceduralMap(createWayhouseMapPlan());
+
+export interface WorldRepositoryOptions {
+  /** Override (tests) or disable (`null`) the procedural starter map. */
+  starterMapBaker?: StarterMapBaker | null;
+}
+
+const STARTER_MAP_TIMEOUT_MS = 30_000;
 
 export const COVER_PRESETS = [
   {
@@ -113,7 +128,34 @@ function slugify(title: string): string {
 export class WorldRepository {
   private readonly coverObjectUrls = new Map<string, string>();
 
-  constructor(readonly storage: StorageAdapter) {}
+  private readonly starterMapBaker: StarterMapBaker | null;
+
+  constructor(
+    readonly storage: StorageAdapter,
+    options: WorldRepositoryOptions = {},
+  ) {
+    this.starterMapBaker =
+      options.starterMapBaker === undefined ? defaultStarterMapBaker : options.starterMapBaker;
+  }
+
+  /** Bakes and stores the starter map; any failure falls back to the plain scene colour. */
+  private async bakeStarterMap(): Promise<string | null> {
+    if (!this.starterMapBaker) return null;
+    try {
+      const baked = await Promise.race([
+        this.starterMapBaker(),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), STARTER_MAP_TIMEOUT_MS)),
+      ]);
+      if (!baked) return null;
+      const meta = await this.storage.putAsset(baked.bytes, {
+        mimeType: baked.mimeType,
+        filename: 'starter-wayhouse.webp',
+      });
+      return meta.hash;
+    } catch {
+      return null;
+    }
+  }
 
   private async ensureOpen(): Promise<void> {
     if (!this.storage.isOpen()) {
@@ -139,7 +181,11 @@ export class WorldRepository {
     const title = input.title.trim() || (input.locale === 'ru' ? 'Новый мир' : 'New World');
     const worldId = `world_${generateId()}`;
     const now = Date.now();
-    const starter = input.includeStarterContent ? buildStarterContent(input.locale, title) : null;
+    const starter = input.includeStarterContent
+      ? buildStarterContent(input.locale, title, {
+          backgroundAssetHash: await this.bakeStarterMap(),
+        })
+      : null;
 
     const world = createDocument('World', {
       id: worldId,

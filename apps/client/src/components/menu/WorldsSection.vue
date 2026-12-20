@@ -190,7 +190,12 @@ defineExpose({ reload: loadWorlds });
         <DuiButton variant="secondary" icon="upload" @click="importInputRef?.click()">
           {{ t('app.worlds.import') }}
         </DuiButton>
-        <DuiButton variant="primary" icon="plus" @click="wizardOpen = true">
+        <DuiButton
+          variant="primary"
+          icon="plus"
+          data-tour="menu-create-world"
+          @click="wizardOpen = true"
+        >
           {{ t('app.worlds.create') }}
         </DuiButton>
       </div>
@@ -266,7 +271,12 @@ defineExpose({ reload: loadWorlds });
       :title="t('app.worlds.emptyTitle')"
       :description="t('app.worlds.emptyDescription')"
     >
-      <DuiButton variant="primary" icon="plus" @click="wizardOpen = true">
+      <DuiButton
+        variant="primary"
+        icon="plus"
+        data-tour="menu-create-world"
+        @click="wizardOpen = true"
+      >
         {{ t('app.worlds.create') }}
       </DuiButton>
       <DuiButton variant="secondary" icon="upload" @click="importInputRef?.click()">

@@ -641,7 +641,7 @@ mod tests {
             &[
                 json!({"id": "a1", "name": "Гоблин-разведчик", "type": "npc", "folder": "f-1", "sort": 20}),
                 json!({"id": "a2", "name": "Гоблин-пиромант", "type": "npc", "folder": "f-1", "sort": 10}),
-                json!({"id": "a3", "name": "Валерос Воин", "type": "character", "folder": "f-2", "sort": 5}),
+                json!({"id": "a3", "name": "Ведран Воин", "type": "character", "folder": "f-2", "sort": 5}),
                 json!({"id": "a4", "name": "Безымянный", "type": "npc", "folder": null, "description": "Огненный шар"}),
             ],
         )
@@ -662,11 +662,11 @@ mod tests {
         // Sorting: name desc, pagination, folders (string and root null), ids.
         assert_eq!(
             names(s.list("world-1", "Actor", &q(json!({"sortBy": "name", "sortOrder": "desc", "offset": 1, "limit": 2}))).unwrap()),
-            ["Гоблин-пиромант", "Валерос Воин"]
+            ["Гоблин-пиромант", "Ведран Воин"]
         );
-        assert_eq!(names(s.list("world-1", "Actor", &q(json!({"folder": "f-2"}))).unwrap()), ["Валерос Воин"]);
+        assert_eq!(names(s.list("world-1", "Actor", &q(json!({"folder": "f-2"}))).unwrap()), ["Ведран Воин"]);
         assert_eq!(names(s.list("world-1", "Actor", &q(json!({"folder": null}))).unwrap()), ["Безымянный"]);
-        assert_eq!(names(s.list("world-1", "Actor", &q(json!({"ids": ["a3", "a1", "zz"]}))).unwrap()), ["Гоблин-разведчик", "Валерос Воин"]);
+        assert_eq!(names(s.list("world-1", "Actor", &q(json!({"ids": ["a3", "a1", "zz"]}))).unwrap()), ["Гоблин-разведчик", "Ведран Воин"]);
         assert!(s.list("world-1", "Actor", &q(json!({"ids": []}))).unwrap().is_empty());
         // Insertion order without sortBy; updating keeps the position (like Map.set).
         s.put_many("world-1", "Actor", &[json!({"id": "a1", "name": "Гоблин-вожак", "type": "npc", "folder": "f-1"})])

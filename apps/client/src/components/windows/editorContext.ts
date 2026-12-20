@@ -29,4 +29,8 @@ export interface SceneEditorContext {
   ) => void;
   /** Returns current live scene document from the engine. */
   getCurrentScene: () => SceneDocument | null;
+  /** Opens the file library as a picker; `onPick` receives an `asset:<hash>` reference. */
+  pickAsset?: (accept: 'image' | 'audio' | 'video', onPick: (ref: string) => void) => void;
+  /** Reloads the background image of the current scene after its source changed. */
+  refreshSceneBackground?: () => void;
 }

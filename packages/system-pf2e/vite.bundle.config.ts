@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import process from 'node:process';
 import { fileURLToPath, URL } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import vue from '@vitejs/plugin-vue';
@@ -113,13 +114,25 @@ function inlineSystemCssPlugin(): Plugin {
   };
 }
 
+/**
+ * Ships the compendium next to `index.js`: the full segmented build from `npm run compendium:build`
+ * (`.cache/pf2e-compendium`, or DELVE_PF2E_COMPENDIUM_DIR) when it exists, otherwise the
+ * built-in starter set as a schema-1 file.
+ */
 function emitCompendiumJsonPlugin(outDir: string): Plugin {
   return {
     name: 'delve-emit-pf2e-compendium',
     async closeBundle() {
+      mkdirSync(outDir, { recursive: true });
+      const built =
+        process.env.DELVE_PF2E_COMPENDIUM_DIR ?? resolveHere('../../.cache/pf2e-compendium');
+      if (existsSync(`${built}/compendium.json`)) {
+        cpSync(`${built}/compendium.json`, `${outDir}/compendium.json`);
+        cpSync(`${built}/compendium`, `${outDir}/compendium`, { recursive: true });
+        return;
+      }
       const mod = await import('./dist/compendium/coreDataset.js');
       const entries = mod.PF2E_CORE_COMPENDIUM_ENTRIES ?? [];
-      mkdirSync(outDir, { recursive: true });
       writeFileSync(
         `${outDir}/compendium.json`,
         JSON.stringify({ format: 'delve-pf2e-compendium', schemaVersion: 1, entries }),

@@ -68,6 +68,7 @@ import {
 import {
   buildTilePyramidSpec,
   createProceduralBattlemapTileLoader,
+  createSolidColorTileLoader,
   createStorageTileLoader,
   TilePyramidRenderer,
   TileStreamer,
@@ -414,9 +415,9 @@ export class VttCanvasEngine {
     this.layers = new LayerStack();
     this.gridRenderer = new GridRenderer();
     this.tileRenderer = new TilePyramidRenderer();
-    this.tileOverlayRenderer = new TileOverlayRenderer();
+    this.tileOverlayRenderer = new TileOverlayRenderer(() => this.scheduler.markDirty());
     this.auraRenderer = new AuraLayerRenderer();
-    this.tokenRenderer = new TokenLayerRenderer();
+    this.tokenRenderer = new TokenLayerRenderer(() => this.scheduler.markDirty());
     this.wallRenderer = new WallLayerRenderer();
     this.regionRenderer = new RegionLayerRenderer();
     this.templateRenderer = new TemplateLayerRenderer();
@@ -591,6 +592,61 @@ export class VttCanvasEngine {
   }
 
   /**
+   * Swaps the background of the current scene (an image pyramid that finished slicing, or the
+   * plain colour) without reloading tokens, walls, fog or the camera.
+   */
+  setSceneBackground(
+    options: {
+      tileLoader?: TileLoader<Texture>;
+      tileManifest?: TilePyramidManifest;
+      plainBackground?: boolean;
+    } = {},
+  ): void {
+    if (!this.currentScene) return;
+    this.rebuildBackground(this.currentScene, options);
+    this.scheduler.markDirty();
+  }
+
+  private rebuildBackground(
+    scene: SceneDocument,
+    options: {
+      tileLoader?: TileLoader<Texture>;
+      tileManifest?: TilePyramidManifest;
+      plainBackground?: boolean;
+    },
+  ): void {
+    this.tileStreamer?.destroy();
+    this.tileRenderer.clear();
+
+    const tileSize = scene.tilePyramid?.tileSize ?? 512;
+    const spec =
+      options.tileManifest?.spec ??
+      buildTilePyramidSpec(
+        scene.width,
+        scene.height,
+        tileSize,
+        scene.tilePyramid?.format ?? 'webp',
+      );
+
+    const loader: TileLoader<Texture> =
+      options.tileLoader ??
+      (options.tileManifest && this.storage
+        ? createStorageTileLoader(this.storage, options.tileManifest)
+        : options.plainBackground
+          ? createSolidColorTileLoader(scene.background.color)
+          : createProceduralBattlemapTileLoader(scene.width, scene.height));
+
+    this.tileStreamer = new TileStreamer<Texture>({
+      spec,
+      loader,
+      vramBudgetBytes: this.preferences.getConfig().tileVramBudgetBytes,
+      onTileReady: () => {
+        this.scheduler.markDirty();
+      },
+    });
+  }
+
+  /**
    * Loads a VTT Scene document with tile pyramids, levels, regions, walls, lights,
    * templates, drawings, map notes, tokens, and Fog of War.
    */
@@ -601,6 +657,8 @@ export class VttCanvasEngine {
       tileManifest?: TilePyramidManifest;
       resourcesByTokenId?: ReadonlyMap<string, TokenResourceValue[]>;
       journalsById?: ReadonlyMap<string, JournalEntryDocument>;
+      /** The background image is still loading: draw the plain scene colour meanwhile. */
+      plainBackground?: boolean;
     } = {},
   ): void {
     this.currentScene = structuredClone(scene);
@@ -665,33 +723,7 @@ export class VttCanvasEngine {
       }
     }
 
-    this.tileStreamer?.destroy();
-    this.tileRenderer.clear();
-
-    const tileSize = scene.tilePyramid?.tileSize ?? 512;
-    const spec =
-      options.tileManifest?.spec ??
-      buildTilePyramidSpec(
-        scene.width,
-        scene.height,
-        tileSize,
-        scene.tilePyramid?.format ?? 'webp',
-      );
-
-    const loader: TileLoader<Texture> =
-      options.tileLoader ??
-      (options.tileManifest && this.storage
-        ? createStorageTileLoader(this.storage, options.tileManifest)
-        : createProceduralBattlemapTileLoader(scene.width, scene.height));
-
-    this.tileStreamer = new TileStreamer<Texture>({
-      spec,
-      loader,
-      vramBudgetBytes: this.preferences.getConfig().tileVramBudgetBytes,
-      onTileReady: () => {
-        this.scheduler.markDirty();
-      },
-    });
+    this.rebuildBackground(scene, options);
 
     this.gridRenderer.invalidate();
     this.camera.fitToScene();

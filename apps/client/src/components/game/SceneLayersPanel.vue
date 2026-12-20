@@ -47,7 +47,7 @@ function layerTooltip(labelKey: string, hotkey: string): string {
 </script>
 
 <template>
-  <aside class="layers-dock" :aria-label="t('game.layers.panelLabel')">
+  <aside class="layers-dock" :aria-label="t('game.layers.panelLabel')" data-tour="game-layers">
     <nav class="layer-col" :aria-label="t('game.layers.panelLabel')">
       <button
         v-for="layer in visibleLayers"

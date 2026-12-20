@@ -11,7 +11,7 @@ import {
   useI18n,
   type TabItem,
 } from '@delve/ui';
-import { HELP_ARTICLES, OPEN_SOURCE_LICENSES } from '../../state/helpArticles';
+import { HELP_ARTICLES, OPEN_SOURCE_LICENSES, searchHelpArticles } from '../../state/helpArticles';
 
 defineProps<{
   appVersion: string;
@@ -31,14 +31,7 @@ const tabs = computed<TabItem[]>(() => [
   { id: 'about', label: t('app.help.aboutTab'), icon: 'info' },
 ]);
 
-const filteredArticles = computed(() => {
-  const q = query.value.trim().toLowerCase();
-  if (!q) return HELP_ARTICLES;
-  return HELP_ARTICLES.filter((a) => {
-    const hay = `${t(a.titleKey)} ${t(a.tagsKey)} ${t(a.bodyKey)}`.toLowerCase();
-    return hay.includes(q);
-  });
-});
+const filteredArticles = computed(() => searchHelpArticles(HELP_ARTICLES, query.value, t));
 </script>
 
 <template>

@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 import {
   DuiButton,
   DuiColorPicker,
+  DuiIcon,
   DuiNumberField,
   DuiSelect,
   DuiSlider,
@@ -308,14 +309,30 @@ function setDetectionRange(id: (typeof DETECTION_MODE_IDS)[number], range: numbe
       </div>
 
       <div v-else-if="activeTab === 'image'" class="cfg-stack">
-        <DuiTextField
-          :model-value="token.texture.src"
-          :label="t('game.windows.token.textureSrc')"
-          size="sm"
-          @update:model-value="
-            patchToken({ texture: { ...token.texture, src: $event } }, 'tok:src')
-          "
-        />
+        <div class="cfg-pick-row">
+          <DuiTextField
+            :model-value="token.texture.src"
+            :label="t('game.windows.token.textureSrc')"
+            size="sm"
+            @update:model-value="
+              patchToken({ texture: { ...token.texture, src: $event } }, 'tok:src')
+            "
+          />
+          <DuiButton
+            v-if="editor.pickAsset"
+            size="sm"
+            variant="secondary"
+            data-testid="token-pick-image"
+            @click="
+              editor.pickAsset('image', (ref) =>
+                patchToken({ texture: { ...token!.texture, src: ref } }, 'tok:src'),
+              )
+            "
+          >
+            <DuiIcon name="folder-open" :size="14" />
+            {{ t('files.pickFromLibrary') }}
+          </DuiButton>
+        </div>
         <div class="cfg-grid-2">
           <DuiNumberField
             :model-value="token.texture.scaleX"

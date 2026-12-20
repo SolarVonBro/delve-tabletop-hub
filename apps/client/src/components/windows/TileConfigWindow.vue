@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import {
   DuiButton,
   DuiColorPicker,
+  DuiIconButton,
   DuiNumberField,
   DuiSelect,
   DuiSlider,
@@ -46,12 +47,25 @@ function patchTile(patch: Partial<TileDocument>, coalesceKey?: string): void {
 <template>
   <div v-if="tile" class="cfg-win">
     <div class="cfg-grid-2">
-      <DuiTextField
-        :model-value="tile.texture.src"
-        :label="t('game.windows.tile.src')"
-        size="sm"
-        @update:model-value="patchTile({ texture: { ...tile.texture, src: $event } }, 'tile:src')"
-      />
+      <div class="cfg-pick-row">
+        <DuiTextField
+          :model-value="tile.texture.src"
+          :label="t('game.windows.tile.src')"
+          size="sm"
+          @update:model-value="patchTile({ texture: { ...tile.texture, src: $event } }, 'tile:src')"
+        />
+        <DuiIconButton
+          v-if="editor.pickAsset"
+          icon="folder-open"
+          size="sm"
+          :label="t('files.pickFromLibrary')"
+          @click="
+            editor.pickAsset('image', (ref) =>
+              patchTile({ texture: { ...tile!.texture, src: ref } }, 'tile:src'),
+            )
+          "
+        />
+      </div>
       <DuiColorPicker
         :model-value="tile.texture.tint ?? '#382c26'"
         :label="t('game.windows.tile.tint')"

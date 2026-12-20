@@ -80,6 +80,10 @@ jobs:
         with:
           workspaces: apps/desktop/src-tauri -> target
       - run: npm ci
+      - name: PF2e compendium (foundryvtt/pf2e packs + Delve Wiki RU overlay)
+        run: npm run compendium:fetch && npm run compendium:build
+        env:
+          DELVE_WIKI_PF2E_URL: ${{ vars.DELVE_WIKI_PF2E_URL }}
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
