@@ -274,9 +274,9 @@
 ### Фаза 14 — Нативный десктоп-клиент Tauri v2, профилирование и релиз v1.0.0
 **Цель:** сверхлёгкое скачиваемое приложение для Windows (и сборки macOS/Linux), доведённое до идеала на слабом железе.
 
-- [x] Установка Rust toolchain + инициализация `apps/desktop` (**Tauri v2**): Rust 1.100 (rustup), на Windows без Visual Studio — переносимый MSVC (`scripts/portable-msvc.py`), обёртка `apps/desktop/scripts/tauri.mjs`, иконки Delve, single-instance.
+- [x] Установка Rust toolchain + инициализация `apps/desktop` (**Tauri v2**): Rust 1.100 (rustup), на Windows без Visual Studio — переносимый MSVC (`scripts/portable-msvc.py`), обёртка `apps/desktop/scripts/tauri.mjs`, иконки Delve, single-instance. Установщики Windows: NSIS `-setup.exe` **6,3 МБ** (без прав администратора, RU/EN), MSI **8,0 МБ** (ru-RU), оба с подписью обновлений.
 - [x] Нативный Rust-бэкенд:
-  - [x] `rusqlite` (SQLite WAL + FTS5 `trigram`) вместо браузерного IndexedDB: `DesktopStorageAdapter` проходит общий контракт хранилища; миры мастера сохраняются и восстанавливаются, автосохранение. Поиск по 15 000 документов — p50 8,4 мс (самопроверка).
+  - [x] `rusqlite` (SQLite WAL + FTS5 `trigram`) вместо браузерного IndexedDB: `DesktopStorageAdapter` проходит общий контракт хранилища; миры мастера сохраняются и восстанавливаются, автосохранение. Поиск по 15 000 документов — p50 8–12 мс вместе с IPC (самопроверка debug/release).
   - [x] Многопоточный нарезчик тайловых пирамид и WebP-компрессор на Rust (`image` + `webp` + `rayon`, число потоков по пресету), движок вызывает его вместо Web Worker'а.
   - [x] Встроенный локальный HTTP/WebSocket сервер для LAN-игр и быстрой отдачи ассетов (axum: веб-клиент, `/assets/<sha256>`, `/ws`, `/delve-lan.json`; игрок в той же сети подключается без интернета и сигналинга).
   - [x] Нативное автообновление (Tauri Updater, подписанный `latest.json` в GitHub Releases), ассоциация файлов `.dd2vtt` / `.uvtt` / `.delveworld`.

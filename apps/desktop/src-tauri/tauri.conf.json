@@ -7,8 +7,14 @@
   "build": {
     "devUrl": "http://localhost:5173",
     "frontendDist": "../../client/dist",
-    "beforeDevCommand": { "script": "npm run dev --workspace=@delve/client", "cwd": "../.." },
-    "beforeBuildCommand": { "script": "npm run build", "cwd": "../.." }
+    "beforeDevCommand": {
+      "script": "npm run dev --workspace=@delve/client",
+      "cwd": "../.."
+    },
+    "beforeBuildCommand": {
+      "script": "npm run build",
+      "cwd": "../.."
+    }
   },
   "app": {
     "windows": [
@@ -64,10 +70,15 @@
         "installMode": "currentUser",
         "languages": ["Russian", "English"],
         "displayLanguageSelector": true
+      },
+      "wix": {
+        "language": ["ru-RU"]
       }
     },
     "linux": {
-      "deb": { "depends": [] }
+      "deb": {
+        "depends": []
+      }
     }
   },
   "plugins": {
@@ -76,7 +87,9 @@
       "endpoints": [
         "https://github.com/SolarVonBro/delve-tabletop-hub/releases/latest/download/latest.json"
       ],
-      "windows": { "installMode": "passive" }
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }
