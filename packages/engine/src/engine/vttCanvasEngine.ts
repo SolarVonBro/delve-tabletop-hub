@@ -716,6 +716,25 @@ export class VttCanvasEngine {
     return true;
   }
 
+  /**
+   * Applies a door state decided elsewhere (the host, another player) with the usual animation. No
+   * permission check and no sound: the session already validated it, and the person who used the door
+   * heard it on their own machine.
+   */
+  async setDoorState(wallId: string, ds: WallDocument['ds']): Promise<boolean> {
+    const idx = this.walls.findIndex((w) => w.id === wallId);
+    if (idx === -1 || this.walls[idx]!.ds === ds) return false;
+    const updated: WallDocument = { ...this.walls[idx]!, ds };
+    this.walls[idx] = updated;
+    this.localWallBvh.rebuild(this.walls);
+    this.doors.syncWalls(this.walls);
+    await this.visibility.patchWalls([updated], []);
+    this.scheduleVisibilityRecompute();
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+    return true;
+  }
+
   setGlobalDarkness(level: number): void {
     this.globalDarkness = clamp(level, 0, 1);
     this.dayNightState = undefined;

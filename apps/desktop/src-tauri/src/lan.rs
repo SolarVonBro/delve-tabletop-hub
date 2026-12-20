@@ -160,7 +160,20 @@ async fn info_route(AxState(hub): AxState<Arc<Hub>>) -> Response {
         .into_response()
 }
 
-async fn asset_route(AxState(hub): AxState<Arc<Hub>>, AxPath(hash): AxPath<String>) -> Response {
+/// `/assets/` is shared by the world's content-addressed files (`/assets/<sha256>`) and the bundled
+/// client's own build output (Vite's `assets/index-<hash>.js`): anything but a SHA-256 is the client's.
+fn is_sha256_hex(name: &str) -> bool {
+    name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+async fn asset_route(
+    AxState(hub): AxState<Arc<Hub>>,
+    AxPath(hash): AxPath<String>,
+    uri: Uri,
+) -> Response {
+    if !is_sha256_hex(&hash) {
+        return static_route(AxState(hub), uri).await;
+    }
     let store = hub.store.clone();
     let res = tokio::task::spawn_blocking(move || -> AppResult<Option<(Vec<u8>, String)>> {
         let Some(meta) = store.asset_meta(&hash)? else {
@@ -379,6 +392,13 @@ pub fn lan_close_peer(state: tauri::State<'_, LanState>, peer_id: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_world_assets_from_client_files() {
+        assert!(is_sha256_hex(&"ab12".repeat(16)));
+        assert!(!is_sha256_hex("index-BVFqHO_3.js"));
+        assert!(!is_sha256_hex(&"zz".repeat(32)));
+    }
 
     #[test]
     fn splits_batched_frames_in_order() {

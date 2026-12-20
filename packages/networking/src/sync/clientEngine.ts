@@ -409,6 +409,22 @@ export class ClientStateEngine {
     return scenes.find((s) => s.active) ?? scenes[0] ?? null;
   }
 
+  /**
+   * The active scene as stored, no copy. Read-only: every update stores a new version that shares its
+   * unchanged tokens and walls with the previous one, so a renderer can diff versions by reference.
+   */
+  peekActiveScene(): Readonly<SceneDocument> | null {
+    const scenes = this.collections.get('Scene');
+    if (!scenes) return null;
+    let first: SceneDocument | null = null;
+    for (const doc of scenes.values()) {
+      const scene = doc as SceneDocument;
+      if (scene.active) return scene;
+      first ??= scene;
+    }
+    return first;
+  }
+
   dispose(): void {
     this.detachCurrentLink();
     for (const pending of this.pendingCmdResolvers.values()) {

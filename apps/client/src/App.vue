@@ -81,6 +81,11 @@ import {
   type TransportKind,
 } from '@delve/networking';
 import {
+  bindClientToCanvas,
+  bindHostToCanvas,
+  type SessionCanvasBridge,
+} from './multiplayer/sessionCanvasBridge';
+import {
   PluginManager,
   SDK_PACKAGE_VERSION,
   autoImportFoundryJson,
@@ -162,6 +167,8 @@ const lobbyError = ref('');
 const currentSceneRef = shallowRef<SceneDocument | null>(null);
 const hostSessionRef = shallowRef<HostSessionController | null>(null);
 const clientSessionRef = shallowRef<ClientSessionController | null>(null);
+/** Session ↔ canvas sync of the open session (host or player), if any. */
+let canvasBridge: SessionCanvasBridge | null = null;
 const simulatedPeers: ClientSessionController[] = [];
 
 const hostInfo = shallowRef<HostSessionInfo | null>(null);
@@ -255,7 +262,7 @@ function loadDemoScene(kind: 'tavern' | 'citadel8k'): void {
     resourcesByTokenId: demo.resourcesByTokenId,
     journalsById: demo.journalsById,
   });
-  hostSessionRef.value?.state.upsertDocument('Scene', demo.scene);
+  shareSceneWithPlayers(demo.scene);
   levels.value = engine.levels.getLevels();
   activeLevelId.value = engine.levels.getActiveLevel()?.id ?? 'all';
   darknessPct.value = Math.round(demo.scene.darkness * 100);
@@ -396,8 +403,12 @@ async function openHostSession(payload: {
       }),
     );
 
-    // Seed current scene + playable hero characters for lobby selection
-    controller.state.upsertDocument('Scene', scene, { broadcast: false });
+    // Seed current scene (as it is on the canvas now) + playable hero characters for lobby selection
+    controller.state.upsertDocument(
+      'Scene',
+      { ...sceneAsOnCanvas(scene), active: true },
+      { broadcast: false },
+    );
     for (const token of scene.tokens.filter((t) => !t.hidden && t.disposition === 'friendly')) {
       const hero = createDocument('Actor', {
         id: token.actorId ?? undefined,
@@ -414,6 +425,13 @@ async function openHostSession(payload: {
     });
 
     hostSessionRef.value = controller;
+    if (engineRef.value) {
+      canvasBridge = bindHostToCanvas({
+        host: controller.state,
+        canvas: engineRef.value,
+        getSceneId: () => currentSceneRef.value?.id ?? null,
+      });
+    }
     const info = await controller.open();
     hostInfo.value = info;
     if (desktop && lan) {
@@ -666,6 +684,15 @@ async function joinMultiplayerSession(payload: {
     assetProgress.value = status.assetProgress;
     isGm.value = false;
     engineRef.value?.setViewerIsGm(false);
+    // A player's canvas shows the GM's scene. Joining one's own room in the same tab (a test of the
+    // invite) keeps the GM canvas as it is.
+    if (engineRef.value && !hostSessionRef.value) {
+      canvasBridge = bindClientToCanvas({
+        client: client.state,
+        canvas: engineRef.value,
+        showScene: showSessionScene,
+      });
+    }
     showToast(`Подключено к ${status.roomCode} (${status.transportKind})`);
   } catch (err) {
     lobbyError.value = err instanceof Error ? err.message : 'Ошибка подключения к сессии.';
@@ -694,6 +721,10 @@ function closeActiveSessions(): void {
   for (const sim of simulatedPeers) sim.disconnect();
   simulatedPeers.length = 0;
 
+  canvasBridge?.dispose();
+  canvasBridge = null;
+  const wasPlayer = clientSessionRef.value !== null && !hostSessionRef.value;
+
   clientSessionRef.value?.disconnect();
   clientSessionRef.value = null;
   clientConnected.value = false;
@@ -708,6 +739,13 @@ function closeActiveSessions(): void {
   if (desktopRuntime()?.lan.running) void desktopRuntime()?.lan.stop();
   lanUrls.value = [];
   lobbyPlayers.value = [];
+
+  if (wasPlayer) {
+    // Back to one's own table after leaving someone else's game.
+    isGm.value = true;
+    engineRef.value?.setViewerIsGm(true);
+    loadDemoScene(activeDemo.value);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1035,9 +1073,18 @@ function loadSceneIntoCanvas(
   importedScenesById.set(scene.id, scene);
   currentSceneRef.value = scene;
   engine.loadScene(scene, options);
-  hostSessionRef.value?.state.upsertDocument('Scene', scene);
+  shareSceneWithPlayers(scene);
   sceneNavCtrl.registerScene(scene);
   sceneNavCtrl.activateScene(scene.id);
+  syncSceneControls(scene);
+  rebuildSearchIndex();
+  refreshWorkspaceState();
+}
+
+/** Toolbar state (levels, darkness, fog, grid) of the scene now on the canvas. */
+function syncSceneControls(scene: SceneDocument): void {
+  const engine = engineRef.value;
+  if (!engine) return;
   levels.value = engine.levels.getLevels();
   activeLevelId.value = engine.levels.getActiveLevel()?.id ?? 'all';
   darknessPct.value = Math.round(scene.darkness * 100);
@@ -1045,8 +1092,45 @@ function loadSceneIntoCanvas(
   sharedFog.value = scene.sharedFog;
   gridType.value = scene.grid.type;
   diagnostics.value = engine.getDiagnostics();
-  rebuildSearchIndex();
-  refreshWorkspaceState();
+}
+
+/**
+ * The scene on the GM's canvas becomes the one players see: it is marked active in the session (and
+ * the previous one inactive), with the canvas's current token positions and door states.
+ */
+function shareSceneWithPlayers(scene: SceneDocument): void {
+  const host = hostSessionRef.value;
+  if (!host) return;
+  for (const other of host.state.listDocuments('Scene')) {
+    if (other.id !== scene.id && other.active) {
+      host.state.upsertDocument('Scene', { ...other, active: false });
+    }
+  }
+  host.state.upsertDocument('Scene', { ...sceneAsOnCanvas(scene), active: true });
+  canvasBridge?.resync();
+}
+
+/** The scene document with what changed on the canvas since it was loaded (moves, doors). */
+function sceneAsOnCanvas(scene: SceneDocument): SceneDocument {
+  const engine = engineRef.value;
+  // Only the scene the canvas has loaded carries canvas state (an empty canvas has no walls).
+  if (!engine || currentSceneRef.value?.id !== scene.id) return scene;
+  return {
+    ...scene,
+    tokens: scene.tokens.map((t) => engine.tokens.getToken(t.id) ?? t),
+    walls: engine.getWalls(),
+  };
+}
+
+/** A player's canvas shows the scene the GM shares (already without GM secrets). */
+function showSessionScene(scene: SceneDocument): void {
+  const engine = engineRef.value;
+  if (!engine) return;
+  // The session's stored document is shared with its later versions: the UI gets its own copy.
+  const copy = structuredClone(scene);
+  currentSceneRef.value = copy;
+  engine.loadScene(copy);
+  syncSceneControls(copy);
 }
 
 async function handleInstallSamplePlugin(): Promise<void> {
@@ -1219,6 +1303,8 @@ async function handleImportFoundryFile(file: File): Promise<void> {
 }
 
 async function syncCurrentWorkspaceToStorage(): Promise<void> {
+  // A player in someone else's game sees the GM's scene: it is not part of their own world.
+  if (clientSessionRef.value && !hostSessionRef.value) return;
   // Keep fields owned by other subsystems (game time bound to the Delve calendar, Delve ids).
   const stored = await localWorldStorage.getDocument(LOCAL_WORLD_ID, 'World', LOCAL_WORLD_ID);
   const worldDoc = createDocument(
@@ -2086,6 +2172,8 @@ onUnmounted(() => {
         <strong>Delve Tabletop Hub</strong>
         <select
           :value="activeDemo"
+          :disabled="clientConnected"
+          title="В чужой игре сцену выбирает мастер"
           @change="
             loadDemoScene(($event.target as HTMLSelectElement).value as 'tavern' | 'citadel8k')
           "

@@ -27,6 +27,7 @@ import {
   type TokenDocument,
   type UserDocument,
   type UserRole,
+  type WallDocument,
   type WorldAclPolicy,
   type WorldDocument,
 } from '@delve/shared';
@@ -321,8 +322,53 @@ export class HostStateEngine {
     return this.recordAndQueueMutation(collection, doc.id, before, doc, options);
   }
 
-  /** The stored document itself (no copy): read-only by contract. */
-  private peekDocument<K extends CoreDocumentType>(
+  /**
+   * Token changes made on the GM's own canvas (moves, hiding, rotation, elevation): one commit for the
+   * whole batch, through the same path as a player's `token.move` (shallow copies, broadcast as embedded
+   * patches, hidden tokens filtered per player) but without ACL checks, since the host is the GM.
+   * Returns how many tokens actually changed.
+   */
+  patchTokensAsHost(
+    sceneId: string,
+    patches: ReadonlyArray<{ id: string; patch: Partial<TokenDocument> }>,
+  ): number {
+    const scene = this.peekDocument('Scene', sceneId);
+    if (!scene) return 0;
+    let tokens: TokenDocument[] | null = null;
+    let changed = 0;
+    for (const { id, patch } of patches) {
+      const list = tokens ?? scene.tokens;
+      const idx = list.findIndex((t) => t.id === id);
+      if (idx < 0) continue;
+      const token = list[idx]!;
+      const keys = Object.keys(patch) as (keyof TokenDocument)[];
+      if (keys.every((k) => Object.is(token[k], patch[k]))) continue;
+      tokens ??= [...scene.tokens];
+      tokens[idx] = { ...token, ...patch, id: token.id };
+      changed++;
+    }
+    if (tokens) this.commitDocument('Scene', { ...scene, tokens, updatedAt: Date.now() });
+    return changed;
+  }
+
+  /** A door opened, closed or locked on the GM's own canvas. */
+  setDoorStateAsHost(sceneId: string, wallId: string, ds: WallDocument['ds']): boolean {
+    const scene = this.peekDocument('Scene', sceneId);
+    const idx = scene?.walls.findIndex((w) => w.id === wallId) ?? -1;
+    if (!scene || idx < 0) return false;
+    const wall = scene.walls[idx]!;
+    if (wall.door === 'none' || wall.ds === ds) return false;
+    const walls = [...scene.walls];
+    walls[idx] = { ...wall, ds };
+    this.commitDocument('Scene', { ...scene, walls, updatedAt: Date.now() });
+    return true;
+  }
+
+  /**
+   * The stored document itself, no copy. Read-only: the store is immutable and later versions share
+   * unchanged parts with it, which is what lets callers diff versions by reference.
+   */
+  peekDocument<K extends CoreDocumentType>(
     collection: K,
     id: string,
   ): CoreDocumentTypeMap[K] | null {

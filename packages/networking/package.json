@@ -1,6 +1,6 @@
 {
   "name": "@delve/networking",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "Zero-Config hybrid transport (WebRTC P2P DataChannel, Signaling, auto-TURN, LAN WebSocket, Host-Authoritative Delta-Sync, Chunked Asset Transfer).",
@@ -13,7 +13,7 @@
     }
   },
   "dependencies": {
-    "@delve/shared": "1.0.0"
+    "@delve/shared": "1.0.1"
   },
   "scripts": {
     "build": "tsc -b",

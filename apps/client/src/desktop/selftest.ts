@@ -148,8 +148,21 @@ export async function runDesktopSelftest(rt: DesktopRuntime): Promise<void> {
           `asset over HTTP: ${assetRes.status} ${assetRes.headers.get('content-type')}`,
         );
       }
+      // The whole client must load from the LAN server, not just its page: its build files live under
+      // `/assets/` too, next to the world's content-addressed files.
       const page = await (await fetch(`${base}/`)).text();
-      const servesClient = page.includes('id="app"');
+      const files = [...page.matchAll(/(?:src|href)="\.?\/?(assets\/[^"]+\.(?:js|css))"/g)].map(
+        (m) => m[1]!,
+      );
+      for (const file of files) {
+        const res = await fetch(`${base}/${file}`);
+        const type = res.headers.get('content-type') ?? '';
+        if (res.status !== 200 || !/javascript|css/.test(type)) {
+          throw new Error(`client file ${file} over HTTP: ${res.status} ${type}`);
+        }
+      }
+      const servesClient = page.includes('id="app"') && files.some((f) => f.endsWith('.js'));
+      if (!servesClient) throw new Error('the LAN server does not serve the web client');
 
       const link = new LanWebSocketPeerLink({
         peerId: 'selftest-player',
@@ -166,7 +179,7 @@ export async function runDesktopSelftest(rt: DesktopRuntime): Promise<void> {
       if (welcome.worldTitle !== 'Самопроверка LAN') throw new Error('wrong world in welcome');
       const players = host.getLobbyPlayers().map((p) => p.name);
       link.close('done');
-      return { port: info.port, handshakeMs, players, servesClient };
+      return { port: info.port, handshakeMs, players, servesClient, clientFiles: files.length };
     } finally {
       await rt.lan.stop();
     }
