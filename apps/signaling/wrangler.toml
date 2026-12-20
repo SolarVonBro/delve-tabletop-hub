@@ -1,17 +1,26 @@
+# Delve Tabletop Hub — signaling + TURN broker (Cloudflare Worker + Durable Objects).
+# Deploy: `npm run deploy -w @delve/signaling` (needs `npx wrangler login` once) or the
+# "Signaling server" GitHub workflow (secrets CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID).
+# Works on the Workers free plan: SQLite-backed Durable Objects, WebSocket Hibernation.
 name = "delve-tabletop-signaling"
 main = "src/worker.ts"
 compatibility_date = "2026-01-01"
+workers_dev = true
 
 [vars]
-PUBLIC_CLIENT_URL = "https://play.delve.app"
+# Where invite links point (players open the browser client from here).
+PUBLIC_CLIENT_URL = "https://solarvonbro.github.io/delve-tabletop-hub/"
 STUN_URLS = "stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302"
 TURN_CREDENTIAL_TTL_SECONDS = "43200"
+# Pages that may open signaling sockets (the desktop app's WebView origins included).
+# Native clients send no Origin header and are always allowed.
+ALLOWED_ORIGINS = "https://solarvonbro.github.io,http://tauri.localhost,https://tauri.localhost,tauri://localhost,http://localhost:*,http://127.0.0.1:*"
 
-# Configure secrets via `wrangler secret put`:
-# - CF_TURN_KEY_ID       (Cloudflare Realtime TURN Key ID — 1 TB/month free tier)
-# - CF_TURN_API_TOKEN    (Cloudflare Realtime TURN API Token)
-# - TURN_SHARED_SECRET   (Optional fallback coturn RFC 5389 shared secret)
-# - TURN_URLS            (Optional comma-separated coturn URLs, e.g. turn:turn.example.com:3478?transport=udp,turns:turn.example.com:443?transport=tcp)
+# Secrets (`npx wrangler secret put NAME`), never committed:
+# - CF_TURN_KEY_ID       Cloudflare Realtime TURN key ID (dashboard: Realtime > TURN Server; 1 TB/month free)
+# - CF_TURN_API_TOKEN    Cloudflare Realtime TURN key API token
+# - TURN_SHARED_SECRET   optional self-hosted coturn REST secret (fallback)
+# - TURN_URLS            optional coturn URLs, comma-separated (turn:host:3478?transport=udp,turns:host:443?transport=tcp)
 
 [[durable_objects.bindings]]
 name = "SIGNALING_ROOMS"

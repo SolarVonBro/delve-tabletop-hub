@@ -1,4 +1,5 @@
 import type { CoreDocumentType, RollMode, StructuredRollCard, UserRole } from '@delve/shared';
+import type { ConnectionQuality } from './quality.js';
 
 export const PROTOCOL_VERSION = 2;
 
@@ -62,6 +63,8 @@ export interface LobbyPlayerInfo {
   transportKind: TransportKind;
   rttMs: number;
   lastSeenAt: number;
+  /** Measured by the host's pings (absent from older hosts). */
+  quality?: ConnectionQuality;
 }
 
 export interface AssetManifestEntry {

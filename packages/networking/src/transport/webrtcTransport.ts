@@ -34,6 +34,28 @@ function defaultRtcFactory(config: { iceServers: IceServerSpec[] }): RtcPeerConn
   return new Ctor(config);
 }
 
+/**
+ * The candidate pair the connection actually uses: the transport's `selectedCandidatePairId`
+ * (Chrome, Edge, Safari), else a nominated succeeded pair (Firefox), else any succeeded pair.
+ */
+export function selectedCandidatePair(
+  stats: Map<string, Record<string, unknown>>,
+): Record<string, unknown> | null {
+  let nominated: Record<string, unknown> | null = null;
+  let succeeded: Record<string, unknown> | null = null;
+  for (const report of stats.values()) {
+    if (report['type'] === 'transport' && typeof report['selectedCandidatePairId'] === 'string') {
+      const pair = stats.get(report['selectedCandidatePairId']);
+      if (pair) return pair;
+    }
+    if (report['type'] === 'candidate-pair' && report['state'] === 'succeeded') {
+      if (report['nominated'] === true || report['selected'] === true) nominated ??= report;
+      succeeded ??= report;
+    }
+  }
+  return nominated ?? succeeded;
+}
+
 function normalizeIncomingBytes(data: unknown): Uint8Array | null {
   if (data instanceof Uint8Array) return data;
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
@@ -64,6 +86,7 @@ export class WebRtcPeerLink implements PeerLink {
 
   private state: ConnectionState = 'connecting';
   private remoteDescriptionSet = false;
+  private offerAccepted = false;
   private readonly pendingRemoteCandidates: Array<RtcIceCandidateLike | null> = [];
   private readonly pendingStateQueue: Uint8Array[] = [];
 
@@ -128,6 +151,15 @@ export class WebRtcPeerLink implements PeerLink {
       messagesReceived: this.messagesReceived,
       reconnectAttempts: this.reconnectAttempts,
     };
+  }
+
+  /**
+   * Re-reads the selected candidate pair: whether traffic goes through TURN and the current
+   * ICE round-trip time. Cheap; the host calls it with its quality pings.
+   */
+  async refreshStats(): Promise<TransportMetrics> {
+    await this.detectTurnFromStats();
+    return this.getMetrics();
   }
 
   /**
@@ -220,10 +252,9 @@ export class WebRtcPeerLink implements PeerLink {
   private setupPeerConnection(): void {
     this.pc.onicecandidate = (ev) => {
       if (ev.candidate) {
+        // Gathering a relay candidate does not mean it is used: the kind is read from the
+        // selected pair once connected (`detectTurnFromStats`).
         const cand = ev.candidate;
-        if (cand.candidate?.includes(' typ relay')) {
-          this._transportKind = 'webrtc-turn';
-        }
         this.signaling.send({
           type: 'signal.ice',
           targetPeerId: this.peerId,
@@ -248,9 +279,16 @@ export class WebRtcPeerLink implements PeerLink {
     this.pc.oniceconnectionstatechange = () => {
       const iceState = this.pc.iceConnectionState;
       if (iceState === 'disconnected' && this.state === 'connected') {
+        // Usually a blip (Wi-Fi roaming, a lost burst): ICE consent checks bring it back by
+        // themselves. If it does not come back, the owner renegotiates a fresh link.
         this.reconnectAttempts += 1;
-        this.transition('reconnecting', 'ICE disconnected, attempting restart');
-        this.pc.restartIce?.();
+        this.transition('reconnecting', 'ICE disconnected');
+      } else if (
+        (iceState === 'connected' || iceState === 'completed') &&
+        this.state === 'reconnecting'
+      ) {
+        this.transition('connected');
+        void this.detectTurnFromStats();
       } else if (iceState === 'failed') {
         this.transition('failed', 'ICE connection failed');
       }
@@ -330,22 +368,18 @@ export class WebRtcPeerLink implements PeerLink {
     if (!this.pc.getStats) return;
     try {
       const stats = await this.pc.getStats();
-      for (const report of stats.values()) {
-        if (report['type'] === 'candidate-pair' && report['state'] === 'succeeded') {
-          const localId = report['localCandidateId'];
-          const remoteId = report['remoteCandidateId'];
-          const local = typeof localId === 'string' ? stats.get(localId) : undefined;
-          const remote = typeof remoteId === 'string' ? stats.get(remoteId) : undefined;
-          if (local?.['candidateType'] === 'relay' || remote?.['candidateType'] === 'relay') {
-            this._transportKind = 'webrtc-turn';
-          } else {
-            this._transportKind = 'webrtc-p2p';
-          }
-          if (typeof report['currentRoundTripTime'] === 'number') {
-            this.rttMs = Math.round(report['currentRoundTripTime'] * 1000);
-          }
-          return;
-        }
+      const pair = selectedCandidatePair(stats);
+      if (!pair) return;
+      const localId = pair['localCandidateId'];
+      const remoteId = pair['remoteCandidateId'];
+      const local = typeof localId === 'string' ? stats.get(localId) : undefined;
+      const remote = typeof remoteId === 'string' ? stats.get(remoteId) : undefined;
+      this._transportKind =
+        local?.['candidateType'] === 'relay' || remote?.['candidateType'] === 'relay'
+          ? 'webrtc-turn'
+          : 'webrtc-p2p';
+      if (typeof pair['currentRoundTripTime'] === 'number') {
+        this.rttMs = Math.round(pair['currentRoundTripTime'] * 1000);
       }
     } catch {
       // Ignore browser-specific stats failures
@@ -360,6 +394,9 @@ export class WebRtcPeerLink implements PeerLink {
 
     try {
       if (msg.type === 'signal.offer' && !this.initiator) {
+        // One offer per link: a new attempt from the peer gets a new link.
+        if (this.offerAccepted) return;
+        this.offerAccepted = true;
         await this.pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
         this.remoteDescriptionSet = true;
         await this.flushPendingCandidates();

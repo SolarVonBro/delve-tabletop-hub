@@ -71,16 +71,22 @@ import { DuiIcon, openContextMenu, pushToast, useI18n, useWindows } from '@delve
 import {
   ClientSessionController,
   HostSessionController,
+  ReconnectingPeerLink,
+  connectionQuality,
+  connectionRoute,
   createMemoryTransportPair,
   parseJoinCode,
   type AssetTransferProgress,
   type AuthMethod,
   type ClientCommandAction,
+  type ConnectionState,
   type HostSessionInfo,
   type LobbyCharacterChoice,
   type LobbyPlayerInfo,
   type TransportKind,
 } from '@delve/networking';
+import { BUILT_IN_SIGNALING_URL } from '../../state/networkConfig';
+import ConnectionDialog from './ConnectionDialog.vue';
 import {
   SDK_PACKAGE_VERSION,
   autoImportFoundryJson,
@@ -303,6 +309,11 @@ const clientConnected = ref(false);
 const clientRoomCode = ref('');
 const clientTransport = ref<TransportKind>('memory');
 const clientRttMs = ref(0);
+/** State of the player's link to the host (internet links heal themselves). */
+const clientLinkState = ref<ConnectionState>('idle');
+const connectionDialogOpen = ref(false);
+let clientLinkWatch: { stop(): void } | null = null;
+let unsubHostInfo: (() => void) | null = null;
 const lobbyPlayers = shallowRef<LobbyPlayerInfo[]>([]);
 const availableCharacters = shallowRef<LobbyCharacterChoice[]>([]);
 const selectedCharacterId = ref<string | null>(null);
@@ -443,6 +454,53 @@ const networkConnected = computed(() => Boolean(hostInfo.value) || clientConnect
 const onlineCount = computed(() => Math.max(1, lobbyPlayers.value.length));
 const effectiveRtt = computed(() => (clientConnected.value ? clientRttMs.value : null));
 
+/** The player's own connection, measured on this device. */
+const selfConnection = computed(() => {
+  if (!clientConnected.value) return null;
+  const state = clientLinkState.value;
+  return {
+    state,
+    quality: connectionQuality({
+      online: state === 'connected' || state === 'reconnecting',
+      rttMs: clientRttMs.value,
+      reconnecting: state === 'reconnecting',
+    }),
+    route: connectionRoute(clientTransport.value),
+    rttMs: clientRttMs.value,
+  };
+});
+
+/**
+ * Follows the player's link: state changes at once, round trip and route every 2 s (the
+ * client pings the host itself). No timers run when not connected as a player.
+ */
+function watchClientLink(client: ClientSessionController): void {
+  clientLinkWatch?.stop();
+  const link = client.getLink();
+  clientLinkState.value = link?.getState() ?? 'idle';
+  const unsub = link?.onStateChange((next) => {
+    clientLinkState.value = next;
+    clientTransport.value = link.transportKind;
+  });
+  const timer = setInterval(() => {
+    const status = client.getStatus();
+    clientRttMs.value = status.rttMs;
+    clientTransport.value = status.transportKind;
+    clientLinkState.value = status.connectionState;
+  }, 2_000);
+  clientLinkWatch = {
+    stop() {
+      unsub?.();
+      clearInterval(timer);
+    },
+  };
+}
+
+function retryClientLink(): void {
+  const link = clientSessionRef.value?.getLink();
+  if (link instanceof ReconnectingPeerLink) link.retry();
+}
+
 const dockPlayers = computed<DockPlayerItem[]>(() => {
   if (lobbyPlayers.value.length > 0) {
     return lobbyPlayers.value.map((p) => {
@@ -459,6 +517,8 @@ const dockPlayers = computed<DockPlayerItem[]>(() => {
         characterName: charName,
         status: p.online ? 'connected' : 'reconnecting',
         rttMs: p.rttMs ?? null,
+        quality: p.quality ?? connectionQuality({ online: p.online, rttMs: p.rttMs }),
+        route: connectionRoute(p.transportKind, p.peerId === 'host'),
         speaking: speakingUserIds.value.has(p.userId),
       };
     });
@@ -472,6 +532,8 @@ const dockPlayers = computed<DockPlayerItem[]>(() => {
       characterName: null,
       status: 'connected',
       rttMs: null,
+      quality: null,
+      route: null,
       speaking: speakingUserIds.value.has(viewerUserId.value),
     },
   ];
@@ -2756,6 +2818,7 @@ async function openHostSession(payload: {
         roomCode: payload.roomCode || undefined,
         password: payload.password || null,
         signalingUrl: payload.signalingUrl || null,
+        defaultSignalingUrl: BUILT_IN_SIGNALING_URL || null,
         lanUrl:
           payload.lanUrl || (lan?.addresses[0] ? `ws://${lan.addresses[0]}:${lan.port}/ws` : null),
         publicBaseUrl: desktop
@@ -2796,6 +2859,10 @@ async function openHostSession(payload: {
     }
     const info = await controller.open();
     hostInfo.value = info;
+    unsubHostInfo?.();
+    unsubHostInfo = controller.onInfoChange((next) => {
+      hostInfo.value = next;
+    });
     if (desktop && lan) {
       lanUrls.value = lan.urls;
       await desktop.lan.setPublicInfo({
@@ -2923,6 +2990,7 @@ async function joinMultiplayerSession(payload: {
     const status = await client.connect();
     clientSessionRef.value = client;
     clientConnected.value = true;
+    watchClientLink(client);
     clientRoomCode.value = status.roomCode;
     clientTransport.value = status.transportKind;
     clientRttMs.value = status.rttMs;
@@ -3016,6 +3084,12 @@ function closeActiveSessions(): void {
   documentBridge?.dispose();
   documentBridge = null;
 
+  clientLinkWatch?.stop();
+  clientLinkWatch = null;
+  clientLinkState.value = 'idle';
+  connectionDialogOpen.value = false;
+  unsubHostInfo?.();
+  unsubHostInfo = null;
   clientSessionRef.value?.disconnect();
   clientSessionRef.value = null;
   clientConnected.value = false;
@@ -3037,6 +3111,7 @@ function attachJoinedPlayerSession(joined: ActivePlayerSession): void {
   clientSessionRef.value = client;
   const status = client.getStatus();
   clientConnected.value = true;
+  watchClientLink(client);
   clientRoomCode.value = status.roomCode;
   clientTransport.value = status.transportKind;
   clientRttMs.value = status.rttMs;
@@ -4185,6 +4260,7 @@ onUnmounted(() => {
         :connected-players-count="onlineCount"
         :network-connected="networkConnected"
         :rtt-ms="effectiveRtt"
+        :self-connection="selfConnection"
         :delve-connected="delveConnected"
         :sidebar-open="!sidebarCollapsed"
         :show-diagnostics-toggle="Boolean(devDemo)"
@@ -4199,7 +4275,13 @@ onUnmounted(() => {
         @toggle-pause="handleTogglePause"
         @undo="handleUndo"
         @redo="handleRedo"
-        @open-network="isGm ? emit('openInvite') : (lobbyOpen = true)"
+        @open-network="
+          isGm
+            ? emit('openInvite')
+            : clientConnected
+              ? (connectionDialogOpen = true)
+              : (lobbyOpen = true)
+        "
         @open-delve="delveSyncOpen = true"
         @open-quick-insert="quickInsertOpen = true"
         @open-modules="sdkModalOpen = true"
@@ -4282,6 +4364,28 @@ onUnmounted(() => {
       <div v-if="gamePaused" class="pause-banner" role="status">
         <DuiIcon name="pause" :size="16" />
         <span>{{ t('game.topBar.pausedBanner') }}</span>
+      </div>
+
+      <div
+        v-if="
+          selfConnection &&
+          (selfConnection.state === 'reconnecting' || selfConnection.state === 'failed')
+        "
+        class="link-banner"
+        :class="selfConnection.state"
+        role="status"
+        data-testid="link-banner"
+      >
+        <DuiIcon :name="selfConnection.state === 'failed' ? 'wifi-off' : 'refresh-cw'" :size="16" />
+        <span>{{ t(`net.banner.${selfConnection.state}`) }}</span>
+        <button
+          v-if="selfConnection.state === 'failed'"
+          type="button"
+          class="link-retry"
+          @click="retryClientLink"
+        >
+          {{ t('net.banner.retry') }}
+        </button>
       </div>
 
       <div v-if="activeBubbles.length > 0" class="bubbles-stack">
@@ -4518,6 +4622,14 @@ onUnmounted(() => {
       @select="handleQuickInsertSelect"
     />
 
+    <ConnectionDialog
+      v-model:open="connectionDialogOpen"
+      :room-code="clientRoomCode"
+      :self-connection="selfConnection"
+      :players="lobbyPlayers"
+      @retry="retryClientLink"
+    />
+
     <LobbyModal
       :open="lobbyOpen"
       :initial-tab="lobbyInitialTab"
@@ -4662,6 +4774,67 @@ onUnmounted(() => {
 
 .sidebar-shell :deep(.right-sidebar) {
   width: 100%;
+}
+
+.link-banner {
+  position: absolute;
+  top: calc(var(--game-topbar-h) + var(--game-params-h) + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 24;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px 6px 16px;
+  border-radius: var(--dui-radius-md);
+  background: var(--dui-warning-soft);
+  border: 1px solid var(--dui-warning);
+  color: var(--dui-text);
+  font-weight: 600;
+}
+
+.link-banner :deep(svg) {
+  color: var(--dui-warning);
+}
+
+.link-banner.reconnecting :deep(svg) {
+  animation: link-spin 1.2s linear infinite;
+}
+
+.link-banner.failed {
+  background: var(--dui-danger-soft);
+  border-color: var(--dui-danger);
+}
+
+.link-banner.failed :deep(svg) {
+  color: var(--dui-danger);
+}
+
+.link-retry {
+  border: 1px solid var(--dui-border-strong, var(--dui-border));
+  background: var(--dui-surface);
+  color: var(--dui-text);
+  border-radius: var(--dui-radius-sm);
+  padding: 3px 10px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.link-retry:hover {
+  border-color: var(--dui-accent);
+}
+
+@keyframes link-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .link-banner.reconnecting :deep(svg) {
+    animation: none;
+  }
 }
 
 .pause-banner {

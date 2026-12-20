@@ -24,6 +24,8 @@ export interface HybridConnectOptions {
   allowRelayFallback?: boolean;
   webSocketFactory?: WebSocketFactory;
   rtcFactory?: RtcPeerConnectionFactory;
+  /** Reports which tier is being tried, for progress text. */
+  onPhase?: (phase: 'lan' | 'webrtc' | 'relay') => void;
 }
 
 export interface HybridConnectResult {
@@ -47,6 +49,7 @@ export async function connectHybridClientTransport(
 
   // Tier 1: Direct LAN WebSocket probe
   if (preferLan && options.lanUrl) {
+    options.onPhase?.('lan');
     const lanLink = new LanWebSocketPeerLink({
       peerId: options.targetPeerId,
       url: options.lanUrl,
@@ -68,8 +71,10 @@ export async function connectHybridClientTransport(
   }
 
   // Tier 2: WebRTC P2P / Auto-TURN DataChannel
+  options.onPhase?.('webrtc');
+  let rtcLink: WebRtcPeerLink | null = null;
   try {
-    const rtcLink = new WebRtcPeerLink({
+    rtcLink = new WebRtcPeerLink({
       peerId: options.targetPeerId,
       initiator: true,
       signaling: options.signaling,
@@ -79,6 +84,7 @@ export async function connectHybridClientTransport(
     });
     await rtcLink.startOffer();
     await rtcLink.waitUntilConnected();
+    await rtcLink.refreshStats();
     attempts.push({ transport: rtcLink.transportKind, ok: true });
     return {
       link: rtcLink,
@@ -86,6 +92,8 @@ export async function connectHybridClientTransport(
       attempts,
     };
   } catch (err) {
+    // Release the peer connection and its signaling listener before falling back.
+    rtcLink?.close('WebRTC attempt failed');
     attempts.push({
       transport: 'webrtc',
       ok: false,
@@ -95,6 +103,7 @@ export async function connectHybridClientTransport(
 
   // Tier 3: Transparent Relay Fallback
   if (allowRelay && options.signaling.isConnected()) {
+    options.onPhase?.('relay');
     const relayLink = new RelayFallbackPeerLink({
       peerId: options.targetPeerId,
       signaling: options.signaling,
@@ -108,5 +117,5 @@ export async function connectHybridClientTransport(
   }
 
   const summary = attempts.map((a) => `${a.transport}: ${a.reason ?? 'failed'}`).join('; ');
-  throw new Error(`All transports failed (${summary})`);
+  throw new Error(`NO_TRANSPORT: all transports failed (${summary})`);
 }

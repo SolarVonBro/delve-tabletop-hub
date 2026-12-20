@@ -138,6 +138,8 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
             characterName: 'Brana',
             status: 'connected',
             rttMs: 22,
+            quality: 'good',
+            route: 'direct',
             speaking: true,
           },
         ],

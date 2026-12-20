@@ -9,6 +9,7 @@ import { phase18MessagesEn, phase18MessagesRu } from './i18n/phase18Messages';
 import { phase19MessagesEn, phase19MessagesRu } from './i18n/phase19Messages';
 import { phase20MessagesEn, phase20MessagesRu } from './i18n/phase20Messages';
 import { phase21MessagesEn, phase21MessagesRu } from './i18n/phase21Messages';
+import { phase22MessagesEn, phase22MessagesRu } from './i18n/phase22Messages';
 
 async function boot(): Promise<void> {
   const params = new URLSearchParams(window.location.search);
@@ -48,6 +49,8 @@ async function boot(): Promise<void> {
   ui.i18n.registerMessages('en', phase20MessagesEn);
   ui.i18n.registerMessages('ru', phase21MessagesRu);
   ui.i18n.registerMessages('en', phase21MessagesEn);
+  ui.i18n.registerMessages('ru', phase22MessagesRu);
+  ui.i18n.registerMessages('en', phase22MessagesEn);
   createApp(App).use(ui).mount('#app');
 }
 

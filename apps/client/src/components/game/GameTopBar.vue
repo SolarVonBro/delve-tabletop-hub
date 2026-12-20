@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import type { ConnectionQuality, ConnectionRoute, ConnectionState } from '@delve/networking';
 import type { SceneDocument } from '@delve/shared';
 import {
   DuiBadge,
@@ -11,6 +12,7 @@ import {
   vTooltip,
   type MenuEntry,
 } from '@delve/ui';
+import ConnectionIndicator from './ConnectionIndicator.vue';
 
 const props = defineProps<{
   scenes: readonly SceneDocument[];
@@ -25,6 +27,13 @@ const props = defineProps<{
   connectedPlayersCount: number;
   networkConnected: boolean;
   rttMs: number | null;
+  /** The player's own link (null for the host or offline play). */
+  selfConnection?: {
+    state: ConnectionState;
+    quality: ConnectionQuality;
+    route: ConnectionRoute;
+    rttMs: number;
+  } | null;
   delveConnected: boolean;
   sidebarOpen: boolean;
   showDiagnosticsToggle: boolean;
@@ -178,9 +187,16 @@ function onSceneContextMenu(ev: MouseEvent, scene: SceneDocument): void {
         :class="{ online: networkConnected }"
         @click="emit('open-network')"
       >
-        <DuiIcon :name="networkConnected ? 'wifi' : 'wifi-off'" :size="14" />
+        <ConnectionIndicator
+          v-if="selfConnection"
+          :quality="selfConnection.quality"
+          :route="selfConnection.route"
+          :rtt-ms="selfConnection.rttMs"
+          data-testid="topbar-connection"
+        />
+        <DuiIcon v-else :name="networkConnected ? 'wifi' : 'wifi-off'" :size="14" />
         <span>{{ t('game.topBar.playersOnline', { count: connectedPlayersCount }) }}</span>
-        <span v-if="rttMs !== null" class="rtt">
+        <span v-if="rttMs !== null && rttMs > 0" class="rtt">
           {{ t('game.topBar.rttMs', { ms: Math.round(rttMs) }) }}
         </span>
       </button>

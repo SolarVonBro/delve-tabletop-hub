@@ -22,6 +22,13 @@ export const HELP_ARTICLES: readonly HelpArticleMeta[] = [
     bodyKey: 'app.help.articles.connectingPlayers.body',
   },
   {
+    id: 'internetTrouble',
+    icon: 'globe',
+    titleKey: 'app.help.articles.internetTrouble.title',
+    tagsKey: 'app.help.articles.internetTrouble.tags',
+    bodyKey: 'app.help.articles.internetTrouble.body',
+  },
+  {
     id: 'delveSync',
     icon: 'link',
     titleKey: 'app.help.articles.delveSync.title',

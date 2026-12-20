@@ -1,6 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
-import type { HostSessionInfo, LobbyPlayerInfo } from '@delve/networking';
+import { computed, ref, watch } from 'vue';
+import {
+  connectionQuality,
+  connectionRoute,
+  normalizeSignalingBase,
+  type HostSessionInfo,
+  type LobbyPlayerInfo,
+} from '@delve/networking';
 import {
   DuiAvatar,
   DuiBadge,
@@ -13,6 +19,7 @@ import {
   pushToast,
   useI18n,
 } from '@delve/ui';
+import ConnectionIndicator from './ConnectionIndicator.vue';
 import QrCodeSvg from './QrCodeSvg.vue';
 
 const props = defineProps<{
@@ -24,6 +31,8 @@ const props = defineProps<{
   players: LobbyPlayerInfo[];
   busy: boolean;
   error: string;
+  /** Signaling server this device uses ('' = none configured: LAN only). */
+  defaultSignalingUrl: string;
 }>();
 
 const emit = defineEmits<{
@@ -35,7 +44,34 @@ const emit = defineEmits<{
 const { t } = useI18n();
 
 const roomPassword = ref('');
-const signalingUrl = ref('');
+const signalingUrl = ref(props.defaultSignalingUrl);
+const showServerField = ref(!props.defaultSignalingUrl);
+
+watch(
+  () => props.defaultSignalingUrl,
+  (next) => {
+    signalingUrl.value = next;
+    if (!next) showServerField.value = true;
+  },
+);
+
+const serverHost = computed(() => {
+  const base = normalizeSignalingBase(signalingUrl.value);
+  return base ? base.replace(/^wss?:\/\//, '') : '';
+});
+
+const internetState = computed<'online' | 'reconnecting' | 'lan'>(() => {
+  if (!props.hostInfo?.internet) return 'lan';
+  return props.hostInfo.signalingConnected ? 'online' : 'reconnecting';
+});
+
+function playerQuality(p: LobbyPlayerInfo) {
+  return p.quality ?? connectionQuality({ online: p.online, rttMs: p.rttMs });
+}
+
+function playerRoute(p: LobbyPlayerInfo) {
+  return connectionRoute(p.transportKind, p.peerId === 'host');
+}
 
 const primaryQrUrl = computed(() => {
   if (!props.hostInfo) return '';
@@ -78,12 +114,29 @@ function handleStart(): void {
           :placeholder="t('app.invite.roomPasswordPlaceholder')"
         />
 
+        <div v-if="signalingUrl && !showServerField" class="reach-row" data-testid="invite-reach">
+          <DuiIcon name="globe" :size="16" />
+          <div class="reach-text">
+            <span>{{ t('net.invite.anyNetwork') }}</span>
+            <span class="dui-caption">{{ t('net.invite.viaServer', { host: serverHost }) }}</span>
+          </div>
+          <DuiButton variant="ghost" size="sm" @click="showServerField = true">
+            {{ t('net.invite.otherServer') }}
+          </DuiButton>
+        </div>
+        <p v-else-if="!signalingUrl" class="warn-row" role="note" data-testid="invite-lan-only">
+          <DuiIcon name="triangle-alert" :size="16" />
+          <span>{{ t('net.invite.noServer') }}</span>
+        </p>
+
         <DuiTextField
+          v-if="showServerField"
           v-model="signalingUrl"
           type="url"
-          icon="globe"
+          icon="server"
           :label="t('app.invite.signalingUrlLabel')"
           :placeholder="t('app.invite.signalingUrlPlaceholder')"
+          :hint="t('net.invite.serverHint')"
         />
 
         <p v-if="!isDesktop" class="hint-row">
@@ -108,6 +161,32 @@ function handleStart(): void {
           <DuiButton variant="danger" size="sm" icon="wifi-off" @click="emit('stopSession')">
             {{ t('app.invite.stopSession') }}
           </DuiButton>
+        </div>
+
+        <div class="chips" data-testid="invite-status">
+          <DuiBadge
+            :tone="
+              internetState === 'online'
+                ? 'success'
+                : internetState === 'reconnecting'
+                  ? 'warning'
+                  : 'neutral'
+            "
+            size="sm"
+            :icon="internetState === 'lan' ? 'house' : 'globe'"
+            :data-state="internetState"
+          >
+            {{ t(`net.invite.state.${internetState}`) }}
+          </DuiBadge>
+          <DuiBadge
+            v-if="hostInfo.internet"
+            :tone="hostInfo.hasTurn ? 'success' : 'neutral'"
+            size="sm"
+            icon="radio"
+            :title="hostInfo.hasTurn ? t('net.invite.turnOnHint') : t('net.invite.turnOffHint')"
+          >
+            {{ hostInfo.hasTurn ? t('net.invite.turnOn') : t('net.invite.turnOff') }}
+          </DuiBadge>
         </div>
 
         <div class="share-grid">
@@ -175,8 +254,15 @@ function handleStart(): void {
                 :status="p.online ? 'online' : 'offline'"
               />
               <span class="p-name">{{ p.name }}</span>
-              <DuiBadge tone="neutral" size="sm">{{ p.transportKind }}</DuiBadge>
-              <span class="dui-caption dui-tabular">{{ `${p.rttMs} ms` }}</span>
+              <ConnectionIndicator
+                :quality="playerQuality(p)"
+                :route="playerRoute(p)"
+                :rtt-ms="p.rttMs"
+                show-label
+              />
+              <span v-if="p.peerId !== 'host' && p.online" class="dui-caption dui-tabular rtt">
+                {{ t('net.rtt', { ms: Math.round(p.rttMs) }) }}
+              </span>
             </li>
           </ul>
         </div>
@@ -211,6 +297,56 @@ function handleStart(): void {
   gap: var(--dui-space-2);
   font-size: var(--dui-text-xs);
   color: var(--dui-text-muted);
+}
+
+.reach-row {
+  display: flex;
+  align-items: center;
+  gap: var(--dui-space-2-5);
+  padding: var(--dui-space-2-5) var(--dui-space-3);
+  border-radius: var(--dui-radius-md);
+  background: var(--dui-sunken);
+  border: 1px solid var(--dui-border);
+  color: var(--dui-success);
+}
+
+.reach-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-right: auto;
+  color: var(--dui-text);
+  font-size: var(--dui-text-sm);
+  min-width: 0;
+}
+
+.warn-row {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--dui-space-2);
+  padding: var(--dui-space-2-5) var(--dui-space-3);
+  border-radius: var(--dui-radius-md);
+  background: var(--dui-warning-soft);
+  color: var(--dui-text);
+  font-size: var(--dui-text-sm);
+}
+
+.warn-row :deep(svg) {
+  color: var(--dui-warning);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dui-space-2);
+}
+
+.rtt {
+  min-width: 3.5rem;
+  text-align: right;
 }
 
 .err {

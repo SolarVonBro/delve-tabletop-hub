@@ -33,6 +33,8 @@ export interface CfDurableObjectState {
   acceptWebSocket(ws: CfWebSocket, tags?: string[]): void;
   getWebSockets(tag?: string): CfWebSocket[];
   waitUntil?(promise: Promise<unknown>): void;
+  /** Answers a fixed request frame without waking the object (Hibernation API). */
+  setWebSocketAutoResponse?(pair: unknown): void;
 }
 
 export interface SignalingWorkerEnv {
@@ -45,6 +47,8 @@ export interface SignalingWorkerEnv {
   TURN_URLS?: string;
   TURN_CREDENTIAL_TTL_SECONDS?: string;
   ALLOW_ORIGIN?: string;
+  /** Comma-separated page origins allowed to open signaling sockets (empty = any). */
+  ALLOWED_ORIGINS?: string;
 }
 
 export interface CfResponseInit extends ResponseInit {

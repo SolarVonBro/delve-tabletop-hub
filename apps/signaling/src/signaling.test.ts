@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  HEARTBEAT_PING,
+  HEARTBEAT_PONG,
   SignalingRoomCore,
   buildJoinUrl,
   generateCoturnHmacCredential,
   generateRoomCode,
+  isOriginAllowed,
   isValidRoomCode,
+  parseOriginList,
   normalizeRoomCode,
   resolveIceConfig,
   type SignalingServerMessage,
@@ -221,5 +225,139 @@ describe('apps/signaling — room codes, TURN credentials, and SignalingRoomCore
     expect(stats.storedGameBytes).toBe(0);
     expect(stats.hostOnline).toBe(true);
     expect(stats.peerCount).toBe(1);
+  });
+
+  it('survives Durable Object hibernation: sockets keep attachments, a new instance rebuilds the room', async () => {
+    type HibernatingSink = ReturnType<typeof createMockSink> & { attachment: unknown };
+    const make = (): HibernatingSink => {
+      const base = createMockSink() as HibernatingSink;
+      base.attachment = null;
+      base.sink.serializeAttachment = (v: unknown) => {
+        base.attachment = JSON.parse(JSON.stringify(v));
+      };
+      base.sink.deserializeAttachment = () => base.attachment;
+      return base;
+    };
+    const first = new SignalingRoomCore({ boundRoomCode: 'DLV-7K4M' });
+    const host = make();
+    const peer = make();
+    await first.handleMessage(host.sink, {
+      type: 'host.register',
+      roomCode: 'DLV-7K4M',
+      worldTitle: 'Старый мост',
+    });
+    const reg = host.last();
+    if (reg?.type !== 'host.registered') throw new Error('expected host.registered');
+    await first.handleMessage(peer.sink, {
+      type: 'peer.join',
+      roomCode: 'DLV-7K4M',
+      peerId: 'peer_mira',
+      displayName: 'Мира',
+    });
+
+    // Eviction: memory is gone, the same sockets come back through getWebSockets().
+    const woken = new SignalingRoomCore({});
+    woken.rehydrate([host.sink, peer.sink]);
+    expect(woken.getStats()).toMatchObject({
+      roomCode: 'DLV-7K4M',
+      hostOnline: true,
+      peerCount: 1,
+    });
+
+    await woken.handleMessage(peer.sink, { type: 'signal.offer', targetPeerId: 'host', sdp: 'o' });
+    expect(host.last()).toEqual({ type: 'signal.offer', fromPeerId: 'peer_mira', sdp: 'o' });
+    await woken.handleMessage(host.sink, {
+      type: 'signal.answer',
+      targetPeerId: 'peer_mira',
+      sdp: 'a',
+    });
+    expect(peer.last()).toEqual({ type: 'signal.answer', fromPeerId: 'host', sdp: 'a' });
+
+    // Host drops, room sleeps with only the player connected; host resumes with its token.
+    woken.handleDisconnect(host.sink);
+    const again = new SignalingRoomCore({});
+    again.rehydrate([peer.sink]);
+    const host2 = make();
+    await again.handleMessage(host2.sink, {
+      type: 'host.register',
+      roomCode: 'DLV-7K4M',
+      hostToken: reg.hostToken,
+    });
+    const resumed = host2.sent.find((m) => m.type === 'host.registered');
+    expect(resumed?.type === 'host.registered' && resumed.resumed).toBe(true);
+    expect(host2.sent).toContainEqual({
+      type: 'room.peerJoined',
+      peerId: 'peer_mira',
+      displayName: 'Мира',
+    });
+  });
+
+  it('binds a room to the code in its URL and forwards renegotiation requests', async () => {
+    const room = new SignalingRoomCore({ boundRoomCode: 'DLV-AAAA' });
+    const stranger = createMockSink();
+    await room.handleMessage(stranger.sink, { type: 'host.register', roomCode: 'DLV-BBBB' });
+    expect(stranger.last()).toMatchObject({ type: 'error', code: 'INVALID_ROOM_CODE' });
+
+    const host = createMockSink();
+    await room.handleMessage(host.sink, { type: 'host.register' });
+    expect(host.last()).toMatchObject({ type: 'host.registered', roomCode: 'DLV-AAAA' });
+
+    const peer = createMockSink();
+    await room.handleMessage(peer.sink, {
+      type: 'peer.join',
+      roomCode: 'DLV-AAAA',
+      peerId: 'p_1234',
+    });
+    expect(host.last()).toEqual({
+      type: 'room.peerJoined',
+      peerId: 'p_1234',
+      displayName: 'Игрок',
+    });
+    await room.handleMessage(peer.sink, {
+      type: 'peer.join',
+      roomCode: 'DLV-AAAA',
+      peerId: 'p_1234',
+      renegotiate: true,
+    });
+    expect(host.last()).toEqual({
+      type: 'room.peerJoined',
+      peerId: 'p_1234',
+      displayName: 'Игрок',
+      renegotiate: true,
+    });
+
+    const lost = createMockSink();
+    await new SignalingRoomCore({ boundRoomCode: 'DLV-CCCC' }).handleMessage(lost.sink, {
+      type: 'peer.join',
+      roomCode: 'DLV-CCCC',
+    });
+    expect(lost.last()).toMatchObject({ type: 'error', code: 'ROOM_NOT_FOUND' });
+  });
+
+  it('lets only listed pages open sockets (native clients without Origin pass)', () => {
+    const list = parseOriginList(
+      'https://solarvonbro.github.io/, http://tauri.localhost, http://localhost:*',
+    );
+    expect(isOriginAllowed('https://solarvonbro.github.io', list)).toBe(true);
+    expect(isOriginAllowed('http://tauri.localhost', list)).toBe(true);
+    expect(isOriginAllowed('http://localhost:5173', list)).toBe(true);
+    expect(isOriginAllowed('http://localhost', list)).toBe(true);
+    expect(isOriginAllowed('http://localhost.evil.com', list)).toBe(false);
+    expect(isOriginAllowed('https://evil.example', list)).toBe(false);
+    expect(isOriginAllowed(null, list)).toBe(true);
+    expect(isOriginAllowed('https://evil.example', parseOriginList(''))).toBe(true);
+    expect(isOriginAllowed('https://evil.example', ['*'])).toBe(true);
+  });
+
+  it('keeps the Worker entry module to handlers and classes (the runtime rejects other exports)', async () => {
+    const entry = await import('./worker.js');
+    expect(Object.keys(entry).sort()).toEqual(['DelveSignalingRoom', 'default']);
+  });
+
+  it('answers keep-alive pings with a plain pong', async () => {
+    const room = new SignalingRoomCore({ publicClientUrl: 'https://play.example' });
+    const sent: string[] = [];
+    await room.handleRawMessage({ send: (raw: string) => void sent.push(raw) }, HEARTBEAT_PING);
+    expect(sent).toEqual([HEARTBEAT_PONG]);
   });
 });

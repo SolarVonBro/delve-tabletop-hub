@@ -36,7 +36,11 @@ function makeBytes(size: number, seed: number): Uint8Array {
   return buf;
 }
 
-function createRoomWsFactory(room: SignalingRoomCore): WebSocketFactory {
+/**
+ * Emulates the deployed Worker: every `/ws/<ROOM>` URL reaches its own room (Durable Object),
+ * so a client that forgets the code in the URL lands in an empty room, as in production.
+ */
+function createRoomWsFactory(rooms: (code: string) => SignalingRoomCore): WebSocketFactory {
   return (url: string) => {
     // Reject LAN probe URLs to simulate two devices behind separate NATs (home router + mobile 4G)
     if (url.startsWith('ws://192.168.')) {
@@ -54,6 +58,8 @@ function createRoomWsFactory(room: SignalingRoomCore): WebSocketFactory {
       return dead;
     }
 
+    const code = decodeURIComponent(url.match(/\/ws\/([^/?#]+)/)?.[1] ?? 'NO-ROOM');
+    const room = rooms(code);
     let readyState = 0;
     const ws: WebSocketLike = {
       get readyState() {
@@ -100,6 +106,7 @@ function createCrossNatRtcPair(oneWayDelayMs: number): {
 } {
   let hostPc: DualNatPc | null = null;
   let clientPc: DualNatPc | null = null;
+  let created = 0;
 
   class DualNatDc implements RtcDataChannelLike {
     readonly label: string;
@@ -227,14 +234,46 @@ function createCrossNatRtcPair(oneWayDelayMs: number): {
 
   return {
     hostFactory: () => {
+      created += 1;
       hostPc = new DualNatPc(true);
       return hostPc;
     },
     clientFactory: () => {
+      created += 1;
       clientPc = new DualNatPc(false);
       return clientPc;
     },
+    /** Kills the player's current connection, as a network switch on a phone would. */
+    breakClient: () => {
+      const pc = clientPc;
+      if (!pc) return;
+      pc.connectionState = 'failed';
+      pc.iceConnectionState = 'failed';
+      pc.oniceconnectionstatechange?.();
+    },
+    peerConnectionsCreated: () => created,
   };
+}
+
+function createRoomDirectory() {
+  const rooms = new Map<string, SignalingRoomCore>();
+  const turnConfig = {
+    turnSharedSecret: 'delve-turn-hmac-secret',
+    turnUrls: ['turn:turn.delve.app:3478?transport=udp', 'turns:turn.delve.app:443?transport=tcp'],
+  };
+  const get = (code: string) => {
+    let room = rooms.get(code);
+    if (!room) {
+      room = new SignalingRoomCore({
+        publicClientUrl: 'https://play.delve.app',
+        boundRoomCode: code,
+        turnConfig,
+      });
+      rooms.set(code, room);
+    }
+    return room;
+  };
+  return { get, rooms };
 }
 
 describe('Phase 5 Readiness E2E — Cross-NAT Room Code, 4K Scene Transfer, <40ms Move, Reconnect', () => {
@@ -244,18 +283,9 @@ describe('Phase 5 Readiness E2E — Cross-NAT Room Code, 4K Scene Transfer, <40m
     await hostStorage.open();
     await clientStorage.open();
 
-    // 1. Signaling room with TURN credentials (home NAT + symmetric 4G NAT)
-    const signalingRoom = new SignalingRoomCore({
-      publicClientUrl: 'https://play.delve.app',
-      turnConfig: {
-        turnSharedSecret: 'delve-turn-hmac-secret',
-        turnUrls: [
-          'turn:turn.delve.app:3478?transport=udp',
-          'turns:turn.delve.app:443?transport=tcp',
-        ],
-      },
-    });
-    const wsFactory = createRoomWsFactory(signalingRoom);
+    // 1. Signaling rooms with TURN credentials (home NAT + symmetric 4G NAT)
+    const directory = createRoomDirectory();
+    const wsFactory = createRoomWsFactory(directory.get);
     const rtcPair = createCrossNatRtcPair(6); // ~12 ms simulated RTT (< 40 ms budget)
 
     // 2. Host opens world with a 4K (4096x4096) scene + hero + hidden boss
@@ -302,6 +332,7 @@ describe('Phase 5 Readiness E2E — Cross-NAT Room Code, 4K Scene Transfer, <40m
       storage: hostStorage,
       password: 'tavern-secret',
       signalingUrl: 'wss://signaling.delve.app/ws',
+      defaultSignalingUrl: 'https://signaling.delve.app',
       lanUrl: 'ws://192.168.1.15:8787',
       batchWindowMs: 0,
       webSocketFactory: wsFactory,
@@ -424,10 +455,240 @@ describe('Phase 5 Readiness E2E — Cross-NAT Room Code, 4K Scene Transfer, <40m
     expect(syncedScene.tokens[0]?.x).toBe(900);
     expect(syncedScene.tokens[0]?.y).toBe(950);
 
-    // Zero private game content persisted on signaling worker!
-    expect(signalingRoom.getStats().storedGameBytes).toBe(0);
+    // Exactly one room was used, and it stores zero game content.
+    expect([...directory.rooms.keys()]).toEqual([info.roomCode]);
+    expect(directory.get(info.roomCode).getStats().storedGameBytes).toBe(0);
 
     clientSession.disconnect();
     hostSession.close();
+  });
+
+  it('heals a dropped player link by renegotiating through signaling and keeps quality bars live', async () => {
+    const hostStorage = new MemoryStorageAdapter();
+    const clientStorage = new MemoryStorageAdapter();
+    await hostStorage.open();
+    await clientStorage.open();
+    const directory = createRoomDirectory();
+    const wsFactory = createRoomWsFactory(directory.get);
+    const rtc = createCrossNatRtcPair(3);
+
+    const token = createDocument('Token', { name: 'Мира', x: 100, y: 100 });
+    const scene = createDocument('Scene', { name: 'Мост', active: true, tokens: [token] });
+    const world = createDocument('World', { title: 'Мост', activeSceneId: scene.id });
+    const gmUser = createDocument('User', { name: 'Мастер', role: USER_ROLES.GM });
+    const host = new HostSessionController({
+      world,
+      gmUser,
+      storage: hostStorage,
+      signalingUrl: 'signaling.delve.app',
+      batchWindowMs: 0,
+      peerPingIntervalMs: 20,
+      webSocketFactory: wsFactory,
+      rtcFactory: rtc.hostFactory,
+      publicBaseUrl: 'https://solarvonbro.github.io/delve-tabletop-hub/',
+    });
+    host.state.upsertDocument('Scene', scene, { broadcast: false });
+    const info = await host.open();
+    // A non-default server travels inside the invite link.
+    expect(info.joinUrl).toBe(
+      `https://solarvonbro.github.io/delve-tabletop-hub/?signaling=wss%3A%2F%2Fsignaling.delve.app#join/${info.roomCode}`,
+    );
+    expect(info.internet).toBe(true);
+    expect(info.iceProvider).toBe('coturn-hmac');
+
+    const phases: string[] = [];
+    const client = new ClientSessionController({
+      roomCodeOrUrl: info.joinUrl,
+      signalingUrl: 'https://signaling.delve.app/',
+      storage: clientStorage,
+      pingIntervalMs: 0,
+      webrtcTimeoutMs: 2_000,
+      webSocketFactory: wsFactory,
+      rtcFactory: rtc.clientFactory,
+      onPhase: (p) => phases.push(p),
+      auth: { displayName: 'Мира', authMethod: 'guest' },
+    });
+    await client.connect();
+    expect(phases).toEqual(['signaling', 'room', 'webrtc', 'connected']);
+    expect(client.getStatus().transportKind).toBe('webrtc-turn');
+
+    // Host pings: the player's bars are measured and reach the roster.
+    await new Promise((r) => setTimeout(r, 120));
+    const seen = host.getPlayers().find((p) => p.name === 'Мира');
+    expect(seen?.quality).toBe('good');
+    expect(seen?.transportKind).toBe('webrtc-turn');
+    expect(client.state.getLobbyPlayers().find((p) => p.name === 'Мира')?.quality).toBe('good');
+
+    // The phone switches networks: the WebRTC connection dies.
+    const before = rtc.peerConnectionsCreated();
+    rtc.breakClient();
+    expect(client.getStatus().connectionState).toBe('reconnecting');
+    // Meanwhile the GM moves the token.
+    const hostScene = host.state.getDocument('Scene', scene.id)!;
+    host.state.upsertDocument('Scene', {
+      ...hostScene,
+      tokens: hostScene.tokens.map((t) => ({ ...t, x: 640 })),
+    });
+
+    for (let i = 0; i < 60 && client.getStatus().connectionState !== 'connected'; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    await new Promise((r) => setTimeout(r, 30));
+    expect(client.getStatus().connectionState).toBe('connected');
+    expect(rtc.peerConnectionsCreated()).toBe(before + 2); // one new pc on each side
+    expect(client.state.didResumeLastReconnect()).toBe(true);
+    expect(client.state.getDocument('Scene', scene.id)!.tokens[0]?.x).toBe(640);
+    expect(client.state.getLastSeq()).toBe(host.state.getSeq());
+    expect(host.getPlayers().filter((p) => p.name === 'Мира')).toHaveLength(1);
+
+    client.disconnect();
+    host.close();
+  });
+
+  for (const route of ['relay', 'direct'] as const) {
+    it(`keeps the player's seat when only their signaling socket drops (${route})`, async () => {
+      const hostStorage = new MemoryStorageAdapter();
+      const clientStorage = new MemoryStorageAdapter();
+      await hostStorage.open();
+      await clientStorage.open();
+      const directory = createRoomDirectory();
+      const wsFactory = createRoomWsFactory(directory.get);
+      const clientSockets: WebSocketLike[] = [];
+      const clientWs: WebSocketFactory = (url) => {
+        const ws = wsFactory(url);
+        clientSockets.push(ws);
+        return ws;
+      };
+      const rtc = createCrossNatRtcPair(2);
+      const blocked: RtcPeerConnectionFactory = () => {
+        throw new Error('WebRTC blocked by the network');
+      };
+
+      const token = createDocument('Token', { name: 'Мира', x: 100, y: 100 });
+      const scene = createDocument('Scene', { name: 'Мост', active: true, tokens: [token] });
+      const world = createDocument('World', { title: 'Мост', activeSceneId: scene.id });
+      const gmUser = createDocument('User', { name: 'Мастер', role: USER_ROLES.GM });
+      const host = new HostSessionController({
+        world,
+        gmUser,
+        storage: hostStorage,
+        signalingUrl: 'signaling.delve.app',
+        defaultSignalingUrl: 'signaling.delve.app',
+        batchWindowMs: 0,
+        peerPingIntervalMs: 0,
+        webSocketFactory: wsFactory,
+        rtcFactory: rtc.hostFactory,
+        publicBaseUrl: 'https://solarvonbro.github.io/delve-tabletop-hub/',
+      });
+      host.state.upsertDocument('Scene', scene, { broadcast: false });
+      const info = await host.open();
+
+      const client = new ClientSessionController({
+        roomCodeOrUrl: info.joinUrl,
+        signalingUrl: 'signaling.delve.app',
+        storage: clientStorage,
+        pingIntervalMs: 0,
+        webrtcTimeoutMs: 2_000,
+        webSocketFactory: clientWs,
+        rtcFactory: route === 'relay' ? blocked : rtc.clientFactory,
+        auth: { displayName: 'Мира', authMethod: 'guest' },
+      });
+      await client.connect();
+      expect(client.getStatus().transportKind).toBe(route === 'relay' ? 'relay' : 'webrtc-turn');
+      const pcsBefore = rtc.peerConnectionsCreated();
+
+      // The player's socket to the signaling server dies (Wi-Fi hiccup, server redeploy).
+      clientSockets.at(-1)!.close(1006, 'network');
+      const hostScene = host.state.getDocument('Scene', scene.id)!;
+      host.state.upsertDocument('Scene', {
+        ...hostScene,
+        tokens: hostScene.tokens.map((t) => ({ ...t, x: 512 })),
+      });
+
+      for (let i = 0; i < 80; i++) {
+        const x = client.state.getDocument('Scene', scene.id)?.tokens[0]?.x;
+        if (x === 512 && client.getStatus().connectionState === 'connected') break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(client.getStatus().connectionState).toBe('connected');
+      expect(client.state.getDocument('Scene', scene.id)!.tokens[0]?.x).toBe(512);
+      expect(client.state.getLastSeq()).toBe(host.state.getSeq());
+      // Same seat: one roster row, online; a direct link was never torn down.
+      const rows = host.getPlayers().filter((p) => p.name === 'Мира');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.online).toBe(true);
+      if (route === 'direct') expect(rtc.peerConnectionsCreated()).toBe(pcsBefore);
+
+      client.disconnect();
+      host.close();
+    });
+  }
+
+  it("catches a relayed player up after the GM's own signaling socket blinks", async () => {
+    const hostStorage = new MemoryStorageAdapter();
+    const clientStorage = new MemoryStorageAdapter();
+    await hostStorage.open();
+    await clientStorage.open();
+    const directory = createRoomDirectory();
+    const wsFactory = createRoomWsFactory(directory.get);
+    const hostSockets: WebSocketLike[] = [];
+    const hostWs: WebSocketFactory = (url) => {
+      const ws = wsFactory(url);
+      hostSockets.push(ws);
+      return ws;
+    };
+    const rtc = createCrossNatRtcPair(2);
+
+    const token = createDocument('Token', { name: 'Мира', x: 100, y: 100 });
+    const scene = createDocument('Scene', { name: 'Мост', active: true, tokens: [token] });
+    const world = createDocument('World', { title: 'Мост', activeSceneId: scene.id });
+    const gmUser = createDocument('User', { name: 'Мастер', role: USER_ROLES.GM });
+    const host = new HostSessionController({
+      world,
+      gmUser,
+      storage: hostStorage,
+      signalingUrl: 'signaling.delve.app',
+      defaultSignalingUrl: 'signaling.delve.app',
+      batchWindowMs: 0,
+      peerPingIntervalMs: 0,
+      webSocketFactory: hostWs,
+      rtcFactory: rtc.hostFactory,
+      publicBaseUrl: 'https://solarvonbro.github.io/delve-tabletop-hub/',
+    });
+    host.state.upsertDocument('Scene', scene, { broadcast: false });
+    const info = await host.open();
+    const client = new ClientSessionController({
+      roomCodeOrUrl: info.joinUrl,
+      signalingUrl: 'signaling.delve.app',
+      storage: clientStorage,
+      pingIntervalMs: 0,
+      webSocketFactory: wsFactory,
+      rtcFactory: () => {
+        throw new Error('WebRTC blocked by the network');
+      },
+      auth: { displayName: 'Мира', authMethod: 'guest' },
+    });
+    await client.connect();
+    expect(client.getStatus().transportKind).toBe('relay');
+
+    // The GM's socket drops; the GM keeps playing. The player's own link never notices.
+    hostSockets.at(-1)!.close(1006, 'network');
+    const hostScene = host.state.getDocument('Scene', scene.id)!;
+    host.state.upsertDocument('Scene', {
+      ...hostScene,
+      tokens: hostScene.tokens.map((t) => ({ ...t, x: 777 })),
+    });
+    expect(client.state.getDocument('Scene', scene.id)!.tokens[0]?.x).toBe(100);
+
+    for (let i = 0; i < 80; i++) {
+      if (client.state.getDocument('Scene', scene.id)?.tokens[0]?.x === 777) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(hostSockets.length).toBe(2);
+    expect(client.state.getDocument('Scene', scene.id)!.tokens[0]?.x).toBe(777);
+    expect(client.state.getLastSeq()).toBe(host.state.getSeq());
+
+    client.disconnect();
+    host.close();
   });
 });

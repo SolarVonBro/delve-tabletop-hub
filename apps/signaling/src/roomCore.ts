@@ -9,6 +9,7 @@ import {
   type IceConfigBundle,
   type TurnBrokerConfig,
 } from './turnCredentials.js';
+import { HEARTBEAT_PING, HEARTBEAT_PONG } from './constants.js';
 
 /**
  * Signaling wire messages exchanged strictly for WebRTC handshake, ICE/TURN config,
@@ -30,6 +31,11 @@ export type SignalingClientMessage =
       roomCode: string;
       peerId?: string;
       displayName?: string;
+      /**
+       * The peer lost its direct link and wants a fresh one: the host drops the old
+       * WebRTC link for this peer even if it still looks connected on its side.
+       */
+      renegotiate?: boolean;
     }
   | {
       type: 'signal.offer';
@@ -83,6 +89,7 @@ export type SignalingServerMessage =
       type: 'room.peerJoined';
       peerId: string;
       displayName: string;
+      renegotiate?: true;
     }
   | {
       type: 'room.peerLeft';
@@ -141,6 +148,9 @@ export type SignalingServerMessage =
 export interface SignalingSocketSink {
   send(data: string): void;
   close?(code?: number, reason?: string): void;
+  /** Cloudflare hibernatable WebSocket attachment (survives the Durable Object being evicted). */
+  serializeAttachment?(value: unknown): void;
+  deserializeAttachment?(): unknown;
 }
 
 export interface SignalingRoomOptions {
@@ -149,6 +159,40 @@ export interface SignalingRoomOptions {
   defaultMaxPeers?: number;
   maxRelayFrameBytes?: number;
   nowMs?: () => number;
+  /** Room code this instance serves (the Durable Object is addressed by it). */
+  boundRoomCode?: string | null;
+}
+
+/** Room facts every registered socket carries, so a woken-up room can rebuild itself. */
+interface PersistedRoomMeta {
+  roomCode: string;
+  hostToken: string | null;
+  worldTitle: string;
+  hasPassword: boolean;
+  lanUrl: string | null;
+  maxPeers: number;
+}
+
+interface PersistedSocketMeta {
+  v: 1;
+  id: string;
+  role: 'host' | 'peer';
+  displayName: string;
+  joinedAt: number;
+  room: PersistedRoomMeta;
+}
+
+function isPersistedSocketMeta(value: unknown): value is PersistedSocketMeta {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Partial<PersistedSocketMeta>;
+  return (
+    v.v === 1 &&
+    typeof v.id === 'string' &&
+    (v.role === 'host' || v.role === 'peer') &&
+    typeof v.displayName === 'string' &&
+    !!v.room &&
+    typeof v.room.roomCode === 'string'
+  );
 }
 
 interface ConnectedSocketMeta {
@@ -180,6 +224,7 @@ export class SignalingRoomCore {
   private readonly maxRelayFrameBytes: number;
   private readonly nowMs: () => number;
 
+  private boundRoomCode: string | null = null;
   private roomCode: string | null = null;
   private hostToken: string | null = null;
   private worldTitle = '';
@@ -198,6 +243,95 @@ export class SignalingRoomCore {
     this.maxPeers = this.defaultMaxPeers;
     this.maxRelayFrameBytes = options.maxRelayFrameBytes ?? DEFAULT_MAX_RELAY_BYTES;
     this.nowMs = options.nowMs ?? (() => Date.now());
+    if (options.boundRoomCode) this.bindRoomCode(options.boundRoomCode);
+  }
+
+  /**
+   * Fixes the code this room answers to (taken from the connection URL). A host may not
+   * register a different code here, so two rooms can never share one Durable Object.
+   */
+  bindRoomCode(code: string | null | undefined): void {
+    if (this.boundRoomCode || !code) return;
+    const normalized = normalizeRoomCode(code);
+    if (normalized) this.boundRoomCode = normalized;
+  }
+
+  /**
+   * Rebuilds the room from the attachments of sockets that are still open after the
+   * Durable Object was evicted (WebSocket Hibernation keeps sockets, not memory).
+   */
+  rehydrate(sockets: Iterable<SignalingSocketSink>): void {
+    let room: PersistedRoomMeta | null = null;
+    let fromHost = false;
+    for (const sink of sockets) {
+      let raw: unknown;
+      try {
+        raw = sink.deserializeAttachment?.();
+      } catch {
+        raw = null;
+      }
+      if (!isPersistedSocketMeta(raw)) continue;
+      const meta: ConnectedSocketMeta = {
+        id: raw.id,
+        role: raw.role,
+        displayName: raw.displayName,
+        sink,
+        joinedAt: raw.joinedAt,
+      };
+      this.socketIndex.set(sink, meta);
+      if (raw.role === 'host') {
+        this.hostSocket = meta;
+        room = raw.room;
+        fromHost = true;
+      } else {
+        this.peers.set(raw.id, meta);
+        if (!fromHost) room = raw.room;
+      }
+    }
+    if (room) {
+      this.boundRoomCode ??= room.roomCode;
+      this.roomCode = room.roomCode;
+      this.hostToken = room.hostToken;
+      this.worldTitle = room.worldTitle;
+      this.hasPassword = room.hasPassword;
+      this.lanUrl = room.lanUrl;
+      this.maxPeers = room.maxPeers;
+    }
+  }
+
+  private roomMeta(): PersistedRoomMeta | null {
+    if (!this.roomCode) return null;
+    return {
+      roomCode: this.roomCode,
+      hostToken: this.hostToken,
+      worldTitle: this.worldTitle,
+      hasPassword: this.hasPassword,
+      lanUrl: this.lanUrl,
+      maxPeers: this.maxPeers,
+    };
+  }
+
+  private persist(meta: ConnectedSocketMeta): void {
+    const room = this.roomMeta();
+    if (!room || !meta.sink.serializeAttachment) return;
+    const value: PersistedSocketMeta = {
+      v: 1,
+      id: meta.id,
+      role: meta.role,
+      displayName: meta.displayName,
+      joinedAt: meta.joinedAt,
+      room,
+    };
+    try {
+      meta.sink.serializeAttachment(value);
+    } catch {
+      // Attachment too large or socket closing: the room still works until eviction.
+    }
+  }
+
+  private persistAll(): void {
+    if (this.hostSocket) this.persist(this.hostSocket);
+    for (const peer of this.peers.values()) this.persist(peer);
   }
 
   getStats(): SignalingRoomStats {
@@ -218,6 +352,11 @@ export class SignalingRoomCore {
   }
 
   async handleRawMessage(sink: SignalingSocketSink, raw: string): Promise<void> {
+    if (raw === HEARTBEAT_PING) {
+      // Cloudflare answers this itself (auto-response); this covers local runs and tests.
+      sink.send(HEARTBEAT_PONG);
+      return;
+    }
     let parsed: SignalingClientMessage;
     try {
       parsed = JSON.parse(raw) as SignalingClientMessage;
@@ -319,6 +458,14 @@ export class SignalingRoomCore {
       });
       return;
     }
+    if (this.boundRoomCode && requestedCode && requestedCode !== this.boundRoomCode) {
+      this.sendMsg(sink, {
+        type: 'error',
+        code: 'INVALID_ROOM_CODE',
+        message: `This connection serves room ${this.boundRoomCode}; connect to /ws/${requestedCode} instead.`,
+      });
+      return;
+    }
 
     const isResume =
       this.roomCode !== null &&
@@ -341,7 +488,7 @@ export class SignalingRoomCore {
     }
 
     if (!isResume) {
-      this.roomCode = requestedCode ?? this.roomCode ?? generateRoomCode();
+      this.roomCode = this.boundRoomCode ?? requestedCode ?? this.roomCode ?? generateRoomCode();
       this.hostToken = generateOpaqueToken(16);
     }
 
@@ -359,6 +506,7 @@ export class SignalingRoomCore {
     };
     this.hostSocket = meta;
     this.socketIndex.set(sink, meta);
+    this.persistAll();
 
     const ice = await resolveIceConfig(this.turnConfig, `host-${this.roomCode}`);
     this.sendMsg(sink, {
@@ -434,6 +582,7 @@ export class SignalingRoomCore {
     };
     this.peers.set(peerId, meta);
     this.socketIndex.set(sink, meta);
+    this.persist(meta);
 
     const ice = await resolveIceConfig(this.turnConfig, peerId);
     this.sendMsg(sink, {
@@ -452,6 +601,7 @@ export class SignalingRoomCore {
         type: 'room.peerJoined',
         peerId,
         displayName,
+        ...(msg.renegotiate ? { renegotiate: true as const } : {}),
       });
     }
   }

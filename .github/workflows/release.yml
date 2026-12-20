@@ -90,6 +90,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           VITE_DELVE_FIREBASE_API_KEY: ${{ secrets.VITE_DELVE_FIREBASE_API_KEY }}
+          VITE_DELVE_SIGNALING_URL: ${{ vars.DELVE_SIGNALING_URL }}
         with:
           projectPath: apps/desktop
           tauriScript: node scripts/tauri.mjs

@@ -1,6 +1,6 @@
 {
   "name": "@delve/signaling",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "private": true,
   "type": "module",
   "description": "Zero-storage Cloudflare Worker + Durable Objects WebRTC signaling and ephemeral TURN credential broker for Delve Tabletop Hub.",
@@ -14,6 +14,9 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "dev": "npx --yes wrangler@4 dev --port 8787",
+    "deploy": "npx --yes wrangler@4 deploy",
+    "tail": "npx --yes wrangler@4 tail"
   }
 }

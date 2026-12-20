@@ -13,6 +13,7 @@ export default tseslint.config(
       'apps/desktop/src-tauri/**',
       'apps/client/public/systems/**',
       '.cache/**',
+      '**/.wrangler/**',
     ],
   },
   js.configs.recommended,

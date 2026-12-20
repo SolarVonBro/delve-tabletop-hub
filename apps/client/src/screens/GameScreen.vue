@@ -7,6 +7,7 @@ import type { AppPreferencesController } from '../state/appPreferences';
 import type { ActivePlayerSession } from '../state/appRouter';
 import type { DelveAccountService } from '../state/delveAccount';
 import type { PackageHub } from '../state/packageHub';
+import { effectiveSignalingUrl } from '../state/networkConfig';
 import { WorldRepository } from '../state/worldRepository';
 import GameMenuDialog from '../components/game/GameMenuDialog.vue';
 import InvitePlayersDialog from '../components/game/InvitePlayersDialog.vue';
@@ -144,6 +145,11 @@ onUnmounted(() => {
   if (tourTimer) clearTimeout(tourTimer);
 });
 
+/** Signaling server this device uses for internet games ('' = LAN only). */
+const defaultSignalingUrl = computed(() =>
+  effectiveSignalingUrl(props.appPrefs.state.signalingServer),
+);
+
 async function handleStartSession(payload: {
   password: string;
   signalingUrl: string;
@@ -244,6 +250,7 @@ function handleLaunchDemo(kind: 'tavern' | 'citadel8k'): void {
       :players="workspaceRef?.lobbyPlayers ?? []"
       :busy="workspaceRef?.lobbyBusy ?? false"
       :error="workspaceRef?.lobbyError ?? ''"
+      :default-signaling-url="defaultSignalingUrl"
       @start-session="handleStartSession"
       @stop-session="handleStopSession"
     />

@@ -33,6 +33,7 @@ import { STARTER_MAP_HEIGHT, STARTER_MAP_WIDTH, createWayhouseMapPlan } from './
 import { GAME_TOUR_STEPS, MENU_TOUR_STEPS, tourStepsFor } from './tourSteps';
 import { WorldRepository } from './worldRepository';
 import { phase21MessagesEn, phase21MessagesRu } from '../i18n/phase21Messages';
+import { phase22MessagesRu } from '../i18n/phase22Messages';
 import { appMessagesRu } from '../i18n/appMessages';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
@@ -308,7 +309,10 @@ describe('starter world', () => {
 
 describe('help and tours', () => {
   const ru = (key: string) => {
-    const v = lookup(phase21MessagesRu, key) ?? lookup(appMessagesRu, key);
+    const v =
+      lookup(phase22MessagesRu, key) ??
+      lookup(phase21MessagesRu, key) ??
+      lookup(appMessagesRu, key);
     return typeof v === 'string' ? v : key;
   };
 

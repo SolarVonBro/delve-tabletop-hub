@@ -13,6 +13,7 @@ import { detectLanHost } from './desktop/lanJoin';
 import { watchOpenedFiles } from './desktop/openFiles';
 import { desktopRuntime } from './desktop/runtime';
 import { createAppPreferences } from './state/appPreferences';
+import { effectiveSignalingUrl } from './state/networkConfig';
 import type { ActivePlayerSession, AppScreen, MenuSectionId } from './state/appRouter';
 import { DelveAccountService } from './state/delveAccount';
 import { PackageHub } from './state/packageHub';
@@ -210,6 +211,7 @@ onUnmounted(() => {
     v-else-if="screen.kind === 'join'"
     :initial-room-code="screen.roomCode"
     :initial-signaling-url="screen.signalingUrl"
+    :default-signaling-url="effectiveSignalingUrl(appPrefs.state.signalingServer)"
     :lan-host="screen.lanHost"
     :delve="delveAccount"
     :packages="packageHub"

@@ -24,6 +24,12 @@ import type { DesktopLanAdapter } from '../../desktop/lanServer';
 import type { DesktopRuntime } from '../../desktop/runtime';
 import { checkDesktopUpdate, type DesktopUpdate } from '../../desktop/updater';
 import type { AppPreferencesController } from '../../state/appPreferences';
+import {
+  BUILT_IN_SIGNALING_URL,
+  checkSignalingServer,
+  effectiveSignalingUrl,
+  type SignalingHealth,
+} from '../../state/networkConfig';
 
 const props = withDefaults(
   defineProps<{
@@ -108,6 +114,36 @@ const lanAdapter = computed<string>({
   get: () => props.appPrefs.state.lanAdapter,
   set: (v) => props.appPrefs.patch({ lanAdapter: v }),
 });
+
+const signalingDraft = ref(props.appPrefs.state.signalingServer);
+const signalingCheck = shallowRef<SignalingHealth | null>(null);
+const signalingChecking = ref(false);
+const builtInHost = BUILT_IN_SIGNALING_URL.replace(/^wss?:\/\//, '');
+
+function saveSignaling(): void {
+  const next = signalingDraft.value.trim();
+  if (next !== props.appPrefs.state.signalingServer) {
+    props.appPrefs.patch({ signalingServer: next });
+    signalingCheck.value = null;
+  }
+}
+
+function resetSignaling(): void {
+  signalingDraft.value = '';
+  saveSignaling();
+}
+
+async function testSignaling(): Promise<void> {
+  saveSignaling();
+  const base = effectiveSignalingUrl(props.appPrefs.state.signalingServer);
+  if (!base) return;
+  signalingChecking.value = true;
+  try {
+    signalingCheck.value = await checkSignalingServer(base);
+  } finally {
+    signalingChecking.value = false;
+  }
+}
 
 const developerMode = computed<boolean>({
   get: () => props.appPrefs.state.developerMode,
@@ -288,6 +324,70 @@ function openGallery(): void {
       <p v-else class="note">{{ t('app.settings.desktopOnlyNote') }}</p>
     </div>
 
+    <!-- Internet play -->
+    <div class="group-card" data-testid="settings-internet">
+      <h2 class="group-title">
+        <DuiIcon name="globe" :size="18" />
+        <span>{{ t('app.settings.internetHeading') }}</span>
+      </h2>
+      <DuiField :label="t('app.settings.signalingLabel')" :hint="t('app.settings.signalingHint')">
+        <div class="dir-row">
+          <DuiTextField
+            v-model="signalingDraft"
+            type="url"
+            :placeholder="builtInHost || t('app.invite.signalingUrlPlaceholder')"
+            data-testid="settings-signaling"
+            @focusout="saveSignaling"
+            @enter="saveSignaling"
+          />
+          <DuiButton
+            variant="secondary"
+            icon="refresh-cw"
+            :loading="signalingChecking"
+            :disabled="!signalingDraft.trim() && !builtInHost"
+            @click="testSignaling"
+          >
+            {{ t('app.settings.signalingCheck') }}
+          </DuiButton>
+        </div>
+        <div class="dir-actions">
+          <span class="note">
+            {{
+              builtInHost
+                ? t('app.settings.signalingBuiltIn', { host: builtInHost })
+                : t('app.settings.signalingNone')
+            }}
+          </span>
+          <DuiButton
+            v-if="appPrefs.state.signalingServer"
+            variant="ghost"
+            size="sm"
+            @click="resetSignaling"
+          >
+            {{ t('app.settings.signalingReset') }}
+          </DuiButton>
+        </div>
+        <p
+          v-if="signalingCheck"
+          class="check-result"
+          :class="{ ok: signalingCheck.ok }"
+          role="status"
+          data-testid="settings-signaling-result"
+        >
+          <DuiIcon :name="signalingCheck.ok ? 'circle-check' : 'circle-alert'" :size="14" />
+          <span>
+            {{
+              signalingCheck.ok
+                ? signalingCheck.turnConfigured
+                  ? t('app.settings.signalingOkTurn', { ms: signalingCheck.latencyMs })
+                  : t('app.settings.signalingOk', { ms: signalingCheck.latencyMs })
+                : t('app.settings.signalingFail', { error: signalingCheck.error ?? '' })
+            }}
+          </span>
+        </p>
+      </DuiField>
+    </div>
+
     <!-- Updates (desktop) -->
     <div v-if="desktop" class="group-card">
       <h2 class="group-title">
@@ -434,6 +534,19 @@ function openGallery(): void {
 
 .port-wrap {
   max-width: 10rem;
+}
+
+.check-result {
+  margin: var(--dui-space-2) 0 0;
+  display: flex;
+  align-items: center;
+  gap: var(--dui-space-1-5);
+  font-size: var(--dui-text-sm);
+  color: var(--dui-danger);
+}
+
+.check-result.ok {
+  color: var(--dui-success);
 }
 
 .note {

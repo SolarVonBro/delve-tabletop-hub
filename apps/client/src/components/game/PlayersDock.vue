@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import type { ConnectionQuality, ConnectionRoute } from '@delve/networking';
 import { DuiAvatar, DuiButton, DuiIcon, DuiProgressBar, useI18n } from '@delve/ui';
+import ConnectionIndicator from './ConnectionIndicator.vue';
 
 export interface DockPlayerItem {
   id: string;
@@ -9,6 +11,9 @@ export interface DockPlayerItem {
   characterName: string | null;
   status: 'connected' | 'reconnecting' | 'offline';
   rttMs: number | null;
+  /** Measured link quality and route (null in offline play). */
+  quality: ConnectionQuality | null;
+  route: ConnectionRoute | null;
   speaking: boolean;
 }
 
@@ -101,7 +106,13 @@ const { t } = useI18n();
             <span v-if="p.characterName" class="player-char">{{ p.characterName }}</span>
           </div>
           <span v-if="p.speaking" class="speaking-tag">{{ t('game.players.speaking') }}</span>
-          <span class="conn-dot" :class="p.status" :title="t(`game.players.${p.status}`)" />
+          <ConnectionIndicator
+            v-if="p.quality && p.route"
+            :quality="p.quality"
+            :route="p.route"
+            :rtt-ms="p.rttMs"
+          />
+          <span v-else class="conn-dot" :class="p.status" :title="t(`game.players.${p.status}`)" />
         </li>
       </ul>
     </div>

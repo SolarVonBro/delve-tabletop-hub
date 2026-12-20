@@ -42,6 +42,7 @@ import {
 import {
   PROTOCOL_VERSION,
   decodeEphemeralMessage,
+  connectionQuality,
   decodeStateMessage,
   encodeEphemeralMessage,
   encodeStateMessage,
@@ -96,6 +97,11 @@ export interface HostStateEngineOptions {
   maxPeers?: number;
   tokenMoveValidator?: TokenMoveValidator;
   diceEngine?: DiceEngine;
+  /**
+   * Ping every player this often to measure round-trip time and connection quality
+   * (0 = off, the default; `HostSessionController` uses 4 s). Changes reach everyone's roster.
+   */
+  peerPingIntervalMs?: number;
 }
 
 interface ConnectedPeerSession {
@@ -120,10 +126,18 @@ interface ConnectedPeerSession {
   };
   rttMs: number;
   lastSeenAt: number;
+  /** When the last answer to a host ping arrived (0 = none yet). */
+  lastPongAt: number;
+  /** When the first unanswered host ping was sent (0 = none outstanding). */
+  pingSentAt: number;
   pendingOps: WireDeltaOp[];
   pendingAckCmdIds: string[];
   pendingFromSeq: number | null;
   pendingToSeq: number;
+  /** The player has every change visible to it up to this host seq. */
+  deliveredSeq: number;
+  /** Changes were dropped while this link was down; catch up when it is back. */
+  missedDeltas: boolean;
   unsubFrame: () => void;
   unsubState: () => void;
 }
@@ -290,6 +304,10 @@ export class HostStateEngine {
   private readonly collections = new Map<CoreDocumentType, Map<string, Record<string, unknown>>>();
   private readonly peers = new Map<string, ConnectedPeerSession>();
   private batchTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly peerPingIntervalMs: number;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  /** Transport + quality of every player at the last roster broadcast. */
+  private lastQualitySignature = '';
   private colorCursor = 0;
   /** Latest version of each changed document, written to storage at most every PERSIST_DELAY_MS. */
   private readonly persistQueue = new Map<string, { collection: CoreDocumentType; doc: unknown }>();
@@ -309,6 +327,10 @@ export class HostStateEngine {
     );
     this.batchWindowMs = options.batchWindowMs ?? 16;
     this.maxPeers = options.maxPeers ?? 24;
+    this.peerPingIntervalMs = Math.max(0, options.peerPingIntervalMs ?? 0);
+    if (this.peerPingIntervalMs > 0) {
+      this.pingTimer = setInterval(() => void this.pingPeers(), this.peerPingIntervalMs);
+    }
     this.tokenMoveValidator = options.tokenMoveValidator;
     this.delveIdentity = options.delveIdentity ?? null;
     this.diceEngine = options.diceEngine ?? new DiceEngine();
@@ -544,10 +566,14 @@ export class HostStateEngine {
       authMethod: existing?.authMethod ?? 'guest',
       rttMs: link.getMetrics().rttMs,
       lastSeenAt: Date.now(),
+      lastPongAt: 0,
+      pingSentAt: 0,
       pendingOps: [],
       pendingAckCmdIds: [],
       pendingFromSeq: null,
       pendingToSeq: this.deltaLog.getSeq(),
+      deliveredSeq: this.deltaLog.getSeq(),
+      missedDeltas: false,
       unsubFrame: () => {},
       unsubState: () => {},
     };
@@ -574,6 +600,12 @@ export class HostStateEngine {
     session.unsubState = link.onStateChange((state) => {
       if (state === 'disconnected' || state === 'failed') {
         this.markPeerOffline(session);
+      } else if (state === 'connected' && session.missedDeltas && session.authenticated) {
+        // The same link came back (e.g. the host's own socket to the relay blinked) while the
+        // player's side never noticed: send what it missed. Ops are idempotent puts/patches,
+        // so a resume the player asks for itself on top of this does no harm.
+        session.missedDeltas = false;
+        this.handleSyncResume(session, session.deliveredSeq);
       }
     });
 
@@ -623,11 +655,16 @@ export class HostStateEngine {
         transportKind: 'memory',
         rttMs: 0,
         lastSeenAt: Date.now(),
+        quality: 'good',
       },
     ];
 
     for (const session of this.peers.values()) {
       if (!session.user) continue;
+      const linkState = session.link.getState();
+      const online =
+        session.authenticated && (linkState === 'connected' || linkState === 'reconnecting');
+      const rttMs = session.rttMs || session.link.getMetrics().rttMs;
       players.push({
         peerId: session.peerId,
         userId: session.user.id,
@@ -636,10 +673,17 @@ export class HostStateEngine {
         color: session.user.color,
         authMethod: session.authMethod,
         characterId: session.user.characterId,
-        online: session.authenticated && session.link.getState() === 'connected',
+        online: session.authenticated && linkState === 'connected',
         transportKind: session.link.transportKind,
-        rttMs: session.rttMs || session.link.getMetrics().rttMs,
+        rttMs,
         lastSeenAt: session.lastSeenAt,
+        quality: connectionQuality({
+          online,
+          rttMs,
+          reconnecting: linkState === 'reconnecting',
+          stale: this.isPingStale(session),
+          transportKind: session.link.transportKind,
+        }),
       });
     }
     return players;
@@ -679,14 +723,17 @@ export class HostStateEngine {
     }
 
     const now = Date.now();
+    const seqNow = this.deltaLog.getSeq();
     for (const session of this.peers.values()) {
       if (!session.authenticated || session.link.getState() !== 'connected') {
+        if (session.authenticated && session.pendingOps.length > 0) session.missedDeltas = true;
         session.pendingOps.length = 0;
         session.pendingAckCmdIds.length = 0;
         session.pendingFromSeq = null;
         continue;
       }
       if (session.pendingOps.length === 0 && session.pendingAckCmdIds.length === 0) {
+        if (!session.missedDeltas) session.deliveredSeq = seqNow;
         continue;
       }
 
@@ -702,7 +749,11 @@ export class HostStateEngine {
             : undefined,
       };
       session.pendingFromSeq = null;
-      session.link.send('state', encodeStateMessage(batch));
+      if (!session.link.send('state', encodeStateMessage(batch))) {
+        session.missedDeltas = true;
+      } else if (!session.missedDeltas) {
+        session.deliveredSeq = seqNow;
+      }
     }
   }
 
@@ -730,6 +781,10 @@ export class HostStateEngine {
     if (this.batchTimer) {
       clearTimeout(this.batchTimer);
       this.batchTimer = null;
+    }
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
     }
     this.flushPersist();
     for (const session of this.peers.values()) {
@@ -867,8 +922,51 @@ export class HostStateEngine {
     this.broadcastRoster();
   }
 
+  /** A ping has gone unanswered for three intervals although the link says connected. */
+  private isPingStale(session: ConnectedPeerSession): boolean {
+    if (this.peerPingIntervalMs <= 0 || session.pingSentAt === 0) return false;
+    return Date.now() - session.pingSentAt > this.peerPingIntervalMs * 3;
+  }
+
+  private qualitySignature(players: LobbyPlayerInfo[]): string {
+    return players
+      .map((p) => `${p.peerId}:${p.online ? 1 : 0}:${p.transportKind}:${p.quality ?? ''}`)
+      .join('|');
+  }
+
+  /**
+   * One quality round: ping every authenticated player (they echo the host clock back), refresh
+   * the WebRTC selected pair (direct vs TURN) and tell everyone when someone's bars changed.
+   */
+  private async pingPeers(): Promise<void> {
+    const now = Date.now();
+    const frame = encodeStateMessage({ type: 'ping', t: now });
+    for (const session of this.peers.values()) {
+      if (!session.authenticated) continue;
+      if (session.pingSentAt === 0) session.pingSentAt = now;
+      session.link.send('state', frame);
+      const refresh = (session.link as { refreshStats?: () => Promise<unknown> }).refreshStats;
+      if (typeof refresh === 'function') {
+        try {
+          await refresh.call(session.link);
+        } catch {
+          // Stats are best-effort
+        }
+      }
+    }
+    const signature = this.qualitySignature(this.getLobbyPlayers());
+    if (signature !== this.lastQualitySignature) {
+      this.broadcastRoster();
+    } else {
+      // RTT numbers still move: refresh the host's own roster view without network traffic.
+      const players = this.getLobbyPlayers();
+      for (const cb of this.rosterHooks) cb(players);
+    }
+  }
+
   private broadcastRoster(): void {
     const players = this.getLobbyPlayers();
+    this.lastQualitySignature = this.qualitySignature(players);
     for (const cb of this.rosterHooks) cb(players);
     for (const session of this.peers.values()) {
       if (!session.authenticated || !session.user) continue;
@@ -897,7 +995,10 @@ export class HostStateEngine {
     }
 
     if (msg.type === 'pong') {
-      session.rttMs = Math.max(0, Math.round(Date.now() - msg.t));
+      const now = Date.now();
+      session.rttMs = Math.max(0, Math.round(now - msg.t));
+      session.lastPongAt = now;
+      session.pingSentAt = 0;
       return;
     }
 
@@ -1298,6 +1399,8 @@ export class HostStateEngine {
     } else {
       session.link.send('state', encodeStateMessage(this.buildFilteredSnapshot(aclUser)));
     }
+    session.deliveredSeq = this.deltaLog.getSeq();
+    session.missedDeltas = false;
 
     this.broadcastRoster();
   }
@@ -1317,6 +1420,7 @@ export class HostStateEngine {
         }),
       );
       session.link.send('state', encodeStateMessage(this.buildFilteredSnapshot(aclUser)));
+      session.deliveredSeq = this.deltaLog.getSeq();
       return;
     }
 
@@ -1348,6 +1452,7 @@ export class HostStateEngine {
         ops,
       }),
     );
+    session.deliveredSeq = this.deltaLog.getSeq();
   }
 
   private rejectCmd(

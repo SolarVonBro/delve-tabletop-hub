@@ -3,11 +3,13 @@ import { computed, markRaw, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import {
   ClientSessionController,
   LanWebSocketPeerLink,
-  SignalingClient,
-  connectHybridClientTransport,
+  normalizeSignalingBase,
+  openInternetJoin,
   parseJoinCode,
   probeHostWorldInfo,
   type AuthMethod,
+  type InternetJoin,
+  type InternetJoinPhase,
   type JoinUserOption,
   type LobbyCharacterChoice,
   type PeerLink,
@@ -35,6 +37,8 @@ import { COVER_PRESETS } from '../state/worldRepository';
 const props = defineProps<{
   initialRoomCode: string;
   initialSignalingUrl: string;
+  /** Signaling server this device uses ('' = none configured). */
+  defaultSignalingUrl?: string;
   lanHost: LanHostInfo | null;
   delve: DelveAccountService;
   packages: PackageHub;
@@ -50,7 +54,13 @@ const emit = defineEmits<{
 const { t, locale } = useI18n();
 
 const roomInput = ref(props.initialRoomCode || props.lanHost?.roomCode || '');
-const signalingInput = ref(props.initialSignalingUrl || '');
+const signalingInput = ref(props.initialSignalingUrl || props.defaultSignalingUrl || '');
+/** The server field stays folded while a server is known: invite links need no settings. */
+const showServerField = ref(!signalingInput.value);
+const joinPhase = ref<InternetJoinPhase | null>(null);
+const serverHost = computed(() =>
+  (normalizeSignalingBase(signalingInput.value) ?? '').replace(/^wss?:\/\//, ''),
+);
 
 const probeState = ref<'idle' | 'checking' | 'online' | 'offline'>('idle');
 const probeError = ref('');
@@ -74,14 +84,14 @@ const selectedCharacterId = ref<string | null>(null);
 const handedOff = ref(false);
 
 let openLink: PeerLink | null = null;
-let openSignaling: SignalingClient | null = null;
+let openInternet: InternetJoin | null = null;
 
 function closePendingLink(): void {
   if (handedOff.value) return;
   openLink?.close('Join screen closed');
   openLink = null;
-  openSignaling?.close();
-  openSignaling = null;
+  openInternet?.close('Join screen closed');
+  openInternet = null;
 }
 
 onUnmounted(() => {
@@ -158,6 +168,12 @@ function mapJoinError(err: unknown): string {
     'INVALID_NAME',
     'HOST_OFFLINE',
     'NO_TRANSPORT',
+    'ROOM_NOT_FOUND',
+    'ROOM_FULL',
+    'INVALID_ROOM_CODE',
+    'SIGNALING_UNREACHABLE',
+    'SIGNALING_TIMEOUT',
+    'NO_SIGNALING',
   ];
   if (known.includes(code)) {
     return t(`app.join.errors.${code}`);
@@ -196,25 +212,19 @@ async function openTransportLink(): Promise<PeerLink> {
     await lanLink.connect();
     return lanLink;
   }
-  if (signalingInput.value.trim() && code) {
-    const sig = new SignalingClient({ url: signalingInput.value.trim() });
-    await sig.connect();
-    openSignaling = sig;
-    const joined = await sig.joinRoom({
-      roomCode: code,
-      displayName: guestName.value.trim() || 'Player',
-    });
-    const negotiated = await connectHybridClientTransport({
-      targetPeerId: 'host',
-      signaling: sig,
-      iceServers: joined.ice.iceServers,
-      lanUrl: joined.lanUrl,
-      preferLan: true,
-      allowRelayFallback: true,
-    });
-    return negotiated.link;
-  }
-  throw new Error('NO_TRANSPORT');
+  if (!code) throw new Error('INVALID_ROOM_CODE');
+  const base = normalizeSignalingBase(signalingInput.value);
+  if (!base) throw new Error('NO_SIGNALING');
+  openInternet?.close('Retrying');
+  openInternet = await openInternetJoin({
+    signalingBase: base,
+    roomCode: code,
+    displayName: guestName.value.trim() || 'Player',
+    onPhase: (phase) => {
+      joinPhase.value = phase;
+    },
+  });
+  return openInternet.link;
 }
 
 async function probeHost(): Promise<void> {
@@ -222,6 +232,7 @@ async function probeHost(): Promise<void> {
   probeState.value = 'checking';
   probeError.value = '';
   joinError.value = '';
+  joinPhase.value = null;
   try {
     const link = await openTransportLink();
     openLink = link;
@@ -233,6 +244,9 @@ async function probeHost(): Promise<void> {
     closePendingLink();
     probeState.value = 'offline';
     probeError.value = mapJoinError(err);
+    // A wrong or missing server is the likely cause: show the field.
+    const code = (err instanceof Error ? err.message : '').split(':')[0];
+    if (code === 'SIGNALING_UNREACHABLE' || code === 'NO_SIGNALING') showServerField.value = true;
   }
 }
 
@@ -293,11 +307,14 @@ async function submitJoin(): Promise<void> {
           ? props.delve.state.user?.displayName || props.delve.state.user?.email || 'Delve'
           : guestName.value.trim();
 
+    const internet = openInternet;
     const controller = markRaw(
       new ClientSessionController({
         roomCodeOrUrl: roomCode,
         storage,
         directLink: openLink,
+        // The signaling client stays alive with the session: it heals dropped links.
+        onDisconnect: internet ? () => internet.close('Left session') : undefined,
         auth: {
           displayName,
           authMethod: authMethod.value,
@@ -472,7 +489,9 @@ function finishEnter(
           <!-- Probing host -->
           <div v-else-if="probeState === 'checking'" class="center-state">
             <DuiSpinner :size="28" />
-            <p class="sub">{{ t('app.join.connecting') }}</p>
+            <p class="sub" data-testid="join-phase">
+              {{ joinPhase ? t(`net.phase.${joinPhase}`) : t('app.join.connecting') }}
+            </p>
           </div>
 
           <!-- Not connected yet or host offline -->
@@ -496,14 +515,24 @@ function finishEnter(
               :placeholder="t('app.join.roomPlaceholder')"
             />
 
-            <DuiTextField
-              v-if="!lanHost"
-              v-model="signalingInput"
-              type="url"
-              icon="globe"
-              :label="t('app.join.signalingLabel')"
-              :placeholder="t('app.join.signalingPlaceholder')"
-            />
+            <template v-if="!lanHost">
+              <div v-if="!showServerField" class="server-row" data-testid="join-server">
+                <DuiIcon name="globe" :size="14" />
+                <span>{{ t('net.invite.viaServer', { host: serverHost }) }}</span>
+                <button type="button" class="link-btn" @click="showServerField = true">
+                  {{ t('net.invite.otherServer') }}
+                </button>
+              </div>
+              <DuiTextField
+                v-else
+                v-model="signalingInput"
+                type="url"
+                icon="server"
+                :label="t('app.join.signalingLabel')"
+                :placeholder="t('app.join.signalingPlaceholder')"
+                :hint="t('net.invite.serverHint')"
+              />
+            </template>
 
             <DuiButton type="submit" variant="primary" icon="wifi" block>
               {{ probeState === 'offline' ? t('app.common.retry') : t('app.join.connectHost') }}
@@ -786,6 +815,25 @@ function finishEnter(
   margin: 0;
   font-size: var(--dui-text-sm);
   color: var(--dui-text-secondary);
+}
+
+.server-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--dui-text-xs);
+  color: var(--dui-text-muted);
+}
+
+.link-btn {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--dui-accent);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .center-state {

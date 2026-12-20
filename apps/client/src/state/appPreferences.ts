@@ -9,6 +9,8 @@ export interface AppPreferences {
   lanAdapter: string;
   developerMode: boolean;
   catalogUrl: string;
+  /** Own signaling server for internet games; '' = the one the build ships with. */
+  signalingServer: string;
   tourSeenMenu: boolean;
   tourSeenGame: boolean;
   /** Rebound keys that differ from the defaults (`actionId` -> combo, `''` = unbound). */
@@ -27,6 +29,7 @@ export const DEFAULT_APP_PREFERENCES: Readonly<AppPreferences> = {
   lanAdapter: '',
   developerMode: false,
   catalogUrl: DEFAULT_CATALOG_URL,
+  signalingServer: '',
   tourSeenMenu: false,
   tourSeenGame: false,
   hotkeyOverrides: {},
@@ -57,6 +60,9 @@ export function parseAppPreferences(raw: string | null): AppPreferences {
     if (typeof data.developerMode === 'boolean') out.developerMode = data.developerMode;
     if (typeof data.catalogUrl === 'string' && data.catalogUrl.trim()) {
       out.catalogUrl = data.catalogUrl.trim();
+    }
+    if (typeof data.signalingServer === 'string') {
+      out.signalingServer = data.signalingServer.trim().slice(0, 300);
     }
     if (typeof data.tourSeenMenu === 'boolean') out.tourSeenMenu = data.tourSeenMenu;
     if (typeof data.tourSeenGame === 'boolean') out.tourSeenGame = data.tourSeenGame;

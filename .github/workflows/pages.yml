@@ -32,6 +32,8 @@ jobs:
       - run: npm run build
         env:
           VITE_DELVE_FIREBASE_API_KEY: ${{ secrets.VITE_DELVE_FIREBASE_API_KEY }}
+          # Built-in signaling server (e.g. delve-tabletop-signaling.<account>.workers.dev).
+          VITE_DELVE_SIGNALING_URL: ${{ vars.DELVE_SIGNALING_URL }}
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:

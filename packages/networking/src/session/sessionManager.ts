@@ -16,14 +16,21 @@ import {
   RelayFallbackPeerLink,
   SignalingClient,
   WebRtcPeerLink,
-  connectHybridClientTransport,
+  buildInviteUrl,
+  signalingRoomUrl,
   type ConnectionState,
   type IceServerSpec,
   type PeerLink,
   type RtcPeerConnectionFactory,
+  type SignalingIceBundle,
   type WebSocketFactory,
 } from '../transport/index.js';
-import { buildSessionJoinUrl, generateSessionCode, parseJoinCode } from './roomCode.js';
+import {
+  openInternetJoin,
+  type InternetJoin,
+  type InternetJoinPhase,
+} from './internetConnector.js';
+import { generateSessionCode, parseJoinCode } from './roomCode.js';
 
 export interface OpenHostSessionOptions {
   world: WorldDocument;
@@ -31,8 +38,17 @@ export interface OpenHostSessionOptions {
   storage: StorageAdapter;
   password?: string | null;
   roomCode?: string;
-  /** Signaling Worker WebSocket URL (omit for local/LAN-only or loopback session). */
+  /**
+   * Signaling server base (`wss://host`, `https://host` or a bare host; omit for LAN-only or
+   * loopback sessions). The room path `/ws/<code>` is added here.
+   */
   signalingUrl?: string | null;
+  /** The server the client build ships with: invite links name the server only when it differs. */
+  defaultSignalingUrl?: string | null;
+  /** Ping players for round-trip time and quality this often (default 4 s, 0 = off). */
+  peerPingIntervalMs?: number;
+  /** How long a relayed player's seat survives a dropped signaling socket (default 45 s). */
+  relayLeaveGraceMs?: number;
   /** Optional LAN WebSocket endpoint advertised to peers on the same local subnet. */
   lanUrl?: string | null;
   publicBaseUrl?: string;
@@ -51,6 +67,10 @@ export interface HostSessionInfo {
   lanUrl: string | null;
   hasPassword: boolean;
   hasTurn: boolean;
+  /** Where TURN credentials come from (`stun-only` = players behind strict NAT use the relay). */
+  iceProvider: SignalingIceBundle['provider'] | null;
+  /** The session is reachable over the internet (signaling configured). */
+  internet: boolean;
   signalingConnected: boolean;
 }
 
@@ -74,16 +94,24 @@ export class HostSessionController {
   private lanUrl: string | null;
   private iceServers: IceServerSpec[] = [];
   private hasTurn = false;
+  private iceProvider: SignalingIceBundle['provider'] | null = null;
   private unsubSignaling: (() => void) | null = null;
+  private unsubSignalingStatus: (() => void) | null = null;
+  private readonly infoHandlers = new Set<(info: HostSessionInfo) => void>();
+  private readonly leaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly relayLeaveGraceMs: number;
 
   constructor(options: OpenHostSessionOptions) {
     this.roomCode = parseJoinCode(options.roomCode ?? '') ?? generateSessionCode();
     this.lanUrl = options.lanUrl ?? null;
-    this.joinUrl = buildSessionJoinUrl(
+    this.joinUrl = buildInviteUrl(
       options.publicBaseUrl ?? 'https://play.delve.app',
       this.roomCode,
+      options.signalingUrl ?? null,
+      options.defaultSignalingUrl ?? null,
     );
     this.rtcFactory = options.rtcFactory;
+    this.relayLeaveGraceMs = options.relayLeaveGraceMs ?? 45_000;
 
     this.state = new HostStateEngine({
       world: options.world,
@@ -94,6 +122,7 @@ export class HostSessionController {
       maxPeers: options.maxPeers,
       tokenMoveValidator: options.tokenMoveValidator,
       delveIdentity: options.delveIdentity,
+      peerPingIntervalMs: options.peerPingIntervalMs ?? 4_000,
     });
 
     this.assets = new HostAssetServer({
@@ -103,10 +132,21 @@ export class HostSessionController {
 
     this.signaling = options.signalingUrl
       ? new SignalingClient({
-          url: options.signalingUrl,
+          url: signalingRoomUrl(options.signalingUrl, this.roomCode),
           webSocketFactory: options.webSocketFactory,
         })
       : null;
+  }
+
+  /** Signaling connection and TURN status changes (for the invite dialog). */
+  onInfoChange(handler: (info: HostSessionInfo) => void): () => void {
+    this.infoHandlers.add(handler);
+    return () => this.infoHandlers.delete(handler);
+  }
+
+  private emitInfo(): void {
+    const info = this.getInfo();
+    for (const h of this.infoHandlers) h(info);
   }
 
   async open(): Promise<HostSessionInfo> {
@@ -121,20 +161,30 @@ export class HostSessionController {
       });
 
       this.roomCode = reg.roomCode;
-      this.joinUrl = reg.joinUrl;
       this.iceServers = reg.ice.iceServers;
       this.hasTurn = reg.ice.hasTurn;
+      this.iceProvider = reg.ice.provider;
 
+      this.unsubSignalingStatus = this.signaling.onStatusChange(() => this.emitInfo());
       this.unsubSignaling = this.signaling.onMessage((msg) => {
-        if (msg.type === 'room.peerJoined') {
-          this.prepareWebRtcForPeer(msg.peerId);
+        if (msg.type === 'host.registered') {
+          // Re-registered after a signaling reconnect: fresh TURN credentials.
+          this.iceServers = msg.ice.iceServers;
+          this.hasTurn = msg.ice.hasTurn;
+          this.iceProvider = msg.ice.provider;
+          this.emitInfo();
+        } else if (msg.type === 'ice.config') {
+          this.iceServers = msg.ice.iceServers;
+          this.hasTurn = msg.ice.hasTurn;
+          this.iceProvider = msg.ice.provider;
+        } else if (msg.type === 'room.peerJoined') {
+          this.cancelPeerLeave(msg.peerId);
+          this.prepareWebRtcForPeer(msg.peerId, msg.renegotiate === true);
         } else if (msg.type === 'relay.frame') {
+          this.cancelPeerLeave(msg.fromPeerId);
           this.ensureRelayLinkForPeer(msg.fromPeerId);
         } else if (msg.type === 'room.peerLeft') {
-          const existing = this.activePeerLinks.get(msg.peerId);
-          existing?.close('Peer left signaling room');
-          this.activePeerLinks.delete(msg.peerId);
-          this.state.detachPeer(msg.peerId);
+          this.handlePeerLeft(msg.peerId);
         }
       });
     }
@@ -149,6 +199,8 @@ export class HostSessionController {
       lanUrl: this.lanUrl,
       hasPassword: this.state.hasPassword(),
       hasTurn: this.hasTurn,
+      iceProvider: this.iceProvider,
+      internet: this.signaling !== null,
       signalingConnected: this.signaling?.isConnected() ?? false,
     };
   }
@@ -168,6 +220,11 @@ export class HostSessionController {
   close(): void {
     this.unsubSignaling?.();
     this.unsubSignaling = null;
+    this.unsubSignalingStatus?.();
+    this.unsubSignalingStatus = null;
+    this.infoHandlers.clear();
+    for (const timer of this.leaveTimers.values()) clearTimeout(timer);
+    this.leaveTimers.clear();
     for (const link of this.activePeerLinks.values()) {
       link.close('Host closed session');
     }
@@ -177,10 +234,15 @@ export class HostSessionController {
     this.signaling?.close();
   }
 
-  private prepareWebRtcForPeer(peerId: string): void {
+  /**
+   * Gets ready for a player's WebRTC offer. A plain (re)join keeps a healthy link — the
+   * player's signaling socket may simply have reconnected; `renegotiate` means the player lost
+   * its link and is about to offer a new one, so the old link goes even if it still looks up.
+   */
+  private prepareWebRtcForPeer(peerId: string, renegotiate = false): void {
     if (!this.signaling) return;
     const prev = this.activePeerLinks.get(peerId);
-    if (prev && prev.getState() === 'connected') return;
+    if (prev && prev.getState() === 'connected' && !renegotiate) return;
 
     const rtcLink = new WebRtcPeerLink({
       peerId,
@@ -190,7 +252,49 @@ export class HostSessionController {
       rtcFactory: this.rtcFactory,
     });
     this.activePeerLinks.set(peerId, rtcLink);
+    // Attach first so the engine drops the old link's listeners before it is closed.
     this.state.attachPeer(rtcLink);
+    if (prev && prev !== rtcLink) prev.close('Replaced by a renegotiated link');
+  }
+
+  /**
+   * A player's signaling socket went away. A direct (LAN/WebRTC) link does not need it and stays
+   * while it is up; a relay link waits a grace period, because the player's socket reconnects
+   * with the same peer id and the seat (session, roster row) should survive a short drop.
+   */
+  private handlePeerLeft(peerId: string): void {
+    const link = this.activePeerLinks.get(peerId);
+    if (!link) {
+      this.state.detachPeer(peerId);
+      return;
+    }
+    if (link.transportKind !== 'relay') {
+      if (link.getState() === 'connected') return;
+      this.dropPeer(peerId, link);
+      return;
+    }
+    this.cancelPeerLeave(peerId);
+    this.leaveTimers.set(
+      peerId,
+      setTimeout(() => {
+        this.leaveTimers.delete(peerId);
+        this.dropPeer(peerId, link);
+      }, this.relayLeaveGraceMs),
+    );
+  }
+
+  private cancelPeerLeave(peerId: string): void {
+    const timer = this.leaveTimers.get(peerId);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    this.leaveTimers.delete(peerId);
+  }
+
+  private dropPeer(peerId: string, link: PeerLink): void {
+    if (this.activePeerLinks.get(peerId) !== link) return;
+    link.close('Peer left signaling room');
+    this.activePeerLinks.delete(peerId);
+    this.state.detachPeer(peerId);
   }
 
   private ensureRelayLinkForPeer(peerId: string): void {
@@ -214,7 +318,12 @@ export interface JoinSessionOptions {
   roomCodeOrUrl: string;
   auth: ClientAuthConfig;
   storage: StorageAdapter;
+  /** Signaling server base; the room path is added automatically. */
   signalingUrl?: string | null;
+  /** Progress of the internet connection (join screen text). */
+  onPhase?: (phase: InternetJoinPhase) => void;
+  /** Called by `disconnect()`: releases what came with a `directLink` (its signaling client). */
+  onDisconnect?: () => void;
   /** Optional direct link (for local LAN or loopback demo without signaling). */
   directLink?: PeerLink;
   lanTimeoutMs?: number;
@@ -252,7 +361,7 @@ export class ClientSessionController {
   readonly roomCode: string;
 
   private readonly options: JoinSessionOptions;
-  private signaling: SignalingClient | null = null;
+  private internet: InternetJoin | null = null;
   private activeLink: PeerLink | null = null;
   private transportKind: TransportKind = 'memory';
 
@@ -288,34 +397,28 @@ export class ClientSessionController {
       throw new Error('Either signalingUrl or directLink must be provided to join a session.');
     }
 
-    this.signaling = new SignalingClient({
-      url: this.options.signalingUrl,
-      webSocketFactory: this.options.webSocketFactory,
-    });
-    await this.signaling.connect();
-
-    const joined = await this.signaling.joinRoom({
+    this.internet = await openInternetJoin({
+      signalingBase: this.options.signalingUrl,
       roomCode: this.roomCode,
       displayName: this.options.auth.displayName,
-    });
-
-    const negotiated = await connectHybridClientTransport({
-      targetPeerId: 'host',
-      signaling: this.signaling,
-      iceServers: joined.ice.iceServers,
-      lanUrl: joined.lanUrl,
-      preferLan: this.options.preferLan ?? true,
+      preferLan: this.options.preferLan,
       lanTimeoutMs: this.options.lanTimeoutMs,
       webrtcTimeoutMs: this.options.webrtcTimeoutMs,
-      allowRelayFallback: this.options.allowRelayFallback ?? true,
+      allowRelayFallback: this.options.allowRelayFallback,
       webSocketFactory: this.options.webSocketFactory,
       rtcFactory: this.options.rtcFactory,
+      onPhase: this.options.onPhase,
     });
 
-    this.activeLink = negotiated.link;
-    this.transportKind = negotiated.selectedTransport;
+    this.activeLink = this.internet.link;
+    this.transportKind = this.internet.link.transportKind;
     await this.state.connect(this.activeLink);
     return this.getStatus();
+  }
+
+  /** The link to the host (a reconnecting one for internet sessions). */
+  getLink(): PeerLink | null {
+    return this.activeLink;
   }
 
   getStatus(): ClientSessionStatus {
@@ -324,7 +427,7 @@ export class ClientSessionController {
       worldTitle: this.state.getWorldTitle(),
       userId: this.state.getUserId(),
       connectionState: this.activeLink?.getState() ?? 'idle',
-      transportKind: this.transportKind,
+      transportKind: this.activeLink?.transportKind ?? this.transportKind,
       rttMs: this.state.getRttMs(),
       players: this.state.getLobbyPlayers(),
       availableCharacters: this.state.getAvailableCharacters(),
@@ -337,7 +440,15 @@ export class ClientSessionController {
     this.state.dispose();
     this.activeLink?.close('User left session');
     this.activeLink = null;
-    this.signaling?.close();
-    this.signaling = null;
+    this.internet?.close('User left session');
+    this.internet = null;
+    const release = this.options.onDisconnect;
+    if (release) {
+      try {
+        release();
+      } catch {
+        // ignore
+      }
+    }
   }
 }

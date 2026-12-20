@@ -1,0 +1,61 @@
+name: Signaling server (Cloudflare Worker)
+
+# Deploys apps/signaling to the owner's Cloudflare account (Workers free tier + Durable Objects).
+# Needs repository secret CLOUDFLARE_API_TOKEN ("Edit Cloudflare Workers" template) and, if the
+# token sees several accounts, CLOUDFLARE_ACCOUNT_ID. Without the token the job is a no-op.
+# Optional TURN (Cloudflare Realtime): secrets CF_TURN_KEY_ID + CF_TURN_API_TOKEN.
+# After the first deploy set repository variable DELVE_SIGNALING_URL to the Worker address so the
+# web client and desktop builds carry it as the built-in server.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/signaling/**'
+      - '.github/workflows/signaling.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: signaling-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CF_TURN_KEY_ID: ${{ secrets.CF_TURN_KEY_ID }}
+      CF_TURN_API_TOKEN: ${{ secrets.CF_TURN_API_TOKEN }}
+      DELVE_SIGNALING_URL: ${{ vars.DELVE_SIGNALING_URL }}
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - name: No Cloudflare token configured
+        if: env.CLOUDFLARE_API_TOKEN == ''
+        run: echo "::notice::CLOUDFLARE_API_TOKEN is not set; skipping the signaling deploy."
+      - uses: actions/checkout@v5
+        if: env.CLOUDFLARE_API_TOKEN != ''
+      - uses: actions/setup-node@v5
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        with:
+          node-version: 22
+      - name: Deploy
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        working-directory: apps/signaling
+        run: npx --yes wrangler@4 deploy
+      - name: TURN credentials (Cloudflare Realtime)
+        if: env.CLOUDFLARE_API_TOKEN != '' && env.CF_TURN_KEY_ID != '' && env.CF_TURN_API_TOKEN != ''
+        working-directory: apps/signaling
+        run: |
+          printf '%s' "$CF_TURN_KEY_ID" | npx --yes wrangler@4 secret put CF_TURN_KEY_ID
+          printf '%s' "$CF_TURN_API_TOKEN" | npx --yes wrangler@4 secret put CF_TURN_API_TOKEN
+      - name: Health check
+        if: env.CLOUDFLARE_API_TOKEN != '' && env.DELVE_SIGNALING_URL != ''
+        run: |
+          base="${DELVE_SIGNALING_URL%/}"
+          base="${base/#wss:/https:}"
+          base="${base/#ws:/http:}"
+          case "$base" in http*) ;; *) base="https://$base" ;; esac
+          curl -fsS --retry 5 --retry-delay 3 "$base/health"

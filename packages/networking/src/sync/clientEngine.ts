@@ -571,6 +571,11 @@ export class ClientStateEngine {
         this.rttMs = Math.max(0, Math.round(Date.now() - msg.t));
         return;
 
+      case 'ping':
+        // The host measures this player's round trip with its own clock.
+        this.sendRawStateMessage({ type: 'pong', t: msg.t, serverTime: Date.now() });
+        return;
+
       case 'auth.delveChallenge':
         void this.answerDelveChallenge(msg.delveWorldId, msg.nonce);
         return;
