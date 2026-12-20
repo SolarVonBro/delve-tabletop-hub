@@ -18,9 +18,7 @@ import {
   RollTableController,
   SceneNavController,
   USER_ROLES,
-  WindowManager,
   createDocument,
-  enrichJournalHtml,
   type ActorDocument,
   type CardsDocument,
   type ChatBubbleEvent,
@@ -28,8 +26,10 @@ import {
   type CombatDocument,
   type CompendiumPackDocument,
   type FolderDocument,
+  type ItemDocument,
   type JournalEntryDocument,
-  type ManagedWindowState,
+  type MacroDocument,
+  type OwnershipConfig,
   type PerformanceProfile,
   type PlaylistDocument,
   type RollMode,
@@ -61,7 +61,7 @@ import {
   type TilePyramidManifest,
 } from '@delve/engine';
 import { parseDelveImageRef, sanitizeDelveHtml, type ConflictResolution } from '@delve/delve-sync';
-import { DuiButton, DuiIcon, openContextMenu, pushToast, useI18n, useWindows } from '@delve/ui';
+import { DuiIcon, openContextMenu, pushToast, useI18n, useWindows } from '@delve/ui';
 import {
   ClientSessionController,
   HostSessionController,
@@ -85,6 +85,7 @@ import {
   type InstalledPluginRecord,
   type PluginErrorRecord,
   type RuleBuilderConfig,
+  type SidebarTabRegistration,
   type ToolbarToolRegistration,
 } from '@delve/sdk';
 import {
@@ -101,26 +102,48 @@ import type { PackageHub } from '../../state/packageHub';
 import { getVisibleSceneLayers, type LayerToolAction } from '../../state/sceneLayers';
 import { SceneHistoryManager } from '../../state/sceneHistory';
 import { buildCanvasContextMenu } from '../../state/canvasContextMenus';
+import {
+  dragPayloadToHotbarBinding,
+  readDragPayload,
+  type DelveDragPayload,
+} from '../../state/dragDrop';
 import { soundPreview } from '../../state/soundPreview';
-import { openObjectConfigWindow, openSceneConfigWindow, type SceneEditorContext } from '../windows';
+import {
+  openCompendiumBrowserWindow,
+  openJournalWindow,
+  openMacroEditorWindow,
+  openObjectConfigWindow,
+  openOwnershipWindow,
+  openSceneConfigWindow,
+  type CompendiumBrowserHostApi,
+  type JournalWindowHostApi,
+  type SceneEditorContext,
+} from '../windows';
 import GameTopBar from './GameTopBar.vue';
 import SceneLayersPanel from './SceneLayersPanel.vue';
 import ToolParamsBar from './ToolParamsBar.vue';
 import PlayersDock, { type DockPlayerItem, type PinnedCharacterCard } from './PlayersDock.vue';
 import CanvasTokenHud, { type TokenHudSnapshot } from './CanvasTokenHud.vue';
 import CanvasActionHud, { type QuickActionPayload } from './CanvasActionHud.vue';
-import CombatMiniCarousel from '../CombatMiniCarousel.vue';
+import CombatCarousel from './CombatCarousel.vue';
+import GameHotbar from './GameHotbar.vue';
+import QuickSearchDialog from './QuickSearchDialog.vue';
+import GameSidebar, {
+  type GameSidebarTabId,
+  type SidebarAudioAction,
+  type SidebarCombatAction,
+  type SidebarDocAction,
+  type SidebarFolderAction,
+  type SidebarModuleAction,
+  type SidebarSettingsModal,
+} from '../sidebar/GameSidebar.vue';
 import Dice3dOverlay from '../Dice3dOverlay.vue';
-import FloatingWindow from '../FloatingWindow.vue';
-import HotbarDock from '../HotbarDock.vue';
 import LobbyModal from '../LobbyModal.vue';
 import DelveSyncModal from '../DelveSyncModal.vue';
 import ModulesAndImportModal, {
   type ActiveSystemSummary,
   type ImportSummaryReport,
 } from '../ModulesAndImportModal.vue';
-import QuickInsertModal from '../QuickInsertModal.vue';
-import RightSidebar, { type SidebarTabId } from '../RightSidebar.vue';
 import RuleBuilderModal from '../RuleBuilderModal.vue';
 
 const SIDEBAR_WIDTH_KEY = 'delve.ui.sidebarWidth';
@@ -204,7 +227,7 @@ function loadSidebarWidth(): number {
 }
 const sidebarWidth = ref(loadSidebarWidth());
 const sidebarCollapsed = ref(false);
-const sidebarTab = ref<SidebarTabId>('chat');
+const sidebarTab = ref<GameSidebarTabId>('chat');
 const mobileTab = ref<'map' | 'sidebar' | 'character'>('map');
 
 // 3D Dice & Token HUD
@@ -229,6 +252,9 @@ const currentSceneRef = shallowRef<SceneDocument | null>(null);
 const activeSceneId = ref('');
 const allScenesList = shallowRef<SceneDocument[]>([]);
 const actorsList = shallowRef<ActorDocument[]>([]);
+const itemsList = shallowRef<ItemDocument[]>([]);
+const macrosList = shallowRef<MacroDocument[]>([]);
+const worldUsersList = shallowRef<UserDocument[]>([]);
 
 const hostSessionRef = shallowRef<HostSessionController | null>(null);
 const clientSessionRef = shallowRef<ClientSessionController | null>(null);
@@ -270,7 +296,6 @@ const audioCtrl = markRaw(new AudioPlaylistController());
 const delveRoomCtrl = markRaw(new DelveMusicRoomController());
 const sceneNavCtrl = markRaw(new SceneNavController());
 const pauseCtrl = markRaw(new GamePauseController(false));
-const windowMgr = markRaw(new WindowManager());
 const hotkeyMgr = markRaw(new HotkeyManager());
 
 const gamePaused = ref(false);
@@ -288,12 +313,9 @@ const audioMixer = shallowRef(audioCtrl.getMixerState());
 const delveRoomState = shallowRef(delveRoomCtrl.getState());
 const hotbarPage = ref(1);
 const hotbarSlots = shallowRef(hotbarMgr.getCurrentPageSlots());
-const managedWindows = shallowRef<ManagedWindowState[]>([]);
-
-const newMacroName = ref('Macro');
-const newMacroType = ref<'chat' | 'script'>('chat');
-const newMacroCommand = ref('/r 1d20+5');
 const scenesById = new Map<string, SceneDocument>();
+const sdkSidebarTabs = shallowRef<SidebarTabRegistration[]>([]);
+const enabledWorldModuleIds = shallowRef<string[]>([]);
 
 const LOCAL_WORLD_ID = props.world.id;
 const localWorldStorage: StorageAdapter = markRaw(props.storage);
@@ -1033,30 +1055,771 @@ function handleRollTable(tableId: string): void {
   refreshWorkspaceState();
 }
 
-function handlePopoutJournal(entryId: string): void {
+function makeJournalHostApi(): JournalWindowHostApi {
+  return {
+    journalCtrl,
+    revision: editorRevision,
+    isGm: isGm.value,
+    viewerUserId: viewerUserId.value,
+    delveImageUrls,
+    delveBound: delveConnected,
+    onMutated: (entryId) => {
+      rebuildSearchIndex();
+      refreshWorkspaceState();
+      editorRevision.value += 1;
+      void delveClient.notifyLocalChange('JournalEntry', entryId);
+    },
+    onInlineRoll: (formula) => handleSendChat(`/r ${formula}`),
+    onUuidClick: (uuid) => {
+      const id = uuid.split('.').pop();
+      if (id && journalCtrl.getEntry(id)) handlePopoutJournal(id);
+    },
+    onOpenOwnership: (entryId) => openDocumentOwnership('JournalEntry', entryId),
+    onPublishToDelve: (entryId) => {
+      void delveClient.publishJournal(entryId);
+    },
+  };
+}
+
+function makeCompendiumHostApi(): CompendiumBrowserHostApi {
+  return {
+    searchIdx,
+    revision: editorRevision,
+    isGm: isGm.value,
+    onImportEntry: (entry) => importCompendiumEntryToWorld(entry),
+    onOpenWorldEntry: (entry) => openWorldSearchEntry(entry),
+  };
+}
+
+function handlePopoutJournal(
+  entryId: string,
+  options: { initialPageId?: string | null; readOnly?: boolean; handout?: boolean } = {},
+): void {
   const viewer = { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER };
   const entry = journalCtrl.getEntry(entryId, viewer);
   if (!entry) return;
-  windowMgr.open({
-    id: `journal:${entry.id}`,
-    title: entry.name,
-    kind: 'journal',
-    payloadId: entry.id,
+  openJournalWindow(floatingWindows, makeJournalHostApi(), entry.id, entry.name, { t }, options);
+}
+
+function openCompendiumBrowser(packId?: string | null, packLabel?: string): void {
+  openCompendiumBrowserWindow(
+    floatingWindows,
+    makeCompendiumHostApi(),
+    { t },
+    {
+      packId: packId ?? null,
+      packLabel,
+    },
+  );
+}
+
+function openMacroEditor(macroId: string | null): void {
+  const existing = macroId ? macroCtrl.getMacro(macroId) : null;
+  openMacroEditorWindow(
+    floatingWindows,
+    {
+      macroCtrl,
+      macroId,
+      macroName: existing?.name,
+      onSaved: () => {
+        rebuildSearchIndex();
+        refreshWorkspaceState();
+      },
+      onExecute: (id) => {
+        void executeMacroById(id);
+      },
+      onBindHotbar: (doc) => {
+        const empty = hotbarMgr.getCurrentPageSlots().find((s) => !s.binding);
+        if (empty) {
+          hotbarMgr.bindSlot(empty.slot, { kind: 'macro', targetId: doc.id, label: doc.name });
+          refreshWorkspaceState();
+          notify(t('docs.directory.droppedHotbarToast', { slot: empty.slot }), 'success');
+        }
+      },
+    },
+    { t },
+  );
+}
+
+function openDocumentOwnership(
+  docType: 'Scene' | 'Actor' | 'Item' | 'JournalEntry' | 'Playlist' | 'Macro',
+  docId: string,
+): void {
+  if (!isGm.value) return;
+  let docName = docId;
+  let ownership: OwnershipConfig = { default: 0, users: {} };
+  let onSave: (next: OwnershipConfig) => void = () => undefined;
+
+  if (docType === 'Scene') {
+    const sc = scenesById.get(docId);
+    if (!sc) return;
+    docName = sc.name;
+    ownership = sc.ownership;
+    onSave = (next) => {
+      const updated = { ...sc, ownership: next, updatedAt: Date.now() };
+      scenesById.set(docId, updated);
+      allScenesList.value = Array.from(scenesById.values());
+      if (currentSceneRef.value?.id === docId) currentSceneRef.value = updated;
+    };
+  } else if (docType === 'Actor') {
+    const actor = actorsList.value.find((a) => a.id === docId);
+    if (!actor) return;
+    docName = actor.name;
+    ownership = actor.ownership;
+    onSave = (next) => {
+      actorsList.value = actorsList.value.map((a) =>
+        a.id === docId ? { ...a, ownership: next, updatedAt: Date.now() } : a,
+      );
+      const updated = actorsList.value.find((a) => a.id === docId);
+      if (updated) hostSessionRef.value?.state.upsertDocument('Actor', updated);
+    };
+  } else if (docType === 'Item') {
+    const item = itemsList.value.find((i) => i.id === docId);
+    if (!item) return;
+    docName = item.name;
+    ownership = item.ownership;
+    onSave = (next) => {
+      itemsList.value = itemsList.value.map((i) =>
+        i.id === docId ? { ...i, ownership: next, updatedAt: Date.now() } : i,
+      );
+    };
+  } else if (docType === 'JournalEntry') {
+    const entry = journalCtrl.getEntry(docId);
+    if (!entry) return;
+    docName = entry.name;
+    ownership = entry.ownership;
+    onSave = (next) => {
+      const updated = journalCtrl.updateEntry(docId, { ownership: next });
+      if (updated) hostSessionRef.value?.state.upsertDocument('JournalEntry', updated);
+      refreshWorkspaceState();
+      editorRevision.value += 1;
+    };
+  } else if (docType === 'Playlist') {
+    const pl = audioCtrl.getPlaylist(docId);
+    if (!pl) return;
+    docName = pl.name;
+    ownership = pl.ownership;
+    onSave = (next) => {
+      audioCtrl.updatePlaylist(docId, { ownership: next });
+      refreshWorkspaceState();
+    };
+  } else if (docType === 'Macro') {
+    const m = macroCtrl.getMacro(docId);
+    if (!m) return;
+    docName = m.name;
+    ownership = m.ownership;
+    onSave = (next) => {
+      macroCtrl.updateMacro(docId, { ownership: next });
+      refreshWorkspaceState();
+    };
+  }
+
+  openOwnershipWindow(
+    floatingWindows,
+    {
+      documentKey: `${docType}:${docId}`,
+      documentName: docName,
+      ownership,
+      users: worldUsersList.value,
+      onSave,
+    },
+    { t },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// World Document Directories CRUD (Scenes, Actors, Items, Journals, Playlists, Macros, Folders)
+// ---------------------------------------------------------------------------
+function handleCreateSceneInFolder(folderId: string | null): void {
+  const count = scenesById.size + 1;
+  const created = createDocument('Scene', {
+    name: t('game.topBar.newSceneDefaultName', { n: count }),
+    navigation: true,
+    active: false,
+    folder: folderId,
+    width: 2400,
+    height: 1600,
+    background: { src: '', color: '#1c1c1e', offsetX: 0, offsetY: 0, scaleX: 1, scaleY: 1 },
   });
+  loadSceneIntoCanvas(created);
+  notify(t('game.topBar.sceneCreated'), 'success');
+  openSceneConfig(created.id);
+}
+
+function handleDuplicateScene(id: string): void {
+  const src = scenesById.get(id);
+  if (!src) return;
+  const copy = createDocument('Scene', {
+    ...structuredClone(src),
+    id: undefined,
+    name: `${src.name} (2)`,
+    active: false,
+  });
+  scenesById.set(copy.id, copy);
+  sceneNavCtrl.registerScene(copy);
+  allScenesList.value = Array.from(scenesById.values());
+  rebuildSearchIndex();
+  notify(t('docs.directory.duplicatedToast'), 'success');
+}
+
+function handleDeleteScene(id: string): void {
+  if (scenesById.size <= 1) return;
+  scenesById.delete(id);
+  allScenesList.value = Array.from(scenesById.values());
+  void localWorldStorage.deleteDocument(LOCAL_WORLD_ID, 'Scene', id);
+  if (currentSceneRef.value?.id === id) {
+    const fallback = allScenesList.value[0];
+    if (fallback) loadSceneIntoCanvas(fallback);
+  }
+  rebuildSearchIndex();
+}
+
+function handleMoveScene(payload: { id: string; folderId: string | null }): void {
+  const sc = scenesById.get(payload.id);
+  if (!sc) return;
+  scenesById.set(payload.id, { ...sc, folder: payload.folderId, updatedAt: Date.now() });
+  allScenesList.value = Array.from(scenesById.values());
+}
+
+function handleCreateActor(folderId: string | null): void {
+  const doc = createDocument('Actor', {
+    name: t('docs.directory.docDefaultName', { n: actorsList.value.length + 1 }),
+    type: 'character',
+    folder: folderId,
+  });
+  actorsList.value = [...actorsList.value, doc];
+  hostSessionRef.value?.state.upsertDocument('Actor', doc);
+  rebuildSearchIndex();
   refreshWorkspaceState();
 }
 
-function getWindowJournalHtml(entryId?: string): string {
-  if (!entryId) return '';
-  const viewer = { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER };
-  const entry = journalCtrl.getEntry(entryId, viewer);
-  if (!entry) return '';
-  return entry.pages
-    .map((p) => {
-      if (p.type !== 'text') return `<h4>${p.name}</h4>`;
-      return `<h4>${p.name}</h4>${enrichJournalHtml(p.content, { viewer }).html}`;
-    })
-    .join('<hr/>');
+function handleDuplicateActor(id: string): void {
+  const src = actorsList.value.find((a) => a.id === id);
+  if (!src) return;
+  const copy = createDocument('Actor', {
+    ...structuredClone(src),
+    id: undefined,
+    name: `${src.name} (2)`,
+  });
+  actorsList.value = [...actorsList.value, copy];
+  rebuildSearchIndex();
+  notify(t('docs.directory.duplicatedToast'), 'success');
+}
+
+function handleDeleteActor(id: string): void {
+  actorsList.value = actorsList.value.filter((a) => a.id !== id);
+  void localWorldStorage.deleteDocument(LOCAL_WORLD_ID, 'Actor', id);
+  rebuildSearchIndex();
+}
+
+function handleMoveActor(payload: { id: string; folderId: string | null }): void {
+  actorsList.value = actorsList.value.map((a) =>
+    a.id === payload.id ? { ...a, folder: payload.folderId, updatedAt: Date.now() } : a,
+  );
+}
+
+function spawnActorTokenAt(actorId: string, worldX?: number, worldY?: number): void {
+  const actor = actorsList.value.find((a) => a.id === actorId);
+  const engine = engineRef.value;
+  if (!actor || !engine) return;
+  const cam = engine.camera.getState();
+  const x = Math.round(worldX ?? cam.x);
+  const y = Math.round(worldY ?? cam.y);
+  const created = engine.addToken({
+    name: actor.name,
+    actorId: actor.id,
+    actorLink: actor.type === 'character',
+    x,
+    y,
+    disposition: actor.type === 'character' ? 'friendly' : 'hostile',
+    texture: {
+      src: actor.img || '',
+      assetHash: null,
+      scaleX: 1,
+      scaleY: 1,
+      tint: null,
+    },
+  });
+  engine.selectObject({ kind: 'token', id: created.id });
+  commitSceneMutation('add:token');
+  notify(t('docs.directory.droppedTokenToast', { name: actor.name }), 'success');
+}
+
+function handleDropItemOnActor(payload: { targetId: string; drag: DelveDragPayload }): void {
+  const actor = actorsList.value.find((a) => a.id === payload.targetId);
+  const item = itemsList.value.find((i) => i.id === payload.drag.id);
+  if (!actor || !item) return;
+  const embedded = createDocument('Item', { ...structuredClone(item), id: undefined });
+  actorsList.value = actorsList.value.map((a) =>
+    a.id === actor.id ? { ...a, items: [...a.items, embedded], updatedAt: Date.now() } : a,
+  );
+  notify(t('docs.directory.droppedItemToast', { item: item.name, actor: actor.name }), 'success');
+}
+
+function handleCreateItem(folderId: string | null): void {
+  const doc = createDocument('Item', {
+    name: t('docs.directory.docDefaultName', { n: itemsList.value.length + 1 }),
+    type: 'equipment',
+    folder: folderId,
+  });
+  itemsList.value = [...itemsList.value, doc];
+  rebuildSearchIndex();
+}
+
+function handleDuplicateItem(id: string): void {
+  const src = itemsList.value.find((i) => i.id === id);
+  if (!src) return;
+  const copy = createDocument('Item', {
+    ...structuredClone(src),
+    id: undefined,
+    name: `${src.name} (2)`,
+  });
+  itemsList.value = [...itemsList.value, copy];
+  rebuildSearchIndex();
+  notify(t('docs.directory.duplicatedToast'), 'success');
+}
+
+function handleDeleteItem(id: string): void {
+  itemsList.value = itemsList.value.filter((i) => i.id !== id);
+  void localWorldStorage.deleteDocument(LOCAL_WORLD_ID, 'Item', id);
+  rebuildSearchIndex();
+}
+
+function handleMoveItem(payload: { id: string; folderId: string | null }): void {
+  itemsList.value = itemsList.value.map((i) =>
+    i.id === payload.id ? { ...i, folder: payload.folderId, updatedAt: Date.now() } : i,
+  );
+}
+
+function handleCreateJournal(folderId: string | null): void {
+  const created = journalCtrl.createEntry({
+    name: t('docs.directory.docDefaultName', { n: journalsList.value.length + 1 }),
+    folder: folderId,
+  });
+  rebuildSearchIndex();
+  refreshWorkspaceState();
+  handlePopoutJournal(created.id);
+}
+
+function handleDuplicateJournal(id: string): void {
+  const src = journalCtrl.getEntry(id);
+  if (!src) return;
+  journalCtrl.createEntry({
+    name: `${src.name} (2)`,
+    folder: src.folder,
+    img: src.img,
+    pages: src.pages.map((p) => structuredClone(p)),
+    ownership: structuredClone(src.ownership),
+  });
+  rebuildSearchIndex();
+  refreshWorkspaceState();
+  notify(t('docs.directory.duplicatedToast'), 'success');
+}
+
+function handleDeleteJournal(id: string): void {
+  journalCtrl.deleteEntry(id);
+  void localWorldStorage.deleteDocument(LOCAL_WORLD_ID, 'JournalEntry', id);
+  void floatingWindows.close(`journal:${id}`, { force: true });
+  rebuildSearchIndex();
+  refreshWorkspaceState();
+}
+
+function handleMoveJournal(payload: { id: string; folderId: string | null }): void {
+  journalCtrl.updateEntry(payload.id, { folder: payload.folderId });
+  refreshWorkspaceState();
+}
+
+function handleCreatePlaylist(folderId: string | null): void {
+  const created = audioCtrl.createPlaylist({
+    name: t('docs.directory.docDefaultName', { n: playlistsList.value.length + 1 }),
+  });
+  if (folderId) audioCtrl.updatePlaylist(created.id, { folder: folderId });
+  refreshWorkspaceState();
+}
+
+function handleDuplicatePlaylist(id: string): void {
+  const src = audioCtrl.getPlaylist(id);
+  if (!src) return;
+  const copy = audioCtrl.createPlaylist({
+    name: `${src.name} (2)`,
+    channel: src.channel,
+    mode: src.mode,
+    sounds: src.sounds.map((s) => ({ ...s })),
+  });
+  if (src.folder) audioCtrl.updatePlaylist(copy.id, { folder: src.folder });
+  refreshWorkspaceState();
+  notify(t('docs.directory.duplicatedToast'), 'success');
+}
+
+function handleDeletePlaylist(id: string): void {
+  audioCtrl.deletePlaylist(id);
+  void localWorldStorage.deleteDocument(LOCAL_WORLD_ID, 'Playlist', id);
+  refreshWorkspaceState();
+}
+
+function handleMovePlaylist(payload: { id: string; folderId: string | null }): void {
+  audioCtrl.updatePlaylist(payload.id, { folder: payload.folderId });
+  refreshWorkspaceState();
+}
+
+function handleCreateMacro(folderId: string | null): void {
+  const created = macroCtrl.createMacro({
+    name: t('docs.macros.newTitle'),
+    type: 'chat',
+    command: '/r 1d20+5',
+    folder: folderId,
+  });
+  rebuildSearchIndex();
+  refreshWorkspaceState();
+  openMacroEditor(created.id);
+}
+
+function handleDuplicateMacro(id: string): void {
+  const src = macroCtrl.getMacro(id);
+  if (!src) return;
+  macroCtrl.createMacro({
+    name: `${src.name} (2)`,
+    type: src.type,
+    command: src.command,
+    folder: src.folder,
+    img: src.img,
+  });
+  rebuildSearchIndex();
+  refreshWorkspaceState();
+  notify(t('docs.directory.duplicatedToast'), 'success');
+}
+
+function handleDeleteMacro(id: string): void {
+  macroCtrl.deleteMacro(id);
+  void localWorldStorage.deleteDocument(LOCAL_WORLD_ID, 'Macro', id);
+  rebuildSearchIndex();
+  refreshWorkspaceState();
+}
+
+function handleMoveMacro(payload: { id: string; folderId: string | null }): void {
+  macroCtrl.updateMacro(payload.id, { folder: payload.folderId });
+  refreshWorkspaceState();
+}
+
+function handleCreateFolder(payload: {
+  type: FolderDocument['type'];
+  name: string;
+  parentId: string | null;
+  color: string;
+}): void {
+  folderMgr.createFolder(payload);
+  refreshWorkspaceState();
+}
+
+function handleUpdateFolder(payload: { id: string; name?: string; color?: string }): void {
+  folderMgr.updateFolder(payload.id, { name: payload.name, color: payload.color });
+  refreshWorkspaceState();
+}
+
+function handleDeleteFolder(id: string): void {
+  folderMgr.deleteFolder(id, false);
+  void localWorldStorage.deleteDocument(LOCAL_WORLD_ID, 'Folder', id);
+  refreshWorkspaceState();
+}
+
+function handleSidebarCombatAction(action: SidebarCombatAction): void {
+  if (action.type === 'create') {
+    combatCtrl.createCombat({ sceneId: currentSceneRef.value?.id ?? null, activate: true });
+    refreshWorkspaceState();
+    return;
+  }
+  if (action.type === 'select') {
+    combatCtrl.setActiveCombat(action.id);
+    refreshWorkspaceState();
+    return;
+  }
+  const active = activeCombat.value;
+  if (!active) return;
+  switch (action.type) {
+    case 'roll-init':
+      combatCtrl.rollInitiative(active.id, action.target);
+      break;
+    case 'start':
+      combatCtrl.startCombat(active.id);
+      break;
+    case 'next-turn':
+      combatCtrl.nextTurn(active.id);
+      break;
+    case 'prev-turn':
+      combatCtrl.previousTurn(active.id);
+      break;
+    case 'end':
+      combatCtrl.endCombat(active.id);
+      break;
+    case 'delay':
+      combatCtrl.delayTurn(active.id, action.combatantId);
+      break;
+    case 'resume':
+      combatCtrl.resumeDelayedTurn(active.id, action.combatantId);
+      break;
+    case 'move':
+      combatCtrl.reorderCombatant(active.id, action.id, action.toIndex);
+      break;
+    case 'toggle-hidden':
+      combatCtrl.toggleHidden(active.id, action.id);
+      break;
+    case 'toggle-defeated':
+      combatCtrl.toggleDefeated(active.id, action.id);
+      break;
+  }
+  refreshWorkspaceState();
+}
+
+function handleSidebarDocAction(action: SidebarDocAction): void {
+  if (action.type === 'ownership') {
+    openDocumentOwnership(action.kind, action.id);
+    return;
+  }
+  switch (action.kind) {
+    case 'Scene':
+      if (action.type === 'open') {
+        handleViewScene(action.id);
+        if (isGm.value) openSceneConfig(action.id);
+      } else if (action.type === 'primary') handleActivateScene(action.id);
+      else if (action.type === 'create') handleCreateSceneInFolder(action.folderId);
+      else if (action.type === 'duplicate') handleDuplicateScene(action.id);
+      else if (action.type === 'delete') handleDeleteScene(action.id);
+      else if (action.type === 'move') handleMoveScene(action);
+      break;
+    case 'Actor':
+      if (action.type === 'open' || action.type === 'primary') spawnActorTokenAt(action.id);
+      else if (action.type === 'create') handleCreateActor(action.folderId);
+      else if (action.type === 'duplicate') handleDuplicateActor(action.id);
+      else if (action.type === 'delete') handleDeleteActor(action.id);
+      else if (action.type === 'move') handleMoveActor(action);
+      break;
+    case 'Item':
+      if (action.type === 'open') {
+        const it = itemsList.value.find((x) => x.id === action.id);
+        if (it) handleSendChat(it.name);
+      } else if (action.type === 'create') handleCreateItem(action.folderId);
+      else if (action.type === 'duplicate') handleDuplicateItem(action.id);
+      else if (action.type === 'delete') handleDeleteItem(action.id);
+      else if (action.type === 'move') handleMoveItem(action);
+      break;
+    case 'JournalEntry':
+      if (action.type === 'open') handlePopoutJournal(action.id);
+      else if (action.type === 'create') handleCreateJournal(action.folderId);
+      else if (action.type === 'duplicate') handleDuplicateJournal(action.id);
+      else if (action.type === 'delete') handleDeleteJournal(action.id);
+      else if (action.type === 'move') handleMoveJournal(action);
+      break;
+    case 'Playlist':
+      if (action.type === 'create') handleCreatePlaylist(action.folderId);
+      else if (action.type === 'duplicate') handleDuplicatePlaylist(action.id);
+      else if (action.type === 'delete') handleDeletePlaylist(action.id);
+      else if (action.type === 'move') handleMovePlaylist(action);
+      break;
+    case 'Macro':
+      if (action.type === 'open') openMacroEditor(action.id);
+      else if (action.type === 'primary') void executeMacroById(action.id);
+      else if (action.type === 'create') handleCreateMacro(action.folderId);
+      else if (action.type === 'duplicate') handleDuplicateMacro(action.id);
+      else if (action.type === 'delete') handleDeleteMacro(action.id);
+      else if (action.type === 'move') handleMoveMacro(action);
+      break;
+  }
+}
+
+function handleSidebarAudioAction(action: SidebarAudioAction): void {
+  switch (action.type) {
+    case 'set-channel-volume':
+      audioCtrl.setChannelVolume(action.channel, action.volume);
+      refreshWorkspaceState();
+      break;
+    case 'toggle-playlist': {
+      const pl = audioCtrl.getPlaylist(action.id);
+      if (pl?.playing) audioCtrl.stopPlaylist(action.id);
+      else audioCtrl.playPlaylist(action.id);
+      refreshWorkspaceState();
+      break;
+    }
+    case 'next-track':
+      audioCtrl.nextTrack(action.id);
+      refreshWorkspaceState();
+      break;
+    case 'toggle-delve-play':
+      handleDelveMusicPlayPause();
+      break;
+    case 'skip-delve-track':
+      handleDelveMusicSkip();
+      break;
+    case 'toggle-delve-ambient':
+      handleDelveAmbientToggle(action.layerId);
+      break;
+    case 'set-delve-ambient-vol':
+      handleDelveAmbientVolume({ layerId: action.layerId, volume: action.volume });
+      break;
+  }
+}
+
+function handleSidebarFolderAction(action: SidebarFolderAction): void {
+  if (action.type === 'create') {
+    handleCreateFolder({
+      type: action.folderType,
+      name: action.name,
+      parentId: action.parentId,
+      color: action.color,
+    });
+  } else if (action.type === 'update') {
+    handleUpdateFolder(action);
+  } else {
+    handleDeleteFolder(action.id);
+  }
+}
+
+function handleSidebarSettingsModal(modal: SidebarSettingsModal): void {
+  if (modal === 'game-menu') emit('openGameMenu');
+  else if (modal === 'invite') emit('openInvite');
+  else if (modal === 'delve') delveSyncOpen.value = true;
+  else if (modal === 'modules') sdkModalOpen.value = true;
+  else if (modal === 'rule-builder') ruleBuilderOpen.value = true;
+}
+
+function handleSidebarModuleAction(action: SidebarModuleAction): void {
+  switch (action.type) {
+    case 'create-table':
+      tableCtrl.createTable({
+        name: t('docs.tables.create'),
+        formula: '1d6',
+        results: [
+          { text: '1–3', weight: 1 },
+          { text: '4–6', weight: 1 },
+        ],
+      });
+      rebuildSearchIndex();
+      refreshWorkspaceState();
+      break;
+    case 'roll-table':
+      handleRollTable(action.id);
+      break;
+    case 'reset-table':
+      tableCtrl.resetResults(action.id);
+      refreshWorkspaceState();
+      break;
+    case 'create-preset-deck':
+      cardsCtrl.createPresetDeck(action.preset);
+      rebuildSearchIndex();
+      refreshWorkspaceState();
+      break;
+    case 'shuffle-deck':
+      cardsCtrl.shuffle(action.id);
+      notify(t('game.topBar.deckShuffled'), 'info');
+      refreshWorkspaceState();
+      break;
+    case 'deal-card':
+      cardsCtrl.deal(action.fromId, [action.toId], 1);
+      refreshWorkspaceState();
+      break;
+    case 'play-card':
+      cardsCtrl.pass(action.fromId, action.toId, [action.cardId]);
+      refreshWorkspaceState();
+      break;
+    case 'flip-card':
+      cardsCtrl.flip(action.stackId, action.cardId);
+      refreshWorkspaceState();
+      break;
+    case 'recall-deck':
+      cardsCtrl.recall(action.id);
+      refreshWorkspaceState();
+      break;
+  }
+}
+
+function importCompendiumEntryToWorld(entry: SearchHit['entry']): void {
+  if (entry.documentType === 'Actor') {
+    const doc = createDocument('Actor', { name: entry.name, type: 'npc', img: entry.img ?? '' });
+    actorsList.value = [...actorsList.value, doc];
+  } else if (entry.documentType === 'Item') {
+    const doc = createDocument('Item', {
+      name: entry.name,
+      type: 'equipment',
+      img: entry.img ?? '',
+    });
+    itemsList.value = [...itemsList.value, doc];
+  } else if (entry.documentType === 'JournalEntry') {
+    journalCtrl.createEntry({ name: entry.name });
+  } else if (entry.documentType === 'Scene') {
+    handleCreateSceneInFolder(null);
+  }
+  rebuildSearchIndex();
+  refreshWorkspaceState();
+  editorRevision.value += 1;
+}
+
+function openWorldSearchEntry(entry: SearchHit['entry']): void {
+  if (entry.documentType === 'Scene') {
+    handleViewScene(entry.id);
+  } else if (entry.documentType === 'JournalEntry') {
+    handlePopoutJournal(entry.id);
+  } else if (entry.documentType === 'RollTable') {
+    handleRollTable(entry.id);
+  } else if (entry.documentType === 'Macro') {
+    void executeMacroById(entry.id);
+  } else if (entry.documentType === 'Actor') {
+    sidebarCollapsed.value = false;
+    sidebarTab.value = 'actors';
+  } else if (entry.documentType === 'Item') {
+    sidebarCollapsed.value = false;
+    sidebarTab.value = 'items';
+  } else {
+    handleSendChat(entry.name);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Canvas & Hotbar Drag-and-Drop Handlers
+// ---------------------------------------------------------------------------
+function handleCanvasDrop(ev: DragEvent): void {
+  const engine = engineRef.value;
+  const hostEl = canvasHost.value;
+  if (!engine || !hostEl || !isGm.value) return;
+  const payload = readDragPayload(ev);
+  if (!payload) return;
+
+  const rect = hostEl.getBoundingClientRect();
+  const worldPt = engine.camera.screenToWorld(ev.clientX - rect.left, ev.clientY - rect.top);
+
+  if (payload.kind === 'Actor') {
+    spawnActorTokenAt(payload.id, worldPt.x, worldPt.y);
+  } else if (payload.kind === 'JournalEntry') {
+    const note = engine.addNote({
+      x: Math.round(worldPt.x),
+      y: Math.round(worldPt.y),
+      entryId: payload.id,
+      text: payload.name,
+    });
+    engine.selectObject({ kind: 'note', id: note.id });
+    commitSceneMutation('add:note');
+    notify(t('docs.directory.droppedNoteToast', { name: payload.name }), 'success');
+  } else if (payload.kind === 'CompendiumEntry' && payload.documentType === 'Actor') {
+    const doc = createDocument('Actor', {
+      name: payload.name,
+      type: 'npc',
+      img: payload.img ?? '',
+    });
+    actorsList.value = [...actorsList.value, doc];
+    spawnActorTokenAt(doc.id, worldPt.x, worldPt.y);
+    rebuildSearchIndex();
+  }
+}
+
+function handleDropOnHotbarSlot(payload: { slot: number; drag: DelveDragPayload }): void {
+  if (payload.drag.fromSlot !== undefined) {
+    hotbarMgr.moveSlot(payload.drag.fromSlot, payload.slot);
+    refreshWorkspaceState();
+    return;
+  }
+  const binding = dragPayloadToHotbarBinding(payload.drag);
+  if (!binding) return;
+  hotbarMgr.bindSlot(payload.slot, binding);
+  refreshWorkspaceState();
+  notify(t('docs.directory.droppedHotbarToast', { slot: payload.slot }), 'success');
 }
 
 function handleActivateHotbarSlot(slot: number): void {
@@ -1068,23 +1831,21 @@ function handleActivateHotbarSlot(slot: number): void {
     handleRollTable(binding.targetId);
   } else if (binding.kind === 'journal') {
     handlePopoutJournal(binding.targetId);
+  } else if (binding.kind === 'scene') {
+    handleViewScene(binding.targetId);
+  } else if (binding.kind === 'playlist') {
+    const pl = audioCtrl.getPlaylist(binding.targetId);
+    if (pl?.playing) audioCtrl.stopPlaylist(binding.targetId);
+    else audioCtrl.playPlaylist(binding.targetId);
+    refreshWorkspaceState();
+  } else if (binding.kind === 'actor') {
+    const tok = engineRef.value?.tokens
+      .getAllTokens()
+      .find((tk) => tk.actorId === binding.targetId);
+    if (tok) engineRef.value?.flyToToken(tok.id);
+  } else {
+    handleSendChat(binding.label);
   }
-}
-
-function createAndBindNewMacro(): void {
-  const macro = macroCtrl.createMacro({
-    name: newMacroName.value.trim() || 'Macro',
-    type: newMacroType.value,
-    command: newMacroCommand.value,
-  });
-  const empty = hotbarMgr.getCurrentPageSlots().find((s) => !s.binding);
-  if (empty) {
-    hotbarMgr.bindSlot(empty.slot, { kind: 'macro', targetId: macro.id, label: macro.name });
-  }
-  windowMgr.close('macro-editor');
-  rebuildSearchIndex();
-  refreshWorkspaceState();
-  notify(t('game.topBar.macroSaved'), 'success');
 }
 
 function handleQuickInsertQuery(payload: { text: string; documentType: string | null }): void {
@@ -1098,17 +1859,10 @@ function handleQuickInsertQuery(payload: { text: string; documentType: string | 
 
 function handleQuickInsertSelect(hit: SearchHit): void {
   quickInsertOpen.value = false;
-  const e = hit.entry;
-  if (e.documentType === 'Scene') {
-    handleViewScene(e.id);
-  } else if (e.documentType === 'JournalEntry') {
-    handlePopoutJournal(e.id);
-  } else if (e.documentType === 'RollTable') {
-    handleRollTable(e.id);
-  } else if (e.documentType === 'Macro') {
-    void executeMacroById(e.id);
+  if (hit.entry.source === 'compendium') {
+    openCompendiumBrowser(hit.entry.packId ?? null);
   } else {
-    handleSendChat(e.name);
+    openWorldSearchEntry(hit.entry);
   }
 }
 
@@ -1450,6 +2204,26 @@ function syncPluginState(): void {
   pluginToolbarTools.value = pluginManager.registry
     .getToolbarTools()
     .filter((tool) => isGm.value || !tool.gmOnly);
+  sdkSidebarTabs.value = [...pluginManager.registry.getSidebarTabs()];
+  enabledWorldModuleIds.value = pluginManager.getWorldEnabledPluginIds(LOCAL_WORLD_ID);
+  if (
+    sidebarTab.value !== 'chat' &&
+    ![
+      'chat',
+      'combat',
+      'scenes',
+      'actors',
+      'items',
+      'journals',
+      'compendiums',
+      'playlists',
+      'macros',
+      'settings',
+    ].includes(sidebarTab.value) &&
+    !sdkSidebarTabs.value.some((tab) => tab.id === sidebarTab.value)
+  ) {
+    sidebarTab.value = 'chat';
+  }
   activeSystemSummary.value = {
     actorTypeCount: pluginManager.registry.getActorTypes().length,
     itemTypeCount: pluginManager.registry.getItemTypes().length,
@@ -1457,6 +2231,20 @@ function syncPluginState(): void {
     settingsCount: pluginManager.registry.listSettings().length,
   };
   ruleBuilderConfig.value = pluginManager.registry.getRuleBuilderConfig();
+}
+
+const installedModulesOnly = computed(() =>
+  installedPlugins.value.filter((p) => p.manifest.kind === 'module'),
+);
+
+function getModuleDisplayName(id: string, fallback: string): string {
+  return props.packageHub.getDisplayInfo(id, locale.value, { name: fallback, description: '' })
+    .name;
+}
+
+function getModuleDescription(id: string, fallback: string): string {
+  return props.packageHub.getDisplayInfo(id, locale.value, { name: '', description: fallback })
+    .description;
 }
 
 const unsubPluginChange = pluginManager.onChange(syncPluginState);
@@ -1700,8 +2488,14 @@ async function handleInstallSamplePlugin(): Promise<void> {
 async function handleTogglePlugin(payload: { id: string; enable: boolean }): Promise<void> {
   sdkErrorMsg.value = '';
   try {
-    if (payload.enable) await pluginManager.enablePlugin(payload.id, LOCAL_WORLD_ID);
-    else await pluginManager.disablePlugin(payload.id, LOCAL_WORLD_ID);
+    const label = getModuleDisplayName(payload.id, payload.id);
+    if (payload.enable) {
+      await pluginManager.enablePlugin(payload.id, LOCAL_WORLD_ID);
+      notify(t('docs.settingsTab.moduleEnabledToast', { name: label }), 'success');
+    } else {
+      await pluginManager.disablePlugin(payload.id, LOCAL_WORLD_ID);
+      notify(t('docs.settingsTab.moduleDisabledToast', { name: label }), 'info');
+    }
   } catch (err) {
     sdkErrorMsg.value = err instanceof Error ? err.message : String(err);
   }
@@ -1838,6 +2632,18 @@ async function syncCurrentWorkspaceToStorage(): Promise<void> {
     }
     await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'JournalEntry', j);
   }
+  for (const a of actorsList.value) {
+    await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Actor', a);
+  }
+  for (const item of itemsList.value) {
+    await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Item', item);
+  }
+  for (const m of macroCtrl.listMacros()) {
+    await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Macro', m);
+  }
+  for (const f of folderMgr.listFolders()) {
+    await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Folder', f);
+  }
   for (const tDoc of tableCtrl.listTables()) {
     await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'RollTable', tDoc);
   }
@@ -1896,6 +2702,7 @@ function refreshWorkspaceState(): void {
   combatsList.value = combatCtrl.listCombats();
   activeCombat.value = combatCtrl.getActiveCombat();
   journalsList.value = journalCtrl.listEntries(viewer);
+  macrosList.value = macroCtrl.listMacros();
   tablesList.value = tableCtrl.listTables();
   cardStacksList.value = cardsCtrl.listStacks();
   foldersList.value = folderMgr.listFolders();
@@ -1905,7 +2712,6 @@ function refreshWorkspaceState(): void {
   delveRoomState.value = delveRoomCtrl.getState();
   hotbarPage.value = hotbarMgr.getPage();
   hotbarSlots.value = hotbarMgr.getCurrentPageSlots();
-  managedWindows.value = windowMgr.listWindows();
   quickInsertTotal.value = searchIdx.size();
   engineRef.value?.setJournals(new Map(journalsList.value.map((j) => [j.id, j])));
 }
@@ -1918,6 +2724,26 @@ function rebuildSearchIndex(): void {
       documentType: 'Scene',
       name: s.name,
       subtitle: s.active ? t('game.topBar.activeBadge') : '',
+      source: 'world',
+    });
+  }
+  for (const a of actorsList.value) {
+    searchIdx.upsert({
+      id: a.id,
+      documentType: 'Actor',
+      name: a.name,
+      subtitle: a.type,
+      img: a.img || null,
+      source: 'world',
+    });
+  }
+  for (const it of itemsList.value) {
+    searchIdx.upsert({
+      id: it.id,
+      documentType: 'Item',
+      name: it.name,
+      subtitle: it.type,
+      img: it.img || null,
       source: 'world',
     });
   }
@@ -1958,6 +2784,12 @@ function rebuildSearchIndex(): void {
       source: 'world',
     });
   }
+  for (const reg of pluginManager.registry.getCompendiumPacks()) {
+    searchIdx.registerPack(reg.pack);
+    for (const entry of reg.entries) {
+      searchIdx.upsert(entry);
+    }
+  }
   quickInsertTotal.value = searchIdx.size();
 }
 
@@ -1969,6 +2801,14 @@ async function loadPersistedWorld(): Promise<void> {
     sceneNavCtrl.registerScene(sc);
   }
   actorsList.value = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Actor');
+  itemsList.value = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Item');
+  worldUsersList.value = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'User');
+  for (const f of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Folder')) {
+    folderMgr.loadFolder(f);
+  }
+  for (const m of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Macro')) {
+    macroCtrl.loadMacro(m);
+  }
   for (const j of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'JournalEntry')) {
     journalCtrl.loadEntry(j);
   }
@@ -1987,6 +2827,21 @@ async function loadPersistedWorld(): Promise<void> {
         isNpc: cb.isNpc,
         hidden: cb.hidden,
       });
+    }
+  }
+
+  journalCtrl.onShowToPlayers((ev) => {
+    handlePopoutJournal(ev.entryId, {
+      initialPageId: ev.pageId,
+      readOnly: !isGm.value,
+      handout: true,
+    });
+  });
+
+  // Restore enabled world modules (Roll Tables & Card Decks stay disabled unless enabled in activeModules)
+  for (const modId of props.world.activeModules ?? []) {
+    if (pluginManager.getPlugin(modId)) {
+      await pluginManager.enablePlugin(modId, LOCAL_WORLD_ID).catch(() => undefined);
     }
   }
 
@@ -2103,7 +2958,7 @@ function onGlobalKeyDown(ev: KeyboardEvent): void {
   if (action?.startsWith('sidebar.')) {
     ev.preventDefault();
     sidebarCollapsed.value = false;
-    sidebarTab.value = action.slice('sidebar.'.length) as SidebarTabId;
+    sidebarTab.value = action.slice('sidebar.'.length) as GameSidebarTabId;
     return;
   }
 
@@ -2194,6 +3049,9 @@ async function saveAndClose(): Promise<void> {
   unlistenWindowClose = null;
   stopFileWatch?.();
   stopFileWatch = null;
+  for (const modId of pluginManager.getWorldEnabledPluginIds(LOCAL_WORLD_ID)) {
+    await pluginManager.disablePlugin(modId, LOCAL_WORLD_ID).catch(() => undefined);
+  }
   unsubPluginChange();
   window.removeEventListener('keydown', onGlobalKeyDown);
   closeActiveSessions();
@@ -2208,8 +3066,7 @@ function hasOpenLegacyModal(): boolean {
     lobbyOpen.value ||
     delveSyncOpen.value ||
     sdkModalOpen.value ||
-    ruleBuilderOpen.value ||
-    managedWindows.value.length > 0
+    ruleBuilderOpen.value
   );
 }
 
@@ -2232,12 +3089,6 @@ function closeTopLegacyModal(): boolean {
   }
   if (lobbyOpen.value) {
     lobbyOpen.value = false;
-    return true;
-  }
-  if (managedWindows.value.length > 0) {
-    const top = managedWindows.value[managedWindows.value.length - 1]!;
-    windowMgr.close(top.id);
-    refreshWorkspaceState();
     return true;
   }
   return false;
@@ -2332,7 +3183,7 @@ onUnmounted(() => {
 
 <template>
   <div class="game-workspace" :class="{ 'mobile-sidebar-open': mobileTab === 'sidebar' }">
-    <div class="canvas-pane">
+    <div class="canvas-pane" @dragover.prevent @drop.prevent="handleCanvasDrop">
       <div ref="canvasHost" class="canvas-stage" />
 
       <GameTopBar
@@ -2408,7 +3259,7 @@ onUnmounted(() => {
         @quick-roll="handleSendChat('/r 1d20')"
       />
 
-      <CombatMiniCarousel
+      <CombatCarousel
         :combat="activeCombat"
         :is-gm="isGm"
         @next-turn="
@@ -2487,7 +3338,7 @@ onUnmounted(() => {
 
       <Dice3dOverlay ref="dice3dRef" :profile="profile" :theme="diceTheme" />
 
-      <HotbarDock
+      <GameHotbar
         :page="hotbarPage"
         :total-pages="HOTBAR_PAGES"
         :slots="hotbarSlots"
@@ -2506,14 +3357,8 @@ onUnmounted(() => {
             refreshWorkspaceState();
           }
         "
-        @open-macro-editor="
-          windowMgr.open({
-            id: 'macro-editor',
-            title: t('game.topBar.macroEditorTitle'),
-            kind: 'macro',
-          });
-          refreshWorkspaceState();
-        "
+        @drop-on-slot="handleDropOnHotbarSlot"
+        @open-macro-editor="openMacroEditor(null)"
       />
 
       <div v-if="hoveredNote" class="note-preview">
@@ -2568,205 +3413,51 @@ onUnmounted(() => {
       :class="{ collapsed: sidebarCollapsed }"
       :style="!sidebarCollapsed ? { width: `${sidebarWidth}px` } : undefined"
     >
-      <RightSidebar
+      <GameSidebar
         :collapsed="sidebarCollapsed"
         :active-tab="sidebarTab"
         :is-gm="isGm"
-        :viewer-user-id="viewerUserId"
+        :core-version="SDK_PACKAGE_VERSION"
         :messages="chatMessages"
         :roll-mode="chatRollMode"
         :combats="combatsList"
         :active-combat="activeCombat"
+        :scenes="allScenesList"
+        :active-scene-id="activeSceneId"
+        :actors="actorsList"
+        :items="itemsList"
         :journals="journalsList"
-        :tables="tablesList"
-        :card-stacks="cardStacksList"
+        :playlists="playlistsList"
+        :macros="macrosList"
         :folders="foldersList"
         :packs="packsList"
-        :playlists="playlistsList"
+        :tables="tablesList"
+        :card-stacks="cardStacksList"
         :mixer="audioMixer"
         :delve-room="delveRoomState"
-        :delve-image-urls="delveImageUrls"
+        :sdk-tabs="sdkSidebarTabs"
+        :installed-modules="installedModulesOnly"
+        :enabled-module-ids="enabledWorldModuleIds"
+        :has-rule-builder="Boolean(ruleBuilderConfig)"
+        :get-module-display-name="getModuleDisplayName"
+        :get-module-description="getModuleDescription"
         @toggle-collapse="sidebarCollapsed = !sidebarCollapsed"
-        @change-tab="(tab) => (sidebarTab = tab)"
-        @change-roll-mode="(m) => (chatRollMode = m)"
+        @change-tab="sidebarTab = $event"
+        @change-roll-mode="chatRollMode = $event"
         @send-chat="handleSendChat"
-        @chat-action="
-          (p) => {
-            void chatCtrl.triggerCardAction({ ...p, userId: viewerUserId });
-          }
-        "
+        @chat-action="void chatCtrl.triggerCardAction({ ...$event, userId: viewerUserId })"
         @export-chat="handleExportChat"
         @clear-chat="
-          () => {
-            chatCtrl.clearLog();
-            refreshWorkspaceState();
-          }
+          chatCtrl.clearLog();
+          refreshWorkspaceState();
         "
-        @create-combat="
-          () => {
-            combatCtrl.createCombat({ sceneId: currentSceneRef?.id ?? null, activate: true });
-            refreshWorkspaceState();
-          }
-        "
-        @select-combat="
-          (id) => {
-            combatCtrl.setActiveCombat(id);
-            refreshWorkspaceState();
-          }
-        "
-        @roll-init="
-          (target) => {
-            if (activeCombat) {
-              combatCtrl.rollInitiative(activeCombat.id, target);
-              refreshWorkspaceState();
-            }
-          }
-        "
-        @start-combat="
-          () => {
-            if (activeCombat) {
-              combatCtrl.startCombat(activeCombat.id);
-              refreshWorkspaceState();
-            }
-          }
-        "
-        @next-turn="
-          () => {
-            if (activeCombat) {
-              combatCtrl.nextTurn(activeCombat.id);
-              refreshWorkspaceState();
-            }
-          }
-        "
-        @prev-turn="
-          () => {
-            if (activeCombat) {
-              combatCtrl.previousTurn(activeCombat.id);
-              refreshWorkspaceState();
-            }
-          }
-        "
-        @end-combat="
-          () => {
-            if (activeCombat) {
-              combatCtrl.endCombat(activeCombat.id);
-              refreshWorkspaceState();
-            }
-          }
-        "
-        @delay-turn="
-          (id) => {
-            if (activeCombat) {
-              combatCtrl.delayTurn(activeCombat.id, id);
-              refreshWorkspaceState();
-            }
-          }
-        "
-        @resume-turn="
-          (id) => {
-            if (activeCombat) {
-              combatCtrl.resumeDelayedTurn(activeCombat.id, id);
-              refreshWorkspaceState();
-            }
-          }
-        "
-        @move-combatant="
-          (p) => {
-            if (activeCombat) {
-              combatCtrl.reorderCombatant(activeCombat.id, p.id, p.toIndex);
-              refreshWorkspaceState();
-            }
-          }
-        "
-        @toggle-combatant-hidden="
-          (id) => {
-            if (activeCombat) {
-              combatCtrl.toggleHidden(activeCombat.id, id);
-              refreshWorkspaceState();
-            }
-          }
-        "
-        @toggle-combatant-defeated="
-          (id) => {
-            if (activeCombat) {
-              combatCtrl.toggleDefeated(activeCombat.id, id);
-              refreshWorkspaceState();
-            }
-          }
-        "
-        @create-journal="
-          (name) => {
-            journalCtrl.createEntry({ name });
-            rebuildSearchIndex();
-            refreshWorkspaceState();
-          }
-        "
-        @add-journal-page="
-          (p) => {
-            journalCtrl.addPage(p.entryId, { type: 'text', name: p.name, content: '' });
-            refreshWorkspaceState();
-          }
-        "
-        @update-journal-page="
-          (p) => {
-            journalCtrl.updateTextPage(p.entryId, p.pageId, { content: p.content });
-            rebuildSearchIndex();
-            refreshWorkspaceState();
-            void delveClient.notifyLocalChange('JournalEntry', p.entryId);
-          }
-        "
-        @show-journal-to-players="
-          (p) => {
-            journalCtrl.showToPlayers(p.entryId, { pageId: p.pageId, shownByUserId: viewerUserId });
-          }
-        "
-        @popout-journal="handlePopoutJournal"
-        @inline-roll="(formula) => handleSendChat(`/r ${formula}`)"
-        @roll-table="handleRollTable"
-        @reset-table="
-          (id) => {
-            tableCtrl.resetResults(id);
-            refreshWorkspaceState();
-          }
-        "
-        @create-preset-deck="
-          (preset) => {
-            cardsCtrl.createPresetDeck(preset);
-            rebuildSearchIndex();
-            refreshWorkspaceState();
-          }
-        "
-        @shuffle-deck="
-          (id) => {
-            cardsCtrl.shuffle(id);
-            notify(t('game.topBar.deckShuffled'), 'info');
-            refreshWorkspaceState();
-          }
-        "
-        @deal-card="
-          (p) => {
-            cardsCtrl.deal(p.fromId, [p.toId], 1);
-            refreshWorkspaceState();
-          }
-        "
-        @play-card="
-          (p) => {
-            cardsCtrl.pass(p.fromId, p.toId, [p.cardId]);
-            refreshWorkspaceState();
-          }
-        "
-        @flip-card="
-          (p) => {
-            cardsCtrl.flip(p.stackId, p.cardId);
-            refreshWorkspaceState();
-          }
-        "
-        @recall-deck="
-          (id) => {
-            cardsCtrl.recall(id);
-            refreshWorkspaceState();
-          }
-        "
+        @combat-action="handleSidebarCombatAction"
+        @doc-action="handleSidebarDocAction"
+        @drop-item-on-actor="handleDropItemOnActor"
+        @folder-action="handleSidebarFolderAction"
+        @open-compendium-pack="openCompendiumBrowser($event.id, $event.label)"
+        @open-compendium-browser="openCompendiumBrowser(null)"
+        @open-quick-search="quickInsertOpen = true"
         @toggle-pack-lock="
           (id) => {
             const p = packsList.find((x) => x.id === id);
@@ -2774,31 +3465,10 @@ onUnmounted(() => {
             refreshWorkspaceState();
           }
         "
-        @open-quick-insert="quickInsertOpen = true"
-        @set-channel-volume="
-          (p) => {
-            audioCtrl.setChannelVolume(p.channel, p.volume);
-            refreshWorkspaceState();
-          }
-        "
-        @toggle-playlist="
-          (id) => {
-            const pl = audioCtrl.getPlaylist(id);
-            if (pl?.playing) audioCtrl.stopPlaylist(id);
-            else audioCtrl.playPlaylist(id);
-            refreshWorkspaceState();
-          }
-        "
-        @next-playlist-track="
-          (id) => {
-            audioCtrl.nextTrack(id);
-            refreshWorkspaceState();
-          }
-        "
-        @toggle-delve-play="handleDelveMusicPlayPause"
-        @skip-delve-track="handleDelveMusicSkip"
-        @toggle-delve-ambient="handleDelveAmbientToggle"
-        @set-delve-ambient-vol="handleDelveAmbientVolume"
+        @audio-action="handleSidebarAudioAction"
+        @open-settings-modal="handleSidebarSettingsModal"
+        @toggle-module="handleTogglePlugin"
+        @module-action="handleSidebarModuleAction"
       />
     </div>
 
@@ -2841,63 +3511,7 @@ onUnmounted(() => {
       </button>
     </nav>
 
-    <FloatingWindow
-      v-for="win in managedWindows"
-      :key="win.id"
-      :win="win"
-      @focus="
-        (id) => {
-          windowMgr.focus(id);
-          refreshWorkspaceState();
-        }
-      "
-      @move="
-        (p) => {
-          windowMgr.move(p.id, p.x, p.y);
-          refreshWorkspaceState();
-        }
-      "
-      @toggle-minimize="
-        (id) => {
-          windowMgr.toggleMinimize(id);
-          refreshWorkspaceState();
-        }
-      "
-      @close="
-        (id) => {
-          windowMgr.close(id);
-          refreshWorkspaceState();
-        }
-      "
-    >
-      <div
-        v-if="win.kind === 'journal' || win.kind === 'handout'"
-        class="window-journal"
-        v-html="getWindowJournalHtml(win.payloadId)"
-      />
-      <div v-else-if="win.kind === 'macro'" class="macro-editor-form">
-        <label>
-          <span>{{ t('game.topBar.macroName') }}</span>
-          <input v-model="newMacroName" type="text" />
-        </label>
-        <label>
-          <span>{{ t('game.topBar.macroType') }}</span>
-          <select v-model="newMacroType">
-            <option value="chat">{{ t('game.topBar.macroTypeChat') }}</option>
-            <option value="script">{{ t('game.topBar.macroTypeScript') }}</option>
-          </select>
-        </label>
-        <label>
-          <span>{{ t('game.topBar.macroCommand') }}</span>
-          <textarea v-model="newMacroCommand" rows="6" />
-        </label>
-        <DuiButton variant="primary" size="sm" @click="createAndBindNewMacro">
-          {{ t('game.topBar.macroSave') }}
-        </DuiButton>
-      </div>
-    </FloatingWindow>
-
-    <QuickInsertModal
+    <QuickSearchDialog
       :open="quickInsertOpen"
       :results="quickInsertResults"
       :search-duration-ms="quickInsertMs"

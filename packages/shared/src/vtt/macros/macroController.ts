@@ -111,6 +111,25 @@ export class MacroController {
     return this.macros.delete(id);
   }
 
+  updateMacro(
+    id: string,
+    patch: Partial<
+      Pick<MacroDocument, 'name' | 'type' | 'command' | 'img' | 'scope' | 'folder' | 'ownership'>
+    >,
+  ): MacroDocument | null {
+    const doc = this.macros.get(id);
+    if (!doc) return null;
+    if (patch.name !== undefined) doc.name = patch.name;
+    if (patch.type !== undefined) doc.type = patch.type;
+    if (patch.command !== undefined) doc.command = patch.command;
+    if (patch.img !== undefined) doc.img = patch.img;
+    if (patch.scope !== undefined) doc.scope = patch.scope;
+    if (patch.folder !== undefined) doc.folder = patch.folder;
+    if (patch.ownership !== undefined) doc.ownership = cloneDefault(patch.ownership);
+    doc.updatedAt = Date.now();
+    return cloneDefault(doc);
+  }
+
   async execute(macroId: string, api: MacroExecutionApi): Promise<MacroExecutionResult> {
     const macro = this.macros.get(macroId);
     if (!macro) {
@@ -227,7 +246,7 @@ export const HOTBAR_TOTAL_SLOTS = HOTBAR_PAGES * HOTBAR_SLOTS_PER_PAGE;
 
 export interface HotbarSlotBinding {
   slot: number; // 1..50
-  kind: 'macro' | 'rollTable' | 'item' | 'action' | 'journal';
+  kind: 'macro' | 'rollTable' | 'item' | 'action' | 'journal' | 'actor' | 'scene' | 'playlist';
   targetId: string;
   label: string;
   img?: string;

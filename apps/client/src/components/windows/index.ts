@@ -1,4 +1,5 @@
 import type { SceneObjectRef } from '@delve/engine';
+import type { MacroController, MacroDocument, OwnershipConfig, UserDocument } from '@delve/shared';
 import type { DelveI18n, WindowManager } from '@delve/ui';
 import type { SceneEditorContext } from './editorContext';
 import SceneConfigWindow from './SceneConfigWindow.vue';
@@ -10,8 +11,16 @@ import RegionConfigWindow from './RegionConfigWindow.vue';
 import TileConfigWindow from './TileConfigWindow.vue';
 import NoteConfigWindow from './NoteConfigWindow.vue';
 import DrawingConfigWindow from './DrawingConfigWindow.vue';
+import OwnershipWindow from './OwnershipWindow.vue';
+import JournalWindow, { type JournalWindowHostApi } from './JournalWindow.vue';
+import CompendiumBrowserWindow, {
+  type CompendiumBrowserHostApi,
+} from './CompendiumBrowserWindow.vue';
+import MacroEditorWindow from './MacroEditorWindow.vue';
 
 export type { SceneEditorContext } from './editorContext';
+export type { JournalWindowHostApi } from './JournalWindow.vue';
+export type { CompendiumBrowserHostApi } from './CompendiumBrowserWindow.vue';
 export {
   SceneConfigWindow,
   TokenConfigWindow,
@@ -22,6 +31,10 @@ export {
   TileConfigWindow,
   NoteConfigWindow,
   DrawingConfigWindow,
+  OwnershipWindow,
+  JournalWindow,
+  CompendiumBrowserWindow,
+  MacroEditorWindow,
 };
 
 export function openSceneConfigWindow(
@@ -172,4 +185,123 @@ export function openObjectConfigWindow(
       });
       break;
   }
+}
+
+export function openOwnershipWindow(
+  windows: WindowManager,
+  params: {
+    documentKey: string;
+    documentName: string;
+    ownership: OwnershipConfig;
+    users: readonly UserDocument[];
+    onSave: (next: OwnershipConfig) => void;
+  },
+  i18n: Pick<DelveI18n, 't'>,
+): void {
+  windows.open({
+    id: `ownership:${params.documentKey}`,
+    memoryKey: 'doc:ownership',
+    title: i18n.t('docs.ownership.title', { name: params.documentName }),
+    icon: 'key-round',
+    width: 460,
+    height: 420,
+    minWidth: 360,
+    minHeight: 300,
+    component: OwnershipWindow,
+    props: {
+      documentName: params.documentName,
+      ownership: params.ownership,
+      users: params.users,
+      onSave: params.onSave,
+    },
+  });
+}
+
+export function openJournalWindow(
+  windows: WindowManager,
+  host: JournalWindowHostApi,
+  entryId: string,
+  entryName: string,
+  i18n: Pick<DelveI18n, 't'>,
+  options: { initialPageId?: string | null; readOnly?: boolean; handout?: boolean } = {},
+): void {
+  windows.open({
+    id: options.handout ? `handout:${entryId}` : `journal:${entryId}`,
+    memoryKey: 'doc:journal',
+    title: options.handout
+      ? i18n.t('docs.journal.handoutTitle', { name: entryName })
+      : i18n.t('docs.journal.windowTitle', { name: entryName }),
+    icon: 'book-open',
+    width: 820,
+    height: 600,
+    minWidth: 580,
+    minHeight: 420,
+    heavy: true,
+    component: JournalWindow,
+    props: {
+      host,
+      entryId,
+      initialPageId: options.initialPageId ?? null,
+      readOnly: options.readOnly ?? false,
+    },
+  });
+}
+
+export function openCompendiumBrowserWindow(
+  windows: WindowManager,
+  host: CompendiumBrowserHostApi,
+  i18n: Pick<DelveI18n, 't'>,
+  options: { packId?: string | null; packLabel?: string } = {},
+): void {
+  windows.open({
+    id: options.packId ? `compendium:${options.packId}` : 'compendium:browser',
+    memoryKey: 'doc:compendium',
+    title: i18n.t('docs.compendium.windowTitle', {
+      name: options.packLabel ?? i18n.t('docs.compendium.allPacks'),
+    }),
+    icon: 'library',
+    width: 760,
+    height: 560,
+    minWidth: 540,
+    minHeight: 400,
+    component: CompendiumBrowserWindow,
+    props: {
+      host,
+      initialPackId: options.packId ?? null,
+    },
+  });
+}
+
+export function openMacroEditorWindow(
+  windows: WindowManager,
+  params: {
+    macroCtrl: MacroController;
+    macroId: string | null;
+    macroName?: string;
+    onSaved: (doc: MacroDocument) => void;
+    onExecute: (macroId: string) => void;
+    onBindHotbar: (doc: MacroDocument) => void;
+  },
+  i18n: Pick<DelveI18n, 't'>,
+): void {
+  windows.open({
+    id: params.macroId ? `macro:${params.macroId}` : 'macro:new',
+    memoryKey: 'doc:macro',
+    title: params.macroId
+      ? i18n.t('docs.macros.windowTitle', { name: params.macroName ?? params.macroId })
+      : i18n.t('docs.macros.newTitle'),
+    icon: 'terminal',
+    width: 520,
+    height: 440,
+    minWidth: 400,
+    minHeight: 340,
+    component: MacroEditorWindow,
+    props: {
+      macroCtrl: params.macroCtrl,
+      macroId: params.macroId,
+      onSaved: params.onSaved,
+      onExecute: params.onExecute,
+      onBindHotbar: params.onBindHotbar,
+    },
+  });
 }

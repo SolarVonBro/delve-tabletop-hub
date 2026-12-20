@@ -23,7 +23,7 @@ export const BUNDLED_CATALOG_REGISTRY: CatalogRegistry = {
       description:
         'Full Pathfinder Second Edition Remaster ruleset (RU + EN): 7 actor types, 38 Rule Elements, magic, combat automation, and bilingual compendium.',
       author: 'Delve Team',
-      version: '1.3.0',
+      version: '1.4.0',
       minCoreVersion: '1.0.0',
       homepage: 'https://github.com/SolarVonBro/delve-tabletop-hub',
       manifestUrl: '',
@@ -50,7 +50,7 @@ export const BUNDLED_CATALOG_REGISTRY: CatalogRegistry = {
       description:
         'Lightweight system-agnostic tabletop mode for any TTRPG: maps, lighting, walls, tokens, journals, dice, and combat tracker.',
       author: 'Delve Team',
-      version: '1.3.0',
+      version: '1.4.0',
       minCoreVersion: '1.0.0',
       homepage: 'https://github.com/SolarVonBro/delve-tabletop-hub',
       manifestUrl: '',
@@ -77,7 +77,7 @@ export const BUNDLED_CATALOG_REGISTRY: CatalogRegistry = {
       description:
         'Weighted random tables with nested draws, draw-without-replacement, and loot generation.',
       author: 'Delve Team',
-      version: '1.3.0',
+      version: '1.4.0',
       minCoreVersion: '1.0.0',
       homepage: 'https://github.com/SolarVonBro/delve-tabletop-hub',
       manifestUrl: '',
@@ -104,7 +104,7 @@ export const BUNDLED_CATALOG_REGISTRY: CatalogRegistry = {
       description:
         'Decks, player hands, discard piles, and ready-to-use Hero Point, Critical, and Harrow presets.',
       author: 'Delve Team',
-      version: '1.3.0',
+      version: '1.4.0',
       minCoreVersion: '1.0.0',
       homepage: 'https://github.com/SolarVonBro/delve-tabletop-hub',
       manifestUrl: '',

@@ -97,6 +97,20 @@ export class FolderTreeManager {
     return this.folders.delete(folderId);
   }
 
+  updateFolder(
+    folderId: string,
+    patch: Partial<Pick<FolderDocument, 'name' | 'color' | 'sorting' | 'sort'>>,
+  ): FolderDocument | null {
+    const folder = this.folders.get(folderId);
+    if (!folder) return null;
+    if (patch.name !== undefined) folder.name = patch.name;
+    if (patch.color !== undefined) folder.color = patch.color;
+    if (patch.sorting !== undefined) folder.sorting = patch.sorting;
+    if (patch.sort !== undefined) folder.sort = patch.sort;
+    folder.updatedAt = Date.now();
+    return cloneDefault(folder);
+  }
+
   listFolders(type?: FolderEntityType): FolderDocument[] {
     const out: FolderDocument[] = [];
     for (const f of this.folders.values()) {

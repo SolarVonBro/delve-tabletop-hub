@@ -1,6 +1,6 @@
 {
   "name": "delve-tabletop-hub",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "description": "Delve Tabletop Hub — high-performance, zero-config P2P Virtual Tabletop and PF2e Remaster engine with native Delve Platform sync.",
   "type": "module",

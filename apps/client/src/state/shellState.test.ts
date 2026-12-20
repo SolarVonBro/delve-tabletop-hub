@@ -76,7 +76,7 @@ describe('Phase 16 client state modules', () => {
     repo.dispose();
   });
 
-  it('pre-installs PF2e & Generic in PackageHub and persists installed packages', async () => {
+  it('pre-installs bundled systems & optional modules in PackageHub and persists custom packages', async () => {
     const store = new Map<string, string>();
     const memStore = {
       getItem: (k: string) => store.get(k) ?? null,
@@ -89,24 +89,32 @@ describe('Phase 16 client state modules', () => {
       'pf2e',
       'generic',
     ]);
-    // Bundled systems cannot be uninstalled
+    expect(hub.listInstalledByKind('module').map((m) => m.manifest.id)).toEqual([
+      'delve-roll-tables',
+      'delve-card-decks',
+    ]);
+    // Bundled systems and built-in optional modules cannot be uninstalled
     expect(await hub.uninstall('pf2e')).toBe(false);
+    expect(await hub.uninstall('delve-roll-tables')).toBe(false);
 
-    // Install bundled optional module from catalog
-    const rollTablesEntry = hub
-      .listCatalogByKind('module')
-      .find((m) => m.id === 'delve-roll-tables')!;
-    await hub.installFromCatalog(rollTablesEntry);
+    // Install a non-bundled community module from catalog
+    const customEntry = {
+      ...hub.listCatalogByKind('module')[0]!,
+      id: 'community-weather-fx',
+      name: 'Community Weather FX',
+      official: false,
+    };
+    await hub.installFromCatalog(customEntry);
     expect(
-      hub.listInstalledByKind('module').some((m) => m.manifest.id === 'delve-roll-tables'),
+      hub.listInstalledByKind('module').some((m) => m.manifest.id === 'community-weather-fx'),
     ).toBe(true);
 
-    // Re-instantiating PackageHub restores installed packages
+    // Re-instantiating PackageHub restores installed non-bundled packages
     const hub2 = new PackageHub({ storage: memStore });
     expect(
-      hub2.listInstalledByKind('module').some((m) => m.manifest.id === 'delve-roll-tables'),
+      hub2.listInstalledByKind('module').some((m) => m.manifest.id === 'community-weather-fx'),
     ).toBe(true);
-    expect(await hub2.uninstall('delve-roll-tables')).toBe(true);
+    expect(await hub2.uninstall('community-weather-fx')).toBe(true);
   });
 
   it('parses and clamps app preferences safely', () => {

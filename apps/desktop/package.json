@@ -1,6 +1,6 @@
 {
   "name": "@delve/desktop",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "type": "module",
   "description": "Delve Tabletop Hub native desktop app (Tauri v2 + Rust): SQLite WAL/FTS5, tile slicer, LAN server, auto-updates.",

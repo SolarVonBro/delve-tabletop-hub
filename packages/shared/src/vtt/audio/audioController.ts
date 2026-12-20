@@ -211,6 +211,28 @@ export class AudioPlaylistController {
       .sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name, 'ru'));
   }
 
+  deletePlaylist(id: string): boolean {
+    return this.playlists.delete(id);
+  }
+
+  updatePlaylist(
+    id: string,
+    patch: Partial<
+      Pick<PlaylistDocument, 'name' | 'channel' | 'mode' | 'folder' | 'ownership' | 'sounds'>
+    >,
+  ): PlaylistDocument | null {
+    const pl = this.playlists.get(id);
+    if (!pl) return null;
+    if (patch.name !== undefined) pl.name = patch.name;
+    if (patch.channel !== undefined) pl.channel = patch.channel;
+    if (patch.mode !== undefined) pl.mode = patch.mode;
+    if (patch.folder !== undefined) pl.folder = patch.folder;
+    if (patch.ownership !== undefined) pl.ownership = cloneDefault(patch.ownership);
+    if (patch.sounds !== undefined) pl.sounds = cloneDefault(patch.sounds);
+    pl.updatedAt = Date.now();
+    return cloneDefault(pl);
+  }
+
   setMasterVolume(vol: number): void {
     this.masterVolume = Math.max(0, Math.min(1, vol));
   }

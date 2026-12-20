@@ -17,6 +17,7 @@ import {
   type InstalledPluginRecord,
   type PluginInstallSource,
 } from '@delve/sdk';
+import { createBuiltinModulePlugin } from './builtinModules';
 
 interface PersistedPackageRecord {
   manifest: DelvePluginManifest;
@@ -75,39 +76,43 @@ export class PackageHub {
       lastFetchedAt: null,
     });
 
-    this.seedBundledSystems();
+    this.seedBundledPackages();
     this.restorePersistedPackages();
     this.manager.onChange(() => this.syncInstalled());
     this.syncInstalled();
   }
 
-  private seedBundledSystems(): void {
+  private seedBundledPackages(): void {
     for (const entry of BUNDLED_CATALOG_REGISTRY.packages) {
-      if (entry.kind !== 'system' || !entry.bundled) continue;
-      this.manager.installPlugin(
-        {
-          manifest: {
-            id: entry.id,
-            name: entry.name,
-            version: entry.version,
-            kind: entry.kind,
-            minCoreVersion: entry.minCoreVersion,
-            description: entry.description,
-            author: entry.author,
-            homepage: entry.homepage,
-            dependencies: { ...entry.dependencies },
-            conflicts: [...entry.conflicts],
-            permissions: [],
-            entry: './index.js',
-            languages: [],
+      if (!entry.bundled) continue;
+      if (entry.kind === 'system') {
+        this.manager.installPlugin(
+          {
+            manifest: {
+              id: entry.id,
+              name: entry.name,
+              version: entry.version,
+              kind: entry.kind,
+              minCoreVersion: entry.minCoreVersion,
+              description: entry.description,
+              author: entry.author,
+              homepage: entry.homepage,
+              dependencies: { ...entry.dependencies },
+              conflicts: [...entry.conflicts],
+              permissions: [],
+              entry: './index.js',
+              languages: [],
+            },
+            activate() {
+              // System descriptor registered in hub; full ESM system runtime loads in Phase 19.
+            },
           },
-          activate() {
-            // System descriptor registered in hub; full ESM system runtime loads in Phase 19.
-          },
-        },
-        'builtin',
-        entry.homepage,
-      );
+          'builtin',
+          entry.homepage,
+        );
+      } else if (entry.kind === 'module') {
+        this.manager.installPlugin(createBuiltinModulePlugin(entry), 'builtin', entry.homepage);
+      }
     }
   }
 
@@ -142,7 +147,7 @@ export class PackageHub {
     try {
       const nonBundled: PersistedPackageRecord[] = this.manager
         .listPlugins()
-        .filter((rec) => !this.isBundledSystem(rec.manifest.id))
+        .filter((rec) => !this.isBundledPackage(rec.manifest.id))
         .map((rec) => ({
           manifest: rec.manifest,
           source: rec.source,
@@ -258,7 +263,7 @@ export class PackageHub {
   }
 
   async uninstall(pluginId: string): Promise<boolean> {
-    if (this.isBundledSystem(pluginId)) return false;
+    if (this.isBundledPackage(pluginId)) return false;
     const ok = await this.manager.uninstallPlugin(pluginId);
     if (ok) {
       this.persistPackages();

@@ -49,15 +49,10 @@ const PICTOGRAPH =
 
 /** Screens written before phase 15; they are rebuilt in phases 16-18 and leave this list then. */
 const LEGACY_VUE = new Set([
-  'apps/client/src/components/CombatMiniCarousel.vue',
   'apps/client/src/components/DelveSyncModal.vue',
   'apps/client/src/components/Dice3dOverlay.vue',
-  'apps/client/src/components/FloatingWindow.vue',
-  'apps/client/src/components/HotbarDock.vue',
   'apps/client/src/components/LobbyModal.vue',
   'apps/client/src/components/ModulesAndImportModal.vue',
-  'apps/client/src/components/QuickInsertModal.vue',
-  'apps/client/src/components/RightSidebar.vue',
   'apps/client/src/components/RuleBuilderModal.vue',
 ]);
 

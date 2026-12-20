@@ -187,6 +187,21 @@ export class JournalController {
     return this.entries.delete(entryId);
   }
 
+  updateEntry(
+    entryId: string,
+    patch: Partial<Pick<JournalEntryDocument, 'name' | 'folder' | 'img' | 'ownership' | 'sort'>>,
+  ): JournalEntryDocument | null {
+    const entry = this.entries.get(entryId);
+    if (!entry) return null;
+    if (patch.name !== undefined) entry.name = patch.name;
+    if (patch.folder !== undefined) entry.folder = patch.folder;
+    if (patch.img !== undefined) entry.img = patch.img;
+    if (patch.ownership !== undefined) entry.ownership = cloneDefault(patch.ownership);
+    if (patch.sort !== undefined) entry.sort = patch.sort;
+    entry.updatedAt = Date.now();
+    return cloneDefault(entry);
+  }
+
   getEntry(entryId: string, viewer?: AclUser): JournalEntryDocument | null {
     const doc = this.entries.get(entryId);
     if (!doc) return null;
@@ -278,6 +293,36 @@ export class JournalController {
     if (patch.level !== undefined) {
       page.title = { ...page.title, level: Math.max(1, Math.min(4, patch.level)) };
     }
+    entry.updatedAt = Date.now();
+    return cloneDefault(page);
+  }
+
+  updateMediaPage(
+    entryId: string,
+    pageId: string,
+    patch: {
+      name?: string;
+      src?: string;
+      caption?: string;
+      pageNumber?: number;
+      loop?: boolean;
+      level?: number;
+    },
+  ): JournalPageDocument {
+    const entry = this.entries.get(entryId);
+    if (!entry) throw new Error(`JournalEntry ${entryId} not found`);
+    const page = entry.pages.find((p) => p.id === pageId);
+    if (!page || page.type === 'text') {
+      throw new Error(`Media page ${pageId} not found in journal ${entryId}`);
+    }
+    if (patch.name !== undefined) page.name = patch.name;
+    if (patch.src !== undefined) page.src = patch.src;
+    if (patch.level !== undefined) {
+      page.title = { ...page.title, level: Math.max(1, Math.min(4, patch.level)) };
+    }
+    if (page.type === 'image' && patch.caption !== undefined) page.caption = patch.caption;
+    if (page.type === 'pdf' && patch.pageNumber !== undefined) page.pageNumber = patch.pageNumber;
+    if (page.type === 'video' && patch.loop !== undefined) page.loop = patch.loop;
     entry.updatedAt = Date.now();
     return cloneDefault(page);
   }
