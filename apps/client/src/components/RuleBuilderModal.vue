@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DuiIcon } from '@delve/ui';
 import { computed, ref, watch } from 'vue';
 import type {
   RuleBuilderConfig,
@@ -399,7 +400,9 @@ function handleAddRule(): void {
             {{ effectiveConfig.keys.length }} · Визуальная настройка и live JSON
           </p>
         </div>
-        <button class="rb-close" aria-label="Закрыть" @click="emit('close')">✕</button>
+        <button class="rb-close" aria-label="Закрыть" @click="emit('close')">
+          <DuiIcon name="x" :size="18" />
+        </button>
       </header>
 
       <div class="rb-body">
@@ -547,7 +550,9 @@ function handleAddRule(): void {
               <li v-for="(r, idx) in rules" :key="idx" class="rb-rule-item">
                 <code>{{ String(r.key ?? 'Rule') }}</code>
                 <span class="rb-rule-preview">{{ JSON.stringify(r) }}</span>
-                <button class="rb-btn small danger" @click="emit('removeRule', idx)">✕</button>
+                <button class="rb-btn small danger" @click="emit('removeRule', idx)">
+                  <DuiIcon name="x" :size="14" />
+                </button>
               </li>
             </ul>
           </section>

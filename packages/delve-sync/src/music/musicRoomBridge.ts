@@ -50,7 +50,17 @@ export const MUSIC_POLL_INTERVALS: Record<PerformanceProfile, readonly [number, 
 /** Track list / playlists are re-listed this often (they change rarely; the players change often). */
 const RELIST_EVERY_MS = 60_000;
 
-const LAYER_ICONS = ['🎵', '🌧️', '🔥', '🌲', '🍺', '🌊', '🌬️', '⚔️'];
+/** SVG icon names (the interface never shows emoji) cycled over the room's ambient layers. */
+const LAYER_ICONS = [
+  'music',
+  'cloud-rain',
+  'flame',
+  'trees',
+  'beer',
+  'waves-horizontal',
+  'wind',
+  'swords',
+];
 
 export function itemsOfTrack(
   track: Pick<DelveRoomTrack, 'queue' | 'playlistId'>,

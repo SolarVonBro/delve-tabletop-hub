@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DuiIcon } from '@delve/ui';
 import { ref } from 'vue';
 import type { EffectTrajectoryMode, ProceduralEffectType, RingFlashType } from '@delve/engine';
 
@@ -7,6 +8,8 @@ export type ActionHudCategory = 'attacks' | 'spells' | 'skills' | 'actions' | 's
 export interface HudCombatAction {
   id: string;
   category: ActionHudCategory;
+  /** SVG icon name from @delve/ui. */
+  icon: string;
   label: string;
   formula: string;
   damageFormula?: string;
@@ -40,7 +43,8 @@ const ACTIONS: HudCombatAction[] = [
   {
     id: 'atk_sword',
     category: 'attacks',
-    label: '⚔ Меч (+9)',
+    icon: 'sword',
+    label: 'Меч (+9)',
     formula: '1d20+9',
     damageFormula: '2d8+4',
     effect: 'slash',
@@ -51,7 +55,8 @@ const ACTIONS: HudCombatAction[] = [
   {
     id: 'atk_bow',
     category: 'attacks',
-    label: '🏹 Лук (+8)',
+    icon: 'bow-arrow',
+    label: 'Лук (+8)',
     formula: '1d20+8',
     damageFormula: '1d8+3',
     effect: 'arrow',
@@ -62,7 +67,8 @@ const ACTIONS: HudCombatAction[] = [
   {
     id: 'atk_hammer',
     category: 'attacks',
-    label: '🔨 Молот (+9)',
+    icon: 'hammer',
+    label: 'Молот (+9)',
     formula: '1d20+9',
     damageFormula: '2d10+4',
     effect: 'bludgeon',
@@ -73,7 +79,8 @@ const ACTIONS: HudCombatAction[] = [
   {
     id: 'atk_spear',
     category: 'attacks',
-    label: '🗡 Копьё (+7)',
+    icon: 'swords',
+    label: 'Копьё (+7)',
     formula: '1d20+7',
     damageFormula: '1d8+4',
     effect: 'pierce',
@@ -85,7 +92,8 @@ const ACTIONS: HudCombatAction[] = [
   {
     id: 'spl_fireball',
     category: 'spells',
-    label: '🔥 Огненный шар',
+    icon: 'flame',
+    label: 'Огненный шар',
     formula: '6d6',
     effect: 'fire',
     mode: 'projectile',
@@ -95,7 +103,8 @@ const ACTIONS: HudCombatAction[] = [
   {
     id: 'spl_lightning',
     category: 'spells',
-    label: '⚡ Молния',
+    icon: 'zap',
+    label: 'Молния',
     formula: '4d12',
     effect: 'lightning',
     mode: 'beam',
@@ -105,7 +114,8 @@ const ACTIONS: HudCombatAction[] = [
   {
     id: 'spl_ice',
     category: 'spells',
-    label: '❄ Ледяной конус',
+    icon: 'snowflake',
+    label: 'Ледяной конус',
     formula: '4d8',
     effect: 'ice',
     mode: 'cone',
@@ -115,7 +125,8 @@ const ACTIONS: HudCombatAction[] = [
   {
     id: 'spl_heal',
     category: 'spells',
-    label: '💚 Исцеление',
+    icon: 'heart-pulse',
+    label: 'Исцеление',
     formula: '2d8+8',
     effect: 'heal',
     mode: 'impact',
@@ -125,7 +136,8 @@ const ACTIONS: HudCombatAction[] = [
   {
     id: 'spl_shield',
     category: 'spells',
-    label: '🛡 Щит',
+    icon: 'shield',
+    label: 'Щит',
     formula: '1d4',
     effect: 'shield',
     mode: 'impact',
@@ -134,7 +146,8 @@ const ACTIONS: HudCombatAction[] = [
   {
     id: 'spl_fear',
     category: 'spells',
-    label: '👁 Ужас',
+    icon: 'ghost',
+    label: 'Ужас',
     formula: '1d20+10',
     effect: 'fear',
     mode: 'burst',
@@ -144,7 +157,8 @@ const ACTIONS: HudCombatAction[] = [
   {
     id: 'skl_perc',
     category: 'skills',
-    label: '👁 Внимание (+7)',
+    icon: 'eye',
+    label: 'Внимание (+7)',
     formula: '1d20+7',
     effect: 'shield',
     mode: 'impact',
@@ -152,7 +166,8 @@ const ACTIONS: HudCombatAction[] = [
   {
     id: 'skl_stealth',
     category: 'skills',
-    label: '🌑 Скрытность (+9)',
+    icon: 'eye-off',
+    label: 'Скрытность (+9)',
     formula: '1d20+9',
     effect: 'darkness',
     mode: 'burst',
@@ -160,7 +175,8 @@ const ACTIONS: HudCombatAction[] = [
   {
     id: 'skl_intim',
     category: 'skills',
-    label: '💀 Запугивание (+8)',
+    icon: 'skull',
+    label: 'Запугивание (+8)',
     formula: '1d20+8',
     effect: 'fear',
     mode: 'burst',
@@ -169,7 +185,8 @@ const ACTIONS: HudCombatAction[] = [
   {
     id: 'act_raise',
     category: 'actions',
-    label: '🛡 Поднять щит',
+    icon: 'shield-plus',
+    label: 'Поднять щит',
     formula: '1d2',
     effect: 'shield',
     mode: 'impact',
@@ -177,7 +194,8 @@ const ACTIONS: HudCombatAction[] = [
   {
     id: 'act_aid',
     category: 'actions',
-    label: '🤝 Помощь (+7)',
+    icon: 'hand-helping',
+    label: 'Помощь (+7)',
     formula: '1d20+7',
     effect: 'heal',
     mode: 'impact',
@@ -186,7 +204,8 @@ const ACTIONS: HudCombatAction[] = [
   {
     id: 'st_iron',
     category: 'stances',
-    label: '⛰ Стойка горы',
+    icon: 'mountain',
+    label: 'Стойка горы',
     formula: '1d4',
     effect: 'bludgeon',
     mode: 'burst',
@@ -194,7 +213,8 @@ const ACTIONS: HudCombatAction[] = [
   {
     id: 'st_shadow',
     category: 'stances',
-    label: '🌑 Стойка тени',
+    icon: 'moon',
+    label: 'Стойка тени',
     formula: '1d4',
     effect: 'darkness',
     mode: 'burst',
@@ -203,7 +223,8 @@ const ACTIONS: HudCombatAction[] = [
   {
     id: 'itm_potion',
     category: 'items',
-    label: '🧪 Зелье лечения',
+    icon: 'flask-conical',
+    label: 'Зелье лечения',
     formula: '2d8+5',
     effect: 'heal',
     mode: 'impact',
@@ -213,7 +234,8 @@ const ACTIONS: HudCombatAction[] = [
   {
     id: 'itm_bomb',
     category: 'items',
-    label: '💣 Алхимич. огонь',
+    icon: 'bomb',
+    label: 'Алхимич. огонь',
     formula: '2d8',
     effect: 'fire',
     mode: 'projectile',
@@ -245,6 +267,7 @@ const ACTIONS: HudCombatAction[] = [
         class="act-btn"
         @click="emit('triggerAction', act)"
       >
+        <DuiIcon :name="act.icon" :size="16" />
         {{ act.label }}
       </button>
     </div>

@@ -1,0 +1,145 @@
+/*
+ * Game documents (journals, sheets, chat cards): this is where the fantasy accents live.
+ * Serif headings, brass rules, comfortable reading text. Interface chrome stays modern.
+ */
+.dui-doc {
+  font-family: var(--dui-font-text);
+  font-size: var(--dui-text-lg);
+  line-height: 1.65;
+  color: var(--dui-text);
+  font-feature-settings: normal;
+}
+
+.dui-doc h1,
+.dui-doc h2,
+.dui-doc h3,
+.dui-doc-heading {
+  font-family: var(--dui-font-heading);
+  font-weight: var(--dui-weight-semibold);
+  color: var(--dui-text);
+  letter-spacing: 0.005em;
+  margin: 1.4em 0 0.45em;
+  line-height: 1.15;
+}
+
+.dui-doc h1 {
+  font-size: var(--dui-text-5xl);
+  font-weight: var(--dui-weight-bold);
+  margin-top: 0;
+}
+
+.dui-doc h2 {
+  font-size: var(--dui-text-4xl);
+}
+
+.dui-doc h3 {
+  font-size: var(--dui-text-3xl);
+}
+
+.dui-doc h4 {
+  font-family: var(--dui-font-ui);
+  font-size: var(--dui-text-sm);
+  font-weight: var(--dui-weight-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--dui-accent);
+  margin: 1.6em 0 0.4em;
+}
+
+.dui-doc p {
+  margin: 0 0 0.85em;
+}
+
+.dui-doc a {
+  color: var(--dui-accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+.dui-doc blockquote {
+  margin: 1em 0;
+  padding: 0.6em 1em;
+  border-left: 2px solid var(--dui-accent);
+  background: var(--dui-accent-soft);
+  border-radius: 0 var(--dui-radius-md) var(--dui-radius-md) 0;
+  font-style: italic;
+}
+
+/* Brass rule with a small diamond in the middle */
+.dui-doc hr,
+.dui-ornament {
+  position: relative;
+  height: 12px;
+  margin: 1.5em 0;
+  border: 0;
+  background:
+    linear-gradient(var(--dui-accent), var(--dui-accent)) left center / calc(50% - 10px) 1px
+      no-repeat,
+    linear-gradient(var(--dui-accent), var(--dui-accent)) right center / calc(50% - 10px) 1px
+      no-repeat;
+  opacity: 0.7;
+}
+
+.dui-doc hr::after,
+.dui-ornament::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--dui-accent);
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.dui-doc .secret {
+  border: 1px dashed var(--dui-border-strong);
+  border-left: 3px solid var(--dui-warning);
+  background: var(--dui-warning-soft);
+  padding: 0.6em 0.9em;
+  border-radius: var(--dui-radius-md);
+}
+
+/* Inline roll and damage buttons generated from journal markup ([[/r ...]], @Damage[...]) */
+.delve-inline-roll,
+.delve-damage-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3em;
+  padding: 0 0.45em;
+  margin: 0 0.1em;
+  min-height: 1.5em;
+  font-family: var(--dui-font-ui);
+  font-size: 0.875em;
+  font-weight: var(--dui-weight-medium);
+  color: var(--dui-text);
+  background: var(--dui-accent-soft);
+  border: 1px solid var(--dui-accent-soft-strong);
+  border-radius: var(--dui-radius-sm);
+  cursor: pointer;
+  vertical-align: baseline;
+}
+
+.delve-inline-roll:hover,
+.delve-damage-btn:hover {
+  border-color: var(--dui-accent);
+}
+
+.delve-inline-roll::before,
+.delve-damage-btn::before {
+  content: '';
+  width: 1em;
+  height: 1em;
+  flex: none;
+  background: var(--dui-accent);
+  -webkit-mask: var(--dui-inline-icon) center / contain no-repeat;
+  mask: var(--dui-inline-icon) center / contain no-repeat;
+}
+
+.delve-inline-roll {
+  --dui-inline-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M12 2.5 20.5 7.25v9.5L12 21.5l-8.5-4.75v-9.5z'/%3E%3Cpath d='M12 7.5 16.5 15h-9z'/%3E%3Cpath d='M12 2.5v5M20.5 16.75 16.5 15M3.5 16.75 7.5 15M3.5 7.25 7.5 15M20.5 7.25 16.5 15M12 21.5 7.5 15M12 21.5l4.5-6.5'/%3E%3C/svg%3E");
+}
+
+.delve-damage-btn {
+  --dui-inline-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14.5 17.5 3 6V3h3l11.5 11.5'/%3E%3Cpath d='m13 19 6-6M16 16l4 4M19 21l2-2'/%3E%3C/svg%3E");
+}

@@ -195,7 +195,7 @@ export function formatRollInspectorLines(
 
   for (const mod of report.appliedModifiers) {
     const lbl = locale === 'ru' ? (mod.labelRu ?? mod.label) : (mod.labelEn ?? mod.label);
-    lines.push(`  ✓ ${formatSignedModifier(mod.modifier)} ${lbl} (${mod.type})`);
+    lines.push(`  ${formatSignedModifier(mod.modifier)} ${lbl} (${mod.type})`);
   }
 
   for (const mod of report.suppressedModifiers) {
@@ -203,7 +203,10 @@ export function formatRollInspectorLines(
     const reason = mod.suppressedBy
       ? `${mod.suppressionReason} ← ${mod.suppressedBy}`
       : (mod.suppressionReason ?? 'ignored');
-    lines.push(`  ✗ ${formatSignedModifier(mod.modifier)} ${lbl} (${mod.type}) [${reason}]`);
+    const ignored = locale === 'ru' ? 'не учтено' : 'ignored';
+    lines.push(
+      `  ${ignored}: ${formatSignedModifier(mod.modifier)} ${lbl} (${mod.type}) [${reason}]`,
+    );
   }
 
   if (report.rollResult) {

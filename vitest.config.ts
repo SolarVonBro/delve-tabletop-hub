@@ -1,10 +1,13 @@
 import { fileURLToPath, URL } from 'node:url';
+import vue from '@vitejs/plugin-vue';
 import { defineConfig } from 'vitest/config';
 
 const resolveFromRoot = (relativePath: string) =>
   fileURLToPath(new URL(relativePath, import.meta.url));
 
 export default defineConfig({
+  // Vue SFCs of @delve/ui and the client are compiled for component tests (happy-dom per file).
+  plugins: [vue()],
   resolve: {
     alias: {
       '@delve/shared': resolveFromRoot('./packages/shared/src/index.ts'),

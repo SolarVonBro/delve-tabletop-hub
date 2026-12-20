@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DuiIcon } from '@delve/ui';
 import { computed, ref } from 'vue';
 import type { TokenDocument } from '@delve/shared';
 import {
@@ -134,16 +135,16 @@ function updateColor(field: 'ringColor' | 'backgroundColor', color: string): voi
 
     <div class="quick-row">
       <button class="hbtn" title="Опустить на 5 фт" @click="emit('adjustElevation', -5)">
-        ⬇ 5фт
+        <DuiIcon name="arrow-down" :size="14" /> 5фт
       </button>
       <button class="hbtn" title="Поднять на 5 фт" @click="emit('adjustElevation', 5)">
-        ⬆ 5фт
+        <DuiIcon name="arrow-up" :size="14" /> 5фт
       </button>
       <button class="hbtn" :class="{ active: targeted }" @click="emit('toggleTarget')">
-        🎯 Цель
+        <DuiIcon name="crosshair" :size="14" /> Цель
       </button>
       <button class="hbtn" :class="{ active: token.auras.length > 0 }" @click="emit('toggleAura')">
-        ◎ Аура
+        <DuiIcon name="circle-dot" :size="14" /> Аура
       </button>
       <button
         v-if="isGm"
@@ -151,22 +152,27 @@ function updateColor(field: 'ringColor' | 'backgroundColor', color: string): voi
         :class="{ active: token.hidden }"
         @click="emit('toggleHidden')"
       >
-        👁 {{ token.hidden ? 'Скрыт' : 'Виден' }}
+        <DuiIcon :name="token.hidden ? 'eye-off' : 'eye'" :size="14" />
+        {{ token.hidden ? 'Скрыт' : 'Виден' }}
       </button>
       <button
         class="hbtn"
         :class="{ active: showRingEditor }"
         @click="showRingEditor = !showRingEditor"
       >
-        ⭕ Кольцо
+        <DuiIcon name="token" :size="14" /> Кольцо
       </button>
     </div>
 
     <div class="quick-row">
       <span class="mini-label">Свет:</span>
       <button class="hbtn" @click="emit('setLight', 'none')">Выкл</button>
-      <button class="hbtn" @click="emit('setLight', 'torch')">🔥 Факел</button>
-      <button class="hbtn" @click="emit('setLight', 'lantern')">🏮 Фонарь</button>
+      <button class="hbtn" @click="emit('setLight', 'torch')">
+        <DuiIcon name="flame" :size="14" /> Факел
+      </button>
+      <button class="hbtn" @click="emit('setLight', 'lantern')">
+        <DuiIcon name="lightbulb" :size="14" /> Фонарь
+      </button>
     </div>
 
     <div class="status-grid">

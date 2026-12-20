@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DuiIcon } from '@delve/ui';
 import type { HotbarSlotBinding } from '@delve/shared';
 
 defineProps<{
@@ -19,9 +20,13 @@ const emit = defineEmits<{
 <template>
   <footer class="hotbar-dock">
     <div class="page-ctrl">
-      <button class="page-btn" title="Предыдущая страница" @click="emit('prevPage')">▲</button>
+      <button class="page-btn" title="Предыдущая страница" @click="emit('prevPage')">
+        <DuiIcon name="chevron-up" :size="14" />
+      </button>
       <span class="page-num">{{ page }}/{{ totalPages }}</span>
-      <button class="page-btn" title="Следующая страница" @click="emit('nextPage')">▼</button>
+      <button class="page-btn" title="Следующая страница" @click="emit('nextPage')">
+        <DuiIcon name="chevron-down" :size="14" />
+      </button>
     </div>
 
     <div class="slots">
@@ -48,7 +53,7 @@ const emit = defineEmits<{
       title="Создать или редактировать макросы"
       @click="emit('openMacroEditor')"
     >
-      ⚡ Макрос
+      <DuiIcon name="zap" :size="14" /> Макрос
     </button>
   </footer>
 </template>

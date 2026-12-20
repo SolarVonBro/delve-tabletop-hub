@@ -67,6 +67,7 @@ import {
   type TilePyramidManifest,
 } from '@delve/engine';
 import { parseDelveImageRef, sanitizeDelveHtml, type ConflictResolution } from '@delve/delve-sync';
+import { DuiIcon, usePreferences } from '@delve/ui';
 import {
   ClientSessionController,
   HostSessionController,
@@ -140,7 +141,9 @@ const fogEnabled = ref(false);
 const sharedFog = ref(true);
 const statusLayout = ref<StatusIconLayout>('grid');
 const isGm = ref(true);
-const theme = ref<'dark' | 'light'>('dark');
+// Theme lives in the client preferences of @delve/ui (saved per computer, applied to <html>).
+const uiPreferences = usePreferences();
+const theme = computed(() => uiPreferences.resolvedTheme());
 const showDiagnostics = ref(true);
 const toastText = ref('');
 
@@ -339,8 +342,7 @@ function toggleStatusLayout(): void {
 }
 
 function toggleTheme(): void {
-  theme.value = theme.value === 'dark' ? 'light' : 'dark';
-  document.documentElement.setAttribute('data-theme', theme.value);
+  uiPreferences.state.theme = theme.value === 'dark' ? 'light' : 'dark';
 }
 
 function fitScene(): void {
@@ -885,8 +887,8 @@ const delveButtonLabel = computed(() => {
   if (!s.boundWorldId) return 'Delve · вход';
   if (s.conflicts.length) return `Delve · конфликты: ${s.conflicts.length}`;
   if (s.stats?.status === 'offline') return 'Delve · офлайн';
-  if (s.stats?.status === 'syncing' || s.busy) return 'Delve · ⟳';
-  return 'Delve · ✓';
+  if (s.stats?.status === 'syncing' || s.busy) return 'Delve · синхронизация';
+  return 'Delve · готово';
 });
 
 const delveJournalChoices = computed(() =>
@@ -1164,7 +1166,7 @@ async function handleInstallSamplePlugin(): Promise<void> {
       });
       ctx.registerToolbarTool({
         id: 'sample-blessing-btn',
-        label: '✦ +1d4',
+        label: '+1d4',
         icon: 'sparkles',
         group: 'custom',
         onActivate: () => {
@@ -1619,7 +1621,7 @@ function seedPhase6World(): void {
   journalCtrl.onShowToPlayers((ev) => {
     windowMgr.open({
       id: `handout:${ev.entryId}`,
-      title: `👁 Материал для игроков: ${ev.entryName}`,
+      title: `Материал для игроков: ${ev.entryName}`,
       kind: 'handout',
       payloadId: ev.entryId,
     });
@@ -1934,7 +1936,7 @@ function handleRollTable(tableId: string): void {
     return;
   }
   const summary = outcome.items.map((i) => i.result.text).join(' → ');
-  chatCtrl.postInput(`🎲 Таблица «${outcome.tableName}» (${outcome.roll.total}): ${summary}`, {
+  chatCtrl.postInput(`Таблица «${outcome.tableName}» (${outcome.roll.total}): ${summary}`, {
     author: {
       id: viewerUserId.value,
       name: isGm.value ? 'Мастер' : 'Игрок',
@@ -1952,7 +1954,7 @@ function handlePopoutJournal(entryId: string): void {
   if (!entry) return;
   windowMgr.open({
     id: `journal:${entry.id}`,
-    title: `📖 ${entry.name}`,
+    title: entry.name,
     kind: 'journal',
     payloadId: entry.id,
   });
@@ -2098,7 +2100,6 @@ function onGlobalKeyDown(ev: KeyboardEvent): void {
 }
 
 onMounted(async () => {
-  document.documentElement.setAttribute('data-theme', theme.value);
   if (!canvasHost.value) return;
 
   const engine = markRaw(
@@ -2423,7 +2424,9 @@ onUnmounted(() => {
           "
         />
 
-        <div v-if="gamePaused" class="pause-banner">⏸ ИГРА НА ПАУЗЕ</div>
+        <div v-if="gamePaused" class="pause-banner">
+          <DuiIcon name="pause" :size="18" /> ИГРА НА ПАУЗЕ
+        </div>
 
         <div v-if="activeBubbles.length > 0" class="bubbles-stack">
           <div
@@ -2531,7 +2534,7 @@ onUnmounted(() => {
             }
           "
           @open-macro-editor="
-            windowMgr.open({ id: 'macro-editor', title: '⚡ Редактор макросов', kind: 'macro' });
+            windowMgr.open({ id: 'macro-editor', title: 'Редактор макросов', kind: 'macro' });
             refreshWorkspaceState();
           "
         />

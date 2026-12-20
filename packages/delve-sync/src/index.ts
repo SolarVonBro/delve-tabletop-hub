@@ -1,4 +1,4 @@
-export const DELVE_SYNC_PACKAGE_VERSION = '1.0.1';
+export const DELVE_SYNC_PACKAGE_VERSION = '1.1.0';
 
 export * from './config.js';
 export * from './errors.js';

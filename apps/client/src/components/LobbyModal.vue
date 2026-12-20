@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DuiIcon } from '@delve/ui';
 import { computed, ref, watch } from 'vue';
 import { USER_ROLES, type UserRole } from '@delve/shared';
 import type {
@@ -145,7 +146,9 @@ function submitJoin(): void {
             VPN и проброса портов
           </p>
         </div>
-        <button class="close-btn" @click="emit('close')">✕</button>
+        <button class="close-btn" aria-label="Закрыть" @click="emit('close')">
+          <DuiIcon name="x" :size="18" />
+        </button>
       </header>
 
       <nav class="tabs">

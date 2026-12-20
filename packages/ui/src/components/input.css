@@ -1,0 +1,59 @@
+/* Shared look of text-like controls (imported by field components). */
+.dui-input {
+  display: flex;
+  align-items: center;
+  gap: var(--dui-space-2);
+  min-width: 0;
+  height: var(--dui-control-md);
+  padding: 0 var(--dui-space-2-5);
+  background: var(--dui-sunken);
+  border: 1px solid var(--dui-border);
+  border-radius: var(--dui-radius-md);
+  color: var(--dui-text);
+  transition:
+    border-color var(--dui-duration-fast) var(--dui-ease),
+    box-shadow var(--dui-duration-fast) var(--dui-ease);
+}
+.dui-input:hover {
+  border-color: var(--dui-border-strong);
+}
+.dui-input:focus-within {
+  border-color: var(--dui-accent);
+  box-shadow: 0 0 0 3px var(--dui-accent-soft);
+}
+.dui-input.invalid {
+  border-color: var(--dui-danger);
+}
+.dui-input.disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+.dui-input.s-sm {
+  height: var(--dui-control-sm);
+  font-size: var(--dui-text-sm);
+}
+.dui-input.s-lg {
+  height: var(--dui-control-lg);
+}
+.dui-input > input,
+.dui-input > textarea {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+  box-shadow: none;
+}
+.dui-input > input::placeholder,
+.dui-input > textarea::placeholder {
+  color: var(--dui-text-muted);
+  opacity: 1;
+}
+.dui-input .adornment {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--dui-text-muted);
+}

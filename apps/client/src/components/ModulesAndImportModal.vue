@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DuiIcon } from '@delve/ui';
 import { ref } from 'vue';
 import type { InstalledPluginRecord, PluginErrorRecord } from '@delve/sdk';
 
@@ -83,7 +84,9 @@ function onBackupZipPicked(ev: Event): void {
             Delve SDK v{{ coreVersion }} · Включение без перезапуска · Universal VTT & Foundry VTT
           </p>
         </div>
-        <button class="close-btn" aria-label="Закрыть" @click="emit('close')">✕</button>
+        <button class="close-btn" aria-label="Закрыть" @click="emit('close')">
+          <DuiIcon name="x" :size="18" />
+        </button>
       </header>
 
       <nav class="sdk-tabs">

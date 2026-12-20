@@ -1,13 +1,22 @@
+import '@delve/ui/styles.css';
+import { createDelveUi, registerDelveFonts } from '@delve/ui';
 import { createApp } from 'vue';
 import App from './App.vue';
-import './styles/tokens.css';
 import { initDesktopRuntime } from './desktop/runtime';
 
 async function boot(): Promise<void> {
-  if (new URLSearchParams(window.location.search).get('perf') === 'stress') {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('perf') === 'stress') {
     // Load test (scripts/perf-harness.mjs): engine + 6-player session without the UI shell.
     const { runStressPage } = await import('./perf/stress');
     await runStressPage();
+    return;
+  }
+  registerDelveFonts();
+  if (params.get('ui') === 'gallery') {
+    // Design-system showcase: every component in both themes and languages (phase 15).
+    const { mountGallery } = await import('./gallery/mountGallery');
+    mountGallery('#app');
     return;
   }
   // Desktop shell: native storage / LAN server are ready before the UI mounts (no-op in browsers).
@@ -20,7 +29,7 @@ async function boot(): Promise<void> {
     await runDesktopSelftest(desktop);
     return;
   }
-  createApp(App).mount('#app');
+  createApp(App).use(createDelveUi()).mount('#app');
 }
 
 void boot();

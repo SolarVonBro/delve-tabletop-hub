@@ -32,6 +32,7 @@ delve-tabletop-hub/
 │   ├── engine/            # 2D VTT движок (PixiJS v8, тайловые карты, стены/BVH, свет, зрение, туман, уровни, регионы, анимации, 3D-кости)
 │   ├── networking/        # Гибридный транспорт (WebRTC P2P DataChannel, Signaling, авто-TURN, LAN, delta-sync, chunked asset cache)
 │   ├── sdk/               # Типобезопасный Plugin & Game-System SDK + импортеры (Foundry VTT / UVTT .dd2vtt)
+│   ├── ui/                # Дизайн-система Delve: токены, шрифты, SVG-иконки, компоненты, окна, i18n RU/EN (витрина — ?ui=gallery)
 │   ├── delve-sync/        # Двусторонняя автосинхронизация с Firebase проектом Delve (dezremon-wiki-6118) + Музыкальные комнаты
 │   └── system-pf2e/       # Полный движок Pathfinder 2e Remaster (Rule Elements, боёвка, магия, компендиум RU+EN)
 └── apps/
@@ -42,7 +43,7 @@ delve-tabletop-hub/
 
 ## Статус
 
-**Текущая версия:** `1.0.1` — **все фазы 0–14 выполнены**: ядро VTT, сеть без настройки, PF2e Remaster (RU + EN), автосинхронизация с Delve и нативный десктоп-клиент.
+**Текущая версия:** `1.1.0` — **фазы 0–15 выполнены**: ядро VTT, сеть без настройки, PF2e Remaster (RU + EN), автосинхронизация с Delve, нативный десктоп-клиент и дизайн-система `@delve/ui` (витрина компонентов — `?ui=gallery`). Идёт переделка интерфейса по фазам 16–23 ([UI_UX_SPEC.md](./docs/UI_UX_SPEC.md)).
 
 Фаза 14 (`apps/desktop`, Tauri v2): миры в SQLite (WAL + FTS5) с автосохранением, нарезка карт на WebP-тайлы в Rust (`rayon`), встроенный LAN-сервер (игроки в той же сети открывают `http://<ip>:30120/` — без интернета), подписанные автообновления из GitHub Releases, открытие `.dd2vtt`/`.uvtt`/`.delveworld` двойным щелчком, самопроверка упакованного приложения. Нагрузочный тест (8K-карта, 100 токенов, 500 стен, 40 источников света, 6 игроков) и найденные им исправления — [docs/PERFORMANCE_REPORT.md](./docs/PERFORMANCE_REPORT.md).
 

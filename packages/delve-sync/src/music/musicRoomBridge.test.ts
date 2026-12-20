@@ -94,7 +94,7 @@ describe('DelveMusicRoomBridge', () => {
     expect(state.queue.map((t) => t.id)).toEqual(['q2']);
     expect(state.positionSec).toBeCloseTo(15, 0);
     expect(state.ambientLayers).toEqual([
-      { id: 'rain', name: 'Дождь', icon: '🌧️', volume: 0.5, enabled: true },
+      { id: 'rain', name: 'Дождь', icon: 'cloud-rain', volume: 0.5, enabled: true },
     ]);
 
     b.advance(3000);

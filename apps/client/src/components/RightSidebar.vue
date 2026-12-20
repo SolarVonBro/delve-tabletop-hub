@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DuiIcon } from '@delve/ui';
 import { resolveDelveImages } from '@delve/delve-sync';
 import { computed, ref } from 'vue';
 import {
@@ -109,13 +110,13 @@ const emit = defineEmits<{
 }>();
 
 const TABS: Array<{ id: SidebarTabId; icon: string; title: string }> = [
-  { id: 'chat', icon: '💬', title: 'Чат и броски' },
-  { id: 'combat', icon: '⚔', title: 'Трекер боя' },
-  { id: 'journals', icon: '📖', title: 'Журналы' },
-  { id: 'tables', icon: '🎲', title: 'Таблицы бросков' },
-  { id: 'cards', icon: '🃏', title: 'Колоды карт' },
-  { id: 'compendiums', icon: '📚', title: 'Компендиумы и папки' },
-  { id: 'audio', icon: '🎵', title: 'Аудио и Комната Delve' },
+  { id: 'chat', icon: 'message-square', title: 'Чат и броски' },
+  { id: 'combat', icon: 'swords', title: 'Трекер боя' },
+  { id: 'journals', icon: 'scroll-text', title: 'Журналы' },
+  { id: 'tables', icon: 'dices', title: 'Таблицы бросков' },
+  { id: 'cards', icon: 'layers', title: 'Колоды карт' },
+  { id: 'compendiums', icon: 'library', title: 'Компендиумы и папки' },
+  { id: 'audio', icon: 'music', title: 'Аудио и Комната Delve' },
 ];
 
 // --- Virtualized Chat State ---
@@ -238,7 +239,7 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
         :title="collapsed ? 'Развернуть панель' : 'Свернуть панель'"
         @click="emit('toggleCollapse')"
       >
-        {{ collapsed ? '◀' : '▶' }}
+        <DuiIcon :name="collapsed ? 'chevron-left' : 'chevron-right'" :size="16" />
       </button>
       <button
         v-for="tab in TABS"
@@ -251,7 +252,7 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
           emit('changeTab', tab.id);
         "
       >
-        {{ tab.icon }}
+        <DuiIcon :name="tab.icon" :size="20" />
       </button>
     </div>
 
@@ -284,13 +285,13 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
             </div>
             <div v-if="msg.flavor" class="card-flavor">{{ msg.flavor }}</div>
             <div v-if="msg.blindRedacted" class="card-body muted">
-              🔒 Слепой бросок отправлен мастеру
+              <DuiIcon name="lock" :size="14" /> Слепой бросок отправлен мастеру
             </div>
             <div v-else class="card-body">{{ msg.content }}</div>
 
             <details v-if="msg.rolls.length > 0 && !msg.blindRedacted" class="roll-details">
               <summary>
-                🎲 {{ String(msg.rolls[0]?.['formula'] ?? '') }} =
+                <DuiIcon name="dices" :size="14" /> {{ String(msg.rolls[0]?.['formula'] ?? '') }} =
                 <strong>{{ getRollTotal(msg) }}</strong>
               </summary>
               <div class="roll-breakdown">
@@ -394,9 +395,15 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
 
         <template v-if="activeCombat">
           <div class="btn-row">
-            <button class="mini-btn" @click="emit('rollInit', 'all')">🎲 Все</button>
-            <button class="mini-btn" @click="emit('rollInit', 'npcs')">🎲 NPC</button>
-            <button class="mini-btn" @click="emit('rollInit', 'pcs')">🎲 Игроки</button>
+            <button class="mini-btn" @click="emit('rollInit', 'all')">
+              <DuiIcon name="dices" :size="14" /> Все
+            </button>
+            <button class="mini-btn" @click="emit('rollInit', 'npcs')">
+              <DuiIcon name="dices" :size="14" /> NPC
+            </button>
+            <button class="mini-btn" @click="emit('rollInit', 'pcs')">
+              <DuiIcon name="dices" :size="14" /> Игроки
+            </button>
           </div>
 
           <ul class="list-box">
@@ -437,7 +444,7 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
                   title="Отложить ход (Delay)"
                   @click="emit('delayTurn', c.id)"
                 >
-                  ⏳
+                  <DuiIcon name="hourglass" :size="16" />
                 </button>
                 <button
                   v-if="idx > 0"
@@ -445,7 +452,7 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
                   title="Выше"
                   @click="emit('moveCombatant', { id: c.id, toIndex: idx - 1 })"
                 >
-                  ↑
+                  <DuiIcon name="arrow-up" :size="16" />
                 </button>
                 <button
                   v-if="idx < activeCombat.combatants.length - 1"
@@ -453,7 +460,7 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
                   title="Ниже"
                   @click="emit('moveCombatant', { id: c.id, toIndex: idx + 1 })"
                 >
-                  ↓
+                  <DuiIcon name="arrow-down" :size="16" />
                 </button>
                 <button
                   v-if="isGm"
@@ -461,14 +468,14 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
                   title="Скрыть/показать"
                   @click="emit('toggleCombatantHidden', c.id)"
                 >
-                  👁
+                  <DuiIcon name="eye" :size="16" />
                 </button>
                 <button
                   class="icon-btn"
                   title="Повержен"
                   @click="emit('toggleCombatantDefeated', c.id)"
                 >
-                  💀
+                  <DuiIcon name="skull" :size="16" />
                 </button>
               </div>
             </li>
@@ -483,8 +490,12 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
               Начать бой
             </button>
             <template v-else>
-              <button class="mini-btn" @click="emit('prevTurn')">◀ Пред.</button>
-              <button class="primary-mini" @click="emit('nextTurn')">След. ход ▶</button>
+              <button class="mini-btn" @click="emit('prevTurn')">
+                <DuiIcon name="chevron-left" :size="14" /> Пред.
+              </button>
+              <button class="primary-mini" @click="emit('nextTurn')">
+                След. ход <DuiIcon name="chevron-right" :size="14" />
+              </button>
               <button class="mini-btn" @click="emit('endCombat')">Стоп</button>
             </template>
           </div>
@@ -566,7 +577,7 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
                 })
               "
             >
-              👁 Показать игрокам
+              <DuiIcon name="eye" :size="14" /> Показать игрокам
             </button>
             <button
               v-if="!journalEditMode && activePage?.type === 'text'"
@@ -610,7 +621,9 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
             </li>
           </ul>
           <div class="btn-row">
-            <button class="primary-mini" @click="emit('rollTable', t.id)">🎲 Бросить</button>
+            <button class="primary-mini" @click="emit('rollTable', t.id)">
+              <DuiIcon name="dices" :size="14" /> Бросить
+            </button>
             <button v-if="!t.replacement" class="mini-btn" @click="emit('resetTable', t.id)">
               Сбросить
             </button>
@@ -633,7 +646,7 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
 
         <div v-for="deck in decks" :key="deck.id" class="card-block">
           <div class="block-head">
-            <strong>🃏 {{ deck.name }}</strong>
+            <strong><DuiIcon name="layers" :size="14" /> {{ deck.name }}</strong>
             <span class="sub-tag">
               Осталось: {{ deck.cards.filter((c) => !c.drawn).length }} / {{ deck.cards.length }}
             </span>
@@ -653,19 +666,19 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
 
         <div v-for="hand in hands" :key="hand.id" class="card-block">
           <div class="block-head">
-            <strong>✋ {{ hand.name }}</strong>
+            <strong><DuiIcon name="hand" :size="14" /> {{ hand.name }}</strong>
             <span class="sub-tag">{{ hand.cards.length }} карт</span>
           </div>
           <ul class="compact-list">
             <li v-for="card in hand.cards" :key="card.id">
-              <span>{{ card.face === null ? '🂠 Рубашкой вверх' : card.name }}</span>
+              <span>{{ card.face === null ? 'Рубашкой вверх' : card.name }}</span>
               <span class="inline-btns">
                 <button
                   class="icon-btn"
                   title="Перевернуть"
                   @click="emit('flipCard', { stackId: hand.id, cardId: card.id })"
                 >
-                  🔄
+                  <DuiIcon name="refresh-cw" :size="16" />
                 </button>
                 <button
                   v-if="piles[0]"
@@ -673,7 +686,7 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
                   title="Сыграть в сброс"
                   @click="emit('playCard', { fromId: hand.id, toId: piles[0].id, cardId: card.id })"
                 >
-                  ▶
+                  <DuiIcon name="play" :size="16" />
                 </button>
               </span>
             </li>
@@ -682,7 +695,7 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
 
         <div v-for="pile in piles" :key="pile.id" class="card-block">
           <div class="block-head">
-            <strong>🗂 {{ pile.name }}</strong>
+            <strong><DuiIcon name="folder" :size="14" /> {{ pile.name }}</strong>
             <span class="sub-tag">{{ pile.cards.length }} в сбросе</span>
           </div>
         </div>
@@ -692,7 +705,9 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
       <section v-else-if="activeTab === 'compendiums'" class="pane">
         <header class="pane-head">
           <strong>Компендиумы и Папки</strong>
-          <button class="primary-mini" @click="emit('openQuickInsert')">🔍 Ctrl+K</button>
+          <button class="primary-mini" @click="emit('openQuickInsert')">
+            <DuiIcon name="search" :size="14" /> Ctrl+K
+          </button>
         </header>
 
         <div class="card-block">
@@ -714,7 +729,7 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
             <li v-for="p in packs" :key="p.id">
               <span>{{ p.label }} ({{ p.entryCount }})</span>
               <button class="icon-btn" @click="emit('togglePackLock', p.id)">
-                {{ p.locked ? '🔒' : '🔓' }}
+                <DuiIcon :name="p.locked ? 'lock' : 'lock-open'" :size="16" />
               </button>
             </li>
           </ul>
@@ -779,7 +794,7 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
         <!-- NATIVE DELVE MUSIC ROOM -->
         <div class="card-block delve-room">
           <div class="block-head">
-            <strong>🎧 Музыкальная комната Delve</strong>
+            <strong><DuiIcon name="music" :size="14" /> Музыкальная комната Delve</strong>
             <span class="sub-tag">{{ delveRoom.connected ? 'Синхронизирована' : 'Офлайн' }}</span>
           </div>
           <div v-if="delveRoom.currentTrack" class="track-now">
@@ -791,9 +806,12 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
             </div>
             <div class="btn-row">
               <button class="primary-mini" @click="emit('toggleDelvePlay')">
-                {{ delveRoom.playing ? '⏸ Пауза' : '▶ Играть' }}
+                <DuiIcon :name="delveRoom.playing ? 'pause' : 'play'" :size="14" />
+                {{ delveRoom.playing ? 'Пауза' : 'Играть' }}
               </button>
-              <button class="mini-btn" @click="emit('skipDelveTrack')">⏭ Далее</button>
+              <button class="mini-btn" @click="emit('skipDelveTrack')">
+                <DuiIcon name="skip-forward" :size="14" /> Далее
+              </button>
             </div>
           </div>
 
@@ -805,7 +823,7 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
                 :class="{ active: layer.enabled }"
                 @click="emit('toggleDelveAmbient', layer.id)"
               >
-                {{ layer.icon }} {{ layer.name }}
+                <DuiIcon :name="layer.icon" :size="14" /> {{ layer.name }}
               </button>
               <input
                 type="range"
@@ -826,13 +844,16 @@ const piles = computed(() => props.cardStacks.filter((s) => s.type === 'pile'));
         <div v-for="pl in playlists" :key="pl.id" class="card-block">
           <div class="block-head">
             <strong>{{ pl.name }}</strong>
-            <span class="sub-tag">{{ pl.playing ? '▶ Играет' : 'Стоп' }}</span>
+            <span class="sub-tag">{{ pl.playing ? 'Играет' : 'Стоп' }}</span>
           </div>
           <div class="btn-row">
             <button class="mini-btn" @click="emit('togglePlaylist', pl.id)">
-              {{ pl.playing ? '⏹ Стоп' : '▶ Пуск' }}
+              <DuiIcon :name="pl.playing ? 'square' : 'play'" :size="14" />
+              {{ pl.playing ? 'Стоп' : 'Пуск' }}
             </button>
-            <button class="mini-btn" @click="emit('nextPlaylistTrack', pl.id)">⏭ Трек</button>
+            <button class="mini-btn" @click="emit('nextPlaylistTrack', pl.id)">
+              <DuiIcon name="skip-forward" :size="14" /> Трек
+            </button>
           </div>
         </div>
       </section>

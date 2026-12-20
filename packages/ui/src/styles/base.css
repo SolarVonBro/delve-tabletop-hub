@@ -1,0 +1,155 @@
+/* Base layer: reset, interface typography, focus, scrollbars. */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--dui-bg);
+  color: var(--dui-text);
+  font-family: var(--dui-font-ui);
+  font-size: var(--dui-text-md);
+  line-height: var(--dui-leading-md);
+  /* Inter: l with a tail and I with serifs, so Il1 never look alike in names and numbers */
+  font-feature-settings:
+    'cv05' 1,
+    'cv08' 1;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+}
+
+:focus {
+  outline: none;
+}
+
+:focus-visible {
+  outline: none;
+  box-shadow: var(--dui-focus-ring);
+}
+
+::selection {
+  background: var(--dui-accent-soft-strong);
+}
+
+/* Thin, quiet scrollbars that do not fight the content */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--dui-border-strong) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--dui-border-strong);
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.dui-visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.dui-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Interface type scale (utility classes for layouts) */
+.dui-title-lg {
+  font-size: var(--dui-text-3xl);
+  line-height: var(--dui-leading-3xl);
+  font-weight: var(--dui-weight-semibold);
+  letter-spacing: -0.01em;
+}
+
+.dui-title-md {
+  font-size: var(--dui-text-xl);
+  line-height: var(--dui-leading-xl);
+  font-weight: var(--dui-weight-semibold);
+}
+
+.dui-title-sm {
+  font-size: var(--dui-text-lg);
+  line-height: var(--dui-leading-lg);
+  font-weight: var(--dui-weight-semibold);
+}
+
+.dui-label {
+  font-size: var(--dui-text-sm);
+  line-height: var(--dui-leading-sm);
+  font-weight: var(--dui-weight-medium);
+  color: var(--dui-text-secondary);
+}
+
+.dui-caption {
+  font-size: var(--dui-text-xs);
+  line-height: var(--dui-leading-xs);
+  color: var(--dui-text-muted);
+}
+
+.dui-overline {
+  font-size: var(--dui-text-xs);
+  line-height: var(--dui-leading-xs);
+  font-weight: var(--dui-weight-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--dui-text-muted);
+}
+
+/*
+ * Legacy aliases: components written before the design system read --delve-*.
+ * They pick up the new palette until they are rebuilt (phases 16-18).
+ */
+:root,
+[data-theme='dark'],
+[data-theme='light'] {
+  --delve-bg: var(--dui-bg);
+  --delve-surface: var(--dui-panel);
+  --delve-surface-elevated: var(--dui-raised);
+  --delve-border: var(--dui-border);
+  --delve-accent: var(--dui-accent);
+  --delve-accent-strong: var(--dui-accent-hover);
+  --delve-text: var(--dui-text);
+  --delve-text-muted: var(--dui-text-muted);
+  --delve-danger: var(--dui-danger);
+  --delve-success: var(--dui-success);
+}
+
+#app {
+  width: 100%;
+  height: 100%;
+}

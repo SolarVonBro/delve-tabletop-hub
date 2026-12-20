@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DuiIcon } from '@delve/ui';
 import { computed, ref, watch } from 'vue';
 import type { ConflictResolution, SyncConflict } from '@delve/delve-sync';
 import type { DelveClientState } from '../delve/delveClient';
@@ -148,7 +149,9 @@ function resolve(resolution: ConflictResolution): void {
             время, музыкальные комнаты ↔ плеер. Секреты мастера остаются у мастера.
           </p>
         </div>
-        <button class="close-btn" @click="emit('close')">✕</button>
+        <button class="close-btn" aria-label="Закрыть" @click="emit('close')">
+          <DuiIcon name="x" :size="18" />
+        </button>
       </header>
 
       <div v-if="!state.configured" class="warn-box">

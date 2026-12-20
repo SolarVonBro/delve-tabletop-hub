@@ -92,7 +92,7 @@ export function enrichJournalHtml(
     const formula = expr.trim();
     const mode = (prefix ?? '/r').trim();
     tokens.push({ kind: 'inlineRoll', raw: full, label: formula, payload: { formula, mode } });
-    return `<button type="button" class="delve-inline-roll" data-formula="${escapeAttr(formula)}" data-mode="${escapeAttr(mode)}">🎲 ${escapeAttr(formula)}</button>`;
+    return `<button type="button" class="delve-inline-roll" data-formula="${escapeAttr(formula)}" data-mode="${escapeAttr(mode)}">${escapeAttr(formula)}</button>`;
   });
 
   html = html.replace(UUID_TAG, (full, uuid: string, label: string | undefined) => {
@@ -113,7 +113,7 @@ export function enrichJournalHtml(
   html = html.replace(DAMAGE_TAG, (full, expr: string, label: string | undefined) => {
     const display = (label ?? expr).trim();
     tokens.push({ kind: 'damage', raw: full, label: display, payload: { formula: expr.trim() } });
-    return `<button type="button" class="delve-damage-btn" data-damage="${escapeAttr(expr.trim())}">⚔ ${escapeAttr(display)}</button>`;
+    return `<button type="button" class="delve-damage-btn" data-damage="${escapeAttr(expr.trim())}">${escapeAttr(display)}</button>`;
   });
 
   html = html.replace(DELVE_MENTION_TAG, (full, lead: string, name: string) => {

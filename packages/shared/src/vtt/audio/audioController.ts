@@ -380,10 +380,10 @@ export interface DelveMusicRemoteSnapshot {
 }
 
 const DEFAULT_AMBIENT_LAYERS: DelveAmbientLayer[] = [
-  { id: 'tavern', name: 'Гул таверны', icon: '🍺', volume: 0.45, enabled: false },
-  { id: 'rain', name: 'Дождь и гроза', icon: '🌧️', volume: 0.5, enabled: false },
-  { id: 'hearth', name: 'Треск камина', icon: '🔥', volume: 0.55, enabled: false },
-  { id: 'forest', name: 'Ночной лес', icon: '🌲', volume: 0.4, enabled: false },
+  { id: 'tavern', name: 'Гул таверны', icon: 'beer', volume: 0.45, enabled: false },
+  { id: 'rain', name: 'Дождь и гроза', icon: 'cloud-rain', volume: 0.5, enabled: false },
+  { id: 'hearth', name: 'Треск камина', icon: 'flame', volume: 0.55, enabled: false },
+  { id: 'forest', name: 'Ночной лес', icon: 'trees', volume: 0.4, enabled: false },
 ];
 
 /**

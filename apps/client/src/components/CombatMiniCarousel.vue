@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DuiIcon } from '@delve/ui';
 import type { CombatDocument } from '@delve/shared';
 
 defineProps<{
@@ -48,9 +49,15 @@ const emit = defineEmits<{
     </div>
 
     <div class="turn-controls">
-      <button class="ctrl-btn" title="Предыдущий ход" @click="emit('prevTurn')">◀</button>
-      <button class="ctrl-btn" title="Отложить ход (Delay)" @click="emit('delay')">⏳</button>
-      <button class="ctrl-btn primary" title="Следующий ход" @click="emit('nextTurn')">▶</button>
+      <button class="ctrl-btn" title="Предыдущий ход" @click="emit('prevTurn')">
+        <DuiIcon name="chevron-left" :size="16" />
+      </button>
+      <button class="ctrl-btn" title="Отложить ход (Delay)" @click="emit('delay')">
+        <DuiIcon name="hourglass" :size="16" />
+      </button>
+      <button class="ctrl-btn primary" title="Следующий ход" @click="emit('nextTurn')">
+        <DuiIcon name="chevron-right" :size="16" />
+      </button>
     </div>
   </div>
 </template>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DuiIcon } from '@delve/ui';
 import type { SceneNavItem } from '@delve/shared';
 
 defineProps<{
@@ -35,7 +36,7 @@ const emit = defineEmits<{
           title="Активировать сцену для всех игроков"
           @click="emit('activateScene', scene.id)"
         >
-          ▶
+          <DuiIcon name="play" :size="14" />
         </button>
         <button
           v-if="isGm && !scene.preloaded"
@@ -43,14 +44,14 @@ const emit = defineEmits<{
           title="Предзагрузить ассеты сцены игрокам"
           @click="emit('preloadScene', scene.id)"
         >
-          ⬇
+          <DuiIcon name="download" :size="16" />
         </button>
       </div>
     </div>
 
     <div class="nav-right">
       <button class="nav-btn" title="Быстрый поиск (Ctrl+K)" @click="emit('openQuickInsert')">
-        🔍 Поиск <kbd>Ctrl+K</kbd>
+        <DuiIcon name="search" :size="14" /> Поиск <kbd>Ctrl+K</kbd>
       </button>
       <button
         class="nav-btn pause-btn"
@@ -59,7 +60,8 @@ const emit = defineEmits<{
         title="Синхронная пауза (Space)"
         @click="emit('togglePause')"
       >
-        {{ paused ? '⏸ ПАУЗА' : '▶ Идёт игра' }} <kbd>Space</kbd>
+        <DuiIcon :name="paused ? 'pause' : 'play'" :size="14" />
+        {{ paused ? 'ПАУЗА' : 'Идёт игра' }} <kbd>Space</kbd>
       </button>
     </div>
   </nav>

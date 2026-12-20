@@ -1,0 +1,230 @@
+/*
+ * Delve design tokens. Palette shared with the Delve site: matte graphite, matte brass, warm text.
+ * Sizes are in rem so the "interface scale" setting (root font-size) scales the whole UI.
+ * Contrast of every text token on every surface is checked by tokens.test.ts (WCAG AA, 4.5:1).
+ */
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* Surfaces, from the back of the app to floating layers */
+  --dui-bg: #1c1c1e;
+  --dui-panel: #242427;
+  --dui-raised: #2c2c30;
+  --dui-overlay: #323237;
+  --dui-sunken: #18181a;
+  --dui-hover: rgba(255, 255, 255, 0.06);
+  --dui-pressed: rgba(255, 255, 255, 0.1);
+  --dui-scrim: rgba(10, 10, 12, 0.6);
+
+  --dui-border: #38383e;
+  --dui-border-strong: #4a4a52;
+  --dui-divider: rgba(255, 255, 255, 0.07);
+
+  /* Text */
+  --dui-text: #e6e4e0;
+  --dui-text-secondary: #b8b3aa;
+  --dui-text-muted: #a29d94;
+  --dui-text-disabled: #67645e;
+
+  /* Brass accent */
+  --dui-accent: #c9b07a;
+  --dui-accent-hover: #d6bf8c;
+  --dui-accent-active: #b89f69;
+  --dui-accent-soft: rgba(201, 176, 122, 0.14);
+  --dui-accent-soft-strong: rgba(201, 176, 122, 0.24);
+  --dui-on-accent: #1c1c1e;
+
+  /* Semantic colours (text-safe on every surface) */
+  --dui-success: #7fbf8e;
+  --dui-warning: #dcae62;
+  --dui-danger: #e5806f;
+  --dui-info: #82aee0;
+  --dui-success-soft: rgba(127, 191, 142, 0.14);
+  --dui-warning-soft: rgba(220, 174, 98, 0.14);
+  --dui-danger-soft: rgba(229, 128, 111, 0.14);
+  --dui-info-soft: rgba(130, 174, 224, 0.14);
+  --dui-on-danger: #1c1c1e;
+
+  /* Token dispositions */
+  --dui-disposition-friendly: #6fb3d9;
+  --dui-disposition-neutral: #d9c26f;
+  --dui-disposition-hostile: #e06f6f;
+  --dui-disposition-secret: #a98bd9;
+
+  /* Common damage families (systems map their own types onto these) */
+  --dui-dmg-physical: #c8c2b8;
+  --dui-dmg-fire: #ee8a4f;
+  --dui-dmg-cold: #7fc4e8;
+  --dui-dmg-electricity: #e8d45a;
+  --dui-dmg-acid: #9ccf5a;
+  --dui-dmg-poison: #8fbf6a;
+  --dui-dmg-sonic: #c9a8e8;
+  --dui-dmg-force: #a8b8f0;
+  --dui-dmg-mental: #e29ac8;
+  --dui-dmg-vitality: #f0e2a0;
+  --dui-dmg-void: #9a8fb8;
+  --dui-dmg-bleed: #d0605e;
+
+  --dui-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --dui-shadow-2: 0 6px 18px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.3);
+  --dui-shadow-3: 0 18px 48px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+
+  --dui-bg: #f2efe9;
+  --dui-panel: #faf8f4;
+  --dui-raised: #ffffff;
+  --dui-overlay: #ffffff;
+  --dui-sunken: #ebe7df;
+  --dui-hover: rgba(31, 30, 28, 0.05);
+  --dui-pressed: rgba(31, 30, 28, 0.09);
+  --dui-scrim: rgba(31, 30, 28, 0.35);
+
+  --dui-border: #ddd6c9;
+  --dui-border-strong: #c4bba9;
+  --dui-divider: rgba(31, 30, 28, 0.08);
+
+  --dui-text: #1f1e1c;
+  --dui-text-secondary: #4d4943;
+  --dui-text-muted: #6b665e;
+  --dui-text-disabled: #a9a397;
+
+  --dui-accent: #7f6430;
+  --dui-accent-hover: #6d5527;
+  --dui-accent-active: #5e491f;
+  --dui-accent-soft: rgba(127, 100, 48, 0.1);
+  --dui-accent-soft-strong: rgba(127, 100, 48, 0.18);
+  --dui-on-accent: #ffffff;
+
+  --dui-success: #286e3f;
+  --dui-warning: #865a0a;
+  --dui-danger: #b23c33;
+  --dui-info: #2b64a0;
+  --dui-success-soft: rgba(44, 119, 68, 0.1);
+  --dui-warning-soft: rgba(143, 96, 12, 0.1);
+  --dui-danger-soft: rgba(178, 60, 51, 0.1);
+  --dui-info-soft: rgba(43, 100, 160, 0.1);
+  --dui-on-danger: #ffffff;
+
+  --dui-disposition-friendly: #2f7fae;
+  --dui-disposition-neutral: #a08420;
+  --dui-disposition-hostile: #c03c3c;
+  --dui-disposition-secret: #7354b0;
+
+  --dui-dmg-physical: #6b665e;
+  --dui-dmg-fire: #c25418;
+  --dui-dmg-cold: #2a7fae;
+  --dui-dmg-electricity: #9a7f00;
+  --dui-dmg-acid: #5a8a12;
+  --dui-dmg-poison: #4f7f2a;
+  --dui-dmg-sonic: #7f52b0;
+  --dui-dmg-force: #4f62b8;
+  --dui-dmg-mental: #b0407f;
+  --dui-dmg-vitality: #8f7a10;
+  --dui-dmg-void: #5f527f;
+  --dui-dmg-bleed: #a83230;
+
+  --dui-shadow-1: 0 1px 2px rgba(60, 50, 30, 0.1);
+  --dui-shadow-2: 0 6px 18px rgba(60, 50, 30, 0.14), 0 1px 3px rgba(60, 50, 30, 0.1);
+  --dui-shadow-3: 0 18px 48px rgba(60, 50, 30, 0.2), 0 2px 6px rgba(60, 50, 30, 0.12);
+}
+
+:root {
+  --dui-focus-ring: 0 0 0 2px var(--dui-bg), 0 0 0 4px var(--dui-accent);
+
+  /* Typography */
+  --dui-font-ui:
+    'Inter Variable', 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --dui-font-heading: 'Cormorant Garamond', 'Literata Variable', Georgia, 'Times New Roman', serif;
+  --dui-font-text: 'Literata Variable', 'Literata', Georgia, 'Times New Roman', serif;
+  --dui-font-mono: ui-monospace, 'Cascadia Mono', 'Consolas', 'SF Mono', monospace;
+
+  --dui-text-xs: 0.75rem; /* 12 */
+  --dui-text-sm: 0.8125rem; /* 13 */
+  --dui-text-md: 0.875rem; /* 14: base interface size */
+  --dui-text-lg: 1rem; /* 16 */
+  --dui-text-xl: 1.125rem; /* 18 */
+  --dui-text-2xl: 1.25rem; /* 20 */
+  --dui-text-3xl: 1.5rem; /* 24 */
+  --dui-text-4xl: 1.875rem; /* 30 */
+  --dui-text-5xl: 2.25rem; /* 36 */
+
+  --dui-leading-xs: 1rem;
+  --dui-leading-sm: 1.125rem;
+  --dui-leading-md: 1.25rem;
+  --dui-leading-lg: 1.5rem;
+  --dui-leading-xl: 1.625rem;
+  --dui-leading-2xl: 1.75rem;
+  --dui-leading-3xl: 2rem;
+  --dui-leading-4xl: 2.375rem;
+  --dui-leading-5xl: 2.75rem;
+
+  --dui-weight-regular: 400;
+  --dui-weight-medium: 500;
+  --dui-weight-semibold: 600;
+  --dui-weight-bold: 700;
+
+  /* Spacing (4 px grid) */
+  --dui-space-0-5: 0.125rem;
+  --dui-space-1: 0.25rem;
+  --dui-space-1-5: 0.375rem;
+  --dui-space-2: 0.5rem;
+  --dui-space-2-5: 0.625rem;
+  --dui-space-3: 0.75rem;
+  --dui-space-4: 1rem;
+  --dui-space-5: 1.25rem;
+  --dui-space-6: 1.5rem;
+  --dui-space-8: 2rem;
+  --dui-space-10: 2.5rem;
+  --dui-space-12: 3rem;
+
+  --dui-radius-sm: 4px;
+  --dui-radius-md: 6px;
+  --dui-radius-lg: 10px;
+  --dui-radius-full: 999px;
+
+  /* Controls */
+  --dui-control-sm: 1.75rem; /* 28: dense lists */
+  --dui-control-md: 2rem; /* 32: default */
+  --dui-control-lg: 2.5rem; /* 40: touch, primary actions */
+  --dui-icon-sm: 1rem;
+  --dui-icon-md: 1.125rem;
+  --dui-icon-lg: 1.25rem;
+
+  /* Motion */
+  --dui-duration-fast: 120ms;
+  --dui-duration-base: 200ms;
+  --dui-ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Stacking */
+  --dui-z-hud: 10;
+  --dui-z-panels: 20;
+  --dui-z-windows: 100;
+  --dui-z-dialog: 1000;
+  --dui-z-popover: 1100;
+  --dui-z-toast: 1200;
+  --dui-z-tooltip: 1300;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --dui-control-sm: 2.25rem;
+    --dui-control-md: 2.5rem;
+    --dui-control-lg: 2.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-reduce-motion='off']) {
+    --dui-duration-fast: 0ms;
+    --dui-duration-base: 0ms;
+  }
+}
+
+:root[data-reduce-motion='on'] {
+  --dui-duration-fast: 0ms;
+  --dui-duration-base: 0ms;
+}

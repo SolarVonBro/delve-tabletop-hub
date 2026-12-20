@@ -1,0 +1,62 @@
+.dui-listbox {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: var(--dui-z-popover);
+  max-height: min(320px, calc(100vh - 16px));
+  max-width: min(480px, calc(100vw - 16px));
+  overflow: auto;
+  margin: 0;
+  padding: var(--dui-space-1);
+  list-style: none;
+  background: var(--dui-overlay);
+  border: 1px solid var(--dui-border);
+  border-radius: var(--dui-radius-lg);
+  box-shadow: var(--dui-shadow-2);
+}
+.dui-option {
+  display: flex;
+  align-items: center;
+  gap: var(--dui-space-2);
+  min-height: var(--dui-control-md);
+  padding: var(--dui-space-1) var(--dui-space-2);
+  border-radius: var(--dui-radius-sm);
+  color: var(--dui-text);
+  cursor: pointer;
+  user-select: none;
+}
+.dui-option.active {
+  background: var(--dui-hover);
+}
+.dui-option.selected {
+  color: var(--dui-accent);
+}
+.dui-option.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.dui-option .text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.dui-option .label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dui-option .description {
+  font-size: var(--dui-text-xs);
+  color: var(--dui-text-muted);
+}
+.dui-option .check {
+  flex: none;
+  color: var(--dui-accent);
+}
+.dui-listbox-note {
+  padding: var(--dui-space-2);
+  font-size: var(--dui-text-sm);
+  color: var(--dui-text-muted);
+  text-align: center;
+}

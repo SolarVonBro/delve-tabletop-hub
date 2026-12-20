@@ -309,8 +309,8 @@ describe('PF2e Phase 9 — Predicate AST, Selectors, RollOptions, Stacking & Rol
     expect(report.degreeOfSuccess?.degree).toBe('success');
     const linesRu = formatRollInspectorLines(report, 'ru');
     expect(linesRu.some((l) => l.includes('Атлетика: +15'))).toBe(true);
-    expect(linesRu.some((l) => l.includes('✓ +2 Героизм'))).toBe(true);
-    expect(linesRu.some((l) => l.includes('✗ +1 Благословение'))).toBe(true);
+    expect(linesRu.some((l) => l.includes('  +2 Героизм'))).toBe(true);
+    expect(linesRu.some((l) => l.includes('не учтено: +1 Благословение'))).toBe(true);
     expect(linesRu.some((l) => l.includes('Успех'))).toBe(true);
   });
 });

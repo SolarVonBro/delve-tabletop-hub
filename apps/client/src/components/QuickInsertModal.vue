@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DuiIcon } from '@delve/ui';
 import { nextTick, ref, watch } from 'vue';
 import type { SearchHit } from '@delve/shared';
 
@@ -85,7 +86,7 @@ function onKeyDown(ev: KeyboardEvent): void {
   <div v-if="open" class="qi-backdrop" @click.self="emit('close')">
     <div class="qi-modal" @keydown="onKeyDown">
       <div class="qi-input-row">
-        <span>🔍</span>
+        <DuiIcon name="search" :size="18" />
         <input
           ref="inputEl"
           v-model="queryText"

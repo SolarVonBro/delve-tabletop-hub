@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DuiIcon } from '@delve/ui';
 import type { ManagedWindowState } from '@delve/shared';
 
 const props = defineProps<{
@@ -51,9 +52,11 @@ function onHeaderMouseDown(ev: MouseEvent): void {
       <strong class="win-title">{{ win.title }}</strong>
       <div class="win-actions" @mousedown.stop>
         <button class="win-btn" @click="emit('toggleMinimize', win.id)">
-          {{ win.minimized ? '▢' : '—' }}
+          <DuiIcon :name="win.minimized ? 'chevrons-down' : 'chevrons-up'" :size="14" />
         </button>
-        <button class="win-btn" @click="emit('close', win.id)">✕</button>
+        <button class="win-btn" aria-label="Закрыть" @click="emit('close', win.id)">
+          <DuiIcon name="x" :size="14" />
+        </button>
       </div>
     </header>
     <div v-if="!win.minimized" class="win-body">
