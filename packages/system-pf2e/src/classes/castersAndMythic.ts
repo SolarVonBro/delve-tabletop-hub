@@ -190,13 +190,7 @@ export function rollLingeringComposition(input: {
 // 12. CHAMPION (Remaster Player Core 2: Aura 15 ft & Reaction 2 + level DR)
 // ---------------------------------------------------------------------------
 export type ChampionCause =
-  | 'justice'
-  | 'redemption'
-  | 'liberation'
-  | 'grandeur'
-  | 'obedience'
-  | 'desecration'
-  | 'iniquity';
+  'justice' | 'redemption' | 'liberation' | 'grandeur' | 'obedience' | 'desecration' | 'iniquity';
 
 export function resolveChampionReaction(input: {
   championLevel: number;
@@ -273,7 +267,11 @@ export function castWitchHex(state: WitchHexTurnState): {
   updated: WitchHexTurnState;
 } {
   if (state.hexCastThisRound) {
-    return { ok: false, error: 'Ведьма может сотворить только 1 сглаз (Hex) за раунд.', updated: state };
+    return {
+      ok: false,
+      error: 'Ведьма может сотворить только 1 сглаз (Hex) за раунд.',
+      updated: state,
+    };
   }
   return {
     ok: true,
@@ -333,7 +331,12 @@ export interface ExemplarState {
 export function shiftImmanence(
   state: ExemplarState,
   targetIkonSlug: string,
-): { ok: boolean; error?: string; updated: ExemplarState; activeModifiers: readonly Pf2eModifierInput[] } {
+): {
+  ok: boolean;
+  error?: string;
+  updated: ExemplarState;
+  activeModifiers: readonly Pf2eModifierInput[];
+} {
   const ikon = state.ikons.find((i) => i.slug === targetIkonSlug);
   if (!ikon) {
     return {
@@ -356,7 +359,12 @@ export function shiftImmanence(
 export function triggerExemplarTranscendence(
   state: ExemplarState,
   nextSparkIkonSlug: string,
-): { ok: boolean; error?: string; updated: ExemplarState; activeModifiers: readonly Pf2eModifierInput[] } {
+): {
+  ok: boolean;
+  error?: string;
+  updated: ExemplarState;
+  activeModifiers: readonly Pf2eModifierInput[];
+} {
   if (nextSparkIkonSlug === state.sparkIkonSlug) {
     return {
       ok: false,

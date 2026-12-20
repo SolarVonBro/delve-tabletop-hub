@@ -1,4 +1,9 @@
-import { cloneDefault, createDocument, type ActorDocument, type TokenDocument } from '@delve/shared';
+import {
+  cloneDefault,
+  createDocument,
+  type ActorDocument,
+  type TokenDocument,
+} from '@delve/shared';
 import {
   calculateNpcAdjustmentDeltas,
   preparePf2eActor,
@@ -75,10 +80,7 @@ const SIMPLE_HAZARD_XP_BY_DELTA: Readonly<Record<number, number>> = {
 };
 
 /** Exact PF2e Remaster GM Core Encounter XP Budget Table scaled for any party size. */
-export function calculateEncounterBudget(
-  partyLevel: number,
-  partySize = 4,
-): EncounterBudgetTable {
+export function calculateEncounterBudget(partyLevel: number, partySize = 4): EncounterBudgetTable {
   const size = Math.max(1, Math.trunc(partySize));
   const delta = size - 4;
   return {
@@ -198,8 +200,7 @@ export function spawnEncounterGroup(
     for (let i = 0; i < Math.max(1, Math.trunc(p.count)); i++) {
       const col = slot % 4;
       const row = Math.floor(slot / 4);
-      const tokenName =
-        p.count > 1 ? `${p.name}${suffix} #${i + 1}` : `${p.name}${suffix}`;
+      const tokenName = p.count > 1 ? `${p.name}${suffix} #${i + 1}` : `${p.name}${suffix}`;
       tokens.push(
         createDocument('Token', {
           name: tokenName,

@@ -43,6 +43,7 @@ import {
   type SceneLevel,
   type SceneNavItem,
   type SearchHit,
+  type StorageAdapter,
   type UserDocument,
 } from '@delve/shared';
 import {
@@ -69,6 +70,7 @@ import { parseDelveImageRef, sanitizeDelveHtml, type ConflictResolution } from '
 import {
   ClientSessionController,
   HostSessionController,
+  LanWebSocketPeerLink,
   createMemoryTransportPair,
   parseJoinCode,
   type AssetTransferProgress,
@@ -99,6 +101,10 @@ import HotbarDock from './components/HotbarDock.vue';
 import LobbyModal from './components/LobbyModal.vue';
 import DelveSyncModal from './components/DelveSyncModal.vue';
 import { DelveClient } from './delve/delveClient';
+import { desktopRuntime, PUBLIC_WEB_CLIENT_URL, type DesktopRuntime } from './desktop/runtime';
+import { detectLanHost, type LanHostInfo } from './desktop/lanJoin';
+import { watchOpenedFiles } from './desktop/openFiles';
+import { checkDesktopUpdate, type DesktopUpdate } from './desktop/updater';
 import ModulesAndImportModal, {
   type ActiveSystemSummary,
   type ImportSummaryReport,
@@ -159,6 +165,12 @@ const clientSessionRef = shallowRef<ClientSessionController | null>(null);
 const simulatedPeers: ClientSessionController[] = [];
 
 const hostInfo = shallowRef<HostSessionInfo | null>(null);
+/** Desktop host: `http://<lan-ip>:<port>/` of the built-in LAN server while a session is open. */
+const lanUrls = shallowRef<string[]>([]);
+/** Browser page served by a desktop host on the LAN: join over its WebSocket directly. */
+const lanHost = shallowRef<LanHostInfo | null>(null);
+const desktopUpdate = shallowRef<DesktopUpdate | null>(null);
+const desktopUpdateProgress = ref<number | null>(null);
 const clientConnected = ref(false);
 const clientRoomCode = ref('');
 const clientTransport = ref<TransportKind>('memory');
@@ -341,6 +353,18 @@ async function openHostSession(payload: {
     closeActiveSessions();
     const storage = new MemoryStorageAdapter();
     await storage.open();
+    const desktop = desktopRuntime();
+    // Desktop: players on the same network join through the built-in LAN server (HTTP + WebSocket).
+    const lan = desktop
+      ? await desktop.lan
+          .start({ onPeer: (link) => hostSessionRef.value?.attachDirectPeer(link) })
+          .catch((err: unknown) => {
+            showToast(
+              `LAN-сервер не запустился: ${err instanceof Error ? err.message : String(err)}`,
+            );
+            return null;
+          })
+      : null;
 
     const scene = currentSceneRef.value ?? createMultiStoryTavernScene().scene;
     const world = createDocument('World', {
@@ -361,8 +385,12 @@ async function openHostSession(payload: {
         roomCode: payload.roomCode || undefined,
         password: payload.password || null,
         signalingUrl: payload.signalingUrl || null,
-        lanUrl: payload.lanUrl || null,
-        publicBaseUrl: window.location.origin + window.location.pathname,
+        lanUrl:
+          payload.lanUrl || (lan?.addresses[0] ? `ws://${lan.addresses[0]}:${lan.port}/ws` : null),
+        // Invites from the desktop app point to the hosted web client, not to the app's own origin.
+        publicBaseUrl: desktop
+          ? PUBLIC_WEB_CLIENT_URL
+          : window.location.origin + window.location.pathname,
         // Players who sign in with Delve prove their account before taking a seat of the game roster.
         delveIdentity: delveClient.identityVerifier() ?? undefined,
       }),
@@ -385,9 +413,13 @@ async function openHostSession(payload: {
       lobbyPlayers.value = list;
     });
 
-    const info = await controller.open();
     hostSessionRef.value = controller;
+    const info = await controller.open();
     hostInfo.value = info;
+    if (desktop && lan) {
+      lanUrls.value = lan.urls;
+      await desktop.lan.setPublicInfo({ roomCode: info.roomCode, worldTitle: payload.worldTitle });
+    }
     lobbyPlayers.value = controller.getPlayers();
     showToast(`Сессия ${info.roomCode} открыта!`);
   } catch (err) {
@@ -432,6 +464,81 @@ function delveJoinIdentity(method: AuthMethod): {
       'Чтобы войти через Delve, сначала войдите в аккаунт (кнопка «Delve» на панели).',
     );
   return { delveUid: uid, proveDelveIdentity: (w, n) => delveClient.proveVttIdentity(w, n) };
+}
+
+/**
+ * Desktop app: restore the world kept in SQLite, autosave it, import files opened with the app and
+ * offer signed updates. Nothing here runs in browsers.
+ */
+async function initDesktopFeatures(desktop: DesktopRuntime): Promise<void> {
+  try {
+    if (await localWorldStorage.getDocument(LOCAL_WORLD_ID, 'World', LOCAL_WORLD_ID)) {
+      for (const t of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'RollTable'))
+        tableCtrl.loadTable(t);
+      for (const pl of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Playlist'))
+        audioCtrl.loadPlaylist(pl);
+      await reloadDelveDocuments(['JournalEntry', 'Actor', 'Scene', 'User', 'World']);
+      showToast('Мир восстановлен из локального хранилища');
+    }
+  } catch (err) {
+    console.warn('Delve desktop: restoring the world failed', err);
+  }
+
+  let saving: Promise<void> | null = null;
+  const persist = (): Promise<void> => {
+    saving ??= syncCurrentWorkspaceToStorage()
+      .catch((err: unknown) => console.warn('Delve desktop: autosave failed', err))
+      .finally(() => {
+        saving = null;
+      });
+    return saving;
+  };
+  // Autosave is cheap (SQLite WAL) and rare: every 2 minutes, when hidden and before the window closes.
+  window.setInterval(() => void persist(), 120_000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') void persist();
+  });
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    await getCurrentWindow().onCloseRequested(async () => {
+      await persist();
+    });
+  } catch (err) {
+    console.warn('Delve desktop: close hook unavailable', err);
+  }
+
+  await watchOpenedFiles(
+    desktop.ipc,
+    (opened) => {
+      const file = new File([opened.bytes.slice().buffer], opened.name);
+      sdkModalOpen.value = true;
+      if (opened.kind === 'delveworld') void handleImportWorldBackup(file);
+      else void handleImportUvttFile(file);
+    },
+    (message) => showToast(message),
+  ).catch((err: unknown) => console.warn('Delve desktop: file associations unavailable', err));
+
+  window.setTimeout(() => {
+    void checkDesktopUpdate()
+      .then((update) => {
+        desktopUpdate.value = update;
+      })
+      .catch(() => undefined);
+  }, 8_000);
+}
+
+async function installDesktopUpdate(): Promise<void> {
+  const update = desktopUpdate.value;
+  if (!update) return;
+  desktopUpdateProgress.value = 0;
+  try {
+    await update.install((pct) => {
+      desktopUpdateProgress.value = pct;
+    });
+  } catch (err) {
+    desktopUpdateProgress.value = null;
+    showToast(`Обновление не установлено: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 async function addSimulatedPeer(): Promise<void> {
@@ -497,6 +604,18 @@ async function joinMultiplayerSession(payload: {
       });
       hostSessionRef.value.attachDirectPeer(pair.hostLink);
       directLink = pair.clientLink;
+    } else if (
+      lanHost.value &&
+      !payload.signalingUrl &&
+      (!lanHost.value.roomCode || lanHost.value.roomCode === parsedCode)
+    ) {
+      // This page came from a desktop host on the LAN: talk to it directly, no internet needed.
+      const lanLink = new LanWebSocketPeerLink({
+        peerId: `lan_${Date.now().toString(36)}`,
+        url: lanHost.value.wsUrl,
+      });
+      await lanLink.connect();
+      directLink = lanLink;
     }
 
     const client = markRaw(
@@ -573,6 +692,8 @@ function closeActiveSessions(): void {
   hostSessionRef.value?.close();
   hostSessionRef.value = null;
   hostInfo.value = null;
+  if (lanUrls.value.length) void desktopRuntime()?.lan.stop();
+  lanUrls.value = [];
   lobbyPlayers.value = [];
 }
 
@@ -630,7 +751,10 @@ const importedScenesById = new Map<string, SceneDocument>();
 
 // Phase 8 — Modular SDK, Live Plugins, UVTT / Foundry Importers & ZIP World Backup
 const LOCAL_WORLD_ID = 'world_local_delve';
-const localWorldStorage = markRaw(new MemoryStorageAdapter());
+// Desktop: persistent SQLite (WAL + FTS5) in the native shell; browser: in-memory workspace.
+const localWorldStorage: StorageAdapter = markRaw(
+  desktopRuntime()?.storage ?? new MemoryStorageAdapter(),
+);
 const pluginManager = markRaw(
   new PluginManager({ coreVersion: SDK_PACKAGE_VERSION, i18n: defaultI18n }),
 );
@@ -779,7 +903,7 @@ async function openDelveScene(sceneId: string): Promise<void> {
         asset.data,
         asset.meta.mimeType,
         localWorldStorage,
-        { baseHash: hash },
+        { baseHash: hash, profile: profile.value },
       );
       delvePyramids.set(hash, manifest);
     }
@@ -1349,11 +1473,17 @@ function seedPhase6World(): void {
 
   // Folders & Compendium Pack
   const loreFolder = folderMgr.createFolder({
+    id: 'demo-folder-lore',
     name: 'Сюжет и Локации',
     type: 'JournalEntry',
     color: '#c9b07a',
   });
-  folderMgr.createFolder({ name: 'Случайные события', type: 'RollTable', color: '#5fa8d3' });
+  folderMgr.createFolder({
+    id: 'demo-folder-events',
+    name: 'Случайные события',
+    type: 'RollTable',
+    color: '#5fa8d3',
+  });
   searchIdx.registerPack(
     createDocument('CompendiumPack', {
       id: 'delve-core-pack',
@@ -1365,7 +1495,9 @@ function seedPhase6World(): void {
   );
 
   // Multi-page Journal with TipTap HTML, secrets, inline rolls, @Check, @Damage, @mention
+  // Fixed ids: the desktop keeps the world in SQLite, so each launch must update — not duplicate — the demo.
   const mainJournal = journalCtrl.createEntry({
+    id: 'demo-journal-tavern-chronicle',
     name: 'Хроники таверны «У Трёх Огней»',
     folder: loreFolder.id,
     ownership: { default: OWNERSHIP_LEVELS.OBSERVER, users: {} },
@@ -1397,6 +1529,7 @@ function seedPhase6World(): void {
 
   // Nested RollTables
   const treasureTable = tableCtrl.createTable({
+    id: 'demo-table-treasure',
     name: 'Тайник с сокровищами',
     formula: '1d4',
     results: [
@@ -1406,6 +1539,7 @@ function seedPhase6World(): void {
     ],
   });
   tableCtrl.createTable({
+    id: 'demo-table-tavern-events',
     name: 'События в таверне',
     replacement: false,
     results: [
@@ -1454,6 +1588,7 @@ function seedPhase6World(): void {
 
   // Audio Playlists + Native Delve Music Room
   audioCtrl.createPlaylist({
+    id: 'demo-playlist-battle',
     name: 'Боевая музыка',
     channel: 'music',
     mode: 'sequential',
@@ -1900,6 +2035,17 @@ onMounted(async () => {
   syncPluginState();
   void delveClient.init();
   window.addEventListener('keydown', onGlobalKeyDown);
+  const desktop = desktopRuntime();
+  if (desktop) void initDesktopFeatures(desktop);
+  void detectLanHost().then((lan) => {
+    if (!lan) return;
+    lanHost.value = lan;
+    if (lan.roomCode) {
+      lobbyInitialJoinCode.value = lan.roomCode;
+      lobbyInitialTab.value = 'join';
+      lobbyOpen.value = true;
+    }
+  });
 
   // Auto-open Join Lobby if opened via `#join/DLV-XXXX` invitation link
   const hashCode = parseJoinCode(window.location.hash);
@@ -1934,6 +2080,19 @@ onUnmounted(() => {
           <option value="tavern">Таверна (2 этажа · Levels · Regions)</option>
           <option value="citadel8k">Цитадель 8K (50 токенов · Туман)</option>
         </select>
+        <button
+          v-if="desktopUpdate"
+          class="btn update-btn"
+          :disabled="desktopUpdateProgress !== null"
+          :title="desktopUpdate.notes"
+          @click="installDesktopUpdate"
+        >
+          {{
+            desktopUpdateProgress === null
+              ? `Обновить до ${desktopUpdate.version}`
+              : `Загрузка обновления… ${desktopUpdateProgress}%`
+          }}
+        </button>
       </div>
 
       <div class="controls">
@@ -2634,6 +2793,7 @@ onUnmounted(() => {
       :initial-join-code="lobbyInitialJoinCode"
       :world-title="activeDemo === 'tavern' ? 'Таверна Полуночи' : 'Цитадель 8K'"
       :host-info="hostInfo"
+      :lan-urls="lanUrls"
       :client-connected="clientConnected"
       :client-room-code="clientRoomCode"
       :client-transport="clientTransport"

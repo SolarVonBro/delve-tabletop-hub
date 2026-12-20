@@ -86,11 +86,7 @@ export function ingestDelveWikiItems(
 
     const priceCp = Math.max(0, Math.round(row.priceCp ?? 0));
     const bulkVal =
-      row.bulk === 0.1
-        ? 'L'
-        : typeof row.bulk === 'number' && row.bulk > 0
-          ? row.bulk
-          : '-';
+      row.bulk === 0.1 ? 'L' : typeof row.bulk === 'number' && row.bulk > 0 ? row.bulk : '-';
 
     const system: Record<string, unknown> = {
       level: Math.max(0, Math.trunc(row.level ?? 0)),
@@ -241,7 +237,11 @@ export interface DelveWikiNpcRow {
   readonly abilities?: Readonly<Record<string, number>>;
   readonly ac?: number;
   readonly hp?: number;
-  readonly saves?: { readonly fortitude?: number; readonly reflex?: number; readonly will?: number };
+  readonly saves?: {
+    readonly fortitude?: number;
+    readonly reflex?: number;
+    readonly will?: number;
+  };
   readonly speed?: number;
   readonly skills?: Readonly<Record<string, number>>;
   readonly strikes?: readonly {
@@ -364,9 +364,7 @@ export function ingestFoundryPf2ePack(
     const rules = Array.isArray(sys.rules)
       ? (sys.rules.filter((r) => r && typeof r === 'object') as Record<string, unknown>[])
       : [];
-    const descEn = String(
-      (sys.description as { value?: string } | undefined)?.value ?? '',
-    );
+    const descEn = String((sys.description as { value?: string } | undefined)?.value ?? '');
     const slug =
       typeof sys.slug === 'string' && sys.slug.length > 0 ? sys.slug : slugifyPf2e(nameEn);
     const ruEntry = translationsRu?.[id] ?? translationsRu?.[slug] ?? translationsRu?.[nameEn];
@@ -382,7 +380,7 @@ export function ingestFoundryPf2ePack(
 
     const levelRaw =
       (sys.level as { value?: number } | number | undefined) ??
-      ((sys.details as { level?: { value?: number } | number } | undefined)?.level);
+      (sys.details as { level?: { value?: number } | number } | undefined)?.level;
     const level =
       typeof levelRaw === 'number'
         ? Math.trunc(levelRaw)

@@ -30,7 +30,9 @@ describe('PF2e Phase 9 — Predicate AST, Selectors, RollOptions, Stacking & Rol
     ]);
 
     expect(evaluatePredicate(['target:condition:off-guard', 'item:trait:agile'], opts)).toBe(true);
-    expect(evaluatePredicate(['target:condition:off-guard', 'item:trait:two-hand'], opts)).toBe(false);
+    expect(evaluatePredicate(['target:condition:off-guard', 'item:trait:two-hand'], opts)).toBe(
+      false,
+    );
 
     // Logical operators: and, or, not, nand, nor, xor
     expect(
@@ -47,8 +49,12 @@ describe('PF2e Phase 9 — Predicate AST, Selectors, RollOptions, Stacking & Rol
     ).toBe(true);
 
     // XOR fails if 2 match or 0 match
-    expect(evaluatePredicate([{ xor: ['item:trait:agile', 'origin:trait:undead'] }], opts)).toBe(false);
-    expect(evaluatePredicate([{ xor: ['item:trait:fatal', 'item:trait:deadly'] }], opts)).toBe(false);
+    expect(evaluatePredicate([{ xor: ['item:trait:agile', 'origin:trait:undead'] }], opts)).toBe(
+      false,
+    );
+    expect(evaluatePredicate([{ xor: ['item:trait:fatal', 'item:trait:deadly'] }], opts)).toBe(
+      false,
+    );
 
     // Numeric & string comparisons
     const pred = new Predicate([

@@ -166,8 +166,7 @@ export function evaluateIwrDamage(
   // Step 1 & 2: Scale damage (full / half / double) and check Immunities per component
   const working = components.map((comp) => {
     const raw = Math.max(0, Math.trunc(comp.amount));
-    const scaled =
-      mode === 'half' ? Math.floor(raw / 2) : mode === 'double' ? raw * 2 : raw;
+    const scaled = mode === 'half' ? Math.floor(raw / 2) : mode === 'double' ? raw * 2 : raw;
     const tags = collectComponentTags(comp);
 
     let immune = false;

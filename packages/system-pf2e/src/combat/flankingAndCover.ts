@@ -205,7 +205,8 @@ export function evaluateFlanking(
   const attackerReach = attacker.reachFt ?? 5;
   const atkDist = computeTokenEdgeDistanceFt(attacker, target, gridSize, gridDistance);
   // Adjacent tokens have edge-to-edge distance 0 ft (5 ft reach covers edge distance <= reach - 5 ft)
-  const attackerInReach = attacker.canThreaten !== false && atkDist <= Math.max(0, attackerReach - gridDistance);
+  const attackerInReach =
+    attacker.canThreaten !== false && atkDist <= Math.max(0, attackerReach - gridDistance);
 
   if (!attackerInReach) {
     return {

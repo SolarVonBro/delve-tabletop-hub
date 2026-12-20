@@ -48,7 +48,10 @@ export interface EvaluateAurasOptions {
   /** Current world time in seconds (for 24-hour immunity expiry). */
   readonly worldTimeSeconds?: number;
   /** Optional wall / line-of-effect check callback (returns true if unobstructed). */
-  readonly hasLineOfEffect?: (source: AuraTokenParticipant, target: AuraTokenParticipant) => boolean;
+  readonly hasLineOfEffect?: (
+    source: AuraTokenParticipant,
+    target: AuraTokenParticipant,
+  ) => boolean;
   readonly rng?: RandomSource;
 }
 
@@ -142,7 +145,12 @@ export class Pf2eAuraAutomationEngine {
           const inRange = isSelf || edgeDist <= Math.max(0, aura.radius - gridDistance);
           if (!inRange) continue;
 
-          if (!isSelf && aura.wallsBlock && options.hasLineOfEffect && !options.hasLineOfEffect(source, target)) {
+          if (
+            !isSelf &&
+            aura.wallsBlock &&
+            options.hasLineOfEffect &&
+            !options.hasLineOfEffect(source, target)
+          ) {
             continue;
           }
 
@@ -152,7 +160,10 @@ export class Pf2eAuraAutomationEngine {
           if (!prevMembers.has(target.id)) {
             for (const eff of aura.effects) {
               if (isSelf && !eff.includesSelf) continue;
-              if (!isSelf && !matchesAlliance(eff.affects, source.disposition, target.disposition)) {
+              if (
+                !isSelf &&
+                !matchesAlliance(eff.affects, source.disposition, target.disposition)
+              ) {
                 continue;
               }
               if (!eff.events.includes('enter')) continue;

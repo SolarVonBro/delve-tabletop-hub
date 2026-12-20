@@ -255,7 +255,10 @@ function extractItemInput(item: ItemDocument | RollOptionsItemInput): RollOption
     propertyRunes: Array.isArray(runes.property)
       ? runes.property.filter((r): r is string => typeof r === 'string')
       : undefined,
-    isMelee: item.type === 'weapon' ? (sys.range === null || sys.range === 0 || sys.range === undefined) : undefined,
+    isMelee:
+      item.type === 'weapon'
+        ? sys.range === null || sys.range === 0 || sys.range === undefined
+        : undefined,
     isRanged: item.type === 'weapon' ? typeof sys.range === 'number' && sys.range > 0 : undefined,
   };
 }

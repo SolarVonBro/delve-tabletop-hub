@@ -186,6 +186,19 @@ export async function hashSessionPassword(
  * - Guest & Delve account authentication, password verification, lobby roster & character assignment.
  * - Validated ephemeral packet forwarding (cursors, drag previews, ruler previews, pings).
  */
+const PERSIST_DELAY_MS = 500;
+
+export interface HostMutationEvent {
+  seq: number;
+  collection: CoreDocumentType;
+  id: string;
+  /**
+   * The new authoritative document (null when deleted): the stored object itself, shared with the
+   * engine's immutable store — read it, never modify it (copy with `getDocument` to edit).
+   */
+  doc: Readonly<CoreDocumentTypeMap[CoreDocumentType]> | null;
+}
+
 export class HostStateEngine {
   readonly worldId: string;
   private readonly gmUser: UserDocument;
@@ -205,13 +218,14 @@ export class HostStateEngine {
   private readonly peers = new Map<string, ConnectedPeerSession>();
   private batchTimer: ReturnType<typeof setTimeout> | null = null;
   private colorCursor = 0;
+  /** Latest version of each changed document, written to storage at most every PERSIST_DELAY_MS. */
+  private readonly persistQueue = new Map<string, { collection: CoreDocumentType; doc: unknown }>();
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly stateMsgHooks = new Set<(peerId: string, msg: StateWireMessage) => void>();
   private readonly ephemeralHooks = new Set<(peerId: string, msg: EphemeralWireMessage) => void>();
   private readonly rosterHooks = new Set<(players: LobbyPlayerInfo[]) => void>();
-  private readonly mutationHooks = new Set<
-    (event: { seq: number; collection: CoreDocumentType; id: string }) => void
-  >();
+  private readonly mutationHooks = new Set<(event: HostMutationEvent) => void>();
 
   constructor(options: HostStateEngineOptions) {
     this.worldId = options.world.id;
@@ -234,7 +248,7 @@ export class HostStateEngine {
       this.collections.set(col, new Map());
     }
 
-    this.putDocumentInternal('World', options.world, false);
+    this.putDocumentInternal('World', cloneDefault(options.world), false);
     this.putDocumentInternal('User', { ...this.gmUser, active: true }, false);
   }
 
@@ -284,7 +298,22 @@ export class HostStateEngine {
     doc: CoreDocumentTypeMap[K],
     options?: { broadcast?: boolean; cmdId?: string; originUserId?: string },
   ): number {
-    const before = this.getDocument(collection, doc.id);
+    // The caller keeps its object: store (and log) a private copy.
+    return this.commitDocument(collection, cloneDefault(doc), options);
+  }
+
+  /**
+   * Stores a document the engine built itself and records the transition. The store is immutable: a
+   * mutation never edits a stored document, it stores a new object that shares its unchanged parts with
+   * the previous version (`{ ...scene, tokens }` keeps the 500 walls). That is what lets the delta log
+   * keep references and the filter skip unchanged embedded items.
+   */
+  private commitDocument<K extends CoreDocumentType>(
+    collection: K,
+    doc: CoreDocumentTypeMap[K],
+    options?: { broadcast?: boolean; cmdId?: string; originUserId?: string },
+  ): number {
+    const before = this.peekDocument(collection, doc.id);
     this.putDocumentInternal(collection, doc, true);
     if (options?.broadcast === false) {
       return this.deltaLog.getSeq();
@@ -292,14 +321,23 @@ export class HostStateEngine {
     return this.recordAndQueueMutation(collection, doc.id, before, doc, options);
   }
 
+  /** The stored document itself (no copy): read-only by contract. */
+  private peekDocument<K extends CoreDocumentType>(
+    collection: K,
+    id: string,
+  ): CoreDocumentTypeMap[K] | null {
+    return (this.collections.get(collection)?.get(id) ?? null) as CoreDocumentTypeMap[K] | null;
+  }
+
   deleteDocument<K extends CoreDocumentType>(
     collection: K,
     id: string,
     options?: { broadcast?: boolean; cmdId?: string; originUserId?: string },
   ): boolean {
-    const before = this.getDocument(collection, id);
+    const before = this.peekDocument(collection, id);
     if (!before) return false;
     this.collections.get(collection)?.delete(id);
+    this.persistQueue.delete(`${collection}\u0000${id}`);
     if (this.storage?.isOpen()) {
       void this.storage.deleteDocument(this.worldId, collection, id).catch(() => {});
     }
@@ -504,9 +542,7 @@ export class HostStateEngine {
     return () => this.rosterHooks.delete(handler);
   }
 
-  onMutation(
-    handler: (event: { seq: number; collection: CoreDocumentType; id: string }) => void,
-  ): () => void {
+  onMutation(handler: (event: HostMutationEvent) => void): () => void {
     this.mutationHooks.add(handler);
     return () => this.mutationHooks.delete(handler);
   }
@@ -516,6 +552,7 @@ export class HostStateEngine {
       clearTimeout(this.batchTimer);
       this.batchTimer = null;
     }
+    this.flushPersist();
     for (const session of this.peers.values()) {
       session.unsubFrame();
       session.unsubState();
@@ -529,10 +566,27 @@ export class HostStateEngine {
     persist: boolean,
   ): void {
     const colMap = this.collections.get(collection)!;
-    colMap.set(doc.id, cloneDefault(doc) as unknown as Record<string, unknown>);
+    colMap.set(doc.id, doc as unknown as Record<string, unknown>);
     if (persist && this.storage?.isOpen()) {
-      void this.storage.putDocument(this.worldId, collection, doc).catch(() => {});
+      // Token steps and drags change a scene many times a second: persist the latest version only.
+      this.persistQueue.set(`${collection}\u0000${doc.id}`, { collection, doc });
+      this.persistTimer ??= setTimeout(() => this.flushPersist(), PERSIST_DELAY_MS);
     }
+  }
+
+  private flushPersist(): void {
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    this.persistTimer = null;
+    if (!this.storage?.isOpen()) {
+      this.persistQueue.clear();
+      return;
+    }
+    for (const { collection, doc } of this.persistQueue.values()) {
+      void this.storage
+        .putDocument(this.worldId, collection, doc as CoreDocumentTypeMap[typeof collection])
+        .catch(() => {});
+    }
+    this.persistQueue.clear();
   }
 
   private buildHostFilterContext(): HostFilterContext {
@@ -585,7 +639,7 @@ export class HostStateEngine {
     }
 
     for (const cb of this.mutationHooks) {
-      cb({ seq: entry.seq, collection, id });
+      cb({ seq: entry.seq, collection, id, doc: afterDoc });
     }
 
     if (this.batchWindowMs <= 0) {
@@ -602,7 +656,8 @@ export class HostStateEngine {
     const filtered: Partial<Record<CoreDocumentType, Record<string, unknown>[]>> = {};
 
     for (const col of ALL_COLLECTIONS) {
-      const docs = this.listDocuments(col);
+      // Stored documents directly: the filter copies what it sends.
+      const docs = [...(this.collections.get(col)?.values() ?? [])];
       if (docs.length === 0) continue;
       const visible = filterCollectionForUser(
         col,
@@ -1032,7 +1087,7 @@ export class HostStateEngine {
         }
 
         case 'token.move': {
-          const scene = this.getDocument('Scene', action.sceneId);
+          const scene = this.peekDocument('Scene', action.sceneId);
           if (!scene) {
             this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Scene not found.');
             return;
@@ -1056,7 +1111,7 @@ export class HostStateEngine {
             this.rejectCmd(session, cmd.cmdId, 'PAUSED', 'Game is paused.', makeCorrection());
             return;
           }
-          const actor = token.actorId ? this.getDocument('Actor', token.actorId) : null;
+          const actor = token.actorId ? this.peekDocument('Actor', token.actorId) : null;
           if (!canControlToken(token, actor, aclUser)) {
             this.rejectCmd(
               session,
@@ -1103,7 +1158,7 @@ export class HostStateEngine {
             elevation: nextElev,
             rotation: action.rotation ?? token.rotation,
           };
-          this.upsertDocument(
+          this.commitDocument(
             'Scene',
             { ...scene, tokens: updatedTokens, updatedAt: Date.now() },
             { cmdId: cmd.cmdId, originUserId: user.id },
@@ -1116,7 +1171,7 @@ export class HostStateEngine {
             this.rejectCmd(session, cmd.cmdId, 'PAUSED', 'Game is paused.');
             return;
           }
-          const scene = this.getDocument('Scene', action.sceneId);
+          const scene = this.peekDocument('Scene', action.sceneId);
           if (!scene) {
             this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Scene not found.');
             return;
@@ -1144,7 +1199,7 @@ export class HostStateEngine {
 
           const updatedWalls = [...scene.walls];
           updatedWalls[idx] = { ...wall, ds: nextState };
-          this.upsertDocument(
+          this.commitDocument(
             'Scene',
             { ...scene, walls: updatedWalls, updatedAt: Date.now() },
             { cmdId: cmd.cmdId, originUserId: user.id },
@@ -1314,7 +1369,7 @@ export class HostStateEngine {
         }
 
         case 'embedded.create': {
-          const parent = this.getDocument(action.collection, action.parentId);
+          const parent = this.peekDocument(action.collection, action.parentId);
           if (!parent) {
             this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Parent document not found.');
             return;
@@ -1344,7 +1399,7 @@ export class HostStateEngine {
             );
             return;
           }
-          const parentRec = cloneDefault(parent) as unknown as Record<string, unknown>;
+          const parentRec = { ...parent } as unknown as Record<string, unknown>;
           const list = Array.isArray(parentRec[action.field])
             ? [...(parentRec[action.field] as Array<Record<string, unknown>>)]
             : [];
@@ -1356,7 +1411,7 @@ export class HostStateEngine {
           list.push(newItem);
           parentRec[action.field] = list;
           parentRec['updatedAt'] = Date.now();
-          this.upsertDocument(
+          this.commitDocument(
             action.collection,
             parentRec as unknown as CoreDocumentTypeMap[typeof action.collection],
             { cmdId: cmd.cmdId, originUserId: user.id },
@@ -1365,12 +1420,12 @@ export class HostStateEngine {
         }
 
         case 'embedded.update': {
-          const parent = this.getDocument(action.collection, action.parentId);
+          const parent = this.peekDocument(action.collection, action.parentId);
           if (!parent) {
             this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Parent document not found.');
             return;
           }
-          const parentRec = cloneDefault(parent) as unknown as Record<string, unknown>;
+          const parentRec = { ...parent } as unknown as Record<string, unknown>;
           const list = Array.isArray(parentRec[action.field])
             ? [...(parentRec[action.field] as Array<Record<string, unknown>>)]
             : [];
@@ -1390,7 +1445,7 @@ export class HostStateEngine {
           list[idx] = updatedItem;
           parentRec[action.field] = list;
           parentRec['updatedAt'] = Date.now();
-          this.upsertDocument(
+          this.commitDocument(
             action.collection,
             parentRec as unknown as CoreDocumentTypeMap[typeof action.collection],
             { cmdId: cmd.cmdId, originUserId: user.id },
@@ -1399,12 +1454,12 @@ export class HostStateEngine {
         }
 
         case 'embedded.delete': {
-          const parent = this.getDocument(action.collection, action.parentId);
+          const parent = this.peekDocument(action.collection, action.parentId);
           if (!parent) {
             this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Parent document not found.');
             return;
           }
-          const parentRec = cloneDefault(parent) as unknown as Record<string, unknown>;
+          const parentRec = { ...parent } as unknown as Record<string, unknown>;
           const list = Array.isArray(parentRec[action.field])
             ? [...(parentRec[action.field] as Array<Record<string, unknown>>)]
             : [];
@@ -1421,7 +1476,7 @@ export class HostStateEngine {
           list.splice(idx, 1);
           parentRec[action.field] = list;
           parentRec['updatedAt'] = Date.now();
-          this.upsertDocument(
+          this.commitDocument(
             action.collection,
             parentRec as unknown as CoreDocumentTypeMap[typeof action.collection],
             { cmdId: cmd.cmdId, originUserId: user.id },

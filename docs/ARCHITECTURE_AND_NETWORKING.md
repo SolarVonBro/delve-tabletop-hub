@@ -45,7 +45,29 @@ flowchart TB
 | **UI фреймворк** | **Vue 3 + TypeScript** (`shallowRef`, `markRaw`, `@tanstack/vue-virtual`) | Единая дизайн-система с основным сайтом Delve, нулевые утечки DOM (в отличие от jQuery/Handlebars Foundry), виртуализация всех длинных списков |
 | **3D-кости** | **Отдельный усыпляемый WebGL-слой** | Инициализируется лениво, рендерит только 2–3 секунды во время броска и засыпает в 0% GPU; в пресете `Слабый ПК` автоматически переходит в 2D |
 
-> **Заметка о сборке на старте:** на текущей машине установлены Node.js + Python + Git (без Rust). Поэтому **вся основная разработка Фаз 1–13 (`packages/*`, `apps/client`, `apps/signaling`) работает и тестируется сразу в Node/Vite** через абстракцию `StorageAdapter` (IndexedDB/OPFS в вебе, in-memory/SQLite в Node-тестах). В Фазе 14 подключается нативная обёртка Tauri v2 (Rust) без переписывания ни строчки логики движка!
+> **Сборка:** ядро (`packages/*`, `apps/client`, `apps/signaling`) работает и тестируется в Node/Vite через абстракцию `StorageAdapter`; десктоп (`apps/desktop`, Фаза 14) — тонкая нативная оболочка Tauri v2 над тем же бандлом `apps/client`, без единой строчки логики движка в Rust. Сборка на Windows без Visual Studio: `scripts/portable-msvc.py` скачивает компилятор/линкер MSVC в папку (лицензия VS Build Tools подтверждается флагом `--accept-license`), `apps/desktop/scripts/tauri.mjs` подхватывает его через `DELVE_MSVC_DIR`.
+
+
+## 1a. Нативный десктоп-клиент (`apps/desktop`, Tauri v2) — реализация v1.0.0
+
+Оболочка не дублирует логику: тот же клиент `apps/client` получает нативные сервисы через IPC (`apps/client/src/desktop/*`), а в браузере эти модули не загружаются (`isDesktopShell()`).
+
+| Сервис | Rust (`apps/desktop/src-tauri/src`) | Клиент (`apps/client/src/desktop`) |
+| --- | --- | --- |
+| Хранилище миров | `storage.rs`: SQLite **WAL** (`synchronous=NORMAL`), таблица `documents` (+ колонки сортировки/фильтров), **FTS5 `trigram`** для поиска по подстроке на любом языке (RU/EN), транзакции `storage_apply`, ассеты по SHA-256 в `assets/ab/<hash>` (проверка хеша, атомарная запись tmp → rename) | `DesktopStorageAdapter` — тот же `StorageAdapter`, проходит общий контракт `runStorageConformance` (и в юнит-тестах, и в упакованном приложении). Документы — JSON через IPC, ассеты/тайлы — сырые байты без Base64 |
+| Тайлы карт | `tiles.rs`: декодирование, бокс-фильтр 2×2 для LOD и **WebP-кодирование тайлов 512×512 в пуле `rayon`** (eco — 2 потока, balanced — половина ядер, ultra — все кроме одного), тайлы сразу пишутся в хранилище ассетов | `sliceImageAssetToPyramid` видит `NativeTilePyramidSlicer` и отдаёт нарезку Rust вместо Web Worker'а |
+| LAN-сервер | `lan.rs` (axum): `GET /` — сам веб-клиент (игрок в той же сети открывает `http://<ip>:30120/` без интернета), `/assets/<sha256>` — ассеты из хранилища (immutable-кэш), `/delve-lan.json` — код комнаты, `/ws` — WebSocket на игрока. Порт 30120–30129 (или любой свободный) | `DesktopLanServer` превращает каждый сокет в `PeerLink` (`transportKind: 'lan-ws'`) для `HostSessionController.attachDirectPeer`; кадры к игроку уходят пачками `[u32 длина][кадр]…`, по одному IPC-вызову в полёте — порядок `state`-сообщений сохраняется. `detectLanHost()` у игрока подключает `LanWebSocketPeerLink` напрямую |
+| Файлы | `files.rs`: ассоциации `.dd2vtt`/`.uvtt`/`.delveworld`, второй запуск передаёт файл в открытое окно (single-instance), читаются только переданные ОС пути (≤ 1 ГиБ) | `watchOpenedFiles` → импорт UVTT-сцены или восстановление бэкапа мира |
+| Обновления | `tauri-plugin-updater`: подписанные (minisign) обновления из `releases/latest/download/latest.json` | кнопка «Обновить до X.Y.Z» в шапке, загрузка с прогрессом и перезапуск |
+| Самопроверка | `DELVE_SELFTEST=<report.json>`: временная папка данных, сторожевой таймер 120 с | `runDesktopSelftest`: контракт SQLite, нативная нарезка через движок, FTS5 на 15 000 документов, рукопожатие хост ↔ игрок через LAN-сервер, отчёт и код выхода (`npm run desktop:selftest`, в CI на Windows и Linux) |
+
+**Персистентность мира.** В браузере рабочее пространство мастера живёт в памяти, в десктопе — в SQLite: при запуске мир восстанавливается (таблицы, плейлисты, журналы, сцены, состав стола Delve), автосохранение раз в 2 минуты, при сворачивании и перед закрытием окна. Демо-документы получили фиксированные id, поэтому повторные запуски обновляют, а не размножают их.
+
+**Приглашения.** Ссылка `#join/DLV-XXXX` из десктопа ведёт на опубликованный веб-клиент (`PUBLIC_WEB_CLIENT_URL`, по умолчанию GitHub Pages репозитория, переопределяется `VITE_DELVE_PUBLIC_URL`); в лобби дополнительно показываются LAN-адреса.
+
+**Структурное разделение в синхронизации (найдено нагрузочным тестом).** Хранилище `HostStateEngine` неизменяемо: мутация сохраняет новый объект, разделяющий неизменённые части с предыдущей версией (`{ ...scene, tokens }` не копирует 500 стен), журнал дельт хранит ссылки, а ACL-фильтр и diff для сцены работают только по изменённым/добавленным/удалённым элементам (`reduceToChangedItems`) — тем же фильтром, поэтому скрытые токены и секретные двери по-прежнему не покидают хост. Клиент применяет патчи copy-on-write. Сохранение документа в хранилище — последняя версия не чаще раза в 500 мс. Подробности и цифры — [PERFORMANCE_REPORT.md](./PERFORMANCE_REPORT.md).
+
+**CI/CD** (`.github/workflows`): `ci.yml` — typecheck, ESLint, Prettier, Vitest, сборка, `cargo test` и самопроверка десктопа (Windows, Linux под Xvfb); `pages.yml` — публикация веб-клиента на GitHub Pages (секрет `VITE_DELVE_FIREBASE_API_KEY`); `release.yml` — по тегу `vX.Y.Z`: черновик релиза → сборки Windows (`.exe` NSIS без прав администратора + `.msi`), macOS (universal `.dmg`), Linux (`.AppImage` + `.deb`) через `tauri-action` с подписью обновлений (`TAURI_SIGNING_PRIVATE_KEY`) и `latest.json` → публикация.
 
 ---
 
@@ -107,7 +129,7 @@ flowchart TB
    - При одновременной правке с обеих сторон — ненавязчивый диалог сравнения («Оставить версию VTT / Принять из вики Delve / Объединить»).
    - При потере интернета VTT продолжает работать полностью локально; очередь изменений досинхронизируется при восстановлении связи.
 
-### 3.1. Реализация (v0.14.1)
+### 3.1. Реализация (v0.14.1, без изменений в v1.0.0)
 
 - **Без Firebase SDK.** `FirestoreRestClient` (REST v1: `get` / `batchGet` / `list` / `runQuery` / `commit` с `updateTime`-предусловиями и транзакционными `REQUEST_TIME` / `increment`) и `DelveAuthClient` (Identity Toolkit + Secure Token REST). Клиент считает чтения/записи (`usage`) — они видны в окне «Delve» для контроля лимитов Spark. API-ключ Firebase берётся из `VITE_DELVE_FIREBASE_API_KEY` (`apps/client/.env.local`, в git не попадает); вход через Google работает только с доменов из Authorized domains проекта. Google-вход идёт через попап Firebase JS SDK (единственное место, где SDK используется: отдельный ленивый чанк, `inMemoryPersistence`), потому что OAuth-клиент проекта принимает только redirect `https://dezremon-wiki-6118.firebaseapp.com/__/auth/handler`; полученный refresh-токен сразу передаётся REST-клиенту (`DelveAuthClient.signInWithRefreshToken`), SDK выходит из сессии.
 - **Правила видимости Delve повторены в `DelveRepository`:** игрок получает статьи тремя запросами (`visibility in [public, members]`, `allowedUids array-contains uid`, `createdBy == uid`) и читает только `bodies/*` (текст без секретных блоков); `secrets/*` (полный HTML, `gmNotes`, атрибуты) и `pf2eNpcs` читает только мастер/владелец. Секреты, таким образом, не попадают даже в локальное хранилище игрока, а хостовый ACL (`filterDocumentForUser`) дополнительно режет `data-secret` и `gmNotes` при раздаче по P2P.

@@ -78,7 +78,8 @@ export function preparePf2eItem(
     ? (schema.parse(item.system ?? {}) as Record<string, unknown>)
     : { ...(item.system ?? {}) };
 
-  const rawMaterial = (system.material as { type?: string | null; grade?: MaterialGrade | null } | undefined) ?? {
+  const rawMaterial = (system.material as
+    { type?: string | null; grade?: MaterialGrade | null } | undefined) ?? {
     type: null,
     grade: null,
   };
@@ -141,9 +142,7 @@ export function preparePf2eItem(
     });
 
     const adjustedStrengthReq =
-      asys.strength === null
-        ? null
-        : asys.strength - (matSpec?.armorStrengthReduction ?? 0);
+      asys.strength === null ? null : asys.strength - (matSpec?.armorStrengthReduction ?? 0);
     const adjustedCheckPenalty = Math.min(
       0,
       asys.checkPenalty + (matSpec?.armorCheckPenaltyReduction ?? 0),

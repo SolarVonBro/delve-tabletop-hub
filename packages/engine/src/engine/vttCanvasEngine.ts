@@ -1,4 +1,4 @@
-import { Application, Graphics, type Texture } from 'pixi.js';
+import { Application, Graphics, Ticker, type Texture } from 'pixi.js';
 import {
   createDocument,
   type AmbientLightDocument,
@@ -420,6 +420,11 @@ export class VttCanvasEngine {
 
     app.ticker.autoStart = false;
     app.ticker.stop();
+    // Pixi's global system ticker (its texture-GC scheduler and the events "hover" poll) would keep a
+    // requestAnimationFrame loop running forever, even with nothing on screen changing. Stop it and
+    // advance it from our own on-demand frames (renderFrame) instead.
+    Ticker.system.autoStart = false;
+    Ticker.system.stop();
 
     this.rendererType = app.renderer.type === 2 ? 'webgpu' : 'webgl';
     this.app = app;
@@ -1502,6 +1507,7 @@ export class VttCanvasEngine {
 
     this.renderCalibrationOverlay();
     this.app.renderer.render(this.app.stage);
+    Ticker.system.update(performance.now());
   }
 
   private renderCalibrationOverlay(): void {

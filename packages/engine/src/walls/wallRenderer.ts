@@ -14,6 +14,13 @@ function getWallColor(wall: WallDocument): number {
   return 0xc9b07a; // normal wall
 }
 
+/** Same documents in the same order (wall documents are replaced, never edited, when they change). */
+function sameItems<T>(a: readonly T[], b: readonly T[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 export interface WallPreviewState {
   points: Point[];
   cursor: Point | null;
@@ -32,6 +39,11 @@ export class WallLayerRenderer {
   private readonly wallGraphics: Graphics;
   private readonly previewGraphics: Graphics;
   private readonly doorGraphics: Graphics;
+  /** Inputs of the last redraw: the geometry is rebuilt only when one of them changes. */
+  private lastWalls: readonly WallDocument[] = [];
+  private lastKey = '';
+  private lastAnimating = false;
+  private lastHadPreview = false;
 
   constructor() {
     this.wallsView = new Container();
@@ -56,7 +68,27 @@ export class WallLayerRenderer {
       preview?: WallPreviewState | null;
     },
   ): void {
-    const scale = clamp(options.zoomIndependentScale, 0.5, 3);
+    // Line widths follow the zoom in quarter-octave steps (±9%, invisible): panning and nearly all zoom
+    // frames reuse the built geometry. Re-tessellating 500 walls every frame cost ~10 ms of main thread
+    // per frame on a weak laptop (Phase 14 load test).
+    const scale = 2 ** (Math.round(Math.log2(clamp(options.zoomIndependentScale, 0.5, 3)) * 4) / 4);
+    const animating = doorController.hasActiveAnimations;
+    const key = `${options.isGm ? 1 : 0}${options.showWallEditor ? 1 : 0}${scale}`;
+    const hasPreview = Boolean(options.preview && options.preview.points.length > 0);
+    if (
+      !animating &&
+      !this.lastAnimating &&
+      !hasPreview &&
+      !this.lastHadPreview &&
+      key === this.lastKey &&
+      sameItems(walls, this.lastWalls)
+    ) {
+      return;
+    }
+    this.lastAnimating = animating;
+    this.lastHadPreview = hasPreview;
+    this.lastKey = key;
+    this.lastWalls = walls.slice();
     const lineW = 3 * scale;
     const nodeR = 4.5 * scale;
 

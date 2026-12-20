@@ -197,8 +197,14 @@ export const TreasureSystemSchema = s.object(
   {
     ...Pf2ePhysicalItemShape,
     category: s.enum(['coin', 'gem', 'art', 'material', 'other'] as const).default('gem'),
-    denomination: s.enum(['pp', 'gp', 'sp', 'cp'] as const).nullable().default(null),
-    stackGroup: s.enum(['coins', 'gems'] as const).nullable().default(null),
+    denomination: s
+      .enum(['pp', 'gp', 'sp', 'cp'] as const)
+      .nullable()
+      .default(null),
+    stackGroup: s
+      .enum(['coins', 'gems'] as const)
+      .nullable()
+      .default(null),
   },
   { passthrough: true },
 );

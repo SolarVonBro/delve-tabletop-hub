@@ -168,7 +168,10 @@ export function buildCharacterFromPlan(
   const items: ItemDocument[] = [];
   const takenFeatSlugs = new Set<string>();
 
-  const instantiateItem = (slug: string, cat?: Pf2eCompendiumEntry['category']): {
+  const instantiateItem = (
+    slug: string,
+    cat?: Pf2eCompendiumEntry['category'],
+  ): {
     entry: Pf2eCompendiumEntry | null;
     doc: ItemDocument | null;
   } => {
@@ -242,7 +245,8 @@ export function buildCharacterFromPlan(
     issues.push({
       severity: 'error',
       step: 'attributes',
-      messageRu: '4 свободных повышения характеристик на 1-м уровне должны быть в разных характеристиках.',
+      messageRu:
+        '4 свободных повышения характеристик на 1-м уровне должны быть в разных характеристиках.',
       messageEn: 'The 4 free attribute boosts at level 1 must apply to distinct attributes.',
     });
   }

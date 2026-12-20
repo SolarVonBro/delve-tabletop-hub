@@ -1,4 +1,4 @@
-export const SIGNALING_PACKAGE_VERSION = '0.14.1';
+export const SIGNALING_PACKAGE_VERSION = '1.0.0';
 
 export * from './cfTypes.js';
 export * from './roomCode.js';

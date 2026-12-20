@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2c2c30"/>
+      <stop offset="1" stop-color="#1c1c1e"/>
+    </linearGradient>
+    <linearGradient id="brass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#e2cd98"/>
+      <stop offset="0.55" stop-color="#c9b07a"/>
+      <stop offset="1" stop-color="#9c8452"/>
+    </linearGradient>
+  </defs>
+  <rect x="48" y="48" width="928" height="928" rx="208" fill="url(#bg)"/>
+  <rect x="48" y="48" width="928" height="928" rx="208" fill="none" stroke="#3a3a3f" stroke-width="8"/>
+  <!-- d20 silhouette -->
+  <polygon points="512,168 810,340 810,684 512,856 214,684 214,340" fill="none" stroke="url(#brass)" stroke-width="40" stroke-linejoin="round"/>
+  <polygon points="512,330 676,614 348,614" fill="none" stroke="url(#brass)" stroke-width="28" stroke-linejoin="round" opacity="0.85"/>
+  <path d="M512 168 L512 330 M214 340 L348 614 M810 340 L676 614 M214 684 L348 614 M810 684 L676 614 M512 856 L348 614 M512 856 L676 614 M214 340 L512 330 M810 340 L512 330"
+        stroke="url(#brass)" stroke-width="16" stroke-linecap="round" opacity="0.55" fill="none"/>
+  <text x="512" y="575" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="190" font-weight="700" fill="url(#brass)">D</text>
+</svg>

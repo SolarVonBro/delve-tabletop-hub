@@ -79,14 +79,10 @@ export function calculateDegreeOfSuccess(
   else if (delta <= -10) baseIdx = 0;
   else baseIdx = 1;
 
-  const naturalAdjustment: -1 | 0 | 1 =
-    naturalDie === 20 ? 1 : naturalDie === 1 ? -1 : 0;
+  const naturalAdjustment: -1 | 0 | 1 = naturalDie === 20 ? 1 : naturalDie === 1 ? -1 : 0;
 
   const finalIdx = Math.max(0, Math.min(3, baseIdx + naturalAdjustment + adjustment)) as
-    | 0
-    | 1
-    | 2
-    | 3;
+    0 | 1 | 2 | 3;
   const degree = DEGREE_OF_SUCCESS[finalIdx];
   const unadjustedDegree = DEGREE_OF_SUCCESS[baseIdx];
 

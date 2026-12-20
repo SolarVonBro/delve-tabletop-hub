@@ -26,6 +26,8 @@ const props = defineProps<{
   assetProgress: AssetTransferProgress | null;
   errorText: string;
   busy: boolean;
+  /** Desktop host: addresses of the built-in LAN server (players on the same network open them). */
+  lanUrls?: string[];
 }>();
 
 const emit = defineEmits<{
@@ -224,6 +226,10 @@ function submitJoin(): void {
 
           <div class="join-link-box">
             <code>{{ hostInfo.joinUrl }}</code>
+          </div>
+          <div v-if="lanUrls?.length" class="join-link-box lan-box">
+            <span class="label">В локальной сети (без интернета):</span>
+            <code v-for="url in lanUrls" :key="url">{{ url }}#join/{{ hostInfo.roomCode }}</code>
           </div>
         </template>
       </div>
@@ -700,5 +706,15 @@ function submitJoin(): void {
   background: rgba(201, 176, 122, 0.16);
   color: var(--delve-accent);
   font-size: 0.72rem;
+}
+.lan-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+.lan-box .label {
+  font-size: 12px;
+  opacity: 0.75;
 }
 </style>

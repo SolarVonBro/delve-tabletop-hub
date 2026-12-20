@@ -55,7 +55,13 @@ const FALLBACK_CONFIG: RuleBuilderConfig = {
         },
         { name: 'value', labelRu: 'Значение', labelEn: 'Value', type: 'number', default: 1 },
         { name: 'label', labelRu: 'Название', labelEn: 'Label', type: 'text', default: 'Бафф' },
-        { name: 'predicate', labelRu: 'Предикат (через запятую)', labelEn: 'Predicate', type: 'string-list', default: [] },
+        {
+          name: 'predicate',
+          labelRu: 'Предикат (через запятую)',
+          labelEn: 'Predicate',
+          type: 'string-list',
+          default: [],
+        },
       ],
     },
     {
@@ -65,10 +71,34 @@ const FALLBACK_CONFIG: RuleBuilderConfig = {
       labelEn: 'Aura',
       descriptionRu: 'Создаёт визуальную и механическую ауру вокруг токена с эффектами при входе.',
       fields: [
-        { name: 'label', labelRu: 'Название ауры', labelEn: 'Aura Name', type: 'text', default: 'Аура страха' },
-        { name: 'radius', labelRu: 'Радиус (фт)', labelEn: 'Radius (ft)', type: 'number', default: 15 },
-        { name: 'traits', labelRu: 'Трейты', labelEn: 'Traits', type: 'string-list', default: ['aura', 'fear'] },
-        { name: 'effects', labelRu: 'Эффекты и спасброски (JSON)', labelEn: 'Effects', type: 'json', default: [] },
+        {
+          name: 'label',
+          labelRu: 'Название ауры',
+          labelEn: 'Aura Name',
+          type: 'text',
+          default: 'Аура страха',
+        },
+        {
+          name: 'radius',
+          labelRu: 'Радиус (фт)',
+          labelEn: 'Radius (ft)',
+          type: 'number',
+          default: 15,
+        },
+        {
+          name: 'traits',
+          labelRu: 'Трейты',
+          labelEn: 'Traits',
+          type: 'string-list',
+          default: ['aura', 'fear'],
+        },
+        {
+          name: 'effects',
+          labelRu: 'Эффекты и спасброски (JSON)',
+          labelEn: 'Effects',
+          type: 'json',
+          default: [],
+        },
       ],
     },
     {
@@ -78,9 +108,21 @@ const FALLBACK_CONFIG: RuleBuilderConfig = {
       labelEn: 'Resistance',
       descriptionRu: 'Снижает входящий урон выбранного типа.',
       fields: [
-        { name: 'type', labelRu: 'Тип урона', labelEn: 'Damage Type', type: 'text', default: 'fire' },
+        {
+          name: 'type',
+          labelRu: 'Тип урона',
+          labelEn: 'Damage Type',
+          type: 'text',
+          default: 'fire',
+        },
         { name: 'value', labelRu: 'Значение', labelEn: 'Value', type: 'number', default: 5 },
-        { name: 'exceptions', labelRu: 'Исключения', labelEn: 'Exceptions', type: 'string-list', default: [] },
+        {
+          name: 'exceptions',
+          labelRu: 'Исключения',
+          labelEn: 'Exceptions',
+          type: 'string-list',
+          default: [],
+        },
       ],
     },
     {
@@ -91,10 +133,34 @@ const FALLBACK_CONFIG: RuleBuilderConfig = {
       descriptionRu: 'Добавляет переключатель опции броска для активации предикатов.',
       fields: [
         { name: 'domain', labelRu: 'Домен', labelEn: 'Domain', type: 'text', default: 'all' },
-        { name: 'option', labelRu: 'Ключ опции', labelEn: 'Option Key', type: 'text', default: 'self:stance:active' },
-        { name: 'label', labelRu: 'Название', labelEn: 'Label', type: 'text', default: 'Боевая стойка' },
-        { name: 'toggleable', labelRu: 'Переключаемый', labelEn: 'Toggleable', type: 'boolean', default: true },
-        { name: 'value', labelRu: 'Включено по умолчанию', labelEn: 'Default On', type: 'boolean', default: false },
+        {
+          name: 'option',
+          labelRu: 'Ключ опции',
+          labelEn: 'Option Key',
+          type: 'text',
+          default: 'self:stance:active',
+        },
+        {
+          name: 'label',
+          labelRu: 'Название',
+          labelEn: 'Label',
+          type: 'text',
+          default: 'Боевая стойка',
+        },
+        {
+          name: 'toggleable',
+          labelRu: 'Переключаемый',
+          labelEn: 'Toggleable',
+          type: 'boolean',
+          default: true,
+        },
+        {
+          name: 'value',
+          labelRu: 'Включено по умолчанию',
+          labelEn: 'Default On',
+          type: 'boolean',
+          default: false,
+        },
       ],
     },
   ],
@@ -203,7 +269,8 @@ function buildDefaultObjectForKey(spec: RuleBuilderKeySpec): Record<string, unkn
 }
 
 function loadObjectIntoEditor(obj: Record<string, unknown>): void {
-  const key = typeof obj.key === 'string' ? obj.key : (effectiveConfig.value.keys[0]?.key ?? 'FlatModifier');
+  const key =
+    typeof obj.key === 'string' ? obj.key : (effectiveConfig.value.keys[0]?.key ?? 'FlatModifier');
   selectedKey.value = key;
   formValues.value = structuredClone(obj);
   jsonDraft.value = JSON.stringify(obj, null, 2);
@@ -318,13 +385,18 @@ function handleAddRule(): void {
 
 <template>
   <div v-if="open" class="rb-backdrop" @click.self="emit('close')">
-    <div class="rb-modal" role="dialog" aria-modal="true" aria-label="Конструктор правил автоматизации">
+    <div
+      class="rb-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Конструктор правил автоматизации"
+    >
       <header class="rb-header">
         <div>
           <h2>{{ effectiveConfig.titleRu || 'Конструктор правил автоматизации' }}</h2>
           <p class="rb-sub">
-            Цель: <strong>{{ targetName }}</strong> · Доступно ключей: {{ effectiveConfig.keys.length }} ·
-            Визуальная настройка и live JSON
+            Цель: <strong>{{ targetName }}</strong> · Доступно ключей:
+            {{ effectiveConfig.keys.length }} · Визуальная настройка и live JSON
           </p>
         </div>
         <button class="rb-close" aria-label="Закрыть" @click="emit('close')">✕</button>
@@ -456,7 +528,11 @@ function handleAddRule(): void {
           </div>
 
           <div class="rb-actions">
-            <button class="rb-btn primary" :disabled="Boolean(validationError)" @click="handleAddRule">
+            <button
+              class="rb-btn primary"
+              :disabled="Boolean(validationError)"
+              @click="handleAddRule"
+            >
               + Добавить правило на «{{ targetName }}»
             </button>
           </div>

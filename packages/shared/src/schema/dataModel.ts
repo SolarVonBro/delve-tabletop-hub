@@ -117,11 +117,18 @@ export function computeDiff(
   return ops;
 }
 
+/**
+ * Applies a `computeDiff` delta. Copy-on-write: only the objects along the patched paths are copied, the
+ * untouched parts are shared with `target` (which is never modified). Callers treat documents as
+ * immutable values, so applying `{ updatedAt }` to an 8K scene with 500 walls copies one object, not the
+ * whole scene.
+ */
 export function applyDiff(
   target: Record<string, unknown>,
   ops: Record<string, unknown>,
 ): Record<string, unknown> {
-  const result = cloneDefault(target);
+  const result: Record<string, unknown> = { ...target };
+  const owned = new Set<Record<string, unknown>>([result]);
   for (const [dotPath, value] of Object.entries(ops)) {
     const segments = dotPath.split('.');
     let cursor: Record<string, unknown> = result;
@@ -131,10 +138,20 @@ export function applyDiff(
         throw new Error(`Unsafe patch segment "${seg}"`);
       }
       const next = cursor[seg];
-      if (!isPlainObject(next)) {
-        cursor[seg] = {};
+      let child: Record<string, unknown>;
+      if (isPlainObject(next)) {
+        if (owned.has(next)) {
+          child = next;
+        } else {
+          child = { ...next };
+          owned.add(child);
+        }
+      } else {
+        child = {};
+        owned.add(child);
       }
-      cursor = cursor[seg] as Record<string, unknown>;
+      cursor[seg] = child;
+      cursor = child;
     }
     const leaf = segments[segments.length - 1]!;
     if (FORBIDDEN_KEYS.has(leaf)) {
@@ -286,7 +303,8 @@ export class DataModel<T extends Record<string, unknown>> {
   }
 
   applyDiff(current: T, ops: Record<string, unknown>): T {
-    const next = applyDiff(current, ops);
+    // `parse` may fill defaults in place: give it its own copy, not one sharing parts with `current`.
+    const next = cloneDefault(applyDiff(current, ops));
     return this.parse(next);
   }
 }

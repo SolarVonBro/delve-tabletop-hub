@@ -93,12 +93,7 @@ export interface BaseRuleElementSource {
 // ---------------------------------------------------------------------------
 
 export type ModifierAdjustmentMode =
-  | 'override'
-  | 'add'
-  | 'upgrade'
-  | 'downgrade'
-  | 'multiply'
-  | 'suppress';
+  'override' | 'add' | 'upgrade' | 'downgrade' | 'multiply' | 'suppress';
 
 export interface ModifierAdjustmentEntry {
   readonly slug: string;
@@ -122,11 +117,7 @@ export type DegreeAdjustmentAmount =
   | 'to-critical-failure';
 
 export type DegreeAdjustmentKey =
-  | 'all'
-  | 'criticalFailure'
-  | 'failure'
-  | 'success'
-  | 'criticalSuccess';
+  'all' | 'criticalFailure' | 'failure' | 'success' | 'criticalSuccess';
 
 export interface DegreeOfSuccessAdjustmentEntry {
   readonly selector: string;
@@ -447,8 +438,16 @@ export interface TokenOverridesState {
     readonly color?: string | null;
     readonly alpha?: number;
   };
-  readonly effectIcons: readonly { readonly slug: string; readonly img: string; readonly label: string }[];
-  readonly marks: readonly { readonly slug: string; readonly targetTokenId: string; readonly label: string }[];
+  readonly effectIcons: readonly {
+    readonly slug: string;
+    readonly img: string;
+    readonly label: string;
+  }[];
+  readonly marks: readonly {
+    readonly slug: string;
+    readonly targetTokenId: string;
+    readonly label: string;
+  }[];
 }
 
 export interface RuleElementError {

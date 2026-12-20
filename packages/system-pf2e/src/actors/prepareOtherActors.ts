@@ -351,7 +351,10 @@ export function buyFromMerchant(
   }
 
   const unitCp = getItemUnitPriceCp(item);
-  const totalCost = multiplyCoinsValue(copperToCoins(Math.round(unitCp * buyQty)), mSys.merchant.buyMultiplier);
+  const totalCost = multiplyCoinsValue(
+    copperToCoins(Math.round(unitCp * buyQty)),
+    mSys.merchant.buyMultiplier,
+  );
   const buyerCoins = normalizeCoins(buyer.system.coins as Partial<Coins> | undefined);
   const payment = subtractCoins(buyerCoins, totalCost);
 
@@ -376,7 +379,12 @@ export function buyFromMerchant(
       name: item.name,
       type: item.type,
       img: item.img,
-      system: { ...cloneDefault(item.system), quantity: buyQty, equipped: false, containerId: null },
+      system: {
+        ...cloneDefault(item.system),
+        quantity: buyQty,
+        equipped: false,
+        containerId: null,
+      },
     });
     buyer.items.push(purchased);
   } else {
@@ -430,7 +438,10 @@ export function sellToMerchant(
   const availQty = typeof item.system.quantity === 'number' ? item.system.quantity : 1;
   const sellQty = Math.min(availQty, Math.max(1, Math.trunc(quantity)));
   const unitCp = getItemUnitPriceCp(item);
-  const payout = multiplyCoinsValue(copperToCoins(Math.round(unitCp * sellQty)), mSys.merchant.sellMultiplier);
+  const payout = multiplyCoinsValue(
+    copperToCoins(Math.round(unitCp * sellQty)),
+    mSys.merchant.sellMultiplier,
+  );
 
   if (!mSys.merchant.infiniteFunds) {
     const payment = subtractCoins(mSys.coins, payout);
@@ -562,13 +573,13 @@ export function prepareFamiliarData(
   const sys: FamiliarSystemData = FamiliarSystemSchema.parse(actor.system ?? {});
   const preparedItems = (actor.items ?? []).map((it) => preparePf2eItem(it, actor));
 
-  const rawMaster =
-    explicitMaster ?? resolveActorFromContext(sys.master.id, options.worldActors);
+  const rawMaster = explicitMaster ?? resolveActorFromContext(sys.master.id, options.worldActors);
   const preparedMaster =
     rawMaster && rawMaster.type === 'character'
       ? prepareCharacterData(rawMaster, options)
       : rawMaster;
-  const masterDerived = (preparedMaster?.system.derived as CharacterDerivedData | undefined) ?? null;
+  const masterDerived =
+    (preparedMaster?.system.derived as CharacterDerivedData | undefined) ?? null;
 
   const level = masterDerived?.level ?? 1;
   const hasTough = sys.details.abilities.some((a) => a.toLowerCase() === 'tough');

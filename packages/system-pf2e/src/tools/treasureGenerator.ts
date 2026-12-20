@@ -1,4 +1,9 @@
-import { SeededRandomSource, type ActorDocument, type ItemDocument, type RandomSource } from '@delve/shared';
+import {
+  SeededRandomSource,
+  type ActorDocument,
+  type ItemDocument,
+  type RandomSource,
+} from '@delve/shared';
 import { copperToCoins, type Coins } from '../inventory/index.js';
 import type { Pf2eBilingualCompendium, Pf2eCompendiumEntry } from '../compendium/index.js';
 import { preparePf2eActor } from '../actors/index.js';
@@ -22,26 +27,301 @@ export interface LevelTreasureBudget {
 
 /** Exact PF2e Remaster GM Core Party Treasure by Level Table (Levels 1–20). */
 export const GM_CORE_TREASURE_BY_LEVEL: Readonly<Record<number, LevelTreasureBudget>> = {
-  1: { level: 1, totalValueGp: 175, permanentItems: [{ itemLevel: 2, count: 2 }, { itemLevel: 1, count: 2 }], consumables: [{ itemLevel: 2, count: 2 }, { itemLevel: 1, count: 3 }], currencyGp: 40, currencyPerExtraPcGp: 10 },
-  2: { level: 2, totalValueGp: 300, permanentItems: [{ itemLevel: 3, count: 2 }, { itemLevel: 2, count: 2 }], consumables: [{ itemLevel: 3, count: 2 }, { itemLevel: 2, count: 2 }, { itemLevel: 1, count: 2 }], currencyGp: 70, currencyPerExtraPcGp: 18 },
-  3: { level: 3, totalValueGp: 500, permanentItems: [{ itemLevel: 4, count: 2 }, { itemLevel: 3, count: 2 }], consumables: [{ itemLevel: 4, count: 2 }, { itemLevel: 3, count: 2 }, { itemLevel: 2, count: 2 }], currencyGp: 120, currencyPerExtraPcGp: 30 },
-  4: { level: 4, totalValueGp: 850, permanentItems: [{ itemLevel: 5, count: 2 }, { itemLevel: 4, count: 2 }], consumables: [{ itemLevel: 5, count: 2 }, { itemLevel: 4, count: 2 }, { itemLevel: 3, count: 2 }], currencyGp: 200, currencyPerExtraPcGp: 50 },
-  5: { level: 5, totalValueGp: 1350, permanentItems: [{ itemLevel: 6, count: 2 }, { itemLevel: 5, count: 2 }], consumables: [{ itemLevel: 6, count: 2 }, { itemLevel: 5, count: 2 }, { itemLevel: 4, count: 2 }], currencyGp: 320, currencyPerExtraPcGp: 80 },
-  6: { level: 6, totalValueGp: 2000, permanentItems: [{ itemLevel: 7, count: 2 }, { itemLevel: 6, count: 2 }], consumables: [{ itemLevel: 7, count: 2 }, { itemLevel: 6, count: 2 }, { itemLevel: 5, count: 2 }], currencyGp: 500, currencyPerExtraPcGp: 125 },
-  7: { level: 7, totalValueGp: 2900, permanentItems: [{ itemLevel: 8, count: 2 }, { itemLevel: 7, count: 2 }], consumables: [{ itemLevel: 8, count: 2 }, { itemLevel: 7, count: 2 }, { itemLevel: 6, count: 2 }], currencyGp: 720, currencyPerExtraPcGp: 180 },
-  8: { level: 8, totalValueGp: 4000, permanentItems: [{ itemLevel: 9, count: 2 }, { itemLevel: 8, count: 2 }], consumables: [{ itemLevel: 9, count: 2 }, { itemLevel: 8, count: 2 }, { itemLevel: 7, count: 2 }], currencyGp: 1000, currencyPerExtraPcGp: 250 },
-  9: { level: 9, totalValueGp: 5700, permanentItems: [{ itemLevel: 10, count: 2 }, { itemLevel: 9, count: 2 }], consumables: [{ itemLevel: 10, count: 2 }, { itemLevel: 9, count: 2 }, { itemLevel: 8, count: 2 }], currencyGp: 1400, currencyPerExtraPcGp: 350 },
-  10: { level: 10, totalValueGp: 8000, permanentItems: [{ itemLevel: 11, count: 2 }, { itemLevel: 10, count: 2 }], consumables: [{ itemLevel: 11, count: 2 }, { itemLevel: 10, count: 2 }, { itemLevel: 9, count: 2 }], currencyGp: 2000, currencyPerExtraPcGp: 500 },
-  11: { level: 11, totalValueGp: 11500, permanentItems: [{ itemLevel: 12, count: 2 }, { itemLevel: 11, count: 2 }], consumables: [{ itemLevel: 12, count: 2 }, { itemLevel: 11, count: 2 }, { itemLevel: 10, count: 2 }], currencyGp: 2800, currencyPerExtraPcGp: 700 },
-  12: { level: 12, totalValueGp: 16500, permanentItems: [{ itemLevel: 13, count: 2 }, { itemLevel: 12, count: 2 }], consumables: [{ itemLevel: 13, count: 2 }, { itemLevel: 12, count: 2 }, { itemLevel: 11, count: 2 }], currencyGp: 4000, currencyPerExtraPcGp: 1000 },
-  13: { level: 13, totalValueGp: 25000, permanentItems: [{ itemLevel: 14, count: 2 }, { itemLevel: 13, count: 2 }], consumables: [{ itemLevel: 14, count: 2 }, { itemLevel: 13, count: 2 }, { itemLevel: 12, count: 2 }], currencyGp: 6000, currencyPerExtraPcGp: 1500 },
-  14: { level: 14, totalValueGp: 36500, permanentItems: [{ itemLevel: 15, count: 2 }, { itemLevel: 14, count: 2 }], consumables: [{ itemLevel: 15, count: 2 }, { itemLevel: 14, count: 2 }, { itemLevel: 13, count: 2 }], currencyGp: 9000, currencyPerExtraPcGp: 2250 },
-  15: { level: 15, totalValueGp: 54500, permanentItems: [{ itemLevel: 16, count: 2 }, { itemLevel: 15, count: 2 }], consumables: [{ itemLevel: 16, count: 2 }, { itemLevel: 15, count: 2 }, { itemLevel: 14, count: 2 }], currencyGp: 13000, currencyPerExtraPcGp: 3250 },
-  16: { level: 16, totalValueGp: 82500, permanentItems: [{ itemLevel: 17, count: 2 }, { itemLevel: 16, count: 2 }], consumables: [{ itemLevel: 17, count: 2 }, { itemLevel: 16, count: 2 }, { itemLevel: 15, count: 2 }], currencyGp: 20000, currencyPerExtraPcGp: 5000 },
-  17: { level: 17, totalValueGp: 128000, permanentItems: [{ itemLevel: 18, count: 2 }, { itemLevel: 17, count: 2 }], consumables: [{ itemLevel: 18, count: 2 }, { itemLevel: 17, count: 2 }, { itemLevel: 16, count: 2 }], currencyGp: 30000, currencyPerExtraPcGp: 7500 },
-  18: { level: 18, totalValueGp: 208000, permanentItems: [{ itemLevel: 19, count: 2 }, { itemLevel: 18, count: 2 }], consumables: [{ itemLevel: 19, count: 2 }, { itemLevel: 18, count: 2 }, { itemLevel: 17, count: 2 }], currencyGp: 48000, currencyPerExtraPcGp: 12000 },
-  19: { level: 19, totalValueGp: 355000, permanentItems: [{ itemLevel: 20, count: 2 }, { itemLevel: 19, count: 2 }], consumables: [{ itemLevel: 20, count: 2 }, { itemLevel: 19, count: 2 }, { itemLevel: 18, count: 2 }], currencyGp: 80000, currencyPerExtraPcGp: 20000 },
-  20: { level: 20, totalValueGp: 490000, permanentItems: [{ itemLevel: 20, count: 4 }], consumables: [{ itemLevel: 20, count: 4 }, { itemLevel: 19, count: 2 }], currencyGp: 140000, currencyPerExtraPcGp: 35000 },
+  1: {
+    level: 1,
+    totalValueGp: 175,
+    permanentItems: [
+      { itemLevel: 2, count: 2 },
+      { itemLevel: 1, count: 2 },
+    ],
+    consumables: [
+      { itemLevel: 2, count: 2 },
+      { itemLevel: 1, count: 3 },
+    ],
+    currencyGp: 40,
+    currencyPerExtraPcGp: 10,
+  },
+  2: {
+    level: 2,
+    totalValueGp: 300,
+    permanentItems: [
+      { itemLevel: 3, count: 2 },
+      { itemLevel: 2, count: 2 },
+    ],
+    consumables: [
+      { itemLevel: 3, count: 2 },
+      { itemLevel: 2, count: 2 },
+      { itemLevel: 1, count: 2 },
+    ],
+    currencyGp: 70,
+    currencyPerExtraPcGp: 18,
+  },
+  3: {
+    level: 3,
+    totalValueGp: 500,
+    permanentItems: [
+      { itemLevel: 4, count: 2 },
+      { itemLevel: 3, count: 2 },
+    ],
+    consumables: [
+      { itemLevel: 4, count: 2 },
+      { itemLevel: 3, count: 2 },
+      { itemLevel: 2, count: 2 },
+    ],
+    currencyGp: 120,
+    currencyPerExtraPcGp: 30,
+  },
+  4: {
+    level: 4,
+    totalValueGp: 850,
+    permanentItems: [
+      { itemLevel: 5, count: 2 },
+      { itemLevel: 4, count: 2 },
+    ],
+    consumables: [
+      { itemLevel: 5, count: 2 },
+      { itemLevel: 4, count: 2 },
+      { itemLevel: 3, count: 2 },
+    ],
+    currencyGp: 200,
+    currencyPerExtraPcGp: 50,
+  },
+  5: {
+    level: 5,
+    totalValueGp: 1350,
+    permanentItems: [
+      { itemLevel: 6, count: 2 },
+      { itemLevel: 5, count: 2 },
+    ],
+    consumables: [
+      { itemLevel: 6, count: 2 },
+      { itemLevel: 5, count: 2 },
+      { itemLevel: 4, count: 2 },
+    ],
+    currencyGp: 320,
+    currencyPerExtraPcGp: 80,
+  },
+  6: {
+    level: 6,
+    totalValueGp: 2000,
+    permanentItems: [
+      { itemLevel: 7, count: 2 },
+      { itemLevel: 6, count: 2 },
+    ],
+    consumables: [
+      { itemLevel: 7, count: 2 },
+      { itemLevel: 6, count: 2 },
+      { itemLevel: 5, count: 2 },
+    ],
+    currencyGp: 500,
+    currencyPerExtraPcGp: 125,
+  },
+  7: {
+    level: 7,
+    totalValueGp: 2900,
+    permanentItems: [
+      { itemLevel: 8, count: 2 },
+      { itemLevel: 7, count: 2 },
+    ],
+    consumables: [
+      { itemLevel: 8, count: 2 },
+      { itemLevel: 7, count: 2 },
+      { itemLevel: 6, count: 2 },
+    ],
+    currencyGp: 720,
+    currencyPerExtraPcGp: 180,
+  },
+  8: {
+    level: 8,
+    totalValueGp: 4000,
+    permanentItems: [
+      { itemLevel: 9, count: 2 },
+      { itemLevel: 8, count: 2 },
+    ],
+    consumables: [
+      { itemLevel: 9, count: 2 },
+      { itemLevel: 8, count: 2 },
+      { itemLevel: 7, count: 2 },
+    ],
+    currencyGp: 1000,
+    currencyPerExtraPcGp: 250,
+  },
+  9: {
+    level: 9,
+    totalValueGp: 5700,
+    permanentItems: [
+      { itemLevel: 10, count: 2 },
+      { itemLevel: 9, count: 2 },
+    ],
+    consumables: [
+      { itemLevel: 10, count: 2 },
+      { itemLevel: 9, count: 2 },
+      { itemLevel: 8, count: 2 },
+    ],
+    currencyGp: 1400,
+    currencyPerExtraPcGp: 350,
+  },
+  10: {
+    level: 10,
+    totalValueGp: 8000,
+    permanentItems: [
+      { itemLevel: 11, count: 2 },
+      { itemLevel: 10, count: 2 },
+    ],
+    consumables: [
+      { itemLevel: 11, count: 2 },
+      { itemLevel: 10, count: 2 },
+      { itemLevel: 9, count: 2 },
+    ],
+    currencyGp: 2000,
+    currencyPerExtraPcGp: 500,
+  },
+  11: {
+    level: 11,
+    totalValueGp: 11500,
+    permanentItems: [
+      { itemLevel: 12, count: 2 },
+      { itemLevel: 11, count: 2 },
+    ],
+    consumables: [
+      { itemLevel: 12, count: 2 },
+      { itemLevel: 11, count: 2 },
+      { itemLevel: 10, count: 2 },
+    ],
+    currencyGp: 2800,
+    currencyPerExtraPcGp: 700,
+  },
+  12: {
+    level: 12,
+    totalValueGp: 16500,
+    permanentItems: [
+      { itemLevel: 13, count: 2 },
+      { itemLevel: 12, count: 2 },
+    ],
+    consumables: [
+      { itemLevel: 13, count: 2 },
+      { itemLevel: 12, count: 2 },
+      { itemLevel: 11, count: 2 },
+    ],
+    currencyGp: 4000,
+    currencyPerExtraPcGp: 1000,
+  },
+  13: {
+    level: 13,
+    totalValueGp: 25000,
+    permanentItems: [
+      { itemLevel: 14, count: 2 },
+      { itemLevel: 13, count: 2 },
+    ],
+    consumables: [
+      { itemLevel: 14, count: 2 },
+      { itemLevel: 13, count: 2 },
+      { itemLevel: 12, count: 2 },
+    ],
+    currencyGp: 6000,
+    currencyPerExtraPcGp: 1500,
+  },
+  14: {
+    level: 14,
+    totalValueGp: 36500,
+    permanentItems: [
+      { itemLevel: 15, count: 2 },
+      { itemLevel: 14, count: 2 },
+    ],
+    consumables: [
+      { itemLevel: 15, count: 2 },
+      { itemLevel: 14, count: 2 },
+      { itemLevel: 13, count: 2 },
+    ],
+    currencyGp: 9000,
+    currencyPerExtraPcGp: 2250,
+  },
+  15: {
+    level: 15,
+    totalValueGp: 54500,
+    permanentItems: [
+      { itemLevel: 16, count: 2 },
+      { itemLevel: 15, count: 2 },
+    ],
+    consumables: [
+      { itemLevel: 16, count: 2 },
+      { itemLevel: 15, count: 2 },
+      { itemLevel: 14, count: 2 },
+    ],
+    currencyGp: 13000,
+    currencyPerExtraPcGp: 3250,
+  },
+  16: {
+    level: 16,
+    totalValueGp: 82500,
+    permanentItems: [
+      { itemLevel: 17, count: 2 },
+      { itemLevel: 16, count: 2 },
+    ],
+    consumables: [
+      { itemLevel: 17, count: 2 },
+      { itemLevel: 16, count: 2 },
+      { itemLevel: 15, count: 2 },
+    ],
+    currencyGp: 20000,
+    currencyPerExtraPcGp: 5000,
+  },
+  17: {
+    level: 17,
+    totalValueGp: 128000,
+    permanentItems: [
+      { itemLevel: 18, count: 2 },
+      { itemLevel: 17, count: 2 },
+    ],
+    consumables: [
+      { itemLevel: 18, count: 2 },
+      { itemLevel: 17, count: 2 },
+      { itemLevel: 16, count: 2 },
+    ],
+    currencyGp: 30000,
+    currencyPerExtraPcGp: 7500,
+  },
+  18: {
+    level: 18,
+    totalValueGp: 208000,
+    permanentItems: [
+      { itemLevel: 19, count: 2 },
+      { itemLevel: 18, count: 2 },
+    ],
+    consumables: [
+      { itemLevel: 19, count: 2 },
+      { itemLevel: 18, count: 2 },
+      { itemLevel: 17, count: 2 },
+    ],
+    currencyGp: 48000,
+    currencyPerExtraPcGp: 12000,
+  },
+  19: {
+    level: 19,
+    totalValueGp: 355000,
+    permanentItems: [
+      { itemLevel: 20, count: 2 },
+      { itemLevel: 19, count: 2 },
+    ],
+    consumables: [
+      { itemLevel: 20, count: 2 },
+      { itemLevel: 19, count: 2 },
+      { itemLevel: 18, count: 2 },
+    ],
+    currencyGp: 80000,
+    currencyPerExtraPcGp: 20000,
+  },
+  20: {
+    level: 20,
+    totalValueGp: 490000,
+    permanentItems: [{ itemLevel: 20, count: 4 }],
+    consumables: [
+      { itemLevel: 20, count: 4 },
+      { itemLevel: 19, count: 2 },
+    ],
+    currencyGp: 140000,
+    currencyPerExtraPcGp: 35000,
+  },
 };
 
 export function getTreasureBudgetForLevel(partyLevel: number): LevelTreasureBudget {
@@ -97,7 +377,11 @@ export function generateTreasureHoard(
       limit: 50,
     }).entries;
     if (pool.length === 0) {
-      pool = compendium.search({ categories: [...permanentCats], maxLevel: slot.itemLevel, limit: 50 }).entries;
+      pool = compendium.search({
+        categories: [...permanentCats],
+        maxLevel: slot.itemLevel,
+        limit: 50,
+      }).entries;
     }
     for (let i = 0; i < slot.count; i++) {
       const picked = pickRandom(pool, rng);
@@ -113,7 +397,11 @@ export function generateTreasureHoard(
       limit: 50,
     }).entries;
     if (pool.length === 0) {
-      pool = compendium.search({ categories: ['consumable'], maxLevel: slot.itemLevel, limit: 50 }).entries;
+      pool = compendium.search({
+        categories: ['consumable'],
+        maxLevel: slot.itemLevel,
+        limit: 50,
+      }).entries;
     }
     for (let i = 0; i < slot.count; i++) {
       const picked = pickRandom(pool, rng);
@@ -124,7 +412,10 @@ export function generateTreasureHoard(
   const lootActor = preparePf2eActor(
     createPf2eActor(
       'loot',
-      options.name ?? (locale === 'ru' ? `Сокровищница (ур. ${partyLevel})` : `Treasure Hoard (Lv ${partyLevel})`),
+      options.name ??
+        (locale === 'ru'
+          ? `Сокровищница (ур. ${partyLevel})`
+          : `Treasure Hoard (Lv ${partyLevel})`),
       { lootSheetType: 'Loot', coins },
       items,
     ),

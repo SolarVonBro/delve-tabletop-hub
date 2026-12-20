@@ -1,0 +1,82 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Delve Tabletop Hub",
+  "mainBinaryName": "delve-tabletop-hub",
+  "version": "../package.json",
+  "identifier": "app.delve.tabletop",
+  "build": {
+    "devUrl": "http://localhost:5173",
+    "frontendDist": "../../client/dist",
+    "beforeDevCommand": { "script": "npm run dev --workspace=@delve/client", "cwd": "../.." },
+    "beforeBuildCommand": { "script": "npm run build", "cwd": "../.." }
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Delve Tabletop Hub",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 640,
+        "center": true,
+        "backgroundColor": "#1c1c1e",
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "RolePlayingGame",
+    "shortDescription": "Виртуальный стол для настольных ролевых игр",
+    "longDescription": "Delve Tabletop Hub — лёгкий виртуальный стол для Pathfinder 2e и других систем: P2P-игры без проброса портов, LAN-сервер, двусторонняя синхронизация с Delve.",
+    "copyright": "© Delve",
+    "createUpdaterArtifacts": true,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "fileAssociations": [
+      {
+        "ext": ["dd2vtt", "uvtt"],
+        "name": "Universal VTT Map",
+        "description": "Карта Universal VTT (Dungeondraft / DungeonAlchemist)",
+        "role": "Editor",
+        "mimeType": "application/json"
+      },
+      {
+        "ext": ["delveworld"],
+        "name": "Delve World Backup",
+        "description": "Резервная копия мира Delve Tabletop Hub",
+        "role": "Editor",
+        "mimeType": "application/zip"
+      }
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["Russian", "English"],
+        "displayLanguageSelector": true
+      }
+    },
+    "linux": {
+      "deb": { "depends": [] }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVBNDVFODVENDQyNzI0QzMKUldUREpDZEVYZWhGV2diT3gzNmY2cFFtZFZLOGRQNmZORUF2UkFTL1JyUzQ2bC9aV0dxUzdER2QK",
+      "endpoints": [
+        "https://github.com/SolarVonBro/delve-tabletop-hub/releases/latest/download/latest.json"
+      ],
+      "windows": { "installMode": "passive" }
+    }
+  }
+}

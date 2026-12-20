@@ -229,7 +229,13 @@ describe('PF2e Phase 11 — Complete Magic System (4 Traditions, Casting Modes, 
   it('handles Staves, Wands (+ Overcharge), Scrolls, Rituals, Counterspell & Character Spellcasting Stats', () => {
     // 1. Staff: daily prep (max rank 4 + prepared caster sacrifices 2nd rank slot = 6 charges!)
     const staff = prepareStaffDaily(
-      { id: 'staff-fire', name: 'Посох огня', charges: 0, maxCharges: 0, spellIdsByRank: { 3: [FIREBALL.id] } },
+      {
+        id: 'staff-fire',
+        name: 'Посох огня',
+        charges: 0,
+        maxCharges: 0,
+        spellIdsByRank: { 3: [FIREBALL.id] },
+      },
       4,
       2,
     );
@@ -289,7 +295,13 @@ describe('PF2e Phase 11 — Complete Magic System (4 Traditions, Casting Modes, 
     expect(w2Destroy.updatedWand.destroyed).toBe(true);
 
     // 3. Scroll consumption
-    const sc = castFromScroll({ id: 'scr-1', name: 'Свиток Огненного шара', spell: FIREBALL, rank: 3, quantity: 1 });
+    const sc = castFromScroll({
+      id: 'scr-1',
+      name: 'Свиток Огненного шара',
+      spell: FIREBALL,
+      rank: 3,
+      quantity: 1,
+    });
     expect(sc.ok).toBe(true);
     expect(sc.updatedScroll.quantity).toBe(0);
     expect(castFromScroll(sc.updatedScroll).ok).toBe(false);

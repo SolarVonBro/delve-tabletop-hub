@@ -1,4 +1,4 @@
-import type { StorageAdapter } from '@delve/shared';
+import { isNativeTilePyramidSlicer, type StorageAdapter } from '@delve/shared';
 import {
   buildTilePyramidSpec,
   sliceImageToTilePyramid,
@@ -15,6 +15,8 @@ export interface SliceImageAssetOptions {
   quality?: number;
   /** Force slicing on the calling thread (Node / tests / no Worker). */
   forceInline?: boolean;
+  /** `PerformanceProfile` of the device: the native slicer sizes its thread pool by it. */
+  profile?: string;
   workerFactory?: () => Worker;
 }
 
@@ -31,6 +33,21 @@ export async function sliceImageAssetToPyramid(
   const tileSize = options.tileSize ?? 512;
   const format = options.format ?? 'webp';
   const quality = options.quality ?? 0.85;
+  // Desktop: the native backend decodes and encodes in Rust threads and stores tiles itself —
+  // no pixels cross into the webview at all.
+  if (!options.forceInline && format === 'webp' && isNativeTilePyramidSlicer(storage)) {
+    const res = await storage.sliceTilePyramid(bytes, {
+      baseHash: options.baseHash,
+      tileSize,
+      quality,
+      profile: options.profile,
+    });
+    return {
+      spec: buildTilePyramidSpec(res.width, res.height, tileSize, format),
+      baseHash: options.baseHash,
+      tileHashes: res.tileHashes,
+    };
+  }
   const canSpawn =
     !options.forceInline && typeof Worker !== 'undefined' && typeof window !== 'undefined';
   if (!canSpawn) {

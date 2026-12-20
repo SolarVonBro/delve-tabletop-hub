@@ -185,9 +185,7 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
       }
       const typedKey = key as RuleElementKey;
       const priority =
-        typeof rawObj.priority === 'number'
-          ? rawObj.priority
-          : DEFAULT_PRIORITY_BY_KEY[typedKey];
+        typeof rawObj.priority === 'number' ? rawObj.priority : DEFAULT_PRIORITY_BY_KEY[typedKey];
       queue.push({
         key: typedKey,
         priority,
@@ -242,7 +240,11 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
         key === 'TokenEffectIcon' ||
         key === 'TokenMark';
 
-      if (isPrepTimePredicated && predicate.length > 0 && !evaluatePredicate(predicate, syn.rollOptions)) {
+      if (
+        isPrepTimePredicated &&
+        predicate.length > 0 &&
+        !evaluatePredicate(predicate, syn.rollOptions)
+      ) {
         continue;
       }
 
@@ -293,7 +295,9 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
           const toggleable = Boolean(raw.toggleable);
           const defaultVal = raw.value !== false;
           const active =
-            toggleable && input.toggles && Object.prototype.hasOwnProperty.call(input.toggles, option)
+            toggleable &&
+            input.toggles &&
+            Object.prototype.hasOwnProperty.call(input.toggles, option)
               ? Boolean(input.toggles[option])
               : defaultVal;
           const rawSubs = Array.isArray(raw.suboptions) ? raw.suboptions : [];
@@ -345,9 +349,10 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
             ? raw.selector.map((s) => resolveRuleString(s, ctx))
             : [resolveRuleString(raw.selector ?? 'all', ctx, 'all')];
           const modVal = resolveRuleNumber(raw.value, ctx, 0);
-          const rawType = typeof raw.type === 'string' && VALID_MOD_TYPES.has(raw.type)
-            ? (raw.type as ModifierType)
-            : 'untyped';
+          const rawType =
+            typeof raw.type === 'string' && VALID_MOD_TYPES.has(raw.type)
+              ? (raw.type as ModifierType)
+              : 'untyped';
           const damageType =
             typeof raw.damageType === 'string' && VALID_DAMAGE_TYPES.has(raw.damageType)
               ? (raw.damageType as DamageType)
@@ -387,14 +392,17 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
           const selectors = Array.isArray(raw.selector)
             ? raw.selector.map((s) => resolveRuleString(s, ctx))
             : [resolveRuleString(raw.selector ?? 'all', ctx, 'all')];
-          const mode = (typeof raw.mode === 'string' ? raw.mode : 'override') as ModifierAdjustmentMode;
+          const mode = (
+            typeof raw.mode === 'string' ? raw.mode : 'override'
+          ) as ModifierAdjustmentMode;
           const value = raw.value !== undefined ? resolveRuleNumber(raw.value, ctx) : undefined;
           const suppress = Boolean(raw.suppress || mode === 'suppress');
-          const targetSlug = typeof raw.relabel === 'string'
-            ? raw.relabel
-            : typeof raw.slug === 'string'
-              ? raw.slug
-              : undefined;
+          const targetSlug =
+            typeof raw.relabel === 'string'
+              ? raw.relabel
+              : typeof raw.slug === 'string'
+                ? raw.slug
+                : undefined;
           for (const selector of selectors) {
             syn.modifierAdjustments.push({
               slug,
@@ -456,7 +464,8 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
             ? raw.selector.map((s) => resolveRuleString(s, ctx))
             : [resolveRuleString(raw.selector ?? 'all', ctx, 'all')];
           const text = resolveRuleString(raw.text ?? label, ctx);
-          const title = typeof raw.title === 'string' ? resolveRuleString(raw.title, ctx) : undefined;
+          const title =
+            typeof raw.title === 'string' ? resolveRuleString(raw.title, ctx) : undefined;
           const outcome = Array.isArray(raw.outcome)
             ? (raw.outcome as RollNoteEntry['outcome'])
             : undefined;
@@ -479,9 +488,7 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
           const dmgMod =
             base.modifier !== undefined ? resolveRuleNumber(base.modifier, ctx, 0) : undefined;
           const category =
-            raw.category === 'simple' ||
-            raw.category === 'martial' ||
-            raw.category === 'advanced'
+            raw.category === 'simple' || raw.category === 'martial' || raw.category === 'advanced'
               ? raw.category
               : 'unarmed';
           const rangeObj = raw.range as { increment?: number } | number | null | undefined;
@@ -513,21 +520,11 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
         // 11. AdjustStrike
         case 'AdjustStrike': {
           const mode = (typeof raw.mode === 'string' ? raw.mode : 'add') as
-            | 'add'
-            | 'remove'
-            | 'override'
-            | 'upgrade'
-            | 'downgrade';
+            'add' | 'remove' | 'override' | 'upgrade' | 'downgrade';
           const property = (typeof raw.property === 'string' ? raw.property : 'traits') as
-            | 'traits'
-            | 'weapon-traits'
-            | 'materials'
-            | 'range-increment'
-            | 'damage-die';
+            'traits' | 'weapon-traits' | 'materials' | 'range-increment' | 'damage-die';
           const value =
-            typeof raw.value === 'number'
-              ? raw.value
-              : resolveRuleString(raw.value ?? '', ctx);
+            typeof raw.value === 'number' ? raw.value : resolveRuleString(raw.value ?? '', ctx);
           syn.strikeAdjustments.push({
             mode,
             property,
@@ -546,13 +543,9 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
             : [resolveRuleString(raw.selector ?? 'strike-damage', ctx, 'strike-damage')];
           const diceNumber = resolveRuleNumber(raw.diceNumber ?? 1, ctx, 1);
           const dieSize = raw.dieSize ? asDieSize(resolveRuleString(raw.dieSize, ctx), 'd6') : null;
-          const rawDmgType = raw.damageType
-            ? resolveRuleString(raw.damageType, ctx)
-            : null;
+          const rawDmgType = raw.damageType ? resolveRuleString(raw.damageType, ctx) : null;
           const damageType =
-            rawDmgType && VALID_DAMAGE_TYPES.has(rawDmgType)
-              ? (rawDmgType as DamageType)
-              : null;
+            rawDmgType && VALID_DAMAGE_TYPES.has(rawDmgType) ? (rawDmgType as DamageType) : null;
           const category =
             raw.category === 'persistent' ||
             raw.category === 'precision' ||
@@ -583,18 +576,11 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
             ? raw.selectors.map((s) => resolveRuleString(s, ctx))
             : [resolveRuleString(raw.selector ?? 'strike-damage', ctx, 'strike-damage')];
           const mode = (typeof raw.mode === 'string' ? raw.mode : 'override') as
-            | 'override'
-            | 'upgrade'
-            | 'downgrade'
-            | 'add'
-            | 'remove';
-          const property = (typeof raw.property === 'string'
-            ? raw.property
-            : 'damage-type') as 'dice-faces' | 'dice-number' | 'damage-type' | 'tags';
+            'override' | 'upgrade' | 'downgrade' | 'add' | 'remove';
+          const property = (typeof raw.property === 'string' ? raw.property : 'damage-type') as
+            'dice-faces' | 'dice-number' | 'damage-type' | 'tags';
           const value =
-            typeof raw.value === 'number'
-              ? raw.value
-              : resolveRuleString(raw.value ?? '', ctx);
+            typeof raw.value === 'number' ? raw.value : resolveRuleString(raw.value ?? '', ctx);
           syn.damageAlterations.push({ selectors, mode, property, value, predicate, source });
           break;
         }
@@ -678,9 +664,9 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
         case 'TempHP': {
           const value = Math.max(0, resolveRuleNumber(raw.value, ctx, 0));
           const rawEvents = asStringArray(raw.events);
-          const events = (
-            rawEvents.length > 0 ? rawEvents : ['immediate']
-          ) as ('turn-start' | 'turn-end' | 'immediate')[];
+          const events = (rawEvents.length > 0 ? rawEvents : ['immediate']) as (
+            'turn-start' | 'turn-end' | 'immediate'
+          )[];
           if (value > 0) {
             syn.tempHp.push({ value, events, source });
           }
@@ -751,8 +737,7 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
                 };
               }
 
-              const affects =
-                e.affects === 'allies' || e.affects === 'enemies' ? e.affects : 'all';
+              const affects = e.affects === 'allies' || e.affects === 'enemies' ? e.affects : 'all';
               const evList = asStringArray(e.events);
               return {
                 slug: String(e.slug ?? e.uuid ?? 'aura-effect'),
@@ -762,9 +747,7 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
                 includesSelf: Boolean(e.includesSelf),
                 removeOnExit: e.removeOnExit !== false,
                 events: (evList.length > 0 ? evList : ['enter']) as (
-                  | 'enter'
-                  | 'turn-start'
-                  | 'turn-end'
+                  'enter' | 'turn-start' | 'turn-end'
                 )[],
                 predicate: asPredicate(e.predicate),
                 save,
@@ -852,9 +835,9 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
         // 24. ActiveEffectLike
         case 'ActiveEffectLike': {
           const path = resolveRuleString(raw.path ?? '', ctx);
-          const mode = (typeof raw.mode === 'string'
-            ? raw.mode
-            : 'override') as ActiveEffectLikeEntry['mode'];
+          const mode = (
+            typeof raw.mode === 'string' ? raw.mode : 'override'
+          ) as ActiveEffectLikeEntry['mode'];
           if (path) {
             const resolvedVal =
               typeof raw.value === 'number' || typeof raw.value === 'boolean'
@@ -879,11 +862,7 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
         case 'ItemAlteration': {
           const itemType = resolveRuleString(raw.itemType ?? 'weapon', ctx, 'weapon');
           const mode = (typeof raw.mode === 'string' ? raw.mode : 'override') as
-            | 'add'
-            | 'remove'
-            | 'override'
-            | 'upgrade'
-            | 'downgrade';
+            'add' | 'remove' | 'override' | 'upgrade' | 'downgrade';
           const property = resolveRuleString(raw.property ?? 'traits', ctx, 'traits');
           const value =
             typeof raw.value === 'string'
@@ -897,7 +876,10 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         // 26. MartialProficiency
         case 'MartialProficiency': {
-          const rank = Math.max(0, Math.min(4, resolveRuleNumber(raw.value ?? 1, ctx, 1))) as ProficiencyRank;
+          const rank = Math.max(
+            0,
+            Math.min(4, resolveRuleNumber(raw.value ?? 1, ctx, 1)),
+          ) as ProficiencyRank;
           syn.martialProficiencies.push({
             slug,
             label,
@@ -911,10 +893,14 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         // 27. SpecialStatistic
         case 'SpecialStatistic': {
-          const statType =
-            raw.type === 'simple' || raw.type === 'attack-roll' ? raw.type : 'check';
-          const attribute = (typeof raw.attribute === 'string' ? raw.attribute : 'con') as AttributeSlug;
-          const rank = Math.max(0, Math.min(4, resolveRuleNumber(raw.rank ?? 1, ctx, 1))) as ProficiencyRank;
+          const statType = raw.type === 'simple' || raw.type === 'attack-roll' ? raw.type : 'check';
+          const attribute = (
+            typeof raw.attribute === 'string' ? raw.attribute : 'con'
+          ) as AttributeSlug;
+          const rank = Math.max(
+            0,
+            Math.min(4, resolveRuleNumber(raw.rank ?? 1, ctx, 1)),
+          ) as ProficiencyRank;
           const baseModifier =
             raw.baseModifier !== undefined ? resolveRuleNumber(raw.baseModifier, ctx) : undefined;
           syn.specialStatistics.push({
@@ -960,16 +946,18 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         // 30. BattleForm
         case 'BattleForm': {
-          const ov = (raw.overrides as Record<string, unknown> | undefined) ?? (raw as Record<string, unknown>);
-          const acObj = ov.armorClass as { modifier?: unknown; ignoreCheckPenalty?: boolean } | number | undefined;
+          const ov =
+            (raw.overrides as Record<string, unknown> | undefined) ??
+            (raw as Record<string, unknown>);
+          const acObj = ov.armorClass as
+            { modifier?: unknown; ignoreCheckPenalty?: boolean } | number | undefined;
           const ac =
-            typeof acObj === 'number'
-              ? acObj
-              : resolveRuleNumber(acObj?.modifier ?? 16, ctx, 16);
+            typeof acObj === 'number' ? acObj : resolveRuleNumber(acObj?.modifier ?? 16, ctx, 16);
           const tempHp = resolveRuleNumber(ov.tempHP ?? raw.tempHP ?? 0, ctx, 0);
-          const rawSize = typeof ov.size === 'string' && VALID_SIZES.has(ov.size)
-            ? (ov.size as CreatureSize)
-            : null;
+          const rawSize =
+            typeof ov.size === 'string' && VALID_SIZES.has(ov.size)
+              ? (ov.size as CreatureSize)
+              : null;
           const speeds: Partial<Record<SpeedType, number>> = {};
           const rawSpeeds = (ov.speeds as Record<string, unknown> | undefined) ?? {};
           for (const [spKey, spVal] of Object.entries(rawSpeeds)) {
@@ -1108,20 +1096,23 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
           const val = (raw.value as Record<string, unknown> | undefined) ?? raw;
           const bright = Math.max(0, resolveRuleNumber(val.bright ?? 20, ctx, 20));
           const dim = Math.max(bright, resolveRuleNumber(val.dim ?? bright * 2, ctx, bright * 2));
-          (syn.tokenOverrides as { light?: RuleElementSynthetics['tokenOverrides']['light'] }).light =
-            {
-              bright,
-              dim,
-              color: typeof val.color === 'string' ? val.color : null,
-              alpha: typeof val.alpha === 'number' ? val.alpha : 0.5,
-            };
+          (
+            syn.tokenOverrides as { light?: RuleElementSynthetics['tokenOverrides']['light'] }
+          ).light = {
+            bright,
+            dim,
+            color: typeof val.color === 'string' ? val.color : null,
+            alpha: typeof val.alpha === 'number' ? val.alpha : 0.5,
+          };
           break;
         }
 
         // 37. TokenEffectIcon
         case 'TokenEffectIcon': {
           const img = resolveRuleString(raw.value ?? '', ctx);
-          (syn.tokenOverrides.effectIcons as Array<{ slug: string; img: string; label: string }>).push({
+          (
+            syn.tokenOverrides.effectIcons as Array<{ slug: string; img: string; label: string }>
+          ).push({
             slug,
             img,
             label,

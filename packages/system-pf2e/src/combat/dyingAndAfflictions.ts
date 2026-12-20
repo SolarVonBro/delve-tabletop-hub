@@ -200,7 +200,11 @@ export function spendHeroPointsToStabilize(current: VitalsState): {
   vitals: VitalsState;
 } {
   if (current.heroPoints < 1) {
-    return { ok: false, error: 'Недостаточно Очков героизма (требуется минимум 1).', vitals: current };
+    return {
+      ok: false,
+      error: 'Недостаточно Очков героизма (требуется минимум 1).',
+      vitals: current,
+    };
   }
   if (current.dying <= 0) {
     return { ok: false, error: 'Персонаж не находится при смерти.', vitals: current };
@@ -406,17 +410,11 @@ export interface RecallKnowledgeResult {
 const ATTEMPT_ESCALATION = [0, 2, 5, 10] as const;
 
 export function executeRecallKnowledge(input: RecallKnowledgeInput): RecallKnowledgeResult {
-  const baseDc = calculateRecallKnowledgeDC(
-    input.targetLevel,
-    input.targetRarity ?? 'common',
-    { proficiencyWithoutLevel: input.proficiencyWithoutLevel },
-  );
+  const baseDc = calculateRecallKnowledgeDC(input.targetLevel, input.targetRarity ?? 'common', {
+    proficiencyWithoutLevel: input.proficiencyWithoutLevel,
+  });
   const loreAdjust =
-    input.loreSpecificity === 'specific'
-      ? -5
-      : input.loreSpecificity === 'unspecific'
-        ? -2
-        : 0;
+    input.loreSpecificity === 'specific' ? -5 : input.loreSpecificity === 'unspecific' ? -2 : 0;
   const attemptIdx = Math.min(3, Math.max(0, Math.trunc(input.previousAttempts ?? 0)));
   const dc = Math.max(5, baseDc + loreAdjust + ATTEMPT_ESCALATION[attemptIdx]!);
 
@@ -483,10 +481,13 @@ export function restForTheNight(
   const sys = clone.system as Record<string, unknown>;
   const details = (sys.details as { level?: number } | undefined) ?? {};
   const abilities = (sys.abilities as { con?: number } | undefined) ?? {};
-  const attrs = (sys.attributes as {
-    hp?: { value: number; max?: number; temp?: number };
-    focusPoints?: { value: number; max: number };
-  } | undefined) ?? {};
+  const attrs =
+    (sys.attributes as
+      | {
+          hp?: { value: number; max?: number; temp?: number };
+          focusPoints?: { value: number; max: number };
+        }
+      | undefined) ?? {};
 
   const level = Math.max(1, details.level ?? 1);
   const con = abilities.con ?? 0;
@@ -547,7 +548,8 @@ export function restForTheNight(
         }
       }
     } else if (item.type === 'action') {
-      const freq = item.system.frequency as { value: number; max: number; per?: string } | null | undefined;
+      const freq = item.system.frequency as
+        { value: number; max: number; per?: string } | null | undefined;
       if (freq && freq.per === 'day') {
         freq.value = freq.max;
       }

@@ -227,7 +227,12 @@ export function takeABreather(vitals: StaminaVitals): {
   spRestored: number;
 } {
   if (vitals.resolvePoints < 1) {
-    return { ok: false, error: 'Недостаточно Очков решимости (Resolve Points).', updated: vitals, spRestored: 0 };
+    return {
+      ok: false,
+      error: 'Недостаточно Очков решимости (Resolve Points).',
+      updated: vitals,
+      spRestored: 0,
+    };
   }
   const spRestored = Math.max(0, vitals.maxSp - vitals.sp);
   return {
@@ -249,7 +254,12 @@ export function steelYourResolve(vitals: StaminaVitals): {
   spRestored: number;
 } {
   if (vitals.resolvePoints < 1) {
-    return { ok: false, error: 'Недостаточно Очков решимости (Resolve Points).', updated: vitals, spRestored: 0 };
+    return {
+      ok: false,
+      error: 'Недостаточно Очков решимости (Resolve Points).',
+      updated: vitals,
+      spRestored: 0,
+    };
   }
   const gain = Math.floor(vitals.maxSp / 2);
   const nextSp = Math.min(vitals.maxSp, vitals.sp + gain);
@@ -373,7 +383,10 @@ export function spendMythicPointForProficiency(
 export function recoverMythicPoints(state: MythicState, amount = 1): MythicState {
   return {
     ...state,
-    mythicPoints: Math.min(state.maxMythicPoints, state.mythicPoints + Math.max(1, Math.trunc(amount))),
+    mythicPoints: Math.min(
+      state.maxMythicPoints,
+      state.mythicPoints + Math.max(1, Math.trunc(amount)),
+    ),
   };
 }
 
@@ -399,7 +412,11 @@ export function getRelicGiftAllowanceForLevel(level: number): RelicGiftAllowance
 
 export function validateRelicGifts(
   level: number,
-  gifts: readonly { readonly name: string; readonly tier: RelicGiftTier; readonly aspect: string }[],
+  gifts: readonly {
+    readonly name: string;
+    readonly tier: RelicGiftTier;
+    readonly aspect: string;
+  }[],
 ): { valid: boolean; errors: readonly string[]; allowance: RelicGiftAllowance } {
   const allowance = getRelicGiftAllowanceForLevel(level);
   const counts = { minor: 0, major: 0, grand: 0 };

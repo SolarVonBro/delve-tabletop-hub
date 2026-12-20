@@ -28,11 +28,7 @@ export const MODIFIER_TYPES = [
 export type ModifierType = (typeof MODIFIER_TYPES)[number];
 
 export type ModifierSuppressionReason =
-  | null
-  | 'disabled'
-  | 'predicate-failed'
-  | 'stacking-bonus'
-  | 'stacking-penalty';
+  null | 'disabled' | 'predicate-failed' | 'stacking-bonus' | 'stacking-penalty';
 
 export interface Pf2eModifierInput {
   readonly slug: string;

@@ -23,19 +23,13 @@ import {
   PF2E_RULE_PRESET_TEMPLATES,
   validateRuleElementJson,
 } from '../rules/elements/index.js';
-import {
-  formatCheckFormula,
-  formatSignedModifier,
-} from '../rules/modifiers/index.js';
+import { formatCheckFormula, formatSignedModifier } from '../rules/modifiers/index.js';
 import {
   PF2E_CORE_COMPENDIUM_ENTRIES,
   Pf2eBilingualCompendium,
   type Pf2eCompendiumEntry,
 } from '../compendium/index.js';
-import {
-  PF2E_ACTOR_DEFINITIONS,
-  PF2E_ITEM_DEFINITIONS,
-} from '../schemas/index.js';
+import { PF2E_ACTOR_DEFINITIONS, PF2E_ITEM_DEFINITIONS } from '../schemas/index.js';
 import {
   preparePf2eActor,
   preparePf2eItem,
@@ -47,7 +41,7 @@ import {
 import { PF2E_DELVE_ACTOR_MAPPER } from '../delve/delveActorMapper.js';
 
 export const PF2E_SYSTEM_ID = 'delve.system.pf2e';
-export const SYSTEM_PF2E_PACKAGE_VERSION = '0.14.1';
+export const SYSTEM_PF2E_PACKAGE_VERSION = '1.0.0';
 
 export const PF2E_SYSTEM_MANIFEST: DelvePluginManifest & { kind: 'system' } = {
   id: PF2E_SYSTEM_ID,
@@ -157,8 +151,7 @@ export interface CreatePf2ePluginOptions {
 
 function resolveInitiativeFormulaForActor(actor: ActorDocument | null): string {
   if (!actor) return '1d20';
-  const prepared =
-    actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
+  const prepared = actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
 
   if (prepared.type === 'character') {
     const d = prepared.system.derived as CharacterDerivedData;

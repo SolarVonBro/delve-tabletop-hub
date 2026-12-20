@@ -1,4 +1,10 @@
-import { createDocument, s, type ActorDocument, type Infer, type ItemDocument } from '@delve/shared';
+import {
+  createDocument,
+  s,
+  type ActorDocument,
+  type Infer,
+  type ItemDocument,
+} from '@delve/shared';
 import type { ActorTypeDefinition } from '@delve/sdk';
 import {
   ATTRIBUTE_ABBREVIATIONS,
@@ -176,8 +182,18 @@ export const CharacterSystemSchema = s.object(
         perception: 1 as const,
         classDC: 1 as const,
         saves: { fortitude: 1 as const, reflex: 1 as const, will: 1 as const },
-        attacks: { unarmed: 1 as const, simple: 1 as const, martial: 1 as const, advanced: 0 as const },
-        defenses: { unarmored: 1 as const, light: 1 as const, medium: 0 as const, heavy: 0 as const },
+        attacks: {
+          unarmed: 1 as const,
+          simple: 1 as const,
+          martial: 1 as const,
+          advanced: 0 as const,
+        },
+        defenses: {
+          unarmored: 1 as const,
+          light: 1 as const,
+          medium: 0 as const,
+          heavy: 0 as const,
+        },
         skills: createDefaultSkillRanks(),
       })),
     senses: s.array(Pf2eSenseEntrySchema).default(() => []),
@@ -185,7 +201,9 @@ export const CharacterSystemSchema = s.object(
     exploration: s
       .array(s.union([s.enum(EXPLORATION_ACTIVITIES), s.string({ nonEmpty: true })]))
       .default(() => []),
-    conditions: s.record(s.union([s.number({ int: true, min: 0 }), s.boolean()])).default(() => ({})),
+    conditions: s
+      .record(s.union([s.number({ int: true, min: 0 }), s.boolean()]))
+      .default(() => ({})),
     rollOptionToggles: s.record(s.boolean()).default(() => ({})),
     customModifiers: s.array(Pf2eCustomModifierSchema).default(() => []),
     rules: Pf2eRulesArraySchema,
@@ -256,7 +274,9 @@ export const NpcSystemSchema = s.object(
     skills: s.record(s.number({ int: true })).default(() => ({})),
     senses: s.array(Pf2eSenseEntrySchema).default(() => []),
     coins: Pf2eCoinsSchema,
-    conditions: s.record(s.union([s.number({ int: true, min: 0 }), s.boolean()])).default(() => ({})),
+    conditions: s
+      .record(s.union([s.number({ int: true, min: 0 }), s.boolean()]))
+      .default(() => ({})),
     rollOptionToggles: s.record(s.boolean()).default(() => ({})),
     customModifiers: s.array(Pf2eCustomModifierSchema).default(() => []),
     rules: Pf2eRulesArraySchema,
@@ -484,7 +504,9 @@ export const FamiliarSystemSchema = s.object(
         iwr: { immunities: [], weaknesses: [], resistances: [] },
       })),
     senses: s.array(Pf2eSenseEntrySchema).default(() => []),
-    conditions: s.record(s.union([s.number({ int: true, min: 0 }), s.boolean()])).default(() => ({})),
+    conditions: s
+      .record(s.union([s.number({ int: true, min: 0 }), s.boolean()]))
+      .default(() => ({})),
     rules: Pf2eRulesArraySchema,
   },
   { passthrough: true },

@@ -176,7 +176,14 @@ describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking,
     const evasion = applyDegreeOfSuccessAdjustments(
       baseSuccess,
       'reflex',
-      [{ selector: 'reflex', adjustments: { success: 'one-degree-better' }, predicate: [], source: 'evasion' }],
+      [
+        {
+          selector: 'reflex',
+          adjustments: { success: 'one-degree-better' },
+          predicate: [],
+          source: 'evasion',
+        },
+      ],
       new Set(),
     );
     expect(evasion.degree).toBe('criticalSuccess');
@@ -195,7 +202,15 @@ describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking,
       traits: ['fatal-d10', 'forceful'],
       damage: { dice: 2, die: 'd6', flatBonus: 4, damageType: 'piercing' },
       hasCritSpec: true,
-      mapRules: [{ selector: 'strike-attack-roll', value: -3, label: 'Flurry', predicate: [], source: 'ranger' }],
+      mapRules: [
+        {
+          selector: 'strike-attack-roll',
+          value: -3,
+          label: 'Flurry',
+          predicate: [],
+          source: 'ranger',
+        },
+      ],
       extraDamageDice: [
         {
           slug: 'sneak-attack',
@@ -352,7 +367,9 @@ describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking,
     expect(pd.remaining.map((r) => r.id)).toEqual(['pd-bleed']);
 
     // 2. Mechanical Aura of Fear (15 ft, Will DC 20) + Marshal's Ally Buff Aura
-    const fearAuraRule = PF2E_RULE_PRESET_TEMPLATES.find((t) => t.id === 'preset-fear-aura-15')!.rule;
+    const fearAuraRule = PF2E_RULE_PRESET_TEMPLATES.find(
+      (t) => t.id === 'preset-fear-aura-15',
+    )!.rule;
     const syn = processRuleElements({
       actorLevel: 8,
       abilities: {},
@@ -403,21 +420,22 @@ describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking,
       worldTimeSeconds: 1000,
       rng: new SequenceRandomSource([5, 10]),
     });
-    expect(
-      tick1.actions.find((a) => a.targetTokenId === 'hero-fail'),
-    ).toMatchObject({ kind: 'apply', effectSlug: 'frightened', value: 1 });
-    expect(
-      tick1.actions.find((a) => a.targetTokenId === 'hero-pass'),
-    ).toMatchObject({ kind: 'resisted', immunityGrantedUntil: 1000 + 86400 });
+    expect(tick1.actions.find((a) => a.targetTokenId === 'hero-fail')).toMatchObject({
+      kind: 'apply',
+      effectSlug: 'frightened',
+      value: 1,
+    });
+    expect(tick1.actions.find((a) => a.targetTokenId === 'hero-pass')).toMatchObject({
+      kind: 'resisted',
+      immunityGrantedUntil: 1000 + 86400,
+    });
 
     // heroPass leaves aura, then re-enters 1 hour later -> IMMUNE (no second save!)
     auraEngine.evaluate([dragon, heroFail, { ...heroPass, x: 900 }], { worldTimeSeconds: 2000 });
     const tickReenter = auraEngine.evaluate([dragon, heroFail, heroPass], {
       worldTimeSeconds: 4600,
     });
-    expect(
-      tickReenter.actions.find((a) => a.targetTokenId === 'hero-pass')?.kind,
-    ).toBe('immune');
+    expect(tickReenter.actions.find((a) => a.targetTokenId === 'hero-pass')?.kind).toBe('immune');
   });
 
   it('automates Dying/Wounded/Doomed, Afflictions (normal & virulent), Counteract, Recall Knowledge, Rest & Turn Lifecycle', () => {
@@ -483,7 +501,13 @@ describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking,
       virulentSuccesses: 0,
       stages: [
         { stage: 1, durationSeconds: 6, damage: '2d6', damageType: 'poison' },
-        { stage: 2, durationSeconds: 6, damage: '3d6', damageType: 'poison', conditions: ['drained'] },
+        {
+          stage: 2,
+          durationSeconds: 6,
+          damage: '3d6',
+          damageType: 'poison',
+          conditions: ['drained'],
+        },
       ],
     };
     const afterOnset = advanceAfflictionTimer(poison, 6);
@@ -572,7 +596,9 @@ describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking,
     expect(rested.focusRestored).toBe(2);
     expect(rested.spellSlotsRestored).toBe(3);
     expect((rested.updatedActor.system.conditions as Record<string, unknown>)['drained']).toBe(1);
-    expect((rested.updatedActor.system.conditions as Record<string, unknown>)['doomed']).toBeUndefined();
+    expect(
+      (rested.updatedActor.system.conditions as Record<string, unknown>)['doomed'],
+    ).toBeUndefined();
 
     // 6. Combat Turn-Start (Regeneration disabled by fire vs active) & Turn-End (Persistent + Frightened -1)
     const startOk = runCombatTurnStart({

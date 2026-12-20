@@ -28,7 +28,10 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
       hp: 8,
       size: 'med',
       speed: 25,
-      boosts: [['str', 'dex', 'con', 'int', 'wis', 'cha'], ['str', 'dex', 'con', 'int', 'wis', 'cha']],
+      boosts: [
+        ['str', 'dex', 'con', 'int', 'wis', 'cha'],
+        ['str', 'dex', 'con', 'int', 'wis', 'cha'],
+      ],
       flaws: [],
       languages: ['common'],
       senses: [],
@@ -124,7 +127,10 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
       hp: 10,
       size: 'med',
       speed: 25,
-      boosts: [['str', 'dex', 'con', 'int', 'wis', 'cha'], ['str', 'dex', 'con', 'int', 'wis', 'cha']],
+      boosts: [
+        ['str', 'dex', 'con', 'int', 'wis', 'cha'],
+        ['str', 'dex', 'con', 'int', 'wis', 'cha'],
+      ],
       flaws: [],
       languages: ['common', 'orcish'],
       senses: [{ type: 'darkvision', acuity: 'precise', range: null }],
@@ -173,7 +179,8 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
     category: 'background',
     nameRu: 'Воитель',
     nameEn: 'Warrior',
-    descRu: 'Повышение Силы или Выносливости + свободное; обучен Запугиванию и Знанию военного дела.',
+    descRu:
+      'Повышение Силы или Выносливости + свободное; обучен Запугиванию и Знанию военного дела.',
     descEn: 'Strength or Constitution boost + free; trained in Intimidation and Warfare Lore.',
     level: 0,
     rarity: 'common',
@@ -181,7 +188,10 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
     source: 'Player Core',
     rules: [],
     system: {
-      boosts: [['str', 'con'], ['str', 'dex', 'con', 'int', 'wis', 'cha']],
+      boosts: [
+        ['str', 'con'],
+        ['str', 'dex', 'con', 'int', 'wis', 'cha'],
+      ],
       trainedSkills: ['intimidation'],
       trainedLore: 'Warfare Lore',
       grantedFeatSlug: 'intimidating-glare',
@@ -202,7 +212,10 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
     source: 'Player Core',
     rules: [],
     system: {
-      boosts: [['int', 'wis'], ['str', 'dex', 'con', 'int', 'wis', 'cha']],
+      boosts: [
+        ['int', 'wis'],
+        ['str', 'dex', 'con', 'int', 'wis', 'cha'],
+      ],
       trainedSkills: ['arcana'],
       trainedLore: 'Academia Lore',
       grantedFeatSlug: 'assurance',
@@ -368,7 +381,17 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
     rarity: 'common',
     traits: ['general'],
     source: 'Player Core',
-    rules: [{ key: 'FlatModifier', slug: 'toughness-hp', label: 'Живучесть', selector: 'hp', type: 'untyped', value: '@actor.level', stackable: true }],
+    rules: [
+      {
+        key: 'FlatModifier',
+        slug: 'toughness-hp',
+        label: 'Живучесть',
+        selector: 'hp',
+        type: 'untyped',
+        value: '@actor.level',
+        stackable: true,
+      },
+    ],
     system: { category: 'general', level: 1, prerequisites: [] },
   },
   {
@@ -385,8 +408,24 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
     traits: ['general', 'skill'],
     source: 'Player Core',
     rules: [
-      { key: 'FlatModifier', slug: 'hefty-enc', label: 'Тяжеловоз', selector: 'bulk-encumbered', type: 'untyped', value: 2, stackable: true },
-      { key: 'FlatModifier', slug: 'hefty-max', label: 'Тяжеловоз', selector: 'bulk-max', type: 'untyped', value: 2, stackable: true },
+      {
+        key: 'FlatModifier',
+        slug: 'hefty-enc',
+        label: 'Тяжеловоз',
+        selector: 'bulk-encumbered',
+        type: 'untyped',
+        value: 2,
+        stackable: true,
+      },
+      {
+        key: 'FlatModifier',
+        slug: 'hefty-max',
+        label: 'Тяжеловоз',
+        selector: 'bulk-max',
+        type: 'untyped',
+        value: 2,
+        stackable: true,
+      },
     ],
     system: { category: 'skill', level: 1, prerequisites: ['athletics:1'] },
   },
@@ -403,7 +442,16 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
     rarity: 'common',
     traits: ['general'],
     source: 'Player Core',
-    rules: [{ key: 'FlatModifier', slug: 'fleet-speed', label: 'Быстроногий', selector: 'speed', type: 'status', value: 5 }],
+    rules: [
+      {
+        key: 'FlatModifier',
+        slug: 'fleet-speed',
+        label: 'Быстроногий',
+        selector: 'speed',
+        type: 'status',
+        value: 5,
+      },
+    ],
     system: { category: 'general', level: 1, prerequisites: [] },
   },
   {
@@ -419,7 +467,16 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
     rarity: 'common',
     traits: ['general'],
     source: 'Player Core',
-    rules: [{ key: 'FlatModifier', slug: 'incredible-init', label: 'Невероятная инициатива', selector: 'initiative', type: 'circumstance', value: 2 }],
+    rules: [
+      {
+        key: 'FlatModifier',
+        slug: 'incredible-init',
+        label: 'Невероятная инициатива',
+        selector: 'initiative',
+        type: 'circumstance',
+        value: 2,
+      },
+    ],
     system: { category: 'general', level: 1, prerequisites: [] },
   },
   {
@@ -463,7 +520,8 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
     category: 'spell',
     nameRu: 'Огненный шар',
     nameEn: 'Fireball',
-    descRu: 'Взрыв 20 фт наносит 6d6 урона огнём (базовый спасбросок Реакции). Усиление (+1): +2d6.',
+    descRu:
+      'Взрыв 20 фт наносит 6d6 урона огнём (базовый спасбросок Реакции). Усиление (+1): +2d6.',
     descEn: '20-ft burst deals 6d6 fire damage (basic Reflex). Heightened (+1): +2d6.',
     level: 3,
     rank: 3,
@@ -492,7 +550,8 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
     category: 'spell',
     nameRu: 'Исцеление',
     nameEn: 'Heal',
-    descRu: 'Восстанавливает ОЗ жизненной энергией (1/2/3 действия). Усиление (+1): +1d8 (+8 за 2 действия).',
+    descRu:
+      'Восстанавливает ОЗ жизненной энергией (1/2/3 действия). Усиление (+1): +1d8 (+8 за 2 действия).',
     descEn: 'Channels vitality energy to heal living creatures or harm undead.',
     level: 1,
     rank: 1,
@@ -918,8 +977,19 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
     source: 'GM Core',
     rules: [],
     system: {
-      details: { level: 0, crewCount: 1, passengers: 3, pilotingCheck: 'Sailing Lore', pilotingDC: 14 },
-      attributes: { ac: 10, fortitude: 5, hardness: 5, hp: { value: 24, max: 24, brokenThreshold: 12 } },
+      details: {
+        level: 0,
+        crewCount: 1,
+        passengers: 3,
+        pilotingCheck: 'Sailing Lore',
+        pilotingDC: 14,
+      },
+      attributes: {
+        ac: 10,
+        fortitude: 5,
+        hardness: 5,
+        hp: { value: 24, max: 24, brokenThreshold: 12 },
+      },
     },
   },
 ];

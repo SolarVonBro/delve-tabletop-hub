@@ -28,7 +28,8 @@ function readJsonIfExists(filePath) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const wikiDir = args.wikiDir ?? 'D:/work/dezremon-wiki/public/data/pf2e';
-  const outPath = args.out ?? path.resolve(process.cwd(), 'packages/system-pf2e/dist/pf2e-compendium.json');
+  const outPath =
+    args.out ?? path.resolve(process.cwd(), 'packages/system-pf2e/dist/pf2e-compendium.json');
 
   const itemsIndex = readJsonIfExists(path.join(wikiDir, 'items-index.json')) ?? [];
   const spellsIndex = readJsonIfExists(path.join(wikiDir, 'spells-index.json')) ?? [];

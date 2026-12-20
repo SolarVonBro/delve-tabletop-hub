@@ -276,7 +276,8 @@ export class ClientStateEngine {
     elevation?: number,
     rotation?: number,
   ): Promise<void> {
-    const scene = this.getDocument('Scene', sceneId);
+    // Read the stored scene without copying it (documents here are immutable values).
+    const scene = (this.collections.get('Scene')?.get(sceneId) ?? null) as SceneDocument | null;
     const token = scene?.tokens.find((t) => t.id === tokenId);
     const cmdId = generateId();
 

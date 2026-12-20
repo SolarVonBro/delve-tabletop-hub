@@ -4,7 +4,9 @@ import { createDocument } from '../documents/index.js';
 import {
   BrowserStorageAdapter,
   MemoryStorageAdapter,
+  runStorageConformance,
   sha256Hex,
+  sha256HexSync,
   type OpfsDirectoryHandle,
   type StorageAdapter,
 } from './index.js';
@@ -252,6 +254,12 @@ function runStorageAdapterContractSuite(
       onCheckOpfs?.(0);
     });
 
+    it('passes the portable conformance checks (shared with the desktop SQLite self-test)', async () => {
+      const results = await runStorageConformance(adapter, expectedBackend);
+      expect(results.filter((r) => !r.ok)).toEqual([]);
+      expect(results).toHaveLength(6);
+    });
+
     it('exports and imports complete world snapshots', async () => {
       const world = createDocument('World', { id: 'w-snap', title: 'Снимок мира' });
       const scene = createDocument('Scene', { name: 'Таверна' });
@@ -305,3 +313,16 @@ runStorageAdapterContractSuite('BrowserStorageAdapter (IndexedDB fallback withou
   }),
   expectedBackend: 'indexeddb',
 }));
+
+describe('sha256 fallback for non-secure contexts (LAN pages over plain HTTP)', () => {
+  it('matches Web Crypto for empty, short, block-boundary and large inputs', async () => {
+    const sizes = [0, 1, 3, 55, 56, 63, 64, 65, 119, 1000, 70_001];
+    for (const n of sizes) {
+      const data = new Uint8Array(n).map((_, i) => (i * 31 + n) & 0xff);
+      expect(sha256HexSync(data)).toBe(await sha256Hex(data));
+    }
+    expect(sha256HexSync(new TextEncoder().encode('abc'))).toBe(
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    );
+  });
+});

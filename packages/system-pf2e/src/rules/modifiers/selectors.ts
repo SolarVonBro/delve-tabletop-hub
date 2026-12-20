@@ -138,10 +138,7 @@ export interface SelectorExpansionOptions {
 /**
  * Expands a selector into its deduplicated, ordered domain hierarchy (most specific -> `all`).
  */
-export function expandSelector(
-  selector: string,
-  options: SelectorExpansionOptions = {},
-): string[] {
+export function expandSelector(selector: string, options: SelectorExpansionOptions = {}): string[] {
   const visited = new Set<string>();
   const queue: string[] = [];
 
@@ -222,7 +219,11 @@ export function getSpeedSelectorDomains(speedType: SpeedType): string[] {
   return expandSelector(`${speedType}-speed`);
 }
 
-export function getWeaponAttackDomains(itemId: string, itemSlug?: string, attribute?: AttributeSlug): string[] {
+export function getWeaponAttackDomains(
+  itemId: string,
+  itemSlug?: string,
+  attribute?: AttributeSlug,
+): string[] {
   const extra: string[] = [`${itemId}-attack`];
   if (itemSlug) extra.push(`${itemSlug}-attack`);
   return expandSelector('strike-attack-roll', { extraDomains: extra, attribute });

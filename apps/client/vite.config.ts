@@ -3,6 +3,9 @@ import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
 
 export default defineConfig({
+  // Relative asset URLs: the same build runs from GitHub Pages (/delve-tabletop-hub/), the desktop app
+  // (tauri://) and the desktop host's LAN server (http://<ip>:30120/).
+  base: './',
   plugins: [vue()],
   resolve: {
     alias: {

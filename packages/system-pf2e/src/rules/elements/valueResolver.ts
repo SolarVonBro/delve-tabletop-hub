@@ -149,10 +149,7 @@ export function resolveRuleString(
 const DIE_PROGRESSION = ['d4', 'd6', 'd8', 'd10', 'd12'] as const;
 export type DamageDieSize = (typeof DIE_PROGRESSION)[number];
 
-export function stepDamageDie(
-  current: DamageDieSize,
-  steps: number,
-): DamageDieSize {
+export function stepDamageDie(current: DamageDieSize, steps: number): DamageDieSize {
   const idx = DIE_PROGRESSION.indexOf(current);
   if (idx < 0) return current;
   const next = Math.max(0, Math.min(DIE_PROGRESSION.length - 1, idx + steps));

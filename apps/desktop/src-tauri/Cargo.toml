@@ -1,0 +1,52 @@
+[package]
+name = "delve-desktop"
+version = "1.0.0"
+description = "Delve Tabletop Hub — native desktop shell (Tauri v2): SQLite WAL/FTS5 storage, Rust tile slicer, LAN server"
+authors = ["Delve"]
+edition = "2021"
+rust-version = "1.80"
+publish = false
+
+[lib]
+name = "delve_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+parking_lot = "0.12"
+# Storage: SQLite (bundled, FTS5 enabled) in WAL mode + content-addressed asset files.
+rusqlite = { version = "0.37", features = ["bundled"] }
+sha2 = "0.10"
+hex = "0.4"
+# Tile pyramids: decode PNG/JPEG/WebP, WebP lossy encode (libwebp), parallel with rayon.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+webp = "0.3"
+rayon = "1"
+# LAN server: HTTP (client + assets) and WebSocket bridge to the host engine in the webview.
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "query", "json"] }
+tokio = { version = "1", features = ["net", "sync", "rt-multi-thread", "macros", "time"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+local-ip-address = "0.6"
+percent-encoding = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev.package."*"]
+# Image decoding / WebP encoding are unbearably slow unoptimized.
+opt-level = 2
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = 3
+strip = true

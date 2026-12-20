@@ -250,7 +250,9 @@ describe('PF2e Phase 9 — Coins, Exact Bulk/Containers, Encumbrance, Invested &
     });
     expect(aRunes.acBonusAddition).toBe(2);
     expect(aRunes.resilientSaveBonus).toBe(2);
-    expect(aRunes.extraModifiers.some((m) => m.selector === 'stealth' && m.modifier === 2)).toBe(true);
+    expect(aRunes.extraModifiers.some((m) => m.selector === 'stealth' && m.modifier === 2)).toBe(
+      true,
+    );
     expect(aRunes.extraModifiers.some((m) => m.selector === 'initiative' && m.modifier === 1)).toBe(
       true,
     );

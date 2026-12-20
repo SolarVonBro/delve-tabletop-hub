@@ -62,9 +62,12 @@ function normalizePathbuilderResilient(raw: unknown): ResilientRune {
 /**
  * Imports a Pathbuilder 2e JSON export (`{ success: true, build: { ... } }` or direct build object).
  */
-export function importPathbuilder2eJson(rawInput: string | Record<string, unknown>): Pf2eImportResult {
+export function importPathbuilder2eJson(
+  rawInput: string | Record<string, unknown>,
+): Pf2eImportResult {
   const warnings: string[] = [];
-  const parsed = typeof rawInput === 'string' ? (JSON.parse(rawInput) as Record<string, unknown>) : rawInput;
+  const parsed =
+    typeof rawInput === 'string' ? (JSON.parse(rawInput) as Record<string, unknown>) : rawInput;
   const build = (
     parsed.build && typeof parsed.build === 'object' ? parsed.build : parsed
   ) as Record<string, unknown>;
@@ -141,11 +144,7 @@ export function importPathbuilder2eJson(rawInput: string | Record<string, unknow
         : [];
       const dieRaw = String(w.die ?? 'd8');
       const die = (['d4', 'd6', 'd8', 'd10', 'd12'].includes(dieRaw) ? dieRaw : 'd8') as
-        | 'd4'
-        | 'd6'
-        | 'd8'
-        | 'd10'
-        | 'd12';
+        'd4' | 'd6' | 'd8' | 'd10' | 'd12';
       items.push(
         createPf2eItem('weapon', wName, {
           category: (['unarmed', 'simple', 'martial', 'advanced'].includes(String(w.prof))
@@ -154,11 +153,12 @@ export function importPathbuilder2eJson(rawInput: string | Record<string, unknow
           damage: {
             dice: 1,
             die,
-            damageType: (String(w.damageType ?? 'S').toUpperCase() === 'P'
-              ? 'piercing'
-              : String(w.damageType ?? 'S').toUpperCase() === 'B'
-                ? 'bludgeoning'
-                : 'slashing'),
+            damageType:
+              String(w.damageType ?? 'S').toUpperCase() === 'P'
+                ? 'piercing'
+                : String(w.damageType ?? 'S').toUpperCase() === 'B'
+                  ? 'bludgeoning'
+                  : 'slashing',
             bonus: Number(w.extraDamage ?? 0) || 0,
             splash: 0,
           },
@@ -241,7 +241,8 @@ export function importPathbuilder2eJson(rawInput: string | Record<string, unknow
         ancestryHp,
         classHp,
         languages,
-        biography: typeof build.class === 'string' ? `Imported from Pathbuilder 2e (${build.class})` : '',
+        biography:
+          typeof build.class === 'string' ? `Imported from Pathbuilder 2e (${build.class})` : '',
         deity: String(build.deity ?? ''),
       },
       abilities,
@@ -249,7 +250,10 @@ export function importPathbuilder2eJson(rawInput: string | Record<string, unknow
         hp: { value: 999, temp: 0, flatBonus: 0 },
         sp: { value: 0, max: 0 },
         heroPoints: { value: 1, max: 3 },
-        focusPoints: { value: Number(build.focusPoints ?? 0) || 0, max: Number(build.focusPoints ?? 0) || 0 },
+        focusPoints: {
+          value: Number(build.focusPoints ?? 0) || 0,
+          max: Number(build.focusPoints ?? 0) || 0,
+        },
         speed: { land: speedLand, fly: 0, swim: 0, climb: 0, burrow: 0, notes: '' },
         initiativeStatistic: 'perception',
         iwr: { immunities: [], weaknesses: [], resistances: [] },
@@ -294,9 +298,12 @@ export function importPathbuilder2eJson(rawInput: string | Record<string, unknow
  * mapping nested Foundry structures (`details.level.value`, `abilities.*.mod`, `saves.*.rank`,
  * `skills.*.rank`, IWR, strikes, and embedded `items[].system.rules[]` Rule Elements!).
  */
-export function importFoundryPf2eActor(rawInput: string | Record<string, unknown>): Pf2eImportResult {
+export function importFoundryPf2eActor(
+  rawInput: string | Record<string, unknown>,
+): Pf2eImportResult {
   const warnings: string[] = [];
-  const doc = typeof rawInput === 'string' ? (JSON.parse(rawInput) as Record<string, unknown>) : rawInput;
+  const doc =
+    typeof rawInput === 'string' ? (JSON.parse(rawInput) as Record<string, unknown>) : rawInput;
 
   const rawType = String(doc.type ?? 'npc');
   const actorType: Pf2eActorType = (PF2E_ACTOR_TYPES as readonly string[]).includes(rawType)
@@ -311,8 +318,11 @@ export function importFoundryPf2eActor(rawInput: string | Record<string, unknown
   const details = (sys.details as Record<string, unknown> | undefined) ?? {};
   const attrs = (sys.attributes as Record<string, unknown> | undefined) ?? {};
   const rawAb = (sys.abilities as Record<string, { mod?: number } | number> | undefined) ?? {};
-  const rawSaves = (sys.saves as Record<string, { value?: number; rank?: number }> | undefined) ?? {};
-  const rawSkills = (sys.skills as Record<string, { base?: number; rank?: number; value?: number }> | undefined) ?? {};
+  const rawSaves =
+    (sys.saves as Record<string, { value?: number; rank?: number }> | undefined) ?? {};
+  const rawSkills =
+    (sys.skills as Record<string, { base?: number; rank?: number; value?: number }> | undefined) ??
+    {};
   const rawTraits = (sys.traits as Record<string, unknown> | undefined) ?? {};
 
   const levelObj = details.level as { value?: number } | number | undefined;
@@ -347,7 +357,9 @@ export function importFoundryPf2eActor(rawInput: string | Record<string, unknown
       const rules = Array.isArray(itSys.rules) ? itSys.rules : [];
 
       if (itType === 'melee') {
-        const dmgMap = (itSys.damageRolls as Record<string, { damage?: string; damageType?: string }> | undefined) ?? {};
+        const dmgMap =
+          (itSys.damageRolls as
+            Record<string, { damage?: string; damageType?: string }> | undefined) ?? {};
         const damageRolls = Object.values(dmgMap)
           .filter((d) => d && typeof d.damage === 'string')
           .map((d) => ({ damage: d.damage!, damageType: d.damageType ?? 'bludgeoning' }));
@@ -359,8 +371,10 @@ export function importFoundryPf2eActor(rawInput: string | Record<string, unknown
                 : 'melee',
             bonus: Number((itSys.bonus as { value?: number } | undefined)?.value ?? 0),
             damageRolls: damageRolls as Array<{ damage: string; damageType: 'bludgeoning' }>,
-            attackEffects: Array.isArray((itSys.attackEffects as { value?: string[] } | undefined)?.value)
-              ? ((itSys.attackEffects as { value: string[] }).value)
+            attackEffects: Array.isArray(
+              (itSys.attackEffects as { value?: string[] } | undefined)?.value,
+            )
+              ? (itSys.attackEffects as { value: string[] }).value
               : [],
             rules: rules as Record<string, unknown>[],
           }),
@@ -376,7 +390,9 @@ export function importFoundryPf2eActor(rawInput: string | Record<string, unknown
         } catch {
           embeddedItems.push(
             createPf2eItem('equipment', itName, {
-              description: String((itSys.description as { value?: string } | undefined)?.value ?? ''),
+              description: String(
+                (itSys.description as { value?: string } | undefined)?.value ?? '',
+              ),
               rules: rules as Record<string, unknown>[],
             }),
           );
@@ -404,7 +420,9 @@ export function importFoundryPf2eActor(rawInput: string | Record<string, unknown
         details: {
           level: Math.max(1, level),
           xp: { value: 0, max: 1000 },
-          keyAttribute: (String((details.keyability as { value?: string } | undefined)?.value ?? 'str') as AttributeSlug),
+          keyAttribute: String(
+            (details.keyability as { value?: string } | undefined)?.value ?? 'str',
+          ) as AttributeSlug,
           ancestryHp: 8,
           classHp: 8,
           languages: ['common'],
@@ -416,8 +434,14 @@ export function importFoundryPf2eActor(rawInput: string | Record<string, unknown
           perception: percRank,
           classDC: 1,
           saves: {
-            fortitude: Math.max(0, Math.min(4, Math.trunc(rawSaves.fortitude?.rank ?? 1))) as ProficiencyRank,
-            reflex: Math.max(0, Math.min(4, Math.trunc(rawSaves.reflex?.rank ?? 1))) as ProficiencyRank,
+            fortitude: Math.max(
+              0,
+              Math.min(4, Math.trunc(rawSaves.fortitude?.rank ?? 1)),
+            ) as ProficiencyRank,
+            reflex: Math.max(
+              0,
+              Math.min(4, Math.trunc(rawSaves.reflex?.rank ?? 1)),
+            ) as ProficiencyRank,
             will: Math.max(0, Math.min(4, Math.trunc(rawSaves.will?.rank ?? 1))) as ProficiencyRank,
           },
           attacks: { unarmed: 1, simple: 1, martial: 1, advanced: 0 },
@@ -477,7 +501,10 @@ export function importFoundryPf2eActor(rawInput: string | Record<string, unknown
             details: '',
           },
           speed: {
-            land: Math.max(0, Math.trunc(Number((attrs.speed as { value?: number } | undefined)?.value ?? 25))),
+            land: Math.max(
+              0,
+              Math.trunc(Number((attrs.speed as { value?: number } | undefined)?.value ?? 25)),
+            ),
             fly: 0,
             swim: 0,
             climb: 0,

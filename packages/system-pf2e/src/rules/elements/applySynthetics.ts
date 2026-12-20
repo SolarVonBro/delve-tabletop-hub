@@ -1,9 +1,5 @@
 import type { IwrProfile } from '../../combat/iwr.js';
-import {
-  evaluatePredicate,
-  expandSelector,
-  type Pf2eModifierInput,
-} from '../modifiers/index.js';
+import { evaluatePredicate, expandSelector, type Pf2eModifierInput } from '../modifiers/index.js';
 import type { ModifierAdjustmentEntry, RuleElementSynthetics } from './types.js';
 
 /**
@@ -65,10 +61,7 @@ export function applyModifierAdjustments(
 /**
  * Merges base actor IWR with Rule Element `Immunity`, `Weakness`, and `Resistance` synthetics.
  */
-export function mergeIwrWithSynthetics(
-  base: IwrProfile,
-  syn: RuleElementSynthetics,
-): IwrProfile {
+export function mergeIwrWithSynthetics(base: IwrProfile, syn: RuleElementSynthetics): IwrProfile {
   return {
     immunities: [...base.immunities, ...syn.immunities],
     weaknesses: [...base.weaknesses, ...syn.weaknesses],

@@ -260,17 +260,12 @@ export function calculateInventoryBulk(
     const children = childrenByContainer.get(item.id) ?? [];
     let contentsLight = 0;
     for (const child of children) {
-      contentsLight += evaluateNode(
-        child,
-        insideExtradimensional || isExtradimensional,
-        isDropped,
-      );
+      contentsLight += evaluateNode(child, insideExtradimensional || isExtradimensional, isDropped);
     }
 
     const capacityBulk = Math.max(0, item.bulkCapacity ?? 4);
     const contentsBulk = Math.floor(contentsLight / LIGHT_UNITS_PER_BULK);
-    const isOverCapacity =
-      capacityBulk > 0 && contentsLight > capacityBulk * LIGHT_UNITS_PER_BULK;
+    const isOverCapacity = capacityBulk > 0 && contentsLight > capacityBulk * LIGHT_UNITS_PER_BULK;
 
     if (isOverCapacity) {
       warnings.push({

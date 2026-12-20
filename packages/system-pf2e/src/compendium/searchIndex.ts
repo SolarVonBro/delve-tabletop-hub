@@ -1,5 +1,10 @@
 import type { ActorDocument, ItemDocument, SearchableEntry } from '@delve/shared';
-import { createPf2eActor, createPf2eItem, type Pf2eActorType, type Pf2eItemType } from '../schemas/index.js';
+import {
+  createPf2eActor,
+  createPf2eItem,
+  type Pf2eActorType,
+  type Pf2eItemType,
+} from '../schemas/index.js';
 import { preparePf2eActor, preparePf2eItem } from '../actors/index.js';
 import type {
   CompendiumCategory,
@@ -125,8 +130,10 @@ export class Pf2eBilingualCompendium {
   search(query: CompendiumSearchQuery = {}): CompendiumSearchResult {
     const t0 = performance.now();
     const tokens = query.text ? tokenizeQuery(query.text) : [];
-    const catFilter = query.categories && query.categories.length > 0 ? new Set(query.categories) : null;
-    const rarityFilter = query.rarities && query.rarities.length > 0 ? new Set(query.rarities) : null;
+    const catFilter =
+      query.categories && query.categories.length > 0 ? new Set(query.categories) : null;
+    const rarityFilter =
+      query.rarities && query.rarities.length > 0 ? new Set(query.rarities) : null;
     const requiredTraits = (query.traits ?? []).map((t) => t.toLowerCase());
     const sourceFilter = query.source?.trim().toLowerCase() ?? null;
     const limit = query.limit ?? 50;
@@ -173,7 +180,11 @@ export class Pf2eBilingualCompendium {
         }
         if (!matchesAll) continue;
 
-        if (rec.nameRuLower === fullLower || rec.nameEnLower === fullLower || e.slug === fullLower) {
+        if (
+          rec.nameRuLower === fullLower ||
+          rec.nameEnLower === fullLower ||
+          e.slug === fullLower
+        ) {
           score = 100;
         } else if (rec.nameRuLower.startsWith(fullLower) || rec.nameEnLower.startsWith(fullLower)) {
           score = 50;
@@ -234,7 +245,8 @@ export class Pf2eBilingualCompendium {
       return preparePf2eActor(actor);
     }
 
-    const itemType: Pf2eItemType = entry.category === 'rune' ? 'equipment' : (entry.category as Pf2eItemType);
+    const itemType: Pf2eItemType =
+      entry.category === 'rune' ? 'equipment' : (entry.category as Pf2eItemType);
     const item = createPf2eItem(
       itemType,
       displayName,
@@ -255,10 +267,7 @@ export class Pf2eBilingualCompendium {
   /**
    * Exports entries as core `@delve/shared` `SearchableEntry[]` for the VTT `Ctrl+K` GlobalSearchIndex!
    */
-  toGlobalSearchEntries(
-    packId: string,
-    documentTypeFilter?: 'Actor' | 'Item',
-  ): SearchableEntry[] {
+  toGlobalSearchEntries(packId: string, documentTypeFilter?: 'Actor' | 'Item'): SearchableEntry[] {
     const out: SearchableEntry[] = [];
     for (const { entry } of this.records) {
       if (documentTypeFilter && entry.documentType !== documentTypeFilter) continue;

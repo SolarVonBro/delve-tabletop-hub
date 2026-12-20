@@ -42,7 +42,11 @@ describe('Phase 12 — PF2e Character Builder, Importers, Encounter Builder & Tr
           level1FeatSlugs: ['toughness', 'hefty-hauler'],
           levelSteps: [
             { level: 3, skillIncreases: ['athletics'], featSlugs: ['fleet'] },
-            { level: 5, attributeBoosts: ['str', 'con', 'dex', 'wis'], skillIncreases: ['intimidation'] },
+            {
+              level: 5,
+              attributeBoosts: ['str', 'con', 'dex', 'wis'],
+              skillIncreases: ['intimidation'],
+            },
           ],
           startingEquipmentSlugs: ['longsword', 'breastplate', 'steel-shield'],
         },
@@ -264,7 +268,14 @@ describe('Phase 12 — PF2e Character Builder, Importers, Encounter Builder & Tr
         system: {
           details: { level: { value: 1 }, blurb: 'Animated bones' },
           traits: { value: ['undead', 'skeleton'], rarity: 'common', size: { value: 'med' } },
-          abilities: { str: { mod: 2 }, dex: { mod: 4 }, con: { mod: 0 }, int: { mod: -5 }, wis: { mod: 0 }, cha: { mod: 0 } },
+          abilities: {
+            str: { mod: 2 },
+            dex: { mod: 4 },
+            con: { mod: 0 },
+            int: { mod: -5 },
+            wis: { mod: 0 },
+            cha: { mod: 0 },
+          },
           perception: { mod: 2 },
           saves: { fortitude: { value: 2 }, reflex: { value: 8 }, will: { value: 2 } },
           attributes: {
@@ -290,7 +301,13 @@ describe('Phase 12 — PF2e Character Builder, Importers, Encounter Builder & Tr
             type: 'feat',
             system: {
               rules: [
-                { key: 'FlatModifier', selector: 'ac', type: 'status', value: 1, label: 'Unholy Ward' },
+                {
+                  key: 'FlatModifier',
+                  selector: 'ac',
+                  type: 'status',
+                  value: 1,
+                  label: 'Unholy Ward',
+                },
               ],
             },
           },
@@ -311,7 +328,14 @@ describe('Phase 12 — PF2e Character Builder, Importers, Encounter Builder & Tr
         type: 'character',
         system: {
           details: { level: { value: 3 }, keyability: { value: 'wis' } },
-          abilities: { str: { mod: 1 }, dex: { mod: 1 }, con: { mod: 2 }, int: { mod: 0 }, wis: { mod: 4 }, cha: { mod: 2 } },
+          abilities: {
+            str: { mod: 1 },
+            dex: { mod: 1 },
+            con: { mod: 2 },
+            int: { mod: 0 },
+            wis: { mod: 4 },
+            cha: { mod: 2 },
+          },
           perception: { rank: 1 },
           saves: { fortitude: { rank: 1 }, reflex: { rank: 1 }, will: { rank: 2 } },
           skills: { medicine: { rank: 2 }, religion: { rank: 1 } },
@@ -345,7 +369,14 @@ describe('Phase 12 — PF2e Character Builder, Importers, Encounter Builder & Tr
 
       // Party lv 4 (4 PCs): 1 Elite Owlbear (lv 5 = 60 XP) + 1 Complex Scythe Blades (lv 4 = 40 XP) = 100 XP (Severe!)
       const evalRes = evaluateEncounter(4, 4, [
-        { id: 'owl', name: 'Совомедведь', kind: 'creature', baseLevel: 4, adjustment: 'elite', count: 1 },
+        {
+          id: 'owl',
+          name: 'Совомедведь',
+          kind: 'creature',
+          baseLevel: 4,
+          adjustment: 'elite',
+          count: 1,
+        },
         { id: 'trap', name: 'Лезвия-косы', kind: 'complex-hazard', baseLevel: 4, count: 1 },
       ]);
       expect(evalRes.participants[0]?.effectiveLevel).toBe(5);
@@ -355,7 +386,14 @@ describe('Phase 12 — PF2e Character Builder, Importers, Encounter Builder & Tr
 
       // 1-click Weak toggle drops Owlbear to lv 3 (30 XP) -> 30 + 40 = 70 XP (Moderate!)
       const evalWeak = evaluateEncounter(4, 4, [
-        { id: 'owl', name: 'Совомедведь', kind: 'creature', baseLevel: 4, adjustment: 'weak', count: 1 },
+        {
+          id: 'owl',
+          name: 'Совомедведь',
+          kind: 'creature',
+          baseLevel: 4,
+          adjustment: 'weak',
+          count: 1,
+        },
         { id: 'trap', name: 'Лезвия-косы', kind: 'complex-hazard', baseLevel: 4, count: 1 },
       ]);
       expect(evalWeak.participants[0]?.effectiveLevel).toBe(3);
@@ -364,8 +402,14 @@ describe('Phase 12 — PF2e Character Builder, Importers, Encounter Builder & Tr
     });
 
     it('spawns an entire encounter group with Elite/Weak prepared actors and grid-aligned tokens', () => {
-      const owlbearActor = compendium.instantiateDocument(compendium.getBySlug('owlbear', 'npc')!, 'ru');
-      const goblinActor = compendium.instantiateDocument(compendium.getBySlug('goblin-warrior', 'npc')!, 'ru');
+      const owlbearActor = compendium.instantiateDocument(
+        compendium.getBySlug('owlbear', 'npc')!,
+        'ru',
+      );
+      const goblinActor = compendium.instantiateDocument(
+        compendium.getBySlug('goblin-warrior', 'npc')!,
+        'ru',
+      );
 
       const spawned = spawnEncounterGroup(
         [

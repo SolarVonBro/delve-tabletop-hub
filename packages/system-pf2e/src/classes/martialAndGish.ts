@@ -48,14 +48,15 @@ export interface KineticBlastResult {
   readonly damageType: DamageType;
 }
 
-const ELEMENT_DEFAULT_BLAST: Record<KineticElement, { die: 'd6' | 'd8'; damageType: DamageType }> = {
-  air: { die: 'd6', damageType: 'electricity' },
-  earth: { die: 'd8', damageType: 'bludgeoning' },
-  fire: { die: 'd6', damageType: 'fire' },
-  metal: { die: 'd8', damageType: 'slashing' },
-  water: { die: 'd6', damageType: 'bludgeoning' },
-  wood: { die: 'd8', damageType: 'bludgeoning' },
-};
+const ELEMENT_DEFAULT_BLAST: Record<KineticElement, { die: 'd6' | 'd8'; damageType: DamageType }> =
+  {
+    air: { die: 'd6', damageType: 'electricity' },
+    earth: { die: 'd8', damageType: 'bludgeoning' },
+    fire: { die: 'd6', damageType: 'fire' },
+    metal: { die: 'd8', damageType: 'slashing' },
+    water: { die: 'd6', damageType: 'bludgeoning' },
+    wood: { die: 'd8', damageType: 'bludgeoning' },
+  };
 
 export function channelElements(state: KineticistState): KineticistState {
   return { ...state, auraActive: true };
@@ -213,9 +214,12 @@ export function applySummonerDamage(
   };
 }
 
-export function planActTogether(
-  primaryActions: 1 | 2 | 3,
-): { ok: boolean; summonerOrEidolonActions: number; partnerSingleAction: number; totalTurnActionsSpent: number } {
+export function planActTogether(primaryActions: 1 | 2 | 3): {
+  ok: boolean;
+  summonerOrEidolonActions: number;
+  partnerSingleAction: number;
+  totalTurnActionsSpent: number;
+} {
   // Act Together spends 1/2/3 actions for one partner AND grants 1 single action to the other partner!
   return {
     ok: true,
@@ -453,7 +457,14 @@ export function executeOverdrive(input: {
   const deg = calculateDegreeOfSuccess(total, dc, nat).degree;
 
   if (deg === 'criticalSuccess') {
-    return { dc, naturalDie: nat, total, degree: deg, active: true, bonusDamage: Math.max(1, input.intMod) };
+    return {
+      dc,
+      naturalDie: nat,
+      total,
+      degree: deg,
+      active: true,
+      bonusDamage: Math.max(1, input.intMod),
+    };
   }
   if (deg === 'success') {
     return {

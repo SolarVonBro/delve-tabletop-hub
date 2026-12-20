@@ -61,14 +61,13 @@ export class DeltaRingBuffer {
     return this.entries.length > 0 ? this.entries[0]!.seq : this.currentSeq;
   }
 
+  /**
+   * Records a transition. The documents are kept by reference: the host's store is immutable (every
+   * mutation stores a new document object), so they can never change after being logged.
+   */
   append<K extends CoreDocumentType>(entry: Omit<DeltaLogEntry<K>, 'seq'>): DeltaLogEntry<K> {
     this.currentSeq += 1;
-    const record: DeltaLogEntry<K> = {
-      ...entry,
-      seq: this.currentSeq,
-      beforeDoc: entry.beforeDoc ? cloneDefault(entry.beforeDoc) : null,
-      afterDoc: entry.afterDoc ? cloneDefault(entry.afterDoc) : null,
-    };
+    const record: DeltaLogEntry<K> = { ...entry, seq: this.currentSeq };
     this.entries.push(record as unknown as DeltaLogEntry);
     if (this.entries.length > this.maxEntries) {
       this.entries.shift();
@@ -124,6 +123,92 @@ function stripFields(
  * - Hiding an entity automatically emits `embedded.delete` / `doc.delete` so it vanishes cleanly.
  */
 export function computeFilteredOpsForUser<K extends CoreDocumentType>(
+  collection: K,
+  id: string,
+  beforeDoc: CoreDocumentTypeMap[K] | null,
+  afterDoc: CoreDocumentTypeMap[K] | null,
+  user: AclUser,
+  context?: HostFilterContext,
+): WireDeltaOp[] {
+  const reduced =
+    beforeDoc && afterDoc ? reduceToChangedItems(collection, beforeDoc, afterDoc) : null;
+  if (reduced) {
+    return computeFilteredOpsFull(collection, id, reduced.before, reduced.after, user, context);
+  }
+  return computeFilteredOpsFull(collection, id, beforeDoc, afterDoc, user, context);
+}
+
+/**
+ * Collections whose ACL filter treats every embedded item on its own (`filterSceneForUser`: hidden
+ * tokens, secret doors, GM regions… are decided per item) as long as the fields deciding whether the
+ * whole document is visible stay the same.
+ */
+const ITEMWISE_FILTERED: Partial<Record<CoreDocumentType, readonly string[]>> = {
+  Scene: ['ownership', 'active', 'navigation'],
+};
+
+/**
+ * Fast path for the hot mutations (a token step, a door): with structural sharing, embedded items that
+ * did not change keep their object identity. Both documents are cut down to the scalar fields plus the
+ * changed, added and removed items, and the regular filter + diff runs on those — the same ops as on the
+ * full documents (unchanged items filter identically and produce no op), without filtering and diffing
+ * 100 tokens and 500 walls per player for every step. Returns null when the shortcut does not apply.
+ */
+function reduceToChangedItems<K extends CoreDocumentType>(
+  collection: K,
+  beforeDoc: CoreDocumentTypeMap[K],
+  afterDoc: CoreDocumentTypeMap[K],
+): { before: CoreDocumentTypeMap[K]; after: CoreDocumentTypeMap[K] } | null {
+  const visibilityKeys = ITEMWISE_FILTERED[collection];
+  const fields = EMBEDDED_ARRAY_FIELDS[collection];
+  if (!visibilityKeys || !fields) return null;
+  const before = beforeDoc as unknown as Record<string, unknown>;
+  const after = afterDoc as unknown as Record<string, unknown>;
+  for (const key of visibilityKeys) {
+    if (!Object.is(before[key], after[key])) return null;
+  }
+  const reducedBefore: Record<string, unknown> = { ...before };
+  const reducedAfter: Record<string, unknown> = { ...after };
+  for (const field of fields) {
+    const beforeArr = before[field];
+    const afterArr = after[field];
+    if (beforeArr === afterArr) {
+      if (Array.isArray(beforeArr)) {
+        reducedBefore[field] = [];
+        reducedAfter[field] = [];
+      }
+      continue;
+    }
+    if (!Array.isArray(beforeArr) || !Array.isArray(afterArr)) return null;
+    const beforeById = new Map<string, unknown>();
+    for (const item of beforeArr as Array<Record<string, unknown>>) {
+      if (typeof item?.['id'] === 'string') beforeById.set(item['id'], item);
+    }
+    const changedBefore: unknown[] = [];
+    const changedAfter: unknown[] = [];
+    const seen = new Set<string>();
+    for (const item of afterArr as Array<Record<string, unknown>>) {
+      const itemId = item?.['id'];
+      if (typeof itemId !== 'string') continue;
+      seen.add(itemId);
+      const prev = beforeById.get(itemId);
+      if (prev === item) continue;
+      if (prev !== undefined) changedBefore.push(prev);
+      changedAfter.push(item);
+    }
+    for (const [itemId, item] of beforeById) {
+      if (!seen.has(itemId)) changedBefore.push(item);
+    }
+    reducedBefore[field] = changedBefore;
+    reducedAfter[field] = changedAfter;
+  }
+  return {
+    before: reducedBefore as unknown as CoreDocumentTypeMap[K],
+    after: reducedAfter as unknown as CoreDocumentTypeMap[K],
+  };
+}
+
+function computeFilteredOpsFull<K extends CoreDocumentType>(
   collection: K,
   id: string,
   beforeDoc: CoreDocumentTypeMap[K] | null,
@@ -266,7 +351,8 @@ export function applyWireDeltaOp(
     case 'embedded.put': {
       const parent = colMap.get(op.parentId);
       if (!parent) return;
-      const clonedParent = cloneDefault(parent);
+      // Copy-on-write: a new parent and list, the other items are shared (documents are immutable).
+      const clonedParent = { ...parent };
       const list = Array.isArray(clonedParent[op.field])
         ? [...(clonedParent[op.field] as Array<Record<string, unknown>>)]
         : [];
@@ -284,7 +370,7 @@ export function applyWireDeltaOp(
     case 'embedded.patch': {
       const parent = colMap.get(op.parentId);
       if (!parent) return;
-      const clonedParent = cloneDefault(parent);
+      const clonedParent = { ...parent };
       const list = Array.isArray(clonedParent[op.field])
         ? [...(clonedParent[op.field] as Array<Record<string, unknown>>)]
         : [];
@@ -299,7 +385,7 @@ export function applyWireDeltaOp(
     case 'embedded.delete': {
       const parent = colMap.get(op.parentId);
       if (!parent) return;
-      const clonedParent = cloneDefault(parent);
+      const clonedParent = { ...parent };
       const list = Array.isArray(clonedParent[op.field])
         ? (clonedParent[op.field] as Array<Record<string, unknown>>).filter(
             (item) => item['id'] !== op.id,

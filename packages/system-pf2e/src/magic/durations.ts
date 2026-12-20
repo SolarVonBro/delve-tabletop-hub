@@ -37,7 +37,10 @@ export function spellAreaToTemplateDescriptor(
 
 export type DurationUnit = 'rounds' | 'minutes' | 'hours' | 'days' | 'encounter' | 'unlimited';
 
-export const DURATION_UNIT_SECONDS: Record<Exclude<DurationUnit, 'encounter' | 'unlimited'>, number> = {
+export const DURATION_UNIT_SECONDS: Record<
+  Exclude<DurationUnit, 'encounter' | 'unlimited'>,
+  number
+> = {
   rounds: 6,
   minutes: 60,
   hours: 3600,
@@ -77,8 +80,7 @@ export function createTrackedEffect(input: {
   sustained?: boolean;
 }): TrackedTimedEffect {
   const secs = durationToSeconds(input.value, input.unit);
-  const remainingRounds =
-    secs !== null ? Math.ceil(secs / 6) : null;
+  const remainingRounds = secs !== null ? Math.ceil(secs / 6) : null;
 
   return {
     id: input.id,
@@ -133,10 +135,7 @@ export class Pf2eDurationTracker {
    * - On caster's `turn-start`, resets `sustainedThisRound = false` so the caster must Sustain this turn.
    * - On caster's `turn-end`, expires any Sustained effect that was NOT sustained this turn!
    */
-  onCombatTurn(
-    actorId: string,
-    timing: 'turn-start' | 'turn-end',
-  ): { expiredIds: string[] } {
+  onCombatTurn(actorId: string, timing: 'turn-start' | 'turn-end'): { expiredIds: string[] } {
     const expiredIds: string[] = [];
 
     for (const [id, eff] of Array.from(this.effects.entries())) {

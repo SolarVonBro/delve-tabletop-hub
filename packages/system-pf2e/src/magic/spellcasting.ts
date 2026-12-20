@@ -221,9 +221,7 @@ export function castSpellFromEntry(
     };
   }
 
-  const nextPrepared = rankSlot.prepared.map((s, i) =>
-    i === idx ? { ...s, expended: true } : s,
-  );
+  const nextPrepared = rankSlot.prepared.map((s, i) => (i === idx ? { ...s, expended: true } : s));
   const h = heightenSpell(spell, targetRank, entry.actorLevel);
 
   return {
@@ -278,7 +276,8 @@ export function prepareStaffDaily(
   highestSpellRank: number,
   sacrificedSlotRank = 0,
 ): StaffState {
-  const total = Math.max(1, Math.trunc(highestSpellRank)) + Math.max(0, Math.trunc(sacrificedSlotRank));
+  const total =
+    Math.max(1, Math.trunc(highestSpellRank)) + Math.max(0, Math.trunc(sacrificedSlotRank));
   return {
     ...staff,
     charges: total,
@@ -604,7 +603,8 @@ export function executeCounterspell(input: CounterspellInput): CounterspellOutco
   if (!eligible) {
     return {
       eligible: false,
-      reason: 'Для Counterspell требуется то же заклинание (или черта Clever Counterspell с общим трейтом/традицией).',
+      reason:
+        'Для Counterspell требуется то же заклинание (или черта Clever Counterspell с общим трейтом/традицией).',
       countered: false,
     };
   }

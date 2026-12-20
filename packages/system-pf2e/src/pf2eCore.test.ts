@@ -561,7 +561,12 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
       {
         lootSheetType: 'Merchant',
         coins: { pp: 0, gp: 50, sp: 0, cp: 0 },
-        merchant: { buyMultiplier: 1.1, sellMultiplier: 0.5, unlimitedStock: false, infiniteFunds: false },
+        merchant: {
+          buyMultiplier: 1.1,
+          sellMultiplier: 0.5,
+          unlimitedStock: false,
+          infiniteFunds: false,
+        },
       },
       [potion],
     );
@@ -600,8 +605,12 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
     expect(collected.updatedLoot.items).toHaveLength(1);
     expect(collected.updatedLoot.system.coins).toEqual({ pp: 0, gp: 15, sp: 0, cp: 0 });
 
-    const heroA = createPf2eActor('character', 'Герой A', { coins: { pp: 0, gp: 0, sp: 0, cp: 0 } });
-    const heroB = createPf2eActor('character', 'Герой B', { coins: { pp: 0, gp: 0, sp: 0, cp: 0 } });
+    const heroA = createPf2eActor('character', 'Герой A', {
+      coins: { pp: 0, gp: 0, sp: 0, cp: 0 },
+    });
+    const heroB = createPf2eActor('character', 'Герой B', {
+      coins: { pp: 0, gp: 0, sp: 0, cp: 0 },
+    });
     const split = splitActorCoins(collected.updatedLoot, [heroA, heroB]);
     expect(split.sharePerRecipient).toEqual({ pp: 0, gp: 7, sp: 5, cp: 0 });
 
@@ -703,8 +712,18 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
 
     const placements = buildPartySceneTransfer([wizard, heroA], 'scene-tavern', 200, 300, 100);
     expect(placements).toHaveLength(2);
-    expect(placements[0]).toMatchObject({ actorId: wizard.id, sceneId: 'scene-tavern', x: 200, y: 300 });
-    expect(placements[1]).toMatchObject({ actorId: heroA.id, sceneId: 'scene-tavern', x: 300, y: 300 });
+    expect(placements[0]).toMatchObject({
+      actorId: wizard.id,
+      sceneId: 'scene-tavern',
+      x: 200,
+      y: 300,
+    });
+    expect(placements[1]).toMatchObject({
+      actorId: heroA.id,
+      sceneId: 'scene-tavern',
+      x: 300,
+      y: 300,
+    });
   });
 
   it('registers cleanly as an isolated GameSystemPlugin via @delve/sdk with live settings & zero-leak teardown', async () => {
@@ -764,7 +783,9 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
     });
 
     const preparedNormal = pm.registry.runPrepareActorData(rogue);
-    expect((preparedNormal.system.derived as CharacterDerivedData).perception.totalModifier).toBe(10); // WIS 2 + Expert(4+4)
+    expect((preparedNormal.system.derived as CharacterDerivedData).perception.totalModifier).toBe(
+      10,
+    ); // WIS 2 + Expert(4+4)
     expect(pm.registry.getCombatHooks()?.initiativeFormula?.(preparedNormal)).toBe('1d20 + 10');
 
     // Flip PWL setting on the fly via SDK without restart!

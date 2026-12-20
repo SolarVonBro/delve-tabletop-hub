@@ -6,6 +6,7 @@ import {
   getVisibleTiles,
   needsTilePyramid,
   selectLodForZoom,
+  sliceImageAssetToPyramid,
   sliceImageToTilePyramid,
   type DisposableTexture,
   type TileDescriptor,
@@ -85,6 +86,27 @@ describe('Image Pyramid LOD Slicer & LRU TileStreamer', () => {
     const rootHash = manifest.tileHashes['1/0/0']!;
     expect(await storage.hasAsset(rootHash)).toBe(true);
     await storage.close();
+  });
+
+  it('hands slicing to a native storage backend (desktop) without touching pixels in JS', async () => {
+    const storage = new MemoryStorageAdapter();
+    await storage.open();
+    const calls: unknown[] = [];
+    const native = Object.assign(storage, {
+      async sliceTilePyramid(bytes: Uint8Array, options: unknown) {
+        calls.push([bytes.byteLength, options]);
+        return { width: 1300, height: 700, tileHashes: { '0/0/0': 'a'.repeat(64) } };
+      },
+    });
+    const manifest = await sliceImageAssetToPyramid(new Uint8Array(8), 'image/png', native, {
+      baseHash: 'base',
+      profile: 'eco',
+    });
+    expect(calls).toEqual([
+      [8, { baseHash: 'base', tileSize: 512, quality: 0.85, profile: 'eco' }],
+    ]);
+    expect(manifest.spec).toMatchObject({ width: 1300, height: 700, maxLod: 2, totalTiles: 9 });
+    expect(manifest.tileHashes['0/0/0']).toBe('a'.repeat(64));
   });
 
   it('streams only visible tiles, provides parent-LOD fallback, cancels off-screen loads, and enforces LRU VRAM budget', async () => {

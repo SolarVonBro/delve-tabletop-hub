@@ -669,8 +669,7 @@ export function evaluateWeaponRunes(input: {
   materialGrade?: MaterialGrade | null;
 }): EvaluatedWeaponRunes {
   const matSpec = getMaterialSpec(input.materialType);
-  const extraSlot =
-    matSpec?.extraPropertySlotAtHighGrade && input.materialGrade === 'high' ? 1 : 0;
+  const extraSlot = matSpec?.extraPropertySlotAtHighGrade && input.materialGrade === 'high' ? 1 : 0;
   const maxPropertySlots = input.potency + extraSlot;
   const propertyOverflow = input.property.length > maxPropertySlots;
   const activePropertyRunes = input.property.slice(0, maxPropertySlots);
@@ -727,8 +726,7 @@ export function evaluateArmorRunes(input: {
   materialGrade?: MaterialGrade | null;
 }): EvaluatedArmorRunes {
   const matSpec = getMaterialSpec(input.materialType);
-  const extraSlot =
-    matSpec?.extraPropertySlotAtHighGrade && input.materialGrade === 'high' ? 1 : 0;
+  const extraSlot = matSpec?.extraPropertySlotAtHighGrade && input.materialGrade === 'high' ? 1 : 0;
   const maxPropertySlots = input.potency + extraSlot;
   const propertyOverflow = input.property.length > maxPropertySlots;
   const activePropertyRunes = input.property.slice(0, maxPropertySlots);
@@ -801,14 +799,8 @@ export function evaluateShieldRunes(input: {
     input.baseHardness,
     Math.min(input.baseHardness + spec.hardnessBonus, spec.maxHardness),
   );
-  const maxHp = Math.max(
-    input.baseMaxHp,
-    Math.min(input.baseMaxHp + spec.hpBonus, spec.maxHp),
-  );
-  const brokenThreshold = Math.max(
-    baseBt,
-    Math.min(baseBt + spec.btBonus, spec.maxBt),
-  );
+  const maxHp = Math.max(input.baseMaxHp, Math.min(input.baseMaxHp + spec.hpBonus, spec.maxHp));
+  const brokenThreshold = Math.max(baseBt, Math.min(baseBt + spec.btBonus, spec.maxBt));
 
   return {
     hardness,

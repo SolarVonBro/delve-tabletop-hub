@@ -222,7 +222,9 @@ export function applyDegreeOfSuccessAdjustments(
 // ---------------------------------------------------------------------------
 // 3. Critical Specialization Catalog (PF2e Remaster Weapon Groups)
 // ---------------------------------------------------------------------------
-export const WEAPON_GROUP_CRIT_SPECS: Readonly<Record<string, { ru: string; en: string; effectSlug?: string }>> = {
+export const WEAPON_GROUP_CRIT_SPECS: Readonly<
+  Record<string, { ru: string; en: string; effectSlug?: string }>
+> = {
   sword: {
     ru: 'Цель застигнута врасплох (Off-Guard) до начала вашего следующего хода.',
     en: 'The target is off-guard until the start of your next turn.',
@@ -307,7 +309,10 @@ export const WEAPON_GROUP_CRIT_SPECS: Readonly<Record<string, { ru: string; en: 
 // ---------------------------------------------------------------------------
 // 4. Weapon Trait Helpers & Full Strike Execution
 // ---------------------------------------------------------------------------
-function parseDieTrait(traits: readonly string[], prefix: string): 'd4' | 'd6' | 'd8' | 'd10' | 'd12' | null {
+function parseDieTrait(
+  traits: readonly string[],
+  prefix: string,
+): 'd4' | 'd6' | 'd8' | 'd10' | 'd12' | null {
   for (const t of traits) {
     const low = t.toLowerCase();
     if (low.startsWith(`${prefix}-`)) {
@@ -375,7 +380,11 @@ export interface ExecuteStrikeResult {
   readonly attackInspector: RollInspectionReport;
   readonly damageComponents: readonly DamageComponentInput[];
   readonly totalDamage: number;
-  readonly critSpecTriggered: { readonly ru: string; readonly en: string; readonly effectSlug?: string } | null;
+  readonly critSpecTriggered: {
+    readonly ru: string;
+    readonly en: string;
+    readonly effectSlug?: string;
+  } | null;
 }
 
 /**
@@ -568,7 +577,10 @@ export function executeStrike(input: ExecuteStrikeInput): ExecuteStrikeResult {
     // Extra DamageDice Rule Elements (Sneak Attack, property runes, etc.)
     const dmgDomains = new Set(expandSelector('strike-damage'));
     for (const dd of input.extraDamageDice ?? []) {
-      if (!dmgDomains.has(dd.selector) && dd.selector !== `${input.selector.replace(/-attack$/, '-damage')}`) {
+      if (
+        !dmgDomains.has(dd.selector) &&
+        dd.selector !== `${input.selector.replace(/-attack$/, '-damage')}`
+      ) {
         continue;
       }
       if (dd.critical === true && !isCrit) continue;

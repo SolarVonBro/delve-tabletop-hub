@@ -1,9 +1,5 @@
 import type { Pf2eModifierInput } from '../rules/modifiers/index.js';
-import {
-  CONDITION_CATALOG,
-  normalizeConditionSlug,
-  type ConditionSlug,
-} from './catalog.js';
+import { CONDITION_CATALOG, normalizeConditionSlug, type ConditionSlug } from './catalog.js';
 
 /**
  * PF2e Condition Dependency & Lifecycle Manager:
@@ -166,19 +162,24 @@ export interface TurnStartActionBudget {
  * - `Stunned N` reduces by the number of actions lost this turn (removed when reaching 0).
  * - `Quickened` grants 1 extra restricted action (cannot act if `Paralyzed` / `Unconscious`).
  */
-export function processTurnStartConditions(conditions: Readonly<ConditionMap>): TurnStartActionBudget {
+export function processTurnStartConditions(
+  conditions: Readonly<ConditionMap>,
+): TurnStartActionBudget {
   const expanded = expandConditionsWithDependencies(conditions);
   const next: ConditionMap = { ...conditions };
 
   const cannotAct = Boolean(
     expanded.effective['unconscious'] ||
-      expanded.effective['paralyzed'] ||
-      expanded.effective['petrified'],
+    expanded.effective['paralyzed'] ||
+    expanded.effective['petrified'],
   );
 
-  const slowed = typeof expanded.effective['slowed'] === 'number' ? (expanded.effective['slowed'] as number) : 0;
+  const slowed =
+    typeof expanded.effective['slowed'] === 'number' ? (expanded.effective['slowed'] as number) : 0;
   const stunned =
-    typeof expanded.effective['stunned'] === 'number' ? (expanded.effective['stunned'] as number) : 0;
+    typeof expanded.effective['stunned'] === 'number'
+      ? (expanded.effective['stunned'] as number)
+      : 0;
   const quickened = Boolean(expanded.effective['quickened']);
 
   if (cannotAct) {
@@ -218,7 +219,11 @@ export function processTurnStartConditions(conditions: Readonly<ConditionMap>): 
 
 export interface TurnEndConditionUpdate {
   readonly updatedConditions: ConditionMap;
-  readonly reduced: readonly { readonly slug: ConditionSlug; readonly from: number; readonly to: number }[];
+  readonly reduced: readonly {
+    readonly slug: ConditionSlug;
+    readonly from: number;
+    readonly to: number;
+  }[];
   readonly removed: readonly ConditionSlug[];
 }
 
@@ -226,7 +231,9 @@ export interface TurnEndConditionUpdate {
  * PF2e Remaster End-of-Turn Condition Updates:
  * Automatically decrements `Frightened N` by 1 (and removes it when reaching 0).
  */
-export function processTurnEndConditions(conditions: Readonly<ConditionMap>): TurnEndConditionUpdate {
+export function processTurnEndConditions(
+  conditions: Readonly<ConditionMap>,
+): TurnEndConditionUpdate {
   const next: ConditionMap = { ...conditions };
   const reduced: Array<{ slug: ConditionSlug; from: number; to: number }> = [];
   const removed: ConditionSlug[] = [];

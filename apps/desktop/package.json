@@ -1,0 +1,17 @@
+{
+  "name": "@delve/desktop",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Delve Tabletop Hub native desktop app (Tauri v2 + Rust): SQLite WAL/FTS5, tile slicer, LAN server, auto-updates.",
+  "scripts": {
+    "tauri": "node scripts/tauri.mjs",
+    "dev": "node scripts/tauri.mjs dev",
+    "build": "node scripts/tauri.mjs build",
+    "test:rust": "node scripts/tauri.mjs cargo test",
+    "selftest": "node scripts/selftest.mjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
+}

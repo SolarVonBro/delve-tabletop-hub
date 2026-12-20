@@ -7,13 +7,7 @@ import type { Pf2eActorType, Pf2eItemType } from '../schemas/index.js';
  * faceted filtering, on-the-fly locale switching, and 1-click document instantiation.
  */
 
-export type CompendiumCategory =
-  | Pf2eItemType
-  | 'npc'
-  | 'hazard'
-  | 'vehicle'
-  | 'familiar'
-  | 'rune';
+export type CompendiumCategory = Pf2eItemType | 'npc' | 'hazard' | 'vehicle' | 'familiar' | 'rune';
 
 export interface Pf2eCompendiumEntry {
   readonly id: string;

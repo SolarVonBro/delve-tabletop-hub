@@ -159,7 +159,9 @@ describe('PF2e Phase 11 — All 16 Remaster Class Subsystems & All 9 Official Va
     expect(od.active).toBe(true);
     expect(od.bonusDamage).toBe(4);
     expect(rollUnstableCheck({ rng: new SequenceRandomSource([15]) }).passed).toBe(true);
-    expect(rollUnstableCheck({ rng: new SequenceRandomSource([14]) }).unstableLockedUntilRepair).toBe(true);
+    expect(
+      rollUnstableCheck({ rng: new SequenceRandomSource([14]) }).unstableLockedUntilRepair,
+    ).toBe(true);
   });
 
   it('supports Oracle, Psychic, Bard, Champion, Cleric, Witch, Animist & Exemplar Remaster subsystems', () => {
@@ -230,8 +232,18 @@ describe('PF2e Phase 11 — All 16 Remaster Class Subsystems & All 9 Official Va
         level: 7,
         maxAttunedApparitions: 3,
         attunedApparitions: [
-          { slug: 'custodian-of-groves', name: 'Хранитель рощ', vesselSpellSlug: 'garden-of-healing', loreSkills: ['herbalism-lore'] },
-          { slug: 'steward-of-stone', name: 'Хранитель камня', vesselSpellSlug: 'earth-bile', loreSkills: ['mountain-lore'] },
+          {
+            slug: 'custodian-of-groves',
+            name: 'Хранитель рощ',
+            vesselSpellSlug: 'garden-of-healing',
+            loreSkills: ['herbalism-lore'],
+          },
+          {
+            slug: 'steward-of-stone',
+            name: 'Хранитель камня',
+            vesselSpellSlug: 'earth-bile',
+            loreSkills: ['mountain-lore'],
+          },
         ],
         primaryApparitionSlug: 'custodian-of-groves',
       },
@@ -243,8 +255,20 @@ describe('PF2e Phase 11 — All 16 Remaster Class Subsystems & All 9 Official Va
     // 16. Exemplar Ikons & Divine Spark Transcendence
     const ex = {
       ikons: [
-        { slug: 'gleaming-blade', name: 'Сияющий клинок', kind: 'weapon' as const, immanenceModifiers: [], transcendenceLabel: 'Удар зари' },
-        { slug: 'scar-of-the-survivor', name: 'Шрам выжившего', kind: 'body' as const, immanenceModifiers: [], transcendenceLabel: 'Без шрамов' },
+        {
+          slug: 'gleaming-blade',
+          name: 'Сияющий клинок',
+          kind: 'weapon' as const,
+          immanenceModifiers: [],
+          transcendenceLabel: 'Удар зари',
+        },
+        {
+          slug: 'scar-of-the-survivor',
+          name: 'Шрам выжившего',
+          kind: 'body' as const,
+          immanenceModifiers: [],
+          transcendenceLabel: 'Без шрамов',
+        },
       ],
       sparkIkonSlug: 'gleaming-blade',
     };

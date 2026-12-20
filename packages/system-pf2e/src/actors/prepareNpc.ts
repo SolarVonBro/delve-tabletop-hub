@@ -213,7 +213,11 @@ export function prepareNpcData(
 
   const npcRuleBatches: RuleElementSourceBatch[] = [];
   if (Array.isArray(sys.rules) && sys.rules.length > 0) {
-    npcRuleBatches.push({ source: `npc:${actor.name}`, itemLevel: effectiveLevel, rules: sys.rules });
+    npcRuleBatches.push({
+      source: `npc:${actor.name}`,
+      itemLevel: effectiveLevel,
+      rules: sys.rules,
+    });
   }
   for (const item of preparedItems) {
     const isys = item.system as Record<string, unknown>;

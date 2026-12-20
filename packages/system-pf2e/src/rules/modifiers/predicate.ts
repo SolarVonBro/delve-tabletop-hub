@@ -128,9 +128,7 @@ function evalStatement(
         if (!collectTrace) break;
       }
     }
-    return collectTrace
-      ? { statement: stmt, passed, children }
-      : { statement: stmt, passed };
+    return collectTrace ? { statement: stmt, passed, children } : { statement: stmt, passed };
   }
 
   if ('or' in stmt) {
@@ -144,9 +142,7 @@ function evalStatement(
         if (!collectTrace) break;
       }
     }
-    return collectTrace
-      ? { statement: stmt, passed, children }
-      : { statement: stmt, passed };
+    return collectTrace ? { statement: stmt, passed, children } : { statement: stmt, passed };
   }
 
   if ('not' in stmt) {
@@ -169,9 +165,7 @@ function evalStatement(
       }
     }
     const passed = !allPassed;
-    return collectTrace
-      ? { statement: stmt, passed, children }
-      : { statement: stmt, passed };
+    return collectTrace ? { statement: stmt, passed, children } : { statement: stmt, passed };
   }
 
   if ('nor' in stmt) {
@@ -186,9 +180,7 @@ function evalStatement(
       }
     }
     const passed = !anyPassed;
-    return collectTrace
-      ? { statement: stmt, passed, children }
-      : { statement: stmt, passed };
+    return collectTrace ? { statement: stmt, passed, children } : { statement: stmt, passed };
   }
 
   if ('xor' in stmt) {

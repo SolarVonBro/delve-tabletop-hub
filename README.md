@@ -42,6 +42,27 @@ delve-tabletop-hub/
 
 ## Статус
 
-**Текущая версия:** `0.14.1` — **Фазы 1–13 выполнены** (двусторонняя автосинхронизация с Delve: `@delve/delve-sync`, состав стола из игр Delve и вход игроков по аккаунту Delve) (фундамент `@delve/shared` + полное ядро VTT-инструментов; `@delve/engine` 2D Canvas на PixiJS v8 с 0% простоя GPU, 8K тайлами, BVH Web Worker `< 2 мс`, Levels, Регионами, шаблонами PF2e, A* линейкой + Динамические кольца, Ауры, 12 VFX + Sequencer + JB2A, усыпляемые 3D-кости и HUD токена; `@delve/signaling` + `@delve/networking` Zero-Config WebRTC P2P / Auto-TURN / LAN WS / Relay Fallback, Delta-Sync и SHA-256 чанки; `@delve/sdk` модульная платформа `DelvePlugin` / `GameSystemPlugin` + Визуальный конструктор правил, `.delveworld.zip` бэкап и импортеры `.dd2vtt` / Foundry JSON; `@delve/system-pf2e` ядро PF2e Remaster + все **38 Rule Elements** и визуальный конструктор `RuleBuilderModal.vue`, **42 состояния**, полная автоматизация боя, полная **Магия** всех 4 традиций и типов сотворения с авто-усилением/посохами/жезлами/ритуалами/контр-заклинаниями/длительностями, все **16 подсистем классов Remaster** и все **9 официальных вариантных правил**; двуязычный **компендиум RU + EN** с поиском `< 15 мс`, ингесторами Delve Wiki / Foundry PF2e и компилятором `scripts/build-pf2e-compendium.mjs`, **мастер создания персонажа (1–20)**, импорт **Pathbuilder 2e / Foundry PF2e**, **конструктор столкновений** и **генератор сокровищ/лавок**).  
-Фаза 13 (`packages/delve-sync`): единый вход Delve (Google / Email / ключ мира), вики ↔ журналы, персонажи и PF2e NPC ↔ акторы, карты ↔ сцены, календарь ↔ игровое время, музыкальные комнаты ↔ плеер, офлайн-очередь и диалог конфликтов. Для подключения к Delve скопируйте `apps/client/.env.example` в `apps/client/.env.local` и укажите `VITE_DELVE_FIREBASE_API_KEY`.
-Следующий шаг: закрыть остаток Фазы 13 (автодоступ состава игры, проверка на живом Firebase), затем **Фаза 14 — Нативный десктоп-клиент Tauri v2** (см. [docs/MASTER_PLAN.md](./docs/MASTER_PLAN.md)).
+**Текущая версия:** `1.0.0` — **все фазы 0–14 выполнены**: ядро VTT, сеть без настройки, PF2e Remaster (RU + EN), автосинхронизация с Delve и нативный десктоп-клиент.
+
+Фаза 14 (`apps/desktop`, Tauri v2): миры в SQLite (WAL + FTS5) с автосохранением, нарезка карт на WebP-тайлы в Rust (`rayon`), встроенный LAN-сервер (игроки в той же сети открывают `http://<ip>:30120/` — без интернета), подписанные автообновления из GitHub Releases, открытие `.dd2vtt`/`.uvtt`/`.delveworld` двойным щелчком, самопроверка упакованного приложения. Нагрузочный тест (8K-карта, 100 токенов, 500 стен, 40 источников света, 6 игроков) и найденные им исправления — [docs/PERFORMANCE_REPORT.md](./docs/PERFORMANCE_REPORT.md).
+
+## Установка и запуск
+
+- **Мастеру:** установщик со страницы [Releases](https://github.com/SolarVonBro/delve-tabletop-hub/releases/latest) — Windows (`*-setup.exe` без прав администратора или `.msi`), macOS (`.dmg`), Linux (`.AppImage` / `.deb`). Приложение обновляется само.
+- **Игрокам:** ничего ставить не нужно — ссылка-приглашение `…/#join/DLV-XXXX` открывает веб-клиент (GitHub Pages), в локальной сети — адрес из лобби мастера.
+
+## Разработка
+
+```bash
+npm install
+npm run dev                 # веб-клиент (Vite)
+npm run typecheck && npm run lint && npm test && npm run build
+npm run perf                # нагрузочный тест в headless Chrome (см. PERFORMANCE_REPORT.md)
+
+# Десктоп (нужны Rust и MSVC/Xcode/webkit2gtk; на Windows без Visual Studio — scripts/portable-msvc.py)
+npm run dev --workspace=@delve/desktop        # окно Tauri поверх dev-сервера
+npm run build --workspace=@delve/desktop      # установщики (без ключа подписи — без файлов автообновления)
+npm run desktop:selftest                      # сборка + самопроверка упакованного приложения
+```
+
+Релиз: тег `vX.Y.Z` → GitHub Actions собирает установщики для трёх ОС, подписывает обновления (секрет `TAURI_SIGNING_PRIVATE_KEY`) и публикует релиз с `latest.json`.

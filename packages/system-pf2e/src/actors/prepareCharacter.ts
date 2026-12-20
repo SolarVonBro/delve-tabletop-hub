@@ -52,10 +52,7 @@ import {
   type RawPredicate,
   type RollInspectionReport,
 } from '../rules/modifiers/index.js';
-import {
-  computeSpellcastingStatistics,
-  type SpellcastingStatistics,
-} from '../magic/index.js';
+import { computeSpellcastingStatistics, type SpellcastingStatistics } from '../magic/index.js';
 import {
   CharacterSystemSchema,
   type AncestrySystemData,
@@ -154,7 +151,11 @@ export interface CharacterDerivedData {
   readonly maxHp: number;
   readonly currentHp: number;
   readonly tempHp: number;
-  readonly stamina: { readonly value: number; readonly max: number; readonly maxResolve: number } | null;
+  readonly stamina: {
+    readonly value: number;
+    readonly max: number;
+    readonly maxResolve: number;
+  } | null;
   readonly ac: RollInspectionReport;
   readonly armorCategory: string;
   readonly armorDexCap: number | null;
@@ -203,10 +204,7 @@ function toModifierInput(raw: Pf2eCustomModifierData, fallbackSource?: string): 
   };
 }
 
-function addToDomainMap(
-  map: Map<string, Pf2eModifierInput[]>,
-  mod: Pf2eModifierInput,
-): void {
+function addToDomainMap(map: Map<string, Pf2eModifierInput[]>, mod: Pf2eModifierInput): void {
   const domain = mod.selector ?? 'all';
   let list = map.get(domain);
   if (!list) {
@@ -256,10 +254,16 @@ export function prepareCharacterData(
   // 1. Extract structural items (Ancestry, Class[es], Armor, Shield, Apex, Feats, Lore, Spellcasting, Conditions)
   let ancestryItem: AncestrySystemData | null = null;
   const classItems: ClassSystemData[] = [];
-  let equippedArmor: { item: ItemDocument; sys: ArmorSystemData; derived: PreparedItemDerived } | null =
-    null;
-  let equippedShield: { item: ItemDocument; sys: ShieldSystemData; derived: PreparedItemDerived } | null =
-    null;
+  let equippedArmor: {
+    item: ItemDocument;
+    sys: ArmorSystemData;
+    derived: PreparedItemDerived;
+  } | null = null;
+  let equippedShield: {
+    item: ItemDocument;
+    sys: ShieldSystemData;
+    derived: PreparedItemDerived;
+  } | null = null;
   let apexAttr: AttributeSlug | null = null;
   let hasUntrainedImprovisation = false;
 
@@ -303,8 +307,7 @@ export function prepareCharacterData(
       const condVal = valObj?.isValued && typeof valObj.value === 'number' ? valObj.value : true;
       const prev = activeConditions[slug];
       if (typeof condVal === 'number') {
-        activeConditions[slug] =
-          typeof prev === 'number' ? Math.max(prev, condVal) : condVal;
+        activeConditions[slug] = typeof prev === 'number' ? Math.max(prev, condVal) : condVal;
       } else if (!prev) {
         activeConditions[slug] = true;
       }
@@ -427,7 +430,8 @@ export function prepareCharacterData(
     if (item.type === 'condition' && isys.active === false) continue;
 
     if (Array.isArray(isys.rules) && isys.rules.length > 0) {
-      const pf2eFlags = (item.flags?.pf2e as { rulesSelections?: Record<string, string | number> } | undefined);
+      const pf2eFlags = item.flags?.pf2e as
+        { rulesSelections?: Record<string, string | number> } | undefined;
       ruleBatches.push({
         source: `item:${item.name}`,
         itemLevel: typeof isys.level === 'number' ? isys.level : level,
@@ -479,7 +483,12 @@ export function prepareCharacterData(
   // Apply ActiveEffectLike dot-path updates onto a working copy of sys
   const workingSys = structuredClone(sys);
   for (const ael of synthetics.activeEffectLikes) {
-    applyDotPathChange(workingSys as unknown as Record<string, unknown>, ael.path, ael.mode, ael.value);
+    applyDotPathChange(
+      workingSys as unknown as Record<string, unknown>,
+      ael.path,
+      ael.mode,
+      ael.value,
+    );
   }
 
   const finalEffectiveSize: CreatureSize =
@@ -673,9 +682,7 @@ export function prepareCharacterData(
       });
 
   // 8. Saving Throws (Fortitude / Reflex / Will)
-  const resilientBonus = abp
-    ? abp.savingThrows
-    : (armorDerived?.resilientSaveBonus ?? 0);
+  const resilientBonus = abp ? abp.savingThrows : (armorDerived?.resilientSaveBonus ?? 0);
 
   const saves = {} as Record<SaveType, RollInspectionReport>;
   for (const save of SAVE_TYPES) {
@@ -760,7 +767,12 @@ export function prepareCharacterData(
   const perceptionReport = inspectStatistic(
     'perception',
     'Внимание',
-    applyModifierAdjustments('perception', percMods, synthetics.modifierAdjustments, finalRollOptions),
+    applyModifierAdjustments(
+      'perception',
+      percMods,
+      synthetics.modifierAdjustments,
+      finalRollOptions,
+    ),
     finalRollOptions,
   );
 
@@ -1232,7 +1244,10 @@ export function prepareCharacterData(
 
   // Synthetic Strikes from `Strike` Rule Elements (e.g. Jaws, Claws, Elemental Blast)
   for (const synStrike of synthetics.strikes) {
-    if (synStrike.predicate.length > 0 && !evaluatePredicate(synStrike.predicate, finalRollOptions)) {
+    if (
+      synStrike.predicate.length > 0 &&
+      !evaluatePredicate(synStrike.predicate, finalRollOptions)
+    ) {
       continue;
     }
     const sAttr: AttributeSlug =
@@ -1272,7 +1287,12 @@ export function prepareCharacterData(
       const list = domainModifiers.get(domain);
       if (list) sMods.push(...list);
     }
-    const sReport = inspectStatistic(`${synStrike.slug}-attack`, synStrike.label, sMods, finalRollOptions);
+    const sReport = inspectStatistic(
+      `${synStrike.slug}-attack`,
+      synStrike.label,
+      sMods,
+      finalRollOptions,
+    );
     const flatDmg = synStrike.damage.modifier ?? abilities.str;
     const dmgFormula =
       flatDmg === 0
@@ -1318,7 +1338,10 @@ export function prepareCharacterData(
       for (const adj of synthetics.strikeAdjustments) {
         if (adj.predicate.length > 0 && !evaluatePredicate(adj.predicate, stOpts)) continue;
         if (adj.definition.length > 0 && !evaluatePredicate(adj.definition, stOpts)) continue;
-        if ((adj.property === 'traits' || adj.property === 'weapon-traits') && typeof adj.value === 'string') {
+        if (
+          (adj.property === 'traits' || adj.property === 'weapon-traits') &&
+          typeof adj.value === 'string'
+        ) {
           const tv = adj.value.toLowerCase();
           if (adj.mode === 'add' && !nextTraits.includes(tv)) nextTraits.push(tv);
           else if (adj.mode === 'remove') nextTraits = nextTraits.filter((t) => t !== tv);
@@ -1533,9 +1556,7 @@ export function prepareCharacterData(
           max: maxHp,
           temp: effectiveTempHp,
         },
-        ...(staminaDerived
-          ? { sp: { value: staminaDerived.value, max: staminaDerived.max } }
-          : {}),
+        ...(staminaDerived ? { sp: { value: staminaDerived.value, max: staminaDerived.max } } : {}),
       },
       derived,
     },
