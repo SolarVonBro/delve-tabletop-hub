@@ -4,6 +4,7 @@ import { createApp } from 'vue';
 import App from './App.vue';
 import { initDesktopRuntime } from './desktop/runtime';
 import { appMessagesEn, appMessagesRu } from './i18n/appMessages';
+import { phase17MessagesEn, phase17MessagesRu } from './i18n/phase17Messages';
 
 async function boot(): Promise<void> {
   const params = new URLSearchParams(window.location.search);
@@ -33,6 +34,8 @@ async function boot(): Promise<void> {
   const ui = createDelveUi();
   ui.i18n.registerMessages('ru', appMessagesRu);
   ui.i18n.registerMessages('en', appMessagesEn);
+  ui.i18n.registerMessages('ru', phase17MessagesRu);
+  ui.i18n.registerMessages('en', phase17MessagesEn);
   createApp(App).use(ui).mount('#app');
 }
 

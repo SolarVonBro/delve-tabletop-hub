@@ -32,12 +32,42 @@ export class DrawingLayerRenderer {
     this.draftOverlay.label = 'delve-drawing-draft';
   }
 
+  hitTestDrawing(
+    drawings: readonly DrawingDocument[],
+    worldPoint: Point,
+    options: { isGm: boolean },
+  ): DrawingDocument | null {
+    for (let i = drawings.length - 1; i >= 0; i--) {
+      const doc = drawings[i]!;
+      if (doc.hidden && !options.isGm) continue;
+      const w = Math.max(16, doc.shape.width);
+      const h = Math.max(16, doc.shape.height);
+      if (
+        worldPoint.x >= doc.x - 6 &&
+        worldPoint.x <= doc.x + w + 6 &&
+        worldPoint.y >= doc.y - 6 &&
+        worldPoint.y <= doc.y + h + 6
+      ) {
+        return doc;
+      }
+    }
+    return null;
+  }
+
   render(
     drawings: readonly DrawingDocument[],
     options: {
       isGm: boolean;
       activeElevation?: number | null;
+      selectedDrawingId?: string | null;
       draftPoints?: readonly Point[];
+      draftShape?: {
+        type: 'rect' | 'ellipse';
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+      } | null;
       draftColor?: string;
     },
   ): void {
@@ -110,8 +140,40 @@ export class DrawingLayerRenderer {
       }
     }
 
-    // Live freehand sketch draft preview
+    // Live sketch draft preview & selected drawing outline
     this.draftOverlay.clear();
+    if (options.selectedDrawingId) {
+      const sel = drawings.find((d) => d.id === options.selectedDrawingId);
+      if (sel) {
+        this.draftOverlay.rect(
+          sel.x - 4,
+          sel.y - 4,
+          Math.max(16, sel.shape.width) + 8,
+          Math.max(16, sel.shape.height) + 8,
+        );
+        this.draftOverlay.stroke({ color: 0xc9b07a, width: 2, alpha: 0.9 });
+      }
+    }
+    if (options.draftShape) {
+      const color = parseHexColor(options.draftColor, 0xc9b07a);
+      if (options.draftShape.type === 'rect') {
+        this.draftOverlay.rect(
+          options.draftShape.x,
+          options.draftShape.y,
+          options.draftShape.width,
+          options.draftShape.height,
+        );
+      } else {
+        this.draftOverlay.ellipse(
+          options.draftShape.x + options.draftShape.width * 0.5,
+          options.draftShape.y + options.draftShape.height * 0.5,
+          Math.abs(options.draftShape.width * 0.5),
+          Math.abs(options.draftShape.height * 0.5),
+        );
+      }
+      this.draftOverlay.fill({ color, alpha: 0.14 });
+      this.draftOverlay.stroke({ color, width: 2, alpha: 0.9 });
+    }
     if (options.draftPoints && options.draftPoints.length >= 2) {
       const color = parseHexColor(options.draftColor, 0xc9b07a);
       this.draftOverlay.moveTo(options.draftPoints[0]!.x, options.draftPoints[0]!.y);

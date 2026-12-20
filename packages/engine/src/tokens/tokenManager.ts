@@ -337,6 +337,10 @@ export class TokenManager {
     return doc ? structuredClone(doc) : null;
   }
 
+  getAllTokens(): TokenDocument[] {
+    return Array.from(this.tokens.values(), (doc) => structuredClone(doc));
+  }
+
   setTokenResources(tokenId: string, resources: TokenResourceValue[]): void {
     this.resourceOverrides.set(
       tokenId,

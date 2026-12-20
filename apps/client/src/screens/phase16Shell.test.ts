@@ -224,7 +224,7 @@ describe('Phase 16 application shell (Main Menu, Worlds, Join Screen, Routing)',
   it('opens a world, opens Game Menu & Invite QR dialog, returns to menu cleanly, and opens another world without restarting', async () => {
     const closedWorlds: string[] = [];
     const StubWorkspace = defineComponent({
-      name: 'LegacyCanvasWorkspace',
+      name: 'GameWorkspace',
       props: {
         world: { type: Object, required: true },
       },
@@ -270,7 +270,7 @@ describe('Phase 16 application shell (Main Menu, Worlds, Join Screen, Routing)',
     const wrapper = mount(App, {
       global: {
         plugins: [makeUi('ru')],
-        stubs: { LegacyCanvasWorkspace: StubWorkspace, Teleport: true },
+        stubs: { GameWorkspace: StubWorkspace, Teleport: true },
       },
     });
     await flushPromises();

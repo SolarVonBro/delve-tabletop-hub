@@ -10,7 +10,7 @@ import GameMenuDialog from '../components/game/GameMenuDialog.vue';
 import InvitePlayersDialog from '../components/game/InvitePlayersDialog.vue';
 import AppSettingsSection from '../components/menu/AppSettingsSection.vue';
 import HelpSection from '../components/menu/HelpSection.vue';
-import LegacyCanvasWorkspace from '../components/LegacyCanvasWorkspace.vue';
+import GameWorkspace from '../components/game/GameWorkspace.vue';
 
 const props = defineProps<{
   world: WorldDocument;
@@ -32,7 +32,7 @@ const emit = defineEmits<{
 const { t, locale } = useI18n();
 const windows = useWindows();
 
-const workspaceRef = ref<InstanceType<typeof LegacyCanvasWorkspace> | null>(null);
+const workspaceRef = ref<InstanceType<typeof GameWorkspace> | null>(null);
 const gameMenuOpen = ref(false);
 const inviteOpen = ref(false);
 const settingsOpen = ref(false);
@@ -143,7 +143,7 @@ function handleLaunchDemo(kind: 'tavern' | 'citadel8k'): void {
     </div>
 
     <div class="workspace-slot">
-      <LegacyCanvasWorkspace
+      <GameWorkspace
         ref="workspaceRef"
         :world="world"
         :storage="storage"

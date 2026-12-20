@@ -88,6 +88,7 @@ export class NoteLayerRenderer {
     options: {
       isGm: boolean;
       hoveredNoteId: string | null;
+      selectedNoteId?: string | null;
       zoomIndependentScale: number;
     },
   ): void {
@@ -99,7 +100,7 @@ export class NoteLayerRenderer {
       if (note.hidden && !options.isGm) continue;
       activeIds.add(note.id);
 
-      const hovered = note.id === options.hoveredNoteId;
+      const hovered = note.id === options.hoveredNoteId || note.id === options.selectedNoteId;
       const r = note.iconSize * 0.45 * scale;
       const tint = parseHexColor(note.iconTint, 0xc9b07a);
 

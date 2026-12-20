@@ -49,7 +49,6 @@ const PICTOGRAPH =
 
 /** Screens written before phase 15; they are rebuilt in phases 16-18 and leave this list then. */
 const LEGACY_VUE = new Set([
-  'apps/client/src/components/LegacyCanvasWorkspace.vue',
   'apps/client/src/components/CombatMiniCarousel.vue',
   'apps/client/src/components/DelveSyncModal.vue',
   'apps/client/src/components/Dice3dOverlay.vue',
@@ -60,9 +59,6 @@ const LEGACY_VUE = new Set([
   'apps/client/src/components/QuickInsertModal.vue',
   'apps/client/src/components/RightSidebar.vue',
   'apps/client/src/components/RuleBuilderModal.vue',
-  'apps/client/src/components/SceneNavBar.vue',
-  'apps/client/src/components/TokenActionHud.vue',
-  'apps/client/src/components/TokenMiniHud.vue',
 ]);
 
 /** Attributes that carry visible or spoken text. */

@@ -1,0 +1,3241 @@
+<script setup lang="ts">
+import { computed, markRaw, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
+import {
+  AudioPlaylistController,
+  CardsController,
+  ChatController,
+  CombatTrackerEngine,
+  DelveMusicRoomController,
+  FolderTreeManager,
+  GamePauseController,
+  GlobalSearchIndex,
+  HOTBAR_PAGES,
+  HotbarManager,
+  HotkeyManager,
+  JournalController,
+  MacroController,
+  MemoryStorageAdapter,
+  RollTableController,
+  SceneNavController,
+  USER_ROLES,
+  WindowManager,
+  createDocument,
+  enrichJournalHtml,
+  type ActorDocument,
+  type CardsDocument,
+  type ChatBubbleEvent,
+  type ChatMessageDocument,
+  type CombatDocument,
+  type CompendiumPackDocument,
+  type FolderDocument,
+  type JournalEntryDocument,
+  type ManagedWindowState,
+  type PerformanceProfile,
+  type PlaylistDocument,
+  type RollMode,
+  type RollTableDocument,
+  type SceneDocument,
+  type SceneLevel,
+  type SearchHit,
+  type StorageAdapter,
+  type UserDocument,
+  type WorldDocument,
+} from '@delve/shared';
+import {
+  VttCanvasEngine,
+  createBenchmark8kScene,
+  createMultiStoryTavernScene,
+  createStorageTileLoader,
+  sliceImageAssetToPyramid,
+  type CalibrationResult,
+  type CanvasContextMenuEvent,
+  type CanvasToolMode,
+  type CanvasToolParams,
+  type Dice3dThemeId,
+  type Dice3dType,
+  type DiceRollSpec,
+  type NoteHoverPreview,
+  type RenderDiagnostics,
+  type SceneLayerId,
+  type SceneObjectRef,
+  type TilePyramidManifest,
+} from '@delve/engine';
+import { parseDelveImageRef, sanitizeDelveHtml, type ConflictResolution } from '@delve/delve-sync';
+import { DuiButton, DuiIcon, openContextMenu, pushToast, useI18n, useWindows } from '@delve/ui';
+import {
+  ClientSessionController,
+  HostSessionController,
+  createMemoryTransportPair,
+  parseJoinCode,
+  type AssetTransferProgress,
+  type AuthMethod,
+  type HostSessionInfo,
+  type LobbyCharacterChoice,
+  type LobbyPlayerInfo,
+  type TransportKind,
+} from '@delve/networking';
+import {
+  SDK_PACKAGE_VERSION,
+  autoImportFoundryJson,
+  createSampleUvttPayload,
+  exportWorldBackupZip,
+  importUvttScene,
+  importWorldBackupZip,
+  type DelvePlugin,
+  type InstalledPluginRecord,
+  type PluginErrorRecord,
+  type RuleBuilderConfig,
+  type ToolbarToolRegistration,
+} from '@delve/sdk';
+import {
+  bindClientToCanvas,
+  bindHostToCanvas,
+  type SessionCanvasBridge,
+} from '../../multiplayer/sessionCanvasBridge';
+import { DelveClient } from '../../delve/delveClient';
+import { desktopRuntime, PUBLIC_WEB_CLIENT_URL, type DesktopRuntime } from '../../desktop/runtime';
+import { watchOpenedFiles } from '../../desktop/openFiles';
+import { checkDesktopUpdate, type DesktopUpdate } from '../../desktop/updater';
+import type { ActivePlayerSession } from '../../state/appRouter';
+import type { PackageHub } from '../../state/packageHub';
+import { getVisibleSceneLayers, type LayerToolAction } from '../../state/sceneLayers';
+import { SceneHistoryManager } from '../../state/sceneHistory';
+import { buildCanvasContextMenu } from '../../state/canvasContextMenus';
+import { soundPreview } from '../../state/soundPreview';
+import { openObjectConfigWindow, openSceneConfigWindow, type SceneEditorContext } from '../windows';
+import GameTopBar from './GameTopBar.vue';
+import SceneLayersPanel from './SceneLayersPanel.vue';
+import ToolParamsBar from './ToolParamsBar.vue';
+import PlayersDock, { type DockPlayerItem, type PinnedCharacterCard } from './PlayersDock.vue';
+import CanvasTokenHud, { type TokenHudSnapshot } from './CanvasTokenHud.vue';
+import CanvasActionHud, { type QuickActionPayload } from './CanvasActionHud.vue';
+import CombatMiniCarousel from '../CombatMiniCarousel.vue';
+import Dice3dOverlay from '../Dice3dOverlay.vue';
+import FloatingWindow from '../FloatingWindow.vue';
+import HotbarDock from '../HotbarDock.vue';
+import LobbyModal from '../LobbyModal.vue';
+import DelveSyncModal from '../DelveSyncModal.vue';
+import ModulesAndImportModal, {
+  type ActiveSystemSummary,
+  type ImportSummaryReport,
+} from '../ModulesAndImportModal.vue';
+import QuickInsertModal from '../QuickInsertModal.vue';
+import RightSidebar, { type SidebarTabId } from '../RightSidebar.vue';
+import RuleBuilderModal from '../RuleBuilderModal.vue';
+
+const SIDEBAR_WIDTH_KEY = 'delve.ui.sidebarWidth';
+
+const props = defineProps<{
+  world: WorldDocument;
+  storage: StorageAdapter;
+  mode: 'host' | 'trial' | 'player';
+  devDemo?: 'tavern' | 'citadel8k';
+  initialProfile: PerformanceProfile;
+  lanPort: number;
+  lanAdapter: string;
+  playerSession?: ActivePlayerSession;
+  packageHub: PackageHub;
+}>();
+
+const emit = defineEmits<{
+  openGameMenu: [];
+  openInvite: [];
+}>();
+
+const { t, locale } = useI18n();
+const floatingWindows = useWindows();
+
+const canvasHost = ref<HTMLElement | null>(null);
+const engineRef = shallowRef<VttCanvasEngine | null>(null);
+const diagnostics = shallowRef<RenderDiagnostics | null>(null);
+const hoveredNote = shallowRef<NoteHoverPreview | null>(null);
+const levels = shallowRef<SceneLevel[]>([]);
+const activeLevelId = ref<string | null>(null);
+
+const profile = ref<PerformanceProfile>(props.initialProfile);
+const isGm = ref(props.mode !== 'player');
+const activeLayer = ref<SceneLayerId>('tokens');
+const activeToolMode = ref<CanvasToolMode>('select');
+const toolParams = shallowRef<CanvasToolParams>({
+  snapToGrid: true,
+  wallPreset: 'normal',
+  wallDir: 'both',
+  templateType: 'cone',
+  fogBrushRadiusPx: 180,
+  drawStrokeColor: '#e6e4e0',
+  drawFillColor: '#c9b07a',
+  drawFillAlpha: 0.2,
+  drawStrokeWidth: 4,
+  drawOverhead: true,
+  drawText: '',
+  lightBright: 20,
+  lightDim: 40,
+  lightColor: '#f5b864',
+  lightDarknessRank: 2,
+  soundRadius: 25,
+  soundVolume: 0.6,
+  tileOverhead: false,
+  tileOcclusionMode: 'fade',
+  tileSrc: '',
+  regionHole: false,
+  regionColor: '#c9b07a',
+});
+const pathfindingEnabled = ref(true);
+const tokenSpeed = ref(25);
+const globalDarkness = ref(0.25);
+const globalLightEnabled = ref(false);
+const fogEnabled = ref(false);
+const dayHour = ref(12);
+const showDiagnostics = ref(Boolean(props.devDemo));
+
+// Unified Scene Undo/Redo + Live Editor revision counter
+const sceneHistory = markRaw(new SceneHistoryManager());
+const editorRevision = shallowRef(0);
+
+// Resizable & collapsible right sidebar
+function loadSidebarWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= 260 && raw <= 560) return raw;
+  } catch {
+    // ignore
+  }
+  return 340;
+}
+const sidebarWidth = ref(loadSidebarWidth());
+const sidebarCollapsed = ref(false);
+const sidebarTab = ref<SidebarTabId>('chat');
+const mobileTab = ref<'map' | 'sidebar' | 'character'>('map');
+
+// 3D Dice & Token HUD
+const dice3dRef = ref<InstanceType<typeof Dice3dOverlay> | null>(null);
+const diceTheme = ref<Dice3dThemeId>('delve-brass');
+const selectedTokenHud = shallowRef<TokenHudSnapshot | null>(null);
+
+// Delve Sync & World Time
+const delveSyncOpen = ref(false);
+const worldTimeSec = ref(0);
+const delveImageUrls = shallowRef<Record<string, string>>({});
+const delvePyramids = new Map<string, TilePyramidManifest>();
+
+// Multiplayer & Lobby
+const lobbyOpen = ref(false);
+const lobbyInitialTab = ref<'host' | 'join'>('host');
+const lobbyInitialJoinCode = ref('');
+const lobbyBusy = ref(false);
+const lobbyError = ref('');
+
+const currentSceneRef = shallowRef<SceneDocument | null>(null);
+const activeSceneId = ref('');
+const allScenesList = shallowRef<SceneDocument[]>([]);
+const actorsList = shallowRef<ActorDocument[]>([]);
+
+const hostSessionRef = shallowRef<HostSessionController | null>(null);
+const clientSessionRef = shallowRef<ClientSessionController | null>(null);
+let canvasBridge: SessionCanvasBridge | null = null;
+const simulatedPeers: ClientSessionController[] = [];
+
+const hostInfo = shallowRef<HostSessionInfo | null>(null);
+const lanUrls = shallowRef<string[]>([]);
+const desktopUpdate = shallowRef<DesktopUpdate | null>(null);
+const clientConnected = ref(false);
+const clientRoomCode = ref('');
+const clientTransport = ref<TransportKind>('memory');
+const clientRttMs = ref(0);
+const lobbyPlayers = shallowRef<LobbyPlayerInfo[]>([]);
+const availableCharacters = shallowRef<LobbyCharacterChoice[]>([]);
+const selectedCharacterId = ref<string | null>(null);
+const assetProgress = shallowRef<AssetTransferProgress | null>(null);
+const speakingUserIds = shallowRef<Set<string>>(new Set());
+let simPeerCounter = 0;
+
+// Core VTT Controllers
+const viewerUserId = ref('user_gm_local');
+const chatRollMode = ref<RollMode>('public');
+const quickInsertOpen = ref(false);
+const quickInsertResults = shallowRef<SearchHit[]>([]);
+const quickInsertMs = ref(0);
+const quickInsertTotal = ref(0);
+
+const combatCtrl = markRaw(new CombatTrackerEngine());
+const chatCtrl = markRaw(new ChatController());
+const journalCtrl = markRaw(new JournalController());
+const tableCtrl = markRaw(new RollTableController());
+const cardsCtrl = markRaw(new CardsController());
+const macroCtrl = markRaw(new MacroController());
+const hotbarMgr = markRaw(new HotbarManager());
+const folderMgr = markRaw(new FolderTreeManager());
+const searchIdx = markRaw(new GlobalSearchIndex());
+const audioCtrl = markRaw(new AudioPlaylistController());
+const delveRoomCtrl = markRaw(new DelveMusicRoomController());
+const sceneNavCtrl = markRaw(new SceneNavController());
+const pauseCtrl = markRaw(new GamePauseController(false));
+const windowMgr = markRaw(new WindowManager());
+const hotkeyMgr = markRaw(new HotkeyManager());
+
+const gamePaused = ref(false);
+const chatMessages = shallowRef<ChatMessageDocument[]>([]);
+const activeBubbles = shallowRef<ChatBubbleEvent[]>([]);
+const combatsList = shallowRef<CombatDocument[]>([]);
+const activeCombat = shallowRef<CombatDocument | null>(null);
+const journalsList = shallowRef<JournalEntryDocument[]>([]);
+const tablesList = shallowRef<RollTableDocument[]>([]);
+const cardStacksList = shallowRef<CardsDocument[]>([]);
+const foldersList = shallowRef<FolderDocument[]>([]);
+const packsList = shallowRef<CompendiumPackDocument[]>([]);
+const playlistsList = shallowRef<PlaylistDocument[]>([]);
+const audioMixer = shallowRef(audioCtrl.getMixerState());
+const delveRoomState = shallowRef(delveRoomCtrl.getState());
+const hotbarPage = ref(1);
+const hotbarSlots = shallowRef(hotbarMgr.getCurrentPageSlots());
+const managedWindows = shallowRef<ManagedWindowState[]>([]);
+
+const newMacroName = ref('Macro');
+const newMacroType = ref<'chat' | 'script'>('chat');
+const newMacroCommand = ref('/r 1d20+5');
+const scenesById = new Map<string, SceneDocument>();
+
+const LOCAL_WORLD_ID = props.world.id;
+const localWorldStorage: StorageAdapter = markRaw(props.storage);
+const pluginManager = markRaw(props.packageHub.manager);
+const sdkModalOpen = ref(false);
+const ruleBuilderOpen = ref(false);
+const ruleBuilderConfig = shallowRef<RuleBuilderConfig | null>(null);
+const customAutomationRules = shallowRef<Record<string, unknown>[]>([]);
+const installedPlugins = shallowRef<InstalledPluginRecord[]>([]);
+const pluginErrors = shallowRef<PluginErrorRecord[]>([]);
+const pluginToolbarTools = shallowRef<ToolbarToolRegistration[]>([]);
+const activeSystemSummary = shallowRef<ActiveSystemSummary>({
+  actorTypeCount: 0,
+  itemTypeCount: 0,
+  gridDistanceRule: null,
+  settingsCount: 0,
+});
+const lastImportReport = shallowRef<ImportSummaryReport | null>(null);
+const sdkStatusMsg = ref('');
+const sdkErrorMsg = ref('');
+
+function notify(title: string, tone: 'info' | 'success' | 'warning' | 'danger' = 'info'): void {
+  pushToast({ title, tone });
+}
+
+// ---------------------------------------------------------------------------
+// Computed Dock & HUD State
+// ---------------------------------------------------------------------------
+const vramMb = computed(() =>
+  diagnostics.value ? (diagnostics.value.vramBytes / (1024 * 1024)).toFixed(1) : '0.0',
+);
+const vramBudgetMb = computed(() =>
+  diagnostics.value ? (diagnostics.value.vramBudgetBytes / (1024 * 1024)).toFixed(0) : '64',
+);
+
+const networkConnected = computed(() => Boolean(hostInfo.value) || clientConnected.value);
+const onlineCount = computed(() => Math.max(1, lobbyPlayers.value.length));
+const effectiveRtt = computed(() => (clientConnected.value ? clientRttMs.value : null));
+
+const dockPlayers = computed<DockPlayerItem[]>(() => {
+  if (lobbyPlayers.value.length > 0) {
+    return lobbyPlayers.value.map((p) => {
+      const charName = p.characterId
+        ? (actorsList.value.find((a) => a.id === p.characterId)?.name ??
+          availableCharacters.value.find((c) => c.actorId === p.characterId)?.name ??
+          null)
+        : null;
+      return {
+        id: p.userId,
+        name: p.name,
+        color: p.color || '#c9b07a',
+        isGm: p.role >= USER_ROLES.GM,
+        characterName: charName,
+        status: p.online ? 'connected' : 'reconnecting',
+        rttMs: p.rttMs ?? null,
+        speaking: speakingUserIds.value.has(p.userId),
+      };
+    });
+  }
+  return [
+    {
+      id: viewerUserId.value,
+      name: isGm.value ? t('game.topBar.roleGm') : t('game.topBar.rolePlayer'),
+      color: '#c9b07a',
+      isGm: isGm.value,
+      characterName: null,
+      status: 'connected',
+      rttMs: null,
+      speaking: speakingUserIds.value.has(viewerUserId.value),
+    },
+  ];
+});
+
+const pinnedCharacter = computed<PinnedCharacterCard | null>(() => {
+  void editorRevision.value;
+  if (isGm.value) return null;
+  const engine = engineRef.value;
+  if (!engine) return null;
+  const allTokens = engine.tokens.getAllTokens();
+  const mine =
+    (selectedCharacterId.value
+      ? allTokens.find((tok) => tok.actorId === selectedCharacterId.value)
+      : null) ??
+    allTokens.find((tok) => !tok.hidden && tok.disposition === 'friendly') ??
+    allTokens[0];
+  if (!mine) return null;
+  const vis = engine.tokens.getVisualState(mine.id);
+  const hp = vis?.resources[0];
+  return {
+    tokenId: mine.id,
+    name: mine.name,
+    portraitSrc: mine.texture.src || null,
+    hpCurrent: hp?.value ?? 40,
+    hpMax: hp?.max ?? 40,
+  };
+});
+
+// ---------------------------------------------------------------------------
+// Scene Editor Context & Unified Undo/Redo
+// ---------------------------------------------------------------------------
+function syncSceneMetaFromEngine(): void {
+  const engine = engineRef.value;
+  if (!engine) return;
+  const exported = engine.exportSceneDocument();
+  if (!exported) return;
+  currentSceneRef.value = exported;
+  scenesById.set(exported.id, exported);
+  sceneNavCtrl.registerScene(exported);
+  allScenesList.value = Array.from(scenesById.values());
+  levels.value = engine.levels.getLevels();
+  activeLevelId.value = engine.levels.getActiveLevel()?.id ?? null;
+  globalDarkness.value = exported.darkness;
+  globalLightEnabled.value = exported.globalLight.enabled;
+  fogEnabled.value = exported.fogExploration;
+  syncSelectedTokenHud();
+  editorRevision.value += 1;
+}
+
+function commitSceneMutation(label: string, coalesceKey?: string): void {
+  const engine = engineRef.value;
+  if (!engine) return;
+  const exported = engine.exportSceneDocument();
+  if (!exported) return;
+  sceneHistory.commit(exported, label, { coalesceKey });
+  syncSceneMetaFromEngine();
+  if (hostSessionRef.value && exported.id === activeSceneId.value) {
+    hostSessionRef.value.state.upsertDocument('Scene', { ...exported, active: true });
+    canvasBridge?.resync();
+  }
+}
+
+function handleUndo(): void {
+  const engine = engineRef.value;
+  if (!engine) return;
+  const res = sceneHistory.undo();
+  if (!res) return;
+  engine.applySceneSnapshot(res.scene);
+  syncSceneMetaFromEngine();
+  notify(t('game.history.undone', { label: res.label }), 'info');
+}
+
+function handleRedo(): void {
+  const engine = engineRef.value;
+  if (!engine) return;
+  const res = sceneHistory.redo();
+  if (!res) return;
+  engine.applySceneSnapshot(res.scene);
+  syncSceneMetaFromEngine();
+  notify(t('game.history.redone', { label: res.label }), 'info');
+}
+
+function makeEditorContext(): SceneEditorContext | null {
+  const engine = engineRef.value;
+  if (!engine) return null;
+  return {
+    engine,
+    revision: editorRevision,
+    getActors: () => actorsList.value,
+    getJournals: () => journalsList.value,
+    getPlaylists: () => playlistsList.value,
+    commitSceneChange: (label, coalesceKey) => commitSceneMutation(label, coalesceKey),
+    startGridCalibration: () => {
+      activeLayer.value = 'tokens';
+      activeToolMode.value = 'calibrate';
+      engine.setActiveLayer('tokens');
+      engine.setToolMode('calibrate');
+    },
+    deleteAndClose: (kind, id, windowId) => {
+      engine.selectObject({ kind, id });
+      engine.deleteSelectedObject();
+      void floatingWindows.close(windowId, { force: true });
+    },
+    getCurrentScene: () => engine.exportSceneDocument(),
+  };
+}
+
+function openSceneConfig(sceneId?: string): void {
+  if (sceneId && sceneId !== currentSceneRef.value?.id) {
+    handleViewScene(sceneId);
+  }
+  const ctx = makeEditorContext();
+  if (!ctx) return;
+  openSceneConfigWindow(floatingWindows, ctx, { t });
+}
+
+function openObjectConfig(ref: SceneObjectRef): void {
+  const ctx = makeEditorContext();
+  if (!ctx) return;
+  openObjectConfigWindow(floatingWindows, ctx, ref, { t });
+}
+
+function duplicateObject(ref: SceneObjectRef): void {
+  const engine = engineRef.value;
+  if (!engine) return;
+  const offset = 36;
+  switch (ref.kind) {
+    case 'token': {
+      const src = engine.tokens.getToken(ref.id);
+      if (!src) return;
+      const copy = engine.addToken({ ...src, id: undefined, x: src.x + offset, y: src.y + offset });
+      engine.selectObject({ kind: 'token', id: copy.id });
+      break;
+    }
+    case 'light': {
+      const src = engine.getLights().find((l) => l.id === ref.id);
+      if (!src) return;
+      const copy = engine.addLight({ ...src, id: undefined, x: src.x + offset, y: src.y + offset });
+      engine.selectObject({ kind: 'light', id: copy.id });
+      break;
+    }
+    case 'sound': {
+      const src = engine.getSounds().find((s) => s.id === ref.id);
+      if (!src) return;
+      const copy = engine.addSound({ ...src, id: undefined, x: src.x + offset, y: src.y + offset });
+      engine.selectObject({ kind: 'sound', id: copy.id });
+      break;
+    }
+    case 'tile': {
+      const src = engine.getTiles().find((item) => item.id === ref.id);
+      if (!src) return;
+      const copy = engine.addTile({ ...src, id: undefined, x: src.x + offset, y: src.y + offset });
+      engine.selectObject({ kind: 'tile', id: copy.id });
+      break;
+    }
+    case 'note': {
+      const src = engine.getNotes().find((item) => item.id === ref.id);
+      if (!src) return;
+      const copy = engine.addNote({ ...src, id: undefined, x: src.x + offset, y: src.y + offset });
+      engine.selectObject({ kind: 'note', id: copy.id });
+      break;
+    }
+    case 'drawing': {
+      const src = engine.getDrawings().find((item) => item.id === ref.id);
+      if (!src) return;
+      const copy = engine.addDrawing({
+        ...src,
+        id: undefined,
+        x: src.x + offset,
+        y: src.y + offset,
+      });
+      engine.selectObject({ kind: 'drawing', id: copy.id });
+      break;
+    }
+    case 'region': {
+      const src = engine.getRegions().find((item) => item.id === ref.id);
+      if (!src) return;
+      const copy = engine.addRegion({ ...src, id: undefined, name: `${src.name} (2)` });
+      engine.selectObject({ kind: 'region', id: copy.id });
+      break;
+    }
+    case 'wall': {
+      const src = engine.getWalls().find((item) => item.id === ref.id);
+      if (!src) return;
+      const dup = createDocument('Wall', {
+        ...src,
+        id: undefined,
+        c: [src.c[0] + offset, src.c[1] + offset, src.c[2] + offset, src.c[3] + offset],
+      });
+      void engine.addWalls([dup]).then(() => {
+        engine.selectObject({ kind: 'wall', id: dup.id });
+        commitSceneMutation(t('game.history.objectEdit'));
+      });
+      return;
+    }
+  }
+  commitSceneMutation(t('game.history.objectEdit'));
+}
+
+function handleCanvasContextMenu(ev: CanvasContextMenuEvent): void {
+  const engine = engineRef.value;
+  if (!engine) return;
+  const entries = buildCanvasContextMenu(ev, {
+    engine,
+    isGm: isGm.value,
+    canUndo: sceneHistory.state.value.canUndo,
+    canRedo: sceneHistory.state.value.canRedo,
+    i18n: { t },
+    onConfigureScene: () => openSceneConfig(),
+    onConfigureObject: (ref) => openObjectConfig(ref),
+    onDuplicateObject: (ref) => duplicateObject(ref),
+    onDeleteObject: (ref) => {
+      engine.selectObject(ref);
+      engine.deleteSelectedObject();
+    },
+    onPreviewSound: (soundId) => {
+      const snd = engine.getSounds().find((s) => s.id === soundId);
+      if (snd) soundPreview.play(snd.id, snd.path, snd.volume);
+    },
+    onUndo: handleUndo,
+    onRedo: handleRedo,
+    onMutated: (label) => commitSceneMutation(label),
+  });
+  openContextMenu({ clientX: ev.clientX, clientY: ev.clientY }, entries);
+}
+
+// ---------------------------------------------------------------------------
+// Layer & Tool Controls
+// ---------------------------------------------------------------------------
+function handleSelectLayer(layerId: SceneLayerId): void {
+  const engine = engineRef.value;
+  const visible = getVisibleSceneLayers(isGm.value);
+  const spec = visible.find((l) => l.id === layerId);
+  if (!spec) return;
+  activeLayer.value = layerId;
+  engine?.setActiveLayer(layerId);
+  const defaultTool = spec.tools.find((tl) => tl.id === spec.defaultToolId) ?? spec.tools[0];
+  if (defaultTool?.mode) {
+    activeToolMode.value = defaultTool.mode;
+    engine?.setToolMode(defaultTool.mode);
+  }
+}
+
+function handleSelectTool(mode: CanvasToolMode): void {
+  activeToolMode.value = mode;
+  engineRef.value?.setToolMode(mode);
+}
+
+function handleTriggerLayerAction(action: LayerToolAction): void {
+  const engine = engineRef.value;
+  if (!engine) return;
+  switch (action) {
+    case 'togglePathfinding':
+      pathfindingEnabled.value = !pathfindingEnabled.value;
+      engine.setUsePathfinding(pathfindingEnabled.value);
+      break;
+    case 'autoTarget': {
+      const ids = engine.autoTargetActiveTemplates();
+      notify(t('game.topBar.autoTargeted', { count: ids.length }), 'info');
+      syncSelectedTokenHud();
+      break;
+    }
+    case 'clearTemplates':
+      engine.clearTemplates();
+      commitSceneMutation(t('game.tools.clearTemplates'));
+      break;
+    case 'clearTiles':
+      engine.clearTiles();
+      commitSceneMutation(t('game.tools.clearTiles'));
+      break;
+    case 'clearDrawings':
+      engine.clearDrawings();
+      commitSceneMutation(t('game.tools.clearDrawings'));
+      break;
+    case 'weldWalls': {
+      const count = engine.weldAllWalls(8);
+      commitSceneMutation(t('game.tools.wallWeld'));
+      notify(t('game.topBar.wallsWelded', { count }), 'success');
+      break;
+    }
+    case 'clearWalls':
+      engine.clearWalls();
+      commitSceneMutation(t('game.tools.clearWalls'));
+      break;
+    case 'resetFog':
+      engine.resetFog();
+      commitSceneMutation(t('game.tools.fogReset'));
+      break;
+    case 'clearLights':
+      engine.clearLights();
+      commitSceneMutation(t('game.tools.clearLights'));
+      break;
+    case 'clearSounds':
+      engine.clearSounds();
+      commitSceneMutation(t('game.tools.clearSounds'));
+      break;
+    case 'clearRegions':
+      engine.clearRegions();
+      commitSceneMutation(t('game.tools.clearRegions'));
+      break;
+    case 'clearNotes':
+      engine.clearNotes();
+      commitSceneMutation(t('game.tools.clearNotes'));
+      break;
+  }
+}
+
+function handlePatchToolParams(patch: Partial<CanvasToolParams>): void {
+  const next = engineRef.value?.setToolParams(patch) ?? { ...toolParams.value, ...patch };
+  toolParams.value = next;
+}
+
+function handleSetDarkness(val: number): void {
+  globalDarkness.value = val;
+  engineRef.value?.setGlobalDarkness(val);
+  commitSceneMutation(t('game.params.globalDarkness'), 'bar:darkness');
+}
+
+function handleSetGlobalLight(enabled: boolean): void {
+  globalLightEnabled.value = enabled;
+  engineRef.value?.setGlobalLightEnabled(enabled);
+  commitSceneMutation(t('game.params.globalLight'));
+}
+
+function handleSetFogEnabled(enabled: boolean): void {
+  fogEnabled.value = enabled;
+  engineRef.value?.setFogEnabled(enabled);
+  commitSceneMutation(t('game.params.fogEnabled'));
+}
+
+function handleSetDayHour(hour: number): void {
+  dayHour.value = hour;
+  const seconds = Math.round(hour * 3600);
+  worldTimeSec.value = seconds;
+  const st = engineRef.value?.setWorldTime(seconds);
+  if (st) globalDarkness.value = st.darknessLevel;
+  commitSceneMutation(t('game.windows.scene.dayTime'), 'bar:daytime');
+}
+
+function handleSetTokenSpeed(speed: number): void {
+  tokenSpeed.value = speed;
+  engineRef.value?.setTokenSpeed(speed);
+}
+
+function handleSelectLevel(levelId: string | null): void {
+  activeLevelId.value = levelId;
+  engineRef.value?.setActiveLevel(levelId);
+}
+
+// ---------------------------------------------------------------------------
+// Scene Management
+// ---------------------------------------------------------------------------
+function loadSceneIntoCanvas(
+  scene: SceneDocument,
+  options: Parameters<VttCanvasEngine['loadScene']>[1] = {},
+): void {
+  const engine = engineRef.value;
+  if (!engine) return;
+  const copy = structuredClone(scene);
+  scenesById.set(copy.id, copy);
+  currentSceneRef.value = copy;
+  engine.loadScene(copy, {
+    ...options,
+    journalsById: new Map(journalsList.value.map((j) => [j.id, j])),
+  });
+  sceneNavCtrl.registerScene(copy);
+  if (copy.active || !activeSceneId.value) {
+    activeSceneId.value = copy.id;
+    sceneNavCtrl.activateScene(copy.id);
+  }
+  const initialExport = engine.exportSceneDocument() ?? copy;
+  sceneHistory.reset(initialExport);
+  syncSceneMetaFromEngine();
+  rebuildSearchIndex();
+  refreshWorkspaceState();
+}
+
+function handleCreateScene(): void {
+  const count = scenesById.size + 1;
+  const created = createDocument('Scene', {
+    name: t('game.topBar.newSceneDefaultName', { n: count }),
+    navigation: true,
+    active: false,
+    width: 2400,
+    height: 1600,
+    background: { src: '', color: '#1c1c1e', offsetX: 0, offsetY: 0, scaleX: 1, scaleY: 1 },
+  });
+  loadSceneIntoCanvas(created);
+  notify(t('game.topBar.sceneCreated'), 'success');
+  openSceneConfig(created.id);
+}
+
+function handleViewScene(sceneId: string): void {
+  if (sceneId === currentSceneRef.value?.id) return;
+  const target = scenesById.get(sceneId);
+  if (!target) return;
+  loadSceneIntoCanvas(target);
+}
+
+function handleActivateScene(sceneId: string): void {
+  const target = scenesById.get(sceneId);
+  if (!target) return;
+  activeSceneId.value = sceneId;
+  for (const [id, sc] of scenesById.entries()) {
+    scenesById.set(id, { ...sc, active: id === sceneId });
+  }
+  sceneNavCtrl.activateScene(sceneId);
+  if (currentSceneRef.value?.id !== sceneId) {
+    loadSceneIntoCanvas(scenesById.get(sceneId)!);
+  } else {
+    syncSceneMetaFromEngine();
+  }
+  shareSceneWithPlayers(scenesById.get(sceneId)!);
+  notify(t('game.topBar.sceneActivated'), 'success');
+}
+
+function shareSceneWithPlayers(scene: SceneDocument): void {
+  const host = hostSessionRef.value;
+  if (!host) return;
+  for (const other of host.state.listDocuments('Scene')) {
+    if (other.id !== scene.id && other.active) {
+      host.state.upsertDocument('Scene', { ...other, active: false });
+    }
+  }
+  host.state.upsertDocument('Scene', { ...scene, active: true });
+  canvasBridge?.resync();
+}
+
+function showSessionScene(scene: SceneDocument): void {
+  const engine = engineRef.value;
+  if (!engine) return;
+  const copy = structuredClone(scene);
+  scenesById.set(copy.id, copy);
+  currentSceneRef.value = copy;
+  activeSceneId.value = copy.id;
+  engine.loadScene(copy);
+  sceneHistory.reset(copy);
+  syncSceneMetaFromEngine();
+}
+
+// ---------------------------------------------------------------------------
+// Token HUD & Action HUD
+// ---------------------------------------------------------------------------
+function syncSelectedTokenHud(): void {
+  const detail = engineRef.value?.getSelectedTokenDetail() ?? null;
+  if (!detail) {
+    selectedTokenHud.value = null;
+    return;
+  }
+  selectedTokenHud.value = {
+    document: detail.document,
+    hpCurrent: detail.hp?.value ?? 40,
+    hpMax: detail.hp?.max ?? 40,
+    targeted: detail.targeted,
+  };
+}
+
+function handleHudAdjustHp(delta: number): void {
+  const hud = selectedTokenHud.value;
+  if (!hud || !engineRef.value) return;
+  engineRef.value.adjustTokenHp(hud.document.id, delta);
+  commitSceneMutation(t('game.hud.hp'), `hud:hp:${hud.document.id}`);
+}
+
+function handleHudAdjustElevation(delta: number): void {
+  const hud = selectedTokenHud.value;
+  if (!hud || !engineRef.value) return;
+  engineRef.value.adjustTokenElevation(hud.document.id, delta);
+  commitSceneMutation(t('game.hud.elevation'), `hud:elev:${hud.document.id}`);
+}
+
+function handleHudToggleStatus(
+  id: string,
+  label: string,
+  color: string,
+  value?: number | null,
+): void {
+  const hud = selectedTokenHud.value;
+  if (!hud || !engineRef.value) return;
+  engineRef.value.toggleTokenStatus(hud.document.id, { id, label, color, value });
+  commitSceneMutation(t('game.hud.status'));
+}
+
+function handleHudApplyLight(presetId: 'none' | 'torch' | 'hoodedLantern' | 'darkness'): void {
+  const hud = selectedTokenHud.value;
+  if (!hud || !engineRef.value) return;
+  if (presetId === 'none') {
+    engineRef.value.updateToken(hud.document.id, {
+      light: { ...hud.document.light, bright: 0, dim: 0, negative: false },
+    });
+  } else {
+    engineRef.value.attachTokenLightPreset(hud.document.id, presetId);
+  }
+  commitSceneMutation(t('game.hud.light'));
+}
+
+function handleHudToggleAura(): void {
+  const hud = selectedTokenHud.value;
+  if (!hud || !engineRef.value) return;
+  engineRef.value.toggleTokenAura(hud.document.id, {
+    id: 'quick-aura',
+    name: t('game.hud.aura'),
+    radius: 15,
+    color: '#c9b07a',
+    opacity: 0.25,
+    borderStyle: 'runes',
+    visibility: 'all',
+    wallsBlock: true,
+    systemSlug: null,
+  });
+  commitSceneMutation(t('game.hud.aura'));
+}
+
+function handleActionHudTrigger(payload: QuickActionPayload): void {
+  const engine = engineRef.value;
+  const hud = selectedTokenHud.value;
+  const fromId = hud?.document.id ?? null;
+  const targets =
+    engine?.tokens.getVisibleTokensSorted().filter((tk) => tk.targets.length > 0) ?? [];
+  const targetId = targets[0]?.id ?? null;
+
+  handleSendChat(`/r ${payload.formula} # ${payload.label}`);
+  engine?.playEffectBetweenTokens({
+    fromTokenId: fromId,
+    toTokenId: targetId,
+    effect: payload.effect,
+    impactFlash: payload.deltaHp && payload.deltaHp < 0 ? 'damage' : 'heal',
+    onImpact: () => {
+      if (payload.deltaHp && targetId && engine) {
+        engine.adjustTokenHp(targetId, payload.deltaHp);
+        syncSelectedTokenHud();
+      }
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Sidebar Resize Handle
+// ---------------------------------------------------------------------------
+function startSidebarResize(ev: PointerEvent): void {
+  if (ev.button !== 0) return;
+  ev.preventDefault();
+  const startX = ev.clientX;
+  const startWidth = sidebarWidth.value;
+
+  const onMove = (e: PointerEvent) => {
+    const next = Math.max(260, Math.min(560, Math.round(startWidth + (startX - e.clientX))));
+    sidebarWidth.value = next;
+  };
+  const onUp = () => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    try {
+      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth.value));
+    } catch {
+      // ignore
+    }
+  };
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+}
+
+// ---------------------------------------------------------------------------
+// Chat, Rolls, Dice 3D, Macros, Search, Audio, Combat, Journals
+// ---------------------------------------------------------------------------
+function extractDiceSpecs(formula: string): DiceRollSpec[] {
+  const specs: DiceRollSpec[] = [];
+  const regex = /(\d*)d(4|6|8|10|12|20|100)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(formula)) !== null) {
+    const count = Math.min(12, Math.max(1, Number(m[1] || '1')));
+    const die = `d${m[2]}` as Dice3dType;
+    const sides = Number(m[2]);
+    for (let i = 0; i < count && specs.length < 12; i++) {
+      specs.push({
+        type: die,
+        targetValue: Math.max(1, Math.min(sides, Math.ceil(Math.random() * sides))),
+        theme: diceTheme.value,
+      });
+    }
+  }
+  return specs;
+}
+
+function markUserSpeaking(userId: string): void {
+  const next = new Set(speakingUserIds.value);
+  next.add(userId);
+  speakingUserIds.value = next;
+  window.setTimeout(() => {
+    const after = new Set(speakingUserIds.value);
+    after.delete(userId);
+    speakingUserIds.value = after;
+  }, 3000);
+}
+
+async function executeMacroById(macroId: string): Promise<void> {
+  await macroCtrl.execute(macroId, {
+    userId: viewerUserId.value,
+    sceneId: currentSceneRef.value?.id ?? null,
+    chat: (txt) => handleSendChat(txt),
+    roll: (formula, flavor) => {
+      const posted = chatCtrl.postInput(`/r ${formula}${flavor ? ` # ${flavor}` : ''}`, {
+        author: {
+          id: viewerUserId.value,
+          name: isGm.value ? t('game.topBar.roleGm') : t('game.topBar.rolePlayer'),
+          role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
+        },
+        defaultRollMode: chatRollMode.value,
+      });
+      refreshWorkspaceState();
+      return Number(posted.message?.rolls[0]?.['total'] ?? 0);
+    },
+    notify: (msg) => notify(msg, 'info'),
+    drawTable: (tableId) => handleRollTable(tableId),
+  });
+  refreshWorkspaceState();
+}
+
+function handleSendChat(rawInput: string): void {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return;
+  const senderName = isGm.value ? t('game.topBar.roleGm') : t('game.topBar.rolePlayer');
+  markUserSpeaking(viewerUserId.value);
+  const res = chatCtrl.postInput(trimmed, {
+    author: {
+      id: viewerUserId.value,
+      name: senderName,
+      role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
+    },
+    defaultRollMode: chatRollMode.value,
+    speaker: {
+      scene: currentSceneRef.value?.id ?? null,
+      token: selectedTokenHud.value?.document.id ?? null,
+      alias: selectedTokenHud.value?.document.name ?? senderName,
+    },
+  });
+
+  if (res.command.kind === 'macro' && res.command.macroName) {
+    const found = macroCtrl.findByName(res.command.macroName);
+    if (found) void executeMacroById(found.id);
+  }
+
+  if (/^\/(?:r|roll|gmroll|blindroll|selfroll)\s+/i.test(trimmed)) {
+    const specs = extractDiceSpecs(trimmed);
+    if (specs.length > 0) {
+      dice3dRef.value?.rollDice(specs);
+    }
+  }
+  refreshWorkspaceState();
+}
+
+function handleExportChat(): void {
+  const text = chatCtrl.exportLog('markdown');
+  const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `delve-chat-${Date.now()}.md`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function handleRollTable(tableId: string): void {
+  const outcome = tableCtrl.draw(tableId);
+  if (outcome.exhausted) return;
+  const summary = outcome.items.map((item) => item.result.text).join('; ');
+  handleSendChat(`${outcome.tableName} (${outcome.roll.total}): ${summary}`);
+  refreshWorkspaceState();
+}
+
+function handlePopoutJournal(entryId: string): void {
+  const viewer = { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER };
+  const entry = journalCtrl.getEntry(entryId, viewer);
+  if (!entry) return;
+  windowMgr.open({
+    id: `journal:${entry.id}`,
+    title: entry.name,
+    kind: 'journal',
+    payloadId: entry.id,
+  });
+  refreshWorkspaceState();
+}
+
+function getWindowJournalHtml(entryId?: string): string {
+  if (!entryId) return '';
+  const viewer = { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER };
+  const entry = journalCtrl.getEntry(entryId, viewer);
+  if (!entry) return '';
+  return entry.pages
+    .map((p) => {
+      if (p.type !== 'text') return `<h4>${p.name}</h4>`;
+      return `<h4>${p.name}</h4>${enrichJournalHtml(p.content, { viewer }).html}`;
+    })
+    .join('<hr/>');
+}
+
+function handleActivateHotbarSlot(slot: number): void {
+  const binding = hotbarMgr.getSlot(slot);
+  if (!binding) return;
+  if (binding.kind === 'macro') {
+    void executeMacroById(binding.targetId);
+  } else if (binding.kind === 'rollTable') {
+    handleRollTable(binding.targetId);
+  } else if (binding.kind === 'journal') {
+    handlePopoutJournal(binding.targetId);
+  }
+}
+
+function createAndBindNewMacro(): void {
+  const macro = macroCtrl.createMacro({
+    name: newMacroName.value.trim() || 'Macro',
+    type: newMacroType.value,
+    command: newMacroCommand.value,
+  });
+  const empty = hotbarMgr.getCurrentPageSlots().find((s) => !s.binding);
+  if (empty) {
+    hotbarMgr.bindSlot(empty.slot, { kind: 'macro', targetId: macro.id, label: macro.name });
+  }
+  windowMgr.close('macro-editor');
+  rebuildSearchIndex();
+  refreshWorkspaceState();
+  notify(t('game.topBar.macroSaved'), 'success');
+}
+
+function handleQuickInsertQuery(payload: { text: string; documentType: string | null }): void {
+  const t0 = performance.now();
+  quickInsertResults.value = searchIdx.search(payload.text, {
+    documentTypes: payload.documentType ? [payload.documentType] : undefined,
+    limit: 24,
+  });
+  quickInsertMs.value = Math.round((performance.now() - t0) * 100) / 100;
+}
+
+function handleQuickInsertSelect(hit: SearchHit): void {
+  quickInsertOpen.value = false;
+  const e = hit.entry;
+  if (e.documentType === 'Scene') {
+    handleViewScene(e.id);
+  } else if (e.documentType === 'JournalEntry') {
+    handlePopoutJournal(e.id);
+  } else if (e.documentType === 'RollTable') {
+    handleRollTable(e.id);
+  } else if (e.documentType === 'Macro') {
+    void executeMacroById(e.id);
+  } else {
+    handleSendChat(e.name);
+  }
+}
+
+function handleTogglePause(): void {
+  if (!isGm.value) return;
+  pauseCtrl.toggle(viewerUserId.value, isGm.value);
+  gamePaused.value = pauseCtrl.isPaused();
+}
+
+// ---------------------------------------------------------------------------
+// Networking: Host & Client Session Controllers
+// ---------------------------------------------------------------------------
+function onProfileChange(next: PerformanceProfile): void {
+  profile.value = next;
+  engineRef.value?.setProfile(next);
+}
+
+async function openHostSession(payload: {
+  worldTitle?: string;
+  roomCode?: string;
+  password?: string;
+  signalingUrl?: string;
+  lanUrl?: string;
+}): Promise<void> {
+  lobbyError.value = '';
+  lobbyBusy.value = true;
+  try {
+    closeActiveSessions();
+    const desktop = desktopRuntime();
+    const lan = desktop
+      ? await desktop.lan
+          .start({
+            port: props.lanPort,
+            bindIp: props.lanAdapter || null,
+            onPeer: (link) => hostSessionRef.value?.attachDirectPeer(link),
+          })
+          .catch(() => null)
+      : null;
+
+    const scene =
+      engineRef.value?.exportSceneDocument() ??
+      currentSceneRef.value ??
+      createMultiStoryTavernScene().scene;
+    const storedWorld = await localWorldStorage.getDocument(
+      LOCAL_WORLD_ID,
+      'World',
+      LOCAL_WORLD_ID,
+    );
+    const world = createDocument('World', {
+      ...(storedWorld ?? props.world),
+      id: LOCAL_WORLD_ID,
+      title: payload.worldTitle?.trim() || storedWorld?.title || props.world.title,
+      activeSceneId: scene.id,
+    });
+    const storedUsers = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'User');
+    const gmUser =
+      storedUsers.find((u) => u.role === USER_ROLES.GM) ??
+      createDocument('User', {
+        id: `gm_${LOCAL_WORLD_ID}`,
+        name: t('game.topBar.roleGm'),
+        role: USER_ROLES.GM,
+        color: '#c9b07a',
+      });
+
+    const controller = markRaw(
+      new HostSessionController({
+        world,
+        gmUser,
+        storage: localWorldStorage,
+        roomCode: payload.roomCode || undefined,
+        password: payload.password || null,
+        signalingUrl: payload.signalingUrl || null,
+        lanUrl:
+          payload.lanUrl || (lan?.addresses[0] ? `ws://${lan.addresses[0]}:${lan.port}/ws` : null),
+        publicBaseUrl: desktop
+          ? PUBLIC_WEB_CLIENT_URL
+          : window.location.origin + window.location.pathname,
+        delveIdentity: delveClient.identityVerifier() ?? undefined,
+      }),
+    );
+
+    for (const u of storedUsers) {
+      if (u.id === gmUser.id) continue;
+      controller.state.upsertDocument('User', u, { broadcast: false });
+    }
+    controller.state.upsertDocument('Scene', { ...scene, active: true }, { broadcast: false });
+
+    const storedActors = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Actor');
+    for (const actor of storedActors) {
+      controller.state.upsertDocument('Actor', actor, { broadcast: false });
+    }
+    for (const j of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'JournalEntry')) {
+      controller.state.upsertDocument('JournalEntry', j, { broadcast: false });
+    }
+    await seedDelveIntoHost(controller);
+
+    controller.state.onRosterChange((list) => {
+      lobbyPlayers.value = list;
+    });
+
+    hostSessionRef.value = controller;
+    if (engineRef.value) {
+      canvasBridge = bindHostToCanvas({
+        host: controller.state,
+        canvas: engineRef.value,
+        getSceneId: () => currentSceneRef.value?.id ?? null,
+      });
+    }
+    const info = await controller.open();
+    hostInfo.value = info;
+    if (desktop && lan) {
+      lanUrls.value = lan.urls;
+      await desktop.lan.setPublicInfo({
+        roomCode: info.roomCode,
+        worldTitle: world.title,
+        worldDescription: world.description,
+        worldCover: world.cover,
+        systemId: world.system,
+        allowGuests: world.allowGuests ?? true,
+        hasRoomPassword: info.hasPassword,
+        delveWorldId: world.delveWorldId,
+      });
+    }
+    lobbyPlayers.value = controller.getPlayers();
+    notify(t('game.topBar.sessionOpened', { code: info.roomCode }), 'success');
+  } catch (err) {
+    if (hostSessionRef.value && !hostInfo.value) {
+      hostSessionRef.value.close();
+      hostSessionRef.value = null;
+    }
+    if (!hostSessionRef.value && desktopRuntime()?.lan.running) void desktopRuntime()?.lan.stop();
+    lobbyError.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    lobbyBusy.value = false;
+  }
+}
+
+async function seedDelveIntoHost(controller: HostSessionController): Promise<void> {
+  for (const u of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'User')) {
+    if (u.delveUid) seatDelveUser(controller, u, false);
+  }
+  for (const j of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'JournalEntry')) {
+    if (j.delveSync) controller.state.upsertDocument('JournalEntry', j, { broadcast: false });
+  }
+  for (const a of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Actor')) {
+    if (a.delveSync) controller.state.upsertDocument('Actor', a, { broadcast: false });
+  }
+}
+
+function seatDelveUser(controller: HostSessionController, u: UserDocument, broadcast = true): void {
+  const live = controller.state.getDocument('User', u.id);
+  if (u.id === controller.state.gmUserId) return;
+  controller.state.upsertDocument(
+    'User',
+    live
+      ? { ...live, name: u.name, delveUid: u.delveUid, characterId: u.characterId, flags: u.flags }
+      : u,
+    { broadcast },
+  );
+}
+
+async function addSimulatedPeer(): Promise<void> {
+  const host = hostSessionRef.value;
+  if (!host || !hostInfo.value) return;
+  simPeerCounter += 1;
+  const peerStorage = new MemoryStorageAdapter();
+  await peerStorage.open();
+  const pair = createMemoryTransportPair(`sim_peer_${simPeerCounter}`, {
+    oneWayLatencyMs: 8 + (simPeerCounter % 3) * 4,
+    transportKind: simPeerCounter % 2 === 0 ? 'webrtc-turn' : 'webrtc-p2p',
+  });
+  host.attachDirectPeer(pair.hostLink);
+  const guest = markRaw(
+    new ClientSessionController({
+      roomCodeOrUrl: hostInfo.value.roomCode,
+      storage: peerStorage,
+      directLink: pair.clientLink,
+      pingIntervalMs: 0,
+      auth: {
+        displayName: `Player ${simPeerCounter}`,
+        authMethod: 'guest',
+      },
+    }),
+  );
+  await guest.connect();
+  simulatedPeers.push(guest);
+  lobbyPlayers.value = host.getPlayers();
+}
+
+async function joinMultiplayerSession(payload: {
+  roomCodeOrUrl: string;
+  signalingUrl: string;
+  authMethod: AuthMethod;
+  displayName: string;
+  email: string;
+  password: string;
+}): Promise<void> {
+  lobbyError.value = '';
+  lobbyBusy.value = true;
+  try {
+    const parsedCode = parseJoinCode(payload.roomCodeOrUrl);
+    if (!parsedCode) throw new Error('Invalid room code');
+    const storage = new MemoryStorageAdapter();
+    await storage.open();
+    let directLink = undefined;
+    if (hostSessionRef.value && hostInfo.value?.roomCode === parsedCode && !payload.signalingUrl) {
+      const pair = createMemoryTransportPair(`local_join_${Date.now()}`, {
+        oneWayLatencyMs: 6,
+        transportKind: 'webrtc-p2p',
+      });
+      hostSessionRef.value.attachDirectPeer(pair.hostLink);
+      directLink = pair.clientLink;
+    }
+    const client = markRaw(
+      new ClientSessionController({
+        roomCodeOrUrl: parsedCode,
+        signalingUrl: payload.signalingUrl || null,
+        directLink,
+        storage,
+        auth: {
+          displayName: payload.displayName,
+          authMethod: payload.authMethod,
+          email: payload.email || undefined,
+          password: payload.password || undefined,
+        },
+      }),
+    );
+    client.state.onRosterChange((players) => {
+      lobbyPlayers.value = players;
+      availableCharacters.value = client.state.getAvailableCharacters();
+    });
+    client.assets.onProgress((p) => {
+      assetProgress.value = p;
+    });
+    const status = await client.connect();
+    clientSessionRef.value = client;
+    clientConnected.value = true;
+    clientRoomCode.value = status.roomCode;
+    clientTransport.value = status.transportKind;
+    clientRttMs.value = status.rttMs;
+    lobbyPlayers.value = status.players;
+    availableCharacters.value = status.availableCharacters;
+    assetProgress.value = status.assetProgress;
+    isGm.value = false;
+    engineRef.value?.setViewerIsGm(false);
+    if (engineRef.value && !hostSessionRef.value) {
+      canvasBridge = bindClientToCanvas({
+        client: client.state,
+        canvas: engineRef.value,
+        showScene: showSessionScene,
+      });
+    }
+    notify(t('game.topBar.sessionConnected', { code: status.roomCode }), 'success');
+  } catch (err) {
+    lobbyError.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    lobbyBusy.value = false;
+  }
+}
+
+async function onSelectCharacter(actorId: string | null): Promise<void> {
+  if (!clientSessionRef.value) return;
+  try {
+    await clientSessionRef.value.state.selectCharacter(actorId);
+    selectedCharacterId.value = actorId;
+    notify(t('game.topBar.characterSelected'), 'success');
+  } catch (err) {
+    lobbyError.value = err instanceof Error ? err.message : String(err);
+  }
+}
+
+function copyJoinLink(url: string): void {
+  void navigator.clipboard?.writeText(url).catch(() => {});
+  notify(t('game.topBar.linkCopied'), 'info');
+}
+
+function closeActiveSessions(): void {
+  for (const sim of simulatedPeers) sim.disconnect();
+  simulatedPeers.length = 0;
+
+  canvasBridge?.dispose();
+  canvasBridge = null;
+
+  clientSessionRef.value?.disconnect();
+  clientSessionRef.value = null;
+  clientConnected.value = false;
+  clientRoomCode.value = '';
+  availableCharacters.value = [];
+  selectedCharacterId.value = null;
+  assetProgress.value = null;
+
+  hostSessionRef.value?.close();
+  hostSessionRef.value = null;
+  hostInfo.value = null;
+  if (desktopRuntime()?.lan.running) void desktopRuntime()?.lan.stop();
+  lanUrls.value = [];
+  lobbyPlayers.value = [];
+}
+
+function attachJoinedPlayerSession(joined: ActivePlayerSession): void {
+  const client = joined.controller;
+  clientSessionRef.value = client;
+  const status = client.getStatus();
+  clientConnected.value = true;
+  clientRoomCode.value = status.roomCode;
+  clientTransport.value = status.transportKind;
+  clientRttMs.value = status.rttMs;
+  lobbyPlayers.value = status.players;
+  availableCharacters.value = status.availableCharacters;
+  selectedCharacterId.value = joined.selectedCharacterId;
+  assetProgress.value = status.assetProgress;
+  isGm.value = false;
+  engineRef.value?.setViewerIsGm(false);
+
+  client.state.onRosterChange((players) => {
+    lobbyPlayers.value = players;
+    availableCharacters.value = client.state.getAvailableCharacters();
+  });
+  client.assets.onProgress((p) => {
+    assetProgress.value = p;
+  });
+
+  if (engineRef.value) {
+    canvasBridge = bindClientToCanvas({
+      client: client.state,
+      canvas: engineRef.value,
+      showScene: showSessionScene,
+    });
+  }
+  refreshWorkspaceState();
+}
+
+// ---------------------------------------------------------------------------
+// Plugins, Delve Sync, Importers & Persistence
+// ---------------------------------------------------------------------------
+function syncPluginState(): void {
+  installedPlugins.value = pluginManager.listPlugins();
+  pluginErrors.value = [...pluginManager.registry.getErrors()];
+  pluginToolbarTools.value = pluginManager.registry
+    .getToolbarTools()
+    .filter((tool) => isGm.value || !tool.gmOnly);
+  activeSystemSummary.value = {
+    actorTypeCount: pluginManager.registry.getActorTypes().length,
+    itemTypeCount: pluginManager.registry.getItemTypes().length,
+    gridDistanceRule: pluginManager.registry.getGridRules()?.gridDistanceRule ?? null,
+    settingsCount: pluginManager.registry.listSettings().length,
+  };
+  ruleBuilderConfig.value = pluginManager.registry.getRuleBuilderConfig();
+}
+
+const unsubPluginChange = pluginManager.onChange(syncPluginState);
+
+const delveClient = markRaw(
+  new DelveClient(
+    {
+      storage: localWorldStorage,
+      worldId: LOCAL_WORLD_ID,
+      flushWorkspace: () => syncCurrentWorkspaceToStorage(),
+      onDocumentsChanged: (collections) => {
+        void reloadDelveDocuments(collections);
+      },
+      actorMapper: () => pluginManager.registry.getDelveActorMapper(),
+      profile: () => profile.value,
+      musicTarget: delveRoomCtrl,
+    },
+    import.meta.env.VITE_DELVE_FIREBASE_API_KEY,
+  ),
+);
+const delveState = shallowRef(delveClient.snapshot());
+watch(delveSyncOpen, (open) => {
+  if (open) delveClient.preloadGoogle();
+});
+delveClient.onChange((s) => {
+  delveState.value = s;
+});
+delveRoomCtrl.onChange((s) => {
+  delveRoomState.value = s;
+});
+
+const delveConnected = computed(() =>
+  Boolean(delveState.value.user && delveState.value.boundWorldId),
+);
+
+const delveJournalChoices = computed(() =>
+  journalsList.value.map((j) => ({
+    id: j.id,
+    name: j.name,
+    linked: Boolean(j.delveSync && j.delveSync.syncDirection !== 'none'),
+  })),
+);
+
+async function reloadDelveDocuments(collections: string[]): Promise<void> {
+  const host = hostSessionRef.value;
+  if (collections.includes('JournalEntry')) {
+    const journals = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'JournalEntry');
+    for (const j of journals) {
+      journalCtrl.loadEntry(j);
+      host?.state.upsertDocument('JournalEntry', j);
+    }
+    await delveClient.warmImages(
+      journals.flatMap((j) => [j.img, ...j.pages.map((p) => (p.type === 'text' ? p.content : ''))]),
+    );
+  }
+  if (collections.includes('Actor')) {
+    const actors = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Actor');
+    actorsList.value = actors;
+    for (const a of actors) if (a.delveSync) host?.state.upsertDocument('Actor', a);
+    await delveClient.warmImages(actors.map((a) => a.img));
+  }
+  if (collections.includes('Scene')) {
+    const scenes = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Scene');
+    for (const sc of scenes) {
+      if (!sc.delveSync) continue;
+      scenesById.set(sc.id, sc);
+      sceneNavCtrl.registerScene(sc);
+      if (currentSceneRef.value?.id === sc.id && currentSceneRef.value.updatedAt < sc.updatedAt) {
+        void openDelveScene(sc.id);
+      }
+    }
+    allScenesList.value = Array.from(scenesById.values());
+  }
+  if (collections.includes('User')) {
+    for (const u of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'User')) {
+      if (u.delveUid && host) seatDelveUser(host, u);
+    }
+  }
+  if (collections.includes('World')) {
+    const world = await localWorldStorage.getDocument(LOCAL_WORLD_ID, 'World', LOCAL_WORLD_ID);
+    if (world) applyWorldTime(world.worldTime);
+  }
+  delveImageUrls.value = delveClient.imageUrlMap();
+  rebuildSearchIndex();
+  refreshWorkspaceState();
+}
+
+async function openDelveScene(sceneId: string): Promise<void> {
+  const scene = await localWorldStorage.getDocument(LOCAL_WORLD_ID, 'Scene', sceneId);
+  if (!scene) return;
+  const imageId = parseDelveImageRef(scene.background.src);
+  const hash = scene.background.assetHash ?? (imageId ? delveClient.imageAssetHash(imageId) : null);
+  let manifest = hash ? (delvePyramids.get(hash) ?? null) : null;
+  if (hash && !manifest) {
+    const asset = await localWorldStorage.getAsset(hash);
+    if (asset) {
+      manifest = await sliceImageAssetToPyramid(
+        asset.data,
+        asset.meta.mimeType,
+        localWorldStorage,
+        { baseHash: hash, profile: profile.value },
+      );
+      delvePyramids.set(hash, manifest);
+    }
+  }
+  loadSceneIntoCanvas(
+    scene,
+    manifest
+      ? { tileManifest: manifest, tileLoader: createStorageTileLoader(localWorldStorage, manifest) }
+      : {},
+  );
+}
+
+function applyWorldTime(seconds: number): void {
+  worldTimeSec.value = seconds;
+  engineRef.value?.setWorldTime(seconds);
+}
+
+async function handleAdvanceWorldTime(deltaSec: number): Promise<void> {
+  await syncCurrentWorkspaceToStorage();
+  const world = await localWorldStorage.getDocument(LOCAL_WORLD_ID, 'World', LOCAL_WORLD_ID);
+  if (!world) return;
+  const next = {
+    ...world,
+    worldTime: Math.max(0, world.worldTime + deltaSec),
+    updatedAt: Date.now(),
+  };
+  await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'World', next);
+  applyWorldTime(next.worldTime);
+  await delveClient.notifyLocalChange('World', LOCAL_WORLD_ID);
+}
+
+async function handleDelveImportMap(mapId: string): Promise<void> {
+  const sceneId = await delveClient.importMap(mapId);
+  if (sceneId) {
+    await openDelveScene(sceneId);
+    delveSyncOpen.value = false;
+  }
+}
+
+async function handleDelveExportSession(payload: {
+  campaignId: string;
+  title: string;
+}): Promise<void> {
+  const gmViewer = { id: viewerUserId.value, role: USER_ROLES.GM };
+  const escapeHtml = (s: string) =>
+    s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+  const lines = chatCtrl
+    .getMessagesForUser(gmViewer)
+    .filter((m) => !m.blind && m.whisper.length === 0)
+    .slice(-300)
+    .map(
+      (m) =>
+        `<p><strong>${escapeHtml(m.speaker.alias ?? 'Player')}:</strong> ${sanitizeDelveHtml(m.content)}</p>`,
+    );
+  const html = `<h2>${escapeHtml(payload.title)}</h2>${lines.join('')}`;
+  await delveClient.exportSession(payload.campaignId, payload.title, html);
+}
+
+function handleDelveMusicPlayPause(): void {
+  const bridge = delveClient.musicBridge;
+  if (!bridge) {
+    delveRoomCtrl.togglePlayPause();
+    refreshWorkspaceState();
+    return;
+  }
+  void (delveRoomCtrl.getState().playing ? bridge.pause() : bridge.play());
+}
+
+function handleDelveMusicSkip(): void {
+  const bridge = delveClient.musicBridge;
+  if (!bridge) {
+    delveRoomCtrl.skipNext();
+    refreshWorkspaceState();
+    return;
+  }
+  void bridge.next();
+}
+
+function handleDelveAmbientToggle(id: string): void {
+  const bridge = delveClient.musicBridge;
+  const layer = delveRoomCtrl.getState().ambientLayers.find((l) => l.id === id);
+  if (bridge && layer) {
+    void bridge.setLayerPlaying(id, !layer.enabled);
+    return;
+  }
+  delveRoomCtrl.toggleAmbientLayer(id);
+  refreshWorkspaceState();
+}
+
+function handleDelveAmbientVolume(p: { layerId: string; volume: number }): void {
+  const bridge = delveClient.musicBridge;
+  if (bridge && delveRoomCtrl.getState().live) {
+    void bridge.setVolume(p.volume, p.layerId);
+    return;
+  }
+  delveRoomCtrl.setAmbientLayerVolume(p.layerId, p.volume);
+  refreshWorkspaceState();
+}
+
+function handleDelveResolve(p: { key: string; resolution: ConflictResolution }): void {
+  void delveClient.resolveConflict(p.key, p.resolution);
+}
+
+async function handleInstallSamplePlugin(): Promise<void> {
+  sdkErrorMsg.value = '';
+  const samplePlugin: DelvePlugin = {
+    manifest: {
+      id: 'sample-blessing-roller',
+      name: 'Blessing Roller (Sample)',
+      version: '1.0.0',
+      kind: 'module',
+      author: 'Delve Community',
+      description: 'Adds a quick +1d4 blessing roll.',
+      minCoreVersion: '0.9.0',
+      entry: 'index.js',
+      permissions: ['ui', 'chat'],
+      dependencies: {},
+      conflicts: [],
+      languages: [],
+    },
+    activate(ctx) {
+      ctx.registerToolbarTool({
+        id: 'sample-blessing-btn',
+        label: '+1d4',
+        icon: 'sparkles',
+        group: 'custom',
+        onActivate: () => handleSendChat('/r 1d4'),
+      });
+    },
+  };
+  try {
+    pluginManager.installPlugin(samplePlugin, 'catalog');
+    await pluginManager.enablePlugin(samplePlugin.manifest.id, LOCAL_WORLD_ID);
+    sdkStatusMsg.value = samplePlugin.manifest.name;
+  } catch (err) {
+    sdkErrorMsg.value = err instanceof Error ? err.message : String(err);
+  }
+}
+
+async function handleTogglePlugin(payload: { id: string; enable: boolean }): Promise<void> {
+  sdkErrorMsg.value = '';
+  try {
+    if (payload.enable) await pluginManager.enablePlugin(payload.id, LOCAL_WORLD_ID);
+    else await pluginManager.disablePlugin(payload.id, LOCAL_WORLD_ID);
+  } catch (err) {
+    sdkErrorMsg.value = err instanceof Error ? err.message : String(err);
+  }
+}
+
+async function handleUninstallPlugin(id: string): Promise<void> {
+  sdkErrorMsg.value = '';
+  await pluginManager.uninstallPlugin(id);
+}
+
+async function handleInstallZipPlugin(file: File): Promise<void> {
+  sdkErrorMsg.value = '';
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const rec = await pluginManager.installFromZip(bytes);
+    await pluginManager.enablePlugin(rec.manifest.id, LOCAL_WORLD_ID);
+    sdkStatusMsg.value = rec.manifest.name;
+  } catch (err) {
+    sdkErrorMsg.value = err instanceof Error ? err.message : String(err);
+  }
+}
+
+async function handleImportSampleUvtt(): Promise<void> {
+  sdkErrorMsg.value = '';
+  try {
+    const result = await importUvttScene(createSampleUvttPayload(), {
+      name: 'Ancient Crypt (.dd2vtt)',
+      storage: localWorldStorage,
+      animateLights: true,
+    });
+    loadSceneIntoCanvas(result.scene);
+    lastImportReport.value = {
+      title: `UVTT: ${result.scene.name}`,
+      kind: 'uvtt',
+      details: `${result.stats.wallCount} walls / ${result.stats.lightCount} lights`,
+      durationMs: result.stats.durationMs,
+      warnings: result.warnings,
+    };
+  } catch (err) {
+    sdkErrorMsg.value = err instanceof Error ? err.message : String(err);
+  }
+}
+
+async function handleImportUvttFile(file: File): Promise<void> {
+  sdkErrorMsg.value = '';
+  try {
+    const text = await file.text();
+    const baseName = file.name.replace(/\.(dd2vtt|uvtt|json)$/i, '');
+    const result = await importUvttScene(text, {
+      name: baseName,
+      storage: localWorldStorage,
+      animateLights: false,
+    });
+    loadSceneIntoCanvas(result.scene);
+    lastImportReport.value = {
+      title: `UVTT: ${result.scene.name}`,
+      kind: 'uvtt',
+      details: `${result.stats.wallCount} walls / ${result.stats.lightCount} lights`,
+      durationMs: result.stats.durationMs,
+      warnings: result.warnings,
+    };
+  } catch (err) {
+    sdkErrorMsg.value = err instanceof Error ? err.message : String(err);
+  }
+}
+
+async function handleImportFoundryFile(file: File): Promise<void> {
+  sdkErrorMsg.value = '';
+  const started = performance.now();
+  try {
+    const text = await file.text();
+    const res = autoImportFoundryJson(text);
+    const durationMs = Math.round((performance.now() - started) * 100) / 100;
+    if (res.documentType === 'Scene') {
+      loadSceneIntoCanvas(res.document);
+    } else if (res.documentType === 'JournalEntry') {
+      journalCtrl.loadEntry(res.document);
+      rebuildSearchIndex();
+      refreshWorkspaceState();
+    } else if (res.documentType === 'RollTable') {
+      tableCtrl.loadTable(res.document);
+      rebuildSearchIndex();
+      refreshWorkspaceState();
+    } else if (res.documentType === 'Playlist') {
+      audioCtrl.loadPlaylist(res.document);
+      refreshWorkspaceState();
+    }
+    lastImportReport.value = {
+      title: `Foundry ${res.documentType}: ${res.document.name}`,
+      kind: 'foundry',
+      details: res.documentType,
+      durationMs,
+      warnings: res.warnings,
+    };
+  } catch (err) {
+    sdkErrorMsg.value = err instanceof Error ? err.message : String(err);
+  }
+}
+
+async function syncCurrentWorkspaceToStorage(): Promise<void> {
+  if (props.mode === 'player' || (clientSessionRef.value && !hostSessionRef.value)) return;
+  if (props.devDemo) return;
+  const stored = await localWorldStorage.getDocument(LOCAL_WORLD_ID, 'World', LOCAL_WORLD_ID);
+  const base = stored ?? props.world;
+  const now = Date.now();
+  const worldDoc: WorldDocument = {
+    ...base,
+    id: LOCAL_WORLD_ID,
+    coreVersion: SDK_PACKAGE_VERSION,
+    activeSceneId: activeSceneId.value || currentSceneRef.value?.id || base.activeSceneId,
+    activeModules: pluginManager.getWorldEnabledPluginIds(LOCAL_WORLD_ID),
+    worldTime: worldTimeSec.value || base.worldTime,
+    delveWorldId: delveState.value.boundWorldId ?? base.delveWorldId ?? null,
+    delveRoomId: delveState.value.boundRoomId ?? base.delveRoomId ?? null,
+    lastPlayedAt: now,
+    updatedAt: now,
+  };
+  await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'World', worldDoc);
+
+  const liveScene = engineRef.value?.exportSceneDocument();
+  if (liveScene) {
+    scenesById.set(liveScene.id, { ...liveScene, updatedAt: now });
+  }
+  for (const sc of scenesById.values()) {
+    const prev = await localWorldStorage.getDocument(LOCAL_WORLD_ID, 'Scene', sc.id);
+    if (prev && prev.updatedAt > sc.updatedAt) continue;
+    await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Scene', sc);
+  }
+  for (const j of journalCtrl.listEntries()) {
+    const prev = await localWorldStorage.getDocument(LOCAL_WORLD_ID, 'JournalEntry', j.id);
+    if (prev && prev.updatedAt > j.updatedAt) {
+      journalCtrl.loadEntry(prev);
+      continue;
+    }
+    await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'JournalEntry', j);
+  }
+  for (const tDoc of tableCtrl.listTables()) {
+    await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'RollTable', tDoc);
+  }
+  for (const pl of audioCtrl.listPlaylists()) {
+    await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Playlist', pl);
+  }
+}
+
+async function handleExportWorldBackup(): Promise<void> {
+  sdkErrorMsg.value = '';
+  const started = performance.now();
+  try {
+    await syncCurrentWorkspaceToStorage();
+    const res = await exportWorldBackupZip(localWorldStorage, LOCAL_WORLD_ID, {
+      coreVersion: SDK_PACKAGE_VERSION,
+    });
+    const blobBytes = new Uint8Array(res.bytes.byteLength);
+    blobBytes.set(res.bytes);
+    const blob = new Blob([blobBytes], { type: 'application/zip' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = res.filename;
+    a.click();
+    URL.revokeObjectURL(url);
+    lastImportReport.value = {
+      title: res.filename,
+      kind: 'backup',
+      details: `${res.manifest.documentCount} docs / ${res.manifest.assetCount} assets`,
+      durationMs: Math.round((performance.now() - started) * 100) / 100,
+      warnings: [],
+    };
+  } catch (err) {
+    sdkErrorMsg.value = err instanceof Error ? err.message : String(err);
+  }
+}
+
+async function handleImportWorldBackup(file: File): Promise<void> {
+  sdkErrorMsg.value = '';
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    await importWorldBackupZip(localWorldStorage, bytes, {
+      overwrite: true,
+      targetWorldId: LOCAL_WORLD_ID,
+    });
+    await loadPersistedWorld();
+  } catch (err) {
+    sdkErrorMsg.value = err instanceof Error ? err.message : String(err);
+  }
+}
+
+function refreshWorkspaceState(): void {
+  const viewer = { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER };
+  gamePaused.value = pauseCtrl.isPaused();
+  chatMessages.value = chatCtrl.getMessagesForUser(viewer);
+  combatsList.value = combatCtrl.listCombats();
+  activeCombat.value = combatCtrl.getActiveCombat();
+  journalsList.value = journalCtrl.listEntries(viewer);
+  tablesList.value = tableCtrl.listTables();
+  cardStacksList.value = cardsCtrl.listStacks();
+  foldersList.value = folderMgr.listFolders();
+  packsList.value = searchIdx.listPacks();
+  playlistsList.value = audioCtrl.listPlaylists();
+  audioMixer.value = audioCtrl.getMixerState();
+  delveRoomState.value = delveRoomCtrl.getState();
+  hotbarPage.value = hotbarMgr.getPage();
+  hotbarSlots.value = hotbarMgr.getCurrentPageSlots();
+  managedWindows.value = windowMgr.listWindows();
+  quickInsertTotal.value = searchIdx.size();
+  engineRef.value?.setJournals(new Map(journalsList.value.map((j) => [j.id, j])));
+}
+
+function rebuildSearchIndex(): void {
+  searchIdx.clear();
+  for (const s of scenesById.values()) {
+    searchIdx.upsert({
+      id: s.id,
+      documentType: 'Scene',
+      name: s.name,
+      subtitle: s.active ? t('game.topBar.activeBadge') : '',
+      source: 'world',
+    });
+  }
+  for (const j of journalCtrl.listEntries()) {
+    searchIdx.upsert({
+      id: j.id,
+      documentType: 'JournalEntry',
+      name: j.name,
+      subtitle: `${j.pages.length}`,
+      body: j.pages.map((p) => (p.type === 'text' ? p.content : p.name)).join(' '),
+      source: 'world',
+    });
+  }
+  for (const tDoc of tableCtrl.listTables()) {
+    searchIdx.upsert({
+      id: tDoc.id,
+      documentType: 'RollTable',
+      name: tDoc.name,
+      subtitle: tDoc.formula,
+      source: 'world',
+    });
+  }
+  for (const c of cardsCtrl.listStacks()) {
+    searchIdx.upsert({
+      id: c.id,
+      documentType: 'Cards',
+      name: c.name,
+      subtitle: `${c.cards.length}`,
+      source: 'world',
+    });
+  }
+  for (const m of macroCtrl.listMacros()) {
+    searchIdx.upsert({
+      id: m.id,
+      documentType: 'Macro',
+      name: m.name,
+      subtitle: m.type,
+      source: 'world',
+    });
+  }
+  quickInsertTotal.value = searchIdx.size();
+}
+
+async function loadPersistedWorld(): Promise<void> {
+  const scenes = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Scene');
+  scenesById.clear();
+  for (const sc of scenes) {
+    scenesById.set(sc.id, sc);
+    sceneNavCtrl.registerScene(sc);
+  }
+  actorsList.value = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Actor');
+  for (const j of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'JournalEntry')) {
+    journalCtrl.loadEntry(j);
+  }
+  for (const tDoc of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'RollTable')) {
+    tableCtrl.loadTable(tDoc);
+  }
+  for (const pl of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Playlist')) {
+    audioCtrl.loadPlaylist(pl);
+  }
+  for (const c of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Combat')) {
+    const created = combatCtrl.createCombat({ sceneId: c.sceneId, activate: c.active });
+    for (const cb of c.combatants) {
+      combatCtrl.addCombatant(created.id, {
+        name: cb.name,
+        initiative: cb.initiative ?? undefined,
+        isNpc: cb.isNpc,
+        hidden: cb.hidden,
+      });
+    }
+  }
+
+  const activeScene =
+    scenes.find((s) => s.id === props.world.activeSceneId) ??
+    scenes.find((s) => s.active) ??
+    scenes[0] ??
+    createDocument('Scene', {
+      name: props.world.title,
+      active: true,
+      navigation: true,
+      width: 2400,
+      height: 1600,
+    });
+  loadSceneIntoCanvas(activeScene);
+
+  chatCtrl.onBubble((b) => {
+    activeBubbles.value = [...activeBubbles.value, b];
+    window.setTimeout(
+      () => {
+        activeBubbles.value = activeBubbles.value.filter((item) => item !== b);
+      },
+      Math.max(2500, b.expiresAt - b.createdAt),
+    );
+  });
+  applyWorldTime(props.world.worldTime ?? 0);
+  rebuildSearchIndex();
+  refreshWorkspaceState();
+}
+
+function loadDevDemo(kind: 'tavern' | 'citadel8k'): void {
+  const tavern = createMultiStoryTavernScene();
+  const citadel = createBenchmark8kScene(50);
+  scenesById.set(tavern.scene.id, { ...tavern.scene, active: kind === 'tavern', navigation: true });
+  scenesById.set(citadel.scene.id, {
+    ...citadel.scene,
+    active: kind === 'citadel8k',
+    navigation: true,
+  });
+  const chosen = kind === 'tavern' ? tavern : citadel;
+  loadSceneIntoCanvas(chosen.scene, {
+    resourcesByTokenId: chosen.resourcesByTokenId,
+    journalsById: chosen.journalsById,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Global Keyboard Shortcuts (Ctrl+Z/Y, Alt+1..9, F, Space, Ctrl+K, 1..0)
+// ---------------------------------------------------------------------------
+function onGlobalKeyDown(ev: KeyboardEvent): void {
+  const target = ev.target as HTMLElement | null;
+  const isTyping =
+    target !== null &&
+    (target.tagName === 'INPUT' ||
+      target.tagName === 'TEXTAREA' ||
+      target.tagName === 'SELECT' ||
+      target.isContentEditable);
+
+  const action = hotkeyMgr.resolveAction(ev);
+  if (action === 'search.quickInsert') {
+    ev.preventDefault();
+    quickInsertOpen.value = !quickInsertOpen.value;
+    return;
+  }
+
+  // Undo / Redo (Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z)
+  if ((ev.ctrlKey || ev.metaKey) && !isTyping && isGm.value) {
+    const key = ev.key.toLowerCase();
+    if (key === 'z' && !ev.shiftKey) {
+      ev.preventDefault();
+      handleUndo();
+      return;
+    }
+    if (key === 'y' || (key === 'z' && ev.shiftKey)) {
+      ev.preventDefault();
+      handleRedo();
+      return;
+    }
+  }
+
+  if (isTyping) return;
+
+  // Alt+1..Alt+9 switch scene layers without conflicting with 1..0 hotbar!
+  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[1-9]$/.test(ev.key)) {
+    const idx = Number(ev.key) - 1;
+    const allVisible = getVisibleSceneLayers(isGm.value);
+    const chosen = allVisible[idx];
+    if (chosen) {
+      ev.preventDefault();
+      handleSelectLayer(chosen.id);
+      return;
+    }
+  }
+
+  if (!ev.ctrlKey && !ev.altKey && !ev.metaKey && (ev.key === 'f' || ev.key === 'F')) {
+    ev.preventDefault();
+    engineRef.value?.fitToScene();
+    return;
+  }
+
+  if (action === 'game.pause' && isGm.value) {
+    ev.preventDefault();
+    handleTogglePause();
+    return;
+  }
+
+  if (action === 'combat.nextTurn' && activeCombat.value) {
+    ev.preventDefault();
+    combatCtrl.nextTurn(activeCombat.value.id);
+    refreshWorkspaceState();
+    return;
+  }
+
+  if (action?.startsWith('sidebar.')) {
+    ev.preventDefault();
+    sidebarCollapsed.value = false;
+    sidebarTab.value = action.slice('sidebar.'.length) as SidebarTabId;
+    return;
+  }
+
+  if (!ev.ctrlKey && !ev.altKey && !ev.metaKey && /^[0-9]$/.test(ev.key)) {
+    const binding = hotbarMgr.resolveHotkey(ev.key);
+    if (binding) {
+      ev.preventDefault();
+      handleActivateHotbarSlot(binding.slot);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Desktop Autosave & Cleanup
+// ---------------------------------------------------------------------------
+let autosaveTimer: number | null = null;
+let onVisibilitySave: (() => void) | null = null;
+let unlistenWindowClose: (() => void) | null = null;
+let stopFileWatch: (() => void) | null = null;
+
+async function initDesktopFeatures(desktop: DesktopRuntime): Promise<void> {
+  if (props.mode === 'player') return;
+  let saving: Promise<void> | null = null;
+  const persist = (): Promise<void> => {
+    saving ??= syncCurrentWorkspaceToStorage()
+      .catch((err: unknown) => console.warn('Delve desktop autosave failed', err))
+      .finally(() => {
+        saving = null;
+      });
+    return saving;
+  };
+  autosaveTimer = window.setInterval(() => void persist(), 120_000);
+  onVisibilitySave = () => {
+    if (document.visibilityState === 'hidden') void persist();
+  };
+  document.addEventListener('visibilitychange', onVisibilitySave);
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    unlistenWindowClose = await getCurrentWindow().onCloseRequested(async () => {
+      await persist();
+    });
+  } catch {
+    // ignore outside Tauri
+  }
+  stopFileWatch = await watchOpenedFiles(
+    desktop.ipc,
+    (opened) => {
+      const file = new File([opened.bytes.slice().buffer], opened.name);
+      sdkModalOpen.value = true;
+      if (opened.kind === 'delveworld') void handleImportWorldBackup(file);
+      else void handleImportUvttFile(file);
+    },
+    (message) => notify(message, 'info'),
+  ).catch(() => null);
+
+  window.setTimeout(() => {
+    void checkDesktopUpdate()
+      .then((u) => {
+        desktopUpdate.value = u;
+      })
+      .catch(() => undefined);
+  }, 8_000);
+}
+
+let disposed = false;
+
+async function saveAndClose(): Promise<void> {
+  if (disposed) return;
+  disposed = true;
+  soundPreview.stop();
+  for (const win of floatingWindows.stack.list()) {
+    await floatingWindows.close(win.id, { force: true });
+  }
+  try {
+    await syncCurrentWorkspaceToStorage();
+  } catch (err) {
+    console.warn('Delve save on close failed', err);
+  }
+  if (autosaveTimer !== null) {
+    window.clearInterval(autosaveTimer);
+    autosaveTimer = null;
+  }
+  if (onVisibilitySave) {
+    document.removeEventListener('visibilitychange', onVisibilitySave);
+    onVisibilitySave = null;
+  }
+  unlistenWindowClose?.();
+  unlistenWindowClose = null;
+  stopFileWatch?.();
+  stopFileWatch = null;
+  unsubPluginChange();
+  window.removeEventListener('keydown', onGlobalKeyDown);
+  closeActiveSessions();
+  delveClient.dispose();
+  engineRef.value?.destroy();
+  engineRef.value = null;
+}
+
+function hasOpenLegacyModal(): boolean {
+  return (
+    quickInsertOpen.value ||
+    lobbyOpen.value ||
+    delveSyncOpen.value ||
+    sdkModalOpen.value ||
+    ruleBuilderOpen.value ||
+    managedWindows.value.length > 0
+  );
+}
+
+function closeTopLegacyModal(): boolean {
+  if (quickInsertOpen.value) {
+    quickInsertOpen.value = false;
+    return true;
+  }
+  if (ruleBuilderOpen.value) {
+    ruleBuilderOpen.value = false;
+    return true;
+  }
+  if (sdkModalOpen.value) {
+    sdkModalOpen.value = false;
+    return true;
+  }
+  if (delveSyncOpen.value) {
+    delveSyncOpen.value = false;
+    return true;
+  }
+  if (lobbyOpen.value) {
+    lobbyOpen.value = false;
+    return true;
+  }
+  if (managedWindows.value.length > 0) {
+    const top = managedWindows.value[managedWindows.value.length - 1]!;
+    windowMgr.close(top.id);
+    refreshWorkspaceState();
+    return true;
+  }
+  return false;
+}
+
+defineExpose({
+  saveAndClose,
+  openHostSession,
+  closeActiveSessions,
+  setPerformanceProfile: onProfileChange,
+  hasOpenLegacyModal,
+  closeTopLegacyModal,
+  hostInfo,
+  lanUrls,
+  lobbyPlayers,
+  lobbyBusy,
+  lobbyError,
+});
+
+onMounted(async () => {
+  if (!canvasHost.value) return;
+
+  const engine = markRaw(
+    new VttCanvasEngine({
+      container: canvasHost.value,
+      initialProfile: profile.value,
+      isGm: isGm.value,
+      onDiagnostics: (stats) => {
+        diagnostics.value = stats;
+      },
+      onGridCalibrated: (res: CalibrationResult) => {
+        activeToolMode.value = 'select';
+        notify(t('game.topBar.gridCalibrated', { size: res.size }), 'success');
+      },
+      onNoteHover: (preview) => {
+        hoveredNote.value = preview;
+      },
+      onRegionNotification: (msg) => {
+        notify(msg, 'info');
+      },
+      onSelectionChange: () => {
+        syncSelectedTokenHud();
+      },
+      onObjectDoubleClick: (ref) => {
+        if (isGm.value || ref.kind === 'drawing') {
+          openObjectConfig(ref);
+        }
+      },
+      onObjectContextMenu: (ev) => {
+        handleCanvasContextMenu(ev);
+      },
+      onSceneMutated: (reason) => {
+        commitSceneMutation(reason);
+      },
+    }),
+  );
+  engineRef.value = engine;
+  engine.setUsePathfinding(pathfindingEnabled.value);
+
+  await localWorldStorage.open();
+  await engine.init();
+
+  if (props.mode === 'player' && props.playerSession) {
+    attachJoinedPlayerSession(props.playerSession);
+  } else if (props.devDemo) {
+    loadDevDemo(props.devDemo);
+  } else {
+    await loadPersistedWorld();
+  }
+
+  syncPluginState();
+  if (props.mode !== 'player') {
+    void delveClient.init().then(async () => {
+      if (props.world.delveWorldId && delveClient.state.user && !delveClient.state.boundWorldId) {
+        await delveClient.bindWorld(props.world.delveWorldId).catch(() => undefined);
+      }
+      if (props.world.delveRoomId && delveClient.state.user && !delveClient.state.boundRoomId) {
+        await delveClient.bindRoom(props.world.delveRoomId).catch(() => undefined);
+      }
+    });
+  }
+
+  window.addEventListener('keydown', onGlobalKeyDown);
+  const desktop = desktopRuntime();
+  if (desktop) void initDesktopFeatures(desktop);
+});
+
+onUnmounted(() => {
+  void saveAndClose();
+});
+</script>
+
+<template>
+  <div class="game-workspace" :class="{ 'mobile-sidebar-open': mobileTab === 'sidebar' }">
+    <div class="canvas-pane">
+      <div ref="canvasHost" class="canvas-stage" />
+
+      <GameTopBar
+        :scenes="allScenesList"
+        :viewed-scene-id="currentSceneRef?.id ?? ''"
+        :active-scene-id="activeSceneId"
+        :is-gm="isGm"
+        :paused="gamePaused"
+        :can-undo="sceneHistory.state.value.canUndo"
+        :can-redo="sceneHistory.state.value.canRedo"
+        :undo-count="sceneHistory.state.value.undoCount"
+        :redo-count="sceneHistory.state.value.redoCount"
+        :connected-players-count="onlineCount"
+        :network-connected="networkConnected"
+        :rtt-ms="effectiveRtt"
+        :delve-connected="delveConnected"
+        :sidebar-open="!sidebarCollapsed"
+        :show-diagnostics-toggle="Boolean(devDemo)"
+        :diagnostics-visible="showDiagnostics"
+        @open-menu="emit('openGameMenu')"
+        @view-scene="handleViewScene"
+        @activate-scene="handleActivateScene"
+        @create-scene="handleCreateScene"
+        @configure-scene="openSceneConfig"
+        @toggle-pause="handleTogglePause"
+        @undo="handleUndo"
+        @redo="handleRedo"
+        @open-network="isGm ? emit('openInvite') : (lobbyOpen = true)"
+        @open-delve="delveSyncOpen = true"
+        @open-quick-insert="quickInsertOpen = true"
+        @open-modules="sdkModalOpen = true"
+        @fit-scene="engineRef?.fitToScene()"
+        @toggle-diagnostics="showDiagnostics = !showDiagnostics"
+        @toggle-sidebar="sidebarCollapsed = !sidebarCollapsed"
+      />
+
+      <ToolParamsBar
+        :is-gm="isGm"
+        :active-layer="activeLayer"
+        :active-tool-mode="activeToolMode"
+        :params="toolParams"
+        :global-darkness="globalDarkness"
+        :global-light-enabled="globalLightEnabled"
+        :fog-enabled="fogEnabled"
+        :day-hour="dayHour"
+        :token-speed="tokenSpeed"
+        :levels="levels"
+        :active-level-id="activeLevelId"
+        @patch-params="handlePatchToolParams"
+        @set-darkness="handleSetDarkness"
+        @set-global-light="handleSetGlobalLight"
+        @set-fog-enabled="handleSetFogEnabled"
+        @set-day-hour="handleSetDayHour"
+        @set-token-speed="handleSetTokenSpeed"
+        @select-level="handleSelectLevel"
+      />
+
+      <SceneLayersPanel
+        :is-gm="isGm"
+        :active-layer="activeLayer"
+        :active-tool-mode="activeToolMode"
+        :pathfinding-enabled="pathfindingEnabled"
+        @select-layer="handleSelectLayer"
+        @select-tool="handleSelectTool"
+        @trigger-action="handleTriggerLayerAction"
+      />
+
+      <PlayersDock
+        :players="dockPlayers"
+        :pinned-character="pinnedCharacter"
+        :class="{ 'mobile-character-visible': mobileTab === 'character' }"
+        @focus-character="(id) => engineRef?.flyToToken(id)"
+        @quick-roll="handleSendChat('/r 1d20')"
+      />
+
+      <CombatMiniCarousel
+        :combat="activeCombat"
+        :is-gm="isGm"
+        @next-turn="
+          if (activeCombat) {
+            combatCtrl.nextTurn(activeCombat.id);
+            refreshWorkspaceState();
+          }
+        "
+        @prev-turn="
+          if (activeCombat) {
+            combatCtrl.previousTurn(activeCombat.id);
+            refreshWorkspaceState();
+          }
+        "
+        @delay="
+          if (activeCombat) {
+            combatCtrl.delayTurn(activeCombat.id);
+            refreshWorkspaceState();
+          }
+        "
+        @resume-delayed="
+          (id) => {
+            if (activeCombat) {
+              combatCtrl.resumeDelayedTurn(activeCombat.id, id);
+              refreshWorkspaceState();
+            }
+          }
+        "
+      />
+
+      <div v-if="gamePaused" class="pause-banner" role="status">
+        <DuiIcon name="pause" :size="16" />
+        <span>{{ t('game.topBar.pausedBanner') }}</span>
+      </div>
+
+      <div v-if="activeBubbles.length > 0" class="bubbles-stack">
+        <div v-for="b in activeBubbles" :key="`${b.tokenId}:${b.createdAt}`" class="speech-bubble">
+          <strong>{{ b.alias }}</strong>
+          <span>{{ b.text }}</span>
+        </div>
+      </div>
+
+      <CanvasTokenHud
+        v-if="selectedTokenHud"
+        :token="selectedTokenHud"
+        :is-gm="isGm"
+        @adjust-hp="handleHudAdjustHp"
+        @adjust-elevation="handleHudAdjustElevation"
+        @toggle-status="handleHudToggleStatus"
+        @apply-light="handleHudApplyLight"
+        @toggle-aura="handleHudToggleAura"
+        @toggle-target="
+          () => {
+            engineRef?.toggleTargetSelected();
+            syncSelectedTokenHud();
+          }
+        "
+        @toggle-hidden="
+          () => {
+            if (selectedTokenHud) {
+              engineRef?.toggleTokenHidden(selectedTokenHud.document.id);
+              commitSceneMutation(t('game.hud.hidden'));
+            }
+          }
+        "
+        @configure="
+          selectedTokenHud && openObjectConfig({ kind: 'token', id: selectedTokenHud.document.id })
+        "
+      />
+
+      <CanvasActionHud
+        v-if="selectedTokenHud"
+        :token-name="selectedTokenHud.document.name"
+        @trigger-action="handleActionHudTrigger"
+      />
+
+      <Dice3dOverlay ref="dice3dRef" :profile="profile" :theme="diceTheme" />
+
+      <HotbarDock
+        :page="hotbarPage"
+        :total-pages="HOTBAR_PAGES"
+        :slots="hotbarSlots"
+        @prev-page="
+          hotbarMgr.prevPage();
+          refreshWorkspaceState();
+        "
+        @next-page="
+          hotbarMgr.nextPage();
+          refreshWorkspaceState();
+        "
+        @activate-slot="handleActivateHotbarSlot"
+        @clear-slot="
+          (slot) => {
+            hotbarMgr.clearSlot(slot);
+            refreshWorkspaceState();
+          }
+        "
+        @open-macro-editor="
+          windowMgr.open({
+            id: 'macro-editor',
+            title: t('game.topBar.macroEditorTitle'),
+            kind: 'macro',
+          });
+          refreshWorkspaceState();
+        "
+      />
+
+      <div v-if="hoveredNote" class="note-preview">
+        <strong>{{ hoveredNote.title }}</strong>
+        <p v-if="hoveredNote.excerpt">{{ hoveredNote.excerpt }}</p>
+      </div>
+
+      <aside v-if="showDiagnostics && diagnostics" class="diag-panel">
+        <div class="diag-header">
+          <span>{{ t('game.topBar.diagTitle') }}</span>
+          <span class="diag-badge" :class="{ idle: diagnostics.isIdle }">
+            {{ diagnostics.isIdle ? t('game.topBar.diagIdle') : t('game.topBar.diagActive') }}
+          </span>
+        </div>
+        <div class="diag-grid">
+          <span>{{ t('game.topBar.diagRenderer') }}</span>
+          <strong>{{
+            `${diagnostics.rendererType.toUpperCase()} (${diagnostics.resolution.toFixed(2)})`
+          }}</strong>
+          <span>{{ t('game.topBar.diagFps') }}</span>
+          <strong>{{ `${diagnostics.fps} (${diagnostics.totalRenders})` }}</strong>
+          <span>{{ t('game.topBar.diagFrame') }}</span>
+          <strong>{{ `${diagnostics.lastFrameDurationMs.toFixed(2)} ms` }}</strong>
+          <span>{{ t('game.topBar.diagWorker') }}</span>
+          <strong>{{ `${diagnostics.visibilityComputeMs.toFixed(2)} ms` }}</strong>
+          <span>{{ t('game.topBar.diagVram') }}</span>
+          <strong>{{ `${vramMb} / ${vramBudgetMb} MB` }}</strong>
+          <span>{{ t('game.topBar.diagTiles') }}</span>
+          <strong>{{ `${diagnostics.visibleTiles} / ${diagnostics.cachedTiles}` }}</strong>
+          <span>{{ t('game.topBar.diagWallsLights') }}</span>
+          <strong>{{ `${diagnostics.wallCount} / ${diagnostics.lightCount}` }}</strong>
+          <span>{{ t('game.topBar.diagFog') }}</span>
+          <strong>{{ `${diagnostics.fogExploredPct}%` }}</strong>
+          <span>{{ t('game.topBar.diagTokens') }}</span>
+          <strong>{{ `${diagnostics.tokenCount} / ${diagnostics.selectedTokenCount}` }}</strong>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Resizable & Collapsible Right Sidebar -->
+    <div
+      v-if="!sidebarCollapsed"
+      class="sidebar-splitter"
+      role="separator"
+      aria-orientation="vertical"
+      :aria-label="t('game.topBar.sidebarResizeHandle')"
+      @pointerdown="startSidebarResize"
+    />
+
+    <div
+      class="sidebar-shell"
+      :class="{ collapsed: sidebarCollapsed }"
+      :style="!sidebarCollapsed ? { width: `${sidebarWidth}px` } : undefined"
+    >
+      <RightSidebar
+        :collapsed="sidebarCollapsed"
+        :active-tab="sidebarTab"
+        :is-gm="isGm"
+        :viewer-user-id="viewerUserId"
+        :messages="chatMessages"
+        :roll-mode="chatRollMode"
+        :combats="combatsList"
+        :active-combat="activeCombat"
+        :journals="journalsList"
+        :tables="tablesList"
+        :card-stacks="cardStacksList"
+        :folders="foldersList"
+        :packs="packsList"
+        :playlists="playlistsList"
+        :mixer="audioMixer"
+        :delve-room="delveRoomState"
+        :delve-image-urls="delveImageUrls"
+        @toggle-collapse="sidebarCollapsed = !sidebarCollapsed"
+        @change-tab="(tab) => (sidebarTab = tab)"
+        @change-roll-mode="(m) => (chatRollMode = m)"
+        @send-chat="handleSendChat"
+        @chat-action="
+          (p) => {
+            void chatCtrl.triggerCardAction({ ...p, userId: viewerUserId });
+          }
+        "
+        @export-chat="handleExportChat"
+        @clear-chat="
+          () => {
+            chatCtrl.clearLog();
+            refreshWorkspaceState();
+          }
+        "
+        @create-combat="
+          () => {
+            combatCtrl.createCombat({ sceneId: currentSceneRef?.id ?? null, activate: true });
+            refreshWorkspaceState();
+          }
+        "
+        @select-combat="
+          (id) => {
+            combatCtrl.setActiveCombat(id);
+            refreshWorkspaceState();
+          }
+        "
+        @roll-init="
+          (target) => {
+            if (activeCombat) {
+              combatCtrl.rollInitiative(activeCombat.id, target);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @start-combat="
+          () => {
+            if (activeCombat) {
+              combatCtrl.startCombat(activeCombat.id);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @next-turn="
+          () => {
+            if (activeCombat) {
+              combatCtrl.nextTurn(activeCombat.id);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @prev-turn="
+          () => {
+            if (activeCombat) {
+              combatCtrl.previousTurn(activeCombat.id);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @end-combat="
+          () => {
+            if (activeCombat) {
+              combatCtrl.endCombat(activeCombat.id);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @delay-turn="
+          (id) => {
+            if (activeCombat) {
+              combatCtrl.delayTurn(activeCombat.id, id);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @resume-turn="
+          (id) => {
+            if (activeCombat) {
+              combatCtrl.resumeDelayedTurn(activeCombat.id, id);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @move-combatant="
+          (p) => {
+            if (activeCombat) {
+              combatCtrl.reorderCombatant(activeCombat.id, p.id, p.toIndex);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @toggle-combatant-hidden="
+          (id) => {
+            if (activeCombat) {
+              combatCtrl.toggleHidden(activeCombat.id, id);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @toggle-combatant-defeated="
+          (id) => {
+            if (activeCombat) {
+              combatCtrl.toggleDefeated(activeCombat.id, id);
+              refreshWorkspaceState();
+            }
+          }
+        "
+        @create-journal="
+          (name) => {
+            journalCtrl.createEntry({ name });
+            rebuildSearchIndex();
+            refreshWorkspaceState();
+          }
+        "
+        @add-journal-page="
+          (p) => {
+            journalCtrl.addPage(p.entryId, { type: 'text', name: p.name, content: '' });
+            refreshWorkspaceState();
+          }
+        "
+        @update-journal-page="
+          (p) => {
+            journalCtrl.updateTextPage(p.entryId, p.pageId, { content: p.content });
+            rebuildSearchIndex();
+            refreshWorkspaceState();
+            void delveClient.notifyLocalChange('JournalEntry', p.entryId);
+          }
+        "
+        @show-journal-to-players="
+          (p) => {
+            journalCtrl.showToPlayers(p.entryId, { pageId: p.pageId, shownByUserId: viewerUserId });
+          }
+        "
+        @popout-journal="handlePopoutJournal"
+        @inline-roll="(formula) => handleSendChat(`/r ${formula}`)"
+        @roll-table="handleRollTable"
+        @reset-table="
+          (id) => {
+            tableCtrl.resetResults(id);
+            refreshWorkspaceState();
+          }
+        "
+        @create-preset-deck="
+          (preset) => {
+            cardsCtrl.createPresetDeck(preset);
+            rebuildSearchIndex();
+            refreshWorkspaceState();
+          }
+        "
+        @shuffle-deck="
+          (id) => {
+            cardsCtrl.shuffle(id);
+            notify(t('game.topBar.deckShuffled'), 'info');
+            refreshWorkspaceState();
+          }
+        "
+        @deal-card="
+          (p) => {
+            cardsCtrl.deal(p.fromId, [p.toId], 1);
+            refreshWorkspaceState();
+          }
+        "
+        @play-card="
+          (p) => {
+            cardsCtrl.pass(p.fromId, p.toId, [p.cardId]);
+            refreshWorkspaceState();
+          }
+        "
+        @flip-card="
+          (p) => {
+            cardsCtrl.flip(p.stackId, p.cardId);
+            refreshWorkspaceState();
+          }
+        "
+        @recall-deck="
+          (id) => {
+            cardsCtrl.recall(id);
+            refreshWorkspaceState();
+          }
+        "
+        @toggle-pack-lock="
+          (id) => {
+            const p = packsList.find((x) => x.id === id);
+            if (p) searchIdx.setPackLocked(id, !p.locked);
+            refreshWorkspaceState();
+          }
+        "
+        @open-quick-insert="quickInsertOpen = true"
+        @set-channel-volume="
+          (p) => {
+            audioCtrl.setChannelVolume(p.channel, p.volume);
+            refreshWorkspaceState();
+          }
+        "
+        @toggle-playlist="
+          (id) => {
+            const pl = audioCtrl.getPlaylist(id);
+            if (pl?.playing) audioCtrl.stopPlaylist(id);
+            else audioCtrl.playPlaylist(id);
+            refreshWorkspaceState();
+          }
+        "
+        @next-playlist-track="
+          (id) => {
+            audioCtrl.nextTrack(id);
+            refreshWorkspaceState();
+          }
+        "
+        @toggle-delve-play="handleDelveMusicPlayPause"
+        @skip-delve-track="handleDelveMusicSkip"
+        @toggle-delve-ambient="handleDelveAmbientToggle"
+        @set-delve-ambient-vol="handleDelveAmbientVolume"
+      />
+    </div>
+
+    <!-- Compact Tablet/Phone Bottom Navigation Bar (< 900px) -->
+    <nav class="mobile-nav" :aria-label="t('game.topBar.menu')">
+      <button
+        type="button"
+        class="mobile-tab"
+        :class="{ active: mobileTab === 'map' }"
+        @click="mobileTab = 'map'"
+      >
+        <DuiIcon name="map" :size="16" />
+        <span>{{ t('game.mobile.map') }}</span>
+      </button>
+      <button
+        type="button"
+        class="mobile-tab"
+        :class="{ active: mobileTab === 'sidebar' }"
+        @click="
+          mobileTab = 'sidebar';
+          sidebarCollapsed = false;
+        "
+      >
+        <DuiIcon name="message-square" :size="16" />
+        <span>{{ t('game.mobile.sidebar') }}</span>
+      </button>
+      <button
+        v-if="!isGm"
+        type="button"
+        class="mobile-tab"
+        :class="{ active: mobileTab === 'character' }"
+        @click="mobileTab = 'character'"
+      >
+        <DuiIcon name="user" :size="16" />
+        <span>{{ t('game.mobile.character') }}</span>
+      </button>
+      <button type="button" class="mobile-tab" @click="emit('openGameMenu')">
+        <DuiIcon name="menu" :size="16" />
+        <span>{{ t('game.mobile.menu') }}</span>
+      </button>
+    </nav>
+
+    <FloatingWindow
+      v-for="win in managedWindows"
+      :key="win.id"
+      :win="win"
+      @focus="
+        (id) => {
+          windowMgr.focus(id);
+          refreshWorkspaceState();
+        }
+      "
+      @move="
+        (p) => {
+          windowMgr.move(p.id, p.x, p.y);
+          refreshWorkspaceState();
+        }
+      "
+      @toggle-minimize="
+        (id) => {
+          windowMgr.toggleMinimize(id);
+          refreshWorkspaceState();
+        }
+      "
+      @close="
+        (id) => {
+          windowMgr.close(id);
+          refreshWorkspaceState();
+        }
+      "
+    >
+      <div
+        v-if="win.kind === 'journal' || win.kind === 'handout'"
+        class="window-journal"
+        v-html="getWindowJournalHtml(win.payloadId)"
+      />
+      <div v-else-if="win.kind === 'macro'" class="macro-editor-form">
+        <label>
+          <span>{{ t('game.topBar.macroName') }}</span>
+          <input v-model="newMacroName" type="text" />
+        </label>
+        <label>
+          <span>{{ t('game.topBar.macroType') }}</span>
+          <select v-model="newMacroType">
+            <option value="chat">{{ t('game.topBar.macroTypeChat') }}</option>
+            <option value="script">{{ t('game.topBar.macroTypeScript') }}</option>
+          </select>
+        </label>
+        <label>
+          <span>{{ t('game.topBar.macroCommand') }}</span>
+          <textarea v-model="newMacroCommand" rows="6" />
+        </label>
+        <DuiButton variant="primary" size="sm" @click="createAndBindNewMacro">
+          {{ t('game.topBar.macroSave') }}
+        </DuiButton>
+      </div>
+    </FloatingWindow>
+
+    <QuickInsertModal
+      :open="quickInsertOpen"
+      :results="quickInsertResults"
+      :search-duration-ms="quickInsertMs"
+      :total-indexed="quickInsertTotal"
+      @close="quickInsertOpen = false"
+      @query="handleQuickInsertQuery"
+      @select="handleQuickInsertSelect"
+    />
+
+    <LobbyModal
+      :open="lobbyOpen"
+      :initial-tab="lobbyInitialTab"
+      :initial-join-code="lobbyInitialJoinCode"
+      :world-title="world.title"
+      :host-info="hostInfo"
+      :lan-urls="lanUrls"
+      :client-connected="clientConnected"
+      :client-room-code="clientRoomCode"
+      :client-transport="clientTransport"
+      :client-rtt-ms="clientRttMs"
+      :players="lobbyPlayers"
+      :available-characters="availableCharacters"
+      :selected-character-id="selectedCharacterId"
+      :asset-progress="assetProgress"
+      :error-text="lobbyError"
+      :busy="lobbyBusy"
+      @close="lobbyOpen = false"
+      @open-host="openHostSession"
+      @close-host="closeActiveSessions"
+      @simulate-peer="addSimulatedPeer"
+      @join-session="joinMultiplayerSession"
+      @leave-session="closeActiveSessions"
+      @select-character="onSelectCharacter"
+      @copy-link="copyJoinLink"
+    />
+
+    <DelveSyncModal
+      :open="delveSyncOpen"
+      :state="delveState"
+      :journals="delveJournalChoices"
+      :campaign-default-title="new Date().toLocaleDateString(locale)"
+      :world-time="worldTimeSec"
+      @close="delveSyncOpen = false"
+      @sign-in-email="(p) => delveClient.signInWithEmail(p.email, p.password)"
+      @sign-in-google="delveClient.signInWithGoogle()"
+      @sign-in-key="(k) => delveClient.signInWithConnectionKey(k)"
+      @reset-password="(e) => delveClient.sendPasswordReset(e)"
+      @sign-out="delveClient.signOut()"
+      @refresh-lists="delveClient.refreshLists()"
+      @bind-world="(id) => delveClient.bindWorld(id)"
+      @unbind-world="delveClient.unbindWorld()"
+      @sync-now="(full) => delveClient.syncNow(full)"
+      @resolve-conflict="handleDelveResolve"
+      @import-map="handleDelveImportMap"
+      @bind-calendar="(id) => delveClient.bindCalendar(id)"
+      @publish-journal="(id) => delveClient.publishJournal(id)"
+      @bind-room="(id) => delveClient.bindRoom(id)"
+      @unbind-room="delveClient.unbindRoom()"
+      @export-session="handleDelveExportSession"
+      @advance-time="handleAdvanceWorldTime"
+      @set-roster="(src) => delveClient.setRoster(src)"
+    />
+
+    <ModulesAndImportModal
+      :open="sdkModalOpen"
+      :core-version="SDK_PACKAGE_VERSION"
+      :plugins="installedPlugins"
+      :plugin-errors="pluginErrors"
+      :active-tool-count="pluginToolbarTools.length"
+      :system-summary="activeSystemSummary"
+      :last-import-report="lastImportReport"
+      :status-message="sdkStatusMsg"
+      :error-message="sdkErrorMsg"
+      @close="sdkModalOpen = false"
+      @toggle-plugin="handleTogglePlugin"
+      @uninstall-plugin="handleUninstallPlugin"
+      @install-sample-plugin="handleInstallSamplePlugin"
+      @install-zip-plugin="handleInstallZipPlugin"
+      @import-uvtt-file="handleImportUvttFile"
+      @import-sample-uvtt="handleImportSampleUvtt"
+      @import-foundry-file="handleImportFoundryFile"
+      @export-world-backup="handleExportWorldBackup"
+      @import-world-backup="handleImportWorldBackup"
+    />
+
+    <RuleBuilderModal
+      :open="ruleBuilderOpen"
+      :config="ruleBuilderConfig"
+      :target-name="selectedTokenHud?.document.name ?? world.title"
+      :rules="customAutomationRules"
+      @close="ruleBuilderOpen = false"
+      @add-rule="(r) => (customAutomationRules = [...customAutomationRules, r])"
+      @remove-rule="
+        (idx) => (customAutomationRules = customAutomationRules.filter((_, i) => i !== idx))
+      "
+    />
+  </div>
+</template>
+
+<style scoped>
+.game-workspace {
+  --game-topbar-h: 44px;
+  --game-params-h: 38px;
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--dui-bg);
+}
+
+.canvas-pane {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.canvas-stage {
+  position: absolute;
+  inset: 0;
+}
+
+.sidebar-splitter {
+  width: 5px;
+  flex: none;
+  cursor: col-resize;
+  background: transparent;
+  border-left: 1px solid var(--dui-border);
+  z-index: 26;
+}
+
+.sidebar-splitter:hover {
+  background: var(--dui-accent-soft);
+  border-left-color: var(--dui-accent);
+}
+
+.sidebar-shell {
+  flex: none;
+  display: flex;
+  height: 100%;
+  min-width: 0;
+  background: var(--dui-bg-surface);
+  z-index: 24;
+}
+
+.sidebar-shell.collapsed {
+  width: auto;
+}
+
+.sidebar-shell :deep(.right-sidebar) {
+  width: 100%;
+}
+
+.pause-banner {
+  position: absolute;
+  top: calc(var(--game-topbar-h) + var(--game-params-h) + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 23;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  border-radius: var(--dui-radius-md);
+  background: var(--dui-warning-soft);
+  border: 1px solid var(--dui-warning);
+  color: var(--dui-warning);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+}
+
+.bubbles-stack {
+  position: absolute;
+  top: calc(var(--game-topbar-h) + var(--game-params-h) + 56px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 22;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.speech-bubble {
+  display: flex;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--dui-radius-md);
+  background: var(--dui-bg-surface);
+  border: 1px solid var(--dui-border);
+  font-size: var(--dui-text-xs);
+  box-shadow: var(--dui-shadow-md);
+}
+
+.note-preview {
+  position: absolute;
+  left: 50%;
+  bottom: 120px;
+  transform: translateX(-50%);
+  z-index: 22;
+  max-width: 340px;
+  padding: 8px 12px;
+  border-radius: var(--dui-radius-md);
+  background: var(--dui-bg-surface);
+  border: 1px solid var(--dui-accent);
+  box-shadow: var(--dui-shadow-md);
+  font-size: var(--dui-text-xs);
+  pointer-events: none;
+}
+
+.note-preview p {
+  margin: 4px 0 0;
+  color: var(--dui-text-muted);
+}
+
+.diag-panel {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 22;
+  width: 248px;
+  padding: 8px 10px;
+  border-radius: var(--dui-radius-md);
+  background: var(--dui-bg-surface);
+  border: 1px solid var(--dui-border);
+  font-size: 11px;
+}
+
+.diag-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.diag-badge {
+  padding: 1px 6px;
+  border-radius: var(--dui-radius-sm);
+  background: var(--dui-accent-soft);
+  color: var(--dui-accent);
+  font-size: 10px;
+}
+
+.diag-badge.idle {
+  background: var(--dui-success-soft);
+  color: var(--dui-success);
+}
+
+.diag-grid {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 3px 8px;
+  color: var(--dui-text-muted);
+}
+
+.diag-grid strong {
+  color: var(--dui-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.macro-editor-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+}
+
+.macro-editor-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--dui-text-xs);
+}
+
+.macro-editor-form input,
+.macro-editor-form select,
+.macro-editor-form textarea {
+  padding: 6px 8px;
+  border-radius: var(--dui-radius-sm);
+  border: 1px solid var(--dui-border);
+  background: var(--dui-bg);
+  color: var(--dui-text);
+}
+
+.mobile-nav {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .sidebar-splitter {
+    display: none;
+  }
+
+  .sidebar-shell {
+    position: absolute;
+    inset: var(--game-topbar-h) 0 48px 0;
+    width: 100% !important;
+    display: none;
+    z-index: 30;
+  }
+
+  .game-workspace.mobile-sidebar-open .sidebar-shell {
+    display: flex;
+  }
+
+  .mobile-nav {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 48px;
+    z-index: 35;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    background: var(--dui-bg-surface);
+    border-top: 1px solid var(--dui-border);
+  }
+
+  .mobile-tab {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    border: 0;
+    background: transparent;
+    color: var(--dui-text-muted);
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .mobile-tab.active {
+    color: var(--dui-accent);
+  }
+}
+</style>

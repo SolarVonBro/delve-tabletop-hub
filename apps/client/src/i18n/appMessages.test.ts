@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { appMessagesEn, appMessagesRu } from './appMessages';
+import { phase17MessagesEn, phase17MessagesRu } from './phase17Messages';
 
 function collectKeys(obj: Record<string, unknown>, prefix = ''): string[] {
   const keys: string[] = [];
@@ -17,5 +18,6 @@ function collectKeys(obj: Record<string, unknown>, prefix = ''): string[] {
 describe('application i18n dictionaries', () => {
   it('have identical key sets in Russian and English', () => {
     expect(collectKeys(appMessagesRu)).toEqual(collectKeys(appMessagesEn));
+    expect(collectKeys(phase17MessagesRu)).toEqual(collectKeys(phase17MessagesEn));
   });
 });

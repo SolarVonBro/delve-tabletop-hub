@@ -28,8 +28,12 @@ export class TileOverlayRenderer {
     this.overheadView.sortableChildren = true;
   }
 
-  sync(evaluatedTiles: readonly EvaluatedTileVisual[]): void {
+  sync(
+    evaluatedTiles: readonly EvaluatedTileVisual[],
+    options?: { selectedTileId?: string | null },
+  ): void {
     const activeIds = new Set<string>();
+    const selectedTileId = options?.selectedTileId ?? null;
 
     for (let i = 0; i < evaluatedTiles.length; i++) {
       const item = evaluatedTiles[i]!;
@@ -98,7 +102,12 @@ export class TileOverlayRenderer {
         }
 
         g.rect(0, 0, tile.width, tile.height);
-        g.stroke({ color: 0xc9b07a, width: 2, alpha: item.occluded ? 0.35 : 0.7 });
+        const isSelected = tile.id === selectedTileId;
+        g.stroke({
+          color: isSelected ? 0xffffff : 0xc9b07a,
+          width: isSelected ? 3.5 : 2,
+          alpha: isSelected ? 0.95 : item.occluded ? 0.35 : 0.7,
+        });
       }
     }
 

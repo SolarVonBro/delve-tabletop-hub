@@ -64,6 +64,7 @@ export class WallLayerRenderer {
     options: {
       isGm: boolean;
       showWallEditor: boolean;
+      selectedWallId?: string | null;
       zoomIndependentScale: number;
       preview?: WallPreviewState | null;
     },
@@ -73,7 +74,7 @@ export class WallLayerRenderer {
     // per frame on a weak laptop (Phase 14 load test).
     const scale = 2 ** (Math.round(Math.log2(clamp(options.zoomIndependentScale, 0.5, 3)) * 4) / 4);
     const animating = doorController.hasActiveAnimations;
-    const key = `${options.isGm ? 1 : 0}${options.showWallEditor ? 1 : 0}${scale}`;
+    const key = `${options.isGm ? 1 : 0}${options.showWallEditor ? 1 : 0}${options.selectedWallId ?? ''}${scale}`;
     const hasPreview = Boolean(options.preview && options.preview.points.length > 0);
     if (
       !animating &&
@@ -99,15 +100,16 @@ export class WallLayerRenderer {
     // 1. GM wall lines, one-way arrows, animated door leaves, and vertex nodes
     if (options.isGm && options.showWallEditor) {
       for (const wall of walls) {
-        const color = getWallColor(wall);
+        const selected = wall.id === options.selectedWallId;
+        const color = selected ? 0xffffff : getWallColor(wall);
         const [x1, y1, x2, y2] =
           wall.door !== 'none' ? doorController.getAnimatedDoorSegment(wall) : wall.c;
 
         this.wallGraphics.moveTo(x1, y1).lineTo(x2, y2);
         this.wallGraphics.stroke({
           color,
-          width: wall.door !== 'none' ? lineW * 1.25 : lineW,
-          alpha: wall.door !== 'none' && wall.ds === 'open' ? 0.55 : 0.92,
+          width: (wall.door !== 'none' ? lineW * 1.25 : lineW) * (selected ? 1.55 : 1),
+          alpha: wall.door !== 'none' && wall.ds === 'open' ? 0.55 : 0.96,
         });
 
         // One-way direction indicator arrow perpendicular to wall midpoint
@@ -241,6 +243,35 @@ export class WallLayerRenderer {
       }
     }
     return null;
+  }
+
+  /**
+   * Returns the closest wall segment within click tolerance of `worldPoint`.
+   */
+  hitTestWall(
+    walls: readonly WallDocument[],
+    worldPoint: Point,
+    zoomIndependentScale: number,
+  ): WallDocument | null {
+    const threshold = 10 * clamp(zoomIndependentScale, 0.5, 3);
+    let best: WallDocument | null = null;
+    let bestDist = threshold;
+    for (const wall of walls) {
+      const [x1, y1, x2, y2] = wall.c;
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const lenSq = dx * dx + dy * dy;
+      const t =
+        lenSq < 1e-6
+          ? 0
+          : clamp(((worldPoint.x - x1) * dx + (worldPoint.y - y1) * dy) / lenSq, 0, 1);
+      const d = Math.hypot(worldPoint.x - (x1 + dx * t), worldPoint.y - (y1 + dy * t));
+      if (d <= bestDist) {
+        bestDist = d;
+        best = wall;
+      }
+    }
+    return best;
   }
 
   destroy(): void {

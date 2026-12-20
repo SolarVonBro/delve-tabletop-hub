@@ -2,6 +2,7 @@ import { Application, Graphics, Ticker, type Texture } from 'pixi.js';
 import {
   createDocument,
   type AmbientLightDocument,
+  type AmbientSoundDocument,
   type DrawingDocument,
   type GridType,
   type JournalEntryDocument,
@@ -9,6 +10,7 @@ import {
   type NoteDocument,
   type PerformanceProfile,
   type RegionDocument,
+  type RegionShape,
   type SceneDocument,
   type SceneLevel,
   type StorageAdapter,
@@ -23,6 +25,7 @@ import {
   NoteLayerRenderer,
   PingLayerRenderer,
   PingSystem,
+  SoundLayerRenderer,
   type NoteHoverPreview,
   type PingStyle,
 } from '../annotations/index.js';
@@ -93,18 +96,93 @@ import {
   DoorController,
   dragSharedVertex,
   snapWallPoint,
+  splitWallSegment,
   WallBvh,
   WallLayerRenderer,
+  weldWallVertices,
   type WallPresetType,
 } from '../walls/index.js';
 
+export type SceneLayerId =
+  | 'tokens'
+  | 'measure'
+  | 'tiles'
+  | 'drawings'
+  | 'walls'
+  | 'lighting'
+  | 'sounds'
+  | 'regions'
+  | 'notes';
+
+export type SceneObjectKind =
+  'token' | 'wall' | 'light' | 'sound' | 'region' | 'tile' | 'note' | 'drawing';
+
+export interface SceneObjectRef {
+  kind: SceneObjectKind;
+  id: string;
+}
+
+export interface CanvasContextMenuEvent {
+  ref: SceneObjectRef | null;
+  worldPoint: Point;
+  clientX: number;
+  clientY: number;
+}
+
+export interface CanvasToolParams {
+  snapToGrid: boolean;
+  wallPreset: WallPresetType;
+  wallDir: WallDocument['dir'];
+  templateType: MeasuredTemplateDocument['t'];
+  fogBrushRadiusPx: number;
+  drawStrokeColor: string;
+  drawFillColor: string;
+  drawFillAlpha: number;
+  drawStrokeWidth: number;
+  drawOverhead: boolean;
+  drawText: string;
+  lightBright: number;
+  lightDim: number;
+  lightColor: string;
+  lightDarknessRank: number;
+  soundRadius: number;
+  soundVolume: number;
+  tileOverhead: boolean;
+  tileOcclusionMode: TileDocument['occlusion']['mode'];
+  tileSrc: string;
+  regionHole: boolean;
+  regionColor: string;
+}
+
 export type CanvasToolMode =
   | 'select'
+  | 'target'
+  | 'tokenPlace'
   | 'ruler'
   | 'template'
   | 'draw'
+  | 'drawSelect'
+  | 'drawRect'
+  | 'drawEllipse'
+  | 'drawPolygon'
+  | 'drawText'
   | 'ping'
   | 'walls'
+  | 'wallSelect'
+  | 'wallSplit'
+  | 'lightSelect'
+  | 'lightPlace'
+  | 'darknessPlace'
+  | 'soundSelect'
+  | 'soundPlace'
+  | 'tileSelect'
+  | 'tilePlace'
+  | 'regionSelect'
+  | 'regionRect'
+  | 'regionEllipse'
+  | 'regionPolygon'
+  | 'noteSelect'
+  | 'notePlace'
   | 'calibrate'
   | 'fogReveal'
   | 'fogHide';
@@ -121,6 +199,10 @@ export interface VttCanvasEngineOptions {
   onNoteHover?: (preview: NoteHoverPreview | null) => void;
   onRegionNotification?: (message: string, gmOnly: boolean) => void;
   onSelectionChange?: (selectedTokenIds: string[]) => void;
+  onActiveObjectSelect?: (ref: SceneObjectRef | null) => void;
+  onObjectDoubleClick?: (ref: SceneObjectRef) => void;
+  onObjectContextMenu?: (ev: CanvasContextMenuEvent) => void;
+  onSceneMutated?: (reason: string) => void;
 }
 
 /**
@@ -162,6 +244,7 @@ export class VttCanvasEngine {
   private readonly rulerRenderer: RulerLayerRenderer;
   private readonly drawingRenderer: DrawingLayerRenderer;
   private readonly noteRenderer: NoteLayerRenderer;
+  private readonly soundRenderer: SoundLayerRenderer;
   private readonly pingRenderer: PingLayerRenderer;
   private readonly lightingRenderer: LightingLayerRenderer;
   private readonly fogRenderer: FogLayerRenderer;
@@ -171,6 +254,10 @@ export class VttCanvasEngine {
   private readonly onNoteHover?: (preview: NoteHoverPreview | null) => void;
   private readonly onRegionNotification?: (message: string, gmOnly: boolean) => void;
   private readonly onSelectionChange?: (selectedTokenIds: string[]) => void;
+  private readonly onActiveObjectSelect?: (ref: SceneObjectRef | null) => void;
+  private readonly onObjectDoubleClick?: (ref: SceneObjectRef) => void;
+  private readonly onObjectContextMenu?: (ev: CanvasContextMenuEvent) => void;
+  private readonly onSceneMutated?: (reason: string) => void;
   private lastSelectedSignature = '';
   private lastEvaluatedAuras: EvaluatedAura[] = [];
 
@@ -186,6 +273,7 @@ export class VttCanvasEngine {
   private templates: MeasuredTemplateDocument[] = [];
   private drawings: DrawingDocument[] = [];
   private notes: NoteDocument[] = [];
+  private sounds: AmbientSoundDocument[] = [];
   private journalsById = new Map<string, JournalEntryDocument>();
   private ambientLights: AmbientLightDocument[] = [];
   private activeLightSources: ResolvedLightSource[] = [];
@@ -206,8 +294,34 @@ export class VttCanvasEngine {
   private resizeObserver: ResizeObserver | null = null;
   private destroyed = false;
 
-  // Interactive tool & input state
+  // Interactive layer, tool & selection state (Phase 17)
+  private activeLayer: SceneLayerId = 'tokens';
   private toolMode: CanvasToolMode = 'select';
+  private selectedObject: SceneObjectRef | null = null;
+  private toolParams: CanvasToolParams = {
+    snapToGrid: true,
+    wallPreset: 'normal',
+    wallDir: 'both',
+    templateType: 'cone',
+    fogBrushRadiusPx: 180,
+    drawStrokeColor: '#e6e4e0',
+    drawFillColor: '#c9b07a',
+    drawFillAlpha: 0.2,
+    drawStrokeWidth: 4,
+    drawOverhead: true,
+    drawText: '',
+    lightBright: 20,
+    lightDim: 40,
+    lightColor: '#f5b864',
+    lightDarknessRank: 2,
+    soundRadius: 25,
+    soundVolume: 0.6,
+    tileOverhead: false,
+    tileOcclusionMode: 'fade',
+    tileSrc: '',
+    regionHole: false,
+    regionColor: '#c9b07a',
+  };
   private wallPreset: WallPresetType = 'normal';
   private wallDraftPoints: Point[] = [];
   private wallDraftCursor: Point | null = null;
@@ -220,6 +334,20 @@ export class VttCanvasEngine {
   private templateType: MeasuredTemplateDocument['t'] = 'cone';
   private templateDraftId: string | null = null;
   private drawDraftPoints: Point[] = [];
+  private drawShapeStart: Point | null = null;
+  private drawShapeCurrent: Point | null = null;
+  private regionDraftPoints: Point[] = [];
+  private regionShapeStart: Point | null = null;
+  private regionShapeCurrent: Point | null = null;
+  private tileDraftStart: Point | null = null;
+  private tileDraftCurrent: Point | null = null;
+  private draggingObject: {
+    ref: SceneObjectRef;
+    startWorld: Point;
+    origX: number;
+    origY: number;
+    moved: boolean;
+  } | null = null;
   private isDrawingFreehand = false;
   private hoveredNoteId: string | null = null;
   private usePathfinding = false;
@@ -227,6 +355,10 @@ export class VttCanvasEngine {
 
   private spacePressed = false;
   private isPanning = false;
+  private rightButtonPanning = false;
+  private rightDownScreen: Point = { x: 0, y: 0 };
+  private rightDownWorld: Point = { x: 0, y: 0 };
+  private rightMoved = false;
   private lastPanScreen: Point = { x: 0, y: 0 };
   private isMarqueeSelecting = false;
   private calibrationStart: Point | null = null;
@@ -243,6 +375,10 @@ export class VttCanvasEngine {
     this.onNoteHover = options.onNoteHover;
     this.onRegionNotification = options.onRegionNotification;
     this.onSelectionChange = options.onSelectionChange;
+    this.onActiveObjectSelect = options.onActiveObjectSelect;
+    this.onObjectDoubleClick = options.onObjectDoubleClick;
+    this.onObjectContextMenu = options.onObjectContextMenu;
+    this.onSceneMutated = options.onSceneMutated;
 
     this.preferences = new PreferenceManager(options.initialProfile ?? 'balanced');
     this.currentGrid = {
@@ -279,6 +415,7 @@ export class VttCanvasEngine {
     this.rulerRenderer = new RulerLayerRenderer();
     this.drawingRenderer = new DrawingLayerRenderer();
     this.noteRenderer = new NoteLayerRenderer();
+    this.soundRenderer = new SoundLayerRenderer();
     this.pingRenderer = new PingLayerRenderer();
     this.lightingRenderer = new LightingLayerRenderer();
     this.fogRenderer = new FogLayerRenderer();
@@ -306,6 +443,7 @@ export class VttCanvasEngine {
       .getLayer('interface')
       .addChild(
         this.wallRenderer.doorControlsView,
+        this.soundRenderer.view,
         this.noteRenderer.view,
         this.rulerRenderer.view,
         this.pingRenderer.view,
@@ -465,11 +603,22 @@ export class VttCanvasEngine {
     this.templates = structuredClone(scene.templates);
     this.drawings = structuredClone(scene.drawings);
     this.notes = structuredClone(scene.notes);
+    this.sounds = structuredClone(scene.sounds);
     this.journalsById = new Map(options.journalsById ?? []);
     this.ambientLights = structuredClone(scene.lights);
     this.globalDarkness = scene.darkness;
     this.globalLightEnabled = scene.globalLight.enabled;
     this.fogEnabled = scene.fogExploration;
+    this.selectedObject = null;
+    this.drawDraftPoints = [];
+    this.drawShapeStart = null;
+    this.drawShapeCurrent = null;
+    this.regionDraftPoints = [];
+    this.regionShapeStart = null;
+    this.regionShapeCurrent = null;
+    this.tileDraftStart = null;
+    this.tileDraftCurrent = null;
+    this.draggingObject = null;
     this.ruler.clear();
     this.pings.clear();
 
@@ -591,6 +740,14 @@ export class VttCanvasEngine {
     this.wallDraftPoints = [];
     this.wallDraftCursor = null;
     this.drawDraftPoints = [];
+    this.drawShapeStart = null;
+    this.drawShapeCurrent = null;
+    this.regionDraftPoints = [];
+    this.regionShapeStart = null;
+    this.regionShapeCurrent = null;
+    this.tileDraftStart = null;
+    this.tileDraftCurrent = null;
+    this.draggingObject = null;
     this.isDrawingFreehand = false;
     this.templateDraftId = null;
     this.calibrationStart = null;
@@ -602,6 +759,828 @@ export class VttCanvasEngine {
     if (mode !== 'fogReveal' && mode !== 'fogHide') {
       this.fogBrushCursor = null;
     }
+    this.scheduler.markDirty();
+  }
+
+  getToolMode(): CanvasToolMode {
+    return this.toolMode;
+  }
+
+  setActiveLayer(layer: SceneLayerId): void {
+    if (this.activeLayer === layer) return;
+    this.activeLayer = layer;
+    this.wallDraftPoints = [];
+    this.wallDraftCursor = null;
+    this.drawDraftPoints = [];
+    this.drawShapeStart = null;
+    this.drawShapeCurrent = null;
+    this.regionDraftPoints = [];
+    this.regionShapeStart = null;
+    this.regionShapeCurrent = null;
+    this.tileDraftStart = null;
+    this.tileDraftCurrent = null;
+    this.draggingObject = null;
+    this.scheduler.markDirty();
+  }
+
+  getActiveLayer(): SceneLayerId {
+    return this.activeLayer;
+  }
+
+  setToolParams(patch: Partial<CanvasToolParams>): CanvasToolParams {
+    this.toolParams = { ...this.toolParams, ...patch };
+    if (patch.wallPreset) this.wallPreset = patch.wallPreset;
+    if (patch.templateType) this.templateType = patch.templateType;
+    if (patch.fogBrushRadiusPx !== undefined) {
+      this.fogBrushRadiusPx = clamp(patch.fogBrushRadiusPx, 32, 600);
+      this.toolParams.fogBrushRadiusPx = this.fogBrushRadiusPx;
+    }
+    this.scheduler.markDirty();
+    return { ...this.toolParams };
+  }
+
+  getToolParams(): CanvasToolParams {
+    return { ...this.toolParams };
+  }
+
+  setJournals(journals: ReadonlyMap<string, JournalEntryDocument>): void {
+    this.journalsById = new Map(journals);
+    this.scheduler.markDirty();
+  }
+
+  /**
+   * Serializes the live canvas scene state into a full `SceneDocument` snapshot
+   * suitable for persistence, Undo/Redo, and delta synchronization.
+   */
+  exportSceneDocument(): SceneDocument | null {
+    if (!this.currentScene) return null;
+    return {
+      ...structuredClone(this.currentScene),
+      grid: { ...this.currentGrid },
+      darkness: this.globalDarkness,
+      globalLight: {
+        ...this.currentScene.globalLight,
+        enabled: this.globalLightEnabled,
+      },
+      fogExploration: this.fogEnabled,
+      levels: this.levels.getLevels(),
+      tokens: this.tokens.getAllTokens(),
+      walls: structuredClone(this.walls),
+      lights: structuredClone(this.ambientLights),
+      sounds: structuredClone(this.sounds),
+      tiles: structuredClone(this.tiles),
+      templates: structuredClone(this.templates),
+      drawings: structuredClone(this.drawings),
+      notes: structuredClone(this.notes),
+      regions: this.regions.getRegions(),
+    };
+  }
+
+  /**
+   * Restores a full scene snapshot (used by Undo/Redo & live config rollback)
+   * while preserving the user's current camera position and zoom level.
+   */
+  applySceneSnapshot(scene: SceneDocument): void {
+    const prevDimensions = this.currentScene
+      ? `${this.currentScene.width}x${this.currentScene.height}x${this.currentScene.padding}`
+      : '';
+    this.currentScene = structuredClone(scene);
+    this.currentGrid = { ...scene.grid };
+    this.walls = structuredClone(scene.walls);
+    this.localWallBvh.rebuild(this.walls);
+    this.tiles = structuredClone(scene.tiles);
+    this.templates = structuredClone(scene.templates);
+    this.drawings = structuredClone(scene.drawings);
+    this.notes = structuredClone(scene.notes);
+    this.sounds = structuredClone(scene.sounds);
+    this.ambientLights = structuredClone(scene.lights);
+    this.globalDarkness = scene.darkness;
+    this.globalLightEnabled = scene.globalLight.enabled;
+    this.fogEnabled = scene.fogExploration;
+
+    if (this.app) {
+      this.app.renderer.background.color = parseHexColor(scene.background.color, 0x1c1c1e);
+    }
+
+    const nextDimensions = `${scene.width}x${scene.height}x${scene.padding}`;
+    if (nextDimensions !== prevDimensions) {
+      this.camera.setSceneDimensions(scene.width, scene.height, scene.padding);
+    }
+
+    this.doors.syncWalls(this.walls);
+    this.levels.setLevels(scene.levels);
+    this.regions.setRegions(scene.regions);
+    this.regions.seedTokens(scene.tokens, scene.grid.size);
+    this.fogManager?.setSharedFog(scene.sharedFog);
+    this.fogRenderer.invalidate();
+    this.tokens.setGrid(this.currentGrid);
+    this.tokens.setTokens(scene.tokens);
+    this.gridRenderer.invalidate();
+
+    void this.visibility.syncWalls(this.walls).then(() => {
+      if (!this.destroyed) {
+        this.scheduleVisibilityRecompute();
+      }
+    });
+
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+  }
+
+  /**
+   * Live-updates Scene metadata, background, dimensions, grid, lighting, fog, playlist, or levels.
+   */
+  updateSceneConfig(
+    patch: Partial<
+      Pick<
+        SceneDocument,
+        | 'name'
+        | 'navigation'
+        | 'navName'
+        | 'background'
+        | 'foreground'
+        | 'width'
+        | 'height'
+        | 'padding'
+        | 'grid'
+        | 'darkness'
+        | 'globalLight'
+        | 'fogExploration'
+        | 'sharedFog'
+        | 'playlistId'
+        | 'levels'
+      >
+    >,
+  ): SceneDocument | null {
+    if (!this.currentScene) return null;
+    if (patch.name !== undefined) this.currentScene.name = patch.name;
+    if (patch.navigation !== undefined) this.currentScene.navigation = patch.navigation;
+    if (patch.navName !== undefined) this.currentScene.navName = patch.navName;
+    if (patch.background !== undefined) {
+      this.currentScene.background = { ...this.currentScene.background, ...patch.background };
+      if (this.app) {
+        this.app.renderer.background.color = parseHexColor(
+          this.currentScene.background.color,
+          0x1c1c1e,
+        );
+      }
+    }
+    if (patch.foreground !== undefined) {
+      this.currentScene.foreground = patch.foreground;
+    }
+    let dimsChanged = false;
+    if (patch.width !== undefined && patch.width !== this.currentScene.width) {
+      this.currentScene.width = Math.max(400, Math.round(patch.width));
+      dimsChanged = true;
+    }
+    if (patch.height !== undefined && patch.height !== this.currentScene.height) {
+      this.currentScene.height = Math.max(400, Math.round(patch.height));
+      dimsChanged = true;
+    }
+    if (patch.padding !== undefined && patch.padding !== this.currentScene.padding) {
+      this.currentScene.padding = clamp(patch.padding, 0, 0.5);
+      dimsChanged = true;
+    }
+    if (dimsChanged) {
+      this.camera.setSceneDimensions(
+        this.currentScene.width,
+        this.currentScene.height,
+        this.currentScene.padding,
+      );
+      this.gridRenderer.invalidate();
+    }
+    if (patch.grid !== undefined) {
+      this.setGrid(patch.grid);
+    }
+    if (patch.darkness !== undefined) {
+      this.globalDarkness = clamp(patch.darkness, 0, 1);
+      this.currentScene.darkness = this.globalDarkness;
+      this.dayNightState = undefined;
+    }
+    if (patch.globalLight !== undefined) {
+      this.currentScene.globalLight = { ...this.currentScene.globalLight, ...patch.globalLight };
+      this.globalLightEnabled = this.currentScene.globalLight.enabled;
+    }
+    if (patch.fogExploration !== undefined) {
+      this.fogEnabled = patch.fogExploration;
+      this.currentScene.fogExploration = patch.fogExploration;
+      this.fogRenderer.invalidate();
+    }
+    if (patch.sharedFog !== undefined) {
+      this.currentScene.sharedFog = patch.sharedFog;
+      this.fogManager?.setSharedFog(patch.sharedFog);
+      this.fogRenderer.invalidate();
+    }
+    if (patch.playlistId !== undefined) {
+      this.currentScene.playlistId = patch.playlistId;
+    }
+    if (patch.levels !== undefined) {
+      this.currentScene.levels = structuredClone(patch.levels);
+      this.levels.setLevels(patch.levels);
+    }
+    this.scheduleVisibilityRecompute();
+    this.scheduler.markDirty();
+    return this.exportSceneDocument();
+  }
+
+  // -------------------------------------------------------------------------
+  // Phase 17 — Full Object Selection & CRUD for all 8 Scene Object Kinds
+  // -------------------------------------------------------------------------
+  selectObject(ref: SceneObjectRef | null): void {
+    const prevKey = this.selectedObject
+      ? `${this.selectedObject.kind}:${this.selectedObject.id}`
+      : '';
+    const nextKey = ref ? `${ref.kind}:${ref.id}` : '';
+    this.selectedObject = ref ? { ...ref } : null;
+    if (ref?.kind === 'token') {
+      this.tokens.selectToken(ref.id, false);
+    } else if (ref !== null) {
+      this.tokens.clearSelection();
+    }
+    if (prevKey !== nextKey) {
+      this.onActiveObjectSelect?.(this.selectedObject ? { ...this.selectedObject } : null);
+    }
+    this.scheduler.markDirty();
+  }
+
+  getSelectedObject(): SceneObjectRef | null {
+    return this.selectedObject ? { ...this.selectedObject } : null;
+  }
+
+  hitTestSceneObject(worldPoint: Point): SceneObjectRef | null {
+    const zoomUiScale = this.camera.getZoomIndependentScale();
+    const activeElevation = this.levels.getActiveLevel()?.bottom ?? null;
+
+    const testByLayer = (layer: SceneLayerId): SceneObjectRef | null => {
+      switch (layer) {
+        case 'tokens': {
+          const hit = this.tokens.hitTestToken(worldPoint);
+          return hit ? { kind: 'token', id: hit.id } : null;
+        }
+        case 'walls': {
+          if (!this.isGm) return null;
+          const wall = this.wallRenderer.hitTestWall(this.walls, worldPoint, zoomUiScale);
+          return wall ? { kind: 'wall', id: wall.id } : null;
+        }
+        case 'lighting': {
+          if (!this.isGm) return null;
+          const light = this.lightingRenderer.hitTestLight(this.ambientLights, worldPoint, {
+            isGm: this.isGm,
+            zoomIndependentScale: zoomUiScale,
+          });
+          return light ? { kind: 'light', id: light.id } : null;
+        }
+        case 'sounds': {
+          if (!this.isGm) return null;
+          const sound = this.soundRenderer.hitTestSound(this.sounds, worldPoint, {
+            isGm: this.isGm,
+            zoomIndependentScale: zoomUiScale,
+          });
+          return sound ? { kind: 'sound', id: sound.id } : null;
+        }
+        case 'regions': {
+          const region = this.regionRenderer.hitTestRegion(this.regions.getRegions(), worldPoint, {
+            isGm: this.isGm,
+            activeElevation,
+          });
+          return region ? { kind: 'region', id: region.id } : null;
+        }
+        case 'tiles': {
+          if (!this.isGm) return null;
+          for (let i = this.tiles.length - 1; i >= 0; i--) {
+            const tile = this.tiles[i]!;
+            if (
+              worldPoint.x >= tile.x &&
+              worldPoint.x <= tile.x + tile.width &&
+              worldPoint.y >= tile.y &&
+              worldPoint.y <= tile.y + tile.height
+            ) {
+              return { kind: 'tile', id: tile.id };
+            }
+          }
+          return null;
+        }
+        case 'notes': {
+          const note = this.noteRenderer.hitTestNote(this.notes, worldPoint, {
+            isGm: this.isGm,
+            zoomIndependentScale: zoomUiScale,
+          });
+          return note ? { kind: 'note', id: note.id } : null;
+        }
+        case 'drawings': {
+          const drawing = this.drawingRenderer.hitTestDrawing(this.drawings, worldPoint, {
+            isGm: this.isGm,
+          });
+          return drawing ? { kind: 'drawing', id: drawing.id } : null;
+        }
+        case 'measure':
+          return null;
+      }
+    };
+
+    // Prioritize the currently active layer, then fall back to visible interactive pins/tokens
+    const primary = testByLayer(this.activeLayer);
+    if (primary) return primary;
+
+    if (this.activeLayer !== 'notes') {
+      const noteHit = testByLayer('notes');
+      if (noteHit) return noteHit;
+    }
+    if (this.activeLayer !== 'tokens') {
+      const tokHit = testByLayer('tokens');
+      if (tokHit) return tokHit;
+    }
+    return null;
+  }
+
+  deleteSelectedObject(): boolean {
+    if (this.selectedObject) {
+      const { kind, id } = this.selectedObject;
+      let removed = false;
+      switch (kind) {
+        case 'token':
+          removed = this.deleteToken(id);
+          break;
+        case 'wall':
+          removed = this.deleteWall(id);
+          break;
+        case 'light':
+          removed = this.deleteLight(id);
+          break;
+        case 'sound':
+          removed = this.deleteSound(id);
+          break;
+        case 'region':
+          removed = this.deleteRegion(id);
+          break;
+        case 'tile':
+          removed = this.deleteTile(id);
+          break;
+        case 'note':
+          removed = this.deleteNote(id);
+          break;
+        case 'drawing':
+          removed = this.deleteDrawing(id);
+          break;
+      }
+      if (removed) {
+        this.selectObject(null);
+        this.onSceneMutated?.(`delete:${kind}`);
+      }
+      return removed;
+    }
+
+    const tokenIds = this.tokens.getSelectedIds();
+    if (tokenIds.length > 0 && this.isGm) {
+      for (const id of tokenIds) {
+        this.tokens.removeToken(id);
+      }
+      this.scheduleVisibilityRecompute();
+      this.scheduler.markDirty();
+      this.onSceneMutated?.('delete:token');
+      return true;
+    }
+    return false;
+  }
+
+  // Tokens CRUD
+  addToken(partial: Partial<TokenDocument> & { x: number; y: number }): TokenDocument {
+    const doc = createDocument('Token', {
+      name: partial.name ?? 'Token',
+      ...partial,
+    });
+    this.tokens.upsertToken(doc);
+    this.scheduleVisibilityRecompute();
+    this.scheduler.markDirty();
+    return structuredClone(doc);
+  }
+
+  updateToken(tokenId: string, patch: Partial<TokenDocument>): TokenDocument | null {
+    const existing = this.tokens.getToken(tokenId);
+    if (!existing) return null;
+    const updated: TokenDocument = {
+      ...existing,
+      ...structuredClone(patch),
+      id: existing.id,
+      texture: patch.texture ? { ...existing.texture, ...patch.texture } : existing.texture,
+      sight: patch.sight ? { ...existing.sight, ...patch.sight } : existing.sight,
+      light: patch.light
+        ? {
+            ...existing.light,
+            ...patch.light,
+            animation: patch.light.animation
+              ? { ...existing.light.animation, ...patch.light.animation }
+              : existing.light.animation,
+          }
+        : existing.light,
+      ring: patch.ring ? { ...existing.ring, ...patch.ring } : existing.ring,
+    };
+    this.tokens.upsertToken(updated);
+    this.scheduleVisibilityRecompute();
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+    return structuredClone(updated);
+  }
+
+  deleteToken(tokenId: string): boolean {
+    const ok = this.tokens.removeToken(tokenId);
+    if (ok) {
+      this.scheduleVisibilityRecompute();
+      this.scheduler.markDirty();
+    }
+    return ok;
+  }
+
+  // Walls CRUD
+  updateWall(wallId: string, patch: Partial<WallDocument>): WallDocument | null {
+    const idx = this.walls.findIndex((w) => w.id === wallId);
+    if (idx === -1) return null;
+    const prev = this.walls[idx]!;
+    const updated: WallDocument = {
+      ...prev,
+      ...structuredClone(patch),
+      id: prev.id,
+      elevation: patch.elevation ? { ...prev.elevation, ...patch.elevation } : prev.elevation,
+    };
+    this.walls[idx] = updated;
+    this.localWallBvh.rebuild(this.walls);
+    this.doors.syncWalls(this.walls);
+    void this.visibility.patchWalls([updated], []).then(() => {
+      if (!this.destroyed) this.scheduleVisibilityRecompute();
+    });
+    this.scheduler.markDirty();
+    return structuredClone(updated);
+  }
+
+  deleteWall(wallId: string): boolean {
+    const idx = this.walls.findIndex((w) => w.id === wallId);
+    if (idx === -1) return false;
+    this.walls.splice(idx, 1);
+    this.localWallBvh.rebuild(this.walls);
+    this.doors.syncWalls(this.walls);
+    void this.visibility.patchWalls([], [wallId]).then(() => {
+      if (!this.destroyed) this.scheduleVisibilityRecompute();
+    });
+    this.scheduler.markDirty();
+    return true;
+  }
+
+  clearWalls(): void {
+    this.walls = [];
+    this.localWallBvh.rebuild(this.walls);
+    this.doors.syncWalls(this.walls);
+    void this.visibility.syncWalls(this.walls).then(() => {
+      if (!this.destroyed) this.scheduleVisibilityRecompute();
+    });
+    this.scheduler.markDirty();
+  }
+
+  splitWallAt(wallId: string, splitPoint: Point): WallDocument[] | null {
+    const idx = this.walls.findIndex((w) => w.id === wallId);
+    if (idx === -1) return null;
+    const split = splitWallSegment(this.walls[idx]!, splitPoint);
+    if (!split) return null;
+    this.walls.splice(idx, 1, split[0], split[1]);
+    this.localWallBvh.rebuild(this.walls);
+    this.doors.syncWalls(this.walls);
+    void this.visibility.syncWalls(this.walls).then(() => {
+      if (!this.destroyed) this.scheduleVisibilityRecompute();
+    });
+    this.scheduler.markDirty();
+    return split.map((w) => structuredClone(w));
+  }
+
+  weldAllWalls(tolerance = 6): number {
+    const before = this.walls.length;
+    this.walls = weldWallVertices(this.walls, tolerance);
+    this.localWallBvh.rebuild(this.walls);
+    this.doors.syncWalls(this.walls);
+    void this.visibility.syncWalls(this.walls).then(() => {
+      if (!this.destroyed) this.scheduleVisibilityRecompute();
+    });
+    this.scheduler.markDirty();
+    return before;
+  }
+
+  // Lights CRUD
+  addLight(
+    partial: Omit<Partial<AmbientLightDocument>, 'config'> & {
+      x: number;
+      y: number;
+      config?: Partial<AmbientLightDocument['config']>;
+    },
+  ): AmbientLightDocument {
+    const doc = createDocument('AmbientLight', {
+      ...partial,
+      config: {
+        bright: this.toolParams.lightBright,
+        dim: this.toolParams.lightDim,
+        color: this.toolParams.lightColor,
+        alpha: 0.45,
+        angle: 360,
+        attenuation: 0.5,
+        luminosity: 0.5,
+        saturation: 0,
+        contrast: 0,
+        shadows: 0,
+        priority: 0,
+        negative: false,
+        darknessRank: this.toolParams.lightDarknessRank,
+        darkness: { min: 0, max: 1 },
+        animation: { type: 'none', speed: 5, intensity: 5, reverse: false },
+        ...(partial.config ?? {}),
+      },
+    });
+    this.ambientLights.push(doc);
+    this.scheduleVisibilityRecompute();
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+    return structuredClone(doc);
+  }
+
+  updateLight(
+    lightId: string,
+    patch: Omit<Partial<AmbientLightDocument>, 'config'> & {
+      config?: Partial<AmbientLightDocument['config']>;
+    },
+  ): AmbientLightDocument | null {
+    const idx = this.ambientLights.findIndex((l) => l.id === lightId);
+    if (idx === -1) return null;
+    const prev = this.ambientLights[idx]!;
+    const updated: AmbientLightDocument = {
+      ...prev,
+      ...structuredClone(patch),
+      id: prev.id,
+      config: patch.config
+        ? {
+            ...prev.config,
+            ...structuredClone(patch.config),
+            darkness: patch.config.darkness
+              ? { ...prev.config.darkness, ...patch.config.darkness }
+              : prev.config.darkness,
+            animation: patch.config.animation
+              ? { ...prev.config.animation, ...patch.config.animation }
+              : prev.config.animation,
+          }
+        : prev.config,
+    };
+    this.ambientLights[idx] = updated;
+    this.scheduleVisibilityRecompute();
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+    return structuredClone(updated);
+  }
+
+  deleteLight(lightId: string): boolean {
+    const idx = this.ambientLights.findIndex((l) => l.id === lightId);
+    if (idx === -1) return false;
+    this.ambientLights.splice(idx, 1);
+    this.scheduleVisibilityRecompute();
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+    return true;
+  }
+
+  clearLights(): void {
+    this.ambientLights = [];
+    this.scheduleVisibilityRecompute();
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+  }
+
+  // AmbientSounds CRUD
+  getSounds(): AmbientSoundDocument[] {
+    return structuredClone(this.sounds);
+  }
+
+  addSound(
+    partial: Partial<AmbientSoundDocument> & { x: number; y: number },
+  ): AmbientSoundDocument {
+    const doc = createDocument('AmbientSound', {
+      radius: this.toolParams.soundRadius,
+      volume: this.toolParams.soundVolume,
+      ...partial,
+    });
+    this.sounds.push(doc);
+    this.scheduler.markDirty();
+    return structuredClone(doc);
+  }
+
+  updateSound(soundId: string, patch: Partial<AmbientSoundDocument>): AmbientSoundDocument | null {
+    const idx = this.sounds.findIndex((s) => s.id === soundId);
+    if (idx === -1) return null;
+    const prev = this.sounds[idx]!;
+    const updated: AmbientSoundDocument = {
+      ...prev,
+      ...structuredClone(patch),
+      id: prev.id,
+      darkness: patch.darkness ? { ...prev.darkness, ...patch.darkness } : prev.darkness,
+    };
+    this.sounds[idx] = updated;
+    this.scheduler.markDirty();
+    return structuredClone(updated);
+  }
+
+  deleteSound(soundId: string): boolean {
+    const idx = this.sounds.findIndex((s) => s.id === soundId);
+    if (idx === -1) return false;
+    this.sounds.splice(idx, 1);
+    this.scheduler.markDirty();
+    return true;
+  }
+
+  clearSounds(): void {
+    this.sounds = [];
+    this.scheduler.markDirty();
+  }
+
+  // Regions CRUD
+  addRegion(partial: Partial<RegionDocument>): RegionDocument {
+    const doc = createDocument('Region', {
+      name: partial.name ?? 'Region',
+      color: partial.color ?? this.toolParams.regionColor,
+      ...partial,
+    });
+    const list = this.regions.getRegions();
+    list.push(doc);
+    this.regions.setRegions(list);
+    this.scheduler.markDirty();
+    return structuredClone(doc);
+  }
+
+  updateRegion(regionId: string, patch: Partial<RegionDocument>): RegionDocument | null {
+    const list = this.regions.getRegions();
+    const idx = list.findIndex((r) => r.id === regionId);
+    if (idx === -1) return null;
+    const prev = list[idx]!;
+    const updated: RegionDocument = {
+      ...prev,
+      ...structuredClone(patch),
+      id: prev.id,
+      elevation: patch.elevation ? { ...prev.elevation, ...patch.elevation } : prev.elevation,
+    };
+    list[idx] = updated;
+    this.regions.setRegions(list);
+    this.scheduler.markDirty();
+    return structuredClone(updated);
+  }
+
+  deleteRegion(regionId: string): boolean {
+    const list = this.regions.getRegions();
+    const next = list.filter((r) => r.id !== regionId);
+    if (next.length === list.length) return false;
+    this.regions.setRegions(next);
+    this.scheduler.markDirty();
+    return true;
+  }
+
+  clearRegions(): void {
+    this.regions.setRegions([]);
+    this.scheduler.markDirty();
+  }
+
+  // Tiles CRUD
+  getTiles(): TileDocument[] {
+    return structuredClone(this.tiles);
+  }
+
+  addTile(partial: Partial<TileDocument> & { x: number; y: number }): TileDocument {
+    const doc = createDocument('Tile', {
+      width: this.currentGrid.size * 2,
+      height: this.currentGrid.size * 2,
+      overhead: this.toolParams.tileOverhead,
+      occlusion: {
+        mode: this.toolParams.tileOcclusionMode,
+        alpha: 0.25,
+      },
+      texture: {
+        src: this.toolParams.tileSrc,
+        scaleX: 1,
+        scaleY: 1,
+        tint: '#ffffff',
+      },
+      ...partial,
+    });
+    this.tiles.push(doc);
+    this.scheduler.markDirty();
+    return structuredClone(doc);
+  }
+
+  updateTile(tileId: string, patch: Partial<TileDocument>): TileDocument | null {
+    const idx = this.tiles.findIndex((t) => t.id === tileId);
+    if (idx === -1) return null;
+    const prev = this.tiles[idx]!;
+    const updated: TileDocument = {
+      ...prev,
+      ...structuredClone(patch),
+      id: prev.id,
+      texture: patch.texture ? { ...prev.texture, ...patch.texture } : prev.texture,
+      occlusion: patch.occlusion ? { ...prev.occlusion, ...patch.occlusion } : prev.occlusion,
+    };
+    this.tiles[idx] = updated;
+    this.scheduler.markDirty();
+    return structuredClone(updated);
+  }
+
+  deleteTile(tileId: string): boolean {
+    const idx = this.tiles.findIndex((t) => t.id === tileId);
+    if (idx === -1) return false;
+    this.tiles.splice(idx, 1);
+    this.scheduler.markDirty();
+    return true;
+  }
+
+  clearTiles(): void {
+    this.tiles = [];
+    this.scheduler.markDirty();
+  }
+
+  // Notes CRUD
+  getNotes(): NoteDocument[] {
+    return structuredClone(this.notes);
+  }
+
+  addNote(partial: Partial<NoteDocument> & { x: number; y: number }): NoteDocument {
+    const doc = createDocument('Note', {
+      ...partial,
+    });
+    this.notes.push(doc);
+    this.scheduler.markDirty();
+    return structuredClone(doc);
+  }
+
+  updateNote(noteId: string, patch: Partial<NoteDocument>): NoteDocument | null {
+    const idx = this.notes.findIndex((n) => n.id === noteId);
+    if (idx === -1) return null;
+    const prev = this.notes[idx]!;
+    const updated: NoteDocument = {
+      ...prev,
+      ...structuredClone(patch),
+      id: prev.id,
+    };
+    this.notes[idx] = updated;
+    this.scheduler.markDirty();
+    return structuredClone(updated);
+  }
+
+  deleteNote(noteId: string): boolean {
+    const idx = this.notes.findIndex((n) => n.id === noteId);
+    if (idx === -1) return false;
+    this.notes.splice(idx, 1);
+    this.scheduler.markDirty();
+    return true;
+  }
+
+  clearNotes(): void {
+    this.notes = [];
+    this.scheduler.markDirty();
+  }
+
+  // Drawings CRUD
+  getDrawings(): DrawingDocument[] {
+    return structuredClone(this.drawings);
+  }
+
+  addDrawing(partial: Partial<DrawingDocument> & { x: number; y: number }): DrawingDocument {
+    const doc = createDocument('Drawing', {
+      author: this.viewerId,
+      strokeColor: this.toolParams.drawStrokeColor,
+      strokeWidth: this.toolParams.drawStrokeWidth,
+      fillColor: this.toolParams.drawFillColor,
+      fillAlpha: this.toolParams.drawFillAlpha,
+      overhead: this.toolParams.drawOverhead,
+      ...partial,
+    });
+    this.drawings.push(doc);
+    this.scheduler.markDirty();
+    return structuredClone(doc);
+  }
+
+  updateDrawing(drawingId: string, patch: Partial<DrawingDocument>): DrawingDocument | null {
+    const idx = this.drawings.findIndex((d) => d.id === drawingId);
+    if (idx === -1) return null;
+    const prev = this.drawings[idx]!;
+    const updated: DrawingDocument = {
+      ...prev,
+      ...structuredClone(patch),
+      id: prev.id,
+      shape: patch.shape ? { ...prev.shape, ...structuredClone(patch.shape) } : prev.shape,
+    };
+    this.drawings[idx] = updated;
+    this.scheduler.markDirty();
+    return structuredClone(updated);
+  }
+
+  deleteDrawing(drawingId: string): boolean {
+    const idx = this.drawings.findIndex((d) => d.id === drawingId);
+    if (idx === -1) return false;
+    this.drawings.splice(idx, 1);
+    this.scheduler.markDirty();
+    return true;
+  }
+
+  clearDrawings(): void {
+    this.drawings = [];
     this.scheduler.markDirty();
   }
 
@@ -1090,6 +2069,7 @@ export class VttCanvasEngine {
     this.rulerRenderer.destroy();
     this.drawingRenderer.destroy();
     this.noteRenderer.destroy();
+    this.soundRenderer.destroy();
     this.pingRenderer.destroy();
     this.lightingRenderer.destroy();
     this.fogRenderer.destroy();
@@ -1387,11 +2367,15 @@ export class VttCanvasEngine {
       activeLevel,
       isGm: this.isGm,
     });
-    this.tileOverlayRenderer.sync(evaluatedTiles);
+    this.tileOverlayRenderer.sync(evaluatedTiles, {
+      selectedTileId: this.selectedObject?.kind === 'tile' ? this.selectedObject.id : null,
+    });
 
     this.regionRenderer.render(this.regions.getRegions(), {
       isGm: this.isGm,
-      showLayerRegions: this.toolMode === 'walls' || this.toolMode === 'ruler',
+      showLayerRegions:
+        this.activeLayer === 'regions' || this.toolMode === 'walls' || this.toolMode === 'ruler',
+      selectedRegionId: this.selectedObject?.kind === 'region' ? this.selectedObject.id : null,
       activeElevation,
       zoomIndependentScale: zoomUiScale,
     });
@@ -1444,11 +2428,23 @@ export class VttCanvasEngine {
     const activeVfx = this.vfx.evaluate(nowMs);
     this.vfxRenderer.sync(activeVfx, profile);
 
+    const drawDraftShape =
+      this.drawShapeStart &&
+      this.drawShapeCurrent &&
+      (this.toolMode === 'drawRect' || this.toolMode === 'drawEllipse')
+        ? {
+            type: this.toolMode === 'drawRect' ? ('rect' as const) : ('ellipse' as const),
+            ...normalizeRect(this.drawShapeStart, this.drawShapeCurrent),
+          }
+        : null;
+
     this.drawingRenderer.render(this.drawings, {
       isGm: this.isGm,
       activeElevation,
+      selectedDrawingId: this.selectedObject?.kind === 'drawing' ? this.selectedObject.id : null,
       draftPoints: this.drawDraftPoints,
-      draftColor: this.viewerColor,
+      draftShape: drawDraftShape,
+      draftColor: this.toolParams.drawStrokeColor || this.viewerColor,
     });
 
     const visibleWalls = activeLevel
@@ -1457,7 +2453,8 @@ export class VttCanvasEngine {
 
     this.wallRenderer.render(visibleWalls, this.doors, {
       isGm: this.isGm,
-      showWallEditor: this.toolMode === 'walls' || this.isGm,
+      showWallEditor: this.activeLayer === 'walls' || this.toolMode === 'walls' || this.isGm,
+      selectedWallId: this.selectedObject?.kind === 'wall' ? this.selectedObject.id : null,
       zoomIndependentScale: zoomUiScale,
       preview:
         this.toolMode === 'walls' && this.wallDraftPoints.length > 0
@@ -1472,6 +2469,15 @@ export class VttCanvasEngine {
     this.noteRenderer.render(this.notes, {
       isGm: this.isGm,
       hoveredNoteId: this.hoveredNoteId,
+      selectedNoteId: this.selectedObject?.kind === 'note' ? this.selectedObject.id : null,
+      zoomIndependentScale: zoomUiScale,
+    });
+
+    this.soundRenderer.render(this.sounds, this.currentGrid, {
+      isGm: this.isGm,
+      showSoundControls: this.activeLayer === 'sounds',
+      selectedSoundId: this.selectedObject?.kind === 'sound' ? this.selectedObject.id : null,
+      activeElevation,
       zoomIndependentScale: zoomUiScale,
     });
 
@@ -1498,6 +2504,10 @@ export class VttCanvasEngine {
         globalLightEnabled: this.globalLightEnabled,
         dayNight: this.dayNightState,
         sources: this.activeLightSources,
+        ambientLights: this.ambientLights,
+        selectedLightId: this.selectedObject?.kind === 'light' ? this.selectedObject.id : null,
+        showLightControls: this.activeLayer === 'lighting',
+        zoomIndependentScale: zoomUiScale,
         polygonsById: this.lightPolygonsById,
         profile: cfg.profile,
         timeMs: this.elapsedAnimTimeMs,
@@ -1531,12 +2541,51 @@ export class VttCanvasEngine {
 
   private renderCalibrationOverlay(): void {
     this.calibrationOverlay.clear();
-    if (this.toolMode !== 'calibrate' || !this.calibrationStart || !this.calibrationEnd) return;
-    const rect = normalizeRect(this.calibrationStart, this.calibrationEnd);
     const strokeW = clamp(2 * this.camera.getZoomIndependentScale(), 1.5, 5);
-    this.calibrationOverlay.rect(rect.x, rect.y, rect.width, rect.height);
-    this.calibrationOverlay.fill({ color: 0x5fb878, alpha: 0.16 });
-    this.calibrationOverlay.stroke({ color: 0x5fb878, width: strokeW, alpha: 0.95 });
+
+    if (this.toolMode === 'calibrate' && this.calibrationStart && this.calibrationEnd) {
+      const rect = normalizeRect(this.calibrationStart, this.calibrationEnd);
+      this.calibrationOverlay.rect(rect.x, rect.y, rect.width, rect.height);
+      this.calibrationOverlay.fill({ color: 0x5fb878, alpha: 0.16 });
+      this.calibrationOverlay.stroke({ color: 0x5fb878, width: strokeW, alpha: 0.95 });
+    }
+
+    if (this.tileDraftStart && this.tileDraftCurrent && this.toolMode === 'tilePlace') {
+      const rect = normalizeRect(this.tileDraftStart, this.tileDraftCurrent);
+      this.calibrationOverlay.rect(rect.x, rect.y, rect.width, rect.height);
+      this.calibrationOverlay.fill({ color: 0xc9b07a, alpha: 0.16 });
+      this.calibrationOverlay.stroke({ color: 0xc9b07a, width: strokeW, alpha: 0.95 });
+    }
+
+    if (
+      this.regionShapeStart &&
+      this.regionShapeCurrent &&
+      (this.toolMode === 'regionRect' || this.toolMode === 'regionEllipse')
+    ) {
+      const rect = normalizeRect(this.regionShapeStart, this.regionShapeCurrent);
+      const color = parseHexColor(this.toolParams.regionColor, 0xc9b07a);
+      if (this.toolMode === 'regionRect') {
+        this.calibrationOverlay.rect(rect.x, rect.y, rect.width, rect.height);
+      } else {
+        this.calibrationOverlay.ellipse(
+          rect.x + rect.width * 0.5,
+          rect.y + rect.height * 0.5,
+          Math.max(1, rect.width * 0.5),
+          Math.max(1, rect.height * 0.5),
+        );
+      }
+      this.calibrationOverlay.fill({ color, alpha: this.toolParams.regionHole ? 0.08 : 0.22 });
+      this.calibrationOverlay.stroke({ color, width: strokeW, alpha: 0.95 });
+    }
+
+    if (this.regionDraftPoints.length >= 2 && this.toolMode === 'regionPolygon') {
+      const color = parseHexColor(this.toolParams.regionColor, 0xc9b07a);
+      this.calibrationOverlay.moveTo(this.regionDraftPoints[0]!.x, this.regionDraftPoints[0]!.y);
+      for (let i = 1; i < this.regionDraftPoints.length; i++) {
+        this.calibrationOverlay.lineTo(this.regionDraftPoints[i]!.x, this.regionDraftPoints[i]!.y);
+      }
+      this.calibrationOverlay.stroke({ color, width: strokeW, alpha: 0.95 });
+    }
   }
 
   private collectExternalStats() {
@@ -1588,13 +2637,119 @@ export class VttCanvasEngine {
   }
 
   private bindInputListeners(canvas: HTMLCanvasElement): void {
-    const getScreenPoint = (ev: PointerEvent | WheelEvent): Point => {
+    const getScreenPoint = (ev: MouseEvent | PointerEvent | WheelEvent): Point => {
       const rect = canvas.getBoundingClientRect();
       return { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
     };
 
+    const snapPoint = (pt: Point, shiftKey: boolean): Point => {
+      if (!this.toolParams.snapToGrid || shiftKey || this.currentGrid.type === 'gridless') {
+        return { ...pt };
+      }
+      const step = this.currentGrid.size * 0.5;
+      return {
+        x: this.currentGrid.offsetX + Math.round((pt.x - this.currentGrid.offsetX) / step) * step,
+        y: this.currentGrid.offsetY + Math.round((pt.y - this.currentGrid.offsetY) / step) * step,
+      };
+    };
+
+    const commitDrawingPolygon = () => {
+      if (this.drawDraftPoints.length < 3) {
+        this.drawDraftPoints = [];
+        this.scheduler.markDirty();
+        return;
+      }
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const p of this.drawDraftPoints) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+      }
+      const flat: number[] = [];
+      for (const p of this.drawDraftPoints) {
+        flat.push(p.x - minX, p.y - minY);
+      }
+      const created = this.addDrawing({
+        x: minX,
+        y: minY,
+        elevation: this.levels.getActiveLevel()?.bottom ?? 0,
+        shape: {
+          type: 'polygon',
+          width: Math.max(1, maxX - minX),
+          height: Math.max(1, maxY - minY),
+          points: flat,
+        },
+        fillType: this.toolParams.drawFillAlpha > 0 ? 'solid' : 'none',
+      });
+      this.drawDraftPoints = [];
+      this.selectObject({ kind: 'drawing', id: created.id });
+      this.onSceneMutated?.('add:drawing');
+    };
+
+    const commitRegionShape = (shape: RegionShape) => {
+      const activeElevation = this.levels.getActiveLevel()?.bottom ?? null;
+      if (this.toolParams.regionHole && this.selectedObject?.kind === 'region') {
+        const existing = this.regions.getRegions().find((r) => r.id === this.selectedObject?.id);
+        if (existing) {
+          this.updateRegion(existing.id, {
+            shapes: [...existing.shapes, { ...shape, hole: true }],
+          });
+          this.onSceneMutated?.('update:region');
+          return;
+        }
+      }
+      const created = this.addRegion({
+        name: `Region ${this.regions.getRegions().length + 1}`,
+        color: this.toolParams.regionColor,
+        elevation: { bottom: activeElevation, top: null },
+        shapes: [{ ...shape, hole: this.toolParams.regionHole }],
+      });
+      this.selectObject({ kind: 'region', id: created.id });
+      this.onSceneMutated?.('add:region');
+    };
+
+    const commitRegionPolygon = () => {
+      if (this.regionDraftPoints.length < 3) {
+        this.regionDraftPoints = [];
+        this.scheduler.markDirty();
+        return;
+      }
+      const flat: number[] = [];
+      for (const p of this.regionDraftPoints) {
+        flat.push(p.x, p.y);
+      }
+      this.regionDraftPoints = [];
+      commitRegionShape({
+        type: 'polygon',
+        points: flat,
+        hole: this.toolParams.regionHole,
+      });
+    };
+
     const onContextMenu = (ev: MouseEvent) => {
       ev.preventDefault();
+    };
+
+    const onDblClick = (ev: MouseEvent) => {
+      const screen = getScreenPoint(ev);
+      const world = this.camera.screenToWorld(screen.x, screen.y);
+      if (this.toolMode === 'drawPolygon' && this.drawDraftPoints.length >= 3) {
+        commitDrawingPolygon();
+        return;
+      }
+      if (this.toolMode === 'regionPolygon' && this.regionDraftPoints.length >= 3) {
+        commitRegionPolygon();
+        return;
+      }
+      const hit = this.hitTestSceneObject(world);
+      if (hit) {
+        this.selectObject(hit);
+        this.onObjectDoubleClick?.(hit);
+      }
     };
 
     const onWheel = (ev: WheelEvent) => {
@@ -1611,16 +2766,19 @@ export class VttCanvasEngine {
       const activeElevation = this.levels.getActiveLevel()?.bottom ?? 0;
       canvas.setPointerCapture?.(ev.pointerId);
 
-      // Right-click during active ruler or token drag drops a waypoint!
+      // Right-click: ruler waypoint, draft finalize/cancel, door lock, or pan vs context menu
       if (ev.button === 2) {
         if (this.ruler.isActive) {
           this.ruler.addWaypoint(world, activeElevation);
           this.scheduler.markDirty();
           return;
         }
-        const hitDoor = this.wallRenderer.hitTestDoor(this.walls, world, this.isGm, zoomUiScale);
-        if (hitDoor && this.isGm) {
-          void this.toggleDoor(hitDoor.id, true);
+        if (this.toolMode === 'drawPolygon' && this.drawDraftPoints.length >= 3) {
+          commitDrawingPolygon();
+          return;
+        }
+        if (this.toolMode === 'regionPolygon' && this.regionDraftPoints.length >= 3) {
+          commitRegionPolygon();
           return;
         }
         if (this.toolMode === 'walls' && this.wallDraftPoints.length > 0) {
@@ -1629,13 +2787,25 @@ export class VttCanvasEngine {
           this.scheduler.markDirty();
           return;
         }
+        const hitDoor = this.wallRenderer.hitTestDoor(this.walls, world, this.isGm, zoomUiScale);
+        if (hitDoor && this.isGm) {
+          void this.toggleDoor(hitDoor.id, true).then((changed) => {
+            if (changed) this.onSceneMutated?.('door:lock');
+          });
+          return;
+        }
         this.isPanning = true;
+        this.rightButtonPanning = true;
+        this.rightDownScreen = screen;
+        this.rightDownWorld = world;
+        this.rightMoved = false;
         this.lastPanScreen = screen;
         return;
       }
 
       if (ev.button === 1 || (ev.button === 0 && this.spacePressed)) {
         this.isPanning = true;
+        this.rightButtonPanning = false;
         this.lastPanScreen = screen;
         return;
       }
@@ -1646,6 +2816,32 @@ export class VttCanvasEngine {
       if (this.toolMode === 'ping') {
         const style: PingStyle = ev.shiftKey && this.isGm ? 'pull' : ev.altKey ? 'alert' : 'pulse';
         this.triggerPing(world.x, world.y, style);
+        return;
+      }
+
+      // Target tool (click token to toggle target)
+      if (this.toolMode === 'target') {
+        const hitTok = this.tokens.hitTestToken(world);
+        if (hitTok) {
+          this.tokens.toggleTarget(hitTok.id, this.viewerId, this.viewerColor, true);
+          this.rings.triggerFlash(hitTok.id, 'target');
+          this.syncAnimationLeases();
+          this.scheduler.markDirty();
+        }
+        return;
+      }
+
+      // Place new Token (GM)
+      if (this.toolMode === 'tokenPlace' && this.isGm) {
+        const pt = snapPoint(world, ev.shiftKey);
+        const created = this.addToken({
+          name: `Token ${this.tokens.tokenCount + 1}`,
+          x: Math.round(pt.x - this.currentGrid.size * 0.5),
+          y: Math.round(pt.y - this.currentGrid.size * 0.5),
+          elevation: activeElevation,
+        });
+        this.selectObject({ kind: 'token', id: created.id });
+        this.onSceneMutated?.('add:token');
         return;
       }
 
@@ -1662,7 +2858,13 @@ export class VttCanvasEngine {
 
       // Measured Template click-drag placement with PF2e snapping
       if (this.toolMode === 'template') {
-        const snapped = snapTemplatePlacement(world, this.templateType, 0, this.currentGrid, true);
+        const snapped = snapTemplatePlacement(
+          world,
+          this.templateType,
+          0,
+          this.currentGrid,
+          this.toolParams.snapToGrid && !ev.shiftKey,
+        );
         const tpl = createDocument('MeasuredTemplate', {
           author: this.viewerId,
           t: this.templateType,
@@ -1682,7 +2884,7 @@ export class VttCanvasEngine {
         return;
       }
 
-      // Freehand Drawing tool
+      // Drawings tools
       if (this.toolMode === 'draw') {
         this.isDrawingFreehand = true;
         this.drawDraftPoints = [world];
@@ -1690,11 +2892,282 @@ export class VttCanvasEngine {
         return;
       }
 
+      if (this.toolMode === 'drawRect' || this.toolMode === 'drawEllipse') {
+        const pt = snapPoint(world, ev.shiftKey);
+        this.drawShapeStart = pt;
+        this.drawShapeCurrent = pt;
+        this.scheduler.markDirty();
+        return;
+      }
+
+      if (this.toolMode === 'drawPolygon') {
+        const pt = snapPoint(world, ev.shiftKey);
+        this.drawDraftPoints.push(pt);
+        this.scheduler.markDirty();
+        return;
+      }
+
+      if (this.toolMode === 'drawText') {
+        const pt = snapPoint(world, ev.shiftKey);
+        const created = this.addDrawing({
+          x: pt.x - 80,
+          y: pt.y - 24,
+          elevation: activeElevation,
+          shape: { type: 'rect', width: 160, height: 48, points: [] },
+          strokeAlpha: 0,
+          fillType: 'none',
+          text: this.toolParams.drawText || 'Text',
+          fontSize: 22,
+          textColor: this.toolParams.drawStrokeColor,
+        });
+        this.selectObject({ kind: 'drawing', id: created.id });
+        this.onSceneMutated?.('add:drawing');
+        if (!this.toolParams.drawText) {
+          this.onObjectDoubleClick?.({ kind: 'drawing', id: created.id });
+        }
+        return;
+      }
+
+      if (this.toolMode === 'drawSelect') {
+        const hitDrawing = this.drawingRenderer.hitTestDrawing(this.drawings, world, {
+          isGm: this.isGm,
+        });
+        if (hitDrawing) {
+          this.selectObject({ kind: 'drawing', id: hitDrawing.id });
+          if (!hitDrawing.locked && (this.isGm || hitDrawing.author === this.viewerId)) {
+            this.draggingObject = {
+              ref: { kind: 'drawing', id: hitDrawing.id },
+              startWorld: world,
+              origX: hitDrawing.x,
+              origY: hitDrawing.y,
+              moved: false,
+            };
+          }
+        } else {
+          this.selectObject(null);
+        }
+        return;
+      }
+
+      // Lighting tools (GM)
+      if ((this.toolMode === 'lightPlace' || this.toolMode === 'darknessPlace') && this.isGm) {
+        const pt = snapPoint(world, ev.shiftKey);
+        const isDarkness = this.toolMode === 'darknessPlace';
+        const created = this.addLight({
+          x: pt.x,
+          y: pt.y,
+          elevation: activeElevation,
+          config: {
+            bright: this.toolParams.lightBright,
+            dim: this.toolParams.lightDim,
+            color: isDarkness ? '#110a24' : this.toolParams.lightColor,
+            alpha: isDarkness ? 0.85 : 0.45,
+            angle: 360,
+            attenuation: 0.5,
+            luminosity: 0.5,
+            negative: isDarkness,
+            darknessRank: this.toolParams.lightDarknessRank,
+            darkness: { min: 0, max: 1 },
+            animation: {
+              type: isDarkness ? 'none' : 'torch',
+              speed: 4,
+              intensity: 4,
+              reverse: false,
+            },
+          },
+        });
+        this.selectObject({ kind: 'light', id: created.id });
+        this.onSceneMutated?.(isDarkness ? 'add:darkness' : 'add:light');
+        return;
+      }
+
+      if (this.toolMode === 'lightSelect' && this.isGm) {
+        const hitLight = this.lightingRenderer.hitTestLight(this.ambientLights, world, {
+          isGm: this.isGm,
+          zoomIndependentScale: zoomUiScale,
+        });
+        if (hitLight) {
+          this.selectObject({ kind: 'light', id: hitLight.id });
+          this.draggingObject = {
+            ref: { kind: 'light', id: hitLight.id },
+            startWorld: world,
+            origX: hitLight.x,
+            origY: hitLight.y,
+            moved: false,
+          };
+        } else {
+          this.selectObject(null);
+        }
+        return;
+      }
+
+      // Sound tools (GM)
+      if (this.toolMode === 'soundPlace' && this.isGm) {
+        const pt = snapPoint(world, ev.shiftKey);
+        const created = this.addSound({
+          x: pt.x,
+          y: pt.y,
+          elevation: activeElevation,
+          radius: this.toolParams.soundRadius,
+          volume: this.toolParams.soundVolume,
+        });
+        this.selectObject({ kind: 'sound', id: created.id });
+        this.onSceneMutated?.('add:sound');
+        return;
+      }
+
+      if (this.toolMode === 'soundSelect' && this.isGm) {
+        const hitSound = this.soundRenderer.hitTestSound(this.sounds, world, {
+          isGm: this.isGm,
+          zoomIndependentScale: zoomUiScale,
+        });
+        if (hitSound) {
+          this.selectObject({ kind: 'sound', id: hitSound.id });
+          this.draggingObject = {
+            ref: { kind: 'sound', id: hitSound.id },
+            startWorld: world,
+            origX: hitSound.x,
+            origY: hitSound.y,
+            moved: false,
+          };
+        } else {
+          this.selectObject(null);
+        }
+        return;
+      }
+
+      // Tile tools (GM)
+      if (this.toolMode === 'tilePlace' && this.isGm) {
+        const pt = snapPoint(world, ev.shiftKey);
+        this.tileDraftStart = pt;
+        this.tileDraftCurrent = pt;
+        this.scheduler.markDirty();
+        return;
+      }
+
+      if (this.toolMode === 'tileSelect' && this.isGm) {
+        let hitTile: TileDocument | null = null;
+        for (let i = this.tiles.length - 1; i >= 0; i--) {
+          const tile = this.tiles[i]!;
+          if (
+            world.x >= tile.x &&
+            world.x <= tile.x + tile.width &&
+            world.y >= tile.y &&
+            world.y <= tile.y + tile.height
+          ) {
+            hitTile = tile;
+            break;
+          }
+        }
+        if (hitTile) {
+          this.selectObject({ kind: 'tile', id: hitTile.id });
+          if (!hitTile.locked) {
+            this.draggingObject = {
+              ref: { kind: 'tile', id: hitTile.id },
+              startWorld: world,
+              origX: hitTile.x,
+              origY: hitTile.y,
+              moved: false,
+            };
+          }
+        } else {
+          this.selectObject(null);
+        }
+        return;
+      }
+
+      // Region tools (GM)
+      if ((this.toolMode === 'regionRect' || this.toolMode === 'regionEllipse') && this.isGm) {
+        const pt = snapPoint(world, ev.shiftKey);
+        this.regionShapeStart = pt;
+        this.regionShapeCurrent = pt;
+        this.scheduler.markDirty();
+        return;
+      }
+
+      if (this.toolMode === 'regionPolygon' && this.isGm) {
+        const pt = snapPoint(world, ev.shiftKey);
+        this.regionDraftPoints.push(pt);
+        this.scheduler.markDirty();
+        return;
+      }
+
+      if (this.toolMode === 'regionSelect') {
+        const hitRegion = this.regionRenderer.hitTestRegion(this.regions.getRegions(), world, {
+          isGm: this.isGm,
+          activeElevation: this.levels.getActiveLevel()?.bottom ?? null,
+        });
+        this.selectObject(hitRegion ? { kind: 'region', id: hitRegion.id } : null);
+        return;
+      }
+
+      // Note tools
+      if (this.toolMode === 'notePlace' && this.isGm) {
+        const pt = snapPoint(world, ev.shiftKey);
+        const created = this.addNote({
+          x: pt.x,
+          y: pt.y,
+          elevation: activeElevation,
+          text: `Note ${this.notes.length + 1}`,
+        });
+        this.selectObject({ kind: 'note', id: created.id });
+        this.onSceneMutated?.('add:note');
+        return;
+      }
+
+      if (this.toolMode === 'noteSelect') {
+        const hitNote = this.noteRenderer.hitTestNote(this.notes, world, {
+          isGm: this.isGm,
+          zoomIndependentScale: zoomUiScale,
+        });
+        if (hitNote) {
+          this.selectObject({ kind: 'note', id: hitNote.id });
+          if (this.isGm) {
+            this.draggingObject = {
+              ref: { kind: 'note', id: hitNote.id },
+              startWorld: world,
+              origX: hitNote.x,
+              origY: hitNote.y,
+              moved: false,
+            };
+          }
+        } else {
+          this.selectObject(null);
+        }
+        return;
+      }
+
+      // Wall Select & Split tools (GM)
+      if (this.toolMode === 'wallSelect' && this.isGm) {
+        const hitVertex = this.wallRenderer.hitTestVertex(this.walls, world, zoomUiScale);
+        if (hitVertex) {
+          this.draggingWallVertex = hitVertex;
+          return;
+        }
+        const hitWall = this.wallRenderer.hitTestWall(this.walls, world, zoomUiScale);
+        this.selectObject(hitWall ? { kind: 'wall', id: hitWall.id } : null);
+        return;
+      }
+
+      if (this.toolMode === 'wallSplit' && this.isGm) {
+        const hitWall = this.wallRenderer.hitTestWall(this.walls, world, zoomUiScale);
+        if (hitWall) {
+          const split = this.splitWallAt(hitWall.id, world);
+          if (split) {
+            this.selectObject({ kind: 'wall', id: split[0]!.id });
+            this.onSceneMutated?.('split:wall');
+          }
+        }
+        return;
+      }
+
       // Door click in select mode
       if (this.toolMode === 'select') {
         const hitDoor = this.wallRenderer.hitTestDoor(this.walls, world, this.isGm, zoomUiScale);
         if (hitDoor) {
-          void this.toggleDoor(hitDoor.id, false);
+          void this.toggleDoor(hitDoor.id, false).then((changed) => {
+            if (changed) this.onSceneMutated?.('door:toggle');
+          });
           return;
         }
       }
@@ -1715,7 +3188,7 @@ export class VttCanvasEngine {
       }
 
       // Smart Wall Chain Drawing
-      if (this.toolMode === 'walls') {
+      if (this.toolMode === 'walls' && this.isGm) {
         if (ev.altKey) {
           const hitVertex = this.wallRenderer.hitTestVertex(this.walls, world, zoomUiScale);
           if (hitVertex) {
@@ -1725,7 +3198,7 @@ export class VttCanvasEngine {
         }
         const snapped = snapWallPoint(world, this.walls, {
           vertexSnapRadiusPx: 16 * zoomUiScale,
-          snapToGrid: !ev.shiftKey,
+          snapToGrid: this.toolParams.snapToGrid && !ev.shiftKey,
           grid: this.currentGrid,
         });
         this.wallDraftPoints.push(snapped.point);
@@ -1734,11 +3207,15 @@ export class VttCanvasEngine {
           const curr = this.wallDraftPoints[this.wallDraftPoints.length - 1]!;
           const activeLvl = this.levels.getActiveLevel();
           const segs = createWallChain([prev, curr], this.wallPreset, {
-            overrides: activeLvl
-              ? { elevation: { bottom: activeLvl.bottom, top: activeLvl.top } }
-              : undefined,
+            overrides: {
+              dir: this.toolParams.wallDir,
+              ...(activeLvl ? { elevation: { bottom: activeLvl.bottom, top: activeLvl.top } } : {}),
+            },
           });
-          void this.addWalls(segs);
+          void this.addWalls(segs).then(() => {
+            if (segs[0]) this.selectObject({ kind: 'wall', id: segs[0].id });
+            this.onSceneMutated?.('add:wall');
+          });
         }
         this.wallDraftCursor = snapped.point;
         this.wallDraftWelded = snapped.weldedToExisting;
@@ -1756,6 +3233,8 @@ export class VttCanvasEngine {
 
       const hit = this.tokens.hitTestToken(world);
       if (hit) {
+        this.selectedObject = { kind: 'token', id: hit.id };
+        this.onActiveObjectSelect?.({ kind: 'token', id: hit.id });
         if (ev.shiftKey) {
           this.tokens.selectToken(hit.id, true);
         } else {
@@ -1771,6 +3250,7 @@ export class VttCanvasEngine {
       } else {
         if (!ev.shiftKey) {
           this.tokens.clearSelection();
+          this.selectObject(null);
         }
         this.isMarqueeSelecting = true;
         this.tokens.beginMarquee(world);
@@ -1783,11 +3263,68 @@ export class VttCanvasEngine {
       const zoomUiScale = this.camera.getZoomIndependentScale();
 
       if (this.isPanning) {
+        if (this.rightButtonPanning && !this.rightMoved) {
+          const dist = Math.hypot(
+            screen.x - this.rightDownScreen.x,
+            screen.y - this.rightDownScreen.y,
+          );
+          if (dist > 5) {
+            this.rightMoved = true;
+          } else {
+            return;
+          }
+        }
         this.camera.panByScreenDelta(
           screen.x - this.lastPanScreen.x,
           screen.y - this.lastPanScreen.y,
         );
         this.lastPanScreen = screen;
+        return;
+      }
+
+      if (this.draggingObject) {
+        const dx = world.x - this.draggingObject.startWorld.x;
+        const dy = world.y - this.draggingObject.startWorld.y;
+        if (!this.draggingObject.moved && Math.hypot(dx, dy) > 3) {
+          this.draggingObject.moved = true;
+        }
+        if (this.draggingObject.moved) {
+          const rawNext = {
+            x: this.draggingObject.origX + dx,
+            y: this.draggingObject.origY + dy,
+          };
+          const pt = snapPoint(rawNext, ev.shiftKey);
+          const { kind, id } = this.draggingObject.ref;
+          if (kind === 'light') this.updateLight(id, { x: pt.x, y: pt.y });
+          else if (kind === 'sound') this.updateSound(id, { x: pt.x, y: pt.y });
+          else if (kind === 'tile') this.updateTile(id, { x: pt.x, y: pt.y });
+          else if (kind === 'note') this.updateNote(id, { x: pt.x, y: pt.y });
+          else if (kind === 'drawing') this.updateDrawing(id, { x: pt.x, y: pt.y });
+        }
+        return;
+      }
+
+      if (
+        this.drawShapeStart &&
+        (this.toolMode === 'drawRect' || this.toolMode === 'drawEllipse')
+      ) {
+        this.drawShapeCurrent = snapPoint(world, ev.shiftKey);
+        this.scheduler.markDirty();
+        return;
+      }
+
+      if (this.tileDraftStart && this.toolMode === 'tilePlace') {
+        this.tileDraftCurrent = snapPoint(world, ev.shiftKey);
+        this.scheduler.markDirty();
+        return;
+      }
+
+      if (
+        this.regionShapeStart &&
+        (this.toolMode === 'regionRect' || this.toolMode === 'regionEllipse')
+      ) {
+        this.regionShapeCurrent = snapPoint(world, ev.shiftKey);
+        this.scheduler.markDirty();
         return;
       }
 
@@ -1841,7 +3378,7 @@ export class VttCanvasEngine {
 
       if (this.draggingWallVertex) {
         const snapped = snapWallPoint(world, [], {
-          snapToGrid: !ev.shiftKey,
+          snapToGrid: this.toolParams.snapToGrid && !ev.shiftKey,
           grid: this.currentGrid,
         });
         const moved = dragSharedVertex(this.walls, this.draggingWallVertex, snapped.point, 3);
@@ -1860,7 +3397,7 @@ export class VttCanvasEngine {
       if (this.toolMode === 'walls' && this.wallDraftPoints.length > 0) {
         const snapped = snapWallPoint(world, this.walls, {
           vertexSnapRadiusPx: 16 * zoomUiScale,
-          snapToGrid: !ev.shiftKey,
+          snapToGrid: this.toolParams.snapToGrid && !ev.shiftKey,
           grid: this.currentGrid,
         });
         this.wallDraftCursor = snapped.point;
@@ -1876,7 +3413,7 @@ export class VttCanvasEngine {
       }
 
       if (this.tokens.isDragging) {
-        this.tokens.updateDrag(world, ev.shiftKey);
+        this.tokens.updateDrag(world, ev.shiftKey || !this.toolParams.snapToGrid);
         if (this.ruler.isActive) {
           this.ruler.updateDestination(world);
         }
@@ -1905,13 +3442,114 @@ export class VttCanvasEngine {
 
     const onPointerUp = (ev: PointerEvent) => {
       if (this.isPanning) {
+        const wasRightClick = this.rightButtonPanning && !this.rightMoved && ev.button === 2;
         this.isPanning = false;
+        this.rightButtonPanning = false;
+        this.rightMoved = false;
+        if (wasRightClick) {
+          const hit = this.hitTestSceneObject(this.rightDownWorld);
+          if (hit) this.selectObject(hit);
+          this.onObjectContextMenu?.({
+            ref: hit,
+            worldPoint: this.rightDownWorld,
+            clientX: ev.clientX,
+            clientY: ev.clientY,
+          });
+        }
+        return;
+      }
+
+      if (this.draggingObject) {
+        const dragged = this.draggingObject;
+        this.draggingObject = null;
+        if (dragged.moved) {
+          this.onSceneMutated?.(`move:${dragged.ref.kind}`);
+        }
+        return;
+      }
+
+      if (this.drawShapeStart && this.drawShapeCurrent) {
+        const rect = normalizeRect(this.drawShapeStart, this.drawShapeCurrent);
+        const mode = this.toolMode;
+        this.drawShapeStart = null;
+        this.drawShapeCurrent = null;
+        const w = rect.width < 12 ? this.currentGrid.size : rect.width;
+        const h = rect.height < 12 ? this.currentGrid.size : rect.height;
+        const created = this.addDrawing({
+          x: rect.x,
+          y: rect.y,
+          elevation: this.levels.getActiveLevel()?.bottom ?? 0,
+          shape: {
+            type: mode === 'drawEllipse' ? 'ellipse' : 'rect',
+            width: w,
+            height: h,
+            points: [],
+          },
+          fillType: this.toolParams.drawFillAlpha > 0 ? 'solid' : 'none',
+        });
+        this.selectObject({ kind: 'drawing', id: created.id });
+        this.onSceneMutated?.('add:drawing');
+        return;
+      }
+
+      if (this.tileDraftStart && this.tileDraftCurrent) {
+        const rect = normalizeRect(this.tileDraftStart, this.tileDraftCurrent);
+        this.tileDraftStart = null;
+        this.tileDraftCurrent = null;
+        const w = rect.width < 16 ? this.currentGrid.size * 2 : rect.width;
+        const h = rect.height < 16 ? this.currentGrid.size * 2 : rect.height;
+        const created = this.addTile({
+          x: rect.x,
+          y: rect.y,
+          width: Math.round(w),
+          height: Math.round(h),
+          elevation: this.levels.getActiveLevel()?.bottom ?? 0,
+          overhead: this.toolParams.tileOverhead,
+          occlusion: {
+            mode: this.toolParams.tileOcclusionMode,
+            alpha: 0.25,
+          },
+        });
+        this.selectObject({ kind: 'tile', id: created.id });
+        this.onSceneMutated?.('add:tile');
+        return;
+      }
+
+      if (this.regionShapeStart && this.regionShapeCurrent) {
+        const rect = normalizeRect(this.regionShapeStart, this.regionShapeCurrent);
+        const mode = this.toolMode;
+        this.regionShapeStart = null;
+        this.regionShapeCurrent = null;
+        const w = rect.width < 16 ? this.currentGrid.size * 2 : rect.width;
+        const h = rect.height < 16 ? this.currentGrid.size * 2 : rect.height;
+        if (mode === 'regionEllipse') {
+          commitRegionShape({
+            type: 'ellipse',
+            x: rect.x + w * 0.5,
+            y: rect.y + h * 0.5,
+            radiusX: w * 0.5,
+            radiusY: h * 0.5,
+            rotation: 0,
+            hole: this.toolParams.regionHole,
+          });
+        } else {
+          commitRegionShape({
+            type: 'rectangle',
+            x: rect.x,
+            y: rect.y,
+            width: w,
+            height: h,
+            rotation: 0,
+            hole: this.toolParams.regionHole,
+          });
+        }
         return;
       }
 
       if (this.templateDraftId) {
         this.templateDraftId = null;
         this.scheduler.markDirty();
+        this.onSceneMutated?.('add:template');
         return;
       }
 
@@ -1932,23 +3570,20 @@ export class VttCanvasEngine {
           for (const p of this.drawDraftPoints) {
             flat.push(p.x - minX, p.y - minY);
           }
-          this.drawings.push(
-            createDocument('Drawing', {
-              author: this.viewerId,
-              x: minX,
-              y: minY,
-              elevation: this.levels.getActiveLevel()?.bottom ?? 0,
-              shape: {
-                type: 'freehand',
-                width: Math.max(1, maxX - minX),
-                height: Math.max(1, maxY - minY),
-                points: flat,
-              },
-              strokeColor: this.viewerColor,
-              strokeWidth: 4,
-              overhead: true,
-            }),
-          );
+          const created = this.addDrawing({
+            x: minX,
+            y: minY,
+            elevation: this.levels.getActiveLevel()?.bottom ?? 0,
+            shape: {
+              type: 'freehand',
+              width: Math.max(1, maxX - minX),
+              height: Math.max(1, maxY - minY),
+              points: flat,
+            },
+            fillType: 'none',
+          });
+          this.selectObject({ kind: 'drawing', id: created.id });
+          this.onSceneMutated?.('add:drawing');
         }
         this.drawDraftPoints = [];
         this.scheduler.markDirty();
@@ -1962,6 +3597,7 @@ export class VttCanvasEngine {
 
       if (this.draggingWallVertex) {
         this.draggingWallVertex = null;
+        this.onSceneMutated?.('move:wall');
         return;
       }
 
@@ -1974,6 +3610,7 @@ export class VttCanvasEngine {
           );
           this.setGrid(result);
           this.onGridCalibrated?.(result);
+          this.onSceneMutated?.('grid:calibrate');
         } catch {
           // Ignore tiny accidental clicks
         }
@@ -1986,7 +3623,9 @@ export class VttCanvasEngine {
         const moves = this.tokens.commitDrag(false);
         this.ruler.clear();
         if (moves.length > 0) {
-          void this.handleCommittedTokenMoves(moves, bypassWalls);
+          void this.handleCommittedTokenMoves(moves, bypassWalls).then(() => {
+            this.onSceneMutated?.('move:token');
+          });
         }
         this.scheduler.markDirty();
         return;
@@ -2001,6 +3640,7 @@ export class VttCanvasEngine {
     const onKeyDown = (ev: KeyboardEvent) => {
       const tag = (ev.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if ((ev.target as HTMLElement | null)?.isContentEditable) return;
 
       if (ev.code === 'Space') {
         if (this.ruler.isActive) {
@@ -2013,6 +3653,26 @@ export class VttCanvasEngine {
         return;
       }
 
+      if (ev.key === 'Enter') {
+        if (this.toolMode === 'drawPolygon' && this.drawDraftPoints.length >= 3) {
+          ev.preventDefault();
+          commitDrawingPolygon();
+          return;
+        }
+        if (this.toolMode === 'regionPolygon' && this.regionDraftPoints.length >= 3) {
+          ev.preventDefault();
+          commitRegionPolygon();
+          return;
+        }
+      }
+
+      if (ev.key === 'Delete' || ev.key === 'Backspace') {
+        if (this.deleteSelectedObject()) {
+          ev.preventDefault();
+          return;
+        }
+      }
+
       if (ev.key === 'Escape') {
         if (this.ruler.isActive) {
           this.ruler.clear();
@@ -2021,6 +3681,12 @@ export class VttCanvasEngine {
         if (this.wallDraftPoints.length > 0) {
           this.wallDraftPoints = [];
           this.wallDraftCursor = null;
+          this.scheduler.markDirty();
+          return;
+        }
+        if (this.drawDraftPoints.length > 0 || this.regionDraftPoints.length > 0) {
+          this.drawDraftPoints = [];
+          this.regionDraftPoints = [];
           this.scheduler.markDirty();
           return;
         }
@@ -2070,6 +3736,7 @@ export class VttCanvasEngine {
                 freeMove: true,
               });
               this.applyRegionTriggersForToken(id);
+              this.onSceneMutated?.('move:token');
             } else {
               void this.visibility
                 .checkMovement(fromCenter, toCenter, doc.elevation)
@@ -2081,6 +3748,7 @@ export class VttCanvasEngine {
                     freeMove: false,
                   });
                   this.applyRegionTriggersForToken(id);
+                  this.onSceneMutated?.('move:token');
                   this.syncAnimationLeases();
                   this.scheduler.markDirty();
                 });
@@ -2099,6 +3767,7 @@ export class VttCanvasEngine {
     };
 
     canvas.addEventListener('contextmenu', onContextMenu);
+    canvas.addEventListener('dblclick', onDblClick);
     canvas.addEventListener('wheel', onWheel, { passive: false });
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointermove', onPointerMove);
@@ -2108,6 +3777,7 @@ export class VttCanvasEngine {
 
     this.detachListeners = [
       () => canvas.removeEventListener('contextmenu', onContextMenu),
+      () => canvas.removeEventListener('dblclick', onDblClick),
       () => canvas.removeEventListener('wheel', onWheel),
       () => canvas.removeEventListener('pointerdown', onPointerDown),
       () => canvas.removeEventListener('pointermove', onPointerMove),

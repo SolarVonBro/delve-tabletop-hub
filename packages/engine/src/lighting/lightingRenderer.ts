@@ -1,6 +1,6 @@
 import { Container, Graphics } from 'pixi.js';
-import type { PerformanceProfile } from '@delve/shared';
-import { clamp, parseHexColor, type Bounds } from '../math/index.js';
+import type { AmbientLightDocument, PerformanceProfile } from '@delve/shared';
+import { clamp, parseHexColor, type Bounds, type Point } from '../math/index.js';
 import type { ComputedLightPolygon } from '../vision/index.js';
 import {
   evaluateLightAnimation,
@@ -16,6 +16,10 @@ export interface LightingRenderInput {
   globalLightEnabled: boolean;
   dayNight?: DayNightState;
   sources: readonly ResolvedLightSource[];
+  ambientLights?: readonly AmbientLightDocument[];
+  selectedLightId?: string | null;
+  showLightControls?: boolean;
+  zoomIndependentScale?: number;
   polygonsById: ReadonlyMap<string, ComputedLightPolygon>;
   profile: PerformanceProfile;
   timeMs: number;
@@ -50,6 +54,23 @@ export class LightingLayerRenderer {
       this.darknessGraphics,
       this.lightIconsGraphics,
     );
+  }
+
+  hitTestLight(
+    lights: readonly AmbientLightDocument[],
+    worldPoint: Point,
+    options: { isGm: boolean; zoomIndependentScale: number },
+  ): AmbientLightDocument | null {
+    if (!options.isGm) return null;
+    const scale = clamp(options.zoomIndependentScale, 0.5, 2.5);
+    const radius = 16 * scale;
+    for (let i = lights.length - 1; i >= 0; i--) {
+      const light = lights[i]!;
+      if (Math.hypot(worldPoint.x - light.x, worldPoint.y - light.y) <= radius) {
+        return light;
+      }
+    }
+    return null;
   }
 
   render(input: LightingRenderInput): void {
@@ -151,14 +172,39 @@ export class LightingLayerRenderer {
         }
       }
 
-      // Subtle GM bulb indicator for ambient lights
-      if (input.isGm && src.sourceKind === 'ambient') {
+      // Subtle GM bulb indicator for ambient lights when not using full control pins below
+      if (input.isGm && src.sourceKind === 'ambient' && !input.ambientLights) {
         this.lightIconsGraphics.circle(src.x, src.y, 7);
         this.lightIconsGraphics.fill({
           color: src.negative ? 0x5d3fd3 : parseHexColor(src.color, 0xc9b07a),
           alpha: 0.85,
         });
         this.lightIconsGraphics.stroke({ color: 0x1c1c1e, width: 2, alpha: 0.9 });
+      }
+    }
+
+    // 3. Interactive GM light & darkness control pins (including hidden or zero-radius sources)
+    if (input.isGm && input.ambientLights && input.ambientLights.length > 0) {
+      const scale = clamp(input.zoomIndependentScale ?? 1, 0.5, 2.5);
+      const prominent = Boolean(input.showLightControls);
+      for (const light of input.ambientLights) {
+        const selected = light.id === input.selectedLightId;
+        const r = (prominent || selected ? 11 : 7) * scale;
+        const color = light.config.negative
+          ? 0x7c5ce6
+          : parseHexColor(light.config.color, 0xc9b07a);
+        this.lightIconsGraphics.circle(light.x, light.y, r);
+        this.lightIconsGraphics.fill({
+          color: 0x1c1c1e,
+          alpha: light.hidden ? 0.45 : prominent ? 0.92 : 0.72,
+        });
+        this.lightIconsGraphics.stroke({
+          color: selected ? 0xffffff : color,
+          width: (selected ? 3 : 2) * scale,
+          alpha: light.hidden ? 0.55 : 0.95,
+        });
+        this.lightIconsGraphics.circle(light.x, light.y, r * 0.46);
+        this.lightIconsGraphics.fill({ color, alpha: light.hidden ? 0.5 : 0.95 });
       }
     }
   }

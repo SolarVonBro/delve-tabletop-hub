@@ -1,0 +1,78 @@
+.cfg-win {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dui-space-3);
+  padding: var(--dui-space-3);
+  color: var(--dui-text);
+  font-size: var(--dui-text-sm);
+}
+
+.cfg-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--dui-space-3);
+}
+
+.cfg-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--dui-space-2);
+}
+
+.cfg-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dui-space-3);
+}
+
+.cfg-row {
+  display: flex;
+  align-items: center;
+  gap: var(--dui-space-2);
+  flex-wrap: wrap;
+}
+
+.cfg-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dui-space-2);
+  padding: var(--dui-space-2) var(--dui-space-3);
+  border: 1px solid var(--dui-border);
+  border-radius: var(--dui-radius-md);
+  background: var(--dui-bg-elevated);
+}
+
+.cfg-list-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dui-space-2);
+  padding: var(--dui-space-2);
+  border: 1px solid var(--dui-border);
+  border-radius: var(--dui-radius-sm);
+  background: var(--dui-bg);
+}
+
+.cfg-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dui-space-2);
+  font-weight: 600;
+  color: var(--dui-text);
+}
+
+.cfg-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dui-space-2);
+  padding-top: var(--dui-space-2);
+  border-top: 1px solid var(--dui-border);
+  margin-top: auto;
+}
+
+.cfg-hint {
+  color: var(--dui-text-muted);
+  font-size: var(--dui-text-xs);
+}

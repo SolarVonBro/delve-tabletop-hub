@@ -1,6 +1,11 @@
 export {
   VttCanvasEngine,
+  type CanvasContextMenuEvent,
   type CanvasToolMode,
+  type CanvasToolParams,
+  type SceneLayerId,
+  type SceneObjectKind,
+  type SceneObjectRef,
   type VttCanvasEngineOptions,
 } from './vttCanvasEngine.js';
 
