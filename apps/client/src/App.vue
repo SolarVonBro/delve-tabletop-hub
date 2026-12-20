@@ -423,6 +423,12 @@ async function openHostSession(payload: {
     lobbyPlayers.value = controller.getPlayers();
     showToast(`Сессия ${info.roomCode} открыта!`);
   } catch (err) {
+    // The session did not open: drop the half-open controller and do not leave the LAN server listening.
+    if (hostSessionRef.value && !hostInfo.value) {
+      hostSessionRef.value.close();
+      hostSessionRef.value = null;
+    }
+    if (!hostSessionRef.value && desktopRuntime()?.lan.running) void desktopRuntime()?.lan.stop();
     lobbyError.value = err instanceof Error ? err.message : 'Не удалось открыть сессию.';
   } finally {
     lobbyBusy.value = false;
@@ -477,6 +483,13 @@ async function initDesktopFeatures(desktop: DesktopRuntime): Promise<void> {
         tableCtrl.loadTable(t);
       for (const pl of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Playlist'))
         audioCtrl.loadPlaylist(pl);
+      // Imported scenes (UVTT, Foundry, backups) come back to the scene navigation; the built-in demo
+      // scenes are generated on every start.
+      for (const sc of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Scene')) {
+        if (sc.delveSync || sc.id === 'scene-tavern-2f' || sc.id === 'bench-scene-8k') continue;
+        importedScenesById.set(sc.id, sc);
+        sceneNavCtrl.registerScene(sc);
+      }
       await reloadDelveDocuments(['JournalEntry', 'Actor', 'Scene', 'User', 'World']);
       showToast('Мир восстановлен из локального хранилища');
     }
@@ -692,7 +705,7 @@ function closeActiveSessions(): void {
   hostSessionRef.value?.close();
   hostSessionRef.value = null;
   hostInfo.value = null;
-  if (lanUrls.value.length) void desktopRuntime()?.lan.stop();
+  if (desktopRuntime()?.lan.running) void desktopRuntime()?.lan.stop();
   lanUrls.value = [];
   lobbyPlayers.value = [];
 }
