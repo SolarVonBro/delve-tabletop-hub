@@ -1,0 +1,444 @@
+.pf2e-sheet {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--dui-bg-surface);
+  color: var(--dui-text);
+  font-size: 0.875rem;
+}
+
+.pf2e-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--dui-border);
+  background: var(--dui-bg-elevated);
+  flex: none;
+}
+
+.pf2e-head-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pf2e-head-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pf2e-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pf2e-name-title {
+  margin: 0;
+  font-family: var(--dui-font-display);
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--dui-text);
+}
+
+.pf2e-level-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--dui-radius-sm);
+  border: 1px solid var(--dui-accent);
+  background: var(--dui-accent-soft);
+  color: var(--dui-accent);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.pf2e-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  flex: none;
+}
+
+.pf2e-vitals-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.pf2e-stat-box {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 5px 9px;
+  border-radius: var(--dui-radius-sm);
+  border: 1px solid var(--dui-border);
+  background: var(--dui-bg-surface);
+  min-width: 68px;
+}
+
+.pf2e-stat-box.clickable {
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background 120ms ease;
+}
+
+.pf2e-stat-box.clickable:hover {
+  border-color: var(--dui-accent);
+  background: var(--dui-accent-soft);
+}
+
+.pf2e-stat-label {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--dui-text-muted);
+}
+
+.pf2e-stat-val {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--dui-text);
+}
+
+.pf2e-stat-val.accent {
+  color: var(--dui-accent);
+}
+
+.pf2e-stat-sub {
+  font-size: 0.72rem;
+  color: var(--dui-text-muted);
+}
+
+.pf2e-hp-inline {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pf2e-mini-num {
+  width: 52px;
+  padding: 2px 5px;
+  border-radius: var(--dui-radius-sm);
+  border: 1px solid var(--dui-border);
+  background: var(--dui-bg-elevated);
+  color: var(--dui-text);
+  font-size: 0.86rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+.pf2e-pips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pf2e-pip {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid var(--dui-accent);
+  background: transparent;
+  cursor: pointer;
+  padding: 0;
+}
+
+.pf2e-pip.filled {
+  background: var(--dui-accent);
+}
+
+.pf2e-conditions-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pf2e-cond-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--dui-border);
+  background: var(--dui-bg-surface);
+  font-size: 0.75rem;
+}
+
+.pf2e-cond-btn {
+  border: none;
+  background: transparent;
+  color: var(--dui-text-muted);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 0.78rem;
+  line-height: 1;
+}
+
+.pf2e-cond-btn:hover {
+  color: var(--dui-text);
+}
+
+.pf2e-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 8px 12px 12px;
+}
+
+.pf2e-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 2px;
+}
+
+.pf2e-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--dui-radius-sm);
+  border: 1px solid var(--dui-border);
+  background: var(--dui-bg-elevated);
+}
+
+.pf2e-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 0.84rem;
+}
+
+.pf2e-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pf2e-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pf2e-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pf2e-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pf2e-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.pf2e-grid-6 {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.pf2e-strike-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: var(--dui-radius-sm);
+  border: 1px solid var(--dui-border);
+  background: var(--dui-bg-surface);
+  flex-wrap: wrap;
+}
+
+.pf2e-strike-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.pf2e-strike-btns {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.pf2e-roll-btn {
+  padding: 3px 8px;
+  border-radius: var(--dui-radius-sm);
+  border: 1px solid var(--dui-border);
+  background: var(--dui-bg-elevated);
+  color: var(--dui-text);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pf2e-roll-btn:hover {
+  border-color: var(--dui-accent);
+  color: var(--dui-accent);
+}
+
+.pf2e-roll-btn.primary {
+  border-color: var(--dui-accent);
+  background: var(--dui-accent-soft);
+  color: var(--dui-accent);
+}
+
+.pf2e-traits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pf2e-trait {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid var(--dui-accent);
+  color: var(--dui-accent);
+  background: var(--dui-accent-soft);
+}
+
+.pf2e-list-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--dui-radius-sm);
+  border: 1px solid var(--dui-border);
+  background: var(--dui-bg-surface);
+}
+
+.pf2e-list-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pf2e-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--dui-text);
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+  text-align: left;
+}
+
+.pf2e-link-btn:hover {
+  color: var(--dui-accent);
+}
+
+.pf2e-muted {
+  color: var(--dui-text-muted);
+  font-size: 0.78rem;
+}
+
+.pf2e-skill-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--dui-radius-sm);
+  border: 1px solid var(--dui-border);
+  background: var(--dui-bg-surface);
+}
+
+.pf2e-rank-pill {
+  min-width: 28px;
+  padding: 2px 6px;
+  border-radius: var(--dui-radius-sm);
+  border: 1px solid var(--dui-border);
+  background: var(--dui-bg-elevated);
+  color: var(--dui-text);
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+}
+
+.pf2e-rank-pill[data-rank='1'] {
+  border-color: #5a9ad6;
+  color: #5a9ad6;
+}
+.pf2e-rank-pill[data-rank='2'] {
+  border-color: #a47ae8;
+  color: #a47ae8;
+}
+.pf2e-rank-pill[data-rank='3'] {
+  border-color: #d69c4f;
+  color: #d69c4f;
+}
+.pf2e-rank-pill[data-rank='4'] {
+  border-color: #d96b6b;
+  color: #d96b6b;
+}
+
+.pf2e-limited {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 32px;
+  text-align: center;
+  color: var(--dui-text-muted);
+}
+
+.pf2e-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.pf2e-table th,
+.pf2e-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--dui-border);
+  text-align: left;
+}
+
+.pf2e-table th {
+  color: var(--dui-text-muted);
+  font-weight: 600;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+}

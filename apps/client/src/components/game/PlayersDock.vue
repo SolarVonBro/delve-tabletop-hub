@@ -14,6 +14,7 @@ export interface DockPlayerItem {
 
 export interface PinnedCharacterCard {
   tokenId: string | null;
+  actorId?: string | null;
   name: string;
   portraitSrc: string | null;
   hpCurrent: number;
@@ -27,6 +28,7 @@ defineProps<{
 
 const emit = defineEmits<{
   'focus-character': [tokenId: string];
+  'open-sheet': [actorId: string];
   'quick-roll': [];
 }>();
 
@@ -59,6 +61,15 @@ const { t } = useI18n();
       </div>
 
       <div class="char-actions">
+        <DuiButton
+          v-if="pinnedCharacter.actorId"
+          variant="secondary"
+          icon="user"
+          size="sm"
+          @click="emit('open-sheet', pinnedCharacter.actorId)"
+        >
+          {{ t('sheets.openSheet') }}
+        </DuiButton>
         <DuiButton
           v-if="pinnedCharacter.tokenId"
           variant="secondary"

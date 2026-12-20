@@ -104,7 +104,7 @@ export class PackageHub {
               languages: [],
             },
             activate() {
-              // System descriptor registered in hub; full ESM system runtime loads in Phase 19.
+              // Descriptor only: the system bundle itself is loaded per world by `systemLoader.ts`.
             },
           },
           'builtin',

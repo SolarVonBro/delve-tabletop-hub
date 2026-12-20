@@ -11,6 +11,7 @@ export default tseslint.config(
       '**/coverage/**',
       '**/node_modules/**',
       'apps/desktop/src-tauri/**',
+      'apps/client/public/systems/**',
     ],
   },
   js.configs.recommended,

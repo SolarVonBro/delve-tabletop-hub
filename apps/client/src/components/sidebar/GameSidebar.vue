@@ -20,7 +20,7 @@ import type {
   SceneDocument,
 } from '@delve/shared';
 import type { InstalledPluginRecord, SidebarTabRegistration } from '@delve/sdk';
-import { DuiIcon, DuiIconButton, useI18n, vTooltip } from '@delve/ui';
+import { DuiButton, DuiIcon, DuiIconButton, useI18n, vTooltip } from '@delve/ui';
 import type { DelveDragPayload } from '../../state/dragDrop';
 import type { DirectoryItem } from './directoryTypes';
 import DocumentDirectory from './DocumentDirectory.vue';
@@ -145,6 +145,9 @@ const props = defineProps<{
   installedModules: readonly InstalledPluginRecord[];
   enabledModuleIds: readonly string[];
   hasRuleBuilder: boolean;
+  hasCharacterBuilder?: boolean;
+  /** Display name of a document subtype registered by the game system (`npc` -> NPC). */
+  documentTypeLabel?: (kind: 'Actor' | 'Item', type: string) => string;
   getModuleDisplayName: (id: string, fallback: string) => string;
   getModuleDescription: (id: string, fallback: string) => string;
 }>();
@@ -155,6 +158,7 @@ const emit = defineEmits<{
   // Chat
   'change-roll-mode': [mode: RollMode];
   'send-chat': [text: string];
+  'roll-damage': [messageId: string];
   'chat-action': [payload: { messageId: string; action: ChatCardActionType; amount?: number }];
   'export-chat': [];
   'clear-chat': [];
@@ -166,6 +170,7 @@ const emit = defineEmits<{
   // Compendiums
   'open-compendium-pack': [pack: CompendiumPackDocument];
   'open-compendium-browser': [];
+  'open-character-builder': [];
   'open-quick-search': [];
   'toggle-pack-lock': [packId: string];
   // Audio & Delve Music Room
@@ -234,7 +239,7 @@ const actorItems = computed<DirectoryItem[]>(() =>
     sort: a.sort,
     updatedAt: a.updatedAt,
     img: a.img || null,
-    subtitle: a.type,
+    subtitle: props.documentTypeLabel?.('Actor', a.type) ?? a.type,
     delveSynced: Boolean(a.delveSync && a.delveSync.syncDirection !== 'none'),
     ownership: a.ownership,
     rawDocument: a as unknown as Record<string, unknown>,
@@ -249,7 +254,7 @@ const itemItems = computed<DirectoryItem[]>(() =>
     sort: it.sort,
     updatedAt: it.updatedAt,
     img: it.img || null,
-    subtitle: it.type,
+    subtitle: props.documentTypeLabel?.('Item', it.type) ?? it.type,
     ownership: it.ownership,
     rawDocument: it as unknown as Record<string, unknown>,
   })),
@@ -324,6 +329,7 @@ const macroItems = computed<DirectoryItem[]>(() =>
         :is-gm="isGm"
         @change-roll-mode="emit('change-roll-mode', $event)"
         @send-chat="emit('send-chat', $event)"
+        @roll-damage="emit('roll-damage', $event)"
         @chat-action="emit('chat-action', $event)"
         @export-chat="emit('export-chat')"
         @clear-chat="emit('clear-chat')"
@@ -370,29 +376,40 @@ const macroItems = computed<DirectoryItem[]>(() =>
         @delete-folder="emit('folder-action', { type: 'delete', id: $event })"
       />
 
-      <DocumentDirectory
-        v-else-if="activeTab === 'actors'"
-        document-kind="Actor"
-        icon="user"
-        :items="actorItems"
-        :folders="foldersByType('Actor')"
-        :is-gm="isGm"
-        :create-label="t('docs.directory.sceneActorCreate')"
-        primary-action-icon="user-plus"
-        :primary-action-label="t('game.tools.tokenPlace')"
-        accept-drop-item
-        @open="emit('doc-action', { type: 'open', kind: 'Actor', id: $event })"
-        @primary-action="emit('doc-action', { type: 'primary', kind: 'Actor', id: $event })"
-        @create="emit('doc-action', { type: 'create', kind: 'Actor', folderId: $event })"
-        @duplicate="emit('doc-action', { type: 'duplicate', kind: 'Actor', id: $event })"
-        @delete="emit('doc-action', { type: 'delete', kind: 'Actor', id: $event })"
-        @ownership="emit('doc-action', { type: 'ownership', kind: 'Actor', id: $event })"
-        @move-to-folder="emit('doc-action', { type: 'move', kind: 'Actor', ...$event })"
-        @drop-item-on-doc="emit('drop-item-on-actor', $event)"
-        @create-folder="emit('folder-action', { type: 'create', folderType: 'Actor', ...$event })"
-        @update-folder="emit('folder-action', { type: 'update', ...$event })"
-        @delete-folder="emit('folder-action', { type: 'delete', id: $event })"
-      />
+      <div v-else-if="activeTab === 'actors'" class="actors-tab-wrap">
+        <div v-if="hasCharacterBuilder && isGm" class="builder-bar">
+          <DuiButton
+            variant="primary"
+            icon="wand-sparkles"
+            size="sm"
+            @click="emit('open-character-builder')"
+          >
+            {{ t('sheets.createCharacterWizard') }}
+          </DuiButton>
+        </div>
+        <DocumentDirectory
+          document-kind="Actor"
+          icon="user"
+          :items="actorItems"
+          :folders="foldersByType('Actor')"
+          :is-gm="isGm"
+          :create-label="t('docs.directory.sceneActorCreate')"
+          primary-action-icon="user-plus"
+          :primary-action-label="t('game.tools.tokenPlace')"
+          accept-drop-item
+          @open="emit('doc-action', { type: 'open', kind: 'Actor', id: $event })"
+          @primary-action="emit('doc-action', { type: 'primary', kind: 'Actor', id: $event })"
+          @create="emit('doc-action', { type: 'create', kind: 'Actor', folderId: $event })"
+          @duplicate="emit('doc-action', { type: 'duplicate', kind: 'Actor', id: $event })"
+          @delete="emit('doc-action', { type: 'delete', kind: 'Actor', id: $event })"
+          @ownership="emit('doc-action', { type: 'ownership', kind: 'Actor', id: $event })"
+          @move-to-folder="emit('doc-action', { type: 'move', kind: 'Actor', ...$event })"
+          @drop-item-on-doc="emit('drop-item-on-actor', $event)"
+          @create-folder="emit('folder-action', { type: 'create', folderType: 'Actor', ...$event })"
+          @update-folder="emit('folder-action', { type: 'update', ...$event })"
+          @delete-folder="emit('folder-action', { type: 'delete', id: $event })"
+        />
+      </div>
 
       <DocumentDirectory
         v-else-if="activeTab === 'items'"
@@ -604,5 +621,17 @@ const macroItems = computed<DirectoryItem[]>(() =>
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+
+.actors-tab-wrap {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.builder-bar {
+  padding: 8px 8px 0;
+  display: flex;
 }
 </style>

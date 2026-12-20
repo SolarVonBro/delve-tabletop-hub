@@ -7,5 +7,5 @@
   },
   "references": [{ "path": "../shared" }, { "path": "../sdk" }],
   "include": ["src/**/*.ts"],
-  "exclude": ["src/**/*.test.ts"]
+  "exclude": ["src/**/*.test.ts", "src/ui/**", "src/bundleEntry.ts"]
 }

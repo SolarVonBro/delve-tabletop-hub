@@ -8,6 +8,7 @@ build/
 out/
 coverage/
 *.tsbuildinfo
+apps/client/public/systems/
 
 # Tauri / Rust
 apps/desktop/src-tauri/target/

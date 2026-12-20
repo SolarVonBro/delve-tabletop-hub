@@ -1,4 +1,4 @@
-import type { CoreDocumentType, RollMode, UserRole } from '@delve/shared';
+import type { CoreDocumentType, RollMode, StructuredRollCard, UserRole } from '@delve/shared';
 
 export const PROTOCOL_VERSION = 2;
 
@@ -127,6 +127,11 @@ export type ClientCommandAction =
       collection: CoreDocumentType;
       id: string;
       patch: Record<string, unknown>;
+      /**
+       * Top-level fields whose patch value replaces the stored one instead of being deep-merged
+       * (e.g. `system`, `items` from a character sheet, so removed keys and list entries go away).
+       */
+      replace?: string[];
     }
   | {
       type: 'doc.delete';
@@ -193,6 +198,9 @@ export type ClientCommandAction =
       type: 'chat.roll';
       formula: string;
       flavor?: string;
+      content?: string;
+      /** Game-system sheet card: modifier breakdown, traits, DC and follow-up damage (`@delve/sdk`). */
+      card?: StructuredRollCard;
       rollMode?: RollMode;
       whisper?: string[];
       speaker?: {

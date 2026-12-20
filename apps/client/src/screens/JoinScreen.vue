@@ -363,6 +363,7 @@ function finishEnter(
     controller,
     roomCode,
     worldTitle,
+    systemId: worldInfo.value?.systemId || props.lanHost?.systemId || null,
     selectedCharacterId: characterId,
   });
 }

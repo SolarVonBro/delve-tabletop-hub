@@ -18,16 +18,28 @@ import { RING_STYLE_PRESETS, type RingStylePreset } from '@delve/engine';
 import {
   DETECTION_MODE_IDS,
   LIGHT_ANIMATION_TYPES,
+  createDocument,
+  type ActorDocument,
   type TokenAura,
   type TokenDocument,
 } from '@delve/shared';
 import type { SceneEditorContext } from './editorContext';
 
-const props = defineProps<{
-  editor: SceneEditorContext;
-  objectId: string;
-  windowId: string;
-}>();
+const props = withDefaults(
+  defineProps<{
+    editor: SceneEditorContext;
+    objectId: string;
+    windowId: string;
+    prototypeMode?: boolean;
+    getPrototypeActor?: () => ActorDocument | null;
+    onUpdatePrototype?: (patch: Partial<ActorDocument['prototypeToken']>) => void;
+  }>(),
+  {
+    prototypeMode: false,
+    getPrototypeActor: undefined,
+    onUpdatePrototype: undefined,
+  },
+);
 
 const { t } = useI18n();
 const windows = useWindows();
@@ -35,11 +47,37 @@ const activeTab = ref('identity');
 
 const token = computed<TokenDocument | null>(() => {
   void props.editor.revision.value;
+  if (props.prototypeMode) {
+    const actor = props.getPrototypeActor?.();
+    if (!actor) return null;
+    const p = actor.prototypeToken;
+    return createDocument(
+      'Token',
+      {
+        actorId: actor.id,
+        actorLink: p.actorLink,
+        name: p.name || actor.name,
+        displayName: p.displayName,
+        width: p.width,
+        height: p.height,
+        disposition: p.disposition,
+        texture: p.texture,
+        ring: p.ring,
+        bars: p.bars,
+        sight: p.sight,
+        detectionModes: p.detectionModes,
+        light: p.light,
+        auras: p.auras,
+      },
+      { id: `proto:${actor.id}` },
+    );
+  }
   return props.editor.engine.tokens.getToken(props.objectId);
 });
 
 const hpState = computed(() => {
   void props.editor.revision.value;
+  if (props.prototypeMode) return { value: 20, max: 20 };
   const st = props.editor.engine.tokens.getVisualState(props.objectId);
   return st?.resources[0] ?? { value: 40, max: 40 };
 });
@@ -97,16 +135,56 @@ const lightAnimOptions = computed<SelectOption<(typeof LIGHT_ANIMATION_TYPES)[nu
 );
 
 function patchToken(patch: Partial<TokenDocument>, coalesceKey?: string): void {
+  if (props.prototypeMode && props.onUpdatePrototype) {
+    const protoPatch: Partial<ActorDocument['prototypeToken']> = {};
+    if (patch.name !== undefined) protoPatch.name = patch.name;
+    if (patch.displayName !== undefined) protoPatch.displayName = patch.displayName;
+    if (patch.actorLink !== undefined) protoPatch.actorLink = patch.actorLink;
+    if (patch.width !== undefined) protoPatch.width = patch.width;
+    if (patch.height !== undefined) protoPatch.height = patch.height;
+    if (patch.disposition !== undefined) protoPatch.disposition = patch.disposition;
+    if (patch.texture !== undefined) protoPatch.texture = patch.texture;
+    if (patch.ring !== undefined) protoPatch.ring = patch.ring;
+    if (patch.bars !== undefined) protoPatch.bars = patch.bars;
+    if (patch.sight !== undefined) protoPatch.sight = patch.sight;
+    if (patch.detectionModes !== undefined) protoPatch.detectionModes = patch.detectionModes;
+    if (patch.light !== undefined) protoPatch.light = patch.light;
+    if (patch.auras !== undefined) protoPatch.auras = patch.auras;
+    props.onUpdatePrototype(protoPatch);
+    return;
+  }
   props.editor.engine.updateToken(props.objectId, patch);
   props.editor.commitSceneChange(t('game.history.objectEdit'), coalesceKey);
 }
 
 function flipAxis(axis: 'x' | 'y'): void {
+  if (props.prototypeMode && token.value) {
+    patchToken({
+      texture: {
+        ...token.value.texture,
+        scaleX: axis === 'x' ? -token.value.texture.scaleX : token.value.texture.scaleX,
+        scaleY: axis === 'y' ? -token.value.texture.scaleY : token.value.texture.scaleY,
+      },
+    });
+    return;
+  }
   props.editor.engine.tokens.flipToken(props.objectId, axis);
   props.editor.commitSceneChange(t('game.history.objectEdit'));
 }
 
 function applyRingStyle(style: RingStylePreset): void {
+  if (props.prototypeMode && token.value) {
+    const preset = RING_STYLE_PRESETS[style];
+    patchToken({
+      ring: {
+        ...token.value.ring,
+        enabled: true,
+        ringColor: preset.ringColor,
+        backgroundColor: preset.backgroundColor,
+      },
+    });
+    return;
+  }
   props.editor.engine.updateTokenRing(props.objectId, { enabled: true, style });
   props.editor.commitSceneChange(t('game.history.objectEdit'));
 }
@@ -194,6 +272,7 @@ function setDetectionRange(id: (typeof DETECTION_MODE_IDS)[number], range: numbe
         />
         <div class="cfg-grid-2">
           <DuiSelect
+            v-if="!prototypeMode"
             :model-value="token.actorId ?? ''"
             :options="actorOptions"
             :label="t('game.windows.token.actor')"
@@ -221,6 +300,7 @@ function setDetectionRange(id: (typeof DETECTION_MODE_IDS)[number], range: numbe
           @update:model-value="patchToken({ actorLink: $event })"
         />
         <DuiSwitch
+          v-if="!prototypeMode"
           :model-value="token.hidden"
           :label="t('game.windows.token.hidden')"
           @update:model-value="patchToken({ hidden: $event })"
@@ -317,7 +397,7 @@ function setDetectionRange(id: (typeof DETECTION_MODE_IDS)[number], range: numbe
       </div>
 
       <div v-else-if="activeTab === 'position'" class="cfg-stack">
-        <div class="cfg-grid-2">
+        <div v-if="!prototypeMode" class="cfg-grid-2">
           <DuiNumberField
             :model-value="Math.round(token.x)"
             :label="t('game.windows.token.x')"

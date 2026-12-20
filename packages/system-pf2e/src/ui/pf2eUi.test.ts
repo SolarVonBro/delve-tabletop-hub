@@ -1,0 +1,405 @@
+// @vitest-environment happy-dom
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { flushPromises, mount } from '@vue/test-utils';
+import { ref, type Component } from 'vue';
+import {
+  MemoryStorageAdapter,
+  OWNERSHIP_LEVELS,
+  createDocument,
+  type ActorDocument,
+  type ItemDocument,
+  type MessageDictionary,
+} from '@delve/shared';
+import {
+  PluginManager,
+  type SheetChatCardRequest,
+  type SheetContext,
+  type SheetRollRequest,
+} from '@delve/sdk';
+import { createDelveUi } from '@delve/ui';
+import { createSystemPlugin } from '../bundleEntry.js';
+import { pf2eUiMessagesEn, pf2eUiMessagesRu } from './i18n/pf2eUiMessages.js';
+import { LazyPf2eCompendiumStore } from './lazyCompendiumStore.js';
+import Pf2eCharacterSheet from './Pf2eCharacterSheet.vue';
+import Pf2eNpcSheet from './Pf2eNpcSheet.vue';
+import Pf2eItemSheet from './Pf2eItemSheet.vue';
+
+// happy-dom replaces `import.meta.url`; tests run from the repository root.
+const UI_DIR = join(process.cwd(), 'packages', 'system-pf2e', 'src', 'ui');
+
+function flatKeys(obj: MessageDictionary, prefix = ''): string[] {
+  const out: string[] = [];
+  for (const [k, v] of Object.entries(obj)) {
+    const path = prefix ? `${prefix}.${k}` : k;
+    if (typeof v === 'string') out.push(path);
+    else out.push(...flatKeys(v as MessageDictionary, path));
+  }
+  return out.sort();
+}
+
+function makeUi(locale: 'ru' | 'en' = 'en') {
+  const ui = createDelveUi();
+  ui.i18n.registerMessages('ru', pf2eUiMessagesRu);
+  ui.i18n.registerMessages('en', pf2eUiMessagesEn);
+  ui.i18n.setLocale(locale);
+  return ui;
+}
+
+function fighter(): ActorDocument {
+  return createDocument('Actor', {
+    name: 'Ilya the Wayfarer',
+    type: 'character',
+    ownership: { default: OWNERSHIP_LEVELS.NONE, users: { player1: OWNERSHIP_LEVELS.OWNER } },
+    items: [
+      createDocument('Item', {
+        name: 'Longsword',
+        type: 'weapon',
+        system: {
+          slug: 'longsword',
+          category: 'martial',
+          group: 'sword',
+          carryType: 'held',
+          damage: { dice: 1, die: 'd8', damageType: 'slashing', bonus: 0, splash: 0 },
+          traits: { value: ['versatile-p'], rarity: 'common' },
+        },
+      }),
+      createDocument('Item', {
+        name: 'Arcane Spellcasting',
+        type: 'spellcastingEntry',
+        system: {
+          tradition: 'arcane',
+          preparedType: 'prepared',
+          slots: { '1': { value: 2, max: 2 } },
+        },
+      }),
+      createDocument('Item', {
+        name: 'Force Barrage',
+        type: 'spell',
+        system: {
+          slug: 'force-barrage',
+          rank: 1,
+          time: '1',
+          damageFormula: '1d4+1',
+          damageType: 'force',
+        },
+      }),
+      createDocument('Item', {
+        name: 'Ignition',
+        type: 'spell',
+        system: {
+          slug: 'ignition',
+          rank: 1,
+          isCantrip: true,
+          time: '2',
+          damageFormula: '2d4',
+          damageType: 'fire',
+          traits: { value: ['attack', 'cantrip', 'fire'], rarity: 'common' },
+        },
+      }),
+    ],
+    system: {
+      details: { level: 1, keyAttribute: 'str', ancestryHp: 8, classHp: 10 },
+      abilities: { str: 4, dex: 2, con: 2, int: 0, wis: 1, cha: 0 },
+      attributes: { hp: { value: 20, temp: 0, flatBonus: 0 }, heroPoints: { value: 1, max: 3 } },
+      proficiencies: {
+        perception: 2,
+        saves: { fortitude: 2, reflex: 2, will: 1 },
+        attacks: { unarmed: 2, simple: 2, martial: 2, advanced: 1 },
+        defenses: { unarmored: 1, light: 1, medium: 1, heavy: 1 },
+        skills: { athletics: 1 },
+      },
+    },
+  });
+}
+
+/** A host double: records what the sheet asks for, applies edits like the client does. */
+function makeCtx<T extends ActorDocument | ItemDocument>(
+  initial: T,
+  opts: { documentType: 'Actor' | 'Item'; editable?: boolean },
+) {
+  let doc = initial;
+  const revision = ref(0);
+  const rolls: SheetRollRequest[] = [];
+  const cards: SheetChatCardRequest[] = [];
+  const updates: Array<Record<string, unknown>> = [];
+  const editable = opts.editable ?? true;
+  const ctx: SheetContext<T> = {
+    documentType: opts.documentType,
+    getDocument: () => doc,
+    getRawDocument: () => doc,
+    revision,
+    isGm: false,
+    permission: editable ? OWNERSHIP_LEVELS.OWNER : OWNERSHIP_LEVELS.OBSERVER,
+    editable,
+    isLimited: false,
+    locale: ref<'ru' | 'en'>('en'),
+    updateDocument: (patch) => {
+      updates.push(patch as Record<string, unknown>);
+      doc = { ...doc, ...patch } as T;
+      revision.value += 1;
+    },
+    addEmbeddedItem: () => undefined,
+    updateEmbeddedItem: (itemId, patch) => {
+      const actor = doc as ActorDocument;
+      doc = {
+        ...actor,
+        items: actor.items.map((it) => (it.id === itemId ? { ...it, ...patch } : it)),
+      } as T;
+      revision.value += 1;
+    },
+    deleteEmbeddedItem: () => undefined,
+    roll: (req) => rolls.push(req),
+    postChatCard: (req) => cards.push(req),
+    openItemSheet: () => undefined,
+    openPrototypeTokenConfig: () => undefined,
+    openOwnership: () => undefined,
+    openCompendium: () => undefined,
+    getWorldActors: () => [],
+    getWorldUsers: () => [],
+    assignCharacterToUser: () => undefined,
+    handleDrop: () => undefined,
+    getExtraTabs: () => [],
+  };
+  return { ctx, rolls, cards, updates };
+}
+
+describe('PF2e system bundle: sheets, browser and builder through the SDK (phase 19)', () => {
+  it('has the same interface keys in Russian and English, and every key used in a sheet exists', () => {
+    const ru = flatKeys(pf2eUiMessagesRu);
+    const en = flatKeys(pf2eUiMessagesEn);
+    expect(ru).toEqual(en);
+    const known = new Set(en);
+    const missing: string[] = [];
+    for (const file of readdirSync(UI_DIR).filter((f) => f.endsWith('.vue'))) {
+      const src = readFileSync(join(UI_DIR, file), 'utf8');
+      for (const m of src.matchAll(/\bt\('(pf2e\.[\w.]+)'/g)) {
+        if (!known.has(m[1]!)) missing.push(`${file}: ${m[1]}`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it('registers a sheet for all 7 actor types, the item sheet, the compendium browser and the builder', async () => {
+    const manager = new PluginManager({ coreVersion: '1.5.0' });
+    await manager.installPlugin(createSystemPlugin({ systemIdOverride: 'pf2e' }));
+    await manager.enablePlugin('pf2e', 'world-1');
+    const reg = manager.registry;
+    for (const type of ['character', 'npc', 'hazard', 'loot', 'vehicle', 'familiar', 'party']) {
+      expect(reg.resolveSheet('Actor', type)?.types).toEqual([type]);
+    }
+    expect(reg.resolveSheet('Item', 'weapon')?.id).toBe('pf2e-ui-item');
+    expect(reg.resolveSheet('Item', 'spell')?.id).toBe('pf2e-ui-item');
+    expect(reg.getCompendiumBrowser()?.id).toBe('pf2e-remaster-browser');
+    expect(reg.getCharacterBuilder()?.id).toBe('pf2e-character-builder');
+
+    await manager.disablePlugin('pf2e', 'world-1');
+    expect(reg.resolveSheet('Actor', 'character')).toBeNull();
+    expect(reg.getCompendiumBrowser()).toBeNull();
+  });
+
+  it('character sheet: a Strike rolls to chat with the modifier breakdown, MAP and damage', async () => {
+    const { ctx, rolls } = makeCtx(fighter(), { documentType: 'Actor' });
+    const wrapper = mount(Pf2eCharacterSheet as Component, {
+      props: { ctx },
+      global: { plugins: [makeUi()] },
+    });
+    await flushPromises();
+
+    const strikeRows = wrapper.findAll('[data-testid="pf2e-strike-row"]');
+    expect(strikeRows.length).toBeGreaterThan(0);
+    expect(wrapper.text()).toContain('Longsword');
+
+    await wrapper.get('[data-testid="pf2e-strike-roll-1"]').trigger('click');
+    const first = rolls.at(-1)!;
+    expect(first.kind).toBe('attack');
+    expect(first.formula).toMatch(/^1d20 [+-] \d+$/);
+    expect(first.damageFormula).toBeTruthy();
+    expect(first.modifiers?.length).toBeGreaterThan(0);
+    const sum = (first.modifiers ?? [])
+      .filter((m) => !m.suppressed)
+      .reduce((acc, m) => acc + m.modifier, 0);
+    expect(Number(first.formula.replace(/^1d20 ([+-]) (\d+)$/, '$1$2'))).toBe(sum);
+
+    // Second attack carries the multiple attack penalty as its own line.
+    const rollButtons = strikeRows[0]!.findAll('.pf2e-strike-btns button');
+    await rollButtons[1]!.trigger('click');
+    const second = rolls.at(-1)!;
+    expect(second.modifiers?.some((m) => m.slug === 'map' && m.modifier === -5)).toBe(true);
+    wrapper.unmount();
+  });
+
+  it('character sheet: a spell spends its slot; only attack spells roll a spell attack', async () => {
+    const { ctx, rolls, cards } = makeCtx(fighter(), { documentType: 'Actor' });
+    const wrapper = mount(Pf2eCharacterSheet as Component, {
+      props: { ctx },
+      global: { plugins: [makeUi()] },
+    });
+    await flushPromises();
+    // Spells tab
+    const spellsTab = wrapper.findAll('[role="tab"]').find((b) => b.text().includes('Spells'));
+    await spellsTab!.trigger('click');
+    await flushPromises();
+    const rowOf = (name: string) =>
+      wrapper
+        .findAll('[data-testid="pf2e-spell-row"]')
+        .find((row) => row.text().includes(name))
+        ?.find('[data-testid="pf2e-cast-spell-btn"]');
+
+    // Force Barrage has no `attack` trait: a card with its damage, never a spell attack roll.
+    await rowOf('Force Barrage')!.trigger('click');
+    expect(rolls).toHaveLength(0);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.title).toContain('Force Barrage');
+    expect(cards[0]!.damageFormula).toBe('1d4+1');
+    const entry = (ctx.getDocument() as ActorDocument).items.find(
+      (i) => i.type === 'spellcastingEntry',
+    )!;
+    expect((entry.system['slots'] as Record<string, { value: number }>)['1']!.value).toBe(1);
+
+    // Ignition is an attack cantrip: a spell attack roll with the damage to follow, no slot spent.
+    await rowOf('Ignition')!.trigger('click');
+    expect(rolls).toHaveLength(1);
+    expect(rolls[0]!.label).toContain('Ignition');
+    expect(rolls[0]!.formula).toMatch(/^1d20/);
+    expect(rolls[0]!.damageFormula).toBe('2d4');
+    const after = (ctx.getDocument() as ActorDocument).items.find(
+      (i) => i.type === 'spellcastingEntry',
+    )!;
+    expect((after.system['slots'] as Record<string, { value: number }>)['1']!.value).toBe(1);
+    wrapper.unmount();
+  });
+
+  it('read-only viewers get no edit controls on the character sheet', async () => {
+    const { ctx, updates } = makeCtx(fighter(), { documentType: 'Actor', editable: false });
+    const wrapper = mount(Pf2eCharacterSheet as Component, {
+      props: { ctx },
+      global: { plugins: [makeUi()] },
+    });
+    await flushPromises();
+    for (const input of wrapper.findAll('input')) {
+      await input.setValue('5');
+    }
+    expect(updates).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it('NPC sheet rolls its strikes and saves with modifiers', async () => {
+    const npc = createDocument('Actor', {
+      name: 'Bridge Warden',
+      type: 'npc',
+      items: [
+        createDocument('Item', {
+          name: 'Halberd',
+          type: 'melee',
+          system: {
+            bonus: 10,
+            damageRolls: [{ damage: '1d10+4', damageType: 'piercing' }],
+            traits: { value: ['reach'], rarity: 'common' },
+          },
+        }),
+      ],
+      system: {
+        details: { level: 2 },
+        attributes: {
+          ac: 18,
+          hp: { value: 30, max: 30, temp: 0, details: '' },
+          perception: 8,
+          saves: { fortitude: 9, reflex: 7, will: 6, details: '' },
+        },
+      },
+    });
+    const { ctx, rolls } = makeCtx(npc, { documentType: 'Actor' });
+    const wrapper = mount(Pf2eNpcSheet as Component, {
+      props: { ctx },
+      global: { plugins: [makeUi()] },
+    });
+    await flushPromises();
+    expect(wrapper.text()).toContain('Halberd');
+    const buttons = wrapper.findAll('button').filter((b) => /\+10/.test(b.text()));
+    expect(buttons.length).toBeGreaterThan(0);
+    await buttons[0]!.trigger('click');
+    expect(rolls.at(-1)!.formula).toBe('1d20 + 10');
+    expect(rolls.at(-1)!.damageFormula).toContain('1d10');
+    wrapper.unmount();
+  });
+
+  it('item sheet edits go through updateDocument', async () => {
+    const sword = createDocument('Item', {
+      name: 'Longsword',
+      type: 'weapon',
+      system: {
+        category: 'martial',
+        damage: { dice: 1, die: 'd8', damageType: 'slashing', bonus: 0, splash: 0 },
+      },
+    });
+    const { ctx, updates } = makeCtx(sword, { documentType: 'Item' });
+    const wrapper = mount(Pf2eItemSheet as Component, {
+      props: { ctx },
+      global: { plugins: [makeUi('ru')] },
+    });
+    await flushPromises();
+    const nameInput = wrapper.find('input');
+    await nameInput.setValue('Длинный меч +1');
+    await nameInput.trigger('change');
+    expect(updates.length).toBeGreaterThan(0);
+    wrapper.unmount();
+  });
+
+  it('compendium store loads lazily and seeds a full-text backend once per version', async () => {
+    const seeded: string[] = [];
+    let stored: unknown[] = [];
+    const backend = {
+      backend: 'sqlite-fts5' as const,
+      getSeededVersion: async () => (seeded.length ? '1.5.0' : null),
+      seedPack: async (_k: string, v: string, records: readonly unknown[]) => {
+        seeded.push(v);
+        stored = [...records];
+      },
+      search: async (_k: string, q: { text?: string }) =>
+        (stored as Array<{ name: string; altName?: string; payload: Record<string, unknown> }>)
+          .filter((r) =>
+            `${r.name} ${r.altName ?? ''}`.toLowerCase().includes((q.text ?? '').toLowerCase()),
+          )
+          .map((r) => ({ ...r, id: String(r.payload['id']), type: 'x' })),
+      count: async () => stored.length,
+    };
+    const store = new LazyPf2eCompendiumStore({ backend, versionStamp: '1.5.0' });
+    expect(store.isLoaded()).toBe(false);
+    const first = await store.ensureLoaded();
+    expect(first.backend).toBe('sqlite-fts5');
+    expect(first.count).toBeGreaterThan(0);
+    await store.ensureLoaded();
+    expect(seeded).toEqual(['1.5.0']);
+
+    const anyName = (stored[0] as { altName: string }).altName.split(' ')[0]!;
+    const res = await store.searchEntries({ text: anyName, limit: 10 });
+    expect(res.backend).toBe('sqlite-fts5');
+    expect(res.entries.length).toBeGreaterThan(0);
+
+    const inst = await store.instantiateEntry(res.entries[0]!.id, 'en');
+    expect(inst?.doc.name).toBeTruthy();
+  });
+
+  it('the bundle shares the host storage adapter type without importing client code', () => {
+    // Guard: the system's UI imports only Vue, @delve/ui, @delve/shared, @delve/sdk and its own modules.
+    const offenders: string[] = [];
+    for (const file of readdirSync(UI_DIR).filter(
+      (f) => /\.(vue|ts)$/.test(f) && !f.endsWith('.test.ts'),
+    )) {
+      const src = readFileSync(join(UI_DIR, file), 'utf8');
+      for (const m of src.matchAll(/from '([^']+)'/g)) {
+        const spec = m[1]!;
+        if (
+          spec.startsWith('.') ||
+          ['vue', '@delve/ui', '@delve/shared', '@delve/sdk'].includes(spec)
+        )
+          continue;
+        offenders.push(`${file}: ${spec}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+    expect(new MemoryStorageAdapter().backend).toBe('memory');
+  });
+});

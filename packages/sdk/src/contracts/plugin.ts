@@ -7,9 +7,12 @@ import type {
   ItemDocument,
   MessageDictionary,
   MigrationStep,
+  OwnershipLevel,
+  RollMode,
   Schema,
   SearchableEntry,
   TokenDocument,
+  UserDocument,
 } from '@delve/shared';
 import type { DelvePluginManifest } from './manifest.js';
 
@@ -131,6 +134,115 @@ export interface SystemDataPipeline {
   prepareItemData?: (item: ItemDocument, parentActor?: ActorDocument | null) => ItemDocument | void;
 }
 
+export interface SheetModifierEntry {
+  slug?: string;
+  label: string;
+  type?: string;
+  modifier: number;
+  enabled?: boolean;
+  suppressed?: boolean;
+}
+
+export interface SheetRollRequest {
+  label: string;
+  formula: string;
+  kind?: 'check' | 'attack' | 'damage' | 'spell' | 'save' | 'skill';
+  modifiers?: readonly SheetModifierEntry[];
+  traits?: readonly string[];
+  dc?: number;
+  flavor?: string;
+  content?: string;
+  damageFormula?: string;
+  damageType?: string;
+  rollMode?: RollMode;
+  speakerAlias?: string;
+}
+
+export interface SheetChatCardRequest {
+  title: string;
+  subtitle?: string;
+  traits?: readonly string[];
+  content: string;
+  formula?: string;
+  damageFormula?: string;
+  rollMode?: RollMode;
+  speakerAlias?: string;
+}
+
+export interface SheetDropPayload {
+  kind: string;
+  id: string;
+  name: string;
+  packId?: string;
+  documentType?: string;
+  rawDocument?: Record<string, unknown>;
+}
+
+/**
+ * Typed host API injected into every Actor / Item sheet registered via `GameSystemPlugin`.
+ * Handles DataModel updates, ownership ACL (OWNER / OBSERVER / LIMITED), embedded items,
+ * structured chat rolls with modifier breakdown, prototype token editing, player assignment,
+ * compendium opening, and drag-and-drop — keeping sheets completely decoupled from client internals.
+ */
+export interface SheetContext<
+  TDoc extends ActorDocument | ItemDocument = ActorDocument | ItemDocument,
+> {
+  readonly documentType: 'Actor' | 'Item';
+  /** Prepared document (after active system `prepareActorData` / `prepareItemData`). */
+  getDocument(): TDoc | null;
+  /** Raw persisted document before derived calculation. */
+  getRawDocument(): TDoc | null;
+  readonly revision: { readonly value: number };
+  readonly isGm: boolean;
+  readonly permission: OwnershipLevel;
+  /** `true` when viewer can edit (`isGm || permission >= OWNER`). */
+  readonly editable: boolean;
+  /** `true` when non-GM viewer only holds LIMITED visibility (hides full mechanical details). */
+  readonly isLimited: boolean;
+  readonly locale: { readonly value: 'ru' | 'en' };
+  readonly parentActorId?: string | null;
+  /** Patches top-level or nested `system` fields on the document with ACL validation and live re-prep. */
+  updateDocument(patch: Partial<TDoc> & { system?: Record<string, unknown> }): void;
+  /** Embedded Item helpers (applicable to Actor sheets). */
+  addEmbeddedItem(item: ItemDocument): void;
+  updateEmbeddedItem(
+    itemId: string,
+    patch: Partial<ItemDocument> & { system?: Record<string, unknown> },
+  ): void;
+  deleteEmbeddedItem(itemId: string): void;
+  /** Posts a structured roll card into Chat with full modifier breakdown. */
+  roll(request: SheetRollRequest): void;
+  /** Posts a descriptive item/spell/action card to Chat. */
+  postChatCard(request: SheetChatCardRequest): void;
+  /** Opens a floating Item sheet window for an embedded or world item. */
+  openItemSheet(item: ItemDocument): void;
+  /** Opens TokenConfigWindow in Prototype Token mode for this actor. */
+  openPrototypeTokenConfig(): void;
+  /** Opens OwnershipWindow for this document. */
+  openOwnership(): void;
+  /** Opens the active system Compendium Browser (with optional category pre-filter). */
+  openCompendium(filter?: { category?: string; text?: string }): void;
+  /** Opens the active system Character Builder wizard (creating or updating this actor). */
+  openCharacterBuilder?(actorId?: string): void;
+  /** Places a token for this actor on the current scene. */
+  spawnTokenOnScene?(): void;
+  /** Returns all world actors (for Familiar→Master, Party→Members, Loot→Split coins). */
+  getWorldActors(): readonly ActorDocument[];
+  /** Updates another world actor (e.g., Party group rest, XP distribution, Loot transfers). */
+  updateWorldActor?(
+    actorId: string,
+    patch: Partial<ActorDocument> & { system?: Record<string, unknown> },
+  ): void;
+  /** Returns all world users for character assignment. */
+  getWorldUsers(): readonly UserDocument[];
+  /** Assigns (or unassigns when `userId === null`) this actor as a player's character + grants OWNER. */
+  assignCharacterToUser(userId: string | null): void;
+  /** Handles a drag-and-drop payload from world directories or compendium browser onto the sheet. */
+  handleDrop(payload: SheetDropPayload): void;
+  /** Module-contributed extra tabs for this document type. */
+  getExtraTabs(): readonly SheetTabRegistration[];
+}
+
 export interface SheetRegistration {
   id: string;
   documentType: 'Actor' | 'Item';
@@ -138,6 +250,110 @@ export interface SheetRegistration {
   label: string;
   isDefault?: boolean;
   component?: unknown;
+  defaultWidth?: number;
+  defaultHeight?: number;
+  minWidth?: number;
+  minHeight?: number;
+}
+
+// ---------------------------------------------------------------------------
+// Lazy Compendium + Desktop SQLite FTS5 Backend & System Browser / Builder
+// ---------------------------------------------------------------------------
+export interface CompendiumBackendRecord {
+  id: string;
+  name: string;
+  altName?: string;
+  type: string;
+  description?: string;
+  payload: Record<string, unknown>;
+}
+
+export interface CompendiumBackendSearchOptions {
+  text?: string;
+  type?: string;
+  limit?: number;
+  offset?: number;
+}
+
+/**
+ * Pluggable compendium index storage provided by the host app:
+ * - On Desktop (Tauri): backed by SQLite WAL + FTS5 trigram search (`DesktopStorageAdapter`).
+ * - On Web / tests: backed by in-memory / IndexedDB lazy storage.
+ */
+export interface CompendiumSearchBackend {
+  readonly backend: 'sqlite-fts5' | 'memory';
+  /** Returns currently stored pack version stamp (or null if not seeded yet). */
+  getSeededVersion(packKey: string): Promise<string | null>;
+  /** Seeds/replaces pack records inside the backend (runs once per version stamp). */
+  seedPack(
+    packKey: string,
+    version: string,
+    records: readonly CompendiumBackendRecord[],
+  ): Promise<void>;
+  /** Full-text search over seeded records (trigram FTS5 on desktop). */
+  search(
+    packKey: string,
+    query: CompendiumBackendSearchOptions,
+  ): Promise<CompendiumBackendRecord[]>;
+  /** Returns total seeded count for a pack. */
+  count(packKey: string): Promise<number>;
+}
+
+export interface CompendiumBrowserContext {
+  readonly locale: { readonly value: 'ru' | 'en' };
+  readonly isGm: boolean;
+  readonly initialCategory?: string;
+  readonly initialQuery?: string;
+  importActor(actor: ActorDocument): void;
+  importItem(item: ItemDocument): void;
+  spawnActorOnScene(actor: ActorDocument): void;
+  openActorSheet?(actorId: string): void;
+  openItemSheet?(itemId: string): void;
+  close(): void;
+}
+
+export interface SystemCompendiumBrowserRegistration {
+  id: string;
+  label: string;
+  labelEn?: string;
+  component: unknown;
+  defaultWidth?: number;
+  defaultHeight?: number;
+  /** Optional lazy loader trigger so the host can pre-warm or report stats. */
+  ensureLoaded?: () => Promise<{ count: number; backend: 'sqlite-fts5' | 'memory' }>;
+  /** Instantiates a compendium entry by id (used for drag-and-drop directly from compendium to sheet/canvas). */
+  instantiateEntry?: (
+    entryId: string,
+  ) => Promise<{ kind: 'Actor'; doc: ActorDocument } | { kind: 'Item'; doc: ItemDocument } | null>;
+}
+
+export interface CharacterBuilderContext {
+  readonly locale: { readonly value: 'ru' | 'en' };
+  readonly existingActor?: ActorDocument | null;
+  onComplete(actor: ActorDocument, isUpdate: boolean): void;
+  close(): void;
+}
+
+export interface CharacterBuilderRegistration {
+  id: string;
+  label: string;
+  labelEn?: string;
+  component: unknown;
+  defaultWidth?: number;
+  defaultHeight?: number;
+}
+
+export interface SystemBundleLoadOptions {
+  /** Overrides manifest.id to align with catalog id (e.g. `'pf2e'`). */
+  systemIdOverride?: string;
+  getWorldActors?: () => ReadonlyMap<string, ActorDocument> | readonly ActorDocument[];
+  compendiumBackend?: CompendiumSearchBackend | null;
+  compendiumUrl?: string;
+  fetchImpl?: typeof fetch;
+}
+
+export interface SystemBundleModule {
+  createSystemPlugin: (options?: SystemBundleLoadOptions) => GameSystemPlugin;
 }
 
 export interface SystemHudAction {
@@ -322,6 +538,8 @@ export interface GameSystemContext extends PluginContext {
   registerGridRules(rules: GridRulesDefinition): Disposable;
   registerCombatHooks(hooks: CombatHooksDefinition): Disposable;
   registerCompendiumPack(reg: CompendiumPackRegistration): Disposable;
+  registerCompendiumBrowser(reg: SystemCompendiumBrowserRegistration): Disposable;
+  registerCharacterBuilder(reg: CharacterBuilderRegistration): Disposable;
   registerWorldSettings(settings: ReadonlyArray<SettingDefinition<unknown>>): Disposable;
   registerRuleBuilderConfig(config: RuleBuilderConfig): Disposable;
   registerDelveActorMapper(mapper: DelveActorMapper): Disposable;

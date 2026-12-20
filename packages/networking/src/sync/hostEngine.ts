@@ -3,6 +3,7 @@ import {
   DiceEngine,
   OWNERSHIP_LEVELS,
   USER_ROLES,
+  buildStructuredRollRecord,
   canControlToken,
   canCreateDocument,
   canDelete,
@@ -25,6 +26,7 @@ import {
   type JournalEntryDocument,
   type SceneDocument,
   type StorageAdapter,
+  type StructuredRollCard,
   type TokenDocument,
   type UserDocument,
   type UserRole,
@@ -167,6 +169,56 @@ const ALL_COLLECTIONS: readonly CoreDocumentType[] = [
 ];
 
 const DELVE_PROOF_TIMEOUT_MS = 60_000;
+
+const UNREPLACEABLE_KEYS = new Set(['id', '__proto__', 'constructor', 'prototype']);
+const ROLL_KINDS = new Set(['check', 'attack', 'damage', 'spell', 'save', 'skill']);
+
+function clampText(value: unknown, max: number): string {
+  return typeof value === 'string' ? value.slice(0, max) : '';
+}
+
+/**
+ * A roll card comes from an untrusted peer: keep known fields only, with bounded sizes and types.
+ * The degree of success is never taken from the peer; the host derives it from its own roll and the DC.
+ */
+export function sanitizeRollCard(card: unknown): StructuredRollCard {
+  const raw = (card && typeof card === 'object' ? card : {}) as Record<string, unknown>;
+  const out: StructuredRollCard = {};
+  if (typeof raw['kind'] === 'string' && ROLL_KINDS.has(raw['kind'])) {
+    out.kind = raw['kind'] as StructuredRollCard['kind'];
+  }
+  if (Array.isArray(raw['modifiers'])) {
+    out.modifiers = raw['modifiers'].slice(0, 48).flatMap((m) => {
+      if (!m || typeof m !== 'object') return [];
+      const mod = m as Record<string, unknown>;
+      const value = Number(mod['value']);
+      if (!Number.isFinite(value)) return [];
+      return [
+        {
+          label: clampText(mod['label'], 120),
+          value: Math.max(-999, Math.min(999, Math.trunc(value))),
+          type: clampText(mod['type'], 40) || undefined,
+          enabled: mod['enabled'] !== false,
+          suppressed: mod['suppressed'] === true,
+        },
+      ];
+    });
+  }
+  if (Array.isArray(raw['traits'])) {
+    out.traits = raw['traits']
+      .slice(0, 32)
+      .map((tr) => clampText(tr, 40))
+      .filter(Boolean);
+  }
+  const dc = Number(raw['dc']);
+  if (raw['dc'] !== undefined && Number.isFinite(dc))
+    out.dc = Math.max(-99, Math.min(199, Math.trunc(dc)));
+  const damageFormula = clampText(raw['damageFormula'], 200);
+  if (damageFormula) out.damageFormula = damageFormula;
+  const damageType = clampText(raw['damageType'], 40);
+  if (damageType) out.damageType = damageType;
+  return out;
+}
 
 function randomSecret(): string {
   const bytes = new Uint8Array(24);
@@ -1549,32 +1601,34 @@ export class HostStateEngine {
           const msgDoc: ChatMessageDocument = createDocument('ChatMessage', {
             author: user.id,
             style: 'roll',
-            content: `${evaluated.total}`,
+            content: action.card ? (action.content ?? '') : `${evaluated.total}`,
             flavor: action.flavor ?? '',
             rollMode,
             blind: rollMode === 'blindroll',
             whisper: action.whisper ?? [],
             rolls: [
-              {
-                formula: evaluated.formula,
-                total: evaluated.total,
-                terms: evaluated.terms.map((t) => ({
-                  expression: t.expression,
-                  total: t.kind === 'number' ? t.value : t.total,
-                  faces: t.kind === 'die' ? t.faces : undefined,
-                  results:
-                    t.kind === 'die'
-                      ? t.results.map((r) => ({
-                          value: r.value,
-                          active: r.active,
-                          exploded: r.exploded,
-                          rerolled: r.rerolled,
-                          success: r.success,
-                          failure: r.failure,
-                        }))
-                      : undefined,
-                })),
-              },
+              action.card
+                ? buildStructuredRollRecord(evaluated, sanitizeRollCard(action.card))
+                : {
+                    formula: evaluated.formula,
+                    total: evaluated.total,
+                    terms: evaluated.terms.map((t) => ({
+                      expression: t.expression,
+                      total: t.kind === 'number' ? t.value : t.total,
+                      faces: t.kind === 'die' ? t.faces : undefined,
+                      results:
+                        t.kind === 'die'
+                          ? t.results.map((r) => ({
+                              value: r.value,
+                              active: r.active,
+                              exploded: r.exploded,
+                              rerolled: r.rerolled,
+                              success: r.success,
+                              failure: r.failure,
+                            }))
+                          : undefined,
+                    })),
+                  },
             ],
             speaker: {
               scene: action.speaker?.sceneId ?? world.activeSceneId,
@@ -1615,6 +1669,11 @@ export class HostStateEngine {
             existing as unknown as Record<string, unknown>,
             action.patch,
           );
+          for (const key of action.replace ?? []) {
+            if (typeof key === 'string' && key in action.patch && !UNREPLACEABLE_KEYS.has(key)) {
+              merged[key] = cloneDefault(action.patch[key]);
+            }
+          }
           merged['id'] = existing.id;
           merged['updatedAt'] = Date.now();
           // Non-GMs may not overwrite `gmNotes` or `ownership`

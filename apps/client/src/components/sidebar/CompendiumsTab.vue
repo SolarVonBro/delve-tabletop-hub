@@ -14,7 +14,11 @@ const emit = defineEmits<{
   'toggle-lock': [packId: string];
 }>();
 
-const { t } = useI18n();
+const { t, has } = useI18n();
+
+function documentTypeLabel(type: string): string {
+  return has(`sheets.documentTypes.${type}`) ? t(`sheets.documentTypes.${type}`) : type;
+}
 </script>
 
 <template>
@@ -44,7 +48,7 @@ const { t } = useI18n();
         <div class="pack-meta">
           <strong class="pack-label">{{ pack.label }}</strong>
           <div class="pack-sub">
-            <DuiBadge tone="accent">{{ pack.documentType }}</DuiBadge>
+            <DuiBadge tone="accent">{{ documentTypeLabel(pack.documentType) }}</DuiBadge>
             <span>{{ t('docs.compendium.entriesCount', { count: pack.entryCount }) }}</span>
           </div>
         </div>

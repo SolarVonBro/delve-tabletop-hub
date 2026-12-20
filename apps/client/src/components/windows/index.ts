@@ -1,5 +1,21 @@
+import type { Component } from 'vue';
 import type { SceneObjectRef } from '@delve/engine';
-import type { MacroController, MacroDocument, OwnershipConfig, UserDocument } from '@delve/shared';
+import type {
+  ActorDocument,
+  ItemDocument,
+  MacroController,
+  MacroDocument,
+  OwnershipConfig,
+  UserDocument,
+} from '@delve/shared';
+import type {
+  CharacterBuilderContext,
+  CharacterBuilderRegistration,
+  CompendiumBrowserContext,
+  ExtensionRegistry,
+  SheetContext,
+  SystemCompendiumBrowserRegistration,
+} from '@delve/sdk';
 import type { DelveI18n, WindowManager } from '@delve/ui';
 import type { SceneEditorContext } from './editorContext';
 import SceneConfigWindow from './SceneConfigWindow.vue';
@@ -17,6 +33,9 @@ import CompendiumBrowserWindow, {
   type CompendiumBrowserHostApi,
 } from './CompendiumBrowserWindow.vue';
 import MacroEditorWindow from './MacroEditorWindow.vue';
+import DocumentSheetWindow from './DocumentSheetWindow.vue';
+import SystemBrowserWindow from './SystemBrowserWindow.vue';
+import CharacterBuilderWindow from './CharacterBuilderWindow.vue';
 
 export type { SceneEditorContext } from './editorContext';
 export type { JournalWindowHostApi } from './JournalWindow.vue';
@@ -35,6 +54,9 @@ export {
   JournalWindow,
   CompendiumBrowserWindow,
   MacroEditorWindow,
+  DocumentSheetWindow,
+  SystemBrowserWindow,
+  CharacterBuilderWindow,
 };
 
 export function openSceneConfigWindow(
@@ -302,6 +324,119 @@ export function openMacroEditorWindow(
       onSaved: params.onSaved,
       onExecute: params.onExecute,
       onBindHotbar: params.onBindHotbar,
+    },
+  });
+}
+
+export function openDocumentSheetWindow(
+  windows: WindowManager,
+  params: {
+    ctx: SheetContext<ActorDocument | ItemDocument>;
+    registry: ExtensionRegistry;
+    documentId: string;
+    documentName: string;
+    documentType: 'Actor' | 'Item';
+    subtype?: string;
+  },
+  i18n: Pick<DelveI18n, 't'>,
+): void {
+  const reg = params.registry.resolveSheet(params.documentType, params.subtype);
+  const isActor = params.documentType === 'Actor';
+  windows.open({
+    id: `sheet:${params.documentType}:${params.documentId}`,
+    memoryKey: isActor ? `sheet:actor:${params.subtype ?? 'default'}` : 'sheet:item',
+    title: i18n.t('sheets.title', { name: params.documentName }),
+    icon: isActor ? 'user' : 'backpack',
+    width: reg?.defaultWidth ?? (isActor ? 820 : 580),
+    height: reg?.defaultHeight ?? (isActor ? 660 : 520),
+    minWidth: reg?.minWidth ?? (isActor ? 560 : 420),
+    minHeight: reg?.minHeight ?? (isActor ? 440 : 360),
+    heavy: isActor,
+    component: DocumentSheetWindow,
+    props: {
+      ctx: params.ctx,
+      registry: params.registry,
+    },
+  });
+}
+
+export function openPrototypeTokenWindow(
+  windows: WindowManager,
+  editor: SceneEditorContext,
+  params: {
+    actorId: string;
+    actorName: string;
+    getPrototypeActor: () => ActorDocument | null;
+    onUpdatePrototype: (patch: Partial<ActorDocument['prototypeToken']>) => void;
+  },
+  i18n: Pick<DelveI18n, 't'>,
+): void {
+  windows.open({
+    id: `proto:${params.actorId}`,
+    memoryKey: 'cfg:prototype-token',
+    title: i18n.t('sheets.prototypeTokenTitle', { name: params.actorName }),
+    icon: 'user',
+    width: 600,
+    height: 540,
+    minWidth: 460,
+    minHeight: 400,
+    component: TokenConfigWindow,
+    props: {
+      editor,
+      objectId: `proto:${params.actorId}`,
+      prototypeMode: true,
+      getPrototypeActor: params.getPrototypeActor,
+      onUpdatePrototype: params.onUpdatePrototype,
+    },
+  });
+}
+
+export function openSystemCompendiumBrowserWindow(
+  windows: WindowManager,
+  reg: SystemCompendiumBrowserRegistration,
+  ctx: CompendiumBrowserContext,
+  i18n: Pick<DelveI18n, 't'>,
+): void {
+  const titleName = ctx.locale.value === 'en' && reg.labelEn ? reg.labelEn : reg.label;
+  windows.open({
+    id: `sys-compendium:${reg.id}`,
+    memoryKey: 'sys:compendium',
+    title: i18n.t('sheets.systemBrowserTitle', { name: titleName }),
+    icon: 'library',
+    width: reg.defaultWidth ?? 860,
+    height: reg.defaultHeight ?? 620,
+    minWidth: 620,
+    minHeight: 440,
+    heavy: true,
+    component: SystemBrowserWindow,
+    props: {
+      browserComponent: reg.component as Component,
+      ctx,
+    },
+  });
+}
+
+export function openCharacterBuilderWindow(
+  windows: WindowManager,
+  reg: CharacterBuilderRegistration,
+  ctx: CharacterBuilderContext,
+  i18n: Pick<DelveI18n, 't'>,
+): void {
+  const titleName = ctx.locale.value === 'en' && reg.labelEn ? reg.labelEn : reg.label;
+  windows.open({
+    id: ctx.existingActor ? `builder:${ctx.existingActor.id}` : `builder:${reg.id}`,
+    memoryKey: 'sys:builder',
+    title: titleName || i18n.t('sheets.builderWindowTitle'),
+    icon: 'wand-sparkles',
+    width: reg.defaultWidth ?? 820,
+    height: reg.defaultHeight ?? 640,
+    minWidth: 600,
+    minHeight: 460,
+    heavy: true,
+    component: CharacterBuilderWindow,
+    props: {
+      builderComponent: reg.component as Component,
+      ctx,
     },
   });
 }

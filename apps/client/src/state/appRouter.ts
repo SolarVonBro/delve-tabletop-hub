@@ -8,6 +8,8 @@ export interface ActivePlayerSession {
   controller: ClientSessionController;
   roomCode: string;
   worldTitle: string;
+  /** Game system of the host's world (`auth.worldInfo.systemId`): the player loads the same bundle. */
+  systemId?: string | null;
   selectedCharacterId: string | null;
 }
 

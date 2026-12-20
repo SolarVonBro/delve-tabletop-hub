@@ -84,9 +84,49 @@ export function buildStarterContent(locale: string, worldTitle: string): Starter
       },
       auras: [],
     },
+    items: [
+      createDocument('Item', {
+        name: isRu ? 'Длинный меч' : 'Longsword',
+        type: 'weapon',
+        system: {
+          slug: 'longsword',
+          category: 'martial',
+          group: 'sword',
+          carryType: 'held',
+          damage: { dice: 1, die: 'd8', damageType: 'slashing', bonus: 0, splash: 0 },
+          traits: { value: ['versatile-p'], rarity: 'common' },
+        },
+      }),
+      createDocument('Item', {
+        name: isRu ? 'Кольчужная рубаха' : 'Chain Shirt',
+        type: 'armor',
+        system: {
+          slug: 'chain-shirt',
+          category: 'light',
+          carryType: 'worn',
+          equipped: true,
+          acBonus: 2,
+          dexCap: 3,
+        },
+      }),
+    ],
     system: {
-      summary: isRu ? 'Следопыт · Уровень 1' : 'Wayfarer · Level 1',
-      hp: { value: 24, max: 24 },
+      summary: isRu ? 'Воин-следопыт · Уровень 1' : 'Wayfarer Fighter · Level 1',
+      hp: { value: 20, max: 20 },
+      details: { level: 1, keyAttribute: 'str', ancestryHp: 8, classHp: 10 },
+      abilities: { str: 4, dex: 2, con: 2, int: 0, wis: 1, cha: 0 },
+      attributes: {
+        hp: { value: 20, temp: 0, flatBonus: 0 },
+        heroPoints: { value: 1, max: 3 },
+      },
+      proficiencies: {
+        perception: 2,
+        saves: { fortitude: 2, reflex: 2, will: 1 },
+        attacks: { unarmed: 2, simple: 2, martial: 2, advanced: 1 },
+        defenses: { unarmored: 1, light: 1, medium: 1, heavy: 1 },
+        skills: { athletics: 1, survival: 1, intimidation: 1 },
+      },
+      coins: { pp: 0, gp: 15, sp: 0, cp: 0 },
     },
   });
 
@@ -149,9 +189,105 @@ export function buildStarterContent(locale: string, worldTitle: string): Starter
       },
       auras: [],
     },
+    items: [
+      createDocument('Item', {
+        name: isRu ? 'Арканная магия' : 'Arcane Spellcasting',
+        type: 'spellcastingEntry',
+        system: {
+          tradition: 'arcane',
+          preparedType: 'prepared',
+          slots: {
+            '1': { value: 2, max: 2, preparedIds: [] },
+          },
+        },
+      }),
+      createDocument('Item', {
+        name: isRu ? 'Электрическая дуга' : 'Electric Arc',
+        type: 'spell',
+        system: {
+          slug: 'electric-arc',
+          rank: 1,
+          isCantrip: true,
+          traditions: ['arcane', 'primal'],
+          time: '2',
+          range: '30 ft',
+          defenseSave: 'reflex',
+          damageFormula: '2d4',
+          damageType: 'electricity',
+          traits: {
+            value: ['cantrip', 'concentrate', 'electricity', 'manipulate'],
+            rarity: 'common',
+          },
+          description: isRu
+            ? 'Молния бьёт до двух существ в пределах 30 футов (базовый спасбросок Реакции).'
+            : 'An arc of lightning leaps between up to two targets within 30 feet (basic Reflex save).',
+        },
+      }),
+      createDocument('Item', {
+        name: isRu ? 'Возгорание' : 'Ignition',
+        type: 'spell',
+        system: {
+          slug: 'ignition',
+          rank: 1,
+          isCantrip: true,
+          traditions: ['arcane', 'primal'],
+          time: '2',
+          range: '30 ft',
+          damageFormula: '2d4',
+          damageType: 'fire',
+          traits: {
+            value: ['attack', 'cantrip', 'concentrate', 'fire', 'manipulate'],
+            rarity: 'common',
+          },
+          description: isRu
+            ? 'Бросок атаки заклинанием против КБ цели: при попадании 2d4 урона огнём.'
+            : 'Make a spell attack roll against the target’s AC: 2d4 fire damage on a hit.',
+        },
+      }),
+      createDocument('Item', {
+        name: isRu ? 'Силовая стрела' : 'Force Barrage',
+        type: 'spell',
+        system: {
+          slug: 'force-barrage',
+          rank: 1,
+          traditions: ['arcane', 'occult'],
+          time: '1',
+          range: '120 ft',
+          damageFormula: '1d4+1',
+          damageType: 'force',
+          traits: { value: ['concentrate', 'force', 'manipulate'], rarity: 'common' },
+          description: isRu
+            ? 'Выпускает безошибочный снаряд чистой силы.'
+            : 'Fires an unerring shard of force.',
+        },
+      }),
+      createDocument('Item', {
+        name: isRu ? 'Посох' : 'Staff',
+        type: 'weapon',
+        system: {
+          slug: 'staff',
+          category: 'simple',
+          carryType: 'held',
+          damage: { dice: 1, die: 'd4', damageType: 'bludgeoning', bonus: 0, splash: 0 },
+          traits: { value: ['two-hand-d8'], rarity: 'common' },
+        },
+      }),
+    ],
     system: {
       summary: isRu ? 'Чародейка · Уровень 1' : 'Arcanist · Level 1',
-      hp: { value: 18, max: 18 },
+      hp: { value: 16, max: 16 },
+      details: { level: 1, keyAttribute: 'int', ancestryHp: 8, classHp: 6 },
+      abilities: { str: 0, dex: 2, con: 2, int: 4, wis: 1, cha: 0 },
+      attributes: {
+        hp: { value: 16, temp: 0, flatBonus: 0 },
+        heroPoints: { value: 1, max: 3 },
+      },
+      proficiencies: {
+        perception: 1,
+        saves: { fortitude: 1, reflex: 1, will: 2 },
+        skills: { arcana: 1, occultism: 1, society: 1 },
+      },
+      coins: { pp: 0, gp: 15, sp: 0, cp: 0 },
     },
   });
 
@@ -159,9 +295,31 @@ export function buildStarterContent(locale: string, worldTitle: string): Starter
     name: isRu ? 'Капитан Корвин' : 'Captain Corvin',
     type: 'npc',
     ownership: { default: OWNERSHIP_LEVELS.NONE, users: {} },
+    items: [
+      createDocument('Item', {
+        name: isRu ? 'Алебарда' : 'Halberd',
+        type: 'melee',
+        system: {
+          bonus: 10,
+          damageRolls: [{ damage: '1d10+4', damageType: 'piercing' }],
+          traits: { value: ['reach'], rarity: 'common' },
+        },
+      }),
+    ],
     system: {
       summary: isRu ? 'Страж переправы · Уровень 2' : 'Bridge Warden · Level 2',
       hp: { value: 30, max: 30 },
+      details: {
+        level: 2,
+        blurb: isRu ? 'Опытный страж Старого моста.' : 'Veteran warden of the Old Bridge.',
+      },
+      attributes: {
+        ac: 18,
+        hp: { value: 30, max: 30, temp: 0, details: '' },
+        perception: 8,
+        saves: { fortitude: 9, reflex: 7, will: 6, details: '' },
+      },
+      skills: { athletics: 9, intimidation: 7 },
     },
   });
 
@@ -169,9 +327,31 @@ export function buildStarterContent(locale: string, worldTitle: string): Starter
     name: isRu ? 'Ночной разведчик' : 'Night Scout',
     type: 'npc',
     ownership: { default: OWNERSHIP_LEVELS.NONE, users: {} },
+    items: [
+      createDocument('Item', {
+        name: isRu ? 'Короткий меч' : 'Shortsword',
+        type: 'melee',
+        system: {
+          bonus: 8,
+          damageRolls: [{ damage: '1d6+2', damageType: 'piercing' }],
+          traits: { value: ['agile', 'finesse'], rarity: 'common' },
+        },
+      }),
+    ],
     system: {
       summary: isRu ? 'Скрытый наблюдатель · Уровень 1' : 'Shadowy Scout · Level 1',
       hp: { value: 16, max: 16 },
+      details: {
+        level: 1,
+        blurb: isRu ? 'Таится в тенях за северной дверью.' : 'Lurks behind the north door.',
+      },
+      attributes: {
+        ac: 17,
+        hp: { value: 16, max: 16, temp: 0, details: '' },
+        perception: 7,
+        saves: { fortitude: 5, reflex: 9, will: 6, details: '' },
+      },
+      skills: { stealth: 9, acrobatics: 8 },
     },
   });
 

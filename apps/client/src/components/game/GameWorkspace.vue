@@ -15,10 +15,12 @@ import {
   JournalController,
   MacroController,
   MemoryStorageAdapter,
+  OWNERSHIP_LEVELS,
   RollTableController,
   SceneNavController,
   USER_ROLES,
   createDocument,
+  resolveOwnership,
   type ActorDocument,
   type CardsDocument,
   type ChatBubbleEvent,
@@ -69,6 +71,7 @@ import {
   parseJoinCode,
   type AssetTransferProgress,
   type AuthMethod,
+  type ClientCommandAction,
   type HostSessionInfo,
   type LobbyCharacterChoice,
   type LobbyPlayerInfo,
@@ -85,6 +88,10 @@ import {
   type InstalledPluginRecord,
   type PluginErrorRecord,
   type RuleBuilderConfig,
+  type SheetChatCardRequest,
+  type SheetContext,
+  type SheetDropPayload,
+  type SheetRollRequest,
   type SidebarTabRegistration,
   type ToolbarToolRegistration,
 } from '@delve/sdk';
@@ -93,6 +100,15 @@ import {
   bindHostToCanvas,
   type SessionCanvasBridge,
 } from '../../multiplayer/sessionCanvasBridge';
+import {
+  actorUpdateCommand,
+  bindClientDocuments,
+  bindHostDocuments,
+  chatInputCommand,
+  sheetRollCommand,
+  type SessionDocumentBridge,
+  type SessionDocumentSink,
+} from '../../multiplayer/sessionDocumentBridge';
 import { DelveClient } from '../../delve/delveClient';
 import { desktopRuntime, PUBLIC_WEB_CLIENT_URL, type DesktopRuntime } from '../../desktop/runtime';
 import { watchOpenedFiles } from '../../desktop/openFiles';
@@ -108,13 +124,18 @@ import {
   type DelveDragPayload,
 } from '../../state/dragDrop';
 import { soundPreview } from '../../state/soundPreview';
+import { loadGameSystemForWorld, type LoadedGameSystemHandle } from '../../state/systemLoader';
 import {
+  openCharacterBuilderWindow,
   openCompendiumBrowserWindow,
+  openDocumentSheetWindow,
   openJournalWindow,
   openMacroEditorWindow,
   openObjectConfigWindow,
   openOwnershipWindow,
+  openPrototypeTokenWindow,
   openSceneConfigWindow,
+  openSystemCompendiumBrowserWindow,
   type CompendiumBrowserHostApi,
   type JournalWindowHostApi,
   type SceneEditorContext,
@@ -165,7 +186,10 @@ const emit = defineEmits<{
   openInvite: [];
 }>();
 
-const { t, locale } = useI18n();
+const appI18n = useI18n();
+const { t, locale } = appI18n;
+/** Content language handed to system sheets, browsers and builders (`ru` | `en`). */
+const sheetLocale = computed<'ru' | 'en'>(() => (locale.value === 'en' ? 'en' : 'ru'));
 const floatingWindows = useWindows();
 
 const canvasHost = ref<HTMLElement | null>(null);
@@ -259,6 +283,7 @@ const worldUsersList = shallowRef<UserDocument[]>([]);
 const hostSessionRef = shallowRef<HostSessionController | null>(null);
 const clientSessionRef = shallowRef<ClientSessionController | null>(null);
 let canvasBridge: SessionCanvasBridge | null = null;
+let documentBridge: SessionDocumentBridge | null = null;
 const simulatedPeers: ClientSessionController[] = [];
 
 const hostInfo = shallowRef<HostSessionInfo | null>(null);
@@ -406,6 +431,7 @@ const pinnedCharacter = computed<PinnedCharacterCard | null>(() => {
   const hp = vis?.resources[0];
   return {
     tokenId: mine.id,
+    actorId: mine.actorId ?? selectedCharacterId.value ?? null,
     name: mine.name,
     portraitSrc: mine.texture.src || null,
     hpCurrent: hp?.value ?? 40,
@@ -595,6 +621,7 @@ function handleCanvasContextMenu(ev: CanvasContextMenuEvent): void {
     i18n: { t },
     onConfigureScene: () => openSceneConfig(),
     onConfigureObject: (ref) => openObjectConfig(ref),
+    onOpenActorSheet: (actorId) => openActorSheet(actorId),
     onDuplicateObject: (ref) => duplicateObject(ref),
     onDeleteObject: (ref) => {
       engine.selectObject(ref);
@@ -1003,11 +1030,44 @@ async function executeMacroById(macroId: string): Promise<void> {
   refreshWorkspaceState();
 }
 
+/** Whisper names (`/w Ann Bob`, `/w gm`) to user ids of the session's players and GM. */
+function resolveWhisperTargets(names: readonly string[]): string[] {
+  const ids = new Set<string>();
+  for (const raw of names) {
+    const name = raw.toLowerCase();
+    for (const p of lobbyPlayers.value) {
+      const isGmName = name === 'gm' || name === t('game.topBar.roleGm').toLowerCase();
+      if ((isGmName && p.role >= USER_ROLES.ASSISTANT) || p.name.toLowerCase() === name) {
+        ids.add(p.userId);
+      }
+    }
+  }
+  return [...ids];
+}
+
 function handleSendChat(rawInput: string): void {
   const trimmed = rawInput.trim();
   if (!trimmed) return;
   const senderName = isGm.value ? t('game.topBar.roleGm') : t('game.topBar.rolePlayer');
   markUserSpeaking(viewerUserId.value);
+  const session = remotePlayerClient();
+  if (session) {
+    const action = chatInputCommand(
+      trimmed,
+      chatRollMode.value,
+      {
+        sceneId: currentSceneRef.value?.id ?? null,
+        actorId: selectedCharacterId.value,
+        tokenId: selectedTokenHud.value?.document.id ?? null,
+        alias: selectedTokenHud.value?.document.name ?? null,
+      },
+      (names) => resolveWhisperTargets(names),
+    );
+    if (action) {
+      sendPlayerCommand(session, action);
+      return;
+    }
+  }
   const res = chatCtrl.postInput(trimmed, {
     author: {
       id: viewerUserId.value,
@@ -1101,7 +1161,50 @@ function handlePopoutJournal(
   openJournalWindow(floatingWindows, makeJournalHostApi(), entry.id, entry.name, { t }, options);
 }
 
-function openCompendiumBrowser(packId?: string | null, packLabel?: string): void {
+function openCompendiumBrowser(
+  packId?: string | null,
+  packLabel?: string,
+  filter?: { category?: string; text?: string },
+): void {
+  const sysBrowser = pluginManager.registry.getCompendiumBrowser();
+  if (sysBrowser && !packId) {
+    openSystemCompendiumBrowserWindow(
+      floatingWindows,
+      sysBrowser,
+      {
+        locale: sheetLocale,
+        isGm: isGm.value,
+        initialCategory: filter?.category,
+        initialQuery: filter?.text,
+        importActor: (actor) => {
+          actorsList.value = [...actorsList.value, actor];
+          hostSessionRef.value?.state.upsertDocument('Actor', actor);
+          rebuildSearchIndex();
+          refreshWorkspaceState();
+          editorRevision.value += 1;
+        },
+        importItem: (item) => {
+          itemsList.value = [...itemsList.value, item];
+          rebuildSearchIndex();
+          refreshWorkspaceState();
+          editorRevision.value += 1;
+        },
+        spawnActorOnScene: (actor) => {
+          if (!actorsList.value.some((a) => a.id === actor.id)) {
+            actorsList.value = [...actorsList.value, actor];
+          }
+          spawnActorTokenAt(actor.id);
+        },
+        openActorSheet: (actorId) => openActorSheet(actorId),
+        openItemSheet: (itemId) => openItemSheet(itemId),
+        close: () => {
+          void floatingWindows.close(`sys-compendium:${sysBrowser.id}`);
+        },
+      },
+      { t },
+    );
+    return;
+  }
   openCompendiumBrowserWindow(
     floatingWindows,
     makeCompendiumHostApi(),
@@ -1110,6 +1213,529 @@ function openCompendiumBrowser(packId?: string | null, packLabel?: string): void
       packId: packId ?? null,
       packLabel,
     },
+  );
+}
+
+function openCharacterBuilder(existingActorId?: string): void {
+  const builder = pluginManager.registry.getCharacterBuilder();
+  if (!builder) return;
+  const existing = existingActorId
+    ? (actorsList.value.find((a) => a.id === existingActorId) ?? null)
+    : null;
+  openCharacterBuilderWindow(
+    floatingWindows,
+    builder,
+    {
+      locale: sheetLocale,
+      existingActor: existing,
+      onComplete: (built, isUpdate) => {
+        if (isUpdate) {
+          actorsList.value = actorsList.value.map((a) =>
+            a.id === built.id ? { ...built, updatedAt: Date.now() } : a,
+          );
+        } else {
+          actorsList.value = [...actorsList.value, built];
+        }
+        hostSessionRef.value?.state.upsertDocument('Actor', built);
+        rebuildSearchIndex();
+        refreshWorkspaceState();
+        editorRevision.value += 1;
+        openActorSheet(built.id);
+      },
+      close: () => {
+        const winId = existing ? `builder:${existing.id}` : `builder:${builder.id}`;
+        void floatingWindows.close(winId);
+      },
+    },
+    { t },
+  );
+}
+
+function assignCharacterToPlayer(actorId: string, userId: string | null): void {
+  if (!isGm.value) return;
+  worldUsersList.value = worldUsersList.value.map((u) => {
+    if (userId && u.id === userId) {
+      return { ...u, characterId: actorId, updatedAt: Date.now() };
+    }
+    if (u.characterId === actorId && u.id !== userId) {
+      return { ...u, characterId: null, updatedAt: Date.now() };
+    }
+    return u;
+  });
+
+  if (userId) {
+    actorsList.value = actorsList.value.map((a) =>
+      a.id === actorId
+        ? {
+            ...a,
+            ownership: {
+              ...a.ownership,
+              users: { ...a.ownership.users, [userId]: OWNERSHIP_LEVELS.OWNER },
+            },
+            updatedAt: Date.now(),
+          }
+        : a,
+    );
+    const assignedUser = worldUsersList.value.find((u) => u.id === userId);
+    if (assignedUser) {
+      void localWorldStorage.putDocument(LOCAL_WORLD_ID, 'User', assignedUser);
+      notify(t('sheets.assignedToast', { name: assignedUser.name }), 'success');
+    }
+  } else {
+    notify(t('sheets.unassignedToast'), 'info');
+  }
+  const updatedActor = actorsList.value.find((a) => a.id === actorId);
+  if (updatedActor) {
+    hostSessionRef.value?.state.upsertDocument('Actor', updatedActor);
+    void localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Actor', updatedActor);
+  }
+  // Seated players learn about their character from their User document in the session.
+  const host = hostSessionRef.value?.state;
+  if (host) {
+    for (const u of worldUsersList.value) {
+      const live = host.getDocument('User', u.id);
+      if (live && live.characterId !== u.characterId) {
+        host.upsertDocument('User', { ...live, characterId: u.characterId ?? null });
+      }
+    }
+  }
+  editorRevision.value += 1;
+}
+
+function openPrototypeTokenForActor(actorId: string): void {
+  const actor = actorsList.value.find((a) => a.id === actorId);
+  const ctx = makeEditorContext();
+  if (!actor || !ctx) return;
+  openPrototypeTokenWindow(
+    floatingWindows,
+    ctx,
+    {
+      actorId: actor.id,
+      actorName: actor.name,
+      getPrototypeActor: () => actorsList.value.find((a) => a.id === actorId) ?? null,
+      onUpdatePrototype: (protoPatch) => {
+        actorsList.value = actorsList.value.map((a) =>
+          a.id === actorId
+            ? {
+                ...a,
+                prototypeToken: { ...a.prototypeToken, ...protoPatch },
+                updatedAt: Date.now(),
+              }
+            : a,
+        );
+        const updated = actorsList.value.find((a) => a.id === actorId);
+        if (updated) hostSessionRef.value?.state.upsertDocument('Actor', updated);
+        editorRevision.value += 1;
+      },
+    },
+    { t },
+  );
+}
+
+function handleSheetRoll(req: SheetRollRequest, actorId?: string): void {
+  const senderName = isGm.value ? t('game.topBar.roleGm') : t('game.topBar.rolePlayer');
+  markUserSpeaking(viewerUserId.value);
+  const session = remotePlayerClient();
+  if (session) {
+    sendPlayerCommand(
+      session,
+      sheetRollCommand({
+        formula: req.formula,
+        flavor: req.flavor ?? req.label,
+        content: req.content,
+        rollMode: req.rollMode ?? chatRollMode.value,
+        card: {
+          kind: req.kind,
+          modifiers: req.modifiers?.map((m) => ({
+            label: m.label,
+            value: m.modifier,
+            type: m.type,
+            enabled: m.enabled,
+            suppressed: m.suppressed,
+          })),
+          traits: req.traits,
+          dc: req.dc,
+          damageFormula: req.damageFormula,
+          damageType: req.damageType,
+        },
+        speaker: {
+          sceneId: currentSceneRef.value?.id ?? null,
+          actorId: actorId ?? null,
+          tokenId: selectedTokenHud.value?.document.id ?? null,
+          alias: req.speakerAlias ?? null,
+        },
+      }),
+    );
+    return;
+  }
+  chatCtrl.postStructuredRoll(
+    {
+      label: req.label,
+      formula: req.formula,
+      kind: req.kind,
+      modifiers: req.modifiers?.map((m) => ({
+        label: m.label,
+        value: m.modifier,
+        type: m.type,
+        enabled: m.enabled,
+        suppressed: m.suppressed,
+      })),
+      traits: req.traits,
+      dc: req.dc,
+      damageFormula: req.damageFormula,
+      damageType: req.damageType,
+      flavor: req.flavor ?? req.label,
+      content: req.content,
+      rollMode: req.rollMode ?? chatRollMode.value,
+    },
+    {
+      author: {
+        id: viewerUserId.value,
+        name: senderName,
+        role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
+      },
+      defaultRollMode: chatRollMode.value,
+      speaker: {
+        scene: currentSceneRef.value?.id ?? null,
+        actor: actorId ?? null,
+        token: selectedTokenHud.value?.document.id ?? null,
+        alias: req.speakerAlias ?? senderName,
+      },
+    },
+  );
+  const specs = extractDiceSpecs(`/r ${req.formula}`);
+  if (specs.length > 0) dice3dRef.value?.rollDice(specs);
+  refreshWorkspaceState();
+}
+
+/**
+ * The active system's initiative formula for each combatant's actor (PF2e: Perception or the
+ * initiative statistic); the tracker's default `1d20` when the system has none.
+ */
+function systemInitiativeResolver():
+  ((combatant: { actorId: string | null }) => string) | undefined {
+  const hook = pluginManager.registry.getCombatHooks()?.initiativeFormula;
+  if (!hook) return undefined;
+  return (combatant) => {
+    const actor = combatant.actorId
+      ? (actorsList.value.find((a) => a.id === combatant.actorId) ?? null)
+      : null;
+    try {
+      return hook(actor) || '1d20';
+    } catch {
+      return '1d20';
+    }
+  };
+}
+
+/** "Roll damage" on an attack or spell card: a damage roll by the same speaker, with the damage type as a trait. */
+function handleFollowupDamage(messageId: string): void {
+  const msg = chatCtrl.getAllMessages().find((m) => m.id === messageId);
+  const first = msg?.rolls[0] as Record<string, unknown> | undefined;
+  const formula = typeof first?.['damageFormula'] === 'string' ? first['damageFormula'] : '';
+  if (!msg || !formula) return;
+  const damageType = typeof first?.['damageType'] === 'string' ? first['damageType'] : undefined;
+  handleSheetRoll(
+    {
+      kind: 'damage',
+      label: msg.flavor
+        ? t('sheets.chat.damageOf', { name: msg.flavor })
+        : t('sheets.chat.rollDamage'),
+      formula,
+      damageType,
+      traits: damageType ? [damageType] : undefined,
+      speakerAlias: msg.speaker.alias ?? undefined,
+    },
+    msg.speaker.actor ?? undefined,
+  );
+}
+
+function handleSheetChatCard(req: SheetChatCardRequest, actorId?: string): void {
+  const senderName = isGm.value ? t('game.topBar.roleGm') : t('game.topBar.rolePlayer');
+  const session = remotePlayerClient();
+  if (session) {
+    sendPlayerCommand(session, {
+      type: 'chat.send',
+      content: req.content,
+      flavor: req.subtitle ? `${req.title} — ${req.subtitle}` : req.title,
+      rollMode: req.rollMode ?? chatRollMode.value,
+      speaker: {
+        sceneId: currentSceneRef.value?.id ?? null,
+        actorId: actorId ?? null,
+        alias: req.speakerAlias ?? null,
+      },
+    });
+    return;
+  }
+  chatCtrl.postCard(
+    {
+      title: req.title,
+      subtitle: req.subtitle,
+      traits: req.traits,
+      content: req.content,
+      formula: req.formula,
+      damageFormula: req.damageFormula,
+      rollMode: req.rollMode ?? chatRollMode.value,
+    },
+    {
+      author: {
+        id: viewerUserId.value,
+        name: senderName,
+        role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
+      },
+      defaultRollMode: chatRollMode.value,
+      speaker: {
+        scene: currentSceneRef.value?.id ?? null,
+        actor: actorId ?? null,
+        alias: req.speakerAlias ?? senderName,
+      },
+    },
+  );
+  refreshWorkspaceState();
+}
+
+function updateActorDoc(
+  actorId: string,
+  patch: Partial<ActorDocument> & { system?: Record<string, unknown> },
+): void {
+  actorsList.value = actorsList.value.map((a) =>
+    a.id === actorId
+      ? {
+          ...a,
+          ...patch,
+          system: patch.system ? { ...patch.system } : a.system,
+          updatedAt: Date.now(),
+        }
+      : a,
+  );
+  const updated = actorsList.value.find((a) => a.id === actorId);
+  if (updated) hostSessionRef.value?.state.upsertDocument('Actor', updated);
+  // A player's edit is applied optimistically and validated by the host (ACL), which echoes it back.
+  const session = remotePlayerClient();
+  if (session) sendPlayerCommand(session, actorUpdateCommand(actorId, patch));
+  rebuildSearchIndex();
+  editorRevision.value += 1;
+}
+
+function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
+  const viewer = { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER };
+  const initialActor = actorsList.value.find((a) => a.id === actorId);
+  const perm = initialActor
+    ? resolveOwnership(initialActor.ownership, viewer)
+    : OWNERSHIP_LEVELS.NONE;
+  const editable = isGm.value || perm >= OWNERSHIP_LEVELS.OWNER;
+  const isLimited = !isGm.value && perm === OWNERSHIP_LEVELS.LIMITED;
+
+  return {
+    documentType: 'Actor',
+    getDocument: () => {
+      const raw = actorsList.value.find((a) => a.id === actorId) ?? null;
+      if (!raw) return null;
+      return pluginManager.registry.runPrepareActorData(raw);
+    },
+    getRawDocument: () => actorsList.value.find((a) => a.id === actorId) ?? null,
+    revision: editorRevision,
+    isGm: isGm.value,
+    permission: perm,
+    editable,
+    isLimited,
+    locale: sheetLocale,
+    updateDocument: (patch) => {
+      if (!editable) return;
+      updateActorDoc(actorId, patch);
+    },
+    addEmbeddedItem: (item) => {
+      if (!editable) return;
+      const actor = actorsList.value.find((a) => a.id === actorId);
+      if (!actor) return;
+      const copy = createDocument('Item', { ...structuredClone(item), id: undefined });
+      updateActorDoc(actorId, { items: [...actor.items, copy] });
+    },
+    updateEmbeddedItem: (itemId, patch) => {
+      if (!editable) return;
+      const actor = actorsList.value.find((a) => a.id === actorId);
+      if (!actor) return;
+      const nextItems = actor.items.map((it) =>
+        it.id === itemId
+          ? { ...it, ...patch, system: patch.system ? { ...patch.system } : it.system }
+          : it,
+      );
+      updateActorDoc(actorId, { items: nextItems });
+    },
+    deleteEmbeddedItem: (itemId) => {
+      if (!editable) return;
+      const actor = actorsList.value.find((a) => a.id === actorId);
+      if (!actor) return;
+      updateActorDoc(actorId, { items: actor.items.filter((it) => it.id !== itemId) });
+    },
+    roll: (req) => handleSheetRoll(req, actorId),
+    postChatCard: (req) => handleSheetChatCard(req, actorId),
+    openItemSheet: (item) => openItemSheet(item.id, actorId),
+    openPrototypeTokenConfig: () => openPrototypeTokenForActor(actorId),
+    openOwnership: () => openDocumentOwnership('Actor', actorId),
+    openCompendium: (filter) => openCompendiumBrowser(null, undefined, filter),
+    openCharacterBuilder: pluginManager.registry.getCharacterBuilder()
+      ? (id) => openCharacterBuilder(id ?? actorId)
+      : undefined,
+    spawnTokenOnScene: () => spawnActorTokenAt(actorId),
+    getWorldActors: () => actorsList.value,
+    updateWorldActor: (otherId, patch) => {
+      if (!editable) return;
+      updateActorDoc(otherId, patch);
+    },
+    getWorldUsers: () => worldUsersList.value,
+    assignCharacterToUser: (uid) => assignCharacterToPlayer(actorId, uid),
+    handleDrop: (payload: SheetDropPayload) => {
+      if (!editable) return;
+      if (payload.kind === 'Item') {
+        const src = itemsList.value.find((i) => i.id === payload.id);
+        if (!src) return;
+        const actor = actorsList.value.find((a) => a.id === actorId);
+        if (!actor) return;
+        const copy = createDocument('Item', { ...structuredClone(src), id: undefined });
+        updateActorDoc(actorId, { items: [...actor.items, copy] });
+        notify(t('sheets.itemDroppedToast', { name: copy.name }), 'success');
+      } else if (payload.kind === 'CompendiumEntry' && payload.documentType === 'Item') {
+        const browser = pluginManager.registry.getCompendiumBrowser();
+        if (browser?.instantiateEntry) {
+          void browser.instantiateEntry(payload.id).then((res) => {
+            if (res?.kind === 'Item') {
+              const actor = actorsList.value.find((a) => a.id === actorId);
+              if (!actor) return;
+              updateActorDoc(actorId, { items: [...actor.items, res.doc] });
+              notify(t('sheets.itemDroppedToast', { name: res.doc.name }), 'success');
+            }
+          });
+        }
+      }
+    },
+    getExtraTabs: () => pluginManager.registry.getSheetTabs('Actor'),
+  };
+}
+
+function buildItemSheetContext(
+  itemId: string,
+  parentActorId?: string | null,
+): SheetContext<ItemDocument> {
+  const viewer = { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER };
+  const parentActor = parentActorId
+    ? (actorsList.value.find((a) => a.id === parentActorId) ?? null)
+    : null;
+  const worldItem = parentActorId ? null : (itemsList.value.find((i) => i.id === itemId) ?? null);
+  const perm = parentActor
+    ? resolveOwnership(parentActor.ownership, viewer)
+    : worldItem
+      ? resolveOwnership(worldItem.ownership, viewer)
+      : OWNERSHIP_LEVELS.NONE;
+  const editable = isGm.value || perm >= OWNERSHIP_LEVELS.OWNER;
+
+  const getRawItem = (): ItemDocument | null => {
+    if (parentActorId) {
+      const a = actorsList.value.find((x) => x.id === parentActorId);
+      return a?.items.find((it) => it.id === itemId) ?? null;
+    }
+    return itemsList.value.find((i) => i.id === itemId) ?? null;
+  };
+
+  return {
+    documentType: 'Item',
+    parentActorId: parentActorId ?? null,
+    getDocument: () => {
+      const raw = getRawItem();
+      if (!raw) return null;
+      const parent = parentActorId
+        ? (actorsList.value.find((x) => x.id === parentActorId) ?? null)
+        : null;
+      return pluginManager.registry.runPrepareItemData(raw, parent);
+    },
+    getRawDocument: getRawItem,
+    revision: editorRevision,
+    isGm: isGm.value,
+    permission: perm,
+    editable,
+    isLimited: !isGm.value && perm === OWNERSHIP_LEVELS.LIMITED,
+    locale: sheetLocale,
+    updateDocument: (patch) => {
+      if (!editable) return;
+      if (parentActorId) {
+        const actor = actorsList.value.find((x) => x.id === parentActorId);
+        if (!actor) return;
+        const nextItems = actor.items.map((it) =>
+          it.id === itemId
+            ? { ...it, ...patch, system: patch.system ? { ...patch.system } : it.system }
+            : it,
+        );
+        updateActorDoc(parentActorId, { items: nextItems });
+      } else {
+        itemsList.value = itemsList.value.map((i) =>
+          i.id === itemId
+            ? {
+                ...i,
+                ...patch,
+                system: patch.system ? { ...patch.system } : i.system,
+                updatedAt: Date.now(),
+              }
+            : i,
+        );
+        rebuildSearchIndex();
+        editorRevision.value += 1;
+      }
+    },
+    addEmbeddedItem: () => undefined,
+    updateEmbeddedItem: () => undefined,
+    deleteEmbeddedItem: () => undefined,
+    roll: (req) => handleSheetRoll(req, parentActorId ?? undefined),
+    postChatCard: (req) => handleSheetChatCard(req, parentActorId ?? undefined),
+    openItemSheet: (it) => openItemSheet(it.id, parentActorId),
+    openPrototypeTokenConfig: () => undefined,
+    openOwnership: () => {
+      if (!parentActorId) openDocumentOwnership('Item', itemId);
+    },
+    openCompendium: (filter) => openCompendiumBrowser(null, undefined, filter),
+    getWorldActors: () => actorsList.value,
+    getWorldUsers: () => worldUsersList.value,
+    assignCharacterToUser: () => undefined,
+    handleDrop: () => undefined,
+    getExtraTabs: () => pluginManager.registry.getSheetTabs('Item'),
+  };
+}
+
+function openActorSheet(actorId: string): void {
+  const actor = actorsList.value.find((a) => a.id === actorId);
+  if (!actor) return;
+  const ctx = buildActorSheetContext(actorId);
+  if (!isGm.value && ctx.permission <= OWNERSHIP_LEVELS.NONE) return;
+  openDocumentSheetWindow(
+    floatingWindows,
+    {
+      ctx: ctx as SheetContext<ActorDocument | ItemDocument>,
+      registry: pluginManager.registry,
+      documentId: actor.id,
+      documentName: actor.name,
+      documentType: 'Actor',
+      subtype: actor.type,
+    },
+    { t },
+  );
+}
+
+function openItemSheet(itemId: string, parentActorId?: string | null): void {
+  const item = parentActorId
+    ? actorsList.value.find((a) => a.id === parentActorId)?.items.find((i) => i.id === itemId)
+    : itemsList.value.find((i) => i.id === itemId);
+  if (!item) return;
+  const ctx = buildItemSheetContext(itemId, parentActorId);
+  openDocumentSheetWindow(
+    floatingWindows,
+    {
+      ctx: ctx as SheetContext<ActorDocument | ItemDocument>,
+      registry: pluginManager.registry,
+      documentId: parentActorId ? `${parentActorId}:${item.id}` : item.id,
+      documentName: item.name,
+      documentType: 'Item',
+      subtype: item.type,
+    },
+    { t },
   );
 }
 
@@ -1325,20 +1951,27 @@ function spawnActorTokenAt(actorId: string, worldX?: number, worldY?: number): v
   const cam = engine.camera.getState();
   const x = Math.round(worldX ?? cam.x);
   const y = Math.round(worldY ?? cam.y);
+  const proto = actor.prototypeToken;
   const created = engine.addToken({
-    name: actor.name,
+    name: proto.name || actor.name,
+    displayName: proto.displayName,
     actorId: actor.id,
-    actorLink: actor.type === 'character',
+    actorLink: proto.actorLink ?? actor.type === 'character',
     x,
     y,
-    disposition: actor.type === 'character' ? 'friendly' : 'hostile',
+    width: proto.width,
+    height: proto.height,
+    disposition: proto.disposition ?? (actor.type === 'character' ? 'friendly' : 'hostile'),
     texture: {
-      src: actor.img || '',
-      assetHash: null,
-      scaleX: 1,
-      scaleY: 1,
-      tint: null,
+      ...proto.texture,
+      src: proto.texture.src || actor.img || '',
     },
+    ring: structuredClone(proto.ring),
+    bars: structuredClone(proto.bars),
+    sight: structuredClone(proto.sight),
+    detectionModes: structuredClone(proto.detectionModes),
+    light: structuredClone(proto.light),
+    auras: structuredClone(proto.auras),
   });
   engine.selectObject({ kind: 'token', id: created.id });
   commitSceneMutation('add:token');
@@ -1537,7 +2170,7 @@ function handleSidebarCombatAction(action: SidebarCombatAction): void {
   if (!active) return;
   switch (action.type) {
     case 'roll-init':
-      combatCtrl.rollInitiative(active.id, action.target);
+      combatCtrl.rollInitiative(active.id, action.target, systemInitiativeResolver());
       break;
     case 'start':
       combatCtrl.startCombat(active.id);
@@ -1587,17 +2220,16 @@ function handleSidebarDocAction(action: SidebarDocAction): void {
       else if (action.type === 'move') handleMoveScene(action);
       break;
     case 'Actor':
-      if (action.type === 'open' || action.type === 'primary') spawnActorTokenAt(action.id);
+      if (action.type === 'open') openActorSheet(action.id);
+      else if (action.type === 'primary') spawnActorTokenAt(action.id);
       else if (action.type === 'create') handleCreateActor(action.folderId);
       else if (action.type === 'duplicate') handleDuplicateActor(action.id);
       else if (action.type === 'delete') handleDeleteActor(action.id);
       else if (action.type === 'move') handleMoveActor(action);
       break;
     case 'Item':
-      if (action.type === 'open') {
-        const it = itemsList.value.find((x) => x.id === action.id);
-        if (it) handleSendChat(it.name);
-      } else if (action.type === 'create') handleCreateItem(action.folderId);
+      if (action.type === 'open') openItemSheet(action.id);
+      else if (action.type === 'create') handleCreateItem(action.folderId);
       else if (action.type === 'duplicate') handleDuplicateItem(action.id);
       else if (action.type === 'delete') handleDeleteItem(action.id);
       else if (action.type === 'move') handleMoveItem(action);
@@ -1798,14 +2430,25 @@ function handleCanvasDrop(ev: DragEvent): void {
     commitSceneMutation('add:note');
     notify(t('docs.directory.droppedNoteToast', { name: payload.name }), 'success');
   } else if (payload.kind === 'CompendiumEntry' && payload.documentType === 'Actor') {
-    const doc = createDocument('Actor', {
-      name: payload.name,
-      type: 'npc',
-      img: payload.img ?? '',
-    });
-    actorsList.value = [...actorsList.value, doc];
-    spawnActorTokenAt(doc.id, worldPt.x, worldPt.y);
-    rebuildSearchIndex();
+    const sysBrowser = pluginManager.registry.getCompendiumBrowser();
+    if (sysBrowser?.instantiateEntry) {
+      void sysBrowser.instantiateEntry(payload.id).then((res) => {
+        if (res?.kind === 'Actor') {
+          actorsList.value = [...actorsList.value, res.doc];
+          spawnActorTokenAt(res.doc.id, worldPt.x, worldPt.y);
+          rebuildSearchIndex();
+        }
+      });
+    } else {
+      const doc = createDocument('Actor', {
+        name: payload.name,
+        type: 'npc',
+        img: payload.img ?? '',
+      });
+      actorsList.value = [...actorsList.value, doc];
+      spawnActorTokenAt(doc.id, worldPt.x, worldPt.y);
+      rebuildSearchIndex();
+    }
   }
 }
 
@@ -1964,6 +2607,8 @@ async function openHostSession(payload: {
     });
 
     hostSessionRef.value = controller;
+    documentBridge?.dispose();
+    documentBridge = bindHostDocuments(controller.state, makeDocumentSink());
     if (engineRef.value) {
       canvasBridge = bindHostToCanvas({
         host: controller.state,
@@ -2108,6 +2753,7 @@ async function joinMultiplayerSession(payload: {
     assetProgress.value = status.assetProgress;
     isGm.value = false;
     engineRef.value?.setViewerIsGm(false);
+    attachClientDocuments(client.state);
     if (engineRef.value && !hostSessionRef.value) {
       canvasBridge = bindClientToCanvas({
         client: client.state,
@@ -2139,12 +2785,54 @@ function copyJoinLink(url: string): void {
   notify(t('game.topBar.linkCopied'), 'info');
 }
 
+/** Workspace state the session document bridge keeps in step with the host. */
+function makeDocumentSink(): SessionDocumentSink {
+  return {
+    getActors: () => actorsList.value,
+    setActors: (next) => {
+      actorsList.value = next;
+    },
+    chat: chatCtrl,
+    onChanged: ({ actors }) => {
+      if (actors) {
+        rebuildSearchIndex();
+        editorRevision.value += 1;
+      }
+      refreshWorkspaceState();
+    },
+  };
+}
+
+/** A player sees the session's actors and chat and acts as the user the host seated. */
+function attachClientDocuments(client: ClientSessionController['state']): void {
+  const userId = client.getUserId();
+  if (userId) viewerUserId.value = userId;
+  documentBridge?.dispose();
+  documentBridge = bindClientDocuments(client, makeDocumentSink());
+}
+
+/** The session a player is connected to (not the GM's own hosted one). */
+function remotePlayerClient(): ClientSessionController | null {
+  return !isGm.value && !hostSessionRef.value ? clientSessionRef.value : null;
+}
+
+function sendPlayerCommand(client: ClientSessionController, action: ClientCommandAction): void {
+  void client.state.sendCommand(action).catch((err: unknown) => {
+    notify(
+      t('sheets.commandRejected', { reason: err instanceof Error ? err.message : String(err) }),
+      'danger',
+    );
+  });
+}
+
 function closeActiveSessions(): void {
   for (const sim of simulatedPeers) sim.disconnect();
   simulatedPeers.length = 0;
 
   canvasBridge?.dispose();
   canvasBridge = null;
+  documentBridge?.dispose();
+  documentBridge = null;
 
   clientSessionRef.value?.disconnect();
   clientSessionRef.value = null;
@@ -2176,6 +2864,7 @@ function attachJoinedPlayerSession(joined: ActivePlayerSession): void {
   assetProgress.value = status.assetProgress;
   isGm.value = false;
   engineRef.value?.setViewerIsGm(false);
+  attachClientDocuments(client.state);
 
   client.state.onRosterChange((players) => {
     lobbyPlayers.value = players;
@@ -2231,6 +2920,47 @@ function syncPluginState(): void {
     settingsCount: pluginManager.registry.listSettings().length,
   };
   ruleBuilderConfig.value = pluginManager.registry.getRuleBuilderConfig();
+  hasCharacterBuilder.value = Boolean(pluginManager.registry.getCharacterBuilder());
+  const labels = new Map<string, { ru: string; en: string }>();
+  for (const def of pluginManager.registry.getActorTypes()) {
+    labels.set(`Actor:${def.type}`, { ru: def.label, en: def.labelEn ?? def.label });
+  }
+  for (const def of pluginManager.registry.getItemTypes()) {
+    labels.set(`Item:${def.type}`, { ru: def.label, en: def.labelEn ?? def.label });
+  }
+  systemTypeLabels.value = labels;
+}
+
+const hasCharacterBuilder = ref(false);
+/** Labels of the active system's actor and item types, for directory subtitles. */
+const systemTypeLabels = shallowRef(new Map<string, { ru: string; en: string }>());
+
+function documentTypeLabel(kind: 'Actor' | 'Item', type: string): string {
+  const entry = systemTypeLabels.value.get(`${kind}:${type}`);
+  if (!entry) return type;
+  return sheetLocale.value === 'en' ? entry.en : entry.ru;
+}
+let activeSystemHandle: LoadedGameSystemHandle | null = null;
+
+async function activateWorldGameSystem(): Promise<void> {
+  if (!props.world.system) return;
+  try {
+    activeSystemHandle = await loadGameSystemForWorld({
+      packageHub: props.packageHub,
+      worldId: LOCAL_WORLD_ID,
+      systemId: props.world.system,
+      storage: localWorldStorage,
+      getWorldActors: () => actorsList.value,
+    });
+    // The system registers its dictionaries straight into the shared i18n manager:
+    // re-render text that was already on screen with the new keys.
+    appI18n.registerMessages(locale.value, {});
+    syncPluginState();
+    rebuildSearchIndex();
+    refreshWorkspaceState();
+  } catch (err) {
+    console.warn('Game system bundle load warning:', err);
+  }
 }
 
 const installedModulesOnly = computed(() =>
@@ -2634,6 +3364,9 @@ async function syncCurrentWorkspaceToStorage(): Promise<void> {
   }
   for (const a of actorsList.value) {
     await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Actor', a);
+  }
+  for (const u of worldUsersList.value) {
+    await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'User', u);
   }
   for (const item of itemsList.value) {
     await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Item', item);
@@ -3052,6 +3785,10 @@ async function saveAndClose(): Promise<void> {
   for (const modId of pluginManager.getWorldEnabledPluginIds(LOCAL_WORLD_ID)) {
     await pluginManager.disablePlugin(modId, LOCAL_WORLD_ID).catch(() => undefined);
   }
+  if (activeSystemHandle) {
+    await activeSystemHandle.dispose().catch(() => undefined);
+    activeSystemHandle = null;
+  }
   unsubPluginChange();
   window.removeEventListener('keydown', onGlobalKeyDown);
   closeActiveSessions();
@@ -3133,6 +3870,13 @@ onMounted(async () => {
         syncSelectedTokenHud();
       },
       onObjectDoubleClick: (ref) => {
+        if (ref.kind === 'token') {
+          const tok = engine.tokens.getToken(ref.id);
+          if (tok?.actorId) {
+            openActorSheet(tok.actorId);
+            return;
+          }
+        }
         if (isGm.value || ref.kind === 'drawing') {
           openObjectConfig(ref);
         }
@@ -3150,6 +3894,7 @@ onMounted(async () => {
 
   await localWorldStorage.open();
   await engine.init();
+  await activateWorldGameSystem();
 
   if (props.mode === 'player' && props.playerSession) {
     attachJoinedPlayerSession(props.playerSession);
@@ -3256,6 +4001,7 @@ onUnmounted(() => {
         :pinned-character="pinnedCharacter"
         :class="{ 'mobile-character-visible': mobileTab === 'character' }"
         @focus-character="(id) => engineRef?.flyToToken(id)"
+        @open-sheet="(actorId) => openActorSheet(actorId)"
         @quick-roll="handleSendChat('/r 1d20')"
       />
 
@@ -3333,7 +4079,11 @@ onUnmounted(() => {
       <CanvasActionHud
         v-if="selectedTokenHud"
         :token-name="selectedTokenHud.document.name"
+        :can-open-sheet="Boolean(selectedTokenHud.document.actorId)"
         @trigger-action="handleActionHudTrigger"
+        @open-sheet="
+          selectedTokenHud.document.actorId && openActorSheet(selectedTokenHud.document.actorId)
+        "
       />
 
       <Dice3dOverlay ref="dice3dRef" :profile="profile" :theme="diceTheme" />
@@ -3439,12 +4189,15 @@ onUnmounted(() => {
         :installed-modules="installedModulesOnly"
         :enabled-module-ids="enabledWorldModuleIds"
         :has-rule-builder="Boolean(ruleBuilderConfig)"
+        :has-character-builder="hasCharacterBuilder"
+        :document-type-label="documentTypeLabel"
         :get-module-display-name="getModuleDisplayName"
         :get-module-description="getModuleDescription"
         @toggle-collapse="sidebarCollapsed = !sidebarCollapsed"
         @change-tab="sidebarTab = $event"
         @change-roll-mode="chatRollMode = $event"
         @send-chat="handleSendChat"
+        @roll-damage="handleFollowupDamage"
         @chat-action="void chatCtrl.triggerCardAction({ ...$event, userId: viewerUserId })"
         @export-chat="handleExportChat"
         @clear-chat="
@@ -3457,6 +4210,7 @@ onUnmounted(() => {
         @folder-action="handleSidebarFolderAction"
         @open-compendium-pack="openCompendiumBrowser($event.id, $event.label)"
         @open-compendium-browser="openCompendiumBrowser(null)"
+        @open-character-builder="openCharacterBuilder()"
         @open-quick-search="quickInsertOpen = true"
         @toggle-pack-lock="
           (id) => {

@@ -97,7 +97,7 @@ function openJoinScreen(roomCodeOrUrl: string): void {
 function enterAsPlayer(session: ActivePlayerSession): void {
   const playerWorld = createDocument('World', {
     title: session.worldTitle || session.roomCode,
-    system: 'generic',
+    system: session.systemId || 'generic',
   });
   screen.value = {
     kind: 'game',

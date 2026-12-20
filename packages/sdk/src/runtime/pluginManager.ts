@@ -512,6 +512,14 @@ export class PluginManager {
         requirePerm('documents', 'registerCompendiumPack');
         return track(this.registry.registerCompendiumPack(pluginId, reg));
       },
+      registerCompendiumBrowser: (reg) => {
+        requirePerm('ui', 'registerCompendiumBrowser');
+        return track(this.registry.registerCompendiumBrowser(pluginId, reg));
+      },
+      registerCharacterBuilder: (reg) => {
+        requirePerm('ui', 'registerCharacterBuilder');
+        return track(this.registry.registerCharacterBuilder(pluginId, reg));
+      },
       registerWorldSettings: (settings) => {
         const cleanups = settings.map((s) => this.registry.registerSetting(pluginId, s));
         return track(() => {

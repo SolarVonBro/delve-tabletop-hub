@@ -9,6 +9,7 @@ import {
 import type {
   ActorTypeDefinition,
   CanvasLayerRegistration,
+  CharacterBuilderRegistration,
   ChatCardActionRegistration,
   CombatHooksDefinition,
   CompendiumPackRegistration,
@@ -25,6 +26,7 @@ import type {
   SheetRegistration,
   SheetTabRegistration,
   SidebarTabRegistration,
+  SystemCompendiumBrowserRegistration,
   SystemDataPipeline,
   SystemHudAction,
   ToolbarToolRegistration,
@@ -73,6 +75,8 @@ export class ExtensionRegistry {
   private readonly sheets: Array<ScopedEntry<SheetRegistration>> = [];
   private readonly hudProviders: Array<ScopedEntry<HudActionProvider>> = [];
   private readonly compendiumPacks = new Map<string, ScopedEntry<CompendiumPackRegistration>>();
+  private compendiumBrowser: ScopedEntry<SystemCompendiumBrowserRegistration> | null = null;
+  private characterBuilder: ScopedEntry<CharacterBuilderRegistration> | null = null;
   private gridRules: ScopedEntry<GridRulesDefinition> | null = null;
   private combatHooks: ScopedEntry<CombatHooksDefinition> | null = null;
   private ruleBuilderConfig: ScopedEntry<RuleBuilderConfig> | null = null;
@@ -412,6 +416,30 @@ export class ExtensionRegistry {
       .map((e) => e.item);
   }
 
+  /**
+   * Resolves the best matching registered sheet for a document type & subtype (e.g. `'Actor'`, `'character'`).
+   * Prefers an exact `types` match with a concrete `component`, then a default sheet with a `component`.
+   */
+  resolveSheet(documentType: 'Actor' | 'Item', subtype?: string | null): SheetRegistration | null {
+    const candidates = this.sheets
+      .filter((e) => e.item.documentType === documentType && e.item.component != null)
+      .map((e) => e.item);
+    if (candidates.length === 0) return null;
+    if (subtype) {
+      const exactDefault = candidates.find(
+        (s) => s.types?.includes(subtype) && s.isDefault !== false,
+      );
+      if (exactDefault) return exactDefault;
+      const exact = candidates.find((s) => s.types?.includes(subtype));
+      if (exact) return exact;
+    }
+    const wildcardDefault = candidates.find(
+      (s) => (!s.types || s.types.length === 0) && s.isDefault !== false,
+    );
+    if (wildcardDefault) return wildcardDefault;
+    return candidates.find((s) => !s.types || s.types.length === 0) ?? null;
+  }
+
   registerHudProvider(pluginId: string, provider: HudActionProvider): Disposable {
     const entry = { pluginId, item: provider };
     this.hudProviders.push(entry);
@@ -467,6 +495,35 @@ export class ExtensionRegistry {
 
   getCompendiumPacks(): CompendiumPackRegistration[] {
     return Array.from(this.compendiumPacks.values()).map((e) => e.item);
+  }
+
+  registerCompendiumBrowser(
+    pluginId: string,
+    reg: SystemCompendiumBrowserRegistration,
+  ): Disposable {
+    this.compendiumBrowser = { pluginId, item: reg };
+    return () => {
+      if (this.compendiumBrowser?.pluginId === pluginId) {
+        this.compendiumBrowser = null;
+      }
+    };
+  }
+
+  getCompendiumBrowser(): SystemCompendiumBrowserRegistration | null {
+    return this.compendiumBrowser?.item ?? null;
+  }
+
+  registerCharacterBuilder(pluginId: string, reg: CharacterBuilderRegistration): Disposable {
+    this.characterBuilder = { pluginId, item: reg };
+    return () => {
+      if (this.characterBuilder?.pluginId === pluginId) {
+        this.characterBuilder = null;
+      }
+    };
+  }
+
+  getCharacterBuilder(): CharacterBuilderRegistration | null {
+    return this.characterBuilder?.item ?? null;
   }
 
   registerRuleBuilderConfig(pluginId: string, config: RuleBuilderConfig): Disposable {

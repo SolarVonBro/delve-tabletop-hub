@@ -35,6 +35,8 @@ export const CatalogPackageEntrySchema = s.object({
   maxCoreVersion: SemVerSchema.optional(),
   homepage: s.string().optional(),
   manifestUrl: s.string().default(''),
+  entryUrl: s.string().optional(),
+  compendiumUrl: s.string().optional(),
   downloadUrl: s.string().default(''),
   sha256: Sha256HexSchema.default(''),
   signature: s.string().optional(),

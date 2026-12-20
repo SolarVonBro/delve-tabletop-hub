@@ -12,10 +12,13 @@ export interface QuickActionPayload {
 
 defineProps<{
   tokenName: string;
+  /** The token is linked to an actor the viewer may open: shows the sheet button. */
+  canOpenSheet?: boolean;
 }>();
 
 const emit = defineEmits<{
   'trigger-action': [payload: QuickActionPayload];
+  'open-sheet': [];
 }>();
 
 const { t } = useI18n();
@@ -40,6 +43,11 @@ function run(
 <template>
   <div class="action-hud" role="toolbar" :aria-label="t('game.hud.actionsTitle')">
     <span class="action-actor">{{ tokenName }}</span>
+
+    <button v-if="canOpenSheet" type="button" class="act-btn" @click="emit('open-sheet')">
+      <DuiIcon name="scroll-text" :size="14" />
+      <span>{{ t('sheets.openSheet') }}</span>
+    </button>
 
     <button
       v-tooltip="t('game.hud.actionVfxHint')"

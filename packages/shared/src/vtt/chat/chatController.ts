@@ -68,6 +68,99 @@ export interface PostChatContext {
   rollData?: Record<string, unknown>;
 }
 
+export interface StructuredRollModifier {
+  label: string;
+  value: number;
+  type?: string;
+  enabled?: boolean;
+  suppressed?: boolean;
+}
+
+export interface StructuredRollInput {
+  label: string;
+  formula: string;
+  kind?: 'check' | 'attack' | 'damage' | 'spell' | 'save' | 'skill';
+  modifiers?: readonly StructuredRollModifier[];
+  traits?: readonly string[];
+  dc?: number;
+  degreeOfSuccess?: DegreeOfSuccess;
+  damageFormula?: string;
+  damageType?: string;
+  flavor?: string;
+  content?: string;
+  rollMode?: RollMode;
+}
+
+export interface StructuredChatCardInput {
+  title: string;
+  subtitle?: string;
+  traits?: readonly string[];
+  content: string;
+  formula?: string;
+  damageFormula?: string;
+  rollMode?: RollMode;
+}
+
+export type DegreeOfSuccess = 'criticalSuccess' | 'success' | 'failure' | 'criticalFailure';
+
+/**
+ * Four-step d20 outcome against a DC: beat it by 10 or more is a critical success, miss it by 10 or
+ * more is a critical failure, and a natural 20 / natural 1 moves the result one step up / down.
+ */
+export function computeDegreeOfSuccess(
+  total: number,
+  dc: number,
+  naturalD20?: number | null,
+): DegreeOfSuccess {
+  const diff = total - dc;
+  let step = diff >= 10 ? 3 : diff >= 0 ? 2 : diff <= -10 ? 0 : 1;
+  if (naturalD20 === 20) step = Math.min(3, step + 1);
+  else if (naturalD20 === 1) step = Math.max(0, step - 1);
+  return (['criticalFailure', 'failure', 'success', 'criticalSuccess'] as const)[step]!;
+}
+
+/** Card metadata a game-system sheet attaches to a roll (modifier breakdown, traits, DC, damage). */
+export type StructuredRollCard = Omit<
+  StructuredRollInput,
+  'label' | 'formula' | 'flavor' | 'content' | 'rollMode'
+>;
+
+/**
+ * Serialized roll plus the sheet card (`kind`, `modifiers`, `traits`, `dc`, `degreeOfSuccess`,
+ * `damageFormula`, `damageType`): the shape chat cards render. Shared by the local chat and the host
+ * engine so a player's roll evaluated on the host looks exactly like one rolled locally.
+ */
+export function buildStructuredRollRecord(
+  evaluated: RollResult,
+  card: StructuredRollCard,
+): Record<string, unknown> {
+  let degree = card.degreeOfSuccess;
+  if (!degree && typeof card.dc === 'number') {
+    const d20Term = evaluated.terms.find(
+      (t): t is Extract<RollResult['terms'][number], { kind: 'die' }> =>
+        t.kind === 'die' && t.faces === 20,
+    );
+    const natural = d20Term?.results.find((r) => r.active)?.value;
+    degree = computeDegreeOfSuccess(evaluated.total, card.dc, natural);
+  }
+  return {
+    ...serializeRoll(evaluated),
+    kind: card.kind ?? 'check',
+    modifiers: (card.modifiers ?? []).map((m) => ({
+      label: m.label,
+      modifier: m.value,
+      type: m.type ?? 'untyped',
+      enabled: m.enabled ?? true,
+      suppressed: m.suppressed ?? false,
+    })),
+    traits: card.traits ? [...card.traits] : [],
+    ...(typeof card.dc === 'number' ? { dc: card.dc } : {}),
+    ...(degree ? { degreeOfSuccess: degree } : {}),
+    ...(card.damageFormula ? { damageFormula: card.damageFormula } : {}),
+    ...(card.damageType ? { damageType: card.damageType } : {}),
+  };
+}
+
 export interface ChatPostResult {
   message: ChatMessageDocument | null;
   command: ParsedChatCommand;
@@ -186,7 +279,7 @@ export function parseChatInput(
   }
 }
 
-function serializeRoll(result: RollResult): Record<string, unknown> {
+export function serializeRoll(result: RollResult): Record<string, unknown> {
   const breakdown = result.terms
     .map((t) =>
       t.kind === 'die'
@@ -385,6 +478,68 @@ export class ChatController {
     }
 
     return { message: msg, command: parsed, bubble };
+  }
+
+  /**
+   * Posts a structured game-system roll card with full modifier breakdown, traits, DC, degree of success,
+   * and optional follow-up damage formula button (used by registered Actor/Item sheets via `@delve/sdk`).
+   */
+  postStructuredRoll(input: StructuredRollInput, ctx: PostChatContext): ChatMessageDocument {
+    const rollMode = input.rollMode ?? ctx.defaultRollMode ?? 'public';
+    const evaluated = this.diceEngine.roll(input.formula || '1d20', { data: ctx.rollData });
+    const enrichedRoll = buildStructuredRollRecord(evaluated, input);
+
+    return this.appendMessage(
+      createDocument('ChatMessage', {
+        author: ctx.author.id,
+        style: 'roll',
+        rollMode,
+        blind: rollMode === 'blindroll',
+        flavor: input.flavor ?? input.label,
+        content: input.content ?? '',
+        rolls: [enrichedRoll],
+        speaker: {
+          scene: ctx.speaker?.scene ?? null,
+          actor: ctx.speaker?.actor ?? null,
+          token: ctx.speaker?.token ?? null,
+          alias: ctx.speaker?.alias ?? ctx.author.name,
+        },
+      }),
+    );
+  }
+
+  /**
+   * Posts a descriptive system card (item, spell, feat, action) to chat with optional quick roll/damage buttons.
+   */
+  postCard(input: StructuredChatCardInput, ctx: PostChatContext): ChatMessageDocument {
+    const rollMode = input.rollMode ?? ctx.defaultRollMode ?? 'public';
+    const cardRollMeta: Record<string, unknown>[] =
+      input.formula || input.damageFormula || (input.traits && input.traits.length > 0)
+        ? [
+            {
+              cardOnly: true,
+              traits: input.traits ? [...input.traits] : [],
+              ...(input.formula ? { formula: input.formula } : {}),
+              ...(input.damageFormula ? { damageFormula: input.damageFormula } : {}),
+            },
+          ]
+        : [];
+    return this.appendMessage(
+      createDocument('ChatMessage', {
+        author: ctx.author.id,
+        style: 'ic',
+        rollMode,
+        flavor: input.subtitle ? `${input.title} — ${input.subtitle}` : input.title,
+        content: input.content,
+        rolls: cardRollMeta,
+        speaker: {
+          scene: ctx.speaker?.scene ?? null,
+          actor: ctx.speaker?.actor ?? null,
+          token: ctx.speaker?.token ?? null,
+          alias: ctx.speaker?.alias ?? ctx.author.name,
+        },
+      }),
+    );
   }
 
   appendMessage(doc: ChatMessageDocument): ChatMessageDocument {
