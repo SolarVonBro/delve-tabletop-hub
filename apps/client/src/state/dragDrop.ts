@@ -80,7 +80,7 @@ export function dragPayloadToHotbarBinding(
     Scene: 'scene',
     Playlist: 'playlist',
     Cards: null,
-    CompendiumEntry: payload.documentType === 'Item' ? 'item' : 'journal',
+    CompendiumEntry: payload.documentType === 'Actor' ? 'actor' : 'item',
   };
   const mapped = kindMap[payload.kind];
   if (!mapped) return null;

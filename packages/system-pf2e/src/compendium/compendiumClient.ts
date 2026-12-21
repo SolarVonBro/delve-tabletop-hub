@@ -7,6 +7,7 @@ import {
 } from './segmented.js';
 import type {
   CompendiumCategory,
+  CompendiumFacetCatalog,
   CompendiumSearchQuery,
   CompendiumSearchResult,
   Pf2eCompendiumEntry,
@@ -18,6 +19,7 @@ export interface CompendiumRuntimeApi {
   readonly mode: 'worker' | 'inline';
   load(url: string): Promise<CompendiumRuntimeInfo>;
   search(query: CompendiumSearchQuery): Promise<CompendiumSearchResult>;
+  getFacetCatalog(categories?: readonly CompendiumCategory[]): Promise<CompendiumFacetCatalog>;
   listCategory(category: CompendiumCategory): Promise<Pf2eCompendiumEntry[]>;
   categoryEntries(category: CompendiumCategory): Promise<Pf2eCompendiumEntry[]>;
   getEntries(ids: readonly string[]): Promise<Pf2eCompendiumEntry[]>;
@@ -54,6 +56,8 @@ function clientFrom(
     mode,
     load: (url) => run({ op: 'load', url }),
     search: (query) => run({ op: 'search', query }),
+    getFacetCatalog: (categories) =>
+      run({ op: 'facets', categories: categories ? [...categories] : undefined }),
     listCategory: (category) => run({ op: 'listCategory', category }),
     categoryEntries: (category) => run({ op: 'categoryEntries', category }),
     getEntries: (ids) => run({ op: 'getEntries', ids: [...ids] }),

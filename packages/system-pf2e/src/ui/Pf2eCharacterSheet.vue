@@ -883,7 +883,13 @@ function onDragSheetItem(
                 variant="secondary"
                 icon="library"
                 size="sm"
-                @click="ctx.openCompendium({ category: 'weapon' })"
+                @click="
+                  ctx.openCompendium({
+                    tab: 'equipment',
+                    category: 'weapon',
+                    filters: { maxLevel: derived.level },
+                  })
+                "
               >
                 {{ t('pf2e.character.addWeapon') }}
               </DuiButton>
@@ -1058,7 +1064,7 @@ function onDragSheetItem(
                 variant="secondary"
                 icon="library"
                 size="sm"
-                @click="ctx.openCompendium({ category: 'spell' })"
+                @click="ctx.openCompendium({ tab: 'spells' })"
               >
                 {{ t('pf2e.character.compendiumSpells') }}
               </DuiButton>
@@ -1218,7 +1224,12 @@ function onDragSheetItem(
                 variant="secondary"
                 icon="library"
                 size="sm"
-                @click="ctx.openCompendium({ category: 'equipment' })"
+                @click="
+                  ctx.openCompendium({
+                    tab: 'equipment',
+                    filters: { maxLevel: derived.level },
+                  })
+                "
               >
                 {{ t('pf2e.character.addGear') }}
               </DuiButton>
@@ -1347,7 +1358,12 @@ function onDragSheetItem(
                 variant="secondary"
                 icon="library"
                 size="sm"
-                @click="ctx.openCompendium({ category: 'feat' })"
+                @click="
+                  ctx.openCompendium({
+                    tab: 'feats',
+                    filters: { maxLevel: derived.level },
+                  })
+                "
               >
                 {{ t('pf2e.character.addFeat') }}
               </DuiButton>

@@ -1,6 +1,6 @@
 {
   "name": "@delve/shared",
-  "version": "1.12.0",
+  "version": "1.13.0",
   "private": true,
   "type": "module",
   "description": "Core VTT data models, schemas, migrations, ACL/host secret filtering, DiceEngine, i18n, EventBus, Undo/Redo, and StorageAdapter.",

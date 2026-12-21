@@ -1,24 +1,51 @@
+import { extractEntryFacets } from './facets.js';
+import { CORE_TRAIT_LABELS_RU, formatTraitLabel } from './traitLabels.js';
 import type {
   CompendiumCategory,
+  CompendiumEntryFacets,
+  CompendiumFacetCatalog,
   CompendiumSearchQuery,
   CompendiumSearchResult,
   Pf2eCompendiumEntry,
 } from './types.js';
 
 /**
- * Dependency-free bilingual (RU + EN) search over compendium entries.
+ * Dependency-free bilingual (RU + EN) search & 6-tab faceted filter engine over compendium entries.
  *
- * It imports nothing at runtime, so the same code runs in the compendium Web Worker (which has no
- * host runtime bridge) and on the main thread inside `Pf2eBilingualCompendium`.
+ * Imports nothing from the host runtime, so the exact same code runs inside the compendium Web
+ * Worker and on the main thread inside `Pf2eBilingualCompendium` / `LazyPf2eCompendiumStore`.
  */
 
 interface IndexedRecord {
   readonly entry: Pf2eCompendiumEntry;
+  readonly facets: CompendiumEntryFacets;
   readonly searchBlob: string;
   readonly nameRuLower: string;
   readonly nameEnLower: string;
+  readonly sourceLower: string;
   readonly traitSet: ReadonlySet<string>;
+  readonly hasRu: boolean;
 }
+
+const MAGICAL_TRAITS: ReadonlySet<string> = new Set([
+  'magical',
+  'arcane',
+  'divine',
+  'occult',
+  'primal',
+  'invested',
+  'spellheart',
+  'apex',
+  'artifact',
+  'cursed',
+  'intelligent',
+  'staff',
+  'wand',
+  'scroll',
+  'talisman',
+  'fulu',
+  'grimoire',
+]);
 
 export function normalizeRuEn(raw: string): string {
   return raw.toLowerCase().replace(/ё/g, 'е');
@@ -31,11 +58,332 @@ export function tokenizeQuery(raw: string): string[] {
     .filter((t) => t.length > 0);
 }
 
+export function entryHasRussian(entry: Pf2eCompendiumEntry): boolean {
+  if (entry.facets?.hasRu) return true;
+  if (entry.nameRu && entry.nameRu !== entry.nameEn) return true;
+  if (entry.descRu && entry.descRu.trim().length > 0) return true;
+  return false;
+}
+
+/**
+ * Shared facet matcher used by both `CompendiumSearchCore` (Worker/memory) and the desktop
+ * SQLite FTS5 post-filter path in `LazyPf2eCompendiumStore`.
+ */
+export function matchesCompendiumFacets(
+  entry: Pf2eCompendiumEntry,
+  facets: CompendiumEntryFacets,
+  traitSet: ReadonlySet<string>,
+  sourceLower: string,
+  hasRu: boolean,
+  query: CompendiumSearchQuery,
+  compiled?: {
+    catFilter: ReadonlySet<string> | null;
+    rarityFilter: ReadonlySet<string> | null;
+    requiredTraits: readonly string[];
+    sourceFilter: string | null;
+    traditionsFilter: readonly string[] | null;
+    actionCosts: ReadonlySet<string> | null;
+    actionCategories: ReadonlySet<string> | null;
+    skills: ReadonlySet<string> | null;
+    sizes: ReadonlySet<string> | null;
+    weaponCategories: ReadonlySet<string> | null;
+    weaponGroups: ReadonlySet<string> | null;
+    armorCategories: ReadonlySet<string> | null;
+    armorGroups: ReadonlySet<string> | null;
+    consumableCategories: ReadonlySet<string> | null;
+    featCategories: ReadonlySet<string> | null;
+    spellCategories: ReadonlySet<string> | null;
+    spellDefenses: ReadonlySet<string> | null;
+    spellAreas: ReadonlySet<string> | null;
+    spellRanks: ReadonlySet<number> | null;
+  },
+): boolean {
+  const catFilter =
+    compiled !== undefined
+      ? compiled.catFilter
+      : query.categories?.length
+        ? new Set<string>(query.categories)
+        : null;
+  if (catFilter && !catFilter.has(entry.category)) return false;
+
+  if (query.onlyTranslated && !hasRu) return false;
+
+  if (query.minLevel !== undefined && entry.level < query.minLevel) return false;
+  if (query.maxLevel !== undefined && entry.level > query.maxLevel) return false;
+
+  const rarityFilter =
+    compiled !== undefined
+      ? compiled.rarityFilter
+      : query.rarities?.length
+        ? new Set<string>(query.rarities)
+        : null;
+  if (rarityFilter && !rarityFilter.has(entry.rarity)) return false;
+
+  const traditionsFilter =
+    compiled !== undefined
+      ? compiled.traditionsFilter
+      : query.traditions?.length
+        ? query.traditions
+        : query.tradition
+          ? [query.tradition]
+          : null;
+  if (traditionsFilter) {
+    if (!entry.traditions || entry.traditions.length === 0) return false;
+    if (!traditionsFilter.some((tr) => entry.traditions!.includes(tr as never))) return false;
+  }
+
+  const sourceFilter =
+    compiled !== undefined
+      ? compiled.sourceFilter
+      : query.source?.trim().toLowerCase() || null;
+  if (sourceFilter && !sourceLower.includes(sourceFilter)) return false;
+
+  const requiredTraits =
+    compiled !== undefined
+      ? compiled.requiredTraits
+      : (query.traits ?? []).map((t) => normalizeRuEn(t));
+  if (requiredTraits.length > 0) {
+    if (query.traitMode === 'or') {
+      if (!requiredTraits.some((rt) => traitSet.has(rt))) return false;
+    } else if (!requiredTraits.every((rt) => traitSet.has(rt))) {
+      return false;
+    }
+  }
+
+  // Action cost (Actions, Feats, Spells)
+  const actionCosts =
+    compiled !== undefined
+      ? compiled.actionCosts
+      : query.actionCosts?.length
+        ? new Set<string>(query.actionCosts)
+        : null;
+  if (actionCosts && (!facets.actionCost || !actionCosts.has(facets.actionCost))) return false;
+
+  // Action category
+  const actionCategories =
+    compiled !== undefined
+      ? compiled.actionCategories
+      : query.actionCategories?.length
+        ? new Set<string>(query.actionCategories)
+        : null;
+  if (actionCategories && (!facets.actionCategory || !actionCategories.has(facets.actionCategory))) {
+    return false;
+  }
+
+  // Skills (Actions / Feats)
+  const skills =
+    compiled !== undefined
+      ? compiled.skills
+      : query.skills?.length
+        ? new Set<string>(query.skills)
+        : null;
+  if (skills) {
+    const entrySkills = facets.skills;
+    if (!entrySkills || !entrySkills.some((sk) => skills.has(sk))) return false;
+  }
+
+  // Creature / Vehicle / Hazard Size
+  const sizes =
+    compiled !== undefined
+      ? compiled.sizes
+      : query.sizes?.length
+        ? new Set<string>(query.sizes)
+        : null;
+  if (sizes && (!facets.size || !sizes.has(facets.size))) return false;
+
+  // Equipment: Weapon / Armor / Consumable / Magic / Price
+  const weaponCategories =
+    compiled !== undefined
+      ? compiled.weaponCategories
+      : query.weaponCategories?.length
+        ? new Set<string>(query.weaponCategories)
+        : null;
+  if (
+    weaponCategories &&
+    (!facets.weaponCategory || !weaponCategories.has(facets.weaponCategory))
+  ) {
+    return false;
+  }
+
+  const weaponGroups =
+    compiled !== undefined
+      ? compiled.weaponGroups
+      : query.weaponGroups?.length
+        ? new Set<string>(query.weaponGroups)
+        : null;
+  if (weaponGroups && (!facets.weaponGroup || !weaponGroups.has(facets.weaponGroup))) return false;
+
+  const armorCategories =
+    compiled !== undefined
+      ? compiled.armorCategories
+      : query.armorCategories?.length
+        ? new Set<string>(query.armorCategories)
+        : null;
+  if (armorCategories && (!facets.armorCategory || !armorCategories.has(facets.armorCategory))) {
+    return false;
+  }
+
+  const armorGroups =
+    compiled !== undefined
+      ? compiled.armorGroups
+      : query.armorGroups?.length
+        ? new Set<string>(query.armorGroups)
+        : null;
+  if (armorGroups && (!facets.armorGroup || !armorGroups.has(facets.armorGroup))) return false;
+
+  const consumableCategories =
+    compiled !== undefined
+      ? compiled.consumableCategories
+      : query.consumableCategories?.length
+        ? new Set<string>(query.consumableCategories)
+        : null;
+  if (
+    consumableCategories &&
+    (!facets.consumableCategory || !consumableCategories.has(facets.consumableCategory))
+  ) {
+    return false;
+  }
+
+  if (query.equipmentMagic) {
+    const isAlchemical = traitSet.has('alchemical');
+    let isMagical = false;
+    for (const tr of traitSet) {
+      if (MAGICAL_TRAITS.has(tr)) {
+        isMagical = true;
+        break;
+      }
+    }
+    if (query.equipmentMagic === 'alchemical' && !isAlchemical) return false;
+    if (query.equipmentMagic === 'magical' && !isMagical) return false;
+    if (query.equipmentMagic === 'mundane' && (isMagical || isAlchemical)) return false;
+  }
+
+  if (query.minPriceGp !== undefined) {
+    const gp = (entry.priceCp ?? 0) / 100;
+    if (gp < query.minPriceGp) return false;
+  }
+  if (query.maxPriceGp !== undefined) {
+    const gp = (entry.priceCp ?? 0) / 100;
+    if (gp > query.maxPriceGp) return false;
+  }
+
+  // Feats
+  const featCategories =
+    compiled !== undefined
+      ? compiled.featCategories
+      : query.featCategories?.length
+        ? new Set<string>(query.featCategories)
+        : null;
+  if (featCategories && (!facets.featCategory || !featCategories.has(facets.featCategory))) {
+    return false;
+  }
+
+  // Hazards
+  if (query.hazardComplexity) {
+    const complex = Boolean(facets.isComplex);
+    if (query.hazardComplexity === 'complex' && !complex) return false;
+    if (query.hazardComplexity === 'simple' && complex) return false;
+  }
+  if (query.minStealthDc !== undefined) {
+    if (facets.stealthDc === undefined || facets.stealthDc < query.minStealthDc) return false;
+  }
+  if (query.maxStealthDc !== undefined) {
+    if (facets.stealthDc === undefined || facets.stealthDc > query.maxStealthDc) return false;
+  }
+
+  // Spells
+  const spellCategories =
+    compiled !== undefined
+      ? compiled.spellCategories
+      : query.spellCategories?.length
+        ? new Set<string>(query.spellCategories)
+        : null;
+  if (spellCategories && (!facets.spellCategory || !spellCategories.has(facets.spellCategory))) {
+    return false;
+  }
+
+  const spellDefenses =
+    compiled !== undefined
+      ? compiled.spellDefenses
+      : query.spellDefenses?.length
+        ? new Set<string>(query.spellDefenses)
+        : null;
+  if (spellDefenses && (!facets.spellDefense || !spellDefenses.has(facets.spellDefense))) {
+    return false;
+  }
+
+  const spellAreas =
+    compiled !== undefined
+      ? compiled.spellAreas
+      : query.spellAreas?.length
+        ? new Set<string>(query.spellAreas)
+        : null;
+  if (spellAreas && (!facets.spellArea || !spellAreas.has(facets.spellArea))) return false;
+
+  const spellRanks =
+    compiled !== undefined
+      ? compiled.spellRanks
+      : query.spellRanks?.length
+        ? new Set<number>(query.spellRanks)
+        : null;
+  if (spellRanks) {
+    const effectiveRank =
+      facets.spellCategory === 'cantrip' || traitSet.has('cantrip') ? 0 : (entry.rank ?? entry.level);
+    if (!spellRanks.has(effectiveRank)) return false;
+  }
+
+  return true;
+}
+
+/** Convenience helper for checking a single entry outside `CompendiumSearchCore` (e.g. FTS5 hits). */
+export function matchesEntryQuery(entry: Pf2eCompendiumEntry, query: CompendiumSearchQuery): boolean {
+  const facets = entry.facets ?? extractEntryFacets(entry);
+  const traitSet = new Set(entry.traits.map((t) => normalizeRuEn(t)));
+  return matchesCompendiumFacets(
+    entry,
+    facets,
+    traitSet,
+    entry.source.toLowerCase(),
+    entryHasRussian(entry),
+    query,
+  );
+}
+
+export function sortCompendiumEntries(
+  entries: Pf2eCompendiumEntry[],
+  sortBy: CompendiumSearchQuery['sortBy'],
+  locale: 'ru' | 'en' = 'ru',
+): Pf2eCompendiumEntry[] {
+  if (!sortBy || sortBy === 'relevance') return entries;
+  const pickName = (e: Pf2eCompendiumEntry) =>
+    locale === 'ru' ? e.nameRu || e.nameEn : e.nameEn || e.nameRu;
+  const cmp = (a: string, b: string) => a.localeCompare(b, locale);
+  return entries.sort((a, b) => {
+    switch (sortBy) {
+      case 'name-asc':
+        return cmp(pickName(a), pickName(b)) || a.level - b.level;
+      case 'name-desc':
+        return cmp(pickName(b), pickName(a)) || a.level - b.level;
+      case 'level-asc':
+        return a.level - b.level || cmp(pickName(a), pickName(b));
+      case 'level-desc':
+        return b.level - a.level || cmp(pickName(a), pickName(b));
+      case 'price-asc':
+        return (a.priceCp ?? 0) - (b.priceCp ?? 0) || cmp(pickName(a), pickName(b));
+      case 'price-desc':
+        return (b.priceCp ?? 0) - (a.priceCp ?? 0) || cmp(pickName(a), pickName(b));
+      default:
+        return 0;
+    }
+  });
+}
+
 export class CompendiumSearchCore {
   private readonly records: IndexedRecord[] = [];
   private readonly byId = new Map<string, Pf2eCompendiumEntry>();
   private readonly bySlug = new Map<string, Pf2eCompendiumEntry[]>();
   private readonly byCategory = new Map<CompendiumCategory, IndexedRecord[]>();
+  private traitLabels: Record<string, string> = { ...CORE_TRAIT_LABELS_RU };
 
   constructor(initialEntries: readonly Pf2eCompendiumEntry[] = []) {
     if (initialEntries.length > 0) this.addEntries(initialEntries);
@@ -45,19 +393,39 @@ export class CompendiumSearchCore {
     return this.records.length;
   }
 
+  setTraitLabels(labels: Readonly<Record<string, string>>): void {
+    this.traitLabels = { ...CORE_TRAIT_LABELS_RU, ...labels };
+  }
+
+  getTraitLabels(): Readonly<Record<string, string>> {
+    return this.traitLabels;
+  }
+
+  private buildRecord(entry: Pf2eCompendiumEntry): IndexedRecord {
+    const facets = entry.facets ?? extractEntryFacets(entry);
+    const nameRuLower = normalizeRuEn(entry.nameRu);
+    const nameEnLower = normalizeRuEn(entry.nameEn);
+    const traitsLower = entry.traits.map((t) => normalizeRuEn(t));
+    const traitsRuLower = entry.traits
+      .map((t) => normalizeRuEn(formatTraitLabel(t, 'ru', this.traitLabels)))
+      .filter((ru, idx) => ru && ru !== traitsLower[idx]);
+    const hasRu = entryHasRussian(entry);
+    return {
+      entry,
+      facets,
+      searchBlob: `${nameRuLower} ${nameEnLower} ${entry.slug.toLowerCase()} ${traitsLower.join(' ')} ${traitsRuLower.join(' ')}`,
+      nameRuLower,
+      nameEnLower,
+      sourceLower: entry.source.toLowerCase(),
+      traitSet: new Set(traitsLower),
+      hasRu,
+    };
+  }
+
   addEntries(entries: readonly Pf2eCompendiumEntry[]): void {
     for (const entry of entries) {
       if (this.byId.has(entry.id)) continue;
-      const nameRuLower = normalizeRuEn(entry.nameRu);
-      const nameEnLower = normalizeRuEn(entry.nameEn);
-      const traitsLower = entry.traits.map((t) => normalizeRuEn(t));
-      const rec: IndexedRecord = {
-        entry,
-        searchBlob: `${nameRuLower} ${nameEnLower} ${entry.slug.toLowerCase()} ${traitsLower.join(' ')}`,
-        nameRuLower,
-        nameEnLower,
-        traitSet: new Set(traitsLower),
-      };
+      const rec = this.buildRecord(entry);
       this.records.push(rec);
       this.byId.set(entry.id, entry);
       let slugList = this.bySlug.get(entry.slug);
@@ -82,10 +450,11 @@ export class CompendiumSearchCore {
       return;
     }
     this.byId.set(entry.id, entry);
-    const swap = <T extends { entry: Pf2eCompendiumEntry }>(list: T[] | undefined) => {
+    const rebuilt = this.buildRecord(entry);
+    const swap = (list: IndexedRecord[] | undefined) => {
       if (!list) return;
       const idx = list.findIndex((r) => r.entry.id === entry.id);
-      if (idx >= 0) list[idx] = { ...list[idx]!, entry };
+      if (idx >= 0) list[idx] = rebuilt;
     };
     swap(this.records);
     swap(this.byCategory.get(entry.category));
@@ -115,21 +484,90 @@ export class CompendiumSearchCore {
     return this.records.map((r) => r.entry);
   }
 
-  /** Dual-language search with faceted filters and relevance scoring. */
+  /** Collects available facet values (traits, sources, category counts) for the browser sidebar. */
+  getFacetCatalog(categories?: readonly CompendiumCategory[]): CompendiumFacetCatalog {
+    const catSet = categories && categories.length > 0 ? new Set(categories) : null;
+    const categoryCounts: Record<string, number> = {};
+    for (const [cat, list] of this.byCategory) categoryCounts[cat] = list.length;
+
+    const sources = new Set<string>();
+    const traitCounts = new Map<string, number>();
+    let totalCount = 0;
+    let translatedCount = 0;
+
+    for (const rec of this.records) {
+      if (catSet && !catSet.has(rec.entry.category)) continue;
+      totalCount++;
+      if (rec.hasRu) translatedCount++;
+      if (rec.entry.source) sources.add(rec.entry.source);
+      for (const tr of rec.entry.traits) {
+        const key = tr.toLowerCase();
+        traitCounts.set(key, (traitCounts.get(key) ?? 0) + 1);
+      }
+    }
+
+    const sortedTraits = [...traitCounts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([t]) => t);
+
+    return {
+      totalCount,
+      translatedCount,
+      categoryCounts,
+      sources: [...sources].sort((a, b) => a.localeCompare(b)),
+      traits: sortedTraits,
+      traitLabels: this.traitLabels,
+    };
+  }
+
+  /** Dual-language search with 6-tab faceted filters, sorting, and relevance scoring. */
   search(query: CompendiumSearchQuery = {}): CompendiumSearchResult {
     const t0 = performance.now();
     const tokens = query.text ? tokenizeQuery(query.text) : [];
     const catFilter =
-      query.categories && query.categories.length > 0 ? new Set(query.categories) : null;
-    const rarityFilter =
-      query.rarities && query.rarities.length > 0 ? new Set(query.rarities) : null;
-    const requiredTraits = (query.traits ?? []).map((t) => t.toLowerCase());
-    const sourceFilter = query.source?.trim().toLowerCase() ?? null;
-    const limit = query.limit ?? 50;
+      query.categories && query.categories.length > 0 ? new Set<string>(query.categories) : null;
 
+    const compiled = {
+      catFilter,
+      rarityFilter:
+        query.rarities && query.rarities.length > 0 ? new Set<string>(query.rarities) : null,
+      requiredTraits: (query.traits ?? []).map((t) => normalizeRuEn(t)),
+      sourceFilter: query.source?.trim().toLowerCase() || null,
+      traditionsFilter: query.traditions?.length
+        ? query.traditions
+        : query.tradition
+          ? [query.tradition]
+          : null,
+      actionCosts: query.actionCosts?.length ? new Set<string>(query.actionCosts) : null,
+      actionCategories: query.actionCategories?.length
+        ? new Set<string>(query.actionCategories)
+        : null,
+      skills: query.skills?.length ? new Set<string>(query.skills) : null,
+      sizes: query.sizes?.length ? new Set<string>(query.sizes) : null,
+      weaponCategories: query.weaponCategories?.length
+        ? new Set<string>(query.weaponCategories)
+        : null,
+      weaponGroups: query.weaponGroups?.length ? new Set<string>(query.weaponGroups) : null,
+      armorCategories: query.armorCategories?.length
+        ? new Set<string>(query.armorCategories)
+        : null,
+      armorGroups: query.armorGroups?.length ? new Set<string>(query.armorGroups) : null,
+      consumableCategories: query.consumableCategories?.length
+        ? new Set<string>(query.consumableCategories)
+        : null,
+      featCategories: query.featCategories?.length ? new Set<string>(query.featCategories) : null,
+      spellCategories: query.spellCategories?.length
+        ? new Set<string>(query.spellCategories)
+        : null,
+      spellDefenses: query.spellDefenses?.length ? new Set<string>(query.spellDefenses) : null,
+      spellAreas: query.spellAreas?.length ? new Set<string>(query.spellAreas) : null,
+      spellRanks: query.spellRanks?.length ? new Set<number>(query.spellRanks) : null,
+    };
+
+    const limit = query.limit ?? 50;
     const pool: readonly IndexedRecord[] =
       catFilter && catFilter.size === 1
-        ? (this.byCategory.get(Array.from(catFilter)[0]!) ?? [])
+        ? (this.byCategory.get(Array.from(catFilter)[0] as CompendiumCategory) ?? [])
         : this.records;
 
     const scored: Array<{ entry: Pf2eCompendiumEntry; score: number }> = [];
@@ -138,13 +576,17 @@ export class CompendiumSearchCore {
     for (let i = 0; i < pool.length; i++) {
       const rec = pool[i]!;
       const e = rec.entry;
-      if (catFilter && !catFilter.has(e.category)) continue;
-      if (query.minLevel !== undefined && e.level < query.minLevel) continue;
-      if (query.maxLevel !== undefined && e.level > query.maxLevel) continue;
-      if (rarityFilter && !rarityFilter.has(e.rarity)) continue;
-      if (query.tradition && (!e.traditions || !e.traditions.includes(query.tradition))) continue;
-      if (sourceFilter && !e.source.toLowerCase().includes(sourceFilter)) continue;
-      if (requiredTraits.length > 0 && !requiredTraits.every((rt) => rec.traitSet.has(rt))) {
+      if (
+        !matchesCompendiumFacets(
+          e,
+          rec.facets,
+          rec.traitSet,
+          rec.sourceLower,
+          rec.hasRu,
+          query,
+          compiled,
+        )
+      ) {
         continue;
       }
 
@@ -168,13 +610,25 @@ export class CompendiumSearchCore {
       scored.push({ entry: e, score });
     }
 
-    if (tokens.length > 0) {
-      scored.sort((a, b) => b.score - a.score || a.entry.level - b.entry.level);
+    const sortBy = query.sortBy ?? 'relevance';
+    const sortLocale = query.sortLocale ?? 'ru';
+    let ordered: Pf2eCompendiumEntry[];
+    if (sortBy === 'relevance') {
+      if (tokens.length > 0) {
+        scored.sort((a, b) => b.score - a.score || a.entry.level - b.entry.level);
+      }
+      ordered = scored.map((s) => s.entry);
+    } else {
+      ordered = sortCompendiumEntries(
+        scored.map((s) => s.entry),
+        sortBy,
+        sortLocale,
+      );
     }
 
     return {
-      entries: scored.slice(0, limit).map((s) => s.entry),
-      totalMatches: scored.length,
+      entries: ordered.slice(0, limit),
+      totalMatches: ordered.length,
       durationMs: Number((performance.now() - t0).toFixed(2)),
     };
   }

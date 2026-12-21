@@ -11,6 +11,7 @@ export const PF2E_CATEGORY_FALLBACK_ICONS: Readonly<Record<string, string>> = {
   armor: 'default-icons/armor.webp',
   shield: 'default-icons/shield.webp',
   equipment: 'default-icons/equipment.webp',
+  rune: 'equipment/runes/fundamental-weapon-runes/weapon-potency.webp',
   consumable: 'default-icons/consumable.webp',
   backpack: 'default-icons/backpack.webp',
   treasure: 'default-icons/treasure.webp',

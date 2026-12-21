@@ -1,6 +1,6 @@
 {
   "name": "@delve/delve-sync",
-  "version": "1.12.0",
+  "version": "1.13.0",
   "private": true,
   "type": "module",
   "description": "Native bidirectional autosync with the Delve Platform (Firebase dezremon-wiki-6118) and Music Rooms.",
@@ -13,8 +13,8 @@
     }
   },
   "dependencies": {
-    "@delve/shared": "1.12.0",
-    "@delve/sdk": "1.12.0"
+    "@delve/shared": "1.13.0",
+    "@delve/sdk": "1.13.0"
   },
   "scripts": {
     "build": "tsc -b",

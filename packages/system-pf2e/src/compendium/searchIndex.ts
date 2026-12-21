@@ -9,6 +9,7 @@ import { preparePf2eActor, preparePf2eItem } from '../actors/index.js';
 import { CompendiumSearchCore } from './searchCore.js';
 import type {
   CompendiumCategory,
+  CompendiumFacetCatalog,
   CompendiumSearchQuery,
   CompendiumSearchResult,
   Pf2eCompendiumEntry,
@@ -74,6 +75,18 @@ export class Pf2eBilingualCompendium {
     return this.core.search(query);
   }
 
+  getFacetCatalog(categories?: readonly CompendiumCategory[]): CompendiumFacetCatalog {
+    return this.core.getFacetCatalog(categories);
+  }
+
+  setTraitLabels(labels: Readonly<Record<string, string>>): void {
+    this.core.setTraitLabels(labels);
+  }
+
+  getTraitLabels(): Readonly<Record<string, string>> {
+    return this.core.getTraitLabels();
+  }
+
   /**
    * Instantiates a compendium entry directly into a prepared Delve PF2e `ItemDocument` or `ActorDocument`.
    */
@@ -105,7 +118,10 @@ export class Pf2eBilingualCompendium {
             itemSystem.description = descRu;
           }
           const name = locale === 'ru' && ei.nameRu ? ei.nameRu : ei.name;
-          return createPf2eItem(ei.type, name, itemSystem, ei.id ? { id: ei.id } : {});
+          return createPf2eItem(ei.type, name, itemSystem, {
+            ...(ei.id ? { id: ei.id } : {}),
+            ...(ei.img ? { img: ei.img } : {}),
+          });
         });
 
       const system: Record<string, unknown> = { ...entry.system, rules: [...entry.rules] };

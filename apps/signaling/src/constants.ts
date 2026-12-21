@@ -14,4 +14,4 @@ export const HEARTBEAT_PING = 'ping';
 export const HEARTBEAT_PONG = 'pong';
 
 /** Reported by `/health`. */
-export const SIGNALING_SERVICE_VERSION = '1.12.0';
+export const SIGNALING_SERVICE_VERSION = '1.13.0';

@@ -216,6 +216,39 @@ function onDragStart(ev: DragEvent): void {
   color: var(--dui-accent);
 }
 
+.dui-enriched :deep(.delve-action-glyph) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  margin: 0 2px;
+  border-radius: var(--dui-radius-sm);
+  border: 1px solid var(--dui-border-brass-strong);
+  background: var(--dui-crimson-soft);
+  color: var(--dui-accent);
+  font-size: 0.78em;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.dui-enriched :deep(.delve-inline-trait) {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  margin: 0 1px;
+  border-radius: var(--dui-radius-sm);
+  border: 1px solid var(--dui-border-brass);
+  background: var(--dui-raised);
+  color: var(--dui-text);
+  font-size: 0.85em;
+  font-weight: 600;
+}
+
+.dui-enriched :deep(.delve-inline-ref) {
+  font-weight: 600;
+  color: var(--dui-accent);
+}
+
 .dui-enriched :deep(section.secret) {
   margin: 0.5em 0;
   padding: 6px 10px;

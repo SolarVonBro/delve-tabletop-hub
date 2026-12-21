@@ -349,8 +349,8 @@ export interface SheetContext<
   openPrototypeTokenConfig(): void;
   /** Opens OwnershipWindow for this document. */
   openOwnership(): void;
-  /** Opens the active system Compendium Browser (with optional category pre-filter). */
-  openCompendium(filter?: { category?: string; text?: string }): void;
+  /** Opens the active system Compendium Browser (with optional tab/category/facet deep-link filter). */
+  openCompendium(filter?: CompendiumBrowserFilter): void;
   /** Opens the active system Character Builder wizard (creating or updating this actor). */
   openCharacterBuilder?(actorId?: string): void;
   /** Places a token for this actor on the current scene. */
@@ -428,14 +428,43 @@ export interface CompendiumSearchBackend {
   count(packKey: string): Promise<number>;
 }
 
+/**
+ * Deep-link filter payload accepted by `SheetContext.openCompendium(...)` and
+ * `CompendiumBrowserContext` (e.g., opening the Feats tab pre-filtered by class/level/traits).
+ */
+export interface CompendiumBrowserFilter {
+  readonly tab?: string;
+  readonly category?: string;
+  readonly text?: string;
+  readonly filters?: Readonly<{
+    category?: string;
+    categories?: readonly string[];
+    minLevel?: number;
+    maxLevel?: number;
+    rarities?: readonly string[];
+    traits?: readonly string[];
+    traitMode?: 'and' | 'or';
+    traditions?: readonly string[];
+    source?: string;
+    featCategory?: string;
+    onlyTranslated?: boolean;
+    [key: string]: unknown;
+  }>;
+}
+
 export interface CompendiumBrowserContext {
   readonly locale: { readonly value: 'ru' | 'en' };
   readonly isGm: boolean;
+  readonly initialTab?: string;
   readonly initialCategory?: string;
   readonly initialQuery?: string;
+  readonly initialFilters?: CompendiumBrowserFilter['filters'];
+  /** Reactive deep-link filter request: lets an already-open browser jump to a new tab/filter. */
+  readonly filterRequest?: { readonly value: CompendiumBrowserFilter | null };
   importActor(actor: ActorDocument): void;
   importItem(item: ItemDocument): void;
   spawnActorOnScene(actor: ActorDocument): void;
+  postChatCard?(request: SheetChatCardRequest): void;
   openActorSheet?(actorId: string): void;
   openItemSheet?(itemId: string): void;
   close(): void;
@@ -453,6 +482,7 @@ export interface SystemCompendiumBrowserRegistration {
   /** Instantiates a compendium entry by id (used for drag-and-drop directly from compendium to sheet/canvas). */
   instantiateEntry?: (
     entryId: string,
+    locale?: 'ru' | 'en',
   ) => Promise<{ kind: 'Actor'; doc: ActorDocument } | { kind: 'Item'; doc: ItemDocument } | null>;
 }
 

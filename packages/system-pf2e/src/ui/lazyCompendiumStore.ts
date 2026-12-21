@@ -1,12 +1,16 @@
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { CompendiumBackendRecord, CompendiumSearchBackend } from '@delve/sdk';
 import {
+  CORE_TRAIT_LABELS_RU,
   PF2E_CORE_COMPENDIUM_ENTRIES,
   Pf2eBilingualCompendium,
   createCompendiumRuntimeClient,
   embeddedRefIds,
   expandEmbeddedRefs,
+  matchesEntryQuery,
+  sortCompendiumEntries,
   type CompendiumCategory,
+  type CompendiumFacetCatalog,
   type CompendiumRuntimeApi,
   type CompendiumSearchQuery,
   type Pf2eCompendiumEntry,
@@ -54,6 +58,7 @@ export class LazyPf2eCompendiumStore {
   private full = false;
   private contentVersion = '';
   private fullCount = 0;
+  private traitLabels: Readonly<Record<string, string>> = CORE_TRAIT_LABELS_RU;
   private readonly hydrated = new Map<string, Pf2eCompendiumEntry>();
   private loadPromise: Promise<CompendiumLoadState> | null = null;
   private loaded = false;
@@ -70,6 +75,14 @@ export class LazyPf2eCompendiumStore {
 
   get backendKind(): 'sqlite-fts5' | 'memory' {
     return this.backend?.backend ?? 'memory';
+  }
+
+  get runtimeMode(): 'worker' | 'inline' {
+    return this.runtime?.mode ?? 'inline';
+  }
+
+  getTraitLabels(): Readonly<Record<string, string>> {
+    return this.traitLabels;
   }
 
   /** `true` once the full built compendium is loaded (not only the built-in set). */
@@ -100,11 +113,14 @@ export class LazyPf2eCompendiumStore {
           fetchImpl: this.fetchImpl,
         });
         const info = await runtime.load(this.absoluteUrl(this.compendiumUrl));
-        if (info.schemaVersion === 2 && info.count > 0) {
+        if ((info.schemaVersion === 2 || info.schemaVersion === 3) && info.count > 0) {
           this.runtime = runtime;
           this.full = true;
           this.contentVersion = info.version;
           this.fullCount = info.count;
+          const catalog = await runtime.getFacetCatalog();
+          this.traitLabels = catalog.traitLabels;
+          this.compendium.setTraitLabels(catalog.traitLabels);
         } else {
           // Schema 1 file: the built-in set, already on this thread.
           const extra = (await runtime.summaries()).filter((e) => !this.compendium.getById(e.id));
@@ -182,29 +198,28 @@ export class LazyPf2eCompendiumStore {
       const ftsHits = await this.backend.search(PACK_KEY, {
         text: query.text.trim(),
         type: singleCategory,
-        limit: Math.max(200, (query.limit ?? 60) * 3),
+        limit: Math.max(400, (query.limit ?? 120) * 4),
       });
 
-      const catSet = query.categories?.length ? new Set(query.categories) : null;
-      const rarSet = query.rarities?.length ? new Set(query.rarities) : null;
       const filtered: Pf2eCompendiumEntry[] = [];
       for (const hit of ftsHits) {
         const e = hit.payload as unknown as Pf2eCompendiumEntry;
         if (!e || typeof e.id !== 'string') continue;
-        if (catSet && !catSet.has(e.category)) continue;
-        if (query.minLevel !== undefined && e.level < query.minLevel) continue;
-        if (query.maxLevel !== undefined && e.level > query.maxLevel) continue;
-        if (rarSet && !rarSet.has(e.rarity)) continue;
-        if (query.tradition && (!e.traditions || !e.traditions.includes(query.tradition))) continue;
+        if (!matchesEntryQuery(e, query)) continue;
         filtered.push(e);
       }
 
+      const ordered =
+        query.sortBy && query.sortBy !== 'relevance'
+          ? sortCompendiumEntries(filtered, query.sortBy, query.sortLocale ?? 'ru')
+          : filtered;
+
       const limit = query.limit ?? 60;
       return {
-        entries: filtered.slice(0, limit),
-        totalMatches: filtered.length,
+        entries: ordered.slice(0, limit),
+        totalMatches: ordered.length,
         backend: 'sqlite-fts5',
-        elapsedMs: performance.now() - t0,
+        elapsedMs: Number((performance.now() - t0).toFixed(2)),
       };
     }
 
@@ -216,6 +231,13 @@ export class LazyPf2eCompendiumStore {
       backend: this.backendKind,
       elapsedMs: res.durationMs,
     };
+  }
+
+  /** Facet options (traits, sources, counts, RU trait labels) for the 6-tab browser. */
+  async getFacetCatalog(categories?: readonly CompendiumCategory[]): Promise<CompendiumFacetCatalog> {
+    await this.ensureLoaded();
+    if (this.full && this.runtime) return this.runtime.getFacetCatalog(categories);
+    return this.compendium.getFacetCatalog(categories);
   }
 
   /** Summaries of one category (lists); full entries when only the built-in set is loaded. */

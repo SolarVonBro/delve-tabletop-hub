@@ -1,23 +1,26 @@
 #!/usr/bin/env node
 /**
- * Builds the full PF2e compendium from `foundryvtt/pf2e` packs plus the Russian overlay of the
- * Delve Wiki dataset, in the segmented format read by the PF2e system bundle:
+ * Builds the full PF2e compendium from `foundryvtt/pf2e` packs plus the combined Russian
+ * translation pipeline:
+ *   1. Delve Wiki dataset (`--wiki-dir` / `DELVE_WIKI_PF2E_DIR` / `DELVE_WIKI_PF2E_URL`)
+ *   2. Open community Babele translation module `StompingRhino/pf2ru-translation`
+ *      (`--babele-dir` / `PF2E_BABELE_DIR` / `.cache/pf2ru-translation`, ORC + OGL)
+ *   3. Base `foundryvtt/pf2e` open-content packs (ORC + OGL, English fallback)
  *
- *   <out>/compendium.json          — index: one compact row per entry (names, level, traits…)
- *   <out>/compendium/<cat>-NNN.json — segments with full entries, fetched on demand
- *   <out>/compendium/licenses/      — OGL 1.0a and ORC texts shipped with the source data
+ * Output format (Schema 3, segmented for instant Web Worker & SQLite FTS5 loading):
+ *   <out>/compendium.json                     — compact index (names, level, traits, imgs, facets, RU trait labels)
+ *   <out>/compendium/<cat>-NNN.json           — segments with full entries, fetched on demand
+ *   <out>/compendium/extras-tables-decks.json — optional Rollable Tables & Critical Hit/Fumble Decks
+ *   <out>/compendium/licenses/                — OGL 1.0a, ORC and attribution notices
  *
  * Only documents Foundry marks as open content (`publication.license` ORC or OGL) are taken;
- * iconic and pregenerated characters, macros, journals, tables and card decks are skipped.
+ * iconic and pregenerated characters, macros, journals and PFS boons are skipped.
  * Every entry is instantiated once through the Delve data models, so the client never receives
  * an entry it cannot import.
  *
- * Usage (after `npm run build -w @delve/system-pf2e` or `tsc -b packages/system-pf2e`):
- *   node scripts/build-pf2e-compendium.mjs [--packs <foundry>/packs/pf2e] [--wiki-dir <dir>]
- *        [--wiki-url <url>] [--out .cache/pf2e-compendium]
- *
- * Sources default to `.cache/foundry-pf2e/packs/pf2e` and the env vars DELVE_WIKI_PF2E_DIR /
- * DELVE_WIKI_PF2E_URL; without a wiki source the entries keep English names only.
+ * Usage (after `tsc -b packages/system-pf2e`):
+ *   node scripts/build-pf2e-compendium.mjs [--packs <foundry>/packs/pf2e]
+ *        [--wiki-dir <dir>] [--wiki-url <url>] [--babele-dir <dir>] [--out .cache/pf2e-compendium]
  */
 /* global process, console, fetch */
 import { execFileSync } from 'node:child_process';
@@ -72,11 +75,16 @@ async function readWikiFile(source, name) {
   return res.ok ? res.json() : null;
 }
 
-async function loadOverlay(source) {
+function nonEmpty(v) {
+  return typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined;
+}
+
+async function loadWikiOverlay(source) {
   const byId = new Map();
   const npcById = new Map();
   const abilityBySlug = new Map();
-  if (!source) return { overlay: { byId, npcById, abilityBySlug }, version: '' };
+  const traitLabels = new Map();
+  if (!source) return { byId, npcById, abilityBySlug, traitLabels, version: '' };
 
   const merge = (id, patch) => {
     if (!id) return;
@@ -118,8 +126,133 @@ async function loadOverlay(source) {
     }
     npcById.set(id, { ...(n.nameRu ? { name: n.nameRu } : {}), itemNames });
   }
+
+  // Extract Delve Wiki curated Russian trait translations
   const meta = (await readWikiFile(source, 'meta.json')) ?? {};
-  return { overlay: { byId, npcById, abilityBySlug }, version: String(meta.version ?? 'wiki') };
+  const npcMeta = (await readWikiFile(source, 'npc-meta.json')) ?? {};
+  for (const dict of [
+    meta.traits,
+    npcMeta.creatureTraits,
+    npcMeta.weaponTraits,
+    npcMeta.actionTraits,
+  ]) {
+    if (!dict || typeof dict !== 'object') continue;
+    for (const [slug, val] of Object.entries(dict)) {
+      const ru = typeof val === 'string' ? nonEmpty(val) : nonEmpty(val?.ru);
+      if (ru) traitLabels.set(slug.toLowerCase(), ru);
+    }
+  }
+
+  return {
+    byId,
+    npcById,
+    abilityBySlug,
+    traitLabels,
+    version: String(meta.version ?? 'wiki'),
+  };
+}
+
+function loadBabeleOverlay(pf2e, babeleDir, foundryEnLangPath) {
+  const babeleByPackAndName = new Map();
+  const babeleByName = new Map();
+  const traitLabels = new Map();
+  if (!babeleDir || !fs.existsSync(babeleDir)) {
+    return { babeleByPackAndName, babeleByName, traitLabels, version: '', packCount: 0 };
+  }
+
+  const packsDir = path.join(babeleDir, 'generated', 'data', 'community', 'pf2e', 'packs');
+  let packCount = 0;
+  if (fs.existsSync(packsDir)) {
+    for (const file of fs.readdirSync(packsDir).sort()) {
+      if (!file.endsWith('.json') || file.includes('_packs-folders')) continue;
+      const rawPack = file.replace(/^pf2e\./, '').replace(/\.json$/, '');
+      const canonPack = pf2e.canonicalFoundryPack(rawPack);
+      const data = JSON.parse(fs.readFileSync(path.join(packsDir, file), 'utf8'));
+      const entries = data?.entries;
+      if (!entries || typeof entries !== 'object') continue;
+      packCount++;
+      for (const [enName, raw] of Object.entries(entries)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const lower = enName.trim().toLowerCase();
+        if (!lower) continue;
+        const name = nonEmpty(raw.name);
+        const desc = nonEmpty(raw.description) ?? nonEmpty(raw.actorDescription);
+        const disable = nonEmpty(raw.disable);
+        const routine = nonEmpty(raw.routine);
+        const reset = nonEmpty(raw.reset);
+        const stealthDetails = nonEmpty(raw.stealthDetails);
+        const blurb = nonEmpty(raw.blurb);
+        let items;
+        if (raw.items && typeof raw.items === 'object') {
+          items = new Map();
+          for (const [itEn, itRaw] of Object.entries(raw.items)) {
+            if (!itRaw || typeof itRaw !== 'object') continue;
+            const itName = nonEmpty(itRaw.name);
+            const itDesc = nonEmpty(itRaw.description);
+            if (itName || itDesc) {
+              items.set(itEn.trim().toLowerCase(), {
+                ...(itName ? { name: itName } : {}),
+                ...(itDesc ? { desc: itDesc } : {}),
+              });
+            }
+          }
+          if (items.size === 0) items = undefined;
+        }
+        if (!name && !desc && !disable && !routine && !reset && !stealthDetails && !blurb && !items) {
+          continue;
+        }
+        const entry = {
+          ...(name && name.toLowerCase() !== lower ? { name } : {}),
+          ...(desc ? { desc } : {}),
+          ...(disable ? { disable } : {}),
+          ...(routine ? { routine } : {}),
+          ...(reset ? { reset } : {}),
+          ...(stealthDetails ? { stealthDetails } : {}),
+          ...(blurb ? { blurb } : {}),
+          ...(items ? { items } : {}),
+        };
+        if (Object.keys(entry).length === 0) continue;
+        babeleByPackAndName.set(`${canonPack}::${lower}`, entry);
+        // Prefer richer entry for global name fallback (items/spells/actions/feats over bestiary stubs)
+        const existing = babeleByName.get(lower);
+        if (!existing || (!existing.desc && entry.desc) || (!existing.name && entry.name)) {
+          babeleByName.set(lower, { ...existing, ...entry });
+        }
+      }
+    }
+  }
+
+  // Pair `foundryvtt/pf2e/static/lang/en.json` with `pf2ru-translation/generated/lang/ru.json`
+  // to extract all ~900 official PF2e trait translations automatically!
+  const ruLangPath = path.join(babeleDir, 'generated', 'lang', 'ru.json');
+  if (fs.existsSync(ruLangPath) && fs.existsSync(foundryEnLangPath)) {
+    const enPf2e = JSON.parse(fs.readFileSync(foundryEnLangPath, 'utf8'))?.PF2E ?? {};
+    const ruPf2e = JSON.parse(fs.readFileSync(ruLangPath, 'utf8'))?.PF2E ?? {};
+    for (const [k, enVal] of Object.entries(enPf2e)) {
+      if (!k.startsWith('Trait') || k.includes('Description') || typeof enVal !== 'string') continue;
+      const ruVal = nonEmpty(ruPf2e[k]);
+      if (!ruVal) continue;
+      const keySlug = k
+        .slice('Trait'.length)
+        .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+        .toLowerCase();
+      const labelSlug = enVal
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '');
+      if (keySlug && !traitLabels.has(keySlug)) traitLabels.set(keySlug, ruVal);
+      if (labelSlug && !traitLabels.has(labelSlug)) traitLabels.set(labelSlug, ruVal);
+    }
+  }
+
+  const rev = gitShortHead(babeleDir);
+  return {
+    babeleByPackAndName,
+    babeleByName,
+    traitLabels,
+    version: rev !== 'unknown' ? `pf2ru-${rev}` : 'pf2ru',
+    packCount,
+  };
 }
 
 function stableStringify(value) {
@@ -159,6 +292,7 @@ function gitShortHead(dir) {
   try {
     return execFileSync('git', ['-C', dir, 'rev-parse', '--short=10', 'HEAD'], {
       encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
   } catch {
     return 'unknown';
@@ -168,6 +302,7 @@ function gitShortHead(dir) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const packsDir = path.resolve(ROOT, args.packs ?? '.cache/foundry-pf2e/packs/pf2e');
+  const foundryRoot = path.resolve(packsDir, '..', '..');
   const outDir = path.resolve(ROOT, args.out ?? '.cache/pf2e-compendium');
   const wikiDir = args['wiki-dir'] ?? process.env.DELVE_WIKI_PF2E_DIR;
   const wikiUrl = args['wiki-url'] ?? process.env.DELVE_WIKI_PF2E_URL;
@@ -177,9 +312,17 @@ async function main() {
       ? { url: wikiUrl }
       : null;
 
+  const defaultBabele = path.join(ROOT, '.cache', 'pf2ru-translation');
+  const babeleArg = args['babele-dir'] ?? process.env.PF2E_BABELE_DIR;
+  const babeleDir = babeleArg
+    ? path.resolve(ROOT, babeleArg)
+    : fs.existsSync(defaultBabele)
+      ? defaultBabele
+      : null;
+
   if (!fs.existsSync(packsDir)) {
     throw new Error(
-      `Foundry packs not found: ${packsDir} (clone foundryvtt/pf2e into .cache first)`,
+      `Foundry packs not found: ${packsDir} (run \`npm run compendium:fetch\` first)`,
     );
   }
   const distIndex = path.join(ROOT, 'packages/system-pf2e/dist/index.js');
@@ -189,16 +332,45 @@ async function main() {
     );
   }
   const pf2e = await import(pathToFileURL(distIndex).href);
-  const { overlay, version: wikiVersion } = await loadOverlay(wikiSource);
-  const validator = new pf2e.Pf2eBilingualCompendium();
 
+  // Load both Russian layers: Delve Wiki (priority 1) + StompingRhino/pf2ru-translation (priority 2)
+  const wiki = await loadWikiOverlay(wikiSource);
+  const babele = loadBabeleOverlay(
+    pf2e,
+    babeleDir,
+    path.join(foundryRoot, 'static', 'lang', 'en.json'),
+  );
+  const overlay = {
+    byId: wiki.byId,
+    npcById: wiki.npcById,
+    abilityBySlug: wiki.abilityBySlug,
+    babeleByPackAndName: babele.babeleByPackAndName,
+    babeleByName: babele.babeleByName,
+  };
+
+  // Merge trait RU dictionary: built-in core -> Babele ru.json -> Delve Wiki curated overrides
+  const combinedTraits = { ...pf2e.CORE_TRAIT_LABELS_RU };
+  for (const [slug, ru] of babele.traitLabels) combinedTraits[slug] = ru;
+  for (const [slug, ru] of wiki.traitLabels) combinedTraits[slug] = ru;
+
+  const validator = new pf2e.Pf2eBilingualCompendium();
   const entries = [];
   const usedIds = new Set();
-  const stats = { read: 0, skipped: 0, repaired: 0, dropped: 0, ru: 0, compacted: 0 };
+  const usedTraits = new Set();
+  const stats = {
+    read: 0,
+    skipped: 0,
+    repaired: 0,
+    dropped: 0,
+    ruName: 0,
+    ruAny: 0,
+    withImg: 0,
+    compacted: 0,
+  };
 
   const validate = (entry) => {
     validator.instantiateDocument(entry, 'en');
-    if (entry.nameRu !== entry.nameEn) validator.instantiateDocument(entry, 'ru');
+    if (entry.nameRu !== entry.nameEn || entry.descRu) validator.instantiateDocument(entry, 'ru');
   };
 
   for (const pack of fs.readdirSync(packsDir).sort()) {
@@ -217,7 +389,6 @@ async function main() {
       try {
         validate(entry);
       } catch {
-        // Keep the entry with whatever embedded items validate on their own.
         const items = (entry.embeddedItems ?? []).filter((ei) => {
           try {
             pf2e.createPf2eItem(ei.type, ei.name, ei.system);
@@ -239,7 +410,10 @@ async function main() {
           continue;
         }
       }
-      if (entry.nameRu !== entry.nameEn) stats.ru++;
+      if (entry.nameRu !== entry.nameEn) stats.ruName++;
+      if (entry.nameRu !== entry.nameEn || entry.descRu) stats.ruAny++;
+      if (entry.img) stats.withImg++;
+      for (const tr of entry.traits) usedTraits.add(tr.toLowerCase());
       usedIds.add(entry.id);
       entries.push(entry);
     }
@@ -257,6 +431,24 @@ async function main() {
     };
   }
 
+  // Build optional module extras (`rollable-tables` & `criticaldeck`)
+  const rollTables = [];
+  const rtDir = path.join(packsDir, 'rollable-tables');
+  if (fs.existsSync(rtDir)) {
+    for (const file of walkJson(rtDir)) {
+      const mapped = pf2e.mapFoundryRollTable(JSON.parse(fs.readFileSync(file, 'utf8')));
+      if (mapped) rollTables.push(mapped);
+    }
+  }
+  const criticalCards = [];
+  const cdDir = path.join(packsDir, 'criticaldeck');
+  if (fs.existsSync(cdDir)) {
+    for (const file of walkJson(cdDir)) {
+      const mapped = pf2e.mapFoundryCriticalDeckCard(JSON.parse(fs.readFileSync(file, 'utf8')));
+      if (mapped) criticalCards.push(mapped);
+    }
+  }
+
   // Segments: one category per file, sorted by name, split by size.
   const byCategory = new Map();
   for (const e of entries) {
@@ -266,6 +458,8 @@ async function main() {
   }
   const sources = [];
   const sourceIndex = new Map();
+  const imgs = [];
+  const imgIndex = new Map();
   const segments = [];
   const rows = [];
   const segDir = path.join(outDir, 'compendium');
@@ -282,7 +476,7 @@ async function main() {
       const file = `compendium/${category}-${String(n).padStart(3, '0')}.json`;
       const body = JSON.stringify({
         format: 'delve-pf2e-compendium-segment',
-        schemaVersion: 2,
+        schemaVersion: 3,
         entries: chunk,
       });
       fs.writeFileSync(path.join(outDir, file), body);
@@ -293,7 +487,15 @@ async function main() {
           sourceIndex.set(e.source, sources.length);
           sources.push(e.source);
         }
-        rows.push(pf2e.toIndexRow(e, segment, sourceIndex.get(e.source)));
+        let imgIdx = -1;
+        if (e.img) {
+          if (!imgIndex.has(e.img)) {
+            imgIndex.set(e.img, imgs.length);
+            imgs.push(e.img);
+          }
+          imgIdx = imgIndex.get(e.img);
+        }
+        rows.push(pf2e.toIndexRow(e, segment, sourceIndex.get(e.source), imgIdx));
       }
       chunk = [];
       chunkBytes = 0;
@@ -307,22 +509,45 @@ async function main() {
     flush();
   }
 
+  // Ship only trait labels relevant to the compendium (+ core), keeping index compact (~15 KB).
+  const traitLabels = {};
+  for (const tr of [...usedTraits].sort()) {
+    const ru = combinedTraits[tr] ?? pf2e.formatTraitLabel(tr, 'ru', combinedTraits);
+    if (ru && ru.toLowerCase() !== tr) traitLabels[tr] = ru;
+  }
+
+  // Emit optional Rollable Tables & Critical Decks bundle for built-in VTT modules
+  if (rollTables.length > 0 || criticalCards.length > 0) {
+    fs.writeFileSync(
+      path.join(segDir, 'extras-tables-decks.json'),
+      JSON.stringify({
+        format: 'delve-pf2e-extras',
+        schemaVersion: 1,
+        rollTables,
+        criticalCards,
+      }),
+    );
+  }
+
   const counts = Object.fromEntries([...byCategory].map(([k, v]) => [k, v.length]));
-  const foundryRev = gitShortHead(path.resolve(packsDir, '..', '..'));
-  const version = `foundry-${foundryRev}${wikiVersion ? `+ru-${wikiVersion}` : ''}`;
+  const foundryRev = gitShortHead(foundryRoot);
+  const ruParts = [wiki.version, babele.version].filter(Boolean);
+  const version = `foundry-${foundryRev}${ruParts.length > 0 ? `+ru-${ruParts.join('+')}` : ''}`;
   const index = {
     format: 'delve-pf2e-compendium',
-    schemaVersion: 2,
+    schemaVersion: 3,
     version,
     builtAt: new Date().toISOString(),
     counts,
     sources,
+    imgs,
+    traitLabels,
     segments,
     rows,
   };
   fs.writeFileSync(path.join(outDir, 'compendium.json'), JSON.stringify(index));
 
-  const licenseSrc = path.resolve(packsDir, '..', '..', 'static', 'licenses');
+  const licenseSrc = path.join(foundryRoot, 'static', 'licenses');
   const licenseOut = path.join(segDir, 'licenses');
   fs.mkdirSync(licenseOut, { recursive: true });
   for (const name of ['OpenGameLicense.md', 'ORCLicense.md']) {
@@ -334,8 +559,11 @@ async function main() {
     [
       'Pathfinder Second Edition game content in this compendium comes from the',
       `foundryvtt/pf2e system data (revision ${foundryRev}), limited to documents marked`,
-      'as ORC or OGL 1.0a open content. Russian names and texts come from the Delve Wiki',
-      'dataset. Pathfinder is a registered trademark of Paizo Inc.; this product is not',
+      'as ORC or OGL 1.0a open content.',
+      'Russian translations combine the Delve Wiki dataset and the open community',
+      `pf2.ru / StompingRhino/pf2ru-translation Babele localization (${babele.version || 'optional'})`,
+      'distributed under ORC and OGL 1.0a open content licenses.',
+      'Pathfinder is a registered trademark of Paizo Inc.; this product is not',
       'published, endorsed, or specifically approved by Paizo Inc.',
       '',
     ].join('\n'),
@@ -344,12 +572,17 @@ async function main() {
   const indexBytes = fs.statSync(path.join(outDir, 'compendium.json')).size;
   const segBytes = segments.reduce((sum, s) => sum + s.bytes, 0);
   console.log(
-    `[pf2e-compendium] ${entries.length} entries (${stats.ru} with Russian names) from ${stats.read} documents; ` +
-      `skipped ${stats.skipped}, repaired ${stats.repaired}, dropped ${stats.dropped}; ` +
+    `[pf2e-compendium] ${entries.length} entries (${stats.ruName} RU names, ${stats.ruAny} RU total, ` +
+      `${stats.withImg} PF2e color icons, ${Object.keys(traitLabels).length}/${usedTraits.size} RU traits) ` +
+      `from ${stats.read} documents; skipped ${stats.skipped}, repaired ${stats.repaired}, dropped ${stats.dropped}; ` +
       `${stats.compacted} NPC items stored as references.`,
   );
   console.log(
-    `[pf2e-compendium] index ${(indexBytes / 1e6).toFixed(1)} MB, ${segments.length} segments ` +
+    `[pf2e-compendium] extras: ${rollTables.length} rollable tables, ${criticalCards.length} critical deck cards; ` +
+      `babele packs loaded: ${babele.packCount}.`,
+  );
+  console.log(
+    `[pf2e-compendium] index ${(indexBytes / 1e6).toFixed(2)} MB, ${segments.length} segments ` +
       `${(segBytes / 1e6).toFixed(1)} MB -> ${path.relative(ROOT, outDir)} (version ${version})`,
   );
 }

@@ -1,32 +1,36 @@
+import { decodeFacets, encodeFacets, extractEntryFacets } from './facets.js';
 import { CompendiumSearchCore } from './searchCore.js';
 import type {
   CompendiumCategory,
+  CompendiumFacetCatalog,
   CompendiumSearchQuery,
   CompendiumSearchResult,
   Pf2eCompendiumEntry,
 } from './types.js';
 
 /**
- * Segmented compendium format (`systems/pf2e/compendium.json`, schema 2).
+ * Segmented compendium format (`systems/pf2e/compendium.json`, schema 2 & 3).
  *
- * The index holds one compact row per entry — names, level, rarity, traits, source — which is all
- * search and lists need. Texts, Rule Elements, data models and NPC items live in segment files
- * (`compendium/<category>-NNN.json`) that are fetched only when an entry is opened or imported.
- * Schema 1 (one file with full entries, the built-in starter set) is still read.
+ * Schema 3 extends schema 2 backward-compatibly with:
+ * - `imgs`: deduplicated string table of official `systems/pf2e/icons/...` paths,
+ * - `traitLabels`: combined RU trait dictionary (`dezremon-wiki` + `pf2ru-translation` + `foundryvtt/pf2e`),
+ * - `row[13]`: index into `imgs` (`-1` when absent),
+ * - `row[14]`: compact encoded tab-specific facets (`encodeFacets`) for instant 6-tab filtering.
  *
+ * Schema 1 (one file with full entries) and Schema 2 remain readable without migration.
  * Nothing here imports runtime modules, so it runs unchanged inside the compendium Web Worker.
  */
 
 export const COMPENDIUM_FORMAT = 'delve-pf2e-compendium';
 export const COMPENDIUM_SEGMENT_FORMAT = 'delve-pf2e-compendium-segment';
-export const SEGMENTED_SCHEMA_VERSION = 2;
+export const SEGMENTED_SCHEMA_VERSION = 3;
 
 const ACTOR_CATEGORIES: ReadonlySet<string> = new Set(['npc', 'hazard', 'vehicle', 'familiar']);
 
 /**
- * `[id, slug, category, nameEn, nameRu, level, rarity, traits, source, segment, rank, traditions, priceCp]`
+ * `[id, slug, category, nameEn, nameRu, level, rarity, traits, source, segment, rank, traditions, priceCp, imgIndex?, facetCode?]`
  * — `nameRu` is empty when it equals `nameEn`, `traits` / `traditions` are space-separated,
- * `source` indexes `sources`, `rank` / `priceCp` are 0 when absent.
+ * `source` indexes `sources`, `rank` / `priceCp` are 0 when absent, `imgIndex` indexes `imgs` (`-1` if none).
  */
 export type CompendiumIndexRow = [
   string,
@@ -42,6 +46,8 @@ export type CompendiumIndexRow = [
   number,
   string,
   number,
+  number?,
+  string?,
 ];
 
 export interface CompendiumSegmentInfo {
@@ -54,19 +60,21 @@ export interface CompendiumSegmentInfo {
 
 export interface SegmentedCompendiumIndex {
   readonly format: typeof COMPENDIUM_FORMAT;
-  readonly schemaVersion: 2;
+  readonly schemaVersion: 2 | 3;
   /** Content version: changes whenever the data changes (desktop FTS reseeds on it). */
   readonly version: string;
   readonly builtAt: string;
   readonly counts: Readonly<Record<string, number>>;
   readonly sources: readonly string[];
+  readonly imgs?: readonly string[];
+  readonly traitLabels?: Readonly<Record<string, string>>;
   readonly segments: readonly CompendiumSegmentInfo[];
   readonly rows: readonly CompendiumIndexRow[];
 }
 
 export interface CompendiumSegmentFile {
   readonly format: typeof COMPENDIUM_SEGMENT_FORMAT;
-  readonly schemaVersion: 2;
+  readonly schemaVersion: 2 | 3;
   readonly entries: readonly Pf2eCompendiumEntry[];
 }
 
@@ -74,8 +82,11 @@ export function toIndexRow(
   entry: Pf2eCompendiumEntry,
   segment: number,
   sourceIndex: number,
+  imgIndex = -1,
 ): CompendiumIndexRow {
-  return [
+  const facets = entry.facets ?? extractEntryFacets(entry);
+  const facetCode = encodeFacets(facets);
+  const base: CompendiumIndexRow = [
     entry.id,
     entry.slug,
     entry.category,
@@ -90,16 +101,39 @@ export function toIndexRow(
     (entry.traditions ?? []).join(' '),
     entry.priceCp ?? 0,
   ];
+  if (imgIndex >= 0 || facetCode) {
+    base.push(imgIndex, facetCode);
+  }
+  return base;
 }
 
-/** A summary entry: enough to list and search, marked `partial` until its segment is loaded. */
+/** A summary entry: enough to list, filter on all 6 tabs, and render icons without loading segments. */
 export function fromIndexRow(
   row: CompendiumIndexRow,
   sources: readonly string[],
+  imgs: readonly string[] = [],
 ): Pf2eCompendiumEntry {
-  const [id, slug, category, nameEn, nameRu, level, rarity, traits, source, , rank, trad, price] =
-    row;
+  const [
+    id,
+    slug,
+    category,
+    nameEn,
+    nameRu,
+    level,
+    rarity,
+    traits,
+    source,
+    ,
+    rank,
+    trad,
+    price,
+    imgIdx,
+    facetCode,
+  ] = row;
   const isActor = ACTOR_CATEGORIES.has(category);
+  const img =
+    typeof imgIdx === 'number' && imgIdx >= 0 && imgIdx < imgs.length ? imgs[imgIdx] : undefined;
+  const facets = decodeFacets(facetCode);
   return {
     id,
     slug,
@@ -117,6 +151,8 @@ export function fromIndexRow(
     ...(trad ? { traditions: trad.split(' ') as Pf2eCompendiumEntry['traditions'] } : {}),
     ...(price > 0 ? { priceCp: price } : {}),
     source: sources[source] ?? '',
+    ...(img ? { img } : {}),
+    ...(facets ? { facets } : {}),
     rules: [],
     system: {},
     partial: true,
@@ -124,7 +160,7 @@ export function fromIndexRow(
 }
 
 export interface CompendiumRuntimeInfo {
-  readonly schemaVersion: 1 | 2;
+  readonly schemaVersion: 1 | 2 | 3;
   /** Content version (`''` for the built-in schema-1 set). */
   readonly version: string;
   readonly count: number;
@@ -170,7 +206,7 @@ export class SegmentedCompendiumRuntime {
     return this.loadData((await res.json()) as unknown, url);
   }
 
-  /** Accepts a parsed index (schema 2) or a full-entry file (schema 1). */
+  /** Accepts a parsed index (schema 2 or 3) or a full-entry file (schema 1). */
   loadData(data: unknown, url: string): CompendiumRuntimeInfo {
     this.core = new CompendiumSearchCore();
     this.index = null;
@@ -180,18 +216,22 @@ export class SegmentedCompendiumRuntime {
     this.baseUrl = url;
 
     const raw = (data ?? {}) as Partial<SegmentedCompendiumIndex> & { entries?: unknown };
-    if (raw.schemaVersion === SEGMENTED_SCHEMA_VERSION && Array.isArray(raw.rows)) {
+    if ((raw.schemaVersion === 2 || raw.schemaVersion === 3) && Array.isArray(raw.rows)) {
       const index = raw as SegmentedCompendiumIndex;
       this.index = index;
+      if (index.traitLabels) {
+        this.core.setTraitLabels(index.traitLabels);
+      }
+      const imgs = index.imgs ?? [];
       const summaries: Pf2eCompendiumEntry[] = new Array(index.rows.length);
       for (let i = 0; i < index.rows.length; i++) {
         const row = index.rows[i]!;
-        summaries[i] = fromIndexRow(row, index.sources);
+        summaries[i] = fromIndexRow(row, index.sources, imgs);
         this.segmentOf.set(row[0], row[9]);
       }
       this.core.addEntries(summaries);
       return {
-        schemaVersion: 2,
+        schemaVersion: index.schemaVersion,
         version: index.version,
         count: this.core.size,
         segments: index.segments.length,
@@ -210,6 +250,10 @@ export class SegmentedCompendiumRuntime {
 
   search(query: CompendiumSearchQuery): CompendiumSearchResult {
     return this.core.search(query);
+  }
+
+  getFacetCatalog(categories?: readonly CompendiumCategory[]): CompendiumFacetCatalog {
+    return this.core.getFacetCatalog(categories);
   }
 
   listCategory(category: CompendiumCategory): Pf2eCompendiumEntry[] {
@@ -256,7 +300,6 @@ export class SegmentedCompendiumRuntime {
   private loadSegment(seg: number): Promise<Map<string, Pf2eCompendiumEntry>> {
     const cached = this.segmentCache.get(seg);
     if (cached) {
-      // LRU: most recently used goes to the end
       this.segmentCache.delete(seg);
       this.segmentCache.set(seg, cached);
       return cached;
@@ -289,13 +332,15 @@ export class SegmentedCompendiumRuntime {
 export type CompendiumWorkerRequest =
   | { id: number; op: 'load'; url: string }
   | { id: number; op: 'search'; query: CompendiumSearchQuery }
+  | { id: number; op: 'facets'; categories?: CompendiumCategory[] }
   | { id: number; op: 'listCategory'; category: CompendiumCategory }
   | { id: number; op: 'categoryEntries'; category: CompendiumCategory }
   | { id: number; op: 'getEntries'; ids: string[] }
   | { id: number; op: 'summaries' };
 
 export type CompendiumWorkerResponse =
-  { id: number; ok: true; result: unknown } | { id: number; ok: false; error: string };
+  | { id: number; ok: true; result: unknown }
+  | { id: number; ok: false; error: string };
 
 export async function handleCompendiumRequest(
   runtime: SegmentedCompendiumRuntime,
@@ -306,6 +351,8 @@ export async function handleCompendiumRequest(
       return runtime.load(req.url);
     case 'search':
       return runtime.search(req.query);
+    case 'facets':
+      return runtime.getFacetCatalog(req.categories);
     case 'listCategory':
       return runtime.listCategory(req.category);
     case 'categoryEntries':

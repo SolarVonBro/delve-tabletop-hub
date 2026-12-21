@@ -174,16 +174,17 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
         minHeight: 400,
       });
 
-      // Register lazy FTS5 Bilingual PF2e Compendium Browser
+      // Register lazy FTS5 Bilingual 6-tab PF2e Compendium Browser
       ctx.registerCompendiumBrowser({
         id: 'pf2e-remaster-browser',
         label: 'PF2e Remaster',
         labelEn: 'PF2e Remaster',
         component: BoundBrowser,
-        defaultWidth: 880,
-        defaultHeight: 620,
+        defaultWidth: 1020,
+        defaultHeight: 660,
         ensureLoaded: () => store.ensureLoaded(),
-        instantiateEntry: (entryId: string) => store.instantiateEntry(entryId),
+        instantiateEntry: (entryId: string, locale?: 'ru' | 'en') =>
+          store.instantiateEntry(entryId, locale ?? 'ru'),
       });
 
       // Register Step-by-step Character Creation & Level-Up Builder (Levels 1–20)

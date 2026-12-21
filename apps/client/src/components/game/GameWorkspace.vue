@@ -109,6 +109,7 @@ import {
   exportWorldBackupZip,
   importUvttScene,
   importWorldBackupZip,
+  type CompendiumBrowserFilter,
   type ConditionVisualSpec,
   type DelvePlugin,
   type InstalledPluginRecord,
@@ -1701,21 +1702,27 @@ function handlePopoutJournal(
   openJournalWindow(floatingWindows, makeJournalHostApi(), entry.id, entry.name, { t }, options);
 }
 
+const compendiumFilterRequest = shallowRef<CompendiumBrowserFilter | null>(null);
+
 function openCompendiumBrowser(
   packId?: string | null,
   packLabel?: string,
-  filter?: { category?: string; text?: string },
+  filter?: CompendiumBrowserFilter,
 ): void {
   const sysBrowser = pluginManager.registry.getCompendiumBrowser();
   if (sysBrowser && !packId) {
+    compendiumFilterRequest.value = filter ? { ...filter } : null;
     openSystemCompendiumBrowserWindow(
       floatingWindows,
       sysBrowser,
       {
         locale: sheetLocale,
         isGm: isGm.value,
+        initialTab: filter?.tab,
         initialCategory: filter?.category,
         initialQuery: filter?.text,
+        initialFilters: filter?.filters,
+        filterRequest: compendiumFilterRequest,
         importActor: (actor) => {
           actorsList.value = [...actorsList.value, actor];
           hostSessionRef.value?.state.upsertDocument('Actor', actor);
@@ -1735,6 +1742,7 @@ function openCompendiumBrowser(
           }
           spawnActorTokenAt(actor.id);
         },
+        postChatCard: (req) => handleSheetChatCard(req),
         openActorSheet: (actorId) => openActorSheet(actorId),
         openItemSheet: (itemId) => openItemSheet(itemId),
         close: () => {
@@ -2732,7 +2740,7 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
       } else if (payload.kind === 'CompendiumEntry' && payload.documentType === 'Item') {
         const browser = pluginManager.registry.getCompendiumBrowser();
         if (browser?.instantiateEntry) {
-          void browser.instantiateEntry(payload.id).then((res) => {
+          void browser.instantiateEntry(payload.id, sheetLocale.value).then((res) => {
             if (res?.kind === 'Item') {
               const actor = actorsList.value.find((a) => a.id === actorId);
               if (!actor) return;
@@ -3646,7 +3654,7 @@ function handleCanvasDrop(ev: DragEvent): void {
   } else if (payload.kind === 'CompendiumEntry' && payload.documentType === 'Actor') {
     const sysBrowser = pluginManager.registry.getCompendiumBrowser();
     if (sysBrowser?.instantiateEntry) {
-      void sysBrowser.instantiateEntry(payload.id).then((res) => {
+      void sysBrowser.instantiateEntry(payload.id, sheetLocale.value).then((res) => {
         if (res?.kind === 'Actor') {
           actorsList.value = [...actorsList.value, res.doc];
           spawnActorTokenAt(res.doc.id, worldPt.x, worldPt.y);
@@ -3704,8 +3712,23 @@ function handleActivateHotbarSlot(slot: number): void {
     const tok = engineRef.value?.tokens
       .getAllTokens()
       .find((tk) => tk.actorId === binding.targetId);
-    if (tok) engineRef.value?.flyToToken(tok.id);
-    else openActorSheet(binding.targetId);
+    if (tok) {
+      engineRef.value?.flyToToken(tok.id);
+    } else if (actorsList.value.some((a) => a.id === binding.targetId)) {
+      openActorSheet(binding.targetId);
+    } else {
+      const sysBrowser = pluginManager.registry.getCompendiumBrowser();
+      if (sysBrowser?.instantiateEntry) {
+        void sysBrowser.instantiateEntry(binding.targetId, sheetLocale.value).then((res) => {
+          if (res?.kind === 'Actor') {
+            actorsList.value = [...actorsList.value, res.doc];
+            hostSessionRef.value?.state.upsertDocument('Actor', res.doc);
+            rebuildSearchIndex();
+            openActorSheet(res.doc.id);
+          }
+        });
+      }
+    }
   } else if (binding.kind === 'action') {
     const actor = binding.actorId ? getPreparedActorById(binding.actorId) : null;
     const item = binding.itemId && actor ? actor.items.find((i) => i.id === binding.itemId) : null;
@@ -3746,6 +3769,37 @@ function handleActivateHotbarSlot(slot: number): void {
     }
   } else if (binding.kind === 'item') {
     const item = itemsList.value.find((it) => it.id === binding.targetId);
+    if (!item) {
+      const sysBrowser = pluginManager.registry.getCompendiumBrowser();
+      if (sysBrowser?.instantiateEntry) {
+        void sysBrowser.instantiateEntry(binding.targetId, sheetLocale.value).then((res) => {
+          if (res?.kind === 'Item') {
+            const sys = res.doc.system as Record<string, unknown>;
+            const desc =
+              typeof sys.description === 'string' && sys.description
+                ? sys.description
+                : binding.subtitle || res.doc.name;
+            handleSheetChatCard({
+              title: res.doc.name,
+              subtitle: binding.subtitle ?? documentTypeLabel('Item', res.doc.type),
+              content: desc,
+              img: binding.img,
+              damageFormula:
+                typeof sys.damageFormula === 'string' ? sys.damageFormula : binding.damageFormula,
+            });
+            return;
+          }
+          handleSheetChatCard({
+            title: binding.label,
+            subtitle: binding.subtitle,
+            content: binding.subtitle || binding.label,
+            img: binding.img,
+            damageFormula: binding.damageFormula,
+          });
+        });
+        return;
+      }
+    }
     const desc =
       item && typeof (item.system as Record<string, unknown>).description === 'string'
         ? ((item.system as Record<string, unknown>).description as string)
@@ -3754,6 +3808,7 @@ function handleActivateHotbarSlot(slot: number): void {
       title: binding.label,
       subtitle: item ? documentTypeLabel('Item', item.type) : binding.subtitle,
       content: desc,
+      img: binding.img,
       damageFormula: binding.damageFormula,
     });
   } else {

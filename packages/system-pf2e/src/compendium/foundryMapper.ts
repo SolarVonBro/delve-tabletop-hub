@@ -1,5 +1,6 @@
 import {
   ACTION_TYPES,
+  AFFLICTION_CATEGORIES,
   ARMOR_CATEGORIES,
   ARMOR_GROUPS,
   ATTRIBUTE_ABBREVIATIONS,
@@ -26,6 +27,7 @@ import {
   STRIKING_RUNES,
 } from '../inventory/runes.js';
 import type { Pf2eItemType } from '../schemas/index.js';
+import { extractEntryFacets } from './facets.js';
 import type { CompendiumCategory, Pf2eCompendiumEntry, Pf2eEmbeddedItem } from './types.js';
 
 /**
@@ -39,7 +41,7 @@ import type { CompendiumCategory, Pf2eCompendiumEntry, Pf2eEmbeddedItem } from '
 
 type Raw = Record<string, unknown>;
 
-/** Russian names and texts from the Delve Wiki dataset, keyed the same way as Foundry. */
+/** Russian names and texts from combined Delve Wiki + Babele (`pf2ru-translation`) layers. */
 export interface FoundryRuOverlay {
   /** Foundry `_id` of an item, spell, condition or effect -> Russian name / description. */
   readonly byId?: ReadonlyMap<string, RuText>;
@@ -47,6 +49,10 @@ export interface FoundryRuOverlay {
   readonly npcById?: ReadonlyMap<string, RuNpcText>;
   /** Bestiary glossary ability slug -> Russian name / description (Darkvision, Attack of Opportunity…). */
   readonly abilityBySlug?: ReadonlyMap<string, RuText>;
+  /** Babele pack translations keyed by `${canonicalPack}::${nameEnLower}`. */
+  readonly babeleByPackAndName?: ReadonlyMap<string, RuBabeleEntry>;
+  /** Babele fallback keyed by `${nameEnLower}` when the same entry appears in another pack. */
+  readonly babeleByName?: ReadonlyMap<string, RuBabeleEntry>;
 }
 
 export interface RuText {
@@ -57,6 +63,15 @@ export interface RuText {
 export interface RuNpcText extends RuText {
   /** English ability / strike name -> Russian name. */
   readonly itemNames?: ReadonlyMap<string, string>;
+}
+
+export interface RuBabeleEntry extends RuText {
+  readonly disable?: string;
+  readonly routine?: string;
+  readonly reset?: string;
+  readonly stealthDetails?: string;
+  readonly blurb?: string;
+  readonly items?: ReadonlyMap<string, RuText>;
 }
 
 export interface FoundryMapContext {
@@ -86,8 +101,27 @@ export const FOUNDRY_ITEM_TYPES: ReadonlySet<string> = new Set([
   'action',
   'condition',
   'effect',
+  'affliction',
   'campaignFeature',
 ]);
+
+/** Canonicalizes Foundry pack folder names <-> Babele pack file names (`spells` <-> `spells-srd`). */
+export const FOUNDRY_PACK_ALIASES: Readonly<Record<string, string>> = {
+  actionspf2e: 'actions',
+  ancestryfeatures: 'ancestry-features',
+  classfeatures: 'class-features',
+  conditionitems: 'conditions',
+  'equipment-srd': 'equipment',
+  'fall-of-plaguestone-bestiary': 'fall-of-plaguestone',
+  'feats-srd': 'feats',
+  'pf2e-macros': 'macros',
+  'spells-srd': 'spells',
+};
+
+export function canonicalFoundryPack(pack: string): string {
+  const key = pack.trim().toLowerCase();
+  return FOUNDRY_PACK_ALIASES[key] ?? key;
+}
 
 export const FOUNDRY_ACTOR_TYPES: ReadonlySet<string> = new Set([
   'npc',
@@ -635,6 +669,66 @@ function effectSystem(sys: Raw): Raw {
   };
 }
 
+function afflictionSystem(sys: Raw, traits: string[]): Raw {
+  const save = obj(sys.save);
+  const onset = obj(sys.onset);
+  const duration = obj(sys.duration);
+  const rawStages = obj(sys.stages);
+  const stages: Array<{
+    stage: number;
+    duration: string;
+    damage: string;
+    conditions: string[];
+    description: string;
+  }> = [];
+  const entries = Object.entries(rawStages).sort(([a], [b]) => a.localeCompare(b));
+  entries.forEach(([, raw], idx) => {
+    const st = obj(raw);
+    const stDur = obj(st.duration);
+    const durVal = int(stDur.value, 0, 0);
+    const durUnit = str(stDur.unit);
+    const durationText =
+      durVal > 0 && durUnit ? `${durVal} ${durUnit}` : durUnit || '1 round';
+    const damageParts = Object.values(obj(st.damage))
+      .map(obj)
+      .map((d) => {
+        const f = str(d.formula);
+        const dt = str(d.type);
+        return f ? (dt ? `${f} ${dt}` : f) : '';
+      })
+      .filter(Boolean);
+    const conditions = Object.keys(obj(st.conditions)).filter(Boolean);
+    stages.push({
+      stage: idx + 1,
+      duration: durationText,
+      damage: damageParts.join(' + '),
+      conditions,
+      description: str(st.description),
+    });
+  });
+
+  const inferredCategory = traits.includes('disease')
+    ? 'disease'
+    : traits.includes('curse')
+      ? 'curse'
+      : 'poison';
+  const onsetVal = int(onset.value, 0, 0);
+  const onsetUnit = str(onset.unit);
+  const maxDurVal = int(duration.value, 0, 0);
+  const maxDurUnit = str(duration.unit);
+
+  return {
+    category: oneOf(sys.category, AFFLICTION_CATEGORIES, inferredCategory),
+    level: int(wrapped(sys.level), 1, 0, 30),
+    saveType: oneOf(save.type, SAVE_TYPES, 'fortitude'),
+    saveDC: int(save.value, 15, 1),
+    onset: onsetVal > 0 && onsetUnit ? `${onsetVal} ${onsetUnit}` : null,
+    maxDuration: maxDurVal > 0 && maxDurUnit ? `${maxDurVal} ${maxDurUnit}` : null,
+    stage: int(wrapped(sys.stage), 1, 0),
+    stages,
+  };
+}
+
 function campaignFeatureSystem(sys: Raw): Raw {
   return {
     category: str(sys.category) || 'kingdom-feat',
@@ -748,6 +842,8 @@ export function mapFoundryItemSystem(
       return { type: 'condition', system: conditionSystem(sys) };
     case 'effect':
       return { type: 'effect', system: effectSystem(sys) };
+    case 'affliction':
+      return { type: 'affliction', system: afflictionSystem(sys, traits) };
     case 'campaignFeature':
       return { type: 'campaignFeature', system: campaignFeatureSystem(sys) };
     case 'melee':
@@ -953,7 +1049,34 @@ function categoryOf(
   return (mappedType ?? 'equipment') as CompendiumCategory;
 }
 
-function embeddedItemsOf(items: Raw[], overlay: FoundryMapContext['overlay'], npcId: string) {
+/** Keeps only shipped open-source `systems/pf2e/icons/...` artwork (excluding Paizo iconics). */
+function validPf2eImg(rawImg: unknown): string | undefined {
+  const s = str(rawImg).trim();
+  if (!s) return undefined;
+  const m = /^\/?systems\/pf2e\/icons\/(.+)$/i.exec(s);
+  if (!m?.[1]) return undefined;
+  const rel = m[1];
+  if (rel.startsWith('iconics/') || rel.startsWith('pathfinder-society/')) return undefined;
+  return `systems/pf2e/icons/${rel}`;
+}
+
+function lookupBabele(
+  overlay: FoundryMapContext['overlay'],
+  pack: string,
+  nameEn: string,
+): RuBabeleEntry | undefined {
+  if (!overlay) return undefined;
+  const lower = nameEn.trim().toLowerCase();
+  const canon = canonicalFoundryPack(pack);
+  return overlay.babeleByPackAndName?.get(`${canon}::${lower}`) ?? overlay.babeleByName?.get(lower);
+}
+
+function embeddedItemsOf(
+  items: Raw[],
+  overlay: FoundryMapContext['overlay'],
+  npcId: string,
+  babeleActor?: RuBabeleEntry,
+) {
   const out: Pf2eEmbeddedItem[] = [];
   const npcRu = overlay?.npcById?.get(npcId);
   for (const raw of items) {
@@ -969,14 +1092,25 @@ function embeddedItemsOf(items: Raw[], overlay: FoundryMapContext['overlay'], np
     const glossary = overlay?.abilityBySlug?.get(slug);
     const itemRu = overlay?.byId?.get(str(raw._id));
     const sourceRu = sourceId ? overlay?.byId?.get(sourceId) : undefined;
-    const nameRu = npcRu?.itemNames?.get(name) ?? itemRu?.name ?? sourceRu?.name ?? glossary?.name;
+    const babeleEmbedded = babeleActor?.items?.get(name.toLowerCase());
+    const babeleGlobal = overlay?.babeleByName?.get(name.toLowerCase());
+    const nameRu =
+      npcRu?.itemNames?.get(name) ??
+      itemRu?.name ??
+      sourceRu?.name ??
+      babeleEmbedded?.name ??
+      glossary?.name ??
+      babeleGlobal?.name;
     const descEn = descriptionOf(type, sys);
-    const descRu = itemRu?.desc ?? sourceRu?.desc ?? glossary?.desc;
+    const descRu =
+      itemRu?.desc ?? sourceRu?.desc ?? babeleEmbedded?.desc ?? glossary?.desc ?? babeleGlobal?.desc;
     const traits = traitsOf(sys);
+    const img = validPf2eImg(raw.img);
     out.push({
       id: str(raw._id) || undefined,
       name,
       ...(nameRu ? { nameRu } : {}),
+      ...(img ? { img } : {}),
       ...(sourceId ? { sourceRef: `fvtt-${sourceId}` } : {}),
       type: mapped.type,
       system: {
@@ -1012,10 +1146,11 @@ export function mapFoundryDocument(doc: Raw, ctx: FoundryMapContext): Pf2eCompen
   const traits = traitsOf(sys);
   const slug = str(sys.slug) || slugifyPf2e(nameEn);
   const descEn = descriptionOf(rawType, sys);
-  const ru = isActor ? overlay?.npcById?.get(foundryId) : overlay?.byId?.get(foundryId);
+  const wikiRu = isActor ? overlay?.npcById?.get(foundryId) : overlay?.byId?.get(foundryId);
+  const babeleRu = lookupBabele(overlay, ctx.pack, nameEn);
   const glossary = !isActor ? overlay?.abilityBySlug?.get(slug) : undefined;
-  const nameRu = ru?.name || glossary?.name || nameEn;
-  const descRu = ru?.desc || glossary?.desc || '';
+  const nameRu = wikiRu?.name || babeleRu?.name || glossary?.name || nameEn;
+  const descRu = wikiRu?.desc || babeleRu?.desc || glossary?.desc || '';
   const items = Array.isArray(doc.items) ? doc.items.map(obj) : [];
 
   let system: Raw;
@@ -1030,8 +1165,20 @@ export function mapFoundryDocument(doc: Raw, ctx: FoundryMapContext): Pf2eCompen
           : rawType === 'vehicle'
             ? vehicleSystem(sys)
             : { details: {} };
+    if (rawType === 'hazard' && babeleRu) {
+      const details = obj(system.details);
+      const attrs = obj(system.attributes);
+      const stealth = obj(attrs.stealth);
+      if (babeleRu.disable) details.disable = babeleRu.disable;
+      if (babeleRu.routine) details.routine = babeleRu.routine;
+      if (babeleRu.reset) details.reset = babeleRu.reset;
+      if (babeleRu.stealthDetails) stealth.details = babeleRu.stealthDetails;
+    } else if (rawType === 'npc' && babeleRu?.blurb) {
+      const details = obj(system.details);
+      if (!details.blurb) details.blurb = babeleRu.blurb;
+    }
     category = rawType as CompendiumCategory;
-    embeddedItems = embeddedItemsOf(items, overlay, foundryId);
+    embeddedItems = embeddedItemsOf(items, overlay, foundryId, babeleRu);
   } else {
     const mapped = mapFoundryItemSystem(rawType, sys);
     if (!mapped) return null;
@@ -1047,8 +1194,9 @@ export function mapFoundryDocument(doc: Raw, ctx: FoundryMapContext): Pf2eCompen
         )
       : undefined;
   const price = isActor ? 0 : priceCopper(sys);
+  const img = validPf2eImg(doc.img);
 
-  return {
+  const entry: Pf2eCompendiumEntry = {
     id: `fvtt-${foundryId}`,
     slug,
     documentType: isActor ? 'Actor' : 'Item',
@@ -1065,9 +1213,92 @@ export function mapFoundryDocument(doc: Raw, ctx: FoundryMapContext): Pf2eCompen
     ...(traditions ? { traditions } : {}),
     ...(price > 0 ? { priceCp: price } : {}),
     source: sourceOf(sys),
+    ...(img ? { img } : {}),
     rules: rulesOf(sys),
     system,
     ...(embeddedItems && embeddedItems.length > 0 ? { embeddedItems } : {}),
+  };
+
+  return {
+    ...entry,
+    facets: extractEntryFacets(entry),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Optional module packs: Rollable Tables & Critical Hit / Fumble Decks
+// ---------------------------------------------------------------------------
+
+export interface Pf2eRollTableExtra {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly formula: string;
+  readonly replacement: boolean;
+  readonly results: readonly {
+    readonly range: readonly [number, number];
+    readonly weight: number;
+    readonly text: string;
+    readonly documentUuid?: string;
+    readonly img?: string;
+  }[];
+}
+
+export interface Pf2eCriticalDeckCardExtra {
+  readonly id: string;
+  readonly deck: 'critical-hit' | 'critical-fumble';
+  readonly name: string;
+  readonly html: string;
+}
+
+/** Converts a Foundry `rollable-tables` JSON document into a compact RollTable extra entry. */
+export function mapFoundryRollTable(doc: Raw): Pf2eRollTableExtra | null {
+  const id = str(doc._id);
+  const name = str(doc.name).trim();
+  const formula = str(doc.formula).trim();
+  if (!id || !name || !formula || !Array.isArray(doc.results)) return null;
+  const results = doc.results
+    .map(obj)
+    .map((r) => {
+      const rangeArr = Array.isArray(r.range) ? r.range : [1, 1];
+      const lo = int(rangeArr[0], 1, 1);
+      const hi = int(rangeArr[1], lo, lo);
+      const img = validPf2eImg(r.img);
+      const uuid = str(r.documentUuid);
+      return {
+        range: [lo, hi] as readonly [number, number],
+        weight: int(r.weight, 1, 1),
+        text: str(r.name) || str(r.text) || str(r.description),
+        ...(uuid ? { documentUuid: uuid } : {}),
+        ...(img ? { img } : {}),
+      };
+    })
+    .filter((r) => r.text.length > 0);
+  if (results.length === 0) return null;
+  return {
+    id: `fvtt-rt-${id}`,
+    name,
+    description: str(doc.description),
+    formula,
+    replacement: doc.replacement !== false,
+    results,
+  };
+}
+
+/** Converts a Foundry `criticaldeck` JournalEntry card into a compact Cards extra entry. */
+export function mapFoundryCriticalDeckCard(doc: Raw): Pf2eCriticalDeckCardExtra | null {
+  const id = str(doc._id);
+  const name = str(doc.name).trim();
+  if (!id || !name || !Array.isArray(doc.pages)) return null;
+  const firstPage = obj(doc.pages[0]);
+  const html = str(obj(firstPage.text).content);
+  if (!html) return null;
+  const deck = /fumble/i.test(name) || /fumble-deck/i.test(html) ? 'critical-fumble' : 'critical-hit';
+  return {
+    id: `fvtt-cd-${id}`,
+    deck,
+    name,
+    html,
   };
 }
 

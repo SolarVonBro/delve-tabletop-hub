@@ -66,6 +66,20 @@ describe('Phase 26 — Universal Enrichers & Rich Chat Card Metadata', () => {
     expect(gmView.html).toContain('Секретная ловушка');
 
     expect(sanitizeEnrichedHtml('<a href="javascript:evil()">x</a>')).not.toContain('javascript:');
+
+    // Delve Wiki inline markers (@Glyph, @Trait, @Ref) render as structured badges without raw syntax
+    const wikiView = enrichJournalHtml(
+      '<p>Активация: @Glyph[Reaction] (@Trait[Manipulate]{воздействие}). Урон @Ref{Ударом}.</p>',
+    );
+    expect(wikiView.html).toContain('delve-action-glyph');
+    expect(wikiView.html).toContain('>R<');
+    expect(wikiView.html).toContain('delve-inline-trait');
+    expect(wikiView.html).toContain('воздействие');
+    expect(wikiView.html).toContain('delve-inline-ref');
+    expect(wikiView.html).toContain('Ударом');
+    expect(wikiView.html).not.toContain('@Glyph');
+    expect(wikiView.html).not.toContain('@Trait');
+    expect(wikiView.html).not.toContain('@Ref');
   });
 
   it('stores Phase 26 chat card metadata and prevents double Undo Damage', () => {

@@ -282,13 +282,49 @@ export function enrichJournalHtml(
     return `<button type="button" class="delve-template-btn" data-template="${escapeAttr(rawParams)}" data-label="${escapeAttr(display)}">${escapeAttr(display)}</button>`;
   });
 
+  html = html.replace(
+    /@Glyph\[([^\]]+)\]/gi,
+    (_full, raw: string) => {
+      const k = raw.trim().toLowerCase();
+      const label =
+        k === '1' || k === 'action' || k === 'one'
+          ? '1A'
+          : k === '2' || k === 'two'
+            ? '2A'
+            : k === '3' || k === 'three'
+              ? '3A'
+              : k === 'reaction' || k === 'r'
+                ? 'R'
+                : k === 'free' || k === 'f'
+                  ? 'F'
+                  : raw.trim();
+      return `<span class="delve-action-glyph" data-glyph="${escapeAttr(k)}">${escapeAttr(label)}</span>`;
+    },
+  );
+
+  html = html.replace(
+    /@Trait\[([^\]]+)\](?:\{([^}]+)\})?/gi,
+    (_full, slug: string, label: string | undefined) => {
+      const display = (label ?? slug).trim();
+      return `<span class="delve-inline-trait" data-trait="${escapeAttr(slug.trim().toLowerCase())}">${escapeAttr(display)}</span>`;
+    },
+  );
+
+  html = html.replace(
+    /@Ref(?:\[[^\]]*\])?\{([^}]+)\}/gi,
+    (_full, label: string) => `<span class="delve-inline-ref">${escapeAttr(label.trim())}</span>`,
+  );
+
   html = html.replace(DELVE_MENTION_TAG, (full, lead: string, name: string) => {
     if (
       name === 'UUID' ||
       name === 'Check' ||
       name === 'Damage' ||
       name === 'Template' ||
-      name === 'Localize'
+      name === 'Localize' ||
+      name === 'Glyph' ||
+      name === 'Trait' ||
+      name === 'Ref'
     ) {
       return full;
     }

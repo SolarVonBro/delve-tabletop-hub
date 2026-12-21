@@ -4,10 +4,47 @@ import type { Pf2eActorType, Pf2eItemType } from '../schemas/index.js';
 /**
  * Bilingual RU + EN Compendium Entry Schema for PF2e Remaster.
  * Designed for < 15 ms instant dual-language search (both RU and EN simultaneously),
- * faceted filtering, on-the-fly locale switching, and 1-click document instantiation.
+ * 6-tab Foundry-grade faceted filtering, on-the-fly locale switching, and 1-click instantiation.
  */
 
 export type CompendiumCategory = Pf2eItemType | 'npc' | 'hazard' | 'vehicle' | 'familiar' | 'rune';
+
+export type CompendiumActionCost =
+  | '1'
+  | '2'
+  | '3'
+  | 'reaction'
+  | 'free'
+  | 'passive'
+  | 'exploration';
+
+export type CompendiumSpellCategory = 'spell' | 'cantrip' | 'focus' | 'ritual';
+export type CompendiumSpellDefense = 'ac' | 'fortitude' | 'reflex' | 'will' | 'none';
+export type CompendiumSpellArea = 'burst' | 'cone' | 'emanation' | 'line' | 'square';
+
+/**
+ * Compact pre-indexed metadata extracted at build time (or from `entry.system`) so all 6 tabs of
+ * the PF2e Compendium Browser filter 30,000+ entries in < 15 ms without loading segment files.
+ */
+export interface CompendiumEntryFacets {
+  readonly actionCost?: CompendiumActionCost;
+  readonly actionCategory?: string;
+  readonly featCategory?: string;
+  readonly weaponCategory?: string;
+  readonly weaponGroup?: string;
+  readonly armorCategory?: string;
+  readonly armorGroup?: string;
+  readonly consumableCategory?: string;
+  readonly size?: string;
+  readonly isComplex?: boolean;
+  readonly stealthDc?: number;
+  readonly spellCategory?: CompendiumSpellCategory;
+  readonly spellDefense?: CompendiumSpellDefense;
+  readonly spellArea?: CompendiumSpellArea;
+  readonly skills?: readonly string[];
+  /** `true` when the entry has a Russian name or Russian description. */
+  readonly hasRu?: boolean;
+}
 
 export interface Pf2eCompendiumEntry {
   readonly id: string;
@@ -26,6 +63,8 @@ export interface Pf2eCompendiumEntry {
   readonly priceCp?: number;
   readonly source: string;
   readonly img?: string;
+  /** Pre-indexed tab-specific facets for instant filtering over summaries. */
+  readonly facets?: CompendiumEntryFacets;
   /** Preserved Foundry-compatible Rule Elements ready for actor/item instantiation. */
   readonly rules: readonly Record<string, unknown>[];
   /** Structured system payload for instantiating the Actor or Item document. */
@@ -45,6 +84,7 @@ export interface Pf2eEmbeddedItem {
   readonly name: string;
   readonly nameRu?: string;
   readonly type: Pf2eItemType;
+  readonly img?: string;
   /** Compendium entry this item was copied from (`fvtt-…`). */
   readonly sourceRef?: string;
   /** `system` holds only the fields that differ from `sourceRef`; expand before importing. */
@@ -53,6 +93,15 @@ export interface Pf2eEmbeddedItem {
   readonly system: Readonly<Record<string, unknown>>;
 }
 
+export type CompendiumSortBy =
+  | 'relevance'
+  | 'name-asc'
+  | 'name-desc'
+  | 'level-asc'
+  | 'level-desc'
+  | 'price-asc'
+  | 'price-desc';
+
 export interface CompendiumSearchQuery {
   readonly text?: string;
   readonly categories?: readonly CompendiumCategory[];
@@ -60,8 +109,37 @@ export interface CompendiumSearchQuery {
   readonly maxLevel?: number;
   readonly rarities?: readonly Rarity[];
   readonly traits?: readonly string[];
+  readonly traitMode?: 'and' | 'or';
+  /** Single tradition (legacy) or multiple traditions (6-tab browser). */
   readonly tradition?: MagicTradition;
+  readonly traditions?: readonly MagicTradition[];
   readonly source?: string;
+  /** When `true`, only entries with Russian translation (name or description) are returned. */
+  readonly onlyTranslated?: boolean;
+  readonly sortBy?: CompendiumSortBy;
+  readonly sortLocale?: 'ru' | 'en';
+  // Tab-specific facets
+  readonly actionCosts?: readonly CompendiumActionCost[];
+  readonly actionCategories?: readonly string[];
+  readonly skills?: readonly string[];
+  readonly sizes?: readonly string[];
+  readonly weaponCategories?: readonly string[];
+  readonly weaponGroups?: readonly string[];
+  readonly armorCategories?: readonly string[];
+  readonly armorGroups?: readonly string[];
+  readonly consumableCategories?: readonly string[];
+  readonly equipmentMagic?: 'magical' | 'alchemical' | 'mundane';
+  readonly minPriceGp?: number;
+  readonly maxPriceGp?: number;
+  readonly featCategories?: readonly string[];
+  readonly hazardComplexity?: 'simple' | 'complex';
+  readonly minStealthDc?: number;
+  readonly maxStealthDc?: number;
+  readonly spellCategories?: readonly CompendiumSpellCategory[];
+  readonly spellDefenses?: readonly CompendiumSpellDefense[];
+  readonly spellAreas?: readonly CompendiumSpellArea[];
+  /** Spell ranks: `0` matches cantrips, `1..10` match leveled spells of that rank. */
+  readonly spellRanks?: readonly number[];
   readonly limit?: number;
 }
 
@@ -69,4 +147,13 @@ export interface CompendiumSearchResult {
   readonly entries: readonly Pf2eCompendiumEntry[];
   readonly totalMatches: number;
   readonly durationMs: number;
+}
+
+export interface CompendiumFacetCatalog {
+  readonly totalCount: number;
+  readonly translatedCount: number;
+  readonly categoryCounts: Readonly<Record<string, number>>;
+  readonly sources: readonly string[];
+  readonly traits: readonly string[];
+  readonly traitLabels: Readonly<Record<string, string>>;
 }

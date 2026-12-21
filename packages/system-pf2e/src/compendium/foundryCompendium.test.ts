@@ -4,12 +4,16 @@ import { describe, expect, it } from 'vitest';
 import { LazyPf2eCompendiumStore } from '../ui/lazyCompendiumStore.js';
 import {
   Pf2eBilingualCompendium,
+  SEGMENTED_SCHEMA_VERSION,
   SegmentedCompendiumRuntime,
   compendiumHtmlToText,
   createCompendiumRuntimeClient,
   embeddedFromEntry,
   expandEmbeddedRefs,
+  formatTraitLabel,
+  mapFoundryCriticalDeckCard,
   mapFoundryDocument,
+  mapFoundryRollTable,
   toIndexRow,
   type FoundryRuOverlay,
   type Pf2eCompendiumEntry,
@@ -359,14 +363,227 @@ describe('Segmented compendium runtime and store', () => {
 
   const builtIndex = path.resolve(__dirname, '../../../../.cache/pf2e-compendium/compendium.json');
   it.skipIf(!fs.existsSync(builtIndex))(
-    'the built compendium indexes the books and finds Russian names',
+    'the built schema-3 compendium indexes all books with combined RU translation, icons, traits and <15ms search',
     () => {
+      const raw = JSON.parse(fs.readFileSync(builtIndex, 'utf8'));
       const runtime = new SegmentedCompendiumRuntime(fetch);
-      const info = runtime.loadData(JSON.parse(fs.readFileSync(builtIndex, 'utf8')), builtIndex);
-      expect(info.count).toBeGreaterThan(20_000);
+      const info = runtime.loadData(raw, builtIndex);
+      expect(info.schemaVersion).toBe(SEGMENTED_SCHEMA_VERSION);
+      expect(info.count).toBeGreaterThan(29_000);
+
+      const catalog = runtime.getFacetCatalog();
+      expect(catalog.translatedCount).toBeGreaterThan(17_000);
+      expect(Object.keys(catalog.traitLabels).length).toBeGreaterThanOrEqual(500);
+
       const hits = runtime.search({ text: 'гоблин', categories: ['npc'], limit: 5 });
       expect(hits.totalMatches).toBeGreaterThan(0);
-      expect(runtime.search({ text: 'fireball' }).entries[0]?.category).toBe('spell');
+      const fb = runtime.search({ text: 'fireball', categories: ['spell'] });
+      expect(fb.entries[0]?.category).toBe('spell');
+      expect(fb.entries[0]?.nameRu).toBe('Огненный шар');
+
+      // Russian trait query finds spells with the `fire` trait in < 15 ms
+      const fireRu = runtime.search({ text: 'огонь', categories: ['spell'], limit: 20 });
+      expect(fireRu.totalMatches).toBeGreaterThan(50);
+
+      // 6-tab faceted queries
+      const fighterFeats = runtime.search({
+        categories: ['feat'],
+        featCategories: ['class'],
+        traits: ['fighter'],
+        maxLevel: 4,
+      });
+      expect(fighterFeats.totalMatches).toBeGreaterThan(10);
+
+      const cantrips = runtime.search({
+        categories: ['spell'],
+        spellRanks: [0],
+        traditions: ['arcane', 'primal'],
+      });
+      expect(cantrips.totalMatches).toBeGreaterThan(30);
+
+      const complexHazards = runtime.search({
+        categories: ['hazard'],
+        hazardComplexity: 'complex',
+        minStealthDc: 20,
+      });
+      expect(complexHazards.totalMatches).toBeGreaterThan(50);
+
+      const perfSlack = process.env.CI ? 4 : 1;
+      const medianMs = (q: Parameters<typeof runtime.search>[0]): number => {
+        runtime.search(q);
+        const samples: number[] = [];
+        for (let i = 0; i < 7; i++) samples.push(runtime.search(q).durationMs);
+        samples.sort((a, b) => a - b);
+        return samples[3]!;
+      };
+      expect(
+        medianMs({ categories: ['feat'], featCategories: ['class'], traits: ['fighter'], maxLevel: 4 }),
+      ).toBeLessThan(15 * perfSlack);
+      expect(
+        medianMs({ categories: ['spell'], spellRanks: [0], traditions: ['arcane', 'primal'] }),
+      ).toBeLessThan(15 * perfSlack);
     },
   );
+});
+
+describe('Phase 27 — Afflictions, Babele overlay merge, icons, extras and 6-tab facets', () => {
+  it('maps standalone Foundry affliction documents and preserves PF2e icons', () => {
+    const afflictionDoc = {
+      _id: 'afflAAAAAAAAAAAA',
+      name: 'Giant Centipede Venom',
+      type: 'affliction',
+      img: 'systems/pf2e/icons/equipment/alchemical-items/alchemical-poisons/giant-centipede-venom.webp',
+      system: {
+        description: { value: '<p>A nasty poison.</p>' },
+        level: { value: 1 },
+        traits: { rarity: 'common', value: ['alchemical', 'injury', 'poison'] },
+        save: { type: 'fortitude', value: 17 },
+        onset: { value: 1, unit: 'rounds' },
+        duration: { value: 6, unit: 'rounds' },
+        stage: 1,
+        stages: {
+          stage1: {
+            duration: { value: 1, unit: 'rounds' },
+            damage: { d1: { formula: '1d6', type: 'poison' } },
+            conditions: { flatFooted: {} },
+          },
+          stage2: {
+            duration: { value: 1, unit: 'rounds' },
+            damage: { d1: { formula: '1d8', type: 'poison' } },
+            conditions: { clumsy: { value: 1 } },
+          },
+        },
+        publication: ORC,
+        rules: [],
+      },
+    };
+
+    const entry = mapFoundryDocument(afflictionDoc, { pack: 'equipment' });
+    expect(entry).not.toBeNull();
+    expect(entry!.category).toBe('affliction');
+    expect(entry!.img).toBe(
+      'systems/pf2e/icons/equipment/alchemical-items/alchemical-poisons/giant-centipede-venom.webp',
+    );
+    expect(entry!.system).toMatchObject({
+      category: 'poison',
+      saveType: 'fortitude',
+      saveDC: 17,
+      onset: '1 rounds',
+      maxDuration: '6 rounds',
+    });
+    const comp = new Pf2eBilingualCompendium();
+    const doc = comp.instantiateDocument(entry!, 'en');
+    expect(doc.type).toBe('affliction');
+    expect(doc.img).toContain('giant-centipede-venom.webp');
+  });
+
+  it('merges Delve Wiki (priority 1) with Babele pf2ru-translation (priority 2) including hazard fields', () => {
+    const hazardDoc = {
+      _id: 'hazAAAAAAAAAAAAA',
+      name: 'Scythe Blades',
+      type: 'hazard',
+      img: 'systems/pf2e/icons/default-icons/hazard.svg',
+      system: {
+        details: {
+          level: { value: 4 },
+          isComplex: true,
+          disable: 'Thievery DC 21',
+          routine: '2 actions',
+          reset: '1 minute',
+          description: '<p>Blades sweep the hall.</p>',
+          publication: ORC,
+        },
+        attributes: {
+          ac: { value: 21 },
+          hardness: 11,
+          hp: { value: 44, max: 44, brokenThreshold: 22 },
+          stealth: { value: 12, details: '(trained)' },
+        },
+        saves: { fortitude: { value: 14 }, reflex: { value: 8 }, will: { value: 0 } },
+        traits: { rarity: 'common', size: { value: 'lg' }, value: ['mechanical', 'trap'] },
+      },
+      items: [],
+    };
+
+    const overlay: FoundryRuOverlay = {
+      babeleByPackAndName: new Map([
+        [
+          'hazards::scythe blades',
+          {
+            name: 'Клинки-косы',
+            desc: '<p>Лезвия проносятся по залу.</p>',
+            disable: 'Воровство КС 21',
+            routine: '2 действия',
+            reset: '1 минута',
+            stealthDetails: '(обучен)',
+          },
+        ],
+      ]),
+    };
+
+    const entry = mapFoundryDocument(hazardDoc, { pack: 'hazards', overlay })!;
+    expect(entry.nameRu).toBe('Клинки-косы');
+    expect(entry.descRu).toContain('Лезвия');
+    expect((entry.system.details as Record<string, unknown>).disable).toBe('Воровство КС 21');
+    expect(entry.facets).toMatchObject({ isComplex: true, stealthDc: 22, hasRu: true });
+  });
+
+  it('supports schema-3 index encoding, traitMode AND/OR, onlyTranslated, sorting and Russian trait lookup', () => {
+    const entries = mapAll();
+    const imgs: string[] = [];
+    const index: SegmentedCompendiumIndex = {
+      format: 'delve-pf2e-compendium',
+      schemaVersion: 3,
+      version: 'test-3',
+      builtAt: '2026-12-21T00:00:00Z',
+      counts: { spell: 1, weapon: 1, npc: 1 },
+      sources: ['Pathfinder Player Core', 'Pathfinder Monster Core'],
+      imgs,
+      traitLabels: { fire: 'Огонь', electricity: 'Электричество', agile: 'Быстрое', finesse: 'Точное' },
+      segments: [{ file: 'compendium/all-000.json', category: 'all', count: 3, bytes: 100 }],
+      rows: entries.map((e) => toIndexRow(e, 0, e.source.includes('Monster') ? 1 : 0, -1)),
+    };
+
+    const runtime = new SegmentedCompendiumRuntime(fetch);
+    runtime.loadData(index, 'https://x.test/systems/pf2e/compendium.json');
+
+    // Russian trait search
+    expect(runtime.search({ text: 'электричество' }).entries[0]?.id).toBe('fvtt-spellAAAAAAAAAAA');
+    // TraitMode OR matches both agile weapon and electricity spell
+    const orRes = runtime.search({ traits: ['agile', 'electricity'], traitMode: 'or' });
+    expect(orRes.totalMatches).toBe(2);
+    // TraitMode AND requires both traits -> 0
+    expect(runtime.search({ traits: ['agile', 'electricity'], traitMode: 'and' }).totalMatches).toBe(0);
+    // onlyTranslated filters out untranslated weapon (Dogslicer has no RU name/desc in OVERLAY)
+    const ruOnly = runtime.search({ onlyTranslated: true });
+    expect(ruOnly.entries.map((e) => e.id).sort()).toEqual([
+      'fvtt-npcAAAAAAAAAAAAA',
+      'fvtt-spellAAAAAAAAAAA',
+    ]);
+    // Spell rank 0 matches cantrip Electric Arc
+    expect(runtime.search({ categories: ['spell'], spellRanks: [0] }).totalMatches).toBe(1);
+    expect(runtime.search({ categories: ['spell'], spellRanks: [1] }).totalMatches).toBe(0);
+    // Parameterized trait formatter
+    expect(formatTraitLabel('two-hand-d10', 'ru')).toBe('Двуручное d10');
+    expect(formatTraitLabel('versatile-p', 'ru')).toBe('Универсальное К');
+  });
+
+  it('converts Foundry rollable-tables and criticaldeck extras for optional built-in modules', () => {
+    const rt = mapFoundryRollTable({
+      _id: 'rt1',
+      name: '1st-Level Consumables',
+      formula: '1d4',
+      replacement: true,
+      results: [{ range: [1, 4], weight: 4, name: 'Minor Healing Potion' }],
+    });
+    expect(rt).toMatchObject({ id: 'fvtt-rt-rt1', formula: '1d4' });
+    expect(rt?.results).toHaveLength(1);
+
+    const card = mapFoundryCriticalDeckCard({
+      _id: 'cd1',
+      name: 'Critical Fumble Deck #1',
+      pages: [{ text: { content: '<section class="fumble-deck"><h1>Oops</h1></section>' } }],
+    });
+    expect(card).toMatchObject({ id: 'fvtt-cd-cd1', deck: 'critical-fumble' });
+  });
 });

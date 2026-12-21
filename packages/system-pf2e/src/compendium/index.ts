@@ -1,4 +1,6 @@
 export * from './types.js';
+export * from './facets.js';
+export * from './traitLabels.js';
 export * from './searchIndex.js';
 export * from './ingestors.js';
 export * from './coreDataset.js';

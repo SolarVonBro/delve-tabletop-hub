@@ -14,6 +14,8 @@ import {
 } from '@delve/shared';
 import {
   PluginManager,
+  type CompendiumBrowserContext,
+  type CompendiumBrowserFilter,
   type SheetChatCardRequest,
   type SheetContext,
   type SheetRollRequest,
@@ -23,6 +25,7 @@ import { createSystemPlugin } from '../bundleEntry.js';
 import { pf2eUiMessagesEn, pf2eUiMessagesRu } from './i18n/pf2eUiMessages.js';
 import { LazyPf2eCompendiumStore } from './lazyCompendiumStore.js';
 import Pf2eCharacterSheet from './Pf2eCharacterSheet.vue';
+import Pf2eCompendiumBrowser from './Pf2eCompendiumBrowser.vue';
 import Pf2eNpcSheet from './Pf2eNpcSheet.vue';
 import Pf2eItemSheet from './Pf2eItemSheet.vue';
 
@@ -402,5 +405,71 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
     }
     expect(offenders).toEqual([]);
     expect(new MemoryStorageAdapter().backend).toBe('memory');
+  });
+
+  it('6-tab PF2e Compendium Browser filters by tab/facets, deep-links reactively, posts to chat and imports', async () => {
+    const store = new LazyPf2eCompendiumStore();
+    const importedActors: ActorDocument[] = [];
+    const importedItems: ItemDocument[] = [];
+    const spawnedActors: ActorDocument[] = [];
+    const chatCards: SheetChatCardRequest[] = [];
+    const filterRequest = ref<CompendiumBrowserFilter | null>(null);
+
+    const ctx: CompendiumBrowserContext = {
+      locale: ref<'ru' | 'en'>('ru'),
+      isGm: true,
+      initialTab: 'spells',
+      filterRequest,
+      importActor: (a) => importedActors.push(a),
+      importItem: (i) => importedItems.push(i),
+      spawnActorOnScene: (a) => spawnedActors.push(a),
+      postChatCard: (c) => chatCards.push(c),
+      close: () => undefined,
+    };
+
+    const wrapper = mount(Pf2eCompendiumBrowser as Component, {
+      props: { ctx, store },
+      global: { plugins: [makeUi('ru')] },
+    });
+    await flushPromises();
+
+    // All 7 tabs render (6 main Foundry tabs + Other)
+    for (const tabId of ['actions', 'bestiary', 'equipment', 'feats', 'hazards', 'spells', 'other']) {
+      expect(wrapper.find(`[data-testid="pf2e-browser-tab-${tabId}"]`).exists()).toBe(true);
+    }
+
+    // Spells tab shows spells including Fireball / Огненный шар
+    expect(wrapper.text()).toContain('Огненный шар');
+
+    // Send selected entry to Chat
+    await wrapper.get('[data-testid="pf2e-compendium-to-chat"]').trigger('click');
+    await flushPromises();
+    expect(chatCards).toHaveLength(1);
+    expect(chatCards[0]!.img).toContain('systems/pf2e/icons/');
+
+    // Import selected spell to world
+    await wrapper.get('[data-testid="pf2e-compendium-import"]').trigger('click');
+    await flushPromises();
+    expect(importedItems).toHaveLength(1);
+    expect(importedItems[0]!.type).toBe('spell');
+
+    // Reactive deep-link jumps directly to Bestiary and spawns an NPC on map
+    filterRequest.value = { tab: 'bestiary', filters: { maxLevel: 1 } };
+    await flushPromises();
+    expect(wrapper.find('[data-testid="pf2e-browser-tab-bestiary"]').classes()).toContain('active');
+    const spawnBtn = wrapper.find('[data-testid="pf2e-compendium-spawn"]');
+    expect(spawnBtn.exists()).toBe(true);
+    await spawnBtn.trigger('click');
+    await flushPromises();
+    expect(importedActors).toHaveLength(1);
+    expect(spawnedActors).toHaveLength(1);
+
+    // Reactive deep-link jumps to Feats pre-filtered by category/level
+    filterRequest.value = { tab: 'feats', filters: { featCategory: 'general', maxLevel: 3 } };
+    await flushPromises();
+    expect(wrapper.find('[data-testid="pf2e-browser-tab-feats"]').classes()).toContain('active');
+    expect(wrapper.findAll('[data-testid="pf2e-compendium-entry"]').length).toBeGreaterThan(0);
+
+    wrapper.unmount();
   });
 });
