@@ -162,6 +162,99 @@ export interface SheetModifierEntry {
   suppressed?: boolean;
 }
 
+export interface CombatFlatCheckReport {
+  readonly reasonRu: string;
+  readonly reasonEn: string;
+  readonly dc: number;
+  readonly rolled: number;
+  readonly passed: boolean;
+}
+
+export interface CombatAttackContextInput {
+  attackerActor: ActorDocument | null;
+  attackerToken: TokenDocument | null;
+  targetActor: ActorDocument | null;
+  targetToken: TokenDocument | null;
+  allTokens: readonly TokenDocument[];
+  gridSize: number;
+  gridDistance: number;
+  attackTraits?: readonly string[];
+  isMelee?: boolean;
+  isSpell?: boolean;
+  coverLevel?: 'none' | 'lesser' | 'standard' | 'greater';
+}
+
+export interface CombatAttackContextResult {
+  targetAc: number | null;
+  flanking: boolean;
+  coverBonus: number;
+  flatChecks: CombatFlatCheckReport[];
+  allFlatChecksPassed: boolean;
+  extraModifiers: SheetModifierEntry[];
+  notes: string[];
+}
+
+export interface CombatDamageApplyInput {
+  actor: ActorDocument | null;
+  token: TokenDocument;
+  rawAmount: number;
+  damageType?: string | null;
+  multiplier?: 0.5 | 1 | 2;
+  useShieldBlock?: boolean;
+  isHealing?: boolean;
+  locale?: 'ru' | 'en';
+}
+
+export interface CombatDamageApplyResult {
+  appliedAmount: number;
+  hpBefore: number;
+  hpAfter: number;
+  hpMax: number;
+  tempBefore: number;
+  tempAfter: number;
+  shieldBefore: number | null;
+  shieldAfter: number | null;
+  shieldBlocked: number;
+  shieldBroken: boolean;
+  iwrSummary: string;
+  summaryLine: string;
+  actorSystemPatch?: Record<string, unknown>;
+  actorItemsPatch?: ItemDocument[];
+  tokenDeltaPatch?: Record<string, unknown>;
+}
+
+export interface CombatTurnTickInput {
+  actor: ActorDocument | null;
+  token: TokenDocument | null;
+  round?: number;
+  locale?: 'ru' | 'en';
+}
+
+export interface CombatTurnTickMessage {
+  title: string;
+  detail: string;
+  tone?: 'info' | 'warning' | 'danger' | 'success';
+}
+
+export interface CombatTurnTickResult {
+  actorSystemPatch?: Record<string, unknown>;
+  tokenStatusEffects?: string[];
+  tokenDeltaPatch?: Record<string, unknown>;
+  messages: CombatTurnTickMessage[];
+}
+
+export interface CombatAutomationProvider {
+  evaluateAttackContext(input: CombatAttackContextInput): CombatAttackContextResult;
+  applyDamage(input: CombatDamageApplyInput): CombatDamageApplyResult;
+  runTurnStart(input: CombatTurnTickInput): CombatTurnTickResult;
+  runTurnEnd(input: CombatTurnTickInput): CombatTurnTickResult;
+  spendHeroPoint?(actor: ActorDocument): {
+    ok: boolean;
+    remaining: number;
+    actorSystemPatch?: Record<string, unknown>;
+  };
+}
+
 export interface SheetRollRequest {
   label: string;
   formula: string;
@@ -175,6 +268,14 @@ export interface SheetRollRequest {
   damageType?: string;
   rollMode?: RollMode;
   speakerAlias?: string;
+  /** Skips `RollModifierDialog` when true (e.g. Shift+click). */
+  skipDialog?: boolean;
+  img?: string | null;
+  actionCost?: string | number | null;
+  rollTwice?: 'normal' | 'fortune' | 'misfortune';
+  heroPointReroll?: boolean;
+  flatChecks?: readonly CombatFlatCheckReport[];
+  targetName?: string | null;
 }
 
 export interface SheetChatCardRequest {
@@ -184,8 +285,17 @@ export interface SheetChatCardRequest {
   content: string;
   formula?: string;
   damageFormula?: string;
+  damageType?: string;
   rollMode?: RollMode;
   speakerAlias?: string;
+  img?: string | null;
+  actionCost?: string | number | null;
+  template?: {
+    t: 'circle' | 'cone' | 'ray' | 'rect';
+    distance: number;
+    width?: number;
+    angle?: number;
+  } | null;
 }
 
 export interface SheetDropPayload {
@@ -592,6 +702,7 @@ export interface GameSystemContext extends PluginContext {
   registerDelveActorMapper(mapper: DelveActorMapper): Disposable;
   registerConditionVisuals(specs: readonly ConditionVisualSpec[]): Disposable;
   registerIconResolver(resolver: EntityIconResolver): Disposable;
+  registerCombatAutomation(provider: CombatAutomationProvider): Disposable;
 }
 
 export interface DelvePlugin {

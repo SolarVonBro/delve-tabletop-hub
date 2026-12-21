@@ -39,10 +39,11 @@ import {
 } from '../actors/index.js';
 
 import { PF2E_DELVE_ACTOR_MAPPER } from '../delve/delveActorMapper.js';
+import { PF2E_COMBAT_AUTOMATION } from '../combat/index.js';
 import { PF2E_CONDITION_VISUALS, resolvePf2eIcon } from '../icons/index.js';
 
 export const PF2E_SYSTEM_ID = 'delve.system.pf2e';
-export const SYSTEM_PF2E_PACKAGE_VERSION = '1.11.0';
+export const SYSTEM_PF2E_PACKAGE_VERSION = '1.12.0';
 
 export const PF2E_SYSTEM_MANIFEST: DelvePluginManifest & { kind: 'system' } = {
   id: PF2E_SYSTEM_ID,
@@ -442,6 +443,9 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
       ctx.registerIconResolver({
         resolveIcon: (img, category) => resolvePf2eIcon(img, category),
       });
+
+      // 9c. Live PF2e Combat Automation (Flanking, Cover, Flat Checks, IWR, Shield Block, Turn Hooks, Hero Points)
+      ctx.registerCombatAutomation(PF2E_COMBAT_AUTOMATION);
 
       // 10. Delve Platform autosync (Phase 13): NPC Studio statblocks and wiki characters → PF2e actors
       ctx.registerDelveActorMapper(PF2E_DELVE_ACTOR_MAPPER);

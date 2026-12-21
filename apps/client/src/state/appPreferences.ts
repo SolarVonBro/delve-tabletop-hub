@@ -21,6 +21,8 @@ export interface AppPreferences {
   heavyWindowLimit: number;
   /** Shows the optional real-actor Token Action HUD bar above the bottom hotbar. */
   showActionHud: boolean;
+  /** When true, normal clicks skip RollModifierDialog and Shift+click opens it instead. */
+  skipRollDialog: boolean;
 }
 
 const STORAGE_KEY = 'delve.app.preferences.v1';
@@ -38,6 +40,7 @@ export const DEFAULT_APP_PREFERENCES: Readonly<AppPreferences> = {
   masterVolume: 0.85,
   heavyWindowLimit: 4,
   showActionHud: true,
+  skipRollDialog: false,
 };
 
 export const HEAVY_WINDOW_LIMIT_RANGE = { min: 1, max: 8 } as const;
@@ -84,6 +87,7 @@ export function parseAppPreferences(raw: string | null): AppPreferences {
       );
     }
     if (typeof data.showActionHud === 'boolean') out.showActionHud = data.showActionHud;
+    if (typeof data.skipRollDialog === 'boolean') out.skipRollDialog = data.skipRollDialog;
   } catch {
     // Corrupted localStorage: fall back cleanly to defaults
   }

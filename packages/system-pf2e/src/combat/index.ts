@@ -5,3 +5,4 @@ export * from './flankingAndCover.js';
 export * from './persistentDamage.js';
 export * from './auras.js';
 export * from './dyingAndAfflictions.js';
+export * from './liveAutomation.js';

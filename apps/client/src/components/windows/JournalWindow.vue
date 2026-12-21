@@ -4,15 +4,17 @@ import type { ShallowRef } from 'vue';
 import {
   USER_ROLES,
   buildJournalToc,
-  enrichJournalHtml,
   type JournalController,
   type JournalEntryDocument,
   type JournalPageDocument,
+  type ParsedCheckEnricher,
+  type ParsedDamageEnricher,
 } from '@delve/shared';
 import { resolveDelveImages, sanitizeDelveHtml } from '@delve/delve-sync';
 import {
   DuiBadge,
   DuiButton,
+  DuiEnrichedText,
   DuiIcon,
   DuiIconButton,
   DuiNumberField,
@@ -21,6 +23,7 @@ import {
   DuiSwitch,
   DuiTextField,
   pushToast,
+  useEnricherHandlers,
   useI18n,
 } from '@delve/ui';
 
@@ -58,6 +61,7 @@ const props = withDefaults(
 );
 
 const { t } = useI18n();
+const enricherBus = useEnricherHandlers();
 
 const mode = ref<'read' | 'edit'>('read');
 const activePageId = ref<string | null>(props.initialPageId ?? null);
@@ -104,15 +108,14 @@ const isDelveSynced = computed(() =>
   Boolean(entry.value?.delveSync && entry.value.delveSync.syncDirection !== 'none'),
 );
 
-const renderedHtml = computed(() => {
+const sanitizedPageHtml = computed(() => {
   const page = activePage.value;
   if (!page || page.type !== 'text') return '';
   const resolved = resolveDelveImages(
     page.content,
     (imageId) => props.host.delveImageUrls.value[imageId] ?? null,
   );
-  const safe = sanitizeDelveHtml(resolved);
-  return enrichJournalHtml(safe, { viewer: viewer.value }).html;
+  return sanitizeDelveHtml(resolved);
 });
 
 const pdfViewerUrl = computed(() => {
@@ -200,20 +203,24 @@ function showToPlayers(): void {
   pushToast({ tone: 'info', title: t('docs.journal.shownToast') });
 }
 
-function onArticleClick(ev: MouseEvent): void {
-  const target = (ev.target as HTMLElement | null)?.closest<HTMLElement>(
-    '[data-formula], [data-damage], [data-check], [data-uuid]',
-  );
-  if (!target) return;
-  if (target.dataset['formula']) {
-    props.host.onInlineRoll(target.dataset['formula']);
-  } else if (target.dataset['damage']) {
-    props.host.onInlineRoll(target.dataset['damage']);
-  } else if (target.dataset['check']) {
-    props.host.onInlineRoll('1d20');
-  } else if (target.dataset['uuid']) {
-    props.host.onUuidClick?.(target.dataset['uuid']);
-  }
+/**
+ * Fallback handlers when JournalWindow is rendered standalone without a parent `provideEnricherHandlers`
+ * (e.g., unit tests). When inside GameWorkspace, `DuiEnrichedText` routes directly through the global bus.
+ */
+function onFallbackInlineRoll(formula: string): void {
+  if (!enricherBus?.onInlineRoll) props.host.onInlineRoll(formula);
+}
+
+function onFallbackCheck(_check: ParsedCheckEnricher): void {
+  if (!enricherBus?.onCheck) props.host.onInlineRoll('1d20');
+}
+
+function onFallbackDamage(damage: ParsedDamageEnricher): void {
+  if (!enricherBus?.onDamage) props.host.onInlineRoll(damage.formula);
+}
+
+function onFallbackUuid(uuid: string): void {
+  if (!enricherBus?.onUuid) props.host.onUuidClick?.(uuid);
 }
 </script>
 
@@ -421,14 +428,16 @@ function onArticleClick(ev: MouseEvent): void {
         <template v-else>
           <h2 class="page-heading">{{ activePage.name }}</h2>
 
-          <!-- eslint-disable vue/no-v-html -- sanitized via sanitizeDelveHtml + enrichJournalHtml -->
-          <article
+          <DuiEnrichedText
             v-if="activePage.type === 'text'"
+            :content="sanitizedPageHtml"
+            :is-gm="host.isGm"
             class="journal-article"
-            @click="onArticleClick"
-            v-html="renderedHtml"
+            @inline-roll="onFallbackInlineRoll"
+            @check="onFallbackCheck"
+            @damage="onFallbackDamage"
+            @uuid="onFallbackUuid"
           />
-          <!-- eslint-enable vue/no-v-html -->
 
           <figure v-else-if="activePage.type === 'image'" class="media-figure">
             <img

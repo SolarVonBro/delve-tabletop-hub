@@ -11,6 +11,7 @@ import type {
   CanvasLayerRegistration,
   CharacterBuilderRegistration,
   ChatCardActionRegistration,
+  CombatAutomationProvider,
   CombatHooksDefinition,
   CompendiumPackRegistration,
   ConditionVisualSpec,
@@ -87,6 +88,7 @@ export class ExtensionRegistry {
   private delveActorMapper: ScopedEntry<DelveActorMapper> | null = null;
   private readonly conditionVisuals = new Map<string, ScopedEntry<ConditionVisualSpec>>();
   private iconResolver: ScopedEntry<EntityIconResolver> | null = null;
+  private combatAutomation: ScopedEntry<CombatAutomationProvider> | null = null;
 
   private readonly errorLog: PluginErrorRecord[] = [];
   private readonly errorListeners = new Set<(err: PluginErrorRecord) => void>();
@@ -652,6 +654,19 @@ export class ExtensionRegistry {
       }
     }
     return imgPath && imgPath.trim() ? imgPath : null;
+  }
+
+  registerCombatAutomation(pluginId: string, provider: CombatAutomationProvider): Disposable {
+    this.combatAutomation = { pluginId, item: provider };
+    return () => {
+      if (this.combatAutomation?.pluginId === pluginId) {
+        this.combatAutomation = null;
+      }
+    };
+  }
+
+  getCombatAutomation(): CombatAutomationProvider | null {
+    return this.combatAutomation?.item ?? null;
   }
 
   private removeFromArray<T>(arr: T[], item: T): void {

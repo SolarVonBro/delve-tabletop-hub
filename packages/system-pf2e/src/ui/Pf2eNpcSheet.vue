@@ -6,6 +6,7 @@ import {
   DuiAvatar,
   DuiBadge,
   DuiButton,
+  DuiEnrichedText,
   DuiIcon,
   DuiIconButton,
   DuiNumberField,
@@ -24,7 +25,9 @@ import {
 } from '../actors/index.js';
 import { NpcSystemSchema, createPf2eItem, type NpcSystemData } from '../schemas/index.js';
 import { formatCheckFormula, type RollInspectionReport } from '../rules/modifiers/index.js';
+import { resolvePf2eIcon } from '../icons/index.js';
 import {
+  extractTemplateFromText,
   formatBreakdownTooltip,
   formatSigned,
   getRarityLabel,
@@ -100,6 +103,7 @@ function rollReport(
   report: RollInspectionReport,
   label: string,
   kind: 'check' | 'save' | 'skill',
+  ev?: MouseEvent,
 ): void {
   if (!preparedNpc.value) return;
   props.ctx.roll({
@@ -107,15 +111,17 @@ function rollReport(
     formula: report.formula,
     kind,
     modifiers: reportToSheetModifiers(report, loc.value),
+    skipDialog: ev?.shiftKey,
     speakerAlias: preparedNpc.value.name,
   });
 }
 
-function rollNpcStrike(strike: PreparedNpcStrike, mapIdx: 0 | 1 | 2): void {
+function rollNpcStrike(strike: PreparedNpcStrike, mapIdx: 0 | 1 | 2, ev?: MouseEvent): void {
   if (!preparedNpc.value) return;
   const pen = strike.map[mapIdx];
   const dmg = strike.damageRolls[0]?.damage;
   const dmgType = strike.damageRolls[0]?.damageType;
+  const item = preparedNpc.value.items.find((it) => it.id === strike.itemId);
   props.ctx.roll({
     label: `${strike.name}${pen ? ` (MAP ${pen})` : ''}`,
     formula: formatCheckFormula(strike.attackModifier + pen),
@@ -124,6 +130,27 @@ function rollNpcStrike(strike: PreparedNpcStrike, mapIdx: 0 | 1 | 2): void {
     traits: [...strike.traits],
     damageFormula: dmg,
     damageType: dmgType,
+    img: resolvePf2eIcon(item?.img, 'melee'),
+    actionCost: '1',
+    skipDialog: ev?.shiftKey,
+    speakerAlias: preparedNpc.value.name,
+  });
+}
+
+function postNpcStrikeToChat(strike: PreparedNpcStrike): void {
+  if (!preparedNpc.value) return;
+  const dmg = strike.damageRolls[0]?.damage;
+  const dmgType = strike.damageRolls[0]?.damageType;
+  const item = preparedNpc.value.items.find((it) => it.id === strike.itemId);
+  props.ctx.postChatCard({
+    title: strike.name,
+    subtitle: `${formatSigned(strike.attackModifier)} · ${strike.damageRolls.map((d) => `${d.damage} ${d.damageType}`).join(' + ')}`,
+    traits: [...strike.traits],
+    content: strike.attackEffects.join(', ') || strike.name,
+    damageFormula: dmg,
+    damageType: dmgType,
+    img: resolvePf2eIcon(item?.img, 'melee'),
+    actionCost: '1',
     speakerAlias: preparedNpc.value.name,
   });
 }
@@ -152,10 +179,13 @@ function rollRecallKnowledge(): void {
 }
 
 function postAbility(item: ItemDocument): void {
+  const desc = String(item.system?.['description'] ?? '') || item.name;
   props.ctx.postChatCard({
     title: item.name,
     subtitle: preparedNpc.value?.name,
-    content: String(item.system?.['description'] ?? '') || item.name,
+    content: desc,
+    img: resolvePf2eIcon(item.img, item.type),
+    template: extractTemplateFromText(desc),
   });
 }
 </script>
@@ -281,7 +311,7 @@ function postAbility(item: ItemDocument): void {
             v-tooltip="formatBreakdownTooltip(derived.perception, loc)"
             type="button"
             class="pf2e-stat-box clickable"
-            @click="rollReport(derived.perception, t('pf2e.common.perception'), 'check')"
+            @click="rollReport(derived.perception, t('pf2e.common.perception'), 'check', $event)"
           >
             <span class="pf2e-stat-label">{{ t('pf2e.common.perception') }}</span>
             <span class="pf2e-stat-val">{{ formatSigned(derived.perception.totalModifier) }}</span>
@@ -293,7 +323,7 @@ function postAbility(item: ItemDocument): void {
             v-tooltip="formatBreakdownTooltip(derived.saves[save], loc)"
             type="button"
             class="pf2e-stat-box clickable"
-            @click="rollReport(derived.saves[save], getSaveLabel(save, loc), 'save')"
+            @click="rollReport(derived.saves[save], getSaveLabel(save, loc), 'save', $event)"
           >
             <span class="pf2e-stat-label">{{ getSaveLabel(save, loc) }}</span>
             <span class="pf2e-stat-val">{{ formatSigned(derived.saves[save].totalModifier) }}</span>
@@ -357,6 +387,10 @@ function postAbility(item: ItemDocument): void {
           />
         </div>
 
+        <div v-if="!editing && rawSys.details.publicNotes.trim()" class="pf2e-card">
+          <DuiEnrichedText :content="rawSys.details.publicNotes" :is-gm="ctx.isGm" />
+        </div>
+
         <!-- Skills -->
         <div v-if="Object.keys(derived.skills).length > 0" class="pf2e-card">
           <div class="pf2e-card-head">{{ t('pf2e.common.skills') }}</div>
@@ -367,7 +401,7 @@ function postAbility(item: ItemDocument): void {
               v-tooltip="formatBreakdownTooltip(rep, loc)"
               type="button"
               class="pf2e-roll-btn"
-              @click="rollReport(rep, rep.label, 'skill')"
+              @click="rollReport(rep, rep.label, 'skill', $event)"
             >
               {{ rep.label }} {{ formatSigned(rep.totalModifier) }}
             </button>
@@ -406,14 +440,14 @@ function postAbility(item: ItemDocument): void {
                 v-tooltip="formatBreakdownTooltip(st.inspector, loc)"
                 type="button"
                 class="pf2e-roll-btn primary"
-                @click="rollNpcStrike(st, 0)"
+                @click="rollNpcStrike(st, 0, $event)"
               >
                 {{ formatSigned(st.attackModifier) }}
               </button>
-              <button type="button" class="pf2e-roll-btn" @click="rollNpcStrike(st, 1)">
+              <button type="button" class="pf2e-roll-btn" @click="rollNpcStrike(st, 1, $event)">
                 {{ formatSigned(st.attackModifier + st.map[1]) }}
               </button>
-              <button type="button" class="pf2e-roll-btn" @click="rollNpcStrike(st, 2)">
+              <button type="button" class="pf2e-roll-btn" @click="rollNpcStrike(st, 2, $event)">
                 {{ formatSigned(st.attackModifier + st.map[2]) }}
               </button>
               <button type="button" class="pf2e-roll-btn" @click="rollNpcDamage(st, false)">
@@ -422,6 +456,12 @@ function postAbility(item: ItemDocument): void {
               <button type="button" class="pf2e-roll-btn" @click="rollNpcDamage(st, true)">
                 {{ t('pf2e.common.crit') }}
               </button>
+              <DuiIconButton
+                icon="message-square"
+                size="sm"
+                :label="t('pf2e.common.toChat')"
+                @click="postNpcStrikeToChat(st)"
+              />
             </div>
           </div>
         </div>

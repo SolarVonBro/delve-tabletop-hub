@@ -549,6 +549,10 @@ export class PluginManager {
         requirePerm('ui', 'registerIconResolver');
         return track(this.registry.registerIconResolver(pluginId, resolver));
       },
+      registerCombatAutomation: (provider) => {
+        requirePerm('documents', 'registerCombatAutomation');
+        return track(this.registry.registerCombatAutomation(pluginId, provider));
+      },
     };
   }
 

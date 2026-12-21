@@ -6,6 +6,7 @@ import {
   DuiAvatar,
   DuiBadge,
   DuiButton,
+  DuiEnrichedText,
   DuiIconButton,
   DuiNumberField,
   DuiSwitch,
@@ -16,7 +17,8 @@ import {
 import { prepareHazardData, type HazardDerivedData } from '../actors/index.js';
 import { HazardSystemSchema, type HazardSystemData } from '../schemas/index.js';
 import { formatCheckFormula } from '../rules/modifiers/index.js';
-import { formatSigned } from './pf2eSheetHelpers.js';
+import { resolvePf2eIcon } from '../icons/index.js';
+import { extractTemplateFromText, formatSigned } from './pf2eSheetHelpers.js';
 
 const props = defineProps<{
   ctx: SheetContext<ActorDocument>;
@@ -45,13 +47,27 @@ function patchSystem(patch: Record<string, unknown>): void {
   props.ctx.updateDocument({ system: { ...base, ...patch } });
 }
 
-function rollStealth(): void {
+function rollStealth(ev?: MouseEvent): void {
   if (!prepared.value || !derived.value) return;
   props.ctx.roll({
     label: `${prepared.value.name} — ${t('pf2e.hazard.stealthInitiative')}`,
     formula: formatCheckFormula(derived.value.stealthBonus),
     kind: 'check',
+    skipDialog: ev?.shiftKey,
     speakerAlias: prepared.value.name,
+  });
+}
+
+function sendHazardToChat(): void {
+  if (!prepared.value || !derived.value) return;
+  const desc =
+    rawSys.value.details.description || rawSys.value.details.routine || prepared.value.name;
+  props.ctx.postChatCard({
+    title: prepared.value.name,
+    subtitle: `${t('pf2e.hazard.hazard')} ${derived.value.level}`,
+    content: desc,
+    img: resolvePf2eIcon(prepared.value.img, 'hazard'),
+    template: extractTemplateFromText(desc),
   });
 }
 </script>
@@ -83,6 +99,9 @@ function rollStealth(): void {
           </div>
         </div>
         <div class="pf2e-head-actions">
+          <DuiButton variant="secondary" icon="message-square" size="sm" @click="sendHazardToChat">
+            {{ t('pf2e.common.toChat') }}
+          </DuiButton>
           <DuiButton
             v-if="ctx.isGm && ctx.spawnTokenOnScene"
             variant="secondary"
@@ -240,6 +259,9 @@ function rollStealth(): void {
             :rows="3"
             @update:model-value="patchSystem({ details: { ...rawSys.details, routine: $event } })"
           />
+          <div v-if="rawSys.details.description.trim()" class="pf2e-card">
+            <DuiEnrichedText :content="rawSys.details.description" :is-gm="ctx.isGm" />
+          </div>
           <DuiTextArea
             :model-value="rawSys.details.description"
             :label="t('pf2e.hazard.descriptionReset')"

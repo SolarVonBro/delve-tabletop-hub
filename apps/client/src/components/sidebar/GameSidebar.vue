@@ -166,7 +166,14 @@ const emit = defineEmits<{
   'change-roll-mode': [mode: RollMode];
   'send-chat': [text: string];
   'roll-damage': [messageId: string];
-  'chat-action': [payload: { messageId: string; action: ChatCardActionType; amount?: number }];
+  'chat-action': [
+    payload: {
+      messageId: string;
+      action: ChatCardActionType;
+      amount?: number;
+      damageType?: string;
+    },
+  ];
   'export-chat': [];
   'clear-chat': [];
   // Grouped domain actions
@@ -340,6 +347,7 @@ const macroItems = computed<DirectoryItem[]>(() =>
         :messages="messages"
         :roll-mode="rollMode"
         :is-gm="isGm"
+        :resolve-entity-icon="resolveEntityIcon"
         @change-roll-mode="emit('change-roll-mode', $event)"
         @send-chat="emit('send-chat', $event)"
         @roll-damage="emit('roll-damage', $event)"

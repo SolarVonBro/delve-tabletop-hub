@@ -25,6 +25,9 @@ import {
   type CardsDocument,
   type ChatBubbleEvent,
   type ChatCardActionType,
+  type ChatCardFlatCheck,
+  type ChatCardTemplateMeta,
+  type ChatCardUndoEntry,
   type ChatMessageDocument,
   type CombatDocument,
   type CompendiumPackDocument,
@@ -33,6 +36,9 @@ import {
   type JournalEntryDocument,
   type MacroDocument,
   type OwnershipConfig,
+  type ParsedCheckEnricher,
+  type ParsedDamageEnricher,
+  type ParsedTemplateEnricher,
   type PerformanceProfile,
   type PlaylistDocument,
   type RollMode,
@@ -69,7 +75,14 @@ import {
   sceneBackgroundHash,
 } from '../../state/sceneAssets';
 import { AssetLibrary, type LibraryFile, type MediaKind } from '../../state/assetLibrary';
-import { DuiIcon, openContextMenu, pushToast, useI18n, useWindows } from '@delve/ui';
+import {
+  DuiIcon,
+  openContextMenu,
+  provideEnricherHandlers,
+  pushToast,
+  useI18n,
+  useWindows,
+} from '@delve/ui';
 import {
   ClientSessionController,
   HostSessionController,
@@ -175,6 +188,7 @@ import CanvasActionHud, { type QuickActionPayload } from './CanvasActionHud.vue'
 import CombatCarousel from './CombatCarousel.vue';
 import GameHotbar from './GameHotbar.vue';
 import QuickSearchDialog from './QuickSearchDialog.vue';
+import RollModifierDialog, { type RollDialogResult } from './RollModifierDialog.vue';
 import GameSidebar, {
   type GameSidebarTabId,
   type SidebarAudioAction,
@@ -217,8 +231,9 @@ const props = withDefaults(
     playerSession?: ActivePlayerSession;
     packageHub: PackageHub;
     showActionHud?: boolean;
+    skipRollDialog?: boolean;
   }>(),
-  { devDemo: undefined, playerSession: undefined, showActionHud: true },
+  { devDemo: undefined, playerSession: undefined, showActionHud: true, skipRollDialog: false },
 );
 
 const emit = defineEmits<{
@@ -1447,6 +1462,7 @@ function handleActionHudTrigger(payload: QuickActionPayload): void {
               : payload.kind === 'save'
                 ? 'save'
                 : 'skill',
+        img: payload.img ?? null,
         damageFormula: payload.damageFormula,
         damageType: payload.damageType,
         traits: payload.traits,
@@ -1461,8 +1477,10 @@ function handleActionHudTrigger(payload: QuickActionPayload): void {
         title: payload.label,
         subtitle: payload.subtitle,
         traits: payload.traits,
+        img: payload.img ?? null,
         content: payload.description || payload.subtitle || payload.label,
         damageFormula: payload.damageFormula,
+        damageType: payload.damageType,
         speakerAlias,
       },
       payload.actorId ?? hud?.document.actorId ?? undefined,
@@ -1854,9 +1872,206 @@ function openPrototypeTokenForActor(actorId: string): void {
   );
 }
 
-function handleSheetRoll(req: SheetRollRequest, actorId?: string): void {
+// ---------------------------------------------------------------------------
+// Phase 26: Enrichers, Interactive Template Preview, Roll Modifier Dialog,
+// Chat Card Combat Actions (IWR / Shield Block / Undo / Hero Point Reroll) &
+// Live Combat Turn-Start / Turn-End Automation
+// ---------------------------------------------------------------------------
+const pendingRollDialog = shallowRef<{
+  request: SheetRollRequest;
+  actorId?: string;
+  targetName: string | null;
+  targetFlanking: boolean;
+  flatChecks: ChatCardFlatCheck[];
+} | null>(null);
+
+function startInteractiveTemplatePreview(spec: ChatCardTemplateMeta): void {
+  const engine = engineRef.value;
+  if (!engine) return;
+  engine.beginTemplatePreview(spec);
+  notify(t('game.templatePreview.hint'), 'info');
+}
+
+function getPrimaryTargetToken(excludeTokenId?: string | null): TokenDocument | null {
+  const engine = engineRef.value;
+  if (!engine) return null;
+  for (const tok of engine.tokens.getAllTokens()) {
+    if (excludeTokenId && tok.id === excludeTokenId) continue;
+    const vis = engine.tokens.getVisualState(tok.id);
+    if (vis && vis.targets.length > 0) return tok;
+  }
+  return null;
+}
+
+function getTargetedOrSelectedTokens(): TokenDocument[] {
+  const engine = engineRef.value;
+  if (!engine) return [];
+  const all = engine.tokens.getAllTokens();
+  const targeted = all.filter(
+    (tok) => (engine.tokens.getVisualState(tok.id)?.targets.length ?? 0) > 0,
+  );
+  if (targeted.length > 0) return targeted;
+  const selectedIds = engine.tokens.getSelectedIds();
+  const selected = all.filter((tok) => selectedIds.includes(tok.id));
+  if (selected.length > 0) return selected;
+  return selectedTokenHud.value ? [selectedTokenHud.value.document] : [];
+}
+
+function resolveActiveActorForEnricher(): ActorDocument | null {
+  if (selectedTokenHud.value?.document.actorId) {
+    return getPreparedActorById(selectedTokenHud.value.document.actorId);
+  }
+  if (selectedCharacterId.value) {
+    return getPreparedActorById(selectedCharacterId.value);
+  }
+  const firstChar = actorsList.value.find((a) => a.type === 'character');
+  return firstChar ? getPreparedActorById(firstChar.id) : null;
+}
+
+function handleEnricherCheck(check: ParsedCheckEnricher, ev: MouseEvent): void {
+  const actor = resolveActiveActorForEnricher();
+  const derived = (actor?.system?.['derived'] as Record<string, unknown> | undefined) ?? {};
+  const slug = check.type.toLowerCase();
+  let formula = '1d20';
+  let kind: SheetRollRequest['kind'] = 'check';
+  let modifiers: SheetRollRequest['modifiers'];
+
+  const saves = derived['saves'] as
+    Record<string, { formula?: string; modifiers?: SheetRollRequest['modifiers'] }> | undefined;
+  const skills = derived['skills'] as
+    | Record<
+        string,
+        { inspector?: { formula?: string; modifiers?: SheetRollRequest['modifiers'] } }
+      >
+    | undefined;
+  const perception = derived['perception'] as
+    { formula?: string; modifiers?: SheetRollRequest['modifiers'] } | undefined;
+
+  if (saves && saves[slug]?.formula) {
+    formula = saves[slug]!.formula!;
+    modifiers = saves[slug]!.modifiers;
+    kind = 'save';
+  } else if (slug === 'perception' && perception?.formula) {
+    formula = perception.formula;
+    modifiers = perception.modifiers;
+    kind = 'check';
+  } else if (skills && skills[slug]?.inspector?.formula) {
+    formula = skills[slug]!.inspector!.formula!;
+    modifiers = skills[slug]!.inspector!.modifiers;
+    kind = 'skill';
+  }
+
+  handleSheetRoll(
+    {
+      label: check.label,
+      formula,
+      kind,
+      modifiers,
+      traits: check.traits,
+      dc: check.dc ?? undefined,
+      skipDialog: ev.shiftKey,
+      speakerAlias: actor?.name,
+    },
+    actor?.id,
+  );
+}
+
+function handleEnricherDamage(damage: ParsedDamageEnricher, ev: MouseEvent): void {
+  const actor = resolveActiveActorForEnricher();
+  handleSheetRoll(
+    {
+      kind: 'damage',
+      label: damage.label,
+      formula: damage.formula,
+      damageType: damage.damageType ?? undefined,
+      traits: damage.damageType ? [damage.damageType] : undefined,
+      skipDialog: !ev.shiftKey,
+      speakerAlias: actor?.name,
+    },
+    actor?.id,
+  );
+}
+
+function handleEnricherTemplate(tmpl: ParsedTemplateEnricher): void {
+  startInteractiveTemplatePreview({
+    t: tmpl.templateType,
+    distance: tmpl.distance,
+    width: tmpl.width,
+    angle: tmpl.angle,
+  });
+}
+
+function handleEnricherUuid(uuid: string, label: string): void {
+  const parts = uuid.split('.');
+  const lastId = parts[parts.length - 1] ?? uuid;
+  const head = parts[0] ?? '';
+
+  if (head === 'Actor' || actorsList.value.some((a) => a.id === lastId)) {
+    if (actorsList.value.some((a) => a.id === lastId)) {
+      openActorSheet(lastId);
+      return;
+    }
+  }
+  if (head === 'Item' || itemsList.value.some((it) => it.id === lastId)) {
+    if (itemsList.value.some((it) => it.id === lastId)) {
+      openItemSheet(lastId);
+      return;
+    }
+  }
+  if (head === 'JournalEntry' || journalCtrl.getEntry(lastId)) {
+    if (journalCtrl.getEntry(lastId)) {
+      handlePopoutJournal(lastId);
+      return;
+    }
+  }
+  if (head === 'Scene' && scenesById.has(lastId)) {
+    handleViewScene(lastId);
+    return;
+  }
+  if (head === 'Macro' && macroCtrl.getMacro(lastId)) {
+    openMacroEditor(lastId);
+    return;
+  }
+
+  // Compendium or named PF2e UUID -> open system compendium browser filtered to this entry
+  const query = label && label !== uuid ? label : lastId.replace(/[-_]+/g, ' ');
+  openCompendiumBrowser(null, undefined, { text: query });
+}
+
+provideEnricherHandlers({
+  onCheck: (check, ev) => handleEnricherCheck(check, ev),
+  onDamage: (damage, ev) => handleEnricherDamage(damage, ev),
+  onTemplate: (tmpl) => handleEnricherTemplate(tmpl),
+  onUuid: (uuid, label) => handleEnricherUuid(uuid, label),
+  onInlineRoll: (formula, mode) => {
+    const cmd = mode && mode.startsWith('/') ? mode : '/r';
+    handleSendChat(`${cmd} ${formula}`);
+  },
+  localize: (key) => {
+    const translated = t(key);
+    return translated === key ? key.split('.').pop() || key : translated;
+  },
+});
+
+function executeResolvedRoll(
+  req: SheetRollRequest,
+  actorId?: string,
+  meta?: {
+    targetName?: string | null;
+    flanking?: boolean;
+    flatChecks?: readonly ChatCardFlatCheck[];
+    rollTwice?: 'normal' | 'fortune' | 'misfortune';
+    heroPointReroll?: boolean;
+  },
+): void {
   const senderName = isGm.value ? t('game.topBar.roleGm') : t('game.topBar.rolePlayer');
   markUserSpeaking(viewerUserId.value);
+  const flatChecks = meta?.flatChecks ?? req.flatChecks;
+  const targetName = meta?.targetName ?? req.targetName ?? undefined;
+  const flanking = meta?.flanking ?? false;
+  const rollTwice = meta?.rollTwice ?? req.rollTwice;
+  const heroPointReroll = meta?.heroPointReroll ?? req.heroPointReroll;
+
   const session = remotePlayerClient();
   if (session) {
     sendPlayerCommand(
@@ -1879,6 +2094,13 @@ function handleSheetRoll(req: SheetRollRequest, actorId?: string): void {
           dc: req.dc,
           damageFormula: req.damageFormula,
           damageType: req.damageType,
+          img: req.img,
+          actionCost: req.actionCost,
+          rollTwice,
+          heroPointReroll,
+          flatChecks,
+          targetName,
+          flanking,
         },
         speaker: {
           sceneId: currentSceneRef.value?.id ?? null,
@@ -1906,6 +2128,13 @@ function handleSheetRoll(req: SheetRollRequest, actorId?: string): void {
       dc: req.dc,
       damageFormula: req.damageFormula,
       damageType: req.damageType,
+      img: req.img,
+      actionCost: req.actionCost,
+      rollTwice,
+      heroPointReroll,
+      flatChecks,
+      targetName,
+      flanking,
       flavor: req.flavor ?? req.label,
       content: req.content,
       rollMode: req.rollMode ?? chatRollMode.value,
@@ -1929,6 +2158,376 @@ function handleSheetRoll(req: SheetRollRequest, actorId?: string): void {
   if (specs.length > 0) dice3dRef.value?.rollDice(specs);
   refreshWorkspaceState();
 }
+
+function handleSheetRoll(req: SheetRollRequest, actorId?: string): void {
+  const engine = engineRef.value;
+  const attackerToken =
+    selectedTokenHud.value?.document ??
+    (actorId
+      ? (engine?.tokens.getAllTokens().find((tok) => tok.actorId === actorId) ?? null)
+      : null);
+  const attackerActor = getPreparedActorById(actorId ?? attackerToken?.actorId ?? null);
+
+  let targetName: string | null = req.targetName ?? null;
+  let targetFlanking = false;
+  let flatChecks: ChatCardFlatCheck[] = req.flatChecks ? [...req.flatChecks] : [];
+  let dc = req.dc;
+  const modifiers = req.modifiers ? [...req.modifiers] : [];
+
+  // Automatic PF2e attack context (Target AC, Flanking -2 AC, Cover, Stealth/Concealed/Hidden/Dazzled/Stupefied Flat Checks)
+  if ((req.kind === 'attack' || req.kind === 'spell') && engine) {
+    const targetToken = getPrimaryTargetToken(attackerToken?.id);
+    if (targetToken) {
+      targetName = targetToken.name;
+      const targetActor = getPreparedActorById(targetToken.actorId);
+      const combatAuto = pluginManager.registry.getCombatAutomation();
+      const sceneDoc = currentSceneRef.value;
+      if (combatAuto) {
+        const ctx = combatAuto.evaluateAttackContext({
+          attackerToken,
+          attackerActor,
+          targetToken,
+          targetActor,
+          allTokens: engine.tokens.getAllTokens(),
+          gridSize: sceneDoc?.grid.size ?? 100,
+          gridDistance: sceneDoc?.grid.distance ?? 5,
+          attackTraits: req.traits,
+          isSpell: req.kind === 'spell',
+        });
+        if (dc === undefined && ctx.targetAc !== null) dc = ctx.targetAc;
+        targetFlanking = ctx.flanking;
+        if (ctx.flatChecks.length > 0) flatChecks = ctx.flatChecks;
+        if (ctx.extraModifiers.length > 0) modifiers.push(...ctx.extraModifiers);
+      }
+    }
+  }
+
+  const enrichedReq: SheetRollRequest = {
+    ...req,
+    dc,
+    modifiers: modifiers.length > 0 ? modifiers : req.modifiers,
+    targetName,
+    flatChecks: flatChecks.length > 0 ? flatChecks : undefined,
+  };
+
+  // Damage rolls execute immediately unless user explicitly requested the dialog (`skipDialog === false`).
+  // Check/Attack/Save/Skill/Spell rolls open RollModifierDialog by default; Shift+click inverts `skipRollDialog`.
+  const isDamage = req.kind === 'damage';
+  const shouldSkip = isDamage
+    ? req.skipDialog !== false
+    : Boolean(req.skipDialog) !== Boolean(props.skipRollDialog);
+
+  if (shouldSkip) {
+    executeResolvedRoll(enrichedReq, actorId, {
+      targetName,
+      flanking: targetFlanking,
+      flatChecks,
+    });
+    return;
+  }
+
+  pendingRollDialog.value = {
+    request: enrichedReq,
+    actorId,
+    targetName,
+    targetFlanking,
+    flatChecks,
+  };
+}
+
+function handleRollDialogConfirm(result: RollDialogResult): void {
+  const pending = pendingRollDialog.value;
+  pendingRollDialog.value = null;
+  if (!pending) return;
+  executeResolvedRoll(
+    {
+      ...pending.request,
+      formula: result.formula,
+      modifiers: result.modifiers,
+      rollMode: result.rollMode,
+      dc: result.dc,
+    },
+    pending.actorId,
+    {
+      targetName: pending.targetName,
+      flanking: pending.targetFlanking,
+      flatChecks: pending.flatChecks,
+      rollTwice: result.rollTwice,
+    },
+  );
+}
+
+// Register live chat card action handlers (IWR damage, Shield Block, Heal, Undo Damage, Hero Point Reroll, Place Template)
+function registerChatCardActionHandlers(): () => void {
+  const senderCtx = () => ({
+    author: {
+      id: viewerUserId.value,
+      name: isGm.value ? t('game.topBar.roleGm') : t('game.topBar.rolePlayer'),
+      role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
+    },
+    defaultRollMode: chatRollMode.value,
+  });
+
+  const handleDamageOrHeal = (
+    payload: {
+      messageId: string;
+      action: ChatCardActionType;
+      amount?: number;
+      damageType?: string;
+    },
+    msg: ChatMessageDocument,
+  ): void => {
+    const engine = engineRef.value;
+    if (!engine) return;
+    const targets = getTargetedOrSelectedTokens();
+    if (targets.length === 0) {
+      notify(t('game.combatAuto.noTargetToast'), 'warning');
+      return;
+    }
+    const first = msg.rolls[0] as Record<string, unknown> | undefined;
+    const rawAmount =
+      typeof payload.amount === 'number'
+        ? payload.amount
+        : typeof first?.['total'] === 'number'
+          ? first['total']
+          : 0;
+    const damageType =
+      payload.damageType ??
+      (typeof first?.['damageType'] === 'string' ? first['damageType'] : undefined);
+    const isHealing = payload.action === 'applyHealing';
+    const useShieldBlock = payload.action === 'applyShieldBlock';
+    const multiplier =
+      payload.action === 'applyHalfDamage' ? 0.5 : payload.action === 'applyDoubleDamage' ? 2 : 1;
+
+    const combatAuto = pluginManager.registry.getCombatAutomation();
+    const summaryLines: string[] = [];
+    const undoEntries: ChatCardUndoEntry[] = [];
+    let mutatedUnlinkedToken = false;
+
+    for (const tok of targets) {
+      const rawActor = tok.actorId
+        ? (actorsList.value.find((a) => a.id === tok.actorId) ?? null)
+        : null;
+      if (combatAuto) {
+        const res = combatAuto.applyDamage({
+          token: tok,
+          actor: rawActor,
+          rawAmount,
+          multiplier,
+          damageType,
+          isHealing,
+          useShieldBlock,
+          locale: sheetLocale.value,
+        });
+        if (res.actorSystemPatch && rawActor) {
+          updateActorDoc(rawActor.id, {
+            system: res.actorSystemPatch,
+            ...(res.actorItemsPatch ? { items: res.actorItemsPatch } : {}),
+          });
+        } else if (res.actorItemsPatch && rawActor) {
+          updateActorDoc(rawActor.id, { items: res.actorItemsPatch });
+        }
+        if (res.tokenDeltaPatch) {
+          engine.updateToken(tok.id, { delta: res.tokenDeltaPatch });
+          mutatedUnlinkedToken = true;
+        }
+        syncTokenResourcesForToken(tok.id, isHealing ? 'heal' : 'damage');
+        summaryLines.push(res.summaryLine);
+        undoEntries.push({
+          tokenId: tok.id,
+          actorId: rawActor?.id ?? null,
+          hpBefore: res.hpBefore,
+          hpAfter: res.hpAfter,
+          hpMax: res.hpMax,
+          tempBefore: res.tempBefore,
+          tempAfter: res.tempAfter,
+          shieldBefore: res.shieldBefore,
+          shieldAfter: res.shieldAfter,
+        });
+      } else {
+        const prepared = getPreparedActorById(tok.actorId);
+        const cur = resolveTokenHpState(tok, prepared);
+        const scaled = Math.max(0, Math.floor(rawAmount * multiplier));
+        const nextHp = isHealing
+          ? Math.min(cur.max, cur.current + scaled)
+          : Math.max(0, cur.current - scaled);
+        const mut = buildTokenHpMutation(tok, rawActor, nextHp, cur.max);
+        if (mut.target === 'actor') {
+          updateActorDoc(mut.actorId, { system: mut.systemPatch });
+        } else {
+          engine.updateToken(mut.tokenId, { delta: mut.delta });
+          mutatedUnlinkedToken = true;
+        }
+        syncTokenResourcesForToken(tok.id, isHealing ? 'heal' : 'damage');
+        summaryLines.push(`${tok.name}: ${cur.current} → ${nextHp}`);
+        undoEntries.push({
+          tokenId: tok.id,
+          actorId: rawActor?.id ?? null,
+          hpBefore: cur.current,
+          hpAfter: nextHp,
+          hpMax: cur.max,
+          tempBefore: cur.temp,
+          tempAfter: cur.temp,
+          shieldBefore: null,
+          shieldAfter: null,
+        });
+      }
+    }
+
+    if (mutatedUnlinkedToken) {
+      commitSceneMutation(t('game.combatAuto.damageReportTitle'));
+    }
+
+    chatCtrl.postCard(
+      {
+        title: isHealing
+          ? t('game.combatAuto.healReportTitle')
+          : t('game.combatAuto.damageReportTitle'),
+        content: summaryLines.join('\n'),
+        isDamageReport: !isHealing,
+        undoEntries,
+      },
+      senderCtx(),
+    );
+    syncSelectedTokenHud();
+    refreshWorkspaceState();
+  };
+
+  const unsubs = [
+    chatCtrl.registerCardAction('applyDamage', handleDamageOrHeal),
+    chatCtrl.registerCardAction('applyHalfDamage', handleDamageOrHeal),
+    chatCtrl.registerCardAction('applyDoubleDamage', handleDamageOrHeal),
+    chatCtrl.registerCardAction('applyHealing', handleDamageOrHeal),
+    chatCtrl.registerCardAction('applyShieldBlock', handleDamageOrHeal),
+    chatCtrl.registerCardAction('undoDamage', (payload, msg) => {
+      const engine = engineRef.value;
+      const first = msg.rolls[0] as Record<string, unknown> | undefined;
+      if (!engine || !first || first['undone'] === true) return;
+      const entries = first['undoEntries'] as ChatCardUndoEntry[] | undefined;
+      if (!Array.isArray(entries) || entries.length === 0) return;
+
+      let mutatedToken = false;
+      for (const entry of entries) {
+        const tok = engine.tokens.getToken(entry.tokenId);
+        const rawActor = entry.actorId
+          ? (actorsList.value.find((a) => a.id === entry.actorId) ?? null)
+          : null;
+        if (tok && tok.actorLink && rawActor) {
+          const mut = buildTokenHpMutation(tok, rawActor, entry.hpBefore, entry.hpMax);
+          if (mut.target === 'actor') {
+            const attrs =
+              (mut.systemPatch['attributes'] as Record<string, unknown> | undefined) ?? {};
+            const attrHp = (attrs['hp'] as Record<string, unknown> | undefined) ?? {};
+            mut.systemPatch['attributes'] = {
+              ...attrs,
+              hp: { ...attrHp, value: entry.hpBefore, max: entry.hpMax, temp: entry.tempBefore },
+            };
+            let nextItems: ItemDocument[] | undefined;
+            if (entry.shieldBefore !== null) {
+              const shield = rawActor.items.find((it) => it.type === 'shield');
+              if (shield) {
+                const s = shield.system as Record<string, unknown>;
+                const shHp = (s['hp'] as Record<string, unknown> | undefined) ?? {};
+                nextItems = rawActor.items.map((it) =>
+                  it.id === shield.id
+                    ? {
+                        ...it,
+                        system: { ...s, hp: { ...shHp, value: entry.shieldBefore }, broken: false },
+                      }
+                    : it,
+                );
+              }
+            }
+            updateActorDoc(rawActor.id, {
+              system: mut.systemPatch,
+              ...(nextItems ? { items: nextItems } : {}),
+            });
+          }
+        } else if (tok) {
+          const mut = buildTokenHpMutation(tok, rawActor, entry.hpBefore, entry.hpMax);
+          if (mut.target === 'tokenDelta') {
+            engine.updateToken(tok.id, { delta: mut.delta });
+            mutatedToken = true;
+          }
+        }
+        if (tok) syncTokenResourcesForToken(tok.id, 'heal');
+      }
+
+      chatCtrl.markMessageUndone(payload.messageId);
+      if (mutatedToken) commitSceneMutation(t('docs.chat.undoDamage'));
+      notify(t('game.combatAuto.undoneToast'), 'info');
+      syncSelectedTokenHud();
+      refreshWorkspaceState();
+    }),
+    chatCtrl.registerCardAction('heroPointReroll', (_payload, msg) => {
+      const first = msg.rolls[0] as Record<string, unknown> | undefined;
+      if (!first) return;
+      const actorId = msg.speaker.actor ?? selectedTokenHud.value?.document.actorId ?? null;
+      const actor = actorId ? (actorsList.value.find((a) => a.id === actorId) ?? null) : null;
+      const combatAuto = pluginManager.registry.getCombatAutomation();
+      if (actor && combatAuto?.spendHeroPoint) {
+        const spent = combatAuto.spendHeroPoint(actor);
+        if (!spent.ok) {
+          notify(t('game.combatAuto.noHeroPointsToast'), 'warning');
+          return;
+        }
+        if (spent.actorSystemPatch) {
+          updateActorDoc(actor.id, { system: spent.actorSystemPatch });
+        }
+        notify(t('game.combatAuto.heroPointSpentToast', { left: spent.remaining }), 'success');
+      }
+      const rawFormula = typeof first['formula'] === 'string' ? first['formula'] : '1d20';
+      const cleanFormula = rawFormula.replace(/\b2d20k[hl]1\b/i, '1d20');
+      const kind = (first['kind'] as SheetRollRequest['kind']) ?? 'check';
+      const modsRaw = Array.isArray(first['modifiers']) ? first['modifiers'] : [];
+      const modifiers = modsRaw
+        .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+        .map((m, idx) => ({
+          slug: String(m['slug'] ?? `mod-${idx}`),
+          label: String(m['label'] ?? ''),
+          modifier: Number(m['modifier'] ?? m['value'] ?? 0),
+          type: typeof m['type'] === 'string' ? m['type'] : undefined,
+          enabled: m['enabled'] !== false,
+          suppressed: Boolean(m['suppressed']),
+        }));
+      executeResolvedRoll(
+        {
+          label: msg.flavor || t('docs.chat.heroPointTag'),
+          formula: cleanFormula,
+          kind,
+          modifiers,
+          traits: Array.isArray(first['traits']) ? first['traits'].map(String) : undefined,
+          dc: typeof first['dc'] === 'number' ? first['dc'] : undefined,
+          damageFormula:
+            typeof first['damageFormula'] === 'string' ? first['damageFormula'] : undefined,
+          damageType: typeof first['damageType'] === 'string' ? first['damageType'] : undefined,
+          img: typeof first['img'] === 'string' ? first['img'] : undefined,
+          speakerAlias: msg.speaker.alias ?? undefined,
+          rollMode: msg.rollMode,
+        },
+        actorId ?? undefined,
+        {
+          targetName: typeof first['targetName'] === 'string' ? first['targetName'] : null,
+          flanking: first['flanking'] === true,
+          rollTwice: 'fortune',
+          heroPointReroll: true,
+        },
+      );
+    }),
+    chatCtrl.registerCardAction('placeTemplate', (_payload, msg) => {
+      const first = msg.rolls[0] as Record<string, unknown> | undefined;
+      const tmpl = first?.['template'] as ChatCardTemplateMeta | undefined;
+      if (tmpl && typeof tmpl.distance === 'number') {
+        startInteractiveTemplatePreview(tmpl);
+      }
+    }),
+  ];
+
+  return () => {
+    for (const off of unsubs) off();
+  };
+}
+const disposeChatCardActions = registerChatCardActionHandlers();
 
 /**
  * The active system's initiative formula for each combatant's actor (PF2e: Perception or the
@@ -1997,6 +2596,10 @@ function handleSheetChatCard(req: SheetChatCardRequest, actorId?: string): void 
       content: req.content,
       formula: req.formula,
       damageFormula: req.damageFormula,
+      damageType: req.damageType,
+      img: req.img,
+      actionCost: req.actionCost,
+      template: req.template,
       rollMode: req.rollMode ?? chatRollMode.value,
     },
     {
@@ -2691,6 +3294,69 @@ function handleDeleteFolder(id: string): void {
   refreshWorkspaceState();
 }
 
+function applyCombatTurnAutomation(
+  combatant: { tokenId: string | null; actorId: string | null; name: string } | undefined,
+  phase: 'start' | 'end',
+): void {
+  if (!combatant) return;
+  const combatAuto = pluginManager.registry.getCombatAutomation();
+  if (!combatAuto) return;
+  const engine = engineRef.value;
+  const token =
+    combatant.tokenId && engine ? (engine.tokens.getToken(combatant.tokenId) ?? null) : null;
+  const actor = combatant.actorId
+    ? (actorsList.value.find((a) => a.id === combatant.actorId) ?? null)
+    : null;
+  if (!token && !actor) return;
+
+  const res =
+    phase === 'start'
+      ? combatAuto.runTurnStart({ token, actor, locale: sheetLocale.value })
+      : combatAuto.runTurnEnd({ token, actor, locale: sheetLocale.value });
+
+  if (res.actorSystemPatch && actor) {
+    updateActorDoc(actor.id, { system: res.actorSystemPatch });
+  }
+  let tokenMutated = false;
+  if (token && engine) {
+    const patch: Partial<TokenDocument> = {};
+    if (res.tokenDeltaPatch) patch.delta = res.tokenDeltaPatch;
+    if (res.tokenStatusEffects) patch.statusEffects = res.tokenStatusEffects;
+    if (Object.keys(patch).length > 0) {
+      engine.updateToken(token.id, patch);
+      tokenMutated = true;
+    }
+    syncTokenResourcesForToken(token.id);
+  }
+  if (tokenMutated) {
+    commitSceneMutation(combatant.name);
+  }
+
+  for (const m of res.messages) {
+    chatCtrl.postCard(
+      {
+        title: m.title,
+        content: m.detail,
+        isDamageReport: m.tone === 'danger',
+      },
+      {
+        author: {
+          id: viewerUserId.value,
+          name: isGm.value ? t('game.topBar.roleGm') : t('game.topBar.rolePlayer'),
+          role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
+        },
+        defaultRollMode: chatRollMode.value,
+        speaker: {
+          scene: currentSceneRef.value?.id ?? null,
+          actor: combatant.actorId,
+          token: combatant.tokenId,
+          alias: combatant.name,
+        },
+      },
+    );
+  }
+}
+
 function handleSidebarCombatAction(action: SidebarCombatAction): void {
   if (action.type === 'create') {
     combatCtrl.createCombat({ sceneId: currentSceneRef.value?.id ?? null, activate: true });
@@ -2708,12 +3374,22 @@ function handleSidebarCombatAction(action: SidebarCombatAction): void {
     case 'roll-init':
       combatCtrl.rollInitiative(active.id, action.target, systemInitiativeResolver());
       break;
-    case 'start':
-      combatCtrl.startCombat(active.id);
+    case 'start': {
+      const started = combatCtrl.startCombat(active.id);
+      if (started && typeof started.turn === 'number') {
+        applyCombatTurnAutomation(started.combatants[started.turn], 'start');
+      }
       break;
-    case 'next-turn':
-      combatCtrl.nextTurn(active.id);
+    }
+    case 'next-turn': {
+      const outgoing = typeof active.turn === 'number' ? active.combatants[active.turn] : undefined;
+      applyCombatTurnAutomation(outgoing, 'end');
+      const next = combatCtrl.nextTurn(active.id);
+      if (next && typeof next.turn === 'number') {
+        applyCombatTurnAutomation(next.combatants[next.turn], 'start');
+      }
       break;
+    }
     case 'prev-turn':
       combatCtrl.previousTurn(active.id);
       break;
@@ -2736,6 +3412,7 @@ function handleSidebarCombatAction(action: SidebarCombatAction): void {
       combatCtrl.toggleDefeated(active.id, action.id);
       break;
   }
+  syncSelectedTokenHud();
   refreshWorkspaceState();
 }
 
@@ -4348,6 +5025,12 @@ function onGlobalKeyDown(ev: KeyboardEvent): void {
       target.tagName === 'SELECT' ||
       target.isContentEditable);
 
+  if (ev.key === 'Escape' && engineRef.value?.isTemplatePreviewActive) {
+    engineRef.value.cancelTemplatePreview();
+    ev.preventDefault();
+    return;
+  }
+
   if (ev.key === 'Escape' && tokenHudTokenId.value) {
     tokenHudTokenId.value = null;
     ev.preventDefault();
@@ -4720,6 +5403,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  disposeChatCardActions();
   setEngineAssetResolver(null);
   sceneAssets.dispose();
   void saveAndClose();
@@ -5227,6 +5911,16 @@ onUnmounted(() => {
       @remove-rule="
         (idx) => (customAutomationRules = customAutomationRules.filter((_, i) => i !== idx))
       "
+    />
+
+    <RollModifierDialog
+      :open="Boolean(pendingRollDialog)"
+      :request="pendingRollDialog?.request ?? null"
+      :default-roll-mode="chatRollMode"
+      :target-name="pendingRollDialog?.targetName ?? null"
+      :target-flanking="pendingRollDialog?.targetFlanking ?? false"
+      @cancel="pendingRollDialog = null"
+      @confirm="handleRollDialogConfirm"
     />
   </div>
 </template>

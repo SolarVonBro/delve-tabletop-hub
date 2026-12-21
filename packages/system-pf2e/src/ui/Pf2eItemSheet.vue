@@ -6,6 +6,7 @@ import {
   DuiAvatar,
   DuiBadge,
   DuiButton,
+  DuiEnrichedText,
   DuiIconButton,
   DuiNumberField,
   DuiSelect,
@@ -37,7 +38,13 @@ import {
   RESILIENT_RUNES,
   STRIKING_RUNES,
 } from '../inventory/index.js';
-import { getRarityLabel, getSaveLabel, getTraditionOptions } from './pf2eSheetHelpers.js';
+import { resolvePf2eIcon } from '../icons/index.js';
+import {
+  extractTemplateFromText,
+  getRarityLabel,
+  getSaveLabel,
+  getTraditionOptions,
+} from './pf2eSheetHelpers.js';
 
 const props = defineProps<{
   ctx: SheetContext<ItemDocument>;
@@ -234,13 +241,27 @@ function sendToChat(): void {
       : typeof sys.value['damageFormula'] === 'string'
         ? sys.value['damageFormula']
         : undefined;
+  const dmgType =
+    item.value.type === 'weapon'
+      ? ((sys.value['damage'] as { damageType?: string } | undefined)?.damageType ?? undefined)
+      : typeof sys.value['damageType'] === 'string'
+        ? sys.value['damageType']
+        : undefined;
   const desc = typeof sys.value['description'] === 'string' ? sys.value['description'] : '';
+  const actionCost =
+    (sys.value['time'] as string | number | undefined) ??
+    (sys.value['actionType'] as string | number | undefined) ??
+    null;
   props.ctx.postChatCard({
     title: item.value.name,
     subtitle: `${item.value.type} · ${t('pf2e.common.lv')} ${level.value}`,
     traits: traits.value,
     content: desc || item.value.name,
     damageFormula: dmg || undefined,
+    damageType: dmgType,
+    img: resolvePf2eIcon(item.value.img, item.value.type),
+    actionCost,
+    template: extractTemplateFromText(desc),
   });
 }
 </script>
@@ -312,11 +333,15 @@ function sendToChat(): void {
             />
           </div>
 
+          <div v-if="String(sys['description'] ?? '').trim()" class="pf2e-card">
+            <DuiEnrichedText :content="String(sys['description'] ?? '')" :is-gm="ctx.isGm" />
+          </div>
+
           <DuiTextArea
             :model-value="String(sys['description'] ?? '')"
             :label="t('pf2e.common.description')"
             :disabled="!ctx.editable"
-            :rows="9"
+            :rows="7"
             @update:model-value="patchSystem({ description: $event })"
           />
         </div>

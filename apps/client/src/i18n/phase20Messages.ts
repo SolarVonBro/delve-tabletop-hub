@@ -92,6 +92,9 @@ export const phase20MessagesRu: MessageDictionary = {
       showActionHud: 'Панель действий выбранного токена',
       showActionHudHint:
         'Показывать сворачиваемую панель ударов, заклинаний и навыков выбранного персонажа над хотбаром.',
+      skipRollDialog: 'Пропускать диалог модификаторов',
+      skipRollDialogHint:
+        'Бросать кубы сразу без окна выбора модификаторов (Shift+клик всё равно откроет диалог).',
       resetWindows: 'Забыть положения окон',
       resetWindowsHint: 'Окна снова откроются на местах по умолчанию.',
       resetWindowsDone: 'Положения окон сброшены',
@@ -299,6 +302,9 @@ export const phase20MessagesEn: MessageDictionary = {
       showActionHud: 'Selected token Action HUD',
       showActionHudHint:
         'Show the collapsible bar of strikes, spells and skills for the selected token above the hotbar.',
+      skipRollDialog: 'Skip roll modifier dialog',
+      skipRollDialogHint:
+        'Roll immediately without opening the modifier dialog (Shift+click still opens it).',
       resetWindows: 'Forget window positions',
       resetWindowsHint: 'Windows open at their default places again.',
       resetWindowsDone: 'Window positions reset',

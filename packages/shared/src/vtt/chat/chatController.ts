@@ -25,9 +25,40 @@ export type ChatCardActionType =
   | 'applyHalfDamage'
   | 'applyDoubleDamage'
   | 'applyHealing'
+  | 'applyShieldBlock'
   | 'applyEffect'
   | 'reroll'
+  | 'heroPointReroll'
+  | 'undoDamage'
+  | 'placeTemplate'
   | string;
+
+export interface ChatCardTemplateMeta {
+  t: 'circle' | 'cone' | 'ray' | 'rect';
+  distance: number;
+  width?: number;
+  angle?: number;
+}
+
+export interface ChatCardFlatCheck {
+  reasonRu: string;
+  reasonEn: string;
+  dc: number;
+  rolled: number;
+  passed: boolean;
+}
+
+export interface ChatCardUndoEntry {
+  tokenId: string;
+  actorId: string | null;
+  hpBefore: number;
+  hpAfter: number;
+  hpMax: number;
+  tempBefore: number;
+  tempAfter: number;
+  shieldBefore: number | null;
+  shieldAfter: number | null;
+}
 
 export interface ChatCardActionPayload {
   messageId: string;
@@ -89,6 +120,14 @@ export interface StructuredRollInput {
   flavor?: string;
   content?: string;
   rollMode?: RollMode;
+  img?: string | null;
+  actionCost?: string | number | null;
+  rollTwice?: 'normal' | 'fortune' | 'misfortune';
+  heroPointReroll?: boolean;
+  flatChecks?: readonly ChatCardFlatCheck[];
+  targetName?: string | null;
+  flanking?: boolean;
+  template?: ChatCardTemplateMeta | null;
 }
 
 export interface StructuredChatCardInput {
@@ -98,7 +137,13 @@ export interface StructuredChatCardInput {
   content: string;
   formula?: string;
   damageFormula?: string;
+  damageType?: string;
   rollMode?: RollMode;
+  img?: string | null;
+  actionCost?: string | number | null;
+  template?: ChatCardTemplateMeta | null;
+  undoEntries?: readonly ChatCardUndoEntry[];
+  isDamageReport?: boolean;
 }
 
 export type DegreeOfSuccess = 'criticalSuccess' | 'success' | 'failure' | 'criticalFailure';
@@ -158,6 +203,18 @@ export function buildStructuredRollRecord(
     ...(degree ? { degreeOfSuccess: degree } : {}),
     ...(card.damageFormula ? { damageFormula: card.damageFormula } : {}),
     ...(card.damageType ? { damageType: card.damageType } : {}),
+    ...(card.img ? { img: card.img } : {}),
+    ...(card.actionCost !== undefined && card.actionCost !== null
+      ? { actionCost: card.actionCost }
+      : {}),
+    ...(card.rollTwice && card.rollTwice !== 'normal' ? { rollTwice: card.rollTwice } : {}),
+    ...(card.heroPointReroll ? { heroPointReroll: true } : {}),
+    ...(card.flatChecks && card.flatChecks.length > 0
+      ? { flatChecks: card.flatChecks.map((fc) => ({ ...fc })) }
+      : {}),
+    ...(card.targetName ? { targetName: card.targetName } : {}),
+    ...(card.flanking ? { flanking: true } : {}),
+    ...(card.template ? { template: { ...card.template } } : {}),
   };
 }
 
@@ -509,25 +566,46 @@ export class ChatController {
   }
 
   /**
-   * Posts a descriptive system card (item, spell, feat, action) to chat with optional quick roll/damage buttons.
+   * Posts a descriptive system card (item, spell, feat, action, or damage-applied report) to chat
+   * with optional quick roll, damage, template, or Undo Damage buttons.
    */
   postCard(input: StructuredChatCardInput, ctx: PostChatContext): ChatMessageDocument {
     const rollMode = input.rollMode ?? ctx.defaultRollMode ?? 'public';
-    const cardRollMeta: Record<string, unknown>[] =
-      input.formula || input.damageFormula || (input.traits && input.traits.length > 0)
-        ? [
-            {
-              cardOnly: true,
-              traits: input.traits ? [...input.traits] : [],
-              ...(input.formula ? { formula: input.formula } : {}),
-              ...(input.damageFormula ? { damageFormula: input.damageFormula } : {}),
-            },
-          ]
-        : [];
+    const hasMeta = Boolean(
+      input.formula ||
+      input.damageFormula ||
+      input.damageType ||
+      (input.traits && input.traits.length > 0) ||
+      input.img ||
+      (input.actionCost !== undefined && input.actionCost !== null) ||
+      input.template ||
+      (input.undoEntries && input.undoEntries.length > 0) ||
+      input.isDamageReport,
+    );
+    const cardRollMeta: Record<string, unknown>[] = hasMeta
+      ? [
+          {
+            cardOnly: true,
+            traits: input.traits ? [...input.traits] : [],
+            ...(input.formula ? { formula: input.formula } : {}),
+            ...(input.damageFormula ? { damageFormula: input.damageFormula } : {}),
+            ...(input.damageType ? { damageType: input.damageType } : {}),
+            ...(input.img ? { img: input.img } : {}),
+            ...(input.actionCost !== undefined && input.actionCost !== null
+              ? { actionCost: input.actionCost }
+              : {}),
+            ...(input.template ? { template: { ...input.template } } : {}),
+            ...(input.undoEntries && input.undoEntries.length > 0
+              ? { undoEntries: input.undoEntries.map((e) => ({ ...e })) }
+              : {}),
+            ...(input.isDamageReport ? { isDamageReport: true } : {}),
+          },
+        ]
+      : [];
     return this.appendMessage(
       createDocument('ChatMessage', {
         author: ctx.author.id,
-        style: 'ic',
+        style: input.isDamageReport ? 'system' : 'ic',
         rollMode,
         flavor: input.subtitle ? `${input.title} — ${input.subtitle}` : input.title,
         content: input.content,
@@ -540,6 +618,16 @@ export class ChatController {
         },
       }),
     );
+  }
+
+  /** Marks a damage-applied report card as undone so Undo Damage cannot be applied twice. */
+  markMessageUndone(messageId: string): boolean {
+    const msg = this.messages.find((m) => m.id === messageId);
+    if (!msg) return false;
+    const first = msg.rolls[0] as Record<string, unknown> | undefined;
+    if (!first || first['undone'] === true) return false;
+    first['undone'] = true;
+    return true;
   }
 
   appendMessage(doc: ChatMessageDocument): ChatMessageDocument {

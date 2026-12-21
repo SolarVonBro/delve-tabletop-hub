@@ -1,4 +1,4 @@
-export const UI_PACKAGE_VERSION = '1.11.0';
+export const UI_PACKAGE_VERSION = '1.12.0';
 
 // Delve design system (phase 15). Styles: import '@delve/ui/styles.css'; fonts: registerDelveFonts().
 export { createDelveUi, type DelveUi } from './plugin';
@@ -69,6 +69,13 @@ export { default as DuiEmptyState } from './components/DuiEmptyState.vue';
 export { default as DuiKbd } from './components/DuiKbd.vue';
 export { default as DuiDivider } from './components/DuiDivider.vue';
 export { default as DuiLogo } from './components/DuiLogo.vue';
+export { default as DuiEnrichedText } from './components/DuiEnrichedText.vue';
+export {
+  provideEnricherHandlers,
+  useEnricherHandlers,
+  ENRICHER_HANDLERS_KEY,
+  type EnricherActionHandlers,
+} from './components/enricherBus';
 export { normalizeHex } from './components/color';
 export { parseNumberInput, clampNumber, stepNumber } from './components/numberField';
 export { filterOptions, searchKey, type SelectOption } from './components/options';

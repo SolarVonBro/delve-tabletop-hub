@@ -11,6 +11,7 @@ import {
   DuiAvatar,
   DuiBadge,
   DuiButton,
+  DuiEnrichedText,
   DuiIcon,
   DuiIconButton,
   DuiNumberField,
@@ -51,6 +52,7 @@ import {
 } from '../schemas/index.js';
 import { formatCheckFormula, type RollInspectionReport } from '../rules/modifiers/index.js';
 import {
+  extractTemplateFromText,
   formatActionCost,
   formatBreakdownTooltip,
   formatSigned,
@@ -342,6 +344,7 @@ function rollReport(
   report: RollInspectionReport,
   label: string,
   kind: 'check' | 'save' | 'skill' = 'check',
+  ev?: MouseEvent,
 ): void {
   if (!preparedActor.value) return;
   props.ctx.roll({
@@ -349,11 +352,16 @@ function rollReport(
     formula: report.formula,
     kind,
     modifiers: reportToSheetModifiers(report, loc.value),
+    skipDialog: ev?.shiftKey,
     speakerAlias: preparedActor.value.name,
   });
 }
 
-function rollStrikeAttack(strike: PreparedWeaponStrike, mapIndex: 0 | 1 | 2): void {
+function rollStrikeAttack(
+  strike: PreparedWeaponStrike,
+  mapIndex: 0 | 1 | 2,
+  ev?: MouseEvent,
+): void {
   if (!preparedActor.value) return;
   const mapPenalty = strike.map[mapIndex];
   const total = strike.attackModifier + mapPenalty;
@@ -369,6 +377,7 @@ function rollStrikeAttack(strike: PreparedWeaponStrike, mapIndex: 0 | 1 | 2): vo
     });
   }
   const suffix = mapIndex === 0 ? '' : ` (MAP ${mapPenalty})`;
+  const weapon = preparedActor.value.items.find((it) => it.id === strike.itemId);
   props.ctx.roll({
     label: `${strike.name}${suffix}`,
     formula: formatCheckFormula(total),
@@ -377,6 +386,59 @@ function rollStrikeAttack(strike: PreparedWeaponStrike, mapIndex: 0 | 1 | 2): vo
     traits: [...strike.traits],
     damageFormula: strike.damage.formula,
     damageType: strike.damage.damageType,
+    img: resolvePf2eIcon(weapon?.img, 'weapon'),
+    actionCost: '1',
+    skipDialog: ev?.shiftKey,
+    speakerAlias: preparedActor.value.name,
+  });
+}
+
+function postStrikeToChat(strike: PreparedWeaponStrike): void {
+  if (!preparedActor.value) return;
+  const weapon = preparedActor.value.items.find((it) => it.id === strike.itemId);
+  const desc =
+    typeof weapon?.system?.['description'] === 'string' ? weapon.system['description'] : '';
+  props.ctx.postChatCard({
+    title: strike.name,
+    subtitle: `${formatSigned(strike.attackModifier)} · ${strike.damage.formula} ${strike.damage.damageType}`,
+    traits: [...strike.traits],
+    content: desc || `${strike.name}: ${strike.damage.formula} ${strike.damage.damageType}`,
+    damageFormula: strike.damage.formula,
+    damageType: strike.damage.damageType,
+    img: resolvePf2eIcon(weapon?.img, 'weapon'),
+    actionCost: '1',
+    speakerAlias: preparedActor.value.name,
+  });
+}
+
+function postItemToChat(item: ItemDocument, category?: string): void {
+  if (!preparedActor.value) return;
+  const desc = typeof item.system?.['description'] === 'string' ? item.system['description'] : '';
+  const traits = Array.isArray((item.system?.['traits'] as { value?: string[] } | undefined)?.value)
+    ? (item.system?.['traits'] as { value: string[] }).value
+    : [];
+  const dmg =
+    typeof item.system?.['damageFormula'] === 'string' && item.system['damageFormula']
+      ? item.system['damageFormula']
+      : undefined;
+  const dmgType =
+    typeof item.system?.['damageType'] === 'string' && item.system['damageType']
+      ? item.system['damageType']
+      : undefined;
+  const actionCost =
+    (item.system?.['time'] as string | number | undefined) ??
+    (item.system?.['actionType'] as string | number | undefined) ??
+    null;
+  props.ctx.postChatCard({
+    title: item.name,
+    subtitle: `${item.type} · ${t('pf2e.common.lv')} ${Number(item.system?.['level'] ?? 1)}`,
+    traits,
+    content: desc || item.name,
+    damageFormula: dmg,
+    damageType: dmgType,
+    img: resolvePf2eIcon(item.img, category ?? item.type),
+    actionCost,
+    template: extractTemplateFromText(desc),
     speakerAlias: preparedActor.value.name,
   });
 }
@@ -384,17 +446,19 @@ function rollStrikeAttack(strike: PreparedWeaponStrike, mapIndex: 0 | 1 | 2): vo
 function rollStrikeDamage(strike: PreparedWeaponStrike, critical: boolean): void {
   if (!preparedActor.value) return;
   const formula = critical ? `(${strike.damage.formula}) * 2` : strike.damage.formula;
+  const weapon = preparedActor.value.items.find((it) => it.id === strike.itemId);
   props.ctx.roll({
     label: `${strike.name} — ${critical ? t('pf2e.character.criticalDamage') : t('pf2e.common.damage')} (${strike.damage.damageType})`,
     formula,
     kind: 'damage',
     traits: [...strike.traits],
     damageType: strike.damage.damageType,
+    img: resolvePf2eIcon(weapon?.img, 'weapon'),
     speakerAlias: preparedActor.value.name,
   });
 }
 
-function castSpell(spell: ItemDocument, entryIdx: number): void {
+function castSpell(spell: ItemDocument, entryIdx: number, ev?: MouseEvent): void {
   if (!preparedActor.value) return;
   const rank = Number(spell.system?.['rank'] ?? 1);
   const dmg = String(spell.system?.['damageFormula'] ?? '');
@@ -432,6 +496,10 @@ function castSpell(spell: ItemDocument, entryIdx: number): void {
     typeof spell.system?.['damageType'] === 'string' && spell.system['damageType']
       ? spell.system['damageType']
       : undefined;
+  const actionCost = (spell.system?.['time'] as string | number | undefined) ?? '2';
+  const spellImg = resolvePf2eIcon(spell.img, 'spell');
+  const template = extractTemplateFromText(desc);
+
   // Only spells with the `attack` trait roll a spell attack; the rest post a card (save DC, damage).
   if (sc && !defense && traits.includes('attack')) {
     props.ctx.roll({
@@ -442,6 +510,9 @@ function castSpell(spell: ItemDocument, entryIdx: number): void {
       traits,
       damageFormula: dmg || undefined,
       damageType,
+      img: spellImg,
+      actionCost,
+      skipDialog: ev?.shiftKey,
       content: desc || undefined,
       speakerAlias: preparedActor.value.name,
     });
@@ -457,6 +528,10 @@ function castSpell(spell: ItemDocument, entryIdx: number): void {
       traits,
       content: desc || spell.name,
       damageFormula: dmg || undefined,
+      damageType,
+      img: spellImg,
+      actionCost,
+      template,
       speakerAlias: preparedActor.value.name,
     });
   }
@@ -695,7 +770,7 @@ function onDragSheetItem(
             v-tooltip="formatBreakdownTooltip(derived.saves[save], loc)"
             type="button"
             class="pf2e-stat-box clickable"
-            @click="rollReport(derived.saves[save], getSaveLabel(save, loc), 'save')"
+            @click="rollReport(derived.saves[save], getSaveLabel(save, loc), 'save', $event)"
           >
             <span class="pf2e-stat-label">{{ getSaveLabel(save, loc) }}</span>
             <span class="pf2e-stat-val">{{ formatSigned(derived.saves[save].totalModifier) }}</span>
@@ -709,7 +784,7 @@ function onDragSheetItem(
             v-tooltip="formatBreakdownTooltip(derived.perception, loc)"
             type="button"
             class="pf2e-stat-box clickable"
-            @click="rollReport(derived.perception, t('pf2e.common.perception'), 'check')"
+            @click="rollReport(derived.perception, t('pf2e.common.perception'), 'check', $event)"
           >
             <span class="pf2e-stat-label">{{ t('pf2e.common.perception') }}</span>
             <span class="pf2e-stat-val">{{ formatSigned(derived.perception.totalModifier) }}</span>
@@ -846,14 +921,22 @@ function onDragSheetItem(
                   type="button"
                   class="pf2e-roll-btn primary"
                   data-testid="pf2e-strike-roll-1"
-                  @click="rollStrikeAttack(strike, 0)"
+                  @click="rollStrikeAttack(strike, 0, $event)"
                 >
                   {{ t('pf2e.common.strike') }} {{ formatSigned(strike.attackModifier) }}
                 </button>
-                <button type="button" class="pf2e-roll-btn" @click="rollStrikeAttack(strike, 1)">
+                <button
+                  type="button"
+                  class="pf2e-roll-btn"
+                  @click="rollStrikeAttack(strike, 1, $event)"
+                >
                   {{ formatSigned(strike.attackModifier + strike.map[1]) }}
                 </button>
-                <button type="button" class="pf2e-roll-btn" @click="rollStrikeAttack(strike, 2)">
+                <button
+                  type="button"
+                  class="pf2e-roll-btn"
+                  @click="rollStrikeAttack(strike, 2, $event)"
+                >
                   {{ formatSigned(strike.attackModifier + strike.map[2]) }}
                 </button>
                 <button
@@ -866,6 +949,12 @@ function onDragSheetItem(
                 <button type="button" class="pf2e-roll-btn" @click="rollStrikeDamage(strike, true)">
                   {{ t('pf2e.common.crit') }}
                 </button>
+                <DuiIconButton
+                  icon="message-square"
+                  size="sm"
+                  :label="t('pf2e.common.toChat')"
+                  @click="postStrikeToChat(strike)"
+                />
               </div>
             </div>
           </div>
@@ -921,12 +1010,7 @@ function onDragSheetItem(
                   icon="message-square"
                   size="sm"
                   :label="t('pf2e.common.toChat')"
-                  @click="
-                    ctx.postChatCard({
-                      title: act.name,
-                      content: String(act.system?.['description'] ?? '') || act.name,
-                    })
-                  "
+                  @click="postItemToChat(act, 'action')"
                 />
                 <DuiIconButton
                   v-if="ctx.editable"
@@ -997,6 +1081,7 @@ function onDragSheetItem(
                       derived.spellcasting[idx]!.spellAttack,
                       `${entryItem.name} — ${t('pf2e.character.spellAttack')}`,
                       'check',
+                      $event,
                     )
                   "
                 >
@@ -1087,10 +1172,16 @@ function onDragSheetItem(
                   icon="sparkles"
                   size="sm"
                   data-testid="pf2e-cast-spell-btn"
-                  @click="castSpell(sp, 0)"
+                  @click="castSpell(sp, 0, $event)"
                 >
                   {{ t('pf2e.character.cast') }}
                 </DuiButton>
+                <DuiIconButton
+                  icon="message-square"
+                  size="sm"
+                  :label="t('pf2e.common.toChat')"
+                  @click="postItemToChat(sp, 'spell')"
+                />
                 <DuiIconButton
                   v-if="ctx.editable"
                   icon="trash-2"
@@ -1229,6 +1320,12 @@ function onDragSheetItem(
                   {{ t('pf2e.character.investedShort') }}
                 </button>
                 <DuiIconButton
+                  icon="message-square"
+                  size="sm"
+                  :label="t('pf2e.common.toChat')"
+                  @click="postItemToChat(it, it.type)"
+                />
+                <DuiIconButton
                   v-if="ctx.editable"
                   icon="trash-2"
                   size="sm"
@@ -1282,12 +1379,7 @@ function onDragSheetItem(
                   icon="message-square"
                   size="sm"
                   :label="t('pf2e.common.toChat')"
-                  @click="
-                    ctx.postChatCard({
-                      title: ft.name,
-                      content: String(ft.system?.['description'] ?? '') || ft.name,
-                    })
-                  "
+                  @click="postItemToChat(ft, 'feat')"
                 />
                 <DuiIconButton
                   v-if="ctx.editable"
@@ -1381,6 +1473,7 @@ function onDragSheetItem(
                       derived.skills[slug].inspector,
                       loc === 'ru' ? derived.skills[slug].labelRu : derived.skills[slug].labelEn,
                       'skill',
+                      $event,
                     )
                   "
                 >
@@ -1400,7 +1493,7 @@ function onDragSheetItem(
                 v-tooltip="formatBreakdownTooltip(lore.inspector, loc)"
                 type="button"
                 class="pf2e-roll-btn primary"
-                @click="rollReport(lore.inspector, lore.labelRu, 'skill')"
+                @click="rollReport(lore.inspector, lore.labelRu, 'skill', $event)"
               >
                 {{ formatSigned(lore.totalModifier) }}
               </button>
@@ -1489,11 +1582,15 @@ function onDragSheetItem(
             />
           </div>
 
+          <div v-if="rawSys.details.biography.trim()" class="pf2e-card">
+            <DuiEnrichedText :content="rawSys.details.biography" :is-gm="ctx.isGm" />
+          </div>
+
           <DuiTextArea
             :model-value="rawSys.details.biography"
             :label="t('pf2e.character.biographyNotes')"
             :disabled="!ctx.editable"
-            :rows="7"
+            :rows="6"
             @update:model-value="patchDetails({ biography: $event })"
           />
 

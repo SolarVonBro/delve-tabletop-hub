@@ -4,6 +4,7 @@ import type { CompendiumBrowserContext } from '@delve/sdk';
 import {
   DuiBadge,
   DuiButton,
+  DuiEnrichedText,
   DuiNumberField,
   DuiSegmented,
   DuiSelect,
@@ -14,11 +15,7 @@ import {
   useI18n,
 } from '@delve/ui';
 import { RARITIES, type MagicTradition, type Rarity } from '../constants/index.js';
-import {
-  compendiumHtmlToText,
-  type CompendiumCategory,
-  type Pf2eCompendiumEntry,
-} from '../compendium/index.js';
+import { type CompendiumCategory, type Pf2eCompendiumEntry } from '../compendium/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import type { LazyPf2eCompendiumStore } from './lazyCompendiumStore.js';
 import { getRarityLabel, getTraditionOptions } from './pf2eSheetHelpers.js';
@@ -162,10 +159,10 @@ function displayName(entry: Pf2eCompendiumEntry): string {
   return contentLocale.value === 'ru' ? entry.nameRu || entry.nameEn : entry.nameEn || entry.nameRu;
 }
 
-function displayDesc(entry: Pf2eCompendiumEntry): string {
-  const html =
-    contentLocale.value === 'ru' ? entry.descRu || entry.descEn : entry.descEn || entry.descRu;
-  return compendiumHtmlToText(html);
+function displayDescHtml(entry: Pf2eCompendiumEntry): string {
+  return contentLocale.value === 'ru'
+    ? entry.descRu || entry.descEn || ''
+    : entry.descEn || entry.descRu || '';
 }
 
 async function importSelected(spawnOnMap = false): Promise<void> {
@@ -325,7 +322,12 @@ function onDragStart(ev: DragEvent, entry: Pf2eCompendiumEntry): void {
           <div v-if="detailsLoading && selectedEntry.partial" class="pb-center">
             <DuiSpinner />
           </div>
-          <p v-else class="pb-desc">{{ displayDesc(selectedEntry) }}</p>
+          <DuiEnrichedText
+            v-else
+            :content="displayDescHtml(selectedEntry)"
+            :is-gm="ctx.isGm"
+            class="pb-desc"
+          />
 
           <div v-if="selectedEntry.rules.length > 0" class="pf2e-muted">
             {{ t('pf2e.browser.builtInRules') }} {{ selectedEntry.rules.length }}

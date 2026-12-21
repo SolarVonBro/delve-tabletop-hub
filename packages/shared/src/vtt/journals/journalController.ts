@@ -20,10 +20,39 @@ export interface JournalTocItem {
 }
 
 export interface EnrichedTokenMatch {
-  kind: 'inlineRoll' | 'uuid' | 'check' | 'damage' | 'mention';
+  kind: 'inlineRoll' | 'uuid' | 'check' | 'damage' | 'template' | 'localize' | 'mention';
   raw: string;
   label: string;
   payload: Record<string, string>;
+}
+
+export interface ParsedCheckEnricher {
+  type: string;
+  dc: number | null;
+  basic: boolean;
+  traits: string[];
+  label: string;
+  raw: string;
+}
+
+export interface ParsedDamageEnricher {
+  formula: string;
+  damageType: string | null;
+  options: string[];
+  label: string;
+  raw: string;
+}
+
+export interface ParsedTemplateEnricher {
+  /** Normalized MeasuredTemplate type: `circle` (burst/emanation), `cone`, `ray` (line), `rect`. */
+  templateType: 'circle' | 'cone' | 'ray' | 'rect';
+  /** Raw PF2e shape keyword (`burst`, `emanation`, `cone`, `line`, `rect`). */
+  pf2eKind: string;
+  distance: number;
+  width: number;
+  angle: number;
+  label: string;
+  raw: string;
 }
 
 export interface EnrichHtmlResult {
@@ -41,10 +70,13 @@ export interface JournalShowEvent {
   timestamp: number;
 }
 
-const INLINE_ROLL_TAG = /\[\[(\/(?:r|roll|gmr|gmroll|br|broll|blindroll)\s+)?([^\]]+)\]\]/gi;
+const INLINE_ROLL_TAG =
+  /\[\[(\/(?:r|roll|gmr|gmroll|br|broll|blindroll|sr|selfroll)\s+)?((?:[^[\]]|\[[^\]]*\])+)\]\]/gi;
 const UUID_TAG = /@UUID\[([^\]]+)\](?:\{([^}]+)\})?/g;
-const CHECK_TAG = /@Check\[([^\]]+)\](?:\{([^}]+)\})?/g;
-const DAMAGE_TAG = /@Damage\[([^\]]+)\](?:\{([^}]+)\})?/g;
+const CHECK_TAG = /@Check\[((?:[^[\]]|\[[^\]]*\])+)\](?:\{([^}]+)\})?/g;
+const DAMAGE_TAG = /@Damage\[((?:[^[\]]|\[[^\]]*\])+)\](?:\{([^}]+)\})?/g;
+const TEMPLATE_TAG = /@Template\[((?:[^[\]]|\[[^\]]*\])+)\](?:\{([^}]+)\})?/g;
+const LOCALIZE_TAG = /@Localize\[([^\]]+)\]/g;
 const DELVE_MENTION_TAG = /(^|[\s(>])@([\p{L}\p{N}_-]{2,40})/gu;
 
 function escapeAttr(val: string): string {
@@ -62,7 +94,9 @@ function parsePipeParams(raw: string): Record<string, string> {
     if (!trimmed) continue;
     const colon = trimmed.indexOf(':');
     if (colon > 0) {
-      out[trimmed.slice(0, colon).trim()] = trimmed.slice(colon + 1).trim();
+      out[trimmed.slice(0, colon).trim().toLowerCase()] = trimmed.slice(colon + 1).trim();
+    } else if (trimmed.toLowerCase() === 'basic') {
+      out['basic'] = 'true';
     } else if (!out['value']) {
       out['value'] = trimmed;
     }
@@ -70,23 +104,128 @@ function parsePipeParams(raw: string): Record<string, string> {
   return out;
 }
 
+/** Parses `@Check[type:athletics|dc:20|traits:attack,manipulate|basic:true]` parameters. */
+export function parseCheckEnricher(rawParams: string, label?: string): ParsedCheckEnricher {
+  const params = parsePipeParams(rawParams);
+  const type = (params['type'] ?? params['value'] ?? 'check').trim().toLowerCase();
+  const dcRaw = params['dc'] ? Number(params['dc']) : NaN;
+  const dc = Number.isFinite(dcRaw) ? dcRaw : null;
+  const basic = params['basic'] === 'true' || params['basic'] === '1';
+  const traits = (params['traits'] ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const defaultLabel = `${basic ? 'Basic ' : ''}${type}${dc !== null ? ` DC ${dc}` : ''}`;
+  return {
+    type,
+    dc,
+    basic,
+    traits,
+    label: (label ?? defaultLabel).trim(),
+    raw: rawParams,
+  };
+}
+
 /**
- * Enriches TipTap / Delve HTML with interactive Foundry-parity tokens:
- * - Inline rolls `[[/r 2d6+4]]`
- * - `@UUID[Collection.id]{Label}` links
- * - `@Check[type:perception|dc:20]{Label}` interactive check buttons
- * - `@Damage[4d6[fire]]{Label}` damage buttons
+ * Parses `@Damage[(2d6+4)[fire]|options:area-damage]` or `@Damage[4d6[slashing]]`.
+ * Strips PF2e `[type]` bracket syntax from the rollable dice formula while preserving `damageType`.
+ */
+export function parseDamageEnricher(rawExpr: string, label?: string): ParsedDamageEnricher {
+  const [exprPart = '', ...rest] = rawExpr.split('|');
+  const params = parsePipeParams(rest.join('|'));
+  const cleanExpr = exprPart.trim();
+
+  // Extract first bracketed damage type (e.g. `4d6[fire]`, `(2d6+4)[piercing,cold]`)
+  const typeMatch = cleanExpr.match(/\[([a-zA-Z0-9,\s_-]+)\]/);
+  const damageType = typeMatch?.[1]?.split(',')[0]?.trim().toLowerCase() ?? null;
+  const rollFormula = cleanExpr
+    .replace(/\[[^\]]+\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const options = (params['options'] ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  return {
+    formula: rollFormula || '1d6',
+    damageType,
+    options,
+    label: (label ?? (damageType ? `${rollFormula} ${damageType}` : rollFormula)).trim(),
+    raw: rawExpr,
+  };
+}
+
+/**
+ * Parses `@Template[type:cone|distance:15]` or `@Template[burst|distance:20]` into canvas template specs.
+ */
+export function parseTemplateEnricher(rawParams: string, label?: string): ParsedTemplateEnricher {
+  const params = parsePipeParams(rawParams);
+  const kind = (params['type'] ?? params['value'] ?? 'burst').trim().toLowerCase();
+  const distRaw = Number(params['distance'] ?? '15');
+  const distance = Number.isFinite(distRaw) && distRaw > 0 ? distRaw : 15;
+  const widthRaw = Number(params['width'] ?? '5');
+  const width = Number.isFinite(widthRaw) && widthRaw > 0 ? widthRaw : 5;
+
+  const templateType: 'circle' | 'cone' | 'ray' | 'rect' =
+    kind === 'cone'
+      ? 'cone'
+      : kind === 'line' || kind === 'ray'
+        ? 'ray'
+        : kind === 'rect' || kind === 'square' || kind === 'cube'
+          ? 'rect'
+          : 'circle';
+  const angle = 90;
+
+  return {
+    templateType,
+    pf2eKind: kind,
+    distance,
+    width,
+    angle,
+    label: (label ?? `${distance} ft ${kind}`).trim(),
+    raw: rawParams,
+  };
+}
+
+/**
+ * Lightweight XSS sanitizer for untrusted HTML rendered inside sheets, chat cards, journals, and compendiums.
+ */
+export function sanitizeEnrichedHtml(raw: string): string {
+  return raw
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\b(href|src)\s*=\s*(['"])\s*javascript:[^'"]*\2/gi, '$1=$2#$2');
+}
+
+/**
+ * Enriches TipTap / PF2e / Delve HTML with interactive Foundry-parity tokens:
+ * - Inline rolls `[[/r 2d6+4]]` / `[[/br 1d20+5]]`
+ * - `@UUID[Collection.id]{Label}` clickable + draggable links
+ * - `@Check[type:perception|dc:20|basic:true]{Label}` interactive check buttons
+ * - `@Damage[(2d6+4)[fire]]{Label}` clickable damage roll buttons
+ * - `@Template[type:cone|distance:15]{Label}` 1-click interactive canvas template placement buttons
+ * - `@Localize[key]` i18n key expansion
  * - `@Упоминание` Delve wiki mentions
  *
- * Automatically strips GM secret blocks for non-GM viewers via `stripSecretHtml`.
+ * Automatically strips GM secret blocks for non-GM viewers via `stripSecretHtml` and sanitizes XSS.
  */
 export function enrichJournalHtml(
   rawHtml: string,
-  options?: { viewer?: AclUser },
+  options?: { viewer?: AclUser; isGm?: boolean; localize?: (key: string) => string },
 ): EnrichHtmlResult {
-  const isGm = options?.viewer ? isGamemaster(options.viewer) : false;
-  let html = isGm ? rawHtml : stripSecretHtml(rawHtml);
+  const isGm = options?.isGm ?? (options?.viewer ? isGamemaster(options.viewer) : false);
+  let html = sanitizeEnrichedHtml(isGm ? rawHtml : stripSecretHtml(rawHtml));
   const tokens: EnrichedTokenMatch[] = [];
+
+  html = html.replace(LOCALIZE_TAG, (full, key: string) => {
+    const cleanKey = key.trim();
+    const resolved = options?.localize?.(cleanKey) ?? cleanKey.split('.').pop() ?? cleanKey;
+    tokens.push({ kind: 'localize', raw: full, label: resolved, payload: { key: cleanKey } });
+    return escapeAttr(resolved);
+  });
 
   html = html.replace(INLINE_ROLL_TAG, (full, prefix: string | undefined, expr: string) => {
     const formula = expr.trim();
@@ -96,29 +235,63 @@ export function enrichJournalHtml(
   });
 
   html = html.replace(UUID_TAG, (full, uuid: string, label: string | undefined) => {
-    const display = (label ?? uuid.split('.').pop() ?? uuid).trim();
-    tokens.push({ kind: 'uuid', raw: full, label: display, payload: { uuid } });
-    return `<a class="delve-uuid-link" data-uuid="${escapeAttr(uuid)}">${escapeAttr(display)}</a>`;
+    const cleanUuid = uuid.trim();
+    const display = (label ?? cleanUuid.split('.').pop() ?? cleanUuid).trim();
+    tokens.push({ kind: 'uuid', raw: full, label: display, payload: { uuid: cleanUuid } });
+    return `<a class="delve-uuid-link" draggable="true" data-uuid="${escapeAttr(cleanUuid)}" data-label="${escapeAttr(display)}">${escapeAttr(display)}</a>`;
   });
 
   html = html.replace(CHECK_TAG, (full, rawParams: string, label: string | undefined) => {
+    const parsed = parseCheckEnricher(rawParams, label);
     const params = parsePipeParams(rawParams);
-    const checkType = params['type'] ?? params['value'] ?? 'check';
-    const dc = params['dc'] ? ` КС ${params['dc']}` : '';
-    const display = (label ?? `${checkType}${dc}`).trim();
+    const dc = parsed.dc !== null ? ` КС ${parsed.dc}` : '';
+    const display = (label ?? `${parsed.basic ? 'Баз. ' : ''}${parsed.type}${dc}`).trim();
     tokens.push({ kind: 'check', raw: full, label: display, payload: params });
-    return `<button type="button" class="delve-check-btn" data-check="${escapeAttr(rawParams)}">${escapeAttr(display)}</button>`;
+    return `<button type="button" class="delve-check-btn" data-check="${escapeAttr(rawParams)}" data-label="${escapeAttr(display)}">${escapeAttr(display)}</button>`;
   });
 
   html = html.replace(DAMAGE_TAG, (full, expr: string, label: string | undefined) => {
-    const display = (label ?? expr).trim();
-    tokens.push({ kind: 'damage', raw: full, label: display, payload: { formula: expr.trim() } });
-    return `<button type="button" class="delve-damage-btn" data-damage="${escapeAttr(expr.trim())}">${escapeAttr(display)}</button>`;
+    const parsed = parseDamageEnricher(expr, label);
+    const display = (label ?? parsed.label).trim();
+    tokens.push({
+      kind: 'damage',
+      raw: full,
+      label: display,
+      payload: {
+        formula: parsed.formula,
+        ...(parsed.damageType ? { damageType: parsed.damageType } : {}),
+      },
+    });
+    return `<button type="button" class="delve-damage-btn" data-damage="${escapeAttr(expr.trim())}" data-label="${escapeAttr(display)}">${escapeAttr(display)}</button>`;
+  });
+
+  html = html.replace(TEMPLATE_TAG, (full, rawParams: string, label: string | undefined) => {
+    const parsed = parseTemplateEnricher(rawParams, label);
+    const display = (label ?? parsed.label).trim();
+    tokens.push({
+      kind: 'template',
+      raw: full,
+      label: display,
+      payload: {
+        type: parsed.templateType,
+        kind: parsed.pf2eKind,
+        distance: String(parsed.distance),
+        width: String(parsed.width),
+      },
+    });
+    return `<button type="button" class="delve-template-btn" data-template="${escapeAttr(rawParams)}" data-label="${escapeAttr(display)}">${escapeAttr(display)}</button>`;
   });
 
   html = html.replace(DELVE_MENTION_TAG, (full, lead: string, name: string) => {
-    // Do not double-match already consumed Foundry tags if someone wrote @UUID without brackets
-    if (name === 'UUID' || name === 'Check' || name === 'Damage') return full;
+    if (
+      name === 'UUID' ||
+      name === 'Check' ||
+      name === 'Damage' ||
+      name === 'Template' ||
+      name === 'Localize'
+    ) {
+      return full;
+    }
     tokens.push({ kind: 'mention', raw: `@${name}`, label: `@${name}`, payload: { name } });
     return `${lead}<span class="delve-mention" data-mention="${escapeAttr(name)}">@${escapeAttr(name)}</span>`;
   });

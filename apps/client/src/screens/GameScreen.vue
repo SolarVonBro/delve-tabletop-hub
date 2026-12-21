@@ -222,6 +222,7 @@ function handleLaunchDemo(kind: 'tavern' | 'citadel8k'): void {
         :player-session="playerSession"
         :package-hub="packages"
         :show-action-hud="appPrefs.state.showActionHud"
+        :skip-roll-dialog="appPrefs.state.skipRollDialog"
         @open-game-menu="gameMenuOpen = true"
         @open-invite="inviteOpen = true"
         @open-settings="settingsOpen = true"

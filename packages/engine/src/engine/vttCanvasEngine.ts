@@ -354,6 +354,7 @@ export class VttCanvasEngine {
 
   private templateType: MeasuredTemplateDocument['t'] = 'cone';
   private templateDraftId: string | null = null;
+  private templatePreviewId: string | null = null;
   private drawDraftPoints: Point[] = [];
   private drawShapeStart: Point | null = null;
   private drawShapeCurrent: Point | null = null;
@@ -1742,6 +1743,56 @@ export class VttCanvasEngine {
     this.templateType = type;
   }
 
+  /**
+   * Starts interactive 1-click `@Template` placement from a spell/item sheet or chat card:
+   * template follows the cursor with PF2e grid snapping, mouse wheel rotates, LMB places, RMB/Esc cancels.
+   */
+  beginTemplatePreview(spec: {
+    t: MeasuredTemplateDocument['t'];
+    distance: number;
+    angle?: number;
+    width?: number;
+    color?: string;
+  }): MeasuredTemplateDocument {
+    this.cancelTemplatePreview();
+    const cam = this.camera.getState();
+    const center = this.camera.screenToWorld(
+      (this.container.clientWidth || 1280) * 0.5,
+      (this.container.clientHeight || 720) * 0.5,
+    );
+    const snapped = snapTemplatePlacement(center, spec.t, 0, this.currentGrid, true);
+    const tpl = createDocument('MeasuredTemplate', {
+      author: this.viewerId,
+      t: spec.t,
+      x: Number.isFinite(snapped.x) ? snapped.x : cam.x,
+      y: Number.isFinite(snapped.y) ? snapped.y : cam.y,
+      elevation: this.levels.getActiveLevel()?.bottom ?? 0,
+      distance: Math.max(5, spec.distance),
+      direction: snapped.direction,
+      angle: spec.angle ?? 90,
+      width: spec.width ?? this.currentGrid.distance,
+      borderColor: spec.color ?? '#e89149',
+      fillColor: spec.color ?? '#ff8a3d',
+    });
+    this.templates.push(tpl);
+    this.templatePreviewId = tpl.id;
+    this.scheduler.markDirty();
+    return structuredClone(tpl);
+  }
+
+  cancelTemplatePreview(): boolean {
+    if (!this.templatePreviewId) return false;
+    const id = this.templatePreviewId;
+    this.templatePreviewId = null;
+    this.templates = this.templates.filter((t) => t.id !== id);
+    this.scheduler.markDirty();
+    return true;
+  }
+
+  get isTemplatePreviewActive(): boolean {
+    return this.templatePreviewId !== null;
+  }
+
   setUsePathfinding(enabled: boolean): void {
     this.usePathfinding = enabled;
     this.scheduler.markDirty();
@@ -3111,6 +3162,16 @@ export class VttCanvasEngine {
 
     const onWheel = (ev: WheelEvent) => {
       ev.preventDefault();
+      if (this.templatePreviewId) {
+        const tpl = this.templates.find((t) => t.id === this.templatePreviewId);
+        if (tpl) {
+          const step = ev.shiftKey ? 45 : 15;
+          const dir = ev.deltaY < 0 ? -step : step;
+          tpl.direction = (tpl.direction + dir + 360) % 360;
+          this.scheduler.markDirty();
+        }
+        return;
+      }
       const pt = getScreenPoint(ev);
       const factor = ev.deltaY < 0 ? 1.12 : 1 / 1.12;
       this.camera.zoomAtScreenPoint(factor, pt.x, pt.y);
@@ -3125,6 +3186,10 @@ export class VttCanvasEngine {
 
       // Right-click: ruler waypoint, draft finalize/cancel, door lock, or pan vs context menu
       if (ev.button === 2) {
+        if (this.templatePreviewId) {
+          this.cancelTemplatePreview();
+          return;
+        }
         if (this.ruler.isActive) {
           this.ruler.addWaypoint(world, activeElevation);
           this.scheduler.markDirty();
@@ -3170,6 +3235,26 @@ export class VttCanvasEngine {
       }
 
       if (ev.button !== 0) return;
+
+      // Commit interactive @Template preview placement on left-click
+      if (this.templatePreviewId) {
+        const placed = this.templates.find((t) => t.id === this.templatePreviewId);
+        if (placed) {
+          const snapped = snapTemplatePlacement(
+            world,
+            placed.t,
+            placed.direction,
+            this.currentGrid,
+            !ev.shiftKey,
+          );
+          placed.x = snapped.x;
+          placed.y = snapped.y;
+        }
+        this.templatePreviewId = null;
+        this.scheduler.markDirty();
+        this.onSceneMutated?.('add:template');
+        return;
+      }
 
       // Ping Tool (Shift = GM Camera Pull, Alt = Alert Ping)
       if (this.toolMode === 'ping') {
@@ -3824,6 +3909,23 @@ export class VttCanvasEngine {
         return;
       }
 
+      if (this.templatePreviewId) {
+        const tpl = this.templates.find((t) => t.id === this.templatePreviewId);
+        if (tpl) {
+          const snapped = snapTemplatePlacement(
+            world,
+            tpl.t,
+            tpl.direction,
+            this.currentGrid,
+            !ev.shiftKey,
+          );
+          tpl.x = snapped.x;
+          tpl.y = snapped.y;
+          this.scheduler.markDirty();
+        }
+        return;
+      }
+
       if (this.toolMode === 'template' && this.templateDraftId) {
         const tpl = this.templates.find((t) => t.id === this.templateDraftId);
         if (tpl) {
@@ -4196,6 +4298,10 @@ export class VttCanvasEngine {
       }
 
       if (ev.key === 'Escape') {
+        if (this.templatePreviewId) {
+          this.cancelTemplatePreview();
+          return;
+        }
         if (this.ruler.isActive) {
           this.ruler.clear();
           this.scheduler.markDirty();

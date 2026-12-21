@@ -1,0 +1,227 @@
+<script setup lang="ts">
+import { computed } from 'vue';
+import {
+  enrichJournalHtml,
+  parseCheckEnricher,
+  parseDamageEnricher,
+  parseTemplateEnricher,
+  type ParsedCheckEnricher,
+  type ParsedDamageEnricher,
+  type ParsedTemplateEnricher,
+} from '@delve/shared';
+import { useEnricherHandlers } from './enricherBus';
+
+const props = withDefaults(
+  defineProps<{
+    /** Raw HTML or plain text containing `@Check`, `@Damage`, `@Template`, `@UUID`, `@Localize`, or `[[/r ...]]`. */
+    content: string;
+    /** Reveals `<section class="secret">` blocks when true (GM). */
+    isGm?: boolean;
+    /** Renders inline `<span>` instead of block `<div>`. */
+    inline?: boolean;
+  }>(),
+  { isGm: false, inline: false },
+);
+
+const emit = defineEmits<{
+  check: [check: ParsedCheckEnricher, ev: MouseEvent];
+  damage: [damage: ParsedDamageEnricher, ev: MouseEvent];
+  template: [template: ParsedTemplateEnricher, ev: MouseEvent];
+  uuid: [uuid: string, label: string, ev: MouseEvent];
+  inlineRoll: [formula: string, mode: string, ev: MouseEvent];
+}>();
+
+const bus = useEnricherHandlers();
+
+const enrichedHtml = computed(() => {
+  const src = props.content ?? '';
+  if (!src) return '';
+  return enrichJournalHtml(src, {
+    isGm: props.isGm,
+    localize: bus?.localize,
+  }).html;
+});
+
+function onClick(ev: MouseEvent): void {
+  const target = (ev.target as HTMLElement | null)?.closest<HTMLElement>(
+    'button.delve-check-btn, button.delve-damage-btn, button.delve-template-btn, button.delve-inline-roll, a.delve-uuid-link',
+  );
+  if (!target) return;
+
+  ev.preventDefault();
+  ev.stopPropagation();
+
+  if (target.classList.contains('delve-check-btn')) {
+    const raw = target.dataset.check ?? '';
+    const label = target.dataset.label || target.textContent || '';
+    const parsed = parseCheckEnricher(raw, label);
+    emit('check', parsed, ev);
+    bus?.onCheck?.(parsed, ev);
+  } else if (target.classList.contains('delve-damage-btn')) {
+    const raw = target.dataset.damage ?? '';
+    const label = target.dataset.label || target.textContent || '';
+    const parsed = parseDamageEnricher(raw, label);
+    emit('damage', parsed, ev);
+    bus?.onDamage?.(parsed, ev);
+  } else if (target.classList.contains('delve-template-btn')) {
+    const raw = target.dataset.template ?? '';
+    const label = target.dataset.label || target.textContent || '';
+    const parsed = parseTemplateEnricher(raw, label);
+    emit('template', parsed, ev);
+    bus?.onTemplate?.(parsed, ev);
+  } else if (target.classList.contains('delve-inline-roll')) {
+    const formula = target.dataset.formula ?? '';
+    const mode = target.dataset.mode ?? '/r';
+    if (!formula) return;
+    emit('inlineRoll', formula, mode, ev);
+    bus?.onInlineRoll?.(formula, mode, ev);
+  } else if (target.classList.contains('delve-uuid-link')) {
+    const uuid = target.dataset.uuid ?? '';
+    const label = target.dataset.label || target.textContent || uuid;
+    if (!uuid) return;
+    emit('uuid', uuid, label, ev);
+    bus?.onUuid?.(uuid, label, ev);
+  }
+}
+
+function onDragStart(ev: DragEvent): void {
+  const link = (ev.target as HTMLElement | null)?.closest<HTMLElement>('a.delve-uuid-link');
+  if (!link || !ev.dataTransfer) return;
+  const uuid = link.dataset.uuid ?? '';
+  const label = link.dataset.label || link.textContent || uuid;
+  if (!uuid) return;
+  const parts = uuid.split('.');
+  const isCompendium = parts[0] === 'Compendium';
+  const id = parts[parts.length - 1] ?? uuid;
+  const docKind = isCompendium ? 'CompendiumEntry' : parts[0] || 'Item';
+  const payload = JSON.stringify({
+    kind: docKind,
+    id,
+    name: label,
+    documentType: isCompendium ? (parts[3] ?? 'Item') : docKind,
+  });
+  ev.dataTransfer.setData('application/x-delve-drag', payload);
+  ev.dataTransfer.setData('text/plain', payload);
+  ev.dataTransfer.effectAllowed = 'copy';
+}
+</script>
+
+<template>
+  <!-- eslint-disable vue/no-v-html -- sanitized via sanitizeEnrichedHtml inside enrichJournalHtml -->
+  <span
+    v-if="inline"
+    class="dui-enriched"
+    @click="onClick"
+    @dragstart="onDragStart"
+    v-html="enrichedHtml"
+  />
+  <div
+    v-else
+    class="dui-enriched"
+    @click="onClick"
+    @dragstart="onDragStart"
+    v-html="enrichedHtml"
+  />
+  <!-- eslint-enable vue/no-v-html -->
+</template>
+
+<style scoped>
+.dui-enriched {
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.dui-enriched :deep(p) {
+  margin: 0 0 0.45em;
+}
+
+.dui-enriched :deep(p:last-child) {
+  margin-bottom: 0;
+}
+
+.dui-enriched :deep(.delve-check-btn),
+.dui-enriched :deep(.delve-damage-btn),
+.dui-enriched :deep(.delve-template-btn),
+.dui-enriched :deep(.delve-inline-roll),
+.dui-enriched :deep(.delve-uuid-link) {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  margin: 0 1px;
+  border-radius: var(--dui-radius-sm);
+  font-size: 0.88em;
+  font-weight: 600;
+  line-height: 1.35;
+  cursor: pointer;
+  vertical-align: baseline;
+  text-decoration: none;
+  transition:
+    border-color var(--dui-duration-fast) var(--dui-ease),
+    background-color var(--dui-duration-fast) var(--dui-ease);
+}
+
+.dui-enriched :deep(.delve-check-btn) {
+  border: 1px solid var(--dui-border-brass-strong);
+  background: var(--dui-accent-soft);
+  color: var(--dui-accent);
+}
+
+.dui-enriched :deep(.delve-check-btn:hover) {
+  background: var(--dui-accent-soft-strong);
+}
+
+.dui-enriched :deep(.delve-damage-btn) {
+  border: 1px solid var(--dui-danger);
+  background: var(--dui-danger-soft);
+  color: var(--dui-danger);
+}
+
+.dui-enriched :deep(.delve-damage-btn:hover) {
+  background: var(--dui-danger);
+  color: var(--dui-on-danger);
+}
+
+.dui-enriched :deep(.delve-template-btn) {
+  border: 1px solid var(--dui-warning);
+  background: var(--dui-warning-soft);
+  color: var(--dui-warning);
+}
+
+.dui-enriched :deep(.delve-template-btn:hover) {
+  border-color: var(--dui-accent);
+  color: var(--dui-accent);
+}
+
+.dui-enriched :deep(.delve-inline-roll) {
+  border: 1px solid var(--dui-border-strong);
+  background: var(--dui-raised);
+  color: var(--dui-text);
+  font-family: var(--dui-font-mono);
+}
+
+.dui-enriched :deep(.delve-inline-roll:hover) {
+  border-color: var(--dui-accent);
+  color: var(--dui-accent);
+}
+
+.dui-enriched :deep(.delve-uuid-link) {
+  border: 1px solid var(--dui-info);
+  background: var(--dui-info-soft);
+  color: var(--dui-info);
+}
+
+.dui-enriched :deep(.delve-uuid-link:hover) {
+  border-color: var(--dui-accent);
+  color: var(--dui-accent);
+}
+
+.dui-enriched :deep(section.secret) {
+  margin: 0.5em 0;
+  padding: 6px 10px;
+  border-radius: var(--dui-radius-sm);
+  border: 1px dashed var(--dui-border-brass);
+  background: var(--dui-sunken);
+  color: var(--dui-text-secondary);
+}
+</style>

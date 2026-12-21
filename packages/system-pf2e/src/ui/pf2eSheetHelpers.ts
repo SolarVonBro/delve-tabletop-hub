@@ -1,3 +1,4 @@
+import { parseTemplateEnricher, type ChatCardTemplateMeta } from '@delve/shared';
 import type { SheetModifierEntry } from '@delve/sdk';
 import {
   ATTRIBUTE_ABBREVIATIONS,
@@ -172,4 +173,20 @@ export function formatActionCost(time: string | undefined, locale: Pf2eLocale): 
   if (v === 'free') return locale === 'ru' ? 'Свободное' : 'Free';
   if (v === 'passive') return locale === 'ru' ? 'Пассивное' : 'Passive';
   return time;
+}
+
+/** Extracts the first `@Template[...]` tag from an entity description into Chat Card template metadata. */
+export function extractTemplateFromText(
+  text: string | undefined | null,
+): ChatCardTemplateMeta | null {
+  if (!text) return null;
+  const match = /@Template\[([^\]]+)\]/i.exec(text);
+  if (!match?.[1]) return null;
+  const parsed = parseTemplateEnricher(match[1]);
+  return {
+    t: parsed.templateType,
+    distance: parsed.distance,
+    width: parsed.width,
+    angle: parsed.angle,
+  };
 }

@@ -44,6 +44,11 @@ const showActionHud = computed({
   set: (v: boolean) => props.appPrefs.patch({ showActionHud: v }),
 });
 
+const skipRollDialog = computed({
+  get: () => props.appPrefs.state.skipRollDialog,
+  set: (v: boolean) => props.appPrefs.patch({ skipRollDialog: v }),
+});
+
 /** Plugins' own per-device settings (scope `client`). */
 const clientSettings = computed<SettingEntry[]>(() => {
   void props.host.worldSettings.revision.value;
@@ -114,6 +119,13 @@ function resetWindows(): void {
         inline
       >
         <DuiSwitch v-model="showActionHud" />
+      </DuiField>
+      <DuiField
+        :label="t('settings.client.skipRollDialog')"
+        :hint="t('settings.client.skipRollDialogHint')"
+        inline
+      >
+        <DuiSwitch v-model="skipRollDialog" />
       </DuiField>
       <DuiField
         :label="t('settings.client.resetWindows')"
