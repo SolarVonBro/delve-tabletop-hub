@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { InstalledPluginRecord } from '@delve/sdk';
+import type { InstalledPluginRecord, SystemToolRegistration } from '@delve/sdk';
 import { DuiBadge, DuiButton, DuiIcon, DuiSwitch, useI18n } from '@delve/ui';
 
 const props = defineProps<{
@@ -9,6 +9,7 @@ const props = defineProps<{
   modules: readonly InstalledPluginRecord[];
   enabledModuleIds: readonly string[];
   hasRuleBuilder: boolean;
+  systemTools?: readonly SystemToolRegistration[];
   getModuleDisplayName: (id: string, fallback: string) => string;
   getModuleDescription: (id: string, fallback: string) => string;
 }>();
@@ -20,12 +21,20 @@ const emit = defineEmits<{
   'open-delve': [];
   'open-modules': [];
   'open-rule-builder': [];
+  'open-system-tool': [toolId: string];
   'toggle-module': [payload: { id: string; enable: boolean }];
 }>();
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 
 const enabledSet = computed(() => new Set(props.enabledModuleIds));
+const visibleTools = computed(() =>
+  (props.systemTools ?? []).filter((tool) => props.isGm || !tool.gmOnly),
+);
+
+function toolLabel(tool: SystemToolRegistration): string {
+  return locale.value === 'en' && tool.labelEn ? tool.labelEn : tool.label;
+}
 </script>
 
 <template>
@@ -83,6 +92,26 @@ const enabledSet = computed(() => new Set(props.enabledModuleIds));
           @click="emit('open-rule-builder')"
         >
           {{ t('docs.settingsTab.ruleBuilder') }}
+        </DuiButton>
+      </div>
+    </div>
+
+    <div v-if="visibleTools.length > 0" class="set-card">
+      <div class="set-head">
+        <DuiIcon name="wand-sparkles" :size="14" />
+        <span>{{ t('docs.settingsTab.systemToolsHeading') }}</span>
+      </div>
+      <div class="set-btns">
+        <DuiButton
+          v-for="tool in visibleTools"
+          :key="tool.id"
+          variant="secondary"
+          :icon="tool.icon"
+          size="sm"
+          :data-testid="`settings-tool-${tool.id}`"
+          @click="emit('open-system-tool', tool.id)"
+        >
+          {{ toolLabel(tool) }}
         </DuiButton>
       </div>
     </div>

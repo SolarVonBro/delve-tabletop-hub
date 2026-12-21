@@ -19,7 +19,11 @@ import type {
   RollTableDocument,
   SceneDocument,
 } from '@delve/shared';
-import type { InstalledPluginRecord, SidebarTabRegistration } from '@delve/sdk';
+import type {
+  InstalledPluginRecord,
+  SidebarTabRegistration,
+  SystemToolRegistration,
+} from '@delve/sdk';
 import { DuiButton, DuiIcon, DuiIconButton, useI18n, vTooltip } from '@delve/ui';
 import type { DelveDragPayload } from '../../state/dragDrop';
 import type { DirectoryItem } from './directoryTypes';
@@ -152,6 +156,7 @@ const props = defineProps<{
   enabledModuleIds: readonly string[];
   hasRuleBuilder: boolean;
   hasCharacterBuilder?: boolean;
+  systemTools?: readonly SystemToolRegistration[];
   /** Display name of a document subtype registered by the game system (`npc` -> NPC). */
   documentTypeLabel?: (kind: 'Actor' | 'Item', type: string) => string;
   getModuleDisplayName: (id: string, fallback: string) => string;
@@ -185,6 +190,7 @@ const emit = defineEmits<{
   'open-compendium-pack': [pack: CompendiumPackDocument];
   'open-compendium-browser': [];
   'open-character-builder': [];
+  'open-system-tool': [toolId: string];
   'open-quick-search': [];
   'toggle-pack-lock': [packId: string];
   // Audio & Delve Music Room
@@ -196,7 +202,15 @@ const emit = defineEmits<{
   'module-action': [action: SidebarModuleAction];
 }>();
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
+
+const visibleSystemTools = computed(() =>
+  (props.systemTools ?? []).filter((tool) => props.isGm || !tool.gmOnly),
+);
+
+function systemToolLabel(tool: SystemToolRegistration): string {
+  return locale.value === 'en' && tool.labelEn ? tool.labelEn : tool.label;
+}
 
 /**
  * Exact canonical tab order from docs/UI_UX_SPEC.md §7:
@@ -398,14 +412,29 @@ const macroItems = computed<DirectoryItem[]>(() =>
       />
 
       <div v-else-if="activeTab === 'actors'" class="actors-tab-wrap">
-        <div v-if="hasCharacterBuilder && isGm" class="builder-bar">
+        <div
+          v-if="(hasCharacterBuilder && isGm) || visibleSystemTools.length > 0"
+          class="builder-bar"
+        >
           <DuiButton
+            v-if="hasCharacterBuilder && isGm"
             variant="primary"
             icon="wand-sparkles"
             size="sm"
             @click="emit('open-character-builder')"
           >
             {{ t('sheets.createCharacterWizard') }}
+          </DuiButton>
+          <DuiButton
+            v-for="tool in visibleSystemTools"
+            :key="tool.id"
+            variant="secondary"
+            :icon="tool.icon"
+            size="sm"
+            :data-testid="`actors-tool-${tool.id}`"
+            @click="emit('open-system-tool', tool.id)"
+          >
+            {{ systemToolLabel(tool) }}
           </DuiButton>
         </div>
         <DocumentDirectory
@@ -545,6 +574,7 @@ const macroItems = computed<DirectoryItem[]>(() =>
         :modules="installedModules"
         :enabled-module-ids="enabledModuleIds"
         :has-rule-builder="hasRuleBuilder"
+        :system-tools="visibleSystemTools"
         :get-module-display-name="getModuleDisplayName"
         :get-module-description="getModuleDescription"
         @open-settings="emit('open-settings-modal', 'settings')"
@@ -553,6 +583,7 @@ const macroItems = computed<DirectoryItem[]>(() =>
         @open-delve="emit('open-settings-modal', 'delve')"
         @open-modules="emit('open-settings-modal', 'modules')"
         @open-rule-builder="emit('open-settings-modal', 'rule-builder')"
+        @open-system-tool="emit('open-system-tool', $event)"
         @toggle-module="emit('toggle-module', $event)"
       />
 
@@ -663,5 +694,7 @@ const macroItems = computed<DirectoryItem[]>(() =>
 .builder-bar {
   padding: 8px 8px 0;
   display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 </style>

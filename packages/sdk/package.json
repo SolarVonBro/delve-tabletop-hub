@@ -1,6 +1,6 @@
 {
   "name": "@delve/sdk",
-  "version": "1.15.0",
+  "version": "1.16.0",
   "private": true,
   "type": "module",
   "description": "Type-safe Plugin and GameSystemPlugin SDK, lifecycle hooks, UI slots, and Foundry/UVTT importers.",
@@ -13,7 +13,7 @@
     }
   },
   "dependencies": {
-    "@delve/shared": "1.15.0"
+    "@delve/shared": "1.16.0"
   },
   "scripts": {
     "build": "tsc -b",

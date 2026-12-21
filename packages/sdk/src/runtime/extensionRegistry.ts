@@ -33,6 +33,7 @@ import type {
   SystemCompendiumBrowserRegistration,
   SystemDataPipeline,
   SystemHudAction,
+  SystemToolRegistration,
   ToolbarToolRegistration,
 } from '../contracts/index.js';
 
@@ -82,6 +83,7 @@ export class ExtensionRegistry {
   private readonly compendiumPacks = new Map<string, ScopedEntry<CompendiumPackRegistration>>();
   private compendiumBrowser: ScopedEntry<SystemCompendiumBrowserRegistration> | null = null;
   private characterBuilder: ScopedEntry<CharacterBuilderRegistration> | null = null;
+  private readonly systemTools: Array<ScopedEntry<SystemToolRegistration>> = [];
   private gridRules: ScopedEntry<GridRulesDefinition> | null = null;
   private combatHooks: ScopedEntry<CombatHooksDefinition> | null = null;
   private ruleBuilderConfig: ScopedEntry<RuleBuilderConfig> | null = null;
@@ -584,6 +586,24 @@ export class ExtensionRegistry {
 
   getCharacterBuilder(): CharacterBuilderRegistration | null {
     return this.characterBuilder?.item ?? null;
+  }
+
+  registerSystemTool(pluginId: string, reg: SystemToolRegistration): Disposable {
+    const existingIdx = this.systemTools.findIndex((e) => e.item.id === reg.id);
+    if (existingIdx >= 0) {
+      this.systemTools.splice(existingIdx, 1);
+    }
+    const entry = { pluginId, item: reg };
+    this.systemTools.push(entry);
+    return () => this.removeFromArray(this.systemTools, entry);
+  }
+
+  getSystemTools(): SystemToolRegistration[] {
+    return this.systemTools.map((e) => e.item);
+  }
+
+  getSystemTool(id: string): SystemToolRegistration | null {
+    return this.systemTools.find((e) => e.item.id === id)?.item ?? null;
   }
 
   registerRuleBuilderConfig(pluginId: string, config: RuleBuilderConfig): Disposable {

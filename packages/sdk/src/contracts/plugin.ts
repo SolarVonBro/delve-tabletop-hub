@@ -528,6 +528,55 @@ export interface CharacterBuilderRegistration {
   defaultHeight?: number;
 }
 
+export type SystemToolCategory = 'encounter' | 'treasure' | 'import' | 'gm' | 'player';
+
+export interface SystemToolSpawnTokenInput {
+  readonly actor: ActorDocument;
+  readonly x?: number;
+  readonly y?: number;
+  readonly name?: string;
+  readonly hidden?: boolean;
+  readonly disposition?: TokenDocument['disposition'];
+  readonly scale?: number;
+}
+
+export interface SystemToolContext {
+  readonly locale: { readonly value: 'ru' | 'en' };
+  readonly isGm: boolean;
+  readonly revision: { readonly value: number };
+  getWorldActors(): readonly ActorDocument[];
+  getSceneGrid(): { size: number; distance: number; width: number; height: number } | null;
+  /** Creates or upserts an Actor in the world and returns the prepared actor document. */
+  createActor(
+    actor: ActorDocument,
+    options?: { openSheet?: boolean; spawnOnScene?: boolean },
+  ): ActorDocument;
+  /** Spawns one or more tokens on the active scene (creating world actors if needed) and optionally adds them to Combat. */
+  spawnTokensOnScene(
+    entries: readonly SystemToolSpawnTokenInput[],
+    options?: { addToCombat?: boolean; startCombat?: boolean },
+  ): readonly TokenDocument[];
+  openActorSheet(actorId: string): void;
+  notify?(message: string, tone?: 'info' | 'success' | 'warning' | 'danger'): void;
+  close(): void;
+}
+
+export interface SystemToolRegistration {
+  id: string;
+  label: string;
+  labelEn?: string;
+  description?: string;
+  descriptionEn?: string;
+  icon: string;
+  category: SystemToolCategory;
+  gmOnly?: boolean;
+  component: unknown;
+  defaultWidth?: number;
+  defaultHeight?: number;
+  minWidth?: number;
+  minHeight?: number;
+}
+
 export interface SystemBundleLoadOptions {
   /** Overrides manifest.id to align with catalog id (e.g. `'pf2e'`). */
   systemIdOverride?: string;
@@ -753,6 +802,7 @@ export interface GameSystemContext extends PluginContext {
   registerCompendiumPack(reg: CompendiumPackRegistration): Disposable;
   registerCompendiumBrowser(reg: SystemCompendiumBrowserRegistration): Disposable;
   registerCharacterBuilder(reg: CharacterBuilderRegistration): Disposable;
+  registerSystemTool(reg: SystemToolRegistration): Disposable;
   registerWorldSettings(settings: ReadonlyArray<SettingDefinition<unknown>>): Disposable;
   registerRuleBuilderConfig(config: RuleBuilderConfig): Disposable;
   registerDelveActorMapper(mapper: DelveActorMapper): Disposable;

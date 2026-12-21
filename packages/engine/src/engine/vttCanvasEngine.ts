@@ -33,6 +33,11 @@ import { AuraLayerRenderer, AuraManager, type EvaluatedAura } from '../auras/ind
 import { CameraController } from '../camera/index.js';
 import { FogLayerRenderer, FogOfWarManager } from '../fog/index.js';
 import {
+  isPointUnderWeatherCover,
+  WeatherLayerRenderer,
+  type WeatherPreset,
+} from '../weather/index.js';
+import {
   calibrateGridFromTwoPoints,
   GridRenderer,
   type CalibrationResult,
@@ -258,6 +263,7 @@ export class VttCanvasEngine {
   private readonly pingRenderer: PingLayerRenderer;
   private readonly lightingRenderer: LightingLayerRenderer;
   private readonly fogRenderer: FogLayerRenderer;
+  private readonly weatherRenderer: WeatherLayerRenderer;
   private readonly vfxRenderer: VfxLayerRenderer;
   private readonly calibrationOverlay: Graphics;
   private readonly onGridCalibrated?: (result: CalibrationResult) => void;
@@ -458,6 +464,7 @@ export class VttCanvasEngine {
     this.pingRenderer = new PingLayerRenderer();
     this.lightingRenderer = new LightingLayerRenderer();
     this.fogRenderer = new FogLayerRenderer();
+    this.weatherRenderer = new WeatherLayerRenderer();
     this.vfxRenderer = new VfxLayerRenderer();
     this.calibrationOverlay = new Graphics();
     this.calibrationOverlay.label = 'delve-grid-calibrator';
@@ -477,6 +484,7 @@ export class VttCanvasEngine {
     this.layers.getLayer('walls').addChild(this.wallRenderer.wallsView);
     this.layers.getLayer('lighting').addChild(this.lightingRenderer.view);
     this.layers.getLayer('fog').addChild(this.fogRenderer.view);
+    this.layers.getLayer('weather').addChild(this.weatherRenderer.view);
     this.layers.getLayer('vfx').addChild(this.vfxRenderer.graphics);
     this.layers
       .getLayer('interface')
@@ -706,6 +714,7 @@ export class VttCanvasEngine {
     this.globalDarkness = scene.darkness;
     this.globalLightEnabled = scene.globalLight.enabled;
     this.fogEnabled = scene.fogExploration;
+    this.weatherRenderer.setConfig(scene.weather ?? 'none', scene.weatherIntensity ?? 0.6);
     this.selectedObject = null;
     this.drawDraftPoints = [];
     this.drawShapeStart = null;
@@ -962,6 +971,7 @@ export class VttCanvasEngine {
     this.globalDarkness = scene.darkness;
     this.globalLightEnabled = scene.globalLight.enabled;
     this.fogEnabled = scene.fogExploration;
+    this.weatherRenderer.setConfig(scene.weather ?? 'none', scene.weatherIntensity ?? 0.6);
 
     if (this.app) {
       this.app.renderer.background.color = parseHexColor(scene.background.color, 0x1c1c1e);
@@ -1012,6 +1022,8 @@ export class VttCanvasEngine {
         | 'globalLight'
         | 'fogExploration'
         | 'sharedFog'
+        | 'weather'
+        | 'weatherIntensity'
         | 'playlistId'
         | 'levels'
       >
@@ -1075,6 +1087,19 @@ export class VttCanvasEngine {
       this.currentScene.sharedFog = patch.sharedFog;
       this.fogManager?.setSharedFog(patch.sharedFog);
       this.fogRenderer.invalidate();
+    }
+    if (patch.weather !== undefined || patch.weatherIntensity !== undefined) {
+      if (patch.weather !== undefined) {
+        this.currentScene.weather = patch.weather;
+      }
+      if (patch.weatherIntensity !== undefined) {
+        this.currentScene.weatherIntensity = clamp(patch.weatherIntensity, 0.1, 1);
+      }
+      this.weatherRenderer.setConfig(
+        this.currentScene.weather,
+        this.currentScene.weatherIntensity ?? 0.6,
+      );
+      this.syncAnimationLeases();
     }
     if (patch.playlistId !== undefined) {
       this.currentScene.playlistId = patch.playlistId;
@@ -2378,6 +2403,7 @@ export class VttCanvasEngine {
     this.pingRenderer.destroy();
     this.lightingRenderer.destroy();
     this.fogRenderer.destroy();
+    this.weatherRenderer.destroy();
     this.calibrationOverlay.destroy();
     this.layers.destroy();
 
@@ -2625,6 +2651,39 @@ export class VttCanvasEngine {
     } else {
       this.scheduler.releaseLease('aura-pulse');
     }
+
+    if (this.weatherRenderer.isActive(profile)) {
+      this.scheduler.acquireLease('weather');
+    } else {
+      this.scheduler.releaseLease('weather');
+    }
+  }
+
+  /**
+   * Convenience setter for active scene weather preset & intensity (auto-disabled in `eco`).
+   */
+  setWeather(weather: WeatherPreset, intensity?: number): SceneDocument | null {
+    return this.updateSceneConfig({
+      weather,
+      ...(intensity !== undefined ? { weatherIntensity: intensity } : {}),
+    });
+  }
+
+  getWeatherStats(): {
+    preset: WeatherPreset;
+    intensity: number;
+    active: boolean;
+    drawnCount: number;
+    suppressedCount: number;
+  } {
+    const stats = this.weatherRenderer.getLastStats();
+    return {
+      preset: this.weatherRenderer.getPreset(),
+      intensity: this.weatherRenderer.getIntensity(),
+      active: this.weatherRenderer.isActive(this.preferences.getProfile()),
+      drawnCount: stats.drawnCount,
+      suppressedCount: stats.suppressedCount,
+    };
   }
 
   private stepAnimations(deltaMs: number): boolean {
@@ -2654,6 +2713,9 @@ export class VttCanvasEngine {
     const vfxActive = this.vfx.hasActiveEffects(now);
     if (!vfxActive) this.scheduler.releaseLease('vfx');
 
+    const weatherActive = this.weatherRenderer.step(deltaMs, profile);
+    if (!weatherActive) this.scheduler.releaseLease('weather');
+
     const lightsAnimated = this.scheduler.hasLease('animated-lights');
 
     return (
@@ -2663,6 +2725,7 @@ export class VttCanvasEngine {
       pingsActive ||
       ringsActive ||
       vfxActive ||
+      weatherActive ||
       lightsAnimated
     );
   }
@@ -2802,6 +2865,15 @@ export class VttCanvasEngine {
       ringController: this.rings,
       nowMs,
       profile,
+    });
+
+    // Scene Weather on Layer 12 (`weather`, auto-disabled in `eco`, masked under roofs & suppressWeather regions)
+    const weatherElevation = activeElevation ?? 0;
+    this.weatherRenderer.render({
+      visibleBounds,
+      profile,
+      isPointSuppressed: (pt) =>
+        isPointUnderWeatherCover(pt, weatherElevation, this.tiles, this.regions),
     });
 
     // Declarative Procedural VFX on Layer 13 (`vfx`)

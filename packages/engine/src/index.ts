@@ -1,4 +1,4 @@
-export const ENGINE_PACKAGE_VERSION = '1.15.0';
+export const ENGINE_PACKAGE_VERSION = '1.16.0';
 
 export * from './preferences/index.js';
 export * from './scheduler/index.js';
@@ -13,6 +13,7 @@ export * from './walls/index.js';
 export * from './vision/index.js';
 export * from './lighting/index.js';
 export * from './fog/index.js';
+export * from './weather/index.js';
 export * from './levels/index.js';
 export * from './regions/index.js';
 export * from './templates/index.js';

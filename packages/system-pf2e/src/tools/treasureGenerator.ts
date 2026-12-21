@@ -424,7 +424,36 @@ export function generateTreasureHoard(
   return { budget, coins, items, lootActor };
 }
 
-export type MerchantSpecialty = 'general' | 'blacksmith' | 'alchemist' | 'magic';
+export type MerchantSpecialty = 'general' | 'blacksmith' | 'alchemist' | 'magic' | 'tavern';
+
+export interface CompendiumAsyncSource {
+  searchEntries(query: {
+    categories?: readonly Pf2eCompendiumEntry['category'][];
+    minLevel?: number;
+    maxLevel?: number;
+    limit?: number;
+  }): Promise<{ entries: readonly Pf2eCompendiumEntry[] }>;
+  instantiateEntry(
+    entryId: string,
+    locale?: 'ru' | 'en',
+  ): Promise<{ kind: 'Actor'; doc: ActorDocument } | { kind: 'Item'; doc: ItemDocument } | null>;
+}
+
+const MERCHANT_CAT_MAP: Record<MerchantSpecialty, Pf2eCompendiumEntry['category'][]> = {
+  general: ['weapon', 'armor', 'shield', 'equipment', 'consumable', 'backpack'],
+  blacksmith: ['weapon', 'armor', 'shield'],
+  alchemist: ['consumable'],
+  magic: ['rune', 'consumable', 'backpack', 'equipment'],
+  tavern: ['consumable', 'equipment', 'backpack'],
+};
+
+const MERCHANT_DEFAULT_NAMES: Record<MerchantSpecialty, { ru: string; en: string }> = {
+  general: { ru: 'Лавка купца', en: 'General Store' },
+  blacksmith: { ru: 'Кузница', en: 'Blacksmith' },
+  alchemist: { ru: 'Лавка алхимика', en: 'Alchemist Shop' },
+  magic: { ru: 'Магическая лавка', en: 'Magic Shop' },
+  tavern: { ru: 'Таверна', en: 'Tavern' },
+};
 
 /**
  * Generates a stocked PF2e Merchant (`loot` actor with `lootSheetType: 'Merchant'`)
@@ -449,15 +478,8 @@ export function generateMerchantShop(
   const rng = options.rng ?? new SeededRandomSource(options.seed ?? `shop-${specialty}-${lv}`);
   const stockSize = Math.max(3, Math.trunc(options.stockSize ?? 8));
 
-  const catMap: Record<MerchantSpecialty, Pf2eCompendiumEntry['category'][]> = {
-    general: ['weapon', 'armor', 'shield', 'equipment', 'consumable', 'backpack'],
-    blacksmith: ['weapon', 'armor', 'shield'],
-    alchemist: ['consumable'],
-    magic: ['rune', 'consumable', 'backpack', 'equipment'],
-  };
-
   let pool = compendium.search({
-    categories: catMap[specialty],
+    categories: MERCHANT_CAT_MAP[specialty],
     maxLevel: lv,
     limit: 100,
   }).entries;
@@ -483,18 +505,188 @@ export function generateMerchantShop(
 
   const budget = getTreasureBudgetForLevel(lv);
   const merchantCoins = copperToCoins(budget.currencyGp * 100);
-
-  const defaultNames: Record<MerchantSpecialty, { ru: string; en: string }> = {
-    general: { ru: `Лавка купца (ур. ${lv})`, en: `General Store (Lv ${lv})` },
-    blacksmith: { ru: `Кузница (ур. ${lv})`, en: `Blacksmith (Lv ${lv})` },
-    alchemist: { ru: `Лавка алхимика (ур. ${lv})`, en: `Alchemist Shop (Lv ${lv})` },
-    magic: { ru: `Магическая лавка (ур. ${lv})`, en: `Magic Shop (Lv ${lv})` },
-  };
+  const baseName = MERCHANT_DEFAULT_NAMES[specialty][locale];
 
   return preparePf2eActor(
     createPf2eActor(
       'loot',
-      options.name ?? defaultNames[specialty][locale],
+      options.name ?? (locale === 'ru' ? `${baseName} (ур. ${lv})` : `${baseName} (Lv ${lv})`),
+      {
+        lootSheetType: 'Merchant',
+        coins: merchantCoins,
+        merchant: {
+          buyMultiplier: options.buyMultiplier ?? 1,
+          sellMultiplier: options.sellMultiplier ?? 0.5,
+          unlimitedStock: false,
+          infiniteFunds: false,
+        },
+      },
+      items,
+    ),
+  );
+}
+
+/**
+ * Async variant of `generateTreasureHoard` powered by `LazyPf2eCompendiumStore`
+ * (draws across all 29,000+ PF2e Remaster compendium entries off the UI thread).
+ */
+export async function generateTreasureHoardAsync(
+  partyLevel: number,
+  source: CompendiumAsyncSource,
+  options: {
+    partySize?: number;
+    name?: string;
+    locale?: 'ru' | 'en';
+    seed?: string | number;
+    rng?: RandomSource;
+  } = {},
+): Promise<GeneratedTreasureHoard> {
+  const budget = getTreasureBudgetForLevel(partyLevel);
+  const partySize = Math.max(1, Math.trunc(options.partySize ?? 4));
+  const locale = options.locale ?? 'ru';
+  const rng = options.rng ?? new SeededRandomSource(options.seed ?? `hoard-${partyLevel}`);
+
+  const extraPcs = Math.max(0, partySize - 4);
+  const totalGp = budget.currencyGp + extraPcs * budget.currencyPerExtraPcGp;
+  const coins = copperToCoins(totalGp * 100);
+
+  const items: ItemDocument[] = [];
+  const permanentCats: Pf2eCompendiumEntry['category'][] = [
+    'weapon',
+    'armor',
+    'shield',
+    'equipment',
+    'backpack',
+    'rune',
+  ];
+
+  for (const slot of budget.permanentItems) {
+    let pool = (
+      await source.searchEntries({
+        categories: permanentCats,
+        minLevel: Math.max(0, slot.itemLevel - 1),
+        maxLevel: slot.itemLevel,
+        limit: 80,
+      })
+    ).entries;
+    if (pool.length === 0) {
+      pool = (
+        await source.searchEntries({
+          categories: permanentCats,
+          maxLevel: slot.itemLevel,
+          limit: 80,
+        })
+      ).entries;
+    }
+    for (let i = 0; i < slot.count; i++) {
+      const picked = pickRandom(pool, rng);
+      if (!picked) continue;
+      const inst = await source.instantiateEntry(picked.id, locale);
+      if (inst && inst.kind === 'Item') items.push(inst.doc);
+    }
+  }
+
+  for (const slot of budget.consumables) {
+    let pool = (
+      await source.searchEntries({
+        categories: ['consumable'],
+        minLevel: Math.max(0, slot.itemLevel - 1),
+        maxLevel: slot.itemLevel,
+        limit: 80,
+      })
+    ).entries;
+    if (pool.length === 0) {
+      pool = (
+        await source.searchEntries({
+          categories: ['consumable'],
+          maxLevel: slot.itemLevel,
+          limit: 80,
+        })
+      ).entries;
+    }
+    for (let i = 0; i < slot.count; i++) {
+      const picked = pickRandom(pool, rng);
+      if (!picked) continue;
+      const inst = await source.instantiateEntry(picked.id, locale);
+      if (inst && inst.kind === 'Item') items.push(inst.doc);
+    }
+  }
+
+  const lootActor = preparePf2eActor(
+    createPf2eActor(
+      'loot',
+      options.name ??
+        (locale === 'ru'
+          ? `Сокровищница (ур. ${partyLevel})`
+          : `Treasure Hoard (Lv ${partyLevel})`),
+      { lootSheetType: 'Loot', coins },
+      items,
+    ),
+  );
+
+  return { budget, coins, items, lootActor };
+}
+
+/**
+ * Async variant of `generateMerchantShop` powered by `LazyPf2eCompendiumStore`.
+ */
+export async function generateMerchantShopAsync(
+  shopLevel: number,
+  specialty: MerchantSpecialty,
+  source: CompendiumAsyncSource,
+  options: {
+    name?: string;
+    stockSize?: number;
+    buyMultiplier?: number;
+    sellMultiplier?: number;
+    locale?: 'ru' | 'en';
+    seed?: string | number;
+    rng?: RandomSource;
+  } = {},
+): Promise<ActorDocument> {
+  const lv = Math.max(1, Math.min(20, Math.trunc(shopLevel)));
+  const locale = options.locale ?? 'ru';
+  const rng = options.rng ?? new SeededRandomSource(options.seed ?? `shop-${specialty}-${lv}`);
+  const stockSize = Math.max(3, Math.trunc(options.stockSize ?? 10));
+
+  let pool = (
+    await source.searchEntries({
+      categories: MERCHANT_CAT_MAP[specialty],
+      maxLevel: lv,
+      limit: 120,
+    })
+  ).entries;
+
+  if (pool.length === 0) {
+    pool = (
+      await source.searchEntries({
+        categories: ['weapon', 'armor', 'shield', 'equipment', 'consumable', 'backpack'],
+        maxLevel: lv,
+        limit: 120,
+      })
+    ).entries;
+  }
+
+  const items: ItemDocument[] = [];
+  const usedIds = new Set<string>();
+  const targetCount = Math.min(stockSize, Math.max(1, pool.length));
+
+  for (let attempt = 0; attempt < targetCount * 5 && items.length < targetCount; attempt++) {
+    const picked = pickRandom(pool, rng);
+    if (!picked || usedIds.has(picked.id)) continue;
+    usedIds.add(picked.id);
+    const inst = await source.instantiateEntry(picked.id, locale);
+    if (inst && inst.kind === 'Item') items.push(inst.doc);
+  }
+
+  const budget = getTreasureBudgetForLevel(lv);
+  const merchantCoins = copperToCoins(budget.currencyGp * 100);
+  const baseName = MERCHANT_DEFAULT_NAMES[specialty][locale];
+
+  return preparePf2eActor(
+    createPf2eActor(
+      'loot',
+      options.name ?? (locale === 'ru' ? `${baseName} (ур. ${lv})` : `${baseName} (Lv ${lv})`),
       {
         lootSheetType: 'Merchant',
         coins: merchantCoins,

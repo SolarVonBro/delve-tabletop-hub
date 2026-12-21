@@ -527,6 +527,10 @@ export class PluginManager {
         requirePerm('ui', 'registerCharacterBuilder');
         return track(this.registry.registerCharacterBuilder(pluginId, reg));
       },
+      registerSystemTool: (reg) => {
+        requirePerm('ui', 'registerSystemTool');
+        return track(this.registry.registerSystemTool(pluginId, reg));
+      },
       registerWorldSettings: (settings) => {
         const cleanups = settings.map((s) => this.registry.registerSetting(pluginId, s));
         return track(() => {

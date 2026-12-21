@@ -120,6 +120,8 @@ import {
   type SheetDropPayload,
   type SheetRollRequest,
   type SidebarTabRegistration,
+  type SystemToolRegistration,
+  type SystemToolSpawnTokenInput,
   type SystemHudAction,
   type ToolbarToolRegistration,
 } from '@delve/sdk';
@@ -174,6 +176,7 @@ import {
   openPrototypeTokenWindow,
   openSceneConfigWindow,
   openSystemCompendiumBrowserWindow,
+  openSystemToolWindow,
   type CompendiumBrowserHostApi,
   type FileBrowserHostApi,
   type JournalWindowHostApi,
@@ -1801,6 +1804,166 @@ function openCharacterBuilder(existingActorId?: string): void {
     },
     { t },
   );
+}
+
+function openSystemTool(toolId: string): void {
+  const reg = pluginManager.registry.getSystemTool(toolId);
+  if (!reg) return;
+  if (reg.gmOnly && !isGm.value) return;
+
+  const upsertWorldActor = (
+    raw: ActorDocument,
+    options?: { openSheet?: boolean; spawnOnScene?: boolean },
+  ): ActorDocument => {
+    const owned: ActorDocument =
+      !isGm.value && viewerUserId.value
+        ? {
+            ...raw,
+            ownership: {
+              ...raw.ownership,
+              users: {
+                ...raw.ownership.users,
+                [viewerUserId.value]: OWNERSHIP_LEVELS.OWNER,
+              },
+            },
+          }
+        : raw;
+    const prepared = pluginManager.registry.runPrepareActorData(owned);
+    const exists = actorsList.value.some((a) => a.id === prepared.id);
+    actorsList.value = exists
+      ? actorsList.value.map((a) =>
+          a.id === prepared.id ? { ...prepared, updatedAt: Date.now() } : a,
+        )
+      : [...actorsList.value, prepared];
+    hostSessionRef.value?.state.upsertDocument('Actor', prepared);
+    void localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Actor', prepared);
+    rebuildSearchIndex();
+    refreshWorkspaceState();
+    editorRevision.value += 1;
+    if (options?.spawnOnScene) {
+      spawnActorTokenAt(prepared.id);
+    }
+    if (options?.openSheet) {
+      openActorSheet(prepared.id);
+    }
+    return prepared;
+  };
+
+  openSystemToolWindow(floatingWindows, reg, {
+    locale: sheetLocale,
+    isGm: isGm.value,
+    revision: editorRevision,
+    getWorldActors: () => actorsList.value,
+    getSceneGrid: () => {
+      const sc = currentSceneRef.value;
+      if (!sc) return null;
+      return {
+        size: sc.grid.size,
+        distance: sc.grid.distance,
+        width: sc.width,
+        height: sc.height,
+      };
+    },
+    createActor: upsertWorldActor,
+    spawnTokensOnScene: (
+      entries: readonly SystemToolSpawnTokenInput[],
+      options?: { addToCombat?: boolean; startCombat?: boolean },
+    ) => {
+      const engine = engineRef.value;
+      if (!engine || entries.length === 0) return [];
+      const sc = currentSceneRef.value;
+      const gridSize = sc?.grid.size ?? 100;
+      const cam = engine.camera.getState();
+      const cols = Math.max(1, Math.ceil(Math.sqrt(entries.length)));
+      const originX = Math.max(
+        gridSize,
+        Math.round((cam.x - (cols * gridSize) / 2) / gridSize) * gridSize,
+      );
+      const originY = Math.max(
+        gridSize,
+        Math.round((cam.y - (Math.ceil(entries.length / cols) * gridSize) / 2) / gridSize) *
+          gridSize,
+      );
+
+      const ensuredActors = new Map<string, ActorDocument>();
+      const spawned: TokenDocument[] = [];
+      let combat = options?.addToCombat ? combatCtrl.getActiveCombat() : null;
+      if (options?.addToCombat && !combat) {
+        combat = combatCtrl.createCombat({ sceneId: sc?.id ?? '' });
+      }
+
+      entries.forEach((entry, idx) => {
+        let actor = ensuredActors.get(entry.actor.id);
+        if (!actor) {
+          const already = actorsList.value.find((a) => a.id === entry.actor.id);
+          actor = already ?? upsertWorldActor(entry.actor);
+          ensuredActors.set(actor.id, actor);
+        }
+        const col = idx % cols;
+        const row = Math.floor(idx / cols);
+        const x = entry.x ?? originX + col * gridSize;
+        const y = entry.y ?? originY + row * gridSize;
+        const proto = actor.prototypeToken;
+        const token = engine.addToken({
+          name: entry.name ?? (proto.name || actor.name),
+          displayName: proto.displayName,
+          actorId: actor.id,
+          actorLink: proto.actorLink ?? actor.type === 'character',
+          x,
+          y,
+          width: entry.scale ? Math.max(0.5, proto.width * entry.scale) : proto.width,
+          height: entry.scale ? Math.max(0.5, proto.height * entry.scale) : proto.height,
+          hidden: entry.hidden ?? false,
+          disposition:
+            entry.disposition ??
+            proto.disposition ??
+            (actor.type === 'character' ? 'friendly' : 'hostile'),
+          texture: {
+            ...proto.texture,
+            src: proto.texture.src || actor.img || '',
+          },
+          ring: structuredClone(proto.ring),
+          bars: structuredClone(proto.bars),
+          sight: structuredClone(proto.sight),
+          detectionModes: structuredClone(proto.detectionModes),
+          light: structuredClone(proto.light),
+          auras: structuredClone(proto.auras),
+        });
+        spawned.push(token);
+
+        if (combat && options?.addToCombat) {
+          combatCtrl.addCombatant(combat.id, {
+            actorId: actor.id,
+            tokenId: token.id,
+            sceneId: sc?.id ?? null,
+            name: token.name,
+            img: token.texture.src || actor.img || '',
+            hidden: token.hidden,
+            isNpc: actor.type !== 'character',
+          });
+        }
+      });
+
+      if (spawned.length > 0) {
+        commitSceneMutation('spawn:encounter');
+      }
+      if (combat && options?.addToCombat) {
+        if (options.startCombat && !combat.started) {
+          combatCtrl.startCombat(combat.id);
+        }
+        combatsList.value = combatCtrl.listCombats();
+        activeCombat.value = combatCtrl.getActiveCombat();
+        sidebarTab.value = 'combat';
+      }
+      refreshWorkspaceState();
+      return spawned;
+    },
+    openActorSheet: (actorId) => openActorSheet(actorId),
+    notify: (message, tone) => notify(message, tone ?? 'info'),
+    close: () => {
+      void floatingWindows.close(`sys-tool:${reg.id}`);
+    },
+  });
 }
 
 function assignCharacterToPlayer(actorId: string, userId: string | null): void {
@@ -3934,6 +4097,7 @@ function getSidebarBindingProps(): Record<string, unknown> {
     enabledModuleIds: enabledWorldModuleIds.value,
     hasRuleBuilder: Boolean(ruleBuilderConfig.value),
     hasCharacterBuilder: hasCharacterBuilder.value,
+    systemTools: systemToolsList.value,
     documentTypeLabel,
     resolveEntityIcon,
     getModuleDisplayName,
@@ -3982,6 +4146,7 @@ function handlePopoutSidebarTab(payload: {
           openCompendiumBrowser(pack.id, pack.label),
         'open-compendium-browser': () => openCompendiumBrowser(null),
         'open-character-builder': () => openCharacterBuilder(),
+        'open-system-tool': (toolId: string) => openSystemTool(toolId),
         'open-quick-search': () => {
           quickInsertOpen.value = true;
         },
@@ -4446,6 +4611,7 @@ function syncPluginState(): void {
   };
   ruleBuilderConfig.value = pluginManager.registry.getRuleBuilderConfig();
   hasCharacterBuilder.value = Boolean(pluginManager.registry.getCharacterBuilder());
+  systemToolsList.value = pluginManager.registry.getSystemTools();
   conditionVisuals.value = pluginManager.registry.getConditionVisuals();
   engineRef.value?.setStatusIconResolver(
     (slug) => pluginManager.registry.getConditionVisual(slug)?.img ?? null,
@@ -4461,6 +4627,7 @@ function syncPluginState(): void {
 }
 
 const hasCharacterBuilder = ref(false);
+const systemToolsList = shallowRef<SystemToolRegistration[]>([]);
 /** Labels of the active system's actor and item types, for directory subtitles. */
 const systemTypeLabels = shallowRef(new Map<string, { ru: string; en: string }>());
 
@@ -5852,6 +6019,7 @@ onUnmounted(() => {
         :enabled-module-ids="enabledWorldModuleIds"
         :has-rule-builder="Boolean(ruleBuilderConfig)"
         :has-character-builder="hasCharacterBuilder"
+        :system-tools="systemToolsList"
         :document-type-label="documentTypeLabel"
         :resolve-entity-icon="resolveEntityIcon"
         :get-module-display-name="getModuleDisplayName"
@@ -5875,6 +6043,7 @@ onUnmounted(() => {
         @open-compendium-pack="openCompendiumBrowser($event.id, $event.label)"
         @open-compendium-browser="openCompendiumBrowser(null)"
         @open-character-builder="openCharacterBuilder()"
+        @open-system-tool="openSystemTool($event)"
         @open-quick-search="quickInsertOpen = true"
         @toggle-pack-lock="
           (id) => {

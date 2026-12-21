@@ -57,6 +57,15 @@ const diagonalOptions = computed<SelectOption<'5-10-5' | '5-5-5' | 'euclidean'>[
   { value: 'euclidean', label: t('game.windows.scene.diagonals.euclidean') },
 ]);
 
+const weatherOptions = computed<SelectOption<SceneDocument['weather']>[]>(() => [
+  { value: 'none', label: t('game.windows.scene.weatherTypes.none') },
+  { value: 'rain', label: t('game.windows.scene.weatherTypes.rain') },
+  { value: 'snow', label: t('game.windows.scene.weatherTypes.snow') },
+  { value: 'fog', label: t('game.windows.scene.weatherTypes.fog') },
+  { value: 'leaves', label: t('game.windows.scene.weatherTypes.leaves') },
+  { value: 'embers', label: t('game.windows.scene.weatherTypes.embers') },
+]);
+
 const playlistOptions = computed<SelectOption<string>[]>(() => {
   void props.editor.revision.value;
   return [
@@ -310,6 +319,29 @@ function calibrateGrid(): void {
           :step="0.5"
           @update:model-value="setDayHour"
         />
+        <div class="cfg-card">
+          <div class="cfg-section-head">
+            <span>{{ t('game.windows.scene.weatherHeading') }}</span>
+          </div>
+          <DuiSelect
+            :model-value="scene.weather ?? 'none'"
+            :options="weatherOptions"
+            :label="t('game.windows.scene.weatherPreset')"
+            size="sm"
+            data-testid="scene-weather-select"
+            @update:model-value="patchScene({ weather: $event })"
+          />
+          <DuiSlider
+            v-if="(scene.weather ?? 'none') !== 'none'"
+            :model-value="scene.weatherIntensity ?? 0.6"
+            :label="t('game.windows.scene.weatherIntensity')"
+            :min="0.1"
+            :max="1"
+            :step="0.05"
+            @update:model-value="patchScene({ weatherIntensity: $event }, 'scene:weatherIntensity')"
+          />
+          <span class="cfg-hint">{{ t('game.windows.scene.weatherEcoHint') }}</span>
+        </div>
       </div>
 
       <div v-else-if="activeTab === 'fog'" class="cfg-stack">

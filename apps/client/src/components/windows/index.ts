@@ -15,6 +15,8 @@ import type {
   ExtensionRegistry,
   SheetContext,
   SystemCompendiumBrowserRegistration,
+  SystemToolContext,
+  SystemToolRegistration,
 } from '@delve/sdk';
 import type { DelveI18n, WindowManager } from '@delve/ui';
 import type { SceneEditorContext } from './editorContext';
@@ -36,6 +38,7 @@ import MacroEditorWindow from './MacroEditorWindow.vue';
 import DocumentSheetWindow from './DocumentSheetWindow.vue';
 import SystemBrowserWindow from './SystemBrowserWindow.vue';
 import CharacterBuilderWindow from './CharacterBuilderWindow.vue';
+import SystemToolWindow from './SystemToolWindow.vue';
 import FileBrowserWindow, { type FileBrowserHostApi } from './FileBrowserWindow.vue';
 import SceneFromImageWindow, {
   type SceneFromImageHostApi,
@@ -443,6 +446,30 @@ export function openCharacterBuilderWindow(
     component: CharacterBuilderWindow,
     props: {
       builderComponent: reg.component as Component,
+      ctx,
+    },
+  });
+}
+
+export function openSystemToolWindow(
+  windows: WindowManager,
+  reg: SystemToolRegistration,
+  ctx: SystemToolContext,
+): void {
+  const titleName = ctx.locale.value === 'en' && reg.labelEn ? reg.labelEn : reg.label;
+  windows.open({
+    id: `sys-tool:${reg.id}`,
+    memoryKey: `sys-tool:${reg.id}`,
+    title: titleName,
+    icon: reg.icon || 'wrench',
+    width: reg.defaultWidth ?? 860,
+    height: reg.defaultHeight ?? 620,
+    minWidth: reg.minWidth ?? 600,
+    minHeight: reg.minHeight ?? 440,
+    heavy: true,
+    component: SystemToolWindow,
+    props: {
+      toolComponent: reg.component as Component,
       ctx,
     },
   });

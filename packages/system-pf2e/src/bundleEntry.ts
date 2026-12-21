@@ -6,6 +6,7 @@ import type {
   GameSystemContext,
   GameSystemPlugin,
   SystemBundleLoadOptions,
+  SystemToolContext,
 } from '@delve/sdk';
 import { createPf2eSystemPlugin, PF2E_SYSTEM_MANIFEST } from './plugin/pf2ePlugin.js';
 import { LazyPf2eCompendiumStore } from './ui/lazyCompendiumStore.js';
@@ -20,6 +21,9 @@ import Pf2ePartySheet from './ui/Pf2ePartySheet.vue';
 import Pf2eItemSheet from './ui/Pf2eItemSheet.vue';
 import Pf2eCompendiumBrowser from './ui/Pf2eCompendiumBrowser.vue';
 import Pf2eCharacterBuilder from './ui/Pf2eCharacterBuilder.vue';
+import Pf2eEncounterBuilder from './ui/tools/Pf2eEncounterBuilder.vue';
+import Pf2eTreasureGenerator from './ui/tools/Pf2eTreasureGenerator.vue';
+import Pf2eImportWindow from './ui/tools/Pf2eImportWindow.vue';
 import { pf2eUiMessagesEn, pf2eUiMessagesRu } from './ui/i18n/pf2eUiMessages.js';
 
 /**
@@ -61,6 +65,26 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
     },
     setup(props) {
       return () => h(Pf2eCharacterBuilder, { ctx: props.ctx, store });
+    },
+  });
+
+  const BoundEncounterBuilder = defineComponent({
+    name: 'Pf2eBoundEncounterBuilder',
+    props: {
+      ctx: { type: Object as () => SystemToolContext, required: true },
+    },
+    setup(props) {
+      return () => h(Pf2eEncounterBuilder, { ctx: props.ctx, store });
+    },
+  });
+
+  const BoundTreasureGenerator = defineComponent({
+    name: 'Pf2eBoundTreasureGenerator',
+    props: {
+      ctx: { type: Object as () => SystemToolContext, required: true },
+    },
+    setup(props) {
+      return () => h(Pf2eTreasureGenerator, { ctx: props.ctx, store });
     },
   });
   /* eslint-enable vue/one-component-per-file */
@@ -195,6 +219,49 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
         component: BoundBuilder,
         defaultWidth: 840,
         defaultHeight: 640,
+      });
+
+      // Register PF2e GM & Player Tool Windows (Phase 30)
+      ctx.registerSystemTool({
+        id: 'pf2e-encounter-builder',
+        label: 'Конструктор столкновений',
+        labelEn: 'Encounter Builder',
+        icon: 'swords',
+        category: 'encounter',
+        gmOnly: true,
+        component: BoundEncounterBuilder,
+        defaultWidth: 920,
+        defaultHeight: 620,
+        minWidth: 680,
+        minHeight: 460,
+      });
+
+      ctx.registerSystemTool({
+        id: 'pf2e-treasure-generator',
+        label: 'Сокровища и лавка',
+        labelEn: 'Treasure & Shop',
+        icon: 'coins',
+        category: 'treasure',
+        gmOnly: true,
+        component: BoundTreasureGenerator,
+        defaultWidth: 780,
+        defaultHeight: 600,
+        minWidth: 580,
+        minHeight: 460,
+      });
+
+      ctx.registerSystemTool({
+        id: 'pf2e-actor-importer',
+        label: 'Импорт Pathbuilder / Foundry',
+        labelEn: 'Import Pathbuilder / Foundry',
+        icon: 'upload',
+        category: 'import',
+        gmOnly: false,
+        component: Pf2eImportWindow,
+        defaultWidth: 720,
+        defaultHeight: 580,
+        minWidth: 540,
+        minHeight: 440,
       });
     },
   };
