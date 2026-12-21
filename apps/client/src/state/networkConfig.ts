@@ -3,10 +3,10 @@ import { normalizeSignalingBase, signalingHttpUrl } from '@delve/networking';
 /**
  * Signaling server for internet games. Builds take it from `VITE_DELVE_SIGNALING_URL`
  * (CI: repository variable `DELVE_SIGNALING_URL`); otherwise the project's own Worker below,
- * written in after `npm run deploy -w @delve/signaling`. A person can point the client elsewhere
+ * deployed with `npm run deploy -w @delve/signaling`. A person can point the client elsewhere
  * in Settings → Internet play; the choice is per device.
  */
-const PROJECT_SIGNALING_URL = '';
+const PROJECT_SIGNALING_URL = 'wss://delve-tabletop-signaling.solarvonbro2.workers.dev';
 
 export const BUILT_IN_SIGNALING_URL: string =
   normalizeSignalingBase(import.meta.env.VITE_DELVE_SIGNALING_URL) ??
