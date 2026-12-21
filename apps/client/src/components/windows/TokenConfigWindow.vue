@@ -132,7 +132,10 @@ const ringStyleOptions = computed<SelectOption<RingStylePreset>[]>(() =>
 );
 
 const lightAnimOptions = computed<SelectOption<(typeof LIGHT_ANIMATION_TYPES)[number]>[]>(() =>
-  LIGHT_ANIMATION_TYPES.map((type) => ({ value: type, label: type })),
+  LIGHT_ANIMATION_TYPES.map((type) => ({
+    value: type,
+    label: t(`game.windows.light.animations.${type}`),
+  })),
 );
 
 function patchToken(patch: Partial<TokenDocument>, coalesceKey?: string): void {

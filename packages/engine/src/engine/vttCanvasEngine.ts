@@ -47,6 +47,7 @@ import {
   LightingLayerRenderer,
   TOKEN_LIGHT_PRESETS,
   type DayNightState,
+  type LightHandleKind,
   type ResolvedLightSource,
 } from '../lighting/index.js';
 import { clamp, normalizeRect, parseHexColor, type Point } from '../math/index.js';
@@ -286,6 +287,12 @@ export class VttCanvasEngine {
   private activeLightSources: ResolvedLightSource[] = [];
   private lightPolygonsById = new Map<string, ComputedLightPolygon>();
   private liveVisionPolygons: Float32Array[] = [];
+  private liveDarkvisionPolygons: Array<{
+    origin: Point;
+    radiusPx: number;
+    polygon: Float32Array;
+  }> = [];
+  private viewerHasLowLight = false;
   private activeDarknessPolygons: Float32Array[] = [];
   private globalDarkness = 0;
   private globalLightEnabled = false;
@@ -358,6 +365,17 @@ export class VttCanvasEngine {
     origY: number;
     moved: boolean;
   } | null = null;
+  private draggingLightHandle: {
+    lightId: string;
+    handle: LightHandleKind;
+    moved: boolean;
+  } | null = null;
+  private draggingSoundRadius: {
+    soundId: string;
+    moved: boolean;
+  } | null = null;
+  private placingLightId: string | null = null;
+  private placingSoundId: string | null = null;
   private isDrawingFreehand = false;
   private hoveredNoteId: string | null = null;
   private usePathfinding = false;
@@ -410,7 +428,10 @@ export class VttCanvasEngine {
       viewportWidth: Math.max(1, rect.width || 1280),
       viewportHeight: Math.max(1, rect.height || 720),
       onChange: () => {
-        this.scheduler.markDirty();
+        if (this.scheduler) {
+          this.syncAnimationLeases();
+          this.scheduler.markDirty();
+        }
       },
     });
 
@@ -454,6 +475,7 @@ export class VttCanvasEngine {
       .getLayer('interface')
       .addChild(
         this.wallRenderer.doorControlsView,
+        this.lightingRenderer.controlsView,
         this.soundRenderer.view,
         this.noteRenderer.view,
         this.rulerRenderer.view,
@@ -790,6 +812,10 @@ export class VttCanvasEngine {
     this.tileDraftStart = null;
     this.tileDraftCurrent = null;
     this.draggingObject = null;
+    this.draggingLightHandle = null;
+    this.draggingSoundRadius = null;
+    this.placingLightId = null;
+    this.placingSoundId = null;
     this.isDrawingFreehand = false;
     this.templateDraftId = null;
     this.calibrationStart = null;
@@ -822,6 +848,10 @@ export class VttCanvasEngine {
     this.tileDraftStart = null;
     this.tileDraftCurrent = null;
     this.draggingObject = null;
+    this.draggingLightHandle = null;
+    this.draggingSoundRadius = null;
+    this.placingLightId = null;
+    this.placingSoundId = null;
     if (layer !== 'notes' && !this.showMapNotes && this.hoveredNoteId) {
       this.hoveredNoteId = null;
       this.onNoteHover?.(null);
@@ -1254,6 +1284,7 @@ export class VttCanvasEngine {
       ring: patch.ring ? { ...existing.ring, ...patch.ring } : existing.ring,
     };
     this.tokens.upsertToken(updated);
+    this.refreshActiveLightSourcesSync();
     this.scheduleVisibilityRecompute();
     this.syncAnimationLeases();
     this.scheduler.markDirty();
@@ -1370,6 +1401,7 @@ export class VttCanvasEngine {
       },
     });
     this.ambientLights.push(doc);
+    this.refreshActiveLightSourcesSync();
     this.scheduleVisibilityRecompute();
     this.syncAnimationLeases();
     this.scheduler.markDirty();
@@ -1403,6 +1435,7 @@ export class VttCanvasEngine {
         : prev.config,
     };
     this.ambientLights[idx] = updated;
+    this.refreshActiveLightSourcesSync();
     this.scheduleVisibilityRecompute();
     this.syncAnimationLeases();
     this.scheduler.markDirty();
@@ -1413,6 +1446,7 @@ export class VttCanvasEngine {
     const idx = this.ambientLights.findIndex((l) => l.id === lightId);
     if (idx === -1) return false;
     this.ambientLights.splice(idx, 1);
+    this.refreshActiveLightSourcesSync();
     this.scheduleVisibilityRecompute();
     this.syncAnimationLeases();
     this.scheduler.markDirty();
@@ -1421,9 +1455,30 @@ export class VttCanvasEngine {
 
   clearLights(): void {
     this.ambientLights = [];
+    this.refreshActiveLightSourcesSync();
     this.scheduleVisibilityRecompute();
     this.syncAnimationLeases();
     this.scheduler.markDirty();
+  }
+
+  /**
+   * Synchronously refreshes `activeLightSources` so color, alpha, attenuation, luminosity,
+   * saturation, contrast, shadows, and animation changes apply on the very next GPU frame
+   * without waiting for the asynchronous Web Worker visibility roundtrip.
+   */
+  private refreshActiveLightSourcesSync(): void {
+    const activeLevel = this.levels.getActiveLevel();
+    const visibleTokens = this.tokens.getVisibleTokensSorted().map((t) => t.document);
+    const lightsForFloor = activeLevel
+      ? this.levels.filterLightsForElevation(this.ambientLights, activeLevel.bottom)
+      : this.ambientLights;
+    this.activeLightSources = collectActiveLightSources(
+      lightsForFloor,
+      visibleTokens,
+      this.currentGrid,
+      this.globalDarkness,
+      this.isGm,
+    );
   }
 
   // AmbientSounds CRUD
@@ -2281,6 +2336,45 @@ export class VttCanvasEngine {
 
         this.liveVisionPolygons = visionBatch.results.map((r) => r.result.points);
 
+        // Compute observer vision modes (Low-Light Vision & Darkvision) for lighting composition
+        const useObserverVision = !this.isGm || this.gmVisionPreviewActive;
+        let hasLowLight = false;
+        const darkvisionPolys: Array<{ origin: Point; radiusPx: number; polygon: Float32Array }> =
+          [];
+        if (useObserverVision) {
+          const sightById = new Map(sightTokens.map((tk) => [tk.id, tk]));
+          for (const vr of visionBatch.results) {
+            const tok = sightById.get(vr.tokenId);
+            if (!tok) continue;
+            const mode = tok.sight.visionMode;
+            const det = tok.detectionModes ?? [];
+            if (
+              mode === 'lightAmplification' ||
+              det.some((d) => d.enabled && d.id === 'lowLightVision')
+            ) {
+              hasLowLight = true;
+            }
+            const dvMode = det.find(
+              (d) => d.enabled && (d.id === 'darkvision' || d.id === 'greaterDarkvision'),
+            );
+            const hasDv = mode === 'darkvision' || mode === 'monochromatic' || Boolean(dvMode);
+            if (hasDv && vr.result.points.length >= 6) {
+              const rangeUnits = dvMode?.range ?? tok.sight.range;
+              const dvRadiusPx =
+                rangeUnits > 0
+                  ? (rangeUnits / Math.max(0.1, this.currentGrid.distance)) * this.currentGrid.size
+                  : vr.result.radius;
+              darkvisionPolys.push({
+                origin: vr.result.origin,
+                radiusPx: Math.max(1, dvRadiusPx),
+                polygon: vr.result.points,
+              });
+            }
+          }
+        }
+        this.viewerHasLowLight = hasLowLight;
+        this.liveDarkvisionPolygons = darkvisionPolys;
+
         if (this.fogManager && this.fogEnabled && !this.gmVisionPreviewActive) {
           for (const poly of this.liveVisionPolygons) {
             this.fogManager.revealPolygon(this.viewerId, poly);
@@ -2355,7 +2449,10 @@ export class VttCanvasEngine {
       this.scheduler.releaseLease('video-tokens');
     }
 
-    if (hasAnyAnimatedLight(this.activeLightSources, this.preferences.getProfile())) {
+    const visibleBounds = this.camera.getVisibleWorldBounds(64);
+    if (
+      hasAnyAnimatedLight(this.activeLightSources, this.preferences.getProfile(), visibleBounds)
+    ) {
       this.scheduler.acquireLease('animated-lights');
     } else {
       this.scheduler.releaseLease('animated-lights');
@@ -2409,7 +2506,17 @@ export class VttCanvasEngine {
     const vfxActive = this.vfx.hasActiveEffects(now);
     if (!vfxActive) this.scheduler.releaseLease('vfx');
 
-    return camMoving || tokensMoving || doorsMoving || pingsActive || ringsActive || vfxActive;
+    const lightsAnimated = this.scheduler.hasLease('animated-lights');
+
+    return (
+      camMoving ||
+      tokensMoving ||
+      doorsMoving ||
+      pingsActive ||
+      ringsActive ||
+      vfxActive ||
+      lightsAnimated
+    );
   }
 
   private renderFrame(): void {
@@ -2633,21 +2740,36 @@ export class VttCanvasEngine {
 
     if (this.currentScene) {
       this.lightingRenderer.render({
+        renderer: this.app.renderer,
+        viewportWidth: this.app.screen.width,
+        viewportHeight: this.app.screen.height,
+        stageTransform: transform,
         sceneWidth: this.currentScene.width,
         sceneHeight: this.currentScene.height,
+        grid: this.currentGrid,
         visibleBounds,
         globalDarkness: this.globalDarkness,
         globalLightEnabled: this.globalLightEnabled,
         dayNight: this.dayNightState,
         sources: this.activeLightSources,
         ambientLights: this.ambientLights,
-        selectedLightId: this.selectedObject?.kind === 'light' ? this.selectedObject.id : null,
+        selectedLightId:
+          this.activeLayer === 'lighting' && this.selectedObject?.kind === 'light'
+            ? this.selectedObject.id
+            : null,
         showLightControls: this.activeLayer === 'lighting',
         zoomIndependentScale: zoomUiScale,
         polygonsById: this.lightPolygonsById,
         profile: cfg.profile,
         timeMs: this.elapsedAnimTimeMs,
         isGm: this.isGm,
+        gmVisionPreview: this.gmVisionPreviewActive,
+        viewerVision: {
+          hasLowLightVision: this.viewerHasLowLight,
+          hasDarkvision: this.liveDarkvisionPolygons.length > 0,
+          darkvisionRangePx: this.liveDarkvisionPolygons[0]?.radiusPx ?? 0,
+          darkvisionPolygons: this.liveDarkvisionPolygons,
+        },
       });
     }
 
@@ -3090,6 +3212,23 @@ export class VttCanvasEngine {
 
       // Lighting tools (GM)
       if ((this.toolMode === 'lightPlace' || this.toolMode === 'darknessPlace') && this.isGm) {
+        const selectedLightId =
+          this.selectedObject?.kind === 'light' ? this.selectedObject.id : null;
+        const hitHandle = this.lightingRenderer.hitTestLightHandle(
+          this.ambientLights,
+          selectedLightId,
+          world,
+          this.currentGrid,
+          { isGm: this.isGm, zoomIndependentScale: zoomUiScale },
+        );
+        if (hitHandle) {
+          this.draggingLightHandle = {
+            lightId: hitHandle.light.id,
+            handle: hitHandle.handle,
+            moved: false,
+          };
+          return;
+        }
         const pt = snapPoint(world, ev.shiftKey);
         const isDarkness = this.toolMode === 'darknessPlace';
         const created = this.addLight({
@@ -3108,7 +3247,7 @@ export class VttCanvasEngine {
             darknessRank: this.toolParams.lightDarknessRank,
             darkness: { min: 0, max: 1 },
             animation: {
-              type: isDarkness ? 'none' : 'torch',
+              type: isDarkness ? 'roiling' : 'torch',
               speed: 4,
               intensity: 4,
               reverse: false,
@@ -3116,11 +3255,29 @@ export class VttCanvasEngine {
           },
         });
         this.selectObject({ kind: 'light', id: created.id });
+        this.placingLightId = created.id;
         this.onSceneMutated?.(isDarkness ? 'add:darkness' : 'add:light');
         return;
       }
 
       if (this.toolMode === 'lightSelect' && this.isGm) {
+        const selectedLightId =
+          this.selectedObject?.kind === 'light' ? this.selectedObject.id : null;
+        const hitHandle = this.lightingRenderer.hitTestLightHandle(
+          this.ambientLights,
+          selectedLightId,
+          world,
+          this.currentGrid,
+          { isGm: this.isGm, zoomIndependentScale: zoomUiScale },
+        );
+        if (hitHandle) {
+          this.draggingLightHandle = {
+            lightId: hitHandle.light.id,
+            handle: hitHandle.handle,
+            moved: false,
+          };
+          return;
+        }
         const hitLight = this.lightingRenderer.hitTestLight(this.ambientLights, world, {
           isGm: this.isGm,
           zoomIndependentScale: zoomUiScale,
@@ -3151,11 +3308,25 @@ export class VttCanvasEngine {
           volume: this.toolParams.soundVolume,
         });
         this.selectObject({ kind: 'sound', id: created.id });
+        this.placingSoundId = created.id;
         this.onSceneMutated?.('add:sound');
         return;
       }
 
       if (this.toolMode === 'soundSelect' && this.isGm) {
+        const selectedSoundId =
+          this.selectedObject?.kind === 'sound' ? this.selectedObject.id : null;
+        const hitSoundHandle = this.soundRenderer.hitTestSoundRadiusHandle(
+          this.sounds,
+          selectedSoundId,
+          world,
+          this.currentGrid,
+          { isGm: this.isGm, zoomIndependentScale: zoomUiScale },
+        );
+        if (hitSoundHandle) {
+          this.draggingSoundRadius = { soundId: hitSoundHandle.id, moved: false };
+          return;
+        }
         const hitSound = this.soundRenderer.hitTestSound(this.sounds, world, {
           isGm: this.isGm,
           zoomIndependentScale: zoomUiScale,
@@ -3427,6 +3598,82 @@ export class VttCanvasEngine {
         return;
       }
 
+      if (this.draggingLightHandle) {
+        const light = this.ambientLights.find((l) => l.id === this.draggingLightHandle!.lightId);
+        if (light) {
+          const dx = world.x - light.x;
+          const dy = world.y - light.y;
+          const unitsPerPx = this.currentGrid.distance / Math.max(1, this.currentGrid.size);
+          const rawUnits = Math.hypot(dx, dy) * unitsPerPx;
+          const snappedUnits = ev.shiftKey
+            ? Math.max(0, Math.round(rawUnits))
+            : Math.max(
+                0,
+                Math.round(rawUnits / this.currentGrid.distance) * this.currentGrid.distance,
+              );
+          this.draggingLightHandle.moved = true;
+          if (this.draggingLightHandle.handle === 'dim') {
+            this.updateLight(light.id, {
+              config: {
+                dim: snappedUnits,
+                bright: Math.min(light.config.bright, snappedUnits),
+              },
+            });
+          } else if (this.draggingLightHandle.handle === 'bright') {
+            this.updateLight(light.id, {
+              config: {
+                bright: snappedUnits,
+                dim: Math.max(light.config.dim, snappedUnits),
+              },
+            });
+          } else if (this.draggingLightHandle.handle === 'rotation') {
+            const rawDeg = ((Math.atan2(dy, dx) * 180) / Math.PI + 90 + 360) % 360;
+            const deg = ev.shiftKey ? Math.round(rawDeg) : (Math.round(rawDeg / 5) * 5) % 360;
+            this.updateLight(light.id, { rotation: deg });
+          }
+        }
+        return;
+      }
+
+      if (this.placingLightId) {
+        const light = this.ambientLights.find((l) => l.id === this.placingLightId);
+        if (light) {
+          const distPx = Math.hypot(world.x - light.x, world.y - light.y);
+          if (distPx > 14) {
+            const unitsPerPx = this.currentGrid.distance / Math.max(1, this.currentGrid.size);
+            const rawUnits = distPx * unitsPerPx;
+            const dimUnits = Math.max(
+              this.currentGrid.distance,
+              Math.round(rawUnits / this.currentGrid.distance) * this.currentGrid.distance,
+            );
+            const brightUnits = Math.round(dimUnits * 0.5);
+            this.updateLight(light.id, { config: { bright: brightUnits, dim: dimUnits } });
+          }
+        }
+        return;
+      }
+
+      if (this.draggingSoundRadius || this.placingSoundId) {
+        const soundId = this.draggingSoundRadius?.soundId ?? this.placingSoundId!;
+        const snd = this.sounds.find((s) => s.id === soundId);
+        if (snd) {
+          const distPx = Math.hypot(world.x - snd.x, world.y - snd.y);
+          if (this.draggingSoundRadius || distPx > 14) {
+            const unitsPerPx = this.currentGrid.distance / Math.max(1, this.currentGrid.size);
+            const rawUnits = distPx * unitsPerPx;
+            const nextRadius = ev.shiftKey
+              ? Math.max(5, Math.round(rawUnits))
+              : Math.max(
+                  this.currentGrid.distance,
+                  Math.round(rawUnits / this.currentGrid.distance) * this.currentGrid.distance,
+                );
+            if (this.draggingSoundRadius) this.draggingSoundRadius.moved = true;
+            this.updateSound(snd.id, { radius: nextRadius });
+          }
+        }
+        return;
+      }
+
       if (this.draggingObject) {
         const dx = world.x - this.draggingObject.startWorld.x;
         const dy = world.y - this.draggingObject.startWorld.y;
@@ -3604,6 +3851,34 @@ export class VttCanvasEngine {
             clientY: ev.clientY,
           });
         }
+        return;
+      }
+
+      if (this.draggingLightHandle) {
+        const drag = this.draggingLightHandle;
+        this.draggingLightHandle = null;
+        if (drag.moved) {
+          this.onSceneMutated?.(`resize:light:${drag.handle}`);
+        }
+        return;
+      }
+
+      if (this.placingLightId) {
+        this.placingLightId = null;
+        return;
+      }
+
+      if (this.draggingSoundRadius) {
+        const drag = this.draggingSoundRadius;
+        this.draggingSoundRadius = null;
+        if (drag.moved) {
+          this.onSceneMutated?.('resize:sound');
+        }
+        return;
+      }
+
+      if (this.placingSoundId) {
+        this.placingSoundId = null;
         return;
       }
 

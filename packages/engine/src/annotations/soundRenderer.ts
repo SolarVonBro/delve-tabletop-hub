@@ -35,6 +35,27 @@ export class SoundLayerRenderer {
     return null;
   }
 
+  /**
+   * Hit-tests the draggable East-rim radius handle of the selected AmbientSound on the Sounds layer.
+   */
+  hitTestSoundRadiusHandle(
+    sounds: readonly AmbientSoundDocument[],
+    selectedSoundId: string | null,
+    worldPoint: Point,
+    grid: GridConfig,
+    options: { isGm: boolean; zoomIndependentScale: number },
+  ): AmbientSoundDocument | null {
+    if (!options.isGm || !selectedSoundId) return null;
+    const snd = sounds.find((s) => s.id === selectedSoundId);
+    if (!snd) return null;
+    const scale = clamp(options.zoomIndependentScale, 0.5, 2.5);
+    const pxPerUnit = grid.size / Math.max(0.1, grid.distance);
+    const radiusPx = Math.max(24, snd.radius * pxPerUnit);
+    const hx = snd.x + radiusPx;
+    const hy = snd.y;
+    return Math.hypot(worldPoint.x - hx, worldPoint.y - hy) <= 13 * scale ? snd : null;
+  }
+
   render(
     sounds: readonly AmbientSoundDocument[],
     grid: GridConfig,
@@ -78,6 +99,14 @@ export class SoundLayerRenderer {
         width: (selected ? 2.5 : 1.5) * scale,
         alpha: selected ? 0.9 : 0.55,
       });
+
+      // Draggable East-rim radius handle on selected sound
+      if (selected) {
+        const handleX = snd.x + Math.max(24, radiusPx);
+        this.graphics.circle(handleX, snd.y, 6.5 * scale);
+        this.graphics.fill({ color: 0x1c1c1e, alpha: 0.95 });
+        this.graphics.stroke({ color: 0xc9b07a, width: 2 * scale, alpha: 0.98 });
+      }
 
       // Center speaker badge
       const pinR = 12 * scale;

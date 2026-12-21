@@ -38,7 +38,10 @@ const tabs = computed<TabItem[]>(() => [
 ]);
 
 const animOptions = computed<SelectOption<(typeof LIGHT_ANIMATION_TYPES)[number]>[]>(() =>
-  LIGHT_ANIMATION_TYPES.map((type) => ({ value: type, label: type })),
+  LIGHT_ANIMATION_TYPES.map((type) => ({
+    value: type,
+    label: t(`game.windows.light.animations.${type}`),
+  })),
 );
 
 function patchLight(
@@ -228,6 +231,22 @@ function patchLight(
           :max="1"
           :step="0.05"
           @update:model-value="patchLight({ config: { luminosity: $event } }, 'lt:lum')"
+        />
+        <DuiSlider
+          :model-value="light.config.saturation"
+          :label="t('game.windows.light.saturation')"
+          :min="-1"
+          :max="1"
+          :step="0.05"
+          @update:model-value="patchLight({ config: { saturation: $event } }, 'lt:sat')"
+        />
+        <DuiSlider
+          :model-value="light.config.contrast"
+          :label="t('game.windows.light.contrast')"
+          :min="-1"
+          :max="1"
+          :step="0.05"
+          @update:model-value="patchLight({ config: { contrast: $event } }, 'lt:con')"
         />
         <DuiSlider
           :model-value="light.config.shadows"

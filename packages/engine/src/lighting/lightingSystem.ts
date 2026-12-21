@@ -5,7 +5,7 @@ import type {
   TokenDocument,
 } from '@delve/shared';
 import type { GridConfig } from '../grid/index.js';
-import { clamp, type Point } from '../math/index.js';
+import { clamp, type Bounds, type Point } from '../math/index.js';
 import {
   pointInVisibilityPolygon,
   type ComputedLightPolygon,
@@ -39,6 +39,9 @@ export interface ResolvedLightSource extends LightSourceInput {
   alpha: number;
   attenuation: number;
   luminosity: number;
+  saturation: number;
+  contrast: number;
+  shadows: number;
   priority: number;
   animation: LightConfig['animation'];
 }
@@ -326,6 +329,9 @@ export function collectActiveLightSources(
       alpha: light.config.alpha,
       attenuation: light.config.attenuation,
       luminosity: light.config.luminosity,
+      saturation: light.config.saturation,
+      contrast: light.config.contrast,
+      shadows: light.config.shadows,
       priority: light.config.priority,
       animation: light.config.animation,
     });
@@ -367,6 +373,9 @@ export function collectActiveLightSources(
       alpha: cfg.alpha,
       attenuation: cfg.attenuation,
       luminosity: cfg.luminosity,
+      saturation: cfg.saturation,
+      contrast: cfg.contrast,
+      shadows: cfg.shadows,
       priority: cfg.priority,
       animation: cfg.animation,
     });
@@ -384,11 +393,21 @@ export function collectActiveLightSources(
 export function hasAnyAnimatedLight(
   sources: readonly ResolvedLightSource[],
   profile: PerformanceProfile,
+  visibleBounds?: Bounds,
 ): boolean {
   if (profile === 'eco') return false;
-  return sources.some(
-    (s) => s.animation.type !== 'none' && s.animation.speed > 0 && s.animation.intensity > 0,
-  );
+  return sources.some((s) => {
+    if (s.animation.type === 'none' || s.animation.speed <= 0 || s.animation.intensity <= 0) {
+      return false;
+    }
+    if (!visibleBounds) return true;
+    return !(
+      s.x + s.radius < visibleBounds.minX ||
+      s.x - s.radius > visibleBounds.maxX ||
+      s.y + s.radius < visibleBounds.minY ||
+      s.y - s.radius > visibleBounds.maxY
+    );
+  });
 }
 
 /**
