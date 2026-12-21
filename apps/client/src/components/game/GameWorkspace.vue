@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, markRaw, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
+import { computed, defineAsyncComponent, markRaw, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import {
   AudioPlaylistController,
   CardsController,
@@ -1702,6 +1702,10 @@ function handlePopoutJournal(
   openJournalWindow(floatingWindows, makeJournalHostApi(), entry.id, entry.name, { t }, options);
 }
 
+const LazySheetRichTextEditor = markRaw(
+  defineAsyncComponent(() => import('../windows/TipTapJournalEditor.vue')),
+);
+
 const compendiumFilterRequest = shallowRef<CompendiumBrowserFilter | null>(null);
 
 function openCompendiumBrowser(
@@ -2719,6 +2723,27 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
     openCharacterBuilder: pluginManager.registry.getCharacterBuilder()
       ? (id) => openCharacterBuilder(id ?? actorId)
       : undefined,
+    openFilePicker: (opts) =>
+      openFiles({
+        accept: opts.accept ?? 'image',
+        onPick: (ref) => opts.onPick(ref),
+      }),
+    richTextEditor: LazySheetRichTextEditor,
+    getSystemSetting: <T = unknown>(key: string): T | undefined => {
+      const sysId = props.world.system;
+      if (!sysId) return undefined;
+      const val = pluginManager.registry.getSetting(sysId, key);
+      if (val !== undefined) return val as T;
+      return pluginManager.registry.getSetting(`delve.system.${sysId}`, key) as T | undefined;
+    },
+    placeTemplate: (tpl) => {
+      engineRef.value?.beginTemplatePreview({
+        t: tpl.t,
+        distance: tpl.distance,
+        width: tpl.width ?? 5,
+        angle: tpl.angle ?? (tpl.t === 'cone' ? 90 : 53),
+      });
+    },
     spawnTokenOnScene: () => spawnActorTokenAt(actorId),
     getWorldActors: () => actorsList.value,
     updateWorldActor: (otherId, patch) => {
@@ -2729,24 +2754,42 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
     assignCharacterToUser: (uid) => assignCharacterToPlayer(actorId, uid),
     handleDrop: (payload: SheetDropPayload) => {
       if (!editable) return;
+      const attachDroppedItem = (rawItem: ItemDocument) => {
+        const actor = actorsList.value.find((a) => a.id === actorId);
+        if (!actor) return;
+        const nextSys = { ...(rawItem.system ?? {}) };
+        if (payload.targetContainerId !== undefined) {
+          nextSys['containerId'] = payload.targetContainerId;
+          if (payload.targetContainerId) nextSys['carryType'] = 'stowed';
+        }
+        const nextFlags = { ...(rawItem.flags ?? {}) };
+        if (payload.targetSlot) {
+          nextFlags['pf2e'] = {
+            ...((nextFlags['pf2e'] as Record<string, unknown> | undefined) ?? {}),
+            slotKey: payload.targetSlot,
+          };
+        }
+        const copy = createDocument('Item', {
+          ...structuredClone(rawItem),
+          id: undefined,
+          system: nextSys,
+          flags: nextFlags,
+        });
+        const baseItems = payload.replaceSingleton
+          ? actor.items.filter((it) => it.type !== copy.type)
+          : actor.items;
+        updateActorDoc(actorId, { items: [...baseItems, copy] });
+        notify(t('sheets.itemDroppedToast', { name: copy.name }), 'success');
+      };
       if (payload.kind === 'Item') {
         const src = itemsList.value.find((i) => i.id === payload.id);
         if (!src) return;
-        const actor = actorsList.value.find((a) => a.id === actorId);
-        if (!actor) return;
-        const copy = createDocument('Item', { ...structuredClone(src), id: undefined });
-        updateActorDoc(actorId, { items: [...actor.items, copy] });
-        notify(t('sheets.itemDroppedToast', { name: copy.name }), 'success');
+        attachDroppedItem(src);
       } else if (payload.kind === 'CompendiumEntry' && payload.documentType === 'Item') {
         const browser = pluginManager.registry.getCompendiumBrowser();
         if (browser?.instantiateEntry) {
           void browser.instantiateEntry(payload.id, sheetLocale.value).then((res) => {
-            if (res?.kind === 'Item') {
-              const actor = actorsList.value.find((a) => a.id === actorId);
-              if (!actor) return;
-              updateActorDoc(actorId, { items: [...actor.items, res.doc] });
-              notify(t('sheets.itemDroppedToast', { name: res.doc.name }), 'success');
-            }
+            if (res?.kind === 'Item') attachDroppedItem(res.doc);
           });
         }
       }

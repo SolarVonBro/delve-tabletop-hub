@@ -1,76 +1,62 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import {
-  USER_ROLES,
-  heraldicPortraitDataUrl,
-  type ActorDocument,
-  type ItemDocument,
-} from '@delve/shared';
+import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
-import {
-  DuiAvatar,
-  DuiBadge,
-  DuiButton,
-  DuiEnrichedText,
-  DuiIcon,
-  DuiIconButton,
-  DuiNumberField,
-  DuiProgressBar,
-  DuiSelect,
-  DuiSwitch,
-  DuiTabs,
-  DuiTextArea,
-  DuiTextField,
-  pushToast,
-  vTooltip,
-  type SelectOption,
-  type TabItem,
-  useI18n,
-} from '@delve/ui';
-import {
-  ATTRIBUTE_ABBREVIATIONS,
-  SAVE_TYPES,
-  SKILL_SLUGS,
-  SPEED_TYPES,
-  type AttributeSlug,
-  type ProficiencyRank,
-  type SaveType,
-  type SkillSlug,
+import { DuiIcon, DuiTabs, pushToast, type TabItem, useI18n } from '@delve/ui';
+import type {
+  AttributeSlug,
+  DamageType,
+  MagicTradition,
+  SaveType,
 } from '../constants/index.js';
-import { CONDITION_CATALOG, type ConditionSlug } from '../conditions/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
-import { restForTheNight } from '../combat/index.js';
+import {
+  evaluateAfflictionSave,
+  restForTheNight,
+  rollRecoveryCheck,
+  spendHeroPointsToStabilize,
+  type AfflictionState,
+  type VitalsState,
+} from '../combat/index.js';
+import {
+  heightenSpell,
+  type SpellDefinitionInput,
+  type SpellHeighteningConfig,
+} from '../magic/index.js';
 import {
   prepareCharacterData,
   type CharacterDerivedData,
   type PreparedWeaponStrike,
 } from '../actors/index.js';
-import {
-  CharacterSystemSchema,
-  createPf2eItem,
-  type CharacterSystemData,
-} from '../schemas/index.js';
+import { CharacterSystemSchema, type CharacterSystemData } from '../schemas/index.js';
 import { formatCheckFormula, type RollInspectionReport } from '../rules/modifiers/index.js';
 import {
   extractTemplateFromText,
-  formatActionCost,
-  formatBreakdownTooltip,
   formatSigned,
-  getAttributeShort,
-  getConditionLabel,
-  getConditionOptions,
-  getProficiencyShort,
   getSaveLabel,
   reportToSheetModifiers,
 } from './pf2eSheetHelpers.js';
+import type { AttributeBoostMatrix } from './character/characterSheetData.js';
+import Pf2eCharacterHeader from './character/Pf2eCharacterHeader.vue';
+import Pf2eAttributeBuilderModal from './character/Pf2eAttributeBuilderModal.vue';
+import Pf2eCharCharacterTab from './character/Pf2eCharCharacterTab.vue';
+import Pf2eCharActionsTab from './character/Pf2eCharActionsTab.vue';
+import Pf2eCharInventoryTab from './character/Pf2eCharInventoryTab.vue';
+import Pf2eCharSpellcastingTab from './character/Pf2eCharSpellcastingTab.vue';
+import Pf2eCharCraftingTab from './character/Pf2eCharCraftingTab.vue';
+import Pf2eCharProficienciesTab from './character/Pf2eCharProficienciesTab.vue';
+import Pf2eCharFeatsTab from './character/Pf2eCharFeatsTab.vue';
+import Pf2eCharEffectsTab from './character/Pf2eCharEffectsTab.vue';
+import Pf2eCharBiographyTab from './character/Pf2eCharBiographyTab.vue';
+
+const DELVE_DRAG_MIME = 'application/x-delve-drag';
 
 const props = defineProps<{
   ctx: SheetContext<ActorDocument>;
 }>();
 
 const activeTab = ref('actions');
-const newCondSlug = ref<ConditionSlug>('frightened');
-const newLoreName = ref('');
+const abcOpen = ref(false);
 
 const loc = computed(() => props.ctx.locale.value);
 const { t } = useI18n();
@@ -91,85 +77,32 @@ const derived = computed<CharacterDerivedData | null>(
   () => (preparedActor.value?.system?.derived as CharacterDerivedData | undefined) ?? null,
 );
 
+const extraTabs = computed(() => props.ctx.getExtraTabs());
+
 const tabs = computed<TabItem[]>(() => [
+  { id: 'character', label: t('pf2e.character.tabs.character'), icon: 'user' },
   { id: 'actions', label: t('pf2e.character.actions'), icon: 'swords' },
-  { id: 'spells', label: t('pf2e.common.spells'), icon: 'sparkles' },
   { id: 'inventory', label: t('pf2e.character.inventory'), icon: 'backpack' },
+  { id: 'spells', label: t('pf2e.common.spells'), icon: 'sparkles' },
+  { id: 'crafting', label: t('pf2e.character.craftingTab'), icon: 'hammer' },
+  { id: 'proficiencies', label: t('pf2e.character.proficienciesTab'), icon: 'compass' },
   { id: 'feats', label: t('pf2e.common.feats'), icon: 'crown' },
-  { id: 'skills', label: t('pf2e.common.skills'), icon: 'compass' },
   { id: 'effects', label: t('pf2e.character.effects'), icon: 'flame' },
   { id: 'biography', label: t('pf2e.character.biography'), icon: 'book-open' },
+  ...extraTabs.value.map((et) => ({
+    id: et.id,
+    label: et.label,
+    icon: et.icon,
+  })),
 ]);
 
-const ancestryItem = computed(
-  () => preparedActor.value?.items.find((i) => i.type === 'ancestry') ?? null,
-);
-const heritageItem = computed(
-  () => preparedActor.value?.items.find((i) => i.type === 'heritage') ?? null,
-);
-const backgroundItem = computed(
-  () => preparedActor.value?.items.find((i) => i.type === 'background') ?? null,
-);
-const classItem = computed(
-  () => preparedActor.value?.items.find((i) => i.type === 'class') ?? null,
-);
-
-const actionItems = computed(() =>
-  (preparedActor.value?.items ?? []).filter((i) => i.type === 'action'),
-);
 const spellEntries = computed(() =>
   (preparedActor.value?.items ?? []).filter((i) => i.type === 'spellcastingEntry'),
 );
-const spellItems = computed(() =>
-  (preparedActor.value?.items ?? []).filter((i) => i.type === 'spell'),
-);
-const physicalItems = computed(() =>
-  (preparedActor.value?.items ?? []).filter((i) =>
-    ['weapon', 'armor', 'shield', 'equipment', 'consumable', 'backpack', 'treasure'].includes(
-      i.type,
-    ),
-  ),
-);
-const featItems = computed(() =>
-  (preparedActor.value?.items ?? []).filter((i) =>
-    ['feat', 'ancestry', 'heritage', 'background', 'class', 'campaignFeature'].includes(i.type),
-  ),
-);
-const effectItems = computed(() =>
-  (preparedActor.value?.items ?? []).filter((i) =>
-    ['effect', 'condition', 'affliction'].includes(i.type),
-  ),
-);
 
-const activeConditions = computed(() => {
-  const map = rawSys.value.conditions ?? {};
-  return Object.entries(map)
-    .filter(([, v]) => v === true || (typeof v === 'number' && v > 0))
-    .map(([slug, val]) => ({
-      slug,
-      value: typeof val === 'number' ? val : null,
-      valued: Boolean(CONDITION_CATALOG[slug as ConditionSlug]?.valued),
-      label: getConditionLabel(slug, loc.value),
-    }));
-});
-
-const conditionOptions = computed<SelectOption<ConditionSlug>[]>(() =>
-  getConditionOptions(loc.value),
+const gradualAbilityBoosts = computed(() =>
+  Boolean(props.ctx.getSystemSetting?.('gradualAbilityBoosts')),
 );
-
-const assignedUserId = computed(() => {
-  const id = preparedActor.value?.id;
-  if (!id) return '';
-  return props.ctx.getWorldUsers().find((u) => u.characterId === id)?.id ?? '';
-});
-
-const playerOptions = computed<SelectOption<string>[]>(() => [
-  { value: '', label: t('pf2e.character.unassigned') },
-  ...props.ctx
-    .getWorldUsers()
-    .filter((u) => u.role < USER_ROLES.GM)
-    .map((u) => ({ value: u.id, label: u.name })),
-]);
 
 function patchSystem(patch: Record<string, unknown>): void {
   if (!props.ctx.editable || !preparedActor.value) return;
@@ -186,93 +119,28 @@ function patchAttributes(patch: Record<string, unknown>): void {
   patchSystem({ attributes: { ...rawSys.value.attributes, ...patch } });
 }
 
-function setHp(val: number): void {
-  const max = derived.value?.maxHp ?? 1;
-  patchAttributes({
-    hp: { ...rawSys.value.attributes.hp, value: Math.max(0, Math.min(max, val)) },
-  });
-}
-
-function setTempHp(val: number): void {
-  patchAttributes({
-    hp: { ...rawSys.value.attributes.hp, temp: Math.max(0, val) },
-  });
-}
-
-function setHeroPoints(val: number): void {
+function patchConditions(patch: Record<string, number | boolean | null>): void {
   if (!props.ctx.editable) return;
-  const clamped = Math.max(0, Math.min(3, val));
-  patchAttributes({ heroPoints: { ...rawSys.value.attributes.heroPoints, value: clamped } });
-}
-
-function setAbility(slug: AttributeSlug, delta: number): void {
-  if (!props.ctx.editable) return;
-  const next = { ...rawSys.value.abilities, [slug]: rawSys.value.abilities[slug] + delta };
-  patchSystem({ abilities: next });
-}
-
-function cycleSkillRank(slug: SkillSlug): void {
-  if (!props.ctx.editable) return;
-  const cur = rawSys.value.proficiencies.skills[slug] ?? 0;
-  const nextRank = ((cur + 1) % 5) as ProficiencyRank;
-  patchSystem({
-    proficiencies: {
-      ...rawSys.value.proficiencies,
-      skills: { ...rawSys.value.proficiencies.skills, [slug]: nextRank },
-    },
-  });
-}
-
-function cycleSaveRank(save: SaveType): void {
-  if (!props.ctx.editable) return;
-  const cur = rawSys.value.proficiencies.saves[save] ?? 0;
-  const nextRank = ((cur + 1) % 5) as ProficiencyRank;
-  patchSystem({
-    proficiencies: {
-      ...rawSys.value.proficiencies,
-      saves: { ...rawSys.value.proficiencies.saves, [save]: nextRank },
-    },
-  });
-}
-
-function addCondition(): void {
-  if (!props.ctx.editable) return;
-  const spec = CONDITION_CATALOG[newCondSlug.value];
   const next = { ...rawSys.value.conditions };
-  if (spec?.valued) {
-    const prev =
-      typeof next[newCondSlug.value] === 'number' ? (next[newCondSlug.value] as number) : 0;
-    next[newCondSlug.value] = Math.min(spec.maxValue ?? 4, prev + 1);
-  } else {
-    next[newCondSlug.value] = true;
+  for (const [slug, val] of Object.entries(patch)) {
+    if (val === null || val === false || (typeof val === 'number' && val <= 0)) {
+      delete next[slug];
+    } else {
+      next[slug] = val;
+    }
   }
   patchSystem({ conditions: next });
 }
 
-function stepCondition(slug: string, delta: number): void {
+function applyAbcBuilder(payload: {
+  matrix: AttributeBoostMatrix;
+  abilities: Record<AttributeSlug, number>;
+}): void {
   if (!props.ctx.editable) return;
-  const next = { ...rawSys.value.conditions };
-  const cur = next[slug];
-  if (typeof cur === 'number') {
-    const nv = cur + delta;
-    if (nv <= 0) delete next[slug];
-    else next[slug] = nv;
-  } else if (delta < 0) {
-    delete next[slug];
-  }
-  patchSystem({ conditions: next });
-}
-
-function removeCondition(slug: string): void {
-  if (!props.ctx.editable) return;
-  const next = { ...rawSys.value.conditions };
-  delete next[slug];
-  patchSystem({ conditions: next });
-}
-
-function toggleRollOption(key: string, val: boolean): void {
-  if (!props.ctx.editable) return;
-  patchSystem({ rollOptionToggles: { ...rawSys.value.rollOptionToggles, [key]: val } });
+  patchSystem({
+    abilities: payload.abilities,
+    build: { ...rawSys.value.build, attributeBoosts: payload.matrix },
+  });
 }
 
 function toggleRaiseShield(): void {
@@ -281,6 +149,74 @@ function toggleRaiseShield(): void {
   if (!shield) return;
   props.ctx.updateEmbeddedItem(shield.id, {
     system: { ...shield.system, raised: !derived.value.shield.raised },
+  });
+}
+
+function adjustShieldHp(nextHp: number): void {
+  if (!props.ctx.editable || !derived.value?.shield) return;
+  const shield = preparedActor.value?.items.find((i) => i.id === derived.value?.shield?.itemId);
+  if (!shield) return;
+  const hpObj = (shield.system?.['hp'] as { value: number; max: number } | undefined) ?? {
+    value: derived.value.shield.hp,
+    max: derived.value.shield.maxHp,
+  };
+  const clamped = Math.max(0, Math.min(hpObj.max, Math.trunc(nextHp)));
+  props.ctx.updateEmbeddedItem(shield.id, {
+    system: { ...shield.system, hp: { ...hpObj, value: clamped } },
+  });
+}
+
+function currentVitalsState(): VitalsState {
+  const conds = rawSys.value.conditions;
+  return {
+    hp: derived.value?.currentHp ?? 0,
+    maxHp: derived.value?.maxHp ?? 1,
+    tempHp: derived.value?.tempHp ?? 0,
+    dying: typeof conds['dying'] === 'number' ? conds['dying'] : 0,
+    wounded: typeof conds['wounded'] === 'number' ? conds['wounded'] : 0,
+    doomed: typeof conds['doomed'] === 'number' ? conds['doomed'] : 0,
+    heroPoints: rawSys.value.attributes.heroPoints.value,
+    unconscious: Boolean(conds['unconscious']),
+  };
+}
+
+function handleRecoveryCheck(): void {
+  if (!props.ctx.editable || !preparedActor.value) return;
+  const res = rollRecoveryCheck(currentVitalsState());
+  patchConditions({
+    dying: res.vitals.dying > 0 ? res.vitals.dying : null,
+    wounded: res.vitals.wounded > 0 ? res.vitals.wounded : null,
+  });
+  const outcomeKey = res.isDead
+    ? 'pf2e.character.recoveryDead'
+    : res.stabilized
+      ? 'pf2e.character.recoveryStabilized'
+      : 'pf2e.character.recoveryUpdate';
+  props.ctx.postChatCard({
+    title: t('pf2e.character.recoveryCheck', { dc: res.dc }),
+    subtitle: `${res.rolled} vs ${t('pf2e.common.dc')} ${res.dc} · ${t(`pf2e.character.degrees.${res.degree}`)}`,
+    content: t(outcomeKey, { dying: res.vitals.dying, wounded: res.vitals.wounded }),
+    speakerAlias: preparedActor.value.name,
+  });
+}
+
+function handleHeroicRecovery(): void {
+  if (!props.ctx.editable || !preparedActor.value) return;
+  const res = spendHeroPointsToStabilize(currentVitalsState());
+  if (!res.ok) return;
+  const nextConds = { ...rawSys.value.conditions };
+  delete nextConds['dying'];
+  patchSystem({
+    conditions: nextConds,
+    attributes: {
+      ...rawSys.value.attributes,
+      heroPoints: { ...rawSys.value.attributes.heroPoints, value: 0 },
+    },
+  });
+  props.ctx.postChatCard({
+    title: t('pf2e.character.heroicRecovery'),
+    content: t('pf2e.character.heroicRecoveryDone'),
+    speakerAlias: preparedActor.value.name,
   });
 }
 
@@ -299,45 +235,85 @@ function handleRest(): void {
   });
 }
 
-function setCoin(denom: 'pp' | 'gp' | 'sp' | 'cp', val: number | null): void {
-  if (!props.ctx.editable || val === null) return;
-  patchSystem({ coins: { ...rawSys.value.coins, [denom]: Math.max(0, val) } });
-}
-
-function cycleCarryType(item: ItemDocument): void {
-  if (!props.ctx.editable) return;
-  const cur = String(item.system?.['carryType'] ?? 'worn');
-  const next = cur === 'worn' ? 'held' : cur === 'held' ? 'stowed' : 'worn';
-  props.ctx.updateEmbeddedItem(item.id, {
-    system: { ...item.system, carryType: next },
+function sendSummaryToChat(): void {
+  if (!preparedActor.value || !derived.value) return;
+  const d = derived.value;
+  const anc = preparedActor.value.items.find((i) => i.type === 'ancestry')?.name;
+  const cls = preparedActor.value.items.find((i) => i.type === 'class')?.name;
+  const subtitle = [
+    `${t('pf2e.common.lv')} ${d.level}`,
+    anc,
+    cls,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const lines = [
+    `${t('pf2e.common.hp')}: ${d.currentHp}/${d.maxHp}${d.tempHp > 0 ? ` (+${d.tempHp})` : ''} · ${t('pf2e.common.ac')}: ${d.ac.dc}`,
+    `${t('pf2e.common.perception')}: ${formatSigned(d.perception.totalModifier)} · ${t('pf2e.character.classDc')}: ${d.classDC.dc}`,
+    `${getSaveLabel('fortitude', loc.value)} ${formatSigned(d.saves.fortitude.totalModifier)} · ${getSaveLabel('reflex', loc.value)} ${formatSigned(d.saves.reflex.totalModifier)} · ${getSaveLabel('will', loc.value)} ${formatSigned(d.saves.will.totalModifier)}`,
+  ];
+  props.ctx.postChatCard({
+    title: preparedActor.value.name,
+    subtitle,
+    content: lines.join('\n'),
+    img: preparedActor.value.img || undefined,
+    speakerAlias: preparedActor.value.name,
   });
 }
 
-function toggleInvested(item: ItemDocument): void {
-  if (!props.ctx.editable) return;
-  props.ctx.updateEmbeddedItem(item.id, {
-    system: { ...item.system, invested: !item.system?.['invested'] },
+function handleAfflictionSave(aff: ItemDocument): void {
+  if (!preparedActor.value || !derived.value) return;
+  const saveType = ((aff.system?.['saveType'] as SaveType | undefined) ?? 'fortitude');
+  const saveDC = Number(aff.system?.['saveDC'] ?? 15);
+  const saveMod = derived.value.saves[saveType].totalModifier;
+  const rawStages = Array.isArray(aff.system?.['stages'])
+    ? (aff.system['stages'] as Array<{
+        stage?: number;
+        damage?: string;
+        conditions?: string[];
+        description?: string;
+      }>)
+    : [];
+  const stages =
+    rawStages.length > 0
+      ? rawStages.map((st, idx) => ({
+          stage: st.stage ?? idx + 1,
+          durationSeconds: 6,
+          damage: st.damage,
+          conditions: st.conditions,
+          description: st.description,
+        }))
+      : [{ stage: 1, durationSeconds: 6 }];
+  const state: AfflictionState = {
+    id: aff.id,
+    name: aff.name,
+    category:
+      (aff.system?.['category'] as 'disease' | 'poison' | 'curse' | undefined) ?? 'poison',
+    saveType,
+    saveDC,
+    onsetRemainingSeconds: 0,
+    stage: Math.max(0, Number(aff.system?.['stage'] ?? 1)),
+    stageRemainingSeconds: 6,
+    virulentSuccesses: 0,
+    stages,
+  };
+  const outcome = evaluateAfflictionSave(state, saveMod);
+  if (props.ctx.editable) {
+    props.ctx.updateEmbeddedItem(aff.id, {
+      system: { ...aff.system, stage: outcome.newStage },
+    });
+  }
+  const summaryKey = outcome.cured
+    ? 'pf2e.character.afflictionCured'
+    : 'pf2e.character.afflictionStageChange';
+  props.ctx.postChatCard({
+    title: `${aff.name} — ${getSaveLabel(saveType, loc.value)}`,
+    subtitle: `${outcome.total} vs ${t('pf2e.common.dc')} ${saveDC} · ${t(`pf2e.character.degrees.${outcome.degree}`)}`,
+    content: t(summaryKey, { prev: outcome.previousStage, next: outcome.newStage }),
+    damageFormula: outcome.activeStageSpec?.damage || undefined,
+    img: resolvePf2eIcon(aff.img, 'affliction'),
+    speakerAlias: preparedActor.value.name,
   });
-}
-
-function addLoreSkill(): void {
-  if (!props.ctx.editable || !newLoreName.value.trim()) return;
-  const lore = createPf2eItem('lore', newLoreName.value.trim(), { proficient: 1 });
-  props.ctx.addEmbeddedItem(lore);
-  newLoreName.value = '';
-}
-
-function addSpellcastingEntry(): void {
-  if (!props.ctx.editable) return;
-  const entry = createPf2eItem('spellcastingEntry', t('pf2e.character.arcaneSpellcasting'), {
-    tradition: 'arcane',
-    preparedType: 'prepared',
-    slots: {
-      '1': { value: 2, max: 2, preparedIds: [] },
-      '2': { value: 1, max: 1, preparedIds: [] },
-    },
-  });
-  props.ctx.addEmbeddedItem(entry);
 }
 
 function rollReport(
@@ -393,6 +369,21 @@ function rollStrikeAttack(
   });
 }
 
+function rollStrikeDamage(strike: PreparedWeaponStrike, critical: boolean): void {
+  if (!preparedActor.value) return;
+  const formula = critical ? `(${strike.damage.formula}) * 2` : strike.damage.formula;
+  const weapon = preparedActor.value.items.find((it) => it.id === strike.itemId);
+  props.ctx.roll({
+    label: `${strike.name} — ${critical ? t('pf2e.character.criticalDamage') : t('pf2e.common.damage')} (${strike.damage.damageType})`,
+    formula,
+    kind: 'damage',
+    traits: [...strike.traits],
+    damageType: strike.damage.damageType,
+    img: resolvePf2eIcon(weapon?.img, 'weapon'),
+    speakerAlias: preparedActor.value.name,
+  });
+}
+
 function postStrikeToChat(strike: PreparedWeaponStrike): void {
   if (!preparedActor.value) return;
   const weapon = preparedActor.value.items.find((it) => it.id === strike.itemId);
@@ -443,46 +434,74 @@ function postItemToChat(item: ItemDocument, category?: string): void {
   });
 }
 
-function rollStrikeDamage(strike: PreparedWeaponStrike, critical: boolean): void {
-  if (!preparedActor.value) return;
-  const formula = critical ? `(${strike.damage.formula}) * 2` : strike.damage.formula;
-  const weapon = preparedActor.value.items.find((it) => it.id === strike.itemId);
-  props.ctx.roll({
-    label: `${strike.name} — ${critical ? t('pf2e.character.criticalDamage') : t('pf2e.common.damage')} (${strike.damage.damageType})`,
-    formula,
-    kind: 'damage',
-    traits: [...strike.traits],
-    damageType: strike.damage.damageType,
-    img: resolvePf2eIcon(weapon?.img, 'weapon'),
-    speakerAlias: preparedActor.value.name,
-  });
-}
-
-function castSpell(spell: ItemDocument, entryIdx: number, ev?: MouseEvent): void {
-  if (!preparedActor.value) return;
-  const rank = Number(spell.system?.['rank'] ?? 1);
-  const dmg = String(spell.system?.['damageFormula'] ?? '');
-  const defense = spell.system?.['defenseSave'] as SaveType | null | undefined;
-  const sc = derived.value?.spellcasting[entryIdx];
-  const traits = Array.isArray(
-    (spell.system?.['traits'] as { value?: string[] } | undefined)?.value,
-  )
-    ? (spell.system?.['traits'] as { value: string[] }).value
+function castSpell(
+  spell: ItemDocument,
+  entryIdx: number,
+  requestedRank?: number,
+  ev?: MouseEvent,
+): void {
+  if (!preparedActor.value || !derived.value) return;
+  const sys = spell.system ?? {};
+  const baseRank = Math.max(1, Math.min(10, Number(sys['rank'] ?? 1)));
+  const rawH = sys['heightening'] as
+    | {
+        type?: 'interval' | 'fixed';
+        interval?: number;
+        damage?: string;
+        damageDelta?: string;
+        healingDelta?: string;
+        levels?: Record<number, Record<string, unknown>>;
+      }
+    | null
+    | undefined;
+  let heightening: SpellHeighteningConfig | null = null;
+  if (rawH?.type === 'interval') {
+    heightening = {
+      type: 'interval',
+      interval: rawH.interval ?? 1,
+      damageDelta: rawH.damageDelta ?? rawH.damage,
+      healingDelta: rawH.healingDelta,
+    };
+  } else if (rawH?.type === 'fixed' && rawH.levels) {
+    heightening = {
+      type: 'fixed',
+      levels: rawH.levels as Record<number, { damageFormula?: string; healingFormula?: string }>,
+    };
+  }
+  const spellDef: SpellDefinitionInput = {
+    id: spell.id,
+    slug: String(sys['slug'] ?? spell.id),
+    name: spell.name,
+    baseRank,
+    traditions: Array.isArray(sys['traditions']) ? (sys['traditions'] as MagicTradition[]) : [],
+    isCantrip: Boolean(sys['isCantrip']),
+    isFocus: Boolean(sys['isFocus']),
+    damageFormula: String(sys['damageFormula'] ?? ''),
+    damageType: (sys['damageType'] as DamageType | null | undefined) ?? null,
+    heightening,
+  };
+  const heightened = heightenSpell(spellDef, requestedRank, derived.value.level);
+  const castRank = heightened.castRank;
+  const dmg = heightened.damageFormula;
+  const defense = sys['defenseSave'] as SaveType | null | undefined;
+  const sc = derived.value.spellcasting[entryIdx];
+  const traits = Array.isArray((sys['traits'] as { value?: string[] } | undefined)?.value)
+    ? (sys['traits'] as { value: string[] }).value
     : [];
 
-  // Decrement slot when non-cantrip & non-focus
+  // Decrement focus point or spell slot of castRank
   const entryItem = spellEntries.value[entryIdx];
-  if (
-    props.ctx.editable &&
-    entryItem &&
-    !spell.system?.['isCantrip'] &&
-    !spell.system?.['isFocus']
-  ) {
+  if (props.ctx.editable && sys['isFocus']) {
+    const fp = rawSys.value.attributes.focusPoints;
+    if (fp.value > 0) {
+      patchAttributes({ focusPoints: { ...fp, value: fp.value - 1 } });
+    }
+  } else if (props.ctx.editable && entryItem && !sys['isCantrip'] && !sys['isFocus']) {
     const slots = {
       ...((entryItem.system?.['slots'] as
         Record<string, { value: number; max: number }> | undefined) ?? {}),
     };
-    const key = String(rank);
+    const key = String(castRank);
     if (slots[key] && slots[key]!.value > 0) {
       slots[key] = { ...slots[key]!, value: slots[key]!.value - 1 };
       props.ctx.updateEmbeddedItem(entryItem.id, {
@@ -491,19 +510,16 @@ function castSpell(spell: ItemDocument, entryIdx: number, ev?: MouseEvent): void
     }
   }
 
-  const desc = typeof spell.system?.['description'] === 'string' ? spell.system['description'] : '';
+  const desc = typeof sys['description'] === 'string' ? sys['description'] : '';
   const damageType =
-    typeof spell.system?.['damageType'] === 'string' && spell.system['damageType']
-      ? spell.system['damageType']
-      : undefined;
-  const actionCost = (spell.system?.['time'] as string | number | undefined) ?? '2';
+    typeof sys['damageType'] === 'string' && sys['damageType'] ? sys['damageType'] : undefined;
+  const actionCost = (sys['time'] as string | number | undefined) ?? '2';
   const spellImg = resolvePf2eIcon(spell.img, 'spell');
   const template = extractTemplateFromText(desc);
 
-  // Only spells with the `attack` trait roll a spell attack; the rest post a card (save DC, damage).
   if (sc && !defense && traits.includes('attack')) {
     props.ctx.roll({
-      label: `${spell.name} (${t('pf2e.character.rank')} ${rank})`,
+      label: `${spell.name} (${t('pf2e.character.rank')} ${castRank})`,
       formula: sc.spellAttack.formula,
       kind: 'spell',
       modifiers: reportToSheetModifiers(sc.spellAttack, loc.value),
@@ -518,7 +534,7 @@ function castSpell(spell: ItemDocument, entryIdx: number, ev?: MouseEvent): void
     });
   } else {
     props.ctx.postChatCard({
-      title: `${spell.name} (${t('pf2e.character.rank')} ${rank})`,
+      title: `${spell.name} (${t('pf2e.character.rank')} ${castRank})`,
       subtitle:
         sc && defense
           ? `${getSaveLabel(defense, loc.value)} · ${t('pf2e.common.dc')} ${sc.spellDC.totalModifier}`
@@ -537,51 +553,22 @@ function castSpell(spell: ItemDocument, entryIdx: number, ev?: MouseEvent): void
   }
 }
 
-function adjustSpellSlot(entry: ItemDocument, rankKey: string, delta: number): void {
-  if (!props.ctx.editable) return;
-  const slots = {
-    ...((entry.system?.['slots'] as Record<string, { value: number; max: number }> | undefined) ??
-      {}),
-  };
-  const cur = slots[rankKey] ?? { value: 0, max: 1 };
-  slots[rankKey] = {
-    ...cur,
-    value: Math.max(0, Math.min(cur.max, cur.value + delta)),
-  };
-  props.ctx.updateEmbeddedItem(entry.id, { system: { ...entry.system, slots } });
-}
-
-function refocusPool(): void {
-  if (!props.ctx.editable) return;
-  const fp = rawSys.value.attributes.focusPoints;
-  if (fp.max <= 0) return;
-  patchAttributes({ focusPoints: { ...fp, value: Math.min(fp.max, fp.value + 1) } });
-}
-
-function itemIconFor(item: ItemDocument | null | undefined, fallback: string): string {
-  return resolvePf2eIcon(item?.img, item?.type ?? fallback);
-}
-
-function strikeIconFor(strike: PreparedWeaponStrike): string {
-  const item = preparedActor.value?.items.find((i) => i.id === strike.itemId);
-  return resolvePf2eIcon(item?.img, 'weapon');
-}
-
 function writeSheetDrag(ev: DragEvent, payload: Record<string, unknown>): void {
   if (!ev.dataTransfer) return;
   const json = JSON.stringify(payload);
-  ev.dataTransfer.setData('application/x-delve-drag', json);
+  ev.dataTransfer.setData(DELVE_DRAG_MIME, json);
   ev.dataTransfer.setData('text/plain', json);
   ev.dataTransfer.effectAllowed = 'copy';
 }
 
 function onDragStrike(ev: DragEvent, strike: PreparedWeaponStrike): void {
   if (!preparedActor.value) return;
+  const item = preparedActor.value.items.find((i) => i.id === strike.itemId);
   writeSheetDrag(ev, {
     kind: 'SystemAction',
     id: `pf2e-strike-${strike.itemId}`,
     name: strike.name,
-    img: strikeIconFor(strike),
+    img: resolvePf2eIcon(item?.img, 'weapon'),
     actorId: preparedActor.value.id,
     itemId: strike.itemId,
     actionKind: 'strike',
@@ -605,7 +592,7 @@ function onDragSheetItem(
     kind: 'SystemAction',
     id: `pf2e-${actionKind}-${item.id}`,
     name: item.name,
-    img: itemIconFor(item, item.type),
+    img: resolvePf2eIcon(item.img, item.type),
     actorId: preparedActor.value.id,
     itemId: item.id,
     actionKind,
@@ -613,1012 +600,211 @@ function onDragSheetItem(
     subtitle: item.type,
   });
 }
+
+function onDropSheet(ev: DragEvent): void {
+  if (!props.ctx.editable || !ev.dataTransfer) return;
+  const raw = ev.dataTransfer.getData(DELVE_DRAG_MIME) || ev.dataTransfer.getData('text/plain');
+  if (!raw) return;
+  try {
+    const parsed = JSON.parse(raw) as {
+      kind?: string;
+      id?: string;
+      name?: string;
+      packId?: string;
+      documentType?: string;
+    };
+    if (!parsed.kind || !parsed.id || parsed.kind === 'SystemAction') return;
+    props.ctx.handleDrop({
+      kind: parsed.kind,
+      id: parsed.id,
+      name: parsed.name ?? parsed.id,
+      packId: parsed.packId,
+      documentType: parsed.documentType,
+    });
+  } catch {
+    // ignore malformed drops
+  }
+}
 </script>
 
 <template>
-  <div v-if="preparedActor && derived" class="pf2e-sheet">
-    <header class="pf2e-header">
-      <div class="pf2e-head-top">
-        <DuiAvatar
-          :src="
-            preparedActor.img ||
-            heraldicPortraitDataUrl({ seed: preparedActor.id, name: preparedActor.name, size: 128 })
-          "
-          :name="preparedActor.name"
-          size="lg"
-        />
+  <div
+    v-if="preparedActor && derived"
+    class="pf2e-sheet"
+    @dragover.prevent
+    @drop.prevent="onDropSheet"
+  >
+    <!-- Fixed Remaster Header -->
+    <Pf2eCharacterHeader
+      :ctx="ctx"
+      :actor="preparedActor"
+      :raw-sys="rawSys"
+      :derived="derived"
+      :locale="loc"
+      @patch-details="patchDetails"
+      @patch-attributes="patchAttributes"
+      @patch-conditions="patchConditions"
+      @toggle-shield="toggleRaiseShield"
+      @adjust-shield-hp="adjustShieldHp"
+      @rest="handleRest"
+      @roll-report="rollReport"
+      @roll-recovery="handleRecoveryCheck"
+      @heroic-recovery="handleHeroicRecovery"
+      @send-summary="sendSummaryToChat"
+    />
 
-        <div class="pf2e-head-main">
-          <div class="pf2e-name-row">
-            <DuiTextField
-              v-if="ctx.editable"
-              :model-value="preparedActor.name"
-              size="sm"
-              @update:model-value="ctx.updateDocument({ name: $event })"
-            />
-            <h2 v-else class="pf2e-name-title">{{ preparedActor.name }}</h2>
-
-            <span class="pf2e-level-pill">
-              {{ t('pf2e.common.lv') }}
-              <input
-                v-if="ctx.editable"
-                type="number"
-                class="pf2e-mini-num"
-                :value="derived.level"
-                min="1"
-                max="20"
-                @change="
-                  patchDetails({
-                    level: Math.max(
-                      1,
-                      Math.min(20, Number(($event.target as HTMLInputElement).value) || 1),
-                    ),
-                  })
-                "
-              />
-              <strong v-else>{{ derived.level }}</strong>
-            </span>
-
-            <DuiBadge v-if="ancestryItem" tone="neutral">{{ ancestryItem.name }}</DuiBadge>
-            <DuiBadge v-if="heritageItem" tone="neutral">{{ heritageItem.name }}</DuiBadge>
-            <DuiBadge v-if="backgroundItem" tone="neutral">{{ backgroundItem.name }}</DuiBadge>
-            <DuiBadge v-if="classItem" tone="accent">{{ classItem.name }}</DuiBadge>
-            <DuiBadge v-if="!ctx.editable" tone="warning">
-              {{ t('pf2e.character.readOnly') }}
-            </DuiBadge>
-          </div>
-        </div>
-
-        <div class="pf2e-head-actions">
-          <DuiButton
-            v-if="ctx.editable && ctx.openCharacterBuilder"
-            variant="secondary"
-            icon="wand-sparkles"
-            size="sm"
-            @click="ctx.openCharacterBuilder(preparedActor.id)"
-          >
-            {{ t('pf2e.character.builder') }}
-          </DuiButton>
-          <DuiIconButton
-            v-if="ctx.editable"
-            icon="moon"
-            size="sm"
-            :label="t('pf2e.character.restForTheNight')"
-            @click="handleRest"
-          />
-          <DuiIconButton
-            v-if="ctx.editable"
-            icon="user"
-            size="sm"
-            :label="t('pf2e.common.prototypeToken')"
-            @click="ctx.openPrototypeTokenConfig()"
-          />
-          <DuiIconButton
-            v-if="ctx.isGm && ctx.spawnTokenOnScene"
-            icon="user-plus"
-            size="sm"
-            :label="t('pf2e.character.placeToken')"
-            @click="ctx.spawnTokenOnScene()"
-          />
-          <DuiIconButton
-            v-if="ctx.isGm"
-            icon="key-round"
-            size="sm"
-            :label="t('pf2e.common.ownership')"
-            @click="ctx.openOwnership()"
-          />
-        </div>
-      </div>
-
-      <!-- Limited View Guard -->
-      <template v-if="!ctx.isLimited">
-        <div class="pf2e-vitals-bar">
-          <!-- HP / Temp HP -->
-          <div class="pf2e-stat-box">
-            <span class="pf2e-stat-label">{{ t('pf2e.character.hpMaxTemp') }}</span>
-            <div class="pf2e-hp-inline">
-              <input
-                type="number"
-                class="pf2e-mini-num"
-                :value="derived.currentHp"
-                :disabled="!ctx.editable"
-                @change="setHp(Number(($event.target as HTMLInputElement).value) || 0)"
-              />
-              <span>/</span>
-              <strong>{{ derived.maxHp }}</strong>
-              <input
-                type="number"
-                class="pf2e-mini-num"
-                :value="derived.tempHp"
-                :disabled="!ctx.editable"
-                :aria-label="t('pf2e.character.tempHp')"
-                @change="setTempHp(Number(($event.target as HTMLInputElement).value) || 0)"
-              />
-            </div>
-          </div>
-
-          <!-- Stamina (when Variant Rule enabled) -->
-          <div v-if="derived.stamina" class="pf2e-stat-box">
-            <span class="pf2e-stat-label">{{ t('pf2e.character.staminaSp') }}</span>
-            <span class="pf2e-stat-val"
-              >{{ derived.stamina.value }} / {{ derived.stamina.max }}</span
-            >
-          </div>
-
-          <!-- AC with Roll Inspector hover tooltip -->
-          <div
-            v-tooltip="formatBreakdownTooltip(derived.ac, loc)"
-            class="pf2e-stat-box"
-            :class="{ clickable: Boolean(derived.shield && ctx.editable) }"
-            @click="derived.shield && toggleRaiseShield()"
-          >
-            <span class="pf2e-stat-label">{{ t('pf2e.common.ac') }}</span>
-            <span class="pf2e-stat-val accent">{{ derived.ac.dc }}</span>
-            <span v-if="derived.shield" class="pf2e-stat-sub">
-              {{
-                derived.shield.raised
-                  ? t('pf2e.character.shieldUp')
-                  : t('pf2e.character.shieldDown')
-              }}
-            </span>
-          </div>
-
-          <!-- 3 Saves -->
-          <button
-            v-for="save in SAVE_TYPES"
-            :key="save"
-            v-tooltip="formatBreakdownTooltip(derived.saves[save], loc)"
-            type="button"
-            class="pf2e-stat-box clickable"
-            @click="rollReport(derived.saves[save], getSaveLabel(save, loc), 'save', $event)"
-          >
-            <span class="pf2e-stat-label">{{ getSaveLabel(save, loc) }}</span>
-            <span class="pf2e-stat-val">{{ formatSigned(derived.saves[save].totalModifier) }}</span>
-            <span class="pf2e-stat-sub">
-              {{ getProficiencyShort(rawSys.proficiencies.saves[save], loc) }}
-            </span>
-          </button>
-
-          <!-- Perception -->
-          <button
-            v-tooltip="formatBreakdownTooltip(derived.perception, loc)"
-            type="button"
-            class="pf2e-stat-box clickable"
-            @click="rollReport(derived.perception, t('pf2e.common.perception'), 'check', $event)"
-          >
-            <span class="pf2e-stat-label">{{ t('pf2e.common.perception') }}</span>
-            <span class="pf2e-stat-val">{{ formatSigned(derived.perception.totalModifier) }}</span>
-            <span class="pf2e-stat-sub">{{ t('pf2e.common.dc') }} {{ derived.perception.dc }}</span>
-          </button>
-
-          <!-- Class DC -->
-          <div v-tooltip="formatBreakdownTooltip(derived.classDC, loc)" class="pf2e-stat-box">
-            <span class="pf2e-stat-label">{{ t('pf2e.character.classDc') }}</span>
-            <span class="pf2e-stat-val">{{ derived.classDC.dc }}</span>
-          </div>
-
-          <!-- Hero Points -->
-          <div class="pf2e-stat-box">
-            <span class="pf2e-stat-label">{{ t('pf2e.character.heroPoints') }}</span>
-            <div class="pf2e-pips">
-              <button
-                v-for="n in 3"
-                :key="n"
-                type="button"
-                class="pf2e-pip"
-                :class="{ filled: rawSys.attributes.heroPoints.value >= n }"
-                :aria-label="`${t('pf2e.character.heroPoints')}: ${n}`"
-                @click="setHeroPoints(rawSys.attributes.heroPoints.value === n ? n - 1 : n)"
-              />
-            </div>
-          </div>
-
-          <!-- GM Player Assignment -->
-          <div v-if="ctx.isGm" class="pf2e-stat-box">
-            <DuiSelect
-              :model-value="assignedUserId"
-              :options="playerOptions"
-              :label="t('pf2e.character.player')"
-              size="sm"
-              @update:model-value="ctx.assignCharacterToUser($event || null)"
-            />
-          </div>
-        </div>
-
-        <!-- Conditions bar -->
-        <div class="pf2e-conditions-row">
-          <span v-for="cond in activeConditions" :key="cond.slug" class="pf2e-cond-chip">
-            <strong
-              >{{ cond.label
-              }}<template v-if="cond.value !== null"> {{ cond.value }}</template></strong
-            >
-            <template v-if="ctx.editable">
-              <button
-                v-if="cond.valued"
-                type="button"
-                class="pf2e-cond-btn"
-                @click="stepCondition(cond.slug, -1)"
-              >
-                -
-              </button>
-              <button
-                v-if="cond.valued"
-                type="button"
-                class="pf2e-cond-btn"
-                @click="stepCondition(cond.slug, 1)"
-              >
-                +
-              </button>
-              <button type="button" class="pf2e-cond-btn" @click="removeCondition(cond.slug)">
-                ×
-              </button>
-            </template>
-          </span>
-
-          <template v-if="ctx.editable">
-            <DuiSelect v-model="newCondSlug" :options="conditionOptions" size="sm" />
-            <DuiButton variant="secondary" icon="plus" size="sm" @click="addCondition">
-              {{ t('pf2e.character.condition') }}
-            </DuiButton>
-          </template>
-        </div>
-      </template>
-    </header>
-
+    <!-- Limited Access Guard -->
     <div v-if="ctx.isLimited" class="pf2e-limited">
-      <DuiIcon name="eye-off" :size="24" />
+      <DuiIcon name="lock" :size="28" />
       <strong>{{ t('pf2e.character.limitedAccess') }}</strong>
       <p>{{ t('pf2e.character.limitedNotice') }}</p>
     </div>
 
+    <!-- 9-Tab Body -->
     <div v-else class="pf2e-body">
       <DuiTabs v-model="activeTab" :tabs="tabs" :label="preparedActor.name">
-        <!-- 1. ACTIONS TAB -->
-        <div v-if="activeTab === 'actions'" class="pf2e-scroll">
-          <div class="pf2e-card">
-            <div class="pf2e-card-head">
-              <span>{{ t('pf2e.common.strikes') }}</span>
-              <DuiButton
-                v-if="ctx.editable"
-                variant="secondary"
-                icon="library"
-                size="sm"
-                @click="
-                  ctx.openCompendium({
-                    tab: 'equipment',
-                    category: 'weapon',
-                    filters: { maxLevel: derived.level },
-                  })
-                "
-              >
-                {{ t('pf2e.character.addWeapon') }}
-              </DuiButton>
-            </div>
+        <!-- 1. Character -->
+        <Pf2eCharCharacterTab
+          v-if="activeTab === 'character'"
+          :ctx="ctx"
+          :raw-sys="rawSys"
+          :derived="derived"
+          :locale="loc"
+          @open-abc="abcOpen = true"
+          @patch-system="patchSystem"
+          @patch-details="patchDetails"
+          @patch-attributes="patchAttributes"
+        />
 
-            <div
-              v-for="strike in derived.strikes"
-              :key="strike.itemId"
-              class="pf2e-strike-row"
-              data-testid="pf2e-strike-row"
-              draggable="true"
-              @dragstart="onDragStrike($event, strike)"
-            >
-              <div class="pf2e-row">
-                <img
-                  :src="strikeIconFor(strike)"
-                  :alt="strike.name"
-                  class="pf2e-entity-icon"
-                  loading="lazy"
-                />
-                <div class="pf2e-strike-info">
-                  <strong>{{ strike.name }}</strong>
-                  <div class="pf2e-traits">
-                    <span v-for="tr in strike.traits" :key="tr" class="pf2e-trait">{{ tr }}</span>
-                    <span class="pf2e-muted"
-                      >{{ strike.damage.formula }} {{ strike.damage.damageType }}</span
-                    >
-                  </div>
-                </div>
-              </div>
+        <!-- 2. Actions -->
+        <Pf2eCharActionsTab
+          v-else-if="activeTab === 'actions'"
+          :ctx="ctx"
+          :actor="preparedActor"
+          :raw-sys="rawSys"
+          :derived="derived"
+          :locale="loc"
+          @patch-system="patchSystem"
+          @roll-strike="rollStrikeAttack"
+          @roll-strike-damage="rollStrikeDamage"
+          @post-strike="postStrikeToChat"
+          @drag-strike="onDragStrike"
+          @roll-report="rollReport"
+          @post-item="postItemToChat"
+          @drag-item="onDragSheetItem"
+        />
 
-              <div class="pf2e-strike-btns">
-                <button
-                  v-tooltip="formatBreakdownTooltip(strike.inspector, loc)"
-                  type="button"
-                  class="pf2e-roll-btn primary"
-                  data-testid="pf2e-strike-roll-1"
-                  @click="rollStrikeAttack(strike, 0, $event)"
-                >
-                  {{ t('pf2e.common.strike') }} {{ formatSigned(strike.attackModifier) }}
-                </button>
-                <button
-                  type="button"
-                  class="pf2e-roll-btn"
-                  @click="rollStrikeAttack(strike, 1, $event)"
-                >
-                  {{ formatSigned(strike.attackModifier + strike.map[1]) }}
-                </button>
-                <button
-                  type="button"
-                  class="pf2e-roll-btn"
-                  @click="rollStrikeAttack(strike, 2, $event)"
-                >
-                  {{ formatSigned(strike.attackModifier + strike.map[2]) }}
-                </button>
-                <button
-                  type="button"
-                  class="pf2e-roll-btn"
-                  @click="rollStrikeDamage(strike, false)"
-                >
-                  {{ t('pf2e.common.damage') }}
-                </button>
-                <button type="button" class="pf2e-roll-btn" @click="rollStrikeDamage(strike, true)">
-                  {{ t('pf2e.common.crit') }}
-                </button>
-                <DuiIconButton
-                  icon="message-square"
-                  size="sm"
-                  :label="t('pf2e.common.toChat')"
-                  @click="postStrikeToChat(strike)"
-                />
-              </div>
-            </div>
-          </div>
+        <!-- 3. Inventory -->
+        <Pf2eCharInventoryTab
+          v-else-if="activeTab === 'inventory'"
+          :ctx="ctx"
+          :actor="preparedActor"
+          :raw-sys="rawSys"
+          :derived="derived"
+          :locale="loc"
+          @patch-system="patchSystem"
+          @post-item="postItemToChat"
+          @drag-item="onDragSheetItem"
+        />
 
-          <div class="pf2e-card">
-            <div class="pf2e-card-head">{{ t('pf2e.character.rollOptionToggles') }}</div>
-            <div class="pf2e-row">
-              <DuiSwitch
-                :model-value="Boolean(rawSys.rollOptionToggles['target:condition:off-guard'])"
-                :label="t('pf2e.character.targetOffGuard')"
-                :disabled="!ctx.editable"
-                @update:model-value="toggleRollOption('target:condition:off-guard', $event)"
-              />
-              <DuiSwitch
-                :model-value="Boolean(rawSys.rollOptionToggles['self:cover:standard'])"
-                :label="t('pf2e.character.standardCover')"
-                :disabled="!ctx.editable"
-                @update:model-value="toggleRollOption('self:cover:standard', $event)"
-              />
-            </div>
-          </div>
+        <!-- 4. Spellcasting -->
+        <Pf2eCharSpellcastingTab
+          v-else-if="activeTab === 'spells'"
+          :ctx="ctx"
+          :actor="preparedActor"
+          :raw-sys="rawSys"
+          :derived="derived"
+          :locale="loc"
+          @patch-attributes="patchAttributes"
+          @roll-report="rollReport"
+          @cast-spell="castSpell"
+          @post-item="postItemToChat"
+          @drag-item="onDragSheetItem"
+        />
 
-          <div class="pf2e-card">
-            <div class="pf2e-card-head">
-              <span>{{ t('pf2e.character.actionsReactionsFree') }}</span>
-            </div>
-            <p v-if="actionItems.length === 0" class="pf2e-muted">
-              {{ t('pf2e.character.noCustomActionsYet') }}
-            </p>
-            <div
-              v-for="act in actionItems"
-              :key="act.id"
-              class="pf2e-list-item"
-              draggable="true"
-              @dragstart="onDragSheetItem($event, act, 'action')"
-            >
-              <div class="pf2e-list-main">
-                <img
-                  :src="itemIconFor(act, 'action')"
-                  :alt="act.name"
-                  class="pf2e-entity-icon"
-                  loading="lazy"
-                />
-                <DuiBadge tone="accent">
-                  {{ formatActionCost(String(act.system?.['actionType'] ?? '1'), loc) }}
-                </DuiBadge>
-                <button type="button" class="pf2e-link-btn" @click="ctx.openItemSheet(act)">
-                  {{ act.name }}
-                </button>
-              </div>
-              <div class="pf2e-row">
-                <DuiIconButton
-                  icon="message-square"
-                  size="sm"
-                  :label="t('pf2e.common.toChat')"
-                  @click="postItemToChat(act, 'action')"
-                />
-                <DuiIconButton
-                  v-if="ctx.editable"
-                  icon="trash-2"
-                  size="sm"
-                  :label="t('pf2e.common.delete')"
-                  @click="ctx.deleteEmbeddedItem(act.id)"
-                />
-              </div>
-            </div>
-          </div>
-        </div>
+        <!-- 5. Crafting -->
+        <Pf2eCharCraftingTab
+          v-else-if="activeTab === 'crafting'"
+          :ctx="ctx"
+          :actor="preparedActor"
+          :raw-sys="rawSys"
+          :derived="derived"
+          :locale="loc"
+          @patch-system="patchSystem"
+          @roll-report="rollReport"
+        />
 
-        <!-- 2. SPELLS TAB -->
-        <div v-else-if="activeTab === 'spells'" class="pf2e-scroll">
-          <div class="pf2e-row-between">
-            <div class="pf2e-row">
-              <strong>{{ t('pf2e.character.focusPoints') }}</strong>
-              <span
-                >{{ rawSys.attributes.focusPoints.value }} /
-                {{ rawSys.attributes.focusPoints.max }}</span
-              >
-              <DuiButton
-                v-if="ctx.editable && rawSys.attributes.focusPoints.max > 0"
-                variant="secondary"
-                icon="refresh-cw"
-                size="sm"
-                @click="refocusPool"
-              >
-                {{ t('pf2e.character.refocus') }}
-              </DuiButton>
-            </div>
-            <div class="pf2e-row">
-              <DuiButton
-                v-if="ctx.editable"
-                variant="secondary"
-                icon="plus"
-                size="sm"
-                @click="addSpellcastingEntry"
-              >
-                {{ t('pf2e.character.addTradition') }}
-              </DuiButton>
-              <DuiButton
-                v-if="ctx.editable"
-                variant="secondary"
-                icon="library"
-                size="sm"
-                @click="ctx.openCompendium({ tab: 'spells' })"
-              >
-                {{ t('pf2e.character.compendiumSpells') }}
-              </DuiButton>
-            </div>
-          </div>
+        <!-- 6. Proficiencies -->
+        <Pf2eCharProficienciesTab
+          v-else-if="activeTab === 'proficiencies'"
+          :ctx="ctx"
+          :actor="preparedActor"
+          :raw-sys="rawSys"
+          :derived="derived"
+          :locale="loc"
+          @patch-system="patchSystem"
+          @roll-report="rollReport"
+        />
 
-          <div v-for="(entryItem, idx) in spellEntries" :key="entryItem.id" class="pf2e-card">
-            <div class="pf2e-card-head">
-              <button type="button" class="pf2e-link-btn" @click="ctx.openItemSheet(entryItem)">
-                {{ entryItem.name }} ({{ String(entryItem.system?.['tradition'] ?? '') }} ·
-                {{ String(entryItem.system?.['preparedType'] ?? '') }})
-              </button>
-              <div v-if="derived.spellcasting[idx]" class="pf2e-row">
-                <button
-                  v-tooltip="formatBreakdownTooltip(derived.spellcasting[idx]!.spellAttack, loc)"
-                  type="button"
-                  class="pf2e-roll-btn primary"
-                  @click="
-                    rollReport(
-                      derived.spellcasting[idx]!.spellAttack,
-                      `${entryItem.name} — ${t('pf2e.character.spellAttack')}`,
-                      'check',
-                      $event,
-                    )
-                  "
-                >
-                  {{ t('pf2e.character.attackShort') }}
-                  {{ formatSigned(derived.spellcasting[idx]!.spellAttack.totalModifier) }}
-                </button>
-                <DuiBadge tone="accent">
-                  {{ t('pf2e.common.dc') }} {{ derived.spellcasting[idx]!.spellDC.totalModifier }}
-                </DuiBadge>
-              </div>
-            </div>
+        <!-- 7. Feats -->
+        <Pf2eCharFeatsTab
+          v-else-if="activeTab === 'feats'"
+          :ctx="ctx"
+          :actor="preparedActor"
+          :raw-sys="rawSys"
+          :derived="derived"
+          :locale="loc"
+          @post-item="postItemToChat"
+          @drag-item="onDragSheetItem"
+        />
 
-            <!-- Slot counters -->
-            <div
-              v-if="
-                entryItem.system?.['slots'] &&
-                Object.keys(entryItem.system['slots'] as Record<string, unknown>).length > 0
-              "
-              class="pf2e-row"
-            >
-              <div
-                v-for="(slot, rankKey) in entryItem.system['slots'] as Record<
-                  string,
-                  { value: number; max: number }
-                >"
-                :key="rankKey"
-                class="pf2e-cond-chip"
-              >
-                <span>{{ t('pf2e.character.rankShort') }} {{ rankKey }}:</span>
-                <strong>{{ slot.value }}/{{ slot.max }}</strong>
-                <template v-if="ctx.editable">
-                  <button
-                    type="button"
-                    class="pf2e-cond-btn"
-                    @click="adjustSpellSlot(entryItem, String(rankKey), -1)"
-                  >
-                    -
-                  </button>
-                  <button
-                    type="button"
-                    class="pf2e-cond-btn"
-                    @click="adjustSpellSlot(entryItem, String(rankKey), 1)"
-                  >
-                    +
-                  </button>
-                </template>
-              </div>
-            </div>
-          </div>
+        <!-- 8. Effects -->
+        <Pf2eCharEffectsTab
+          v-else-if="activeTab === 'effects'"
+          :ctx="ctx"
+          :actor="preparedActor"
+          :raw-sys="rawSys"
+          :derived="derived"
+          :locale="loc"
+          @patch-system="patchSystem"
+          @patch-conditions="patchConditions"
+          @post-item="postItemToChat"
+          @roll-affliction-save="handleAfflictionSave"
+        />
 
-          <div class="pf2e-card">
-            <div class="pf2e-card-head">{{ t('pf2e.character.spells') }}</div>
-            <p v-if="spellItems.length === 0" class="pf2e-muted">
-              {{ t('pf2e.character.noSpellsYet') }}
-            </p>
-            <div
-              v-for="sp in spellItems"
-              :key="sp.id"
-              class="pf2e-list-item"
-              data-testid="pf2e-spell-row"
-              draggable="true"
-              @dragstart="onDragSheetItem($event, sp, 'spell')"
-            >
-              <div class="pf2e-list-main">
-                <img
-                  :src="itemIconFor(sp, 'spell')"
-                  :alt="sp.name"
-                  class="pf2e-entity-icon"
-                  loading="lazy"
-                />
-                <DuiBadge tone="accent">
-                  {{
-                    sp.system?.['isCantrip']
-                      ? t('pf2e.common.cantrip')
-                      : `${t('pf2e.character.rankLetter')}${Number(sp.system?.['rank'] ?? 1)}`
-                  }}
-                </DuiBadge>
-                <button type="button" class="pf2e-link-btn" @click="ctx.openItemSheet(sp)">
-                  {{ sp.name }}
-                </button>
-                <span class="pf2e-muted">{{
-                  formatActionCost(String(sp.system?.['time'] ?? '2'), loc)
-                }}</span>
-              </div>
-              <div class="pf2e-row">
-                <DuiButton
-                  variant="secondary"
-                  icon="sparkles"
-                  size="sm"
-                  data-testid="pf2e-cast-spell-btn"
-                  @click="castSpell(sp, 0, $event)"
-                >
-                  {{ t('pf2e.character.cast') }}
-                </DuiButton>
-                <DuiIconButton
-                  icon="message-square"
-                  size="sm"
-                  :label="t('pf2e.common.toChat')"
-                  @click="postItemToChat(sp, 'spell')"
-                />
-                <DuiIconButton
-                  v-if="ctx.editable"
-                  icon="trash-2"
-                  size="sm"
-                  :label="t('pf2e.common.delete')"
-                  @click="ctx.deleteEmbeddedItem(sp.id)"
-                />
-              </div>
-            </div>
-          </div>
-        </div>
+        <!-- 9. Biography -->
+        <Pf2eCharBiographyTab
+          v-else-if="activeTab === 'biography'"
+          :ctx="ctx"
+          :actor="preparedActor"
+          :raw-sys="rawSys"
+          :locale="loc"
+          @patch-details="patchDetails"
+        />
 
-        <!-- 3. INVENTORY TAB -->
-        <div v-else-if="activeTab === 'inventory'" class="pf2e-scroll">
-          <div class="pf2e-card">
-            <div class="pf2e-row-between">
-              <div class="pf2e-row">
-                <strong>{{ t('pf2e.character.bulk') }}</strong>
-                <span
-                  >{{ derived.bulk.carriedBulk }} / {{ derived.bulk.encumberedAfter }} ({{
-                    t('pf2e.character.max')
-                  }}
-                  {{ derived.bulk.maxBulk }})</span
-                >
-                <DuiBadge v-if="derived.bulk.isEncumbered" tone="warning">
-                  {{ t('pf2e.character.encumbered') }}
-                </DuiBadge>
-                <DuiBadge tone="neutral">
-                  {{ t('pf2e.character.invested') }}: {{ derived.bulk.investedCount }} / 10
-                </DuiBadge>
-              </div>
-              <DuiButton
-                v-if="ctx.editable"
-                variant="secondary"
-                icon="library"
-                size="sm"
-                @click="
-                  ctx.openCompendium({
-                    tab: 'equipment',
-                    filters: { maxLevel: derived.level },
-                  })
-                "
-              >
-                {{ t('pf2e.character.addGear') }}
-              </DuiButton>
-            </div>
-
-            <DuiProgressBar
-              :value="
-                Math.min(
-                  100,
-                  Math.round((derived.bulk.carriedBulk / Math.max(1, derived.bulk.maxBulk)) * 100),
-                )
-              "
-              :tone="derived.bulk.isEncumbered ? 'warning' : 'accent'"
-            />
-
-            <!-- Coins -->
-            <div class="pf2e-grid-4">
-              <DuiNumberField
-                :model-value="rawSys.coins.pp"
-                :label="t('pf2e.character.platinumPp')"
-                :disabled="!ctx.editable"
-                :min="0"
-                size="sm"
-                @update:model-value="setCoin('pp', $event)"
-              />
-              <DuiNumberField
-                :model-value="rawSys.coins.gp"
-                :label="t('pf2e.character.goldGp')"
-                :disabled="!ctx.editable"
-                :min="0"
-                size="sm"
-                @update:model-value="setCoin('gp', $event)"
-              />
-              <DuiNumberField
-                :model-value="rawSys.coins.sp"
-                :label="t('pf2e.character.silverSp')"
-                :disabled="!ctx.editable"
-                :min="0"
-                size="sm"
-                @update:model-value="setCoin('sp', $event)"
-              />
-              <DuiNumberField
-                :model-value="rawSys.coins.cp"
-                :label="t('pf2e.character.copperCp')"
-                :disabled="!ctx.editable"
-                :min="0"
-                size="sm"
-                @update:model-value="setCoin('cp', $event)"
-              />
-            </div>
-          </div>
-
-          <div class="pf2e-card">
-            <div class="pf2e-card-head">
-              {{ t('pf2e.character.equipmentContainers') }} ({{ physicalItems.length }})
-            </div>
-            <p v-if="physicalItems.length === 0" class="pf2e-muted">
-              {{ t('pf2e.character.inventoryIsEmpty') }}
-            </p>
-            <div
-              v-for="it in physicalItems"
-              :key="it.id"
-              class="pf2e-list-item"
-              draggable="true"
-              @dragstart="onDragSheetItem($event, it, 'item')"
-            >
-              <div class="pf2e-list-main">
-                <img
-                  :src="itemIconFor(it, it.type)"
-                  :alt="it.name"
-                  class="pf2e-entity-icon"
-                  loading="lazy"
-                />
-                <DuiBadge tone="neutral">{{ it.type }}</DuiBadge>
-                <button type="button" class="pf2e-link-btn" @click="ctx.openItemSheet(it)">
-                  {{ it.name }}
-                </button>
-                <span class="pf2e-muted">
-                  ×{{ Number(it.system?.['quantity'] ?? 1) }} ·
-                  {{ String(it.system?.['bulk'] ?? '-') }}
-                </span>
-              </div>
-              <div class="pf2e-row">
-                <button
-                  type="button"
-                  class="pf2e-roll-btn"
-                  :disabled="!ctx.editable"
-                  @click="cycleCarryType(it)"
-                >
-                  {{ String(it.system?.['carryType'] ?? 'worn') }}
-                </button>
-                <button
-                  type="button"
-                  class="pf2e-roll-btn"
-                  :class="{ primary: Boolean(it.system?.['invested']) }"
-                  :disabled="!ctx.editable"
-                  @click="toggleInvested(it)"
-                >
-                  {{ t('pf2e.character.investedShort') }}
-                </button>
-                <DuiIconButton
-                  icon="message-square"
-                  size="sm"
-                  :label="t('pf2e.common.toChat')"
-                  @click="postItemToChat(it, it.type)"
-                />
-                <DuiIconButton
-                  v-if="ctx.editable"
-                  icon="trash-2"
-                  size="sm"
-                  :label="t('pf2e.common.delete')"
-                  @click="ctx.deleteEmbeddedItem(it.id)"
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 4. FEATS TAB -->
-        <div v-else-if="activeTab === 'feats'" class="pf2e-scroll">
-          <div class="pf2e-card">
-            <div class="pf2e-card-head">
-              <span>{{ t('pf2e.character.featsFeatures') }} ({{ featItems.length }})</span>
-              <DuiButton
-                v-if="ctx.editable"
-                variant="secondary"
-                icon="library"
-                size="sm"
-                @click="
-                  ctx.openCompendium({
-                    tab: 'feats',
-                    filters: { maxLevel: derived.level },
-                  })
-                "
-              >
-                {{ t('pf2e.character.addFeat') }}
-              </DuiButton>
-            </div>
-            <div
-              v-for="ft in featItems"
-              :key="ft.id"
-              class="pf2e-list-item"
-              draggable="true"
-              @dragstart="onDragSheetItem($event, ft, 'action')"
-            >
-              <div class="pf2e-list-main">
-                <img
-                  :src="itemIconFor(ft, 'feat')"
-                  :alt="ft.name"
-                  class="pf2e-entity-icon"
-                  loading="lazy"
-                />
-                <DuiBadge tone="accent">{{ String(ft.system?.['category'] ?? ft.type) }}</DuiBadge>
-                <button type="button" class="pf2e-link-btn" @click="ctx.openItemSheet(ft)">
-                  {{ ft.name }}
-                </button>
-                <span class="pf2e-muted"
-                  >{{ t('pf2e.common.lv') }} {{ Number(ft.system?.['level'] ?? 1) }}</span
-                >
-              </div>
-              <div class="pf2e-row">
-                <DuiIconButton
-                  icon="message-square"
-                  size="sm"
-                  :label="t('pf2e.common.toChat')"
-                  @click="postItemToChat(ft, 'feat')"
-                />
-                <DuiIconButton
-                  v-if="ctx.editable"
-                  icon="trash-2"
-                  size="sm"
-                  :label="t('pf2e.common.delete')"
-                  @click="ctx.deleteEmbeddedItem(ft.id)"
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 5. SKILLS & ATTRIBUTES TAB -->
-        <div v-else-if="activeTab === 'skills'" class="pf2e-scroll">
-          <!-- 6 Attributes -->
-          <div class="pf2e-card">
-            <div class="pf2e-card-head">{{ t('pf2e.character.attributes') }}</div>
-            <div class="pf2e-grid-6">
-              <div v-for="attr in ATTRIBUTE_ABBREVIATIONS" :key="attr" class="pf2e-stat-box">
-                <span class="pf2e-stat-label">{{ getAttributeShort(attr, loc) }}</span>
-                <span class="pf2e-stat-val accent">{{
-                  formatSigned(derived.abilities[attr])
-                }}</span>
-                <div v-if="ctx.editable" class="pf2e-row">
-                  <button type="button" class="pf2e-cond-btn" @click="setAbility(attr, -1)">
-                    -
-                  </button>
-                  <button type="button" class="pf2e-cond-btn" @click="setAbility(attr, 1)">
-                    +
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Saves rank editor + Speeds -->
-          <div class="pf2e-card">
-            <div class="pf2e-card-head">{{ t('pf2e.character.saveProficienciesSpeeds') }}</div>
-            <div class="pf2e-row">
-              <button
-                v-for="save in SAVE_TYPES"
-                :key="save"
-                type="button"
-                class="pf2e-rank-pill"
-                :data-rank="rawSys.proficiencies.saves[save]"
-                :disabled="!ctx.editable"
-                @click="cycleSaveRank(save)"
-              >
-                {{ getSaveLabel(save, loc) }}:
-                {{ getProficiencyShort(rawSys.proficiencies.saves[save], loc) }}
-              </button>
-              <span
-                v-for="sp in SPEED_TYPES"
-                v-show="derived.speeds[sp] > 0"
-                :key="sp"
-                class="pf2e-cond-chip"
-              >
-                {{ t(`pf2e.common.speedTypes.${sp}`) }}:
-                {{ t('pf2e.common.feet', { n: derived.speeds[sp] }) }}
-              </span>
-            </div>
-          </div>
-
-          <!-- 16 Core Skills + Lore -->
-          <div class="pf2e-card">
-            <div class="pf2e-card-head">{{ t('pf2e.character.skillsLoreTEML') }}</div>
-            <div class="pf2e-grid-2">
-              <div v-for="slug in SKILL_SLUGS" :key="slug" class="pf2e-skill-row">
-                <span>{{
-                  loc === 'ru' ? derived.skills[slug].labelRu : derived.skills[slug].labelEn
-                }}</span>
-                <span class="pf2e-muted">{{
-                  getAttributeShort(derived.skills[slug].attribute, loc)
-                }}</span>
-                <button
-                  type="button"
-                  class="pf2e-rank-pill"
-                  :data-rank="derived.skills[slug].rank"
-                  :disabled="!ctx.editable"
-                  @click="cycleSkillRank(slug)"
-                >
-                  {{ getProficiencyShort(derived.skills[slug].rank, loc) }}
-                </button>
-                <button
-                  v-tooltip="formatBreakdownTooltip(derived.skills[slug].inspector, loc)"
-                  type="button"
-                  class="pf2e-roll-btn primary"
-                  @click="
-                    rollReport(
-                      derived.skills[slug].inspector,
-                      loc === 'ru' ? derived.skills[slug].labelRu : derived.skills[slug].labelEn,
-                      'skill',
-                      $event,
-                    )
-                  "
-                >
-                  {{ formatSigned(derived.skills[slug].totalModifier) }}
-                </button>
-              </div>
-            </div>
-
-            <!-- Lore Skills -->
-            <div v-for="lore in derived.loreSkills" :key="lore.slug" class="pf2e-skill-row">
-              <strong>{{ lore.labelRu }}</strong>
-              <span class="pf2e-muted">{{ getAttributeShort('int', loc) }}</span>
-              <span class="pf2e-rank-pill" :data-rank="lore.rank">
-                {{ getProficiencyShort(lore.rank, loc) }}
-              </span>
-              <button
-                v-tooltip="formatBreakdownTooltip(lore.inspector, loc)"
-                type="button"
-                class="pf2e-roll-btn primary"
-                @click="rollReport(lore.inspector, lore.labelRu, 'skill', $event)"
-              >
-                {{ formatSigned(lore.totalModifier) }}
-              </button>
-            </div>
-
-            <div v-if="ctx.editable" class="pf2e-row">
-              <DuiTextField
-                v-model="newLoreName"
-                :placeholder="t('pf2e.character.newLoreSkill')"
-                size="sm"
-              />
-              <DuiButton variant="secondary" icon="plus" size="sm" @click="addLoreSkill">
-                {{ t('pf2e.character.addLore') }}
-              </DuiButton>
-            </div>
-          </div>
-        </div>
-
-        <!-- 6. EFFECTS TAB -->
-        <div v-else-if="activeTab === 'effects'" class="pf2e-scroll">
-          <div class="pf2e-card">
-            <div class="pf2e-card-head">
-              <span>{{ t('pf2e.character.effectsAurasAfflictions') }}</span>
-            </div>
-            <div v-if="derived.auras.length > 0" class="pf2e-row">
-              <DuiBadge v-for="aura in derived.auras" :key="aura.slug" tone="accent">
-                {{ t('pf2e.character.aura') }} {{ aura.slug }} ({{
-                  t('pf2e.common.feet', { n: aura.radius })
-                }})
-              </DuiBadge>
-            </div>
-            <p v-if="effectItems.length === 0" class="pf2e-muted">
-              {{ t('pf2e.character.noActiveEffects') }}
-            </p>
-            <div v-for="eff in effectItems" :key="eff.id" class="pf2e-list-item">
-              <div class="pf2e-list-main">
-                <DuiBadge tone="warning">{{ eff.type }}</DuiBadge>
-                <button type="button" class="pf2e-link-btn" @click="ctx.openItemSheet(eff)">
-                  {{ eff.name }}
-                </button>
-              </div>
-              <DuiIconButton
-                v-if="ctx.editable"
-                icon="trash-2"
-                size="sm"
-                :label="t('pf2e.common.delete')"
-                @click="ctx.deleteEmbeddedItem(eff.id)"
-              />
-            </div>
-          </div>
-        </div>
-
-        <!-- 7. BIOGRAPHY TAB -->
-        <div v-else-if="activeTab === 'biography'" class="pf2e-scroll">
-          <div class="pf2e-grid-3">
-            <DuiNumberField
-              :model-value="rawSys.details.xp.value"
-              :label="t('pf2e.character.xp')"
-              :disabled="!ctx.editable"
-              :min="0"
-              size="sm"
-              @update:model-value="
-                $event !== null && patchDetails({ xp: { ...rawSys.details.xp, value: $event } })
-              "
-            />
-            <DuiTextField
-              :model-value="rawSys.details.deity"
-              :label="t('pf2e.character.deity')"
-              :disabled="!ctx.editable"
-              size="sm"
-              @update:model-value="patchDetails({ deity: $event })"
-            />
-            <DuiTextField
-              :model-value="rawSys.details.languages.join(', ')"
-              :label="t('pf2e.character.languages')"
-              :disabled="!ctx.editable"
-              size="sm"
-              @update:model-value="
-                patchDetails({
-                  languages: $event
-                    .split(',')
-                    .map((x) => x.trim())
-                    .filter(Boolean),
-                })
-              "
+        <!-- Plugin Extra Tabs -->
+        <template v-for="et in extraTabs" :key="et.id">
+          <div v-if="activeTab === et.id" class="pf2e-scroll">
+            <component
+              :is="et.render(preparedActor as unknown as Record<string, unknown>)"
+              v-if="et.render"
+              :ctx="ctx"
             />
           </div>
-
-          <div v-if="rawSys.details.biography.trim()" class="pf2e-card">
-            <DuiEnrichedText :content="rawSys.details.biography" :is-gm="ctx.isGm" />
-          </div>
-
-          <DuiTextArea
-            :model-value="rawSys.details.biography"
-            :label="t('pf2e.character.biographyNotes')"
-            :disabled="!ctx.editable"
-            :rows="6"
-            @update:model-value="patchDetails({ biography: $event })"
-          />
-
-          <DuiTextArea
-            v-if="ctx.isGm"
-            :model-value="preparedActor.gmNotes"
-            :label="t('pf2e.character.gmNotes')"
-            :rows="4"
-            @update:model-value="ctx.updateDocument({ gmNotes: $event })"
-          />
-        </div>
+        </template>
       </DuiTabs>
     </div>
+
+    <!-- ABC Attribute Builder Modal -->
+    <Pf2eAttributeBuilderModal
+      v-model:open="abcOpen"
+      :level="derived.level"
+      :locale="loc"
+      :matrix="rawSys.build.attributeBoosts"
+      :current-abilities="rawSys.abilities"
+      :apex-attr="derived.apexApplied"
+      :gradual-ability-boosts="gradualAbilityBoosts"
+      @apply="applyAbcBuilder"
+    />
   </div>
 </template>

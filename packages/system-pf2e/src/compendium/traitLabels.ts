@@ -23,6 +23,15 @@ export const CORE_TRAIT_LABELS_RU: Readonly<Record<string, string>> = {
   upkeep: 'Содержание',
   fadrim: 'Фадрим',
   class: 'Класс',
+  // Damage types & core weapon traits
+  bludgeoning: 'Дробящий',
+  piercing: 'Колющий',
+  slashing: 'Рубящий',
+  bleed: 'Кровотечение',
+  precision: 'Точный',
+  disarm: 'Обезоруживание',
+  grapple: 'Захват',
+  versatile: 'Универсальное',
   // Common core traits (also available in schema-1 / unit tests without full compendium.json)
   acid: 'Кислота',
   agile: 'Быстрое',

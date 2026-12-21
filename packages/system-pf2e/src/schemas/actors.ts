@@ -86,6 +86,19 @@ export const CharacterSystemSchema = s.object(
         languages: s.array(s.string()).default(() => ['common']),
         biography: s.string().default(''),
         deity: s.string().default(''),
+        age: s.string().default(''),
+        height: s.string().default(''),
+        weight: s.string().default(''),
+        gender: s.string().default(''),
+        ethnicity: s.string().default(''),
+        nationality: s.string().default(''),
+        edicts: s.string().default(''),
+        anathema: s.string().default(''),
+        appearance: s.string().default(''),
+        campaignNotes: s.string().default(''),
+        allies: s.string().default(''),
+        enemies: s.string().default(''),
+        organizations: s.string().default(''),
       })
       .default(() => ({
         level: 1,
@@ -96,6 +109,19 @@ export const CharacterSystemSchema = s.object(
         languages: ['common'],
         biography: '',
         deity: '',
+        age: '',
+        height: '',
+        weight: '',
+        gender: '',
+        ethnicity: '',
+        nationality: '',
+        edicts: '',
+        anathema: '',
+        appearance: '',
+        campaignNotes: '',
+        allies: '',
+        enemies: '',
+        organizations: '',
       })),
     abilities: Pf2eAttributesMapSchema,
     traits: Pf2eActorTraitsSchema,
@@ -177,6 +203,16 @@ export const CharacterSystemSchema = s.object(
             heavy: 0 as const,
           })),
         skills: CharacterSkillsSchema,
+        custom: s
+          .array(
+            s.object({
+              id: s.string({ nonEmpty: true }),
+              label: s.string({ nonEmpty: true }),
+              category: s.enum(['weapon', 'armor', 'other'] as const).default('weapon'),
+              rank: Pf2eProficiencyRankSchema,
+            }),
+          )
+          .default(() => []),
       })
       .default(() => ({
         perception: 1 as const,
@@ -195,7 +231,100 @@ export const CharacterSystemSchema = s.object(
           heavy: 0 as const,
         },
         skills: createDefaultSkillRanks(),
+        custom: [],
       })),
+    build: s
+      .object({
+        attributeBoosts: s
+          .object({
+            ancestry: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
+            ancestryFlaws: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
+            background: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
+            class: s.enum(ATTRIBUTE_ABBREVIATIONS).nullable().default(null),
+            free1: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
+            level5: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
+            level10: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
+            level15: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
+            level20: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
+            voluntaryFlaws: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
+            voluntaryBoost: s.enum(ATTRIBUTE_ABBREVIATIONS).nullable().default(null),
+            manualMode: s.boolean().default(false),
+          })
+          .default(() => ({
+            ancestry: [],
+            ancestryFlaws: [],
+            background: [],
+            class: null,
+            free1: [],
+            level5: [],
+            level10: [],
+            level15: [],
+            level20: [],
+            voluntaryFlaws: [],
+            voluntaryBoost: null,
+            manualMode: false,
+          })),
+      })
+      .default(() => ({
+        attributeBoosts: {
+          ancestry: [],
+          ancestryFlaws: [],
+          background: [],
+          class: null,
+          free1: [],
+          level5: [],
+          level10: [],
+          level15: [],
+          level20: [],
+          voluntaryFlaws: [],
+          voluntaryBoost: null,
+          manualMode: false,
+        },
+      })),
+    crafting: s
+      .object({
+        formulas: s
+          .array(
+            s.object({
+              id: s.string({ nonEmpty: true }),
+              name: s.string({ nonEmpty: true }),
+              level: s.number({ int: true, min: 0, max: 30 }).default(1),
+              priceCp: s.number({ int: true, min: 0 }).default(0),
+              slug: s.string().default(''),
+              img: s.string().default(''),
+            }),
+          )
+          .default(() => []),
+        versatileVials: s
+          .object({
+            value: s.number({ int: true, min: 0 }).default(0),
+            max: s.number({ int: true, min: 0 }).default(0),
+          })
+          .default(() => ({ value: 0, max: 0 })),
+        dailyInfusions: s
+          .object({
+            value: s.number({ int: true, min: 0 }).default(0),
+            max: s.number({ int: true, min: 0 }).default(0),
+          })
+          .default(() => ({ value: 0, max: 0 })),
+      })
+      .default(() => ({
+        formulas: [],
+        versatileVials: { value: 0, max: 0 },
+        dailyInfusions: { value: 0, max: 0 },
+      })),
+    weaponModes: s
+      .record(
+        s.object({
+          twoHand: s.boolean().default(false),
+          versatile: s.string().nullable().default(null),
+          modular: s.string().nullable().default(null),
+          thrown: s.boolean().default(false),
+          ammo: s.number({ int: true, min: 0 }).nullable().default(null),
+          loaded: s.boolean().default(true),
+        }),
+      )
+      .default(() => ({})),
     senses: s.array(Pf2eSenseEntrySchema).default(() => []),
     coins: Pf2eCoinsSchema,
     exploration: s
@@ -581,18 +710,24 @@ export const PF2E_ACTOR_DEFINITIONS: readonly ActorTypeDefinition[] = PF2E_ACTOR
 // Helper to ensure SAVE_TYPES stays cleanly imported/aligned if needed
 export const PF2E_SAVE_KEYS = SAVE_TYPES;
 
+type DeepPartial<T> = T extends readonly unknown[]
+  ? T
+  : T extends Record<string, unknown>
+    ? { [K in keyof T]?: DeepPartial<T[K]> }
+    : T;
+
 /**
  * Strongly-typed factory creating a validated `@delve/shared` `ActorDocument` for any of the 7 PF2e actor types.
  */
 export function createPf2eActor<T extends Pf2eActorType>(
   type: T,
   name: string,
-  systemOverrides: Partial<Pf2eActorSystemMap[T]> = {},
+  systemOverrides?: DeepPartial<Pf2eActorSystemMap[T]>,
   items: ItemDocument[] = [],
   docOverrides: { id?: string; img?: string; gmNotes?: string } = {},
 ): ActorDocument {
   const schema = PF2E_ACTOR_SCHEMAS[type];
-  const system = schema.parse(systemOverrides) as Record<string, unknown>;
+  const system = schema.parse(systemOverrides ?? {}) as Record<string, unknown>;
 
   return createDocument(
     'Actor',

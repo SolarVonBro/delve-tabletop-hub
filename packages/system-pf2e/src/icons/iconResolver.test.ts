@@ -37,7 +37,7 @@ describe('Phase 25 — Official foundryvtt/pf2e Color Icons & SDK Condition Visu
   });
 
   it('registers condition visuals, icon resolver, and colored HUD actions strictly via @delve/sdk', async () => {
-    const pm = new PluginManager({ coreVersion: '1.13.0' });
+    const pm = new PluginManager({ coreVersion: '1.14.0' });
     const pf2e = createPf2eSystemPlugin();
     pm.installPlugin(pf2e, 'builtin');
     await pm.enablePlugin(pf2e.manifest.id);

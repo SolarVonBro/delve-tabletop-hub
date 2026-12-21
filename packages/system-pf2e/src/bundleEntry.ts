@@ -87,8 +87,8 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
         label: 'Лист персонажа PF2e',
         isDefault: true,
         component: Pf2eCharacterSheet,
-        defaultWidth: 880,
-        defaultHeight: 680,
+        defaultWidth: 920,
+        defaultHeight: 700,
         minWidth: 640,
         minHeight: 480,
       });

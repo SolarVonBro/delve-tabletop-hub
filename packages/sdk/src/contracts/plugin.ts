@@ -305,6 +305,12 @@ export interface SheetDropPayload {
   packId?: string;
   documentType?: string;
   rawDocument?: Record<string, unknown>;
+  /** Optional target container item id when dropping into an inventory container. */
+  targetContainerId?: string | null;
+  /** Optional feat slot key when dropping directly onto a character feat slot. */
+  targetSlot?: string | null;
+  /** Replaces existing embedded item of the same type (e.g. ancestry/heritage/background/class/deity). */
+  replaceSingleton?: boolean;
 }
 
 /**
@@ -353,6 +359,22 @@ export interface SheetContext<
   openCompendium(filter?: CompendiumBrowserFilter): void;
   /** Opens the active system Character Builder wizard (creating or updating this actor). */
   openCharacterBuilder?(actorId?: string): void;
+  /** Opens the world File Browser to pick an image/media asset (e.g. actor portrait or item icon). */
+  openFilePicker?(options: {
+    accept?: 'image' | 'audio' | 'video' | 'all';
+    onPick: (ref: string) => void;
+  }): void;
+  /** Optional lazy TipTap rich-text editor component provided by the host (zero bundle duplication). */
+  readonly richTextEditor?: unknown;
+  /** Reads a registered world/system setting value (e.g. PF2e variant rules like `freeArchetype`). */
+  getSystemSetting?<T = unknown>(key: string): T | undefined;
+  /** Starts interactive measured template placement on the active scene canvas. */
+  placeTemplate?(template: {
+    t: 'circle' | 'cone' | 'ray' | 'rect';
+    distance: number;
+    width?: number;
+    angle?: number;
+  }): void;
   /** Places a token for this actor on the current scene. */
   spawnTokenOnScene?(): void;
   /** Returns all world actors (for Familiar→Master, Party→Members, Loot→Split coins). */

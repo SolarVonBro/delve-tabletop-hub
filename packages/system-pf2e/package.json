@@ -1,6 +1,6 @@
 {
   "name": "@delve/system-pf2e",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "private": true,
   "type": "module",
   "description": "Full Pathfinder 2e Remaster GameSystemPlugin (Rule Elements, Combat Automation, Magic, RU+EN Compendium).",
@@ -13,11 +13,11 @@
     }
   },
   "dependencies": {
-    "@delve/shared": "1.13.0",
-    "@delve/sdk": "1.13.0"
+    "@delve/shared": "1.14.0",
+    "@delve/sdk": "1.14.0"
   },
   "peerDependencies": {
-    "@delve/ui": "1.13.0",
+    "@delve/ui": "1.14.0",
     "vue": "^3.5.0"
   },
   "scripts": {

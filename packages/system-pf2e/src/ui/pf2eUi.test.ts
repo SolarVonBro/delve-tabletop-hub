@@ -32,6 +32,16 @@ import Pf2eItemSheet from './Pf2eItemSheet.vue';
 // happy-dom replaces `import.meta.url`; tests run from the repository root.
 const UI_DIR = join(process.cwd(), 'packages', 'system-pf2e', 'src', 'ui');
 
+function walkFiles(dir: string, predicate: (name: string) => boolean): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkFiles(full, predicate));
+    else if (predicate(entry.name)) out.push(full);
+  }
+  return out;
+}
+
 function flatKeys(obj: MessageDictionary, prefix = ''): string[] {
   const out: string[] = [];
   for (const [k, v] of Object.entries(obj)) {
@@ -175,10 +185,10 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
     expect(ru).toEqual(en);
     const known = new Set(en);
     const missing: string[] = [];
-    for (const file of readdirSync(UI_DIR).filter((f) => f.endsWith('.vue'))) {
-      const src = readFileSync(join(UI_DIR, file), 'utf8');
+    for (const filePath of walkFiles(UI_DIR, (f) => f.endsWith('.vue'))) {
+      const src = readFileSync(filePath, 'utf8');
       for (const m of src.matchAll(/\bt\('(pf2e\.[\w.]+)'/g)) {
-        if (!known.has(m[1]!)) missing.push(`${file}: ${m[1]}`);
+        if (!known.has(m[1]!)) missing.push(`${filePath}: ${m[1]}`);
       }
     }
     expect(missing).toEqual([]);
@@ -389,10 +399,11 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
   it('the bundle shares the host storage adapter type without importing client code', () => {
     // Guard: the system's UI imports only Vue, @delve/ui, @delve/shared, @delve/sdk and its own modules.
     const offenders: string[] = [];
-    for (const file of readdirSync(UI_DIR).filter(
+    for (const filePath of walkFiles(
+      UI_DIR,
       (f) => /\.(vue|ts)$/.test(f) && !f.endsWith('.test.ts'),
     )) {
-      const src = readFileSync(join(UI_DIR, file), 'utf8');
+      const src = readFileSync(filePath, 'utf8');
       for (const m of src.matchAll(/from '([^']+)'/g)) {
         const spec = m[1]!;
         if (
@@ -400,7 +411,7 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
           ['vue', '@delve/ui', '@delve/shared', '@delve/sdk'].includes(spec)
         )
           continue;
-        offenders.push(`${file}: ${spec}`);
+        offenders.push(`${filePath}: ${spec}`);
       }
     }
     expect(offenders).toEqual([]);

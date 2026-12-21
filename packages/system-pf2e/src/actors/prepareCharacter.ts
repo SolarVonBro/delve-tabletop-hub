@@ -123,6 +123,15 @@ export interface PreparedWeaponStrike {
   readonly traits: readonly string[];
   readonly isRanged: boolean;
   readonly range: number | null;
+  readonly reload?: string;
+  readonly hands?: string;
+  readonly twoHandDie?: string | null;
+  readonly usingTwoHand?: boolean;
+  readonly versatileTypes?: readonly DamageType[];
+  readonly activeDamageType?: DamageType;
+  readonly isModular?: boolean;
+  readonly thrownRange?: number | null;
+  readonly usingThrown?: boolean;
   readonly attackAttribute: AttributeSlug;
   readonly proficiencyRank: ProficiencyRank;
   readonly attackModifier: number;
@@ -1027,8 +1036,54 @@ export function prepareCharacterData(
     const ws = wItem.system as unknown as WeaponSystemData;
     const wd = (wItem.system.derived as PreparedItemDerived).weapon!;
     const wSlug = ws.slug || slugifyPf2e(wItem.name);
+    const mode = sys.weaponModes[wItem.id];
 
-    const attackAttr: AttributeSlug = wd.isRanged
+    // Parse interactive PF2e weapon traits (two-hand-dX, versatile-X, modular, thrown-X)
+    let twoHandDie: string | null = null;
+    const versatileTypes: DamageType[] = [];
+    let isModular = false;
+    let thrownRange: number | null = null;
+    const VERS_MAP: Record<string, DamageType> = {
+      b: 'bludgeoning',
+      p: 'piercing',
+      s: 'slashing',
+      acid: 'acid',
+      cold: 'cold',
+      electricity: 'electricity',
+      fire: 'fire',
+      force: 'force',
+      sonic: 'sonic',
+      vitality: 'vitality',
+      void: 'void',
+      spirit: 'spirit',
+    };
+    for (const tr of wd.effectiveTraits) {
+      const th = /^two-hand-(d\d+)$/i.exec(tr);
+      if (th?.[1]) twoHandDie = th[1].toLowerCase();
+      const vs = /^versatile-([a-z]+)$/i.exec(tr);
+      if (vs?.[1] && VERS_MAP[vs[1].toLowerCase()]) {
+        const dt = VERS_MAP[vs[1].toLowerCase()]!;
+        if (!versatileTypes.includes(dt)) versatileTypes.push(dt);
+      }
+      if (tr === 'modular') isModular = true;
+      const thr = /^thrown(?:-(\d+))?$/i.exec(tr);
+      if (thr) thrownRange = thr[1] ? Number(thr[1]) : (ws.range ?? 10);
+    }
+
+    const usingTwoHand = Boolean(twoHandDie && mode?.twoHand);
+    const usingThrown = Boolean(thrownRange !== null && mode?.thrown);
+    const effectiveIsRanged = wd.isRanged || usingThrown;
+    const effectiveDie = usingTwoHand && twoHandDie ? twoHandDie : ws.damage.die;
+    const effectiveDamageType: DamageType =
+      mode?.versatile && versatileTypes.includes(mode.versatile as DamageType)
+        ? (mode.versatile as DamageType)
+        : isModular &&
+            mode?.modular &&
+            ['bludgeoning', 'piercing', 'slashing'].includes(mode.modular)
+          ? (mode.modular as DamageType)
+          : ws.damage.damageType;
+
+    const attackAttr: AttributeSlug = effectiveIsRanged
       ? 'dex'
       : wd.isFinesse
         ? abilities.dex > abilities.str
@@ -1102,20 +1157,20 @@ export function prepareCharacterData(
     // Damage calculation
     const diceCount = abp ? Math.max(ws.damage.dice, abp.weaponDice) : wd.effectiveDice;
     let strDamageBonus = 0;
-    if (!wd.isRanged) {
+    if (!effectiveIsRanged) {
       strDamageBonus = abilities.str;
     } else if (wd.isPropulsive) {
       strDamageBonus = abilities.str >= 0 ? Math.floor(abilities.str / 2) : abilities.str;
-    } else if (wd.isThrown) {
+    } else if (wd.isThrown || usingThrown) {
       strDamageBonus = abilities.str;
     }
     const flatDmg = strDamageBonus + ws.damage.bonus;
     const dmgFormula =
       flatDmg === 0
-        ? `${diceCount}${ws.damage.die}`
+        ? `${diceCount}${effectiveDie}`
         : flatDmg > 0
-          ? `${diceCount}${ws.damage.die} + ${flatDmg}`
-          : `${diceCount}${ws.damage.die} - ${Math.abs(flatDmg)}`;
+          ? `${diceCount}${effectiveDie} + ${flatDmg}`
+          : `${diceCount}${effectiveDie} - ${Math.abs(flatDmg)}`;
 
     strikes.push({
       itemId: wItem.id,
@@ -1124,17 +1179,26 @@ export function prepareCharacterData(
       category: ws.category,
       group: ws.group,
       traits: wd.effectiveTraits,
-      isRanged: wd.isRanged,
-      range: ws.range,
+      isRanged: effectiveIsRanged,
+      range: usingThrown ? thrownRange : ws.range,
+      reload: ws.reload,
+      hands: usingTwoHand ? '2' : ws.hands,
+      twoHandDie,
+      usingTwoHand,
+      versatileTypes,
+      activeDamageType: effectiveDamageType,
+      isModular,
+      thrownRange,
+      usingThrown,
       attackAttribute: attackAttr,
       proficiencyRank: attackRank,
       attackModifier: atkReport.totalModifier,
       map: wd.mapPenalties,
       damage: {
         dice: diceCount,
-        die: ws.damage.die,
+        die: effectiveDie,
         flatBonus: flatDmg,
-        damageType: ws.damage.damageType,
+        damageType: effectiveDamageType,
         formula: dmgFormula,
         extraDamage: wd.runes.extraDamage,
       },
