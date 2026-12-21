@@ -129,6 +129,7 @@ export interface CanvasContextMenuEvent {
   worldPoint: Point;
   clientX: number;
   clientY: number;
+  shiftKey?: boolean;
 }
 
 export interface CanvasToolParams {
@@ -205,6 +206,7 @@ export interface VttCanvasEngineOptions {
   onObjectDoubleClick?: (ref: SceneObjectRef) => void;
   onObjectContextMenu?: (ev: CanvasContextMenuEvent) => void;
   onSceneMutated?: (reason: string) => void;
+  onCameraChange?: () => void;
   /**
    * The app routes the rebindable keys (target, delete) through its own hotkey map and calls
    * `toggleTargetSelected()` / `deleteSelectedObject()`; the engine keeps only tool keys
@@ -266,6 +268,8 @@ export class VttCanvasEngine {
   private readonly onObjectDoubleClick?: (ref: SceneObjectRef) => void;
   private readonly onObjectContextMenu?: (ev: CanvasContextMenuEvent) => void;
   private readonly onSceneMutated?: (reason: string) => void;
+  private readonly onCameraChange?: () => void;
+  private statusIconResolver: ((slug: string) => string | null) | null = null;
   private lastSelectedSignature = '';
   private lastEvaluatedAuras: EvaluatedAura[] = [];
 
@@ -408,6 +412,7 @@ export class VttCanvasEngine {
     this.onObjectDoubleClick = options.onObjectDoubleClick;
     this.onObjectContextMenu = options.onObjectContextMenu;
     this.onSceneMutated = options.onSceneMutated;
+    this.onCameraChange = options.onCameraChange;
 
     this.preferences = new PreferenceManager(options.initialProfile ?? 'balanced');
     this.currentGrid = {
@@ -432,6 +437,7 @@ export class VttCanvasEngine {
           this.syncAnimationLeases();
           this.scheduler.markDirty();
         }
+        this.onCameraChange?.();
       },
     });
 
@@ -2023,6 +2029,97 @@ export class VttCanvasEngine {
     return this.lastEvaluatedAuras;
   }
 
+  setStatusIconResolver(resolver: ((slug: string) => string | null) | null): void {
+    this.statusIconResolver = resolver;
+    this.scheduler.markDirty();
+  }
+
+  /**
+   * Returns a token's bounding box in container-local CSS pixels (used to anchor Foundry Token HUD
+   * directly around the token on the canvas).
+   */
+  getTokenScreenBounds(
+    tokenId: string,
+  ): { x: number; y: number; width: number; height: number } | null {
+    const state = this.tokens.getVisualState(tokenId);
+    if (!state) return null;
+    const tl = this.camera.worldToScreen(state.renderX, state.renderY);
+    const br = this.camera.worldToScreen(
+      state.renderX + state.footprint.widthPx,
+      state.renderY + state.footprint.heightPx,
+    );
+    return {
+      x: tl.x,
+      y: tl.y,
+      width: Math.max(16, br.x - tl.x),
+      height: Math.max(16, br.y - tl.y),
+    };
+  }
+
+  syncTokenResourceBars(
+    tokenId: string,
+    bars: TokenResourceValue[],
+    flash: RingFlashType | null = null,
+  ): boolean {
+    if (!this.tokens.getVisualState(tokenId)) return false;
+    this.tokens.setTokenResources(tokenId, bars);
+    if (flash) this.rings.triggerFlash(tokenId, flash);
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+    return true;
+  }
+
+  setTokenElevation(tokenId: string, elevation: number): number | null {
+    const doc = this.tokens.getToken(tokenId);
+    if (!doc) return null;
+    doc.elevation = Math.round(elevation);
+    this.tokens.upsertToken(doc);
+    this.scheduleVisibilityRecompute();
+    this.scheduler.markDirty();
+    return doc.elevation;
+  }
+
+  setTokenStatusValue(tokenId: string, slug: string, value: number | null): string[] | null {
+    const doc = this.tokens.getToken(tokenId);
+    if (!doc) return null;
+    const clean = slug.trim().toLowerCase();
+    const filtered = doc.statusEffects.filter((s) => s !== clean && !s.startsWith(`${clean}:`));
+    if (value !== null && value <= 0) {
+      doc.statusEffects = filtered;
+    } else {
+      const encoded = value !== null ? `${clean}:${Math.round(value)}` : clean;
+      doc.statusEffects = [...filtered, encoded];
+    }
+    this.tokens.upsertToken(doc);
+    this.rings.triggerFlash(tokenId, 'status');
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+    return [...doc.statusEffects];
+  }
+
+  removeTokenStatus(tokenId: string, slug: string): string[] | null {
+    const doc = this.tokens.getToken(tokenId);
+    if (!doc) return null;
+    const clean = slug.trim().toLowerCase();
+    doc.statusEffects = doc.statusEffects.filter((s) => s !== clean && !s.startsWith(`${clean}:`));
+    this.tokens.upsertToken(doc);
+    this.rings.triggerFlash(tokenId, 'status');
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+    return [...doc.statusEffects];
+  }
+
+  clearTokenStatuses(tokenId: string): boolean {
+    const doc = this.tokens.getToken(tokenId);
+    if (!doc || doc.statusEffects.length === 0) return false;
+    doc.statusEffects = [];
+    this.tokens.upsertToken(doc);
+    this.rings.triggerFlash(tokenId, 'status');
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+    return true;
+  }
+
   adjustTokenHp(tokenId: string, delta: number): TokenResourceValue | null {
     const state = this.tokens.getVisualState(tokenId);
     if (!state) return null;
@@ -2649,6 +2746,7 @@ export class VttCanvasEngine {
       zoomIndependentScale: zoomUiScale,
       isGm: this.isGm,
       statusLayout: this.tokens.iconLayout,
+      resolveStatusIcon: this.statusIconResolver ?? undefined,
       marqueeRect: this.tokens.currentMarquee,
       ringController: this.rings,
       nowMs,
@@ -3849,6 +3947,7 @@ export class VttCanvasEngine {
             worldPoint: this.rightDownWorld,
             clientX: ev.clientX,
             clientY: ev.clientY,
+            shiftKey: ev.shiftKey,
           });
         }
         return;

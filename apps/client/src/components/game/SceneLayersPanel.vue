@@ -111,9 +111,9 @@ function layerTooltip(labelKey: string, hotkey: string): string {
   gap: 4px;
   padding: 5px;
   border-radius: var(--dui-radius-md);
-  background: var(--dui-panel);
-  border: 1px solid var(--dui-border);
-  box-shadow: var(--dui-shadow-2);
+  background: var(--dui-surface-grad);
+  border: 1px solid var(--dui-border-brass);
+  box-shadow: var(--dui-shadow-2), var(--dui-brass-outline);
   pointer-events: auto;
 }
 
@@ -170,7 +170,8 @@ function layerTooltip(labelKey: string, hotkey: string): string {
 .rail-btn.active {
   background: var(--dui-accent-soft);
   color: var(--dui-accent);
-  border-color: var(--dui-accent);
+  border-color: var(--dui-border-brass-strong);
+  box-shadow: inset 0 1px 0 var(--dui-bevel-top);
 }
 
 .rail-btn.danger:hover {

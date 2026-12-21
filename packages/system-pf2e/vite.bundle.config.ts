@@ -142,6 +142,22 @@ function emitCompendiumJsonPlugin(outDir: string): Plugin {
   };
 }
 
+/**
+ * Ships the compiled color PF2e icon pack next to `index.js` (`apps/client/public/systems/pf2e/icons/`).
+ * Prefers `.cache/pf2e-icons` built by `npm run icons:build`; falls back gracefully if absent (CI unit runs).
+ */
+function emitIconsPlugin(outDir: string): Plugin {
+  return {
+    name: 'delve-emit-pf2e-icons',
+    closeBundle() {
+      const built = process.env.DELVE_PF2E_ICONS_DIR ?? resolveHere('../../.cache/pf2e-icons');
+      if (!existsSync(`${built}/manifest.json`)) return;
+      mkdirSync(`${outDir}/icons`, { recursive: true });
+      cpSync(built, `${outDir}/icons`, { recursive: true });
+    },
+  };
+}
+
 const OUT_DIR = resolveHere('../../apps/client/public/systems/pf2e');
 
 export default defineConfig({
@@ -150,6 +166,7 @@ export default defineConfig({
     vue(),
     inlineSystemCssPlugin(),
     emitCompendiumJsonPlugin(OUT_DIR),
+    emitIconsPlugin(OUT_DIR),
   ],
   build: {
     target: 'es2022',

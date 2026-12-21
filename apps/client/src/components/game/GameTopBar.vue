@@ -44,6 +44,10 @@ const emit = defineEmits<{
   'open-menu': [];
   'view-scene': [sceneId: string];
   'activate-scene': [sceneId: string];
+  'preload-scene': [sceneId: string];
+  'duplicate-scene': [sceneId: string];
+  'reset-scene-fog': [sceneId: string];
+  'delete-scene': [sceneId: string];
   'create-scene': [];
   'create-scene-from-image': [];
   'open-files': [];
@@ -74,17 +78,52 @@ function onSceneContextMenu(ev: MouseEvent, scene: SceneDocument): void {
   if (!props.isGm) return;
   const entries: MenuEntry[] = [
     {
+      id: 'activate',
+      label: t('game.topBar.activateScene'),
+      icon: 'globe',
+      disabled: scene.id === props.activeSceneId,
+      onSelect: () => emit('activate-scene', scene.id),
+    },
+    {
+      id: 'view',
+      label: t('game.topBar.viewScene'),
+      icon: 'eye',
+      disabled: scene.id === props.viewedSceneId,
+      onSelect: () => emit('view-scene', scene.id),
+    },
+    {
       id: 'cfg',
       label: t('game.topBar.configureScene'),
       icon: 'settings',
       onSelect: () => emit('configure-scene', scene.id),
     },
     {
-      id: 'activate',
-      label: t('game.topBar.activateScene'),
-      icon: 'globe',
-      disabled: scene.id === props.activeSceneId,
-      onSelect: () => emit('activate-scene', scene.id),
+      id: 'preload',
+      label: t('game.topBar.preloadScene'),
+      icon: 'download',
+      onSelect: () => emit('preload-scene', scene.id),
+    },
+    { separator: true },
+    {
+      id: 'dup',
+      label: t('game.topBar.duplicateScene'),
+      icon: 'copy',
+      onSelect: () => emit('duplicate-scene', scene.id),
+    },
+    {
+      id: 'fog',
+      label: t('game.topBar.resetSceneFog'),
+      icon: 'eye-off',
+      onSelect: () => emit('reset-scene-fog', scene.id),
+    },
+    { separator: true },
+    {
+      id: 'del',
+      label: t('game.topBar.deleteScene'),
+      icon: 'trash-2',
+      danger: true,
+      disabled: props.scenes.length <= 1,
+      onSelect: () => emit('delete-scene', scene.id),
     },
   ];
   openContextMenu(ev, entries);
@@ -278,8 +317,9 @@ function onSceneContextMenu(ev: MouseEvent, scene: SceneDocument): void {
   justify-content: space-between;
   gap: 10px;
   padding: 0 10px;
-  background: var(--dui-panel);
-  border-bottom: 1px solid var(--dui-border);
+  background: var(--dui-header-grad);
+  border-bottom: 1px solid var(--dui-border-brass);
+  box-shadow: inset 0 1px 0 var(--dui-bevel-top);
 }
 
 .topbar-left,

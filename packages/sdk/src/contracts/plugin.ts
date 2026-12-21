@@ -375,12 +375,38 @@ export interface SystemBundleModule {
   createSystemPlugin: (options?: SystemBundleLoadOptions) => GameSystemPlugin;
 }
 
+export interface ConditionVisualSpec {
+  readonly slug: string;
+  readonly labelRu: string;
+  readonly labelEn: string;
+  readonly descriptionRu?: string;
+  readonly descriptionEn?: string;
+  /** Resolved URL/path to the official color icon (e.g. `./systems/pf2e/icons/conditions/frightened.webp`). */
+  readonly img: string;
+  readonly valued: boolean;
+  readonly maxValue?: number;
+  readonly color?: string;
+}
+
+export interface EntityIconResolver {
+  /** Resolves an entity's raw image path (or category fallback) to a servable color icon URL. */
+  resolveIcon(imgPath: string | null | undefined, category?: string): string | null;
+}
+
 export interface SystemHudAction {
   id: string;
   category: 'attacks' | 'spells' | 'skills' | 'actions' | 'stances' | 'items';
   label: string;
   formula?: string;
   subtitle?: string;
+  img?: string;
+  itemId?: string;
+  actorId?: string;
+  kind?: 'strike' | 'spell' | 'skill' | 'save' | 'action' | 'item';
+  damageFormula?: string;
+  damageType?: string;
+  traits?: readonly string[];
+  description?: string;
   execute?: () => void | Promise<void>;
 }
 
@@ -564,6 +590,8 @@ export interface GameSystemContext extends PluginContext {
   registerWorldSettings(settings: ReadonlyArray<SettingDefinition<unknown>>): Disposable;
   registerRuleBuilderConfig(config: RuleBuilderConfig): Disposable;
   registerDelveActorMapper(mapper: DelveActorMapper): Disposable;
+  registerConditionVisuals(specs: readonly ConditionVisualSpec[]): Disposable;
+  registerIconResolver(resolver: EntityIconResolver): Disposable;
 }
 
 export interface DelvePlugin {

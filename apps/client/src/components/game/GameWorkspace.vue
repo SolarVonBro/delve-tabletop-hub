@@ -24,6 +24,7 @@ import {
   type ActorDocument,
   type CardsDocument,
   type ChatBubbleEvent,
+  type ChatCardActionType,
   type ChatMessageDocument,
   type CombatDocument,
   type CompendiumPackDocument,
@@ -40,6 +41,7 @@ import {
   type SceneLevel,
   type SearchHit,
   type StorageAdapter,
+  type TokenDocument,
   type UserDocument,
   type WorldDocument,
 } from '@delve/shared';
@@ -94,6 +96,7 @@ import {
   exportWorldBackupZip,
   importUvttScene,
   importWorldBackupZip,
+  type ConditionVisualSpec,
   type DelvePlugin,
   type InstalledPluginRecord,
   type PluginErrorRecord,
@@ -103,6 +106,7 @@ import {
   type SheetDropPayload,
   type SheetRollRequest,
   type SidebarTabRegistration,
+  type SystemHudAction,
   type ToolbarToolRegistration,
 } from '@delve/sdk';
 import {
@@ -133,6 +137,12 @@ import {
   readDragPayload,
   type DelveDragPayload,
 } from '../../state/dragDrop';
+import {
+  buildTokenHpMutation,
+  buildTokenResourceBars,
+  parseRelativeOrAbsoluteValue,
+  resolveTokenHpState,
+} from '../../state/tokenResourceSync';
 import { soundPreview } from '../../state/soundPreview';
 import { WorldSettingsService } from '../../state/worldSettings';
 import type { GameSettingsHost } from '../settings/settingsHost';
@@ -174,6 +184,7 @@ import GameSidebar, {
   type SidebarModuleAction,
   type SidebarSettingsModal,
 } from '../sidebar/GameSidebar.vue';
+import SidebarPopoutWindow from '../sidebar/SidebarPopoutWindow.vue';
 import Dice3dOverlay from '../Dice3dOverlay.vue';
 import LobbyModal from '../LobbyModal.vue';
 import DelveSyncModal from '../DelveSyncModal.vue';
@@ -194,17 +205,21 @@ function loadShowMapNotes(): boolean {
   }
 }
 
-const props = defineProps<{
-  world: WorldDocument;
-  storage: StorageAdapter;
-  mode: 'host' | 'trial' | 'player';
-  devDemo?: 'tavern' | 'citadel8k';
-  initialProfile: PerformanceProfile;
-  lanPort: number;
-  lanAdapter: string;
-  playerSession?: ActivePlayerSession;
-  packageHub: PackageHub;
-}>();
+const props = withDefaults(
+  defineProps<{
+    world: WorldDocument;
+    storage: StorageAdapter;
+    mode: 'host' | 'trial' | 'player';
+    devDemo?: 'tavern' | 'citadel8k';
+    initialProfile: PerformanceProfile;
+    lanPort: number;
+    lanAdapter: string;
+    playerSession?: ActivePlayerSession;
+    packageHub: PackageHub;
+    showActionHud?: boolean;
+  }>(),
+  { devDemo: undefined, playerSession: undefined, showActionHud: true },
+);
 
 const emit = defineEmits<{
   openGameMenu: [];
@@ -281,10 +296,19 @@ const sidebarCollapsed = ref(false);
 const sidebarTab = ref<GameSidebarTabId>('chat');
 const mobileTab = ref<'map' | 'sidebar' | 'character'>('map');
 
-// 3D Dice & Token HUD
+// 3D Dice, Foundry Token HUD & Hotbar
 const dice3dRef = ref<InstanceType<typeof Dice3dOverlay> | null>(null);
 const diceTheme = ref<Dice3dThemeId>('delve-brass');
 const selectedTokenHud = shallowRef<TokenHudSnapshot | null>(null);
+/** Token ID currently showing the Foundry RMB Token HUD around the token (`null` = closed). */
+const tokenHudTokenId = ref<string | null>(null);
+const tokenHudCameraTick = ref(0);
+const hotbarLocked = ref(false);
+const conditionVisuals = shallowRef<readonly ConditionVisualSpec[]>([]);
+
+function resolveEntityIcon(img: string | null | undefined, category?: string): string | null {
+  return pluginManager.registry.resolveEntityIcon(img, category);
+}
 
 // Delve Sync & World Time
 const delveSyncOpen = ref(false);
@@ -755,6 +779,14 @@ function duplicateObject(ref: SceneObjectRef): void {
 function handleCanvasContextMenu(ev: CanvasContextMenuEvent): void {
   const engine = engineRef.value;
   if (!engine) return;
+  // Foundry VTT parity: short RMB on a token toggles the Token HUD anchored directly around it!
+  // Hold Shift+RMB for the classic context menu (or right-click empty canvas / other layers).
+  if (ev.ref?.kind === 'token' && activeLayer.value === 'tokens' && !ev.shiftKey) {
+    tokenHudTokenId.value = tokenHudTokenId.value === ev.ref.id ? null : ev.ref.id;
+    syncSelectedTokenHud();
+    return;
+  }
+  tokenHudTokenId.value = null;
   const entries = buildCanvasContextMenu(ev, {
     engine,
     isGm: isGm.value,
@@ -788,6 +820,7 @@ function handleSelectLayer(layerId: SceneLayerId): void {
   const visible = getVisibleSceneLayers(isGm.value);
   const spec = visible.find((l) => l.id === layerId);
   if (!spec) return;
+  tokenHudTokenId.value = null;
   activeLayer.value = layerId;
   engine?.setActiveLayer(layerId);
   const defaultTool = spec.tools.find((tl) => tl.id === spec.defaultToolId) ?? spec.tools[0];
@@ -967,6 +1000,8 @@ function loadSceneIntoCanvas(
   }
   const initialExport = engine.exportSceneDocument() ?? copy;
   sceneHistory.reset(initialExport);
+  tokenHudTokenId.value = null;
+  syncAllTokenResourceBars();
   syncSceneMetaFromEngine();
   rebuildSearchIndex();
   refreshWorkspaceState();
@@ -1132,108 +1167,306 @@ function showSessionScene(scene: SceneDocument): void {
   engine.loadScene(copy, sceneBackgroundLoadOptions(copy));
   attachSceneBackgroundLater(copy);
   sceneHistory.reset(copy);
+  tokenHudTokenId.value = null;
+  syncAllTokenResourceBars();
   syncSceneMetaFromEngine();
 }
 
+function handlePreloadScene(sceneId: string): void {
+  const sc = scenesById.get(sceneId);
+  if (!sc) return;
+  const hash = backgroundHashOf(sc);
+  if (hash) void sceneAssets.pyramid(hash);
+  notify(t('game.topBar.scenePreloaded'), 'info');
+}
+
+function handleResetSceneFog(sceneId: string): void {
+  if (currentSceneRef.value?.id === sceneId) {
+    engineRef.value?.resetFog();
+    commitSceneMutation(t('game.tools.fogReset'));
+  }
+  notify(t('game.topBar.sceneFogReset'), 'info');
+}
+
 // ---------------------------------------------------------------------------
-// Token HUD & Action HUD
+// Token HUD (Foundry RMB around token), 2-Way HP Sync & Real Actor Action HUD
 // ---------------------------------------------------------------------------
+function getPreparedActorById(actorId: string | null | undefined): ActorDocument | null {
+  if (!actorId) return null;
+  const raw = actorsList.value.find((a) => a.id === actorId);
+  if (!raw) return null;
+  return pluginManager.registry.runPrepareActorData(raw);
+}
+
+function canEditTokenDocument(tok: TokenDocument): boolean {
+  if (isGm.value) return true;
+  if (!tok.actorId) return false;
+  const actor = actorsList.value.find((a) => a.id === tok.actorId);
+  if (!actor) return false;
+  const perm = resolveOwnership(actor.ownership, {
+    id: viewerUserId.value,
+    role: USER_ROLES.PLAYER,
+  });
+  return perm >= OWNERSHIP_LEVELS.OWNER;
+}
+
+function canViewTokenSheet(tok: TokenDocument): boolean {
+  if (!tok.actorId) return false;
+  if (isGm.value) return true;
+  const actor = actorsList.value.find((a) => a.id === tok.actorId);
+  if (!actor) return false;
+  const perm = resolveOwnership(actor.ownership, {
+    id: viewerUserId.value,
+    role: USER_ROLES.PLAYER,
+  });
+  return perm >= OWNERSHIP_LEVELS.LIMITED;
+}
+
+function syncTokenResourcesForToken(tokenId: string, flash: 'damage' | 'heal' | null = null): void {
+  const engine = engineRef.value;
+  if (!engine) return;
+  const tok = engine.tokens.getToken(tokenId);
+  if (!tok) return;
+  const actor = getPreparedActorById(tok.actorId);
+  const hp = resolveTokenHpState(tok, actor);
+  engine.syncTokenResourceBars(tokenId, buildTokenResourceBars(tok, hp), flash);
+}
+
+function syncAllTokenResourceBars(): void {
+  const engine = engineRef.value;
+  if (!engine) return;
+  for (const tok of engine.tokens.getAllTokens()) {
+    syncTokenResourcesForToken(tok.id);
+  }
+}
+
+function buildTokenHudSnapshotForId(tokenId: string): TokenHudSnapshot | null {
+  const engine = engineRef.value;
+  if (!engine) return null;
+  const state = engine.tokens.getVisualState(tokenId);
+  if (!state) return null;
+  const tok = state.document;
+  const actor = getPreparedActorById(tok.actorId);
+  const hp = resolveTokenHpState(tok, actor);
+  const inCombat = Boolean(activeCombat.value?.combatants.some((c) => c.tokenId === tok.id));
+  return {
+    document: tok,
+    hpCurrent: hp.current,
+    hpMax: hp.max,
+    hpTemp: hp.temp,
+    shieldCurrent: hp.shieldCurrent,
+    shieldMax: hp.shieldMax,
+    targeted: state.targets.length > 0,
+    inCombat,
+    canEdit: canEditTokenDocument(tok),
+    canOpenSheet: canViewTokenSheet(tok),
+    screenBounds: engine.getTokenScreenBounds(tok.id),
+  };
+}
+
 function syncSelectedTokenHud(): void {
   const detail = engineRef.value?.getSelectedTokenDetail() ?? null;
   if (!detail) {
     selectedTokenHud.value = null;
+    tokenHudTokenId.value = null;
     return;
   }
-  selectedTokenHud.value = {
-    document: detail.document,
-    hpCurrent: detail.hp?.value ?? 40,
-    hpMax: detail.hp?.max ?? 40,
-    targeted: detail.targeted,
+  selectedTokenHud.value = buildTokenHudSnapshotForId(detail.document.id);
+  if (tokenHudTokenId.value && tokenHudTokenId.value !== detail.document.id) {
+    tokenHudTokenId.value = null;
+  }
+}
+
+const openTokenHudSnapshot = computed<TokenHudSnapshot | null>(() => {
+  void tokenHudCameraTick.value;
+  void editorRevision.value;
+  void actorsList.value;
+  void activeCombat.value;
+  void selectedTokenHud.value;
+  const id = tokenHudTokenId.value;
+  if (!id) return null;
+  return buildTokenHudSnapshotForId(id);
+});
+
+const selectedTokenActions = computed<readonly SystemHudAction[]>(() => {
+  void editorRevision.value;
+  void actorsList.value;
+  const hud = selectedTokenHud.value;
+  if (!hud) return [];
+  const actor = getPreparedActorById(hud.document.actorId);
+  if (!actor) return [];
+  return pluginManager.registry.collectHudActions(hud.document, actor);
+});
+
+const canvasViewportSize = computed(() => {
+  void tokenHudCameraTick.value;
+  const el = canvasHost.value;
+  return {
+    width: el?.clientWidth || 1280,
+    height: el?.clientHeight || 720,
   };
+});
+
+function handleHudCommitHp(expr: string): void {
+  const hud = openTokenHudSnapshot.value;
+  const engine = engineRef.value;
+  if (!hud || !engine || !hud.canEdit) return;
+  const nextHp = parseRelativeOrAbsoluteValue(expr, hud.hpCurrent, 0, hud.hpMax);
+  if (nextHp === null || nextHp === hud.hpCurrent) return;
+  const delta = nextHp - hud.hpCurrent;
+  const flash: 'damage' | 'heal' = delta < 0 ? 'damage' : 'heal';
+  const rawActor = hud.document.actorId
+    ? (actorsList.value.find((a) => a.id === hud.document.actorId) ?? null)
+    : null;
+  const mut = buildTokenHpMutation(hud.document, rawActor, nextHp, hud.hpMax);
+  if (mut.target === 'actor') {
+    updateActorDoc(mut.actorId, { system: mut.systemPatch });
+    syncTokenResourcesForToken(hud.document.id, flash);
+  } else {
+    engine.updateToken(mut.tokenId, { delta: mut.delta });
+    syncTokenResourcesForToken(hud.document.id, flash);
+    commitSceneMutation(t('game.hud.hp'), `hud:hp:${hud.document.id}`);
+  }
+  syncSelectedTokenHud();
 }
 
-function handleHudAdjustHp(delta: number): void {
-  const hud = selectedTokenHud.value;
-  if (!hud || !engineRef.value) return;
-  engineRef.value.adjustTokenHp(hud.document.id, delta);
-  commitSceneMutation(t('game.hud.hp'), `hud:hp:${hud.document.id}`);
+function handleHudCommitShield(expr: string): void {
+  const hud = openTokenHudSnapshot.value;
+  if (!hud || !hud.canEdit || hud.shieldCurrent === null || hud.shieldMax === null) return;
+  const nextShield = parseRelativeOrAbsoluteValue(expr, hud.shieldCurrent, 0, hud.shieldMax);
+  if (nextShield === null || nextShield === hud.shieldCurrent) return;
+  const actor = hud.document.actorId
+    ? (actorsList.value.find((a) => a.id === hud.document.actorId) ?? null)
+    : null;
+  if (!actor) return;
+  const shield = actor.items.find(
+    (it) =>
+      it.type === 'shield' &&
+      ((it.system as Record<string, unknown>).equipped === true ||
+        (it.system as Record<string, unknown>).carryType === 'held'),
+  );
+  if (!shield) return;
+  const sys = shield.system as Record<string, unknown>;
+  const prevHp = (sys.hp as Record<string, unknown> | undefined) ?? {};
+  const nextItems = actor.items.map((it) =>
+    it.id === shield.id
+      ? { ...it, system: { ...sys, hp: { ...prevHp, value: nextShield, max: hud.shieldMax } } }
+      : it,
+  );
+  updateActorDoc(actor.id, { items: nextItems });
+  syncTokenResourcesForToken(hud.document.id);
 }
 
-function handleHudAdjustElevation(delta: number): void {
-  const hud = selectedTokenHud.value;
-  if (!hud || !engineRef.value) return;
-  engineRef.value.adjustTokenElevation(hud.document.id, delta);
+function handleHudCommitElevation(elevation: number): void {
+  const hud = openTokenHudSnapshot.value;
+  if (!hud || !engineRef.value || !hud.canEdit) return;
+  engineRef.value.setTokenElevation(hud.document.id, elevation);
   commitSceneMutation(t('game.hud.elevation'), `hud:elev:${hud.document.id}`);
 }
 
-function handleHudToggleStatus(
-  id: string,
-  label: string,
-  color: string,
-  value?: number | null,
-): void {
-  const hud = selectedTokenHud.value;
-  if (!hud || !engineRef.value) return;
-  engineRef.value.toggleTokenStatus(hud.document.id, { id, label, color, value });
+function handleHudIncrementStatus(spec: ConditionVisualSpec): void {
+  const hud = openTokenHudSnapshot.value;
+  if (!hud || !engineRef.value || !hud.canEdit) return;
+  const existing = hud.document.statusEffects.find(
+    (s) => s === spec.slug || s.startsWith(`${spec.slug}:`),
+  );
+  if (spec.valued) {
+    const curVal = existing ? Number(existing.split(':')[1] ?? '1') || 1 : 0;
+    const nextVal = Math.min(spec.maxValue ?? 10, curVal + 1);
+    engineRef.value.setTokenStatusValue(hud.document.id, spec.slug, nextVal);
+  } else if (existing) {
+    engineRef.value.removeTokenStatus(hud.document.id, spec.slug);
+  } else {
+    engineRef.value.setTokenStatusValue(hud.document.id, spec.slug, null);
+  }
   commitSceneMutation(t('game.hud.status'));
 }
 
-function handleHudApplyLight(presetId: 'none' | 'torch' | 'hoodedLantern' | 'darkness'): void {
-  const hud = selectedTokenHud.value;
-  if (!hud || !engineRef.value) return;
-  if (presetId === 'none') {
-    engineRef.value.updateToken(hud.document.id, {
-      light: { ...hud.document.light, bright: 0, dim: 0, negative: false },
-    });
+function handleHudDecrementStatus(spec: ConditionVisualSpec): void {
+  const hud = openTokenHudSnapshot.value;
+  if (!hud || !engineRef.value || !hud.canEdit) return;
+  const existing = hud.document.statusEffects.find(
+    (s) => s === spec.slug || s.startsWith(`${spec.slug}:`),
+  );
+  if (!existing) return;
+  if (spec.valued) {
+    const curVal = Number(existing.split(':')[1] ?? '1') || 1;
+    engineRef.value.setTokenStatusValue(hud.document.id, spec.slug, curVal - 1);
   } else {
-    engineRef.value.attachTokenLightPreset(hud.document.id, presetId);
+    engineRef.value.removeTokenStatus(hud.document.id, spec.slug);
   }
-  commitSceneMutation(t('game.hud.light'));
+  commitSceneMutation(t('game.hud.status'));
 }
 
-function handleHudToggleAura(): void {
-  const hud = selectedTokenHud.value;
-  if (!hud || !engineRef.value) return;
-  engineRef.value.toggleTokenAura(hud.document.id, {
-    id: 'quick-aura',
-    name: t('game.hud.aura'),
-    radius: 15,
-    color: '#c9b07a',
-    opacity: 0.25,
-    borderStyle: 'runes',
-    visibility: 'all',
-    wallsBlock: true,
-    systemSlug: null,
-  });
-  commitSceneMutation(t('game.hud.aura'));
+function handleHudClearStatuses(): void {
+  const hud = openTokenHudSnapshot.value;
+  if (!hud || !engineRef.value || !isGm.value) return;
+  if (engineRef.value.clearTokenStatuses(hud.document.id)) {
+    commitSceneMutation(t('game.hud.status'));
+  }
+}
+
+function handleHudToggleCombat(): void {
+  const hud = openTokenHudSnapshot.value;
+  if (!hud || !isGm.value) return;
+  let combat = combatCtrl.getActiveCombat();
+  if (!combat) {
+    combat = combatCtrl.createCombat({ sceneId: currentSceneRef.value?.id ?? '' });
+  }
+  const existing = combat.combatants.find((c) => c.tokenId === hud.document.id);
+  if (existing) {
+    combatCtrl.removeCombatant(combat.id, existing.id);
+  } else {
+    const actor = getPreparedActorById(hud.document.actorId);
+    combatCtrl.addCombatant(combat.id, {
+      tokenId: hud.document.id,
+      actorId: hud.document.actorId,
+      sceneId: currentSceneRef.value?.id ?? '',
+      name: hud.document.name,
+      img: hud.document.texture.src,
+      isNpc: actor ? actor.type !== 'character' : hud.document.disposition === 'hostile',
+    });
+  }
+  refreshWorkspaceState();
+  syncSelectedTokenHud();
 }
 
 function handleActionHudTrigger(payload: QuickActionPayload): void {
-  const engine = engineRef.value;
   const hud = selectedTokenHud.value;
-  const fromId = hud?.document.id ?? null;
-  const targets =
-    engine?.tokens.getVisibleTokensSorted().filter((tk) => tk.targets.length > 0) ?? [];
-  const targetId = targets[0]?.id ?? null;
-
+  const speakerAlias = hud?.document.name ?? undefined;
   if (payload.formula) {
-    handleSendChat(`/r ${payload.formula} # ${payload.label}`);
-  } else {
-    handleSendChat(payload.label);
-  }
-  if (payload.effect) {
-    engine?.playEffectBetweenTokens({
-      fromTokenId: fromId,
-      toTokenId: targetId,
-      effect: payload.effect,
-      impactFlash: payload.deltaHp && payload.deltaHp < 0 ? 'damage' : 'heal',
-      onImpact: () => {
-        if (payload.deltaHp && targetId && engine) {
-          engine.adjustTokenHp(targetId, payload.deltaHp);
-          syncSelectedTokenHud();
-        }
+    handleSheetRoll(
+      {
+        label: payload.label,
+        formula: payload.formula,
+        kind:
+          payload.kind === 'strike'
+            ? 'attack'
+            : payload.kind === 'spell'
+              ? 'spell'
+              : payload.kind === 'save'
+                ? 'save'
+                : 'skill',
+        damageFormula: payload.damageFormula,
+        damageType: payload.damageType,
+        traits: payload.traits,
+        content: payload.description,
+        speakerAlias,
       },
-    });
+      payload.actorId ?? hud?.document.actorId ?? undefined,
+    );
+  } else {
+    handleSheetChatCard(
+      {
+        title: payload.label,
+        subtitle: payload.subtitle,
+        traits: payload.traits,
+        content: payload.description || payload.subtitle || payload.label,
+        damageFormula: payload.damageFormula,
+        speakerAlias,
+      },
+      payload.actorId ?? hud?.document.actorId ?? undefined,
+    );
   }
 }
 
@@ -1802,8 +2035,17 @@ function updateActorDoc(
   // A player's edit is applied optimistically and validated by the host (ACL), which echoes it back.
   const session = remotePlayerClient();
   if (session) sendPlayerCommand(session, actorUpdateCommand(actorId, patch));
+  // Keep all linked scene tokens synchronized in real time when Actor HP/Shield changes in a sheet
+  if (engineRef.value) {
+    for (const tok of engineRef.value.tokens.getAllTokens()) {
+      if (tok.actorId === actorId && tok.actorLink) {
+        syncTokenResourcesForToken(tok.id);
+      }
+    }
+  }
   rebuildSearchIndex();
   editorRevision.value += 1;
+  syncSelectedTokenHud();
 }
 
 function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
@@ -2748,6 +2990,7 @@ function handleCanvasDrop(ev: DragEvent): void {
 }
 
 function handleDropOnHotbarSlot(payload: { slot: number; drag: DelveDragPayload }): void {
+  if (hotbarLocked.value) return;
   if (payload.drag.fromSlot !== undefined) {
     hotbarMgr.moveSlot(payload.drag.fromSlot, payload.slot);
     refreshWorkspaceState();
@@ -2755,6 +2998,10 @@ function handleDropOnHotbarSlot(payload: { slot: number; drag: DelveDragPayload 
   }
   const binding = dragPayloadToHotbarBinding(payload.drag);
   if (!binding) return;
+  // Auto-resolve color icon if a document/item was dragged without an explicit resolved img
+  if (!binding.img && (binding.kind === 'item' || binding.kind === 'action')) {
+    binding.img = resolveEntityIcon(null, binding.actionKind ?? 'equipment') ?? undefined;
+  }
   hotbarMgr.bindSlot(payload.slot, binding);
   refreshWorkspaceState();
   notify(t('docs.directory.droppedHotbarToast', { slot: payload.slot }), 'success');
@@ -2781,9 +3028,176 @@ function handleActivateHotbarSlot(slot: number): void {
       .getAllTokens()
       .find((tk) => tk.actorId === binding.targetId);
     if (tok) engineRef.value?.flyToToken(tok.id);
+    else openActorSheet(binding.targetId);
+  } else if (binding.kind === 'action') {
+    const actor = binding.actorId ? getPreparedActorById(binding.actorId) : null;
+    const item = binding.itemId && actor ? actor.items.find((i) => i.id === binding.itemId) : null;
+    const desc =
+      item && typeof (item.system as Record<string, unknown>).description === 'string'
+        ? ((item.system as Record<string, unknown>).description as string)
+        : undefined;
+    if (binding.formula) {
+      handleSheetRoll(
+        {
+          label: binding.label,
+          formula: binding.formula,
+          kind:
+            binding.actionKind === 'strike'
+              ? 'attack'
+              : binding.actionKind === 'spell'
+                ? 'spell'
+                : binding.actionKind === 'save'
+                  ? 'save'
+                  : 'skill',
+          damageFormula: binding.damageFormula,
+          content: desc,
+          speakerAlias: actor?.name,
+        },
+        binding.actorId,
+      );
+    } else {
+      handleSheetChatCard(
+        {
+          title: binding.label,
+          subtitle: binding.subtitle,
+          content: desc || binding.subtitle || binding.label,
+          damageFormula: binding.damageFormula,
+          speakerAlias: actor?.name,
+        },
+        binding.actorId,
+      );
+    }
+  } else if (binding.kind === 'item') {
+    const item = itemsList.value.find((it) => it.id === binding.targetId);
+    const desc =
+      item && typeof (item.system as Record<string, unknown>).description === 'string'
+        ? ((item.system as Record<string, unknown>).description as string)
+        : binding.subtitle || binding.label;
+    handleSheetChatCard({
+      title: binding.label,
+      subtitle: item ? documentTypeLabel('Item', item.type) : binding.subtitle,
+      content: desc,
+      damageFormula: binding.damageFormula,
+    });
   } else {
     handleSendChat(binding.label);
   }
+}
+
+function handleLinkHotbarSlotToChat(slot: number): void {
+  const binding = hotbarMgr.getSlot(slot);
+  if (!binding) return;
+  const actor = binding.actorId ? getPreparedActorById(binding.actorId) : null;
+  const item =
+    (binding.itemId && actor ? actor.items.find((i) => i.id === binding.itemId) : null) ??
+    itemsList.value.find((it) => it.id === binding.targetId) ??
+    null;
+  const desc =
+    item && typeof (item.system as Record<string, unknown>).description === 'string'
+      ? ((item.system as Record<string, unknown>).description as string)
+      : binding.subtitle || binding.label;
+  handleSheetChatCard(
+    {
+      title: binding.label,
+      subtitle: binding.subtitle ?? (item ? documentTypeLabel('Item', item.type) : undefined),
+      content: desc,
+      formula: binding.formula,
+      damageFormula: binding.damageFormula,
+      speakerAlias: actor?.name,
+    },
+    binding.actorId,
+  );
+}
+
+function getSidebarBindingProps(): Record<string, unknown> {
+  return {
+    isGm: isGm.value,
+    coreVersion: SDK_PACKAGE_VERSION,
+    messages: chatMessages.value,
+    rollMode: chatRollMode.value,
+    combats: combatsList.value,
+    activeCombat: activeCombat.value,
+    scenes: allScenesList.value,
+    activeSceneId: activeSceneId.value,
+    actors: actorsList.value,
+    items: itemsList.value,
+    journals: journalsList.value,
+    playlists: playlistsList.value,
+    macros: macrosList.value,
+    folders: foldersList.value,
+    packs: packsList.value,
+    tables: tablesList.value,
+    cardStacks: cardStacksList.value,
+    mixer: audioMixer.value,
+    delveRoom: delveRoomState.value,
+    sdkTabs: sdkSidebarTabs.value,
+    installedModules: installedModulesOnly.value,
+    enabledModuleIds: enabledWorldModuleIds.value,
+    hasRuleBuilder: Boolean(ruleBuilderConfig.value),
+    hasCharacterBuilder: hasCharacterBuilder.value,
+    documentTypeLabel,
+    resolveEntityIcon,
+    getModuleDisplayName,
+    getModuleDescription,
+  };
+}
+
+function handlePopoutSidebarTab(payload: {
+  id: GameSidebarTabId;
+  label: string;
+  icon: string;
+}): void {
+  floatingWindows.open({
+    id: `popout-sidebar:${payload.id}`,
+    memoryKey: `popout-sidebar:${payload.id}`,
+    title: payload.label,
+    icon: payload.icon,
+    width: 340,
+    height: 540,
+    minWidth: 280,
+    minHeight: 360,
+    component: SidebarPopoutWindow,
+    props: {
+      tabId: payload.id,
+      getSidebarProps: getSidebarBindingProps,
+      handlers: {
+        'change-roll-mode': (mode: RollMode) => {
+          chatRollMode.value = mode;
+        },
+        'send-chat': (text: string) => handleSendChat(text),
+        'roll-damage': (messageId: string) => handleFollowupDamage(messageId),
+        'chat-action': (ev: { messageId: string; action: ChatCardActionType; amount?: number }) => {
+          void chatCtrl.triggerCardAction({ ...ev, userId: viewerUserId.value });
+        },
+        'export-chat': () => handleExportChat(),
+        'clear-chat': () => {
+          chatCtrl.clearLog();
+          refreshWorkspaceState();
+        },
+        'combat-action': (action: SidebarCombatAction) => handleSidebarCombatAction(action),
+        'doc-action': (action: SidebarDocAction) => handleSidebarDocAction(action),
+        'drop-item-on-actor': (ev: { targetId: string; drag: DelveDragPayload }) =>
+          handleDropItemOnActor(ev),
+        'folder-action': (action: SidebarFolderAction) => handleSidebarFolderAction(action),
+        'open-compendium-pack': (pack: CompendiumPackDocument) =>
+          openCompendiumBrowser(pack.id, pack.label),
+        'open-compendium-browser': () => openCompendiumBrowser(null),
+        'open-character-builder': () => openCharacterBuilder(),
+        'open-quick-search': () => {
+          quickInsertOpen.value = true;
+        },
+        'toggle-pack-lock': (id: string) => {
+          const p = packsList.value.find((x) => x.id === id);
+          if (p) searchIdx.setPackLocked(id, !p.locked);
+          refreshWorkspaceState();
+        },
+        'audio-action': (action: SidebarAudioAction) => handleSidebarAudioAction(action),
+        'open-settings-modal': (modal: SidebarSettingsModal) => handleSidebarSettingsModal(modal),
+        'toggle-module': (ev: { id: string; enable: boolean }) => handleTogglePlugin(ev),
+        'module-action': (action: SidebarModuleAction) => handleSidebarModuleAction(action),
+      },
+    },
+  });
 }
 
 function handleQuickInsertQuery(payload: { text: string; documentType: string | null }): void {
@@ -3233,6 +3647,10 @@ function syncPluginState(): void {
   };
   ruleBuilderConfig.value = pluginManager.registry.getRuleBuilderConfig();
   hasCharacterBuilder.value = Boolean(pluginManager.registry.getCharacterBuilder());
+  conditionVisuals.value = pluginManager.registry.getConditionVisuals();
+  engineRef.value?.setStatusIconResolver(
+    (slug) => pluginManager.registry.getConditionVisual(slug)?.img ?? null,
+  );
   const labels = new Map<string, { ru: string; en: string }>();
   for (const def of pluginManager.registry.getActorTypes()) {
     labels.set(`Actor:${def.type}`, { ru: def.label, en: def.labelEn ?? def.label });
@@ -3268,6 +3686,7 @@ async function activateWorldGameSystem(): Promise<void> {
     // re-render text that was already on screen with the new keys.
     appI18n.registerMessages(locale.value, {});
     syncPluginState();
+    syncAllTokenResourceBars();
     rebuildSearchIndex();
     refreshWorkspaceState();
   } catch (err) {
@@ -3929,6 +4348,12 @@ function onGlobalKeyDown(ev: KeyboardEvent): void {
       target.tagName === 'SELECT' ||
       target.isContentEditable);
 
+  if (ev.key === 'Escape' && tokenHudTokenId.value) {
+    tokenHudTokenId.value = null;
+    ev.preventDefault();
+    return;
+  }
+
   // Every key goes through the rebindable map (Settings -> Controls); the first action that applies wins.
   for (const action of hotkeyMgr.resolveActions(ev)) {
     if (runHotkeyAction(action, isTyping)) {
@@ -4251,6 +4676,9 @@ onMounted(async () => {
       onSceneMutated: (reason) => {
         commitSceneMutation(reason);
       },
+      onCameraChange: () => {
+        if (tokenHudTokenId.value) tokenHudCameraTick.value += 1;
+      },
     }),
   );
   engineRef.value = engine;
@@ -4324,6 +4752,10 @@ onUnmounted(() => {
         @open-menu="emit('openGameMenu')"
         @view-scene="handleViewScene"
         @activate-scene="handleActivateScene"
+        @preload-scene="handlePreloadScene"
+        @duplicate-scene="handleDuplicateScene"
+        @reset-scene-fog="handleResetSceneFog"
+        @delete-scene="handleDeleteScene"
         @create-scene="handleCreateScene"
         @create-scene-from-image="handleCreateSceneFromImage"
         @open-files="openFiles()"
@@ -4455,14 +4887,20 @@ onUnmounted(() => {
       </div>
 
       <CanvasTokenHud
-        v-if="selectedTokenHud"
-        :token="selectedTokenHud"
+        v-if="openTokenHudSnapshot"
+        :token="openTokenHudSnapshot"
         :is-gm="isGm"
-        @adjust-hp="handleHudAdjustHp"
-        @adjust-elevation="handleHudAdjustElevation"
-        @toggle-status="handleHudToggleStatus"
-        @apply-light="handleHudApplyLight"
-        @toggle-aura="handleHudToggleAura"
+        :conditions="conditionVisuals"
+        :locale="locale === 'en' ? 'en' : 'ru'"
+        :viewport-width="canvasViewportSize.width"
+        :viewport-height="canvasViewportSize.height"
+        @commit-hp="handleHudCommitHp"
+        @commit-shield="handleHudCommitShield"
+        @commit-elevation="handleHudCommitElevation"
+        @increment-status="handleHudIncrementStatus"
+        @decrement-status="handleHudDecrementStatus"
+        @clear-statuses="handleHudClearStatuses"
+        @toggle-combat="handleHudToggleCombat"
         @toggle-target="
           () => {
             engineRef?.toggleTargetSelected();
@@ -4471,21 +4909,28 @@ onUnmounted(() => {
         "
         @toggle-hidden="
           () => {
-            if (selectedTokenHud) {
-              engineRef?.toggleTokenHidden(selectedTokenHud.document.id);
+            if (openTokenHudSnapshot) {
+              engineRef?.toggleTokenHidden(openTokenHudSnapshot.document.id);
               commitSceneMutation(t('game.hud.hidden'));
             }
           }
         "
-        @configure="
-          selectedTokenHud && openObjectConfig({ kind: 'token', id: selectedTokenHud.document.id })
+        @open-sheet="
+          openTokenHudSnapshot.document.actorId &&
+          openActorSheet(openTokenHudSnapshot.document.actorId)
         "
+        @configure="
+          openTokenHudSnapshot &&
+          openObjectConfig({ kind: 'token', id: openTokenHudSnapshot.document.id })
+        "
+        @close="tokenHudTokenId = null"
       />
 
       <CanvasActionHud
-        v-if="selectedTokenHud"
+        v-if="selectedTokenHud && showActionHud"
         :token-name="selectedTokenHud.document.name"
-        :can-open-sheet="Boolean(selectedTokenHud.document.actorId)"
+        :can-open-sheet="selectedTokenHud.canOpenSheet"
+        :actions="selectedTokenActions"
         @trigger-action="handleActionHudTrigger"
         @open-sheet="
           selectedTokenHud.document.actorId && openActorSheet(selectedTokenHud.document.actorId)
@@ -4498,6 +4943,7 @@ onUnmounted(() => {
         :page="hotbarPage"
         :total-pages="HOTBAR_PAGES"
         :slots="hotbarSlots"
+        :locked="hotbarLocked"
         @prev-page="
           hotbarMgr.prevPage();
           refreshWorkspaceState();
@@ -4506,9 +4952,13 @@ onUnmounted(() => {
           hotbarMgr.nextPage();
           refreshWorkspaceState();
         "
+        @toggle-lock="hotbarLocked = !hotbarLocked"
         @activate-slot="handleActivateHotbarSlot"
+        @link-slot-chat="handleLinkHotbarSlotToChat"
+        @edit-macro="(id) => openMacroEditor(id)"
         @clear-slot="
           (slot) => {
+            if (hotbarLocked) return;
             hotbarMgr.clearSlot(slot);
             refreshWorkspaceState();
           }
@@ -4597,10 +5047,12 @@ onUnmounted(() => {
         :has-rule-builder="Boolean(ruleBuilderConfig)"
         :has-character-builder="hasCharacterBuilder"
         :document-type-label="documentTypeLabel"
+        :resolve-entity-icon="resolveEntityIcon"
         :get-module-display-name="getModuleDisplayName"
         :get-module-description="getModuleDescription"
         @toggle-collapse="sidebarCollapsed = !sidebarCollapsed"
         @change-tab="sidebarTab = $event"
+        @popout-tab="handlePopoutSidebarTab"
         @change-roll-mode="chatRollMode = $event"
         @send-chat="handleSendChat"
         @roll-damage="handleFollowupDamage"

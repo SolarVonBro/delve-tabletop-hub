@@ -541,6 +541,14 @@ export class PluginManager {
         requirePerm('documents', 'registerDelveActorMapper');
         return track(this.registry.registerDelveActorMapper(pluginId, mapper));
       },
+      registerConditionVisuals: (specs) => {
+        requirePerm('ui', 'registerConditionVisuals');
+        return track(this.registry.registerConditionVisuals(pluginId, specs));
+      },
+      registerIconResolver: (resolver) => {
+        requirePerm('ui', 'registerIconResolver');
+        return track(this.registry.registerIconResolver(pluginId, resolver));
+      },
     };
   }
 

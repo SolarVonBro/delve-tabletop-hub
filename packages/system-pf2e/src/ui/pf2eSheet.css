@@ -4,18 +4,21 @@
   flex: 1 1 auto;
   height: 100%;
   min-height: 0;
-  background: var(--dui-panel);
+  background: var(--dui-surface-grad);
   color: var(--dui-text);
   font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .pf2e-header {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--dui-border);
-  background: var(--dui-raised);
+  padding: 10px 14px;
+  border-bottom: 2px solid var(--dui-border-brass-strong);
+  background:
+    linear-gradient(135deg, var(--dui-crimson-soft) 0%, transparent 52%), var(--dui-header-grad);
+  box-shadow: inset 0 1px 0 var(--dui-bevel-top);
   flex: none;
 }
 
@@ -43,8 +46,9 @@
 .pf2e-name-title {
   margin: 0;
   font-family: var(--dui-font-heading);
-  font-size: 1.15rem;
+  font-size: 1.35rem;
   font-weight: 700;
+  letter-spacing: 0.015em;
   color: var(--dui-text);
 }
 
@@ -52,13 +56,13 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 8px;
+  padding: 2px 9px;
   border-radius: var(--dui-radius-sm);
-  border: 1px solid var(--dui-accent);
-  background: var(--dui-accent-soft);
+  border: 1px solid var(--dui-border-brass-strong);
+  background: var(--dui-crimson-soft);
   color: var(--dui-accent);
   font-size: 0.78rem;
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .pf2e-head-actions {
@@ -81,10 +85,11 @@
   flex-direction: column;
   justify-content: center;
   gap: 2px;
-  padding: 5px 9px;
+  padding: 5px 10px;
   border-radius: var(--dui-radius-sm);
-  border: 1px solid var(--dui-border);
+  border: 1px solid var(--dui-border-brass);
   background: var(--dui-panel);
+  box-shadow: inset 0 1px 0 var(--dui-bevel-top);
   min-width: 68px;
 }
 
@@ -216,10 +221,13 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px;
-  border-radius: var(--dui-radius-sm);
-  border: 1px solid var(--dui-border);
-  background: var(--dui-raised);
+  padding: 10px 12px;
+  border-radius: var(--dui-radius-md);
+  border: 1px solid var(--dui-border-brass);
+  background: var(--dui-surface-grad);
+  box-shadow:
+    var(--dui-shadow-1),
+    inset 0 1px 0 var(--dui-bevel-top);
 }
 
 .pf2e-card-head {
@@ -227,8 +235,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-weight: 600;
-  font-size: 0.84rem;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--dui-divider);
+  font-family: var(--dui-font-heading);
+  font-weight: 700;
+  font-size: 0.98rem;
+  letter-spacing: 0.015em;
+  color: var(--dui-accent);
 }
 
 .pf2e-row {
@@ -325,14 +338,55 @@
 }
 
 .pf2e-trait {
-  font-size: 0.7rem;
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.68rem;
+  font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.03em;
-  padding: 1px 6px;
+  letter-spacing: 0.04em;
+  padding: 2px 6px;
   border-radius: 3px;
-  border: 1px solid var(--dui-accent);
+  border: 1px solid var(--dui-border-brass-strong);
+  color: var(--dui-text);
+  background: var(--dui-crimson-soft);
+}
+
+.pf2e-trait[data-rarity='uncommon'] {
+  border-color: #d67a32;
+  background: rgba(196, 85, 0, 0.28);
+  color: #f4b678;
+}
+
+.pf2e-trait[data-rarity='rare'] {
+  border-color: #548be0;
+  background: rgba(42, 92, 170, 0.3);
+  color: #a6cbf7;
+}
+
+.pf2e-trait[data-rarity='unique'] {
+  border-color: #b46ee8;
+  background: rgba(128, 0, 128, 0.32);
+  color: #e4b5ff;
+}
+
+.pf2e-entity-icon {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 4px;
+  border: 1px solid var(--dui-border-brass);
+  background: var(--dui-sunken);
+  object-fit: cover;
+}
+
+.pf2e-action-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.82rem;
+  line-height: 1;
   color: var(--dui-accent);
-  background: var(--dui-accent-soft);
+  font-weight: 700;
 }
 
 .pf2e-list-item {
@@ -399,19 +453,23 @@
 
 .pf2e-rank-pill[data-rank='1'] {
   border-color: #5a9ad6;
-  color: #5a9ad6;
+  background: rgba(90, 154, 214, 0.16);
+  color: #8bc2f5;
 }
 .pf2e-rank-pill[data-rank='2'] {
   border-color: #a47ae8;
-  color: #a47ae8;
+  background: rgba(164, 122, 232, 0.18);
+  color: #c5a8f7;
 }
 .pf2e-rank-pill[data-rank='3'] {
   border-color: #d69c4f;
-  color: #d69c4f;
+  background: rgba(214, 156, 79, 0.2);
+  color: #f0c27d;
 }
 .pf2e-rank-pill[data-rank='4'] {
   border-color: #d96b6b;
-  color: #d96b6b;
+  background: rgba(217, 107, 107, 0.22);
+  color: #f59b9b;
 }
 
 .pf2e-limited {

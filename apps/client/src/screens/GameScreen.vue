@@ -221,6 +221,7 @@ function handleLaunchDemo(kind: 'tavern' | 'citadel8k'): void {
         :lan-adapter="appPrefs.state.lanAdapter"
         :player-session="playerSession"
         :package-hub="packages"
+        :show-action-hud="appPrefs.state.showActionHud"
         @open-game-menu="gameMenuOpen = true"
         @open-invite="inviteOpen = true"
         @open-settings="settingsOpen = true"

@@ -96,9 +96,13 @@ const iconSize = computed(() => (props.size === 'sm' ? 16 : 18));
 }
 
 .v-primary {
-  background: var(--dui-accent);
-  border-color: var(--dui-accent);
+  background: linear-gradient(180deg, var(--dui-accent-hover) 0%, var(--dui-accent) 100%);
+  border-color: var(--dui-accent-hover);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 248, 224, 0.35),
+    var(--dui-shadow-1);
   color: var(--dui-on-accent);
+  font-weight: var(--dui-weight-semibold);
 }
 
 .v-primary:hover:not(:disabled) {
@@ -111,13 +115,14 @@ const iconSize = computed(() => (props.size === 'sm' ? 16 : 18));
 }
 
 .v-secondary {
-  background: var(--dui-raised);
-  border-color: var(--dui-border);
+  background: var(--dui-surface-grad);
+  border-color: var(--dui-border-brass);
+  box-shadow: inset 0 1px 0 var(--dui-bevel-top);
   color: var(--dui-text);
 }
 
 .v-secondary:hover:not(:disabled) {
-  border-color: var(--dui-border-strong);
+  border-color: var(--dui-border-brass-strong);
   background-image: linear-gradient(var(--dui-hover), var(--dui-hover));
 }
 

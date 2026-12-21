@@ -89,6 +89,9 @@ export const phase20MessagesRu: MessageDictionary = {
       heavyWindows: 'Тяжёлых окон одновременно',
       heavyWindowsHint:
         'Листы и журналы сверх этого числа показывают облегчённый вид — бережёт память слабых ПК.',
+      showActionHud: 'Панель действий выбранного токена',
+      showActionHudHint:
+        'Показывать сворачиваемую панель ударов, заклинаний и навыков выбранного персонажа над хотбаром.',
       resetWindows: 'Забыть положения окон',
       resetWindowsHint: 'Окна снова откроются на местах по умолчанию.',
       resetWindowsDone: 'Положения окон сброшены',
@@ -293,6 +296,9 @@ export const phase20MessagesEn: MessageDictionary = {
       heavyWindows: 'Heavy windows at once',
       heavyWindowsHint:
         'Sheets and journals beyond this number show a light view, saving memory on low-end PCs.',
+      showActionHud: 'Selected token Action HUD',
+      showActionHudHint:
+        'Show the collapsible bar of strikes, spells and skills for the selected token above the hotbar.',
       resetWindows: 'Forget window positions',
       resetWindowsHint: 'Windows open at their default places again.',
       resetWindowsDone: 'Window positions reset',

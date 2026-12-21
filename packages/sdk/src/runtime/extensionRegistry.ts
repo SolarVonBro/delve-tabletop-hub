@@ -13,9 +13,11 @@ import type {
   ChatCardActionRegistration,
   CombatHooksDefinition,
   CompendiumPackRegistration,
+  ConditionVisualSpec,
   DelveActorMapper,
   DiceThemeRegistration,
   Disposable,
+  EntityIconResolver,
   GridRulesDefinition,
   HudActionProvider,
   ItemTypeDefinition,
@@ -83,6 +85,8 @@ export class ExtensionRegistry {
   private combatHooks: ScopedEntry<CombatHooksDefinition> | null = null;
   private ruleBuilderConfig: ScopedEntry<RuleBuilderConfig> | null = null;
   private delveActorMapper: ScopedEntry<DelveActorMapper> | null = null;
+  private readonly conditionVisuals = new Map<string, ScopedEntry<ConditionVisualSpec>>();
+  private iconResolver: ScopedEntry<EntityIconResolver> | null = null;
 
   private readonly errorLog: PluginErrorRecord[] = [];
   private readonly errorListeners = new Set<(err: PluginErrorRecord) => void>();
@@ -605,6 +609,49 @@ export class ExtensionRegistry {
   /** Actor mapper of the active game system for Delve Platform sync (`null` = system-neutral actors). */
   getDelveActorMapper(): DelveActorMapper | null {
     return this.delveActorMapper?.item ?? null;
+  }
+
+  registerConditionVisuals(pluginId: string, specs: readonly ConditionVisualSpec[]): Disposable {
+    for (const spec of specs) {
+      this.conditionVisuals.set(spec.slug, { pluginId, item: spec });
+    }
+    return () => {
+      for (const spec of specs) {
+        if (this.conditionVisuals.get(spec.slug)?.pluginId === pluginId) {
+          this.conditionVisuals.delete(spec.slug);
+        }
+      }
+    };
+  }
+
+  getConditionVisuals(): readonly ConditionVisualSpec[] {
+    return Array.from(this.conditionVisuals.values()).map((e) => e.item);
+  }
+
+  getConditionVisual(slug: string): ConditionVisualSpec | null {
+    const clean = slug.split(':')[0]?.trim().toLowerCase() ?? '';
+    return this.conditionVisuals.get(clean)?.item ?? null;
+  }
+
+  registerIconResolver(pluginId: string, resolver: EntityIconResolver): Disposable {
+    this.iconResolver = { pluginId, item: resolver };
+    return () => {
+      if (this.iconResolver?.pluginId === pluginId) {
+        this.iconResolver = null;
+      }
+    };
+  }
+
+  resolveEntityIcon(imgPath: string | null | undefined, category?: string): string | null {
+    if (this.iconResolver) {
+      try {
+        const resolved = this.iconResolver.item.resolveIcon(imgPath, category);
+        if (resolved) return resolved;
+      } catch (err) {
+        this.recordError(this.iconResolver.pluginId, 'pipeline', err);
+      }
+    }
+    return imgPath && imgPath.trim() ? imgPath : null;
   }
 
   private removeFromArray<T>(arr: T[], item: T): void {

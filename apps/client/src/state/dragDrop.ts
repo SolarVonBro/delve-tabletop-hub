@@ -6,6 +6,7 @@ export type DragDocumentKind =
   | 'Scene'
   | 'Actor'
   | 'Item'
+  | 'SystemAction'
   | 'JournalEntry'
   | 'Playlist'
   | 'Macro'
@@ -21,6 +22,12 @@ export interface DelveDragPayload {
   packId?: string;
   documentType?: string;
   fromSlot?: number;
+  actorId?: string;
+  itemId?: string;
+  actionKind?: 'strike' | 'spell' | 'skill' | 'save' | 'item' | 'action';
+  formula?: string;
+  damageFormula?: string;
+  subtitle?: string;
 }
 
 export function writeDragPayload(ev: DragEvent, payload: DelveDragPayload): void {
@@ -48,6 +55,12 @@ export function readDragPayload(ev: DragEvent): DelveDragPayload | null {
       packId: parsed.packId,
       documentType: parsed.documentType,
       fromSlot: parsed.fromSlot,
+      actorId: parsed.actorId,
+      itemId: parsed.itemId,
+      actionKind: parsed.actionKind,
+      formula: parsed.formula,
+      damageFormula: parsed.damageFormula,
+      subtitle: parsed.subtitle,
     };
   } catch {
     return null;
@@ -61,6 +74,7 @@ export function dragPayloadToHotbarBinding(
     Macro: 'macro',
     RollTable: 'rollTable',
     Item: 'item',
+    SystemAction: 'action',
     JournalEntry: 'journal',
     Actor: 'actor',
     Scene: 'scene',
@@ -75,5 +89,11 @@ export function dragPayloadToHotbarBinding(
     targetId: payload.id,
     label: payload.name,
     img: payload.img ?? undefined,
+    actorId: payload.actorId,
+    itemId: payload.itemId,
+    actionKind: payload.actionKind,
+    formula: payload.formula,
+    damageFormula: payload.damageFormula,
+    subtitle: payload.subtitle,
   };
 }

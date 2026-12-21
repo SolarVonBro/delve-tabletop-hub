@@ -250,6 +250,12 @@ export interface HotbarSlotBinding {
   targetId: string;
   label: string;
   img?: string;
+  actorId?: string;
+  itemId?: string;
+  actionKind?: 'strike' | 'spell' | 'skill' | 'save' | 'item' | 'action';
+  formula?: string;
+  damageFormula?: string;
+  subtitle?: string;
 }
 
 /**

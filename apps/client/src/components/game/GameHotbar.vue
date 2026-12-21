@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import type { HotbarSlotBinding } from '@delve/shared';
-import { DuiIcon, DuiIconButton, useI18n, vTooltip } from '@delve/ui';
+import {
+  DuiIcon,
+  DuiIconButton,
+  openContextMenu,
+  useI18n,
+  vTooltip,
+  type MenuEntry,
+} from '@delve/ui';
 import { readDragPayload, writeDragPayload, type DelveDragPayload } from '../../state/dragDrop';
 
 export interface HotbarSlotView {
@@ -10,16 +17,23 @@ export interface HotbarSlotView {
   binding: HotbarSlotBinding | null;
 }
 
-defineProps<{
-  page: number;
-  totalPages: number;
-  slots: readonly HotbarSlotView[];
-}>();
+const props = withDefaults(
+  defineProps<{
+    page: number;
+    totalPages: number;
+    slots: readonly HotbarSlotView[];
+    locked?: boolean;
+  }>(),
+  { locked: false },
+);
 
 const emit = defineEmits<{
   'prev-page': [];
   'next-page': [];
+  'toggle-lock': [];
   'activate-slot': [slot: number];
+  'link-slot-chat': [slot: number];
+  'edit-macro': [macroId: string];
   'clear-slot': [slot: number];
   'drop-on-slot': [payload: { slot: number; drag: DelveDragPayload }];
   'open-macro-editor': [];
@@ -36,6 +50,8 @@ function kindIcon(kind: HotbarSlotBinding['kind']): string {
       return 'dices';
     case 'item':
       return 'backpack';
+    case 'action':
+      return 'swords';
     case 'journal':
       return 'book-open';
     case 'actor':
@@ -49,40 +65,100 @@ function kindIcon(kind: HotbarSlotBinding['kind']): string {
   }
 }
 
+function slotTooltip(item: HotbarSlotView): string {
+  if (!item.binding) return t('docs.hotbar.emptySlot', { key: item.hotkey });
+  return item.binding.subtitle
+    ? `${item.binding.label} — ${item.binding.subtitle}`
+    : item.binding.label;
+}
+
 function onSlotDragStart(ev: DragEvent, item: HotbarSlotView): void {
-  if (!item.binding) return;
+  if (props.locked || !item.binding) {
+    ev.preventDefault();
+    return;
+  }
+  const b = item.binding;
   writeDragPayload(ev, {
     kind:
-      item.binding.kind === 'macro'
+      b.kind === 'macro'
         ? 'Macro'
-        : item.binding.kind === 'journal'
+        : b.kind === 'journal'
           ? 'JournalEntry'
-          : item.binding.kind === 'actor'
+          : b.kind === 'actor'
             ? 'Actor'
-            : item.binding.kind === 'scene'
+            : b.kind === 'scene'
               ? 'Scene'
-              : item.binding.kind === 'playlist'
+              : b.kind === 'playlist'
                 ? 'Playlist'
-                : item.binding.kind === 'rollTable'
+                : b.kind === 'rollTable'
                   ? 'RollTable'
-                  : 'Item',
-    id: item.binding.targetId,
-    name: item.binding.label,
-    img: item.binding.img ?? null,
+                  : b.kind === 'action'
+                    ? 'SystemAction'
+                    : 'Item',
+    id: b.targetId,
+    name: b.label,
+    img: b.img ?? null,
     fromSlot: item.slot,
+    actorId: b.actorId,
+    itemId: b.itemId,
+    actionKind: b.actionKind,
+    formula: b.formula,
+    damageFormula: b.damageFormula,
+    subtitle: b.subtitle,
   });
 }
 
 function onSlotDrop(ev: DragEvent, slot: number): void {
   dragOverSlot.value = null;
+  if (props.locked) return;
   const payload = readDragPayload(ev);
   if (!payload) return;
   emit('drop-on-slot', { slot, drag: payload });
 }
+
+function onSlotContextMenu(ev: MouseEvent, item: HotbarSlotView): void {
+  const b = item.binding;
+  if (!b) return;
+  const entries: MenuEntry[] = [
+    {
+      id: 'hb-exec',
+      label: t('docs.hotbar.executeSlot'),
+      icon: 'play',
+      onSelect: () => emit('activate-slot', item.slot),
+    },
+    {
+      id: 'hb-chat',
+      label: t('docs.hotbar.sendToChat'),
+      icon: 'message-square',
+      onSelect: () => emit('link-slot-chat', item.slot),
+    },
+  ];
+  if (b.kind === 'macro') {
+    entries.push({
+      id: 'hb-edit',
+      label: t('docs.hotbar.editMacro'),
+      icon: 'pencil',
+      onSelect: () => emit('edit-macro', b.targetId),
+    });
+  }
+  if (!props.locked) {
+    entries.push(
+      { separator: true },
+      {
+        id: 'hb-clear',
+        label: t('docs.hotbar.clearSlot'),
+        icon: 'trash-2',
+        danger: true,
+        onSelect: () => emit('clear-slot', item.slot),
+      },
+    );
+  }
+  openContextMenu(ev, entries);
+}
 </script>
 
 <template>
-  <section class="game-hotbar" :aria-label="t('docs.hotbar.label')">
+  <section class="game-hotbar" :aria-label="t('docs.hotbar.label')" data-testid="game-hotbar">
     <div class="page-ctrl">
       <DuiIconButton
         icon="chevron-left"
@@ -90,7 +166,7 @@ function onSlotDrop(ev: DragEvent, slot: number): void {
         :label="t('docs.hotbar.prevPage')"
         @click="emit('prev-page')"
       />
-      <span class="page-num">{{ t('docs.hotbar.pageLabel', { page, total: totalPages }) }}</span>
+      <span class="page-num">{{ `${page}/${totalPages}` }}</span>
       <DuiIconButton
         icon="chevron-right"
         size="sm"
@@ -103,35 +179,54 @@ function onSlotDrop(ev: DragEvent, slot: number): void {
       <button
         v-for="item in slots"
         :key="item.slot"
-        v-tooltip="
-          item.binding ? item.binding.label : t('docs.hotbar.emptySlot', { key: item.hotkey })
-        "
+        v-tooltip="slotTooltip(item)"
         type="button"
         class="hb-slot"
-        :class="{ filled: Boolean(item.binding), 'drag-over': dragOverSlot === item.slot }"
+        :class="{
+          filled: Boolean(item.binding),
+          'has-img': Boolean(item.binding?.img),
+          'drag-over': dragOverSlot === item.slot && !locked,
+        }"
         :data-hotbar-slot="item.slot"
-        :draggable="Boolean(item.binding)"
+        :draggable="Boolean(item.binding) && !locked"
         @click="item.binding && emit('activate-slot', item.slot)"
-        @contextmenu.prevent="item.binding && emit('clear-slot', item.slot)"
+        @contextmenu.prevent="onSlotContextMenu($event, item)"
         @dragstart="onSlotDragStart($event, item)"
-        @dragover.prevent="dragOverSlot = item.slot"
+        @dragover.prevent="!locked && (dragOverSlot = item.slot)"
         @dragleave="dragOverSlot = null"
         @drop.prevent="onSlotDrop($event, item.slot)"
       >
         <span class="hb-key">{{ item.hotkey }}</span>
         <template v-if="item.binding">
-          <DuiIcon :name="kindIcon(item.binding.kind)" :size="15" />
+          <img
+            v-if="item.binding.img"
+            :src="item.binding.img"
+            :alt="item.binding.label"
+            class="hb-img"
+            draggable="false"
+          />
+          <DuiIcon v-else :name="kindIcon(item.binding.kind)" :size="16" />
           <span class="hb-label">{{ item.binding.label }}</span>
         </template>
       </button>
     </div>
 
-    <DuiIconButton
-      icon="plus"
-      size="sm"
-      :label="t('docs.hotbar.newMacro')"
-      @click="emit('open-macro-editor')"
-    />
+    <div class="hb-tools">
+      <DuiIconButton
+        :icon="locked ? 'lock' : 'lock-open'"
+        size="sm"
+        :class="{ 'lock-active': locked }"
+        :label="locked ? t('docs.hotbar.unlock') : t('docs.hotbar.lock')"
+        data-testid="hotbar-lock-btn"
+        @click="emit('toggle-lock')"
+      />
+      <DuiIconButton
+        icon="plus"
+        size="sm"
+        :label="t('docs.hotbar.newMacro')"
+        @click="emit('open-macro-editor')"
+      />
+    </div>
   </section>
 </template>
 
@@ -147,15 +242,16 @@ function onSlotDrop(ev: DragEvent, slot: number): void {
   gap: 6px;
   padding: 5px 8px;
   border-radius: var(--dui-radius-md);
-  background: var(--dui-panel);
-  border: 1px solid var(--dui-border);
-  box-shadow: var(--dui-shadow-2);
+  background: var(--dui-surface-grad);
+  border: 1px solid var(--dui-border-brass);
+  box-shadow: var(--dui-shadow-2), var(--dui-brass-outline);
   max-width: calc(100% - 250px);
   overflow-x: auto;
   scrollbar-width: none;
 }
 
-.page-ctrl {
+.page-ctrl,
+.hb-tools {
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -166,8 +262,10 @@ function onSlotDrop(ev: DragEvent, slot: number): void {
 }
 
 .page-num {
-  min-width: 46px;
+  min-width: 28px;
   text-align: center;
+  font-weight: 700;
+  color: var(--dui-accent);
   font-variant-numeric: tabular-nums;
 }
 
@@ -181,8 +279,8 @@ function onSlotDrop(ev: DragEvent, slot: number): void {
 .hb-slot {
   position: relative;
   flex: none;
-  width: 40px;
-  height: 40px;
+  width: 42px;
+  height: 42px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -191,8 +289,9 @@ function onSlotDrop(ev: DragEvent, slot: number): void {
   padding: 2px;
   border-radius: var(--dui-radius-sm);
   border: 1px solid var(--dui-border);
-  background: var(--dui-bg);
+  background: var(--dui-sunken);
   color: var(--dui-text-muted);
+  overflow: hidden;
   cursor: pointer;
 }
 
@@ -213,7 +312,12 @@ function onSlotDrop(ev: DragEvent, slot: number): void {
 
 .hb-slot.filled {
   color: var(--dui-text);
+  border-color: var(--dui-border-brass);
   background: var(--dui-raised);
+}
+
+.hb-slot.has-img {
+  padding: 0;
 }
 
 .hb-slot.filled:hover {
@@ -226,20 +330,42 @@ function onSlotDrop(ev: DragEvent, slot: number): void {
   background: var(--dui-accent-soft);
 }
 
+.hb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
 .hb-key {
   position: absolute;
-  top: 2px;
-  left: 4px;
+  top: 1px;
+  left: 3px;
+  z-index: 2;
   font-size: 9px;
-  color: var(--dui-text-muted);
+  font-weight: 700;
+  color: var(--dui-text);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
   font-variant-numeric: tabular-nums;
 }
 
 .hb-label {
-  max-width: 38px;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  padding: 1px 2px;
+  background: rgba(16, 16, 20, 0.78);
+  color: var(--dui-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 9px;
+  font-size: 8.5px;
+  text-align: center;
+}
+
+.lock-active {
+  color: var(--dui-accent);
 }
 </style>

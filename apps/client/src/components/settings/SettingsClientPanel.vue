@@ -1,6 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { DuiButton, DuiField, DuiIcon, DuiSlider, pushToast, useI18n, useWindows } from '@delve/ui';
+import {
+  DuiButton,
+  DuiField,
+  DuiIcon,
+  DuiSlider,
+  DuiSwitch,
+  pushToast,
+  useI18n,
+  useWindows,
+} from '@delve/ui';
 import type { DesktopRuntime } from '../../desktop/runtime';
 import {
   HEAVY_WINDOW_LIMIT_RANGE,
@@ -28,6 +37,11 @@ const volumePct = computed({
 const heavyLimit = computed({
   get: () => props.appPrefs.state.heavyWindowLimit,
   set: (v: number) => props.appPrefs.patch({ heavyWindowLimit: v }),
+});
+
+const showActionHud = computed({
+  get: () => props.appPrefs.state.showActionHud,
+  set: (v: boolean) => props.appPrefs.patch({ showActionHud: v }),
 });
 
 /** Plugins' own per-device settings (scope `client`). */
@@ -93,6 +107,13 @@ function resetWindows(): void {
             :step="1"
           />
         </div>
+      </DuiField>
+      <DuiField
+        :label="t('settings.client.showActionHud')"
+        :hint="t('settings.client.showActionHudHint')"
+        inline
+      >
+        <DuiSwitch v-model="showActionHud" />
       </DuiField>
       <DuiField
         :label="t('settings.client.resetWindows')"

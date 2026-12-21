@@ -39,9 +39,10 @@ import {
 } from '../actors/index.js';
 
 import { PF2E_DELVE_ACTOR_MAPPER } from '../delve/delveActorMapper.js';
+import { PF2E_CONDITION_VISUALS, resolvePf2eIcon } from '../icons/index.js';
 
 export const PF2E_SYSTEM_ID = 'delve.system.pf2e';
-export const SYSTEM_PF2E_PACKAGE_VERSION = '1.10.0';
+export const SYSTEM_PF2E_PACKAGE_VERSION = '1.11.0';
 
 export const PF2E_SYSTEM_MANIFEST: DelvePluginManifest & { kind: 'system' } = {
   id: PF2E_SYSTEM_ID,
@@ -185,34 +186,83 @@ function buildHudActionsForPf2eActor(
   if (!actor) return [];
   const prepared = actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
   const actions: SystemHudAction[] = [];
+  const itemsById = new Map(actor.items.map((it) => [it.id, it]));
 
   if (prepared.type === 'character') {
     const d = prepared.system.derived as CharacterDerivedData;
 
     for (const strike of d.strikes) {
+      const item = itemsById.get(strike.itemId);
       actions.push({
         id: `pf2e-strike-${strike.itemId}`,
         category: 'attacks',
+        kind: 'strike',
+        actorId: actor.id,
+        itemId: strike.itemId,
         label: strike.name,
+        img: resolvePf2eIcon(item?.img, 'weapon'),
         formula: formatCheckFormula(strike.attackModifier),
+        damageFormula: strike.damage.formula,
+        damageType: strike.damage.damageType,
+        traits: strike.traits,
         subtitle: `${formatSignedModifier(strike.attackModifier)} · MAP ${strike.map[1]}/${strike.map[2]} · ${strike.damage.formula}`,
       });
     }
 
-    for (const sc of d.spellcasting) {
+    // Actual spells owned by this actor (real spells, never fabricated!)
+    for (const item of actor.items) {
+      if (item.type !== 'spell') continue;
+      const sys = item.system as Record<string, unknown>;
+      const rank = typeof sys.rank === 'number' ? sys.rank : 1;
+      const isCantrip = Boolean(sys.isCantrip);
+      const dmgFormula = typeof sys.damageFormula === 'string' ? sys.damageFormula : undefined;
+      const dmgType = typeof sys.damageType === 'string' ? sys.damageType : undefined;
+      const desc = typeof sys.description === 'string' ? sys.description : undefined;
+      const sc = d.spellcasting[0];
       actions.push({
-        id: `pf2e-spell-attack-${sc.entryId}`,
+        id: `pf2e-spell-${item.id}`,
         category: 'spells',
-        label: `${sc.name} (${sc.traditionLabelRu})`,
-        formula: sc.spellAttack.formula,
-        subtitle: `Атака ${formatSignedModifier(sc.spellAttack.totalModifier)} · КС ${sc.spellDC.totalModifier}`,
+        kind: 'spell',
+        actorId: actor.id,
+        itemId: item.id,
+        label: item.name,
+        img: resolvePf2eIcon(item.img, 'spell'),
+        formula: sc?.spellAttack.formula,
+        damageFormula: dmgFormula,
+        damageType: dmgType,
+        description: desc,
+        subtitle: isCantrip
+          ? `Заговор · ${dmgFormula ?? 'Заклинание'}`
+          : `Ранг ${rank}${dmgFormula ? ` · ${dmgFormula}` : ''}`,
+      });
+    }
+
+    // Consumables & usable actions owned by this actor
+    for (const item of actor.items) {
+      if (item.type !== 'consumable' && item.type !== 'action') continue;
+      const sys = item.system as Record<string, unknown>;
+      const qty = typeof sys.quantity === 'number' ? sys.quantity : 1;
+      if (item.type === 'consumable' && qty <= 0) continue;
+      actions.push({
+        id: `pf2e-item-${item.id}`,
+        category: item.type === 'consumable' ? 'items' : 'actions',
+        kind: item.type === 'consumable' ? 'item' : 'action',
+        actorId: actor.id,
+        itemId: item.id,
+        label: item.name,
+        img: resolvePf2eIcon(item.img, item.type),
+        description: typeof sys.description === 'string' ? sys.description : undefined,
+        subtitle: item.type === 'consumable' ? `×${qty}` : undefined,
       });
     }
 
     actions.push({
       id: 'pf2e-perception',
       category: 'skills',
+      kind: 'skill',
+      actorId: actor.id,
       label: 'Внимание',
+      img: resolvePf2eIcon(null, 'perception'),
       formula: d.perception.formula,
       subtitle: `${formatSignedModifier(d.perception.totalModifier)} (КС ${d.perception.dc})`,
     });
@@ -222,7 +272,10 @@ function buildHudActionsForPf2eActor(
       actions.push({
         id: `pf2e-save-${save}`,
         category: 'actions',
+        kind: 'save',
+        actorId: actor.id,
         label: SAVE_LABELS[save].ru,
+        img: resolvePf2eIcon(null, 'save'),
         formula: rep.formula,
         subtitle: formatSignedModifier(rep.totalModifier),
       });
@@ -234,7 +287,10 @@ function buildHudActionsForPf2eActor(
       actions.push({
         id: `pf2e-skill-${slug}`,
         category: 'skills',
+        kind: 'skill',
+        actorId: actor.id,
         label: sk.labelRu,
+        img: resolvePf2eIcon(null, 'skill'),
         formula: sk.inspector.formula,
         subtitle: formatSignedModifier(sk.totalModifier),
       });
@@ -244,7 +300,10 @@ function buildHudActionsForPf2eActor(
       actions.push({
         id: `pf2e-lore-${lore.slug}`,
         category: 'skills',
+        kind: 'skill',
+        actorId: actor.id,
         label: lore.labelRu,
+        img: resolvePf2eIcon(null, 'lore'),
         formula: lore.inspector.formula,
         subtitle: formatSignedModifier(lore.totalModifier),
       });
@@ -252,18 +311,29 @@ function buildHudActionsForPf2eActor(
   } else if (prepared.type === 'npc') {
     const d = prepared.system.derived as NpcDerivedData;
     for (const strike of d.strikes) {
+      const item = itemsById.get(strike.itemId);
       actions.push({
         id: `pf2e-npc-strike-${strike.itemId}`,
         category: 'attacks',
+        kind: 'strike',
+        actorId: actor.id,
+        itemId: strike.itemId,
         label: strike.name,
+        img: resolvePf2eIcon(item?.img, 'melee'),
         formula: formatCheckFormula(strike.attackModifier),
+        damageFormula: strike.damageRolls[0]?.damage,
+        damageType: strike.damageRolls[0]?.damageType,
+        traits: strike.traits,
         subtitle: `${formatSignedModifier(strike.attackModifier)} · ${strike.damageRolls[0]?.damage ?? ''}`,
       });
     }
     actions.push({
       id: 'pf2e-npc-perception',
       category: 'skills',
+      kind: 'skill',
+      actorId: actor.id,
       label: 'Внимание',
+      img: resolvePf2eIcon(null, 'perception'),
       formula: d.perception.formula,
       subtitle: formatSignedModifier(d.perception.totalModifier),
     });
@@ -271,7 +341,10 @@ function buildHudActionsForPf2eActor(
       actions.push({
         id: `pf2e-npc-save-${save}`,
         category: 'actions',
+        kind: 'save',
+        actorId: actor.id,
         label: SAVE_LABELS[save].ru,
+        img: resolvePf2eIcon(null, 'save'),
         formula: d.saves[save].formula,
         subtitle: formatSignedModifier(d.saves[save].totalModifier),
       });
@@ -362,6 +435,12 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
       ctx.registerHudProvider({
         id: 'pf2e-core-hud',
         getActionsForToken: buildHudActionsForPf2eActor,
+      });
+
+      // 9b. Official foundryvtt/pf2e color icons & all 42 condition visuals (Phase 25)
+      ctx.registerConditionVisuals(PF2E_CONDITION_VISUALS);
+      ctx.registerIconResolver({
+        resolveIcon: (img, category) => resolvePf2eIcon(img, category),
       });
 
       // 10. Delve Platform autosync (Phase 13): NPC Studio statblocks and wiki characters → PF2e actors

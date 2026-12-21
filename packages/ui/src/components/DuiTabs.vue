@@ -104,7 +104,7 @@ function onKey(ev: KeyboardEvent): void {
 .list {
   display: flex;
   gap: var(--dui-space-1);
-  border-bottom: 1px solid var(--dui-divider);
+  border-bottom: 1px solid var(--dui-border-brass);
   overflow-x: auto;
   scrollbar-width: none;
   flex: none;
@@ -143,7 +143,8 @@ function onKey(ev: KeyboardEvent): void {
   color: var(--dui-text);
 }
 .tab.on {
-  color: var(--dui-text);
+  color: var(--dui-accent);
+  background: var(--dui-accent-soft);
 }
 .tab.on::after {
   content: '';
@@ -153,7 +154,12 @@ function onKey(ev: KeyboardEvent): void {
   bottom: -1px;
   height: 2px;
   border-radius: 2px;
-  background: var(--dui-accent);
+  background: linear-gradient(
+    90deg,
+    var(--dui-accent-active),
+    var(--dui-accent-hover),
+    var(--dui-accent-active)
+  );
 }
 .vertical > .list > .tab {
   height: var(--dui-control-md);

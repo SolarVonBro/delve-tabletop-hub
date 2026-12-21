@@ -19,7 +19,16 @@
 
   --dui-border: #38383e;
   --dui-border-strong: #4a4a52;
+  --dui-border-brass: rgba(201, 176, 122, 0.34);
+  --dui-border-brass-strong: rgba(201, 176, 122, 0.62);
   --dui-divider: rgba(255, 255, 255, 0.07);
+  --dui-bevel-top: rgba(255, 244, 214, 0.07);
+  --dui-bevel-bottom: rgba(0, 0, 0, 0.42);
+  --dui-surface-grad: linear-gradient(180deg, #27272c 0%, #202024 100%);
+  --dui-header-grad: linear-gradient(180deg, #2d2b30 0%, #222126 100%);
+  --dui-crimson: #7c1f24;
+  --dui-crimson-soft: rgba(124, 31, 36, 0.32);
+  --dui-brass-outline: inset 0 1px 0 rgba(255, 244, 214, 0.08), inset 0 -1px 0 rgba(0, 0, 0, 0.38);
 
   /* Text */
   --dui-text: #e6e4e0;
@@ -85,7 +94,17 @@
 
   --dui-border: #ddd6c9;
   --dui-border-strong: #c4bba9;
+  --dui-border-brass: rgba(127, 100, 48, 0.32);
+  --dui-border-brass-strong: rgba(127, 100, 48, 0.56);
   --dui-divider: rgba(31, 30, 28, 0.08);
+  --dui-bevel-top: rgba(255, 255, 255, 0.78);
+  --dui-bevel-bottom: rgba(60, 46, 22, 0.14);
+  --dui-surface-grad: linear-gradient(180deg, #fdfbf7 0%, #f3eee2 100%);
+  --dui-header-grad: linear-gradient(180deg, #f4eddf 0%, #e9e0cc 100%);
+  --dui-crimson: #741c21;
+  --dui-crimson-soft: rgba(116, 28, 33, 0.12);
+  --dui-brass-outline:
+    inset 0 1px 0 rgba(255, 255, 255, 0.75), inset 0 -1px 0 rgba(60, 46, 22, 0.12);
 
   --dui-text: #1f1e1c;
   --dui-text-secondary: #4d4943;

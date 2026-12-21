@@ -14,6 +14,7 @@
  *   Encounter Builder (GM Core XP & Weak/Elite Spawner) & Treasure Hoard / Merchant Shop Generator.
  */
 export * from './constants/index.js';
+export * from './icons/index.js';
 export * from './rules/modifiers/index.js';
 export * from './rules/elements/index.js';
 export * from './conditions/index.js';

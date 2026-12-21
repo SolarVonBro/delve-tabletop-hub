@@ -34,14 +34,18 @@ if (!fs.existsSync(path.join(dir, '.git'))) {
   git('remote', 'add', 'origin', REPO);
 }
 try {
-  if (git('rev-parse', 'HEAD') === ref && fs.existsSync(path.join(dir, 'packs', 'pf2e'))) {
+  if (
+    git('rev-parse', 'HEAD') === ref &&
+    fs.existsSync(path.join(dir, 'packs', 'pf2e')) &&
+    fs.existsSync(path.join(dir, 'static', 'icons'))
+  ) {
     console.log(`[foundry-pf2e] already at ${ref.slice(0, 10)}`);
     process.exit(0);
   }
 } catch {
   // empty repository: fetch below
 }
-git('sparse-checkout', 'set', 'packs/pf2e', 'static/licenses');
+git('sparse-checkout', 'set', 'packs/pf2e', 'static/licenses', 'static/icons');
 git('fetch', '--quiet', '--depth', '1', '--filter=blob:none', 'origin', ref);
 git('checkout', '--quiet', '--force', 'FETCH_HEAD');
 console.log(

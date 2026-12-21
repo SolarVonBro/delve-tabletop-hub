@@ -100,15 +100,38 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
     });
     expect(emptyWrapper.find('.action-hud').exists()).toBe(false);
 
-    // Linked actor without extra actions -> shows only Open Sheet, never fake Fireball/Strike
+    // Linked actor without extra actions -> shows only Open Sheet (+ collapse toggle), never fake Fireball/Strike
     const sheetOnly = mount(CanvasActionHud, {
       props: { tokenName: 'Ronan', canOpenSheet: true },
       global: { plugins: [ui] },
     });
-    const buttons = sheetOnly.findAll('button');
-    expect(buttons).toHaveLength(1);
+    const actionButtons = sheetOnly.findAll('.act-btn');
+    expect(actionButtons).toHaveLength(1);
     expect(sheetOnly.text()).toContain(ui.i18n.t('sheets.openSheet'));
     expect(sheetOnly.text()).not.toContain(ui.i18n.t('game.hud.actionFireball'));
+
+    // Real actor actions render with colored icons and draggable chips
+    const withRealActions = mount(CanvasActionHud, {
+      props: {
+        tokenName: 'Ronan',
+        canOpenSheet: true,
+        actions: [
+          {
+            id: 'strike-sword',
+            category: 'attacks',
+            kind: 'strike',
+            label: 'Longsword',
+            img: './systems/pf2e/icons/default-icons/weapon.webp',
+            formula: '1d20+9',
+          },
+        ],
+      },
+      global: { plugins: [ui] },
+    });
+    expect(withRealActions.findAll('.act-btn')).toHaveLength(2);
+    expect(withRealActions.find('img.act-img').attributes('src')).toBe(
+      './systems/pf2e/icons/default-icons/weapon.webp',
+    );
   });
 
   it('switches ToolParamsBar controls dynamically based on active layer', async () => {

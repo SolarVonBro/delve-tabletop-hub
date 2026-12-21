@@ -37,6 +37,7 @@ import {
   type SkillSlug,
 } from '../constants/index.js';
 import { CONDITION_CATALOG, type ConditionSlug } from '../conditions/index.js';
+import { resolvePf2eIcon } from '../icons/index.js';
 import { restForTheNight } from '../combat/index.js';
 import {
   prepareCharacterData,
@@ -481,6 +482,62 @@ function refocusPool(): void {
   if (fp.max <= 0) return;
   patchAttributes({ focusPoints: { ...fp, value: Math.min(fp.max, fp.value + 1) } });
 }
+
+function itemIconFor(item: ItemDocument | null | undefined, fallback: string): string {
+  return resolvePf2eIcon(item?.img, item?.type ?? fallback);
+}
+
+function strikeIconFor(strike: PreparedWeaponStrike): string {
+  const item = preparedActor.value?.items.find((i) => i.id === strike.itemId);
+  return resolvePf2eIcon(item?.img, 'weapon');
+}
+
+function writeSheetDrag(ev: DragEvent, payload: Record<string, unknown>): void {
+  if (!ev.dataTransfer) return;
+  const json = JSON.stringify(payload);
+  ev.dataTransfer.setData('application/x-delve-drag', json);
+  ev.dataTransfer.setData('text/plain', json);
+  ev.dataTransfer.effectAllowed = 'copy';
+}
+
+function onDragStrike(ev: DragEvent, strike: PreparedWeaponStrike): void {
+  if (!preparedActor.value) return;
+  writeSheetDrag(ev, {
+    kind: 'SystemAction',
+    id: `pf2e-strike-${strike.itemId}`,
+    name: strike.name,
+    img: strikeIconFor(strike),
+    actorId: preparedActor.value.id,
+    itemId: strike.itemId,
+    actionKind: 'strike',
+    formula: formatCheckFormula(strike.attackModifier),
+    damageFormula: strike.damage.formula,
+    subtitle: `${formatSigned(strike.attackModifier)} · ${strike.damage.formula}`,
+  });
+}
+
+function onDragSheetItem(
+  ev: DragEvent,
+  item: ItemDocument,
+  actionKind: 'spell' | 'item' | 'action',
+): void {
+  if (!preparedActor.value) return;
+  const dmg =
+    typeof item.system?.['damageFormula'] === 'string'
+      ? (item.system['damageFormula'] as string)
+      : undefined;
+  writeSheetDrag(ev, {
+    kind: 'SystemAction',
+    id: `pf2e-${actionKind}-${item.id}`,
+    name: item.name,
+    img: itemIconFor(item, item.type),
+    actorId: preparedActor.value.id,
+    itemId: item.id,
+    actionKind,
+    damageFormula: dmg,
+    subtitle: item.type,
+  });
+}
 </script>
 
 <template>
@@ -762,14 +819,24 @@ function refocusPool(): void {
               :key="strike.itemId"
               class="pf2e-strike-row"
               data-testid="pf2e-strike-row"
+              draggable="true"
+              @dragstart="onDragStrike($event, strike)"
             >
-              <div class="pf2e-strike-info">
-                <strong>{{ strike.name }}</strong>
-                <div class="pf2e-traits">
-                  <span v-for="tr in strike.traits" :key="tr" class="pf2e-trait">{{ tr }}</span>
-                  <span class="pf2e-muted"
-                    >{{ strike.damage.formula }} {{ strike.damage.damageType }}</span
-                  >
+              <div class="pf2e-row">
+                <img
+                  :src="strikeIconFor(strike)"
+                  :alt="strike.name"
+                  class="pf2e-entity-icon"
+                  loading="lazy"
+                />
+                <div class="pf2e-strike-info">
+                  <strong>{{ strike.name }}</strong>
+                  <div class="pf2e-traits">
+                    <span v-for="tr in strike.traits" :key="tr" class="pf2e-trait">{{ tr }}</span>
+                    <span class="pf2e-muted"
+                      >{{ strike.damage.formula }} {{ strike.damage.damageType }}</span
+                    >
+                  </div>
                 </div>
               </div>
 
@@ -828,8 +895,20 @@ function refocusPool(): void {
             <p v-if="actionItems.length === 0" class="pf2e-muted">
               {{ t('pf2e.character.noCustomActionsYet') }}
             </p>
-            <div v-for="act in actionItems" :key="act.id" class="pf2e-list-item">
+            <div
+              v-for="act in actionItems"
+              :key="act.id"
+              class="pf2e-list-item"
+              draggable="true"
+              @dragstart="onDragSheetItem($event, act, 'action')"
+            >
               <div class="pf2e-list-main">
+                <img
+                  :src="itemIconFor(act, 'action')"
+                  :alt="act.name"
+                  class="pf2e-entity-icon"
+                  loading="lazy"
+                />
                 <DuiBadge tone="accent">
                   {{ formatActionCost(String(act.system?.['actionType'] ?? '1'), loc) }}
                 </DuiBadge>
@@ -978,8 +1057,16 @@ function refocusPool(): void {
               :key="sp.id"
               class="pf2e-list-item"
               data-testid="pf2e-spell-row"
+              draggable="true"
+              @dragstart="onDragSheetItem($event, sp, 'spell')"
             >
               <div class="pf2e-list-main">
+                <img
+                  :src="itemIconFor(sp, 'spell')"
+                  :alt="sp.name"
+                  class="pf2e-entity-icon"
+                  loading="lazy"
+                />
                 <DuiBadge tone="accent">
                   {{
                     sp.system?.['isCantrip']
@@ -1100,8 +1187,20 @@ function refocusPool(): void {
             <p v-if="physicalItems.length === 0" class="pf2e-muted">
               {{ t('pf2e.character.inventoryIsEmpty') }}
             </p>
-            <div v-for="it in physicalItems" :key="it.id" class="pf2e-list-item">
+            <div
+              v-for="it in physicalItems"
+              :key="it.id"
+              class="pf2e-list-item"
+              draggable="true"
+              @dragstart="onDragSheetItem($event, it, 'item')"
+            >
               <div class="pf2e-list-main">
+                <img
+                  :src="itemIconFor(it, it.type)"
+                  :alt="it.name"
+                  class="pf2e-entity-icon"
+                  loading="lazy"
+                />
                 <DuiBadge tone="neutral">{{ it.type }}</DuiBadge>
                 <button type="button" class="pf2e-link-btn" @click="ctx.openItemSheet(it)">
                   {{ it.name }}
@@ -1156,8 +1255,20 @@ function refocusPool(): void {
                 {{ t('pf2e.character.addFeat') }}
               </DuiButton>
             </div>
-            <div v-for="ft in featItems" :key="ft.id" class="pf2e-list-item">
+            <div
+              v-for="ft in featItems"
+              :key="ft.id"
+              class="pf2e-list-item"
+              draggable="true"
+              @dragstart="onDragSheetItem($event, ft, 'action')"
+            >
               <div class="pf2e-list-main">
+                <img
+                  :src="itemIconFor(ft, 'feat')"
+                  :alt="ft.name"
+                  class="pf2e-entity-icon"
+                  loading="lazy"
+                />
                 <DuiBadge tone="accent">{{ String(ft.system?.['category'] ?? ft.type) }}</DuiBadge>
                 <button type="button" class="pf2e-link-btn" @click="ctx.openItemSheet(ft)">
                   {{ ft.name }}

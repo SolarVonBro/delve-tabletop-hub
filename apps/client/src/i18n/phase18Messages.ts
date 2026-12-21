@@ -21,6 +21,7 @@ export const phase18MessagesRu = {
       tables: 'Таблицы бросков',
       cards: 'Колоды карт',
       navLabel: 'Вкладки боковой панели',
+      popoutHint: 'ПКМ — открепить в окно',
     },
     directory: {
       searchPlaceholder: 'Поиск по всем папкам…',
@@ -255,7 +256,12 @@ export const phase18MessagesRu = {
       prevPage: 'Предыдущая страница',
       nextPage: 'Следующая страница',
       emptySlot: 'Пустой слот {key} — перетащите документ',
+      executeSlot: 'Выполнить / Использовать',
+      sendToChat: 'Отправить в чат',
+      editMacro: 'Редактировать макрос',
       clearSlot: 'Очистить слот',
+      lock: 'Заблокировать панель',
+      unlock: 'Разблокировать панель',
       newMacro: 'Создать макрос',
     },
     quickSearch: {
@@ -317,6 +323,7 @@ export const phase18MessagesEn: typeof phase18MessagesRu = {
       tables: 'Roll Tables',
       cards: 'Card Decks',
       navLabel: 'Sidebar tabs',
+      popoutHint: 'Right-click to pop out',
     },
     directory: {
       searchPlaceholder: 'Filter across all folders…',
@@ -551,7 +558,12 @@ export const phase18MessagesEn: typeof phase18MessagesRu = {
       prevPage: 'Previous page',
       nextPage: 'Next page',
       emptySlot: 'Empty slot {key} — drop any document here',
+      executeSlot: 'Execute / Use',
+      sendToChat: 'Send to Chat',
+      editMacro: 'Edit Macro',
       clearSlot: 'Clear slot',
+      lock: 'Lock hotbar',
+      unlock: 'Unlock hotbar',
       newMacro: 'Create macro',
     },
     quickSearch: {

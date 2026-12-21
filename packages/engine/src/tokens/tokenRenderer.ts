@@ -27,6 +27,12 @@ const DISPOSITION_COLORS: Record<TokenDocument['disposition'], number> = {
   secret: 0x9b82d6,
 };
 
+interface StatusBadgeVisual {
+  sprite: Sprite;
+  badgeText: Text;
+  lastUrl: string;
+}
+
 interface TokenDisplayNode {
   root: Container;
   body: Graphics;
@@ -34,6 +40,8 @@ interface TokenDisplayNode {
   videoEl: HTMLVideoElement | null;
   bars: Graphics;
   statuses: Graphics;
+  statusContainer: Container;
+  statusVisuals: Map<string, StatusBadgeVisual>;
   overlay: Graphics;
   nameText: Text;
   elevationText: Text;
@@ -47,6 +55,8 @@ export interface TokenRendererSyncOptions {
   isGm: boolean;
   ownerTokenIds?: ReadonlySet<string>;
   statusLayout: StatusIconLayout;
+  /** Optional SDK-supplied resolver mapping a condition slug (`frightened`, `prone`) to a color icon URL. */
+  resolveStatusIcon?: (slug: string) => string | null;
   marqueeRect: Rect | null;
   ringController?: DynamicRingController;
   nowMs?: number;
@@ -128,7 +138,7 @@ export class TokenLayerRenderer {
       this.syncVideoOrTexture(node, state, evaluatedRing);
       this.drawTokenBody(node, state, evaluatedRing);
       this.drawResourceBars(node, state, opts);
-      this.drawStatusIcons(node, state, opts.statusLayout);
+      this.drawStatusIcons(node, state, opts.statusLayout, opts.resolveStatusIcon);
       this.drawSelectionAndTargets(node, state, opts.zoomIndependentScale);
       this.syncLabels(node, state, opts);
     }
@@ -152,6 +162,8 @@ export class TokenLayerRenderer {
     const body = new Graphics();
     const bars = new Graphics();
     const statuses = new Graphics();
+    const statusContainer = new Container();
+    statusContainer.label = `token-statuses-${state.id}`;
     const overlay = new Graphics();
 
     const nameText = new Text({
@@ -178,7 +190,7 @@ export class TokenLayerRenderer {
     });
     elevationText.anchor.set(1, 0);
 
-    root.addChild(body, bars, statuses, overlay, nameText, elevationText);
+    root.addChild(body, bars, statuses, statusContainer, overlay, nameText, elevationText);
 
     return {
       root,
@@ -187,6 +199,8 @@ export class TokenLayerRenderer {
       videoEl: null,
       bars,
       statuses,
+      statusContainer,
+      statusVisuals: new Map(),
       overlay,
       nameText,
       elevationText,
@@ -441,21 +455,103 @@ export class TokenLayerRenderer {
     node: TokenDisplayNode,
     state: TokenVisualState,
     layout: StatusIconLayout,
+    resolveStatusIcon?: (slug: string) => string | null,
   ): void {
     const g = node.statuses;
     g.clear();
-    if (state.document.statusEffects.length === 0) return;
+
+    const activeEffects = state.document.statusEffects;
+    if (activeEffects.length === 0) {
+      for (const vis of node.statusVisuals.values()) {
+        vis.sprite.visible = false;
+        vis.badgeText.visible = false;
+      }
+      return;
+    }
 
     const positions = computeStatusIconLayout(
-      state.document.statusEffects,
+      activeEffects,
       state.footprint.widthPx,
       state.footprint.heightPx,
       layout,
     );
-    for (const pos of positions) {
+    const seenKeys = new Set<string>();
+
+    for (let i = 0; i < positions.length; i++) {
+      const pos = positions[i]!;
+      const raw = activeEffects[i] ?? pos.status;
+      const [slugRaw, valRaw] = raw.split(':');
+      const slug = (slugRaw ?? '').trim().toLowerCase();
+      const valStr = valRaw && valRaw.trim() !== '' ? valRaw.trim() : null;
+      const visKey = `${i}:${slug}`;
+      seenKeys.add(visKey);
+
+      // Dark obsidian plate + subtle brass border behind each status icon
       g.roundRect(pos.x, pos.y, pos.size, pos.size, 4);
-      g.fill({ color: 0x1c1c1e, alpha: 0.9 });
-      g.stroke({ color: 0xc9b07a, width: 1.5, alpha: 0.9 });
+      g.fill({ color: 0x14151a, alpha: 0.92 });
+      g.stroke({ color: 0xc9b07a, width: 1.25, alpha: 0.85 });
+
+      let vis = node.statusVisuals.get(visKey);
+      if (!vis) {
+        const sprite = new Sprite(Texture.EMPTY);
+        sprite.visible = false;
+        const badgeText = new Text({
+          text: '',
+          style: {
+            fontFamily: 'Inter, system-ui, sans-serif',
+            fontSize: 10,
+            fontWeight: '800',
+            fill: 0xfff6e0,
+            stroke: { color: 0x121216, width: 3 },
+          },
+        });
+        badgeText.anchor.set(1, 1);
+        badgeText.visible = false;
+        node.statusContainer.addChild(sprite, badgeText);
+        vis = { sprite, badgeText, lastUrl: '' };
+        node.statusVisuals.set(visKey, vis);
+      }
+
+      const iconUrl = resolveStatusIcon?.(slug) ?? '';
+      if (iconUrl && iconUrl !== vis.lastUrl && typeof document !== 'undefined') {
+        vis.lastUrl = iconUrl;
+        const targetSprite = vis.sprite;
+        const expectedUrl = iconUrl;
+        void loadImageTexture(iconUrl).then((tex) => {
+          if (!tex || targetSprite.destroyed || vis.lastUrl !== expectedUrl) return;
+          targetSprite.texture = tex;
+          targetSprite.visible = true;
+          this.onTextureReady();
+        });
+      }
+
+      if (vis.sprite.texture !== Texture.EMPTY && iconUrl) {
+        const inset = 1.5;
+        vis.sprite.x = pos.x + inset;
+        vis.sprite.y = pos.y + inset;
+        vis.sprite.width = Math.max(4, pos.size - inset * 2);
+        vis.sprite.height = Math.max(4, pos.size - inset * 2);
+        vis.sprite.visible = true;
+      } else {
+        vis.sprite.visible = false;
+      }
+
+      if (valStr) {
+        if (vis.badgeText.text !== valStr) vis.badgeText.text = valStr;
+        vis.badgeText.x = pos.x + pos.size - 1;
+        vis.badgeText.y = pos.y + pos.size;
+        vis.badgeText.visible = true;
+      } else {
+        vis.badgeText.visible = false;
+      }
+    }
+
+    // Hide/clean up unused status visual slots
+    for (const [key, vis] of node.statusVisuals.entries()) {
+      if (!seenKeys.has(key)) {
+        vis.sprite.visible = false;
+        vis.badgeText.visible = false;
+      }
     }
   }
 

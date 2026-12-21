@@ -185,36 +185,57 @@ onBeforeUnmount(() => {
   top: 0;
   display: flex;
   flex-direction: column;
-  background: var(--dui-panel);
-  border: 1px solid var(--dui-border);
+  background: var(--dui-surface-grad);
+  border: 1px solid var(--dui-border-brass);
   border-radius: var(--dui-radius-lg);
-  box-shadow: var(--dui-shadow-3);
+  box-shadow: var(--dui-shadow-3), var(--dui-brass-outline);
   color: var(--dui-text);
   contain: layout style;
 }
 .dui-window.top {
-  border-color: var(--dui-border-strong);
+  border-color: var(--dui-border-brass-strong);
 }
 .dui-window.maximized {
   border-radius: 0;
 }
 .bar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--dui-space-2);
   height: 40px;
   flex: none;
   padding: 0 var(--dui-space-1) 0 var(--dui-space-3);
-  border-bottom: 1px solid var(--dui-divider);
-  background: var(--dui-raised);
+  border-bottom: 1px solid var(--dui-border-brass);
+  background: var(--dui-header-grad);
+  box-shadow: inset 0 1px 0 var(--dui-bevel-top);
   border-radius: var(--dui-radius-lg) var(--dui-radius-lg) 0 0;
   cursor: grab;
   user-select: none;
   touch-action: none;
 }
+.bar::after {
+  content: '';
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: -1px;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--dui-border-brass-strong) 30%,
+    var(--dui-border-brass-strong) 70%,
+    transparent
+  );
+}
 .minimized .bar {
   border-bottom: 0;
   border-radius: var(--dui-radius-lg);
+}
+.minimized .bar::after {
+  display: none;
 }
 .maximized .bar {
   cursor: default;
@@ -230,8 +251,10 @@ onBeforeUnmount(() => {
   flex: 1;
   min-width: 0;
   margin: 0;
-  font-size: var(--dui-text-md);
-  font-weight: var(--dui-weight-semibold);
+  font-family: var(--dui-font-heading);
+  font-size: var(--dui-text-lg);
+  font-weight: var(--dui-weight-bold);
+  letter-spacing: 0.015em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

@@ -114,6 +114,10 @@ interface TabDef {
 const props = defineProps<{
   collapsed: boolean;
   activeTab: GameSidebarTabId;
+  /** When true, hides the icon tab strip so the tab renders standalone inside a Pop-out DuiWindow. */
+  popoutMode?: boolean;
+  /** Optional SDK entity icon resolver so world Item thumbnails show official color icons. */
+  resolveEntityIcon?: (img: string | null | undefined, category?: string) => string | null;
   isGm: boolean;
   coreVersion: string;
   // Chat
@@ -157,6 +161,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'toggle-collapse': [];
   'change-tab': [tab: GameSidebarTabId];
+  'popout-tab': [payload: { id: GameSidebarTabId; label: string; icon: string }];
   // Chat
   'change-roll-mode': [mode: RollMode];
   'send-chat': [text: string];
@@ -255,7 +260,7 @@ const itemItems = computed<DirectoryItem[]>(() =>
     folder: it.folder,
     sort: it.sort,
     updatedAt: it.updatedAt,
-    img: it.img || null,
+    img: props.resolveEntityIcon?.(it.img, it.type) ?? (it.img || null),
     subtitle: props.documentTypeLabel?.('Item', it.type) ?? it.type,
     ownership: it.ownership,
     rawDocument: it as unknown as Record<string, unknown>,
@@ -293,12 +298,16 @@ const macroItems = computed<DirectoryItem[]>(() =>
 </script>
 
 <template>
-  <aside class="game-sidebar" :class="{ collapsed }" data-tour="game-sidebar">
-    <nav class="tab-strip" :aria-label="t('docs.tabs.navLabel')">
+  <aside
+    class="game-sidebar"
+    :class="{ collapsed: collapsed && !popoutMode, 'popout-mode': popoutMode }"
+    data-tour="game-sidebar"
+  >
+    <nav v-if="!popoutMode" class="tab-strip" :aria-label="t('docs.tabs.navLabel')">
       <button
         v-for="tab in tabs"
         :key="tab.id"
-        v-tooltip="tab.label"
+        v-tooltip="`${tab.label} (${t('docs.tabs.popoutHint')})`"
         type="button"
         class="tab-btn"
         :class="{ active: activeTab === tab.id && !collapsed }"
@@ -310,6 +319,7 @@ const macroItems = computed<DirectoryItem[]>(() =>
           if (collapsed) emit('toggle-collapse');
           emit('change-tab', tab.id);
         "
+        @contextmenu.prevent="emit('popout-tab', { id: tab.id, label: tab.label, icon: tab.icon })"
       >
         <DuiIcon :name="tab.icon" :size="16" />
       </button>
@@ -324,7 +334,7 @@ const macroItems = computed<DirectoryItem[]>(() =>
       />
     </nav>
 
-    <div v-if="!collapsed" class="tab-body">
+    <div v-if="!collapsed || popoutMode" class="tab-body">
       <ChatTab
         v-if="activeTab === 'chat'"
         :messages="messages"
@@ -571,8 +581,13 @@ const macroItems = computed<DirectoryItem[]>(() =>
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--dui-panel);
+  background: var(--dui-surface-grad);
+  border-left: 1px solid var(--dui-border-brass);
   color: var(--dui-text);
+}
+
+.game-sidebar.popout-mode {
+  border-left: none;
 }
 
 .game-sidebar.collapsed {
@@ -587,8 +602,8 @@ const macroItems = computed<DirectoryItem[]>(() =>
   align-items: center;
   gap: 3px;
   padding: 6px 4px;
-  border-left: 1px solid var(--dui-border);
-  background: var(--dui-raised);
+  border-left: 1px solid var(--dui-border-brass);
+  background: var(--dui-header-grad);
   overflow-y: auto;
   scrollbar-width: none;
 }

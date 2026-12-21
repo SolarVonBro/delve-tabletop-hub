@@ -19,6 +19,8 @@ export interface AppPreferences {
   masterVolume: number;
   /** How many heavy windows (sheets, journals) stay rendered at once; the rest show a light preview. */
   heavyWindowLimit: number;
+  /** Shows the optional real-actor Token Action HUD bar above the bottom hotbar. */
+  showActionHud: boolean;
 }
 
 const STORAGE_KEY = 'delve.app.preferences.v1';
@@ -35,6 +37,7 @@ export const DEFAULT_APP_PREFERENCES: Readonly<AppPreferences> = {
   hotkeyOverrides: {},
   masterVolume: 0.85,
   heavyWindowLimit: 4,
+  showActionHud: true,
 };
 
 export const HEAVY_WINDOW_LIMIT_RANGE = { min: 1, max: 8 } as const;
@@ -80,6 +83,7 @@ export function parseAppPreferences(raw: string | null): AppPreferences {
         Math.max(HEAVY_WINDOW_LIMIT_RANGE.min, Math.round(data.heavyWindowLimit)),
       );
     }
+    if (typeof data.showActionHud === 'boolean') out.showActionHud = data.showActionHud;
   } catch {
     // Corrupted localStorage: fall back cleanly to defaults
   }

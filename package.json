@@ -1,6 +1,6 @@
 {
   "name": "delve-tabletop-hub",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "private": true,
   "description": "Delve Tabletop Hub — high-performance, zero-config P2P Virtual Tabletop and PF2e Remaster engine with native Delve Platform sync.",
   "type": "module",
@@ -21,7 +21,8 @@
     "build:packages": "tsc -b",
     "build:systems": "npm run build:bundle --workspace=@delve/system-pf2e",
     "compendium:fetch": "node scripts/fetch-foundry-pf2e.mjs",
-    "compendium:build": "tsc -b packages/system-pf2e && node scripts/build-pf2e-compendium.mjs",
+    "compendium:build": "tsc -b packages/system-pf2e && node scripts/build-pf2e-compendium.mjs && node scripts/build-pf2e-icons.mjs",
+    "icons:build": "node scripts/build-pf2e-icons.mjs",
     "build": "npm run build:packages && npm run build:systems && npm run build --workspace=@delve/client",
     "perf": "node scripts/perf-harness.mjs",
     "desktop:selftest": "npm run selftest --workspace=@delve/desktop"

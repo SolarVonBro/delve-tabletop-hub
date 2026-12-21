@@ -140,9 +140,9 @@ const { t } = useI18n();
   gap: 6px;
   padding: 8px 10px;
   border-radius: var(--dui-radius-md);
-  background: var(--dui-panel);
-  border: 1px solid var(--dui-border);
-  box-shadow: var(--dui-shadow-2);
+  background: var(--dui-surface-grad);
+  border: 1px solid var(--dui-border-brass);
+  box-shadow: var(--dui-shadow-2), var(--dui-brass-outline);
   font-size: var(--dui-text-xs);
 }
 

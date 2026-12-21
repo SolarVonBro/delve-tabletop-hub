@@ -19,6 +19,7 @@ import {
   type CompendiumCategory,
   type Pf2eCompendiumEntry,
 } from '../compendium/index.js';
+import { resolvePf2eIcon } from '../icons/index.js';
 import type { LazyPf2eCompendiumStore } from './lazyCompendiumStore.js';
 import { getRarityLabel, getTraditionOptions } from './pf2eSheetHelpers.js';
 
@@ -269,22 +270,41 @@ function onDragStart(ev: DragEvent, entry: Pf2eCompendiumEntry): void {
           @click="selectedId = entry.id"
           @dragstart="onDragStart($event, entry)"
         >
-          <span class="pb-item-name">{{ displayName(entry) }}</span>
-          <span class="pb-item-meta"
-            >{{ categoryLabel(entry.category) }} · {{ t('pf2e.common.lv') }} {{ entry.level }}</span
-          >
+          <div class="pb-item-row">
+            <img
+              :src="resolvePf2eIcon(entry.img, entry.category)"
+              :alt="displayName(entry)"
+              class="pf2e-entity-icon"
+              loading="lazy"
+            />
+            <div class="pb-item-text">
+              <span class="pb-item-name">{{ displayName(entry) }}</span>
+              <span class="pb-item-meta"
+                >{{ categoryLabel(entry.category) }} · {{ t('pf2e.common.lv') }}
+                {{ entry.level }}</span
+              >
+            </div>
+          </div>
         </button>
       </aside>
 
       <main class="pb-preview">
         <template v-if="selectedEntry">
           <div class="pf2e-row-between">
-            <div>
-              <h3 class="pf2e-name-title">{{ displayName(selectedEntry) }}</h3>
-              <span class="pf2e-muted">
-                {{ contentLocale === 'ru' ? selectedEntry.nameEn : selectedEntry.nameRu }} ·
-                {{ selectedEntry.source }}
-              </span>
+            <div class="pf2e-row">
+              <img
+                :src="resolvePf2eIcon(selectedEntry.img, selectedEntry.category)"
+                :alt="displayName(selectedEntry)"
+                class="pf2e-entity-icon"
+                style="width: 36px; height: 36px"
+              />
+              <div>
+                <h3 class="pf2e-name-title">{{ displayName(selectedEntry) }}</h3>
+                <span class="pf2e-muted">
+                  {{ contentLocale === 'ru' ? selectedEntry.nameEn : selectedEntry.nameRu }} ·
+                  {{ selectedEntry.source }}
+                </span>
+              </div>
             </div>
             <span class="pf2e-level-pill">
               {{ categoryLabel(selectedEntry.category) }} · {{ t('pf2e.common.lv') }}
@@ -293,7 +313,9 @@ function onDragStart(ev: DragEvent, entry: Pf2eCompendiumEntry): void {
           </div>
 
           <div class="pf2e-traits">
-            <span class="pf2e-trait">{{ getRarityLabel(selectedEntry.rarity, loc) }}</span>
+            <span class="pf2e-trait" :data-rarity="selectedEntry.rarity">{{
+              getRarityLabel(selectedEntry.rarity, loc)
+            }}</span>
             <span v-for="tr in selectedEntry.traits" :key="tr" class="pf2e-trait">{{ tr }}</span>
             <span v-for="trad in selectedEntry.traditions ?? []" :key="trad" class="pf2e-trait">
               {{ trad }}
@@ -413,6 +435,20 @@ function onDragStart(ev: DragEvent, entry: Pf2eCompendiumEntry): void {
 .pb-item.active {
   background: var(--dui-accent-soft);
   border-color: var(--dui-accent);
+}
+
+.pb-item-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pb-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
 .pb-item-name {

@@ -38,7 +38,7 @@ export const WorldSchema = s.object({
   coverAssetHash: s.string().nullable().default(null),
   system: s.string({ nonEmpty: true }).default('generic'),
   systemVersion: s.string().default('0.1.0'),
-  coreVersion: s.string().default('1.10.0'),
+  coreVersion: s.string().default('1.11.0'),
   activeSceneId: IdSchema.nullable().default(null),
   paused: s.boolean().default(false),
   worldTime: s.number({ int: true }).default(0),
