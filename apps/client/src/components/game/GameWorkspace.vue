@@ -2745,6 +2745,8 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
       });
     },
     spawnTokenOnScene: () => spawnActorTokenAt(actorId),
+    spawnActorToken: (otherId) => spawnActorTokenAt(otherId),
+    openActorSheet: (otherId) => openActorSheet(otherId),
     getWorldActors: () => actorsList.value,
     updateWorldActor: (otherId, patch) => {
       if (!editable) return;
@@ -2877,6 +2879,28 @@ function buildItemSheetContext(
       if (!parentActorId) openDocumentOwnership('Item', itemId);
     },
     openCompendium: (filter) => openCompendiumBrowser(null, undefined, filter),
+    openFilePicker: (opts) =>
+      openFiles({
+        accept: opts.accept ?? 'image',
+        onPick: (ref) => opts.onPick(ref),
+      }),
+    richTextEditor: LazySheetRichTextEditor,
+    getSystemSetting: <T = unknown>(key: string): T | undefined => {
+      const sysId = props.world.system;
+      if (!sysId) return undefined;
+      const val = pluginManager.registry.getSetting(sysId, key);
+      if (val !== undefined) return val as T;
+      return pluginManager.registry.getSetting(`delve.system.${sysId}`, key) as T | undefined;
+    },
+    placeTemplate: (tpl) => {
+      engineRef.value?.beginTemplatePreview({
+        t: tpl.t,
+        distance: tpl.distance,
+        width: tpl.width ?? 5,
+        angle: tpl.angle ?? (tpl.t === 'cone' ? 90 : 53),
+      });
+    },
+    openActorSheet: (otherId) => openActorSheet(otherId),
     getWorldActors: () => actorsList.value,
     getWorldUsers: () => worldUsersList.value,
     assignCharacterToUser: () => undefined,

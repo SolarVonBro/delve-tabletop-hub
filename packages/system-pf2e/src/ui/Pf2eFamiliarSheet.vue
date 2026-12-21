@@ -1,29 +1,41 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import type { ActorDocument } from '@delve/shared';
+import { heraldicPortraitDataUrl, type ActorDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import {
   DuiAvatar,
-  DuiBadge,
   DuiButton,
   DuiIconButton,
   DuiNumberField,
   DuiSelect,
+  DuiTextArea,
   DuiTextField,
   type SelectOption,
   useI18n,
 } from '@delve/ui';
-import { SAVE_TYPES, type AttributeSlug } from '../constants/index.js';
+import { SAVE_TYPES, SPEED_TYPES, type AttributeSlug } from '../constants/index.js';
+import { CONDITION_CATALOG, type ConditionSlug } from '../conditions/index.js';
 import { prepareFamiliarData, type FamiliarDerivedData } from '../actors/index.js';
 import { FamiliarSystemSchema, type FamiliarSystemData } from '../schemas/index.js';
 import { formatCheckFormula } from '../rules/modifiers/index.js';
-import { formatSigned, getAttributeOptions, getSaveLabel } from './pf2eSheetHelpers.js';
+import { resolvePf2eIcon } from '../icons/index.js';
+import { COMMON_FAMILIAR_ABILITIES } from './sheets/sheetDomainHelpers.js';
+import {
+  formatSigned,
+  getAttributeOptions,
+  getConditionLabel,
+  getSaveLabel,
+} from './pf2eSheetHelpers.js';
+
+const DELVE_DRAG_MIME = 'application/x-delve-drag';
 
 const props = defineProps<{
   ctx: SheetContext<ActorDocument>;
 }>();
 
 const newAbility = ref('');
+const quickPickAbility = ref('');
+
 const loc = computed(() => props.ctx.locale.value);
 const { t } = useI18n();
 
@@ -41,15 +53,38 @@ const derived = computed<FamiliarDerivedData | null>(
   () => (prepared.value?.system?.derived as FamiliarDerivedData | undefined) ?? null,
 );
 
-const masterOptions = computed<SelectOption<string>[]>(() => [
-  { value: '', label: t('pf2e.familiar.noMaster') },
-  ...props.ctx
-    .getWorldActors()
-    .filter((a) => a.type === 'character')
-    .map((a) => ({ value: a.id, label: a.name })),
-]);
+const masterOptions = computed<SelectOption<string>[]>(() => {
+  void props.ctx.revision.value;
+  return [
+    { value: '', label: t('pf2e.familiar.noMaster') },
+    ...props.ctx
+      .getWorldActors()
+      .filter((a) => a.type === 'character')
+      .map((a) => ({ value: a.id, label: a.name })),
+  ];
+});
 
 const abilityAttrOptions = computed(() => getAttributeOptions(loc.value));
+
+const quickAbilityOptions = computed<SelectOption<string>[]>(() => [
+  { value: '', label: t('pf2e.familiar.quickPickAbility') },
+  ...COMMON_FAMILIAR_ABILITIES.map((ab) => ({
+    value: loc.value === 'ru' ? ab.ru : ab.en,
+    label: `${loc.value === 'ru' ? ab.ru : ab.en} (${ab.category})`,
+  })),
+]);
+
+const activeConditions = computed(() =>
+  Object.entries(rawSys.value.conditions ?? {})
+    .filter(([, v]) => v === true || (typeof v === 'number' && v > 0))
+    .map(([slug, val]) => ({
+      slug,
+      value: typeof val === 'number' ? val : null,
+      label: getConditionLabel(slug, loc.value),
+      icon: resolvePf2eIcon(`conditions/${slug}.webp`, 'condition'),
+      valued: Boolean(CONDITION_CATALOG[slug as ConditionSlug]?.valued),
+    })),
+);
 
 function patchSystem(patch: Record<string, unknown>): void {
   if (!props.ctx.editable) return;
@@ -58,15 +93,26 @@ function patchSystem(patch: Record<string, unknown>): void {
   props.ctx.updateDocument({ system: { ...base, ...patch } });
 }
 
-function addFamiliarAbility(): void {
-  if (!props.ctx.editable || !newAbility.value.trim()) return;
+function pickPortrait(): void {
+  if (!props.ctx.editable || !props.ctx.openFilePicker) return;
+  props.ctx.openFilePicker({
+    accept: 'image',
+    onPick: (refStr) => props.ctx.updateDocument({ img: refStr }),
+  });
+}
+
+function addFamiliarAbility(explicitName?: string): void {
+  const clean = (explicitName ?? newAbility.value).trim();
+  if (!props.ctx.editable || !clean) return;
+  if (rawSys.value.details.abilities.includes(clean)) return;
   patchSystem({
     details: {
       ...rawSys.value.details,
-      abilities: [...rawSys.value.details.abilities, newAbility.value.trim()],
+      abilities: [...rawSys.value.details.abilities, clean],
     },
   });
-  newAbility.value = '';
+  if (!explicitName) newAbility.value = '';
+  quickPickAbility.value = '';
 }
 
 function removeFamiliarAbility(idx: number): void {
@@ -79,22 +125,68 @@ function removeFamiliarAbility(idx: number): void {
   });
 }
 
-function rollCheck(label: string, mod: number): void {
+function setCurrentHp(val: number): void {
+  if (!props.ctx.editable || !derived.value) return;
+  patchSystem({
+    attributes: {
+      ...rawSys.value.attributes,
+      hp: {
+        ...rawSys.value.attributes.hp,
+        value: Math.max(0, Math.min(derived.value.maxHp, Math.trunc(val))),
+      },
+    },
+  });
+}
+
+function rollCheck(label: string, mod: number, ev?: MouseEvent): void {
   if (!prepared.value) return;
   props.ctx.roll({
     label: `${prepared.value.name} — ${label}`,
     formula: formatCheckFormula(mod),
     kind: 'check',
+    skipDialog: ev?.shiftKey,
     speakerAlias: prepared.value.name,
   });
+}
+
+function onDropSheet(ev: DragEvent): void {
+  if (!props.ctx.editable || !ev.dataTransfer) return;
+  const raw = ev.dataTransfer.getData(DELVE_DRAG_MIME) || ev.dataTransfer.getData('text/plain');
+  if (!raw) return;
+  try {
+    const parsed = JSON.parse(raw) as { name?: string };
+    if (parsed.name) addFamiliarAbility(parsed.name);
+  } catch {
+    // ignore
+  }
 }
 </script>
 
 <template>
-  <div v-if="prepared && derived" class="pf2e-sheet">
+  <div
+    v-if="prepared && derived"
+    class="pf2e-sheet"
+    @dragover.prevent
+    @drop.prevent="onDropSheet"
+  >
     <header class="pf2e-header">
       <div class="pf2e-head-top">
-        <DuiAvatar :src="prepared.img" :name="prepared.name" size="lg" />
+        <button
+          type="button"
+          class="pfs-portrait-btn"
+          :disabled="!ctx.editable || !ctx.openFilePicker"
+          :title="t('pf2e.character.changePortrait')"
+          @click="pickPortrait"
+        >
+          <DuiAvatar
+            :src="
+              prepared.img ||
+              heraldicPortraitDataUrl({ seed: prepared.id, name: prepared.name, size: 128 })
+            "
+            :name="prepared.name"
+            size="lg"
+          />
+        </button>
         <div class="pf2e-head-main">
           <div class="pf2e-name-row">
             <DuiTextField
@@ -104,15 +196,28 @@ function rollCheck(label: string, mod: number): void {
               @update:model-value="ctx.updateDocument({ name: $event })"
             />
             <h2 v-else class="pf2e-name-title">{{ prepared.name }}</h2>
-            <span class="pf2e-level-pill"
-              >{{ t('pf2e.familiar.familiarLv') }} {{ derived.level }}</span
+            <span class="pf2e-level-pill">
+              {{ `${t('pf2e.familiar.familiarLv')} ${derived.level}` }}
+            </span>
+            <button
+              v-if="derived.masterName && derived.masterId"
+              type="button"
+              class="pf2e-roll-btn primary"
+              data-testid="pf2e-familiar-master-btn"
+              @click="ctx.openActorSheet?.(derived.masterId)"
             >
-            <DuiBadge v-if="derived.masterName" tone="accent">
-              {{ t('pf2e.familiar.master') }} {{ derived.masterName }}
-            </DuiBadge>
+              {{ `${t('pf2e.familiar.master')} ${derived.masterName}` }}
+            </button>
           </div>
         </div>
         <div class="pf2e-head-actions">
+          <DuiIconButton
+            v-if="ctx.isGm && ctx.spawnTokenOnScene"
+            icon="user-plus"
+            size="sm"
+            :label="t('pf2e.common.spawn')"
+            @click="ctx.spawnTokenOnScene()"
+          />
           <DuiIconButton
             v-if="ctx.editable"
             icon="user"
@@ -133,10 +238,21 @@ function rollCheck(label: string, mod: number): void {
 
     <div class="pf2e-body">
       <div class="pf2e-scroll">
+        <!-- Auto-Inherited Vitals -->
         <div class="pf2e-vitals-bar">
           <div class="pf2e-stat-box">
             <span class="pf2e-stat-label">{{ t('pf2e.common.hp') }}</span>
-            <span class="pf2e-stat-val">{{ derived.currentHp }} / {{ derived.maxHp }}</span>
+            <div class="pf2e-hp-inline">
+              <input
+                type="number"
+                class="pf2e-mini-num"
+                :value="derived.currentHp"
+                :disabled="!ctx.editable"
+                @change="setCurrentHp(Number(($event.target as HTMLInputElement).value) || 0)"
+              />
+              <span>/</span>
+              <strong>{{ derived.maxHp }}</strong>
+            </div>
           </div>
           <div class="pf2e-stat-box">
             <span class="pf2e-stat-label">{{ t('pf2e.common.ac') }}</span>
@@ -145,7 +261,7 @@ function rollCheck(label: string, mod: number): void {
           <button
             type="button"
             class="pf2e-stat-box clickable"
-            @click="rollCheck(t('pf2e.common.perception'), derived.perception)"
+            @click="rollCheck(t('pf2e.common.perception'), derived.perception, $event)"
           >
             <span class="pf2e-stat-label">{{ t('pf2e.common.perception') }}</span>
             <span class="pf2e-stat-val">{{ formatSigned(derived.perception) }}</span>
@@ -155,7 +271,7 @@ function rollCheck(label: string, mod: number): void {
             :key="save"
             type="button"
             class="pf2e-stat-box clickable"
-            @click="rollCheck(getSaveLabel(save, loc), derived.saves[save])"
+            @click="rollCheck(getSaveLabel(save, loc), derived.saves[save], $event)"
           >
             <span class="pf2e-stat-label">{{ getSaveLabel(save, loc) }}</span>
             <span class="pf2e-stat-val">{{ formatSigned(derived.saves[save]) }}</span>
@@ -163,13 +279,35 @@ function rollCheck(label: string, mod: number): void {
           <button
             type="button"
             class="pf2e-stat-box clickable"
-            @click="rollCheck(t('pf2e.familiar.acrobaticsStealth'), derived.stealth)"
+            @click="rollCheck(t('pf2e.familiar.acrobaticsStealth'), derived.stealth, $event)"
           >
             <span class="pf2e-stat-label">{{ t('pf2e.common.stealth') }}</span>
             <span class="pf2e-stat-val">{{ formatSigned(derived.stealth) }}</span>
           </button>
+          <button
+            type="button"
+            class="pf2e-stat-box clickable"
+            @click="rollCheck(t('pf2e.familiar.otherSkills'), derived.otherSkills, $event)"
+          >
+            <span class="pf2e-stat-label">{{ t('pf2e.familiar.otherSkills') }}</span>
+            <span class="pf2e-stat-val">{{ formatSigned(derived.otherSkills) }}</span>
+          </button>
         </div>
 
+        <!-- Speeds & Conditions -->
+        <div class="pf2e-row pf2e-muted">
+          <span v-for="sp in SPEED_TYPES" v-show="rawSys.attributes.speed[sp] > 0" :key="sp">
+            {{
+              `${t(`pf2e.common.speedTypes.${sp}`)} ${t('pf2e.common.feet', { n: rawSys.attributes.speed[sp] })}`
+            }}
+          </span>
+          <span v-for="c in activeConditions" :key="c.slug" class="pf2e-cond-chip">
+            <img :src="c.icon" :alt="c.label" class="pfs-cond-icon" />
+            <span>{{ c.label }}</span>
+          </span>
+        </div>
+
+        <!-- Master Binding -->
         <div class="pf2e-card">
           <div class="pf2e-card-head">{{ t('pf2e.familiar.masterBinding') }}</div>
           <div class="pf2e-grid-3">
@@ -208,15 +346,32 @@ function rollCheck(label: string, mod: number): void {
           </div>
         </div>
 
+        <!-- Familiar & Master Abilities Pool -->
         <div class="pf2e-card">
           <div class="pf2e-card-head">
             <span>
-              {{ t('pf2e.familiar.familiarMasterAbilities') }}
-              ({{ derived.usedAbilities }} / {{ derived.abilityLimit }})
+              {{
+                `${t('pf2e.familiar.familiarMasterAbilities')} (${derived.usedAbilities} / ${derived.abilityLimit})`
+              }}
             </span>
+            <DuiButton
+              v-if="ctx.editable"
+              variant="secondary"
+              icon="library"
+              size="sm"
+              data-testid="pf2e-familiar-browse-btn"
+              @click="ctx.openCompendium({ tab: 'other', category: 'familiar' })"
+            >
+              {{ t('pf2e.character.browseCompendium') }}
+            </DuiButton>
           </div>
           <div class="pf2e-row">
-            <span v-for="(ab, idx) in rawSys.details.abilities" :key="idx" class="pf2e-cond-chip">
+            <span
+              v-for="(ab, idx) in rawSys.details.abilities"
+              :key="idx"
+              class="pf2e-cond-chip"
+              data-testid="pf2e-familiar-ability-chip"
+            >
               <span>{{ ab }}</span>
               <button
                 v-if="ctx.editable"
@@ -227,19 +382,67 @@ function rollCheck(label: string, mod: number): void {
                 ×
               </button>
             </span>
+            <span v-if="rawSys.details.abilities.length === 0" class="pf2e-muted">—</span>
           </div>
-          <div v-if="ctx.editable" class="pf2e-row">
-            <DuiTextField
-              v-model="newAbility"
-              :placeholder="t('pf2e.familiar.abilitiesPlaceholder')"
-              size="sm"
-            />
-            <DuiButton variant="secondary" icon="plus" size="sm" @click="addFamiliarAbility">
-              {{ t('pf2e.common.add') }}
-            </DuiButton>
+          <div v-if="ctx.editable" class="pf2e-grid-2">
+            <div class="pf2e-row">
+              <DuiSelect v-model="quickPickAbility" :options="quickAbilityOptions" size="sm" />
+              <DuiButton
+                variant="secondary"
+                icon="plus"
+                size="sm"
+                :disabled="!quickPickAbility"
+                data-testid="pf2e-familiar-quick-add"
+                @click="addFamiliarAbility(quickPickAbility)"
+              >
+                {{ t('pf2e.common.add') }}
+              </DuiButton>
+            </div>
+            <div class="pf2e-row">
+              <DuiTextField
+                v-model="newAbility"
+                :placeholder="t('pf2e.familiar.abilitiesPlaceholder')"
+                size="sm"
+                @keyup.enter="addFamiliarAbility()"
+              />
+              <DuiButton variant="secondary" icon="plus" size="sm" @click="addFamiliarAbility()">
+                {{ t('pf2e.common.add') }}
+              </DuiButton>
+            </div>
           </div>
         </div>
+
+        <DuiTextArea
+          v-if="ctx.editable"
+          :model-value="rawSys.details.description"
+          :label="t('pf2e.common.description')"
+          :rows="3"
+          @update:model-value="patchSystem({ details: { ...rawSys.details, description: $event } })"
+        />
       </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.pfs-portrait-btn {
+  padding: 0;
+  border: 2px solid var(--dui-border-brass-strong);
+  border-radius: var(--dui-radius-md);
+  background: var(--dui-sunken);
+  cursor: pointer;
+  flex: none;
+  overflow: hidden;
+  line-height: 0;
+}
+
+.pfs-portrait-btn:disabled {
+  cursor: default;
+}
+
+.pfs-cond-icon {
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+}
+</style>

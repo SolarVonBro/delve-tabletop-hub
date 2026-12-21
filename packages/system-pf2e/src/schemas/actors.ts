@@ -435,6 +435,7 @@ export const HazardSystemSchema = s.object(
         routine: s.string().default(''),
         reset: s.string().default(''),
         description: s.string().default(''),
+        regionId: s.string().nullable().default(null),
       })
       .default(() => ({
         level: 1,
@@ -444,6 +445,7 @@ export const HazardSystemSchema = s.object(
         routine: '',
         reset: '',
         description: '',
+        regionId: null,
       })),
     traits: Pf2eActorTraitsSchema,
     attributes: s
@@ -526,6 +528,8 @@ export const VehicleSystemSchema = s.object(
         crew: s.string().default('1 pilot'),
         crewCount: s.number({ int: true, min: 0 }).default(1),
         passengers: s.number({ int: true, min: 0 }).default(2),
+        crewActorIds: s.array(s.string()).default(() => []),
+        passengerActorIds: s.array(s.string()).default(() => []),
         pilotingCheck: s.string().default('Driving Lore'),
         pilotingDC: s.number({ int: true, min: 1 }).default(15),
         space: s
@@ -547,6 +551,8 @@ export const VehicleSystemSchema = s.object(
         crew: '1 pilot',
         crewCount: 1,
         passengers: 2,
+        crewActorIds: [],
+        passengerActorIds: [],
         pilotingCheck: 'Driving Lore',
         pilotingDC: 15,
         space: { long: 10, wide: 5, high: 5 },

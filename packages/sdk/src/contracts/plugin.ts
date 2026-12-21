@@ -377,6 +377,10 @@ export interface SheetContext<
   }): void;
   /** Places a token for this actor on the current scene. */
   spawnTokenOnScene?(): void;
+  /** Places a token for any world actor on the current scene (GM only; e.g. Party sheet). */
+  spawnActorToken?(actorId: string): void;
+  /** Opens another world actor's sheet window (e.g. clicking a Party member or Familiar master). */
+  openActorSheet?(actorId: string): void;
   /** Returns all world actors (for Familiar→Master, Party→Members, Loot→Split coins). */
   getWorldActors(): readonly ActorDocument[];
   /** Updates another world actor (e.g., Party group rest, XP distribution, Loot transfers). */
