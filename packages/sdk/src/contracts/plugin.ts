@@ -663,22 +663,55 @@ export interface TokenHudToggle {
   readonly tooltip?: string;
 }
 
+export interface TokenHudEffectBadge {
+  readonly id: string;
+  readonly label: string;
+  readonly img?: string;
+  readonly badge?: string;
+  readonly duration?: string;
+  readonly slug?: string;
+  readonly isCondition?: boolean;
+  readonly tooltip?: string;
+  readonly removeActionId?: string;
+}
+
+export interface TokenHudShieldInfo {
+  readonly current: number;
+  readonly max: number;
+  readonly acBonus: number;
+  readonly hardness: number;
+  readonly raised: boolean;
+  readonly broken: boolean;
+}
+
+export interface TokenHudDyingInfo {
+  readonly value: number;
+  readonly max: number;
+  readonly wounded: number;
+  readonly doomed?: number;
+}
+
 export interface TokenHudDrawerItem {
   readonly id: string;
   readonly label: string;
   readonly subtitle?: string;
   readonly img?: string;
   readonly actionCost?: string;
+  readonly actionGlyph?: '1' | '2' | '3' | 'R' | 'F' | 'P';
+  readonly rankCode?: 'U' | 'T' | 'E' | 'M' | 'L';
   readonly badges?: readonly string[];
   readonly formula?: string;
   readonly mapButtons?: readonly { readonly label: string; readonly formula: string }[];
   readonly damageFormula?: string;
   readonly damageType?: string;
   readonly traits?: readonly string[];
-  readonly kind?: 'strike' | 'spell' | 'skill' | 'save' | 'action' | 'item' | 'condition';
+  readonly kind?: 'strike' | 'spell' | 'skill' | 'save' | 'action' | 'item' | 'condition' | 'toggle';
   readonly itemId?: string;
   readonly actorId?: string;
   readonly conditionSlug?: string;
+  readonly actionId?: string;
+  readonly toggleActive?: boolean;
+  readonly secondaryAction?: { readonly label: string; readonly actionId: string };
   readonly uses?: { readonly value: number; readonly max: number };
   readonly description?: string;
   readonly template?: {
@@ -691,6 +724,7 @@ export interface TokenHudDrawerItem {
 
 export interface TokenHudDrawerSection {
   readonly title: string;
+  readonly badge?: string;
   readonly items: readonly TokenHudDrawerItem[];
 }
 
@@ -698,6 +732,8 @@ export interface TokenHudDrawerGroup {
   readonly id: 'actions' | 'items' | 'spells' | 'skills' | 'extras';
   readonly label: string;
   readonly icon: string;
+  readonly headerSummary?: string;
+  readonly headerAction?: { readonly label: string; readonly actionId: string; readonly icon?: string };
   readonly sections: readonly TokenHudDrawerSection[];
 }
 
@@ -705,11 +741,18 @@ export interface TokenHudModel {
   readonly systemId: string;
   readonly subtitle?: string;
   readonly level?: number | null;
+  readonly alliance?: 'party' | 'opposition' | 'neutral' | null;
   readonly ac?: { readonly value: number; readonly tooltip?: string } | null;
+  readonly shield?: TokenHudShieldInfo | null;
+  readonly dying?: TokenHudDyingInfo | null;
   readonly speeds?: readonly { readonly label: string; readonly value: number }[];
   readonly perception?: TokenHudStatPill | null;
   readonly saves?: readonly TokenHudStatPill[];
+  /** Key tactical skills displayed directly on the HUD (e.g. Stealth & Athletics in PF2e HUD). */
+  readonly quickSkills?: readonly TokenHudStatPill[];
   readonly resources?: readonly TokenHudResourceCounter[];
+  readonly activeEffects?: readonly TokenHudEffectBadge[];
+  readonly canRest?: boolean;
   readonly iwr?: {
     readonly immunities: readonly string[];
     readonly weaknesses: readonly string[];
@@ -722,6 +765,7 @@ export interface TokenHudModel {
 export interface TokenHudInteractionResult {
   readonly actorSystemPatch?: Record<string, unknown>;
   readonly actorItemsPatch?: ItemDocument[];
+  readonly tokenDispositionPatch?: TokenDocument['disposition'];
   readonly rollRequest?: SheetRollRequest;
   readonly chatCard?: SheetChatCardRequest;
   readonly message?: string;

@@ -29,6 +29,7 @@ export interface PinnedCharacterCard {
 defineProps<{
   players: readonly DockPlayerItem[];
   pinnedCharacter: PinnedCharacterCard | null;
+  hasPersistentHud?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -41,7 +42,11 @@ const { t } = useI18n();
 </script>
 
 <template>
-  <aside class="players-dock" :aria-label="t('game.players.dockTitle')">
+  <aside
+    class="players-dock"
+    :class="{ 'with-hud': hasPersistentHud }"
+    :aria-label="t('game.players.dockTitle')"
+  >
     <div v-if="pinnedCharacter" class="char-card" data-testid="pinned-character-card">
       <div class="char-head">
         <DuiAvatar
@@ -130,6 +135,11 @@ const { t } = useI18n();
   gap: 8px;
   width: 224px;
   pointer-events: none;
+  transition: bottom 140ms ease;
+}
+
+.players-dock.with-hud {
+  bottom: 142px;
 }
 
 .char-card,

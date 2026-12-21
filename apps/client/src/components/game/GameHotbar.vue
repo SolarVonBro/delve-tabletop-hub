@@ -23,8 +23,9 @@ const props = withDefaults(
     totalPages: number;
     slots: readonly HotbarSlotView[];
     locked?: boolean;
+    hasPersistentHud?: boolean;
   }>(),
-  { locked: false },
+  { locked: false, hasPersistentHud: false },
 );
 
 const emit = defineEmits<{
@@ -158,7 +159,12 @@ function onSlotContextMenu(ev: MouseEvent, item: HotbarSlotView): void {
 </script>
 
 <template>
-  <section class="game-hotbar" :aria-label="t('docs.hotbar.label')" data-testid="game-hotbar">
+  <section
+    class="game-hotbar"
+    :class="{ 'with-hud': hasPersistentHud }"
+    :aria-label="t('docs.hotbar.label')"
+    data-testid="game-hotbar"
+  >
     <div class="page-ctrl">
       <DuiIconButton
         icon="chevron-left"
@@ -250,6 +256,13 @@ function onSlotContextMenu(ev: MouseEvent, item: HotbarSlotView): void {
   scrollbar-width: none;
 }
 
+.game-hotbar.with-hud {
+  left: auto;
+  right: 10px;
+  transform: none;
+  max-width: calc(100% - 532px);
+}
+
 .page-ctrl,
 .hb-tools {
   flex: none;
@@ -296,10 +309,28 @@ function onSlotContextMenu(ev: MouseEvent, item: HotbarSlotView): void {
 }
 
 @media (max-width: 1520px) {
-  .game-hotbar {
+  .game-hotbar:not(.with-hud) {
     left: calc(244px + (100% - 256px) / 2);
     transform: translateX(-50%);
     max-width: calc(100% - 256px);
+  }
+
+  .game-hotbar.with-hud {
+    left: auto;
+    right: 10px;
+    transform: none;
+    gap: 3px;
+    padding: 4px 5px;
+    max-width: calc(100% - 524px);
+  }
+
+  .game-hotbar.with-hud .slot-row {
+    gap: 2px;
+  }
+
+  .game-hotbar.with-hud .hb-slot {
+    width: 31px;
+    height: 31px;
   }
 }
 

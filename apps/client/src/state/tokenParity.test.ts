@@ -398,8 +398,51 @@ describe('Token & Actor Deep Foundry Parity (Core & UI — system-agnostic)', ()
     expect(hud.find('.collapse-btn').exists()).toBe(false);
     expect(hud.find('[data-testid="persistent-hud-ac"]').text()).toContain('19');
     expect(hud.find('[data-testid="persistent-hud-variants"]').exists()).toBe(true);
+    expect(hud.find('[data-testid="persistent-hud-shortcuts"]').exists()).toBe(true);
+    expect(hud.find('[data-testid="persistent-hud-hero-points"]').exists()).toBe(true);
     await hud.get('[data-testid="persistent-hud-tab-actions"]').trigger('click');
     expect(hud.find('[data-testid="persistent-hud-drawer"]').text()).toContain('Longsword');
     hud.unmount();
+
+    // Interactive on-canvas Token HUD for GM/Owner opens sidebars and emits stat rolls & fade-on-drag
+    const ownerTok = createDocument('Token', { name: 'Seelah', disposition: 'friendly' });
+    const tokenHud = mount(TokenHoverTooltip, {
+      props: {
+        data: {
+          token: ownerTok,
+          portrait: '',
+          hpCurrent: 34,
+          hpMax: 34,
+          hpTemp: 0,
+          shieldCurrent: null,
+          shieldMax: null,
+          isOwner: true,
+          model,
+          screenBounds: { x: 250, y: 200, width: 100, height: 100 },
+        },
+        isGm: true,
+        policy: {
+          allyName: 'always',
+          enemyName: 'hover',
+          allyHealth: 'numbers',
+          enemyHealth: 'estimate',
+          allyConditions: 'all',
+          enemyConditions: 'gm',
+          locale: 'ru',
+        },
+        conditions: [],
+        locale: 'ru',
+        viewportWidth: 1366,
+        viewportHeight: 768,
+        fadeOnDrag: false,
+      },
+      global: { plugins: [makeUi('ru')] },
+    });
+    expect(tokenHud.find('[data-testid="token-hud-sidebars"]').exists()).toBe(true);
+    await tokenHud.get('[data-testid="token-hud-tab-actions"]').trigger('click');
+    expect(tokenHud.find('[data-testid="persistent-hud-drawer"]').text()).toContain('Longsword');
+    await tokenHud.setProps({ fadeOnDrag: true });
+    expect(tokenHud.find('[data-testid="token-hover-tooltip"]').classes()).toContain('faded');
+    tokenHud.unmount();
   });
 });

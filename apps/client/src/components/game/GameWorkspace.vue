@@ -157,6 +157,7 @@ import {
   readDragPayload,
   type DelveDragPayload,
 } from '../../state/dragDrop';
+import type { HudShortcutEntry } from '../../state/hudShortcuts';
 import {
   buildTokenHpMutation,
   buildTokenResourceBars,
@@ -1248,8 +1249,13 @@ function getEffectiveActorForToken(tok: TokenDocument | null | undefined): Actor
 }
 
 const pinnedHudTokenId = ref<string | null>(null);
+const lastPersistentTokenId = ref<string | null>(null);
+const hudAutoFollow = ref(true);
 const hoveredTokenId = ref<string | null>(null);
+const hoveringTokenCard = ref(false);
+const isCanvasDragActive = ref(false);
 let hoverTooltipTimer: ReturnType<typeof setTimeout> | null = null;
+let hoverLeaveTimer: ReturnType<typeof setTimeout> | null = null;
 const resolvedAssetUrls = ref<Record<string, string>>({});
 
 function resolveMediaUrl(src: string | null | undefined): string {
@@ -1371,6 +1377,9 @@ function syncSelectedTokenHud(): void {
     return;
   }
   selectedTokenHud.value = buildTokenHudSnapshotForId(detail.document.id);
+  if (hudAutoFollow.value && !pinnedHudTokenId.value) {
+    lastPersistentTokenId.value = detail.document.id;
+  }
   if (tokenHudTokenId.value && tokenHudTokenId.value !== detail.document.id) {
     tokenHudTokenId.value = null;
   }
@@ -1393,10 +1402,40 @@ const persistentHudSnapshot = computed<TokenHudSnapshot | null>(() => {
   void actorsList.value;
   void activeCombat.value;
   void selectedTokenHud.value;
-  const pinId = pinnedHudTokenId.value;
-  if (pinId) {
-    const pinnedSnap = buildTokenHudSnapshotForId(pinId);
+  void installedPlugins.value;
+  const engine = engineRef.value;
+  // 1. Explicitly pinned actor/token always wins
+  if (pinnedHudTokenId.value) {
+    const pinnedSnap = buildTokenHudSnapshotForId(pinnedHudTokenId.value);
     if (pinnedSnap) return pinnedSnap;
+  }
+  // 2. Auto-follow currently selected token
+  if (hudAutoFollow.value && selectedTokenHud.value) {
+    return selectedTokenHud.value;
+  }
+  // 3. Persist last selected token on canvas (never vanishes when clicking empty map)
+  if (lastPersistentTokenId.value) {
+    const lastSnap = buildTokenHudSnapshotForId(lastPersistentTokenId.value);
+    if (lastSnap) return lastSnap;
+  }
+  // 4. Player's own assigned character on the active scene (or GM's first friendly/PC token on load)
+  if (engine) {
+    const allTokens = engine.tokens.getAllTokens();
+    const myCharId = pinnedCharacter.value?.actorId ?? null;
+    if (myCharId) {
+      const ownTok = allTokens.find((tk) => tk.actorId === myCharId);
+      if (ownTok) {
+        const ownSnap = buildTokenHudSnapshotForId(ownTok.id);
+        if (ownSnap) return ownSnap;
+      }
+    }
+    const preferred =
+      allTokens.find((tk) => tk.actorLink && tk.disposition === 'friendly' && !tk.hidden) ??
+      allTokens.find((tk) => Boolean(tk.actorId) && !tk.hidden) ??
+      null;
+    if (preferred) {
+      return buildTokenHudSnapshotForId(preferred.id);
+    }
   }
   return selectedTokenHud.value;
 });
@@ -1404,6 +1443,7 @@ const persistentHudSnapshot = computed<TokenHudSnapshot | null>(() => {
 const persistentHudModel = computed<TokenHudModel | null>(() => {
   void editorRevision.value;
   void actorsList.value;
+  void installedPlugins.value;
   const hud = persistentHudSnapshot.value;
   if (!hud) return null;
   const actor = getEffectiveActorForToken(hud.document);
@@ -1671,8 +1711,8 @@ function handleHudToggleCombat(): void {
   syncSelectedTokenHud();
 }
 
-function handlePersistentHudStat(pill: TokenHudStatPill): void {
-  const hud = persistentHudSnapshot.value;
+function handleHudStatForToken(tokenId: string, pill: TokenHudStatPill): void {
+  const hud = buildTokenHudSnapshotForId(tokenId);
   if (!hud || !pill.formula) return;
   handleSheetRoll(
     {
@@ -1685,12 +1725,11 @@ function handlePersistentHudStat(pill: TokenHudStatPill): void {
   );
 }
 
-function handlePersistentHudDrawerItem(ev: {
-  item: TokenHudDrawerItem;
-  formulaOverride?: string;
-  rollDamage?: boolean;
-}): void {
-  const hud = persistentHudSnapshot.value;
+function handleHudDrawerItemForToken(
+  tokenId: string,
+  ev: { item: TokenHudDrawerItem; formulaOverride?: string; rollDamage?: boolean },
+): void {
+  const hud = buildTokenHudSnapshotForId(tokenId);
   if (!hud) return;
   const { item, formulaOverride, rollDamage } = ev;
 
@@ -1767,8 +1806,8 @@ function handlePersistentHudDrawerItem(ev: {
   );
 }
 
-function handlePersistentHudAction(actionId: string): void {
-  const hud = persistentHudSnapshot.value;
+function handleHudActionForToken(tokenId: string, actionId: string): void {
+  const hud = buildTokenHudSnapshotForId(tokenId);
   const engine = engineRef.value;
   if (!hud || !engine || !hud.canEdit) return;
   const provider = pluginManager.registry.getTokenHudProvider();
@@ -1794,6 +1833,12 @@ function handlePersistentHudAction(actionId: string): void {
     editorRevision.value += 1;
     syncSelectedTokenHud();
   }
+  if (res.tokenDispositionPatch) {
+    engine.updateToken(hud.document.id, { disposition: res.tokenDispositionPatch });
+    commitSceneMutation(t('game.hud.actionsTitle'));
+    editorRevision.value += 1;
+    syncSelectedTokenHud();
+  }
   if (res.rollRequest) {
     handleSheetRoll(
       { ...res.rollRequest, speakerAlias: hud.document.name },
@@ -1809,6 +1854,50 @@ function handlePersistentHudAction(actionId: string): void {
   if (res.message) {
     notify(res.message, 'info');
   }
+}
+
+function handleHudShortcutTrigger(tokenId: string, entry: HudShortcutEntry): void {
+  if (entry.kind === 'macro') {
+    void executeMacroById(entry.id);
+    return;
+  }
+  if (entry.actionId) {
+    handleHudActionForToken(tokenId, entry.actionId);
+    return;
+  }
+  handleHudDrawerItemForToken(tokenId, {
+    item: {
+      id: entry.id,
+      label: entry.label,
+      img: entry.img ?? undefined,
+      kind: entry.kind,
+      formula: entry.formula,
+      damageFormula: entry.damageFormula,
+      damageType: entry.damageType,
+      itemId: entry.itemId,
+      actorId: entry.actorId,
+      conditionSlug: entry.conditionSlug,
+      subtitle: entry.subtitle,
+    },
+  });
+}
+
+function handleTokenHudHoverEnter(): void {
+  hoveringTokenCard.value = true;
+  if (hoverLeaveTimer) {
+    clearTimeout(hoverLeaveTimer);
+    hoverLeaveTimer = null;
+  }
+}
+
+function handleTokenHudHoverLeave(): void {
+  hoveringTokenCard.value = false;
+  if (hoverLeaveTimer) clearTimeout(hoverLeaveTimer);
+  hoverLeaveTimer = setTimeout(() => {
+    if (!hoveringTokenCard.value) {
+      hoveredTokenId.value = null;
+    }
+  }, 220);
 }
 
 function handleActionHudTrigger(payload: QuickActionPayload): void {
@@ -4368,6 +4457,7 @@ function openWorldSearchEntry(entry: SearchHit['entry']): void {
 // Canvas & Hotbar Drag-and-Drop Handlers (including Effects/Conditions onto Tokens!)
 // ---------------------------------------------------------------------------
 function handleCanvasDragOver(ev: DragEvent): void {
+  isCanvasDragActive.value = true;
   const engine = engineRef.value;
   const hostEl = canvasHost.value;
   if (!engine || !hostEl) return;
@@ -4411,6 +4501,7 @@ function applyDroppedItemDocToToken(targetToken: TokenDocument, itemDoc: ItemDoc
 }
 
 function handleCanvasDrop(ev: DragEvent): void {
+  isCanvasDragActive.value = false;
   const engine = engineRef.value;
   const hostEl = canvasHost.value;
   if (!engine || !hostEl) return;
@@ -5201,6 +5292,7 @@ function attachJoinedPlayerSession(joined: ActivePlayerSession): void {
 // ---------------------------------------------------------------------------
 function syncPluginState(): void {
   installedPlugins.value = pluginManager.listPlugins();
+  editorRevision.value += 1;
   pluginErrors.value = [...pluginManager.registry.getErrors()];
   pluginToolbarTools.value = pluginManager.registry
     .getToolbarTools()
@@ -6251,13 +6343,26 @@ onMounted(async () => {
           clearTimeout(hoverTooltipTimer);
           hoverTooltipTimer = null;
         }
+        if (hoverLeaveTimer) {
+          clearTimeout(hoverLeaveTimer);
+          hoverLeaveTimer = null;
+        }
         if (!tokId) {
-          hoveredTokenId.value = null;
+          // Sticky hover bridge: keep interactive Token HUD open for 220ms so cursor can enter it!
+          hoverLeaveTimer = setTimeout(() => {
+            if (!hoveringTokenCard.value) {
+              hoveredTokenId.value = null;
+            }
+          }, 220);
+          return;
+        }
+        if (hoveredTokenId.value) {
+          hoveredTokenId.value = tokId;
           return;
         }
         hoverTooltipTimer = setTimeout(() => {
           hoveredTokenId.value = tokId;
-        }, 160);
+        }, 120);
       },
       onRegionNotification: (msg) => {
         notify(msg, 'info');
@@ -6325,11 +6430,18 @@ onMounted(async () => {
   }
 
   window.addEventListener('keydown', onGlobalKeyDown);
+  window.addEventListener('dragend', onGlobalDragEnd);
   const desktop = desktopRuntime();
   if (desktop) void initDesktopFeatures(desktop);
 });
 
+function onGlobalDragEnd(): void {
+  isCanvasDragActive.value = false;
+  engineRef.value?.setDropTargetToken(null);
+}
+
 onUnmounted(() => {
+  window.removeEventListener('dragend', onGlobalDragEnd);
   disposeChatCardActions();
   setEngineAssetResolver(null);
   sceneAssets.dispose();
@@ -6431,6 +6543,7 @@ onUnmounted(() => {
       <PlayersDock
         :players="dockPlayers"
         :pinned-character="pinnedCharacter"
+        :has-persistent-hud="Boolean(persistentHudSnapshot && showActionHud)"
         :class="{ 'mobile-character-visible': mobileTab === 'character' }"
         @focus-character="(id) => engineRef?.flyToToken(id)"
         @open-sheet="(actorId) => openActorSheet(actorId)"
@@ -6550,7 +6663,7 @@ onUnmounted(() => {
         @select="(v) => selectedTokenHud && handleSelectTokenVariant(selectedTokenHud.document.id, v)"
       />
 
-      <!-- PF2e HUD Style Interactive Token Hover Tooltip -->
+      <!-- PF2e HUD Interactive Token HUD (on-canvas beside hovered token, sticky hover bridge + 5 sidebars) -->
       <TokenHoverTooltip
         v-if="hoveredTokenTooltipData"
         :data="hoveredTokenTooltipData"
@@ -6560,12 +6673,34 @@ onUnmounted(() => {
         :locale="locale === 'en' ? 'en' : 'ru'"
         :viewport-width="canvasViewportSize.width"
         :viewport-height="canvasViewportSize.height"
+        :pinned-to-persistent="pinnedHudTokenId === hoveredTokenTooltipData.token.id"
+        :fade-on-drag="isCanvasDragActive"
+        @hover-enter="handleTokenHudHoverEnter"
+        @hover-leave="handleTokenHudHoverLeave"
+        @commit-hp="(expr) => hoveredTokenTooltipData && commitHpForToken(hoveredTokenTooltipData.token.id, expr)"
+        @trigger-stat="(pill) => hoveredTokenTooltipData && handleHudStatForToken(hoveredTokenTooltipData.token.id, pill)"
+        @trigger-drawer-item="(ev) => hoveredTokenTooltipData && handleHudDrawerItemForToken(hoveredTokenTooltipData.token.id, ev)"
+        @hud-action="(id) => hoveredTokenTooltipData && handleHudActionForToken(hoveredTokenTooltipData.token.id, id)"
+        @pin-to-persistent="
+          () => {
+            if (!hoveredTokenTooltipData) return;
+            const tid = hoveredTokenTooltipData.token.id;
+            pinnedHudTokenId = pinnedHudTokenId === tid ? null : tid;
+          }
+        "
+        @increment-status="
+          (spec) => hoveredTokenTooltipData && handleHudIncrementStatus(spec, hoveredTokenTooltipData.token.id)
+        "
+        @decrement-status="
+          (spec) => hoveredTokenTooltipData && handleHudDecrementStatus(spec, hoveredTokenTooltipData.token.id)
+        "
       />
 
-      <!-- PF2e HUD Style Persistent Bottom HUD (Zero dropdown chevron, zero redundant Open Sheet btn) -->
+      <!-- PF2e HUD Persistent Bottom-Left HUD (Portrait + Stats + 5 Sidebars + 2-Row Shortcuts) -->
       <CanvasActionHud
         v-if="persistentHudSnapshot && showActionHud"
         :token-id="persistentHudSnapshot.document.id"
+        :actor-key="persistentHudSnapshot.document.actorId || persistentHudSnapshot.document.id"
         :token-name="persistentHudSnapshot.document.name"
         :portrait="persistentHudPortrait"
         :hp-current="persistentHudSnapshot.hpCurrent"
@@ -6575,6 +6710,8 @@ onUnmounted(() => {
         :shield-max="persistentHudSnapshot.shieldMax"
         :can-edit="persistentHudSnapshot.canEdit"
         :pinned="pinnedHudTokenId === persistentHudSnapshot.document.id"
+        :auto-follow="hudAutoFollow"
+        :fade-on-drag="isCanvasDragActive"
         :model="persistentHudModel"
         :status-effects="persistentHudSnapshot.document.statusEffects"
         :conditions="conditionVisuals"
@@ -6584,9 +6721,9 @@ onUnmounted(() => {
         :resolve-variant-src="resolveMediaUrl"
         :actions="selectedTokenActions"
         @trigger-action="handleActionHudTrigger"
-        @trigger-drawer-item="handlePersistentHudDrawerItem"
-        @trigger-stat="handlePersistentHudStat"
-        @hud-action="handlePersistentHudAction"
+        @trigger-drawer-item="(ev) => persistentHudSnapshot && handleHudDrawerItemForToken(persistentHudSnapshot.document.id, ev)"
+        @trigger-stat="(pill) => persistentHudSnapshot && handleHudStatForToken(persistentHudSnapshot.document.id, pill)"
+        @hud-action="(id) => persistentHudSnapshot && handleHudActionForToken(persistentHudSnapshot.document.id, id)"
         @commit-hp="(expr) => persistentHudSnapshot && commitHpForToken(persistentHudSnapshot.document.id, expr)"
         @toggle-pin="
           () => {
@@ -6597,6 +6734,7 @@ onUnmounted(() => {
                 : persistentHudSnapshot.document.id;
           }
         "
+        @toggle-follow="hudAutoFollow = !hudAutoFollow"
         @open-sheet="
           persistentHudSnapshot && openTokenActorSheet(persistentHudSnapshot.document.id)
         "
@@ -6609,6 +6747,9 @@ onUnmounted(() => {
         @decrement-status="
           (spec) => persistentHudSnapshot && handleHudDecrementStatus(spec, persistentHudSnapshot.document.id)
         "
+        @trigger-shortcut="
+          (entry) => persistentHudSnapshot && handleHudShortcutTrigger(persistentHudSnapshot.document.id, entry)
+        "
       />
 
       <Dice3dOverlay ref="dice3dRef" :profile="profile" :theme="diceTheme" />
@@ -6618,6 +6759,7 @@ onUnmounted(() => {
         :total-pages="HOTBAR_PAGES"
         :slots="hotbarSlots"
         :locked="hotbarLocked"
+        :has-persistent-hud="Boolean(persistentHudSnapshot && showActionHud)"
         @prev-page="
           hotbarMgr.prevPage();
           refreshWorkspaceState();
