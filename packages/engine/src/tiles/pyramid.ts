@@ -123,7 +123,8 @@ export function selectLodForZoom(
   lodBias = 0,
 ): number {
   const effectiveScale = Math.max(0.01, cameraScale * Math.max(0.5, resolution));
-  const rawLod = Math.floor(-Math.log2(effectiveScale) + lodBias + 0.15);
+  // Keep crisp native LOD 0 at normal zoom levels instead of dropping prematurely to half-res LOD 1
+  const rawLod = Math.floor(-Math.log2(effectiveScale) + lodBias + 0.01);
   return clamp(rawLod, 0, spec.maxLod);
 }
 
@@ -236,6 +237,8 @@ export function createCanvasTileEncoder(): TileEncoder {
         const canvas = new OffscreenCanvas(dw, dh);
         const ctx = canvas.getContext('2d');
         if (!ctx) throw new Error('Failed to acquire OffscreenCanvas 2D context');
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(source as CanvasImageSource, sx, sy, sw, sh, 0, 0, dw, dh);
         const blob = await canvas.convertToBlob({ type: mimeType, quality });
         return new Uint8Array(await blob.arrayBuffer());
@@ -246,6 +249,8 @@ export function createCanvasTileEncoder(): TileEncoder {
         canvas.height = dh;
         const ctx = canvas.getContext('2d');
         if (!ctx) throw new Error('Failed to acquire Canvas 2D context');
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(source as CanvasImageSource, sx, sy, sw, sh, 0, 0, dw, dh);
         const blob = await new Promise<Blob>((resolve, reject) => {
           canvas.toBlob(
@@ -280,7 +285,7 @@ export async function sliceImageToTilePyramid(
   options: SliceImageOptions,
 ): Promise<TilePyramidManifest> {
   const format = options.format ?? 'webp';
-  const quality = options.quality ?? 0.85;
+  const quality = options.quality ?? 0.94;
   const spec = buildTilePyramidSpec(
     source.width,
     source.height,

@@ -311,8 +311,15 @@ export function enrichJournalHtml(
   );
 
   html = html.replace(
-    /@Ref(?:\[[^\]]*\])?\{([^}]+)\}/gi,
-    (_full, label: string) => `<span class="delve-inline-ref">${escapeAttr(label.trim())}</span>`,
+    /@Ref(?:\[([^\]]*)\])?\{([^}]+)\}/gi,
+    (_full, refTarget: string | undefined, label: string) => {
+      const cleanRef = (refTarget ?? '').trim();
+      const cleanLabel = label.trim();
+      if (cleanRef) {
+        return `<span class="delve-inline-ref" draggable="true" data-ref="${escapeAttr(cleanRef)}" data-label="${escapeAttr(cleanLabel)}">${escapeAttr(cleanLabel)}</span>`;
+      }
+      return `<span class="delve-inline-ref">${escapeAttr(cleanLabel)}</span>`;
+    },
   );
 
   html = html.replace(DELVE_MENTION_TAG, (full, lead: string, name: string) => {

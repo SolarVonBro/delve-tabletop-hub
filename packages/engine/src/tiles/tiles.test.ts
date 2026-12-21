@@ -103,7 +103,7 @@ describe('Image Pyramid LOD Slicer & LRU TileStreamer', () => {
       profile: 'eco',
     });
     expect(calls).toEqual([
-      [8, { baseHash: 'base', tileSize: 512, quality: 0.85, profile: 'eco' }],
+      [8, { baseHash: 'base', tileSize: 512, quality: 0.94, profile: 'eco' }],
     ]);
     expect(manifest.spec).toMatchObject({ width: 1300, height: 700, maxLod: 2, totalTiles: 9 });
     expect(manifest.tileHashes['0/0/0']).toBe('a'.repeat(64));

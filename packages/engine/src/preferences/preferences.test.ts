@@ -13,7 +13,7 @@ describe('PreferenceManager & PerformanceProfile Presets', () => {
     expect(ultra.weatherEnabled).toBe(true);
     expect(ultra.dice3dMode).toBe('webgl-shadows');
 
-    expect(balanced.maxDpr).toBe(1.5);
+    expect(balanced.maxDpr).toBe(2.0);
     expect(balanced.animatedLightFps).toBe(30);
     expect(balanced.dice3dMode).toBe('webgl-no-shadows');
 
@@ -34,7 +34,7 @@ describe('PreferenceManager & PerformanceProfile Presets', () => {
     const listener = vi.fn();
     const unsub = prefs.onChange(listener);
 
-    expect(prefs.resolveResolution(2.5)).toBe(1.5);
+    expect(prefs.resolveResolution(2.5)).toBe(2.0);
     expect(prefs.resolveResolution(1.0)).toBe(1.0);
 
     prefs.setProfile('eco');

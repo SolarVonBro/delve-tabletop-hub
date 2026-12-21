@@ -1,4 +1,4 @@
-import { Texture } from 'pixi.js';
+import { ImageSource, Texture } from 'pixi.js';
 
 /**
  * Turns an `asset:<sha256>` reference (a file of the world's asset library) into a loadable URL,
@@ -28,6 +28,10 @@ export async function resolveEngineAssetUrl(src: string): Promise<string | null>
   return assetResolver ? await assetResolver(src) : null;
 }
 
+/**
+ * Decodes an image into a high-clarity GPU Texture with automatic mipmaps and anisotropic
+ * filtering enabled — prevents shimmering and downscale blur on tokens, portraits, tiles, and icons.
+ */
 async function decodeImage(url: string): Promise<Texture | null> {
   if (typeof Image === 'undefined') return null;
   const img = new Image();
@@ -39,7 +43,13 @@ async function decodeImage(url: string): Promise<Texture | null> {
   } catch {
     return null;
   }
-  return Texture.from(img);
+  const source = new ImageSource({
+    resource: img,
+    autoGenerateMipmaps: true,
+    scaleMode: 'linear',
+    maxAnisotropy: 4,
+  });
+  return new Texture({ source });
 }
 
 /**

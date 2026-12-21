@@ -18,4 +18,13 @@ export {
   type TokenVisualState,
 } from './tokenManager.js';
 
-export { TokenLayerRenderer, type TokenRendererSyncOptions } from './tokenRenderer.js';
+export {
+  TokenLayerRenderer,
+  computeHealthEstimate,
+  type HealthEstimateTier,
+  type TokenConditionsVisibilityMode,
+  type TokenDisplayPolicy,
+  type TokenHealthDisplayMode,
+  type TokenNameVisibilityMode,
+  type TokenRendererSyncOptions,
+} from './tokenRenderer.js';

@@ -13,6 +13,12 @@ import {
   type StorageAdapter,
   type WorldPermissionMatrix,
 } from '@delve/shared';
+import type {
+  TokenConditionsVisibilityMode,
+  TokenDisplayPolicy,
+  TokenHealthDisplayMode,
+  TokenNameVisibilityMode,
+} from '@delve/engine';
 import type { ExtensionRegistry, SettingChange, SettingDefinition } from '@delve/sdk';
 
 /**
@@ -116,6 +122,88 @@ export const CORE_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
     type: 'boolean',
     default: true,
   },
+  {
+    key: 'tokenAllyNameMode',
+    name: 'settings.world.tokenAllyNameMode',
+    hint: 'settings.world.tokenAllyNameModeHint',
+    scope: 'world',
+    type: 'select',
+    default: 'always',
+    choices: {
+      always: 'settings.world.tokVisAlways',
+      hover: 'settings.world.tokVisHover',
+      owner: 'settings.world.tokVisOwner',
+      none: 'settings.world.tokVisNone',
+    },
+  },
+  {
+    key: 'tokenEnemyNameMode',
+    name: 'settings.world.tokenEnemyNameMode',
+    hint: 'settings.world.tokenEnemyNameModeHint',
+    scope: 'world',
+    type: 'select',
+    default: 'hover',
+    choices: {
+      always: 'settings.world.tokVisAlways',
+      hover: 'settings.world.tokVisHover',
+      owner: 'settings.world.tokVisOwner',
+      none: 'settings.world.tokVisNone',
+    },
+  },
+  {
+    key: 'tokenAllyHealthMode',
+    name: 'settings.world.tokenAllyHealthMode',
+    hint: 'settings.world.tokenAllyHealthModeHint',
+    scope: 'world',
+    type: 'select',
+    default: 'numbers',
+    choices: {
+      numbers: 'settings.world.tokHpNumbers',
+      bar: 'settings.world.tokHpBar',
+      estimate: 'settings.world.tokHpEstimate',
+      none: 'settings.world.tokVisNone',
+    },
+  },
+  {
+    key: 'tokenEnemyHealthMode',
+    name: 'settings.world.tokenEnemyHealthMode',
+    hint: 'settings.world.tokenEnemyHealthModeHint',
+    scope: 'world',
+    type: 'select',
+    default: 'estimate',
+    choices: {
+      numbers: 'settings.world.tokHpNumbers',
+      bar: 'settings.world.tokHpBar',
+      estimate: 'settings.world.tokHpEstimate',
+      none: 'settings.world.tokVisNone',
+    },
+  },
+  {
+    key: 'tokenAllyConditionsVisibility',
+    name: 'settings.world.tokenAllyConditionsVisibility',
+    hint: 'settings.world.tokenAllyConditionsVisibilityHint',
+    scope: 'world',
+    type: 'select',
+    default: 'all',
+    choices: {
+      all: 'settings.world.tokCondAll',
+      owner: 'settings.world.tokCondOwner',
+      gm: 'settings.world.tokCondGm',
+    },
+  },
+  {
+    key: 'tokenEnemyConditionsVisibility',
+    name: 'settings.world.tokenEnemyConditionsVisibility',
+    hint: 'settings.world.tokenEnemyConditionsVisibilityHint',
+    scope: 'world',
+    type: 'select',
+    default: 'all',
+    choices: {
+      all: 'settings.world.tokCondAll',
+      owner: 'settings.world.tokCondOwner',
+      gm: 'settings.world.tokCondGm',
+    },
+  },
 ];
 
 const CLIENT_STORAGE_KEY = 'delve.settings.client.v1';
@@ -214,6 +302,26 @@ export class WorldSettingsService {
   playerRollMode(): RollMode {
     const mode = this.get<string>('playerRollMode');
     return mode === 'gmroll' || mode === 'blindroll' || mode === 'selfroll' ? mode : 'public';
+  }
+
+  tokenDisplayPolicy(locale: 'ru' | 'en'): TokenDisplayPolicy {
+    const pickName = (v: unknown, fb: TokenNameVisibilityMode): TokenNameVisibilityMode =>
+      v === 'always' || v === 'hover' || v === 'owner' || v === 'none' ? v : fb;
+    const pickHp = (v: unknown, fb: TokenHealthDisplayMode): TokenHealthDisplayMode =>
+      v === 'numbers' || v === 'bar' || v === 'estimate' || v === 'none' ? v : fb;
+    const pickCond = (
+      v: unknown,
+      fb: TokenConditionsVisibilityMode,
+    ): TokenConditionsVisibilityMode => (v === 'all' || v === 'owner' || v === 'gm' ? v : fb);
+    return {
+      allyName: pickName(this.get('tokenAllyNameMode'), 'always'),
+      enemyName: pickName(this.get('tokenEnemyNameMode'), 'hover'),
+      allyHealth: pickHp(this.get('tokenAllyHealthMode'), 'numbers'),
+      enemyHealth: pickHp(this.get('tokenEnemyHealthMode'), 'estimate'),
+      allyConditions: pickCond(this.get('tokenAllyConditionsVisibility'), 'all'),
+      enemyConditions: pickCond(this.get('tokenEnemyConditionsVisibility'), 'all'),
+      locale,
+    };
   }
 
   dispose(): void {

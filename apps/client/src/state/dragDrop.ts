@@ -6,6 +6,8 @@ export type DragDocumentKind =
   | 'Scene'
   | 'Actor'
   | 'Item'
+  | 'Condition'
+  | 'Effect'
   | 'SystemAction'
   | 'JournalEntry'
   | 'Playlist'
@@ -21,6 +23,10 @@ export interface DelveDragPayload {
   img?: string | null;
   packId?: string;
   documentType?: string;
+  uuid?: string;
+  slug?: string;
+  conditionValue?: number | null;
+  rawDocument?: Record<string, unknown>;
   fromSlot?: number;
   actorId?: string;
   itemId?: string;
@@ -47,21 +53,26 @@ export function readDragPayload(ev: DragEvent): DelveDragPayload | null {
     if (!parsed || typeof parsed.kind !== 'string' || typeof parsed.id !== 'string') {
       return null;
     }
-    return {
+    const result: DelveDragPayload = {
       kind: parsed.kind as DragDocumentKind,
       id: parsed.id,
       name: typeof parsed.name === 'string' ? parsed.name : parsed.id,
       img: parsed.img ?? null,
-      packId: parsed.packId,
-      documentType: parsed.documentType,
-      fromSlot: parsed.fromSlot,
-      actorId: parsed.actorId,
-      itemId: parsed.itemId,
-      actionKind: parsed.actionKind,
-      formula: parsed.formula,
-      damageFormula: parsed.damageFormula,
-      subtitle: parsed.subtitle,
     };
+    if (parsed.packId !== undefined) result.packId = parsed.packId;
+    if (parsed.documentType !== undefined) result.documentType = parsed.documentType;
+    if (parsed.uuid !== undefined) result.uuid = parsed.uuid;
+    if (parsed.slug !== undefined) result.slug = parsed.slug;
+    if (parsed.conditionValue !== undefined) result.conditionValue = parsed.conditionValue;
+    if (parsed.rawDocument !== undefined) result.rawDocument = parsed.rawDocument;
+    if (parsed.fromSlot !== undefined) result.fromSlot = parsed.fromSlot;
+    if (parsed.actorId !== undefined) result.actorId = parsed.actorId;
+    if (parsed.itemId !== undefined) result.itemId = parsed.itemId;
+    if (parsed.actionKind !== undefined) result.actionKind = parsed.actionKind;
+    if (parsed.formula !== undefined) result.formula = parsed.formula;
+    if (parsed.damageFormula !== undefined) result.damageFormula = parsed.damageFormula;
+    if (parsed.subtitle !== undefined) result.subtitle = parsed.subtitle;
+    return result;
   } catch {
     return null;
   }
@@ -74,6 +85,8 @@ export function dragPayloadToHotbarBinding(
     Macro: 'macro',
     RollTable: 'rollTable',
     Item: 'item',
+    Condition: null,
+    Effect: null,
     SystemAction: 'action',
     JournalEntry: 'journal',
     Actor: 'actor',

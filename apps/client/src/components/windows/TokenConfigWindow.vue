@@ -23,6 +23,8 @@ import {
   type ActorDocument,
   type TokenAura,
   type TokenDocument,
+  type TokenSelectionShape,
+  type TokenVariant,
 } from '@delve/shared';
 import type { SceneEditorContext } from './editorContext';
 
@@ -63,6 +65,10 @@ const token = computed<TokenDocument | null>(() => {
         height: p.height,
         disposition: p.disposition,
         texture: p.texture,
+        variants: p.variants ?? [],
+        activeVariantId: p.activeVariantId ?? null,
+        circularMask: p.circularMask ?? true,
+        selectionShape: p.selectionShape ?? 'circle',
         ring: p.ring,
         bars: p.bars,
         sight: p.sight,
@@ -124,6 +130,11 @@ const visionOptions = computed<SelectOption<TokenDocument['sight']['visionMode']
   { value: 'monochromatic', label: t('game.windows.token.visionModes.monochromatic') },
 ]);
 
+const selectionShapeOptions = computed<SelectOption<TokenSelectionShape>[]>(() => [
+  { value: 'circle', label: t('game.windows.token.selectionShapes.circle') },
+  { value: 'square', label: t('game.windows.token.selectionShapes.square') },
+]);
+
 const ringStyleOptions = computed<SelectOption<RingStylePreset>[]>(() =>
   (Object.keys(RING_STYLE_PRESETS) as RingStylePreset[]).map((k) => ({
     value: k,
@@ -148,6 +159,10 @@ function patchToken(patch: Partial<TokenDocument>, coalesceKey?: string): void {
     if (patch.height !== undefined) protoPatch.height = patch.height;
     if (patch.disposition !== undefined) protoPatch.disposition = patch.disposition;
     if (patch.texture !== undefined) protoPatch.texture = patch.texture;
+    if (patch.variants !== undefined) protoPatch.variants = patch.variants;
+    if (patch.activeVariantId !== undefined) protoPatch.activeVariantId = patch.activeVariantId;
+    if (patch.circularMask !== undefined) protoPatch.circularMask = patch.circularMask;
+    if (patch.selectionShape !== undefined) protoPatch.selectionShape = patch.selectionShape;
     if (patch.ring !== undefined) protoPatch.ring = patch.ring;
     if (patch.bars !== undefined) protoPatch.bars = patch.bars;
     if (patch.sight !== undefined) protoPatch.sight = patch.sight;
@@ -211,6 +226,70 @@ function updateHp(value: number, max: number): void {
   }
   props.editor.engine.tokens.setTokenResources(props.objectId, existing);
   props.editor.commitSceneChange(t('game.history.objectEdit'), `tok:hp:${props.objectId}`);
+}
+
+function addVariant(): void {
+  if (!token.value) return;
+  const cur = token.value.variants ?? [];
+  const next: TokenVariant = {
+    id: `var-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    name: `${t('game.windows.token.variantDefaultName')} ${cur.length + 1}`,
+    src: cur.length === 0 ? token.value.texture.src : '',
+    assetHash: null,
+    scaleX: token.value.texture.scaleX,
+    scaleY: token.value.texture.scaleY,
+    ringColor: null,
+  };
+  patchToken({
+    variants: [...cur, next],
+    ...(cur.length === 0 ? { activeVariantId: next.id } : {}),
+  });
+}
+
+function updateVariant(idx: number, patch: Partial<TokenVariant>): void {
+  if (!token.value) return;
+  const list = (token.value.variants ?? []).map((v, i) => (i === idx ? { ...v, ...patch } : v));
+  const updated = list[idx];
+  const isActive = updated && token.value.activeVariantId === updated.id;
+  patchToken(
+    {
+      variants: list,
+      ...(isActive && updated
+        ? {
+            texture: {
+              ...token.value.texture,
+              src: updated.src,
+              scaleX: updated.scaleX,
+              scaleY: updated.scaleY,
+            },
+          }
+        : {}),
+    },
+    `tok:var:${idx}`,
+  );
+}
+
+function activateVariant(variant: TokenVariant): void {
+  if (!token.value) return;
+  patchToken({
+    activeVariantId: variant.id,
+    texture: {
+      ...token.value.texture,
+      src: variant.src,
+      scaleX: variant.scaleX,
+      scaleY: variant.scaleY,
+    },
+    ...(variant.ringColor ? { ring: { ...token.value.ring, ringColor: variant.ringColor } } : {}),
+  });
+}
+
+function removeVariant(idx: number): void {
+  if (!token.value) return;
+  const list = (token.value.variants ?? []).filter((_, i) => i !== idx);
+  const removed = (token.value.variants ?? [])[idx];
+  const nextActive =
+    removed && token.value.activeVariantId === removed.id ? (list[0]?.id ?? null) : token.value.activeVariantId;
+  patchToken({ variants: list, activeVariantId: nextActive });
 }
 
 function addAura(): void {
@@ -370,6 +449,89 @@ function setDetectionRange(id: (typeof DETECTION_MODE_IDS)[number], range: numbe
             {{ t('game.windows.token.flipY') }}
           </DuiButton>
         </div>
+        <div class="cfg-grid-2">
+          <DuiSwitch
+            :model-value="token.circularMask !== false"
+            :label="t('game.windows.token.circularMask')"
+            @update:model-value="patchToken({ circularMask: $event })"
+          />
+          <DuiSelect
+            :model-value="token.selectionShape ?? 'circle'"
+            :options="selectionShapeOptions"
+            :label="t('game.windows.token.selectionShape')"
+            size="sm"
+            @update:model-value="patchToken({ selectionShape: $event })"
+          />
+        </div>
+
+        <!-- Multi-token variants (образы/формы токена) -->
+        <div class="cfg-card" data-testid="token-variants-section">
+          <div class="cfg-section-head">
+            <span>{{ t('game.windows.token.variantsHeading') }}</span>
+            <DuiButton
+              variant="secondary"
+              icon="plus"
+              size="sm"
+              data-testid="token-add-variant"
+              @click="addVariant"
+            >
+              {{ t('game.windows.token.addVariant') }}
+            </DuiButton>
+          </div>
+          <p v-if="(token.variants ?? []).length === 0" class="cfg-hint">
+            {{ t('game.windows.token.variantsHint') }}
+          </p>
+          <div
+            v-for="(variant, idx) in token.variants ?? []"
+            :key="variant.id"
+            class="cfg-stack"
+            data-testid="token-variant-row"
+          >
+            <div class="cfg-grid-2">
+              <DuiTextField
+                :model-value="variant.name"
+                :label="t('game.windows.token.variantName')"
+                size="sm"
+                @update:model-value="updateVariant(idx, { name: $event })"
+              />
+              <div class="cfg-pick-row">
+                <DuiTextField
+                  :model-value="variant.src"
+                  :label="t('game.windows.token.textureSrc')"
+                  size="sm"
+                  @update:model-value="updateVariant(idx, { src: $event })"
+                />
+                <DuiButton
+                  v-if="editor.pickAsset"
+                  size="sm"
+                  variant="secondary"
+                  icon="folder-open"
+                  @click="
+                    editor.pickAsset('image', (ref) => updateVariant(idx, { src: ref }))
+                  "
+                />
+              </div>
+            </div>
+            <div class="cfg-row">
+              <DuiButton
+                size="sm"
+                :variant="token.activeVariantId === variant.id ? 'primary' : 'secondary'"
+                icon="check"
+                @click="activateVariant(variant)"
+              >
+                {{
+                  token.activeVariantId === variant.id
+                    ? t('game.windows.token.variantActive')
+                    : t('game.windows.token.variantUse')
+                }}
+              </DuiButton>
+              <DuiButton variant="ghost" icon="trash-2" size="sm" @click="removeVariant(idx)">
+                {{ t('game.windows.remove') }}
+              </DuiButton>
+            </div>
+          </div>
+        </div>
+
         <DuiSwitch
           :model-value="token.ring.enabled"
           :label="t('game.windows.token.ringEnabled')"

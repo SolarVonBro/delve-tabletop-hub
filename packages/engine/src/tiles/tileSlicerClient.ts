@@ -32,7 +32,7 @@ export async function sliceImageAssetToPyramid(
 ): Promise<TilePyramidManifest> {
   const tileSize = options.tileSize ?? 512;
   const format = options.format ?? 'webp';
-  const quality = options.quality ?? 0.85;
+  const quality = options.quality ?? 0.94;
   // Desktop: the native backend decodes and encodes in Rust threads and stores tiles itself —
   // no pixels cross into the webview at all.
   if (!options.forceInline && format === 'webp' && isNativeTilePyramidSlicer(storage)) {

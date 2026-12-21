@@ -34,6 +34,8 @@ import type {
   SystemDataPipeline,
   SystemHudAction,
   SystemToolRegistration,
+  TokenHudModel,
+  TokenHudModelProvider,
   ToolbarToolRegistration,
 } from '../contracts/index.js';
 
@@ -80,6 +82,7 @@ export class ExtensionRegistry {
   private readonly dataPipelines: Array<ScopedEntry<SystemDataPipeline>> = [];
   private readonly sheets: Array<ScopedEntry<SheetRegistration>> = [];
   private readonly hudProviders: Array<ScopedEntry<HudActionProvider>> = [];
+  private tokenHudProvider: ScopedEntry<TokenHudModelProvider> | null = null;
   private readonly compendiumPacks = new Map<string, ScopedEntry<CompendiumPackRegistration>>();
   private compendiumBrowser: ScopedEntry<SystemCompendiumBrowserRegistration> | null = null;
   private characterBuilder: ScopedEntry<CharacterBuilderRegistration> | null = null;
@@ -518,6 +521,33 @@ export class ExtensionRegistry {
       }
     }
     return out;
+  }
+
+  registerTokenHudProvider(pluginId: string, provider: TokenHudModelProvider): Disposable {
+    this.tokenHudProvider = { pluginId, item: provider };
+    return () => {
+      if (this.tokenHudProvider?.pluginId === pluginId) {
+        this.tokenHudProvider = null;
+      }
+    };
+  }
+
+  getTokenHudProvider(): TokenHudModelProvider | null {
+    return this.tokenHudProvider?.item ?? null;
+  }
+
+  buildTokenHudModel(
+    token: TokenDocument,
+    actor: ActorDocument | null,
+    locale: 'ru' | 'en',
+  ): TokenHudModel | null {
+    if (!this.tokenHudProvider) return null;
+    try {
+      return this.tokenHudProvider.item.buildHudModel(token, actor, locale);
+    } catch (err) {
+      this.recordError(this.tokenHudProvider.pluginId, 'hud', err);
+      return null;
+    }
   }
 
   registerGridRules(pluginId: string, rules: GridRulesDefinition): Disposable {

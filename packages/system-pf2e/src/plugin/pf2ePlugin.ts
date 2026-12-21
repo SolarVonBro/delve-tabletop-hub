@@ -41,6 +41,7 @@ import {
 import { PF2E_DELVE_ACTOR_MAPPER } from '../delve/delveActorMapper.js';
 import { PF2E_COMBAT_AUTOMATION } from '../combat/index.js';
 import { PF2E_CONDITION_VISUALS, resolvePf2eIcon } from '../icons/index.js';
+import { PF2E_TOKEN_HUD_PROVIDER } from '../hud/pf2eHudProvider.js';
 
 export const PF2E_SYSTEM_ID = 'delve.system.pf2e';
 export const SYSTEM_PF2E_PACKAGE_VERSION = '1.16.0';
@@ -432,11 +433,12 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
         isDefault: true,
       });
 
-      // 9. PF2e Token Action HUD Provider
+      // 9. PF2e Token Action HUD Provider + Full PF2e HUD Model Provider
       ctx.registerHudProvider({
         id: 'pf2e-core-hud',
         getActionsForToken: buildHudActionsForPf2eActor,
       });
+      ctx.registerTokenHudProvider(PF2E_TOKEN_HUD_PROVIDER);
 
       // 9b. Official foundryvtt/pf2e color icons & all 42 condition visuals (Phase 25)
       ctx.registerConditionVisuals(PF2E_CONDITION_VISUALS);

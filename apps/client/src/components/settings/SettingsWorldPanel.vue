@@ -18,6 +18,18 @@ const { t } = useI18n();
 
 const SECTIONS: Array<{ id: string; icon: string; keys: string[] }> = [
   { id: 'documentsHeading', icon: 'shield', keys: ['defaultOwnership'] },
+  {
+    id: 'tokensHeading',
+    icon: 'users',
+    keys: [
+      'tokenAllyNameMode',
+      'tokenEnemyNameMode',
+      'tokenAllyHealthMode',
+      'tokenEnemyHealthMode',
+      'tokenAllyConditionsVisibility',
+      'tokenEnemyConditionsVisibility',
+    ],
+  },
   { id: 'scenesHeading', icon: 'map', keys: ['fogExplorationDefault', 'tokenVisionDefault'] },
   { id: 'combatHeading', icon: 'swords', keys: ['combatTieBreaker', 'combatSkipDefeated'] },
   { id: 'chatHeading', icon: 'message-square', keys: ['playerRollMode', 'chatBubbles'] },

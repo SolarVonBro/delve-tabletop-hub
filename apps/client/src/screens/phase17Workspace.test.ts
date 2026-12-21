@@ -91,30 +91,23 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
     expect(gmWrapper.find('[data-tool-id="toggleGlobalLight"]').classes()).toContain('active');
   });
 
-  it('CanvasActionHud never renders hardcoded fake attacks/fireballs and only renders real actor actions or sheet link (Phase 23)', () => {
+  it('CanvasActionHud never renders hardcoded fake attacks/fireballs, removes redundant Open Sheet/chevron, and renders PF2e HUD stats & real actions', () => {
     const ui = makeUi();
-    // Unlinked token with no real actions -> stays hidden
+    // Unlinked token with no real actions/model/HP -> stays hidden
     const emptyWrapper = mount(CanvasActionHud, {
-      props: { tokenName: 'Crate', canOpenSheet: false },
+      props: { tokenName: 'Crate', canEdit: false },
       global: { plugins: [ui] },
     });
-    expect(emptyWrapper.find('.action-hud').exists()).toBe(false);
+    expect(emptyWrapper.find('.pf2e-persistent-hud').exists()).toBe(false);
 
-    // Linked actor without extra actions -> shows only Open Sheet (+ collapse toggle), never fake Fireball/Strike
-    const sheetOnly = mount(CanvasActionHud, {
-      props: { tokenName: 'Ronan', canOpenSheet: true },
-      global: { plugins: [ui] },
-    });
-    const actionButtons = sheetOnly.findAll('.act-btn');
-    expect(actionButtons).toHaveLength(1);
-    expect(sheetOnly.text()).toContain(ui.i18n.t('sheets.openSheet'));
-    expect(sheetOnly.text()).not.toContain(ui.i18n.t('game.hud.actionFireball'));
-
-    // Real actor actions render with colored icons and draggable chips
+    // Linked actor with real actions -> shows persistent HUD without redundant Open Sheet or collapse chevron
     const withRealActions = mount(CanvasActionHud, {
       props: {
+        tokenId: 'tok-1',
         tokenName: 'Ronan',
-        canOpenSheet: true,
+        hpCurrent: 28,
+        hpMax: 34,
+        canEdit: true,
         actions: [
           {
             id: 'strike-sword',
@@ -128,10 +121,12 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
       },
       global: { plugins: [ui] },
     });
-    expect(withRealActions.findAll('.act-btn')).toHaveLength(2);
-    expect(withRealActions.find('img.act-img').attributes('src')).toBe(
-      './systems/pf2e/icons/default-icons/weapon.webp',
-    );
+    expect(withRealActions.find('.pf2e-persistent-hud').exists()).toBe(true);
+    expect(withRealActions.find('.sheet-btn').exists()).toBe(false);
+    expect(withRealActions.find('.collapse-btn').exists()).toBe(false);
+    expect(withRealActions.text()).not.toContain(ui.i18n.t('game.hud.actionFireball'));
+    expect(withRealActions.text()).not.toContain(ui.i18n.t('sheets.openSheet'));
+    expect(withRealActions.find('[data-testid="persistent-hud-tab-actions"]').exists()).toBe(true);
   });
 
   it('switches ToolParamsBar controls dynamically based on active layer', async () => {

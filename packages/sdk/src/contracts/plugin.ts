@@ -630,6 +630,117 @@ export interface HudActionProvider {
   getActionsForToken: (token: TokenDocument, actor: ActorDocument | null) => SystemHudAction[];
 }
 
+// ---------------------------------------------------------------------------
+// PF2e-HUD-Style Rich Persistent HUD & Hover Tooltip Contracts (System-Agnostic)
+// ---------------------------------------------------------------------------
+export interface TokenHudStatPill {
+  readonly id: string;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly value: string;
+  readonly formula?: string;
+  readonly kind?: 'save' | 'skill' | 'check' | 'ac' | 'dc';
+  readonly tooltip?: string;
+  readonly clickable?: boolean;
+}
+
+export interface TokenHudResourceCounter {
+  readonly id: string;
+  readonly label: string;
+  readonly value: number;
+  readonly max: number;
+  readonly icon: string;
+  readonly tone?: 'accent' | 'danger' | 'info' | 'warning';
+  readonly actionId?: string;
+  readonly tooltip?: string;
+}
+
+export interface TokenHudToggle {
+  readonly id: string;
+  readonly label: string;
+  readonly active: boolean;
+  readonly icon?: string;
+  readonly tooltip?: string;
+}
+
+export interface TokenHudDrawerItem {
+  readonly id: string;
+  readonly label: string;
+  readonly subtitle?: string;
+  readonly img?: string;
+  readonly actionCost?: string;
+  readonly badges?: readonly string[];
+  readonly formula?: string;
+  readonly mapButtons?: readonly { readonly label: string; readonly formula: string }[];
+  readonly damageFormula?: string;
+  readonly damageType?: string;
+  readonly traits?: readonly string[];
+  readonly kind?: 'strike' | 'spell' | 'skill' | 'save' | 'action' | 'item' | 'condition';
+  readonly itemId?: string;
+  readonly actorId?: string;
+  readonly conditionSlug?: string;
+  readonly uses?: { readonly value: number; readonly max: number };
+  readonly description?: string;
+  readonly template?: {
+    readonly t: 'circle' | 'cone' | 'ray' | 'rect';
+    readonly distance: number;
+    readonly width?: number;
+    readonly angle?: number;
+  } | null;
+}
+
+export interface TokenHudDrawerSection {
+  readonly title: string;
+  readonly items: readonly TokenHudDrawerItem[];
+}
+
+export interface TokenHudDrawerGroup {
+  readonly id: 'actions' | 'items' | 'spells' | 'skills' | 'extras';
+  readonly label: string;
+  readonly icon: string;
+  readonly sections: readonly TokenHudDrawerSection[];
+}
+
+export interface TokenHudModel {
+  readonly systemId: string;
+  readonly subtitle?: string;
+  readonly level?: number | null;
+  readonly ac?: { readonly value: number; readonly tooltip?: string } | null;
+  readonly speeds?: readonly { readonly label: string; readonly value: number }[];
+  readonly perception?: TokenHudStatPill | null;
+  readonly saves?: readonly TokenHudStatPill[];
+  readonly resources?: readonly TokenHudResourceCounter[];
+  readonly iwr?: {
+    readonly immunities: readonly string[];
+    readonly weaknesses: readonly string[];
+    readonly resistances: readonly string[];
+  } | null;
+  readonly toggles?: readonly TokenHudToggle[];
+  readonly drawers?: readonly TokenHudDrawerGroup[];
+}
+
+export interface TokenHudInteractionResult {
+  readonly actorSystemPatch?: Record<string, unknown>;
+  readonly actorItemsPatch?: ItemDocument[];
+  readonly rollRequest?: SheetRollRequest;
+  readonly chatCard?: SheetChatCardRequest;
+  readonly message?: string;
+}
+
+export interface TokenHudModelProvider {
+  readonly id: string;
+  buildHudModel(
+    token: TokenDocument,
+    actor: ActorDocument | null,
+    locale: 'ru' | 'en',
+  ): TokenHudModel | null;
+  onHudAction?(
+    actor: ActorDocument,
+    actionId: string,
+    locale: 'ru' | 'en',
+  ): TokenHudInteractionResult | null;
+}
+
 export interface GridRulesDefinition {
   gridDistanceRule: '5-10-5' | '5-5-5' | 'euclidean' | 'exact';
   defaultGridDistance?: number;
@@ -797,6 +908,7 @@ export interface GameSystemContext extends PluginContext {
   registerDataPipeline(pipeline: SystemDataPipeline): Disposable;
   registerSheet(sheet: SheetRegistration): Disposable;
   registerHudProvider(provider: HudActionProvider): Disposable;
+  registerTokenHudProvider(provider: TokenHudModelProvider): Disposable;
   registerGridRules(rules: GridRulesDefinition): Disposable;
   registerCombatHooks(hooks: CombatHooksDefinition): Disposable;
   registerCompendiumPack(reg: CompendiumPackRegistration): Disposable;

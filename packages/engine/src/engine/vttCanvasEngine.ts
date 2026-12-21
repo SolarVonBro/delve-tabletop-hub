@@ -85,6 +85,7 @@ import {
   TokenLayerRenderer,
   TokenManager,
   type StatusIconLayout,
+  type TokenDisplayPolicy,
   type TokenResourceValue,
 } from '../tokens/index.js';
 import {
@@ -205,6 +206,7 @@ export interface VttCanvasEngineOptions {
   onDiagnostics?: (stats: RenderDiagnostics) => void;
   onGridCalibrated?: (result: CalibrationResult) => void;
   onNoteHover?: (preview: NoteHoverPreview | null) => void;
+  onTokenHover?: (tokenId: string | null) => void;
   onRegionNotification?: (message: string, gmOnly: boolean) => void;
   onSelectionChange?: (selectedTokenIds: string[]) => void;
   onActiveObjectSelect?: (ref: SceneObjectRef | null) => void;
@@ -268,6 +270,7 @@ export class VttCanvasEngine {
   private readonly calibrationOverlay: Graphics;
   private readonly onGridCalibrated?: (result: CalibrationResult) => void;
   private readonly onNoteHover?: (preview: NoteHoverPreview | null) => void;
+  private readonly onTokenHover?: (tokenId: string | null) => void;
   private readonly onRegionNotification?: (message: string, gmOnly: boolean) => void;
   private readonly onSelectionChange?: (selectedTokenIds: string[]) => void;
   private readonly onActiveObjectSelect?: (ref: SceneObjectRef | null) => void;
@@ -276,6 +279,9 @@ export class VttCanvasEngine {
   private readonly onSceneMutated?: (reason: string) => void;
   private readonly onCameraChange?: () => void;
   private statusIconResolver: ((slug: string) => string | null) | null = null;
+  private tokenDisplayPolicy: TokenDisplayPolicy | null = null;
+  private dropTargetTokenId: string | null = null;
+  private lastHoveredTokenId: string | null = null;
   private lastSelectedSignature = '';
   private lastEvaluatedAuras: EvaluatedAura[] = [];
 
@@ -413,6 +419,7 @@ export class VttCanvasEngine {
     this.appHotkeys = options.appHotkeys ?? false;
     this.onGridCalibrated = options.onGridCalibrated;
     this.onNoteHover = options.onNoteHover;
+    this.onTokenHover = options.onTokenHover;
     this.onRegionNotification = options.onRegionNotification;
     this.onSelectionChange = options.onSelectionChange;
     this.onActiveObjectSelect = options.onActiveObjectSelect;
@@ -2110,6 +2117,22 @@ export class VttCanvasEngine {
     this.scheduler.markDirty();
   }
 
+  setTokenDisplayPolicy(policy: TokenDisplayPolicy | null): void {
+    this.tokenDisplayPolicy = policy;
+    this.scheduler.markDirty();
+  }
+
+  setDropTargetToken(tokenId: string | null): void {
+    if (this.dropTargetTokenId === tokenId) return;
+    this.dropTargetTokenId = tokenId;
+    this.scheduler.markDirty();
+  }
+
+  hitTestTokenAtScreen(localX: number, localY: number): TokenDocument | null {
+    const world = this.camera.screenToWorld(localX, localY);
+    return this.tokens.hitTestToken(world);
+  }
+
   /**
    * Returns a token's bounding box in container-local CSS pixels (used to anchor Foundry Token HUD
    * directly around the token on the canvas).
@@ -2858,6 +2881,8 @@ export class VttCanvasEngine {
       tokens: filteredTokens,
       visibleBounds,
       zoomIndependentScale: zoomUiScale,
+      cameraScale: camState.scale,
+      rendererResolution: resolution,
       isGm: this.isGm,
       statusLayout: this.tokens.iconLayout,
       resolveStatusIcon: this.statusIconResolver ?? undefined,
@@ -2865,6 +2890,8 @@ export class VttCanvasEngine {
       ringController: this.rings,
       nowMs,
       profile,
+      displayPolicy: this.tokenDisplayPolicy,
+      dropTargetTokenId: this.dropTargetTokenId,
     });
 
     // Scene Weather on Layer 12 (`weather`, auto-disabled in `eco`, masked under roofs & suppressWeather regions)
@@ -4104,7 +4131,12 @@ export class VttCanvasEngine {
       }
 
       const hovered = this.tokens.hitTestToken(world);
-      this.tokens.setHoveredToken(hovered?.id ?? null);
+      const hoveredId = hovered?.id ?? null;
+      this.tokens.setHoveredToken(hoveredId);
+      if (hoveredId !== this.lastHoveredTokenId) {
+        this.lastHoveredTokenId = hoveredId;
+        this.onTokenHover?.(hoveredId);
+      }
     };
 
     const onPointerUp = (ev: PointerEvent) => {

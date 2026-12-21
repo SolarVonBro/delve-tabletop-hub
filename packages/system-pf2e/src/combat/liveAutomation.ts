@@ -215,6 +215,27 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
     let flanking = false;
     let coverBonus = 0;
 
+    // Check whether target's prepared AC already includes an off-guard circumstance penalty
+    const preparedTarget = input.targetActor
+      ? input.targetActor.system.derived !== undefined
+        ? input.targetActor
+        : preparePf2eActor(input.targetActor)
+      : null;
+    const acReport = (
+      preparedTarget?.system.derived as
+        | { ac?: { appliedModifiers?: Array<{ slug?: string; enabled?: boolean; type?: string; modifier?: number }> } }
+        | undefined
+    )?.ac;
+    const acAlreadyOffGuard = Boolean(
+      acReport?.appliedModifiers?.some(
+        (m) =>
+          m.enabled !== false &&
+          (m.slug === 'condition-off-guard' ||
+            m.slug === 'off-guard' ||
+            (m.type === 'circumstance' && (m.modifier ?? 0) <= -2)),
+      ),
+    );
+
     // 1. Map Flanking (auto-detects allied flanking tokens around target for melee attacks)
     const traits = (input.attackTraits ?? []).map((t) => t.toLowerCase());
     const isMelee =
@@ -231,7 +252,7 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
       );
       if (flank.isFlanked) {
         flanking = true;
-        if (targetAc !== null) targetAc -= 2;
+        if (targetAc !== null && !acAlreadyOffGuard) targetAc -= 2;
         notes.push('Фланкирование: цель застанута врасплох (−2 к КБ)');
       }
     }
@@ -248,7 +269,7 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
         targetConds['paralyzed'] ||
         targetConds['unconscious'])
     ) {
-      if (targetAc !== null) targetAc -= 2;
+      if (targetAc !== null && !acAlreadyOffGuard) targetAc -= 2;
       notes.push('Цель застанута врасплох (−2 к КБ)');
     }
 

@@ -3,6 +3,7 @@ import { createDocument } from '@delve/shared';
 import type { GridConfig } from '../grid/index.js';
 import {
   TokenManager,
+  computeHealthEstimate,
   computeStatusIconLayout,
   isVideoTokenSource,
   resolveDisplayVisibility,
@@ -194,5 +195,21 @@ describe('TokenManager (Sizes, Selection, Group Drag, Esc Cancel, Targeting, Twe
         controlled: false,
       }),
     ).toBe(true);
+  });
+
+  it('defaults tokens to circular mask, circular selection ring, and computes Health Estimate tiers', () => {
+    const tok = createDocument('Token', { id: 'tok-circle', name: 'Knight' });
+    expect(tok.circularMask).toBe(true);
+    expect(tok.selectionShape).toBe('circle');
+    expect(tok.variants).toEqual([]);
+    expect(tok.activeVariantId).toBeNull();
+
+    expect(computeHealthEstimate(100, 100, 'ru').key).toBe('uninjured');
+    expect(computeHealthEstimate(85, 100, 'ru').label).toBe('Слегка ранен');
+    expect(computeHealthEstimate(60, 100, 'ru').label).toBe('Ранен');
+    expect(computeHealthEstimate(30, 100, 'ru').label).toBe('Тяжело ранен');
+    expect(computeHealthEstimate(10, 100, 'ru').label).toBe('При смерти');
+    expect(computeHealthEstimate(0, 100, 'ru').label).toBe('Без сознания');
+    expect(computeHealthEstimate(85, 100, 'en').label).toBe('Barely Injured');
   });
 });

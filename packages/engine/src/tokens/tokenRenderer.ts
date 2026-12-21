@@ -27,6 +27,87 @@ const DISPOSITION_COLORS: Record<TokenDocument['disposition'], number> = {
   secret: 0x9b82d6,
 };
 
+export type TokenNameVisibilityMode = 'always' | 'hover' | 'owner' | 'none';
+export type TokenHealthDisplayMode = 'numbers' | 'bar' | 'estimate' | 'none';
+export type TokenConditionsVisibilityMode = 'all' | 'owner' | 'gm';
+
+export interface TokenDisplayPolicy {
+  allyName: TokenNameVisibilityMode;
+  enemyName: TokenNameVisibilityMode;
+  allyHealth: TokenHealthDisplayMode;
+  enemyHealth: TokenHealthDisplayMode;
+  allyConditions: TokenConditionsVisibilityMode;
+  enemyConditions: TokenConditionsVisibilityMode;
+  locale: 'ru' | 'en';
+}
+
+export interface HealthEstimateTier {
+  readonly label: string;
+  readonly color: number;
+  readonly colorHex: string;
+  readonly key: 'uninjured' | 'barely' | 'injured' | 'badly' | 'nearDeath' | 'down';
+}
+
+/**
+ * Computes Foundry Health Estimate style qualitative injury state from current/max HP.
+ */
+export function computeHealthEstimate(
+  current: number,
+  max: number,
+  locale: 'ru' | 'en' = 'ru',
+): HealthEstimateTier {
+  const safeMax = Math.max(1, max);
+  const ratio = clamp(current / safeMax, 0, 1);
+  const isRu = locale === 'ru';
+
+  if (current <= 0) {
+    return {
+      key: 'down',
+      label: isRu ? 'Без сознания' : 'Down',
+      color: 0x9b9ba6,
+      colorHex: '#9b9ba6',
+    };
+  }
+  if (ratio < 0.25) {
+    return {
+      key: 'nearDeath',
+      label: isRu ? 'При смерти' : 'Near Death',
+      color: 0xd9534f,
+      colorHex: '#d9534f',
+    };
+  }
+  if (ratio < 0.5) {
+    return {
+      key: 'badly',
+      label: isRu ? 'Тяжело ранен' : 'Badly Injured',
+      color: 0xe07a3c,
+      colorHex: '#e07a3c',
+    };
+  }
+  if (ratio < 0.75) {
+    return {
+      key: 'injured',
+      label: isRu ? 'Ранен' : 'Injured',
+      color: 0xe0b84c,
+      colorHex: '#e0b84c',
+    };
+  }
+  if (ratio < 1) {
+    return {
+      key: 'barely',
+      label: isRu ? 'Слегка ранен' : 'Barely Injured',
+      color: 0x9bc95f,
+      colorHex: '#9bc95f',
+    };
+  }
+  return {
+    key: 'uninjured',
+    label: isRu ? 'Невредим' : 'Uninjured',
+    color: 0x5fb878,
+    colorHex: '#5fb878',
+  };
+}
+
 interface StatusBadgeVisual {
   sprite: Sprite;
   badgeText: Text;
@@ -36,6 +117,7 @@ interface StatusBadgeVisual {
 interface TokenDisplayNode {
   root: Container;
   body: Graphics;
+  spriteMask: Graphics;
   sprite: Sprite | null;
   videoEl: HTMLVideoElement | null;
   bars: Graphics;
@@ -44,14 +126,20 @@ interface TokenDisplayNode {
   statusVisuals: Map<string, StatusBadgeVisual>;
   overlay: Graphics;
   nameText: Text;
+  healthText: Text;
   elevationText: Text;
   lastSrc: string;
+  lastTextResolution: number;
 }
 
 export interface TokenRendererSyncOptions {
   tokens: readonly TokenVisualState[];
   visibleBounds: Bounds;
   zoomIndependentScale: number;
+  /** Current camera world scale (`camera.getState().scale`), used to keep text razor-sharp on zoom. */
+  cameraScale?: number;
+  /** Active renderer DPR (`app.renderer.resolution`), used for HiDPI text rasterization. */
+  rendererResolution?: number;
   isGm: boolean;
   ownerTokenIds?: ReadonlySet<string>;
   statusLayout: StatusIconLayout;
@@ -61,6 +149,10 @@ export interface TokenRendererSyncOptions {
   ringController?: DynamicRingController;
   nowMs?: number;
   profile?: PerformanceProfile;
+  /** World-level visibility matrix for ally/enemy names, HP/estimates, and conditions. */
+  displayPolicy?: TokenDisplayPolicy | null;
+  /** Highlighted token id when dragging an effect/item over the canvas. */
+  dropTargetTokenId?: string | null;
 }
 
 /**
@@ -138,8 +230,8 @@ export class TokenLayerRenderer {
       this.syncVideoOrTexture(node, state, evaluatedRing);
       this.drawTokenBody(node, state, evaluatedRing);
       this.drawResourceBars(node, state, opts);
-      this.drawStatusIcons(node, state, opts.statusLayout, opts.resolveStatusIcon);
-      this.drawSelectionAndTargets(node, state, opts.zoomIndependentScale);
+      this.drawStatusIcons(node, state, opts);
+      this.drawSelectionAndTargets(node, state, opts);
       this.syncLabels(node, state, opts);
     }
 
@@ -160,6 +252,8 @@ export class TokenLayerRenderer {
     root.label = `token-${state.id}`;
 
     const body = new Graphics();
+    const spriteMask = new Graphics();
+    spriteMask.label = `token-mask-${state.id}`;
     const bars = new Graphics();
     const statuses = new Graphics();
     const statusContainer = new Container();
@@ -168,33 +262,60 @@ export class TokenLayerRenderer {
 
     const nameText = new Text({
       text: state.document.name,
+      resolution: 2,
       style: {
         fontFamily: 'Inter, system-ui, sans-serif',
         fontSize: 13,
         fontWeight: '600',
         fill: 0xe6e4e0,
-        stroke: { color: 0x141416, width: 3 },
+        stroke: { color: 0x141416, width: 3.5, join: 'round' },
       },
     });
     nameText.anchor.set(0.5, 0);
 
+    const healthText = new Text({
+      text: '',
+      resolution: 2,
+      style: {
+        fontFamily: 'Inter, system-ui, sans-serif',
+        fontSize: 11,
+        fontWeight: '700',
+        fill: 0x9bc95f,
+        stroke: { color: 0x141416, width: 3, join: 'round' },
+      },
+    });
+    healthText.anchor.set(0.5, 1);
+    healthText.visible = false;
+
     const elevationText = new Text({
       text: '',
+      resolution: 2,
       style: {
         fontFamily: 'Inter, system-ui, sans-serif',
         fontSize: 11,
         fontWeight: '700',
         fill: 0xc9b07a,
-        stroke: { color: 0x141416, width: 3 },
+        stroke: { color: 0x141416, width: 3, join: 'round' },
       },
     });
     elevationText.anchor.set(1, 0);
 
-    root.addChild(body, bars, statuses, statusContainer, overlay, nameText, elevationText);
+    root.addChild(
+      body,
+      spriteMask,
+      bars,
+      statuses,
+      statusContainer,
+      overlay,
+      nameText,
+      healthText,
+      elevationText,
+    );
 
     return {
       root,
       body,
+      spriteMask,
       sprite: null,
       videoEl: null,
       bars,
@@ -203,8 +324,10 @@ export class TokenLayerRenderer {
       statusVisuals: new Map(),
       overlay,
       nameText,
+      healthText,
       elevationText,
       lastSrc: '',
+      lastTextResolution: 2,
     };
   }
 
@@ -279,24 +402,39 @@ export class TokenLayerRenderer {
     }
 
     if (node.sprite && node.sprite.texture !== Texture.EMPTY) {
-      const subjectScale = ring?.enabled ? ring.subjectScale * (ring.popOut ? 1.08 : 0.88) : 1;
+      const subjectScale = ring?.enabled ? ring.subjectScale * (ring.popOut ? 1.08 : 0.92) : 1;
       const boost = ring?.scaleBoost ?? 1;
+      const texW = Math.max(1, node.sprite.texture.width);
+      const texH = Math.max(1, node.sprite.texture.height);
+      const baseDiameter = Math.min(w, h);
+      const coverScale = baseDiameter / Math.min(texW, texH);
+
       node.sprite.x = w * 0.5;
       node.sprite.y = h * 0.5 - (ring?.popOut ? h * 0.06 : 0);
-      node.sprite.width = w * Math.abs(state.document.texture.scaleX) * subjectScale * boost;
-      node.sprite.height = h * Math.abs(state.document.texture.scaleY) * subjectScale * boost;
-      node.sprite.scale.x =
-        Math.abs(node.sprite.scale.x) * (state.document.texture.scaleX < 0 ? -1 : 1);
-      node.sprite.scale.y =
-        Math.abs(node.sprite.scale.y) * (state.document.texture.scaleY < 0 ? -1 : 1);
+      node.sprite.scale.set(
+        coverScale * state.document.texture.scaleX * subjectScale * boost,
+        coverScale * state.document.texture.scaleY * subjectScale * boost,
+      );
       node.sprite.angle = state.renderRotation;
+
+      const useCircularMask = state.document.circularMask !== false && !ring?.popOut;
+      const ringWidth = Math.max(2, baseDiameter * (ring?.enabled ? 0.055 : 0.036));
+      const maskRadius = Math.max(2, baseDiameter * 0.5 * boost - ringWidth * 0.85);
+      node.spriteMask.clear();
+      if (useCircularMask) {
+        node.spriteMask.circle(w * 0.5, h * 0.5, maskRadius);
+        node.spriteMask.fill({ color: 0xffffff, alpha: 1 });
+        node.sprite.mask = node.spriteMask;
+      } else {
+        node.sprite.mask = null;
+      }
     }
   }
 
   private heraldryUrl(key: string, seed: string, name: string): string {
     let url = this.heraldryUrls.get(key);
     if (!url) {
-      url = heraldicPortraitDataUrl({ seed, name, size: 256 });
+      url = heraldicPortraitDataUrl({ seed, name, size: 512 });
       this.heraldryUrls.set(key, url);
     }
     return url;
@@ -312,7 +450,10 @@ export class TokenLayerRenderer {
     const cx = w * 0.5;
     const cy = h * 0.5;
     const boost = ring?.scaleBoost ?? 1;
-    const r = Math.min(w, h) * 0.45 * boost;
+    const baseDiameter = Math.min(w, h);
+    // Exact grid-square tangent circle: outer ring edge aligns cleanly with [0, w] and [0, h]
+    const ringWidth = Math.max(2, baseDiameter * (ring?.enabled ? 0.055 : 0.036));
+    const r = Math.max(4, baseDiameter * 0.5 * boost - ringWidth * 0.5);
     const dispColor = DISPOSITION_COLORS[state.document.disposition];
     const ringColor = ring
       ? ring.ringColor
@@ -338,8 +479,7 @@ export class TokenLayerRenderer {
       g.fill({ color: ringColor, alpha: 0.14 });
     }
 
-    // Main outer ring stroke
-    const ringWidth = Math.max(2.5, r * (ring?.enabled ? 0.13 : 0.09));
+    // Main outer ring stroke (drawn cleanly tangent to grid square borders)
     g.circle(cx, cy, r);
     g.stroke({ color: ringColor, width: ringWidth, alpha: 0.96 });
 
@@ -406,15 +546,30 @@ export class TokenLayerRenderer {
     const barW = Math.max(28, w - 8);
     const barH = 6;
     const isOwner = opts.ownerTokenIds?.has(state.id) ?? false;
+    const policy = opts.displayPolicy;
+    const isAlly = state.document.disposition === 'friendly' || isOwner;
+    const healthMode: TokenHealthDisplayMode | null = policy
+      ? isAlly
+        ? policy.allyHealth
+        : policy.enemyHealth
+      : null;
+
+    // Non-GM players see no bar when world policy sets health display to `none` or `estimate`
+    if (!opts.isGm && (healthMode === 'none' || healthMode === 'estimate')) {
+      return;
+    }
 
     let slot = 0;
     for (const res of state.resources.slice(0, 3)) {
-      const visible = resolveDisplayVisibility(res.visibility, {
-        isGm: opts.isGm,
-        isOwner,
-        hovered: state.hovered,
-        controlled: state.selected,
-      });
+      const visible =
+        opts.isGm ||
+        (healthMode === 'numbers' || healthMode === 'bar') ||
+        resolveDisplayVisibility(res.visibility, {
+          isGm: opts.isGm,
+          isOwner,
+          hovered: state.hovered,
+          controlled: state.selected,
+        });
       if (!visible) continue;
 
       const bx = (w - barW) * 0.5;
@@ -454,13 +609,23 @@ export class TokenLayerRenderer {
   private drawStatusIcons(
     node: TokenDisplayNode,
     state: TokenVisualState,
-    layout: StatusIconLayout,
-    resolveStatusIcon?: (slug: string) => string | null,
+    opts: TokenRendererSyncOptions,
   ): void {
     const g = node.statuses;
     g.clear();
 
-    const activeEffects = state.document.statusEffects;
+    const isOwner = opts.ownerTokenIds?.has(state.id) ?? false;
+    const policy = opts.displayPolicy;
+    const isAlly = state.document.disposition === 'friendly' || isOwner;
+    const condPolicy = policy
+      ? isAlly
+        ? policy.allyConditions
+        : policy.enemyConditions
+      : 'all';
+    const showConditions =
+      opts.isGm || condPolicy === 'all' || (condPolicy === 'owner' && isOwner);
+
+    const activeEffects = showConditions ? state.document.statusEffects : [];
     if (activeEffects.length === 0) {
       for (const vis of node.statusVisuals.values()) {
         vis.sprite.visible = false;
@@ -473,8 +638,9 @@ export class TokenLayerRenderer {
       activeEffects,
       state.footprint.widthPx,
       state.footprint.heightPx,
-      layout,
+      opts.statusLayout,
     );
+    const resolveStatusIcon = opts.resolveStatusIcon;
     const seenKeys = new Set<string>();
 
     for (let i = 0; i < positions.length; i++) {
@@ -558,42 +724,55 @@ export class TokenLayerRenderer {
   private drawSelectionAndTargets(
     node: TokenDisplayNode,
     state: TokenVisualState,
-    zoomIndependentScale: number,
+    opts: TokenRendererSyncOptions,
   ): void {
     const g = node.overlay;
     g.clear();
 
     const w = state.footprint.widthPx;
     const h = state.footprint.heightPx;
-    const lineW = clamp(2 * zoomIndependentScale, 1.5, 5);
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const baseRadius = Math.min(w, h) * 0.5;
+    const zoomIndependentScale = opts.zoomIndependentScale;
+    const lineW = clamp(2.2 * zoomIndependentScale, 1.5, 5);
+    const isDropTarget = opts.dropTargetTokenId === state.id;
+
+    if (isDropTarget) {
+      g.circle(cx, cy, baseRadius + lineW + 2);
+      g.fill({ color: 0x5fb878, alpha: 0.22 });
+      g.stroke({ color: 0x5fb878, width: lineW * 1.35, alpha: 0.98 });
+    }
 
     if (state.selected || state.hovered) {
       const color = state.selected ? 0xc9b07a : 0xe6e4e0;
-      const alpha = state.selected ? 0.95 : 0.45;
-      g.roundRect(-2, -2, w + 4, h + 4, 6);
-      g.stroke({ color, width: lineW, alpha });
+      const alpha = state.selected ? 0.96 : 0.48;
+      if (state.document.selectionShape === 'square') {
+        g.roundRect(-2, -2, w + 4, h + 4, 6);
+        g.stroke({ color, width: lineW, alpha });
+      } else {
+        // Default circular selection ring hugging the round token boundary cleanly
+        const outerR = baseRadius + lineW * 0.6 + 1;
+        g.circle(cx, cy, outerR);
+        g.stroke({ color, width: lineW, alpha });
+        if (state.selected) {
+          g.circle(cx, cy, outerR + lineW * 1.15);
+          g.stroke({ color: 0xf4dca0, width: Math.max(1, lineW * 0.55), alpha: 0.45 });
+        }
+      }
     }
 
-    // Multi-player colored target reticles around token corners
+    // Multi-player colored target reticles around token perimeter
     if (state.targets.length > 0) {
-      const cornerLen = Math.min(w, h) * 0.22;
+      const arcSpan = Math.PI * 0.18;
       state.targets.forEach((target, idx) => {
-        const pad = 6 + idx * 4;
+        const rad = baseRadius + 6 + idx * 4;
         const color = parseHexColor(target.color, 0xd96b6b);
-        // 4 corner target brackets
-        g.moveTo(-pad, -pad + cornerLen)
-          .lineTo(-pad, -pad)
-          .lineTo(-pad + cornerLen, -pad);
-        g.moveTo(w + pad - cornerLen, -pad)
-          .lineTo(w + pad, -pad)
-          .lineTo(w + pad, -pad + cornerLen);
-        g.moveTo(w + pad, h + pad - cornerLen)
-          .lineTo(w + pad, h + pad)
-          .lineTo(w + pad - cornerLen, h + pad);
-        g.moveTo(-pad + cornerLen, h + pad)
-          .lineTo(-pad, h + pad)
-          .lineTo(-pad, h + pad - cornerLen);
-        g.stroke({ color, width: lineW, alpha: 0.95 });
+        for (let q = 0; q < 4; q++) {
+          const mid = q * (Math.PI * 0.5) + Math.PI * 0.25;
+          g.arc(cx, cy, rad, mid - arcSpan, mid + arcSpan);
+          g.stroke({ color, width: lineW, alpha: 0.95 });
+        }
       });
     }
   }
@@ -606,12 +785,43 @@ export class TokenLayerRenderer {
     const w = state.footprint.widthPx;
     const h = state.footprint.heightPx;
     const isOwner = opts.ownerTokenIds?.has(state.id) ?? false;
-    const showName = resolveDisplayVisibility(state.document.displayName, {
-      isGm: opts.isGm,
-      isOwner,
-      hovered: state.hovered,
-      controlled: state.selected,
-    });
+    const policy = opts.displayPolicy;
+    const isAlly = state.document.disposition === 'friendly' || isOwner;
+
+    // Razor-sharp dynamic text rasterization: never stretches a 13px bitmap when zooming in!
+    const cameraScale = Math.max(
+      0.2,
+      opts.cameraScale ?? 1 / Math.max(0.1, opts.zoomIndependentScale),
+    );
+    const dpr = Math.max(1, opts.rendererResolution ?? 1);
+    const labelScale = clamp(opts.zoomIndependentScale, 0.2, 2.2);
+    const targetRes = clamp(Math.ceil(dpr * cameraScale * labelScale * 2), 2, 4);
+
+    if (Math.abs(node.lastTextResolution - targetRes) >= 1) {
+      node.lastTextResolution = targetRes;
+      node.nameText.resolution = targetRes;
+      node.healthText.resolution = targetRes;
+      node.elevationText.resolution = targetRes;
+      for (const vis of node.statusVisuals.values()) {
+        vis.badgeText.resolution = targetRes;
+      }
+    }
+
+    // Nameplate visibility (world policy takes effect immediately for non-GM, or for all when configured)
+    const effectiveNameMode: TokenDocument['displayName'] = policy
+      ? isAlly
+        ? policy.allyName
+        : policy.enemyName
+      : state.document.displayName;
+    const showName =
+      opts.isGm
+        ? effectiveNameMode !== 'none' || state.hovered || state.selected
+        : resolveDisplayVisibility(effectiveNameMode, {
+            isGm: opts.isGm,
+            isOwner,
+            hovered: state.hovered,
+            controlled: state.selected,
+          });
 
     node.nameText.visible = showName && state.document.name.length > 0;
     if (node.nameText.visible) {
@@ -620,7 +830,48 @@ export class TokenLayerRenderer {
       }
       node.nameText.x = w * 0.5;
       node.nameText.y = h + 4;
-      node.nameText.scale.set(clamp(opts.zoomIndependentScale, 0.65, 2.2));
+      node.nameText.scale.set(labelScale);
+    }
+
+    // Health Estimate / HP Numbers overlay label
+    const primaryRes = state.resources[0];
+    const healthMode: TokenHealthDisplayMode | null = policy
+      ? isAlly
+        ? policy.allyHealth
+        : policy.enemyHealth
+      : null;
+    if (primaryRes && primaryRes.max > 0 && (healthMode === 'estimate' || healthMode === 'numbers')) {
+      const showHealthText =
+        healthMode === 'estimate'
+          ? state.hovered || state.selected || !opts.isGm
+          : opts.isGm || isOwner || healthMode === 'numbers';
+
+      if (showHealthText) {
+        if (healthMode === 'estimate') {
+          const tier = computeHealthEstimate(
+            primaryRes.value,
+            primaryRes.max,
+            policy?.locale ?? 'ru',
+          );
+          if (node.healthText.text !== tier.label) node.healthText.text = tier.label;
+          node.healthText.style.fill = tier.color;
+        } else {
+          const numStr =
+            primaryRes.temp && primaryRes.temp > 0
+              ? `${primaryRes.value}/${primaryRes.max} (+${primaryRes.temp})`
+              : `${primaryRes.value}/${primaryRes.max}`;
+          if (node.healthText.text !== numStr) node.healthText.text = numStr;
+          node.healthText.style.fill = 0xe6e4e0;
+        }
+        node.healthText.x = w * 0.5;
+        node.healthText.y = h - 10;
+        node.healthText.scale.set(labelScale);
+        node.healthText.visible = true;
+      } else {
+        node.healthText.visible = false;
+      }
+    } else {
+      node.healthText.visible = false;
     }
 
     const showElevation = state.document.elevation !== 0;
@@ -632,7 +883,7 @@ export class TokenLayerRenderer {
       }
       node.elevationText.x = w - 3;
       node.elevationText.y = 3;
-      node.elevationText.scale.set(clamp(opts.zoomIndependentScale, 0.7, 2.0));
+      node.elevationText.scale.set(labelScale);
     }
   }
 

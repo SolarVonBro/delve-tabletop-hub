@@ -1,8 +1,10 @@
 import type { SceneDocument, StorageAdapter } from '@delve/shared';
 import {
   ASSET_SRC_PREFIX,
+  buildTilePyramidSpec,
   createStorageTileLoader,
   isAssetSrc,
+  needsTilePyramid,
   sliceImageAssetToPyramid,
   type TilePyramidManifest,
 } from '@delve/engine';
@@ -134,9 +136,33 @@ export class SceneAssetCache {
       job = (async () => {
         const asset = await this.getBytes(hash);
         if (!asset || !asset.mimeType.startsWith('image/')) return null;
+
+        // Avoid unnecessary lossy WebP re-encoding for maps that fit directly within GPU texture budget (<= 2048px)
+        if (!this.options.slice && typeof createImageBitmap === 'function') {
+          try {
+            const blob = new Blob([asset.data as Uint8Array<ArrayBuffer>], { type: asset.mimeType });
+            const bmp = await createImageBitmap(blob);
+            const w = bmp.width;
+            const h = bmp.height;
+            bmp.close();
+            if (w > 0 && h > 0 && !needsTilePyramid(w, h)) {
+              const directManifest: TilePyramidManifest = {
+                spec: buildTilePyramidSpec(w, h, Math.max(w, h), 'png'),
+                baseHash: hash,
+                tileHashes: { '0/0/0': hash },
+              };
+              this.pyramids.set(hash, directManifest);
+              return directManifest;
+            }
+          } catch {
+            // Fall through to full slicer if bitmap inspection fails
+          }
+        }
+
         const slice = this.options.slice ?? sliceImageAssetToPyramid;
         const manifest = await slice(asset.data, asset.mimeType, this.options.storage, {
           baseHash: hash,
+          quality: 0.94,
           profile: this.options.profile?.(),
         });
         this.pyramids.set(hash, manifest);

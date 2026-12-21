@@ -38,7 +38,6 @@ const emit = defineEmits<{
   'toggle-combat': [];
   'toggle-target': [];
   'toggle-hidden': [];
-  'open-sheet': [];
   configure: [];
   close: [];
 }>();
@@ -295,7 +294,7 @@ function conditionTooltip(c: ConditionVisualSpec): string {
       </button>
     </div>
 
-    <!-- Right Column: Toggle Visibility (GM), Toggle Target, Open Actor Sheet -->
+    <!-- Right Column: Toggle Visibility (GM), Toggle Target (double-click token opens sheet) -->
     <div class="hud-col hud-col-right">
       <button
         v-if="isGm"
@@ -320,17 +319,6 @@ function conditionTooltip(c: ConditionVisualSpec): string {
         @click="emit('toggle-target')"
       >
         <DuiIcon name="target" :size="16" />
-      </button>
-
-      <button
-        v-if="token.canOpenSheet"
-        v-tooltip="t('sheets.openSheet')"
-        type="button"
-        class="hud-btn"
-        :aria-label="t('sheets.openSheet')"
-        @click="emit('open-sheet')"
-      >
-        <DuiIcon name="scroll-text" :size="16" />
       </button>
     </div>
 

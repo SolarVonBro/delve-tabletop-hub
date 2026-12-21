@@ -84,21 +84,62 @@ function onClick(ev: MouseEvent): void {
   }
 }
 
+function parseTrailingNumber(label: string): number | null {
+  const m = label.trim().match(/\s+(\d+)$/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 function onDragStart(ev: DragEvent): void {
+  if (!ev.dataTransfer) return;
+
+  const refEl = (ev.target as HTMLElement | null)?.closest<HTMLElement>(
+    '.delve-inline-ref[data-ref]',
+  );
+  if (refEl) {
+    const rawRef = refEl.dataset.ref ?? '';
+    const label = refEl.dataset.label || refEl.textContent || rawRef;
+    const [prefix, rest] = rawRef.includes(':') ? rawRef.split(':', 2) : ['condition', rawRef];
+    const slug = (rest ?? rawRef).trim().toLowerCase().replace(/\s+/g, '-');
+    const isCondition = prefix?.trim().toLowerCase() === 'condition';
+    const payload = JSON.stringify({
+      kind: isCondition ? 'Condition' : 'CompendiumEntry',
+      id: slug || rawRef,
+      slug,
+      name: label.trim(),
+      conditionValue: parseTrailingNumber(label),
+      documentType: isCondition ? 'Condition' : 'Item',
+    });
+    ev.dataTransfer.setData('application/x-delve-drag', payload);
+    ev.dataTransfer.setData('text/plain', payload);
+    ev.dataTransfer.effectAllowed = 'copy';
+    return;
+  }
+
   const link = (ev.target as HTMLElement | null)?.closest<HTMLElement>('a.delve-uuid-link');
-  if (!link || !ev.dataTransfer) return;
+  if (!link) return;
   const uuid = link.dataset.uuid ?? '';
   const label = link.dataset.label || link.textContent || uuid;
   if (!uuid) return;
   const parts = uuid.split('.');
   const isCompendium = parts[0] === 'Compendium';
   const id = parts[parts.length - 1] ?? uuid;
-  const docKind = isCompendium ? 'CompendiumEntry' : parts[0] || 'Item';
+  const lowerUuid = uuid.toLowerCase();
+  const isCondition = lowerUuid.includes('conditionitems') || parts[0] === 'Condition';
+  const docKind = isCondition ? 'Condition' : isCompendium ? 'CompendiumEntry' : parts[0] || 'Item';
+  const slug = id
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '-');
   const payload = JSON.stringify({
     kind: docKind,
     id,
-    name: label,
-    documentType: isCompendium ? (parts[3] ?? 'Item') : docKind,
+    uuid,
+    slug,
+    name: label.trim(),
+    conditionValue: isCondition ? parseTrailingNumber(label) : null,
+    documentType: isCondition ? 'Condition' : isCompendium ? (parts[3] ?? 'Item') : docKind,
   });
   ev.dataTransfer.setData('application/x-delve-drag', payload);
   ev.dataTransfer.setData('text/plain', payload);

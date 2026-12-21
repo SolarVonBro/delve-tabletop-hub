@@ -302,6 +302,20 @@ export const TokenDetectionModeSchema = s.object({
   range: s.number({ min: 0 }).nullable().default(null),
 });
 
+export const TokenVariantSchema = s.object({
+  id: IdSchema,
+  name: s.string().default(''),
+  src: s.string().default(''),
+  assetHash: s.string().nullable().default(null),
+  scaleX: s.number().default(1),
+  scaleY: s.number().default(1),
+  ringColor: ColorHexSchema.nullable().default(null),
+});
+export type TokenVariant = Infer<typeof TokenVariantSchema>;
+
+export const TOKEN_SELECTION_SHAPES = ['circle', 'square'] as const;
+export type TokenSelectionShape = (typeof TOKEN_SELECTION_SHAPES)[number];
+
 export const TokenSchema = s.object({
   ...EmbeddedBaseShape,
   name: s.string().default('Токен'),
@@ -328,6 +342,10 @@ export const TokenSchema = s.object({
       tint: ColorHexSchema.nullable().default(null),
     })
     .default(() => ({ src: '', assetHash: null, scaleX: 1, scaleY: 1, tint: null })),
+  variants: s.array(TokenVariantSchema).default(() => []),
+  activeVariantId: IdSchema.nullable().default(null),
+  circularMask: s.boolean().default(true),
+  selectionShape: s.enum(TOKEN_SELECTION_SHAPES).default('circle'),
   ring: TokenDynamicRingSchema,
   bars: s.array(TokenBarSchema, { maxLength: 3 }).default(() => []),
   sight: TokenSightSchema,

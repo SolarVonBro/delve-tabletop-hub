@@ -1,4 +1,4 @@
-import { Container, Sprite, Texture } from 'pixi.js';
+import { Container, ImageSource, Sprite, Texture } from 'pixi.js';
 import type { StorageAdapter } from '@delve/shared';
 import type { TileDescriptor, TilePyramidManifest } from './pyramid.js';
 import type { RenderableTile, TileLoader } from './tileStreamer.js';
@@ -104,7 +104,13 @@ export function createStorageTileLoader(
       bitmap.close();
       throw new Error('Tile load aborted');
     }
-    return Texture.from(bitmap);
+    const source = new ImageSource({
+      resource: bitmap,
+      autoGenerateMipmaps: true,
+      scaleMode: 'linear',
+      maxAnisotropy: 4,
+    });
+    return new Texture({ source });
   };
 }
 

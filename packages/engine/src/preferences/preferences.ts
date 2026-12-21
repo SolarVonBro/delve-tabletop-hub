@@ -45,7 +45,7 @@ export const PERFORMANCE_PRESET_CONFIGS: Readonly<
   balanced: {
     profile: 'balanced',
     preferredRenderer: 'webgpu',
-    maxDpr: 1.5,
+    maxDpr: 2.0,
     softShadows: 'gradient',
     animatedLightFps: 30,
     weatherEnabled: true,

@@ -23,7 +23,7 @@ export async function bakeProceduralMap(
   plan: MapPlan,
   options: BakeMapOptions = {},
 ): Promise<BakedMapImage | null> {
-  const quality = options.quality ?? 0.86;
+  const quality = options.quality ?? 0.95;
   const canSpawn =
     !options.forceInline && typeof Worker !== 'undefined' && typeof window !== 'undefined';
   if (!canSpawn) {
