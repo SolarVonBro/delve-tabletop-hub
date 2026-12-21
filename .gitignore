@@ -9,6 +9,7 @@ out/
 coverage/
 *.tsbuildinfo
 apps/client/public/systems/
+docs/foundry-reference/
 
 # Tauri / Rust
 apps/desktop/src-tauri/target/

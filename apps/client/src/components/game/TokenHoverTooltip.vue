@@ -47,12 +47,21 @@ const emit = defineEmits<{
   'hover-enter': [];
   'hover-leave': [];
   'commit-hp': [expr: string];
+  'commit-shield': [expr: string];
   'trigger-stat': [pill: TokenHudStatPill];
   'trigger-drawer-item': [
-    payload: { item: TokenHudDrawerItem; formulaOverride?: string; rollDamage?: boolean },
+    payload: {
+      item: TokenHudDrawerItem;
+      formulaOverride?: string;
+      rollDamage?: boolean;
+      rollCrit?: boolean;
+      variantLabel?: string;
+    },
   ];
+  'trigger-section-roll': [payload: { label: string; formula: string }];
   'hud-action': [actionId: string];
   'pin-to-persistent': [];
+  'open-sheet': [];
   'increment-status': [spec: ConditionVisualSpec];
   'decrement-status': [spec: ConditionVisualSpec];
 }>();
@@ -61,11 +70,13 @@ const { t } = useI18n();
 
 const openDrawerId = ref<TokenHudDrawerGroup['id'] | null>(null);
 const hpDraft = ref(String(props.data.hpCurrent));
+const shieldDraft = ref(props.data.shieldCurrent !== null ? String(props.data.shieldCurrent) : '');
 
 watch(
-  () => [props.data.token.id, props.data.hpCurrent] as const,
-  ([id, hp], [prevId]) => {
+  () => [props.data.token.id, props.data.hpCurrent, props.data.shieldCurrent] as const,
+  ([id, hp, sh], [prevId]) => {
     hpDraft.value = String(hp);
+    shieldDraft.value = sh !== null ? String(sh) : '';
     if (id !== prevId) openDrawerId.value = null;
   },
 );
@@ -105,7 +116,7 @@ const showConditions = computed(() => {
 const activeConditions = computed(() => {
   if (!showConditions.value) return [];
   const bySlug = new Map(props.conditions.map((c) => [c.slug, c]));
-  const out: Array<{ spec: ConditionVisualSpec | null; slug: string; label: string; img: string; value: number | null }> = [];
+  const out: Array<{ slug: string; label: string; img: string; value: number | null }> = [];
   for (const raw of props.data.token.statusEffects) {
     const [slugRaw, valRaw] = raw.split(':');
     const slug = (slugRaw ?? '').trim().toLowerCase();
@@ -114,7 +125,6 @@ const activeConditions = computed(() => {
     const parsed = valRaw ? Number(valRaw) : NaN;
     const value = Number.isFinite(parsed) && parsed > 0 ? parsed : null;
     out.push({
-      spec,
       slug,
       label: spec ? (props.locale === 'ru' ? spec.labelRu : spec.labelEn) : slug,
       img: spec?.img ?? '',
@@ -124,13 +134,13 @@ const activeConditions = computed(() => {
   return out;
 });
 
-const statGridPills = computed<TokenHudStatPill[]>(() => {
-  if (!showFullStats.value || !props.data.model) return [];
-  const out: TokenHudStatPill[] = [];
-  if (props.data.model.perception) out.push(props.data.model.perception);
-  for (const sv of props.data.model.saves ?? []) out.push(sv);
-  for (const sk of props.data.model.quickSkills ?? []) out.push(sk);
-  return out.slice(0, 6);
+const statColumns = computed(() => {
+  if (!showFullStats.value || !props.data.model) return { left: [], right: [] };
+  const left = (props.data.model.saves ?? []).slice(0, 3);
+  const right: TokenHudStatPill[] = [];
+  if (props.data.model.perception) right.push(props.data.model.perception);
+  for (const sk of props.data.model.quickSkills ?? []) right.push(sk);
+  return { left, right: right.slice(0, 3) };
 });
 
 const heroResource = computed(
@@ -143,13 +153,22 @@ const takeCoverToggle = computed(
   () => props.data.model?.toggles?.find((tg) => tg.id === 'toggle-take-cover') ?? null,
 );
 
+/** 5 Token HUD sidebars (matches pf2e-hud `_token.scss` — Feats stays in Persistent HUD). */
 const drawers = computed<readonly TokenHudDrawerGroup[]>(() =>
-  showFullStats.value ? (props.data.model?.drawers ?? []) : [],
+  showFullStats.value
+    ? (props.data.model?.drawers ?? []).filter((d) => d.id !== 'feats')
+    : [],
 );
 
 const activeDrawer = computed<TokenHudDrawerGroup | null>(() => {
   if (!openDrawerId.value) return null;
   return drawers.value.find((d) => d.id === openDrawerId.value) ?? null;
+});
+
+const allianceIcon = computed(() => {
+  if (props.data.model?.alliance === 'party') return 'shield-check';
+  if (props.data.model?.alliance === 'opposition') return 'skull';
+  return 'circle-dot';
 });
 
 const hasAnyContent = computed(
@@ -160,27 +179,27 @@ const hasAnyContent = computed(
     activeConditions.value.length > 0,
 );
 
-const placeOnLeft = computed(() => {
+/** Anchor wrapper directly over the token's screen bounds (exact exploded PF2e HUD geometry!). */
+const anchorStyle = computed(() => {
   const b = props.data.screenBounds;
-  const vw = Math.max(320, props.viewportWidth || 1280);
-  if (!b) return false;
-  return b.x + b.width + 320 > vw;
+  if (!b) return { display: 'none' };
+  const vw = Math.max(360, props.viewportWidth || 1280);
+  const vh = Math.max(260, props.viewportHeight || 720);
+  const x = Math.max(150, Math.min(vw - 190, b.x));
+  const y = Math.max(96, Math.min(vh - 150, b.y));
+  return {
+    left: `${Math.round(x)}px`,
+    top: `${Math.round(y)}px`,
+    width: `${Math.max(44, Math.round(b.width))}px`,
+    height: `${Math.max(44, Math.round(b.height))}px`,
+  };
 });
 
-const tooltipStyle = computed(() => {
+const sidebarSide = computed<'side-right' | 'side-left'>(() => {
   const b = props.data.screenBounds;
-  const vw = Math.max(320, props.viewportWidth || 1280);
-  const vh = Math.max(240, props.viewportHeight || 720);
-  if (!b) return { display: 'none' };
-  const cardW = showFullStats.value ? 276 : 210;
-  const left = placeOnLeft.value
-    ? Math.max(12, b.x - cardW - 10)
-    : Math.min(vw - cardW - 12, b.x + b.width + 10);
-  const top = Math.max(54, Math.min(vh - 240, b.y - 6));
-  return {
-    left: `${Math.round(left)}px`,
-    top: `${Math.round(top)}px`,
-  };
+  const vw = Math.max(360, props.viewportWidth || 1280);
+  if (!b) return 'side-right';
+  return b.x + b.width + 520 > vw ? 'side-left' : 'side-right';
 });
 
 function commitHp(): void {
@@ -192,10 +211,14 @@ function commitHp(): void {
   emit('commit-hp', expr);
 }
 
-function onHeroPipClick(idx: number): void {
-  if (!heroResource.value) return;
-  const next = heroResource.value.value === idx ? idx - 1 : idx;
-  emit('hud-action', `set-hero-point:${Math.max(0, next)}`);
+function commitShield(): void {
+  const expr = shieldDraft.value.trim();
+  if (!expr) {
+    shieldDraft.value =
+      props.data.shieldCurrent !== null ? String(props.data.shieldCurrent) : '';
+    return;
+  }
+  emit('commit-shield', expr);
 }
 
 function toggleDrawer(id: TokenHudDrawerGroup['id']): void {
@@ -204,613 +227,445 @@ function toggleDrawer(id: TokenHudDrawerGroup['id']): void {
 </script>
 
 <template>
-  <aside
-    v-if="hasAnyContent"
-    class="tok-hud-wrap"
-    :class="{ interactive: isInteractive, faded: fadeOnDrag, 'open-left': placeOnLeft }"
-    :style="tooltipStyle"
+  <!-- 1. GM / OWNER: EXACT 4-SIDE EXPLODED PF2e HUD AROUND THE TOKEN (matches home-page.webp!) -->
+  <div
+    v-if="hasAnyContent && showFullStats"
+    class="exploded-hud-anchor"
+    :class="{ interactive: isInteractive, faded: fadeOnDrag }"
+    :style="anchorStyle"
     role="region"
     data-testid="token-hover-tooltip"
     @pointerenter="emit('hover-enter')"
     @pointerleave="emit('hover-leave')"
-    @pointerdown.stop
   >
-    <!-- Main Interactive Token HUD Card -->
-    <div class="tok-hud-card" :class="{ full: showFullStats }">
-      <div class="tt-main">
-        <!-- Header -->
-        <div class="tt-head">
-          <img v-if="data.portrait" :src="data.portrait" alt="" class="tt-avatar" draggable="false" />
-          <div class="tt-titles">
-            <strong v-if="showName" class="tt-name">{{ data.token.name }}</strong>
-            <strong v-else class="tt-name">{{ t('game.hud.unknownCreature') }}</strong>
-            <span v-if="showFullStats && data.model?.subtitle" class="tt-sub">
-              {{ data.model.subtitle }}
-            </span>
-          </div>
-
-          <div v-if="showFullStats && heroResource" class="tt-hero-pips">
-            <button
-              v-for="n in heroResource.max"
-              :key="n"
-              type="button"
-              class="tt-pip"
-              :class="{ filled: n <= heroResource.value }"
-              :aria-label="`${heroResource.label} ${n}`"
-              @click="onHeroPipClick(n)"
-            />
-          </div>
-
-          <button
-            v-if="showFullStats"
-            v-tooltip="pinnedToPersistent ? t('game.hud.unpinHud') : t('game.hud.pinHud')"
-            type="button"
-            class="tt-pin-btn"
-            :class="{ active: pinnedToPersistent }"
-            :aria-label="pinnedToPersistent ? t('game.hud.unpinHud') : t('game.hud.pinHud')"
-            @click="emit('pin-to-persistent')"
-          >
-            <DuiIcon :name="pinnedToPersistent ? 'lock' : 'lock-open'" :size="11" />
-          </button>
-        </div>
-
-        <!-- Vitals: Interactive HP/Temp + AC + Raise Shield + Take Cover (GM/Owner) or Policy Health -->
-        <div v-if="healthMode !== 'none'" class="tt-vitals">
-          <template v-if="healthMode === 'estimate'">
-            <span class="tt-estimate" :style="{ color: healthEstimate.colorHex }">
-              {{ healthEstimate.label }}
-            </span>
-          </template>
-          <template v-else-if="showFullStats">
-            <div class="tt-hp-edit" :title="t('game.hud.hpInputHint')">
-              <div class="tt-hp-fill" :style="{ width: `${hpPercent}%` }" />
-              <DuiIcon name="heart" :size="11" class="tt-hp-ico" />
-              <input
-                v-model="hpDraft"
-                type="text"
-                inputmode="decimal"
-                class="tt-hp-in"
-                :aria-label="t('game.hud.hp')"
-                @focus="($event.target as HTMLInputElement).select()"
-                @keydown.enter.prevent="
-                  commitHp();
-                  ($event.target as HTMLInputElement).blur();
-                "
-                @blur="commitHp"
-              />
-              <span class="tt-hp-max">{{ `/ ${data.hpMax}` }}</span>
-              <span v-if="data.hpTemp > 0" class="tt-temp">{{ `+${data.hpTemp}` }}</span>
-            </div>
-
-            <span
-              v-if="data.model?.ac"
-              v-tooltip="data.model.ac.tooltip || String(data.model.ac.value)"
-              class="tt-ac"
-            >
-              <DuiIcon name="shield" :size="12" />
-              <span>{{ data.model.ac.value }}</span>
-            </span>
-
-            <button
-              v-if="raiseShieldToggle"
-              v-tooltip="raiseShieldToggle.tooltip || raiseShieldToggle.label"
-              type="button"
-              class="tt-tog"
-              :class="{ active: raiseShieldToggle.active }"
-              :aria-label="raiseShieldToggle.label"
-              @click="emit('hud-action', raiseShieldToggle.id)"
-            >
-              <DuiIcon name="shield-plus" :size="12" />
-            </button>
-
-            <button
-              v-if="takeCoverToggle"
-              v-tooltip="takeCoverToggle.tooltip || takeCoverToggle.label"
-              type="button"
-              class="tt-tog"
-              :class="{ active: takeCoverToggle.active }"
-              :aria-label="takeCoverToggle.label"
-              @click="emit('hud-action', takeCoverToggle.id)"
-            >
-              <DuiIcon name="brick-wall" :size="12" />
-            </button>
-          </template>
-          <template v-else>
-            <div class="tt-bar-track">
-              <div class="tt-bar-fill" :style="{ width: `${hpPercent}%` }" />
-            </div>
-            <div v-if="healthMode === 'numbers'" class="tt-hp-nums">
-              <span>{{ `${data.hpCurrent} / ${data.hpMax}` }}</span>
-              <span v-if="data.hpTemp > 0" class="tt-temp">{{ `+${data.hpTemp}` }}</span>
-            </div>
-          </template>
-        </div>
-
-        <!-- Dying / Recovery indicator -->
+    <!-- TOP PANEL: Name + Temp/HP + AC/Cover + Shield/Raise -->
+    <div class="ex-panel ex-top" @pointerdown.stop>
+      <div class="ex-name-row">
+        <strong class="ex-name">{{ data.token.name }}</strong>
         <button
-          v-if="showFullStats && data.model?.dying"
+          v-tooltip="pinnedToPersistent ? t('game.hud.unpinHud') : t('game.hud.pinHud')"
           type="button"
-          class="tt-dying"
-          @click="emit('hud-action', 'dying-recovery')"
+          class="ex-mini-btn"
+          :class="{ active: pinnedToPersistent }"
+          :aria-label="pinnedToPersistent ? t('game.hud.unpinHud') : t('game.hud.pinHud')"
+          @click="emit('pin-to-persistent')"
         >
-          <DuiIcon name="skull" :size="11" />
-          <span>{{ `${t('game.hud.recoveryCheck')} (${data.model.dying.value}/${data.model.dying.max})` }}</span>
+          <DuiIcon :name="pinnedToPersistent ? 'lock' : 'lock-open'" :size="11" />
         </button>
-
-        <!-- Clickable 6-Stat Grid (Per / Fort / Ref / Will / Stealth / Athletics) -->
-        <div v-if="statGridPills.length > 0" class="tt-stat-grid">
-          <button
-            v-for="st in statGridPills"
-            :key="st.id"
-            v-tooltip="st.tooltip || st.label"
-            type="button"
-            class="tt-stat-btn"
-            @click="emit('trigger-stat', st)"
-          >
-            <span class="tt-sk">{{ st.shortLabel }}</span>
-            <strong class="tt-sv">{{ st.value }}</strong>
-          </button>
-        </div>
-
-        <!-- Speeds & IWR -->
-        <div
-          v-if="showFullStats && data.model && ((data.model.speeds?.length ?? 0) > 0 || data.model.iwr)"
-          class="tt-meta-row"
-        >
-          <span
-            v-for="sp in (data.model.speeds ?? []).slice(0, 2)"
-            :key="sp.label"
-            class="tt-meta-pill"
-          >
-            <DuiIcon name="footprints" :size="10" />
-            {{ `${sp.value} ${t('game.hud.feetShort')}` }}
-          </span>
-          <span v-if="data.model.iwr?.immunities.length" class="tt-iwr-tag">
-            {{ `${t('game.hud.iwrImm')}: ${data.model.iwr.immunities.slice(0, 2).join(', ')}` }}
-          </span>
-          <span v-if="data.model.iwr?.weaknesses.length" class="tt-iwr-tag warn">
-            {{ `${t('game.hud.iwrWeak')}: ${data.model.iwr.weaknesses.slice(0, 2).join(', ')}` }}
-          </span>
-          <span v-if="data.model.iwr?.resistances.length" class="tt-iwr-tag info">
-            {{ `${t('game.hud.iwrRes')}: ${data.model.iwr.resistances.slice(0, 2).join(', ')}` }}
-          </span>
-        </div>
-
-        <!-- Active Conditions -->
-        <div v-if="activeConditions.length > 0" class="tt-conds">
-          <button
-            v-for="c in activeConditions"
-            :key="c.slug"
-            v-tooltip="c.value !== null ? `${c.label} ${c.value}` : c.label"
-            type="button"
-            class="tt-cond"
-            :disabled="!showFullStats || !c.spec"
-            @click.left="c.spec && emit('increment-status', c.spec)"
-            @contextmenu.prevent="c.spec && emit('decrement-status', c.spec)"
-          >
-            <img v-if="c.img" :src="c.img" :alt="c.label" class="tt-cond-img" draggable="false" />
-            <span>{{ c.value !== null ? `${c.label} ${c.value}` : c.label }}</span>
-          </button>
-        </div>
       </div>
 
-      <!-- Vertical 5-Sidebar Icon Strip right on the Interactive Token HUD -->
-      <div v-if="drawers.length > 0" class="tt-sb-strip" data-testid="token-hud-sidebars">
+      <div class="ex-vitals-grid">
+        <div class="ex-cell" :title="t('game.hud.hp')">
+          <DuiIcon name="heart-pulse" :size="12" class="ico-temp" />
+          <span class="ex-num">{{ data.hpTemp }}</span>
+        </div>
+        <div class="ex-cell ex-hp-cell" :title="t('game.hud.hpInputHint')">
+          <DuiIcon name="heart" :size="12" class="ico-hp" />
+          <input
+            v-model="hpDraft"
+            type="text"
+            inputmode="decimal"
+            class="ex-in"
+            :aria-label="t('game.hud.hp')"
+            @focus="($event.target as HTMLInputElement).select()"
+            @keydown.enter.prevent="
+              commitHp();
+              ($event.target as HTMLInputElement).blur();
+            "
+            @blur="commitHp"
+          />
+          <span class="ex-sep">/</span>
+          <strong class="ex-num">{{ data.hpMax }}</strong>
+        </div>
+
+        <button
+          v-if="data.model?.ac"
+          v-tooltip="data.model.ac.tooltip || String(data.model.ac.value)"
+          type="button"
+          class="ex-btn"
+          :class="{ active: takeCoverToggle?.active }"
+          @click="takeCoverToggle && emit('hud-action', takeCoverToggle.id)"
+        >
+          <DuiIcon :name="takeCoverToggle?.active ? 'brick-wall' : 'shield'" :size="13" class="ico-ac" />
+          <strong>{{ data.model.ac.value }}</strong>
+        </button>
+        <div v-else class="ex-cell" />
+
+        <div class="ex-cell ex-sh-cell">
+          <button
+            v-tooltip="raiseShieldToggle?.tooltip || raiseShieldToggle?.label || ''"
+            type="button"
+            class="ex-mini-btn"
+            :class="{ active: raiseShieldToggle?.active || data.model?.shield?.raised }"
+            :disabled="!raiseShieldToggle"
+            @click="raiseShieldToggle && emit('hud-action', raiseShieldToggle.id)"
+          >
+            <DuiIcon name="shield-plus" :size="13" />
+          </button>
+          <span class="ex-sep">{{ `(${data.model?.shield?.hardness ?? 0})` }}</span>
+          <input
+            v-if="data.model?.shield || (data.shieldMax !== null && data.shieldMax > 0)"
+            v-model="shieldDraft"
+            type="text"
+            inputmode="decimal"
+            class="ex-in sm"
+            :aria-label="t('game.hud.shieldInputHint')"
+            @focus="($event.target as HTMLInputElement).select()"
+            @keydown.enter.prevent="
+              commitShield();
+              ($event.target as HTMLInputElement).blur();
+            "
+            @blur="commitShield"
+          />
+          <span v-else class="ex-sep">—</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- LEFT PANEL: Hero/Dying/Wounded (or NPC RK/Traits/Notes) + Level/Speed/Alliance -->
+    <div v-if="data.model" class="ex-panel ex-left" @pointerdown.stop>
+      <div class="ex-lcol">
+        <template v-if="data.model.npcExtras">
+          <button
+            v-tooltip="data.model.npcExtras.recallKnowledgeTooltip || ''"
+            type="button"
+            class="ex-btn"
+            @click="emit('hud-action', 'roll-recall-knowledge')"
+          >
+            <DuiIcon name="book-open" :size="13" class="ico-ac" />
+            <strong>{{ data.model.npcExtras.recallKnowledgeDc ?? '—' }}</strong>
+          </button>
+          <div v-tooltip="data.model.npcExtras.traitsTooltip || ''" class="ex-cell muted">
+            <DuiIcon name="filter" :size="12" />
+            <span>{{ t('game.hud.traitsShort') }}</span>
+          </div>
+          <button type="button" class="ex-btn" @click="emit('open-sheet')">
+            <DuiIcon name="file-text" :size="12" />
+            <span>...</span>
+          </button>
+        </template>
+        <template v-else>
+          <div v-if="heroResource" class="ex-slider">
+            <DuiIcon name="sparkles" :size="12" class="ico-ac" />
+            <button type="button" class="ex-arr" @click="emit('hud-action', 'dec-hero-point')">
+              <DuiIcon name="chevron-left" :size="11" />
+            </button>
+            <strong>{{ heroResource.value }}</strong>
+            <button type="button" class="ex-arr" @click="emit('hud-action', 'inc-hero-point')">
+              <DuiIcon name="chevron-right" :size="11" />
+            </button>
+          </div>
+          <div v-if="data.model.dying" class="ex-slider">
+            <button
+              type="button"
+              class="ex-mini-btn"
+              :class="{ danger: data.model.dying.value > 0 }"
+              @click="emit('hud-action', 'dying-recovery')"
+            >
+              <DuiIcon name="skull" :size="12" />
+            </button>
+            <button type="button" class="ex-arr" @click="emit('hud-action', 'dec-dying')">
+              <DuiIcon name="chevron-left" :size="11" />
+            </button>
+            <strong>{{ data.model.dying.value }}</strong>
+            <button type="button" class="ex-arr" @click="emit('hud-action', 'inc-dying')">
+              <DuiIcon name="chevron-right" :size="11" />
+            </button>
+          </div>
+          <div v-if="data.model.dying" class="ex-slider">
+            <DuiIcon name="heart-pulse" :size="12" class="ico-muted" />
+            <button type="button" class="ex-arr" @click="emit('hud-action', 'dec-wounded')">
+              <DuiIcon name="chevron-left" :size="11" />
+            </button>
+            <strong>{{ data.model.dying.wounded }}</strong>
+            <button type="button" class="ex-arr" @click="emit('hud-action', 'inc-wounded')">
+              <DuiIcon name="chevron-right" :size="11" />
+            </button>
+          </div>
+        </template>
+      </div>
+
+      <div class="ex-lcol">
+        <div class="ex-cell">
+          <DuiIcon name="crown" :size="12" class="ico-ac" />
+          <strong>{{ data.model.level ?? 0 }}</strong>
+        </div>
+        <div
+          v-tooltip="(data.model.speeds ?? []).map((s) => `${s.label}: ${s.value}`).join(' · ')"
+          class="ex-cell"
+        >
+          <DuiIcon name="footprints" :size="12" class="ico-muted" />
+          <strong>{{ data.model.speeds?.[0]?.value ?? 25 }}</strong>
+        </div>
+        <button
+          v-tooltip="t('game.hud.cycleAlliance')"
+          type="button"
+          class="ex-btn"
+          :class="data.model.alliance ? `alliance-${data.model.alliance}` : ''"
+          @click="emit('hud-action', `cycle-alliance:${data.model.alliance ?? 'neutral'}`)"
+        >
+          <DuiIcon :name="allianceIcon" :size="13" />
+          <DuiIcon name="rotate-cw" :size="10" />
+        </button>
+      </div>
+    </div>
+
+    <!-- RIGHT PANEL: 3×2 Colored Minimalist-Icon Stats (Fort/Ref/Will | Per/Stealth/Athletics) -->
+    <div v-if="statColumns.left.length > 0 || statColumns.right.length > 0" class="ex-panel ex-right" @pointerdown.stop>
+      <div class="ex-scol">
+        <button
+          v-for="st in statColumns.left"
+          :key="st.id"
+          v-tooltip="st.tooltip || st.label"
+          type="button"
+          class="tt-stat-btn"
+          :style="{ '--st-col': st.color || 'var(--dui-accent)' }"
+          @click="emit('trigger-stat', st)"
+        >
+          <DuiIcon v-if="st.icon" :name="st.icon" :size="13" class="st-ico" />
+          <strong>{{ st.value }}</strong>
+        </button>
+      </div>
+      <div class="ex-scol">
+        <button
+          v-for="st in statColumns.right"
+          :key="st.id"
+          v-tooltip="st.tooltip || st.label"
+          type="button"
+          class="tt-stat-btn"
+          :style="{ '--st-col': st.color || 'var(--dui-accent)' }"
+          @click="emit('trigger-stat', st)"
+        >
+          <DuiIcon v-if="st.icon" :name="st.icon" :size="13" class="st-ico" />
+          <strong>{{ st.value }}</strong>
+        </button>
+      </div>
+    </div>
+
+    <!-- BOTTOM PANEL: 5 Info Icons + Divider + 5 Sidebar Launcher Buttons -->
+    <div v-if="data.model" class="ex-panel ex-bottom" @pointerdown.stop>
+      <div v-if="data.model.infoBadges && data.model.infoBadges.length > 0" class="ex-icon-row">
+        <span
+          v-for="inf in data.model.infoBadges"
+          :key="inf.id"
+          v-tooltip="inf.tooltip || inf.label"
+          class="ex-info-ico"
+          :class="{ active: inf.active }"
+        >
+          <DuiIcon :name="inf.icon" :size="13" />
+        </span>
+      </div>
+      <div v-if="drawers.length > 0" class="ex-divider" />
+      <div v-if="drawers.length > 0" class="ex-icon-row" data-testid="token-hud-sidebars">
         <button
           v-for="dr in drawers"
           :key="dr.id"
           v-tooltip="dr.label"
           type="button"
-          class="tt-sb-btn"
-          :class="{ active: openDrawerId === dr.id }"
+          class="ex-sb-btn"
+          :class="{ active: openDrawerId === dr.id, disabled: dr.disabled }"
+          :disabled="dr.disabled"
           :aria-label="dr.label"
           :data-testid="`token-hud-tab-${dr.id}`"
           @click="toggleDrawer(dr.id)"
         >
-          <DuiIcon :name="dr.icon" :size="13" />
+          <DuiIcon :name="dr.icon" :size="15" />
         </button>
       </div>
     </div>
 
-    <!-- Attached PF2e HUD Sidebar opening cleanly beside the Token HUD -->
-    <TokenHudSidebar
+    <!-- Attached Multi-Column PF2e HUD Sidebar opening cleanly beside the Exploded Token HUD -->
+    <div
       v-if="activeDrawer"
-      :drawer="activeDrawer"
-      :placement="placeOnLeft ? 'side-left' : 'side-right'"
-      compact
-      @close="openDrawerId = null"
-      @trigger-item="(p) => emit('trigger-drawer-item', p)"
-      @hud-action="(id) => emit('hud-action', id)"
-    />
+      class="ex-sidebar-float"
+      :class="sidebarSide"
+      @pointerdown.stop
+    >
+      <TokenHudSidebar
+        :drawer="activeDrawer"
+        :placement="sidebarSide"
+        compact
+        @close="openDrawerId = null"
+        @trigger-item="(p) => emit('trigger-drawer-item', p)"
+        @trigger-section-roll="(p) => emit('trigger-section-roll', p)"
+        @hud-action="(id) => emit('hud-action', id)"
+      />
+    </div>
+  </div>
+
+  <!-- 2. NON-OWNER PLAYER VIEW: Compact Token Tooltip (Health Estimate + Policy-gated Name/Conditions) -->
+  <aside
+    v-else-if="hasAnyContent"
+    class="player-token-tooltip"
+    :style="anchorStyle"
+    role="status"
+    data-testid="token-hover-tooltip"
+  >
+    <div class="pt-card">
+      <strong class="pt-name">{{ showName ? data.token.name : t('game.hud.unknownCreature') }}</strong>
+      <div v-if="healthMode === 'estimate'" class="pt-est" :style="{ color: healthEstimate.colorHex }">
+        {{ healthEstimate.label }}
+      </div>
+      <template v-else-if="healthMode !== 'none'">
+        <div class="pt-bar"><div class="pt-fill" :style="{ width: `${hpPercent}%` }" /></div>
+        <span v-if="healthMode === 'numbers'" class="pt-nums">
+          {{ `${data.hpCurrent} / ${data.hpMax}` }}
+        </span>
+      </template>
+      <div v-if="activeConditions.length > 0" class="pt-conds">
+        <span v-for="c in activeConditions" :key="c.slug" class="pt-cond">
+          <img v-if="c.img" :src="c.img" :alt="c.label" class="pt-cimg" />
+          <span>{{ c.value !== null ? `${c.label} ${c.value}` : c.label }}</span>
+        </span>
+      </div>
+    </div>
   </aside>
 </template>
 
 <style scoped>
-.tok-hud-wrap {
+/* Invisible anchor aligned over the hovered token's exact screen rect; 4 exploded panels attach cleanly to its 4 sides! */
+.exploded-hud-anchor {
   position: absolute;
-  z-index: 24;
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
+  z-index: 25;
   pointer-events: none;
   color: var(--dui-text);
-  font-size: var(--dui-text-xs);
+  font-size: 13px;
   transition: opacity 150ms ease;
 }
 
-.tok-hud-wrap.interactive {
+.exploded-hud-anchor.faded {
+  opacity: 0.14;
+  pointer-events: none;
+}
+
+.ex-panel {
+  position: absolute;
+  border-radius: var(--dui-radius-sm);
+  background: var(--dui-surface-grad);
+  border: 1px solid var(--dui-border-brass);
+  box-shadow: var(--dui-shadow-3), var(--dui-brass-outline);
+  padding: 5px 7px;
+  white-space: nowrap;
+}
+
+.exploded-hud-anchor.interactive .ex-panel,
+.exploded-hud-anchor.interactive .ex-sidebar-float {
   pointer-events: auto;
 }
 
-.tok-hud-wrap.open-left {
-  flex-direction: row-reverse;
+/* Invisible hover bridge under each panel so moving cursor from token to panel NEVER drops hover! */
+.ex-panel::before {
+  content: '';
+  position: absolute;
+  inset: -16px;
+  z-index: -1;
 }
 
-.tok-hud-wrap.faded {
-  opacity: 0.16;
-  pointer-events: none;
-}
-
-.tok-hud-card {
-  display: flex;
-  align-items: stretch;
-  width: 210px;
-  border-radius: var(--dui-radius-md);
-  background: var(--dui-surface-grad);
-  border: 1px solid var(--dui-border-brass);
-  box-shadow: var(--dui-shadow-2), var(--dui-brass-outline);
-  overflow: hidden;
-}
-
-.tok-hud-card.full {
-  width: 274px;
-}
-
-.tt-main {
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: 7px 8px;
+/* TOP PANEL — sits cleanly above BOTH the token AND the taller LEFT/RIGHT panels at any zoom! */
+.ex-top {
+  left: 50%;
+  bottom: calc(50% + max(50%, 54px) + 6px);
+  transform: translateX(-50%);
+  min-width: 176px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-}
-
-.tt-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.tt-avatar {
-  width: 30px;
-  height: 30px;
-  border-radius: 4px;
-  object-fit: cover;
-  border: 1px solid var(--dui-border-brass);
-  flex: none;
-}
-
-.tt-titles {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.tt-name {
-  font-family: var(--dui-font-heading);
-  font-size: 0.9rem;
-  color: var(--dui-accent);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tt-sub {
-  font-size: 10px;
-  color: var(--dui-text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.tt-hero-pips {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex: none;
-}
-
-.tt-pip {
-  width: 8px;
-  height: 8px;
-  padding: 0;
-  border-radius: 999px;
-  border: 1px solid var(--dui-border-brass);
-  background: var(--dui-sunken);
-  cursor: pointer;
-}
-
-.tt-pip.filled {
-  background: var(--dui-accent);
-  border-color: var(--dui-accent);
-}
-
-.tt-pin-btn {
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border-radius: 3px;
-  border: 1px solid var(--dui-border);
-  background: var(--dui-sunken);
-  color: var(--dui-text-muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex: none;
-}
-
-.tt-pin-btn:hover,
-.tt-pin-btn.active {
-  border-color: var(--dui-accent);
-  color: var(--dui-accent);
-  background: var(--dui-accent-soft);
-}
-
-.tt-vitals {
-  display: flex;
-  align-items: center;
   gap: 4px;
 }
 
-.tt-estimate {
-  font-size: 12px;
-  font-weight: 700;
+.ex-name-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--dui-divider);
 }
 
-.tt-hp-edit {
-  position: relative;
-  flex: 1 1 auto;
-  min-width: 78px;
-  height: 22px;
-  padding: 0 5px;
-  border-radius: 3px;
-  border: 1px solid var(--dui-border);
-  background: var(--dui-sunken);
+.ex-name {
+  font-family: var(--dui-font-heading);
+  font-size: 0.94rem;
+  color: var(--dui-accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 150px;
+}
+
+.ex-vitals-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 8px;
+  align-items: center;
+}
+
+.ex-cell,
+.ex-btn {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  overflow: hidden;
+  gap: 4px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
 }
 
-.tt-hp-fill {
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  background: var(--dui-success);
-  opacity: 0.24;
-  pointer-events: none;
+.ex-cell.muted {
+  color: var(--dui-text-muted);
 }
 
-.tt-hp-ico {
-  position: relative;
-  color: var(--dui-success);
-  flex: none;
-}
-
-.tt-hp-in {
-  position: relative;
-  width: 28px;
-  padding: 0;
-  border: none;
+.ex-btn {
+  padding: 2px 5px;
+  border-radius: 3px;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--dui-text);
-  font-size: 11px;
+  cursor: pointer;
+}
+
+.ex-btn:hover,
+.ex-btn.active {
+  border-color: var(--dui-accent);
+  background: var(--dui-accent-soft);
+  color: var(--dui-accent);
+}
+
+.ex-btn.alliance-party {
+  color: var(--dui-success);
+}
+
+.ex-btn.alliance-opposition {
+  color: var(--dui-danger);
+}
+
+.ex-btn.alliance-neutral {
+  color: var(--dui-accent);
+}
+
+.ex-in {
+  width: 34px;
+  height: 20px;
+  padding: 0 2px;
+  border: none;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--dui-text);
+  font-size: 12.5px;
   font-weight: 700;
-  text-align: right;
+  text-align: center;
   font-variant-numeric: tabular-nums;
   outline: none;
 }
 
-.tt-hp-max {
-  position: relative;
-  font-size: 10px;
-  color: var(--dui-text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.tt-ac {
-  flex: none;
-  height: 22px;
-  padding: 0 5px;
-  border-radius: 3px;
-  border: 1px solid var(--dui-border-brass);
-  background: var(--dui-sunken);
-  color: var(--dui-accent);
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-
-.tt-tog {
-  flex: none;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border-radius: 3px;
-  border: 1px solid var(--dui-border);
-  background: var(--dui-sunken);
-  color: var(--dui-text-muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-.tt-tog:hover,
-.tt-tog.active {
-  border-color: var(--dui-accent);
-  color: var(--dui-accent);
-  background: var(--dui-accent-soft);
-}
-
-.tt-bar-track {
-  flex: 1 1 auto;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--dui-sunken);
-  overflow: hidden;
-  border: 1px solid var(--dui-border);
-}
-
-.tt-bar-fill {
-  height: 100%;
-  background: var(--dui-success);
-}
-
-.tt-hp-nums {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.tt-temp {
-  position: relative;
-  color: var(--dui-info);
-  font-weight: 700;
-}
-
-.tt-dying {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 6px;
-  border-radius: 3px;
-  border: 1px solid var(--dui-danger);
-  background: var(--dui-danger-soft);
-  color: var(--dui-danger);
-  font-size: 10px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.tt-stat-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 3px;
-}
-
-.tt-stat-btn {
-  height: 20px;
-  padding: 0 5px;
-  border-radius: 3px;
-  border: 1px solid var(--dui-border);
-  background: var(--dui-panel);
-  color: var(--dui-text);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 10px;
-  cursor: pointer;
-}
-
-.tt-stat-btn:hover {
-  border-color: var(--dui-accent);
-  background: var(--dui-accent-soft);
-}
-
-.tt-sk {
-  color: var(--dui-text-muted);
-  font-weight: 600;
-}
-
-.tt-sv {
-  font-variant-numeric: tabular-nums;
-}
-
-.tt-meta-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  align-items: center;
-}
-
-.tt-meta-pill,
-.tt-iwr-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 1px 5px;
-  border-radius: 3px;
-  border: 1px solid var(--dui-border);
-  background: var(--dui-sunken);
-  color: var(--dui-text-secondary);
-  font-size: 10px;
-}
-
-.tt-iwr-tag.warn {
-  border-color: var(--dui-warning);
-  color: var(--dui-warning);
-}
-
-.tt-iwr-tag.info {
-  border-color: var(--dui-info);
-  color: var(--dui-info);
-}
-
-.tt-conds {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px;
-}
-
-.tt-cond {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 1px 5px 1px 2px;
-  border-radius: 3px;
-  border: 1px solid var(--dui-border-brass);
-  background: var(--dui-sunken);
-  color: var(--dui-text);
-  font-size: 10px;
-  cursor: pointer;
-}
-
-.tt-cond:disabled {
-  cursor: default;
-}
-
-.tt-cond-img {
-  width: 14px;
-  height: 14px;
-  border-radius: 2px;
-  object-fit: cover;
-}
-
-.tt-sb-strip {
+.ex-in.sm {
   width: 28px;
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-evenly;
-  align-items: center;
-  gap: 2px;
-  padding: 4px 2px;
-  background: var(--dui-sunken);
-  border-left: 1px solid var(--dui-border);
 }
 
-.tt-sb-btn {
-  width: 22px;
-  height: 22px;
+.ex-sep {
+  color: var(--dui-text-muted);
+  font-size: 11px;
+}
+
+.ex-mini-btn,
+.ex-arr {
+  width: 20px;
+  height: 20px;
   padding: 0;
   border-radius: 3px;
   border: 1px solid transparent;
@@ -822,14 +677,262 @@ function toggleDrawer(id: TokenHudDrawerGroup['id']): void {
   cursor: pointer;
 }
 
-.tt-sb-btn:hover {
+.ex-mini-btn:hover:not(:disabled),
+.ex-mini-btn.active,
+.ex-arr:hover {
+  border-color: var(--dui-accent);
+  color: var(--dui-accent);
+  background: var(--dui-accent-soft);
+}
+
+.ex-mini-btn.danger {
+  color: var(--dui-danger);
+}
+
+/* LEFT PANEL */
+.ex-left {
+  right: calc(100% + 6px);
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.ex-lcol {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.ex-slider {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* RIGHT PANEL: 3×2 Colored Stat Buttons */
+.ex-right {
+  left: calc(100% + 6px);
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.ex-scol {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tt-stat-btn {
+  min-width: 62px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 3px;
+  border: 1px solid var(--dui-border);
+  border-left: 3px solid var(--st-col);
+  background: var(--dui-sunken);
+  color: var(--dui-text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.tt-stat-btn:hover {
+  background: var(--dui-raised);
+  border-color: var(--st-col);
+}
+
+.st-ico {
+  color: var(--st-col);
+}
+
+/* BOTTOM PANEL: 5 Info Icons + 5 Sidebar Launchers — sits cleanly below BOTH token AND LEFT/RIGHT panels! */
+.ex-bottom {
+  left: 50%;
+  top: calc(50% + max(50%, 54px) + 6px);
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ex-icon-row {
+  display: grid;
+  grid-template-columns: repeat(5, 28px);
+  gap: 3px;
+  justify-items: center;
+  align-items: center;
+}
+
+.ex-info-ico {
+  width: 24px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dui-text-muted);
+  opacity: 0.35;
+}
+
+.ex-info-ico.active {
+  color: var(--dui-accent);
+  opacity: 1;
+}
+
+.ex-divider {
+  height: 1px;
+  background: var(--dui-divider);
+}
+
+.ex-sb-btn {
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dui-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ex-sb-btn:hover:not(:disabled) {
   color: var(--dui-text);
   background: var(--dui-hover);
 }
 
-.tt-sb-btn.active {
-  border-color: var(--dui-accent);
-  background: var(--dui-accent-soft);
+.ex-sb-btn.active {
+  color: #e84848;
+  border-color: rgba(232, 72, 72, 0.55);
+  background: rgba(232, 72, 72, 0.14);
+}
+
+.ex-sb-btn.disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+/* Floating Multi-Column Sidebar next to the Exploded Token HUD */
+.ex-sidebar-float {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 28;
+}
+
+.ex-sidebar-float.side-right {
+  left: calc(100% + 148px);
+}
+
+.ex-sidebar-float.side-left {
+  right: calc(100% + 148px);
+}
+
+.ico-hp {
+  color: #6fd492;
+}
+
+.ico-temp {
+  color: #72b8e8;
+}
+
+.ico-ac {
   color: var(--dui-accent);
+}
+
+.ico-muted {
+  color: var(--dui-text-muted);
+}
+
+/* Non-owner Enemy Token Tooltip (compact Health Estimate badge above token) */
+.player-token-tooltip {
+  position: absolute;
+  z-index: 24;
+  pointer-events: none;
+}
+
+.pt-card {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%);
+  min-width: 150px;
+  padding: 6px 10px;
+  border-radius: var(--dui-radius-sm);
+  background: var(--dui-surface-grad);
+  border: 1px solid var(--dui-border-brass);
+  box-shadow: var(--dui-shadow-2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.pt-name {
+  font-family: var(--dui-font-heading);
+  font-size: 0.92rem;
+  color: var(--dui-accent);
+}
+
+.pt-est {
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.pt-bar {
+  width: 120px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--dui-sunken);
+  overflow: hidden;
+  border: 1px solid var(--dui-border);
+}
+
+.pt-fill {
+  height: 100%;
+  background: var(--dui-success);
+}
+
+.pt-nums {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.pt-conds {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 3px;
+}
+
+.pt-cond {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--dui-sunken);
+  border: 1px solid var(--dui-border-brass);
+  font-size: 10.5px;
+}
+
+.pt-cimg {
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
 }
 </style>

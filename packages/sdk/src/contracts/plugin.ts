@@ -640,6 +640,10 @@ export interface TokenHudStatPill {
   readonly value: string;
   readonly formula?: string;
   readonly kind?: 'save' | 'skill' | 'check' | 'ac' | 'dc';
+  /** Minimalist Lucide icon name (e.g. 'castle', 'zap', 'sparkles', 'eye', 'eye-off', 'hand'). */
+  readonly icon?: string;
+  /** Semantic color accent matching PF2e HUD stat blocks. */
+  readonly color?: string;
   readonly tooltip?: string;
   readonly clickable?: boolean;
 }
@@ -691,6 +695,30 @@ export interface TokenHudDyingInfo {
   readonly doomed?: number;
 }
 
+export interface TokenHudInfoBadge {
+  readonly id: string;
+  readonly label: string;
+  readonly icon: string;
+  readonly active: boolean;
+  readonly tooltip?: string;
+}
+
+export interface TokenHudNpcExtras {
+  readonly recallKnowledgeDc: number | null;
+  readonly recallKnowledgeTooltip?: string;
+  readonly traitsTooltip?: string;
+  readonly hasNotes?: boolean;
+}
+
+export interface TokenHudDrawerVariantChip {
+  readonly id: string;
+  readonly label: string;
+  readonly formula?: string;
+  readonly actionId?: string;
+  readonly tone?: 'attack' | 'damage' | 'crit' | 'trait' | 'default';
+  readonly tooltip?: string;
+}
+
 export interface TokenHudDrawerItem {
   readonly id: string;
   readonly label: string;
@@ -699,18 +727,35 @@ export interface TokenHudDrawerItem {
   readonly actionCost?: string;
   readonly actionGlyph?: '1' | '2' | '3' | 'R' | 'F' | 'P';
   readonly rankCode?: 'U' | 'T' | 'E' | 'M' | 'L';
+  readonly rarity?: 'common' | 'uncommon' | 'rare' | 'unique';
   readonly badges?: readonly string[];
   readonly formula?: string;
   readonly mapButtons?: readonly { readonly label: string; readonly formula: string }[];
+  /** General clickable variant chips (skill sub-actions, attack MAP, damage/crit, traits). */
+  readonly variantChips?: readonly TokenHudDrawerVariantChip[];
   readonly damageFormula?: string;
+  readonly critDamageFormula?: string;
   readonly damageType?: string;
   readonly traits?: readonly string[];
-  readonly kind?: 'strike' | 'spell' | 'skill' | 'save' | 'action' | 'item' | 'condition' | 'toggle';
+  readonly kind?:
+    | 'strike'
+    | 'spell'
+    | 'skill'
+    | 'save'
+    | 'action'
+    | 'feat'
+    | 'item'
+    | 'condition'
+    | 'toggle'
+    | 'macro';
   readonly itemId?: string;
   readonly actorId?: string;
   readonly conditionSlug?: string;
   readonly actionId?: string;
   readonly toggleActive?: boolean;
+  readonly proficient?: boolean;
+  readonly requireTrained?: boolean;
+  readonly bulkText?: string;
   readonly secondaryAction?: { readonly label: string; readonly actionId: string };
   readonly uses?: { readonly value: number; readonly max: number };
   readonly description?: string;
@@ -725,13 +770,37 @@ export interface TokenHudDrawerItem {
 export interface TokenHudDrawerSection {
   readonly title: string;
   readonly badge?: string;
+  /** Optional numeric modifier shown on clickable Skill block headers (`+7 Атлетика [Э]`). */
+  readonly headerMod?: string;
+  readonly headerFormula?: string;
+  readonly headerRankCode?: 'U' | 'T' | 'E' | 'M' | 'L';
+  readonly headerRankLabel?: string;
+  readonly headerActionId?: string;
+  /** Optional counter slider on section header (e.g. Focus Pool `< 1/1 >`). */
+  readonly headerCounter?: { readonly value: number; readonly max: number; readonly decActionId: string; readonly incActionId: string };
   readonly items: readonly TokenHudDrawerItem[];
 }
 
 export interface TokenHudDrawerGroup {
-  readonly id: 'actions' | 'items' | 'spells' | 'skills' | 'extras';
+  readonly id: 'actions' | 'items' | 'spells' | 'skills' | 'feats' | 'extras';
   readonly label: string;
   readonly icon: string;
+  readonly disabled?: boolean;
+  readonly columns?: 1 | 2 | 3;
+  readonly supportsHideUntrained?: boolean;
+  readonly wealth?: { readonly coinsGp: string; readonly totalGp: string };
+  readonly bulkBar?: {
+    readonly carried: string;
+    readonly encumberedAfter: number;
+    readonly max: number;
+    readonly pct: number;
+    readonly isEncumbered: boolean;
+    readonly isOverMax: boolean;
+  };
+  readonly initiativeBar?: {
+    readonly selected: string;
+    readonly options: readonly { readonly value: string; readonly label: string }[];
+  };
   readonly headerSummary?: string;
   readonly headerAction?: { readonly label: string; readonly actionId: string; readonly icon?: string };
   readonly sections: readonly TokenHudDrawerSection[];
@@ -739,6 +808,7 @@ export interface TokenHudDrawerGroup {
 
 export interface TokenHudModel {
   readonly systemId: string;
+  readonly actorType?: string;
   readonly subtitle?: string;
   readonly level?: number | null;
   readonly alliance?: 'party' | 'opposition' | 'neutral' | null;
@@ -748,8 +818,12 @@ export interface TokenHudModel {
   readonly speeds?: readonly { readonly label: string; readonly value: number }[];
   readonly perception?: TokenHudStatPill | null;
   readonly saves?: readonly TokenHudStatPill[];
-  /** Key tactical skills displayed directly on the HUD (e.g. Stealth & Athletics in PF2e HUD). */
+  /** Key tactical skills displayed directly on the HUD (Stealth & Athletics in PF2e HUD). */
   readonly quickSkills?: readonly TokenHudStatPill[];
+  /** 5 vertical Info badges matching PF2e HUD (Languages, Senses, Immunities, Resistances, Weaknesses). */
+  readonly infoBadges?: readonly TokenHudInfoBadge[];
+  /** NPC quick info (Recall Knowledge DC, Traits, Notes) replacing PC Hero/Dying/Wounded sliders. */
+  readonly npcExtras?: TokenHudNpcExtras | null;
   readonly resources?: readonly TokenHudResourceCounter[];
   readonly activeEffects?: readonly TokenHudEffectBadge[];
   readonly canRest?: boolean;

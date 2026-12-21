@@ -1,14 +1,23 @@
 import type { TokenHudDrawerItem } from '@delve/sdk';
 import type { DelveDragPayload } from './dragDrop';
 
-export const HUD_SHORTCUT_SLOTS_PER_PAGE = 8; // 2 rows × 4 columns (compact PF2e HUD grid)
-export const HUD_SHORTCUT_PAGES = 3;
+export const HUD_SHORTCUT_SLOTS_PER_PAGE = 10; // 2 rows × 5 columns (PF2e HUD grid)
+export const HUD_SHORTCUT_PAGES = 4;
 
 export interface HudShortcutEntry {
   readonly id: string;
   readonly label: string;
   readonly img?: string | null;
-  readonly kind: 'strike' | 'spell' | 'skill' | 'save' | 'action' | 'item' | 'macro' | 'condition';
+  readonly kind:
+    | 'strike'
+    | 'spell'
+    | 'skill'
+    | 'save'
+    | 'action'
+    | 'feat'
+    | 'item'
+    | 'macro'
+    | 'condition';
   readonly formula?: string;
   readonly damageFormula?: string;
   readonly damageType?: string;

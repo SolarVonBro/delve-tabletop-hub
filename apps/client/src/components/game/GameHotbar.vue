@@ -24,8 +24,9 @@ const props = withDefaults(
     slots: readonly HotbarSlotView[];
     locked?: boolean;
     hasPersistentHud?: boolean;
+    docked?: boolean;
   }>(),
-  { locked: false, hasPersistentHud: false },
+  { locked: false, hasPersistentHud: false, docked: false },
 );
 
 const emit = defineEmits<{
@@ -161,7 +162,7 @@ function onSlotContextMenu(ev: MouseEvent, item: HotbarSlotView): void {
 <template>
   <section
     class="game-hotbar"
-    :class="{ 'with-hud': hasPersistentHud }"
+    :class="{ 'with-hud': hasPersistentHud && !docked, docked }"
     :aria-label="t('docs.hotbar.label')"
     data-testid="game-hotbar"
   >
@@ -263,6 +264,40 @@ function onSlotContextMenu(ev: MouseEvent, item: HotbarSlotView): void {
   max-width: calc(100% - 532px);
 }
 
+.game-hotbar.docked {
+  position: static;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  transform: none;
+  max-width: none;
+  width: 100%;
+  padding: 3px 6px;
+  gap: 5px;
+  border-radius: var(--dui-radius-sm);
+}
+
+.game-hotbar.docked .slot-row {
+  gap: 3px;
+}
+
+.game-hotbar.docked .hb-slot {
+  width: 36px;
+  height: 36px;
+}
+
+@media (max-width: 1460px) {
+  .game-hotbar.docked {
+    padding: 2px 5px;
+    gap: 4px;
+  }
+
+  .game-hotbar.docked .hb-slot {
+    width: 32px;
+    height: 32px;
+  }
+}
+
 .page-ctrl,
 .hb-tools {
   flex: none;
@@ -309,7 +344,7 @@ function onSlotContextMenu(ev: MouseEvent, item: HotbarSlotView): void {
 }
 
 @media (max-width: 1520px) {
-  .game-hotbar:not(.with-hud) {
+  .game-hotbar:not(.with-hud):not(.docked) {
     left: calc(244px + (100% - 256px) / 2);
     transform: translateX(-50%);
     max-width: calc(100% - 256px);

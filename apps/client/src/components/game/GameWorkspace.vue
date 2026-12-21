@@ -1565,16 +1565,15 @@ function handleHudCommitHp(expr: string): void {
   commitHpForToken(hud.document.id, expr);
 }
 
-function handleHudCommitShield(expr: string): void {
-  const hud = openTokenHudSnapshot.value;
+function commitShieldForToken(tokenId: string, expr: string): void {
+  const hud = buildTokenHudSnapshotForId(tokenId);
+  const engine = engineRef.value;
   if (!hud || !hud.canEdit || hud.shieldCurrent === null || hud.shieldMax === null) return;
   const nextShield = parseRelativeOrAbsoluteValue(expr, hud.shieldCurrent, 0, hud.shieldMax);
   if (nextShield === null || nextShield === hud.shieldCurrent) return;
-  const actor = hud.document.actorId
-    ? (actorsList.value.find((a) => a.id === hud.document.actorId) ?? null)
-    : null;
-  if (!actor) return;
-  const shield = actor.items.find(
+  const effectiveActor = getEffectiveActorForToken(hud.document);
+  if (!effectiveActor) return;
+  const shield = effectiveActor.items.find(
     (it) =>
       it.type === 'shield' &&
       ((it.system as Record<string, unknown>).equipped === true ||
@@ -1583,13 +1582,28 @@ function handleHudCommitShield(expr: string): void {
   if (!shield) return;
   const sys = shield.system as Record<string, unknown>;
   const prevHp = (sys.hp as Record<string, unknown> | undefined) ?? {};
-  const nextItems = actor.items.map((it) =>
+  const nextItems = effectiveActor.items.map((it) =>
     it.id === shield.id
       ? { ...it, system: { ...sys, hp: { ...prevHp, value: nextShield, max: hud.shieldMax } } }
       : it,
   );
-  updateActorDoc(actor.id, { items: nextItems });
+  if (hud.document.actorLink && hud.document.actorId) {
+    updateActorDoc(hud.document.actorId, { items: nextItems });
+  } else if (engine) {
+    const prevDelta = JSON.parse(JSON.stringify(hud.document.delta ?? {})) as Record<string, unknown>;
+    prevDelta.items = nextItems;
+    engine.updateToken(hud.document.id, { delta: prevDelta });
+    commitSceneMutation(t('game.hud.hp'), `hud:shield:${hud.document.id}`);
+  }
   syncTokenResourcesForToken(hud.document.id);
+  editorRevision.value += 1;
+  syncSelectedTokenHud();
+}
+
+function handleHudCommitShield(expr: string): void {
+  const hud = openTokenHudSnapshot.value;
+  if (!hud) return;
+  commitShieldForToken(hud.document.id, expr);
 }
 
 function handleHudCommitElevation(elevation: number): void {
@@ -1663,10 +1677,10 @@ function handleHudDecrementStatus(spec: ConditionVisualSpec, targetTokenId?: str
   }
 }
 
-function handleHudClearStatuses(): void {
-  const hud = openTokenHudSnapshot.value;
+function handleHudClearStatuses(targetTokenId?: string): void {
+  const hud = targetTokenId ? buildTokenHudSnapshotForId(targetTokenId) : openTokenHudSnapshot.value;
   const engine = engineRef.value;
-  if (!hud || !engine || !isGm.value) return;
+  if (!hud || !engine || !hud.canEdit) return;
   const rawActor = hud.document.actorId
     ? (actorsList.value.find((a) => a.id === hud.document.actorId) ?? null)
     : null;
@@ -1681,6 +1695,7 @@ function handleHudClearStatuses(): void {
   } else {
     engine.updateToken(mut.tokenId, { delta: mut.delta, statusEffects: [] });
   }
+  syncTokenResourcesForToken(hud.document.id);
   commitSceneMutation(t('game.hud.status'));
   editorRevision.value += 1;
   syncSelectedTokenHud();
@@ -1725,13 +1740,36 @@ function handleHudStatForToken(tokenId: string, pill: TokenHudStatPill): void {
   );
 }
 
+function handleHudSectionRollForToken(
+  tokenId: string,
+  payload: { label: string; formula: string },
+): void {
+  const hud = buildTokenHudSnapshotForId(tokenId);
+  if (!hud || !payload.formula) return;
+  handleSheetRoll(
+    {
+      label: payload.label,
+      formula: payload.formula,
+      kind: 'skill',
+      speakerAlias: hud.document.name,
+    },
+    hud.document.actorId ?? undefined,
+  );
+}
+
 function handleHudDrawerItemForToken(
   tokenId: string,
-  ev: { item: TokenHudDrawerItem; formulaOverride?: string; rollDamage?: boolean },
+  ev: {
+    item: TokenHudDrawerItem;
+    formulaOverride?: string;
+    rollDamage?: boolean;
+    rollCrit?: boolean;
+    variantLabel?: string;
+  },
 ): void {
   const hud = buildTokenHudSnapshotForId(tokenId);
   if (!hud) return;
-  const { item, formulaOverride, rollDamage } = ev;
+  const { item, formulaOverride, rollDamage, rollCrit, variantLabel } = ev;
 
   if (item.kind === 'condition' && item.conditionSlug) {
     const [slug, valRaw] = item.conditionSlug.split(':');
@@ -1744,13 +1782,17 @@ function handleHudDrawerItemForToken(
     return;
   }
 
-  if (rollDamage && item.damageFormula) {
+  if ((rollDamage || rollCrit) && (item.damageFormula || item.critDamageFormula)) {
+    const dmgFormula = rollCrit
+      ? (item.critDamageFormula ?? item.damageFormula!)
+      : item.damageFormula!;
+    const rollLabel = rollCrit ? `${item.label} (${t('game.hud.critShort')})` : item.label;
     handleSheetRoll(
       {
-        label: item.label,
-        formula: item.damageFormula,
+        label: rollLabel,
+        formula: dmgFormula,
         kind: 'damage',
-        damageFormula: item.damageFormula,
+        damageFormula: dmgFormula,
         damageType: item.damageType,
         traits: item.traits,
         img: item.img ?? null,
@@ -1764,9 +1806,10 @@ function handleHudDrawerItemForToken(
 
   const formula = formulaOverride ?? item.formula;
   if (formula) {
+    const rollLabel = variantLabel ? `${item.label} (${variantLabel})` : item.label;
     handleSheetRoll(
       {
-        label: item.label,
+        label: rollLabel,
         formula,
         kind:
           item.kind === 'strike'
@@ -6663,7 +6706,7 @@ onUnmounted(() => {
         @select="(v) => selectedTokenHud && handleSelectTokenVariant(selectedTokenHud.document.id, v)"
       />
 
-      <!-- PF2e HUD Interactive Token HUD (on-canvas beside hovered token, sticky hover bridge + 5 sidebars) -->
+      <!-- PF2e HUD Interactive Token HUD (4-side exploded panels around hovered token + multi-column sidebars) -->
       <TokenHoverTooltip
         v-if="hoveredTokenTooltipData"
         :data="hoveredTokenTooltipData"
@@ -6678,9 +6721,12 @@ onUnmounted(() => {
         @hover-enter="handleTokenHudHoverEnter"
         @hover-leave="handleTokenHudHoverLeave"
         @commit-hp="(expr) => hoveredTokenTooltipData && commitHpForToken(hoveredTokenTooltipData.token.id, expr)"
+        @commit-shield="(expr) => hoveredTokenTooltipData && commitShieldForToken(hoveredTokenTooltipData.token.id, expr)"
         @trigger-stat="(pill) => hoveredTokenTooltipData && handleHudStatForToken(hoveredTokenTooltipData.token.id, pill)"
         @trigger-drawer-item="(ev) => hoveredTokenTooltipData && handleHudDrawerItemForToken(hoveredTokenTooltipData.token.id, ev)"
+        @trigger-section-roll="(p) => hoveredTokenTooltipData && handleHudSectionRollForToken(hoveredTokenTooltipData.token.id, p)"
         @hud-action="(id) => hoveredTokenTooltipData && handleHudActionForToken(hoveredTokenTooltipData.token.id, id)"
+        @open-sheet="hoveredTokenTooltipData && openTokenActorSheet(hoveredTokenTooltipData.token.id)"
         @pin-to-persistent="
           () => {
             if (!hoveredTokenTooltipData) return;
@@ -6696,7 +6742,7 @@ onUnmounted(() => {
         "
       />
 
-      <!-- PF2e HUD Persistent Bottom-Left HUD (Portrait + Stats + 5 Sidebars + 2-Row Shortcuts) -->
+      <!-- PF2e HUD Persistent Bottom-Left HUD (Large Portrait + Colored Stats + 6 Multi-Column Sidebars + 2×5 Shortcuts + Docked Hotbar) -->
       <CanvasActionHud
         v-if="persistentHudSnapshot && showActionHud"
         :token-id="persistentHudSnapshot.document.id"
@@ -6722,9 +6768,11 @@ onUnmounted(() => {
         :actions="selectedTokenActions"
         @trigger-action="handleActionHudTrigger"
         @trigger-drawer-item="(ev) => persistentHudSnapshot && handleHudDrawerItemForToken(persistentHudSnapshot.document.id, ev)"
+        @trigger-section-roll="(p) => persistentHudSnapshot && handleHudSectionRollForToken(persistentHudSnapshot.document.id, p)"
         @trigger-stat="(pill) => persistentHudSnapshot && handleHudStatForToken(persistentHudSnapshot.document.id, pill)"
         @hud-action="(id) => persistentHudSnapshot && handleHudActionForToken(persistentHudSnapshot.document.id, id)"
         @commit-hp="(expr) => persistentHudSnapshot && commitHpForToken(persistentHudSnapshot.document.id, expr)"
+        @commit-shield="(expr) => persistentHudSnapshot && commitShieldForToken(persistentHudSnapshot.document.id, expr)"
         @toggle-pin="
           () => {
             if (!persistentHudSnapshot) return;
@@ -6747,19 +6795,55 @@ onUnmounted(() => {
         @decrement-status="
           (spec) => persistentHudSnapshot && handleHudDecrementStatus(spec, persistentHudSnapshot.document.id)
         "
+        @clear-statuses="
+          persistentHudSnapshot && handleHudClearStatuses(persistentHudSnapshot.document.id)
+        "
         @trigger-shortcut="
           (entry) => persistentHudSnapshot && handleHudShortcutTrigger(persistentHudSnapshot.document.id, entry)
         "
-      />
+      >
+        <template #hotbar>
+          <GameHotbar
+            :page="hotbarPage"
+            :total-pages="HOTBAR_PAGES"
+            :slots="hotbarSlots"
+            :locked="hotbarLocked"
+            :has-persistent-hud="true"
+            :docked="true"
+            @prev-page="
+              hotbarMgr.prevPage();
+              refreshWorkspaceState();
+            "
+            @next-page="
+              hotbarMgr.nextPage();
+              refreshWorkspaceState();
+            "
+            @toggle-lock="hotbarLocked = !hotbarLocked"
+            @activate-slot="handleActivateHotbarSlot"
+            @link-slot-chat="handleLinkHotbarSlotToChat"
+            @edit-macro="(id) => openMacroEditor(id)"
+            @clear-slot="
+              (slot) => {
+                if (hotbarLocked) return;
+                hotbarMgr.clearSlot(slot);
+                refreshWorkspaceState();
+              }
+            "
+            @drop-on-slot="handleDropOnHotbarSlot"
+            @open-macro-editor="openMacroEditor(null)"
+          />
+        </template>
+      </CanvasActionHud>
 
       <Dice3dOverlay ref="dice3dRef" :profile="profile" :theme="diceTheme" />
 
       <GameHotbar
+        v-if="!(persistentHudSnapshot && showActionHud)"
         :page="hotbarPage"
         :total-pages="HOTBAR_PAGES"
         :slots="hotbarSlots"
         :locked="hotbarLocked"
-        :has-persistent-hud="Boolean(persistentHudSnapshot && showActionHud)"
+        :has-persistent-hud="false"
         @prev-page="
           hotbarMgr.prevPage();
           refreshWorkspaceState();

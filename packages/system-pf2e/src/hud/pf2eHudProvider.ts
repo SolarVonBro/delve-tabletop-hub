@@ -1,8 +1,11 @@
-import type { ActorDocument, TokenDocument } from '@delve/shared';
+import type { ActorDocument, ItemDocument, TokenDocument } from '@delve/shared';
 import type {
   TokenHudDrawerGroup,
   TokenHudDrawerItem,
+  TokenHudDrawerSection,
+  TokenHudDrawerVariantChip,
   TokenHudEffectBadge,
+  TokenHudInfoBadge,
   TokenHudInteractionResult,
   TokenHudModel,
   TokenHudModelProvider,
@@ -25,54 +28,31 @@ import {
   SKILL_DEFINITIONS,
   SKILL_SLUGS,
   type DamageType,
+  type SkillSlug,
 } from '../constants/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import { formatCheckFormula, formatSignedModifier } from '../rules/modifiers/index.js';
+import {
+  PF2E_EXTRA_ACTIONS,
+  PF2E_SKILL_ACTION_GROUPS,
+  foundryActionIcon,
+  type Pf2eActionGlyph,
+} from './skillActionsCatalog.js';
 
 const RANK_LABELS_RU = ['Н', 'О', 'Э', 'М', 'Л'] as const;
 const RANK_LABELS_EN = ['U', 'T', 'E', 'M', 'L'] as const;
 const RANK_CODES = ['U', 'T', 'E', 'M', 'L'] as const;
 
-const CORE_SKILL_ACTIONS: ReadonlyArray<{
-  id: string;
-  skill: string;
-  labelRu: string;
-  labelEn: string;
-  cost: string;
-  glyph: '1' | '2' | '3' | 'R' | 'F' | 'P';
-}> = [
-  { id: 'demoralize', skill: 'intimidation', labelRu: 'Деморализовать', labelEn: 'Demoralize', cost: '1A', glyph: '1' },
-  { id: 'trip', skill: 'athletics', labelRu: 'Сбить с ног', labelEn: 'Trip', cost: '1A', glyph: '1' },
-  { id: 'grapple', skill: 'athletics', labelRu: 'Захват', labelEn: 'Grapple', cost: '1A', glyph: '1' },
-  { id: 'shove', skill: 'athletics', labelRu: 'Толкнуть', labelEn: 'Shove', cost: '1A', glyph: '1' },
-  { id: 'disarm', skill: 'athletics', labelRu: 'Обезоружить', labelEn: 'Disarm', cost: '1A', glyph: '1' },
-  { id: 'tumble-through', skill: 'acrobatics', labelRu: 'Проскочить', labelEn: 'Tumble Through', cost: '1A', glyph: '1' },
-  { id: 'feint', skill: 'deception', labelRu: 'Финт', labelEn: 'Feint', cost: '1A', glyph: '1' },
-  { id: 'hide', skill: 'stealth', labelRu: 'Спрятаться', labelEn: 'Hide', cost: '1A', glyph: '1' },
-  { id: 'sneak', skill: 'stealth', labelRu: 'Красться', labelEn: 'Sneak', cost: '1A', glyph: '1' },
-  { id: 'seek', skill: 'perception', labelRu: 'Поиск', labelEn: 'Seek', cost: '1A', glyph: '1' },
-  { id: 'treat-wounds', skill: 'medicine', labelRu: 'Лечить раны', labelEn: 'Treat Wounds', cost: '10m', glyph: 'P' },
-];
+const STAT_VISUALS = {
+  fortitude: { icon: 'castle', color: '#6fd492' },
+  reflex: { icon: 'zap', color: '#f0b85a' },
+  will: { icon: 'sparkles', color: '#b88cff' },
+  perception: { icon: 'eye', color: '#e6c87a' },
+  stealth: { icon: 'eye-off', color: '#72b8e8' },
+  athletics: { icon: 'hand', color: '#e8866e' },
+} as const;
 
-const QUICK_DRAG_CONDITIONS: ReadonlyArray<{
-  slug: string;
-  labelRu: string;
-  labelEn: string;
-  value?: number;
-}> = [
-  { slug: 'off-guard', labelRu: 'Застигнут врасплох', labelEn: 'Off-Guard' },
-  { slug: 'frightened', labelRu: 'Напуган 1', labelEn: 'Frightened 1', value: 1 },
-  { slug: 'prone', labelRu: 'Ничком', labelEn: 'Prone' },
-  { slug: 'concealed', labelRu: 'Скрыт (DC 5)', labelEn: 'Concealed (DC 5)' },
-  { slug: 'hidden', labelRu: 'Спрятан (DC 11)', labelEn: 'Hidden (DC 11)' },
-  { slug: 'encumbered', labelRu: 'Перегружен', labelEn: 'Encumbered' },
-  { slug: 'slowed', labelRu: 'Замедлен 1', labelEn: 'Slowed 1', value: 1 },
-  { slug: 'clumsy', labelRu: 'Неуклюжий 1', labelEn: 'Clumsy 1', value: 1 },
-  { slug: 'enfeebled', labelRu: 'Ослаблен 1', labelEn: 'Enfeebled 1', value: 1 },
-  { slug: 'stupefied', labelRu: 'Одурманен 1', labelEn: 'Stupefied 1', value: 1 },
-];
-
-function parseActionGlyph(raw: unknown): '1' | '2' | '3' | 'R' | 'F' | 'P' | undefined {
+function parseActionGlyph(raw: unknown): Pf2eActionGlyph {
   if (raw === 1 || raw === '1' || raw === '1A') return '1';
   if (raw === 2 || raw === '2' || raw === '2A') return '2';
   if (raw === 3 || raw === '3' || raw === '3A') return '3';
@@ -84,7 +64,17 @@ function parseActionGlyph(raw: unknown): '1' | '2' | '3' | 'R' | 'F' | 'P' | und
     if (s === '2' || s === '2 actions' || s === '2a') return '2';
     if (s === '3' || s === '3 actions' || s === '3a') return '3';
   }
-  return undefined;
+  return 'P';
+}
+
+function resolveActionTypeBucket(item: ItemDocument): 'action' | 'reaction' | 'free' | 'passive' {
+  const s = item.system as Record<string, unknown>;
+  const at = typeof s.actionType === 'string' ? s.actionType.toLowerCase() : '';
+  const actionsNum = Number(s.actions ?? 0);
+  if (at === 'reaction') return 'reaction';
+  if (at === 'free') return 'free';
+  if (at === 'action' || actionsNum > 0) return 'action';
+  return 'passive';
 }
 
 function dispositionToAlliance(
@@ -168,6 +158,61 @@ function formatIwrList(
   return { immunities, weaknesses, resistances };
 }
 
+function buildInfoBadges(
+  actor: ActorDocument,
+  iwr: TokenHudModel['iwr'],
+  sensesList: readonly string[],
+  locale: 'ru' | 'en',
+): TokenHudInfoBadge[] {
+  const isRu = locale === 'ru';
+  const sys = actor.system as Record<string, unknown>;
+  const details = (sys.details as Record<string, unknown> | undefined) ?? {};
+  const rawLangs = details.languages;
+  const langs: string[] = Array.isArray(rawLangs)
+    ? rawLangs.map(String)
+    : Array.isArray((rawLangs as { value?: unknown[] } | undefined)?.value)
+      ? ((rawLangs as { value: unknown[] }).value.map(String))
+      : [];
+
+  return [
+    {
+      id: 'languages',
+      label: isRu ? 'Языки' : 'Languages',
+      icon: 'message-square',
+      active: langs.length > 0,
+      tooltip: langs.length > 0 ? `${isRu ? 'Языки' : 'Languages'}: ${langs.join(', ')}` : isRu ? 'Языки: —' : 'Languages: —',
+    },
+    {
+      id: 'senses',
+      label: isRu ? 'Чувства' : 'Senses',
+      icon: 'eye',
+      active: sensesList.length > 0,
+      tooltip: sensesList.length > 0 ? `${isRu ? 'Чувства' : 'Senses'}: ${sensesList.join(', ')}` : isRu ? 'Чувства: обычные' : 'Senses: normal',
+    },
+    {
+      id: 'immunities',
+      label: isRu ? 'Иммунитеты' : 'Immunities',
+      icon: 'shield-check',
+      active: Boolean(iwr?.immunities.length),
+      tooltip: iwr?.immunities.length ? `${isRu ? 'Иммунитеты' : 'Immunities'}: ${iwr.immunities.join(', ')}` : isRu ? 'Иммунитеты: нет' : 'Immunities: none',
+    },
+    {
+      id: 'resistances',
+      label: isRu ? 'Сопротивления' : 'Resistances',
+      icon: 'shield',
+      active: Boolean(iwr?.resistances.length),
+      tooltip: iwr?.resistances.length ? `${isRu ? 'Сопротивления' : 'Resistances'}: ${iwr.resistances.join(', ')}` : isRu ? 'Сопротивления: нет' : 'Resistances: none',
+    },
+    {
+      id: 'weaknesses',
+      label: isRu ? 'Слабости' : 'Weaknesses',
+      icon: 'heart-pulse',
+      active: Boolean(iwr?.weaknesses.length),
+      tooltip: iwr?.weaknesses.length ? `${isRu ? 'Слабости' : 'Weaknesses'}: ${iwr.weaknesses.join(', ')}` : isRu ? 'Слабости: нет' : 'Weaknesses: none',
+    },
+  ];
+}
+
 function extractActiveEffects(actor: ActorDocument, locale: 'ru' | 'en'): TokenHudEffectBadge[] {
   const isRu = locale === 'ru';
   const out: TokenHudEffectBadge[] = [];
@@ -203,6 +248,483 @@ function extractActiveEffects(actor: ActorDocument, locale: 'ru' | 'en'): TokenH
   return out;
 }
 
+/**
+ * Builds the full PF2e HUD `Skills` sidebar (Perception + all 16 Skills + ALL 52 official PF2e
+ * Skill Actions with official Foundry icons + MAP/Sub-action variant chips + Follow the Expert + Lores).
+ */
+function buildSkillsDrawer(
+  actor: ActorDocument,
+  locale: 'ru' | 'en',
+  getStatInfo: (slug: string) => { mod: number; rank: number | null; labelRu: string; labelEn: string },
+  lores: readonly { slug: string; label: string; mod: number; rank: number | null }[],
+): TokenHudDrawerGroup {
+  const isRu = locale === 'ru';
+  const rankTable = isRu ? RANK_LABELS_RU : RANK_LABELS_EN;
+  const sections: TokenHudDrawerSection[] = [];
+
+  // Top "Follow the Expert" card (just like pf2e-hud skills.hbs)
+  sections.push({
+    title: isRu ? 'Исследование' : 'Exploration',
+    items: [
+      {
+        id: 'follow-the-expert',
+        label: isRu ? 'Следовать за экспертом' : 'Follow the Expert',
+        img: foundryActionIcon('P'),
+        actionGlyph: 'P',
+        kind: 'action',
+        actionId: 'post-follow-expert',
+        proficient: true,
+      },
+    ],
+  });
+
+  // All 17 PF2e statistics with EVERY official skill action nested right inside its Skill block!
+  for (const grp of PF2E_SKILL_ACTION_GROUPS) {
+    const info = getStatInfo(grp.statistic);
+    const rankIdx = info.rank !== null ? Math.max(0, Math.min(4, info.rank)) : null;
+    const statLabel = isRu ? info.labelRu : info.labelEn;
+
+    const items: TokenHudDrawerItem[] = grp.actions.map((act) => {
+      const isProf =
+        !act.requireTrained || rankIdx === null || rankIdx >= 1;
+      const variantChips: TokenHudDrawerVariantChip[] = [];
+
+      if (act.mapAgile !== undefined && act.mapAgile !== null) {
+        const step = act.mapAgile ? 4 : 5;
+        variantChips.push(
+          {
+            id: `${act.key}-m0`,
+            label: formatSignedModifier(info.mod),
+            formula: formatCheckFormula(info.mod),
+            tone: 'attack',
+          },
+          {
+            id: `${act.key}-m1`,
+            label: formatSignedModifier(info.mod - step),
+            formula: formatCheckFormula(info.mod - step),
+            tone: 'attack',
+          },
+          {
+            id: `${act.key}-m2`,
+            label: formatSignedModifier(info.mod - step * 2),
+            formula: formatCheckFormula(info.mod - step * 2),
+            tone: 'attack',
+          },
+        );
+      } else if (act.subVariants && act.subVariants.length > 0) {
+        for (const sv of act.subVariants) {
+          variantChips.push({
+            id: `${act.key}-${sv.slug}`,
+            label: isRu ? sv.labelRu : sv.labelEn,
+            formula: formatCheckFormula(info.mod),
+            tone: 'default',
+          });
+        }
+      }
+
+      return {
+        id: `skact-${grp.statistic}-${act.key}`,
+        label: isRu ? act.labelRu : act.labelEn,
+        img: act.img,
+        actionGlyph: act.actionGlyph,
+        kind: 'skill',
+        actorId: actor.id,
+        formula: formatCheckFormula(info.mod),
+        variantChips: variantChips.length > 0 ? variantChips : undefined,
+        proficient: isProf,
+        requireTrained: Boolean(act.requireTrained),
+      };
+    });
+
+    sections.push({
+      title: statLabel,
+      headerMod: formatSignedModifier(info.mod),
+      headerFormula: formatCheckFormula(info.mod),
+      headerRankCode: rankIdx !== null ? RANK_CODES[rankIdx] : undefined,
+      headerRankLabel: rankIdx !== null ? rankTable[rankIdx] : undefined,
+      items,
+    });
+  }
+
+  // Lores block at bottom
+  if (lores.length > 0) {
+    sections.push({
+      title: isRu ? 'Знания (Lore)' : 'Lore Skills',
+      items: lores.map((lore) => {
+        const rankIdx = lore.rank !== null ? Math.max(0, Math.min(4, lore.rank)) : null;
+        return {
+          id: `lore-${lore.slug}`,
+          label: lore.label,
+          subtitle: formatSignedModifier(lore.mod),
+          img: './systems/pf2e/icons/default-icons/lore.svg',
+          rankCode: rankIdx !== null ? RANK_CODES[rankIdx] : undefined,
+          badges: rankIdx !== null ? [rankTable[rankIdx]!] : undefined,
+          kind: 'skill',
+          actorId: actor.id,
+          formula: formatCheckFormula(lore.mod),
+          proficient: true,
+        };
+      }),
+    });
+  }
+
+  return {
+    id: 'skills',
+    label: isRu ? 'Навыки' : 'Skills',
+    icon: 'hand',
+    columns: 3,
+    supportsHideUntrained: actor.type === 'character',
+    sections,
+  };
+}
+
+function buildItemsDrawer(
+  actor: ActorDocument,
+  locale: 'ru' | 'en',
+  bulkInfo?: CharacterDerivedData['bulk'],
+): TokenHudDrawerGroup {
+  const isRu = locale === 'ru';
+  const sys = actor.system as Record<string, unknown>;
+  const coins = (sys.coins as { pp?: number; gp?: number; sp?: number; cp?: number } | undefined) ?? {};
+  const coinsGpNum =
+    Number(coins.pp ?? 0) * 10 +
+    Number(coins.gp ?? 0) +
+    Number(coins.sp ?? 0) * 0.1 +
+    Number(coins.cp ?? 0) * 0.01;
+  const itemsValGp = actor.items.reduce((acc, it) => {
+    const s = it.system as Record<string, unknown>;
+    const qty = Number(s.quantity ?? 1);
+    const pr = (s.price as { value?: { pp?: number; gp?: number; sp?: number; cp?: number } } | undefined)?.value;
+    if (!pr) return acc;
+    return acc + qty * (Number(pr.pp ?? 0) * 10 + Number(pr.gp ?? 0) + Number(pr.sp ?? 0) * 0.1 + Number(pr.cp ?? 0) * 0.01);
+  }, 0);
+
+  const cats: ReadonlyArray<{ types: readonly string[]; titleRu: string; titleEn: string }> = [
+    { types: ['weapon'], titleRu: 'Оружие', titleEn: 'Weapons' },
+    { types: ['armor', 'shield'], titleRu: 'Броня и щиты', titleEn: 'Armor & Shields' },
+    { types: ['consumable'], titleRu: 'Расходники', titleEn: 'Consumables' },
+    { types: ['equipment', 'backpack'], titleRu: 'Снаряжение', titleEn: 'Equipment' },
+    { types: ['treasure'], titleRu: 'Сокровища', titleEn: 'Treasure' },
+  ];
+
+  const sections: TokenHudDrawerSection[] = [];
+  for (const cat of cats) {
+    const matched = actor.items.filter((it) => cat.types.includes(it.type));
+    if (matched.length === 0) continue;
+    sections.push({
+      title: isRu ? cat.titleRu : cat.titleEn,
+      items: matched.map<TokenHudDrawerItem>((it) => {
+        const s = it.system as Record<string, unknown>;
+        const qty = Number(s.quantity ?? 1);
+        const rawRarity = (s.traits as { rarity?: string } | undefined)?.rarity;
+        const rarity =
+          rawRarity === 'uncommon' || rawRarity === 'rare' || rawRarity === 'unique'
+            ? rawRarity
+            : 'common';
+        const bulkRaw = s.bulk;
+        const bulkText =
+          typeof bulkRaw === 'string' || typeof bulkRaw === 'number' ? String(bulkRaw) : undefined;
+        return {
+          id: `item-${it.id}`,
+          label: it.name,
+          subtitle: qty > 1 ? `×${qty}` : s.equipped ? (isRu ? 'Надето' : 'Equipped') : undefined,
+          img: resolvePf2eIcon(it.img, it.type),
+          rarity,
+          bulkText,
+          kind: 'item',
+          itemId: it.id,
+          actorId: actor.id,
+          uses: it.type === 'consumable' ? { value: qty, max: qty } : undefined,
+          secondaryAction:
+            it.type === 'consumable' && qty > 0
+              ? { label: isRu ? 'Исп.' : 'Use', actionId: `use-consumable:${it.id}` }
+              : undefined,
+          description: typeof s.description === 'string' ? s.description : undefined,
+        };
+      }),
+    });
+  }
+
+  return {
+    id: 'items',
+    label: isRu ? 'Предметы' : 'Items',
+    icon: 'backpack',
+    columns: 2,
+    disabled: sections.length === 0,
+    wealth: {
+      coinsGp: `${Math.round(coinsGpNum * 10) / 10} ${isRu ? 'зм' : 'gp'}`,
+      totalGp: `${Math.round((coinsGpNum + itemsValGp) * 10) / 10} ${isRu ? 'зм' : 'gp'}`,
+    },
+    bulkBar: bulkInfo
+      ? {
+          carried: isRu ? bulkInfo.formattedRu : bulkInfo.formattedEn,
+          encumberedAfter: bulkInfo.encumberedAfter,
+          max: bulkInfo.maxBulk,
+          pct: Math.min(100, Math.round((bulkInfo.carriedBulk / Math.max(1, bulkInfo.maxBulk)) * 100)),
+          isEncumbered: bulkInfo.isEncumbered,
+          isOverMax: bulkInfo.isOverLimit,
+        }
+      : undefined,
+    sections,
+  };
+}
+
+function buildSpellsDrawer(
+  actor: ActorDocument,
+  locale: 'ru' | 'en',
+  spellDC: number | null,
+  spellAttack: number | null,
+  focusObj: { value?: number; max?: number },
+): TokenHudDrawerGroup {
+  const isRu = locale === 'ru';
+  const scItem = actor.items.find((it) => it.type === 'spellcastingEntry');
+  const rawSlots =
+    ((scItem?.system as Record<string, unknown> | undefined)?.slots as
+      | Record<string, { value?: number; max?: number }>
+      | undefined) ?? {};
+
+  const spellSectionsMap = new Map<number, TokenHudDrawerItem[]>();
+  const focusSpells: TokenHudDrawerItem[] = [];
+
+  for (const it of actor.items) {
+    if (it.type !== 'spell') continue;
+    const s = it.system as Record<string, unknown>;
+    const traits = Array.isArray((s.traits as { value?: unknown[] } | undefined)?.value)
+      ? (s.traits as { value: string[] }).value
+      : [];
+    const isFocus = Boolean(s.isFocusSpell) || traits.includes('focus');
+    const rank = s.isCantrip ? 0 : Math.max(1, Number(s.rank ?? 1));
+    const entry: TokenHudDrawerItem = {
+      id: `spell-${it.id}`,
+      label: it.name,
+      subtitle:
+        spellDC !== null && spellAttack !== null
+          ? `${isRu ? 'КС' : 'DC'} ${spellDC} · ${formatSignedModifier(spellAttack)}`
+          : spellDC !== null
+            ? `${isRu ? 'КС' : 'DC'} ${spellDC}`
+            : undefined,
+      img: resolvePf2eIcon(it.img, 'spell'),
+      actionCost: typeof s.time === 'string' ? s.time : '2A',
+      actionGlyph: parseActionGlyph(s.time ?? '2'),
+      kind: 'spell',
+      itemId: it.id,
+      actorId: actor.id,
+      formula:
+        spellAttack !== null && traits.includes('attack')
+          ? formatCheckFormula(spellAttack)
+          : undefined,
+      damageFormula:
+        typeof s.damageFormula === 'string' && s.damageFormula ? s.damageFormula : undefined,
+      damageType: typeof s.damageType === 'string' ? s.damageType : undefined,
+      traits,
+      secondaryAction: isFocus
+        ? { label: isRu ? 'Каст' : 'Cast', actionId: `cast-focus:${it.id}` }
+        : rank > 0
+          ? { label: isRu ? 'Каст' : 'Cast', actionId: `cast-spell:${it.id}:${rank}` }
+          : undefined,
+      description: typeof s.description === 'string' ? s.description : undefined,
+    };
+
+    if (isFocus) {
+      focusSpells.push(entry);
+    } else {
+      const list = spellSectionsMap.get(rank) ?? [];
+      list.push(entry);
+      spellSectionsMap.set(rank, list);
+    }
+  }
+
+  const sections: TokenHudDrawerSection[] = [];
+  if (focusSpells.length > 0 || Number(focusObj.max ?? 0) > 0) {
+    sections.push({
+      title: isRu ? 'Фокусные заклинания' : 'Focus Spells',
+      headerCounter:
+        Number(focusObj.max ?? 0) > 0
+          ? {
+              value: Number(focusObj.value ?? 0),
+              max: Number(focusObj.max ?? 0),
+              decActionId: 'dec-focus',
+              incActionId: 'inc-focus',
+            }
+          : undefined,
+      items: focusSpells,
+    });
+  }
+
+  for (const [rank, items] of [...spellSectionsMap.entries()].sort(([a], [b]) => a - b)) {
+    const sl = rawSlots[`slot${rank}`];
+    const badge =
+      rank > 0 && sl && typeof sl.max === 'number' && sl.max > 0
+        ? `${Number(sl.value ?? sl.max)}/${sl.max}`
+        : undefined;
+    sections.push({
+      title: rank === 0 ? (isRu ? 'Заговоры' : 'Cantrips') : `${isRu ? 'Круг' : 'Rank'} ${rank}`,
+      badge,
+      items,
+    });
+  }
+
+  const headerParts: string[] = [];
+  if (spellDC !== null) headerParts.push(`${isRu ? 'КС' : 'DC'} ${spellDC}`);
+  if (spellAttack !== null)
+    headerParts.push(`${isRu ? 'Атака' : 'Atk'} ${formatSignedModifier(spellAttack)}`);
+
+  return {
+    id: 'spells',
+    label: isRu ? 'Заклинания' : 'Spells',
+    icon: 'wand-sparkles',
+    columns: 2,
+    disabled: sections.length === 0,
+    headerSummary: headerParts.join(' · ') || undefined,
+    headerAction:
+      Number(focusObj.max ?? 0) > 0
+        ? { label: isRu ? 'Фокусировка' : 'Refocus', actionId: 'refocus', icon: 'zap' }
+        : undefined,
+    sections,
+  };
+}
+
+function buildExtrasDrawer(
+  actor: ActorDocument,
+  locale: 'ru' | 'en',
+  initiativeStat: string,
+  escapeMod: number,
+): TokenHudDrawerGroup {
+  const isRu = locale === 'ru';
+  const initOptions: Array<{ value: string; label: string }> = [
+    { value: 'perception', label: isRu ? 'Внимание' : 'Perception' },
+    ...SKILL_SLUGS.map((slug) => ({
+      value: slug,
+      label: isRu ? SKILL_DEFINITIONS[slug].ru : SKILL_DEFINITIONS[slug].en,
+    })),
+  ];
+
+  const extraItems: TokenHudDrawerItem[] = PF2E_EXTRA_ACTIONS.map((ea) => {
+    const variantChips: TokenHudDrawerVariantChip[] | undefined =
+      ea.key === 'escape'
+        ? [
+            { id: 'esc-0', label: formatSignedModifier(escapeMod), formula: formatCheckFormula(escapeMod), tone: 'attack' },
+            { id: 'esc-1', label: formatSignedModifier(escapeMod - 5), formula: formatCheckFormula(escapeMod - 5), tone: 'attack' },
+            { id: 'esc-2', label: formatSignedModifier(escapeMod - 10), formula: formatCheckFormula(escapeMod - 10), tone: 'attack' },
+          ]
+        : undefined;
+    return {
+      id: `extra-${ea.key}`,
+      label: isRu ? ea.labelRu : ea.labelEn,
+      img: ea.img,
+      actionGlyph: ea.actionGlyph,
+      kind: 'action',
+      actionId: ea.actionId,
+      variantChips,
+      proficient: true,
+    };
+  });
+
+  const sections: TokenHudDrawerSection[] = [
+    ...(actor.type === 'character'
+      ? [
+          {
+            title: isRu ? 'Отдых и подготовка' : 'Rest & Recovery',
+            items: [
+              {
+                id: 'extra-rest',
+                label: isRu ? 'Отдых за ночь' : 'Rest for the Night',
+                subtitle: isRu ? 'Восстановить ОЗ и ячейки' : 'Restore HP & slots',
+                img: foundryActionIcon('P'),
+                actionGlyph: 'P' as const,
+                kind: 'action' as const,
+                actionId: 'rest-for-night',
+                proficient: true,
+              },
+              {
+                id: 'extra-recovery',
+                label: isRu ? 'Проверка восстановления (При смерти)' : 'Recovery Check (Dying)',
+                img: foundryActionIcon('P'),
+                actionGlyph: 'P' as const,
+                kind: 'action' as const,
+                actionId: 'dying-recovery',
+                proficient: true,
+              },
+            ],
+          },
+        ]
+      : []),
+    {
+      title: isRu ? 'Базовые действия PF2e' : 'Basic PF2e Actions',
+      items: extraItems,
+    },
+  ];
+
+  return {
+    id: 'extras',
+    label: isRu ? 'Дополнительно' : 'Extras',
+    icon: 'box',
+    columns: 1,
+    initiativeBar: {
+      selected: initiativeStat || 'perception',
+      options: initOptions,
+    },
+    sections,
+  };
+}
+
+function buildActionItemSections(
+  actor: ActorDocument,
+  locale: 'ru' | 'en',
+  includeFeats: boolean,
+): TokenHudDrawerSection[] {
+  const isRu = locale === 'ru';
+  const buckets: Record<'action' | 'reaction' | 'free' | 'passive', TokenHudDrawerItem[]> = {
+    action: [],
+    reaction: [],
+    free: [],
+    passive: [],
+  };
+
+  for (const it of actor.items) {
+    if (it.type !== 'action' && !(includeFeats && it.type === 'feat')) continue;
+    const s = it.system as Record<string, unknown>;
+    const bucket = resolveActionTypeBucket(it);
+    if (it.type === 'feat' && bucket === 'passive') continue;
+    const glyph = parseActionGlyph(
+      bucket === 'reaction' ? 'reaction' : bucket === 'free' ? 'free' : s.actions ?? s.actionType,
+    );
+    const traits = Array.isArray((s.traits as { value?: unknown[] } | undefined)?.value)
+      ? (s.traits as { value: string[] }).value
+      : [];
+    const defaultImg = foundryActionIcon(glyph);
+    const resolvedImg = it.img ? resolvePf2eIcon(it.img, it.type) : defaultImg;
+    buckets[bucket].push({
+      id: `act-item-${it.id}`,
+      label: it.name,
+      img: resolvedImg || defaultImg,
+      actionGlyph: glyph,
+      actionCost: bucket === 'action' && s.actions ? `${s.actions}A` : undefined,
+      kind: 'action',
+      itemId: it.id,
+      actorId: actor.id,
+      traits,
+      description: typeof s.description === 'string' ? s.description : undefined,
+      proficient: true,
+    });
+  }
+
+  const out: TokenHudDrawerSection[] = [];
+  if (buckets.action.length > 0) {
+    out.push({ title: isRu ? 'Действия' : 'Actions', items: buckets.action });
+  }
+  if (buckets.reaction.length > 0) {
+    out.push({ title: isRu ? 'Реакции' : 'Reactions', items: buckets.reaction });
+  }
+  if (buckets.free.length > 0) {
+    out.push({ title: isRu ? 'Свободные действия' : 'Free Actions', items: buckets.free });
+  }
+  if (buckets.passive.length > 0 && !includeFeats) {
+    out.push({ title: isRu ? 'Пассивные способности' : 'Passives', items: buckets.passive });
+  }
+  return out;
+}
+
 function buildCharacterHud(
   token: TokenDocument,
   actor: ActorDocument,
@@ -230,6 +752,8 @@ function buildCharacterHud(
     value: formatSignedModifier(d.perception.totalModifier),
     formula: formatCheckFormula(d.perception.totalModifier),
     kind: 'check',
+    icon: STAT_VISUALS.perception.icon,
+    color: STAT_VISUALS.perception.color,
     clickable: true,
     tooltip: formatInspectorTooltip(
       isRu ? 'Внимание' : 'Perception',
@@ -255,49 +779,51 @@ function buildCharacterHud(
       value: formatSignedModifier(rep.totalModifier),
       formula: formatCheckFormula(rep.totalModifier),
       kind: 'save',
+      icon: STAT_VISUALS[st].icon,
+      color: STAT_VISUALS[st].color,
       clickable: true,
       tooltip: formatInspectorTooltip(lbl, rep.totalModifier, rep.appliedModifiers, locale),
     };
   });
 
-  // Iconic PF2e HUD quick skills: Stealth & Athletics right on the HUD face
   const quickSkills: TokenHudStatPill[] = (['stealth', 'athletics'] as const).map((slug) => {
     const sk = d.skills[slug];
     const def = SKILL_DEFINITIONS[slug];
     const lbl = isRu ? def.ru : def.en;
-    const short = slug === 'stealth' ? (isRu ? 'Скрыт' : 'Stl') : isRu ? 'Атлет' : 'Ath';
     return {
       id: `skill-${slug}`,
       label: lbl,
-      shortLabel: short,
+      shortLabel: slug === 'stealth' ? (isRu ? 'Скрыт' : 'Stl') : isRu ? 'Атлет' : 'Ath',
       value: formatSignedModifier(sk.totalModifier),
       formula: formatCheckFormula(sk.totalModifier),
       kind: 'skill',
+      icon: STAT_VISUALS[slug].icon,
+      color: STAT_VISUALS[slug].color,
       clickable: true,
       tooltip: formatInspectorTooltip(lbl, sk.totalModifier, sk.inspector.appliedModifiers, locale),
     };
   });
 
-  const resources: TokenHudResourceCounter[] = [];
   const hpObj = (attrs.heroPoints as { value?: number; max?: number } | undefined) ?? {
     value: 1,
     max: 3,
   };
-  resources.push({
-    id: 'hero-points',
-    label: isRu ? 'Очки Героя' : 'Hero Points',
-    value: Number(hpObj.value ?? 1),
-    max: Math.max(1, Number(hpObj.max ?? 3)),
-    icon: 'sparkles',
-    tone: 'accent',
-    actionId: 'cycle-hero-point',
-    tooltip: isRu ? 'ЛКМ — изменить Очки Героя' : 'Click to adjust Hero Points',
-  });
-
   const focusObj = (attrs.focusPoints as { value?: number; max?: number } | undefined) ?? {
     value: 0,
     max: 0,
   };
+  const resources: TokenHudResourceCounter[] = [
+    {
+      id: 'hero-points',
+      label: isRu ? 'Очки Героя' : 'Hero Points',
+      value: Number(hpObj.value ?? 1),
+      max: Math.max(1, Number(hpObj.max ?? 3)),
+      icon: 'sparkles',
+      tone: 'accent',
+      actionId: 'cycle-hero-point',
+      tooltip: isRu ? 'Очки Героя' : 'Hero Points',
+    },
+  ];
   if (Number(focusObj.max ?? 0) > 0) {
     resources.push({
       id: 'focus-points',
@@ -307,24 +833,19 @@ function buildCharacterHud(
       icon: 'zap',
       tone: 'info',
       actionId: 'cycle-focus-point',
-      tooltip: isRu ? 'Клик — потратить / восстановить Фокус' : 'Click to spend / refocus',
     });
   }
 
   const dyingVal = Number(conds.dying ?? 0);
   const woundedVal = Number(conds.wounded ?? 0);
   const doomedVal = Number(conds.doomed ?? 0);
-  const dyingInfo =
-    dyingVal > 0 || woundedVal > 0 || doomedVal > 0 || d.currentHp <= 0
-      ? {
-          value: dyingVal,
-          max: Math.max(1, 4 - doomedVal),
-          wounded: woundedVal,
-          doomed: doomedVal,
-        }
-      : null;
+  const dyingInfo = {
+    value: dyingVal,
+    max: Math.max(1, 4 - doomedVal),
+    wounded: woundedVal,
+    doomed: doomedVal,
+  };
 
-  const toggles: TokenHudToggle[] = [];
   const equippedShield = actor.items.find(
     (it) =>
       it.type === 'shield' &&
@@ -357,6 +878,7 @@ function buildCharacterHud(
         })()
       : null;
 
+  const toggles: TokenHudToggle[] = [];
   if (equippedShield) {
     const sSys = equippedShield.system as Record<string, unknown>;
     toggles.push({
@@ -373,11 +895,11 @@ function buildCharacterHud(
     id: 'toggle-take-cover',
     label: isRu ? 'Укрытие' : 'Take Cover',
     active: Boolean(togglesMap['take-cover']),
-    icon: 'shield-check',
-    tooltip: isRu ? 'Стандартное укрытие (+2 КБ / Реакция)' : 'Standard Cover (+2 AC / Reflex)',
+    icon: 'brick-wall',
+    tooltip: isRu ? 'Укрытие (+2 КБ / Реакция)' : 'Take Cover (+2 AC / Reflex)',
   });
 
-  // --- Drawer 1: Actions & Strikes ---
+  // --- Drawer 1: Actions (Stances + Strikes + PC Actions/Reactions/Free — NO skill actions here!) ---
   const strikeItems: TokenHudDrawerItem[] = d.strikes.map((strike) => {
     const item = itemsById.get(strike.itemId);
     const dmg =
@@ -407,344 +929,162 @@ function buildCharacterHud(
         { label: formatSignedModifier(m2), formula: formatCheckFormula(m2) },
       ],
       damageFormula: dmg,
+      critDamageFormula: `(${dmg}) * 2`,
       damageType: strike.damage.damageType,
       traits: strike.traits,
+      proficient: true,
     };
   });
 
-  const toggleItems: TokenHudDrawerItem[] = toggles.map((tog) => ({
+  const stanceAndToggleItems: TokenHudDrawerItem[] = toggles.map((tog) => ({
     id: `hud-tog-${tog.id}`,
     label: tog.label,
+    img: tog.id === 'toggle-raise-shield' ? './systems/pf2e/icons/actions/raise-a-shield.webp' : foundryActionIcon('1'),
     kind: 'toggle',
     actionId: tog.id,
     toggleActive: tog.active,
     actionGlyph: '1',
+    proficient: true,
   }));
 
-  const skillActionItems: TokenHudDrawerItem[] = CORE_SKILL_ACTIONS.map((sa) => {
-    const mod =
-      sa.skill === 'perception'
-        ? d.perception.totalModifier
-        : (d.skills[sa.skill as keyof typeof d.skills]?.totalModifier ?? 0);
-    return {
-      id: `act-${sa.id}`,
-      label: isRu ? sa.labelRu : sa.labelEn,
-      subtitle: formatSignedModifier(mod),
-      actionCost: sa.cost,
-      actionGlyph: sa.glyph,
-      kind: 'skill',
-      actorId: actor.id,
-      formula: formatCheckFormula(mod),
-    };
-  });
+  const actionsDrawer: TokenHudDrawerGroup = {
+    id: 'actions',
+    label: isRu ? 'Действия' : 'Actions',
+    icon: 'swords',
+    columns: 2,
+    sections: [
+      ...(stanceAndToggleItems.length > 0
+        ? [{ title: isRu ? 'Стойки и состояния боя' : 'Stances & Toggles', items: stanceAndToggleItems }]
+        : []),
+      ...(strikeItems.length > 0
+        ? [{ title: isRu ? 'Атаки' : 'Strikes', items: strikeItems }]
+        : []),
+      ...buildActionItemSections(actor, locale, true),
+    ],
+  };
 
-  const actionItems = actor.items
-    .filter((it) => it.type === 'action' || it.type === 'feat')
-    .filter((it) => {
-      const s = it.system as Record<string, unknown>;
-      return it.type === 'action' || (typeof s.actionType === 'string' && s.actionType !== 'passive');
-    })
-    .slice(0, 24)
-    .map<TokenHudDrawerItem>((it) => {
-      const s = it.system as Record<string, unknown>;
-      const glyph = parseActionGlyph(s.actions ?? s.actionType);
-      const traits = Array.isArray((s.traits as { value?: unknown[] } | undefined)?.value)
-        ? (s.traits as { value: string[] }).value
-        : [];
-      return {
-        id: `feat-act-${it.id}`,
-        label: it.name,
-        img: resolvePf2eIcon(it.img, it.type),
-        actionCost: s.actions ? `${s.actions}A` : undefined,
-        actionGlyph: glyph,
-        kind: 'action',
-        itemId: it.id,
-        actorId: actor.id,
-        traits,
-        description: typeof s.description === 'string' ? s.description : undefined,
-      };
-    });
+  // --- Drawer 2: Items ---
+  const itemsDrawer = buildItemsDrawer(actor, locale, d.bulk);
 
-  // --- Drawer 2: Equipment, Consumables, Coins & Bulk ---
-  const coins = (sys.coins as { pp?: number; gp?: number; sp?: number; cp?: number } | undefined) ?? {};
-  const coinParts: string[] = [];
-  if (coins.pp) coinParts.push(`${coins.pp}${isRu ? 'пм' : 'pp'}`);
-  if (coins.gp) coinParts.push(`${coins.gp}${isRu ? 'зм' : 'gp'}`);
-  if (coins.sp) coinParts.push(`${coins.sp}${isRu ? 'см' : 'sp'}`);
-  if (coins.cp) coinParts.push(`${coins.cp}${isRu ? 'мм' : 'cp'}`);
-  const bulkStr = isRu ? d.bulk.formattedRu : d.bulk.formattedEn;
-  const bulkSummary = `${isRu ? 'Нагрузка' : 'Bulk'}: ${bulkStr} / ${d.bulk.encumberedAfter}`;
-  const itemsHeaderSummary =
-    coinParts.length > 0 ? `${bulkSummary} · ${coinParts.join(' ')}` : bulkSummary;
-
-  const consumableItems = actor.items
-    .filter((it) => it.type === 'consumable')
-    .map<TokenHudDrawerItem>((it) => {
-      const s = it.system as Record<string, unknown>;
-      const qty = Number(s.quantity ?? 1);
-      return {
-        id: `item-${it.id}`,
-        label: it.name,
-        subtitle: `×${qty}`,
-        img: resolvePf2eIcon(it.img, 'consumable'),
-        actionGlyph: '1',
-        kind: 'item',
-        itemId: it.id,
-        actorId: actor.id,
-        uses: { value: qty, max: qty },
-        secondaryAction:
-          qty > 0
-            ? { label: isRu ? 'Исп.' : 'Use', actionId: `use-consumable:${it.id}` }
-            : undefined,
-        description: typeof s.description === 'string' ? s.description : undefined,
-      };
-    });
-
-  const gearItems = actor.items
-    .filter((it) => ['weapon', 'armor', 'shield', 'equipment', 'backpack'].includes(it.type))
-    .map<TokenHudDrawerItem>((it) => {
-      const s = it.system as Record<string, unknown>;
-      return {
-        id: `gear-${it.id}`,
-        label: it.name,
-        subtitle: s.equipped ? (isRu ? 'Надето' : 'Equipped') : undefined,
-        img: resolvePf2eIcon(it.img, it.type),
-        kind: 'item',
-        itemId: it.id,
-        actorId: actor.id,
-        description: typeof s.description === 'string' ? s.description : undefined,
-      };
-    });
-
-  // --- Drawer 3: Spells (Slots, Cantrips, Focus, Cast) ---
+  // --- Drawer 3: Spells ---
   const scEntry = d.spellcasting[0];
-  const scItem = actor.items.find((it) => it.type === 'spellcastingEntry');
-  const rawSlots =
-    ((scItem?.system as Record<string, unknown> | undefined)?.slots as
-      | Record<string, { value?: number; max?: number }>
-      | undefined) ?? {};
-  const spellSectionsMap = new Map<number, TokenHudDrawerItem[]>();
-  for (const it of actor.items) {
-    if (it.type !== 'spell') continue;
-    const s = it.system as Record<string, unknown>;
-    const rank = s.isCantrip ? 0 : Math.max(1, Number(s.rank ?? 1));
-    const list = spellSectionsMap.get(rank) ?? [];
-    const traits = Array.isArray((s.traits as { value?: unknown[] } | undefined)?.value)
-      ? (s.traits as { value: string[] }).value
-      : [];
-    list.push({
-      id: `spell-${it.id}`,
-      label: it.name,
-      subtitle: scEntry
-        ? `${isRu ? 'КС' : 'DC'} ${scEntry.spellDC.totalModifier} · ${formatSignedModifier(scEntry.spellAttack.totalModifier)}`
-        : undefined,
-      img: resolvePf2eIcon(it.img, 'spell'),
-      actionCost: typeof s.time === 'string' ? s.time : '2A',
-      actionGlyph: parseActionGlyph(s.time ?? '2') ?? '2',
-      kind: 'spell',
-      itemId: it.id,
-      actorId: actor.id,
-      formula:
-        scEntry && traits.includes('attack')
-          ? formatCheckFormula(scEntry.spellAttack.totalModifier)
-          : undefined,
-      damageFormula:
-        typeof s.damageFormula === 'string' && s.damageFormula ? s.damageFormula : undefined,
-      damageType: typeof s.damageType === 'string' ? s.damageType : undefined,
-      traits,
-      secondaryAction:
-        rank > 0
-          ? { label: isRu ? 'Каст' : 'Cast', actionId: `cast-spell:${it.id}:${rank}` }
-          : undefined,
-      description: typeof s.description === 'string' ? s.description : undefined,
-    });
-    spellSectionsMap.set(rank, list);
-  }
-  const spellSections = [...spellSectionsMap.entries()]
-    .sort(([a], [b]) => a - b)
-    .map(([rank, items]) => {
-      const sl = rawSlots[`slot${rank}`];
-      const badge =
-        rank > 0 && sl && typeof sl.max === 'number' && sl.max > 0
-          ? `${Number(sl.value ?? sl.max)}/${sl.max}`
-          : undefined;
+  const spellsDrawer = buildSpellsDrawer(
+    actor,
+    locale,
+    scEntry ? scEntry.spellDC.totalModifier : null,
+    scEntry ? scEntry.spellAttack.totalModifier : null,
+    focusObj,
+  );
+
+  // --- Drawer 4: Skills (ALL 17 Statistics + ALL 52 official PF2e Skill Actions + Lores!) ---
+  const rawSkillProfs =
+    (sys.proficiencies as { skills?: Record<string, number> } | undefined)?.skills ?? {};
+  const skillsDrawer = buildSkillsDrawer(
+    actor,
+    locale,
+    (slug) => {
+      if (slug === 'perception') {
+        const pRank = Number((sys.proficiencies as { perception?: number } | undefined)?.perception ?? 1);
+        return {
+          mod: d.perception.totalModifier,
+          rank: pRank,
+          labelRu: 'Внимание',
+          labelEn: 'Perception',
+        };
+      }
+      const sk = d.skills[slug as SkillSlug];
+      const def = SKILL_DEFINITIONS[slug as SkillSlug];
       return {
-        title:
-          rank === 0 ? (isRu ? 'Заговоры' : 'Cantrips') : `${isRu ? 'Круг' : 'Rank'} ${rank}`,
-        badge,
-        items,
+        mod: sk?.totalModifier ?? 0,
+        rank: Number(rawSkillProfs[slug] ?? 0),
+        labelRu: def?.ru ?? slug,
+        labelEn: def?.en ?? slug,
       };
-    });
-  const spellHeaderParts: string[] = [];
-  if (scEntry) {
-    spellHeaderParts.push(
-      `${isRu ? 'КС' : 'DC'} ${scEntry.spellDC.totalModifier} · ${isRu ? 'Атака' : 'Atk'} ${formatSignedModifier(scEntry.spellAttack.totalModifier)}`,
-    );
-  }
-  if (Number(focusObj.max ?? 0) > 0) {
-    spellHeaderParts.push(`${isRu ? 'Фокус' : 'Focus'} ${focusObj.value ?? 0}/${focusObj.max}`);
-  }
+    },
+    d.loreSkills.map((l) => ({
+      slug: l.slug,
+      label: isRu ? l.labelRu : l.labelEn,
+      mod: l.totalModifier,
+      rank: Number(l.rank ?? 1),
+    })),
+  );
 
-  // --- Drawer 4: Skills & Lores (with TEML color badges) ---
-  const rankTable = isRu ? RANK_LABELS_RU : RANK_LABELS_EN;
-  const skillItems: TokenHudDrawerItem[] = SKILL_SLUGS.map((slug) => {
-    const rep = d.skills[slug];
-    const def = SKILL_DEFINITIONS[slug];
-    const rawProfs =
-      (sys.proficiencies as { skills?: Record<string, number> } | undefined)?.skills ?? {};
-    const rankIdx = Math.max(0, Math.min(4, Number(rawProfs[slug] ?? 0)));
-    return {
-      id: `skill-${slug}`,
-      label: isRu ? def.ru : def.en,
-      subtitle: formatSignedModifier(rep.totalModifier),
-      badges: [rankTable[rankIdx]!],
-      rankCode: RANK_CODES[rankIdx],
-      kind: 'skill',
-      actorId: actor.id,
-      formula: formatCheckFormula(rep.totalModifier),
-    };
-  });
-  for (const lore of d.loreSkills) {
-    const rankIdx = Math.max(0, Math.min(4, Number(lore.rank ?? 1)));
-    skillItems.push({
-      id: `lore-${lore.slug}`,
-      label: isRu ? lore.labelRu : lore.labelEn,
-      subtitle: formatSignedModifier(lore.totalModifier),
-      badges: [rankTable[rankIdx]!],
-      rankCode: RANK_CODES[rankIdx],
-      kind: 'skill',
-      actorId: actor.id,
-      formula: formatCheckFormula(lore.totalModifier),
-    });
-  }
-
-  // --- Drawer 5: Extras (PF2e Tactical Actions + Draggable Conditions) ---
-  const extraTacticalItems: TokenHudDrawerItem[] = [
-    {
-      id: 'extra-aid',
-      label: isRu ? 'Помощь (Aid · КС 15)' : 'Aid (DC 15)',
-      subtitle: isRu ? 'Реакция' : 'Reaction',
-      actionGlyph: 'R',
-      kind: 'action',
-      actionId: 'roll-aid',
-    },
-    {
-      id: 'extra-grab-edge',
-      label: isRu ? 'Удержаться за край' : 'Grab an Edge',
-      subtitle: `${isRu ? 'Реакция' : 'Reflex'} ${formatSignedModifier(d.saves.reflex.totalModifier)}`,
-      actionGlyph: 'R',
-      kind: 'action',
-      actionId: 'roll-grab-edge',
-    },
-    {
-      id: 'extra-recovery',
-      label: isRu ? 'Проверка восстановления' : 'Recovery Check',
-      subtitle: `${isRu ? 'КС' : 'DC'} ${10 + Math.max(1, dyingVal)}`,
-      kind: 'action',
-      actionId: 'dying-recovery',
-    },
-    ...(Number(focusObj.max ?? 0) > 0
-      ? [
-          {
-            id: 'extra-refocus',
-            label: isRu ? 'Фокусировка (Refocus)' : 'Refocus',
-            subtitle: isRu ? '10 мин · +1 Фокус' : '10m · +1 Focus',
-            kind: 'action' as const,
-            actionId: 'refocus',
-          },
-        ]
-      : []),
-    {
-      id: 'extra-rest',
-      label: isRu ? 'Отдых за ночь' : 'Rest for the Night',
-      subtitle: isRu ? 'Восстановить ОЗ и ячейки' : 'Restore HP & slots',
-      kind: 'action',
-      actionId: 'rest-for-night',
-    },
+  // --- Drawer 5: Feats (exact pf2e-hud 5th sidebar for PCs!) ---
+  const featCats: ReadonlyArray<{ key: string; titleRu: string; titleEn: string }> = [
+    { key: 'ancestry', titleRu: 'Черты родословной', titleEn: 'Ancestry Feats' },
+    { key: 'class', titleRu: 'Классовые черты', titleEn: 'Class Feats' },
+    { key: 'skill', titleRu: 'Черты навыков', titleEn: 'Skill Feats' },
+    { key: 'general', titleRu: 'Общие черты', titleEn: 'General Feats' },
+    { key: 'bonus', titleRu: 'Бонусные черты', titleEn: 'Bonus & Features' },
   ];
+  const allFeats = actor.items.filter((it) => it.type === 'feat');
+  const featSections: TokenHudDrawerSection[] = [];
+  for (const fc of featCats) {
+    const matched = allFeats.filter((it) => {
+      const cat = String((it.system as { category?: string } | undefined)?.category ?? 'bonus').toLowerCase();
+      return fc.key === 'bonus'
+        ? !['ancestry', 'class', 'skill', 'general'].includes(cat)
+        : cat === fc.key;
+    });
+    if (matched.length === 0) continue;
+    featSections.push({
+      title: isRu ? fc.titleRu : fc.titleEn,
+      items: matched.map((it) => ({
+        id: `feat-${it.id}`,
+        label: it.name,
+        img: resolvePf2eIcon(it.img, 'feat'),
+        kind: 'feat',
+        itemId: it.id,
+        actorId: actor.id,
+        description:
+          typeof (it.system as { description?: string }).description === 'string'
+            ? (it.system as { description: string }).description
+            : undefined,
+        proficient: true,
+      })),
+    });
+  }
+  const featsDrawer: TokenHudDrawerGroup = {
+    id: 'feats',
+    label: isRu ? 'Черты' : 'Feats',
+    icon: 'crown',
+    columns: 2,
+    disabled: featSections.length === 0,
+    sections: featSections,
+  };
 
-  const quickCondItems: TokenHudDrawerItem[] = QUICK_DRAG_CONDITIONS.map((c) => ({
-    id: `cond-${c.slug}`,
-    label: isRu ? c.labelRu : c.labelEn,
-    img:
-      resolvePf2eIcon('', `condition:${c.slug}`) ||
-      `./systems/pf2e/icons/conditions/${c.slug}.webp`,
-    kind: 'condition',
-    conditionSlug: c.value ? `${c.slug}:${c.value}` : c.slug,
-  }));
+  // --- Drawer 6: Extras (Initiative selector + Rest + ALL 7 official PF2e Extra Actions) ---
+  const bestEscape = Math.max(
+    d.skills.acrobatics.totalModifier,
+    d.skills.athletics.totalModifier,
+    d.strikes.find((s) => s.slug === 'fist')?.attackModifier ?? 0,
+  );
+  const extrasDrawer = buildExtrasDrawer(
+    actor,
+    locale,
+    d.initiativeStatistic || 'perception',
+    bestEscape,
+  );
 
-  const drawers: TokenHudDrawerGroup[] = [
-    {
-      id: 'actions',
-      label: isRu ? 'Действия' : 'Actions',
-      icon: 'swords',
-      sections: [
-        ...(strikeItems.length > 0
-          ? [{ title: isRu ? 'Удары' : 'Strikes', items: strikeItems }]
-          : []),
-        ...(toggleItems.length > 0
-          ? [{ title: isRu ? 'Стойки и состояния боя' : 'Toggles & Stances', items: toggleItems }]
-          : []),
-        ...(actionItems.length > 0
-          ? [{ title: isRu ? 'Способности' : 'Activities', items: actionItems }]
-          : []),
-        { title: isRu ? 'Базовые действия навыков' : 'Skill Actions', items: skillActionItems },
-      ],
-    },
-    {
-      id: 'items',
-      label: isRu ? 'Предметы' : 'Items',
-      icon: 'backpack',
-      headerSummary: itemsHeaderSummary,
-      sections: [
-        ...(consumableItems.length > 0
-          ? [{ title: isRu ? 'Расходники' : 'Consumables', items: consumableItems }]
-          : []),
-        ...(gearItems.length > 0
-          ? [{ title: isRu ? 'Снаряжение' : 'Equipment', items: gearItems }]
-          : []),
-      ],
-    },
-    ...(spellSections.length > 0
-      ? [
-          {
-            id: 'spells' as const,
-            label: isRu ? 'Заклинания' : 'Spells',
-            icon: 'sparkles',
-            headerSummary: spellHeaderParts.join(' · ') || undefined,
-            headerAction:
-              Number(focusObj.max ?? 0) > 0
-                ? { label: isRu ? 'Фокусировка' : 'Refocus', actionId: 'refocus', icon: 'zap' }
-                : undefined,
-            sections: spellSections,
-          },
-        ]
-      : []),
-    {
-      id: 'skills',
-      label: isRu ? 'Навыки' : 'Skills',
-      icon: 'compass',
-      sections: [{ title: isRu ? 'Навыки и Знания' : 'Skills & Lores', items: skillItems }],
-    },
-    {
-      id: 'extras',
-      label: isRu ? 'Дополнительно' : 'Extras',
-      icon: 'zap',
-      sections: [
-        { title: isRu ? 'Быстрые действия PF2e' : 'PF2e Tactical Actions', items: extraTacticalItems },
-        { title: isRu ? 'Состояния (перетащите на токен)' : 'Conditions (drag onto token)', items: quickCondItems },
-      ],
-    },
-  ];
+  const iwrFormatted = formatIwrList(d.iwr);
+  const sensesList = (d.senses ?? []).map((s) =>
+    typeof s === 'string' ? s : s.range ? `${s.type} ${s.range} ${isRu ? 'фт' : 'ft'}` : s.type,
+  );
 
   return {
     systemId: 'pf2e',
+    actorType: 'character',
     subtitle,
     level,
     alliance: dispositionToAlliance(token.disposition),
     ac: {
       value: d.ac.totalModifier,
-      tooltip: formatInspectorTooltip(isRu ? 'КБ' : 'AC', d.ac.totalModifier, d.ac.appliedModifiers, locale),
+      tooltip: formatInspectorTooltip(
+        isRu ? 'КБ' : 'AC',
+        d.ac.totalModifier,
+        d.ac.appliedModifiers,
+        locale,
+      ),
     },
     shield: shieldInfo,
     dying: dyingInfo,
@@ -752,12 +1092,13 @@ function buildCharacterHud(
     perception,
     saves,
     quickSkills,
+    infoBadges: buildInfoBadges(actor, iwrFormatted, sensesList, locale),
     resources,
     activeEffects: extractActiveEffects(actor, locale),
     canRest: true,
-    iwr: formatIwrList(d.iwr),
+    iwr: iwrFormatted,
     toggles,
-    drawers,
+    drawers: [actionsDrawer, itemsDrawer, spellsDrawer, skillsDrawer, featsDrawer, extrasDrawer],
   };
 }
 
@@ -770,6 +1111,7 @@ function buildNpcHud(
   const d = actor.system.derived as NpcDerivedData;
   const sys = actor.system as Record<string, unknown>;
   const attrs = (sys.attributes as Record<string, unknown> | undefined) ?? {};
+  const abilities = (sys.abilities as Record<string, number> | undefined) ?? {};
   const speeds = buildSpeedsList(attrs.speed as Record<string, unknown> | undefined, locale);
 
   const adjLabel =
@@ -793,6 +1135,8 @@ function buildNpcHud(
     value: formatSignedModifier(d.perception.totalModifier),
     formula: formatCheckFormula(d.perception.totalModifier),
     kind: 'check',
+    icon: STAT_VISUALS.perception.icon,
+    color: STAT_VISUALS.perception.color,
     clickable: true,
     tooltip: formatInspectorTooltip(
       isRu ? 'Внимание' : 'Perception',
@@ -818,27 +1162,37 @@ function buildNpcHud(
       value: formatSignedModifier(rep.totalModifier),
       formula: formatCheckFormula(rep.totalModifier),
       kind: 'save',
+      icon: STAT_VISUALS[st].icon,
+      color: STAT_VISUALS[st].color,
       clickable: true,
       tooltip: formatInspectorTooltip(lbl, rep.totalModifier, rep.appliedModifiers, locale),
     };
   });
 
-  const quickSkills: TokenHudStatPill[] = (['stealth', 'athletics'] as const)
-    .filter((slug) => Boolean(d.skills[slug]))
-    .map((slug) => {
-      const rep = d.skills[slug]!;
-      const def = SKILL_DEFINITIONS[slug];
-      return {
-        id: `npc-skill-${slug}`,
-        label: isRu ? def.ru : def.en,
-        shortLabel: slug === 'stealth' ? (isRu ? 'Скрыт' : 'Stl') : isRu ? 'Атлет' : 'Ath',
-        value: formatSignedModifier(rep.totalModifier),
-        formula: formatCheckFormula(rep.totalModifier),
-        kind: 'skill',
-        clickable: true,
-      };
-    });
+  // Compute every NPC skill (explicit trained bonus OR ability modifier fallback, just like Foundry!)
+  const npcSkillMod = (slug: SkillSlug): number => {
+    if (d.skills[slug]) return d.skills[slug]!.totalModifier;
+    const attrKey = SKILL_DEFINITIONS[slug].attribute;
+    return Number(abilities[attrKey] ?? 0);
+  };
 
+  const quickSkills: TokenHudStatPill[] = (['stealth', 'athletics'] as const).map((slug) => {
+    const mod = npcSkillMod(slug);
+    const def = SKILL_DEFINITIONS[slug];
+    return {
+      id: `npc-skill-${slug}`,
+      label: isRu ? def.ru : def.en,
+      shortLabel: slug === 'stealth' ? (isRu ? 'Скрыт' : 'Stl') : isRu ? 'Атлет' : 'Ath',
+      value: formatSignedModifier(mod),
+      formula: formatCheckFormula(mod),
+      kind: 'skill',
+      icon: STAT_VISUALS[slug].icon,
+      color: STAT_VISUALS[slug].color,
+      clickable: true,
+    };
+  });
+
+  // --- NPC Actions Drawer: Strikes + ALL Actions / Reactions / Free Actions / Passives! ---
   const strikeItems: TokenHudDrawerItem[] = d.strikes.map((strike) => {
     const dmg = strike.damageRolls[0];
     const dmgLabel = dmg
@@ -865,110 +1219,116 @@ function buildNpcHud(
         { label: formatSignedModifier(m2), formula: formatCheckFormula(m2) },
       ],
       damageFormula: dmg?.damage,
+      critDamageFormula: dmg ? `(${dmg.damage}) * 2` : undefined,
       damageType: dmg?.damageType,
-      traits: strike.traits,
+      traits: [...strike.traits, ...strike.attackEffects],
+      proficient: true,
     };
   });
 
-  const spellItems: TokenHudDrawerItem[] = actor.items
-    .filter((it) => it.type === 'spell')
-    .map((it) => {
-      const s = it.system as Record<string, unknown>;
+  const npcActionSections = buildActionItemSections(actor, locale, false);
+  const actionsDrawer: TokenHudDrawerGroup = {
+    id: 'actions',
+    label: isRu ? 'Действия' : 'Actions',
+    icon: 'swords',
+    columns: 2,
+    disabled: strikeItems.length === 0 && npcActionSections.length === 0,
+    sections: [
+      ...(strikeItems.length > 0
+        ? [{ title: isRu ? 'Атаки существа' : 'Strikes', items: strikeItems }]
+        : []),
+      ...npcActionSections,
+    ],
+  };
+
+  // --- NPC Items Drawer ---
+  const itemsDrawer = buildItemsDrawer(actor, locale);
+
+  // --- NPC Spells Drawer ---
+  const focusObj = (attrs.focusPoints as { value?: number; max?: number } | undefined) ?? {
+    value: 0,
+    max: 0,
+  };
+  const spellsDrawer = buildSpellsDrawer(actor, locale, d.spellDC, d.spellAttack, focusObj);
+
+  // --- NPC Skills Drawer (ALL 17 Statistics + ALL 52 Skill Actions + NPC Lores!) ---
+  const npcLores = Object.entries(d.skills)
+    .filter(([slug]) => !(SKILL_SLUGS as readonly string[]).includes(slug))
+    .map(([slug, rep]) => ({ slug, label: rep.label || slug, mod: rep.totalModifier, rank: null }));
+
+  const skillsDrawer = buildSkillsDrawer(
+    actor,
+    locale,
+    (slug) => {
+      if (slug === 'perception') {
+        return { mod: d.perception.totalModifier, rank: null, labelRu: 'Внимание', labelEn: 'Perception' };
+      }
+      const def = SKILL_DEFINITIONS[slug as SkillSlug];
       return {
-        id: `npc-spell-${it.id}`,
-        label: it.name,
-        subtitle: d.spellDC ? `${isRu ? 'КС' : 'DC'} ${d.spellDC}` : undefined,
-        img: resolvePf2eIcon(it.img, 'spell'),
-        actionCost: typeof s.time === 'string' ? s.time : '2A',
-        actionGlyph: parseActionGlyph(s.time ?? '2') ?? '2',
-        kind: 'spell',
-        itemId: it.id,
-        actorId: actor.id,
-        formula: d.spellAttack !== null ? formatCheckFormula(d.spellAttack) : undefined,
-        damageFormula: typeof s.damageFormula === 'string' ? s.damageFormula : undefined,
-        damageType: typeof s.damageType === 'string' ? s.damageType : undefined,
-        description: typeof s.description === 'string' ? s.description : undefined,
+        mod: npcSkillMod(slug as SkillSlug),
+        rank: null,
+        labelRu: def?.ru ?? slug,
+        labelEn: def?.en ?? slug,
       };
-    });
-
-  const skillItems: TokenHudDrawerItem[] = Object.entries(d.skills).map(([slug, rep]) => ({
-    id: `npc-skill-${slug}`,
-    label:
-      SKILL_DEFINITIONS[slug as keyof typeof SKILL_DEFINITIONS]?.[isRu ? 'ru' : 'en'] ?? slug,
-    subtitle: formatSignedModifier(rep.totalModifier),
-    kind: 'skill',
-    actorId: actor.id,
-    formula: formatCheckFormula(rep.totalModifier),
-  }));
-
-  const quickCondItems: TokenHudDrawerItem[] = QUICK_DRAG_CONDITIONS.map((c) => ({
-    id: `cond-${c.slug}`,
-    label: isRu ? c.labelRu : c.labelEn,
-    img:
-      resolvePf2eIcon('', `condition:${c.slug}`) ||
-      `./systems/pf2e/icons/conditions/${c.slug}.webp`,
-    kind: 'condition',
-    conditionSlug: c.value ? `${c.slug}:${c.value}` : c.slug,
-  }));
-
-  const drawers: TokenHudDrawerGroup[] = [
-    {
-      id: 'actions',
-      label: isRu ? 'Удары' : 'Strikes',
-      icon: 'swords',
-      sections: [{ title: isRu ? 'Атаки существа' : 'NPC Strikes', items: strikeItems }],
     },
-    ...(spellItems.length > 0
-      ? [
-          {
-            id: 'spells' as const,
-            label: isRu ? 'Заклинания' : 'Spells',
-            icon: 'sparkles',
-            sections: [{ title: isRu ? 'Заклинания' : 'Spells', items: spellItems }],
-          },
-        ]
-      : []),
-    ...(skillItems.length > 0
-      ? [
-          {
-            id: 'skills' as const,
-            label: isRu ? 'Навыки' : 'Skills',
-            icon: 'compass',
-            sections: [{ title: isRu ? 'Навыки' : 'Skills', items: skillItems }],
-          },
-        ]
-      : []),
-    {
-      id: 'extras',
-      label: isRu ? 'Дополнительно' : 'Extras',
-      icon: 'zap',
-      sections: [
-        { title: isRu ? 'Состояния (перетащите на токен)' : 'Conditions (drag onto token)', items: quickCondItems },
-      ],
-    },
-  ];
+    npcLores,
+  );
+
+  // --- NPC Extras Drawer ---
+  const bestEscape = Math.max(npcSkillMod('acrobatics'), npcSkillMod('athletics'));
+  const extrasDrawer = buildExtrasDrawer(actor, locale, 'perception', bestEscape);
+
+  const iwrFormatted = formatIwrList(d.iwr);
+  const rawTraits = Array.isArray((sys.traits as { value?: unknown[] } | undefined)?.value)
+    ? ((sys.traits as { value: string[] }).value)
+    : [];
+  const rawSenses = Array.isArray(attrs.senses) ? (attrs.senses as Array<string | { type?: string }>) : [];
+  const sensesList = rawSenses.map((s) => (typeof s === 'string' ? s : String(s.type ?? ''))).filter(Boolean);
 
   return {
     systemId: 'pf2e',
+    actorType: 'npc',
     subtitle,
     level: d.effectiveLevel,
     alliance: dispositionToAlliance(token.disposition),
     ac: {
       value: d.ac.totalModifier,
-      tooltip: formatInspectorTooltip(isRu ? 'КБ' : 'AC', d.ac.totalModifier, d.ac.appliedModifiers, locale),
+      tooltip: formatInspectorTooltip(
+        isRu ? 'КБ' : 'AC',
+        d.ac.totalModifier,
+        d.ac.appliedModifiers,
+        locale,
+      ),
     },
     speeds,
     perception,
     saves,
     quickSkills,
+    infoBadges: buildInfoBadges(actor, iwrFormatted, sensesList, locale),
+    npcExtras: {
+      recallKnowledgeDc: d.recallKnowledgeDC,
+      recallKnowledgeTooltip: isRu
+        ? `Вспомнить знания · КС ${d.recallKnowledgeDC} (клик — слепой бросок)`
+        : `Recall Knowledge · DC ${d.recallKnowledgeDC} (click to roll blind)`,
+      traitsTooltip: rawTraits.length > 0 ? rawTraits.join(', ') : isRu ? 'Трейты не указаны' : 'No traits',
+      hasNotes: Boolean((sys.details as { publicNotes?: string } | undefined)?.publicNotes),
+    },
     activeEffects: extractActiveEffects(actor, locale),
-    iwr: formatIwrList(d.iwr),
-    drawers,
+    iwr: iwrFormatted,
+    toggles: [
+      {
+        id: 'toggle-take-cover',
+        label: isRu ? 'Укрытие' : 'Take Cover',
+        active: Boolean((sys.rollOptionToggles as Record<string, boolean> | undefined)?.['take-cover']),
+        icon: 'brick-wall',
+      },
+    ],
+    drawers: [actionsDrawer, itemsDrawer, spellsDrawer, skillsDrawer, extrasDrawer],
   };
 }
 
 /**
- * Full PF2e HUD Model Provider (modeled on Foundry VTT's `pf2e-hud` by reonZ)
+ * Full PF2e HUD Model Provider (1-to-1 with Foundry VTT's `reonZ/pf2e-hud`)
  * registered strictly through `@delve/sdk` (`ctx.registerTokenHudProvider`).
  */
 export const PF2E_TOKEN_HUD_PROVIDER: TokenHudModelProvider = {
@@ -993,6 +1353,7 @@ export const PF2E_TOKEN_HUD_PROVIDER: TokenHudModelProvider = {
       const isRu = locale === 'ru';
       return {
         systemId: 'pf2e',
+        actorType: 'hazard',
         subtitle: `${isRu ? 'Опасность' : 'Hazard'} · ${isRu ? 'Ур.' : 'Lv.'} ${Number((prepared.system.details as { level?: number } | undefined)?.level ?? 1)}`,
         alliance: dispositionToAlliance(token.disposition),
         ac: { value: d.ac },
@@ -1003,6 +1364,7 @@ export const PF2E_TOKEN_HUD_PROVIDER: TokenHudModelProvider = {
       const isRu = locale === 'ru';
       return {
         systemId: 'pf2e',
+        actorType: 'familiar',
         subtitle: isRu ? 'Фамильяр' : 'Familiar',
         alliance: dispositionToAlliance(token.disposition),
         ac: { value: d.ac },
@@ -1013,6 +1375,8 @@ export const PF2E_TOKEN_HUD_PROVIDER: TokenHudModelProvider = {
           value: formatSignedModifier(d.perception),
           formula: formatCheckFormula(d.perception),
           kind: 'check',
+          icon: STAT_VISUALS.perception.icon,
+          color: STAT_VISUALS.perception.color,
           clickable: true,
         },
       };
@@ -1022,6 +1386,7 @@ export const PF2E_TOKEN_HUD_PROVIDER: TokenHudModelProvider = {
       const isRu = locale === 'ru';
       return {
         systemId: 'pf2e',
+        actorType: 'vehicle',
         subtitle: isRu ? 'Транспорт' : 'Vehicle',
         alliance: dispositionToAlliance(token.disposition),
         ac: { value: d.ac },
@@ -1072,7 +1437,12 @@ export const PF2E_TOKEN_HUD_PROVIDER: TokenHudModelProvider = {
       };
     }
 
-    if (actionId === 'cycle-hero-point' || actionId.startsWith('set-hero-point:')) {
+    if (
+      actionId === 'cycle-hero-point' ||
+      actionId === 'inc-hero-point' ||
+      actionId === 'dec-hero-point' ||
+      actionId.startsWith('set-hero-point:')
+    ) {
       const attrs = (sys.attributes as Record<string, unknown> | undefined) ?? {};
       const hp = (attrs.heroPoints as { value?: number; max?: number } | undefined) ?? {
         value: 1,
@@ -1082,30 +1452,32 @@ export const PF2E_TOKEN_HUD_PROVIDER: TokenHudModelProvider = {
       const cur = Number(hp.value ?? 1);
       const next = actionId.startsWith('set-hero-point:')
         ? Math.max(0, Math.min(max, Number(actionId.slice('set-hero-point:'.length))))
-        : cur >= max
-          ? 0
-          : cur + 1;
+        : actionId === 'inc-hero-point'
+          ? Math.min(max, cur + 1)
+          : actionId === 'dec-hero-point'
+            ? Math.max(0, cur - 1)
+            : cur >= max
+              ? 0
+              : cur + 1;
       sys.attributes = { ...attrs, heroPoints: { value: next, max } };
       delete sys.derived;
       return { actorSystemPatch: sys };
     }
 
-    if (actionId === 'cycle-focus-point') {
-      const attrs = (sys.attributes as Record<string, unknown> | undefined) ?? {};
-      const fp = (attrs.focusPoints as { value?: number; max?: number } | undefined) ?? {
-        value: 0,
-        max: 0,
-      };
-      const max = Number(fp.max ?? 0);
-      if (max <= 0) return null;
-      const cur = Number(fp.value ?? 0);
-      const next = cur <= 0 ? max : cur - 1;
-      sys.attributes = { ...attrs, focusPoints: { value: next, max } };
+    if (actionId === 'inc-dying' || actionId === 'dec-dying' || actionId === 'inc-wounded' || actionId === 'dec-wounded') {
+      const key = actionId.includes('dying') ? 'dying' : 'wounded';
+      const delta = actionId.startsWith('inc-') ? 1 : -1;
+      const conds = { ...((sys.conditions as Record<string, unknown> | undefined) ?? {}) };
+      const cur = Number(conds[key] ?? 0);
+      const next = Math.max(0, Math.min(4, cur + delta));
+      if (next === 0) delete conds[key];
+      else conds[key] = next;
+      sys.conditions = conds;
       delete sys.derived;
       return { actorSystemPatch: sys };
     }
 
-    if (actionId === 'refocus') {
+    if (actionId === 'cycle-focus-point' || actionId === 'inc-focus' || actionId === 'dec-focus' || actionId === 'refocus') {
       const attrs = (sys.attributes as Record<string, unknown> | undefined) ?? {};
       const fp = (attrs.focusPoints as { value?: number; max?: number } | undefined) ?? {
         value: 0,
@@ -1114,12 +1486,63 @@ export const PF2E_TOKEN_HUD_PROVIDER: TokenHudModelProvider = {
       const max = Number(fp.max ?? 0);
       if (max <= 0) return null;
       const cur = Number(fp.value ?? 0);
-      const next = Math.min(max, cur + 1);
+      const next =
+        actionId === 'inc-focus' || actionId === 'refocus'
+          ? Math.min(max, cur + 1)
+          : actionId === 'dec-focus'
+            ? Math.max(0, cur - 1)
+            : cur <= 0
+              ? max
+              : cur - 1;
       sys.attributes = { ...attrs, focusPoints: { value: next, max } };
       delete sys.derived;
       return {
         actorSystemPatch: sys,
-        message: isRu ? `Фокусировка: ${next}/${max}` : `Refocused: ${next}/${max}`,
+        message:
+          actionId === 'refocus'
+            ? isRu ? `Фокусировка: ${next}/${max}` : `Refocused: ${next}/${max}`
+            : undefined,
+      };
+    }
+
+    if (actionId.startsWith('cycle-alliance:')) {
+      const cur = actionId.slice('cycle-alliance:'.length);
+      const next: TokenDocument['disposition'] =
+        cur === 'party' ? 'neutral' : cur === 'neutral' ? 'hostile' : 'friendly';
+      return {
+        tokenDispositionPatch: next,
+        message:
+          next === 'friendly'
+            ? isRu ? 'Альянс: Партия' : 'Alliance: Party'
+            : next === 'hostile'
+              ? isRu ? 'Альянс: Противники' : 'Alliance: Opposition'
+              : isRu ? 'Альянс: Нейтрал' : 'Alliance: Neutral',
+      };
+    }
+
+    if (actionId.startsWith('roll-initiative:')) {
+      const stat = actionId.slice('roll-initiative:'.length) || 'perception';
+      const prepared = actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
+      let mod = 0;
+      let statLabel = isRu ? 'Внимание' : 'Perception';
+      if (prepared.type === 'character') {
+        const d = prepared.system.derived as CharacterDerivedData;
+        if (stat === 'perception') {
+          mod = d.perception.totalModifier;
+        } else if (d.skills[stat as SkillSlug]) {
+          mod = d.skills[stat as SkillSlug].totalModifier;
+          statLabel = isRu ? SKILL_DEFINITIONS[stat as SkillSlug].ru : SKILL_DEFINITIONS[stat as SkillSlug].en;
+        }
+      } else if (prepared.type === 'npc') {
+        const d = prepared.system.derived as NpcDerivedData;
+        mod = stat === 'perception' ? d.perception.totalModifier : (d.skills[stat]?.totalModifier ?? d.perception.totalModifier);
+      }
+      return {
+        rollRequest: {
+          label: `${isRu ? 'Инициатива' : 'Initiative'} (${statLabel})`,
+          formula: formatCheckFormula(mod),
+          kind: 'check',
+        },
       };
     }
 
@@ -1197,16 +1620,85 @@ export const PF2E_TOKEN_HUD_PROVIDER: TokenHudModelProvider = {
       };
     }
 
-    if (actionId === 'roll-grab-edge') {
+    if (actionId === 'roll-recall-knowledge') {
+      const prepared = actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
+      const dc =
+        prepared.type === 'npc'
+          ? (prepared.system.derived as NpcDerivedData).recallKnowledgeDC
+          : undefined;
+      return {
+        rollRequest: {
+          label: isRu ? 'Вспомнить знания' : 'Recall Knowledge',
+          formula: '1d20',
+          kind: 'skill',
+          dc,
+          rollMode: 'blindroll',
+        },
+      };
+    }
+
+    if (actionId === 'roll-arrest-fall' || actionId === 'roll-grab-edge') {
       const prepared = actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
       const refMod =
-        (prepared.system.derived as CharacterDerivedData | undefined)?.saves?.reflex
+        (prepared.system.derived as CharacterDerivedData | NpcDerivedData | undefined)?.saves?.reflex
           ?.totalModifier ?? 0;
       return {
         rollRequest: {
-          label: isRu ? 'Удержаться за край (Реакция)' : 'Grab an Edge (Reflex)',
+          label:
+            actionId === 'roll-arrest-fall'
+              ? isRu ? 'Мягкое приземление (Реакция)' : 'Arrest a Fall (Reflex)'
+              : isRu ? 'Удержаться за край (Реакция)' : 'Grab an Edge (Reflex)',
           formula: formatCheckFormula(refMod),
           kind: 'save',
+        },
+      };
+    }
+
+    if (actionId === 'roll-escape') {
+      const prepared = actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
+      const mod =
+        prepared.type === 'character'
+          ? Math.max(
+              (prepared.system.derived as CharacterDerivedData).skills.acrobatics.totalModifier,
+              (prepared.system.derived as CharacterDerivedData).skills.athletics.totalModifier,
+            )
+          : 0;
+      return {
+        rollRequest: {
+          label: isRu ? 'Освобождение (Escape)' : 'Escape',
+          formula: formatCheckFormula(mod),
+          kind: 'check',
+        },
+      };
+    }
+
+    if (actionId === 'post-point-out' || actionId === 'post-earn-income' || actionId === 'post-follow-expert') {
+      const titles: Record<string, { ru: string; en: string; descRu: string; descEn: string }> = {
+        'post-point-out': {
+          ru: 'Указать на цель (1А)',
+          en: 'Point Out (1A)',
+          descRu: 'Вы указываете союзникам на необнаруженное существо, делая его скрытым вместо необнаруженного.',
+          descEn: 'You indicate a creature that you can see to allies, making it hidden instead of undetected.',
+        },
+        'post-earn-income': {
+          ru: 'Заработать деньги (Досуг)',
+          en: 'Earn Income (Downtime)',
+          descRu: 'Используйте Ремесло, Выступление или Знание для заработка монет в свободное время.',
+          descEn: 'Use Crafting, Performance, or Lore to earn coin during downtime.',
+        },
+        'post-follow-expert': {
+          ru: 'Следовать за экспертом (Исследование)',
+          en: 'Follow the Expert (Exploration)',
+          descRu: 'Вы следуете за союзником-экспертом и добавляете свой уровень + бонус обстоятельства (+2/+3/+4) к проверкам навыка.',
+          descEn: 'You match an ally’s tactics, adding your level plus a +2/+3/+4 circumstance bonus to the skill.',
+        },
+      };
+      const info = titles[actionId]!;
+      return {
+        chatCard: {
+          title: isRu ? info.ru : info.en,
+          content: isRu ? info.descRu : info.descEn,
+          img: foundryActionIcon(actionId === 'post-point-out' ? '1' : 'P'),
         },
       };
     }
@@ -1228,6 +1720,31 @@ export const PF2E_TOKEN_HUD_PROVIDER: TokenHudModelProvider = {
           subtitle: isRu ? `Использовано (осталось ${qty - 1})` : `Used (${qty - 1} left)`,
           content: typeof s.description === 'string' ? s.description : '',
           img: resolvePf2eIcon(item.img, 'consumable'),
+        },
+      };
+    }
+
+    if (actionId.startsWith('cast-focus:')) {
+      const itemId = actionId.slice('cast-focus:'.length);
+      const spell = actor.items.find((it) => it.id === itemId);
+      if (!spell) return null;
+      const attrs = (sys.attributes as Record<string, unknown> | undefined) ?? {};
+      const fp = (attrs.focusPoints as { value?: number; max?: number } | undefined) ?? { value: 0, max: 0 };
+      const cur = Number(fp.value ?? 0);
+      if (cur > 0) {
+        sys.attributes = { ...attrs, focusPoints: { value: cur - 1, max: Number(fp.max ?? cur) } };
+        delete sys.derived;
+      }
+      const spSys = spell.system as Record<string, unknown>;
+      return {
+        actorSystemPatch: cur > 0 ? sys : undefined,
+        chatCard: {
+          title: spell.name,
+          subtitle: isRu ? 'Фокусное заклинание' : 'Focus Spell',
+          content: typeof spSys.description === 'string' ? spSys.description : '',
+          damageFormula: typeof spSys.damageFormula === 'string' ? spSys.damageFormula : undefined,
+          damageType: typeof spSys.damageType === 'string' ? spSys.damageType : undefined,
+          img: resolvePf2eIcon(spell.img, 'spell'),
         },
       };
     }

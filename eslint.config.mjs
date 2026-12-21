@@ -12,6 +12,7 @@ export default tseslint.config(
       '**/node_modules/**',
       'apps/desktop/src-tauri/**',
       'apps/client/public/systems/**',
+      'docs/foundry-reference/**',
       '.cache/**',
       '**/.wrangler/**',
     ],

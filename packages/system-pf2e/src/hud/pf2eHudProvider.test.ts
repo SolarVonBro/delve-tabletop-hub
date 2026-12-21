@@ -224,6 +224,121 @@ describe('PF2e Token & Actor Parity (Conditions Rules, Synthetic NPCs, PF2e HUD 
     expect(strikeItem?.mapButtons?.[1]?.label).toBe('+5');
     expect(strikeItem?.mapButtons?.[2]?.label).toBe('+0');
     expect(model.drawers?.some((d) => d.id === 'skills')).toBe(true);
+    expect(model.drawers?.some((d) => d.id === 'feats')).toBe(true);
     expect(model.drawers?.some((d) => d.id === 'extras')).toBe(true);
+
+    // Every quick stat has a colored minimalist icon (exact reonZ/pf2e-hud parity)
+    expect(model.perception?.icon).toBe('eye');
+    expect(model.perception?.color).toBeTruthy();
+    expect(model.saves?.every((s) => Boolean(s.icon && s.color))).toBe(true);
+    expect(model.quickSkills?.every((s) => Boolean(s.icon && s.color))).toBe(true);
+
+    // Skills & ALL 52 official PF2e Skill Actions are unified in the Skills drawer with Foundry action icons
+    const skillsDrawer = model.drawers?.find((d) => d.id === 'skills');
+    expect(skillsDrawer?.columns).toBe(3);
+    expect(skillsDrawer?.supportsHideUntrained).toBe(true);
+    const skillActionItems = skillsDrawer?.sections.flatMap((s) => s.items) ?? [];
+    expect(skillActionItems.length).toBeGreaterThanOrEqual(52);
+    expect(skillActionItems.some((i) => i.img?.includes('/icons/actions/'))).toBe(true);
+    // Athletics Grapple has MAP variantChips (+10/+5/+0 style) & Deception Create a Diversion has sub-action chips
+    const athleticsSec = skillsDrawer?.sections.find((s) => s.title === 'Атлетика');
+    const grappleItem = athleticsSec?.items.find((i) => i.id.includes('grapple'));
+    expect(grappleItem?.variantChips?.length).toBe(3);
+
+    // Extras drawer has Initiative selector + all 7 extra actions and ZERO duplicate conditions
+    const extrasDrawer = model.drawers?.find((d) => d.id === 'extras');
+    expect(extrasDrawer?.initiativeBar).toBeDefined();
+    const extraItems = extrasDrawer?.sections.flatMap((s) => s.items) ?? [];
+    expect(extraItems.length).toBeGreaterThanOrEqual(7);
+    expect(extraItems.some((i) => i.kind === 'condition')).toBe(false);
+  });
+
+  it('builds complete NPC PF2e HUD with melee strikes, NPC actions/reactions/passives, all 17 skills + 52 actions, and Recall Knowledge extras', async () => {
+    const pm = new PluginManager({ coreVersion: '1.16.0' });
+    pm.installPlugin(createPf2eSystemPlugin());
+    await pm.enablePlugin('delve.system.pf2e');
+
+    const npc = createDocument('Actor', {
+      name: 'Captain Corvin',
+      type: 'npc',
+      items: [
+        createDocument('Item', {
+          name: 'Halberd',
+          type: 'melee',
+          system: {
+            bonus: 11,
+            damageRolls: [{ damage: '1d10+4', damageType: 'slashing' }],
+            traits: { value: ['reach', 'versatile-s'], rarity: 'common' },
+          },
+        }),
+        createDocument('Item', {
+          name: 'Reactive Strike',
+          type: 'action',
+          system: {
+            actionType: 'reaction',
+            actions: null,
+            traits: { value: ['attack'], rarity: 'common' },
+            description: 'Trigger: A creature within reach uses a manipulate or move action.',
+          },
+        }),
+        createDocument('Item', {
+          name: 'Command the Guard',
+          type: 'action',
+          system: {
+            actionType: 'action',
+            actions: 1,
+            traits: { value: ['auditory', 'concentrate'], rarity: 'common' },
+            description: 'Allies within 30 feet gain +1 circumstance bonus to attack rolls.',
+          },
+        }),
+        createDocument('Item', {
+          name: 'Shield Block',
+          type: 'action',
+          system: {
+            actionType: 'passive',
+            actions: null,
+            description: 'Hardness 5.',
+          },
+        }),
+      ],
+      system: {
+        details: { level: 3 },
+        traits: { value: ['human', 'humanoid'], rarity: 'common', size: 'med' },
+        attributes: {
+          ac: 19,
+          hp: { value: 45, max: 45, temp: 0 },
+          speed: { land: 25 },
+          perception: 9,
+          saves: { fortitude: 11, reflex: 8, will: 9 },
+        },
+        skills: { athletics: 10, intimidation: 9 },
+      },
+    });
+    const tok = createDocument('Token', {
+      name: 'Captain Corvin',
+      actorId: npc.id,
+      actorLink: false,
+      disposition: 'hostile',
+    });
+    const prepared = pm.registry.runPrepareActorData(npc);
+    const model = pm.registry.buildTokenHudModel(tok, prepared, 'ru')!;
+
+    expect(model.actorType).toBe('npc');
+    expect(model.npcExtras?.recallKnowledgeDc).toBeGreaterThanOrEqual(14);
+    expect(model.npcExtras?.traitsTooltip).toContain('human');
+
+    // NPC Actions drawer includes BOTH melee strikes AND action/reaction/passive abilities!
+    const actionsDrawer = model.drawers?.find((d) => d.id === 'actions');
+    const actionItems = actionsDrawer?.sections.flatMap((s) => s.items) ?? [];
+    expect(actionItems.some((i) => i.label === 'Halberd' && i.mapButtons?.length === 3)).toBe(true);
+    expect(actionItems.some((i) => i.label === 'Reactive Strike')).toBe(true);
+    expect(actionItems.some((i) => i.label === 'Command the Guard')).toBe(true);
+    expect(actionItems.some((i) => i.label === 'Shield Block')).toBe(true);
+
+    // NPC Skills drawer includes all 17 statistics + 52 skill actions!
+    const skillsDrawer = model.drawers?.find((d) => d.id === 'skills');
+    expect(skillsDrawer?.sections.length).toBeGreaterThanOrEqual(17);
+    const npcSkillActions = skillsDrawer?.sections.flatMap((s) => s.items) ?? [];
+    expect(npcSkillActions.length).toBeGreaterThanOrEqual(52);
   });
 });

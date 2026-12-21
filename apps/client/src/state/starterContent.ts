@@ -316,6 +316,28 @@ export function buildStarterContent(
           traits: { value: ['reach'], rarity: 'common' },
         },
       }),
+      createDocument('Item', {
+        name: isRu ? 'Ответный удар' : 'Reactive Strike',
+        type: 'action',
+        system: {
+          actionType: 'reaction',
+          actions: null,
+          description: isRu
+            ? 'Когда враг в пределах досягаемости совершает действие с признаком манипуляции или движения, капитан совершает Удар алебардой.'
+            : 'When a creature within reach uses a manipulate or move action, make a melee Strike against it.',
+        },
+      }),
+      createDocument('Item', {
+        name: isRu ? 'Приказ страже' : 'Guard Command',
+        type: 'action',
+        system: {
+          actionType: 'action',
+          actions: 1,
+          description: isRu
+            ? 'Союзники в пределах 30 фт получают бонус состояния +1 к броскам атаки до начала следующего хода капитана.'
+            : 'Allies within 30 feet gain a +1 status bonus to attack rolls until the start of the captain’s next turn.',
+        },
+      }),
     ],
     system: {
       summary: isRu ? 'Страж переправы · Уровень 2' : 'Bridge Warden · Level 2',
@@ -323,11 +345,14 @@ export function buildStarterContent(
       details: {
         level: 2,
         blurb: isRu ? 'Опытный страж Старого моста.' : 'Veteran warden of the Old Bridge.',
+        languages: ['common'],
       },
+      traits: { value: ['human', 'humanoid'], rarity: 'common' },
       attributes: {
         ac: 18,
         hp: { value: 30, max: 30, temp: 0, details: '' },
         perception: 8,
+        speed: { land: 25 },
         saves: { fortitude: 9, reflex: 7, will: 6, details: '' },
       },
       skills: { athletics: 9, intimidation: 7 },
@@ -348,6 +373,28 @@ export function buildStarterContent(
           traits: { value: ['agile', 'finesse'], rarity: 'common' },
         },
       }),
+      createDocument('Item', {
+        name: isRu ? 'Скрытная атака' : 'Sneak Attack',
+        type: 'action',
+        system: {
+          actionType: 'passive',
+          actions: null,
+          description: isRu
+            ? 'Наносит дополнительные 1d6 точного урона застигнутым врасплох целям.'
+            : 'Deals an extra 1d6 precision damage to off-guard creatures.',
+        },
+      }),
+      createDocument('Item', {
+        name: isRu ? 'Быстрый шаг в тень' : 'Shadow Step',
+        type: 'action',
+        system: {
+          actionType: 'action',
+          actions: 1,
+          description: isRu
+            ? 'Делает Шаг и пытается Спрятаться в тусклом свете или за укрытием.'
+            : 'Steps and attempts to Hide in dim light or behind cover.',
+        },
+      }),
     ],
     system: {
       summary: isRu ? 'Скрытый наблюдатель · Уровень 1' : 'Shadowy Scout · Level 1',
@@ -355,11 +402,15 @@ export function buildStarterContent(
       details: {
         level: 1,
         blurb: isRu ? 'Таится в тенях за северной дверью.' : 'Lurks behind the north door.',
+        languages: ['common'],
       },
+      traits: { value: ['human', 'humanoid'], rarity: 'common' },
       attributes: {
         ac: 17,
         hp: { value: 16, max: 16, temp: 0, details: '' },
         perception: 7,
+        speed: { land: 30 },
+        senses: ['low-light-vision'],
         saves: { fortitude: 5, reflex: 9, will: 6, details: '' },
       },
       skills: { stealth: 9, acrobatics: 8 },
@@ -478,6 +529,17 @@ export function buildStarterContent(
           traits: { value: ['range-increment-50'], rarity: 'common' },
         },
       }),
+      createDocument('Item', {
+        name: isRu ? 'Разбойничий наскок' : 'Bandit Rush',
+        type: 'action',
+        system: {
+          actionType: 'action',
+          actions: 2,
+          description: isRu
+            ? 'Перемещается на полную скорость и наносит Удар тесаком с бонусом обстоятельства +1.'
+            : 'Strides up to its Speed and makes a Cleaver Strike with a +1 circumstance bonus.',
+        },
+      }),
     ],
     system: {
       summary: isRu ? 'Разбойник с переправы · Уровень 0' : 'Ford Bandit · Level 0',
@@ -487,11 +549,14 @@ export function buildStarterContent(
         blurb: isRu
           ? 'Требует «мостовую пошлину» с каждого путника.'
           : 'Demands a "bridge toll" from every traveller.',
+        languages: ['common'],
       },
+      traits: { value: ['human', 'humanoid'], rarity: 'common' },
       attributes: {
         ac: 15,
         hp: { value: 15, max: 15, temp: 0, details: '' },
         perception: 5,
+        speed: { land: 25 },
         saves: { fortitude: 6, reflex: 7, will: 3, details: '' },
       },
       skills: { athletics: 6, intimidation: 4 },

@@ -139,7 +139,13 @@ const { t } = useI18n();
 }
 
 .players-dock.with-hud {
-  bottom: 142px;
+  bottom: 244px;
+}
+
+@media (max-width: 1460px) {
+  .players-dock.with-hud {
+    bottom: 220px;
+  }
 }
 
 .char-card,

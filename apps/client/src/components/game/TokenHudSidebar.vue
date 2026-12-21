@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import type { TokenHudDrawerGroup, TokenHudDrawerItem } from '@delve/sdk';
+import type {
+  TokenHudDrawerGroup,
+  TokenHudDrawerItem,
+  TokenHudDrawerSection,
+  TokenHudDrawerVariantChip,
+} from '@delve/sdk';
 import { DuiIcon, useI18n, vTooltip } from '@delve/ui';
 import { writeDragPayload } from '../../state/dragDrop';
 
@@ -18,42 +23,83 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   close: [];
-  'trigger-item': [payload: { item: TokenHudDrawerItem; formulaOverride?: string; rollDamage?: boolean }];
+  'trigger-item': [
+    payload: {
+      item: TokenHudDrawerItem;
+      formulaOverride?: string;
+      rollDamage?: boolean;
+      rollCrit?: boolean;
+      variantLabel?: string;
+    },
+  ];
+  'trigger-section-roll': [payload: { label: string; formula: string }];
   'hud-action': [actionId: string];
 }>();
 
 const { t } = useI18n();
 const query = ref('');
+const hideUntrained = ref(false);
+const selectedInitiative = ref(props.drawer.initiativeBar?.selected ?? 'perception');
 
 watch(
   () => props.drawer.id,
   () => {
     query.value = '';
+    selectedInitiative.value = props.drawer.initiativeBar?.selected ?? 'perception';
   },
 );
 
-const filteredSections = computed(() => {
+const columnCount = computed<number>(() => {
+  const pref = props.drawer.columns ?? 2;
+  if (props.compact) return Math.min(2, pref);
+  const totalItems = filteredSections.value.reduce((acc, s) => acc + s.items.length, 0);
+  if (pref === 3 && totalItems >= 14) return 3;
+  if (pref >= 2 && (filteredSections.value.length >= 2 || totalItems >= 6)) return 2;
+  return 1;
+});
+
+const filteredSections = computed<readonly TokenHudDrawerSection[]>(() => {
   const q = query.value.trim().toLowerCase();
-  if (!q) return props.drawer.sections;
-  return props.drawer.sections
-    .map((sec) => ({
-      ...sec,
-      items: sec.items.filter(
-        (it) =>
-          it.label.toLowerCase().includes(q) ||
-          (it.subtitle ?? '').toLowerCase().includes(q) ||
-          (it.traits ?? []).some((tr) => tr.toLowerCase().includes(q)),
-      ),
-    }))
-    .filter((sec) => sec.items.length > 0);
+  const out: TokenHudDrawerSection[] = [];
+  for (const sec of props.drawer.sections) {
+    const titleMatches = Boolean(q) && sec.title.toLowerCase().includes(q);
+    const items = sec.items.filter((it) => {
+      if (hideUntrained.value && it.proficient === false) return false;
+      if (!q || titleMatches) return true;
+      return (
+        it.label.toLowerCase().includes(q) ||
+        (it.subtitle ?? '').toLowerCase().includes(q) ||
+        (it.traits ?? []).some((tr) => tr.toLowerCase().includes(q)) ||
+        (it.variantChips ?? []).some((vc) => vc.label.toLowerCase().includes(q))
+      );
+    });
+    if (items.length > 0 || (titleMatches && sec.headerFormula)) {
+      out.push({ ...sec, items });
+    }
+  }
+  return out;
 });
 
 function onRowClick(item: TokenHudDrawerItem): void {
+  if (item.proficient === false) return;
   if (item.actionId) {
     emit('hud-action', item.actionId);
     return;
   }
   emit('trigger-item', { item });
+}
+
+function onVariantClick(item: TokenHudDrawerItem, chip: TokenHudDrawerVariantChip): void {
+  if (item.proficient === false) return;
+  if (chip.actionId) {
+    emit('hud-action', chip.actionId);
+    return;
+  }
+  emit('trigger-item', {
+    item,
+    formulaOverride: chip.formula,
+    variantLabel: chip.label,
+  });
 }
 
 function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
@@ -94,158 +140,347 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
 
 <template>
   <aside
-    class="hud-sidebar-panel"
-    :class="[`place-${placement}`, { compact }]"
+    class="pf2e-sidebar-panel"
+    :class="[`place-${placement}`, `cols-${columnCount}`, { compact }]"
     :data-drawer-id="drawer.id"
     data-testid="persistent-hud-drawer"
     @pointerdown.stop
   >
-    <header class="sb-head">
+    <!-- Header Bar -->
+    <header class="sb-top">
       <div class="sb-title-row">
-        <DuiIcon :name="drawer.icon" :size="14" class="sb-ico" />
+        <DuiIcon :name="drawer.icon" :size="15" class="sb-ico" />
         <strong class="sb-title">{{ drawer.label }}</strong>
+
+        <span v-if="drawer.headerSummary" class="sb-head-meta">{{ drawer.headerSummary }}</span>
+
         <button
           v-if="drawer.headerAction"
           type="button"
           class="sb-head-act"
           @click="emit('hud-action', drawer.headerAction.actionId)"
         >
-          <DuiIcon v-if="drawer.headerAction.icon" :name="drawer.headerAction.icon" :size="11" />
+          <DuiIcon v-if="drawer.headerAction.icon" :name="drawer.headerAction.icon" :size="12" />
           <span>{{ drawer.headerAction.label }}</span>
         </button>
+
+        <label v-if="drawer.supportsHideUntrained" class="sb-check-lbl">
+          <input v-model="hideUntrained" type="checkbox" class="sb-chk" />
+          <span>{{ t('game.hud.hideUntrained') }}</span>
+        </label>
+
+        <div class="sb-search-box">
+          <DuiIcon name="search" :size="12" class="sb-search-ico" />
+          <input
+            v-model="query"
+            type="search"
+            class="sb-search"
+            :placeholder="t('game.hud.drawerSearch')"
+          />
+        </div>
+
         <button
           type="button"
           class="sb-close"
           :aria-label="t('game.windows.close')"
           @click="emit('close')"
         >
-          <DuiIcon name="x" :size="14" />
+          <DuiIcon name="x" :size="15" />
         </button>
       </div>
 
-      <div v-if="drawer.headerSummary" class="sb-summary">
-        {{ drawer.headerSummary }}
+      <!-- Items Wealth & Encumbrance Progress Bar (exact pf2e-hud items.hbs!) -->
+      <div v-if="drawer.wealth || drawer.bulkBar" class="sb-inv-strip">
+        <div v-if="drawer.wealth" class="sb-wealth">
+          <span class="wealth-pill">
+            <DuiIcon name="coins" :size="13" class="ico-gold" />
+            <strong>{{ drawer.wealth.coinsGp }}</strong>
+          </span>
+          <span class="wealth-pill muted">
+            <DuiIcon name="gem" :size="12" />
+            <span>{{ drawer.wealth.totalGp }}</span>
+          </span>
+        </div>
+
+        <div v-if="drawer.bulkBar" class="sb-bulk-bar">
+          <div
+            class="sb-bulk-fill"
+            :class="{
+              encumbered: drawer.bulkBar.isEncumbered,
+              over: drawer.bulkBar.isOverMax,
+            }"
+            :style="{ width: `${drawer.bulkBar.pct}%` }"
+          />
+          <span class="bulk-left">
+            {{ `${drawer.bulkBar.carried} / ${drawer.bulkBar.encumberedAfter}` }}
+          </span>
+          <span class="bulk-right">
+            {{ `${t('game.hud.bulkMax')}: ${drawer.bulkBar.max}` }}
+          </span>
+        </div>
       </div>
 
-      <div class="sb-search-wrap">
-        <DuiIcon name="search" :size="12" class="sb-search-ico" />
-        <input
-          v-model="query"
-          type="search"
-          class="sb-search"
-          :placeholder="t('game.hud.drawerSearch')"
-        />
+      <!-- Extras Initiative Bar (exact pf2e-hud extras.hbs!) -->
+      <div v-if="drawer.initiativeBar" class="sb-init-bar">
+        <button
+          type="button"
+          class="sb-init-btn"
+          @click="emit('hud-action', `roll-initiative:${selectedInitiative}`)"
+        >
+          <DuiIcon name="dices" :size="14" />
+          <span>{{ t('game.hud.rollInitiative') }}</span>
+        </button>
+        <select v-model="selectedInitiative" class="sb-init-sel" :aria-label="t('game.hud.rollInitiative')">
+          <option v-for="opt in drawer.initiativeBar.options" :key="opt.value" :value="opt.value">
+            {{ opt.label }}
+          </option>
+        </select>
       </div>
     </header>
 
-    <div class="sb-body">
+    <!-- Multi-Column Block Content (exact pf2e-hud .item-list masonry blocks!) -->
+    <div class="sb-scroll">
       <div v-if="filteredSections.length === 0" class="sb-empty">
         {{ t('game.hud.drawerEmpty') }}
       </div>
 
-      <section v-for="sec in filteredSections" :key="sec.title" class="sb-section">
-        <div class="sb-sec-head">
-          <span class="sb-sec-title">{{ sec.title }}</span>
-          <span v-if="sec.badge" class="sb-sec-badge">{{ sec.badge }}</span>
-        </div>
-
-        <div
-          v-for="item in sec.items"
-          :key="item.id"
-          class="sb-row"
-          :class="{ 'is-toggle': item.kind === 'toggle', active: item.toggleActive }"
-          draggable="true"
-          :data-drawer-item="item.id"
-          @dragstart="onDragStart($event, item)"
-        >
-          <img v-if="item.img" :src="item.img" alt="" class="sb-item-img" draggable="false" />
-
-          <button
-            type="button"
-            class="sb-main-btn"
-            @click="onRowClick(item)"
-          >
-            <!-- Crisp SVG PF2e Action Glyphs (1 / 2 / 3 / Reaction / Free) -->
-            <span v-if="item.actionGlyph && item.actionGlyph !== 'P'" class="act-glyph" aria-hidden="true">
-              <svg v-if="item.actionGlyph === '1'" viewBox="0 0 12 12" width="11" height="11">
-                <polygon points="6,1 11,6 6,11 1,6" fill="currentColor" />
-              </svg>
-              <svg v-else-if="item.actionGlyph === '2'" viewBox="0 0 20 12" width="18" height="11">
-                <polygon points="5,1 9.5,6 5,11 0.5,6" fill="currentColor" />
-                <polygon points="14,1 18.5,6 14,11 9.5,6" fill="currentColor" />
-              </svg>
-              <svg v-else-if="item.actionGlyph === '3'" viewBox="0 0 28 12" width="24" height="11">
-                <polygon points="4.5,1 8.5,6 4.5,11 0.5,6" fill="currentColor" />
-                <polygon points="13.5,1 17.5,6 13.5,11 9.5,6" fill="currentColor" />
-                <polygon points="22.5,1 26.5,6 22.5,11 18.5,6" fill="currentColor" />
-              </svg>
-              <svg v-else-if="item.actionGlyph === 'F'" viewBox="0 0 12 12" width="11" height="11">
-                <polygon points="6,1.5 10.5,6 6,10.5 1.5,6" fill="none" stroke="currentColor" stroke-width="1.6" />
-              </svg>
-              <svg v-else-if="item.actionGlyph === 'R'" viewBox="0 0 14 14" width="12" height="12">
-                <path d="M9.5 3.5A4.2 4.2 0 1 0 11 7h-2l2.5-3.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-              </svg>
-            </span>
-
-            <span class="sb-item-lbl">{{ item.label }}</span>
+      <div v-else class="sb-columns" :class="`cols-${columnCount}`">
+        <section v-for="sec in filteredSections" :key="sec.title" class="sb-block">
+          <!-- Block Header (Clickable for Skills -> rolls skill directly!) -->
+          <div class="blk-head">
+            <button
+              v-if="sec.headerFormula"
+              type="button"
+              class="blk-head-roll"
+              @click="emit('trigger-section-roll', { label: sec.title, formula: sec.headerFormula })"
+            >
+              <span class="blk-mod">{{ sec.headerMod }}</span>
+              <span class="blk-title">{{ sec.title }}</span>
+            </button>
+            <strong v-else class="blk-title">{{ sec.title }}</strong>
 
             <span
-              v-for="b in item.badges ?? []"
-              :key="b"
-              class="sb-rank"
-              :class="item.rankCode ? `rank-${item.rankCode}` : ''"
+              v-if="sec.headerRankLabel"
+              class="teml-badge"
+              :class="sec.headerRankCode ? `rank-${sec.headerRankCode}` : ''"
             >
-              {{ b }}
+              {{ sec.headerRankLabel }}
             </span>
 
-            <span v-if="item.subtitle" class="sb-item-sub">{{ item.subtitle }}</span>
-          </button>
+            <span v-else-if="sec.badge" class="blk-badge">{{ sec.badge }}</span>
 
-          <!-- Toggle indicator -->
-          <span v-if="item.kind === 'toggle'" class="sb-toggle-pill" :class="{ on: item.toggleActive }" />
-
-          <!-- Direct MAP strike buttons (+9 / +4 / -1) + Damage roll -->
-          <div v-if="item.mapButtons && item.mapButtons.length > 0" class="sb-map-btns">
-            <button
-              v-for="(mb, idx) in item.mapButtons"
-              :key="idx"
-              type="button"
-              class="sb-map-btn"
-              @click="emit('trigger-item', { item, formulaOverride: mb.formula })"
-            >
-              {{ mb.label }}
-            </button>
-            <button
-              v-if="item.damageFormula"
-              v-tooltip="`${t('game.hud.rollDamage')}: ${item.damageFormula}`"
-              type="button"
-              class="sb-dmg-btn"
-              :aria-label="t('game.hud.rollDamage')"
-              @click="emit('trigger-item', { item, rollDamage: true })"
-            >
-              <DuiIcon name="flame" :size="11" />
-            </button>
+            <div v-if="sec.headerCounter" class="blk-counter">
+              <button
+                type="button"
+                class="cnt-btn"
+                :aria-label="t('game.hud.prevPage')"
+                @click="emit('hud-action', sec.headerCounter.decActionId)"
+              >
+                <DuiIcon name="chevron-left" :size="11" />
+              </button>
+              <span class="cnt-val">{{ `${sec.headerCounter.value}/${sec.headerCounter.max}` }}</span>
+              <button
+                type="button"
+                class="cnt-btn"
+                :aria-label="t('game.hud.nextPage')"
+                @click="emit('hud-action', sec.headerCounter.incActionId)"
+              >
+                <DuiIcon name="chevron-right" :size="11" />
+              </button>
+            </div>
           </div>
 
-          <!-- Secondary action (Cast / Use consumable) -->
-          <button
-            v-else-if="item.secondaryAction"
-            type="button"
-            class="sb-sec-act"
-            @click="emit('hud-action', item.secondaryAction.actionId)"
-          >
-            {{ item.secondaryAction.label }}
-          </button>
-        </div>
-      </section>
+          <!-- Items / Cards inside this Block -->
+          <div class="blk-items">
+            <div
+              v-for="item in sec.items"
+              :key="item.id"
+              class="blk-card"
+              :class="[
+                `kind-${item.kind ?? 'action'}`,
+                {
+                  untrained: item.proficient === false,
+                  'toggle-on': item.kind === 'toggle' && item.toggleActive,
+                },
+              ]"
+              draggable="true"
+              :data-drawer-item="item.id"
+              @dragstart="onDragStart($event, item)"
+            >
+              <!-- STRIKE CARD (exact pf2e-hud actions.hbs attack block!) -->
+              <template v-if="item.kind === 'strike'">
+                <div class="strike-top">
+                  <img v-if="item.img" :src="item.img" alt="" class="card-img-sm" draggable="false" />
+                  <button
+                    type="button"
+                    class="strike-name-btn"
+                    @click="emit('trigger-item', { item })"
+                  >
+                    {{ item.label }}
+                  </button>
+                  <span v-if="item.subtitle" class="strike-dmg-sub">{{ item.subtitle }}</span>
+                </div>
+
+                <div v-if="item.traits && item.traits.length > 0" class="chip-row traits">
+                  <span v-for="tr in item.traits.slice(0, 5)" :key="tr" class="v-chip tone-trait">
+                    {{ tr }}
+                  </span>
+                </div>
+
+                <div class="chip-row">
+                  <button
+                    v-for="(mb, idx) in item.mapButtons ?? []"
+                    :key="idx"
+                    type="button"
+                    class="v-chip tone-attack sb-map-btn"
+                    @click="emit('trigger-item', { item, formulaOverride: mb.formula })"
+                  >
+                    {{ mb.label }}
+                  </button>
+                  <button
+                    v-if="item.damageFormula"
+                    type="button"
+                    class="v-chip tone-damage"
+                    @click="emit('trigger-item', { item, rollDamage: true })"
+                  >
+                    {{ item.damageFormula }}
+                  </button>
+                  <button
+                    v-if="item.critDamageFormula"
+                    type="button"
+                    class="v-chip tone-crit"
+                    @click="emit('trigger-item', { item, rollDamage: true, rollCrit: true })"
+                  >
+                    {{ t('game.hud.critShort') }}
+                  </button>
+                </div>
+              </template>
+
+              <!-- STANDARD / SKILL ACTION / ITEM / SPELL / FEAT CARD -->
+              <template v-else>
+                <div class="card-row">
+                  <div class="card-icon-wrap" @click="onRowClick(item)">
+                    <img
+                      v-if="item.img"
+                      :src="item.img"
+                      alt=""
+                      class="card-img"
+                      :class="{ large: item.kind === 'item' || item.kind === 'spell' }"
+                      draggable="false"
+                    />
+                    <DuiIcon v-else name="zap" :size="15" class="card-ico-fb" />
+                  </div>
+
+                  <button
+                    type="button"
+                    class="card-main-btn"
+                    :disabled="item.proficient === false"
+                    @click="onRowClick(item)"
+                  >
+                    <span
+                      class="card-lbl"
+                      :class="item.rarity && item.rarity !== 'common' ? `rarity-${item.rarity}` : ''"
+                    >
+                      {{ item.label }}
+                    </span>
+
+                    <!-- Crisp SVG PF2e Action Glyph -->
+                    <span
+                      v-if="item.actionGlyph && item.actionGlyph !== 'P'"
+                      class="act-glyph"
+                      aria-hidden="true"
+                    >
+                      <svg v-if="item.actionGlyph === '1'" viewBox="0 0 12 12" width="11" height="11">
+                        <polygon points="6,1 11,6 6,11 1,6" fill="currentColor" />
+                      </svg>
+                      <svg v-else-if="item.actionGlyph === '2'" viewBox="0 0 20 12" width="18" height="11">
+                        <polygon points="5,1 9.5,6 5,11 0.5,6" fill="currentColor" />
+                        <polygon points="14,1 18.5,6 14,11 9.5,6" fill="currentColor" />
+                      </svg>
+                      <svg v-else-if="item.actionGlyph === '3'" viewBox="0 0 28 12" width="24" height="11">
+                        <polygon points="4.5,1 8.5,6 4.5,11 0.5,6" fill="currentColor" />
+                        <polygon points="13.5,1 17.5,6 13.5,11 9.5,6" fill="currentColor" />
+                        <polygon points="22.5,1 26.5,6 22.5,11 18.5,6" fill="currentColor" />
+                      </svg>
+                      <svg v-else-if="item.actionGlyph === 'F'" viewBox="0 0 12 12" width="11" height="11">
+                        <polygon points="6,1.5 10.5,6 6,10.5 1.5,6" fill="none" stroke="currentColor" stroke-width="1.6" />
+                      </svg>
+                      <svg v-else-if="item.actionGlyph === 'R'" viewBox="0 0 14 14" width="12" height="12">
+                        <path d="M9.5 3.5A4.2 4.2 0 1 0 11 7h-2l2.5-3.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                      </svg>
+                    </span>
+
+                    <span
+                      v-for="b in item.badges ?? []"
+                      :key="b"
+                      class="teml-badge sb-rank"
+                      :class="item.rankCode ? `rank-${item.rankCode}` : ''"
+                    >
+                      {{ b }}
+                    </span>
+
+                    <span v-if="item.subtitle" class="card-sub">{{ item.subtitle }}</span>
+                  </button>
+
+                  <!-- Right controls: Toggle switch, Secondary action (Use/Cast), or quick d20 -->
+                  <span
+                    v-if="item.kind === 'toggle'"
+                    class="toggle-sw"
+                    :class="{ on: item.toggleActive }"
+                  />
+
+                  <button
+                    v-else-if="item.secondaryAction"
+                    type="button"
+                    class="v-chip tone-accent"
+                    @click="emit('hud-action', item.secondaryAction.actionId)"
+                  >
+                    {{ item.secondaryAction.label }}
+                  </button>
+
+                  <button
+                    v-else-if="item.formula && item.proficient !== false && (!item.variantChips || item.variantChips.length === 0)"
+                    v-tooltip="item.formula"
+                    type="button"
+                    class="card-roll-ico"
+                    :aria-label="item.label"
+                    @click="onRowClick(item)"
+                  >
+                    <DuiIcon name="dices" :size="13" />
+                  </button>
+                </div>
+
+                <!-- Sub-action / MAP Variant Chips (e.g. Grapple +7/+3/-1; Create Diversion: Words/Gesture/Trick) -->
+                <div
+                  v-if="item.proficient !== false && item.variantChips && item.variantChips.length > 0"
+                  class="chip-row indent"
+                >
+                  <button
+                    v-for="vc in item.variantChips"
+                    :key="vc.id"
+                    type="button"
+                    class="v-chip"
+                    :class="`tone-${vc.tone ?? 'default'}`"
+                    @click="onVariantClick(item, vc)"
+                  >
+                    {{ vc.label }}
+                  </button>
+                </div>
+              </template>
+            </div>
+          </div>
+        </section>
+      </div>
     </div>
   </aside>
 </template>
 
 <style scoped>
-.hud-sidebar-panel {
-  width: 344px;
-  max-height: 410px;
+.pf2e-sidebar-panel {
+  width: max-content;
+  min-width: 310px;
+  max-width: min(860px, calc(100vw - 380px));
+  max-height: min(560px, calc(100vh - 324px));
   display: flex;
   flex-direction: column;
   border-radius: var(--dui-radius-md);
@@ -254,19 +489,31 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
   box-shadow: var(--dui-shadow-3), var(--dui-brass-outline);
   overflow: hidden;
   color: var(--dui-text);
-  font-size: var(--dui-text-xs);
+  font-size: 13px;
 }
 
-.hud-sidebar-panel.compact {
-  width: 312px;
-  max-height: 360px;
+.pf2e-sidebar-panel.cols-1 {
+  width: 340px;
 }
 
-.sb-head {
+.pf2e-sidebar-panel.cols-2 {
+  width: min(610px, calc(100vw - 380px));
+}
+
+.pf2e-sidebar-panel.cols-3 {
+  width: min(850px, calc(100vw - 380px));
+}
+
+.pf2e-sidebar-panel.compact {
+  max-width: min(560px, calc(100vw - 400px));
+  max-height: min(440px, calc(100vh - 180px));
+}
+
+.sb-top {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 7px 9px;
+  gap: 6px;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--dui-border);
   background: var(--dui-sunken);
   flex: none;
@@ -275,7 +522,8 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
 .sb-title-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .sb-ico {
@@ -284,30 +532,80 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
 }
 
 .sb-title {
-  flex: 1 1 auto;
   font-family: var(--dui-font-heading);
-  font-size: 0.9rem;
+  font-size: 1rem;
   color: var(--dui-accent);
   letter-spacing: 0.02em;
+}
+
+.sb-head-meta {
+  font-size: 12px;
+  color: var(--dui-text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 .sb-head-act {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 7px;
+  padding: 3px 8px;
   border-radius: var(--dui-radius-sm);
   border: 1px solid var(--dui-border-brass);
   background: var(--dui-accent-soft);
   color: var(--dui-accent);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   cursor: pointer;
 }
 
+.sb-check-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--dui-text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.sb-chk {
+  accent-color: var(--dui-accent);
+}
+
+.sb-search-box {
+  position: relative;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  width: 170px;
+}
+
+.sb-search-ico {
+  position: absolute;
+  left: 7px;
+  color: var(--dui-text-muted);
+  pointer-events: none;
+}
+
+.sb-search {
+  width: 100%;
+  height: 26px;
+  padding: 0 8px 0 24px;
+  border-radius: var(--dui-radius-sm);
+  border: 1px solid var(--dui-border);
+  background: var(--dui-panel);
+  color: var(--dui-text);
+  font-size: 12px;
+  outline: none;
+}
+
+.sb-search:focus {
+  border-color: var(--dui-accent);
+}
+
 .sb-close {
-  width: 22px;
-  height: 22px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border-radius: var(--dui-radius-sm);
   border: 1px solid transparent;
@@ -324,120 +622,373 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
   color: var(--dui-text);
 }
 
-.sb-summary {
-  font-size: 11px;
-  color: var(--dui-text-muted);
+/* Items Wealth + Encumbrance Bar */
+.sb-inv-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sb-wealth {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.wealth-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
-.sb-search-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
+.wealth-pill.muted {
+  color: var(--dui-text-muted);
 }
 
-.sb-search-ico {
+.ico-gold {
+  color: var(--dui-accent);
+}
+
+.sb-bulk-bar {
+  position: relative;
+  flex: 1 1 180px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 3px;
+  border: 1px solid var(--dui-border);
+  background: var(--dui-panel);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  overflow: hidden;
+}
+
+.sb-bulk-fill {
   position: absolute;
-  left: 7px;
-  color: var(--dui-text-muted);
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: rgba(111, 179, 217, 0.28);
   pointer-events: none;
 }
 
-.sb-search {
-  width: 100%;
-  height: 24px;
-  padding: 0 8px 0 24px;
+.sb-bulk-fill.encumbered {
+  background: rgba(220, 174, 98, 0.36);
+}
+
+.sb-bulk-fill.over {
+  background: rgba(229, 128, 111, 0.42);
+}
+
+.bulk-left,
+.bulk-right {
+  position: relative;
+  z-index: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Extras Initiative Bar */
+.sb-init-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sb-init-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--dui-radius-sm);
+  border: 1px solid var(--dui-border-brass);
+  background: var(--dui-accent-soft);
+  color: var(--dui-accent);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sb-init-sel {
+  flex: 1 1 auto;
+  height: 28px;
+  padding: 0 8px;
   border-radius: var(--dui-radius-sm);
   border: 1px solid var(--dui-border);
   background: var(--dui-panel);
   color: var(--dui-text);
-  font-size: 11px;
-  outline: none;
+  font-size: 12px;
 }
 
-.sb-search:focus {
-  border-color: var(--dui-accent);
-}
-
-.sb-body {
+/* Multi-Column Masonry Block Body */
+.sb-scroll {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 6px 8px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  padding: 8px 10px 10px;
 }
 
 .sb-empty {
-  padding: 18px 8px;
+  padding: 24px 10px;
   text-align: center;
   color: var(--dui-text-muted);
 }
 
-.sb-section {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+.sb-columns {
+  column-gap: 10px;
 }
 
-.sb-sec-head {
+.sb-columns.cols-1 {
+  columns: 1;
+}
+
+.sb-columns.cols-2 {
+  columns: 2;
+}
+
+.sb-columns.cols-3 {
+  columns: 3;
+}
+
+/* Individual Visual Card Block (e.g., Athletics block, Strikes block, Rank 1 Spells block) */
+.sb-block {
+  break-inside: avoid;
+  margin-bottom: 10px;
+  border-radius: var(--dui-radius-sm);
+  border: 1px solid var(--dui-border);
+  background: var(--dui-panel);
+  overflow: hidden;
+}
+
+.blk-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 2px 2px 3px;
+  gap: 6px;
+  padding: 5px 8px;
+  background: var(--dui-sunken);
   border-bottom: 1px solid var(--dui-border);
 }
 
-.sb-sec-title {
-  font-size: 10px;
+.blk-head-roll {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--dui-text);
+  font: inherit;
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--dui-text-muted);
+  text-align: left;
+  cursor: pointer;
 }
 
-.sb-sec-badge {
-  padding: 0 5px;
-  border-radius: var(--dui-radius-sm);
+.blk-head-roll:hover .blk-title {
+  color: var(--dui-accent);
+}
+
+.blk-mod {
+  min-width: 26px;
+  color: var(--dui-danger);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.blk-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--dui-text);
+}
+
+.blk-badge {
+  padding: 1px 6px;
+  border-radius: 3px;
   background: var(--dui-accent-soft);
   color: var(--dui-accent);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 
-.sb-row {
-  display: flex;
+.blk-counter {
+  display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 5px;
-  border-radius: var(--dui-radius-sm);
+  gap: 3px;
+}
+
+.cnt-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 3px;
   border: 1px solid var(--dui-border);
   background: var(--dui-panel);
+  color: var(--dui-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.cnt-val {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--dui-info);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Official Foundry PF2e TEML Rank Colors (from styles/pf2e-hud.scss!) */
+.teml-badge {
+  flex: none;
+  min-width: 20px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 800;
+  background: var(--dui-bg);
+  border: 1px solid var(--dui-border);
+  color: #8b8b94;
+}
+
+.teml-badge.rank-T {
+  border-color: #6070ff;
+  color: #7c8bff;
+}
+
+.teml-badge.rank-E {
+  border-color: #b739ff;
+  color: #cc6eff;
+}
+
+.teml-badge.rank-M {
+  border-color: #bc7f05;
+  color: #e4a62c;
+}
+
+.teml-badge.rank-L {
+  border-color: #db2020;
+  color: #f25555;
+}
+
+.blk-items {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+}
+
+.blk-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 3px;
+  border: 1px solid var(--dui-divider);
+  background: var(--dui-bg);
   transition: border-color 110ms ease, background 110ms ease;
 }
 
-.sb-row:hover {
+.blk-card:hover {
   border-color: var(--dui-border-brass);
   background: var(--dui-raised);
 }
 
-.sb-row.is-toggle.active {
+.blk-card.untrained {
+  opacity: 0.44;
+  filter: grayscale(0.75);
+}
+
+.blk-card.toggle-on {
   border-color: var(--dui-accent);
   background: var(--dui-accent-soft);
 }
 
-.sb-item-img {
-  width: 22px;
-  height: 22px;
-  border-radius: 3px;
-  object-fit: cover;
-  flex: none;
-  border: 1px solid var(--dui-border);
+/* Strike Card Block */
+.strike-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
-.sb-main-btn {
+.card-img-sm {
+  width: 24px;
+  height: 24px;
+  border-radius: 3px;
+  object-fit: cover;
+  border: 1px solid var(--dui-border);
+  flex: none;
+}
+
+.strike-name-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--dui-text);
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.strike-name-btn:hover {
+  color: var(--dui-accent);
+}
+
+.strike-dmg-sub {
+  font-size: 11px;
+  color: var(--dui-text-muted);
+  white-space: nowrap;
+}
+
+/* Standard / Skill Action / Item / Spell Card Row */
+.card-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.card-icon-wrap {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.card-img {
+  width: 24px;
+  height: 24px;
+  border-radius: 3px;
+  object-fit: cover;
+  border: 1px solid var(--dui-border);
+  display: block;
+}
+
+.card-img.large {
+  width: 34px;
+  height: 34px;
+}
+
+.card-ico-fb {
+  color: var(--dui-accent);
+}
+
+.card-main-btn {
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
@@ -452,14 +1003,11 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
   cursor: pointer;
 }
 
-.act-glyph {
-  display: inline-flex;
-  align-items: center;
-  color: var(--dui-accent);
-  flex: none;
+.card-main-btn:disabled {
+  cursor: default;
 }
 
-.sb-item-lbl {
+.card-lbl {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -468,66 +1016,69 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
   font-weight: 600;
 }
 
-.sb-rank {
-  flex: none;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 4px;
-  border-radius: 3px;
+.card-lbl.rarity-uncommon {
+  color: #cb8470;
+}
+
+.card-lbl.rarity-rare {
+  color: #5996f7;
+}
+
+.card-lbl.rarity-unique {
+  color: #d05fff;
+}
+
+.act-glyph {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  font-size: 10px;
-  font-weight: 800;
-  background: var(--dui-sunken);
-  color: var(--dui-text-muted);
-  border: 1px solid var(--dui-border);
-}
-
-.sb-rank.rank-T {
-  border-color: var(--dui-info);
-  color: var(--dui-info);
-}
-
-.sb-rank.rank-E {
-  border-color: var(--dui-accent);
   color: var(--dui-accent);
-}
-
-.sb-rank.rank-M {
-  border-color: var(--dui-warning);
-  color: var(--dui-warning);
-}
-
-.sb-rank.rank-L {
-  border-color: var(--dui-danger);
-  color: var(--dui-danger);
-}
-
-.sb-item-sub {
   flex: none;
-  font-size: 11px;
+}
+
+.card-sub {
+  flex: none;
+  font-size: 11.5px;
   color: var(--dui-text-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.sb-toggle-pill {
+.card-roll-ico {
+  flex: none;
   width: 24px;
-  height: 13px;
+  height: 24px;
+  padding: 0;
+  border-radius: 3px;
+  border: 1px solid var(--dui-border);
+  background: var(--dui-panel);
+  color: var(--dui-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.card-roll-ico:hover {
+  border-color: var(--dui-accent);
+  color: var(--dui-accent);
+  background: var(--dui-accent-soft);
+}
+
+.toggle-sw {
+  width: 28px;
+  height: 15px;
   border-radius: 999px;
   background: var(--dui-sunken);
   border: 1px solid var(--dui-border);
   position: relative;
   flex: none;
-  pointer-events: none;
 }
 
-.sb-toggle-pill::after {
+.toggle-sw::after {
   content: '';
   position: absolute;
-  top: 1px;
-  left: 1px;
+  top: 2px;
+  left: 2px;
   width: 9px;
   height: 9px;
   border-radius: 50%;
@@ -535,54 +1086,91 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
   transition: transform 120ms ease, background 120ms ease;
 }
 
-.sb-toggle-pill.on {
+.toggle-sw.on {
   border-color: var(--dui-accent);
   background: var(--dui-accent-soft);
 }
 
-.sb-toggle-pill.on::after {
-  transform: translateX(11px);
+.toggle-sw.on::after {
+  transform: translateX(13px);
   background: var(--dui-accent);
 }
 
-.sb-map-btns {
-  display: inline-flex;
+/* Variant Chips (MAP sapphire blue, Damage crimson, Crit, Sub-action chips!) */
+.chip-row {
+  display: flex;
   align-items: center;
-  gap: 2px;
-  flex: none;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
-.sb-map-btn,
-.sb-dmg-btn,
-.sb-sec-act {
-  height: 21px;
-  padding: 0 5px;
+.chip-row.indent {
+  padding-left: 30px;
+}
+
+.v-chip {
+  height: 22px;
+  padding: 0 7px;
   border-radius: 3px;
   border: 1px solid var(--dui-border);
-  background: var(--dui-sunken);
+  background: var(--dui-panel);
   color: var(--dui-text);
   font-size: 11px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  cursor: pointer;
+  white-space: nowrap;
 }
 
-.sb-map-btn:hover,
-.sb-sec-act:hover {
+.v-chip:hover {
   border-color: var(--dui-accent);
   color: var(--dui-accent);
+}
+
+/* Exact pf2e-hud attack blue & damage crimson chips! */
+.v-chip.tone-attack {
+  background: rgba(29, 44, 134, 0.36);
+  border-color: #4653a8;
+  color: #dfe6ff;
+}
+
+.v-chip.tone-attack:hover {
+  background: rgba(45, 66, 178, 0.56);
+  border-color: #7c8bff;
+  color: #ffffff;
+}
+
+.v-chip.tone-damage,
+.v-chip.tone-crit {
+  background: rgba(122, 18, 18, 0.42);
+  border-color: #8c3838;
+  color: #ffdcd6;
+}
+
+.v-chip.tone-damage:hover,
+.v-chip.tone-crit:hover {
+  background: rgba(160, 26, 26, 0.62);
+  border-color: #e5806f;
+  color: #ffffff;
+}
+
+.v-chip.tone-accent {
   background: var(--dui-accent-soft);
+  border-color: var(--dui-border-brass);
+  color: var(--dui-accent);
 }
 
-.sb-dmg-btn {
-  color: var(--dui-danger);
-}
-
-.sb-dmg-btn:hover {
-  border-color: var(--dui-danger);
-  background: var(--dui-danger-soft);
+.v-chip.tone-trait {
+  height: 18px;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  background: var(--dui-sunken);
+  color: var(--dui-text-muted);
+  cursor: default;
 }
 </style>
