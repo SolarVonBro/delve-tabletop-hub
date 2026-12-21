@@ -6,7 +6,7 @@ import { parse } from '@vue/compiler-sfc';
 import { describe, expect, it } from 'vitest';
 
 /**
- * Interface rules from AGENTS.md and docs/UI_UX_SPEC.md, checked on every test run:
+ * Interface rules from AGENTS.md and docs/DELVE_DESIGN_AND_FEATURES.md, checked on every test run:
  * - never an emoji (or a pictographic symbol used as an icon) anywhere in the app;
  * - new screens have no hard-coded text: everything goes through i18n keys;
  * - every icon name written in a template or data exists in the @delve/ui registry.
