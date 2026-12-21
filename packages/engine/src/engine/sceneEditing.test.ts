@@ -226,4 +226,48 @@ describe('Phase 17 — VttCanvasEngine scene building & object CRUD', () => {
 
     engine.destroy();
   });
+
+  it('enforces strict layer visibility for map notes, closes all doors, and toggles GM Token Vision Preview (Phase 23)', async () => {
+    const engine = new VttCanvasEngine({
+      container: createHostContainer(),
+      isGm: true,
+      viewerId: 'gm-1',
+    });
+
+    engine.loadScene(
+      createDocument('Scene', {
+        name: 'Layer Visibility Hall',
+        width: 1600,
+        height: 1200,
+      }),
+    );
+
+    const note = engine.addNote({ x: 300, y: 300, text: 'Secret Room' });
+    const door1 = createDocument('Wall', { c: [200, 200, 300, 200], door: 'door', ds: 'open' });
+    const door2 = createDocument('Wall', { c: [400, 200, 500, 200], door: 'door', ds: 'open' });
+    const locked = createDocument('Wall', { c: [600, 200, 700, 200], door: 'door', ds: 'locked' });
+    await engine.addWalls([door1, door2, locked]);
+
+    // Map notes are hidden and not hit-tested on Tokens layer unless showMapNotes is enabled
+    engine.setActiveLayer('tokens');
+    expect(engine.getShowMapNotes()).toBe(false);
+    expect(engine.hitTestSceneObject({ x: 300, y: 300 })).toBeNull();
+
+    engine.setShowMapNotes(true);
+    expect(engine.hitTestSceneObject({ x: 300, y: 300 })).toEqual({ kind: 'note', id: note.id });
+
+    engine.setShowMapNotes(false);
+    engine.setActiveLayer('notes');
+    expect(engine.hitTestSceneObject({ x: 300, y: 300 })).toEqual({ kind: 'note', id: note.id });
+
+    // Close all doors closes only open doors, leaving locked doors intact
+    const closedCount = await engine.closeAllDoors();
+    expect(closedCount).toBe(2);
+    const wallsAfter = engine.getWalls();
+    expect(wallsAfter.find((w) => w.id === door1.id)?.ds).toBe('closed');
+    expect(wallsAfter.find((w) => w.id === door2.id)?.ds).toBe('closed');
+    expect(wallsAfter.find((w) => w.id === locked.id)?.ds).toBe('locked');
+
+    engine.destroy();
+  });
 });

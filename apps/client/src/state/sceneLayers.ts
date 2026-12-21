@@ -4,14 +4,21 @@ export type LayerToolAction =
   | 'togglePathfinding'
   | 'autoTarget'
   | 'clearTemplates'
+  | 'toggleOverheadTiles'
+  | 'browseTileAssets'
   | 'clearTiles'
   | 'clearDrawings'
   | 'weldWalls'
+  | 'closeAllDoors'
   | 'clearWalls'
+  | 'transitionDay'
+  | 'transitionNight'
+  | 'toggleGlobalLight'
   | 'resetFog'
   | 'clearLights'
   | 'clearSounds'
   | 'clearRegions'
+  | 'toggleMapNotes'
   | 'clearNotes';
 
 export interface SceneLayerToolSpec {
@@ -113,6 +120,18 @@ export const SCENE_LAYERS: readonly SceneLayerSpec[] = [
       },
       { id: 'tilePlace', labelKey: 'game.tools.tilePlace', icon: 'image', mode: 'tilePlace' },
       {
+        id: 'toggleOverheadTiles',
+        labelKey: 'game.tools.toggleOverheadTiles',
+        icon: 'layers',
+        action: 'toggleOverheadTiles',
+      },
+      {
+        id: 'browseTileAssets',
+        labelKey: 'game.tools.browseTileAssets',
+        icon: 'folder-open',
+        action: 'browseTileAssets',
+      },
+      {
         id: 'clearTiles',
         labelKey: 'game.tools.clearTiles',
         icon: 'trash-2',
@@ -178,6 +197,12 @@ export const SCENE_LAYERS: readonly SceneLayerSpec[] = [
       { id: 'wallSplit', labelKey: 'game.tools.wallSplit', icon: 'scissors', mode: 'wallSplit' },
       { id: 'wallWeld', labelKey: 'game.tools.wallWeld', icon: 'magnet', action: 'weldWalls' },
       {
+        id: 'closeAllDoors',
+        labelKey: 'game.tools.closeAllDoors',
+        icon: 'door-closed',
+        action: 'closeAllDoors',
+      },
+      {
         id: 'clearWalls',
         labelKey: 'game.tools.clearWalls',
         icon: 'trash-2',
@@ -206,6 +231,24 @@ export const SCENE_LAYERS: readonly SceneLayerSpec[] = [
         labelKey: 'game.tools.darknessPlace',
         icon: 'moon',
         mode: 'darknessPlace',
+      },
+      {
+        id: 'transitionDay',
+        labelKey: 'game.tools.transitionDay',
+        icon: 'sun',
+        action: 'transitionDay',
+      },
+      {
+        id: 'transitionNight',
+        labelKey: 'game.tools.transitionNight',
+        icon: 'moon',
+        action: 'transitionNight',
+      },
+      {
+        id: 'toggleGlobalLight',
+        labelKey: 'game.tools.toggleGlobalLight',
+        icon: 'lightbulb',
+        action: 'toggleGlobalLight',
       },
       { id: 'fogReveal', labelKey: 'game.tools.fogReveal', icon: 'eye', mode: 'fogReveal' },
       { id: 'fogHide', labelKey: 'game.tools.fogHide', icon: 'cloud-fog', mode: 'fogHide' },
@@ -309,6 +352,12 @@ export const SCENE_LAYERS: readonly SceneLayerSpec[] = [
         icon: 'map-pin',
         mode: 'notePlace',
         gmOnly: true,
+      },
+      {
+        id: 'toggleMapNotes',
+        labelKey: 'game.tools.toggleMapNotes',
+        icon: 'eye',
+        action: 'toggleMapNotes',
       },
       {
         id: 'clearNotes',

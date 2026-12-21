@@ -483,7 +483,7 @@ function onArticleClick(ev: MouseEvent): void {
   gap: 8px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--dui-border);
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
   flex-wrap: wrap;
 }
 
@@ -496,7 +496,7 @@ function onArticleClick(ev: MouseEvent): void {
 }
 
 .entry-name {
-  font-family: var(--dui-font-display, 'Cormorant Garamond', serif);
+  font-family: var(--dui-font-heading, 'Cormorant Garamond', serif);
   font-size: var(--dui-text-xl);
 }
 
@@ -512,7 +512,7 @@ function onArticleClick(ev: MouseEvent): void {
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--dui-border);
-  background: var(--dui-bg-surface);
+  background: var(--dui-panel);
 }
 
 .toc-head {
@@ -546,7 +546,7 @@ function onArticleClick(ev: MouseEvent): void {
 }
 
 .toc-item:hover {
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
   color: var(--dui-text);
 }
 
@@ -595,14 +595,14 @@ function onArticleClick(ev: MouseEvent): void {
 
 .page-heading {
   margin: 0;
-  font-family: var(--dui-font-display, 'Cormorant Garamond', serif);
+  font-family: var(--dui-font-heading, 'Cormorant Garamond', serif);
   font-size: var(--dui-text-2xl);
   border-bottom: 1px solid var(--dui-border);
   padding-bottom: 6px;
 }
 
 .journal-article {
-  font-family: var(--dui-font-reading, Literata, Georgia, serif);
+  font-family: var(--dui-font-text, Literata, Georgia, serif);
   font-size: var(--dui-text-md);
   line-height: 1.65;
 }
@@ -626,7 +626,7 @@ function onArticleClick(ev: MouseEvent): void {
   border: 1px solid var(--dui-accent);
   background: var(--dui-accent-soft);
   color: var(--dui-accent);
-  font-family: var(--dui-font-sans, Inter, sans-serif);
+  font-family: var(--dui-font-ui, Inter, sans-serif);
   font-size: var(--dui-text-xs);
   font-weight: 600;
   cursor: pointer;

@@ -240,7 +240,7 @@ function insertToken(snippet: string): void {
   gap: 3px;
   padding: 5px 6px;
   border-bottom: 1px solid var(--dui-border);
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
 }
 
 .tb-btn,
@@ -261,7 +261,7 @@ function insertToken(snippet: string): void {
 
 .tb-btn:hover,
 .tb-chip:hover {
-  background: var(--dui-bg-surface);
+  background: var(--dui-panel);
   color: var(--dui-text);
   border-color: var(--dui-border);
 }
@@ -283,7 +283,7 @@ function insertToken(snippet: string): void {
   flex: 1 1 auto;
   overflow-y: auto;
   padding: 12px 14px;
-  font-family: var(--dui-font-reading, Literata, Georgia, serif);
+  font-family: var(--dui-font-text, Literata, Georgia, serif);
   font-size: var(--dui-text-md);
   line-height: 1.6;
   color: var(--dui-text);

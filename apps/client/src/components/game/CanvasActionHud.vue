@@ -1,20 +1,30 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import type { ProceduralEffectType } from '@delve/engine';
 import { DuiIcon, useI18n, vTooltip } from '@delve/ui';
 
 export interface QuickActionPayload {
   id: string;
   label: string;
-  formula: string;
-  effect: ProceduralEffectType;
+  icon?: string;
+  formula?: string;
+  effect?: ProceduralEffectType;
   deltaHp?: number;
 }
 
-defineProps<{
-  tokenName: string;
-  /** The token is linked to an actor the viewer may open: shows the sheet button. */
-  canOpenSheet?: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    tokenName: string;
+    /** The token is linked to an actor the viewer may open: shows the sheet button. */
+    canOpenSheet?: boolean;
+    /**
+     * Real actor-derived actions supplied by the active game system (`HudActionProvider`).
+     * Never fabricated/hardcoded — if empty and sheet cannot be opened, the toolbar stays hidden.
+     */
+    actions?: readonly QuickActionPayload[];
+  }>(),
+  { canOpenSheet: false, actions: () => [] },
+);
 
 const emit = defineEmits<{
   'trigger-action': [payload: QuickActionPayload];
@@ -23,25 +33,11 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
-function run(
-  id: string,
-  labelKey: string,
-  formula: string,
-  effect: ProceduralEffectType,
-  deltaHp?: number,
-): void {
-  emit('trigger-action', {
-    id,
-    label: t(labelKey),
-    formula,
-    effect,
-    deltaHp,
-  });
-}
+const hasContent = computed(() => Boolean(props.canOpenSheet || props.actions.length > 0));
 </script>
 
 <template>
-  <div class="action-hud" role="toolbar" :aria-label="t('game.hud.actionsTitle')">
+  <div v-if="hasContent" class="action-hud" role="toolbar" :aria-label="t('game.hud.actionsTitle')">
     <span class="action-actor">{{ tokenName }}</span>
 
     <button v-if="canOpenSheet" type="button" class="act-btn" @click="emit('open-sheet')">
@@ -50,53 +46,15 @@ function run(
     </button>
 
     <button
-      v-tooltip="t('game.hud.actionVfxHint')"
+      v-for="act in actions"
+      :key="act.id"
+      v-tooltip="act.formula ? `${act.label} (${act.formula})` : act.label"
       type="button"
       class="act-btn"
-      @click="run('strike', 'game.hud.actionStrike', '1d20+9', 'slash', -8)"
+      @click="emit('trigger-action', act)"
     >
-      <DuiIcon name="sword" :size="14" />
-      <span>{{ t('game.hud.actionStrike') }}</span>
-    </button>
-
-    <button
-      v-tooltip="t('game.hud.actionVfxHint')"
-      type="button"
-      class="act-btn"
-      @click="run('fireball', 'game.hud.actionFireball', '6d6', 'fire', -14)"
-    >
-      <DuiIcon name="flame" :size="14" />
-      <span>{{ t('game.hud.actionFireball') }}</span>
-    </button>
-
-    <button
-      v-tooltip="t('game.hud.actionVfxHint')"
-      type="button"
-      class="act-btn"
-      @click="run('frost', 'game.hud.actionFrost', '2d4+4', 'ice', -6)"
-    >
-      <DuiIcon name="snowflake" :size="14" />
-      <span>{{ t('game.hud.actionFrost') }}</span>
-    </button>
-
-    <button
-      v-tooltip="t('game.hud.actionVfxHint')"
-      type="button"
-      class="act-btn"
-      @click="run('shield', 'game.hud.actionShield', '1d20', 'shield')"
-    >
-      <DuiIcon name="shield-plus" :size="14" />
-      <span>{{ t('game.hud.actionShield') }}</span>
-    </button>
-
-    <button
-      v-tooltip="t('game.hud.actionVfxHint')"
-      type="button"
-      class="act-btn"
-      @click="run('heal', 'game.hud.actionHeal', '1d8+8', 'heal', 10)"
-    >
-      <DuiIcon name="heart-pulse" :size="14" />
-      <span>{{ t('game.hud.actionHeal') }}</span>
+      <DuiIcon :name="act.icon || 'swords'" :size="14" />
+      <span>{{ act.label }}</span>
     </button>
   </div>
 </template>
@@ -113,12 +71,19 @@ function run(
   gap: 6px;
   padding: 5px 8px;
   border-radius: var(--dui-radius-md);
-  background: var(--dui-bg-surface);
+  background: var(--dui-panel);
   border: 1px solid var(--dui-border);
-  box-shadow: var(--dui-shadow-md);
+  box-shadow: var(--dui-shadow-2);
   font-size: var(--dui-text-xs);
-  max-width: calc(100% - 480px);
+  max-width: calc(100% - 260px);
   overflow-x: auto;
+}
+
+@media (max-width: 1520px) {
+  .action-hud {
+    left: calc(244px + (100% - 256px) / 2);
+    max-width: calc(100% - 256px);
+  }
 }
 
 .action-actor {

@@ -292,6 +292,6 @@ const visibleCombatants = computed(() => {
   gap: 6px;
   padding: 8px;
   border-top: 1px solid var(--dui-border);
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
 }
 </style>

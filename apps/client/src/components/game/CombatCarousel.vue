@@ -87,9 +87,9 @@ const visibleCombatants = computed(() => {
   max-width: calc(100% - 540px);
   padding: 4px 8px;
   border-radius: var(--dui-radius-md);
-  background: var(--dui-bg-surface);
+  background: var(--dui-panel);
   border: 1px solid var(--dui-border);
-  box-shadow: var(--dui-shadow-md);
+  box-shadow: var(--dui-shadow-2);
 }
 
 .carousel-track {

@@ -278,7 +278,7 @@ function onSceneContextMenu(ev: MouseEvent, scene: SceneDocument): void {
   justify-content: space-between;
   gap: 10px;
   padding: 0 10px;
-  background: var(--dui-bg-surface);
+  background: var(--dui-panel);
   border-bottom: 1px solid var(--dui-border);
 }
 
@@ -294,6 +294,10 @@ function onSceneContextMenu(ev: MouseEvent, scene: SceneDocument): void {
   flex: 1 1 auto;
 }
 
+.topbar-right {
+  flex: none;
+}
+
 .brand-btn {
   display: inline-flex;
   align-items: center;
@@ -302,7 +306,7 @@ function onSceneContextMenu(ev: MouseEvent, scene: SceneDocument): void {
   padding: 0 8px;
   border-radius: var(--dui-radius-sm);
   border: 1px solid var(--dui-border);
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
   color: var(--dui-text);
   cursor: pointer;
 }
@@ -362,7 +366,7 @@ function onSceneContextMenu(ev: MouseEvent, scene: SceneDocument): void {
   padding: 0 8px;
   border-radius: var(--dui-radius-sm);
   border: 1px solid var(--dui-border);
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
   color: var(--dui-text-muted);
   font-size: var(--dui-text-xs);
   white-space: nowrap;

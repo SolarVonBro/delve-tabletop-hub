@@ -14,6 +14,9 @@ const props = defineProps<{
   activeLayer: SceneLayerId;
   activeToolMode: CanvasToolMode;
   pathfindingEnabled: boolean;
+  showMapNotes?: boolean;
+  overheadTilesMode?: boolean;
+  globalLightEnabled?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -30,6 +33,9 @@ const visibleTools = computed(() => getVisibleToolsForLayer(props.activeLayer, p
 function isToolActive(tool: SceneLayerToolSpec): boolean {
   if (tool.mode) return tool.mode === props.activeToolMode;
   if (tool.action === 'togglePathfinding') return props.pathfindingEnabled;
+  if (tool.action === 'toggleMapNotes') return Boolean(props.showMapNotes);
+  if (tool.action === 'toggleOverheadTiles') return Boolean(props.overheadTilesMode);
+  if (tool.action === 'toggleGlobalLight') return Boolean(props.globalLightEnabled);
   return false;
 }
 
@@ -105,9 +111,9 @@ function layerTooltip(labelKey: string, hotkey: string): string {
   gap: 4px;
   padding: 5px;
   border-radius: var(--dui-radius-md);
-  background: var(--dui-bg-surface);
+  background: var(--dui-panel);
   border: 1px solid var(--dui-border);
-  box-shadow: var(--dui-shadow-md);
+  box-shadow: var(--dui-shadow-2);
   pointer-events: auto;
 }
 
@@ -157,7 +163,7 @@ function layerTooltip(labelKey: string, hotkey: string): string {
 }
 
 .rail-btn:hover {
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
   color: var(--dui-text);
 }
 

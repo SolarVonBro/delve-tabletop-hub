@@ -699,7 +699,7 @@ async function submit(openImmediately: boolean): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: var(--dui-space-1-5);
-  padding: var(--dui-space-3-5, 0.875rem);
+  padding: var(--dui-space-3, 0.875rem);
   border-radius: var(--dui-radius-md);
   border: 1px solid var(--dui-border);
   background: var(--dui-sunken);

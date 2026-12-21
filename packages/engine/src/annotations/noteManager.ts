@@ -87,12 +87,19 @@ export class NoteLayerRenderer {
     notes: readonly NoteDocument[],
     options: {
       isGm: boolean;
+      showNotes?: boolean;
       hoveredNoteId: string | null;
       selectedNoteId?: string | null;
       zoomIndependentScale: number;
     },
   ): void {
     this.graphics.clear();
+    if (options.showNotes === false) {
+      for (const label of this.labels.values()) {
+        label.visible = false;
+      }
+      return;
+    }
     const scale = clamp(options.zoomIndependentScale, 0.5, 2.5);
     const activeIds = new Set<string>();
 

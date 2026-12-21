@@ -217,6 +217,29 @@ describe('Phase 7 — Dynamic Token Rings, Visual/Mechanical Auras, 12 VFX + Seq
     expect(ecoSpecs[0]!.durationMs).toBeLessThanOrEqual(180);
   });
 
+  it('does not infinitely recurse when EffectSequencer onComplete re-enters hasActiveEffects/evaluate (Phase 23 fireball freeze fix)', () => {
+    const sequencer = new EffectSequencer({ profile: 'balanced' });
+    let completeCount = 0;
+
+    sequencer
+      .sequence()
+      .effect('fire', { mode: 'burst', radiusPx: 140 })
+      .atLocation({ x: 300, y: 300 })
+      .duration(250)
+      .onComplete(() => {
+        completeCount += 1;
+        // Re-entrancy that previously triggered Maximum call stack size exceeded via syncAnimationLeases()
+        expect(sequencer.hasActiveEffects(500)).toBe(false);
+        expect(sequencer.evaluate(500)).toEqual([]);
+      })
+      .play(0);
+
+    expect(sequencer.hasActiveEffects(100)).toBe(true);
+    expect(sequencer.hasActiveEffects(500)).toBe(false);
+    expect(completeCount).toBe(1);
+    expect(sequencer.getActiveCount()).toBe(0);
+  });
+
   it('simulates all 8 polyhedra & 6 themes, guarantees exact cryptographic host result landing, sleeps to 0% GPU, and passes weak-PC FPS budget', () => {
     // Verify all 8 polyhedron meshes and 6 themes
     expect(DICE_3D_TYPES).toEqual(['d4', 'd6', 'd8', 'd10', 'd12', 'd20', 'd100', 'dF']);

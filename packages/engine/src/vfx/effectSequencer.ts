@@ -184,11 +184,13 @@ export class EffectSequencer {
   }
 
   /**
-   * Evaluates all currently active effects at `nowMs`, invoking `onComplete` and pruning finished ones.
+   * Evaluates all currently active effects at `nowMs`, pruning finished ones BEFORE invoking `onComplete`
+   * so re-entrant callbacks (e.g. `syncAnimationLeases()` -> `hasActiveEffects()`) never recurse.
    */
   evaluate(nowMs: number): EvaluatedEffect[] {
     const out: EvaluatedEffect[] = [];
     const remaining: EffectSpec[] = [];
+    const completed: Array<() => void> = [];
 
     for (const spec of this.active) {
       const elapsed = nowMs - spec.startedAt - spec.delayMs;
@@ -197,7 +199,10 @@ export class EffectSequencer {
         continue;
       }
       if (elapsed >= spec.durationMs) {
-        spec.onComplete?.();
+        if (spec.onComplete) {
+          completed.push(spec.onComplete);
+          spec.onComplete = undefined;
+        }
         continue;
       }
       remaining.push(spec);
@@ -210,18 +215,25 @@ export class EffectSequencer {
 
     this.active.length = 0;
     this.active.push(...remaining);
+
+    for (const cb of completed) {
+      cb();
+    }
     return out;
   }
 
   hasActiveEffects(nowMs = performance.now()): boolean {
     if (this.active.length === 0) return false;
-    // Prune any already finished
     let anyLive = false;
     const remaining: EffectSpec[] = [];
+    const completed: Array<() => void> = [];
     for (const spec of this.active) {
       const elapsed = nowMs - spec.startedAt - spec.delayMs;
       if (elapsed >= spec.durationMs) {
-        spec.onComplete?.();
+        if (spec.onComplete) {
+          completed.push(spec.onComplete);
+          spec.onComplete = undefined;
+        }
       } else {
         remaining.push(spec);
         anyLive = true;
@@ -229,6 +241,10 @@ export class EffectSequencer {
     }
     this.active.length = 0;
     this.active.push(...remaining);
+
+    for (const cb of completed) {
+      cb();
+    }
     return anyLive;
   }
 

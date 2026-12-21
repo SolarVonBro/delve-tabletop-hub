@@ -7,6 +7,8 @@ export interface FogRenderInput {
   userId: string;
   isGm: boolean;
   fogEnabled: boolean;
+  /** When true, GM is previewing a selected token's field of view with player-like contrast. */
+  previewTokenVision?: boolean;
   liveVisionPolygons: readonly Float32Array[];
   activeDarknessPolygons: readonly Float32Array[];
   brushPreview?: {
@@ -58,10 +60,17 @@ export class FogLayerRenderer {
 
     if (typeof document === 'undefined') return;
 
-    const { fogManager, userId, isGm, liveVisionPolygons, activeDarknessPolygons } = input;
+    const {
+      fogManager,
+      userId,
+      isGm,
+      previewTokenVision = false,
+      liveVisionPolygons,
+      activeDarknessPolygons,
+    } = input;
 
     // Fast signature check to skip redundant texture uploads when nothing changed
-    const sig = `${fogManager.currentRevision}:${userId}:${isGm ? 1 : 0}:${liveVisionPolygons.length}:${activeDarknessPolygons.length}:${liveVisionPolygons.map((p) => `${p.length}:${p[0]?.toFixed(0) ?? 0}`).join(',')}`;
+    const sig = `${fogManager.currentRevision}:${userId}:${isGm ? 1 : 0}:${previewTokenVision ? 1 : 0}:${liveVisionPolygons.length}:${activeDarknessPolygons.length}:${liveVisionPolygons.map((p) => `${p.length}:${p[0]?.toFixed(0) ?? 0}`).join(',')}`;
     if (sig === this.lastSignature) return;
     this.lastSignature = sig;
 
@@ -82,11 +91,11 @@ export class FogLayerRenderer {
     const scaleY = rows / fogManager.sceneHeight;
     const grid = fogManager.getGrid(userId);
 
-    // 1. Fill base fog pixels (unexplored vs explored memory)
+    // 1. Fill base fog pixels (unexplored vs explored memory, or GM Token Vision Preview)
     const imgData = ctx.createImageData(cols, rows);
     const data = imgData.data;
-    const unexpAlpha = isGm ? 115 : 246;
-    const expAlpha = isGm ? 34 : 138;
+    const unexpAlpha = previewTokenVision ? 224 : isGm ? 115 : 246;
+    const expAlpha = previewTokenVision ? 148 : isGm ? 34 : 138;
 
     for (let i = 0; i < grid.length; i++) {
       const offset = i * 4;

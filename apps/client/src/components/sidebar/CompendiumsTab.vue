@@ -104,7 +104,7 @@ function documentTypeLabel(type: string): string {
 
 .pack-row:hover {
   border-color: var(--dui-accent);
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
 }
 
 .pack-meta {

@@ -425,7 +425,7 @@ function triggerFollowupDamage(msg: ChatMessageDocument): void {
   gap: 6px;
   padding: 6px 8px;
   border-radius: var(--dui-radius-sm);
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
   border: 1px solid var(--dui-border);
 }
 
@@ -526,7 +526,7 @@ function triggerFollowupDamage(msg: ChatMessageDocument): void {
   gap: 6px;
   padding: 8px;
   border-top: 1px solid var(--dui-border);
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
 }
 
 .composer-bar {

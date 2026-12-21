@@ -1,4 +1,4 @@
-export const UI_PACKAGE_VERSION = '1.8.0';
+export const UI_PACKAGE_VERSION = '1.9.0';
 
 // Delve design system (phase 15). Styles: import '@delve/ui/styles.css'; fonts: registerDelveFonts().
 export { createDelveUi, type DelveUi } from './plugin';

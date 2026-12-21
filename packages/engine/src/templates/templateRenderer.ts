@@ -26,6 +26,7 @@ export class TemplateLayerRenderer {
     grid: GridConfig,
     options: {
       isGm: boolean;
+      showControls?: boolean;
       zoomIndependentScale: number;
       bvh?: WallBvh;
     },
@@ -96,9 +97,11 @@ export class TemplateLayerRenderer {
         }
       }
 
-      // Origin anchor pin
-      this.graphics.circle(tpl.x, tpl.y, 5 * clamp(options.zoomIndependentScale, 0.5, 2.5));
-      this.graphics.fill({ color: borderColor, alpha: 0.95 });
+      // Origin anchor pin (only on templates/measure layer)
+      if (options.showControls !== false) {
+        this.graphics.circle(tpl.x, tpl.y, 5 * clamp(options.zoomIndependentScale, 0.5, 2.5));
+        this.graphics.fill({ color: borderColor, alpha: 0.95 });
+      }
     }
   }
 

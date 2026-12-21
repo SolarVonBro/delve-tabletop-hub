@@ -64,6 +64,7 @@ export class WallLayerRenderer {
     options: {
       isGm: boolean;
       showWallEditor: boolean;
+      showDoorControls?: boolean;
       selectedWallId?: string | null;
       zoomIndependentScale: number;
       preview?: WallPreviewState | null;
@@ -74,7 +75,8 @@ export class WallLayerRenderer {
     // per frame on a weak laptop (Phase 14 load test).
     const scale = 2 ** (Math.round(Math.log2(clamp(options.zoomIndependentScale, 0.5, 3)) * 4) / 4);
     const animating = doorController.hasActiveAnimations;
-    const key = `${options.isGm ? 1 : 0}${options.showWallEditor ? 1 : 0}${options.selectedWallId ?? ''}${scale}`;
+    const showDoors = options.showDoorControls !== false;
+    const key = `${options.isGm ? 1 : 0}${options.showWallEditor ? 1 : 0}${showDoors ? 1 : 0}${options.selectedWallId ?? ''}${scale}`;
     const hasPreview = Boolean(options.preview && options.preview.points.length > 0);
     if (
       !animating &&
@@ -138,42 +140,44 @@ export class WallLayerRenderer {
       }
     }
 
-    // 2. Clickable door control icons (visible to GM for all doors, and to Players for non-secret or open doors)
-    const doorBtnR = 13 * scale;
-    for (const wall of walls) {
-      if (wall.door === 'none') continue;
-      if (wall.door === 'secret' && wall.ds !== 'open' && !options.isGm) continue;
+    // 2. Clickable door control icons (visible on tokens & walls layers; secret doors only for GM or once open)
+    if (showDoors) {
+      const doorBtnR = 13 * scale;
+      for (const wall of walls) {
+        if (wall.door === 'none') continue;
+        if (wall.door === 'secret' && wall.ds !== 'open' && !options.isGm) continue;
 
-      const mid = getWallMidpoint(wall);
-      const isOpen = wall.ds === 'open';
-      const isLocked = wall.ds === 'locked';
-      const badgeColor =
-        wall.door === 'secret' ? 0xd96b9e : isLocked ? 0xd96b6b : isOpen ? 0x79b882 : 0xc9b07a;
+        const mid = getWallMidpoint(wall);
+        const isOpen = wall.ds === 'open';
+        const isLocked = wall.ds === 'locked';
+        const badgeColor =
+          wall.door === 'secret' ? 0xd96b9e : isLocked ? 0xd96b6b : isOpen ? 0x79b882 : 0xc9b07a;
 
-      this.doorGraphics.roundRect(
-        mid.x - doorBtnR,
-        mid.y - doorBtnR,
-        doorBtnR * 2,
-        doorBtnR * 2,
-        5 * scale,
-      );
-      this.doorGraphics.fill({ color: 0x1c1c1e, alpha: 0.92 });
-      this.doorGraphics.stroke({ color: badgeColor, width: 2 * scale, alpha: 0.95 });
-
-      // Inner glyph: open gap vs closed bar vs lock dot
-      if (isOpen) {
-        this.doorGraphics
-          .moveTo(mid.x - doorBtnR * 0.45, mid.y - doorBtnR * 0.45)
-          .lineTo(mid.x + doorBtnR * 0.45, mid.y + doorBtnR * 0.45);
+        this.doorGraphics.roundRect(
+          mid.x - doorBtnR,
+          mid.y - doorBtnR,
+          doorBtnR * 2,
+          doorBtnR * 2,
+          5 * scale,
+        );
+        this.doorGraphics.fill({ color: 0x1c1c1e, alpha: 0.92 });
         this.doorGraphics.stroke({ color: badgeColor, width: 2 * scale, alpha: 0.95 });
-      } else if (isLocked) {
-        this.doorGraphics.circle(mid.x, mid.y, doorBtnR * 0.35);
-        this.doorGraphics.fill({ color: badgeColor, alpha: 0.95 });
-      } else {
-        this.doorGraphics
-          .moveTo(mid.x - doorBtnR * 0.45, mid.y)
-          .lineTo(mid.x + doorBtnR * 0.45, mid.y);
-        this.doorGraphics.stroke({ color: badgeColor, width: 2.2 * scale, alpha: 0.95 });
+
+        // Inner glyph: open gap vs closed bar vs lock dot
+        if (isOpen) {
+          this.doorGraphics
+            .moveTo(mid.x - doorBtnR * 0.45, mid.y - doorBtnR * 0.45)
+            .lineTo(mid.x + doorBtnR * 0.45, mid.y + doorBtnR * 0.45);
+          this.doorGraphics.stroke({ color: badgeColor, width: 2 * scale, alpha: 0.95 });
+        } else if (isLocked) {
+          this.doorGraphics.circle(mid.x, mid.y, doorBtnR * 0.35);
+          this.doorGraphics.fill({ color: badgeColor, alpha: 0.95 });
+        } else {
+          this.doorGraphics
+            .moveTo(mid.x - doorBtnR * 0.45, mid.y)
+            .lineTo(mid.x + doorBtnR * 0.45, mid.y);
+          this.doorGraphics.stroke({ color: badgeColor, width: 2.2 * scale, alpha: 0.95 });
+        }
       }
     }
 

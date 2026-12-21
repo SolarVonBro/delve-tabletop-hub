@@ -312,7 +312,7 @@ function rollCheck(): void {
   padding: 10px;
   border: 1px solid var(--dui-border);
   border-radius: var(--dui-radius-sm);
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
 }
 
 .gs-section-head {
@@ -352,7 +352,7 @@ function rollCheck(): void {
   padding: 6px 8px;
   border-radius: var(--dui-radius-sm);
   border: 1px solid var(--dui-border);
-  background: var(--dui-bg-surface);
+  background: var(--dui-panel);
   color: var(--dui-text);
   cursor: pointer;
   text-align: left;

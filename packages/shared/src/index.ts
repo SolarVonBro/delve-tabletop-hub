@@ -1,4 +1,4 @@
-export const SHARED_PACKAGE_VERSION = '1.8.0';
+export const SHARED_PACKAGE_VERSION = '1.9.0';
 
 export * from './ids/index.js';
 export * from './schema/index.js';

@@ -87,8 +87,8 @@ export class RegionLayerRenderer {
     const strokeW = clamp(2 * options.zoomIndependentScale, 1.5, 4);
 
     for (const region of regions) {
-      if (region.visibility === 'gm' && !options.isGm) continue;
-      if (region.visibility === 'layer' && !options.showLayerRegions && !options.isGm) continue;
+      if (region.visibility === 'gm' && (!options.isGm || !options.showLayerRegions)) continue;
+      if (region.visibility === 'layer' && !options.showLayerRegions) continue;
 
       if (options.activeElevation !== undefined && options.activeElevation !== null) {
         const { bottom, top } = region.elevation;

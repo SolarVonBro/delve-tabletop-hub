@@ -172,8 +172,13 @@ export class LightingLayerRenderer {
         }
       }
 
-      // Subtle GM bulb indicator for ambient lights when not using full control pins below
-      if (input.isGm && src.sourceKind === 'ambient' && !input.ambientLights) {
+      // Subtle GM bulb indicator for ambient lights strictly when editing the lighting layer
+      if (
+        input.isGm &&
+        input.showLightControls &&
+        src.sourceKind === 'ambient' &&
+        !input.ambientLights
+      ) {
         this.lightIconsGraphics.circle(src.x, src.y, 7);
         this.lightIconsGraphics.fill({
           color: src.negative ? 0x5d3fd3 : parseHexColor(src.color, 0xc9b07a),
@@ -183,20 +188,32 @@ export class LightingLayerRenderer {
       }
     }
 
-    // 3. Interactive GM light & darkness control pins (including hidden or zero-radius sources)
-    if (input.isGm && input.ambientLights && input.ambientLights.length > 0) {
+    // 3. Interactive GM light & darkness control pins — rendered STRICTLY on the Lighting layer
+    if (
+      input.isGm &&
+      input.showLightControls &&
+      input.ambientLights &&
+      input.ambientLights.length > 0
+    ) {
       const scale = clamp(input.zoomIndependentScale ?? 1, 0.5, 2.5);
-      const prominent = Boolean(input.showLightControls);
       for (const light of input.ambientLights) {
         const selected = light.id === input.selectedLightId;
-        const r = (prominent || selected ? 11 : 7) * scale;
+        const r = (selected ? 12 : 10) * scale;
         const color = light.config.negative
           ? 0x7c5ce6
           : parseHexColor(light.config.color, 0xc9b07a);
+        const computed = input.polygonsById.get(light.id);
+        if (selected && computed) {
+          const dimR = Math.max(0, computed.radius);
+          if (dimR > 0) {
+            this.lightIconsGraphics.circle(light.x, light.y, dimR);
+            this.lightIconsGraphics.stroke({ color, width: 1.5 * scale, alpha: 0.55 });
+          }
+        }
         this.lightIconsGraphics.circle(light.x, light.y, r);
         this.lightIconsGraphics.fill({
           color: 0x1c1c1e,
-          alpha: light.hidden ? 0.45 : prominent ? 0.92 : 0.72,
+          alpha: light.hidden ? 0.45 : 0.92,
         });
         this.lightIconsGraphics.stroke({
           color: selected ? 0xffffff : color,

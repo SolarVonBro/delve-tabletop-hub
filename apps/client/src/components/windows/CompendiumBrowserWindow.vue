@@ -220,7 +220,7 @@ function onEntryDragStart(ev: DragEvent, hit: SearchHit): void {
   gap: 8px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--dui-border);
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
 }
 
 .filter-row {
@@ -261,7 +261,7 @@ function onEntryDragStart(ev: DragEvent, hit: SearchHit): void {
 }
 
 .comp-row:hover {
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
   border-color: var(--dui-border);
 }
 
@@ -303,7 +303,7 @@ function onEntryDragStart(ev: DragEvent, hit: SearchHit): void {
 
 .preview-head h3 {
   margin: 0;
-  font-family: var(--dui-font-display, 'Cormorant Garamond', serif);
+  font-family: var(--dui-font-heading, 'Cormorant Garamond', serif);
   font-size: var(--dui-text-2xl);
 }
 

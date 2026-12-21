@@ -342,7 +342,7 @@ function onDragStart(ev: DragEvent, entry: Pf2eCompendiumEntry): void {
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: var(--dui-bg-surface);
+  background: var(--dui-panel);
   color: var(--dui-text);
 }
 
@@ -352,7 +352,7 @@ function onDragStart(ev: DragEvent, entry: Pf2eCompendiumEntry): void {
   gap: 8px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--dui-border);
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
 }
 
 .pb-row {
@@ -407,7 +407,7 @@ function onDragStart(ev: DragEvent, entry: Pf2eCompendiumEntry): void {
 }
 
 .pb-item:hover {
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
 }
 
 .pb-item.active {

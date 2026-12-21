@@ -458,7 +458,7 @@ const snapLabel = computed(() => t('game.params.snap'));
   align-items: center;
   gap: 10px;
   padding: 0 12px;
-  background: var(--dui-bg-surface);
+  background: var(--dui-panel);
   border-bottom: 1px solid var(--dui-border);
   font-size: var(--dui-text-xs);
   color: var(--dui-text);

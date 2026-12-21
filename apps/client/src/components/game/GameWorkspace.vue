@@ -184,6 +184,15 @@ import ModulesAndImportModal, {
 import RuleBuilderModal from '../RuleBuilderModal.vue';
 
 const SIDEBAR_WIDTH_KEY = 'delve.ui.sidebarWidth';
+const SHOW_MAP_NOTES_KEY = 'delve.ui.showMapNotes';
+
+function loadShowMapNotes(): boolean {
+  try {
+    return localStorage.getItem(SHOW_MAP_NOTES_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 const props = defineProps<{
   world: WorldDocument;
@@ -245,6 +254,7 @@ const toolParams = shallowRef<CanvasToolParams>({
   regionColor: '#c9b07a',
 });
 const pathfindingEnabled = ref(true);
+const showMapNotes = ref(loadShowMapNotes());
 const tokenSpeed = ref(25);
 const globalDarkness = ref(0.25);
 const globalLightEnabled = ref(false);
@@ -810,6 +820,18 @@ function handleTriggerLayerAction(action: LayerToolAction): void {
       engine.clearTemplates();
       commitSceneMutation(t('game.tools.clearTemplates'));
       break;
+    case 'toggleOverheadTiles':
+      handlePatchToolParams({ tileOverhead: !toolParams.value.tileOverhead });
+      break;
+    case 'browseTileAssets':
+      openFiles({
+        accept: 'image',
+        onPick: (ref) => {
+          handlePatchToolParams({ tileSrc: ref });
+          handleSelectTool('tilePlace');
+        },
+      });
+      break;
     case 'clearTiles':
       engine.clearTiles();
       commitSceneMutation(t('game.tools.clearTiles'));
@@ -824,9 +846,27 @@ function handleTriggerLayerAction(action: LayerToolAction): void {
       notify(t('game.topBar.wallsWelded', { count }), 'success');
       break;
     }
+    case 'closeAllDoors': {
+      void engine.closeAllDoors().then((count) => {
+        if (count > 0) {
+          commitSceneMutation(t('game.tools.closeAllDoors'));
+          notify(t('game.topBar.doorsClosed', { count }), 'info');
+        }
+      });
+      break;
+    }
     case 'clearWalls':
       engine.clearWalls();
       commitSceneMutation(t('game.tools.clearWalls'));
+      break;
+    case 'transitionDay':
+      handleSetDarkness(0);
+      break;
+    case 'transitionNight':
+      handleSetDarkness(0.9);
+      break;
+    case 'toggleGlobalLight':
+      handleSetGlobalLight(!globalLightEnabled.value);
       break;
     case 'resetFog':
       engine.resetFog();
@@ -843,6 +883,15 @@ function handleTriggerLayerAction(action: LayerToolAction): void {
     case 'clearRegions':
       engine.clearRegions();
       commitSceneMutation(t('game.tools.clearRegions'));
+      break;
+    case 'toggleMapNotes':
+      showMapNotes.value = !showMapNotes.value;
+      engine.setShowMapNotes(showMapNotes.value);
+      try {
+        localStorage.setItem(SHOW_MAP_NOTES_KEY, showMapNotes.value ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
       break;
     case 'clearNotes':
       engine.clearNotes();
@@ -1167,19 +1216,25 @@ function handleActionHudTrigger(payload: QuickActionPayload): void {
     engine?.tokens.getVisibleTokensSorted().filter((tk) => tk.targets.length > 0) ?? [];
   const targetId = targets[0]?.id ?? null;
 
-  handleSendChat(`/r ${payload.formula} # ${payload.label}`);
-  engine?.playEffectBetweenTokens({
-    fromTokenId: fromId,
-    toTokenId: targetId,
-    effect: payload.effect,
-    impactFlash: payload.deltaHp && payload.deltaHp < 0 ? 'damage' : 'heal',
-    onImpact: () => {
-      if (payload.deltaHp && targetId && engine) {
-        engine.adjustTokenHp(targetId, payload.deltaHp);
-        syncSelectedTokenHud();
-      }
-    },
-  });
+  if (payload.formula) {
+    handleSendChat(`/r ${payload.formula} # ${payload.label}`);
+  } else {
+    handleSendChat(payload.label);
+  }
+  if (payload.effect) {
+    engine?.playEffectBetweenTokens({
+      fromTokenId: fromId,
+      toTokenId: targetId,
+      effect: payload.effect,
+      impactFlash: payload.deltaHp && payload.deltaHp < 0 ? 'damage' : 'heal',
+      onImpact: () => {
+        if (payload.deltaHp && targetId && engine) {
+          engine.adjustTokenHp(targetId, payload.deltaHp);
+          syncSelectedTokenHud();
+        }
+      },
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -4200,6 +4255,7 @@ onMounted(async () => {
   );
   engineRef.value = engine;
   engine.setUsePathfinding(pathfindingEnabled.value);
+  engine.setShowMapNotes(showMapNotes.value);
 
   await localWorldStorage.open();
   await engine.init();
@@ -4316,6 +4372,9 @@ onUnmounted(() => {
         :active-layer="activeLayer"
         :active-tool-mode="activeToolMode"
         :pathfinding-enabled="pathfindingEnabled"
+        :show-map-notes="showMapNotes"
+        :overhead-tiles-mode="toolParams.tileOverhead"
+        :global-light-enabled="globalLightEnabled"
         @select-layer="handleSelectLayer"
         @select-tool="handleSelectTool"
         @trigger-action="handleTriggerLayerAction"
@@ -4764,7 +4823,8 @@ onUnmounted(() => {
   display: flex;
   height: 100%;
   min-width: 0;
-  background: var(--dui-bg-surface);
+  overflow: hidden;
+  background: var(--dui-panel);
   z-index: 24;
 }
 
@@ -4812,7 +4872,7 @@ onUnmounted(() => {
 
 .link-retry {
   border: 1px solid var(--dui-border-strong, var(--dui-border));
-  background: var(--dui-surface);
+  background: var(--dui-panel);
   color: var(--dui-text);
   border-radius: var(--dui-radius-sm);
   padding: 3px 10px;
@@ -4873,10 +4933,10 @@ onUnmounted(() => {
   gap: 6px;
   padding: 6px 12px;
   border-radius: var(--dui-radius-md);
-  background: var(--dui-bg-surface);
+  background: var(--dui-panel);
   border: 1px solid var(--dui-border);
   font-size: var(--dui-text-xs);
-  box-shadow: var(--dui-shadow-md);
+  box-shadow: var(--dui-shadow-2);
 }
 
 .note-preview {
@@ -4888,9 +4948,9 @@ onUnmounted(() => {
   max-width: 340px;
   padding: 8px 12px;
   border-radius: var(--dui-radius-md);
-  background: var(--dui-bg-surface);
+  background: var(--dui-panel);
   border: 1px solid var(--dui-accent);
-  box-shadow: var(--dui-shadow-md);
+  box-shadow: var(--dui-shadow-2);
   font-size: var(--dui-text-xs);
   pointer-events: none;
 }
@@ -4908,7 +4968,7 @@ onUnmounted(() => {
   width: 248px;
   padding: 8px 10px;
   border-radius: var(--dui-radius-md);
-  background: var(--dui-bg-surface);
+  background: var(--dui-panel);
   border: 1px solid var(--dui-border);
   font-size: 11px;
 }
@@ -5001,7 +5061,7 @@ onUnmounted(() => {
     display: grid;
     grid-auto-flow: column;
     grid-auto-columns: 1fr;
-    background: var(--dui-bg-surface);
+    background: var(--dui-panel);
     border-top: 1px solid var(--dui-border);
   }
 

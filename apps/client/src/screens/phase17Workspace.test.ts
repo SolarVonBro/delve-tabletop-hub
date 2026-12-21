@@ -10,6 +10,7 @@ import { phase17MessagesEn, phase17MessagesRu } from '../i18n/phase17Messages';
 import SceneLayersPanel from '../components/game/SceneLayersPanel.vue';
 import ToolParamsBar from '../components/game/ToolParamsBar.vue';
 import PlayersDock from '../components/game/PlayersDock.vue';
+import CanvasActionHud from '../components/game/CanvasActionHud.vue';
 import {
   openObjectConfigWindow,
   openSceneConfigWindow,
@@ -45,7 +46,7 @@ function createHostContainer(): HTMLElement {
 }
 
 describe('Phase 17 — Game screen layers, params bar, players dock, floating windows & context menus', () => {
-  it('shows all 9 layers to GM and restricts players to non-editor layers', () => {
+  it('shows all 9 layers to GM and restricts players to non-editor layers', async () => {
     const ui = makeUi();
     const gmWrapper = mount(SceneLayersPanel, {
       props: {
@@ -71,6 +72,43 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
       .findAll('[data-layer-id]')
       .map((el) => el.attributes('data-layer-id'));
     expect(playerLayerIds).toEqual(['tokens', 'measure', 'drawings', 'notes']);
+
+    // Phase 23: Foundry layer controls present on notes/walls/tiles/lighting layers
+    await gmWrapper.setProps({ activeLayer: 'notes', showMapNotes: true });
+    const mapNotesBtn = gmWrapper.find('[data-tool-id="toggleMapNotes"]');
+    expect(mapNotesBtn.exists()).toBe(true);
+    expect(mapNotesBtn.classes()).toContain('active');
+
+    await gmWrapper.setProps({ activeLayer: 'walls' });
+    expect(gmWrapper.find('[data-tool-id="closeAllDoors"]').exists()).toBe(true);
+
+    await gmWrapper.setProps({ activeLayer: 'tiles', overheadTilesMode: true });
+    expect(gmWrapper.find('[data-tool-id="toggleOverheadTiles"]').classes()).toContain('active');
+
+    await gmWrapper.setProps({ activeLayer: 'lighting', globalLightEnabled: true });
+    expect(gmWrapper.find('[data-tool-id="transitionDay"]').exists()).toBe(true);
+    expect(gmWrapper.find('[data-tool-id="transitionNight"]').exists()).toBe(true);
+    expect(gmWrapper.find('[data-tool-id="toggleGlobalLight"]').classes()).toContain('active');
+  });
+
+  it('CanvasActionHud never renders hardcoded fake attacks/fireballs and only renders real actor actions or sheet link (Phase 23)', () => {
+    const ui = makeUi();
+    // Unlinked token with no real actions -> stays hidden
+    const emptyWrapper = mount(CanvasActionHud, {
+      props: { tokenName: 'Crate', canOpenSheet: false },
+      global: { plugins: [ui] },
+    });
+    expect(emptyWrapper.find('.action-hud').exists()).toBe(false);
+
+    // Linked actor without extra actions -> shows only Open Sheet, never fake Fireball/Strike
+    const sheetOnly = mount(CanvasActionHud, {
+      props: { tokenName: 'Ronan', canOpenSheet: true },
+      global: { plugins: [ui] },
+    });
+    const buttons = sheetOnly.findAll('button');
+    expect(buttons).toHaveLength(1);
+    expect(sheetOnly.text()).toContain(ui.i18n.t('sheets.openSheet'));
+    expect(sheetOnly.text()).not.toContain(ui.i18n.t('game.hud.actionFireball'));
   });
 
   it('switches ToolParamsBar controls dynamically based on active layer', async () => {

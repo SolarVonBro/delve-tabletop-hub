@@ -147,13 +147,16 @@ function onSlotDrop(ev: DragEvent, slot: number): void {
   gap: 6px;
   padding: 5px 8px;
   border-radius: var(--dui-radius-md);
-  background: var(--dui-bg-surface);
+  background: var(--dui-panel);
   border: 1px solid var(--dui-border);
-  box-shadow: var(--dui-shadow-md);
-  max-width: calc(100% - 480px);
+  box-shadow: var(--dui-shadow-2);
+  max-width: calc(100% - 250px);
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .page-ctrl {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -163,7 +166,7 @@ function onSlotDrop(ev: DragEvent, slot: number): void {
 }
 
 .page-num {
-  min-width: 48px;
+  min-width: 46px;
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
@@ -172,12 +175,14 @@ function onSlotDrop(ev: DragEvent, slot: number): void {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex: none;
 }
 
 .hb-slot {
   position: relative;
-  width: 42px;
-  height: 42px;
+  flex: none;
+  width: 40px;
+  height: 40px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -191,9 +196,24 @@ function onSlotDrop(ev: DragEvent, slot: number): void {
   cursor: pointer;
 }
 
+@media (max-width: 1520px) {
+  .game-hotbar {
+    left: calc(244px + (100% - 256px) / 2);
+    transform: translateX(-50%);
+    max-width: calc(100% - 256px);
+  }
+}
+
+@media (max-width: 1220px) {
+  .hb-slot {
+    width: 36px;
+    height: 36px;
+  }
+}
+
 .hb-slot.filled {
   color: var(--dui-text);
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
 }
 
 .hb-slot.filled:hover {

@@ -60,7 +60,7 @@ function onDrop(ev: DragEvent): void {
   width: 100%;
   height: 100%;
   min-height: 0;
-  background: var(--dui-bg-surface);
+  background: var(--dui-panel);
   color: var(--dui-text);
 }
 

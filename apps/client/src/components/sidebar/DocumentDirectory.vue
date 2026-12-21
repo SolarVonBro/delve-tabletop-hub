@@ -539,7 +539,7 @@ function onItemDrop(ev: DragEvent, target: DirectoryItem): void {
   border-radius: var(--dui-radius-sm);
   border: 1px solid var(--dui-border);
   border-left-width: 3px;
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
   color: var(--dui-text);
   font-size: var(--dui-text-xs);
   font-weight: 600;
@@ -577,7 +577,7 @@ function onItemDrop(ev: DragEvent, target: DirectoryItem): void {
 
 .doc-row:hover {
   border-color: var(--dui-border-strong);
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
 }
 
 .doc-row.active {
@@ -598,7 +598,7 @@ function onItemDrop(ev: DragEvent, target: DirectoryItem): void {
   align-items: center;
   justify-content: center;
   border-radius: var(--dui-radius-sm);
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
   border: 1px solid var(--dui-border);
   color: var(--dui-text-muted);
 }

@@ -302,9 +302,11 @@ export class VttCanvasEngine {
   private resizeObserver: ResizeObserver | null = null;
   private destroyed = false;
 
-  // Interactive layer, tool & selection state (Phase 17)
+  // Interactive layer, tool & selection state (Phase 17 / Phase 23 strict layer visibility)
   private activeLayer: SceneLayerId = 'tokens';
   private toolMode: CanvasToolMode = 'select';
+  private showMapNotes = false;
+  private gmVisionPreviewActive = false;
   private selectedObject: SceneObjectRef | null = null;
   private toolParams: CanvasToolParams = {
     snapToGrid: true,
@@ -820,11 +822,37 @@ export class VttCanvasEngine {
     this.tileDraftStart = null;
     this.tileDraftCurrent = null;
     this.draggingObject = null;
+    if (layer !== 'notes' && !this.showMapNotes && this.hoveredNoteId) {
+      this.hoveredNoteId = null;
+      this.onNoteHover?.(null);
+    }
+    if (this.isGm) {
+      this.fogRenderer.invalidate();
+      this.scheduleVisibilityRecompute();
+    }
     this.scheduler.markDirty();
   }
 
   getActiveLayer(): SceneLayerId {
     return this.activeLayer;
+  }
+
+  setShowMapNotes(visible: boolean): void {
+    if (this.showMapNotes === visible) return;
+    this.showMapNotes = visible;
+    if (!visible && this.activeLayer !== 'notes' && this.hoveredNoteId) {
+      this.hoveredNoteId = null;
+      this.onNoteHover?.(null);
+    }
+    this.scheduler.markDirty();
+  }
+
+  getShowMapNotes(): boolean {
+    return this.showMapNotes;
+  }
+
+  isGmVisionPreviewActive(): boolean {
+    return this.gmVisionPreviewActive;
   }
 
   setToolParams(patch: Partial<CanvasToolParams>): CanvasToolParams {
@@ -1039,6 +1067,10 @@ export class VttCanvasEngine {
     }
     if (prevKey !== nextKey) {
       this.onActiveObjectSelect?.(this.selectedObject ? { ...this.selectedObject } : null);
+      if (this.isGm) {
+        this.fogRenderer.invalidate();
+        this.scheduleVisibilityRecompute();
+      }
     }
     this.scheduler.markDirty();
   }
@@ -1087,6 +1119,8 @@ export class VttCanvasEngine {
         }
         case 'tiles': {
           if (!this.isGm) return null;
+          const wantOverhead = this.toolParams.tileOverhead;
+          let fallback: TileDocument | null = null;
           for (let i = this.tiles.length - 1; i >= 0; i--) {
             const tile = this.tiles[i]!;
             if (
@@ -1095,12 +1129,16 @@ export class VttCanvasEngine {
               worldPoint.y >= tile.y &&
               worldPoint.y <= tile.y + tile.height
             ) {
-              return { kind: 'tile', id: tile.id };
+              if (Boolean(tile.overhead) === wantOverhead) {
+                return { kind: 'tile', id: tile.id };
+              }
+              if (!fallback) fallback = tile;
             }
           }
-          return null;
+          return fallback ? { kind: 'tile', id: fallback.id } : null;
         }
         case 'notes': {
+          if (this.activeLayer !== 'notes' && !this.showMapNotes) return null;
           const note = this.noteRenderer.hitTestNote(this.notes, worldPoint, {
             isGm: this.isGm,
             zoomIndependentScale: zoomUiScale,
@@ -1122,7 +1160,7 @@ export class VttCanvasEngine {
     const primary = testByLayer(this.activeLayer);
     if (primary) return primary;
 
-    if (this.activeLayer !== 'notes') {
+    if (this.activeLayer !== 'notes' && this.showMapNotes) {
       const noteHit = testByLayer('notes');
       if (noteHit) return noteHit;
     }
@@ -1754,6 +1792,30 @@ export class VttCanvasEngine {
     return true;
   }
 
+  /**
+   * Closes every open door on the scene (Foundry Walls layer control).
+   * Returns the number of doors closed.
+   */
+  async closeAllDoors(): Promise<number> {
+    const changed: WallDocument[] = [];
+    for (let i = 0; i < this.walls.length; i++) {
+      const w = this.walls[i]!;
+      if (w.door !== 'none' && w.ds === 'open') {
+        const updated: WallDocument = { ...w, ds: 'closed' };
+        this.walls[i] = updated;
+        changed.push(updated);
+      }
+    }
+    if (changed.length === 0) return 0;
+    this.localWallBvh.rebuild(this.walls);
+    this.doors.syncWalls(this.walls);
+    await this.visibility.patchWalls(changed, []);
+    this.scheduleVisibilityRecompute();
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+    return changed.length;
+  }
+
   setGlobalDarkness(level: number): void {
     this.globalDarkness = clamp(level, 0, 1);
     this.dayNightState = undefined;
@@ -2182,7 +2244,17 @@ export class VttCanvasEngine {
           Math.min(this.currentScene?.width ?? 4000, 2400),
         );
 
-        for (const tok of visibleTokens) {
+        // Foundry Token Vision Preview: when GM selects token(s) with sight enabled on the Tokens layer,
+        // preview strictly those selected token(s)' line of sight; deselecting restores full GM overview.
+        const selectedSet = new Set(this.tokens.getSelectedIds());
+        const gmPreviewTokens =
+          this.isGm && this.activeLayer === 'tokens'
+            ? visibleTokens.filter((t) => selectedSet.has(t.id) && t.sight.enabled)
+            : [];
+        this.gmVisionPreviewActive = gmPreviewTokens.length > 0;
+        const sightTokens = this.gmVisionPreviewActive ? gmPreviewTokens : visibleTokens;
+
+        for (const tok of sightTokens) {
           if (!tok.sight.enabled) continue;
           const radiusPx =
             tok.sight.range > 0
@@ -2209,10 +2281,12 @@ export class VttCanvasEngine {
 
         this.liveVisionPolygons = visionBatch.results.map((r) => r.result.points);
 
-        if (this.fogManager && this.fogEnabled) {
+        if (this.fogManager && this.fogEnabled && !this.gmVisionPreviewActive) {
           for (const poly of this.liveVisionPolygons) {
             this.fogManager.revealPolygon(this.viewerId, poly);
           }
+          this.fogRenderer.invalidate();
+        } else if (this.gmVisionPreviewActive) {
           this.fogRenderer.invalidate();
         }
 
@@ -2408,20 +2482,26 @@ export class VttCanvasEngine {
       isGm: this.isGm,
     });
     this.tileOverlayRenderer.sync(evaluatedTiles, {
-      selectedTileId: this.selectedObject?.kind === 'tile' ? this.selectedObject.id : null,
+      selectedTileId:
+        this.activeLayer === 'tiles' && this.selectedObject?.kind === 'tile'
+          ? this.selectedObject.id
+          : null,
     });
 
     this.regionRenderer.render(this.regions.getRegions(), {
       isGm: this.isGm,
-      showLayerRegions:
-        this.activeLayer === 'regions' || this.toolMode === 'walls' || this.toolMode === 'ruler',
-      selectedRegionId: this.selectedObject?.kind === 'region' ? this.selectedObject.id : null,
+      showLayerRegions: this.activeLayer === 'regions',
+      selectedRegionId:
+        this.activeLayer === 'regions' && this.selectedObject?.kind === 'region'
+          ? this.selectedObject.id
+          : null,
       activeElevation,
       zoomIndependentScale: zoomUiScale,
     });
 
     this.templateRenderer.render(this.templates, this.currentGrid, {
       isGm: this.isGm,
+      showControls: this.activeLayer === 'measure',
       zoomIndependentScale: zoomUiScale,
       bvh: this.localWallBvh,
     });
@@ -2429,12 +2509,16 @@ export class VttCanvasEngine {
     const nowMs = performance.now();
     const profile = this.preferences.getProfile();
 
-    // Notify selection listeners whenever selection changes
+    // Notify selection listeners whenever selection changes (and update GM Token Vision Preview)
     const selectedIds = this.tokens.getSelectedIds();
     const selSig = selectedIds.join(',');
     if (selSig !== this.lastSelectedSignature) {
       this.lastSelectedSignature = selSig;
       this.onSelectionChange?.(selectedIds);
+      if (this.isGm && this.activeLayer === 'tokens') {
+        this.fogRenderer.invalidate();
+        this.scheduleVisibilityRecompute();
+      }
     }
 
     // Unified Visual + Mechanical Auras on Layer 5 (`auras`)
@@ -2481,7 +2565,10 @@ export class VttCanvasEngine {
     this.drawingRenderer.render(this.drawings, {
       isGm: this.isGm,
       activeElevation,
-      selectedDrawingId: this.selectedObject?.kind === 'drawing' ? this.selectedObject.id : null,
+      selectedDrawingId:
+        this.activeLayer === 'drawings' && this.selectedObject?.kind === 'drawing'
+          ? this.selectedObject.id
+          : null,
       draftPoints: this.drawDraftPoints,
       draftShape: drawDraftShape,
       draftColor: this.toolParams.drawStrokeColor || this.viewerColor,
@@ -2493,11 +2580,15 @@ export class VttCanvasEngine {
 
     this.wallRenderer.render(visibleWalls, this.doors, {
       isGm: this.isGm,
-      showWallEditor: this.activeLayer === 'walls' || this.toolMode === 'walls' || this.isGm,
-      selectedWallId: this.selectedObject?.kind === 'wall' ? this.selectedObject.id : null,
+      showWallEditor: this.activeLayer === 'walls',
+      showDoorControls: this.activeLayer === 'tokens' || this.activeLayer === 'walls',
+      selectedWallId:
+        this.activeLayer === 'walls' && this.selectedObject?.kind === 'wall'
+          ? this.selectedObject.id
+          : null,
       zoomIndependentScale: zoomUiScale,
       preview:
-        this.toolMode === 'walls' && this.wallDraftPoints.length > 0
+        this.activeLayer === 'walls' && this.toolMode === 'walls' && this.wallDraftPoints.length > 0
           ? {
               points: this.wallDraftPoints,
               cursor: this.wallDraftCursor,
@@ -2506,10 +2597,15 @@ export class VttCanvasEngine {
           : null,
     });
 
+    const notesVisible = this.activeLayer === 'notes' || this.showMapNotes;
     this.noteRenderer.render(this.notes, {
       isGm: this.isGm,
-      hoveredNoteId: this.hoveredNoteId,
-      selectedNoteId: this.selectedObject?.kind === 'note' ? this.selectedObject.id : null,
+      showNotes: notesVisible,
+      hoveredNoteId: notesVisible ? this.hoveredNoteId : null,
+      selectedNoteId:
+        this.activeLayer === 'notes' && this.selectedObject?.kind === 'note'
+          ? this.selectedObject.id
+          : null,
       zoomIndependentScale: zoomUiScale,
     });
 
@@ -2560,7 +2656,8 @@ export class VttCanvasEngine {
         fogManager: this.fogManager,
         userId: this.viewerId,
         isGm: this.isGm,
-        fogEnabled: this.fogEnabled,
+        fogEnabled: this.fogEnabled || this.gmVisionPreviewActive,
+        previewTokenVision: this.gmVisionPreviewActive,
         liveVisionPolygons: this.liveVisionPolygons,
         activeDarknessPolygons: this.activeDarknessPolygons,
         brushPreview:
@@ -2827,12 +2924,14 @@ export class VttCanvasEngine {
           this.scheduler.markDirty();
           return;
         }
-        const hitDoor = this.wallRenderer.hitTestDoor(this.walls, world, this.isGm, zoomUiScale);
-        if (hitDoor && this.isGm) {
-          void this.toggleDoor(hitDoor.id, true).then((changed) => {
-            if (changed) this.onSceneMutated?.('door:lock');
-          });
-          return;
+        if (this.activeLayer === 'tokens' || this.activeLayer === 'walls') {
+          const hitDoor = this.wallRenderer.hitTestDoor(this.walls, world, this.isGm, zoomUiScale);
+          if (hitDoor && this.isGm) {
+            void this.toggleDoor(hitDoor.id, true).then((changed) => {
+              if (changed) this.onSceneMutated?.('door:lock');
+            });
+            return;
+          }
         }
         this.isPanning = true;
         this.rightButtonPanning = true;
@@ -3087,6 +3186,8 @@ export class VttCanvasEngine {
 
       if (this.toolMode === 'tileSelect' && this.isGm) {
         let hitTile: TileDocument | null = null;
+        let fallbackTile: TileDocument | null = null;
+        const wantOverhead = this.toolParams.tileOverhead;
         for (let i = this.tiles.length - 1; i >= 0; i--) {
           const tile = this.tiles[i]!;
           if (
@@ -3095,10 +3196,14 @@ export class VttCanvasEngine {
             world.y >= tile.y &&
             world.y <= tile.y + tile.height
           ) {
-            hitTile = tile;
-            break;
+            if (Boolean(tile.overhead) === wantOverhead) {
+              hitTile = tile;
+              break;
+            }
+            if (!fallbackTile) fallbackTile = tile;
           }
         }
+        if (!hitTile) hitTile = fallbackTile;
         if (hitTile) {
           this.selectObject({ kind: 'tile', id: hitTile.id });
           if (!hitTile.locked) {
@@ -3465,11 +3570,14 @@ export class VttCanvasEngine {
         return;
       }
 
-      // Map Pin hover preview
-      const hoveredNote = this.noteRenderer.hitTestNote(this.notes, world, {
-        isGm: this.isGm,
-        zoomIndependentScale: zoomUiScale,
-      });
+      // Map Pin hover preview (only when notes are visible on screen)
+      const hoveredNote =
+        this.activeLayer === 'notes' || this.showMapNotes
+          ? this.noteRenderer.hitTestNote(this.notes, world, {
+              isGm: this.isGm,
+              zoomIndependentScale: zoomUiScale,
+            })
+          : null;
       if ((hoveredNote?.id ?? null) !== this.hoveredNoteId) {
         this.hoveredNoteId = hoveredNote?.id ?? null;
         this.onNoteHover?.(hoveredNote ? buildNotePreview(hoveredNote, this.journalsById) : null);

@@ -94,6 +94,7 @@ function onKey(ev: KeyboardEvent): void {
 .dui-tabs {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
   min-height: 0;
   min-width: 0;
 }
@@ -200,9 +201,12 @@ function onKey(ev: KeyboardEvent): void {
   margin-left: auto;
 }
 .panel {
-  flex: 1;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
   min-height: 0;
   min-width: 0;
+  overflow-y: auto;
 }
 .panel:focus-visible {
   box-shadow: none;

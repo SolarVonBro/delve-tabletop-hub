@@ -568,8 +568,10 @@ const macroItems = computed<DirectoryItem[]>(() =>
   flex-direction: row-reverse;
   width: 100%;
   height: 100%;
+  min-width: 0;
   min-height: 0;
-  background: var(--dui-bg-surface);
+  overflow: hidden;
+  background: var(--dui-panel);
   color: var(--dui-text);
 }
 
@@ -586,7 +588,7 @@ const macroItems = computed<DirectoryItem[]>(() =>
   gap: 3px;
   padding: 6px 4px;
   border-left: 1px solid var(--dui-border);
-  background: var(--dui-bg-elevated);
+  background: var(--dui-raised);
   overflow-y: auto;
   scrollbar-width: none;
 }
@@ -594,6 +596,7 @@ const macroItems = computed<DirectoryItem[]>(() =>
 .tab-btn {
   width: 32px;
   height: 32px;
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -605,7 +608,7 @@ const macroItems = computed<DirectoryItem[]>(() =>
 }
 
 .tab-btn:hover {
-  background: var(--dui-bg-surface);
+  background: var(--dui-panel);
   color: var(--dui-text);
 }
 

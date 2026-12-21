@@ -164,4 +164,24 @@ describe('interface guards', () => {
     }
     expect([...missing]).toEqual([]);
   });
+
+  it('every var(--dui-*) CSS custom property exists in packages/ui/src/styles/tokens.css', () => {
+    const tokensCss = readFileSync(join(ROOT, 'packages/ui/src/styles/tokens.css'), 'utf8');
+    const declared = new Set([...tokensCss.matchAll(/(--dui-[a-z0-9-]+)\s*:/g)].map((m) => m[1]!));
+    const hits: string[] = [];
+    const cssScope = SOURCES.filter((f) => /\.(vue|css|ts)$/.test(f));
+    for (const file of cssScope) {
+      const text = readFileSync(file, 'utf8');
+      const localDeclared = new Set(
+        [...text.matchAll(/(--dui-[a-z0-9-]+)\s*:/g)].map((m) => m[1]!),
+      );
+      for (const m of text.matchAll(/var\((--dui-[a-z0-9-]+)(?=[,)\s])/g)) {
+        const name = m[1]!;
+        if (!declared.has(name) && !localDeclared.has(name)) {
+          hits.push(`${rel(file)}: ${name}`);
+        }
+      }
+    }
+    expect([...new Set(hits)]).toEqual([]);
+  });
 });
