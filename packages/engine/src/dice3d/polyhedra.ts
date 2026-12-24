@@ -12,8 +12,8 @@ export const DICE_3D_THEMES = [
 export type Dice3dThemeId = (typeof DICE_3D_THEMES)[number];
 
 export interface Dice3dTheme {
+  /** Its name is `CanvasLabels.diceThemes[id]`. */
   id: Dice3dThemeId;
-  label: string;
   bodyColor: string;
   edgeColor: string;
   labelColor: string;
@@ -25,7 +25,6 @@ export interface Dice3dTheme {
 export const DICE_THEME_PRESETS: Record<Dice3dThemeId, Dice3dTheme> = {
   'delve-brass': {
     id: 'delve-brass',
-    label: 'Delve Латунь',
     bodyColor: '#2a2620',
     edgeColor: '#c9b07a',
     labelColor: '#f3e5c2',
@@ -35,7 +34,6 @@ export const DICE_THEME_PRESETS: Record<Dice3dThemeId, Dice3dTheme> = {
   },
   obsidian: {
     id: 'obsidian',
-    label: 'Обсидиан',
     bodyColor: '#16161c',
     edgeColor: '#6d5c8c',
     labelColor: '#e6e4e0',
@@ -45,7 +43,6 @@ export const DICE_THEME_PRESETS: Record<Dice3dThemeId, Dice3dTheme> = {
   },
   bone: {
     id: 'bone',
-    label: 'Кость',
     bodyColor: '#ded5c3',
     edgeColor: '#8d7d63',
     labelColor: '#231f1a',
@@ -55,7 +52,6 @@ export const DICE_THEME_PRESETS: Record<Dice3dThemeId, Dice3dTheme> = {
   },
   crystal: {
     id: 'crystal',
-    label: 'Кристалл',
     bodyColor: '#3f7fb8',
     edgeColor: '#b7e2ff',
     labelColor: '#ffffff',
@@ -65,7 +61,6 @@ export const DICE_THEME_PRESETS: Record<Dice3dThemeId, Dice3dTheme> = {
   },
   fire: {
     id: 'fire',
-    label: 'Огонь',
     bodyColor: '#5c1f16',
     edgeColor: '#ff8a3d',
     labelColor: '#fff0b3',
@@ -75,7 +70,6 @@ export const DICE_THEME_PRESETS: Record<Dice3dThemeId, Dice3dTheme> = {
   },
   ice: {
     id: 'ice',
-    label: 'Лёд',
     bodyColor: '#295773',
     edgeColor: '#9ee8ff',
     labelColor: '#f2fcff',

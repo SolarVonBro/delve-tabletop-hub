@@ -31,11 +31,16 @@ import type {
   SheetTabRegistration,
   SidebarTabRegistration,
   SystemCompendiumBrowserRegistration,
+  ActorChangeEffects,
   SystemDataPipeline,
   SystemHudAction,
   SystemToolRegistration,
   TokenHudModel,
   TokenHudModelProvider,
+  TokenHudViewerContext,
+  TokenSyncContext,
+  TokenSyncPatchResult,
+  TokenSyncProvider,
   ToolbarToolRegistration,
 } from '../contracts/index.js';
 
@@ -83,6 +88,7 @@ export class ExtensionRegistry {
   private readonly sheets: Array<ScopedEntry<SheetRegistration>> = [];
   private readonly hudProviders: Array<ScopedEntry<HudActionProvider>> = [];
   private tokenHudProvider: ScopedEntry<TokenHudModelProvider> | null = null;
+  private tokenSyncProvider: ScopedEntry<TokenSyncProvider> | null = null;
   private readonly compendiumPacks = new Map<string, ScopedEntry<CompendiumPackRegistration>>();
   private compendiumBrowser: ScopedEntry<SystemCompendiumBrowserRegistration> | null = null;
   private characterBuilder: ScopedEntry<CharacterBuilderRegistration> | null = null;
@@ -455,6 +461,20 @@ export class ExtensionRegistry {
     return current;
   }
 
+  /** Consequences of an actor edit, in the order of the plugins. */
+  runActorChanged(before: ActorDocument, after: ActorDocument): ActorChangeEffects[] {
+    const out: ActorChangeEffects[] = [];
+    for (const entry of this.dataPipelines) {
+      try {
+        const res = entry.item.onActorChanged?.(before, after);
+        if (res) out.push(res);
+      } catch (err) {
+        this.recordError(entry.pluginId, 'pipeline', err);
+      }
+    }
+    return out;
+  }
+
   runPrepareItemData(item: ItemDocument, parentActor?: ActorDocument | null): ItemDocument {
     let current = item;
     for (const entry of this.dataPipelines) {
@@ -540,12 +560,40 @@ export class ExtensionRegistry {
     token: TokenDocument,
     actor: ActorDocument | null,
     locale: 'ru' | 'en',
+    viewer?: TokenHudViewerContext,
   ): TokenHudModel | null {
     if (!this.tokenHudProvider) return null;
     try {
-      return this.tokenHudProvider.item.buildHudModel(token, actor, locale);
+      return this.tokenHudProvider.item.buildHudModel(token, actor, locale, viewer);
     } catch (err) {
       this.recordError(this.tokenHudProvider.pluginId, 'hud', err);
+      return null;
+    }
+  }
+
+  registerTokenSyncProvider(pluginId: string, provider: TokenSyncProvider): Disposable {
+    this.tokenSyncProvider = { pluginId, item: provider };
+    return () => {
+      if (this.tokenSyncProvider?.pluginId === pluginId) {
+        this.tokenSyncProvider = null;
+      }
+    };
+  }
+
+  getTokenSyncProvider(): TokenSyncProvider | null {
+    return this.tokenSyncProvider?.item ?? null;
+  }
+
+  syncTokenFromActor(
+    token: TokenDocument,
+    actor: ActorDocument,
+    ctx?: TokenSyncContext,
+  ): TokenSyncPatchResult | null {
+    if (!this.tokenSyncProvider?.item.syncTokenFromActor) return null;
+    try {
+      return this.tokenSyncProvider.item.syncTokenFromActor(token, actor, ctx);
+    } catch (err) {
+      this.recordError(this.tokenSyncProvider.pluginId, 'pipeline', err);
       return null;
     }
   }
@@ -676,8 +724,11 @@ export class ExtensionRegistry {
     };
   }
 
+  /** Conditions to choose from; overlay pictures are available through `getConditionVisual` only. */
   getConditionVisuals(): readonly ConditionVisualSpec[] {
-    return Array.from(this.conditionVisuals.values()).map((e) => e.item);
+    return Array.from(this.conditionVisuals.values())
+      .map((e) => e.item)
+      .filter((spec) => !spec.overlayOnly);
   }
 
   getConditionVisual(slug: string): ConditionVisualSpec | null {

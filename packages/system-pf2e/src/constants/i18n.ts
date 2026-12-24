@@ -47,6 +47,57 @@ export const PF2E_I18N_RU: MessageDictionary = {
         name: 'Показывать КС игрокам',
         hint: 'Карточки бросков показывают игрокам КС и степень успеха.',
       },
+      metagameSecretChecks: {
+        name: 'Показывать тайные проверки',
+        hint: 'Игроки видят в чате броски с признаком «Тайное».',
+      },
+      rulesBasedVision: {
+        name: 'Зрение по правилам PF2e (RBV)',
+        hint: 'Автоматически синхронизирует чувства существа (тёмное зрение, слепота, вибрация) с обзором токена.',
+      },
+      tokensAutoscale: {
+        name: 'Автомасштаб маленьких токенов (0.8×)',
+        hint: 'Токены малого размера (Small) автоматически масштабируются до 0.8.',
+      },
+      identifyMagicModifier: {
+        name: 'Опознание магии: чужая традиция',
+        hint: 'Насколько выше КС опознания магического предмета для навыка, не связанного с его традицией.',
+        choices: { '0': '0', '2': '+2', '5': '+5', '10': '+10' },
+      },
+      partyVision: {
+        name: 'Общее зрение партии',
+        hint: 'Игроки видят карту глазами всех союзных токенов партии.',
+      },
+      flankingDetection: {
+        name: 'Автоопределение фланкирования',
+        hint: 'Автоматически определяет фланкирование и штраф −2 к КБ цели.',
+      },
+      reachEnforcement: {
+        name: 'Проверка досягаемости для лута/трупов',
+        hint: 'Не даёт игрокам открывать сундуки и трупы вне досягаемости токена.',
+      },
+      actorsDeadAtZero: {
+        name: 'Смерть при 0 ОЗ',
+        hint: 'Помечает существо поверженным, когда урон опускает его ОЗ до 0. Персонажи игроков погибают так только от эффекта смерти или огромного урона.',
+        choices: {
+          neither: 'Никого',
+          npcsOnly: 'Только NPC',
+          both: 'NPC и персонажей игроков',
+        },
+      },
+      tokenSetsNameVisibility: {
+        name: 'Имя видно, только если его показывает токен',
+        hint: 'Если игроки не видят имя над токеном, оно скрыто от них и в трекере боя, и в чате.',
+      },
+      showEffectPanel: {
+        name: 'Панель эффектов (справа сверху)',
+        hint: 'Показывать вертикальную панель активных состояний, недугов и эффектов.',
+      },
+      distanceDisplay: {
+        name: 'Линия дистанции при наведении',
+        hint: 'Когда показывать дистанцию и линию до наведённого токена.',
+        choices: { always: 'Всегда', encounters: 'Только в бою', never: 'Никогда' },
+      },
     },
     systemName: 'Pathfinder 2e Remaster',
     actorTypes: {
@@ -176,6 +227,57 @@ export const PF2E_I18N_EN: MessageDictionary = {
       metagameShowDcs: {
         name: 'Show DCs to players',
         hint: 'Roll cards show players the DC and the degree of success.',
+      },
+      metagameSecretChecks: {
+        name: 'Show Secret Checks',
+        hint: 'Players can see rolls with the Secret trait in chat.',
+      },
+      rulesBasedVision: {
+        name: 'Rules-Based Vision (RBV)',
+        hint: 'Automatically syncs creature senses (darkvision, blinded, tremorsense) to token sight.',
+      },
+      tokensAutoscale: {
+        name: 'Autoscale Small Tokens (0.8×)',
+        hint: 'Small creatures automatically scale to 0.8× on the grid.',
+      },
+      identifyMagicModifier: {
+        name: 'Identify Magic Skill Modifier',
+        hint: 'How much harder it is to identify a magic item with a skill that does not match its tradition.',
+        choices: { '0': '0', '2': '+2', '5': '+5', '10': '+10' },
+      },
+      partyVision: {
+        name: 'Shared Party Vision',
+        hint: 'Players see through all friendly party tokens.',
+      },
+      flankingDetection: {
+        name: 'Automatic Flanking Detection',
+        hint: 'Automatically evaluates flanking geometry and Off-Guard (−2 AC).',
+      },
+      reachEnforcement: {
+        name: 'Enforce Reach on Loot / Corpses',
+        hint: 'Prevents players from opening loot/corpses outside token manipulate reach.',
+      },
+      actorsDeadAtZero: {
+        name: 'Dead at 0 HP',
+        hint: 'Marks a creature defeated when damage brings it to 0 HP. Player characters die this way only from a death effect or massive damage.',
+        choices: {
+          neither: 'Nobody',
+          npcsOnly: 'NPCs Only',
+          both: 'NPCs and Player Characters',
+        },
+      },
+      tokenSetsNameVisibility: {
+        name: 'Token Sets Name Visibility',
+        hint: 'A name players cannot see above the token is hidden from them in the combat tracker and the chat too.',
+      },
+      showEffectPanel: {
+        name: 'Show Effects Panel (Top-Right)',
+        hint: 'Show the vertical active Afflictions, Conditions, and Effects panel.',
+      },
+      distanceDisplay: {
+        name: 'Hover Distance Display',
+        hint: 'When to display distance line and label to a hovered token.',
+        choices: { always: 'Always', encounters: 'Encounters only', never: 'Never' },
       },
     },
     systemName: 'Pathfinder 2e Remaster',

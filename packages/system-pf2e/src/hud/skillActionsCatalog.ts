@@ -18,6 +18,12 @@ export interface Pf2eSkillActionDef {
   readonly requireTrained?: boolean;
   /** True for attack-trait maneuvers that take MAP (e.g. Grapple, Trip, Shove, Disarm, Reposition, Force Open). */
   readonly mapAgile?: boolean | null;
+  /** Secret check: only the GM sees the result. */
+  readonly secret?: boolean;
+  /** Fixed DC of the action. */
+  readonly dc?: number;
+  /** Slug of the feat without which the action is not listed (Bon Mot, Natural Medicine). */
+  readonly requireFeat?: string;
   /** Sub-action variants (e.g. Create a Diversion: Words/Gesture/Trick; Administer First Aid: Stabilize/Stop Bleeding). */
   readonly subVariants?: ReadonlyArray<{ readonly slug: string; readonly labelRu: string; readonly labelEn: string }>;
 }
@@ -45,7 +51,7 @@ export function foundryActionIcon(glyph: Pf2eActionGlyph): string {
 }
 
 const RECALL_KNOWLEDGE: Pf2eSkillActionDef = {
-  key: 'recall-knowledge',
+  key: 'recall-knowledge', secret: true,
   labelRu: 'Вспомнить знания',
   labelEn: 'Recall Knowledge',
   actionGlyph: '1',
@@ -53,7 +59,7 @@ const RECALL_KNOWLEDGE: Pf2eSkillActionDef = {
 };
 
 const DECIPHER_WRITING: Pf2eSkillActionDef = {
-  key: 'decipher-writing',
+  key: 'decipher-writing', secret: true,
   labelRu: 'Расшифровать текст',
   labelEn: 'Decipher Writing',
   actionGlyph: 'P',
@@ -62,7 +68,7 @@ const DECIPHER_WRITING: Pf2eSkillActionDef = {
 };
 
 const IDENTIFY_MAGIC: Pf2eSkillActionDef = {
-  key: 'identify-magic',
+  key: 'identify-magic', secret: true,
   labelRu: 'Опознать магию',
   labelEn: 'Identify Magic',
   actionGlyph: 'P',
@@ -103,8 +109,8 @@ export const PF2E_SKILL_ACTION_GROUPS: readonly Pf2eSkillActionGroupDef[] = [
   {
     statistic: 'perception',
     actions: [
-      { key: 'seek', labelRu: 'Поиск', labelEn: 'Seek', actionGlyph: '1', img: foundryActionIcon('1') },
-      { key: 'sense-motive', labelRu: 'Проницательность', labelEn: 'Sense Motive', actionGlyph: '1', img: foundryActionIcon('1') },
+      { key: 'seek', secret: true, labelRu: 'Поиск', labelEn: 'Seek', actionGlyph: '1', img: foundryActionIcon('1') },
+      { key: 'sense-motive', secret: true, labelRu: 'Проницательность', labelEn: 'Sense Motive', actionGlyph: '1', img: foundryActionIcon('1') },
     ],
   },
   {
@@ -132,8 +138,8 @@ export const PF2E_SKILL_ACTION_GROUPS: readonly Pf2eSkillActionGroupDef[] = [
       { key: 'climb', labelRu: 'Карабкаться', labelEn: 'Climb', actionGlyph: '1', img: foundryActionIcon('1') },
       { key: 'force-open', labelRu: 'Выбить силой', labelEn: 'Force Open', actionGlyph: '1', img: foundryActionIcon('1'), mapAgile: false },
       { key: 'grapple', labelRu: 'Захват', labelEn: 'Grapple', actionGlyph: '1', img: foundryActionIcon('1'), mapAgile: true },
-      { key: 'high-jump', labelRu: 'Прыжок в высоту', labelEn: 'High Jump', actionGlyph: '2', img: foundryActionIcon('2') },
-      { key: 'long-jump', labelRu: 'Прыжок в длину', labelEn: 'Long Jump', actionGlyph: '2', img: foundryActionIcon('2') },
+      { key: 'high-jump', dc: 30, labelRu: 'Прыжок в высоту', labelEn: 'High Jump', actionGlyph: '2', img: foundryActionIcon('2') },
+      { key: 'long-jump', dc: 15, labelRu: 'Прыжок в длину', labelEn: 'Long Jump', actionGlyph: '2', img: foundryActionIcon('2') },
       { key: 'reposition', labelRu: 'Перемещение', labelEn: 'Reposition', actionGlyph: '1', img: foundryActionIcon('1'), mapAgile: true },
       { key: 'shove', labelRu: 'Толкнуть', labelEn: 'Shove', actionGlyph: '1', img: foundryActionIcon('1'), mapAgile: true },
       { key: 'swim', labelRu: 'Плыть', labelEn: 'Swim', actionGlyph: '1', img: foundryActionIcon('1') },
@@ -146,7 +152,7 @@ export const PF2E_SKILL_ACTION_GROUPS: readonly Pf2eSkillActionGroupDef[] = [
     actions: [
       { key: 'repair', labelRu: 'Починка', labelEn: 'Repair', actionGlyph: 'P', img: './systems/pf2e/icons/actions/repair/unknown-item.webp' },
       { key: 'craft', labelRu: 'Создание предмета', labelEn: 'Craft', actionGlyph: 'P', img: './systems/pf2e/icons/actions/craft/unknown-item.webp', requireTrained: true },
-      { key: 'identify-alchemy', labelRu: 'Опознание алхимии', labelEn: 'Identify Alchemy', actionGlyph: 'P', img: foundryActionIcon('P'), requireTrained: true },
+      { key: 'identify-alchemy', secret: true, labelRu: 'Опознание алхимии', labelEn: 'Identify Alchemy', actionGlyph: 'P', img: foundryActionIcon('P'), requireTrained: true },
       RECALL_KNOWLEDGE,
     ],
   },
@@ -165,15 +171,16 @@ export const PF2E_SKILL_ACTION_GROUPS: readonly Pf2eSkillActionGroupDef[] = [
           { slug: 'trick', labelRu: 'Трюк', labelEn: 'Trick' },
         ],
       },
-      { key: 'impersonate', labelRu: 'Выдать себя', labelEn: 'Impersonate', actionGlyph: 'P', img: foundryActionIcon('P') },
-      { key: 'lie', labelRu: 'Ложь', labelEn: 'Lie', actionGlyph: 'P', img: foundryActionIcon('P') },
+      { key: 'impersonate', secret: true, labelRu: 'Выдать себя', labelEn: 'Impersonate', actionGlyph: 'P', img: foundryActionIcon('P') },
+      { key: 'lie', secret: true, labelRu: 'Ложь', labelEn: 'Lie', actionGlyph: 'P', img: foundryActionIcon('P') },
       { key: 'feint', labelRu: 'Финт', labelEn: 'Feint', actionGlyph: '1', img: foundryActionIcon('1'), requireTrained: true },
     ],
   },
   {
     statistic: 'diplomacy',
     actions: [
-      { key: 'gather-information', labelRu: 'Сбор сведений', labelEn: 'Gather Information', actionGlyph: 'P', img: foundryActionIcon('P') },
+      { key: 'bon-mot', labelRu: 'Острота', labelEn: 'Bon Mot', actionGlyph: '1', img: foundryActionIcon('1'), requireFeat: 'bon-mot' },
+      { key: 'gather-information', secret: true, labelRu: 'Сбор сведений', labelEn: 'Gather Information', actionGlyph: 'P', img: foundryActionIcon('P') },
       { key: 'make-an-impression', labelRu: 'Произвести впечатление', labelEn: 'Make an Impression', actionGlyph: 'P', img: foundryActionIcon('P') },
       { key: 'request', labelRu: 'Просьба', labelEn: 'Request', actionGlyph: '1', img: foundryActionIcon('1') },
     ],
@@ -209,6 +216,7 @@ export const PF2E_SKILL_ACTION_GROUPS: readonly Pf2eSkillActionGroupDef[] = [
     statistic: 'nature',
     actions: [
       { key: 'command-an-animal', labelRu: 'Команда животному', labelEn: 'Command an Animal', actionGlyph: '1', img: foundryActionIcon('1') },
+      { key: 'treat-wounds', labelRu: 'Лечить раны (природная медицина)', labelEn: 'Treat Wounds (Natural Medicine)', actionGlyph: 'P', img: foundryActionIcon('P'), requireTrained: true, requireFeat: 'natural-medicine' },
       RECALL_KNOWLEDGE,
       IDENTIFY_MAGIC,
       LEARN_A_SPELL,
@@ -233,6 +241,10 @@ export const PF2E_SKILL_ACTION_GROUPS: readonly Pf2eSkillActionGroupDef[] = [
           { slug: 'dance', labelRu: 'Танец', labelEn: 'Dance' },
           { slug: 'oratory', labelRu: 'Оратор', labelEn: 'Oratory' },
           { slug: 'singing', labelRu: 'Пение', labelEn: 'Singing' },
+          { slug: 'keyboards', labelRu: 'Клавишные', labelEn: 'Keyboards' },
+          { slug: 'percussion', labelRu: 'Ударные', labelEn: 'Percussion' },
+          { slug: 'strings', labelRu: 'Струнные', labelEn: 'Strings' },
+          { slug: 'winds', labelRu: 'Духовые', labelEn: 'Winds' },
         ],
       },
     ],
@@ -244,7 +256,7 @@ export const PF2E_SKILL_ACTION_GROUPS: readonly Pf2eSkillActionGroupDef[] = [
   {
     statistic: 'society',
     actions: [
-      { key: 'create-forgery', labelRu: 'Подделка', labelEn: 'Create Forgery', actionGlyph: 'P', img: foundryActionIcon('P'), requireTrained: true },
+      { key: 'create-forgery', secret: true, dc: 20, labelRu: 'Подделка', labelEn: 'Create Forgery', actionGlyph: 'P', img: foundryActionIcon('P'), requireTrained: true },
       RECALL_KNOWLEDGE,
       SUBSIST,
       DECIPHER_WRITING,
@@ -254,15 +266,15 @@ export const PF2E_SKILL_ACTION_GROUPS: readonly Pf2eSkillActionGroupDef[] = [
     statistic: 'stealth',
     actions: [
       { key: 'avoid-notice', labelRu: 'Избегать обнаружения', labelEn: 'Avoid Notice', actionGlyph: 'P', img: foundryActionIcon('P') },
-      { key: 'conceal-an-object', labelRu: 'Спрятать предмет', labelEn: 'Conceal an Object', actionGlyph: '1', img: foundryActionIcon('1') },
-      { key: 'hide', labelRu: 'Спрятаться', labelEn: 'Hide', actionGlyph: '1', img: foundryActionIcon('1') },
-      { key: 'sneak', labelRu: 'Красться', labelEn: 'Sneak', actionGlyph: '1', img: foundryActionIcon('1') },
+      { key: 'conceal-an-object', secret: true, labelRu: 'Спрятать предмет', labelEn: 'Conceal an Object', actionGlyph: '1', img: foundryActionIcon('1') },
+      { key: 'hide', secret: true, labelRu: 'Спрятаться', labelEn: 'Hide', actionGlyph: '1', img: foundryActionIcon('1') },
+      { key: 'sneak', secret: true, labelRu: 'Красться', labelEn: 'Sneak', actionGlyph: '1', img: foundryActionIcon('1') },
     ],
   },
   {
     statistic: 'survival',
     actions: [
-      { key: 'sense-direction', labelRu: 'Ориентирование', labelEn: 'Sense Direction', actionGlyph: 'P', img: foundryActionIcon('P') },
+      { key: 'sense-direction', secret: true, labelRu: 'Ориентирование', labelEn: 'Sense Direction', actionGlyph: 'P', img: foundryActionIcon('P') },
       SUBSIST,
       { key: 'cover-tracks', labelRu: 'Замести следы', labelEn: 'Cover Tracks', actionGlyph: 'P', img: foundryActionIcon('P'), requireTrained: true },
       { key: 'track', labelRu: 'Выслеживание', labelEn: 'Track', actionGlyph: 'P', img: foundryActionIcon('P'), requireTrained: true },
@@ -289,11 +301,11 @@ export const PF2E_EXTRA_ACTIONS: ReadonlyArray<{
   readonly actionId: string;
   readonly dc?: number;
 }> = [
-  { key: 'aid', labelRu: 'Помощь (КС 15)', labelEn: 'Aid (DC 15)', actionGlyph: 'R', img: foundryActionIcon('R'), actionId: 'roll-aid', dc: 15 },
+  { key: 'aid', labelRu: 'Помощь', labelEn: 'Aid', actionGlyph: 'R', img: foundryActionIcon('R'), actionId: 'alternates:extra:aid', dc: 15 },
   { key: 'recall-knowledge', labelRu: 'Вспомнить знания', labelEn: 'Recall Knowledge', actionGlyph: '1', img: foundryActionIcon('1'), actionId: 'roll-recall-knowledge' },
   { key: 'arrest-a-fall', labelRu: 'Мягкое приземление', labelEn: 'Arrest a Fall', actionGlyph: 'R', img: foundryActionIcon('R'), actionId: 'roll-arrest-fall' },
   { key: 'grab-an-edge', labelRu: 'Удержаться за край', labelEn: 'Grab an Edge', actionGlyph: 'R', img: foundryActionIcon('R'), actionId: 'roll-grab-edge' },
   { key: 'escape', labelRu: 'Освобождение', labelEn: 'Escape', actionGlyph: '1', img: foundryActionIcon('1'), actionId: 'roll-escape' },
   { key: 'point-out', labelRu: 'Указать на цель', labelEn: 'Point Out', actionGlyph: '1', img: foundryActionIcon('1'), actionId: 'post-point-out' },
-  { key: 'earn-income', labelRu: 'Заработать деньги', labelEn: 'Earn Income', actionGlyph: 'P', img: foundryActionIcon('P'), actionId: 'post-earn-income' },
+  { key: 'earn-income', labelRu: 'Заработать деньги', labelEn: 'Earn Income', actionGlyph: 'P', img: foundryActionIcon('P'), actionId: 'earn-income' },
 ];

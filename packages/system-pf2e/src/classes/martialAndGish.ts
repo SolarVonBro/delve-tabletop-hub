@@ -54,7 +54,7 @@ const ELEMENT_DEFAULT_BLAST: Record<KineticElement, { die: 'd6' | 'd8'; damageTy
     earth: { die: 'd8', damageType: 'bludgeoning' },
     fire: { die: 'd6', damageType: 'fire' },
     metal: { die: 'd8', damageType: 'slashing' },
-    water: { die: 'd6', damageType: 'bludgeoning' },
+    water: { die: 'd8', damageType: 'bludgeoning' },
     wood: { die: 'd8', damageType: 'bludgeoning' },
   };
 
@@ -85,7 +85,13 @@ export function useKineticImpulse(
 export function computeElementalBlast(
   state: KineticistState,
   element: KineticElement,
-  options: { actions: 1 | 2; isMelee?: boolean; proficiencyWithoutLevel?: boolean },
+  options: {
+    actions: 1 | 2;
+    isMelee?: boolean;
+    proficiencyWithoutLevel?: boolean;
+    /** Traits of a weapon infusion: `thrown` and `propulsive` bring Strength to a ranged blast. */
+    traits?: readonly string[];
+  },
 ): KineticBlastResult {
   const prof = calculateProficiencyBonus(state.level, state.impulseProficiency, {
     proficiencyWithoutLevel: options.proficiencyWithoutLevel,
@@ -96,8 +102,15 @@ export function computeElementalBlast(
   // Elemental Blast scales +1 die at levels 5, 9, 13, 17
   const diceCount = 1 + Math.floor((Math.max(1, state.level) - 1) / 4);
   const spec = ELEMENT_DEFAULT_BLAST[element];
-  const flatDamageBonus =
-    (options.isMelee ? state.strMod : 0) + (options.actions === 2 ? state.conMod : 0);
+  const strength =
+    options.isMelee || options.traits?.includes('thrown')
+      ? state.strMod
+      : options.traits?.includes('propulsive')
+        ? state.strMod < 0
+          ? state.strMod
+          : Math.floor(state.strMod / 2)
+        : 0;
+  const flatDamageBonus = strength + (options.actions === 2 ? state.conMod : 0);
   const damageFormula =
     flatDamageBonus === 0
       ? `${diceCount}${spec.die}`

@@ -308,6 +308,16 @@ function onDropSheet(ev: DragEvent): void {
             <DuiBadge tone="neutral">
               {{ formatCoinsLabel(copperToCoins(derived.totalValueCp), loc) }}
             </DuiBadge>
+            <DuiButton
+              v-if="ctx.editable"
+              size="sm"
+              variant="ghost"
+              icon="user"
+              :title="t('pf2e.common.prototypeToken')"
+              @click="ctx.openPrototypeTokenConfig()"
+            >
+              {{ t('pf2e.common.prototypeToken') }}
+            </DuiButton>
           </div>
         </div>
         <div class="pf2e-head-actions">

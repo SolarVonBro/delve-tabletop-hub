@@ -1,6 +1,7 @@
 import type { CanvasToolMode, SceneLayerId } from '@delve/engine';
 
 export type LayerToolAction =
+  | 'toggleUnconstrainedMovement'
   | 'togglePathfinding'
   | 'autoTarget'
   | 'clearTemplates'
@@ -56,6 +57,14 @@ export const SCENE_LAYERS: readonly SceneLayerSpec[] = [
     tools: [
       { id: 'select', labelKey: 'game.tools.select', icon: 'mouse-pointer-2', mode: 'select' },
       { id: 'target', labelKey: 'game.tools.target', icon: 'crosshair', mode: 'target' },
+      { id: 'ruler', labelKey: 'game.tools.ruler', icon: 'ruler', mode: 'ruler' },
+      {
+        id: 'unconstrainedMovement',
+        labelKey: 'game.tools.unconstrainedMovement',
+        icon: 'ghost',
+        action: 'toggleUnconstrainedMovement',
+        gmOnly: true,
+      },
       {
         id: 'tokenPlace',
         labelKey: 'game.tools.tokenPlace',

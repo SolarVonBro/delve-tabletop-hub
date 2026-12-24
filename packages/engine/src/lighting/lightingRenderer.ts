@@ -16,8 +16,12 @@ import { clamp, parseHexColor, type Bounds, type Point } from '../math/index.js'
 import { headingDegToMathRad, type ComputedLightPolygon } from '../vision/index.js';
 import {
   LIGHT_ANIMATION_IDS,
+  colorationBlendMode,
+  colorationUsesBackdrop,
+  createBackdropLightShaderInstance,
   createLightShaderInstance,
   profileToShaderQuality,
+  resolveColorationTechnique,
   triangulateVisibilityFan,
   type LightShaderInstance,
 } from './lightShaders.js';
@@ -38,12 +42,26 @@ export interface LightHandlePositions {
   brightPx: number;
 }
 
+/** Look of what a token sees without light (Token Config, Vision tab). */
+export interface DarkvisionAppearance {
+  color: string | null;
+  attenuation: number;
+  brightness: number;
+  saturation: number;
+  contrast: number;
+}
+
 export interface ViewerVisionLightingState {
   hasLowLightVision: boolean;
   hasDarkvision: boolean;
   darkvisionRangePx: number;
   /** Live vision polygons of darkvision-capable observer token(s). */
-  darkvisionPolygons: ReadonlyArray<{ origin: Point; radiusPx: number; polygon: Float32Array }>;
+  darkvisionPolygons: ReadonlyArray<{
+    origin: Point;
+    radiusPx: number;
+    polygon: Float32Array;
+    appearance?: DarkvisionAppearance;
+  }>;
 }
 
 export interface LightingRenderInput {
@@ -69,6 +87,10 @@ export interface LightingRenderInput {
   isGm: boolean;
   gmVisionPreview?: boolean;
   viewerVision?: ViewerVisionLightingState;
+  /** Layers under the light in drawing order (map, tiles, tokens): coloration techniques react to them. */
+  backdropLayers?: readonly Container[];
+  /** False when nothing on those layers changed since the last frame (only light animations advance). */
+  backdropChanged?: boolean;
 }
 
 interface LightMeshEntry {
@@ -79,6 +101,8 @@ interface LightMeshEntry {
   lastOriginY: number;
   illumShader: LightShaderInstance;
   colorShader: LightShaderInstance;
+  /** Coloration shader with the backdrop texture; made for the first light that needs it. */
+  backdropShader: LightShaderInstance | null;
   illumMesh: Mesh<MeshGeometry, Shader>;
   colorMesh: Mesh<MeshGeometry, Shader>;
   seed: number;
@@ -96,9 +120,42 @@ function hexToRgb01(hex: string, fallback = 0xffcf86): [number, number, number] 
   return [((n >> 16) & 0xff) / 255, ((n >> 8) & 0xff) / 255, (n & 0xff) / 255];
 }
 
+/**
+ * Token sight settings as shader values. The schema defaults (attenuation 0.1, brightness 0) give the
+ * standard moonlight look.
+ */
+export function resolveDarkvisionUniforms(appearance?: DarkvisionAppearance): {
+  rgb: [number, number, number];
+  attenuation: number;
+  luminosity: number;
+  saturation: number;
+  contrast: number;
+} {
+  const a = appearance ?? {
+    color: null,
+    attenuation: 0.1,
+    brightness: 0,
+    saturation: -1,
+    contrast: 0,
+  };
+  return {
+    rgb: a.color ? hexToRgb01(a.color) : [0.56, 0.62, 0.72],
+    attenuation: clamp(0.5 + (a.attenuation - 0.1) * 0.55, 0, 1),
+    luminosity: clamp(0.35 + a.brightness * 0.65, -1, 1),
+    // A chosen vision colour would be lost in the default monochrome
+    saturation: a.color ? Math.max(0, a.saturation) : a.saturation,
+    contrast: a.contrast,
+  };
+}
+
 function unitsToPx(units: number, grid: GridConfig): number {
   if (units <= 0) return 0;
   return (units / Math.max(0.1, grid.distance)) * grid.size;
+}
+
+/** Resolution of the lightmap and the backdrop copy relative to the viewport. */
+function lightmapScale(profile: PerformanceProfile): number {
+  return profile === 'ultra' ? 1.0 : profile === 'balanced' ? 0.65 : 0.5;
 }
 
 function hashIdSeed(id: string): number {
@@ -152,11 +209,13 @@ export function computeLightHandlePositions(
  * - Pass 1 (`Illumination`): renders ambient darkness + light illumination + true darkness into a
  *   viewport-sized `RenderTexture` and multiplies it onto the battlemap (`blendMode: 'multiply'`).
  * - Pass 2 (`Coloration`): renders animated color patterns / glows directly over illuminated areas
- *   (`blendMode: 'screen'`) and ominous void shaders for negative darkness sources.
+ *   with the light's Foundry coloration technique, and ominous void shaders for negative darkness
+ *   sources. Techniques that react to the scene sample a copy of the layers below the light; the copy is
+ *   drawn only while such a light is in view, and again only when those layers or the camera changed.
  * - Strictly honors `PerformanceProfile`:
  *   - `ultra`: 1.0x lightmap RT, full multi-octave shaders, up to 60 FPS only while animated light is in view.
  *   - `balanced`: 0.65x lightmap RT, simplified 1-octave shaders, capped 30 FPS while animated light is in view.
- *   - `eco`: 0.5x lightmap RT, smooth static radial gradient with ZERO animation loop (0% idle GPU/CPU!).
+ *   - `eco`: no backdrop copy (the blend unit weighs the colour by the scene), 0.5x lightmap RT, smooth static radial gradient with ZERO animation loop (0% idle GPU/CPU!).
  */
 export class LightingLayerRenderer {
   public readonly view: Container;
@@ -172,6 +231,10 @@ export class LightingLayerRenderer {
   private rtWidth = 0;
   private rtHeight = 0;
   private readonly rtMatrix = new Matrix();
+
+  private backdropRT: RenderTexture | null = null;
+  private backdropStale = true;
+  private readonly backdropMatrix = new Matrix();
 
   private readonly entries = new Map<string, LightMeshEntry>();
   private readonly darkvisionEntries: DarkvisionMeshEntry[] = [];
@@ -258,6 +321,16 @@ export class LightingLayerRenderer {
     const lowLight = Boolean(input.viewerVision?.hasLowLightVision);
     const activeIds = new Set<string>();
     let hasNegativeVisible = false;
+    const darknessLevel = clamp(input.globalDarkness, 0, 1);
+    const canSampleBackdrop =
+      quality > 0 &&
+      input.renderer !== null &&
+      input.viewportWidth > 0 &&
+      input.viewportHeight > 0 &&
+      Boolean(input.backdropLayers?.some((layer) => layer.visible));
+    if (!canSampleBackdrop) this.releaseBackdrop();
+    if (input.backdropChanged !== false) this.backdropStale = true;
+    let backdropNeeded = false;
     let order = 10;
 
     // 1. Update Darkvision moonlight meshes (drawn onto Illumination RT before regular lights)
@@ -275,9 +348,10 @@ export class LightingLayerRenderer {
         dv.radiusPx,
       );
       entry.polygonRef = dv.polygon;
-      entry.shader.uLightColor.set([0.56, 0.62, 0.72, 0.85]);
-      entry.shader.uLightRadii.set([0.75, 0.5, 0.35, 0]);
-      entry.shader.uLightColorMod.set([-1, 0, 0, 0]);
+      const look = resolveDarkvisionUniforms(dv.appearance);
+      entry.shader.uLightColor.set([...look.rgb, 0.85]);
+      entry.shader.uLightRadii.set([0.75, look.attenuation, look.luminosity, 0]);
+      entry.shader.uLightColorMod.set([look.saturation, look.contrast, 0, 0]);
       entry.shader.uLightAnim.set([0, 0, 0, 0]);
       entry.shader.uLightAnimExtra.set([1, 0, 0, 1]);
       entry.shader.uLightCone.set([-1, 0, -1, 0]);
@@ -387,14 +461,25 @@ export class LightingLayerRenderer {
 
       // Update Coloration pass mesh (animated color patterns & glowing aura on scene)
       const colorPassMode = src.negative ? 2 : 1;
-      entry.colorMesh.blendMode = src.negative ? 'normal' : 'screen';
+      const technique = resolveColorationTechnique(src.coloration);
+      const useBackdrop = canSampleBackdrop && !src.negative && colorationUsesBackdrop(technique);
+      entry.colorMesh.blendMode = src.negative
+        ? 'normal'
+        : colorationBlendMode(technique, useBackdrop);
       entry.colorMesh.zIndex = sortKey;
-      entry.colorMesh.visible = src.alpha > 0.01;
+      // Natural Light has no effect in daylight
+      entry.colorMesh.visible =
+        src.alpha > 0.01 && (src.negative || technique !== 10 || darknessLevel > 0.005);
+      if (useBackdrop && entry.colorMesh.visible) backdropNeeded = true;
+      const colorShader = useBackdrop ? this.getBackdropShader(entry, input) : entry.colorShader;
+      if (entry.colorMesh.shader !== colorShader.shader) {
+        entry.colorMesh.shader = colorShader.shader;
+      }
       if (entry.colorMesh.parent !== this.colorationView) {
         this.colorationView.addChild(entry.colorMesh);
       }
 
-      entry.colorShader.uLightColor.set([
+      colorShader.uLightColor.set([
         r,
         g,
         b,
@@ -402,25 +487,23 @@ export class LightingLayerRenderer {
           ? clamp(src.alpha * (input.isGm && !input.gmVisionPreview ? 0.55 : 0.88), 0.2, 0.92)
           : src.alpha,
       ]);
-      entry.colorShader.uLightRadii.set([
+      colorShader.uLightRadii.set([
         effectiveBrightRatio,
         src.attenuation,
         src.luminosity,
         src.shadows,
       ]);
-      entry.colorShader.uLightColorMod.set([src.saturation, src.contrast, colorPassMode, quality]);
-      entry.colorShader.uLightAnim.set([
-        timeSec,
-        animId,
-        src.animation.speed,
-        src.animation.intensity,
-      ]);
-      entry.colorShader.uLightAnimExtra.set([dirSign, src.negative ? 1 : 0, entry.seed, 0]);
-      entry.colorShader.uLightCone.set([coneCos, dirX, dirY, isCone ? 1 : 0]);
-      entry.colorShader.uniforms.update();
+      colorShader.uLightColorMod.set([src.saturation, src.contrast, colorPassMode, quality]);
+      colorShader.uLightAnim.set([timeSec, animId, src.animation.speed, src.animation.intensity]);
+      colorShader.uLightAnimExtra.set([dirSign, src.negative ? 1 : 0, entry.seed, 0]);
+      colorShader.uLightCone.set([coneCos, dirX, dirY, isCone ? 1 : 0]);
+      colorShader.uLightTechnique.set([technique, darknessLevel, 0, 0]);
+      colorShader.uniforms.update();
 
       order += 1;
     }
+
+    if (backdropNeeded) this.renderBackdrop(input);
 
     // Hide off-screen cached lights and prune deleted ones
     const knownSourceIds = new Set(input.sources.map((s) => s.id));
@@ -430,6 +513,7 @@ export class LightingLayerRenderer {
         entry.colorMesh.parent?.removeChild(entry.colorMesh);
         entry.illumMesh.destroy({ children: false });
         entry.colorMesh.destroy({ children: false });
+        entry.backdropShader?.shader.destroy();
         entry.geometry.destroy(true);
         this.entries.delete(id);
       } else if (!activeIds.has(id)) {
@@ -450,7 +534,7 @@ export class LightingLayerRenderer {
       (effectiveDarkness > 0.005 || hasNegativeVisible || dvList.length > 0);
 
     if (needsIlluminationPass && input.renderer) {
-      const rtScale = input.profile === 'ultra' ? 1.0 : input.profile === 'balanced' ? 0.65 : 0.5;
+      const rtScale = lightmapScale(input.profile);
       const targetW = Math.max(2, Math.round(input.viewportWidth * rtScale));
       const targetH = Math.max(2, Math.round(input.viewportHeight * rtScale));
 
@@ -646,12 +730,82 @@ export class LightingLayerRenderer {
       lastOriginY: NaN,
       illumShader,
       colorShader,
+      backdropShader: null,
       illumMesh,
       colorMesh,
       seed: hashIdSeed(id),
     };
     this.entries.set(id, entry);
     return entry;
+  }
+
+  private getBackdropShader(
+    entry: LightMeshEntry,
+    input: LightingRenderInput,
+  ): LightShaderInstance {
+    entry.backdropShader ??= createBackdropLightShaderInstance(this.ensureBackdropRT(input).source);
+    const { x, y, scale } = input.stageTransform;
+    const s = Math.max(0.01, scale);
+    entry.backdropShader.uLightBackdrop.set([
+      s / input.viewportWidth,
+      s / input.viewportHeight,
+      x / input.viewportWidth,
+      y / input.viewportHeight,
+    ]);
+    return entry.backdropShader;
+  }
+
+  /** The texture keeps its source when the viewport changes, so shaders stay bound to it. */
+  private ensureBackdropRT(input: LightingRenderInput): RenderTexture {
+    const scale = lightmapScale(input.profile);
+    const width = Math.max(2, Math.round(input.viewportWidth * scale));
+    const height = Math.max(2, Math.round(input.viewportHeight * scale));
+    if (!this.backdropRT) {
+      this.backdropRT = RenderTexture.create({ width, height, resolution: 1, dynamic: true });
+      this.backdropStale = true;
+    } else if (this.backdropRT.source.width !== width || this.backdropRT.source.height !== height) {
+      this.backdropRT.resize(width, height, 1);
+      this.backdropStale = true;
+    }
+    return this.backdropRT;
+  }
+
+  /** Draws the layers under the light into the backdrop texture, if they or the camera changed. */
+  private renderBackdrop(input: LightingRenderInput): void {
+    const target = this.ensureBackdropRT(input);
+    const { x, y, scale } = input.stageTransform;
+    const rtScale = lightmapScale(input.profile);
+    const s = Math.max(0.01, scale) * rtScale;
+    const m = this.backdropMatrix;
+    const cameraMoved = m.a !== s || m.tx !== x * rtScale || m.ty !== y * rtScale;
+    if (!this.backdropStale && !cameraMoved) return;
+    m.set(s, 0, 0, s, x * rtScale, y * rtScale);
+    let clear = true;
+    for (const layer of input.backdropLayers ?? []) {
+      if (!layer.visible) continue;
+      input.renderer!.render({
+        container: layer,
+        target,
+        clear,
+        clearColor: [0, 0, 0, 1],
+        transform: m,
+      });
+      clear = false;
+    }
+    this.backdropStale = false;
+  }
+
+  private releaseBackdrop(): void {
+    if (!this.backdropRT) return;
+    for (const entry of this.entries.values()) {
+      if (!entry.backdropShader) continue;
+      entry.colorMesh.shader = entry.colorShader.shader;
+      entry.backdropShader.shader.destroy();
+      entry.backdropShader = null;
+    }
+    this.backdropRT.destroy(true);
+    this.backdropRT = null;
+    this.backdropStale = true;
   }
 
   private getOrCreateDarkvisionEntry(index: number): DarkvisionMeshEntry {
@@ -691,6 +845,7 @@ export class LightingLayerRenderer {
   }
 
   destroy(): void {
+    this.releaseBackdrop();
     for (const entry of this.entries.values()) {
       entry.illumMesh.destroy({ children: false });
       entry.colorMesh.destroy({ children: false });

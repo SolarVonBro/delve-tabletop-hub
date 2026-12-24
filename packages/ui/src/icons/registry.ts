@@ -1,4 +1,5 @@
 import {
+  Activity,
   Archive,
   ArrowDown,
   ArrowLeft,
@@ -149,7 +150,9 @@ import {
   Share2,
   Shield,
   ShieldCheck,
+  ShieldHalf,
   ShieldPlus,
+  Signature,
   SkipForward,
   Skull,
   SlidersHorizontal,
@@ -198,6 +201,7 @@ import type { IconElement, IconNode } from './types';
  * screen needs it. Names follow Lucide so the catalogue at lucide.dev can be used to pick new ones.
  */
 const LUCIDE_ICONS: Record<string, IconNode> = {
+  activity: Activity,
   archive: Archive,
   'arrow-down': ArrowDown,
   'arrow-left': ArrowLeft,
@@ -348,8 +352,10 @@ const LUCIDE_ICONS: Record<string, IconNode> = {
   'share-2': Share2,
   shield: Shield,
   'shield-check': ShieldCheck,
+  'shield-half': ShieldHalf,
   'shield-plus': ShieldPlus,
   'skip-forward': SkipForward,
+  signature: Signature,
   skull: Skull,
   'sliders-horizontal': SlidersHorizontal,
   smartphone: Smartphone,

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { SequenceRandomSource } from '@delve/shared';
+import { SequenceRandomSource, createDocument } from '@delve/shared';
 import {
   CONDITION_SLUGS,
+  PF2E_COMBAT_AUTOMATION,
   PF2E_RULE_PRESET_TEMPLATES,
+  PF2E_TOKEN_SYNC_PROVIDER,
   Pf2eAuraAutomationEngine,
   advanceAfflictionTimer,
   applyDamageToVitals,
@@ -20,6 +22,7 @@ import {
   expandConditionsWithDependencies,
   getCoverModifiers,
   pf2eAuraToTokenAura,
+  preparePf2eActor,
   processPersistentDamageTurnEnd,
   processRuleElements,
   processTurnEndConditions,
@@ -34,7 +37,9 @@ import {
   upgradeCoverWithTakeCover,
   type AfflictionState,
   type AuraTokenParticipant,
+  type CharacterDerivedData,
   type MapTokenGeometry,
+  type NpcDerivedData,
   type VitalsState,
 } from '../index.js';
 
@@ -628,5 +633,137 @@ describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking,
     expect(endRes.updatedVitals.hp).toBe(16);
     expect(endRes.persistentDamage.removedIds).toEqual(['bleed-1']);
     expect(endRes.updatedConditions['frightened']).toBe(1);
+  });
+
+  it('Domain 1.1B parity: Stupefied on Spell/Class DC, Enfeebled on melee damage, NPC Drained/Encumbered, Blinded/Deafened flat checks, TokenSyncProvider & unlinked NPC persistence', () => {
+    // 1. Stupefied 2 penalizes Spell Attack, Spell DC, and INT-based Class DC; Enfeebled 2 penalizes STR weapon damage
+    const sword = createPf2eItem('weapon', 'Длинный меч', {
+      equipped: true,
+      category: 'martial',
+      group: 'sword',
+      damage: { dice: 1, die: 'd8', damageType: 'slashing', bonus: 0 },
+      traits: { value: [], rarity: 'common' },
+    });
+    const arcaneEntry = createPf2eItem('spellcastingEntry', 'Аркана', {
+      tradition: 'arcane',
+      preparedType: 'prepared',
+      attribute: 'int',
+      proficiencyRank: 1,
+    });
+    const baseHero = createPf2eActor(
+      'character',
+      'Эзра',
+      {
+        details: { level: 3, keyAttribute: 'int' },
+        abilities: { str: 3, dex: 1, con: 2, int: 4, wis: 1, cha: 0 },
+        proficiencies: {
+          classDC: 1,
+          weapons: { simple: 1, martial: 1, unarmed: 1, advanced: 0 },
+        },
+        conditions: {},
+      },
+      [sword, arcaneEntry],
+    );
+    const debuffedHero = createPf2eActor(
+      'character',
+      'Эзра',
+      {
+        details: { level: 3, keyAttribute: 'int' },
+        abilities: { str: 3, dex: 1, con: 2, int: 4, wis: 1, cha: 0 },
+        proficiencies: {
+          classDC: 1,
+          weapons: { simple: 1, martial: 1, unarmed: 1, advanced: 0 },
+        },
+        conditions: { stupefied: 2, enfeebled: 2 },
+      },
+      [sword, arcaneEntry],
+    );
+    const dBase = preparePf2eActor(baseHero).system.derived as CharacterDerivedData;
+    const dDebuff = preparePf2eActor(debuffedHero).system.derived as CharacterDerivedData;
+    expect(dDebuff.spellcasting[0]!.spellAttack.totalModifier).toBe(
+      dBase.spellcasting[0]!.spellAttack.totalModifier - 2,
+    );
+    expect(dDebuff.spellcasting[0]!.spellDC.dc).toBe(dBase.spellcasting[0]!.spellDC.dc - 2);
+    expect(dDebuff.classDC.dc).toBe(dBase.classDC.dc - 2);
+    expect(dDebuff.strikes[0]!.damage.flatBonus).toBe(dBase.strikes[0]!.damage.flatBonus - 2);
+
+    // 2. NPC Drained reduces max HP by level * value, Encumbered reduces land speed by 10 ft
+    const baseNpc = createPf2eActor('npc', 'Орк-воин', {
+      details: { level: 4 },
+      attributes: {
+        ac: 20,
+        hp: { value: 60, max: 60, temp: 0 },
+        speed: { land: 25, fly: 0, swim: 0, climb: 0, burrow: 0, notes: '' },
+      },
+      conditions: {},
+    });
+    const debuffedNpc = createPf2eActor('npc', 'Орк-воин', {
+      details: { level: 4 },
+      attributes: {
+        ac: 20,
+        hp: { value: 60, max: 60, temp: 0 },
+        speed: { land: 25, fly: 0, swim: 0, climb: 0, burrow: 0, notes: '' },
+      },
+      conditions: { drained: 2, encumbered: true },
+    });
+    const npcBaseD = preparePf2eActor(baseNpc).system.derived as NpcDerivedData;
+    const npcDebuffD = preparePf2eActor(debuffedNpc).system.derived as NpcDerivedData;
+    expect(npcDebuffD.maxHp).toBe(npcBaseD.maxHp - 8);
+    expect(npcDebuffD.speeds.land).toBe(15);
+
+    // 3. Blinded -> DC 11 flat check, Deafened on auditory -> DC 5 flat check
+    const blindChecks = collectRequiredFlatChecks({ attackerConditions: { blinded: true } });
+    expect(blindChecks.some((c) => c.dc === 11)).toBe(true);
+    const deafChecks = collectRequiredFlatChecks({
+      attackerConditions: { deafened: true },
+      isAuditory: true,
+    });
+    expect(deafChecks.some((c) => c.dc === 5)).toBe(true);
+
+    // 4. PF2E_TOKEN_SYNC_PROVIDER: Small 0.8 autoscale preserving mirror sign, RBV darkvision & blinded, empty loot auto-hide
+    const gnome = createPf2eActor('character', 'Гном', {
+      traits: { size: 'sm', value: ['gnome', 'humanoid'] },
+      details: { alliance: 'party' },
+      senses: [{ type: 'darkvision', acuity: 'precise', range: 60 }],
+    });
+    const gnomeTok = createDocument('Token', {
+      actorId: gnome.id,
+      actorLink: true,
+      texture: { scaleX: -1, scaleY: 1 },
+    });
+    const syncedGnome = PF2E_TOKEN_SYNC_PROVIDER.syncTokenFromActor(gnomeTok, gnome, {
+      rulesBasedVision: true,
+      autoscale: true,
+    });
+    expect(syncedGnome.tokenPatch?.texture?.scaleX).toBeCloseTo(-0.8, 3);
+    expect(syncedGnome.tokenPatch?.texture?.scaleY).toBeCloseTo(0.8, 3);
+    expect(syncedGnome.tokenPatch?.sight?.visionMode).toBe('darkvision');
+    expect(syncedGnome.tokenPatch?.detectionModes?.some((m) => m.id === 'darkvision')).toBe(true);
+
+    const emptyChest = createPf2eActor('loot', 'Пустой сундук', { hiddenWhenEmpty: true });
+    const chestTok = createDocument('Token', { actorId: emptyChest.id, actorLink: true, hidden: false });
+    const syncedChest = PF2E_TOKEN_SYNC_PROVIDER.syncTokenFromActor(chestTok, emptyChest, {});
+    expect(syncedChest.forceActorLink).toBe(true);
+    expect(syncedChest.tokenPatch?.hidden).toBe(true);
+
+    // 5. Unlinked NPC damage persists nextConditions (dying/unconscious) into token.delta.system
+    const goblin = createPf2eActor('npc', 'Гоблин', {
+      attributes: { hp: { value: 6, max: 6, temp: 0 } },
+    });
+    const goblinTok = createDocument('Token', { actorId: goblin.id, actorLink: false });
+    const dmgRes = PF2E_COMBAT_AUTOMATION.applyDamage({
+      actor: goblin,
+      token: goblinTok,
+      rawAmount: 10,
+      damageType: 'slashing',
+      skipIwr: true,
+    });
+    expect(dmgRes.hpAfter).toBe(0);
+    expect(dmgRes.tokenDeltaPatch).toBeDefined();
+    const deltaConds = (
+      (dmgRes.tokenDeltaPatch as { system?: { conditions?: Record<string, unknown> } })?.system
+        ?.conditions ?? {}
+    );
+    expect(Object.keys(deltaConds).length).toBeGreaterThan(0);
   });
 });

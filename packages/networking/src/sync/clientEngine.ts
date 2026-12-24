@@ -1,11 +1,20 @@
 import {
+  CORE_PERMISSIONS_SETTING,
+  canControlToken,
   cloneDefault,
   deriveUserPasswordVerifier,
   generateId,
+  hasWorldPermission,
+  isGamemaster,
+  normalizeWorldPermissions,
+  settingDocumentId,
   userPasswordProof,
+  type AclUser,
+  type ActorDocument,
   type CoreDocumentType,
   type CoreDocumentTypeMap,
   type SceneDocument,
+  type TokenDocument,
   type UserRole,
 } from '@delve/shared';
 import {
@@ -20,6 +29,7 @@ import {
   type EphemeralWireMessage,
   type LobbyCharacterChoice,
   type LobbyPlayerInfo,
+  type MoveWaypoint,
   type StateWireMessage,
   type WireDeltaOp,
   type WorldJoinInfo,
@@ -122,6 +132,28 @@ interface PendingOptimisticMove {
   targetX: number;
   targetY: number;
   targetElevation: number;
+  /** Fields sent with the move, as they were before it. */
+  prevFields: TokenMoveFields;
+}
+
+/** Token fields a drag may change together with the position. */
+export type TokenMoveFields = Partial<Pick<TokenDocument, 'movementAction' | 'sort'>>;
+
+/** A token edit the host has not answered yet: it stays visible over older updates from the host. */
+interface PendingTokenEdit {
+  sceneId: string;
+  tokenId: string;
+  patch: Record<string, unknown>;
+}
+
+/** What this user may do with a token, by the documents and permissions the host sent. */
+export interface TokenRights {
+  /** Owns the token's actor (or is a game master): may move it and change its state of play. */
+  control: boolean;
+  configure: boolean;
+  delete: boolean;
+  create: boolean;
+  gamemaster: boolean;
 }
 
 export interface ReconcileEvent {
@@ -165,6 +197,7 @@ export class ClientStateEngine {
 
   private readonly collections = new Map<CoreDocumentType, Map<string, Record<string, unknown>>>();
   private readonly pendingOptimistic = new Map<string, PendingOptimisticMove>();
+  private readonly pendingTokenEdits = new Map<string, PendingTokenEdit>();
   private readonly pendingCmdResolvers = new Map<
     string,
     { resolve: () => void; reject: (err: Error) => void }
@@ -303,12 +336,11 @@ export class ClientStateEngine {
   /**
    * Sends a validated command to the host and resolves once acknowledged (or rejects on ACL/error).
    */
-  sendCommand(action: ClientCommandAction): Promise<void> {
+  sendCommand(action: ClientCommandAction, cmdId = generateId()): Promise<void> {
     if (!this.link || this.link.getState() !== 'connected') {
       return Promise.reject(new Error('Not connected to host'));
     }
 
-    const cmdId = generateId();
     const command: ClientCommand = {
       cmdId,
       clientTime: Date.now(),
@@ -339,7 +371,13 @@ export class ClientStateEngine {
     y: number,
     elevation?: number,
     rotation?: number,
+    waypoints?: readonly MoveWaypoint[],
+    fields: TokenMoveFields = {},
   ): Promise<void> {
+    const extra: TokenMoveFields = {
+      ...(fields.movementAction !== undefined ? { movementAction: fields.movementAction } : {}),
+      ...(fields.sort !== undefined ? { sort: fields.sort } : {}),
+    };
     // Read the stored scene without copying it (documents here are immutable values).
     const scene = (this.collections.get('Scene')?.get(sceneId) ?? null) as SceneDocument | null;
     const token = scene?.tokens.find((t) => t.id === tokenId);
@@ -357,6 +395,10 @@ export class ClientStateEngine {
         targetX: x,
         targetY: y,
         targetElevation: elevation ?? token.elevation,
+        prevFields: {
+          ...(extra.movementAction !== undefined ? { movementAction: token.movementAction } : {}),
+          ...(extra.sort !== undefined ? { sort: token.sort } : {}),
+        },
       });
 
       const localOp: WireDeltaOp = {
@@ -370,6 +412,7 @@ export class ClientStateEngine {
           y,
           ...(elevation !== undefined ? { elevation } : {}),
           ...(rotation !== undefined ? { rotation } : {}),
+          ...extra,
         },
       };
       applyWireDeltaOp(this.collections, localOp);
@@ -399,12 +442,87 @@ export class ClientStateEngine {
             y,
             elevation,
             rotation,
+            ...(waypoints ? { waypoints: waypoints.map((p) => ({ ...p })) } : {}),
+            ...extra,
           },
         },
       }),
     );
 
     return promise;
+  }
+
+  /**
+   * Changes a token of the user's own actor. The change is applied to the local mirror at once and kept
+   * on top of host updates until the host answers; a refusal brings back the host's version.
+   */
+  updateTokenOptimistic(
+    sceneId: string,
+    tokenId: string,
+    patch: Record<string, unknown>,
+  ): Promise<void> {
+    const cmdId = generateId();
+    const sent = this.sendCommand({ type: 'token.update', sceneId, tokenId, patch }, cmdId);
+    // Not connected, or an in-memory host that has answered already: nothing to predict.
+    if (!this.pendingCmdResolvers.has(cmdId)) return sent;
+    const edit: PendingTokenEdit = { sceneId, tokenId, patch: cloneDefault(patch) };
+    this.pendingTokenEdits.set(cmdId, edit);
+    const op = this.tokenEditOp(edit);
+    applyWireDeltaOp(this.collections, op);
+    for (const cb of this.deltaHooks) cb([op], this.lastSeq);
+    return sent;
+  }
+
+  /** What the user may do with `token` (the host checks again on every command). */
+  getTokenRights(token: TokenDocument): TokenRights {
+    if (!this.userId || this.role === null) {
+      return { control: false, configure: false, delete: false, create: false, gamemaster: false };
+    }
+    const user: AclUser = { id: this.userId, role: this.role };
+    const actor = token.actorId
+      ? ((this.collections.get('Actor')?.get(token.actorId) ?? null) as ActorDocument | null)
+      : null;
+    const setting = this.collections
+      .get('Setting')
+      ?.get(settingDocumentId(CORE_PERMISSIONS_SETTING.namespace, CORE_PERMISSIONS_SETTING.key));
+    const matrix = normalizeWorldPermissions(setting?.['value']);
+    const control = canControlToken(token, actor, user);
+    return {
+      control,
+      configure: control && hasWorldPermission(user, 'tokenConfigure', matrix),
+      delete: control && hasWorldPermission(user, 'tokenDelete', matrix),
+      create: control && hasWorldPermission(user, 'tokenCreate', matrix),
+      gamemaster: isGamemaster(user),
+    };
+  }
+
+  /** Whether the GM paused the game. */
+  isWorldPaused(): boolean {
+    const world = this.worldId ? this.collections.get('World')?.get(this.worldId) : undefined;
+    return world?.['paused'] === true;
+  }
+
+  private tokenEditOp(edit: PendingTokenEdit): WireDeltaOp {
+    return {
+      kind: 'embedded.patch',
+      collection: 'Scene',
+      parentId: edit.sceneId,
+      field: 'tokens',
+      id: edit.tokenId,
+      diff: edit.patch,
+    };
+  }
+
+  /** Puts unanswered edits back over the tokens the host's update touched. */
+  private reapplyTokenEdits(ops: readonly WireDeltaOp[]): void {
+    if (this.pendingTokenEdits.size === 0) return;
+    const touched = new Set<string>();
+    for (const op of ops) {
+      if ('field' in op && op.field === 'tokens') touched.add(op.id);
+    }
+    for (const edit of this.pendingTokenEdits.values()) {
+      if (touched.has(edit.tokenId)) applyWireDeltaOp(this.collections, this.tokenEditOp(edit));
+    }
   }
 
   selectCharacter(actorId: string | null): Promise<void> {
@@ -496,6 +614,7 @@ export class ClientStateEngine {
     }
     this.pendingCmdResolvers.clear();
     this.pendingOptimistic.clear();
+    this.pendingTokenEdits.clear();
   }
 
   private detachCurrentLink(): void {
@@ -630,6 +749,7 @@ export class ClientStateEngine {
         this.lastSeq = msg.seq;
         this.hasInitialSnapshot = true;
         this.pendingOptimistic.clear();
+        this.pendingTokenEdits.clear();
         for (const cb of this.snapshotHooks) cb(msg.seq);
         return;
 
@@ -642,6 +762,7 @@ export class ClientStateEngine {
         if (msg.ackCmdIds) {
           for (const cmdId of msg.ackCmdIds) {
             this.pendingOptimistic.delete(cmdId);
+            this.pendingTokenEdits.delete(cmdId);
             const resolver = this.pendingCmdResolvers.get(cmdId);
             if (resolver) {
               this.pendingCmdResolvers.delete(cmdId);
@@ -649,12 +770,14 @@ export class ClientStateEngine {
             }
           }
         }
+        this.reapplyTokenEdits(msg.ops);
         for (const cb of this.deltaHooks) cb(msg.ops, this.lastSeq);
         return;
       }
 
       case 'cmd.ack': {
         this.pendingOptimistic.delete(msg.cmdId);
+        this.pendingTokenEdits.delete(msg.cmdId);
         const resolver = this.pendingCmdResolvers.get(msg.cmdId);
         if (resolver) {
           this.pendingCmdResolvers.delete(msg.cmdId);
@@ -666,9 +789,11 @@ export class ClientStateEngine {
       case 'cmd.reject': {
         const opt = this.pendingOptimistic.get(msg.cmdId);
         this.pendingOptimistic.delete(msg.cmdId);
+        this.pendingTokenEdits.delete(msg.cmdId);
 
         if (msg.correction) {
           applyWireDeltaOp(this.collections, msg.correction);
+          this.reapplyTokenEdits([msg.correction]);
           for (const cb of this.deltaHooks) cb([msg.correction], this.lastSeq);
         } else if (opt) {
           const rollbackOp: WireDeltaOp = {
@@ -682,6 +807,7 @@ export class ClientStateEngine {
               y: opt.prevY,
               elevation: opt.prevElevation,
               rotation: opt.prevRotation,
+              ...opt.prevFields,
             },
           };
           applyWireDeltaOp(this.collections, rollbackOp);

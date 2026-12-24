@@ -20,6 +20,15 @@ import type { CharacterSystemData } from '../../schemas/index.js';
 import type { RollInspectionReport } from '../../rules/modifiers/index.js';
 import { resolvePf2eIcon } from '../../icons/index.js';
 import {
+  linkWeaponAmmo,
+  loadWeapon,
+  selectLoadedAmmo,
+  setLoadedAmount,
+  unloadWeapon,
+  weaponAmmoState,
+  type WeaponAmmoState,
+} from '../../inventory/index.js';
+import {
   BASIC_SKILL_ACTIONS,
   DOWNTIME_ACTIVITY_SPECS,
   EXPLORATION_ACTIVITY_SPECS,
@@ -85,9 +94,6 @@ function weaponModeFor(itemId: string) {
       twoHand: false,
       versatile: null,
       modular: null,
-      thrown: false,
-      ammo: null,
-      loaded: true,
     }
   );
 }
@@ -101,6 +107,46 @@ function patchWeaponMode(itemId: string, patch: Record<string, unknown>): void {
       [itemId]: { ...prev, ...patch },
     },
   });
+}
+
+/** Ammunition of every attack that uses some, by weapon. */
+const ammoByWeapon = computed(() => {
+  const items = props.actor.items;
+  return new Map(
+    items.flatMap((item): [string, WeaponAmmoState][] => {
+      const ammo = item.type === 'weapon' ? weaponAmmoState(item, items) : null;
+      return ammo && !ammo.builtIn ? [[item.id, ammo]] : [];
+    }),
+  );
+});
+
+const loadable = (ammo: WeaponAmmoState): ItemDocument[] =>
+  ammo.compatible.filter(
+    (a) => a.system['carryType'] !== 'stowed' && Number(a.system['quantity'] ?? 1) > 0,
+  );
+
+const quantityLabel = (item: ItemDocument): string =>
+  `${item.name} (${Number(item.system['quantity'] ?? 1)})`;
+
+/** Runs an ammunition change on the stored items (never on prepared copies) and saves the result. */
+function commitItems(change: (items: readonly ItemDocument[]) => ItemDocument[] | null): boolean {
+  if (!props.ctx.editable) return false;
+  const next = change(props.ctx.getRawDocument()?.items ?? []);
+  if (!next) return false;
+  props.ctx.updateDocument({ items: next });
+  return true;
+}
+
+function reload(strike: PreparedWeaponStrike, ammoId: string): void {
+  if (commitItems((items) => loadWeapon(items, strike.itemId, ammoId))) {
+    runAuxiliary(strike, 'reload');
+  }
+}
+
+function changeLoaded(strike: PreparedWeaponStrike, ammoId: string, ev: Event): void {
+  const input = ev.target as HTMLInputElement;
+  const amount = Number(input.value);
+  commitItems((items) => setLoadedAmount(items, strike.itemId, ammoId, amount));
 }
 
 function runAuxiliary(
@@ -118,19 +164,18 @@ function runAuxiliary(
     props.ctx.updateEmbeddedItem(item.id, {
       system: { ...item.system, carryType: 'dropped', equipped: false },
     });
-  } else if (action === 'reload') {
-    const mode = weaponModeFor(strike.itemId);
-    patchWeaponMode(strike.itemId, {
-      loaded: true,
-      ammo: mode.ammo !== null ? Math.max(0, mode.ammo - 1) : null,
-    });
   }
   props.ctx.postChatCard({
     title: `${t(`pf2e.character.aux.${action}`)}: ${strike.name}`,
     subtitle: props.actor.name,
     content: t(`pf2e.character.aux.${action}`),
     img: strikeIconFor(strike),
-    actionCost: action === 'release' ? 'free' : '1',
+    actionCost:
+      action === 'release'
+        ? 'free'
+        : action === 'reload'
+          ? String(ammoByWeapon.value.get(strike.itemId)?.reloadActions || 1)
+          : '1',
     speakerAlias: props.actor.name,
   });
 }
@@ -295,7 +340,48 @@ function toggleRollOption(key: string, val: boolean): void {
             </div>
           </div>
 
-          <!-- Weapon Mode Toggles (1H/2H, Versatile, Modular, Thrown, Reload/Ammo, Auxiliary) -->
+          <!-- Other ways to attack with the weapon: thrown -->
+          <div
+            v-for="(alt, altIndex) in strike.altUsages ?? []"
+            :key="`${alt.itemId}-${altIndex}`"
+            class="pf2e-row-between pca-alt-usage"
+            data-testid="pf2e-strike-alt"
+          >
+            <span class="pf2e-muted">
+              {{
+                `${t('pf2e.character.thrownMode')} (${t('pf2e.common.feet', { n: alt.range ?? 0 })}) · ${alt.damage.formula}`
+              }}
+            </span>
+            <div class="pf2e-strike-btns">
+              <button
+                v-for="i in [0, 1, 2] as const"
+                :key="i"
+                v-tooltip="i === 0 ? formatBreakdownTooltip(alt.inspector, locale) : undefined"
+                type="button"
+                class="pf2e-roll-btn"
+                :class="{ primary: i === 0 }"
+                @click="emit('roll-strike', alt, i, $event)"
+              >
+                {{ formatSigned(alt.attackModifier + alt.map[i]) }}
+              </button>
+              <button
+                type="button"
+                class="pf2e-roll-btn"
+                @click="emit('roll-strike-damage', alt, false)"
+              >
+                {{ t('pf2e.common.damage') }}
+              </button>
+              <button
+                type="button"
+                class="pf2e-roll-btn"
+                @click="emit('roll-strike-damage', alt, true)"
+              >
+                {{ t('pf2e.common.crit') }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Weapon mode toggles (1H/2H, versatile, modular), ammunition and auxiliary actions -->
           <div v-if="strike.itemId !== 'unarmed-fist'" class="pca-weapon-modes">
             <!-- 1H / 2H -->
             <button
@@ -308,6 +394,19 @@ function toggleRollOption(key: string, val: boolean): void {
               @click="patchWeaponMode(strike.itemId, { twoHand: !strike.usingTwoHand })"
             >
               {{ strike.usingTwoHand ? `2H (${strike.twoHandDie})` : '1H' }}
+            </button>
+
+            <!-- Both barrels -->
+            <button
+              v-if="strike.hasDoubleBarrel"
+              type="button"
+              class="pca-mode-pill"
+              :class="{ active: strike.usingDoubleBarrel }"
+              :disabled="!ctx.editable"
+              data-testid="pf2e-toggle-double-barrel"
+              @click="patchWeaponMode(strike.itemId, { doubleBarrel: !strike.usingDoubleBarrel })"
+            >
+              {{ t('pf2e.character.doubleBarrel') }}
             </button>
 
             <!-- Versatile Damage Type -->
@@ -350,45 +449,98 @@ function toggleRollOption(key: string, val: boolean): void {
               </button>
             </template>
 
-            <!-- Thrown / Melee toggle -->
-            <button
-              v-if="strike.thrownRange"
-              type="button"
-              class="pca-mode-pill"
-              :class="{ active: strike.usingThrown }"
-              :disabled="!ctx.editable"
-              @click="patchWeaponMode(strike.itemId, { thrown: !strike.usingThrown })"
-            >
-              {{
-                strike.usingThrown
-                  ? `${t('pf2e.character.thrownMode')} (${t('pf2e.common.feet', { n: strike.thrownRange })})`
-                  : t('pf2e.character.meleeMode')
-              }}
-            </button>
-
-            <!-- Reload / Ammo -->
-            <template v-if="strike.reload && strike.reload !== '-'">
-              <span class="pf2e-muted">{{ `${t('pf2e.character.reload')}: ${strike.reload}` }}</span>
-              <input
-                v-if="ctx.editable"
-                type="number"
-                class="pf2e-mini-num pca-ammo-input"
-                :value="weaponModeFor(strike.itemId).ammo ?? 10"
-                min="0"
+            <!-- Ammunition: a linked stack, or what is loaded -->
+            <template v-if="ammoByWeapon.get(strike.itemId)">
+              <template v-if="ammoByWeapon.get(strike.itemId)!.requiresReload">
+                <span
+                  v-for="loaded in ammoByWeapon.get(strike.itemId)!.loaded"
+                  :key="loaded.item.id"
+                  class="pca-loaded"
+                >
+                  <button
+                    type="button"
+                    class="pca-mode-pill"
+                    :class="{
+                      active: ammoByWeapon.get(strike.itemId)!.selected?.id === loaded.item.id,
+                    }"
+                    :disabled="!ctx.editable"
+                    @click="
+                      commitItems((items) => selectLoadedAmmo(items, strike.itemId, loaded.item.id))
+                    "
+                  >
+                    {{ loaded.item.name }}
+                  </button>
+                  <input
+                    type="number"
+                    class="pf2e-mini-num pca-ammo-input"
+                    min="0"
+                    :max="loaded.max"
+                    :value="loaded.quantity"
+                    :disabled="!ctx.editable"
+                    :aria-label="t('pf2e.character.ammo')"
+                    @change="changeLoaded(strike, loaded.item.id, $event)"
+                  />
+                  <DuiIconButton
+                    v-if="ctx.editable"
+                    icon="x"
+                    size="sm"
+                    :label="t('pf2e.character.unload')"
+                    @click="
+                      commitItems((items) => unloadWeapon(items, strike.itemId, loaded.item.id))
+                    "
+                  />
+                </span>
+                <select
+                  v-if="ctx.editable && ammoByWeapon.get(strike.itemId)!.remaining > 0"
+                  class="pca-ammo-select"
+                  data-testid="pf2e-reload"
+                  :aria-label="t('pf2e.character.aux.reload')"
+                  :disabled="loadable(ammoByWeapon.get(strike.itemId)!).length === 0"
+                  value=""
+                  @change="reload(strike, ($event.target as HTMLSelectElement).value)"
+                >
+                  <option value="">
+                    {{
+                      loadable(ammoByWeapon.get(strike.itemId)!).length === 0
+                        ? t('pf2e.character.noAmmo')
+                        : `${t('pf2e.character.reload')}: ${strike.reload}`
+                    }}
+                  </option>
+                  <option
+                    v-for="a in loadable(ammoByWeapon.get(strike.itemId)!)"
+                    :key="a.id"
+                    :value="a.id"
+                  >
+                    {{ quantityLabel(a) }}
+                  </option>
+                </select>
+              </template>
+              <select
+                v-else
+                class="pca-ammo-select"
+                data-testid="pf2e-link-ammo"
                 :aria-label="t('pf2e.character.ammo')"
+                :value="ammoByWeapon.get(strike.itemId)!.selected?.id ?? ''"
+                :disabled="!ctx.editable"
                 @change="
-                  patchWeaponMode(strike.itemId, {
-                    ammo: Math.max(0, Number(($event.target as HTMLInputElement).value) || 0),
-                  })
+                  commitItems((items) =>
+                    linkWeaponAmmo(
+                      items,
+                      strike.itemId,
+                      ($event.target as HTMLSelectElement).value,
+                    ),
+                  )
                 "
-              />
-              <button
-                type="button"
-                class="pca-mode-pill"
-                @click="runAuxiliary(strike, 'reload')"
               >
-                {{ t('pf2e.character.aux.reload') }}
-              </button>
+                <option value="">{{ t('pf2e.character.noAmmo') }}</option>
+                <option
+                  v-for="a in ammoByWeapon.get(strike.itemId)!.compatible"
+                  :key="a.id"
+                  :value="a.id"
+                >
+                  {{ quantityLabel(a) }}
+                </option>
+              </select>
             </template>
 
             <!-- Auxiliary Actions -->
@@ -670,6 +822,29 @@ function toggleRollOption(key: string, val: boolean): void {
   border-color: var(--dui-accent);
   background: var(--dui-accent-soft);
   color: var(--dui-accent);
+}
+
+.pca-loaded {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.pca-ammo-select {
+  max-width: 180px;
+  padding: 2px 4px;
+  border: 1px solid var(--dui-border);
+  border-radius: var(--dui-radius-sm);
+  background: var(--dui-raised);
+  color: var(--dui-text);
+  font-size: 0.7rem;
+}
+
+.pca-alt-usage {
+  width: 100%;
+  padding-top: 5px;
+  border-top: 1px dashed var(--dui-divider);
+  font-size: 0.75rem;
 }
 
 .pca-ammo-input {

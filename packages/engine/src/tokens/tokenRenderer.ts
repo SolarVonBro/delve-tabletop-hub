@@ -20,16 +20,31 @@ import {
   type TokenVisualState,
 } from './tokenManager.js';
 
+/** Canonical Foundry VTT disposition & control border colors (`CONFIG.Canvas.dispositionColors`). */
+export const FOUNDRY_DISPOSITION_COLORS = {
+  CONTROLLED: 0xff9829,
+  PARTY: 0x33bc4e,
+  FRIENDLY: 0x43dfdf,
+  NEUTRAL: 0xf1d836,
+  HOSTILE: 0xe72124,
+  SECRET: 0xa612d4,
+} as const;
+
 const DISPOSITION_COLORS: Record<TokenDocument['disposition'], number> = {
-  friendly: 0x5fb878,
-  neutral: 0xc9b07a,
-  hostile: 0xd96b6b,
-  secret: 0x9b82d6,
+  friendly: FOUNDRY_DISPOSITION_COLORS.FRIENDLY,
+  neutral: FOUNDRY_DISPOSITION_COLORS.NEUTRAL,
+  hostile: FOUNDRY_DISPOSITION_COLORS.HOSTILE,
+  secret: FOUNDRY_DISPOSITION_COLORS.SECRET,
 };
 
 export type TokenNameVisibilityMode = 'always' | 'hover' | 'owner' | 'none';
 export type TokenHealthDisplayMode = 'numbers' | 'bar' | 'estimate' | 'none';
 export type TokenConditionsVisibilityMode = 'all' | 'owner' | 'gm';
+
+export interface CustomHealthStatusEntry {
+  readonly label: string;
+  readonly marker: number;
+}
 
 export interface TokenDisplayPolicy {
   allyName: TokenNameVisibilityMode;
@@ -38,6 +53,10 @@ export interface TokenDisplayPolicy {
   enemyHealth: TokenHealthDisplayMode;
   allyConditions: TokenConditionsVisibilityMode;
   enemyConditions: TokenConditionsVisibilityMode;
+  /** When true, World Display Matrix overrides individual token `displayName` / `displayBars`. Default false (1-to-1 Foundry per-token authoritative). */
+  globalOverride?: boolean;
+  /** Optional custom `HealthStatusMenu` thresholds (Q12). */
+  healthStatuses?: readonly CustomHealthStatusEntry[];
   locale: 'ru' | 'en';
 }
 
@@ -48,17 +67,65 @@ export interface HealthEstimateTier {
   readonly key: 'uninjured' | 'barely' | 'injured' | 'badly' | 'nearDeath' | 'down';
 }
 
+function hslToHexNumber(hDeg: number, sPct: number, lPct: number): { color: number; hex: string } {
+  const s = sPct / 100;
+  const l = lPct / 100;
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((hDeg / 60) % 2) - 1));
+  const m = l - c / 2;
+  let r: number;
+  let g: number;
+  let b: number;
+  if (hDeg < 60) [r, g, b] = [c, x, 0];
+  else if (hDeg < 120) [r, g, b] = [x, c, 0];
+  else if (hDeg < 180) [r, g, b] = [0, c, x];
+  else if (hDeg < 240) [r, g, b] = [0, x, c];
+  else if (hDeg < 300) [r, g, b] = [x, 0, c];
+  else [r, g, b] = [c, 0, x];
+  const R = Math.round((r + m) * 255);
+  const G = Math.round((g + m) * 255);
+  const B = Math.round((b + m) * 255);
+  const color = (R << 16) | (G << 8) | B;
+  const hex = `#${color.toString(16).padStart(6, '0')}`;
+  return { color, hex };
+}
+
 /**
- * Computes Foundry Health Estimate style qualitative injury state from current/max HP.
+ * Computes Foundry / `pf2e-hud` qualitative Health Status from current/max HP (+ optional SP & Temp HP
+ * and optional custom `HealthStatusMenu` thresholds).
  */
 export function computeHealthEstimate(
   current: number,
   max: number,
   locale: 'ru' | 'en' = 'ru',
+  customStatuses?: readonly CustomHealthStatusEntry[] | null,
 ): HealthEstimateTier {
   const safeMax = Math.max(1, max);
   const ratio = clamp(current / safeMax, 0, 1);
   const isRu = locale === 'ru';
+
+  if (customStatuses && customStatuses.length >= 2) {
+    const sorted = [...customStatuses].sort((a, b) => a.marker - b.marker);
+    const dead = sorted[0]!;
+    const full = sorted[sorted.length - 1]!;
+    if (current <= 0) {
+      return { key: 'down', label: dead.label, color: 0x9b9ba6, colorHex: '#9b9ba6' };
+    }
+    if (current >= safeMax) {
+      return { key: 'uninjured', label: full.label, color: 0x5fb878, colorHex: '#5fb878' };
+    }
+    // `pf2e-hud` getEntryFromHealthData: the highest marker the HP percent reaches.
+    const percent = Math.max(ratio * 100, 1);
+    const intermediates = sorted.slice(1, -1);
+    let chosen = intermediates[0] ?? full;
+    for (const entry of intermediates) {
+      if (percent >= entry.marker) chosen = entry;
+    }
+    const { color, hex } = hslToHexNumber(clamp(ratio * 120, 0, 120), 68, 56);
+    const key =
+      ratio < 0.25 ? 'nearDeath' : ratio < 0.5 ? 'badly' : ratio < 0.75 ? 'injured' : 'barely';
+    return { key, label: chosen.label, color, colorHex: hex };
+  }
 
   if (current <= 0) {
     return {
@@ -108,6 +175,13 @@ export function computeHealthEstimate(
   };
 }
 
+function rgbFloatToHex(r: number, g: number, b: number): number {
+  const R = clamp(Math.round(r * 255), 0, 255);
+  const G = clamp(Math.round(g * 255), 0, 255);
+  const B = clamp(Math.round(b * 255), 0, 255);
+  return (R << 16) | (G << 8) | B;
+}
+
 interface StatusBadgeVisual {
   sprite: Sprite;
   badgeText: Text;
@@ -116,10 +190,13 @@ interface StatusBadgeVisual {
 
 interface TokenDisplayNode {
   root: Container;
+  turnMarker: Graphics;
   body: Graphics;
   spriteMask: Graphics;
   sprite: Sprite | null;
   videoEl: HTMLVideoElement | null;
+  overlayEffectSprite: Sprite;
+  lastOverlayUrl: string;
   bars: Graphics;
   statuses: Graphics;
   statusContainer: Container;
@@ -140,10 +217,22 @@ export interface TokenRendererSyncOptions {
   cameraScale?: number;
   /** Active renderer DPR (`app.renderer.resolution`), used for HiDPI text rasterization. */
   rendererResolution?: number;
+  /** Scene grid size in pixels (used for canonical Foundry bar height = `max(grid/12, 8)`). */
+  gridSize?: number;
+  /** Scene grid units (e.g. `фт` / `ft`) appended to elevation badge. */
+  gridUnits?: string;
+  /** Current viewer userId (distinguishes own orange corner target triangles vs other players' pips). */
+  viewerId?: string;
   isGm: boolean;
+  /** True while `Alt` (Highlight Objects) is held — draws disposition borders on all visible tokens. */
+  highlightObjects?: boolean;
   ownerTokenIds?: ReadonlySet<string>;
+  /** Tokens detected only by an imprecise sense (hearing/tremorsense/scent) — rendered as blackout silhouette. */
+  impreciseTokenIds?: ReadonlySet<string>;
+  /** Tokens perceived via monochrome darkvision. */
+  monochromeTokenIds?: ReadonlySet<string>;
   statusLayout: StatusIconLayout;
-  /** Optional SDK-supplied resolver mapping a condition slug (`frightened`, `prone`) to a color icon URL. */
+  /** Optional SDK-supplied resolver mapping a condition slug (`frightened`, `prone`, `dead`) to a color icon URL. */
   resolveStatusIcon?: (slug: string) => string | null;
   marqueeRect: Rect | null;
   ringController?: DynamicRingController;
@@ -156,14 +245,16 @@ export interface TokenRendererSyncOptions {
 }
 
 /**
- * PixiJS v8 Token Layer Renderer:
- * - Viewport-culled token display objects (off-screen tokens stay hidden, saving GPU draw calls)
- * - Disposition borders & dynamic ring styling
- * - Resource bars (up to 3 bars + Temp HP + Shield overlay segments)
- * - Zoom-independent nameplates & elevation badges
- * - Status icon grid or radial arc rendering
- * - Multi-user colored targeting reticles & box marquee selection overlay
- * - WebM video token playback in ultra/balanced and static freeze-frame in eco!
+ * PixiJS v8 Token Layer Renderer (1-to-1 Foundry VTT v13 + `foundryvtt/pf2e`):
+ * - Natural unclipped art by default (`circularMask: false`), Dynamic Ring opt-in, circular selection ring default (Q1)
+ * - Foundry double-stroke disposition border shown ONLY on hover/control/`Alt`
+ * - Full `texture.fit`, `anchorX/Y`, `offsetX/Y`, `texture.rotation`, `texture.tint`, `alpha` on sprite ONLY
+ * - Imprecise-sense blackout silhouette + monochrome darkvision tint + Secret disposition non-owner privacy
+ * - Foundry v13 Turn Marker (`mode`, `animation`, `disposition`, static in `eco`)
+ * - PF2e `_drawBar` (Bar 1 bottom green→red ramp + Temp HP top-half cyan split, Bar 2 top blue ramp, `max(grid/12, 8)`)
+ * - Column-major stable-key Status Icons + non-condition active Effect icons + 60% Overlay Effect (`dead` etc.)
+ * - 4 orange corner target triangles for viewer + colored top pips for other players
+ * - Zoom-sharp nameplates (per-token authoritative unless `globalOverride`) & centered-above elevation with units
  */
 export class TokenLayerRenderer {
   public readonly tokensLayer: Container;
@@ -173,7 +264,6 @@ export class TokenLayerRenderer {
   private renderedVisibleCount = 0;
   private readonly heraldryUrls = new Map<string, string>();
 
-  /** `onTextureReady` asks for a redraw once an image finished loading. */
   constructor(private readonly onTextureReady: () => void = () => {}) {
     this.tokensLayer = new Container();
     this.tokensLayer.label = 'delve-tokens-container';
@@ -204,7 +294,6 @@ export class TokenLayerRenderer {
       const inViewport = boundsIntersectsRect(opts.visibleBounds, state.footprint.boundingRect);
       node.root.visible = inViewport;
       if (!inViewport) {
-        // Pause video decode for off-screen video tokens too!
         if (node.videoEl && !node.videoEl.paused) {
           node.videoEl.pause();
         }
@@ -215,9 +304,16 @@ export class TokenLayerRenderer {
       node.root.x = state.renderX;
       node.root.y = state.renderY;
       node.root.zIndex = zIndex++;
-      node.root.alpha = state.document.hidden ? state.document.alpha * 0.45 : state.document.alpha;
+      // Keep root at full opacity so bars, nameplates, statuses & target reticles NEVER fade with token.alpha!
+      node.root.alpha = 1;
 
-      const dispColor = DISPOSITION_COLORS[state.document.disposition];
+      const isOwner = opts.ownerTokenIds?.has(state.id) ?? false;
+      const isSecretHidden =
+        state.document.disposition === 'secret' && !opts.isGm && !isOwner;
+      const isImprecise = opts.impreciseTokenIds?.has(state.id) ?? false;
+      const isMonochrome = opts.monochromeTokenIds?.has(state.id) ?? false;
+
+      const dispColor = this.resolveDispositionColor(state.document, isOwner);
       const evaluatedRing = opts.ringController
         ? opts.ringController.evaluate(
             state.document,
@@ -227,15 +323,23 @@ export class TokenLayerRenderer {
           )
         : null;
 
-      this.syncVideoOrTexture(node, state, evaluatedRing);
-      this.drawTokenBody(node, state, evaluatedRing);
-      this.drawResourceBars(node, state, opts);
-      this.drawStatusIcons(node, state, opts);
-      this.drawSelectionAndTargets(node, state, opts);
-      this.syncLabels(node, state, opts);
+      this.drawTurnMarker(node, state, evaluatedRing, dispColor, opts);
+      this.syncVideoOrTexture(node, state, evaluatedRing, {
+        isImprecise,
+        isMonochrome,
+      });
+      this.drawTokenBody(node, state, evaluatedRing, dispColor, {
+        isImprecise,
+        isSecretHidden,
+        opts,
+      });
+      this.drawOverlayEffect(node, state, opts, isImprecise || isSecretHidden);
+      this.drawResourceBars(node, state, opts, isImprecise || isSecretHidden);
+      this.drawStatusIcons(node, state, opts, isImprecise || isSecretHidden);
+      this.drawSelectionAndTargets(node, state, opts, dispColor, isSecretHidden);
+      this.syncLabels(node, state, opts, isImprecise || isSecretHidden);
     }
 
-    // Destroy display objects for removed tokens
     for (const [id, node] of this.nodes.entries()) {
       if (!activeIds.has(id)) {
         this.destroyNode(node);
@@ -247,13 +351,25 @@ export class TokenLayerRenderer {
     this.renderedVisibleCount = visibleCount;
   }
 
+  private resolveDispositionColor(doc: TokenDocument, isOwner: boolean): number {
+    if (doc.disposition === 'friendly' && isOwner && doc.actorLink) {
+      return FOUNDRY_DISPOSITION_COLORS.PARTY;
+    }
+    return DISPOSITION_COLORS[doc.disposition];
+  }
+
   private createNode(state: TokenVisualState): TokenDisplayNode {
     const root = new Container();
     root.label = `token-${state.id}`;
 
+    const turnMarker = new Graphics();
+    turnMarker.label = `token-turn-marker-${state.id}`;
     const body = new Graphics();
     const spriteMask = new Graphics();
     spriteMask.label = `token-mask-${state.id}`;
+    const overlayEffectSprite = new Sprite(Texture.EMPTY);
+    overlayEffectSprite.anchor.set(0.5);
+    overlayEffectSprite.visible = false;
     const bars = new Graphics();
     const statuses = new Graphics();
     const statusContainer = new Container();
@@ -298,11 +414,14 @@ export class TokenLayerRenderer {
         stroke: { color: 0x141416, width: 3, join: 'round' },
       },
     });
-    elevationText.anchor.set(1, 0);
+    // Canonical Foundry: centered ABOVE token!
+    elevationText.anchor.set(0.5, 1);
 
     root.addChild(
+      turnMarker,
       body,
       spriteMask,
+      overlayEffectSprite,
       bars,
       statuses,
       statusContainer,
@@ -314,10 +433,13 @@ export class TokenLayerRenderer {
 
     return {
       root,
+      turnMarker,
       body,
       spriteMask,
       sprite: null,
       videoEl: null,
+      overlayEffectSprite,
+      lastOverlayUrl: '',
       bars,
       statuses,
       statusContainer,
@@ -331,14 +453,63 @@ export class TokenLayerRenderer {
     };
   }
 
+  private drawTurnMarker(
+    node: TokenDisplayNode,
+    state: TokenVisualState,
+    ring: EvaluatedTokenRing | null,
+    dispColor: number,
+    opts: TokenRendererSyncOptions,
+  ): void {
+    const g = node.turnMarker;
+    g.clear();
+    const tm = state.document.turnMarker;
+    if (!ring?.isActiveTurn || tm?.mode === 'disabled') return;
+
+    const w = state.footprint.widthPx;
+    const h = state.footprint.heightPx;
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const r = Math.max(w, h) * 0.54;
+    const color = tm?.disposition ? dispColor : 0xe6c16a;
+    const profile = opts.profile ?? 'balanced';
+    const anim = tm?.animation ?? 'spin';
+    const now = opts.nowMs ?? 0;
+
+    const pulse =
+      profile !== 'eco' && (anim === 'pulse' || anim === 'spinPulse')
+        ? 0.94 + 0.08 * Math.sin(now * 0.005)
+        : 1;
+    const spinRad =
+      profile !== 'eco' && (anim === 'spin' || anim === 'spinPulse')
+        ? (now * 0.00085) % (Math.PI * 2)
+        : 0;
+    const rr = r * pulse;
+
+    g.circle(cx, cy, rr);
+    g.fill({ color, alpha: 0.14 });
+    g.stroke({ color, width: 2.5, alpha: 0.85 });
+
+    // 4 ornate cardinal ticks rotating around active combatant (static in eco!)
+    const tickCount = 4;
+    for (let i = 0; i < tickCount; i++) {
+      const ang = spinRad + (i * Math.PI * 2) / tickCount;
+      const x1 = cx + Math.cos(ang) * (rr - 4);
+      const y1 = cy + Math.sin(ang) * (rr - 4);
+      const x2 = cx + Math.cos(ang) * (rr + 7);
+      const y2 = cy + Math.sin(ang) * (rr + 7);
+      g.moveTo(x1, y1).lineTo(x2, y2);
+    }
+    g.stroke({ color, width: 3.2, alpha: 0.96 });
+  }
+
   private syncVideoOrTexture(
     node: TokenDisplayNode,
     state: TokenVisualState,
     ring: EvaluatedTokenRing | null,
+    senseState: { isImprecise: boolean; isMonochrome: boolean },
   ): void {
     const doc = state.document;
     const imageSrc = ring?.enabled && ring.subjectSrc ? ring.subjectSrc : doc.texture.src;
-    // Tokens without an image get a heraldic portrait of their actor.
     const heraldryKey = `heraldry:${doc.actorId || doc.id}:${doc.name}`;
     const src = imageSrc || heraldryKey;
     const w = state.footprint.widthPx;
@@ -358,6 +529,7 @@ export class TokenLayerRenderer {
       }
 
       if (src && typeof document !== 'undefined') {
+        const spriteInsertIdx = Math.max(0, node.root.getChildIndex(node.spriteMask));
         if (state.isVideo) {
           const video = document.createElement('video');
           video.src = src;
@@ -370,13 +542,13 @@ export class TokenLayerRenderer {
           const sprite = new Sprite(tex);
           sprite.anchor.set(0.5);
           node.sprite = sprite;
-          node.root.addChildAt(sprite, 1);
+          node.root.addChildAt(sprite, spriteInsertIdx);
         } else {
           const sprite = new Sprite(Texture.EMPTY);
           sprite.anchor.set(0.5);
           sprite.visible = false;
           node.sprite = sprite;
-          node.root.addChildAt(sprite, 1);
+          node.root.addChildAt(sprite, spriteInsertIdx);
           const url = imageSrc || this.heraldryUrl(heraldryKey, doc.actorId || doc.id, doc.name);
           void loadImageTexture(url).then((tex) => {
             if (!tex || sprite.destroyed || node.sprite !== sprite) return;
@@ -393,35 +565,95 @@ export class TokenLayerRenderer {
         if (node.videoEl.paused) {
           void node.videoEl.play().catch(() => {});
         }
-      } else {
-        // Eco preset: freeze WebM video tokens on frame 0 to save GPU/CPU decode
-        if (!node.videoEl.paused) {
-          node.videoEl.pause();
-        }
+      } else if (!node.videoEl.paused) {
+        node.videoEl.pause();
       }
     }
 
     if (node.sprite && node.sprite.texture !== Texture.EMPTY) {
+      const hasRing = Boolean(ring?.enabled || doc.ring.enabled);
+      const useCircularMask = Boolean(doc.circularMask === true || (hasRing && !ring?.popOut));
       const subjectScale = ring?.enabled ? ring.subjectScale * (ring.popOut ? 1.08 : 0.92) : 1;
       const boost = ring?.scaleBoost ?? 1;
       const texW = Math.max(1, node.sprite.texture.width);
       const texH = Math.max(1, node.sprite.texture.height);
-      const baseDiameter = Math.min(w, h);
-      const coverScale = baseDiameter / Math.min(texW, texH);
+      const fit = doc.texture.fit ?? 'contain';
 
-      node.sprite.x = w * 0.5;
-      node.sprite.y = h * 0.5 - (ring?.popOut ? h * 0.06 : 0);
+      let scaleBaseX: number;
+      let scaleBaseY: number;
+      if (useCircularMask || hasRing) {
+        const baseDiameter = Math.min(w, h);
+        const s = baseDiameter / Math.min(texW, texH);
+        scaleBaseX = s;
+        scaleBaseY = s;
+      } else {
+        // Canonical Foundry `texture.fit` modes respecting rectangular tokens (2x1, 1x2, etc.)
+        switch (fit) {
+          case 'cover': {
+            const s = Math.max(w / texW, h / texH);
+            scaleBaseX = s;
+            scaleBaseY = s;
+            break;
+          }
+          case 'fill': {
+            scaleBaseX = w / texW;
+            scaleBaseY = h / texH;
+            break;
+          }
+          case 'width': {
+            const s = w / texW;
+            scaleBaseX = s;
+            scaleBaseY = s;
+            break;
+          }
+          case 'height': {
+            const s = h / texH;
+            scaleBaseX = s;
+            scaleBaseY = s;
+            break;
+          }
+          case 'contain':
+          default: {
+            const s = Math.min(w / texW, h / texH);
+            scaleBaseX = s;
+            scaleBaseY = s;
+            break;
+          }
+        }
+      }
+
+      const anchorX = clamp(doc.texture.anchorX ?? 0.5, 0, 1);
+      const anchorY = clamp(doc.texture.anchorY ?? 0.5, 0, 1);
+      node.sprite.anchor.set(anchorX, anchorY);
+      node.sprite.x = w * 0.5 + (doc.texture.offsetX ?? 0);
+      node.sprite.y = h * 0.5 + (doc.texture.offsetY ?? 0) - (ring?.popOut ? h * 0.06 : 0);
       node.sprite.scale.set(
-        coverScale * state.document.texture.scaleX * subjectScale * boost,
-        coverScale * state.document.texture.scaleY * subjectScale * boost,
+        scaleBaseX * doc.texture.scaleX * subjectScale * boost,
+        scaleBaseY * doc.texture.scaleY * subjectScale * boost,
       );
-      node.sprite.angle = state.renderRotation;
+      // Lock Rotation locks artwork angle while allowing vision/light cones to rotate freely!
+      node.sprite.angle = (doc.lockRotation ? 0 : state.renderRotation) + (doc.texture.rotation ?? 0);
 
-      const useCircularMask = state.document.circularMask !== false && !ring?.popOut;
-      const ringWidth = Math.max(2, baseDiameter * (ring?.enabled ? 0.055 : 0.036));
-      const maskRadius = Math.max(2, baseDiameter * 0.5 * boost - ringWidth * 0.85);
+      // Token alpha applies to sprite ONLY (never dims bars, nameplates or status icons!)
+      const spriteAlpha = doc.hidden ? doc.alpha * 0.45 : doc.alpha;
+      node.sprite.alpha = senseState.isImprecise ? Math.min(0.82, spriteAlpha) : spriteAlpha;
+
+      // Imprecise silhouette / Monochrome darkvision / Configured texture.tint
+      if (senseState.isImprecise) {
+        node.sprite.tint = 0x0b0b0f;
+      } else if (senseState.isMonochrome) {
+        node.sprite.tint = 0xb8bcc6;
+      } else if (doc.texture.tint) {
+        node.sprite.tint = parseHexColor(doc.texture.tint, 0xffffff);
+      } else {
+        node.sprite.tint = 0xffffff;
+      }
+
       node.spriteMask.clear();
       if (useCircularMask) {
+        const baseDiameter = Math.min(w, h);
+        const ringWidth = Math.max(2, baseDiameter * (hasRing ? 0.055 : 0.036));
+        const maskRadius = Math.max(2, baseDiameter * 0.5 * boost - ringWidth * 0.85);
         node.spriteMask.circle(w * 0.5, h * 0.5, maskRadius);
         node.spriteMask.fill({ color: 0xffffff, alpha: 1 });
         node.sprite.mask = node.spriteMask;
@@ -444,83 +676,91 @@ export class TokenLayerRenderer {
     node: TokenDisplayNode,
     state: TokenVisualState,
     ring: EvaluatedTokenRing | null,
+    dispColor: number,
+    ctx: { isImprecise: boolean; isSecretHidden: boolean; opts: TokenRendererSyncOptions },
   ): void {
+    const doc = state.document;
     const w = state.footprint.widthPx;
     const h = state.footprint.heightPx;
     const cx = w * 0.5;
     const cy = h * 0.5;
     const boost = ring?.scaleBoost ?? 1;
     const baseDiameter = Math.min(w, h);
-    // Exact grid-square tangent circle: outer ring edge aligns cleanly with [0, w] and [0, h]
-    const ringWidth = Math.max(2, baseDiameter * (ring?.enabled ? 0.055 : 0.036));
+    const hasRing = Boolean(ring?.enabled || doc.ring.enabled);
+    const useCircularFrame = hasRing || doc.circularMask === true;
+    const ringWidth = Math.max(2, baseDiameter * (hasRing ? 0.055 : 0.036));
     const r = Math.max(4, baseDiameter * 0.5 * boost - ringWidth * 0.5);
-    const dispColor = DISPOSITION_COLORS[state.document.disposition];
-    const ringColor = ring
-      ? ring.ringColor
-      : state.document.ring.enabled
-        ? parseHexColor(state.document.ring.ringColor, dispColor)
-        : dispColor;
-    const bgColor = ring
-      ? ring.backgroundColor
-      : state.document.ring.enabled
-        ? parseHexColor(state.document.ring.backgroundColor, 0x242427)
-        : 0x242427;
 
     const g = node.body;
     g.clear();
 
-    // Base token disc
-    g.circle(cx, cy, r);
-    g.fill({ color: bgColor, alpha: 0.94 });
-
-    // Background inner wave / radial gradient accent
-    if (ring?.enabled && ring.hasBackgroundWave) {
-      g.circle(cx, cy, r * 0.72);
-      g.fill({ color: ringColor, alpha: 0.14 });
+    // Imprecise sense (hearing/tremorsense/scent): subtle sonar/pulse outline around silhouette
+    if (ctx.isImprecise) {
+      const profile = ctx.opts.profile ?? 'balanced';
+      const now = ctx.opts.nowMs ?? 0;
+      // Hearing senses somebody nearly all the time: only `ultra` spends animation frames on it
+      const pulse = profile === 'ultra' ? 0.45 + 0.35 * Math.sin(now * 0.005) : 0.72;
+      g.circle(cx, cy, r);
+      g.stroke({ color: 0x8cc8ff, width: 2.5, alpha: pulse });
+      return;
     }
 
-    // Main outer ring stroke (drawn cleanly tangent to grid square borders)
-    g.circle(cx, cy, r);
-    g.stroke({ color: ringColor, width: ringWidth, alpha: 0.96 });
+    // Q1: Draw permanent disc + outer ring ONLY when Dynamic Ring or circularMask is explicitly enabled!
+    if (useCircularFrame) {
+      const ringColor = ring
+        ? ring.ringColor
+        : doc.ring.enabled
+          ? parseHexColor(doc.ring.ringColor, dispColor)
+          : dispColor;
+      const bgColor = ring
+        ? ring.backgroundColor
+        : doc.ring.enabled
+          ? parseHexColor(doc.ring.backgroundColor, 0x242427)
+          : 0x242427;
 
-    // Dynamic Ring stylistic overlays (brass bevel, double ring, runic/ornate glyphs)
-    if (ring?.enabled || state.document.ring.enabled) {
-      const style = ring?.style ?? 'brass';
-      if (style === 'brass' || style === 'double' || style === 'ornate') {
-        g.circle(cx, cy, r * 0.84);
-        g.stroke({ color: ringColor, width: 1.6, alpha: 0.58 });
+      g.circle(cx, cy, r);
+      g.fill({ color: bgColor, alpha: 0.94 });
+
+      if (ring?.enabled && ring.hasBackgroundWave) {
+        g.circle(cx, cy, r * 0.72);
+        g.fill({ color: ringColor, alpha: 0.14 });
       }
-      if (style === 'runic' || style === 'ornate') {
-        const ticks = style === 'ornate' ? 8 : 12;
-        for (let i = 0; i < ticks; i++) {
-          const ang = (i * Math.PI * 2) / ticks;
-          const x1 = cx + Math.cos(ang) * (r * 0.86);
-          const y1 = cy + Math.sin(ang) * (r * 0.86);
-          const x2 = cx + Math.cos(ang) * (r * 1.03);
-          const y2 = cy + Math.sin(ang) * (r * 1.03);
-          g.moveTo(x1, y1);
-          g.lineTo(x2, y2);
+
+      g.circle(cx, cy, r);
+      g.stroke({ color: ringColor, width: ringWidth, alpha: 0.96 });
+
+      if (hasRing) {
+        const style = ring?.style ?? 'brass';
+        if (style === 'brass' || style === 'double' || style === 'ornate') {
+          g.circle(cx, cy, r * 0.84);
+          g.stroke({ color: ringColor, width: 1.6, alpha: 0.58 });
         }
-        g.stroke({ color: ringColor, width: 1.8, alpha: 0.85 });
+        if (style === 'runic' || style === 'ornate') {
+          const ticks = style === 'ornate' ? 8 : 12;
+          for (let i = 0; i < ticks; i++) {
+            const ang = (i * Math.PI * 2) / ticks;
+            const x1 = cx + Math.cos(ang) * (r * 0.86);
+            const y1 = cy + Math.sin(ang) * (r * 0.86);
+            const x2 = cx + Math.cos(ang) * (r * 1.03);
+            const y2 = cy + Math.sin(ang) * (r * 1.03);
+            g.moveTo(x1, y1);
+            g.lineTo(x2, y2);
+          }
+          g.stroke({ color: ringColor, width: 1.8, alpha: 0.85 });
+        }
       }
-    }
-
-    // Active combat turn golden halo
-    if (ring?.isActiveTurn && ring.turnPulseAlpha > 0) {
-      g.circle(cx, cy, r + 5);
-      g.stroke({ color: 0xe6c16a, width: 3, alpha: ring.turnPulseAlpha });
     }
 
     // Reactive damage / heal / status flash
     if (ring?.flashColor !== null && ring && ring.flashAlpha > 0) {
       g.circle(cx, cy, r + 2);
-      g.fill({ color: ring.flashColor, alpha: ring.flashAlpha * 0.34 });
+      g.fill({ color: ring.flashColor, alpha: ring.flashAlpha * 0.3 });
       g.stroke({ color: ring.flashColor, width: 4.5, alpha: ring.flashAlpha });
     }
 
-    // Orientation pointer notch showing facing angle when rotated or unlocked
-    if (!state.document.lockRotation) {
-      const rad = ((state.renderRotation - 90) * Math.PI) / 180;
+    // Orientation pointer notch aligned to Foundry standard (0° = South / +Y!) when unlocked & hovered/selected
+    if (!doc.lockRotation && !ctx.isSecretHidden && (state.selected || state.hovered || useCircularFrame)) {
+      const rad = ((state.renderRotation + 90) * Math.PI) / 180;
       const tipX = cx + Math.cos(rad) * (r + 5);
       const tipY = cy + Math.sin(rad) * (r + 5);
       const baseLeftX = cx + Math.cos(rad - 0.16) * (r - 2);
@@ -528,7 +768,56 @@ export class TokenLayerRenderer {
       const baseRightX = cx + Math.cos(rad + 0.16) * (r - 2);
       const baseRightY = cy + Math.sin(rad + 0.16) * (r - 2);
       g.poly([tipX, tipY, baseLeftX, baseLeftY, baseRightX, baseRightY]);
-      g.fill({ color: ringColor, alpha: 0.9 });
+      g.fill({ color: state.selected ? FOUNDRY_DISPOSITION_COLORS.CONTROLLED : dispColor, alpha: 0.9 });
+    }
+  }
+
+  private drawOverlayEffect(
+    node: TokenDisplayNode,
+    state: TokenVisualState,
+    opts: TokenRendererSyncOptions,
+    suppress: boolean,
+  ): void {
+    const slugOrUrl = suppress ? '' : (state.document.overlayEffect ?? '').trim();
+    if (!slugOrUrl) {
+      node.overlayEffectSprite.visible = false;
+      return;
+    }
+
+    const resolved =
+      slugOrUrl.includes('/') || slugOrUrl.startsWith('data:') || slugOrUrl.startsWith('http')
+        ? slugOrUrl
+        : (opts.resolveStatusIcon?.(slugOrUrl.toLowerCase()) ?? '');
+
+    if (!resolved) {
+      node.overlayEffectSprite.visible = false;
+      return;
+    }
+
+    if (resolved !== node.lastOverlayUrl && typeof document !== 'undefined') {
+      node.lastOverlayUrl = resolved;
+      const expected = resolved;
+      const targetSprite = node.overlayEffectSprite;
+      void loadImageTexture(resolved).then((tex) => {
+        if (!tex || targetSprite.destroyed || node.lastOverlayUrl !== expected) return;
+        targetSprite.texture = tex;
+        targetSprite.visible = true;
+        this.onTextureReady();
+      });
+    }
+
+    if (node.overlayEffectSprite.texture !== Texture.EMPTY) {
+      const w = state.footprint.widthPx;
+      const h = state.footprint.heightPx;
+      const size = Math.min(w, h) * 0.6;
+      node.overlayEffectSprite.x = w * 0.5;
+      node.overlayEffectSprite.y = h * 0.5;
+      node.overlayEffectSprite.width = size;
+      node.overlayEffectSprite.height = size;
+      node.overlayEffectSprite.alpha = 0.82;
+      node.overlayEffectSprite.visible = true;
+    } else {
+      node.overlayEffectSprite.visible = false;
     }
   }
 
@@ -536,15 +825,20 @@ export class TokenLayerRenderer {
     node: TokenDisplayNode,
     state: TokenVisualState,
     opts: TokenRendererSyncOptions,
+    suppress: boolean,
   ): void {
     const g = node.bars;
     g.clear();
-    if (state.resources.length === 0) return;
+    if (suppress || state.resources.length === 0) return;
 
     const w = state.footprint.widthPx;
     const h = state.footprint.heightPx;
-    const barW = Math.max(28, w - 8);
-    const barH = 6;
+    const gridSize = opts.gridSize ?? Math.min(w, h);
+    // Exact Foundry Core + PF2e `_drawBar` height: `max(grid/12, 8)`, x1.6 for Large+ (`height >= 2`)
+    let barH = Math.max(gridSize / 12, 8);
+    if (state.document.height >= 2) barH *= 1.6;
+    const bs = clamp(barH / 8, 1, 2);
+
     const isOwner = opts.ownerTokenIds?.has(state.id) ?? false;
     const policy = opts.displayPolicy;
     const isAlly = state.document.disposition === 'friendly' || isOwner;
@@ -554,55 +848,63 @@ export class TokenLayerRenderer {
         : policy.enemyHealth
       : null;
 
-    // Non-GM players see no bar when world policy sets health display to `none` or `estimate`
     if (!opts.isGm && (healthMode === 'none' || healthMode === 'estimate')) {
       return;
     }
 
-    let slot = 0;
-    for (const res of state.resources.slice(0, 3)) {
-      const visible =
-        opts.isGm ||
-        (healthMode === 'numbers' || healthMode === 'bar') ||
-        resolveDisplayVisibility(res.visibility, {
-          isGm: opts.isGm,
-          isOwner,
-          hovered: state.hovered,
-          controlled: state.selected,
-        });
+    const tokenDisplayBars = state.document.displayBars ?? 'owner';
+
+    for (let slot = 0; slot < Math.min(2, state.resources.length); slot++) {
+      const res = state.resources[slot]!;
+      const mode = policy?.globalOverride ? (healthMode === 'none' ? 'none' : 'always') : tokenDisplayBars;
+      const visible = resolveDisplayVisibility(mode, {
+        isGm: opts.isGm,
+        isOwner,
+        hovered: state.hovered,
+        controlled: state.selected,
+      });
       if (!visible) continue;
 
-      const bx = (w - barW) * 0.5;
-      const by = slot === 0 ? h - barH - 2 : slot === 1 ? 2 : h - (barH + 2) * 2;
+      const by = slot === 0 ? h - barH : 0;
       const pct = res.max > 0 ? clamp(res.value / res.max, 0, 1) : 0;
+      const isHpBar = slot === 0 && res.attribute === 'attributes.hp';
 
-      // Track background
-      g.roundRect(bx, by, barW, barH, 2);
-      g.fill({ color: 0x121214, alpha: 0.85 });
+      // Canonical Foundry color formula: Bar 1 green->yellow->red, Bar 2 cool blue ramp
+      const fillColor = isHpBar
+        ? rgbFloatToHex(1 - pct * 0.5, pct, 0)
+        : slot === 1
+          ? rgbFloatToHex(0.5 * pct, 0.7 * pct, 0.5 + pct * 0.5)
+          : parseHexColor(res.color, 0x5fb878);
 
-      // Primary bar fill
-      if (pct > 0) {
-        g.roundRect(bx + 1, by + 1, (barW - 2) * pct, barH - 2, 1.5);
-        g.fill({ color: parseHexColor(res.color, 0x5fb878), alpha: 0.95 });
-      }
+      // Dark translucent track background
+      g.roundRect(0, by, w, barH, 3);
+      g.fill({ color: 0x000000, alpha: 0.55 });
 
-      // Temp HP cyan segment overlay
-      if (res.temp && res.temp > 0 && res.max > 0) {
+      const hasTemp = isHpBar && Boolean(res.temp && res.temp > 0 && res.max > 0);
+      const subH = hasTemp ? barH * 0.5 : barH;
+
+      // PF2e top-half cyan Temp HP split bar (`0x66CCFF`)
+      if (hasTemp && res.temp) {
         const tempPct = clamp(res.temp / res.max, 0, 1);
-        g.roundRect(bx + 1, by + 1, (barW - 2) * tempPct, 2, 1);
-        g.fill({ color: 0x5cc8ff, alpha: 0.95 });
+        const tempW = Math.max(0, tempPct * w - 2 * Math.max(0, bs - 1));
+        if (tempW > 0.5) {
+          g.roundRect(0, by, tempW, subH, 2);
+          g.fill({ color: 0x66ccff, alpha: 1 });
+          g.stroke({ color: 0x000000, width: bs * 0.5, alpha: 0.9 });
+        }
       }
 
-      // Shield brass segment overlay
-      if (res.shield && res.shield > 0 && res.max > 0) {
-        const shieldPct = clamp(res.shield / res.max, 0, 1);
-        g.roundRect(bx + 1, by + barH - 3, (barW - 2) * shieldPct, 2, 1);
-        g.fill({ color: 0xc9b07a, alpha: 0.95 });
+      // Main health / resource bar fill
+      if (pct > 0) {
+        const hpY = hasTemp ? by + subH : by;
+        g.roundRect(0, hpY, pct * w, subH, 2);
+        g.fill({ color: fillColor, alpha: 1 });
+        g.stroke({ color: 0x000000, width: bs * 0.5, alpha: 0.9 });
       }
 
-      g.roundRect(bx, by, barW, barH, 2);
-      g.stroke({ color: 0x000000, width: 1, alpha: 0.7 });
-      slot += 1;
+      // Outer crisp border
+      g.roundRect(0, by, w, barH, 3);
+      g.stroke({ color: 0x000000, width: bs, alpha: 1 });
     }
   }
 
@@ -610,6 +912,7 @@ export class TokenLayerRenderer {
     node: TokenDisplayNode,
     state: TokenVisualState,
     opts: TokenRendererSyncOptions,
+    suppress: boolean,
   ): void {
     const g = node.statuses;
     g.clear();
@@ -623,46 +926,74 @@ export class TokenLayerRenderer {
         : policy.enemyConditions
       : 'all';
     const showConditions =
-      opts.isGm || condPolicy === 'all' || (condPolicy === 'owner' && isOwner);
+      !suppress && (opts.isGm || condPolicy === 'all' || (condPolicy === 'owner' && isOwner));
 
-    const activeEffects = showConditions ? state.document.statusEffects : [];
-    if (activeEffects.length === 0) {
-      for (const vis of node.statusVisuals.values()) {
-        vis.sprite.visible = false;
-        vis.badgeText.visible = false;
+    interface UnifiedBadge {
+      key: string;
+      slug: string;
+      valStr: string | null;
+      iconUrl: string;
+    }
+
+    const unified: UnifiedBadge[] = [];
+    if (showConditions) {
+      for (const raw of state.document.statusEffects) {
+        const [slugRaw, valRaw] = raw.split(':');
+        const slug = (slugRaw ?? '').trim().toLowerCase();
+        if (!slug) continue;
+        const valStr = valRaw && valRaw.trim() !== '' ? valRaw.trim() : null;
+        unified.push({
+          key: `cond:${slug}`,
+          slug,
+          valStr,
+          iconUrl: opts.resolveStatusIcon?.(slug) ?? '',
+        });
+      }
+      for (const extra of state.extraEffectIcons ?? []) {
+        if (!extra.slug) continue;
+        unified.push({
+          key: `fx:${extra.slug}`,
+          slug: extra.slug,
+          valStr: extra.badge ?? null,
+          iconUrl: extra.img || opts.resolveStatusIcon?.(extra.slug) || '',
+        });
+      }
+    }
+
+    if (unified.length === 0) {
+      for (const [key, vis] of node.statusVisuals.entries()) {
+        node.statusContainer.removeChild(vis.sprite, vis.badgeText);
+        vis.sprite.destroy({ texture: false });
+        vis.badgeText.destroy();
+        node.statusVisuals.delete(key);
       }
       return;
     }
 
     const positions = computeStatusIconLayout(
-      activeEffects,
+      unified.map((u) => (u.valStr ? `${u.slug}:${u.valStr}` : u.slug)),
       state.footprint.widthPx,
       state.footprint.heightPx,
       opts.statusLayout,
     );
-    const resolveStatusIcon = opts.resolveStatusIcon;
     const seenKeys = new Set<string>();
 
     for (let i = 0; i < positions.length; i++) {
       const pos = positions[i]!;
-      const raw = activeEffects[i] ?? pos.status;
-      const [slugRaw, valRaw] = raw.split(':');
-      const slug = (slugRaw ?? '').trim().toLowerCase();
-      const valStr = valRaw && valRaw.trim() !== '' ? valRaw.trim() : null;
-      const visKey = `${i}:${slug}`;
-      seenKeys.add(visKey);
+      const item = unified[i]!;
+      seenKeys.add(item.key);
 
-      // Dark obsidian plate + subtle brass border behind each status icon
-      g.roundRect(pos.x, pos.y, pos.size, pos.size, 4);
+      g.roundRect(pos.x, pos.y, pos.size, pos.size, 3);
       g.fill({ color: 0x14151a, alpha: 0.92 });
-      g.stroke({ color: 0xc9b07a, width: 1.25, alpha: 0.85 });
+      g.stroke({ color: 0xc9b07a, width: 1.1, alpha: 0.82 });
 
-      let vis = node.statusVisuals.get(visKey);
+      let vis = node.statusVisuals.get(item.key);
       if (!vis) {
         const sprite = new Sprite(Texture.EMPTY);
         sprite.visible = false;
         const badgeText = new Text({
           text: '',
+          resolution: node.lastTextResolution,
           style: {
             fontFamily: 'Inter, system-ui, sans-serif',
             fontSize: 10,
@@ -675,10 +1006,10 @@ export class TokenLayerRenderer {
         badgeText.visible = false;
         node.statusContainer.addChild(sprite, badgeText);
         vis = { sprite, badgeText, lastUrl: '' };
-        node.statusVisuals.set(visKey, vis);
+        node.statusVisuals.set(item.key, vis);
       }
 
-      const iconUrl = resolveStatusIcon?.(slug) ?? '';
+      const iconUrl = item.iconUrl;
       if (iconUrl && iconUrl !== vis.lastUrl && typeof document !== 'undefined') {
         vis.lastUrl = iconUrl;
         const targetSprite = vis.sprite;
@@ -692,7 +1023,7 @@ export class TokenLayerRenderer {
       }
 
       if (vis.sprite.texture !== Texture.EMPTY && iconUrl) {
-        const inset = 1.5;
+        const inset = 1.2;
         vis.sprite.x = pos.x + inset;
         vis.sprite.y = pos.y + inset;
         vis.sprite.width = Math.max(4, pos.size - inset * 2);
@@ -702,8 +1033,8 @@ export class TokenLayerRenderer {
         vis.sprite.visible = false;
       }
 
-      if (valStr) {
-        if (vis.badgeText.text !== valStr) vis.badgeText.text = valStr;
+      if (item.valStr) {
+        if (vis.badgeText.text !== item.valStr) vis.badgeText.text = item.valStr;
         vis.badgeText.x = pos.x + pos.size - 1;
         vis.badgeText.y = pos.y + pos.size;
         vis.badgeText.visible = true;
@@ -712,11 +1043,13 @@ export class TokenLayerRenderer {
       }
     }
 
-    // Hide/clean up unused status visual slots
+    // Properly destroy & remove deleted status sprites (no flicker, zero memory leak!)
     for (const [key, vis] of node.statusVisuals.entries()) {
       if (!seenKeys.has(key)) {
-        vis.sprite.visible = false;
-        vis.badgeText.visible = false;
+        node.statusContainer.removeChild(vis.sprite, vis.badgeText);
+        vis.sprite.destroy({ texture: false });
+        vis.badgeText.destroy();
+        node.statusVisuals.delete(key);
       }
     }
   }
@@ -725,6 +1058,8 @@ export class TokenLayerRenderer {
     node: TokenDisplayNode,
     state: TokenVisualState,
     opts: TokenRendererSyncOptions,
+    dispColor: number,
+    isSecretHidden: boolean,
   ): void {
     const g = node.overlay;
     g.clear();
@@ -735,7 +1070,7 @@ export class TokenLayerRenderer {
     const cy = h * 0.5;
     const baseRadius = Math.min(w, h) * 0.5;
     const zoomIndependentScale = opts.zoomIndependentScale;
-    const lineW = clamp(2.2 * zoomIndependentScale, 1.5, 5);
+    const lineW = clamp(2.4 * zoomIndependentScale, 1.8, 5);
     const isDropTarget = opts.dropTargetTokenId === state.id;
 
     if (isDropTarget) {
@@ -744,36 +1079,76 @@ export class TokenLayerRenderer {
       g.stroke({ color: 0x5fb878, width: lineW * 1.35, alpha: 0.98 });
     }
 
-    if (state.selected || state.hovered) {
-      const color = state.selected ? 0xc9b07a : 0xe6e4e0;
-      const alpha = state.selected ? 0.96 : 0.48;
+    // Q1: Foundry double-stroke disposition border shown ONLY on hover / control / Alt-highlight,
+    // respecting circular selection ring default (`selectionShape !== 'square'`).
+    const showBorder =
+      !isSecretHidden && (state.selected || state.hovered || Boolean(opts.highlightObjects));
+    if (showBorder) {
+      const borderColor = state.selected ? FOUNDRY_DISPOSITION_COLORS.CONTROLLED : dispColor;
+      const borderAlpha = state.selected ? 0.98 : state.hovered ? 0.88 : 0.72;
       if (state.document.selectionShape === 'square') {
         g.roundRect(-2, -2, w + 4, h + 4, 6);
-        g.stroke({ color, width: lineW, alpha });
+        g.stroke({ color: 0x000000, width: lineW + 2, alpha: borderAlpha * 0.8 });
+        g.roundRect(-2, -2, w + 4, h + 4, 6);
+        g.stroke({ color: borderColor, width: lineW, alpha: borderAlpha });
       } else {
-        // Default circular selection ring hugging the round token boundary cleanly
-        const outerR = baseRadius + lineW * 0.6 + 1;
+        const outerR = baseRadius + lineW * 0.55;
         g.circle(cx, cy, outerR);
-        g.stroke({ color, width: lineW, alpha });
+        g.stroke({ color: 0x000000, width: lineW + 2, alpha: borderAlpha * 0.8 });
+        g.circle(cx, cy, outerR);
+        g.stroke({ color: borderColor, width: lineW, alpha: borderAlpha });
         if (state.selected) {
-          g.circle(cx, cy, outerR + lineW * 1.15);
-          g.stroke({ color: 0xf4dca0, width: Math.max(1, lineW * 0.55), alpha: 0.45 });
+          g.circle(cx, cy, outerR + lineW * 1.05);
+          g.stroke({ color: 0xf4dca0, width: Math.max(1, lineW * 0.5), alpha: 0.42 });
         }
       }
     }
 
-    // Multi-player colored target reticles around token perimeter
-    if (state.targets.length > 0) {
-      const arcSpan = Math.PI * 0.18;
-      state.targets.forEach((target, idx) => {
-        const rad = baseRadius + 6 + idx * 4;
-        const color = parseHexColor(target.color, 0xd96b6b);
-        for (let q = 0; q < 4; q++) {
-          const mid = q * (Math.PI * 0.5) + Math.PI * 0.25;
-          g.arc(cx, cy, rad, mid - arcSpan, mid + arcSpan);
-          g.stroke({ color, width: lineW, alpha: 0.95 });
+    // Canonical Foundry Target Markers:
+    // - Current viewer's target -> 4 orange corner triangles (`0xFF6400`) pointing inward
+    // - Other users targeting this token -> colored circular pips along top edge!
+    if (state.targets.length > 0 && !isSecretHidden) {
+      const viewerId = opts.viewerId;
+      const selfTargeted = viewerId
+        ? state.targets.some((t) => t.userId === viewerId)
+        : state.targets.length > 0;
+      const otherTargets = viewerId
+        ? state.targets.filter((t) => t.userId !== viewerId)
+        : [];
+
+      if (selfTargeted) {
+        const arrowLen = clamp(Math.min(w, h) * 0.17, 10, 22);
+        const pad = 2;
+        const color = 0xff6400;
+        const corners: Array<[number, number, number, number, number, number]> = [
+          // Top-left pointing SE
+          [pad, pad, pad + arrowLen, pad, pad, pad + arrowLen],
+          // Top-right pointing SW
+          [w - pad, pad, w - pad - arrowLen, pad, w - pad, pad + arrowLen],
+          // Bottom-left pointing NE
+          [pad, h - pad, pad + arrowLen, h - pad, pad, h - pad - arrowLen],
+          // Bottom-right pointing NW
+          [w - pad, h - pad, w - pad - arrowLen, h - pad, w - pad, h - pad - arrowLen],
+        ];
+        for (const poly of corners) {
+          g.poly(poly);
+          g.fill({ color, alpha: 0.96 });
+          g.stroke({ color: 0x000000, width: 1.5, alpha: 0.9 });
         }
-      });
+      }
+
+      if (otherTargets.length > 0) {
+        const pipR = clamp(5 * zoomIndependentScale, 4, 8);
+        const spacing = pipR * 2.6;
+        const startX = cx - ((otherTargets.length - 1) * spacing) * 0.5;
+        const pipY = -pipR - 3;
+        otherTargets.forEach((target, idx) => {
+          const px = startX + idx * spacing;
+          g.circle(px, pipY, pipR);
+          g.fill({ color: parseHexColor(target.color, 0x5cc8ff), alpha: 0.96 });
+          g.stroke({ color: 0x000000, width: 1.4, alpha: 0.9 });
+        });
+      }
     }
   }
 
@@ -781,6 +1156,7 @@ export class TokenLayerRenderer {
     node: TokenDisplayNode,
     state: TokenVisualState,
     opts: TokenRendererSyncOptions,
+    suppress: boolean,
   ): void {
     const w = state.footprint.widthPx;
     const h = state.footprint.heightPx;
@@ -788,7 +1164,6 @@ export class TokenLayerRenderer {
     const policy = opts.displayPolicy;
     const isAlly = state.document.disposition === 'friendly' || isOwner;
 
-    // Razor-sharp dynamic text rasterization: never stretches a 13px bitmap when zooming in!
     const cameraScale = Math.max(
       0.2,
       opts.cameraScale ?? 1 / Math.max(0.1, opts.zoomIndependentScale),
@@ -807,21 +1182,26 @@ export class TokenLayerRenderer {
       }
     }
 
-    // Nameplate visibility (world policy takes effect immediately for non-GM, or for all when configured)
-    const effectiveNameMode: TokenDocument['displayName'] = policy
-      ? isAlly
-        ? policy.allyName
-        : policy.enemyName
-      : state.document.displayName;
-    const showName =
-      opts.isGm
-        ? effectiveNameMode !== 'none' || state.hovered || state.selected
-        : resolveDisplayVisibility(effectiveNameMode, {
-            isGm: opts.isGm,
-            isOwner,
-            hovered: state.hovered,
-            controlled: state.selected,
-          });
+    if (suppress) {
+      node.nameText.visible = false;
+      node.healthText.visible = false;
+      node.elevationText.visible = false;
+      return;
+    }
+
+    // Q2: Per-token `displayName` is authoritative (even for GM!), unless `policy.globalOverride === true`!
+    const effectiveNameMode: TokenDocument['displayName'] =
+      policy?.globalOverride
+        ? isAlly
+          ? policy.allyName
+          : policy.enemyName
+        : state.document.displayName;
+    const showName = resolveDisplayVisibility(effectiveNameMode, {
+      isGm: opts.isGm,
+      isOwner,
+      hovered: state.hovered,
+      controlled: state.selected,
+    });
 
     node.nameText.visible = showName && state.document.name.length > 0;
     if (node.nameText.visible) {
@@ -841,17 +1221,27 @@ export class TokenLayerRenderer {
         : policy.enemyHealth
       : null;
     if (primaryRes && primaryRes.max > 0 && (healthMode === 'estimate' || healthMode === 'numbers')) {
+      // Numbers belong to the bars: a token whose bars are hidden does not show them either.
       const showHealthText =
         healthMode === 'estimate'
           ? state.hovered || state.selected || !opts.isGm
-          : opts.isGm || isOwner || healthMode === 'numbers';
+          : resolveDisplayVisibility(
+              policy?.globalOverride ? 'always' : (state.document.displayBars ?? 'owner'),
+              {
+                isGm: opts.isGm,
+                isOwner,
+                hovered: state.hovered,
+                controlled: state.selected,
+              },
+            );
 
       if (showHealthText) {
         if (healthMode === 'estimate') {
           const tier = computeHealthEstimate(
-            primaryRes.value,
+            primaryRes.value + (primaryRes.temp ?? 0),
             primaryRes.max,
             policy?.locale ?? 'ru',
+            policy?.healthStatuses,
           );
           if (node.healthText.text !== tier.label) node.healthText.text = tier.label;
           node.healthText.style.fill = tier.color;
@@ -874,15 +1264,17 @@ export class TokenLayerRenderer {
       node.healthText.visible = false;
     }
 
+    // Canonical Foundry elevation: centered ABOVE token with scene units (`+10 фт`)!
     const showElevation = state.document.elevation !== 0;
     node.elevationText.visible = showElevation;
     if (showElevation) {
-      const label = `${state.document.elevation > 0 ? '+' : ''}${state.document.elevation}`;
+      const units = opts.gridUnits ? ` ${opts.gridUnits}` : '';
+      const label = `${state.document.elevation > 0 ? '+' : ''}${state.document.elevation}${units}`;
       if (node.elevationText.text !== label) {
         node.elevationText.text = label;
       }
-      node.elevationText.x = w - 3;
-      node.elevationText.y = 3;
+      node.elevationText.x = w * 0.5;
+      node.elevationText.y = -4;
       node.elevationText.scale.set(labelScale);
     }
   }

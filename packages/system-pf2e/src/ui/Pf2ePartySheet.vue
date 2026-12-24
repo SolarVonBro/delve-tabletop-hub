@@ -282,6 +282,13 @@ function onDropSheet(ev: DragEvent): void {
           </div>
         </div>
         <div class="pf2e-head-actions">
+          <DuiIconButton
+            v-if="ctx.editable"
+            icon="user"
+            size="sm"
+            :label="t('pf2e.common.prototypeToken')"
+            @click="ctx.openPrototypeTokenConfig()"
+          />
           <DuiButton
             v-if="ctx.isGm && ctx.spawnActorToken && derived.memberCount > 0"
             variant="primary"

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ConnectionQuality, ConnectionRoute } from '@delve/networking';
-import { DuiAvatar, DuiButton, DuiIcon, DuiProgressBar, useI18n } from '@delve/ui';
+import { DuiIcon, useI18n } from '@delve/ui';
 import ConnectionIndicator from './ConnectionIndicator.vue';
 
 export interface DockPlayerItem {
@@ -17,25 +17,9 @@ export interface DockPlayerItem {
   speaking: boolean;
 }
 
-export interface PinnedCharacterCard {
-  tokenId: string | null;
-  actorId?: string | null;
-  name: string;
-  portraitSrc: string | null;
-  hpCurrent: number;
-  hpMax: number;
-}
-
 defineProps<{
   players: readonly DockPlayerItem[];
-  pinnedCharacter: PinnedCharacterCard | null;
   hasPersistentHud?: boolean;
-}>();
-
-const emit = defineEmits<{
-  'focus-character': [tokenId: string];
-  'open-sheet': [actorId: string];
-  'quick-roll': [];
 }>();
 
 const { t } = useI18n();
@@ -47,54 +31,6 @@ const { t } = useI18n();
     :class="{ 'with-hud': hasPersistentHud }"
     :aria-label="t('game.players.dockTitle')"
   >
-    <div v-if="pinnedCharacter" class="char-card" data-testid="pinned-character-card">
-      <div class="char-head">
-        <DuiAvatar
-          :name="pinnedCharacter.name"
-          :src="pinnedCharacter.portraitSrc ?? undefined"
-          size="sm"
-        />
-        <div class="char-meta">
-          <span class="char-tag">{{ t('game.players.myCharacter') }}</span>
-          <strong class="char-name">{{ pinnedCharacter.name }}</strong>
-        </div>
-      </div>
-
-      <DuiProgressBar
-        :value="pinnedCharacter.hpCurrent"
-        :max="Math.max(1, pinnedCharacter.hpMax)"
-        tone="success"
-      />
-      <div class="char-hp-row">
-        <span>{{ t('game.players.hpLabel') }}</span>
-        <span class="hp-val">{{ `${pinnedCharacter.hpCurrent} / ${pinnedCharacter.hpMax}` }}</span>
-      </div>
-
-      <div class="char-actions">
-        <DuiButton
-          v-if="pinnedCharacter.actorId"
-          variant="secondary"
-          icon="user"
-          size="sm"
-          @click="emit('open-sheet', pinnedCharacter.actorId)"
-        >
-          {{ t('sheets.openSheet') }}
-        </DuiButton>
-        <DuiButton
-          v-if="pinnedCharacter.tokenId"
-          variant="secondary"
-          icon="locate"
-          size="sm"
-          @click="emit('focus-character', pinnedCharacter.tokenId)"
-        >
-          {{ t('game.players.focusCamera') }}
-        </DuiButton>
-        <DuiButton variant="primary" icon="dices" size="sm" @click="emit('quick-roll')">
-          {{ t('game.players.quickRoll') }}
-        </DuiButton>
-      </div>
-    </div>
-
     <div class="roster-card">
       <div class="roster-head">
         <DuiIcon name="users" :size="13" />
@@ -148,7 +84,6 @@ const { t } = useI18n();
   }
 }
 
-.char-card,
 .roster-card {
   pointer-events: auto;
   display: flex;
@@ -160,46 +95,6 @@ const { t } = useI18n();
   border: 1px solid var(--dui-border-brass);
   box-shadow: var(--dui-shadow-2), var(--dui-brass-outline);
   font-size: var(--dui-text-xs);
-}
-
-.char-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.char-meta {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.char-tag {
-  color: var(--dui-text-muted);
-  font-size: 11px;
-}
-
-.char-name {
-  color: var(--dui-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.char-hp-row {
-  display: flex;
-  justify-content: space-between;
-  color: var(--dui-text-muted);
-}
-
-.hp-val {
-  color: var(--dui-text);
-  font-variant-numeric: tabular-nums;
-}
-
-.char-actions {
-  display: flex;
-  gap: 6px;
 }
 
 .roster-head {

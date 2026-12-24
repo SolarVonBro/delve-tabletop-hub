@@ -1,6 +1,27 @@
 import type { IwrProfile } from '../../combat/iwr.js';
 import { evaluatePredicate, expandSelector, type Pf2eModifierInput } from '../modifiers/index.js';
+import { resolveRuleNumber, type RuleValueContext } from './valueResolver.js';
 import type { ModifierAdjustmentEntry, RuleElementSynthetics } from './types.js';
+
+/** Fills in the values that depend on the weapon of the attack (`@weapon.system.damage.dice`). */
+export function resolveWeaponValues(
+  modifiers: readonly Pf2eModifierInput[],
+  weapon: Readonly<Record<string, unknown>>,
+): Pf2eModifierInput[] {
+  return modifiers.map((mod) => {
+    if (!mod.weaponValue) return mod;
+    const context = mod.weaponValue.context as RuleValueContext;
+    return {
+      ...mod,
+      modifier: Math.trunc(
+        resolveRuleNumber(mod.weaponValue.value, {
+          ...context,
+          extraData: { ...context.extraData, weapon },
+        }),
+      ),
+    };
+  });
+}
 
 /**
  * Applies `AdjustModifier` Rule Elements to a candidate modifier list for a given `selector`.
@@ -11,10 +32,12 @@ export function applyModifierAdjustments(
   modifiers: readonly Pf2eModifierInput[],
   adjustments: readonly ModifierAdjustmentEntry[],
   rollOptions: ReadonlySet<string>,
+  /** All domains of the roll, when they are more than those of `selector`. */
+  allDomains?: readonly string[],
 ): Pf2eModifierInput[] {
   if (adjustments.length === 0) return [...modifiers];
 
-  const domains = new Set(expandSelector(selector));
+  const domains = new Set(allDomains ?? expandSelector(selector));
   const applicable = adjustments.filter(
     (adj) =>
       domains.has(adj.selector) &&

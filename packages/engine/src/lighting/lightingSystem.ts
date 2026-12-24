@@ -42,25 +42,27 @@ export interface ResolvedLightSource extends LightSourceInput {
   saturation: number;
   contrast: number;
   shadows: number;
+  /** Foundry coloration technique, 0..10. */
+  coloration: number;
   priority: number;
+  /** Light "provides vision": everybody sees the area it lights. */
+  vision: boolean;
   animation: LightConfig['animation'];
 }
 
 export interface TokenLightPreset {
+  /** Its name is `CanvasLabels.lightPresets[id]`. */
   id: string;
-  labelRu: string;
   config: Partial<LightConfig>;
 }
 
 export const TOKEN_LIGHT_PRESETS: Readonly<Record<string, TokenLightPreset>> = {
   none: {
     id: 'none',
-    labelRu: 'Нет света',
     config: { bright: 0, dim: 0, negative: false, darknessRank: 0 },
   },
   torch: {
     id: 'torch',
-    labelRu: 'Факел (20/40 фт)',
     config: {
       bright: 20,
       dim: 40,
@@ -74,7 +76,6 @@ export const TOKEN_LIGHT_PRESETS: Readonly<Record<string, TokenLightPreset>> = {
   },
   spellLight: {
     id: 'spellLight',
-    labelRu: 'Заклинание «Свет» (20/40 фт)',
     config: {
       bright: 20,
       dim: 40,
@@ -88,7 +89,6 @@ export const TOKEN_LIGHT_PRESETS: Readonly<Record<string, TokenLightPreset>> = {
   },
   lanternBullseye: {
     id: 'lanternBullseye',
-    labelRu: 'Направленный фонарь (60/120 фт, 60°)',
     config: {
       bright: 60,
       dim: 120,
@@ -102,7 +102,6 @@ export const TOKEN_LIGHT_PRESETS: Readonly<Record<string, TokenLightPreset>> = {
   },
   darknessRank2: {
     id: 'darknessRank2',
-    labelRu: 'Тьма (2 ранг, 20 фт)',
     config: {
       bright: 20,
       dim: 20,
@@ -116,7 +115,6 @@ export const TOKEN_LIGHT_PRESETS: Readonly<Record<string, TokenLightPreset>> = {
   },
   darknessRank4: {
     id: 'darknessRank4',
-    labelRu: 'Тьма (4 ранг, 20 фт)',
     config: {
       bright: 20,
       dim: 20,
@@ -332,7 +330,9 @@ export function collectActiveLightSources(
       saturation: light.config.saturation,
       contrast: light.config.contrast,
       shadows: light.config.shadows,
+      coloration: light.config.coloration,
       priority: light.config.priority,
+      vision: light.vision || light.config.vision,
       animation: light.config.animation,
     });
   }
@@ -364,7 +364,7 @@ export function collectActiveLightSources(
       brightPx,
       angle: cfg.angle,
       rotation: token.rotation,
-      walls: true,
+      walls: cfg.walls,
       negative: cfg.negative,
       darknessRank: cfg.darknessRank,
       hidden: false,
@@ -376,7 +376,9 @@ export function collectActiveLightSources(
       saturation: cfg.saturation,
       contrast: cfg.contrast,
       shadows: cfg.shadows,
+      coloration: cfg.coloration,
       priority: cfg.priority,
+      vision: cfg.vision,
       animation: cfg.animation,
     });
   }

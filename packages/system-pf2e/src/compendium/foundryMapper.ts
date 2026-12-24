@@ -342,6 +342,15 @@ function weaponSystem(sys: Raw): Raw {
     },
     range: range > 0 ? Math.trunc(range) : null,
     reload: str(wrapped(sys.reload)) || '-',
+    baseItem: str(sys.baseItem) || null,
+    ammo: sys.ammo
+      ? {
+          baseType: str(obj(sys.ammo).baseType) || null,
+          builtIn: obj(sys.ammo).builtIn === true,
+          capacity: typeof obj(sys.ammo).capacity === 'number' ? int(obj(sys.ammo).capacity, 1, 1) : null,
+        }
+      : null,
+    expend: typeof sys.expend === 'number' ? int(sys.expend, 1, 0) : null,
     hands: handsOf(sys),
     runes: {
       potency: int(runes.potency, 0, 0, 3),
@@ -396,6 +405,12 @@ function consumableSystem(sys: Raw, rawType: string): Raw {
   return {
     ...physicalBase(sys),
     category: rawType === 'ammo' ? 'ammo' : oneOf(sys.category, CONSUMABLE_CATEGORIES, 'other'),
+    ...(rawType === 'ammo'
+      ? {
+          baseItem: str(sys.baseItem) || null,
+          craftableAs: Array.isArray(sys.craftableAs) ? strings(sys.craftableAs) : null,
+        }
+      : {}),
     uses: {
       value: int(uses.value, max, 0),
       max,
@@ -500,6 +515,13 @@ function spellSystem(sys: Raw, traits: string[]): Raw {
   };
 }
 
+/** The effect an action or feat puts on its user (`system.selfEffect`). */
+function selfEffectOf(sys: Raw): Raw {
+  const effect = obj(sys.selfEffect);
+  const uuid = str(effect.uuid);
+  return uuid ? { selfEffect: { uuid, name: str(effect.name) } } : {};
+}
+
 function featSystem(sys: Raw): Raw {
   const maxTakable = num(sys.maxTakable, 1);
   return {
@@ -515,6 +537,7 @@ function featSystem(sys: Raw): Raw {
     actions: actionsCount(sys.actions),
     maxTakable: Number.isFinite(maxTakable) && maxTakable >= 1 ? Math.trunc(maxTakable) : null,
     onlyLevel1: Boolean(sys.onlyLevel1),
+    ...selfEffectOf(sys),
   };
 }
 
@@ -626,6 +649,7 @@ function actionSystem(sys: Raw): Raw {
     trigger: '',
     requirements: '',
     frequency: max >= 1 ? { value: max, max, per: str(freq.per) || 'day' } : null,
+    ...selfEffectOf(sys),
   };
 }
 
@@ -652,7 +676,11 @@ function conditionSystem(sys: Raw): Raw {
 function effectSystem(sys: Raw): Raw {
   const duration = obj(sys.duration);
   const badge = obj(sys.badge);
-  const badgeType = badge.type === 'counter' || badge.type === 'formula' ? badge.type : null;
+  const badgeType =
+    badge.type === 'counter' || badge.type === 'formula' || badge.type === 'value'
+      ? badge.type
+      : null;
+  const labels = strings(badge.labels);
   return {
     level: int(wrapped(sys.level), 1, 0, 30),
     duration: {
@@ -663,7 +691,16 @@ function effectSystem(sys: Raw): Raw {
     },
     start: { value: 0, initiative: null },
     tokenIconShow: obj(sys.tokenIcon).show !== false,
-    badge: badgeType ? { type: badgeType, value: int(badge.value, 1) } : null,
+    badge: badgeType
+      ? {
+          type: badgeType,
+          value: int(badge.value, 1),
+          ...(typeof badge.min === 'number' ? { min: int(badge.min, 1) } : {}),
+          ...(typeof badge.max === 'number' ? { max: int(badge.max, 1) } : {}),
+          ...(badge.loop === true ? { loop: true } : {}),
+          ...(labels.length > 0 ? { labels } : {}),
+        }
+      : null,
     expired: false,
     unidentified: Boolean(sys.unidentified),
   };
@@ -766,17 +803,27 @@ function meleeSystem(sys: Raw, traits: string[]): Raw {
 }
 
 function spellcastingEntrySystem(sys: Raw): Raw {
-  const slots: Record<string, { value: number; max: number; preparedIds: string[] }> = {};
+  const slots: Record<
+    string,
+    { value: number; max: number; preparedIds: string[]; expended?: boolean[] }
+  > = {};
   for (const [key, raw] of Object.entries(obj(sys.slots))) {
     const rank = /^slot(\d+)$/.exec(key)?.[1];
     if (rank === undefined) continue;
     const slot = obj(raw);
     const max = int(slot.max, 0, 0);
-    const preparedIds = (Array.isArray(slot.prepared) ? slot.prepared : [])
-      .map((p) => str(obj(p).id))
-      .filter(Boolean);
+    const prepared = (Array.isArray(slot.prepared) ? slot.prepared : [])
+      .map((p) => ({ id: str(obj(p).id), expended: obj(p).expended === true }))
+      .filter((p) => p.id);
+    const preparedIds = prepared.map((p) => p.id);
+    const spent = prepared.filter((p) => p.expended).length;
     if (max > 0 || preparedIds.length > 0) {
-      slots[String(Number(rank))] = { value: max, max, preparedIds };
+      slots[String(Number(rank))] = {
+        value: Math.max(0, max - spent),
+        max,
+        preparedIds,
+        ...(spent > 0 ? { expended: prepared.map((p) => p.expended) } : {}),
+      };
     }
   }
   return {
@@ -797,6 +844,15 @@ export function mapFoundryItemSystem(
   rawType: string,
   sys: Raw,
 ): { type: Pf2eItemType; system: Raw } | null {
+  const mapped = mapItemSystem(rawType, sys);
+  // Tags by which rules find items, such as `handwraps-of-mighty-blows`
+  const otherTags = strings(obj(sys.traits).otherTags);
+  return mapped && otherTags.length > 0
+    ? { ...mapped, system: { ...mapped.system, otherTags } }
+    : mapped;
+}
+
+function mapItemSystem(rawType: string, sys: Raw): { type: Pf2eItemType; system: Raw } | null {
   const traits = traitsOf(sys).value;
   switch (rawType) {
     case 'weapon':

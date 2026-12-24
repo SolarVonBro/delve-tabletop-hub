@@ -1,0 +1,237 @@
+<script setup lang="ts">
+import { ref, watch } from 'vue';
+import type { TokenHudDialog, TokenHudDialogField } from '@delve/sdk';
+import { DuiButton, DuiDialog, useI18n } from '@delve/ui';
+
+/** Asks what a HUD action needs before it goes on: ammunition, an amount, the difficulty of a check. */
+const props = defineProps<{ dialog: TokenHudDialog | null }>();
+const emit = defineEmits<{ run: [actionId: string]; close: [] }>();
+
+const { t } = useI18n();
+const values = ref<Record<string, string | number | boolean>>({});
+
+watch(
+  () => props.dialog?.form,
+  (form) => {
+    values.value = Object.fromEntries((form?.fields ?? []).map((f) => [f.id, f.value]));
+  },
+  { immediate: true },
+);
+
+function clamp(field: TokenHudDialogField): void {
+  const raw = values.value[field.id];
+  // An empty number is left to the action: it may mean "no DC"
+  if (field.type !== 'number' || raw === '') return;
+  const typed = Math.trunc(Number(raw));
+  const value = Number.isFinite(typed) ? typed : Number(field.value);
+  values.value[field.id] = Math.max(
+    field.min ?? -Infinity,
+    Math.min(field.max ?? Infinity, value),
+  );
+}
+
+function confirm(): void {
+  const form = props.dialog?.form;
+  if (!form) return;
+  form.fields.forEach(clamp);
+  const query = new URLSearchParams(
+    form.fields.map((f): [string, string] => [f.id, String(values.value[f.id])]),
+  );
+  emit('run', `${form.actionPrefix}${query}`);
+}
+</script>
+
+<template>
+  <DuiDialog
+    :open="dialog !== null"
+    :title="dialog?.title ?? ''"
+    size="sm"
+    @close="emit('close')"
+  >
+    <div v-if="dialog" class="had" data-testid="hud-action-dialog">
+      <div v-if="dialog.hint || dialog.img" class="had-head">
+        <img v-if="dialog.img" :src="dialog.img" alt="" class="had-img" />
+        <span v-if="dialog.hint">{{ dialog.hint }}</span>
+      </div>
+      <dl v-if="dialog.rows?.length" class="had-rows">
+        <div v-for="row in dialog.rows" :key="row.label" v-tooltip="row.hint" class="had-row">
+          <dt>{{ row.label }}</dt>
+          <dd>{{ row.value }}</dd>
+        </div>
+      </dl>
+      <label v-if="dialog.select" class="had-field">
+        <span>{{ dialog.select.label }}</span>
+        <select
+          class="had-input"
+          :value="dialog.select.selected"
+          @change="
+            emit('run', dialog.select.actionPrefix + ($event.target as HTMLSelectElement).value)
+          "
+        >
+          <option v-for="opt in dialog.select.options" :key="opt.value" :value="opt.value">
+            {{ opt.label }}
+          </option>
+        </select>
+      </label>
+      <form v-if="dialog.form" class="had-form" @submit.prevent="confirm">
+        <template v-for="field in dialog.form.fields" :key="field.id">
+          <label class="had-field">
+            <span>{{ field.label }}</span>
+            <select
+              v-if="field.type === 'select'"
+              v-model="values[field.id]"
+              class="had-input"
+              :data-field="field.id"
+            >
+              <option v-for="opt in field.options" :key="opt.value" :value="opt.value">
+                {{ opt.label }}
+              </option>
+            </select>
+            <input
+              v-else-if="field.type === 'checkbox'"
+              v-model="values[field.id]"
+              type="checkbox"
+              class="had-check"
+              :data-field="field.id"
+            />
+            <input
+              v-else
+              v-model="values[field.id]"
+              type="number"
+              class="had-input"
+              :min="field.min"
+              :max="field.max"
+              :data-field="field.id"
+              @change="clamp(field)"
+            />
+          </label>
+          <input
+            v-if="field.slider"
+            v-model.number="values[field.id]"
+            type="range"
+            class="had-range"
+            :min="field.min"
+            :max="field.max"
+            :aria-label="field.label"
+          />
+        </template>
+        <DuiButton type="submit" variant="primary">{{ dialog.form.confirmLabel }}</DuiButton>
+      </form>
+      <div v-if="dialog.options?.length" class="had-options">
+        <button
+          v-for="opt in dialog.options"
+          :key="opt.actionId"
+          type="button"
+          class="had-option"
+          data-testid="hud-dialog-option"
+          @click="emit('run', opt.actionId)"
+        >
+          <img v-if="opt.img" :src="opt.img" alt="" class="had-img" />
+          <span class="had-option-label">{{ opt.label }}</span>
+          <span v-if="opt.hint" class="had-option-hint">{{ opt.hint }}</span>
+        </button>
+      </div>
+    </div>
+    <template #footer>
+      <DuiButton variant="ghost" @click="emit('close')">{{ t('ui.cancel') }}</DuiButton>
+    </template>
+  </DuiDialog>
+</template>
+
+<style scoped>
+.had {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.had-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--dui-text-secondary);
+  font-size: 13px;
+}
+.had-img {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 4px;
+  object-fit: contain;
+}
+.had-rows {
+  margin: 0;
+  border: 1px solid var(--dui-border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.had-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 10px;
+}
+.had-row:nth-child(odd) {
+  background: var(--dui-raised);
+}
+.had-row dd {
+  margin: 0;
+  font-weight: 600;
+  color: var(--dui-accent);
+}
+.had-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.had-input {
+  min-width: 88px;
+  padding: 6px 8px;
+  border: 1px solid var(--dui-border);
+  border-radius: 6px;
+  background: var(--dui-raised);
+  color: var(--dui-text);
+  font: inherit;
+}
+.had-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.had-check {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--dui-accent);
+}
+.had-range {
+  accent-color: var(--dui-accent);
+}
+.had-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.had-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--dui-border);
+  border-radius: 6px;
+  background: var(--dui-raised);
+  color: var(--dui-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.had-option:hover,
+.had-option:focus-visible {
+  border-color: var(--dui-accent);
+}
+.had-option-label {
+  flex: 1;
+}
+.had-option-hint {
+  color: var(--dui-text-secondary);
+  font-size: 12px;
+}
+</style>

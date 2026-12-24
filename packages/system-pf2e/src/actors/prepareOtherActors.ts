@@ -1,5 +1,13 @@
 import { cloneDefault, createDocument, type ActorDocument, type ItemDocument } from '@delve/shared';
-import type { AttributeSlug, SaveType } from '../constants/index.js';
+import type { IwrProfile } from '../combat/iwr.js';
+import {
+  SKILL_SLUGS,
+  SPEED_TYPES,
+  type CreatureSize,
+  type SaveType,
+  type SkillSlug,
+  type SpeedType,
+} from '../constants/index.js';
 import {
   addCoins,
   calculateInventoryBulk,
@@ -25,9 +33,29 @@ import {
   type PartySystemData,
   type VehicleSystemData,
 } from '../schemas/index.js';
-import type { CharacterDerivedData, Pf2ePrepareOptions } from './prepareCharacter.js';
-import { prepareCharacterData } from './prepareCharacter.js';
+import {
+  applyModifierAdjustments,
+  mergeIwrWithSynthetics,
+  processRuleElements,
+  type Pf2eAuraDefinition,
+  type RuleElementSynthetics,
+} from '../rules/elements/index.js';
+import {
+  buildRollOptions,
+  collectBySelector,
+  resolveStatisticModifiers,
+  type Pf2eModifierInput,
+} from '../rules/modifiers/index.js';
+import {
+  applyActorTraits,
+  prepareCharacterData,
+  registerConditionModifiers,
+  type CharacterDerivedData,
+  type Pf2ePrepareOptions,
+} from './prepareCharacter.js';
 import { preparePf2eItem } from './prepareItem.js';
+import { collectRuleBatches } from './ruleBatches.js';
+import { selectBaseSpeed } from './strikeRules.js';
 
 // ---------------------------------------------------------------------------
 // 1. HAZARD (Simple & Complex)
@@ -536,7 +564,16 @@ export interface FamiliarDerivedData {
   readonly perception: number;
   readonly acrobatics: number;
   readonly stealth: number;
+  /** Modifier of a skill without rules about it. */
   readonly otherSkills: number;
+  readonly skills: Record<SkillSlug, number>;
+  readonly speeds: Partial<Record<SpeedType, number>>;
+  readonly effectiveSize: CreatureSize;
+  readonly traits: readonly string[];
+  readonly iwr: IwrProfile;
+  readonly auras: readonly Pf2eAuraDefinition[];
+  readonly synthetics: RuleElementSynthetics;
+  readonly rollOptions: readonly string[];
   readonly abilityLimit: number;
   readonly usedAbilities: number;
 }
@@ -582,30 +619,115 @@ export function prepareFamiliarData(
     (preparedMaster?.system.derived as CharacterDerivedData | undefined) ?? null;
 
   const level = masterDerived?.level ?? 1;
-  const hasTough = sys.details.abilities.some((a) => a.toLowerCase() === 'tough');
-  const maxHp = Math.max(5, level * (hasTough ? 7 : 5));
+  const conditions = { ...sys.conditions };
+  for (const item of preparedItems) {
+    if (item.type !== 'condition' || item.system.active === false) continue;
+    const slug = typeof item.system.slug === 'string' ? item.system.slug : '';
+    const valObj = item.system.value as { isValued?: boolean; value?: number | null } | undefined;
+    if (slug) conditions[slug] = valObj?.isValued ? (valObj.value ?? 1) : true;
+  }
+  const domains = new Map<string, Pf2eModifierInput[]>();
+  const { drainedValue } = registerConditionModifiers(conditions, domains);
+
+  const rollOptions = buildRollOptions({
+    self: {
+      type: 'familiar',
+      level,
+      size: sys.traits.size,
+      traits: sys.traits.value,
+      conditions,
+    },
+    toggles: options.toggles,
+    extra: options.extraRollOptions,
+  });
+  // Without a master the rules of a familiar do nothing
+  const synthetics = processRuleElements({
+    actorLevel: level,
+    abilities: masterDerived?.abilities ?? {},
+    rollOptions,
+    toggles: options.toggles,
+    batches: preparedMaster
+      ? collectRuleBatches({
+          source: `familiar:${actor.name}`,
+          level,
+          rules: sys.rules,
+          items: preparedItems,
+        })
+      : [],
+    actorData: { attributes: { ...sys.attributes } },
+  });
+  for (const opt of synthetics.rollOptions) rollOptions.add(opt);
+  for (const trait of synthetics.actorTraits.remove) rollOptions.delete(`self:trait:${trait}`);
+  for (const [domain, list] of synthetics.modifiers) {
+    domains.set(domain, [...(domains.get(domain) ?? []), ...list]);
+  }
+
+  /** Sum of the modifiers of a statistic; a familiar never benefits from item bonuses. */
+  const bonusTo = (selector: string, own = collectBySelector(domains, selector)): number => {
+    const mods = applyModifierAdjustments(
+      selector,
+      own,
+      synthetics.modifierAdjustments,
+      rollOptions,
+    ).filter((m) => !(m.type === 'item' && m.modifier > 0));
+    return mods.length > 0
+      ? resolveStatisticModifiers(selector, selector, mods, rollOptions).totalModifier
+      : 0;
+  };
+
+  // The ability is either in the list of the sheet or an item with its own rule
+  const hasTough =
+    sys.details.abilities.some((a) => a.toLowerCase() === 'tough') &&
+    !preparedItems.some((it) => it.system.slug === 'tough');
+  const maxHp = Math.max(
+    1,
+    Math.max(5, level * (hasTough ? 7 : 5)) + bonusTo('hp') - drainedValue * level,
+  );
   const currentHp = Math.min(sys.attributes.hp.value, maxHp);
 
   // Master AC & Saves without circumstance/status bonuses (exact PF2e Player Core Familiar rule)
-  const ac = masterDerived
-    ? 10 + stripTransientModTypes(masterDerived.ac.appliedModifiers)
-    : 10 + level + 2;
+  const ac =
+    (masterDerived
+      ? 10 + stripTransientModTypes(masterDerived.ac.appliedModifiers)
+      : 10 + level + 2) + bonusTo('ac');
 
-  const saves: Record<SaveType, number> = masterDerived
-    ? {
-        fortitude: stripTransientModTypes(masterDerived.saves.fortitude.appliedModifiers),
-        reflex: stripTransientModTypes(masterDerived.saves.reflex.appliedModifiers),
-        will: stripTransientModTypes(masterDerived.saves.will.appliedModifiers),
-      }
-    : {
-        fortitude: level + 2,
-        reflex: level + 2,
-        will: level + 2,
-      };
+  const saveOf = (save: SaveType): number =>
+    (masterDerived
+      ? stripTransientModTypes(masterDerived.saves[save].appliedModifiers)
+      : level + 2) + bonusTo(save);
+  const saves: Record<SaveType, number> = {
+    fortitude: saveOf('fortitude'),
+    reflex: saveOf('reflex'),
+    will: saveOf('will'),
+  };
 
-  const masterAbilityKey: AttributeSlug = sys.master.ability;
-  const masterAbilityMod = masterDerived ? masterDerived.abilities[masterAbilityKey] : 3;
-  const perception = level + masterAbilityMod;
+  const levelBonus = options.proficiencyWithoutLevel ? 0 : level;
+  // At least +3, whatever the attribute of the master
+  const attributeBonus = Math.max(3, masterDerived?.abilities[sys.master.ability] ?? 3);
+  const skills = Object.fromEntries(
+    SKILL_SLUGS.map((slug) => [
+      slug,
+      levelBonus +
+        (slug === 'acrobatics' || slug === 'stealth' ? attributeBonus : 0) +
+        bonusTo(slug),
+    ]),
+  ) as Record<SkillSlug, number>;
+
+  const speeds: Partial<Record<SpeedType, number>> = {};
+  for (const st of SPEED_TYPES) {
+    const { value, fromLand } = selectBaseSpeed(
+      st,
+      sys.attributes.speed[st],
+      synthetics.baseSpeeds,
+      speeds.land ?? 0,
+    );
+    if (value <= 0) continue;
+    const selector = `${st}-speed`;
+    speeds[st] = Math.max(
+      5,
+      value + bonusTo(selector, fromLand ? (domains.get(selector) ?? []) : undefined),
+    );
+  }
 
   const derived: FamiliarDerivedData = {
     masterId: preparedMaster?.id ?? sys.master.id,
@@ -615,12 +737,20 @@ export function prepareFamiliarData(
     currentHp,
     ac,
     saves,
-    perception,
-    acrobatics: perception,
-    stealth: perception,
-    otherSkills: level,
+    perception: levelBonus + attributeBonus + bonusTo('perception'),
+    acrobatics: skills.acrobatics,
+    stealth: skills.stealth,
+    otherSkills: levelBonus,
+    skills,
+    speeds,
     abilityLimit: sys.details.abilityCount,
     usedAbilities: sys.details.abilities.length,
+    effectiveSize: synthetics.sizeOverride ?? sys.traits.size,
+    traits: applyActorTraits(sys.traits.value, synthetics),
+    iwr: mergeIwrWithSynthetics(sys.attributes.iwr, synthetics),
+    auras: synthetics.auras,
+    synthetics,
+    rollOptions: [...rollOptions].sort(),
   };
 
   return {

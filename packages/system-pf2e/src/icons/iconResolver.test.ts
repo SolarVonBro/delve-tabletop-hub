@@ -82,4 +82,15 @@ describe('Phase 25 — Official foundryvtt/pf2e Color Icons & SDK Condition Visu
     await pm.disablePlugin(pf2e.manifest.id);
     expect(pm.registry.getConditionVisuals()).toHaveLength(0);
   });
+
+  it('gives the dead overlay a picture without listing it among the conditions', async () => {
+    const pm = new PluginManager({ coreVersion: '1.16.0' });
+    const pf2e = createPf2eSystemPlugin();
+    pm.installPlugin(pf2e);
+    await pm.enablePlugin(pf2e.manifest.id);
+    expect(pm.registry.getConditionVisual('dead')?.img).toBe(
+      './systems/pf2e/icons/conditions-2/dead.webp',
+    );
+    expect(pm.registry.getConditionVisuals().some((c) => c.slug === 'dead')).toBe(false);
+  });
 });

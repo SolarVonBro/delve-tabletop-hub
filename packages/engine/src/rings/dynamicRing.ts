@@ -15,8 +15,8 @@ export type RingStylePreset = 'brass' | 'obsidian' | 'runic' | 'double' | 'ornat
 export type RingFlashType = 'damage' | 'heal' | 'turn' | 'target' | 'hover' | 'status';
 
 export interface RingPresetConfig {
+  /** Its name is `CanvasLabels.ringStyles[id]`. */
   id: RingStylePreset;
-  label: string;
   ringColor: string;
   backgroundColor: string;
   effects: number;
@@ -26,7 +26,6 @@ export interface RingPresetConfig {
 export const RING_STYLE_PRESETS: Record<RingStylePreset, RingPresetConfig> = {
   brass: {
     id: 'brass',
-    label: 'Delve Латунь',
     ringColor: '#c9b07a',
     backgroundColor: '#1c1c1e',
     effects:
@@ -35,7 +34,6 @@ export const RING_STYLE_PRESETS: Record<RingStylePreset, RingPresetConfig> = {
   },
   obsidian: {
     id: 'obsidian',
-    label: 'Обсидиан',
     ringColor: '#5c5f6e',
     backgroundColor: '#121216',
     effects: RING_EFFECT_FLAGS.ENABLED | RING_EFFECT_FLAGS.POP_OUT,
@@ -43,7 +41,6 @@ export const RING_STYLE_PRESETS: Record<RingStylePreset, RingPresetConfig> = {
   },
   runic: {
     id: 'runic',
-    label: 'Рунный круг',
     ringColor: '#7fb3ff',
     backgroundColor: '#151b26',
     effects:
@@ -55,7 +52,6 @@ export const RING_STYLE_PRESETS: Record<RingStylePreset, RingPresetConfig> = {
   },
   double: {
     id: 'double',
-    label: 'Двойная рамка',
     ringColor: '#d9a057',
     backgroundColor: '#242427',
     effects: RING_EFFECT_FLAGS.ENABLED | RING_EFFECT_FLAGS.RING_GRADIENT,
@@ -63,7 +59,6 @@ export const RING_STYLE_PRESETS: Record<RingStylePreset, RingPresetConfig> = {
   },
   ornate: {
     id: 'ornate',
-    label: 'Орнамент героя',
     ringColor: '#e0c27d',
     backgroundColor: '#241e19',
     effects:

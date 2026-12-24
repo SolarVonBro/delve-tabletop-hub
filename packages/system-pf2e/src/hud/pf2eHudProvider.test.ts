@@ -325,7 +325,16 @@ describe('PF2e Token & Actor Parity (Conditions Rules, Synthetic NPCs, PF2e HUD 
 
     expect(model.actorType).toBe('npc');
     expect(model.npcExtras?.recallKnowledgeDc).toBeGreaterThanOrEqual(14);
-    expect(model.npcExtras?.traitsTooltip).toContain('human');
+    // Traits read in the user's language, while the model keeps the slugs for rules
+    expect(model.npcExtras?.traitsTooltip).toBe('Человек, Гуманоид');
+    expect(pm.registry.buildTokenHudModel(tok, prepared, 'en')!.npcExtras?.traitsTooltip).toBe(
+      'Human, Humanoid',
+    );
+    const traited = (model.drawers ?? [])
+      .flatMap((d) => d.sections.flatMap((s) => s.items))
+      .filter((i) => i.traits?.length);
+    expect(traited.length).toBeGreaterThan(0);
+    expect(traited.every((i) => i.traitLabels?.length === i.traits!.length)).toBe(true);
 
     // NPC Actions drawer includes BOTH melee strikes AND action/reaction/passive abilities!
     const actionsDrawer = model.drawers?.find((d) => d.id === 'actions');

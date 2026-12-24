@@ -14,6 +14,7 @@ const props = defineProps<{
   activeLayer: SceneLayerId;
   activeToolMode: CanvasToolMode;
   pathfindingEnabled: boolean;
+  unconstrainedMovement?: boolean;
   showMapNotes?: boolean;
   overheadTilesMode?: boolean;
   globalLightEnabled?: boolean;
@@ -32,6 +33,7 @@ const visibleTools = computed(() => getVisibleToolsForLayer(props.activeLayer, p
 
 function isToolActive(tool: SceneLayerToolSpec): boolean {
   if (tool.mode) return tool.mode === props.activeToolMode;
+  if (tool.action === 'toggleUnconstrainedMovement') return Boolean(props.unconstrainedMovement);
   if (tool.action === 'togglePathfinding') return props.pathfindingEnabled;
   if (tool.action === 'toggleMapNotes') return Boolean(props.showMapNotes);
   if (tool.action === 'toggleOverheadTiles') return Boolean(props.overheadTilesMode);

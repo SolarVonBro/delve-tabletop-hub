@@ -16,10 +16,10 @@ import {
   type NpcDerivedData,
 } from '../../index.js';
 
-describe('PF2e Phase 10 — All 38 Rule Elements Engine & Visual Constructor Catalog', () => {
-  it('covers all 38 Rule Element keys in both processor and visual builder catalog', () => {
-    expect(RULE_ELEMENT_KEYS).toHaveLength(38);
-    expect(PF2E_RULE_KEY_DESCRIPTORS).toHaveLength(38);
+describe('PF2e Phase 10 — All 41 Rule Elements Engine & Visual Constructor Catalog', () => {
+  it('covers all 41 Rule Element keys in both processor and visual builder catalog', () => {
+    expect(RULE_ELEMENT_KEYS).toHaveLength(41);
+    expect(PF2E_RULE_KEY_DESCRIPTORS).toHaveLength(41);
     expect(PF2E_RULE_PRESET_TEMPLATES.length).toBeGreaterThanOrEqual(8);
 
     const catalogKeys = new Set(PF2E_RULE_KEY_DESCRIPTORS.map((d) => d.key));
@@ -382,7 +382,7 @@ describe('PF2e Phase 10 — All 38 Rule Elements Engine & Visual Constructor Cat
     expect(syn.craftingAbilities[0]?.maxSlots).toBe(4);
     expect(syn.battleForm?.ac).toBe(28);
     expect(syn.sizeOverride).toBe('huge');
-    expect(syn.baseSpeeds.swim).toBe(30);
+    expect(syn.baseSpeeds[0]).toMatchObject({ type: 'swim', value: 30 });
     expect(syn.senses[0]).toMatchObject({ selector: 'tremorsense', range: 30 });
     expect(syn.tokenOverrides.image).toBe('/tokens/dragon.webp');
     expect(syn.tokenOverrides.name).toBe('Огненный дракон');
@@ -424,7 +424,9 @@ describe('PF2e Phase 10 — All 38 Rule Elements Engine & Visual Constructor Cat
 
     expect(d.battleForm?.label).toBe('Облик волка');
     expect(d.ac.totalModifier).toBe(18);
-    expect(d.tempHp).toBe(10);
+    // Temporary hit points come with the event of getting the effect, not with its presence
+    expect(d.tempHp).toBe(0);
+    expect(d.synthetics.tempHp).toMatchObject([{ value: 10, onCreate: true }]);
     expect(d.effectiveSize).toBe('lg');
     expect(d.speeds.land).toBe(40);
     expect(d.senses.some((s) => s.type === 'scent' && s.range === 30)).toBe(true);
@@ -452,7 +454,7 @@ describe('PF2e Phase 10 — All 38 Rule Elements Engine & Visual Constructor Cat
 
     const rb = pm.registry.getRuleBuilderConfig();
     expect(rb).not.toBeNull();
-    expect(rb?.keys).toHaveLength(38);
+    expect(rb?.keys).toHaveLength(41);
     expect(rb?.templates.length).toBeGreaterThanOrEqual(8);
     expect(rb?.validateRule?.({ key: 'Aura', radius: 15 }).ok).toBe(true);
 

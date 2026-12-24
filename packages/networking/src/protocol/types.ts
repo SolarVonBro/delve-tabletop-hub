@@ -1,4 +1,10 @@
-import type { CoreDocumentType, RollMode, StructuredRollCard, UserRole } from '@delve/shared';
+import type {
+  CoreDocumentType,
+  RollMode,
+  StructuredRollCard,
+  TokenDocument,
+  UserRole,
+} from '@delve/shared';
 import type { ConnectionQuality } from './quality.js';
 
 export const PROTOCOL_VERSION = 2;
@@ -119,6 +125,14 @@ export type WireDeltaOp =
       id: string;
     };
 
+/** A bend in a token's path: its top-left corner, and its elevation from there on. */
+export interface MoveWaypoint {
+  x: number;
+  y: number;
+  /** The token's elevation before the move when absent. */
+  elevation?: number;
+}
+
 export type ClientCommandAction =
   | {
       type: 'doc.create';
@@ -171,6 +185,22 @@ export type ClientCommandAction =
       y: number;
       elevation?: number;
       rotation?: number;
+      /** Token positions between the start and (x, y); an empty list is a straight line. */
+      waypoints?: MoveWaypoint[];
+      /** How the token moves from now on (chosen during the drag), applied together with the move. */
+      movementAction?: TokenDocument['movementAction'];
+      /** Place in the stack of overlapping tokens, applied together with the move. */
+      sort?: number;
+    }
+  | {
+      /**
+       * Changes a token of an actor the player owns (rotation, conditions, HP of an unlinked token,
+       * variant, configuration). The host checks every field; positions go through `token.move`.
+       */
+      type: 'token.update';
+      sceneId: string;
+      tokenId: string;
+      patch: Record<string, unknown>;
     }
   | {
       type: 'door.toggle';

@@ -1,0 +1,268 @@
+import type { ActorDocument, ItemDocument } from '@delve/shared';
+import type { TokenHudEffectBadge, TokenHudInteractionResult } from '@delve/sdk';
+import { removeWithGrants, rulesForBadge } from '../effects/index.js';
+import { resolvePf2eIcon } from '../icons/index.js';
+import {
+  descriptionOf,
+  num,
+  rec,
+  replaceItem,
+  sysOf,
+  text,
+  traitsOf,
+  type HudLocale,
+} from './shared.js';
+
+/**
+ * Effects panel data and interactions, matching `foundryvtt/pf2e`
+ * (`src/module/apps/effects-panel.ts`, `item/effect/document.ts`, `item/affliction/document.ts`).
+ */
+
+const UNIT_SECONDS: Record<string, number> = {
+  rounds: 6,
+  minutes: 60,
+  hours: 3_600,
+  days: 86_400,
+};
+
+interface EffectBadgeState {
+  readonly type: 'counter' | 'formula' | 'value';
+  readonly value: number | string;
+  readonly min: number;
+  readonly max: number;
+  readonly loop: boolean;
+  readonly label: string | null;
+}
+
+function badgeOf(item: ItemDocument): EffectBadgeState | null {
+  const raw = rec(sysOf(item).badge);
+  const type = raw.type;
+  if (raw.value === undefined || raw.value === null) return null;
+  const labels = Array.isArray(raw.labels) ? raw.labels.map(String) : null;
+  const min = num(raw.min, 1);
+  const value = typeof raw.value === 'number' ? raw.value : text(raw.value);
+  return {
+    type: type === 'formula' || type === 'value' ? type : 'counter',
+    value,
+    min,
+    max: labels?.length || num(raw.max, Number.POSITIVE_INFINITY),
+    loop: raw.loop === true && labels !== null,
+    label: labels && typeof value === 'number' ? (labels[value - 1]?.trim() || null) : null,
+  };
+}
+
+export function isUnidentifiedEffect(item: ItemDocument): boolean {
+  return item.type === 'effect' && sysOf(item).unidentified === true;
+}
+
+/** Same rule as `ConditionPF2e#isLocked`: held by a parent item or by a grant that restricts deletion. */
+export function isLockedEffect(actor: ActorDocument, item: ItemDocument): boolean {
+  const parentId = text(rec(rec(sysOf(item).references).parent).id);
+  if (parentId && actor.items.some((it) => it.id === parentId)) return true;
+  const granterId = text(rec(rec(rec(item.flags).pf2e).grantedBy).id);
+  const granter = granterId ? actor.items.find((it) => it.id === granterId) : undefined;
+  if (!granter) return false;
+  return Object.values(rec(rec(rec(granter.flags).pf2e).itemGrants)).some(
+    (g) => rec(g).id === item.id && rec(g).onDelete === 'restrict',
+  );
+}
+
+/**
+ * Localized label with the thresholds of Foundry's `getRemainingDurationLabel`.
+ * Our `duration.value` is what is left (the tracker decrements it), so no world time is needed.
+ */
+export function getRemainingDurationLabel(item: ItemDocument, locale: HudLocale): string {
+  const ru = locale === 'ru';
+  const s = sysOf(item);
+  const dur = rec(s.duration);
+  const unit = text(dur.unit) || 'unlimited';
+  const value = num(dur.value, -1);
+  const expired = ru ? 'Истёк' : 'Expired';
+  if (s.expired === true) return expired;
+  if (unit === 'encounter') return ru ? 'До конца столкновения' : 'Until encounter ends';
+  const unitSeconds = UNIT_SECONDS[unit];
+  if (unitSeconds === undefined || value < 0) return ru ? 'Без ограничения' : 'Unlimited duration';
+
+  const remaining = value * unitSeconds;
+  const left = (n: number, ruUnit: string, enUnit: string): string =>
+    ru ? `Осталось ${ruUnit}: ${n}` : `${n} ${enUnit} remaining`;
+  if (remaining >= 63_072_000) return left(Math.floor(remaining / 31_536_000), 'лет', 'years');
+  if (remaining >= 31_536_000) return ru ? 'Остался 1 год' : '1 year remaining';
+  if (remaining >= 1_209_600) return left(Math.floor(remaining / 604_800), 'недель', 'weeks');
+  if (remaining > 604_800) return ru ? 'Осталась 1 неделя' : '1 week remaining';
+  if (remaining >= 172_800) return left(Math.floor(remaining / 86_400), 'дней', 'days');
+  if (remaining > 7_200) return left(Math.floor(remaining / 3_600), 'часов', 'hours');
+  if (remaining > 120) return left(Math.floor(remaining / 60), 'минут', 'minutes');
+  if (remaining >= 12) return left(Math.floor(remaining / 6), 'раундов', 'rounds');
+  if (remaining >= 6) return ru ? 'Остался 1 раунд' : '1 round remaining';
+
+  const initiative = num(rec(s.start).initiative, 0);
+  if (dur.expiry === 'turn-end') {
+    return ru
+      ? `Осталось 0 раундов, истекает в конце хода с инициативой ${initiative}`
+      : `0 rounds remaining, expires end of initiative ${initiative}`;
+  }
+  if (dur.expiry === 'round-end') {
+    return ru
+      ? 'Осталось 0 раундов, истекает в конце раунда'
+      : '0 rounds remaining, expires end of the round';
+  }
+  return ru
+    ? `Осталось 0 раундов, истекает в начале хода с инициативой ${initiative}`
+    : `0 rounds remaining, expires start of initiative ${initiative}`;
+}
+
+/** Compact duration for the small effect chips. */
+function shortDuration(item: ItemDocument, locale: HudLocale): string | undefined {
+  const dur = rec(sysOf(item).duration);
+  if (typeof dur.value !== 'number' || dur.value < 0) return undefined;
+  const ru = locale === 'ru';
+  const suffix: Record<string, string> = ru
+    ? { rounds: 'р', minutes: 'м', hours: 'ч', days: 'д' }
+    : { rounds: 'r', minutes: 'm', hours: 'h', days: 'd' };
+  const s = suffix[text(dur.unit) || 'rounds'];
+  return s ? `${dur.value}${s}` : undefined;
+}
+
+function stageOf(item: ItemDocument): number {
+  return Math.max(0, num(sysOf(item).stage, 1));
+}
+
+function maxStageOf(item: ItemDocument): number {
+  const stages = sysOf(item).stages;
+  return Array.isArray(stages) && stages.length > 0 ? stages.length : 1;
+}
+
+export function extractActiveEffects(
+  actor: ActorDocument,
+  locale: HudLocale,
+): TokenHudEffectBadge[] {
+  const ru = locale === 'ru';
+  const out: TokenHudEffectBadge[] = [];
+  for (const it of actor.items) {
+    if (it.type !== 'effect' && it.type !== 'affliction') continue;
+    const s = sysOf(it);
+    const isAffliction = it.type === 'affliction';
+    const badge = isAffliction ? null : badgeOf(it);
+    const stage = stageOf(it);
+    const locked = isLockedEffect(actor, it);
+    const expired = s.expired === true;
+    const duration = shortDuration(it, locale);
+    const rules = Array.isArray(s.rules) ? s.rules : [];
+    const canIncrease = !locked && !expired && (isAffliction || badge?.type === 'counter');
+    out.push({
+      id: it.id,
+      itemId: it.id,
+      label: it.name,
+      img: resolvePf2eIcon(it.img, it.type),
+      group: isAffliction ? 'affliction' : 'effect',
+      badge: isAffliction
+        ? stage > 0
+          ? `${ru ? 'Ст.' : 'S'}${stage}`
+          : undefined
+        : badge
+          ? (badge.label ?? String(badge.value))
+          : undefined,
+      badgeType: isAffliction ? 'counter' : badge?.type,
+      description: descriptionOf(it),
+      duration,
+      remaining: isAffliction ? undefined : getRemainingDurationLabel(it, locale),
+      expired,
+      unidentified: isUnidentifiedEffect(it),
+      isAura: rules.some((r) => rec(r).key === 'Aura'),
+      locked,
+      sustained: rec(s.duration).sustained === true,
+      isCondition: false,
+      tooltip: duration ? `${it.name} (${duration})` : it.name,
+      removeActionId: locked ? undefined : `remove-effect:${it.id}`,
+      increaseActionId: canIncrease ? `increase-effect:${it.id}` : undefined,
+      decreaseActionId: locked ? undefined : `decrease-effect:${it.id}`,
+      chatActionId: `effect-to-chat:${it.id}`,
+    });
+  }
+  return out;
+}
+
+const EFFECT_ACTION = /^(increase-effect|decrease-effect|effect-to-chat|remove-effect):(.+)$/;
+
+/** Handles effect actions. Returns `undefined` when `actionId` is not an effect action. */
+export function handleEffectAction(
+  actor: ActorDocument,
+  actionId: string,
+  locale: HudLocale,
+): TokenHudInteractionResult | null | undefined {
+  const match = EFFECT_ACTION.exec(actionId);
+  if (!match) return undefined;
+  const [, verb, itemId] = match as unknown as [string, string, string];
+  const ru = locale === 'ru';
+  const item = actor.items.find(
+    (it) => it.id === itemId && (it.type === 'effect' || it.type === 'affliction'),
+  );
+  if (!item) return null;
+
+  if (verb === 'effect-to-chat') {
+    if (isUnidentifiedEffect(item)) {
+      return {
+        chatCard: {
+          title: ru ? 'Неопознанный эффект' : 'Unidentified Effect',
+          content: '',
+          img: resolvePf2eIcon(null, 'effect'),
+        },
+      };
+    }
+    const isAffliction = item.type === 'affliction';
+    return {
+      chatCard: {
+        title: item.name,
+        subtitle: isAffliction
+          ? `${ru ? 'Стадия' : 'Stage'} ${stageOf(item)}`
+          : getRemainingDurationLabel(item, locale),
+        traits: traitsOf(item),
+        content: descriptionOf(item),
+        img: resolvePf2eIcon(item.img, item.type),
+      },
+    };
+  }
+
+  if (isLockedEffect(actor, item)) {
+    return {
+      message: ru
+        ? 'Эффект удерживается другим предметом и не может быть изменён'
+        : 'This effect is held by another item and cannot be changed',
+    };
+  }
+
+  const removed: TokenHudInteractionResult = {
+    actorItemsPatch: removeWithGrants(actor.items, [itemId]),
+    message: ru ? 'Эффект снят' : 'Effect removed',
+  };
+  if (verb === 'remove-effect') return removed;
+
+  const step = verb === 'increase-effect' ? 1 : -1;
+
+  if (item.type === 'affliction') {
+    const stage = stageOf(item);
+    const next = stage + step;
+    if (next <= 0) return removed;
+    if (next > maxStageOf(item)) return null;
+    return { actorItemsPatch: replaceItem(actor, itemId, { stage: next }) };
+  }
+
+  const badge = badgeOf(item);
+  const isCounter =
+    badge?.type === 'counter' &&
+    typeof badge.value === 'number' &&
+    sysOf(item).expired !== true;
+  if (!isCounter) return step > 0 ? null : removed;
+  const value = badge.value as number;
+  if (step < 0 && value + step < badge.min) return removed;
+  const next = step > 0 && badge.loop && value >= badge.max ? badge.min : Math.min(badge.max, value + step);
+  if (next === value) return null;
+  const rules = rulesForBadge(item, next);
+  return {
+    actorItemsPatch: replaceItem(actor, itemId, {
+      badge: { ...rec(sysOf(item).badge), value: next },
+      ...(rules ? { rules } : {}),
+    }),
+  };
+}

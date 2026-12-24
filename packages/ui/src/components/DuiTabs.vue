@@ -207,6 +207,8 @@ function onKey(ev: KeyboardEvent): void {
   margin-left: auto;
 }
 .panel {
+  /* Visually hidden inputs of switches are absolute: without this they stretch the scroller outside */
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;

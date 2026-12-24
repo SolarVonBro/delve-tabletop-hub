@@ -1,0 +1,296 @@
+import { describe, expect, it } from 'vitest';
+import type { TokenHudModel, TokenHudViewerContext } from '@delve/sdk';
+import { createDocument, type ActorDocument, type ItemDocument } from '@delve/shared';
+import { createPf2eActor, createPf2eItem } from '../schemas/index.js';
+import { COMMON_FAMILIAR_ABILITIES } from '../ui/sheets/sheetDomainHelpers.js';
+import { FAMILIAR_ABILITY_LABELS } from './familiarAbilities.js';
+import { PF2E_TOKEN_HUD_PROVIDER } from './pf2eHudProvider.js';
+
+const token = createDocument('Token', { name: 'T' });
+const model = (actor: ActorDocument, viewer?: TokenHudViewerContext): TokenHudModel =>
+  PF2E_TOKEN_HUD_PROVIDER.buildHudModel(token, actor, 'en', viewer)!;
+const run = (actor: ActorDocument, id: string, viewer?: TokenHudViewerContext) =>
+  PF2E_TOKEN_HUD_PROVIDER.onHudAction!(actor, id, 'en', viewer);
+function apply(actor: ActorDocument, id: string): ActorDocument {
+  const res = run(actor, id);
+  expect(res, id).not.toBeNull();
+  expect(res!.refused, `${id}: ${res!.message}`).toBeUndefined();
+  return {
+    ...actor,
+    system: res!.actorSystemPatch ?? actor.system,
+    items: res!.actorItemsPatch ?? actor.items,
+  };
+}
+const cards = (m: TokenHudModel) => m.drawers!.flatMap((d) => d.sections.flatMap((s) => s.items));
+const card = (m: TokenHudModel, id: string) => cards(m).find((it) => it.id === id);
+const feat = (name: string, system: Record<string, unknown> = {}, id = name): ItemDocument =>
+  createPf2eItem('feat', name, system, { id });
+const pc = (items: ItemDocument[] = [], system: Record<string, unknown> = {}): ActorDocument =>
+  createPf2eActor(
+    'character',
+    'Hero',
+    { details: { level: 3 }, abilities: { str: 1, dex: 3, con: 2, int: 4, wis: 0 }, ...system },
+    items,
+  );
+
+describe('Skills sidebar', () => {
+  it('lists feat actions only for characters that have the feat', () => {
+    const plain = model(pc());
+    expect(card(plain, 'skact-diplomacy-bon-mot')).toBeUndefined();
+    expect(card(plain, 'skact-nature-treat-wounds')).toBeUndefined();
+    const talented = model(pc([feat('Bon Mot'), feat('Natural Medicine')]));
+    expect(card(talented, 'skact-diplomacy-bon-mot')).toBeDefined();
+    expect(card(talented, 'skact-nature-treat-wounds')).toBeDefined();
+    expect(card(plain, 'skact-performance-perform')?.variantChips).toHaveLength(9);
+  });
+
+  it('marks untrained actions, unless a feat allows them', () => {
+    const id = 'skact-thievery-pick-a-lock';
+    expect(card(model(pc()), id)?.proficient).toBe(false);
+    expect(card(model(pc([feat('Clever Improviser')])), id)?.proficient).toBe(true);
+    expect(card(model(pc([feat('Chirurgeon')])), id)?.proficient).toBe(false);
+    expect(card(model(pc([feat('Chirurgeon')])), 'skact-medicine-treat-wounds')?.proficient).toBe(true);
+  });
+
+  it('lets a chirurgeon roll Crafting for Medicine', () => {
+    const profs = { proficiencies: { skills: { crafting: 2 } } };
+    const head = (a: ActorDocument, title: string) =>
+      model(a)
+        .drawers!.find((d) => d.id === 'skills')!
+        .sections.find((s) => s.title === title)?.headerMod;
+    expect(head(pc([], profs), 'Medicine')).not.toBe(head(pc([], profs), 'Crafting'));
+    expect(head(pc([feat('Chirurgeon')], profs), 'Medicine')).toBe(
+      head(pc([feat('Chirurgeon')], profs), 'Crafting'),
+    );
+  });
+
+  it('toggles Follow the Expert as an effect', () => {
+    const actor = pc();
+    const skill = run(actor, 'toggle-follow-expert')!.dialog!.options![0]!;
+    const rank = run(actor, skill.actionId)!.dialog!.options![0]!;
+    const on = apply(actor, rank.actionId);
+    expect(card(model(on), 'follow-the-expert')?.toggleActive).toBe(true);
+    expect(apply(on, 'toggle-follow-expert').items).toHaveLength(0);
+  });
+});
+
+describe('Feats sidebar', () => {
+  it('nests granted feats, and keeps feats that grant each other', () => {
+    const grantedBy = (item: ItemDocument, id: string): ItemDocument => ({
+      ...item,
+      flags: { pf2e: { grantedBy: { id } } },
+    });
+    const actor = pc([
+      feat('Parent', { category: 'class' }),
+      grantedBy(feat('Child', { category: 'skill' }), 'Parent'),
+      grantedBy(feat('Grandchild'), 'Child'),
+      grantedBy(feat('LoopA'), 'LoopB'),
+      grantedBy(feat('LoopB'), 'LoopA'),
+    ]);
+    const drawer = model(actor).drawers!.find((d) => d.id === 'feats')!;
+    expect(drawer.sections[0]!.items.map((it) => [it.label, it.depth ?? 0])).toEqual([
+      ['Parent', 0],
+      ['Child', 1],
+      ['Grandchild', 2],
+    ]);
+    expect(drawer.sections[1]!.items.map((it) => it.label)).toEqual(['LoopA', 'LoopB']);
+  });
+});
+
+describe('Extras sidebar', () => {
+  const formulaOf = (a: ActorDocument, id: string) => run(a, id)?.rollRequest?.formula;
+
+  it('rolls with the real modifiers', () => {
+    const actor = pc();
+    expect(formulaOf(actor, 'roll-aid')).toBe(formulaOf(actor, 'roll-initiative:perception'));
+    expect(run(actor, 'roll-aid:arcana')?.rollRequest).toMatchObject({ dc: 15, kind: 'skill' });
+    expect(formulaOf(actor, 'roll-aid:arcana')).toContain('4');
+    expect(run(actor, 'roll-arrest-fall')?.rollRequest?.kind).toBe('save');
+    expect(formulaOf(actor, 'roll-grab-edge:athletics')).toContain('1');
+    expect(run(actor, 'roll-aid:nonsense')).toBeNull();
+  });
+
+  it('gives NPCs a real Escape modifier', () => {
+    const npc = createPf2eActor('npc', 'Ogre', { abilities: { str: 5 } });
+    expect(formulaOf(npc, 'roll-escape')).toContain('5');
+  });
+
+  it('asks for another statistic, DC or penalty before rolling', () => {
+    const actor = pc();
+    const m = model(actor);
+    expect(card(m, 'extra-aid')?.actionId).toBe('alternates:extra:aid');
+    const aid = run(actor, 'alternates:extra:aid')?.dialog?.form;
+    expect(aid?.fields.map((f) => [f.id, f.value])).toEqual([
+      ['statistic', 'perception'],
+      ['dc', 15],
+    ]);
+    const roll = run(actor, `${aid!.actionPrefix}statistic=arcana&dc=20`)?.rollRequest;
+    expect(roll).toMatchObject({ dc: 20, kind: 'skill' });
+    expect(roll?.notes?.map((n) => n.outcomes)).toEqual([
+      ['criticalSuccess'],
+      ['success'],
+      ['criticalFailure'],
+    ]);
+
+    const second = card(m, 'skact-athletics-grapple')!.variantChips![1]!;
+    const map = run(actor, second.alternateActionId!)?.dialog?.form;
+    expect(map?.fields.map((f) => [f.id, f.value])).toEqual([
+      ['statistic', 'athletics'],
+      ['map', '1'],
+      ['agile', true],
+    ]);
+    const modifier = (query: string) =>
+      run(actor, `${map!.actionPrefix}${query}`)?.rollRequest?.formula;
+    expect(modifier('statistic=athletics&map=1&agile=true')).toContain("- 3");
+    expect(modifier('statistic=athletics&map=2&agile=false')).toContain('- 9');
+
+    const escape = run(actor, 'alternates:extra:escape:2')?.dialog?.form;
+    expect(escape?.fields.map((f) => f.id)).toEqual(['map', 'agile']);
+    expect(run(actor, 'alternates:nonsense:seek')).toBeNull();
+  });
+
+  it('rolls jumps against their DC and secret actions blind', () => {
+    const m = model(pc());
+    const jump = card(m, 'skact-athletics-high-jump')!;
+    expect(run(pc(), jump.actionId!)?.rollRequest).toMatchObject({ dc: 30, kind: 'skill' });
+    expect(card(m, 'skact-stealth-hide')?.rollMode).toBe('blindroll');
+    expect(card(m, 'skact-athletics-climb')?.rollMode).toBeUndefined();
+  });
+
+  it('shows secret checks by the rights of the roller and the world setting', () => {
+    const shown = { getSetting: (key: string) => key === 'metagameSecretChecks' };
+    const mode = (viewer?: TokenHudViewerContext) =>
+      run(pc(), 'roll-recall-knowledge:arcana', viewer)?.rollRequest?.rollMode;
+    expect([mode({}), mode({ isGm: true }), mode(shown)]).toEqual(['blindroll', 'gmroll', undefined]);
+    expect(card(model(pc(), shown), 'skact-stealth-hide')?.rollMode).toBeUndefined();
+  });
+
+  it('earns income by task level, proficiency and days', () => {
+    const actor = pc([], { proficiencies: { skills: { crafting: 2, arcana: 1 } } });
+    const form = run(actor, 'earn-income')?.dialog?.form;
+    const skills = form?.fields.find((f) => f.id === 'skill')?.options?.map((o) => o.value);
+    expect(skills).toEqual(expect.arrayContaining(['crafting', 'arcana']));
+    expect(skills).not.toContain('stealth');
+    const roll = run(actor, `${form!.actionPrefix}skill=crafting&level=5&days=3`)?.rollRequest;
+    expect(roll).toMatchObject({ dc: 20, kind: 'skill' });
+    const text = (outcome: string) =>
+      roll?.notes?.find((n) => (n.outcomes as readonly string[]).includes(outcome))?.text;
+    // Expert: 1 gp a day at level 5; a critical success pays as level 6
+    expect(text('success')).toMatch(/3 gp .*1 gp per day/);
+    expect(text('criticalSuccess')).toMatch(/6 gp .*2 gp per day/);
+    expect(text('failure')).toMatch(/6 sp .*2 sp per day/);
+    expect(run(actor, `${form!.actionPrefix}skill=stealth&level=5&days=3`)).toBeNull();
+  });
+
+  it('keeps Recall Knowledge secret', () => {
+    const lore = { proficiencies: { lore: [] } };
+    for (const id of ['roll-recall-knowledge:all', 'roll-recall-knowledge:arcana']) {
+      expect(run(pc([], lore), id)?.rollRequest?.rollMode).toBe('blindroll');
+    }
+    expect(run(pc(), 'roll-recall-knowledge:all')?.rollRequest?.content).toContain('Arcana');
+    expect(run(pc(), 'roll-recall-knowledge:all')?.rollRequest?.dc).toBeUndefined();
+    const npc = createPf2eActor('npc', 'Ogre', {});
+    expect(run(npc, 'roll-recall-knowledge')?.rollRequest?.dc).toBeGreaterThan(0);
+    expect(run(npc, 'roll-recall-knowledge:all')?.rollRequest?.dc).toBeUndefined();
+  });
+
+  it('stores the initiative statistic', () => {
+    const actor = apply(pc(), 'set-initiative-stat:stealth');
+    const bar = model(actor).drawers!.find((d) => d.id === 'extras')!.initiativeBar;
+    expect(bar?.selected).toBe('stealth');
+    expect(run(actor, 'set-initiative-stat:nonsense')).toBeNull();
+  });
+
+  it('spends special resources, and a night of rest restores them', () => {
+    const source = feat('Panache Pool', {
+      rules: [{ key: 'SpecialResource', slug: 'spark', label: 'Sparks', max: 2 }],
+    });
+    const value = (a: ActorDocument) => card(model(a), 'resource-spark')?.counters?.[0]?.value;
+    let actor = pc([source]);
+    expect(value(actor)).toBe(2);
+    actor = apply(apply(actor, 'adjust-resource:spark:-1'), 'adjust-resource:spark:-1');
+    expect(value(actor)).toBe(0);
+    expect(run(actor, 'adjust-resource:spark:-1')).toBeNull();
+    expect(value(apply(actor, 'rest-for-night'))).toBe(2);
+  });
+
+  it('follows the rest rules for conditions and frequencies', () => {
+    const ability = (id: string, per: string) =>
+      createPf2eItem('action', id, { frequency: { value: 0, max: 1, per } }, { id });
+    const actor = apply(
+      pc([ability('daily', 'day'), ability('weekly', 'week')], {
+        attributes: { hp: { value: 1, temp: 4 } },
+        conditions: { fatigued: true, drained: 2, doomed: 1, wounded: 1 },
+      }),
+      'rest-for-night',
+    );
+    expect(actor.system.conditions).toEqual({ drained: 1, wounded: 1 });
+    expect(actor.system.attributes).toMatchObject({ hp: { value: 7, temp: 4 } });
+    const freq = (id: string) =>
+      (actor.items.find((it) => it.id === id)!.system as { frequency: { value: number } }).frequency.value;
+    expect([freq('daily'), freq('weekly')]).toEqual([1, 0]);
+  });
+
+  it('refuses a recovery check when the character is not dying', () => {
+    expect(run(pc(), 'dying-recovery')).toMatchObject({ refused: true });
+    expect(run(pc([], { conditions: { dying: 2 } }), 'dying-recovery')?.rollRequest?.dc).toBe(12);
+  });
+
+  it('runs only the macros of the viewer', () => {
+    const viewer = { macros: [{ id: 'm1', name: 'Torch' }] };
+    expect(card(model(pc(), viewer), 'macro-m1')?.label).toBe('Torch');
+    expect(run(pc(), 'run-macro:m1', viewer)?.executeMacroId).toBe('m1');
+    expect(run(pc(), 'run-macro:m2', viewer)).toBeNull();
+  });
+});
+
+describe('HUD panel counters', () => {
+  it('limits dying by doomed and sets temporary HP', () => {
+    let actor = pc([], { conditions: { doomed: 2, dying: 1 } });
+    actor = apply(apply(actor, 'inc-dying'), 'inc-dying');
+    expect(actor.system.conditions).toMatchObject({ dying: 2 });
+    actor = apply(actor, 'set-temp-hp:6');
+    expect(model(actor).tempHp).toBe(6);
+    expect(run(actor, 'set-stamina:3')).toBeNull();
+  });
+});
+
+describe('Hazard, vehicle and familiar HUD', () => {
+  it('shows a hazard, and its workings only to the GM', () => {
+    const hazard = createPf2eActor(
+      'hazard',
+      'Trap',
+      {
+        details: { disable: 'Cut the red wire', disableChecks: [{ skill: 'thievery', dc: 22 }] },
+        attributes: { hardness: 9, saves: { fortitude: 8, reflex: 3, will: null } },
+      },
+      [createPf2eItem('melee', 'Blade', { bonus: 14, damageRolls: [{ damage: '2d10' }] }, { id: 'b' })],
+    );
+    const m = model(hazard);
+    expect(m).toMatchObject({ hardness: 9, actorType: 'hazard' });
+    expect(m.saves?.map((s) => s.value)).toEqual(['+8', '+3']);
+    expect(card(m, 'melee-b')?.mapButtons?.map((b) => b.label)).toEqual(['+14', '+9', '+4']);
+    expect(JSON.stringify(m)).not.toContain('red wire');
+    expect(card(model(hazard, { isGm: true }), 'hazard-disable')?.subtitle).toBe('Thievery DC 22');
+  });
+
+  it('shows a vehicle and rolls its collision', () => {
+    const cart = createPf2eActor('vehicle', 'Cart', { details: { collisionDamage: '3d8' } });
+    expect(model(cart)).toMatchObject({ hardness: 5, speeds: [{ label: 'Land', value: 25 }] });
+    expect(run(cart, 'roll-collision-damage')?.rollRequest?.formula).toBe('3d8');
+  });
+
+  it('shows the saves, speed, skills and abilities of a familiar', () => {
+    const m = model(createPf2eActor('familiar', 'Owl', { details: { abilities: ['flier'] } }));
+    expect(m.saves).toHaveLength(3);
+    expect(m.speeds?.[0]?.value).toBe(25);
+    expect(m.drawers?.map((d) => d.id)).toContain('skills');
+    expect(card(m, 'familiar-flier')?.label).toBe('Flier');
+  });
+
+  it('knows every ability of the familiar sheet', () => {
+    expect(FAMILIAR_ABILITY_LABELS).toEqual(
+      Object.fromEntries(COMMON_FAMILIAR_ABILITIES.map((a) => [a.slug, { ru: a.ru, en: a.en }])),
+    );
+  });
+});

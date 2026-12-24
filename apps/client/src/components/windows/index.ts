@@ -6,6 +6,7 @@ import type {
   MacroController,
   MacroDocument,
   OwnershipConfig,
+  PrototypeTokenOverrides,
   UserDocument,
 } from '@delve/shared';
 import type {
@@ -17,6 +18,7 @@ import type {
   SystemCompendiumBrowserRegistration,
   SystemToolContext,
   SystemToolRegistration,
+  TokenHudNpcExtras,
 } from '@delve/sdk';
 import type { DelveI18n, WindowManager } from '@delve/ui';
 import type { SceneEditorContext } from './editorContext';
@@ -30,6 +32,14 @@ import TileConfigWindow from './TileConfigWindow.vue';
 import NoteConfigWindow from './NoteConfigWindow.vue';
 import DrawingConfigWindow from './DrawingConfigWindow.vue';
 import OwnershipWindow from './OwnershipWindow.vue';
+import HealthStatusWindow from './HealthStatusWindow.vue';
+import PrototypeOverridesWindow from './PrototypeOverridesWindow.vue';
+import AvatarEditorWindow from './AvatarEditorWindow.vue';
+import NpcNotesWindow from './NpcNotesWindow.vue';
+import HudShortcutWindow from './HudShortcutWindow.vue';
+import type { HudShortcutSource, HudShortcutView } from '../../state/hudShortcuts';
+import type { HealthStatusData } from '../../state/healthStatus';
+import type { AvatarData } from '../../state/avatar';
 import JournalWindow, { type JournalWindowHostApi } from './JournalWindow.vue';
 import CompendiumBrowserWindow, {
   type CompendiumBrowserHostApi,
@@ -249,6 +259,115 @@ export function openOwnershipWindow(
   });
 }
 
+export function openHealthStatusWindow(
+  windows: WindowManager,
+  params: { data: HealthStatusData; onSave: (next: HealthStatusData) => void },
+  i18n: Pick<DelveI18n, 't'>,
+): void {
+  windows.open({
+    id: 'cfg:health-status',
+    title: i18n.t('game.healthStatus.title'),
+    icon: 'heart-pulse',
+    width: 400,
+    height: 480,
+    minWidth: 320,
+    minHeight: 320,
+    component: HealthStatusWindow,
+    props: params,
+  });
+}
+
+export function openPrototypeOverridesWindow(
+  windows: WindowManager,
+  params: {
+    data: PrototypeTokenOverrides;
+    actorTypes: ReadonlyArray<{ type: string; label: string }>;
+    pickAsset?: SceneEditorContext['pickAsset'];
+    onSave: (next: PrototypeTokenOverrides) => void;
+  },
+  i18n: Pick<DelveI18n, 't'>,
+): void {
+  windows.open({
+    id: 'cfg:prototype-overrides',
+    title: i18n.t('game.protoOverrides.title'),
+    icon: 'user',
+    width: 560,
+    height: 560,
+    minWidth: 440,
+    minHeight: 360,
+    component: PrototypeOverridesWindow,
+    props: params,
+  });
+}
+
+export function openNpcNotesWindow(
+  windows: WindowManager,
+  params: { tokenId: string; name: string; notes: NonNullable<TokenHudNpcExtras['notes']>; isGm: boolean },
+): void {
+  windows.open({
+    id: `npc-notes:${params.tokenId}`,
+    memoryKey: 'doc:npc-notes',
+    title: params.name,
+    icon: 'file-text',
+    width: 420,
+    height: 380,
+    minWidth: 300,
+    minHeight: 200,
+    component: NpcNotesWindow,
+    props: { notes: params.notes, isGm: params.isGm },
+  });
+}
+
+export function openHudShortcutWindow(
+  windows: WindowManager,
+  params: {
+    key: string;
+    view: HudShortcutView;
+    isGm: boolean;
+    pickImage?: (onPick: (src: string) => void) => void;
+    onChat?: () => void;
+    onSave: (custom: HudShortcutSource['custom']) => void;
+  },
+): void {
+  const { key, view, ...rest } = params;
+  windows.open({
+    id: `hud-shortcut:${key}`,
+    memoryKey: 'doc:hud-shortcut',
+    title: view.title,
+    icon: 'sparkles',
+    width: 440,
+    height: 380,
+    minWidth: 320,
+    minHeight: 200,
+    component: HudShortcutWindow,
+    props: { source: view.source, item: view.item, img: view.img, ...rest },
+  });
+}
+
+export function openAvatarEditorWindow(
+  windows: WindowManager,
+  params: {
+    actor: ActorDocument;
+    resolveSrc: (src: string) => string;
+    pickImage?: (onPick: (src: string) => void) => void;
+    onSave: (avatar: AvatarData | null) => void;
+  },
+  i18n: Pick<DelveI18n, 't'>,
+): void {
+  windows.open({
+    id: `avatar:${params.actor.id}`,
+    memoryKey: 'doc:avatar',
+    title: i18n.t('game.avatarEditor.title', { name: params.actor.name }),
+    icon: 'image',
+    width: 560,
+    height: 540,
+    minWidth: 520,
+    minHeight: 500,
+    component: AvatarEditorWindow,
+    props: params,
+  });
+}
+
 export function openJournalWindow(
   windows: WindowManager,
   host: JournalWindowHostApi,
@@ -377,6 +496,7 @@ export function openPrototypeTokenWindow(
     actorId: string;
     actorName: string;
     getPrototypeActor: () => ActorDocument | null;
+    storedPrototype?: ActorDocument['prototypeToken'];
     onUpdatePrototype: (patch: Partial<ActorDocument['prototypeToken']>) => void;
   },
   i18n: Pick<DelveI18n, 't'>,
@@ -396,6 +516,7 @@ export function openPrototypeTokenWindow(
       objectId: `proto:${params.actorId}`,
       prototypeMode: true,
       getPrototypeActor: params.getPrototypeActor,
+      storedPrototype: params.storedPrototype,
       onUpdatePrototype: params.onUpdatePrototype,
     },
   });

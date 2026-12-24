@@ -10,6 +10,7 @@ import {
 } from './prepareOtherActors.js';
 
 export * from './dcMath.js';
+export * from './itemEvents.js';
 export * from './prepareItem.js';
 export * from './prepareCharacter.js';
 export * from './prepareNpc.js';

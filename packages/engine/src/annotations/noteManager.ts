@@ -27,12 +27,14 @@ function stripHtmlTags(html: string): string {
 export function buildNotePreview(
   note: NoteDocument,
   journalsById?: ReadonlyMap<string, JournalEntryDocument>,
+  /** Title of a note without a text and a readable journal entry (`CanvasLabels.untitledNote`). */
+  untitled = '',
 ): NoteHoverPreview {
   const entry = note.entryId ? journalsById?.get(note.entryId) : undefined;
   const page =
     entry && note.pageId ? entry.pages.find((p) => p.id === note.pageId) : entry?.pages[0];
 
-  const title = note.text || page?.name || entry?.name || 'Заметка';
+  const title = note.text || page?.name || entry?.name || untitled;
   let excerpt = '';
   if (page && page.type === 'text') {
     const plain = stripHtmlTags(page.content);

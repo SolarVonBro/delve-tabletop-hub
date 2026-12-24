@@ -15,6 +15,10 @@ describe('Phase 25 — Foundry Token HUD 2-Way HP Sync & Hotbar Drag-Drop', () =
     expect(parseRelativeOrAbsoluteValue('+5', 20, 0, 30)).toBe(25);
     expect(parseRelativeOrAbsoluteValue('+99', 20, 0, 30)).toBe(30);
     expect(parseRelativeOrAbsoluteValue('-99', 20, 0, 30)).toBe(0);
+    expect(parseRelativeOrAbsoluteValue('=12', 20, 0, 30)).toBe(12);
+    expect(parseRelativeOrAbsoluteValue('50%', 20, 0, 30)).toBe(15);
+    expect(parseRelativeOrAbsoluteValue('-20%', 20, 0, 30)).toBe(14);
+    expect(parseRelativeOrAbsoluteValue('+10%', 20, 0, 30)).toBe(23);
     expect(parseRelativeOrAbsoluteValue('abc', 20, 0, 30)).toBeNull();
   });
 

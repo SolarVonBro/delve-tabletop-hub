@@ -33,6 +33,10 @@ export interface GameSettingsHost {
   readonly modules: readonly SettingsModuleEntry[];
   setModuleEnabled(id: string, enabled: boolean): Promise<void>;
   openModuleManager(): void;
+  /** Health Status labels editor (GM). */
+  openHealthStatus(): void;
+  /** World overrides of prototype tokens (GM). */
+  openPrototypeOverrides(): void;
   readonly diagnostics: RenderDiagnostics | null;
   readonly pluginErrors: readonly PluginErrorRecord[];
   readonly actors: readonly SettingsActorOption[];

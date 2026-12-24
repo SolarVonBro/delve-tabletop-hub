@@ -2,9 +2,8 @@ import { Container, Graphics } from 'pixi.js';
 import type { MeasuredTemplateDocument } from '@delve/shared';
 import { getCellPolygon, type GridConfig } from '../grid/index.js';
 import { clamp, parseHexColor } from '../math/index.js';
-import { headingDegToMathRad } from '../vision/index.js';
 import type { WallBvh } from '../walls/bvh.js';
-import { evaluateTemplateArea } from './templateGeometry.js';
+import { evaluateTemplateArea, templateDirectionToMathRad } from './templateGeometry.js';
 
 /**
  * PixiJS v8 Measured Template Renderer on Layer 4 (`templates`).
@@ -62,7 +61,7 @@ export class TemplateLayerRenderer {
           break;
         }
         case 'cone': {
-          const centerRad = headingDegToMathRad(tpl.direction);
+          const centerRad = templateDirectionToMathRad(tpl.direction);
           const halfRad = (tpl.angle * 0.5 * Math.PI) / 180;
           const start = centerRad - halfRad;
           const end = centerRad + halfRad;
@@ -73,7 +72,7 @@ export class TemplateLayerRenderer {
           break;
         }
         case 'ray': {
-          const rad = headingDegToMathRad(tpl.direction);
+          const rad = templateDirectionToMathRad(tpl.direction);
           const cos = Math.cos(rad);
           const sin = Math.sin(rad);
           const halfW =

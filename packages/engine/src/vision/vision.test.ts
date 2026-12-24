@@ -70,17 +70,27 @@ describe('Visibility Polygon (Sweep-Line + BVH), Detection Modes, and Phase 3 Be
     });
     expect(pointInVisibilityPolygon({ x: 450, y: 300 }, flyingVis.points)).toBe(true);
 
-    // 5. Directional cone (90° facing East = rotation 90°)
-    const coneVis = computeVisibilityPolygon(new WallBvh([]), {
+    // 5. Directional cone following Foundry VTT standard (0° = South/+Y, 90° = West/-X, 180° = North/-Y, 270° = East/+X)
+    const southCone = computeVisibilityPolygon(new WallBvh([]), {
       origin: { x: 200, y: 200 },
       radius: 400,
       channel: 'sight',
       angle: 90,
-      rotation: 90,
+      rotation: 0,
     });
-    expect(coneVis.isCone).toBe(true);
-    expect(pointInVisibilityPolygon({ x: 400, y: 200 }, coneVis.points)).toBe(true); // East
-    expect(pointInVisibilityPolygon({ x: 50, y: 200 }, coneVis.points)).toBe(false); // West (behind)
+    expect(southCone.isCone).toBe(true);
+    expect(pointInVisibilityPolygon({ x: 200, y: 400 }, southCone.points)).toBe(true); // South (+Y)
+    expect(pointInVisibilityPolygon({ x: 200, y: 50 }, southCone.points)).toBe(false); // North (-Y)
+
+    const eastCone = computeVisibilityPolygon(new WallBvh([]), {
+      origin: { x: 200, y: 200 },
+      radius: 400,
+      channel: 'sight',
+      angle: 90,
+      rotation: 270,
+    });
+    expect(pointInVisibilityPolygon({ x: 400, y: 200 }, eastCone.points)).toBe(true); // East (+X)
+    expect(pointInVisibilityPolygon({ x: 50, y: 200 }, eastCone.points)).toBe(false); // West (behind)
   });
 
   it('caches static lights and incrementally invalidates ONLY lights intersecting patched walls', () => {

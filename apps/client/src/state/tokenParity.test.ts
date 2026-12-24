@@ -15,6 +15,7 @@ import {
 import CanvasTokenHud from '../components/game/CanvasTokenHud.vue';
 import CanvasActionHud from '../components/game/CanvasActionHud.vue';
 import TokenHoverTooltip from '../components/game/TokenHoverTooltip.vue';
+import TokenActionHud from '../components/game/TokenActionHud.vue';
 import TokenVariantBar from '../components/game/TokenVariantBar.vue';
 
 function makeUi(locale: 'ru' | 'en' = 'ru') {
@@ -162,34 +163,35 @@ describe('Token & Actor Deep Foundry Parity (Core & UI — system-agnostic)', ()
     };
 
     // Player sees hidden enemy name as Unknown, qualitative injury label (no exact HP), and no GM-only AC/conditions
-    const playerTip = mount(TokenHoverTooltip, {
-      props: {
-        data: {
-          token: enemyToken,
-          portrait: '',
-          hpCurrent: 45,
-          hpMax: 100,
-          hpTemp: 0,
-          shieldCurrent: null,
-          shieldMax: null,
-          isOwner: false,
-          model: { systemId: 'test', subtitle: 'Dragon · Lv. 10', ac: { value: 30 } },
-          screenBounds: { x: 200, y: 200, width: 100, height: 100 },
+    const tip = (over: Partial<TokenDisplayPolicy> = {}) =>
+      mount(TokenHoverTooltip, {
+        props: {
+          data: {
+            token: enemyToken,
+            hpCurrent: 45,
+            hpMax: 100,
+            hpTemp: 0,
+            isOwner: false,
+            distance: { target: 'selected', value: '30', unit: 'feet', gridUnits: 'ft' },
+            screenBounds: { x: 200, y: 200, width: 100, height: 100 },
+          },
+          isGm: false,
+          policy: { ...policy, ...over },
+          showStatus: true,
         },
-        isGm: false,
-        policy,
-        conditions: [],
-        locale: 'ru',
-        viewportWidth: 1366,
-        viewportHeight: 768,
-      },
-      global: { plugins: [makeUi('ru')] },
-    });
+        global: { plugins: [makeUi('ru')] },
+      });
+    const playerTip = tip();
+    expect(playerTip.get('[data-testid="tooltip-status"]').text()).toBe('Тяжело ранен');
+    expect(playerTip.get('[data-testid="tooltip-distance"]').text()).toContain('30');
     expect(playerTip.text()).not.toContain('Red Dragon');
-    expect(playerTip.text()).toContain('Тяжело ранен');
-    expect(playerTip.text()).not.toContain('45 / 100');
-    expect(playerTip.text()).not.toContain('30');
+    expect(playerTip.text()).not.toContain('45');
     playerTip.unmount();
+
+    // The GM hid enemy health: the tooltip keeps only the distance.
+    const hidden = tip({ enemyHealth: 'none' });
+    expect(hidden.find('[data-testid="tooltip-status"]').exists()).toBe(false);
+    hidden.unmount();
   });
 
   it('removes Open Sheet from CanvasTokenHud and shows TokenVariantBar ONLY when > 1 variant exists', async () => {
@@ -225,6 +227,10 @@ describe('Token & Actor Deep Foundry Parity (Core & UI — system-agnostic)', ()
       props: {
         token: {
           document: tok,
+          bars: [
+            { attribute: 'attributes.hp', value: 20, max: 24, temp: 0, editable: true },
+            { attribute: 'resources.focus', value: 1, max: 2, temp: 0, editable: true },
+          ],
           hpCurrent: 20,
           hpMax: 24,
           hpTemp: 0,
@@ -245,6 +251,12 @@ describe('Token & Actor Deep Foundry Parity (Core & UI — system-agnostic)', ()
       global: { plugins: [ui] },
     });
     expect(rmbHud.find('[aria-label*="Открыть лист"]').exists()).toBe(false);
+    // Bar 2 shows the chosen attribute, not always the shield, and commits it once.
+    const bar2 = rmbHud.get<HTMLInputElement>('[data-testid="token-hud-bar2-input"]');
+    expect(bar2.element.value).toBe('1');
+    await bar2.setValue('+1');
+    await bar2.trigger('blur');
+    expect(rmbHud.emitted('commit-bar')).toEqual([['resources.focus', '+1']]);
     rmbHud.unmount();
 
     const oneVar = mount(TokenVariantBar, {
@@ -378,6 +390,9 @@ describe('Token & Actor Deep Foundry Parity (Core & UI — system-agnostic)', ()
             assetHash: null,
             scaleX: 1,
             scaleY: 1,
+            width: null,
+            height: null,
+            subjectSrc: null,
             ringColor: null,
           },
           {
@@ -387,6 +402,9 @@ describe('Token & Actor Deep Foundry Parity (Core & UI — system-agnostic)', ()
             assetHash: null,
             scaleX: 1,
             scaleY: 1,
+            width: null,
+            height: null,
+            subjectSrc: null,
             ringColor: null,
           },
         ],
@@ -406,7 +424,7 @@ describe('Token & Actor Deep Foundry Parity (Core & UI — system-agnostic)', ()
 
     // Interactive on-canvas Token HUD for GM/Owner opens sidebars and emits stat rolls & fade-on-drag
     const ownerTok = createDocument('Token', { name: 'Seelah', disposition: 'friendly' });
-    const tokenHud = mount(TokenHoverTooltip, {
+    const tokenHud = mount(TokenActionHud, {
       props: {
         data: {
           token: ownerTok,
@@ -420,18 +438,6 @@ describe('Token & Actor Deep Foundry Parity (Core & UI — system-agnostic)', ()
           model,
           screenBounds: { x: 250, y: 200, width: 100, height: 100 },
         },
-        isGm: true,
-        policy: {
-          allyName: 'always',
-          enemyName: 'hover',
-          allyHealth: 'numbers',
-          enemyHealth: 'estimate',
-          allyConditions: 'all',
-          enemyConditions: 'gm',
-          locale: 'ru',
-        },
-        conditions: [],
-        locale: 'ru',
         viewportWidth: 1366,
         viewportHeight: 768,
         fadeOnDrag: false,
@@ -442,7 +448,16 @@ describe('Token & Actor Deep Foundry Parity (Core & UI — system-agnostic)', ()
     await tokenHud.get('[data-testid="token-hud-tab-actions"]').trigger('click');
     expect(tokenHud.find('[data-testid="persistent-hud-drawer"]').text()).toContain('Longsword');
     await tokenHud.setProps({ fadeOnDrag: true });
-    expect(tokenHud.find('[data-testid="token-hover-tooltip"]').classes()).toContain('faded');
+    expect(tokenHud.get('[data-testid="token-action-hud"]').classes()).toContain('faded');
+    await tokenHud.setProps({ fadeOnDrag: false });
+
+    // Enter commits a relative HP change exactly once.
+    const input = tokenHud.get<HTMLInputElement>('.ex-hp-cell input');
+    document.body.appendChild(tokenHud.element);
+    input.element.focus();
+    await input.setValue('-5');
+    await input.trigger('keydown', { key: 'Enter' });
+    expect(tokenHud.emitted('commit-hp')).toEqual([['-5']]);
     tokenHud.unmount();
   });
 });

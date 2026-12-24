@@ -1,0 +1,131 @@
+import type { ActorDocument, ItemDocument } from '@delve/shared';
+import type { RuleElementSynthetics } from '../rules/elements/index.js';
+
+type Raw = Record<string, unknown>;
+
+const raw = (value: unknown): Raw =>
+  typeof value === 'object' && value !== null ? (value as Raw) : {};
+const int = (value: unknown): number =>
+  typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : 0;
+
+const HP_ACTOR_TYPES = new Set(['character', 'npc', 'familiar']);
+
+export interface TempHpGain {
+  readonly value: number;
+  readonly before: number;
+  readonly itemId: string | null;
+  readonly itemName: string;
+}
+
+export interface ActorChangeResult {
+  /** New fields of `system.attributes.hp`. */
+  readonly hp: Raw;
+  readonly tempGain: TempHpGain | null;
+}
+
+const hpOf = (actor: ActorDocument): Raw => raw(raw(actor.system?.attributes).hp);
+
+function drainedOf(actor: ActorDocument): number {
+  const own = raw(actor.system?.conditions).drained;
+  let value = own === true ? 1 : int(own);
+  for (const item of actor.items ?? []) {
+    if (item.type !== 'condition' || item.system.slug !== 'drained') continue;
+    if (item.system.active === false) continue;
+    value = Math.max(value, int(raw(item.system.value).value) || 1);
+  }
+  return value;
+}
+
+/** The best temporary HP among rules for the event, if better than what the actor has. */
+export function bestTempHp(
+  synthetics: RuleElementSynthetics | undefined,
+  items: readonly ItemDocument[],
+  current: number,
+  accepts: (entry: RuleElementSynthetics['tempHp'][number]) => boolean,
+): TempHpGain | null {
+  let best: TempHpGain | null = null;
+  for (const entry of synthetics?.tempHp ?? []) {
+    if (!accepts(entry) || entry.value <= (best?.value ?? current)) continue;
+    best = {
+      value: entry.value,
+      before: current,
+      itemId: entry.itemId ?? null,
+      itemName: items.find((it) => it.id === entry.itemId)?.name ?? entry.source,
+    };
+  }
+  return best;
+}
+
+/** Text of the message about temporary hit points (`PF2E.Encounter.Broadcast.TempHP`). */
+export function tempHpMessage(name: string, gain: TempHpGain, locale: 'ru' | 'en'): string {
+  if (locale === 'ru') {
+    const was = gain.before > 0 ? ` (было ${gain.before})` : '';
+    return `${name}: временные ОЗ — ${gain.value}${was}, источник — ${gain.itemName}.`;
+  }
+  const was = gain.before > 0 ? ` (was at ${gain.before})` : '';
+  return `${name} now has ${gain.value} temporary hit point${gain.value === 1 ? '' : 's'}${was} from ${gain.itemName}.`;
+}
+
+/**
+ * What a change of an actor does to its hit points: items that appear may give temporary HP
+ * (`TempHP`) or take hit points (`LoseHitPoints`), an item that goes takes its temporary HP along,
+ * and growing Drained costs hit points. `null` when nothing changes.
+ *
+ * `before` and `after` are source data; `prepare` runs only when rules have to be read.
+ */
+export function resolveActorChange(
+  before: ActorDocument,
+  after: ActorDocument,
+  prepare: (actor: ActorDocument) => ActorDocument,
+): ActorChangeResult | null {
+  if (!HP_ACTOR_TYPES.has(after.type)) return null;
+  const hpBefore = hpOf(before);
+  const hpAfter = hpOf(after);
+  const oldIds = new Set((before.items ?? []).map((it) => it.id));
+  const newIds = new Set((after.items ?? []).map((it) => it.id));
+  const added = new Set([...newIds].filter((id) => !oldIds.has(id)));
+
+  const hp: Raw = {};
+  let temp = int(hpAfter.temp);
+  const source = typeof hpAfter.tempSource === 'string' ? hpAfter.tempSource : null;
+  if (source !== null) {
+    const sourceGone = oldIds.has(source) && !newIds.has(source);
+    // A change by hand that zeroes or raises temporary HP makes the recorded source meaningless
+    const orphaned =
+      hpBefore.tempSource === source && (temp === 0 || temp > int(hpBefore.temp));
+    if (sourceGone && !orphaned && temp !== 0) {
+      temp = 0;
+      hp.temp = 0;
+    }
+    if (sourceGone || orphaned) hp.tempSource = null;
+  }
+
+  const drainedGrowth = Math.max(0, drainedOf(after) - drainedOf(before));
+  const addsRules = [...added].some((id) => {
+    const rules = after.items.find((it) => it.id === id)?.system.rules;
+    return Array.isArray(rules) && rules.length > 0;
+  });
+  let tempGain: TempHpGain | null = null;
+  if (addsRules || drainedGrowth > 0) {
+    const prepared = prepare(after);
+    const derived = raw(prepared.system.derived);
+    const synthetics = derived.synthetics as RuleElementSynthetics | undefined;
+    const isNew = (entry: { readonly itemId?: string }): boolean =>
+      entry.itemId !== undefined && added.has(entry.itemId);
+
+    tempGain = bestTempHp(synthetics, after.items, temp, (e) => e.onCreate && isNew(e));
+    if (tempGain) {
+      hp.temp = tempGain.value;
+      hp.tempSource = tempGain.itemId;
+    }
+    const level = Math.max(
+      1,
+      int(derived.effectiveLevel ?? derived.level ?? raw(after.system?.details).level),
+    );
+    const lost = (synthetics?.hitPointLosses ?? [])
+      .filter(isNew)
+      .reduce((sum, e) => sum + e.value, drainedGrowth * level);
+    if (lost > 0) hp.value = Math.max(0, int(hpAfter.value) - lost);
+  }
+  return Object.keys(hp).length > 0 ? { hp, tempGain } : null;
+}

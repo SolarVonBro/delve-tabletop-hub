@@ -2,6 +2,8 @@ import type { ActorDocument, ItemDocument, TokenDocument } from '@delve/shared';
 import type {
   CombatAttackContextInput,
   CombatAttackContextResult,
+  AuraAutomationAction,
+  AuraAutomationInput,
   CombatAutomationProvider,
   CombatDamageApplyInput,
   CombatDamageApplyResult,
@@ -14,8 +16,10 @@ import {
   preparePf2eActor,
   type CharacterDerivedData,
   type NpcDerivedData,
+  bestTempHp,
+  tempHpMessage,
 } from '../actors/index.js';
-import type { DamageType } from '../constants/index.js';
+import { slugifyPf2e, type DamageType } from '../constants/index.js';
 import { normalizeConditionSlug, type ConditionMap } from '../conditions/index.js';
 import { collectRequiredFlatChecks, rollRequiredFlatChecks } from './attacksAndDamage.js';
 import {
@@ -25,6 +29,19 @@ import {
   runCombatTurnStart,
   type VitalsState,
 } from './dyingAndAfflictions.js';
+import {
+  auraGroupKey,
+  buildAuraItems,
+  evaluateAuraItems,
+  groupAuraTokens,
+  isItemEffectRef,
+  missingAuraRefs,
+  parseCompendiumRef,
+  pf2eEffectLibrary,
+  type AuraActorGroup,
+} from '../effects/index.js';
+import type { Pf2eAuraDefinition, RuleElementSynthetics } from '../rules/elements/index.js';
+import { Pf2eAuraAutomationEngine, type AuraEffectAction } from './auras.js';
 import { evaluateFlanking, type MapTokenGeometry } from './flankingAndCover.js';
 import { evaluateIwrDamage, type IwrProfile } from './iwr.js';
 import type { PersistentDamageEntry } from './persistentDamage.js';
@@ -171,7 +188,75 @@ function readTargetAc(targetActor: ActorDocument | null): number | null {
   return typeof attrs?.ac === 'number' ? attrs.ac : null;
 }
 
-function tokenToGeometry(t: TokenDocument): MapTokenGeometry {
+const INCAPACITATING_SLUGS = new Set([
+  'dead',
+  'dying',
+  'unconscious',
+  'paralyzed',
+  'petrified',
+  'restrained',
+]);
+
+/** Longest melee reach (`CreaturePF2e#getReach`): `reach` adds 5 feet to the base once, `reach-N` sets N. */
+export function deriveActorReachFt(t: TokenDocument, actor?: ActorDocument | null): number {
+  const base = t.width >= 4 ? 20 : t.width >= 3 ? 15 : t.width >= 2 ? 10 : t.width < 1 ? 0 : 5;
+  if (!actor) return base;
+  const prepared = actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
+  const melee: Array<readonly string[]> = [];
+  if (prepared.type === 'character') {
+    for (const st of (prepared.system.derived as CharacterDerivedData).strikes ?? []) {
+      if (!st.isRanged) melee.push(st.traits);
+    }
+  } else if (prepared.type === 'npc') {
+    for (const st of (prepared.system.derived as NpcDerivedData).strikes ?? []) {
+      if (st.weaponType !== 'ranged') melee.push(st.traits);
+    }
+  }
+  if (melee.length === 0) return base;
+  return Math.max(
+    ...melee.map((traits) => {
+      const slugs = traits.map((tr) => tr.toLowerCase());
+      if (slugs.includes('reach')) return base + 5;
+      const fixed = slugs.map((slug) => /^reach-(\d{1,3})$/.exec(slug)?.[1]).find(Boolean);
+      return Number(fixed) || base;
+    }),
+  );
+}
+
+/** Reach a token flanks with on the canvas (`TokenPF2e#canFlank`); `null` when it cannot flank at all. */
+export function resolveTokenFlankingReach(
+  token: TokenDocument,
+  actor: ActorDocument | null,
+): number | null {
+  const geometry = tokenToGeometry(token, actor);
+  return geometry.canThreaten === false ? null : (geometry.reachFt ?? 5);
+}
+
+function tokenToGeometry(t: TokenDocument, actor?: ActorDocument | null): MapTokenGeometry {
+  const conds = statusEffectsToConditionMap(t, actor ?? null);
+  const hasIncap = Object.entries(conds).some(
+    ([slug, val]) => Boolean(val) && INCAPACITATING_SLUGS.has(slug.toLowerCase()),
+  );
+  const vitals = actor ? readActorVitals(t, actor) : null;
+  const isAlive = vitals ? vitals.hp > 0 : true;
+  const isCreature = !actor || actor.type === 'character' || actor.type === 'npc';
+  const iwrImm =
+    (actor?.system.derived as { iwr?: { immunities?: Array<{ type: string }> } } | undefined)?.iwr
+      ?.immunities ?? [];
+  const flankable =
+    !t.hidden &&
+    !iwrImm.some((im) => im.type === 'off-guard' || im.type === 'flanking') &&
+    !(actor?.items ?? []).some(
+      (it) =>
+        (it.type === 'action' || it.type === 'feat') &&
+        /all-around[\s-]vision|круговое зрение/i.test(it.name),
+    );
+  const hasGangUp = (actor?.items ?? []).some(
+    (it) =>
+      it.type === 'feat' &&
+      (/gang[\s-]up|нападение толпой/i.test(it.name) ||
+        (it.system as { slug?: string }).slug === 'gang-up'),
+  );
   return {
     id: t.id,
     x: t.x,
@@ -179,9 +264,12 @@ function tokenToGeometry(t: TokenDocument): MapTokenGeometry {
     widthSquares: t.width,
     heightSquares: t.height,
     elevation: t.elevation,
+    depthSquares: t.depth,
     disposition: t.disposition === 'secret' ? 'neutral' : t.disposition,
-    reachFt: 5,
-    canThreaten: !t.hidden,
+    reachFt: deriveActorReachFt(t, actor),
+    canThreaten: !t.hidden && isCreature && isAlive && !hasIncap,
+    flankable,
+    hasGangUp,
   };
 }
 
@@ -199,6 +287,126 @@ function readPersistentDamage(actor: ActorDocument | null): PersistentDamageEntr
     }));
 }
 
+const auraEngine = new Pf2eAuraAutomationEngine();
+let auraSceneId: string | null = null;
+
+function readSaves(actor: ActorDocument | null): Record<'fortitude' | 'reflex' | 'will', number> {
+  const saves = (actor?.system.derived as Partial<CharacterDerivedData> | undefined)?.saves;
+  return {
+    fortitude: saves?.fortitude?.totalModifier ?? 0,
+    reflex: saves?.reflex?.totalModifier ?? 0,
+    will: saves?.will?.totalModifier ?? 0,
+  };
+}
+
+/**
+ * What the engine handles itself: conditions, and compendium effects that depend on a saving throw.
+ * Other compendium effects follow from the position of the tokens (`evaluateAuraItems`).
+ */
+function engineAuras(auras: readonly Pf2eAuraDefinition[]): Pf2eAuraDefinition[] {
+  return auras.map((aura) => ({
+    ...aura,
+    effects: aura.effects
+      .filter((effect) => effect.save || !isItemEffectRef(effect.slug))
+      .map((effect) => {
+        const ref = isItemEffectRef(effect.slug) ? null : parseCompendiumRef(effect.slug);
+        const slug = ref ? (normalizeConditionSlug(slugifyPf2e(ref.key)) ?? effect.slug) : effect.slug;
+        return { ...effect, slug };
+      }),
+  }));
+}
+
+/** A failed save against a compendium effect gives the item; leaving is handled by position. */
+function saveActionToItems(
+  action: AuraEffectAction,
+  groups: readonly AuraActorGroup[],
+  tokens: readonly TokenDocument[],
+  locale: 'ru' | 'en',
+): AuraAutomationAction[] {
+  if (!isItemEffectRef(action.effectSlug)) return [action];
+  if (action.kind === 'remove') return [];
+  if (action.kind !== 'apply') return [action];
+  const groupOf = (tokenId: string): AuraActorGroup | undefined => {
+    const token = tokens.find((t) => t.id === tokenId);
+    return token && groups.find((g) => g.key === auraGroupKey(token));
+  };
+  const source = groupOf(action.sourceTokenId);
+  const target = groupOf(action.targetTokenId);
+  const from = tokens.find((t) => t.id === action.sourceTokenId);
+  const effect = source?.effects.find((e) => e.save && e.aura.slug === action.auraSlug);
+  if (!source || !target || !from || !effect) return [];
+  const addItems = buildAuraItems(
+    source,
+    from,
+    target,
+    effect,
+    action.effectSlug,
+    locale,
+    !effect.events.includes('enter'),
+  );
+  return addItems.length > 0 ? [{ ...action, addItems }] : [];
+}
+
+function evaluateAuras(input: AuraAutomationInput): readonly AuraAutomationAction[] {
+  const actors = new Map<string, ActorDocument | null>();
+  const actorOf = (token: TokenDocument): ActorDocument | null => {
+    const known = actors.get(token.id);
+    if (known !== undefined) return known;
+    const raw = input.getActor(token);
+    const actor = raw && raw.system.derived === undefined ? preparePf2eActor(raw) : raw;
+    actors.set(token.id, actor);
+    return actor;
+  };
+  const locale = input.locale ?? 'ru';
+  const groups = groupAuraTokens(input.tokens, actorOf);
+  const missing = missingAuraRefs(groups);
+  if (missing.length > 0) {
+    const loaded = pf2eEffectLibrary.load(missing);
+    if (input.onReady) {
+      // The whole check waits: nothing may be recorded or rolled twice
+      void loaded.then(input.onReady);
+      return [];
+    }
+  }
+
+  const primeOnly = auraSceneId !== input.sceneId;
+  if (primeOnly) {
+    auraEngine.resetMembership();
+    auraSceneId = input.sceneId;
+  }
+  const participants = input.tokens.map((token) => {
+    const actor = actorOf(token);
+    return {
+      ...tokenToGeometry(token, actor),
+      name: token.name,
+      hidden: token.hidden,
+      saves: readSaves(actor),
+      auras: engineAuras(
+        (actor?.system.derived as Partial<CharacterDerivedData> | undefined)?.auras ?? [],
+      ),
+    };
+  });
+
+  const itemActions = evaluateAuraItems({
+    groups,
+    isInside: input.isInside,
+    event: input.event,
+    locale,
+  });
+  const engineActions = auraEngine.evaluate(participants, {
+    gridSize: input.gridSize,
+    gridDistance: input.gridDistance,
+    worldTimeSeconds: input.worldTimeSeconds,
+    isInside: input.isInside,
+    primeOnly,
+    turnEvent: input.event,
+  }).actions;
+  return [
+    ...engineActions.flatMap((a) => saveActionToItems(a, groups, input.tokens, locale)),
+    ...itemActions,
+  ];
+}
+
 /**
  * Live PF2e Remaster Combat Automation Provider registered strictly via `@delve/sdk`:
  * - Map Flanking & Cover + Stealth/Concealed/Hidden/Dazzled/Stupefied Flat Checks
@@ -208,6 +416,9 @@ function readPersistentDamage(actor: ActorDocument | null): PersistentDamageEntr
  * - Hero Point reroll deduction
  */
 export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
+  evaluateAuras,
+  getFlankingReach: resolveTokenFlankingReach,
+
   evaluateAttackContext(input: CombatAttackContextInput): CombatAttackContextResult {
     const notes: string[] = [];
     const extraModifiers: SheetModifierEntry[] = [];
@@ -243,10 +454,20 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
       (!input.isSpell && !traits.includes('ranged') && !traits.some((t) => t.startsWith('range')));
 
     if (isMelee && input.attackerToken && input.targetToken) {
-      const others = input.allTokens.map(tokenToGeometry);
+      const resolvedActors = input.actorsById;
+      const getActorForTok = (tok: TokenDocument): ActorDocument | null => {
+        if (tok.id === input.attackerToken?.id) return input.attackerActor;
+        if (tok.id === input.targetToken?.id) return input.targetActor;
+        if (!resolvedActors) return null;
+        return (
+          resolvedActors.get(tok.id) ??
+          (tok.actorId ? (resolvedActors.get(tok.actorId) ?? null) : null)
+        );
+      };
+      const others = input.allTokens.map((tok) => tokenToGeometry(tok, getActorForTok(tok)));
       const flank = evaluateFlanking(
-        tokenToGeometry(input.attackerToken),
-        tokenToGeometry(input.targetToken),
+        tokenToGeometry(input.attackerToken, input.attackerActor),
+        tokenToGeometry(input.targetToken, input.targetActor),
         others,
         { gridSize: input.gridSize, gridDistance: input.gridDistance },
       );
@@ -280,13 +501,14 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
       notes.push(`Укрытие цели (+${coverBonus} к КБ)`);
     }
 
-    // 3. Automatic flat checks (Concealed DC 5, Hidden/Undetected DC 11, Dazzled DC 5, Stupefied DC 5+N)
+    // 3. Automatic flat checks (Concealed DC 5, Hidden/Undetected/Blinded DC 11, Dazzled DC 5, Stupefied DC 5+N, Deafened DC 5 auditory)
     const attackerConds = statusEffectsToConditionMap(input.attackerToken, input.attackerActor);
     const reqChecks = collectRequiredFlatChecks({
       attackerConditions: attackerConds,
       targetConditions: targetConds,
       isSpell: input.isSpell,
       isManipulate: traits.includes('manipulate'),
+      isAuditory: input.isAuditory ?? traits.includes('auditory'),
     });
     const outcomes = rollRequiredFlatChecks(reqChecks);
     const flatChecks = outcomes.results.map((o) => ({
@@ -316,7 +538,17 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
     if (input.isHealing) {
       const healed = applyHealingToVitals(vitals, scaled);
       const applied = healed.vitals.hp - vitals.hp;
-      const patches = buildPersistencePatches(input.token, input.actor, healed.vitals, null);
+      const nextConds = syncVitalsToConditions(
+        statusEffectsToConditionMap(input.token, input.actor),
+        healed.vitals,
+      );
+      const patches = buildPersistencePatches(
+        input.token,
+        input.actor,
+        healed.vitals,
+        null,
+        nextConds,
+      );
       return {
         appliedAmount: applied,
         hpBefore: vitals.hp,
@@ -330,16 +562,18 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
         shieldBroken: false,
         iwrSummary: '',
         summaryLine: isRu
-          ? `${input.token.name}: лечение +${applied} ОЗ (${vitals.hp} → ${healed.vitals.hp})`
-          : `${input.token.name}: healed +${applied} HP (${vitals.hp} → ${healed.vitals.hp})`,
+          ? `${input.token.name}: лечение +${applied} ОЗ`
+          : `${input.token.name}: healed +${applied} HP`,
         ...patches,
       };
     }
 
-    // 1. Evaluate PF2e IWR pipeline (Immunities -> Weaknesses -> Resistances)
+    // 1. Evaluate PF2e IWR pipeline (Immunities -> Weaknesses -> Resistances), skipped for direct HUD deltas (`skipIwr: true`)
     const damageType = (input.damageType || 'untyped').toLowerCase();
     const iwrProfile = readIwrProfile(input.actor);
-    const iwrRes = evaluateIwrDamage([{ amount: scaled, damageType }], iwrProfile, 'full');
+    const iwrRes = input.skipIwr
+      ? { totalFinal: scaled, components: [] }
+      : evaluateIwrDamage([{ amount: scaled, damageType }], iwrProfile, 'full');
     const afterIwr = iwrRes.totalFinal;
     const comp = iwrRes.components[0];
     const iwrParts: string[] = [];
@@ -425,15 +659,18 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
       nextVitals = applyDamageToVitals(vitals, afterIwr).vitals;
     }
 
-    const totalApplied = Math.max(
-      0,
-      vitals.hp + vitals.tempHp - (nextVitals.hp + nextVitals.tempHp),
+    // As in the system, damage past 0 HP counts: it decides about massive damage
+    const totalApplied = Math.max(0, afterIwr - shieldBlocked);
+    const nextConds = syncVitalsToConditions(
+      statusEffectsToConditionMap(input.token, input.actor),
+      nextVitals,
     );
     const patches = buildPersistencePatches(
       input.token,
       input.actor,
       nextVitals,
       updatedItems ?? null,
+      nextConds,
     );
 
     const details: string[] = [];
@@ -441,16 +678,26 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
     if (shieldBlocked > 0) {
       details.push(
         isRu
-          ? `Блок щитом −${shieldBlocked} (щит ${shieldBefore}→${shieldAfter}${shieldBroken ? ', сломан!' : ''})`
-          : `Shield Block −${shieldBlocked} (shield ${shieldBefore}→${shieldAfter}${shieldBroken ? ', broken!' : ''})`,
+          ? `Блок щитом −${shieldBlocked} (щит −${(shieldBefore ?? 0) - (shieldAfter ?? 0)}${shieldBroken ? ', сломан!' : ''})`
+          : `Shield Block −${shieldBlocked} (shield −${(shieldBefore ?? 0) - (shieldAfter ?? 0)}${shieldBroken ? ', broken!' : ''})`,
       );
     }
 
+    // As in the system: a death effect the target is not immune to, or twice the maximum at once
+    const instantDeath =
+      totalApplied > 0 &&
+      nextVitals.hp === 0 &&
+      ((input.traits?.includes('death') === true &&
+        !iwrProfile.immunities.some((i) => (i.type as string) === 'death-effects')) ||
+        totalApplied >= vitals.maxHp * 2);
+
+    // Totals stay out of the text: everyone reads the chat, and the hit points of an enemy are private
     const summaryLine = isRu
-      ? `${input.token.name}: −${totalApplied} ОЗ (${vitals.hp} → ${nextVitals.hp})${details.length ? ` [${details.join('; ')}]` : ''}`
-      : `${input.token.name}: −${totalApplied} HP (${vitals.hp} → ${nextVitals.hp})${details.length ? ` [${details.join('; ')}]` : ''}`;
+      ? `${input.token.name}: −${totalApplied} ОЗ${details.length ? ` [${details.join('; ')}]` : ''}`
+      : `${input.token.name}: −${totalApplied} HP${details.length ? ` [${details.join('; ')}]` : ''}`;
 
     return {
+      instantDeath,
       appliedAmount: totalApplied,
       hpBefore: vitals.hp,
       hpAfter: nextVitals.hp,
@@ -474,6 +721,23 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
     const res = runCombatTurnStart({ vitals, conditions: conds });
     const messages: CombatTurnTickMessage[] = [];
     const name = input.token?.name ?? input.actor?.name ?? '—';
+
+    // `TempHP` rules that renew at the start of the turn
+    const rulesActor = input.effectiveActor ?? (input.actor ? preparePf2eActor(input.actor) : null);
+    const tempGain = bestTempHp(
+      (rulesActor?.system.derived as { synthetics?: RuleElementSynthetics } | undefined)?.synthetics,
+      rulesActor?.items ?? [],
+      res.updatedVitals.tempHp,
+      (e) => e.onTurnStart,
+    );
+    if (tempGain) {
+      messages.push({
+        title: isRu ? 'Временные ОЗ' : 'Temporary Hit Points',
+        detail: tempHpMessage(name, tempGain, isRu ? 'ru' : 'en'),
+        tone: 'success',
+        ownersOnly: true,
+      });
+    }
 
     if (res.actionBudget.totalActions !== 3) {
       messages.push({
@@ -507,9 +771,11 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
       ? buildPersistencePatches(
           input.token,
           input.actor,
-          res.updatedVitals,
+          tempGain ? { ...res.updatedVitals, tempHp: tempGain.value } : res.updatedVitals,
           null,
           res.updatedConditions,
+          undefined,
+          tempGain?.itemId,
         )
       : {};
 
@@ -602,6 +868,17 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
   },
 };
 
+function syncVitalsToConditions(base: ConditionMap, vitals: VitalsState): ConditionMap {
+  const next: ConditionMap = { ...base };
+  if (vitals.dying > 0) next['dying'] = vitals.dying;
+  else delete next['dying'];
+  if (vitals.wounded > 0) next['wounded'] = vitals.wounded;
+  else delete next['wounded'];
+  if (vitals.unconscious) next['unconscious'] = true;
+  else delete next['unconscious'];
+  return next;
+}
+
 function buildPersistencePatches(
   token: TokenDocument,
   actor: ActorDocument | null,
@@ -609,11 +886,15 @@ function buildPersistencePatches(
   updatedItems: ItemDocument[] | null,
   nextConditions?: ConditionMap,
   remainingPersistentDamage?: readonly PersistentDamageEntry[],
+  /** Item that gives the temporary HP; left out when its source stays the same. */
+  tempSource?: string | null,
 ): {
   actorSystemPatch?: Record<string, unknown>;
   actorItemsPatch?: ItemDocument[];
   tokenDeltaPatch?: Record<string, unknown>;
 } {
+  const sourcePatch =
+    nextVitals.tempHp === 0 ? { tempSource: null } : tempSource !== undefined ? { tempSource } : {};
   if (token.actorLink && actor) {
     const prevSys = structuredClone(actor.system as Record<string, unknown>);
     delete prevSys['derived'];
@@ -628,6 +909,7 @@ function buildPersistencePatches(
         value: nextVitals.hp,
         max: nextVitals.maxHp,
         temp: nextVitals.tempHp,
+        ...sourcePatch,
       },
     };
     if (nextConditions) {
@@ -646,7 +928,7 @@ function buildPersistencePatches(
   const prevSys = (prevDelta.system as Record<string, unknown> | undefined) ?? {};
   const prevAttrs = (prevSys.attributes as Record<string, unknown> | undefined) ?? {};
   const prevAttrHp = (prevAttrs.hp as Record<string, unknown> | undefined) ?? {};
-  prevDelta.system = {
+  const nextDeltaSys: Record<string, unknown> = {
     ...prevSys,
     hp: { value: nextVitals.hp, max: nextVitals.maxHp },
     attributes: {
@@ -656,9 +938,17 @@ function buildPersistencePatches(
         value: nextVitals.hp,
         max: nextVitals.maxHp,
         temp: nextVitals.tempHp,
+        ...sourcePatch,
       },
     },
   };
+  if (nextConditions) {
+    nextDeltaSys.conditions = { ...nextConditions };
+  }
+  if (remainingPersistentDamage !== undefined) {
+    nextDeltaSys.persistentDamage = [...remainingPersistentDamage];
+  }
+  prevDelta.system = nextDeltaSys;
   return {
     tokenDeltaPatch: prevDelta,
     ...(updatedItems ? { actorItemsPatch: updatedItems } : {}),

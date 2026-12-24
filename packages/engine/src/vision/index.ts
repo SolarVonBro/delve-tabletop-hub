@@ -11,6 +11,8 @@ export {
 
 export {
   evaluateTokenDetection,
+  hasTokenStatus,
+  isTokenBlinded,
   hasLineOfSense,
   type DarknessZoneInput,
   type DetectionEvaluationContext,

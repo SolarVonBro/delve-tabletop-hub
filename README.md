@@ -73,7 +73,8 @@ npm run perf                # нагрузочный тест в headless Chrome
 
 # Полный компендиум PF2e (иначе в сборку попадает встроенный базовый набор)
 npm run compendium:fetch    # разреженный клон packs/pf2e из foundryvtt/pf2e в .cache/
-npm run compendium:build -- --wiki-dir ../dezremon-wiki/public/data/pf2e   # или DELVE_WIKI_PF2E_URL
+# Без переменной в сборку не попадут переводы Delve Wiki (вместо пути можно задать DELVE_WIKI_PF2E_URL)
+DELVE_WIKI_PF2E_DIR=../dezremon-wiki/public/data/pf2e npm run compendium:build   # PowerShell: $env:DELVE_WIKI_PF2E_DIR='…'
 
 # Десктоп (нужны Rust и MSVC/Xcode/webkit2gtk; на Windows без Visual Studio — scripts/portable-msvc.py)
 npm run dev --workspace=@delve/desktop        # окно Tauri поверх dev-сервера

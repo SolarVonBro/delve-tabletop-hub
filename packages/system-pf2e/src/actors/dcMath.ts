@@ -63,7 +63,8 @@ export function calculateLevelBasedDC(
     dc = 50 + (lv - 25) * 2;
   }
 
-  return options.proficiencyWithoutLevel ? dc - lv : dc;
+  // A level of -1 is a creature level and gives nothing back
+  return options.proficiencyWithoutLevel ? dc - Math.max(lv, 0) : dc;
 }
 
 export function calculateSimpleDC(rank: ProficiencyRank): number {

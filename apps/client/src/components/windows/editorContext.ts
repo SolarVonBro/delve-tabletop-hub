@@ -1,5 +1,6 @@
 import type { ShallowRef } from 'vue';
 import type { VttCanvasEngine } from '@delve/engine';
+import type { TokenSyncProvider } from '@delve/sdk';
 import type {
   ActorDocument,
   JournalEntryDocument,
@@ -33,4 +34,16 @@ export interface SceneEditorContext {
   pickAsset?: (accept: 'image' | 'audio' | 'video', onPick: (ref: string) => void) => void;
   /** Reloads the background image of the current scene after its source changed. */
   refreshSceneBackground?: () => void;
+  /** Active system's TokenSyncProvider (if any) for tracked bar attributes, secret disposition, etc. */
+  getTokenSyncProvider?: () => TokenSyncProvider | null;
+  /** True when the active game system manages vision automatically via Rules-Based Vision (RBV). */
+  isRulesBasedVisionEnabled?: () => boolean;
+  /** Opens System Settings dialog (e.g. from RBV lock button in TokenConfig). */
+  openSystemSettings?: () => void;
+  /** Sets a token's current hit points through the same path as the Token HUD. */
+  setTokenHp?: (tokenId: string, value: number) => void;
+  /** Hit points of a token (its actor's, or its own when unlinked). */
+  getTokenHp?: (tokenId: string) => { value: number; max: number } | null;
+  /** Active UI locale. */
+  getLocale?: () => 'ru' | 'en';
 }

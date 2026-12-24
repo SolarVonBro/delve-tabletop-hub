@@ -36,6 +36,7 @@ const emit = defineEmits<{
       action: ChatCardActionType;
       amount?: number;
       damageType?: string;
+      systemActionId?: string;
     },
   ];
   'export-chat': [];
@@ -257,6 +258,21 @@ function isCheckRoll(msg: ChatMessageDocument): boolean {
   );
 }
 
+function followUps(msg: ChatMessageDocument): { label: string; actionId: string }[] {
+  const raw = firstRoll(msg)?.['actions'];
+  return Array.isArray(raw)
+    ? raw.filter(
+        (a): a is { label: string; actionId: string } =>
+          typeof a?.label === 'string' && typeof a?.actionId === 'string',
+      )
+    : [];
+}
+
+function outcomeNotes(msg: ChatMessageDocument): string[] {
+  const raw = firstRoll(msg)?.['notes'];
+  return Array.isArray(raw) ? raw.filter((n): n is string => typeof n === 'string') : [];
+}
+
 function triggerFollowupDamage(msg: ChatMessageDocument): void {
   if (rollDamageFormula(msg)) emit('roll-damage', msg.id);
 }
@@ -397,6 +413,10 @@ function triggerFollowupDamage(msg: ChatMessageDocument): void {
               </ul>
             </details>
 
+            <ul v-if="outcomeNotes(msg).length" class="roll-notes" data-testid="chat-roll-notes">
+              <li v-for="note in outcomeNotes(msg)" :key="note">{{ note }}</li>
+            </ul>
+
             <div class="roll-actions">
               <button
                 v-if="rollDamageFormula(msg)"
@@ -437,7 +457,25 @@ function triggerFollowupDamage(msg: ChatMessageDocument): void {
                 <DuiIcon name="sparkles" :size="12" />
                 <span>{{ t('docs.chat.heroPointReroll') }}</span>
               </button>
-              <template v-if="!isCheckRoll(msg)">
+              <button
+                v-for="action in followUps(msg)"
+                :key="action.actionId"
+                type="button"
+                class="dmg-btn primary"
+                data-testid="chat-follow-up"
+                @click="
+                  emit('chat-action', {
+                    messageId: msg.id,
+                    action: 'systemAction',
+                    systemActionId: action.actionId,
+                  })
+                "
+              >
+                {{ action.label }}
+              </button>
+              <template
+                v-if="!isCheckRoll(msg) && firstRoll(msg)?.['suppressDamageButtons'] !== true"
+              >
                 <button
                   type="button"
                   class="dmg-btn"
@@ -852,6 +890,15 @@ function triggerFollowupDamage(msg: ChatMessageDocument): void {
 .mod-list li {
   display: flex;
   justify-content: space-between;
+}
+
+.roll-notes {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  list-style: none;
+  border-left: 2px solid var(--dui-accent);
+  background: var(--dui-raised);
+  font-size: 0.75rem;
 }
 
 .roll-actions {

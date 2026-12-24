@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { TokenVariant } from '@delve/shared';
 import type {
   ConditionVisualSpec,
@@ -12,18 +12,25 @@ import type {
 import { DuiIcon, useI18n, vTooltip } from '@delve/ui';
 import { readDragPayload, writeDragPayload } from '../../state/dragDrop';
 import {
-  HUD_SHORTCUT_PAGES,
-  dragPayloadToHudShortcut,
-  drawerItemToHudShortcut,
-  loadActorHudShortcuts,
-  saveActorHudShortcut,
-  type HudShortcutEntry,
+  HUD_SHORTCUT_TABS,
+  drawerItemSource,
+  generateFillShortcuts,
+  hudShortcutCount,
+  putShortcut,
+  resolveShortcut,
+  swapShortcuts,
+  type HudShortcutMacro,
+  type HudShortcutRun,
+  type HudShortcutSets,
+  type HudShortcutSlots,
+  type HudShortcutView,
 } from '../../state/hudShortcuts';
+import { readPoolInput } from '../../state/poolInput';
+import { avatarImageStyle, type AvatarData } from '../../state/avatar';
+import HudShortcutGrid from './HudShortcutGrid.vue';
 import TokenHudSidebar from './TokenHudSidebar.vue';
 
 export type QuickActionPayload = SystemHudAction;
-
-const SLOTS_PER_PAGE = 10; // 2 rows × 5 large square tiles (exact pf2e-hud look!)
 
 const props = withDefaults(
   defineProps<{
@@ -37,8 +44,20 @@ const props = withDefaults(
     shieldCurrent?: number | null;
     shieldMax?: number | null;
     canEdit?: boolean;
-    pinned?: boolean;
-    autoFollow?: boolean;
+    /** `pf2e-hud` persistent selection mode: `manual` shows the set-actor button. */
+    selectionMode?: 'manual' | 'select' | 'combat';
+    display?: 'left' | 'middle';
+    showEffects?: boolean;
+    alwaysFilter?: boolean;
+    filterSignal?: number;
+    /** Clicks on effects work only while Shift is held. */
+    shiftEffect?: boolean;
+    /** Portrait statistics appear only on hover. */
+    cleanPortrait?: boolean;
+    /** Custom portrait framing from the avatar editor. */
+    avatar?: AvatarData | null;
+    /** Every increase flashes the portrait (the user clicked a token of this actor). */
+    flash?: number;
     fadeOnDrag?: boolean;
     model?: TokenHudModel | null;
     statusEffects?: readonly string[];
@@ -48,6 +67,15 @@ const props = withDefaults(
     activeVariantId?: string | null;
     resolveVariantSrc?: (src: string) => string;
     actions?: readonly QuickActionPayload[];
+    /** Shortcut sets of this user for this actor. */
+    shortcuts?: HudShortcutSets;
+    /** Wanted number of slots, 0 = as many as fit. */
+    shortcutSlots?: number;
+    /** An NPC without shortcuts gets its strikes, actions, consumables and spells. */
+    autoFill?: boolean;
+    /** Locked together with the hotbar. */
+    shortcutsLocked?: boolean;
+    macros?: readonly HudShortcutMacro[];
   }>(),
   {
     tokenId: '',
@@ -59,8 +87,15 @@ const props = withDefaults(
     shieldCurrent: null,
     shieldMax: null,
     canEdit: false,
-    pinned: false,
-    autoFollow: true,
+    selectionMode: 'manual',
+    display: 'left',
+    showEffects: true,
+    alwaysFilter: false,
+    filterSignal: 0,
+    shiftEffect: false,
+    cleanPortrait: false,
+    avatar: null,
+    flash: 0,
     fadeOnDrag: false,
     model: null,
     statusEffects: () => [],
@@ -70,6 +105,11 @@ const props = withDefaults(
     activeVariantId: null,
     resolveVariantSrc: (s: string) => s,
     actions: () => [],
+    shortcuts: () => ({}),
+    shortcutSlots: 0,
+    autoFill: false,
+    shortcutsLocked: false,
+    macros: () => [],
   },
 );
 
@@ -89,38 +129,64 @@ const emit = defineEmits<{
   'hud-action': [actionId: string];
   'commit-hp': [expr: string];
   'commit-shield': [expr: string];
-  'toggle-pin': [];
-  'toggle-follow': [];
+  'set-actor': [];
+  'unset-actor': [];
+  'edit-avatar': [];
+  'toggle-clean': [];
+  'toggle-effects': [];
+  'pan-to-token': [];
+  'next-speed': [];
+  'use-resolve': [event: MouseEvent];
+  'pick-alliance': [event: MouseEvent];
+  'show-notes': [];
+  'drop-item': [event: DragEvent];
   'open-sheet': [];
   'select-variant': [variant: TokenVariant];
   'increment-status': [spec: ConditionVisualSpec];
   'decrement-status': [spec: ConditionVisualSpec];
   'clear-statuses': [];
-  'trigger-shortcut': [entry: HudShortcutEntry];
+  'run-macro': [macroId: string];
+  'save-shortcuts': [tab: number, slots: HudShortcutSlots];
+  'copy-shortcuts': [event: MouseEvent];
+  'fill-shortcuts': [slots: HudShortcutSlots];
+  'clear-shortcuts': [tab: number, event: MouseEvent];
+  'open-shortcut': [view: HudShortcutView, tab: number, slots: HudShortcutSlots];
+  'shortcut-refused': [reason: 'locked' | 'notHud' | 'wrongActor'];
 }>();
 
 const { t } = useI18n();
 
 const openDrawerId = ref<TokenHudDrawerGroup['id'] | null>(null);
-const effectsExpanded = ref(true);
 const conditionPickerOpen = ref(false);
 const conditionQuery = ref('');
+const portraitEl = ref<HTMLElement | null>(null);
+const avatarRatio = ref(1);
 const hpDraft = ref(props.hpCurrent !== null ? String(props.hpCurrent) : '');
 const shieldDraft = ref(props.shieldCurrent !== null ? String(props.shieldCurrent) : '');
-const shortcutPage = ref(0);
-const dragOverSlot = ref<number | null>(null);
-const customShortcuts = ref<Record<number, HudShortcutEntry>>({});
+const shortcutTab = ref(1);
+const shortcutDragging = ref(false);
+const hudRoot = ref<HTMLElement | null>(null);
+const stageWidth = ref(0);
 const hoveringShortcuts = ref(false);
 
 const effectiveActorKey = computed(() => props.actorKey || props.tokenId || props.tokenName);
 
-watch(
-  effectiveActorKey,
-  (key) => {
-    customShortcuts.value = loadActorHudShortcuts(key);
-  },
-  { immediate: true },
-);
+watch(effectiveActorKey, () => {
+  shortcutTab.value = 1;
+});
+
+let stageObserver: ResizeObserver | null = null;
+onMounted(() => {
+  const stage = hudRoot.value?.parentElement;
+  if (!stage) return;
+  stageWidth.value = stage.clientWidth;
+  if (typeof ResizeObserver === 'undefined') return;
+  stageObserver = new ResizeObserver(() => {
+    stageWidth.value = stage.clientWidth;
+  });
+  stageObserver.observe(stage);
+});
+onBeforeUnmount(() => stageObserver?.disconnect());
 
 watch(
   () => [props.tokenId, props.hpCurrent, props.shieldCurrent] as const,
@@ -132,6 +198,32 @@ watch(
     }
   },
 );
+
+watch(
+  () => props.flash,
+  () => {
+    const off = { boxShadow: '0 0 0 transparent' };
+    const on = { boxShadow: '0 0 14px 3px var(--dui-accent), inset 0 0 14px 3px var(--dui-accent)' };
+    portraitEl.value?.animate?.([off, on, on, on, off], { duration: 200, iterations: 2 });
+  },
+);
+
+function onAvatarLoad(ev: Event): void {
+  const img = ev.target as HTMLImageElement;
+  avatarRatio.value = img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 1;
+}
+
+function effectClick(ev: MouseEvent, run: () => void): void {
+  if (!props.shiftEffect || ev.shiftKey) run();
+}
+
+/** Number field of a pool (temporary HP, stamina, resolve): sends `<action>:<value>` once, on blur. */
+function commitPool(action: string, current: number, ev: Event): void {
+  const input = ev.target as HTMLInputElement;
+  const next = readPoolInput(input.value, current);
+  input.value = String(current);
+  if (next !== null) emit('hud-action', `${action}:${next}`);
+}
 
 const drawers = computed<readonly TokenHudDrawerGroup[]>(() => {
   if (props.model?.drawers && props.model.drawers.length > 0) {
@@ -243,49 +335,41 @@ const filteredConditions = computed(() => {
   );
 });
 
-const suggestedShortcuts = computed<HudShortcutEntry[]>(() => {
-  const out: HudShortcutEntry[] = [];
-  const actionsDr = drawers.value.find((d) => d.id === 'actions');
-  if (actionsDr) {
-    for (const sec of actionsDr.sections) {
-      for (const it of sec.items) {
-        if (it.kind === 'strike' || it.kind === 'action') {
-          out.push(drawerItemToHudShortcut(it));
-          if (out.length >= 4) break;
-        }
-      }
-      if (out.length >= 4) break;
-    }
+/** Width of the HUD left of the shortcuts, and the free canvas kept beside them in automatic mode. */
+const HUD_LEFT_WIDTH = 470;
+const HUD_FREE_WIDTH = 250;
+const HUD_TILE_WIDTH = 48;
+
+const shortcutCount = computed(() =>
+  hudShortcutCount(
+    props.shortcutSlots,
+    stageWidth.value - HUD_LEFT_WIDTH,
+    HUD_TILE_WIDTH,
+    HUD_FREE_WIDTH,
+  ),
+);
+const isNpc = computed(() => props.model?.actorType === 'npc');
+const fillShortcuts = (): HudShortcutSlots => generateFillShortcuts(drawers.value, shortcutCount.value);
+
+/** Stored slots of the open set, or the automatic ones. A change saves everything that is shown. */
+const currentSlots = computed<HudShortcutSlots>(() => {
+  const stored = props.shortcuts[shortcutTab.value] ?? [];
+  if (stored.length === 0 && shortcutTab.value === 1 && isNpc.value && props.autoFill) {
+    return fillShortcuts();
   }
-  const spellsDr = drawers.value.find((d) => d.id === 'spells');
-  if (spellsDr) {
-    for (const sec of spellsDr.sections) {
-      for (const it of sec.items) {
-        out.push(drawerItemToHudShortcut(it));
-        if (out.length >= 6) break;
-      }
-      if (out.length >= 6) break;
-    }
-  }
-  return out;
+  return stored;
 });
 
-const visibleShortcuts = computed(() => {
-  const start = shortcutPage.value * SLOTS_PER_PAGE;
-  const hasAnyCustom = Object.keys(customShortcuts.value).length > 0;
-  const slots: Array<{ slotIndex: number; entry: HudShortcutEntry | null; isSuggested: boolean }> = [];
-  for (let i = 0; i < SLOTS_PER_PAGE; i++) {
-    const slotIndex = start + i;
-    const custom = customShortcuts.value[slotIndex] ?? null;
-    if (custom) {
-      slots.push({ slotIndex, entry: custom, isSuggested: false });
-    } else if (!hasAnyCustom && shortcutPage.value === 0 && suggestedShortcuts.value[i]) {
-      slots.push({ slotIndex, entry: suggestedShortcuts.value[i]!, isSuggested: true });
-    } else {
-      slots.push({ slotIndex, entry: null, isSuggested: false });
-    }
-  }
-  return slots;
+const shortcutViews = computed<(HudShortcutView | null)[]>(() => {
+  const labels = {
+    strike: t('game.hudShortcuts.strike'),
+    damage: t('game.hudShortcuts.damage'),
+    crit: t('game.hudShortcuts.crit'),
+  };
+  return Array.from({ length: shortcutCount.value }, (_, slot) => {
+    const source = currentSlots.value[slot];
+    return source ? resolveShortcut(slot, source, drawers.value, props.macros, labels) : null;
+  });
 });
 
 const isFaded = computed(
@@ -303,22 +387,19 @@ function toggleDrawer(id: TokenHudDrawerGroup['id']): void {
   openDrawerId.value = openDrawerId.value === id ? null : id;
 }
 
+/** Commits on blur only (Enter blurs), so a relative value such as "-5" is applied exactly once. */
 function commitHp(): void {
   const expr = hpDraft.value.trim();
-  if (!expr) {
-    hpDraft.value = props.hpCurrent !== null ? String(props.hpCurrent) : '';
-    return;
-  }
-  emit('commit-hp', expr);
+  const current = props.hpCurrent === null ? '' : String(props.hpCurrent);
+  hpDraft.value = current;
+  if (expr && expr !== current) emit('commit-hp', expr);
 }
 
 function commitShield(): void {
   const expr = shieldDraft.value.trim();
-  if (!expr) {
-    shieldDraft.value = props.shieldCurrent !== null ? String(props.shieldCurrent) : '';
-    return;
-  }
-  emit('commit-shield', expr);
+  const current = props.shieldCurrent === null ? '' : String(props.shieldCurrent);
+  shieldDraft.value = current;
+  if (expr && expr !== current) emit('commit-shield', expr);
 }
 
 function onConditionDragStart(
@@ -338,45 +419,46 @@ function onConditionDragStart(
   });
 }
 
-function onShortcutDrop(ev: DragEvent, slotIndex: number): void {
-  dragOverSlot.value = null;
+function saveSlots(slots: HudShortcutSlots): void {
+  if (props.canEdit) emit('save-shortcuts', shortcutTab.value, slots);
+}
+
+function onShortcutAssign(slot: number, ev: DragEvent): void {
+  hoveringShortcuts.value = false;
   const payload = readDragPayload(ev);
-  if (!payload) return;
-  const entry = dragPayloadToHudShortcut(payload);
-  if (!entry) return;
-  customShortcuts.value = saveActorHudShortcut(effectiveActorKey.value, slotIndex, entry);
-}
-
-function onShortcutClear(slotIndex: number): void {
-  if (!customShortcuts.value[slotIndex]) return;
-  customShortcuts.value = saveActorHudShortcut(effectiveActorKey.value, slotIndex, null);
-}
-
-function clearAllShortcutsOnPage(): void {
-  const start = shortcutPage.value * SLOTS_PER_PAGE;
-  let updated = customShortcuts.value;
-  for (let i = 0; i < SLOTS_PER_PAGE; i++) {
-    updated = saveActorHudShortcut(effectiveActorKey.value, start + i, null);
+  if (payload?.kind === 'Macro') {
+    const { id: ref, name, img } = payload;
+    saveSlots(putShortcut(currentSlots.value, slot, { type: 'macro', ref, name, img: img ?? null }));
+    return;
   }
-  customShortcuts.value = updated;
+  const card =
+    payload?.kind === 'SystemAction'
+      ? drawers.value.flatMap((d) => d.sections.flatMap((s) => s.items)).find((it) => it.id === payload.id)
+      : undefined;
+  if (card) saveSlots(putShortcut(currentSlots.value, slot, drawerItemSource(card)));
+  else emit('shortcut-refused', payload?.kind === 'SystemAction' ? 'wrongActor' : 'notHud');
 }
 
-function shortcutFallbackIcon(kind: HudShortcutEntry['kind']): string {
-  if (kind === 'strike') return 'swords';
-  if (kind === 'spell') return 'wand-sparkles';
-  if (kind === 'skill') return 'hand';
-  if (kind === 'item') return 'backpack';
-  if (kind === 'macro') return 'terminal';
-  if (kind === 'condition') return 'flame';
-  return 'zap';
+function onShortcutBin(ev: DragEvent): void {
+  shortcutDragging.value = false;
+  const from = readDragPayload(ev)?.fromShortcut;
+  if (typeof from === 'number') saveSlots(putShortcut(currentSlots.value, from, null));
 }
+
+function onShortcutRun(run: HudShortcutRun): void {
+  if (run.type === 'action') emit('hud-action', run.actionId);
+  else if (run.type === 'macro') emit('run-macro', run.macroId);
+  else emit('trigger-drawer-item', run.payload);
+}
+
 </script>
 
 <template>
   <section
     v-if="hasContent"
+    ref="hudRoot"
     class="pf2e-persistent-hud"
-    :class="{ faded: isFaded }"
+    :class="{ faded: isFaded, middle: display === 'middle' }"
     role="region"
     :aria-label="t('game.hud.actionsTitle')"
     data-testid="canvas-action-hud"
@@ -387,6 +469,8 @@ function shortcutFallbackIcon(kind: HudShortcutEntry['kind']): string {
       <TokenHudSidebar
         :drawer="activeDrawer"
         placement="above"
+        :always-filter="alwaysFilter"
+        :filter-signal="filterSignal"
         @close="openDrawerId = null"
         @trigger-item="(p) => emit('trigger-drawer-item', p)"
         @trigger-section-roll="(p) => emit('trigger-section-roll', p)"
@@ -458,7 +542,7 @@ function shortcutFallbackIcon(kind: HudShortcutEntry['kind']): string {
     </div>
 
     <!-- Floating Row 0: Large 32×32 Active Conditions & Effects Strip (right above Portrait!) -->
-    <div v-if="effectsExpanded" class="hud-effects-row" data-testid="persistent-hud-effects">
+    <div v-if="showEffects" class="hud-effects-row" data-testid="persistent-hud-effects">
       <button
         v-for="c in activeConditionEntries"
         :key="`cond-${c.spec.slug}`"
@@ -467,8 +551,8 @@ function shortcutFallbackIcon(kind: HudShortcutEntry['kind']): string {
         class="eff-orb"
         draggable="true"
         @dragstart="onConditionDragStart($event, c.spec.slug, c.label, c.value, c.spec.img)"
-        @click.left="emit('increment-status', c.spec)"
-        @contextmenu.prevent="emit('decrement-status', c.spec)"
+        @click.left="effectClick($event, () => c.spec.valued && emit('increment-status', c.spec))"
+        @contextmenu.prevent="effectClick($event, () => emit('decrement-status', c.spec))"
       >
         <img :src="c.spec.img" :alt="c.label" class="eff-img" draggable="false" />
         <span v-if="c.value !== null" class="eff-badge">{{ c.value }}</span>
@@ -480,7 +564,15 @@ function shortcutFallbackIcon(kind: HudShortcutEntry['kind']): string {
         v-tooltip="ef.tooltip || ef.label"
         type="button"
         class="eff-orb is-effect"
-        @contextmenu.prevent="ef.removeActionId && emit('hud-action', ef.removeActionId)"
+        @click.left="
+          effectClick($event, () => ef.increaseActionId && emit('hud-action', ef.increaseActionId))
+        "
+        @contextmenu.prevent="
+          effectClick($event, () => {
+            const action = ef.decreaseActionId ?? ef.removeActionId;
+            if (action) emit('hud-action', action);
+          })
+        "
       >
         <img v-if="ef.img" :src="ef.img" :alt="ef.label" class="eff-img" draggable="false" />
         <DuiIcon v-else name="sparkles" :size="16" />
@@ -513,33 +605,44 @@ function shortcutFallbackIcon(kind: HudShortcutEntry['kind']): string {
             v-tooltip="t('game.hud.statusEffects')"
             type="button"
             class="m-ico"
-            :class="{ active: effectsExpanded }"
+            :class="{ active: showEffects }"
             :aria-label="t('game.hud.statusEffects')"
-            @click="effectsExpanded = !effectsExpanded"
+            @click="emit('toggle-effects')"
           >
             <DuiIcon name="sparkles" :size="14" />
           </button>
           <button
-            v-tooltip="pinned ? t('game.hud.unpinHud') : t('game.hud.pinHud')"
+            v-if="selectionMode === 'manual'"
+            v-tooltip="t('game.ownedActors.setActorHint')"
             type="button"
-            class="m-ico"
-            :class="{ active: pinned }"
-            :aria-label="pinned ? t('game.hud.unpinHud') : t('game.hud.pinHud')"
-            data-testid="persistent-hud-pin"
-            @click="emit('toggle-pin')"
+            class="m-ico active"
+            :aria-label="t('game.ownedActors.setActorHint')"
+            data-testid="persistent-hud-set-actor"
+            @click="emit('set-actor')"
+            @contextmenu.prevent="emit('unset-actor')"
           >
-            <DuiIcon :name="pinned ? 'lock' : 'lock-open'" :size="14" />
+            <DuiIcon name="user" :size="14" />
           </button>
           <button
-            v-tooltip="autoFollow ? t('game.hud.followSelected') : t('game.hud.freeMode')"
+            v-if="canEdit"
+            v-tooltip="t('game.ownedActors.editAvatar')"
             type="button"
             class="m-ico"
-            :class="{ active: autoFollow && !pinned }"
-            :aria-label="autoFollow ? t('game.hud.followSelected') : t('game.hud.freeMode')"
-            data-testid="persistent-hud-follow"
-            @click="emit('toggle-follow')"
+            :aria-label="t('game.ownedActors.editAvatar')"
+            data-testid="persistent-hud-avatar"
+            @click="emit('edit-avatar')"
           >
-            <DuiIcon name="crosshair" :size="14" />
+            <DuiIcon name="image" :size="14" />
+          </button>
+          <button
+            v-tooltip="t('game.ownedActors.cleanPortrait')"
+            type="button"
+            class="m-ico"
+            :class="{ active: cleanPortrait }"
+            :aria-label="t('game.ownedActors.cleanPortrait')"
+            @click="emit('toggle-clean')"
+          >
+            <DuiIcon :name="cleanPortrait ? 'eye-off' : 'eye'" :size="14" />
           </button>
           <button
             v-if="model?.canRest && canEdit"
@@ -576,24 +679,97 @@ function shortcutFallbackIcon(kind: HudShortcutEntry['kind']): string {
 
       <!-- Col 2 (Rows 1-3): LARGE Framed Portrait with Top Name & Bottom HP/AC/Shield Overlay (exact home-page.webp!) -->
       <div
+        ref="portraitEl"
         class="p-card p-portrait"
-        :class="model?.alliance ? `alliance-${model.alliance}` : ''"
-        :title="t('game.hud.doubleClickSheet')"
-        @dblclick="emit('open-sheet')"
+        :class="[model?.alliance ? `alliance-${model.alliance}` : '', { clean: cleanPortrait }]"
+        :style="{ backgroundColor: avatar?.color.enabled ? avatar.color.value : undefined }"
+        data-testid="persistent-hud-portrait"
+        @click="emit('open-sheet')"
+        @contextmenu.prevent="emit('pan-to-token')"
+        @dragover.prevent
+        @drop.prevent.stop="emit('drop-item', $event)"
       >
-        <img v-if="portrait" :src="portrait" :alt="tokenName" class="port-img" draggable="false" />
+        <img
+          v-if="portrait && avatar"
+          :src="portrait"
+          :alt="tokenName"
+          class="port-img framed"
+          :style="avatarImageStyle(avatar, avatarRatio)"
+          draggable="false"
+          @load="onAvatarLoad"
+        />
+        <img v-else-if="portrait" :src="portrait" :alt="tokenName" class="port-img" draggable="false" />
         <DuiIcon v-else name="user" :size="44" class="port-fallback" />
 
         <!-- Name Banner overlaid across top of Portrait -->
         <div class="port-name">{{ tokenName }}</div>
 
         <!-- Vitals Strip overlaid across bottom of Portrait (Temp, HP, AC/Cover, Shield/Raise) -->
-        <div class="port-vitals" @dblclick.stop>
+        <div class="port-vitals" @click.stop>
+          <div v-if="model?.stamina" class="pv-row" data-testid="persistent-hud-stamina">
+            <div v-if="model.resolve" v-tooltip="t('game.hud.resolve')" class="pv-cell">
+              <button
+                type="button"
+                class="pv-sh-btn"
+                :disabled="!canEdit"
+                :aria-label="t('game.hud.useResolve')"
+                @click="emit('use-resolve', $event)"
+              >
+                <DuiIcon name="flame" :size="12" />
+              </button>
+              <input
+                :value="model.resolve.value"
+                type="text"
+                inputmode="numeric"
+                class="pv-in sm"
+                :disabled="!canEdit"
+                :aria-label="t('game.hud.resolve')"
+                @focus="($event.target as HTMLInputElement).select()"
+                @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
+                @blur="commitPool('set-resolve', model.resolve.value, $event)"
+              />
+            </div>
+            <div v-tooltip="t('game.hud.stamina')" class="pv-cell">
+              <DuiIcon name="activity" :size="12" class="ico-temp" />
+              <input
+                :value="model.stamina.value"
+                type="text"
+                inputmode="numeric"
+                class="pv-in sm"
+                :disabled="!canEdit"
+                :aria-label="t('game.hud.stamina')"
+                @focus="($event.target as HTMLInputElement).select()"
+                @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
+                @blur="commitPool('set-stamina', model.stamina.value, $event)"
+              />
+              <span class="pv-max">{{ `/ ${model.stamina.max}` }}</span>
+            </div>
+          </div>
           <div class="pv-row">
-            <span v-if="hpTemp > 0" class="pv-cell pv-temp" :title="t('game.hud.hp')">
-              <DuiIcon name="heart-pulse" :size="12" class="ico-temp" />
-              <strong>{{ hpTemp }}</strong>
+            <span
+              v-if="typeof model?.hardness === 'number'"
+              v-tooltip="t('game.hud.hardness')"
+              class="pv-cell"
+              data-testid="persistent-hud-hardness"
+            >
+              <DuiIcon name="shield-half" :size="12" />
+              <strong>{{ model.hardness }}</strong>
             </span>
+            <div v-else v-tooltip="t('game.hud.tempHp')" class="pv-cell pv-temp">
+              <DuiIcon name="heart-pulse" :size="12" class="ico-temp" />
+              <input
+                :value="hpTemp"
+                type="text"
+                inputmode="numeric"
+                class="pv-in xs"
+                :disabled="!canEdit"
+                :aria-label="t('game.hud.tempHp')"
+                data-testid="persistent-hud-temp-hp"
+                @focus="($event.target as HTMLInputElement).select()"
+                @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
+                @blur="commitPool('set-temp-hp', hpTemp, $event)"
+              />
+            </div>
             <div v-if="hpMax !== null && hpMax > 0" class="pv-cell pv-hp" :title="t('game.hud.hpInputHint')">
               <DuiIcon name="heart" :size="12" class="ico-hp" />
               <input
@@ -604,10 +780,7 @@ function shortcutFallbackIcon(kind: HudShortcutEntry['kind']): string {
                 :disabled="!canEdit"
                 :aria-label="t('game.hud.hp')"
                 @focus="($event.target as HTMLInputElement).select()"
-                @keydown.enter.prevent="
-                  commitHp();
-                  ($event.target as HTMLInputElement).blur();
-                "
+                @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
                 @blur="commitHp"
               />
               <span class="pv-sep">/</span>
@@ -651,10 +824,7 @@ function shortcutFallbackIcon(kind: HudShortcutEntry['kind']): string {
                 :disabled="!canEdit"
                 :aria-label="t('game.hud.shieldInputHint')"
                 @focus="($event.target as HTMLInputElement).select()"
-                @keydown.enter.prevent="
-                  commitShield();
-                  ($event.target as HTMLInputElement).blur();
-                "
+                @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
                 @blur="commitShield"
               />
             </div>
@@ -681,14 +851,19 @@ function shortcutFallbackIcon(kind: HudShortcutEntry['kind']): string {
           <DuiIcon name="crown" :size="13" class="ico-accent" />
           <strong>{{ model.level }}</strong>
         </span>
-        <span
+        <button
           v-if="model?.speeds && model.speeds.length > 0"
           v-tooltip="model.speeds.map((s) => `${s.label}: ${s.value}`).join(' · ')"
+          type="button"
           class="det-item hud-speed-badge"
+          :disabled="model.speeds.length < 2"
+          :aria-label="t('game.hud.changeSpeed')"
+          data-testid="persistent-hud-speed"
+          @click="emit('next-speed')"
         >
           <DuiIcon name="footprints" :size="13" class="ico-muted" />
           <strong>{{ `${model.speeds[0]!.value} ${t('game.hud.feetShort')}` }}</strong>
-        </span>
+        </button>
       </div>
 
       <!-- Col 4 Row 2: 3×2 Colored Minimalist-Icon Stat Matrix (Fort/Ref/Will | Per/Stealth/Athletics) -->
@@ -731,7 +906,7 @@ function shortcutFallbackIcon(kind: HudShortcutEntry['kind']): string {
           class="all-btn"
           :class="model?.alliance ? `alliance-${model.alliance}` : ''"
           :disabled="!canEdit"
-          @click="emit('hud-action', `cycle-alliance:${model?.alliance ?? 'neutral'}`)"
+          @click="emit('pick-alliance', $event)"
         >
           <DuiIcon :name="allianceIcon" :size="14" />
           <DuiIcon name="rotate-cw" :size="11" class="all-spin" />
@@ -755,9 +930,13 @@ function shortcutFallbackIcon(kind: HudShortcutEntry['kind']): string {
             <span>{{ t('game.hud.traitsShort') }}</span>
           </div>
           <button
+            v-tooltip="t('game.hud.npcNotes')"
             type="button"
             class="npc-ex-row"
-            @click="emit('open-sheet')"
+            :aria-label="t('game.hud.npcNotes')"
+            :disabled="!model.npcExtras.hasNotes"
+            data-testid="persistent-hud-notes"
+            @click="emit('show-notes')"
           >
             <DuiIcon name="file-text" :size="13" />
             <span>...</span>
@@ -874,75 +1053,82 @@ function shortcutFallbackIcon(kind: HudShortcutEntry['kind']): string {
           <button
             type="button"
             class="sl-arr"
+            :disabled="shortcutTab <= 1"
             :aria-label="t('game.hud.prevPage')"
-            @click="shortcutPage = (shortcutPage + HUD_SHORTCUT_PAGES - 1) % HUD_SHORTCUT_PAGES"
+            @click="shortcutTab -= 1"
           >
             <DuiIcon name="chevron-left" :size="12" />
           </button>
-          <strong class="sl-num">{{ shortcutPage + 1 }}</strong>
+          <strong class="sl-num">{{ shortcutTab }}</strong>
           <button
             type="button"
             class="sl-arr"
+            :disabled="shortcutTab >= HUD_SHORTCUT_TABS"
             :aria-label="t('game.hud.nextPage')"
-            @click="shortcutPage = (shortcutPage + 1) % HUD_SHORTCUT_PAGES"
+            @click="shortcutTab += 1"
           >
             <DuiIcon name="chevron-right" :size="12" />
           </button>
-          <button
-            v-tooltip="t('game.hud.clearShortcuts')"
-            type="button"
-            class="sl-arr"
-            :aria-label="t('game.hud.clearShortcuts')"
-            @click="clearAllShortcutsOnPage"
+          <template v-if="canEdit">
+            <button
+              v-if="isNpc"
+              v-tooltip="t('game.hudShortcuts.fill')"
+              type="button"
+              class="sl-arr"
+              :aria-label="t('game.hudShortcuts.fill')"
+              data-testid="shortcuts-fill"
+              @click="emit('fill-shortcuts', fillShortcuts())"
+            >
+              <DuiIcon name="sparkles" :size="13" />
+            </button>
+            <button
+              v-else
+              v-tooltip="t('game.hudShortcuts.copy')"
+              type="button"
+              class="sl-arr"
+              :aria-label="t('game.hudShortcuts.copy')"
+              data-testid="shortcuts-copy"
+              @click="emit('copy-shortcuts', $event)"
+            >
+              <DuiIcon name="copy" :size="13" />
+            </button>
+            <button
+              v-tooltip="t('game.hud.clearShortcuts')"
+              type="button"
+              class="sl-arr"
+              :aria-label="t('game.hud.clearShortcuts')"
+              data-testid="shortcuts-clear"
+              @click="emit('clear-shortcuts', shortcutTab, $event)"
+            >
+              <DuiIcon name="circle-x" :size="13" />
+            </button>
+          </template>
+          <div
+            v-if="shortcutDragging"
+            class="sc-bin"
+            :title="t('game.hudShortcuts.bin')"
+            data-testid="shortcut-bin"
+            @dragover.prevent
+            @drop.prevent.stop="onShortcutBin"
           >
-            <DuiIcon name="circle-x" :size="13" />
-          </button>
+            <DuiIcon name="trash-2" :size="16" />
+          </div>
         </div>
       </div>
 
-      <!-- Col 6 Row 2: LARGE 2×5 Square Shortcuts Grid (42–46px Foundry tiles!) -->
-      <div
-        class="p-shortcuts"
-        data-testid="persistent-hud-shortcuts"
+      <!-- Col 6 Row 2: two rows of live shortcuts -->
+      <HudShortcutGrid
+        :slots="shortcutViews"
+        :locked="shortcutsLocked || !canEdit"
         @dragenter="hoveringShortcuts = true"
         @dragleave="hoveringShortcuts = false"
-        @drop="hoveringShortcuts = false"
-      >
-        <button
-          v-for="slot in visibleShortcuts"
-          :key="slot.slotIndex"
-          v-tooltip="
-            slot.entry
-              ? `${slot.entry.label}${slot.entry.subtitle ? ` (${slot.entry.subtitle})` : ''}`
-              : t('game.hud.shortcutEmpty')
-          "
-          type="button"
-          class="sc-tile"
-          :class="{
-            filled: Boolean(slot.entry),
-            suggested: slot.isSuggested,
-            'drag-over': dragOverSlot === slot.slotIndex,
-          }"
-          :data-shortcut-slot="slot.slotIndex"
-          @click="slot.entry && emit('trigger-shortcut', slot.entry)"
-          @contextmenu.prevent="onShortcutClear(slot.slotIndex)"
-          @dragover.prevent="dragOverSlot = slot.slotIndex"
-          @dragleave="dragOverSlot = null"
-          @drop.prevent="onShortcutDrop($event, slot.slotIndex)"
-        >
-          <template v-if="slot.entry">
-            <img
-              v-if="slot.entry.img"
-              :src="slot.entry.img"
-              :alt="slot.entry.label"
-              class="sc-img"
-              draggable="false"
-            />
-            <DuiIcon v-else :name="shortcutFallbackIcon(slot.entry.kind)" :size="18" class="sc-ico" />
-            <span class="sc-lbl">{{ slot.entry.label }}</span>
-          </template>
-        </button>
-      </div>
+        @run="onShortcutRun"
+        @popup="(view) => emit('open-shortcut', view, shortcutTab, currentSlots)"
+        @assign="onShortcutAssign"
+        @swap="(from, to) => saveSlots(swapShortcuts(currentSlots, from, to))"
+        @dragging="shortcutDragging = $event"
+        @refused="emit('shortcut-refused', $event)"
+      />
 
       <!-- Row 3 (Cols 3-6): Docked Classic Hotbar (1–0) flush with bottom of Portrait! -->
       <div v-if="$slots.hotbar" class="p-hotbar-slot">
@@ -965,6 +1151,11 @@ function shortcutFallbackIcon(kind: HudShortcutEntry['kind']): string {
   font-size: 13px;
   color: var(--dui-text);
   transition: opacity 160ms ease;
+}
+
+.pf2e-persistent-hud.middle {
+  left: 50%;
+  transform: translateX(-50%);
 }
 
 .pf2e-persistent-hud.faded {
@@ -1271,6 +1462,33 @@ function shortcutFallbackIcon(kind: HudShortcutEntry['kind']): string {
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+.pv-in.xs {
+  width: 24px;
+}
+
+button.det-item {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+button.det-item:disabled {
+  cursor: default;
+}
+
+.port-img.framed {
+  inset: auto;
+  width: auto;
+  max-width: none;
+}
+
+.p-portrait.clean:not(:hover, :focus-within) .port-vitals {
+  opacity: 0;
 }
 
 .port-fallback {
@@ -1672,78 +1890,25 @@ function shortcutFallbackIcon(kind: HudShortcutEntry['kind']): string {
   padding: 2px 6px;
 }
 
-/* Col 6 Row 2: Large 2×5 Square Shortcuts Tiles */
-.p-shortcuts {
-  grid-column: 6;
-  grid-row: 2;
-  display: grid;
-  grid-template-columns: repeat(5, var(--tile-size));
-  grid-template-rows: repeat(2, var(--tile-size));
-  gap: 4px;
+.p-sc-menu {
+  position: relative;
 }
 
-.sc-tile {
-  position: relative;
-  width: var(--tile-size);
-  height: var(--tile-size);
-  padding: 0;
-  border-radius: 4px;
-  border: 1px solid var(--dui-border);
-  background: rgba(16, 17, 21, 0.72);
-  color: var(--dui-text-muted);
-  display: inline-flex;
+.sl-arr:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* Covers the shortcuts menu while a shortcut is dragged */
+.sc-bin {
+  position: absolute;
+  inset: 0;
+  display: flex;
   align-items: center;
   justify-content: center;
-  overflow: hidden;
-  cursor: pointer;
-  transition: border-color 110ms ease, filter 110ms ease;
-}
-
-.sc-tile.filled {
-  border-color: var(--dui-border-brass);
-  background: var(--dui-panel);
-  color: var(--dui-text);
-}
-
-.sc-tile.suggested {
-  border-style: dashed;
-}
-
-.sc-tile:hover {
-  border-color: var(--dui-accent);
-  filter: brightness(1.14);
-}
-
-.sc-tile.drag-over {
-  border-color: var(--dui-success);
-  box-shadow: 0 0 0 1px var(--dui-success);
-}
-
-.sc-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.sc-ico {
-  color: var(--dui-accent);
-}
-
-.sc-lbl {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  padding: 1px 3px;
-  background: rgba(12, 12, 16, 0.84);
-  color: #f4eee0;
-  font-size: 9px;
-  font-weight: 700;
-  line-height: 1.15;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  border-radius: inherit;
+  background: var(--dui-danger);
+  color: var(--dui-bg);
 }
 
 /* Row 3 (Cols 3-6): Docked Classic Hotbar flush with bottom of Portrait */

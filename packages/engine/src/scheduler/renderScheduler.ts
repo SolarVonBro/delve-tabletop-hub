@@ -103,6 +103,7 @@ export class OnDemandRenderScheduler {
   private lastTickMs: number | null = null;
   private lastContinuousRenderMs = 0;
   private destroyed = false;
+  private frameWasDirty = true;
 
   private readonly leases = new Set<string>();
   private renderTimestamps: number[] = [];
@@ -121,6 +122,14 @@ export class OnDemandRenderScheduler {
 
   get isIdle(): boolean {
     return !this.dirty && this.leases.size === 0 && this.rafHandle === null;
+  }
+
+  /**
+   * During `onRender`: whether something asked for this frame with `markDirty`. False when the frame exists
+   * only because a lease or `onUpdate` keeps an animation running.
+   */
+  get isDirtyFrame(): boolean {
+    return this.frameWasDirty;
   }
 
   get activeLeaseCount(): number {
@@ -255,6 +264,7 @@ export class OnDemandRenderScheduler {
 
     if (shouldRender) {
       const start = this.clock.now();
+      this.frameWasDirty = this.dirty;
       this.dirty = false;
       this.onRender();
       const end = this.clock.now();

@@ -181,7 +181,7 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
     expect(wrapper.text()).toContain(ui.i18n.t('game.params.soundRadius'));
   });
 
-  it('renders pinned own character card for players in PlayersDock', async () => {
+  it('lists players without a duplicate character card in PlayersDock', async () => {
     const ui = makeUi();
     const wrapper = mount(PlayersDock, {
       props: {
@@ -199,20 +199,13 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
             speaking: true,
           },
         ],
-        pinnedCharacter: {
-          tokenId: 'tok-1',
-          name: 'Brana',
-          portraitSrc: null,
-          hpCurrent: 32,
-          hpMax: 44,
-        },
       },
       global: { plugins: [ui] },
     });
 
-    expect(wrapper.find('[data-testid="pinned-character-card"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="pinned-character-card"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain('Aria');
     expect(wrapper.text()).toContain('Brana');
-    expect(wrapper.text()).toContain('32 / 44');
   });
 
   it('opens all 9 floating object config windows, live-edits objects, and undoes cleanly', async () => {

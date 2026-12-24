@@ -395,12 +395,15 @@ describe('Phase 28: PF2e Character Sheet Domain Helpers', () => {
     const derived = prep.system['derived'] as CharacterDerivedData;
     const swordStrike = derived.strikes.find((s) => s.itemId === sword.id)!;
     const daggerStrike = derived.strikes.find((s) => s.itemId === dagger.id)!;
+    const thrownDagger = daggerStrike.altUsages![0]!;
 
     expect(swordStrike.usingTwoHand).toBe(true);
     expect(swordStrike.damage.formula).toContain('1d12');
     expect(swordStrike.damage.damageType).toBe('piercing');
-    expect(daggerStrike.usingThrown).toBe(true);
-    expect(daggerStrike.isRanged).toBe(true);
+    expect(daggerStrike).toMatchObject({ usingThrown: false, isRanged: false });
+    expect(thrownDagger).toMatchObject({ usingThrown: true, isRanged: true, range: 10 });
+    expect(thrownDagger.attackAttribute).toBe('dex');
+    expect(thrownDagger.traits).toContain('thrown');
   });
 });
 

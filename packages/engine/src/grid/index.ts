@@ -22,4 +22,10 @@ export {
   type TokenFootprint,
 } from './gridMath.js';
 
+export {
+  measureCuboidDistance,
+  mechanicalTokenBounds,
+  type CuboidBounds,
+} from './cuboidDistance.js';
+
 export { GridRenderer } from './gridRenderer.js';

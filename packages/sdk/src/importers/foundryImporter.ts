@@ -1,4 +1,8 @@
 import {
+  DETECTION_MODE_IDS,
+  TOKEN_MOVEMENT_ACTIONS,
+  TOKEN_SHAPES,
+  TOKEN_TEXTURE_FIT_MODES,
   createDocument,
   type ActorDocument,
   type AmbientLightDocument,
@@ -255,6 +259,161 @@ function importFoundryEffect(raw: unknown): CoreEffectDocument {
   };
 }
 
+/** Foundry `CONST.TOKEN_DISPLAY_MODES`. */
+function mapFoundryDisplayMode(
+  code: unknown,
+  fallback: TokenDocument['displayName'],
+): TokenDocument['displayName'] {
+  switch (asNullableNumber(code)) {
+    case 0:
+      return 'none';
+    case 10:
+      return 'control';
+    case 20:
+      return 'ownerHover';
+    case 30:
+      return 'hover';
+    case 40:
+      return 'owner';
+    case 50:
+      return 'always';
+    default:
+      return fallback;
+  }
+}
+
+function pickEnum<T extends string>(allowed: readonly T[], value: unknown, fallback: T): T {
+  return allowed.find((v) => v === value) ?? fallback;
+}
+
+const clampNumber = (value: unknown, fallback: number, min: number, max: number): number =>
+  Math.max(min, Math.min(max, asNumber(value, fallback)));
+
+/** v13 stores an array, v14 an object keyed by mode id. Modes Delve does not know are left out. */
+function importFoundryDetectionModes(raw: unknown): TokenDocument['detectionModes'] {
+  const entries = Array.isArray(raw)
+    ? raw.map(asRecord)
+    : Object.entries(asRecord(raw)).map(([id, mode]) => ({ id, ...asRecord(mode) }));
+  return entries.flatMap((mode: JsonRecord) => {
+    const id = DETECTION_MODE_IDS.find((known) => known === mode.id);
+    if (!id) return [];
+    const range = asNullableNumber(mode.range);
+    return [
+      { id, enabled: asBoolean(mode.enabled, true), range: range === null ? null : Math.max(0, range) },
+    ];
+  });
+}
+
+/** Changes of an unlinked token against its actor: system data, items (whole documents) and removed items. */
+function importFoundryTokenDelta(raw: JsonRecord): Record<string, unknown> {
+  const system = asRecord(raw.system ?? raw.data);
+  const items = asArray(raw.items).map(asRecord);
+  const deletedItemIds = items
+    .filter((item) => item._tombstone === true)
+    .map((item) => asString(item._id))
+    .filter(Boolean);
+  const changedItems = items.filter((item) => item._tombstone !== true).map(importFoundryItem);
+  return {
+    ...(asString(raw.name) ? { name: asString(raw.name) } : {}),
+    ...(asString(raw.img) ? { img: asString(raw.img) } : {}),
+    ...(Object.keys(system).length > 0 ? { system } : {}),
+    ...(changedItems.length > 0 ? { items: changedItems } : {}),
+    ...(deletedItemIds.length > 0 ? { deletedItemIds } : {}),
+  };
+}
+
+/** Fields shared by a placed token and an actor's prototype token. */
+function importFoundryTokenBase(tk: JsonRecord, fallbackImg: string) {
+  const tex = asRecord(tk.texture);
+  const sight = asRecord(tk.sight);
+  const ring = asRecord(tk.ring);
+  const ringSubject = asRecord(ring.subject);
+  const ringColors = asRecord(ring.colors);
+  const marker = asRecord(tk.turnMarker);
+  const width = clampNumber(tk.width, 1, 0.25, 32);
+  const height = clampNumber(tk.height, 1, 0.25, 32);
+  const barAttribute = (bar: unknown): string | null => {
+    const attribute = asString(asRecord(bar).attribute) || null;
+    return attribute === 'attributes.shield' ? 'attributes.shield.hp' : attribute;
+  };
+  const pf2e = asRecord(asRecord(tk.flags).pf2e);
+  const pf2eFlags = {
+    ...(typeof pf2e.linkToActorSize === 'boolean'
+      ? { linkToActorSize: pf2e.linkToActorSize }
+      : {}),
+    ...(typeof pf2e.autoscale === 'boolean' ? { autoscale: pf2e.autoscale } : {}),
+  };
+
+  return {
+    displayName: mapFoundryDisplayMode(tk.displayName, 'hover'),
+    displayBars: mapFoundryDisplayMode(tk.displayBars, 'owner'),
+    bar1: { attribute: tk.bar1 === undefined ? 'attributes.hp' : barAttribute(tk.bar1) },
+    bar2: { attribute: barAttribute(tk.bar2) },
+    width,
+    height,
+    depth: clampNumber(tk.depth, Math.max(width, height), 0.25, 32),
+    shape: TOKEN_SHAPES[asNumber(tk.shape, 0)] ?? 'ellipse1',
+    sort: Math.round(asNumber(tk.sort, 0)),
+    rotation: asNumber(tk.rotation, 0),
+    lockRotation: asBoolean(tk.lockRotation, false),
+    alpha: clampNumber(tk.alpha, 1, 0, 1),
+    disposition: mapFoundryDisposition(tk.disposition),
+    occludable: { radius: Math.max(0, asNumber(asRecord(tk.occludable).radius, 0)) },
+    movementAction: pickEnum(TOKEN_MOVEMENT_ACTIONS, tk.movementAction, 'walk'),
+    texture: {
+      src: asString(tex.src || tk.img || fallbackImg),
+      assetHash: null,
+      scaleX: asNumber(tex.scaleX, 1),
+      scaleY: asNumber(tex.scaleY, 1),
+      anchorX: clampNumber(tex.anchorX, 0.5, 0, 1),
+      anchorY: clampNumber(tex.anchorY, 0.5, 0, 1),
+      offsetX: asNumber(tex.offsetX, 0),
+      offsetY: asNumber(tex.offsetY, 0),
+      rotation: asNumber(tex.rotation, 0),
+      fit: pickEnum(TOKEN_TEXTURE_FIT_MODES, tex.fit, 'contain'),
+      tint: normalizeHex(tex.tint, null),
+    },
+    ring: {
+      enabled: asBoolean(ring.enabled, false),
+      subjectSrc: asString(ringSubject.texture) || null,
+      subjectScale: clampNumber(ringSubject.scale, 1, 0.2, 3),
+      ringColor: normalizeHex(ringColors.ring, '#c9b07a'),
+      backgroundColor: normalizeHex(ringColors.background, '#1c1c1e'),
+      effects: Math.max(0, Math.round(asNumber(ring.effects, 1))),
+    },
+    turnMarker: {
+      // `CONST.TOKEN_TURN_MARKER_MODES`: 0 disabled, 1 default, 2 custom
+      mode:
+        marker.mode === 0
+          ? ('disabled' as const)
+          : marker.mode === 2
+            ? ('custom' as const)
+            : ('default' as const),
+      animation: pickEnum(['spin', 'pulse', 'spinPulse', 'none'] as const, marker.animation, 'spin'),
+      src: asString(marker.src) || null,
+      disposition: asBoolean(marker.disposition, false),
+    },
+    sight: {
+      enabled: asBoolean(sight.enabled, true),
+      range: Math.max(0, asNumber(sight.range, 0)),
+      angle: clampNumber(sight.angle, 360, 0, 360),
+      visionMode: pickEnum(
+        ['basic', 'darkvision', 'monochromatic', 'tremorsense', 'lightAmplification', 'blindness'] as const,
+        sight.visionMode,
+        'basic',
+      ),
+      color: normalizeHex(sight.color, null),
+      attenuation: clampNumber(sight.attenuation, 0.1, 0, 1),
+      brightness: clampNumber(sight.brightness, 0, -1, 1),
+      saturation: clampNumber(sight.saturation, 0, -1, 1),
+      contrast: clampNumber(sight.contrast, 0, -1, 1),
+    },
+    detectionModes: importFoundryDetectionModes(tk.detectionModes),
+    light: importFoundryLightConfig(asRecord(tk.light)),
+    ...(Object.keys(pf2eFlags).length > 0 ? { flags: { pf2e: pf2eFlags } } : {}),
+  };
+}
+
 function importFoundryLightConfig(rawConfig: JsonRecord): AmbientLightDocument['config'] {
   const anim = asRecord(rawConfig.animation);
   const darkness = asRecord(rawConfig.darkness);
@@ -267,6 +426,9 @@ function importFoundryLightConfig(rawConfig: JsonRecord): AmbientLightDocument['
     bright: Math.max(0, asNumber(rawConfig.bright, 0)),
     dim: Math.max(0, asNumber(rawConfig.dim, 0)),
     color: normalizeHex(rawConfig.color, null),
+    walls: asBoolean(rawConfig.walls, true),
+    vision: asBoolean(rawConfig.vision, false),
+    coloration: Math.max(0, Math.min(10, Math.round(asNumber(rawConfig.coloration, 1)))),
     attenuation: Math.max(0, Math.min(1, asNumber(rawConfig.attenuation, 0.5))),
     luminosity: Math.max(-1, Math.min(1, asNumber(rawConfig.luminosity, 0.5))),
     saturation: Math.max(-1, Math.min(1, asNumber(rawConfig.saturation, 0))),
@@ -635,36 +797,19 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
   // Tokens
   const tokens: TokenDocument[] = asArray(raw.tokens).map((item) => {
     const tk = asRecord(item);
-    const tex = asRecord(tk.texture);
-    const sight = asRecord(tk.sight);
     return createDocument(
       'Token',
       {
+        ...importFoundryTokenBase(tk, ''),
         name: asString(tk.name, 'Токен') || 'Токен',
         actorId: asString(tk.actorId) || null,
         actorLink: asBoolean(tk.actorLink, false),
         x: asNumber(tk.x, 0),
         y: asNumber(tk.y, 0),
         elevation: asNumber(tk.elevation, 0),
-        width: Math.max(0.25, Math.min(32, asNumber(tk.width, 1))),
-        height: Math.max(0.25, Math.min(32, asNumber(tk.height, 1))),
-        rotation: asNumber(tk.rotation, 0),
         hidden: asBoolean(tk.hidden, false),
         locked: asBoolean(tk.locked, false),
-        disposition: mapFoundryDisposition(tk.disposition),
-        texture: {
-          src: asString(tex.src || tk.img),
-          assetHash: null,
-          scaleX: asNumber(tex.scaleX, 1),
-          scaleY: asNumber(tex.scaleY, 1),
-          tint: normalizeHex(tex.tint, null),
-        },
-        sight: {
-          enabled: asBoolean(sight.enabled, true),
-          range: Math.max(0, asNumber(sight.range, 0)),
-          angle: Math.max(0, Math.min(360, asNumber(sight.angle, 360))),
-        },
-        light: importFoundryLightConfig(asRecord(tk.light)),
+        delta: importFoundryTokenDelta(asRecord(tk.delta ?? tk.actorData)),
       },
       preserveFoundryId(tk),
     );
@@ -766,8 +911,6 @@ export function importFoundryItem(rawInput: unknown): ItemDocument {
 export function importFoundryActor(rawInput: unknown): ActorDocument {
   const raw = asRecord(rawInput);
   const proto = asRecord(raw.prototypeToken ?? raw.token);
-  const protoTex = asRecord(proto.texture);
-  const protoSight = asRecord(proto.sight);
   const system = { ...asRecord(raw.system ?? raw.data) };
 
   // Convert Foundry links inside common actor notes/biography fields
@@ -786,24 +929,12 @@ export function importFoundryActor(rawInput: unknown): ActorDocument {
       items: asArray(raw.items).map(importFoundryItem),
       effects: asArray(raw.effects).map(importFoundryEffect),
       prototypeToken: {
+        ...importFoundryTokenBase(proto, asString(raw.img)),
         name: asString(proto.name || raw.name, 'Токен') || 'Токен',
         actorLink: asBoolean(proto.actorLink, false),
-        width: Math.max(0.25, Math.min(32, asNumber(proto.width, 1))),
-        height: Math.max(0.25, Math.min(32, asNumber(proto.height, 1))),
-        disposition: mapFoundryDisposition(proto.disposition),
-        texture: {
-          src: asString(protoTex.src || proto.img || raw.img),
-          assetHash: null,
-          scaleX: asNumber(protoTex.scaleX, 1),
-          scaleY: asNumber(protoTex.scaleY, 1),
-          tint: normalizeHex(protoTex.tint, null),
-        },
-        sight: {
-          enabled: asBoolean(protoSight.enabled, true),
-          range: Math.max(0, asNumber(protoSight.range, 0)),
-          angle: Math.max(0, Math.min(360, asNumber(protoSight.angle, 360))),
-        },
-        light: importFoundryLightConfig(asRecord(proto.light)),
+        appendNumber: asBoolean(proto.appendNumber, false),
+        prependAdjective: asBoolean(proto.prependAdjective, false),
+        randomImg: asBoolean(proto.randomImg, false),
       },
       flags: { foundry: { sourceId: asString(raw._id) } },
     },

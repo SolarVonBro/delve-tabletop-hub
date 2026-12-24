@@ -489,7 +489,7 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
     expect(eliteD.ac.totalModifier).toBe(18);
     expect(eliteD.saves.reflex.totalModifier).toBe(11);
     expect(eliteD.strikes[0]?.attackModifier).toBe(11);
-    expect(eliteD.strikes[0]?.damageRolls[0]?.damage).toBe('1d8 + 3 + 2');
+    expect(eliteD.strikes[0]?.damageRolls[0]?.damage).toBe('1d8 + 5');
     expect(eliteD.spellDC).toBe(19);
     expect(eliteD.recallKnowledgeDC).toBe(18); // Lv 2 (16) + Uncommon (+2)
 

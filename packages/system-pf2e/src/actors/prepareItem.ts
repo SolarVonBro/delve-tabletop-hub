@@ -71,6 +71,8 @@ export interface PreparedItemDerived {
 export function preparePf2eItem(
   item: ItemDocument,
   _parentActor?: ActorDocument | null,
+  /** Property runes a rule puts on a weapon; they need no free place. */
+  grantedRunes: readonly string[] = [],
 ): ItemDocument {
   const itemType = item.type as Pf2eItemType;
   const schema = PF2E_ITEM_SCHEMAS[itemType];
@@ -105,6 +107,7 @@ export function preparePf2eItem(
       potency: ws.runes.potency,
       striking: ws.runes.striking,
       property: ws.runes.property,
+      granted: grantedRunes,
       baseDice: ws.damage.dice,
       materialType: normalizedMaterial,
       materialGrade: ws.material.grade,
@@ -118,7 +121,7 @@ export function preparePf2eItem(
     const isFinesse = traitSet.has('finesse');
     const isPropulsive = traitSet.has('propulsive');
     const isThrown = effectiveTraits.some((t) => t === 'thrown' || t.startsWith('thrown-'));
-    const isRanged = typeof ws.range === 'number' && ws.range > 0 && !isThrown;
+    const isRanged = typeof ws.range === 'number' && ws.range > 0;
 
     weaponDerived = {
       runes,

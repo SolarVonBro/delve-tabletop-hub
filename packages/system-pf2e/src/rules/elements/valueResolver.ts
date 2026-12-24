@@ -1,5 +1,5 @@
 import { DiceEngine } from '@delve/shared';
-import type { BracketedValue, ResolvableValue } from './types.js';
+import type { BracketedValue, ResolvableValue, RuleChangeMode } from './types.js';
 
 /**
  * Dynamic Value & Formula Resolver for PF2e Rule Elements:
@@ -13,6 +13,12 @@ export interface RuleValueContext {
   readonly itemLevel: number;
   readonly abilities: Readonly<Record<string, number>>;
   readonly selections: Readonly<Record<string, string | number>>;
+  readonly itemId?: string;
+  /** Counter value of the effect the rule belongs to. */
+  readonly itemBadge?: number;
+  /** `flags.system` of the actor, as the rules processed so far have set them. */
+  readonly actorFlags?: Readonly<Record<string, unknown>>;
+  /** `weapon`: the attack being prepared; `actor`: further system data of the actor. */
   readonly extraData?: Readonly<Record<string, unknown>>;
 }
 
@@ -27,29 +33,85 @@ function isBracketedValue(val: unknown): val is BracketedValue<unknown> {
   );
 }
 
+const COMPARE: Readonly<Record<string, string>> = {
+  gte: '>=',
+  gt: '>',
+  lte: '<=',
+  lt: '<',
+  eq: '==',
+  ne: '!=',
+  and: '&&',
+  or: '||',
+};
+
+/** `ternary(gte(a, b), c, d)` in the notation of our dice engine: `((a)>=(b)?(c):(d))`. */
+export function rewriteMathCalls(expr: string): string {
+  const call = /\b(ternary|gte|gt|lte|lt|eq|ne|and|or)\(/.exec(expr);
+  if (!call) return expr;
+  const start = call.index + call[0].length;
+  const args: string[] = [];
+  let depth = 0;
+  let from = start;
+  let end = -1;
+  for (let i = start; i < expr.length; i++) {
+    const ch = expr[i];
+    if (ch === '(') depth++;
+    else if (ch === ')' && depth > 0) depth--;
+    else if (ch === ')') {
+      args.push(expr.slice(from, i));
+      end = i;
+      break;
+    } else if (ch === ',' && depth === 0) {
+      args.push(expr.slice(from, i));
+      from = i + 1;
+    }
+  }
+  if (end < 0) return expr;
+  const parts = args.map((a) => `(${rewriteMathCalls(a.trim())})`);
+  const name = call[1]!;
+  const body =
+    name === 'ternary' ? `${parts[0]}?${parts[1]}:${parts[2]}` : parts.join(COMPARE[name]!);
+  return `${expr.slice(0, call.index)}(${body})${rewriteMathCalls(expr.slice(end + 1))}`;
+}
+
+function readPath(root: unknown, path: string): unknown {
+  let cursor = root;
+  for (const key of path.split('.')) {
+    if (typeof cursor !== 'object' || cursor === null) return undefined;
+    if (!Object.prototype.hasOwnProperty.call(cursor, key)) return undefined;
+    cursor = (cursor as Record<string, unknown>)[key];
+  }
+  return cursor;
+}
+
 function resolveFieldPath(path: string, ctx: RuleValueContext): unknown {
   const clean = path.trim();
-  if (clean === 'actor|level' || clean === '@actor.level' || clean === 'actor.level') {
-    return ctx.actorLevel;
-  }
-  if (clean === 'item|level' || clean === '@item.level' || clean === 'item.level') {
-    return ctx.itemLevel;
-  }
-  if (clean.startsWith('actor|abilities.') || clean.startsWith('@actor.abilities.')) {
-    const abbr = clean.split('.').pop() ?? '';
-    return ctx.abilities[abbr] ?? 0;
-  }
-  if (clean.includes('rulesSelections.')) {
-    const flag = clean.split('rulesSelections.').pop() ?? '';
-    return ctx.selections[flag];
-  }
-  if (clean.startsWith('selection:')) {
-    return ctx.selections[clean.slice('selection:'.length)];
-  }
+  if (clean.startsWith('selection:')) return ctx.selections[clean.slice('selection:'.length)];
   if (ctx.extraData && Object.prototype.hasOwnProperty.call(ctx.extraData, clean)) {
     return ctx.extraData[clean];
   }
-  return undefined;
+  const ref = /^@?(actor|item|weapon|armor)[|.](.+)$/.exec(clean);
+  if (!ref) return undefined;
+  const root = ref[1]!;
+  const rest = ref[2]!;
+  if (root === 'weapon') return readPath(ctx.extraData?.weapon, rest);
+  if (root === 'armor') return readPath(ctx.extraData?.actor, `armor.${rest}`);
+
+  const selection = /(?:^|\.)rulesSelections\.(.+)$/.exec(rest)?.[1];
+  if (selection) return ctx.selections[selection] ?? readPath(ctx.selections, selection);
+  const own = rest.replace(/^system\./, '');
+  if (root === 'item') {
+    if (own === 'level' || own === 'level.value') return ctx.itemLevel;
+    if (own === 'id' || own === '_id') return ctx.itemId;
+    if (own === 'badge.value') return ctx.itemBadge;
+    return undefined;
+  }
+  if (own === 'level' || own === 'details.level.value') return ctx.actorLevel;
+  const ability = /^abilities\.(\w+)(?:\.mod)?$/.exec(own)?.[1];
+  if (ability) return ctx.abilities[ability] ?? 0;
+  const flag = /^flags\.(?:system|pf2e)\.(.+)$/.exec(rest)?.[1];
+  if (flag) return readPath(ctx.actorFlags, flag);
+  return readPath(ctx.extraData?.actor, own);
 }
 
 /**
@@ -60,6 +122,18 @@ export function interpolateRuleString(template: string, ctx: RuleValueContext): 
     const resolved = resolveFieldPath(expr, ctx);
     return resolved !== undefined && resolved !== null ? String(resolved) : '';
   });
+}
+
+/** Resolves the `{...}` references inside the statements of a predicate. */
+export function interpolatePredicate<T>(value: T, ctx: RuleValueContext): T {
+  if (typeof value === 'string') {
+    return (value.includes('{') ? interpolateRuleString(value, ctx) : value) as T;
+  }
+  if (Array.isArray(value)) return value.map((v: unknown) => interpolatePredicate(v, ctx)) as T;
+  if (typeof value !== 'object' || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([k, v]) => [k, interpolatePredicate(v as unknown, ctx)]),
+  ) as T;
 }
 
 /**
@@ -90,7 +164,13 @@ export function resolveRuleNumber(
   }
 
   if (typeof raw === 'string') {
-    const interpolated = interpolateRuleString(raw, ctx).trim();
+    // Ability modifiers are plain numbers here, and our dice engine writes comparisons as operators
+    const interpolated = rewriteMathCalls(
+      interpolateRuleString(raw, ctx).replace(
+        /@actor\.(?:system\.)?abilities\.(\w{3})\.mod\b/g,
+        '@actor.abilities.$1',
+      ),
+    ).trim();
     if (!interpolated) return fallback;
     const direct = Number(interpolated);
     if (Number.isFinite(direct)) return direct;
@@ -98,14 +178,23 @@ export function resolveRuleNumber(
     try {
       const roll = deterministicDice.roll(interpolated, {
         data: {
+          ...ctx.extraData,
+          armor: (ctx.extraData?.actor as { armor?: unknown } | undefined)?.armor,
           actor: {
             level: ctx.actorLevel,
             abilities: ctx.abilities,
+            flags: { system: ctx.actorFlags ?? {}, pf2e: ctx.actorFlags ?? {} },
+            system: {
+              abilities: ctx.abilities,
+              details: { level: { value: ctx.actorLevel } },
+              ...(ctx.extraData?.actor as Record<string, unknown> | undefined),
+            },
           },
           item: {
             level: ctx.itemLevel,
+            badge: { value: ctx.itemBadge ?? 0 },
+            system: { level: { value: ctx.itemLevel }, badge: { value: ctx.itemBadge ?? 0 } },
           },
-          ...ctx.extraData,
         },
       });
       return Number.isFinite(roll.total) ? roll.total : fallback;
@@ -165,7 +254,7 @@ const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype'
 export function applyDotPathChange(
   target: Record<string, unknown>,
   path: string,
-  mode: 'add' | 'multiply' | 'override' | 'upgrade' | 'downgrade',
+  mode: RuleChangeMode,
   value: unknown,
 ): boolean {
   const parts = path.split('.').filter(Boolean);
@@ -200,6 +289,14 @@ export function applyDotPathChange(
         cursor[leaf] = [...prev, value];
       } else if (typeof value === 'number') {
         cursor[leaf] = value;
+      }
+      return true;
+    case 'subtract':
+    case 'remove':
+      if (typeof prev === 'number' && typeof value === 'number') {
+        cursor[leaf] = prev - value;
+      } else if (Array.isArray(prev)) {
+        cursor[leaf] = prev.filter((v) => v !== value);
       }
       return true;
     case 'multiply':

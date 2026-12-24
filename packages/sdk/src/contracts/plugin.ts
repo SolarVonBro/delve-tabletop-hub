@@ -148,7 +148,20 @@ export interface ItemTypeDefinition<TSystem = Record<string, unknown>> {
   defaults?: () => TSystem;
 }
 
+/** What the system adds to a change of an actor. */
+export interface ActorChangeEffects {
+  /** Merged into the system data of the actor, or into the delta of an unlinked token. */
+  readonly systemPatch: Record<string, unknown>;
+  /** Told only to the owners of the actor. */
+  readonly messages?: ReadonlyArray<Readonly<Record<'ru' | 'en', string>>>;
+}
+
 export interface SystemDataPipeline {
+  /**
+   * Called when an actor (or the actor of an unlinked token) is edited, by the one who edits it,
+   * with source data from before and after the change.
+   */
+  onActorChanged?: (before: ActorDocument, after: ActorDocument) => ActorChangeEffects | null;
   prepareActorData?: (actor: ActorDocument) => ActorDocument | void;
   prepareItemData?: (item: ItemDocument, parentActor?: ActorDocument | null) => ItemDocument | void;
 }
@@ -176,11 +189,14 @@ export interface CombatAttackContextInput {
   targetActor: ActorDocument | null;
   targetToken: TokenDocument | null;
   allTokens: readonly TokenDocument[];
+  /** Optional map of world/effective actors keyed by actorId or tokenId for reach/threat/flank checks. */
+  actorsById?: ReadonlyMap<string, ActorDocument>;
   gridSize: number;
   gridDistance: number;
   attackTraits?: readonly string[];
   isMelee?: boolean;
   isSpell?: boolean;
+  isAuditory?: boolean;
   coverLevel?: 'none' | 'lesser' | 'standard' | 'greater';
 }
 
@@ -202,10 +218,16 @@ export interface CombatDamageApplyInput {
   multiplier?: 0.5 | 1 | 2;
   useShieldBlock?: boolean;
   isHealing?: boolean;
+  /** When true (e.g. direct Token HUD HP delta), skips IWR reduction while still absorbing Temp HP and updating Dying/Wounded. */
+  skipIwr?: boolean;
+  /** Traits of the attack or spell that dealt the damage. */
+  traits?: readonly string[];
   locale?: 'ru' | 'en';
 }
 
 export interface CombatDamageApplyResult {
+  /** The creature died at once: a death effect or massive damage. */
+  instantDeath?: boolean;
   appliedAmount: number;
   hpBefore: number;
   hpAfter: number;
@@ -226,6 +248,8 @@ export interface CombatDamageApplyResult {
 export interface CombatTurnTickInput {
   actor: ActorDocument | null;
   token: TokenDocument | null;
+  /** Prepared actor of the token, with the items of its delta. */
+  effectiveActor?: ActorDocument | null;
   round?: number;
   locale?: 'ru' | 'en';
 }
@@ -234,6 +258,8 @@ export interface CombatTurnTickMessage {
   title: string;
   detail: string;
   tone?: 'info' | 'warning' | 'danger' | 'success';
+  /** Only for the owners of the actor. */
+  ownersOnly?: boolean;
 }
 
 export interface CombatTurnTickResult {
@@ -253,6 +279,78 @@ export interface CombatAutomationProvider {
     remaining: number;
     actorSystemPatch?: Record<string, unknown>;
   };
+  /** Attack reach for the flanking highlight; `null` when the token cannot flank. */
+  getFlankingReach?(token: TokenDocument, actor: ActorDocument | null): number | null;
+  /**
+   * Applies aura rules to a changed board and returns what to add to or take from the tokens. The first call
+   * for a scene only records who already stands in which aura; effect items (`addItems`) follow from the
+   * position alone and are given at any call, once per actor. Runs on the host only.
+   */
+  evaluateAuras?(input: AuraAutomationInput): readonly AuraAutomationAction[];
+}
+
+export interface AuraAutomationInput {
+  readonly sceneId: string;
+  readonly tokens: readonly TokenDocument[];
+  readonly getActor: (token: TokenDocument) => ActorDocument | null;
+  /** Membership test of the canvas, so walls and distance match the drawing. */
+  readonly isInside: (
+    sourceTokenId: string,
+    targetTokenId: string,
+    aura: {
+      readonly radius: number;
+      readonly wallsBlock: boolean;
+      readonly traits: readonly string[];
+    },
+  ) => boolean;
+  readonly gridSize?: number;
+  readonly gridDistance?: number;
+  /** World time in seconds (24-hour immunities). */
+  readonly worldTimeSeconds?: number;
+  /** A turn that starts or ends now: aura effects with that event reach the token whose turn it is. */
+  readonly event?: { readonly type: 'turn-start' | 'turn-end'; readonly tokenId: string };
+  /** Language of the items the system creates. */
+  readonly locale?: 'ru' | 'en';
+  /**
+   * Effect data of the auras was not loaded yet and is ready now. The host runs the same check
+   * again, with the same `event`.
+   */
+  readonly onReady?: () => void;
+}
+
+export interface AuraAutomationAction {
+  readonly kind: 'apply' | 'remove' | 'immune' | 'resisted';
+  readonly sourceTokenId: string;
+  readonly targetTokenId: string;
+  readonly auraSlug: string;
+  readonly effectSlug: string;
+  readonly value?: number;
+  /**
+   * Items to add to the actor of the target token (`apply`). When present, `effectSlug` is not a
+   * condition. The first item is the effect, the rest are items it grants.
+   */
+  readonly addItems?: readonly ItemDocument[];
+  /** Ids of items to delete from the actor of the target token (`remove`). */
+  readonly removeItemIds?: readonly string[];
+}
+
+/**
+ * Button on a chat card that continues a system action, e.g. "Restore 15 Hit Points" after a
+ * successful Repair. Pressing it runs `actionId` through `TokenHudModelProvider.onHudAction` for the
+ * actor of the card; `{total}` in it stands for the total of the roll.
+ */
+export interface ChatCardFollowUpAction {
+  readonly label: string;
+  /** Has to start with `card:`: other HUD actions are never run from chat. */
+  readonly actionId: string;
+  /** Degrees of success the button is offered for; every result when omitted. */
+  readonly outcomes?: readonly ('criticalSuccess' | 'success' | 'failure' | 'criticalFailure')[];
+}
+
+/** Line added to a roll card for some degrees of success, e.g. the money earned. */
+export interface ChatCardOutcomeNote {
+  readonly text: string;
+  readonly outcomes?: ChatCardFollowUpAction['outcomes'];
 }
 
 export interface SheetRollRequest {
@@ -268,6 +366,8 @@ export interface SheetRollRequest {
   damageType?: string;
   rollMode?: RollMode;
   speakerAlias?: string;
+  /** Token the roll is made for, when it is not the selected one. */
+  speakerTokenId?: string;
   /** Skips `RollModifierDialog` when true (e.g. Shift+click). */
   skipDialog?: boolean;
   img?: string | null;
@@ -276,6 +376,11 @@ export interface SheetRollRequest {
   heroPointReroll?: boolean;
   flatChecks?: readonly CombatFlatCheckReport[];
   targetName?: string | null;
+  targetTokenId?: string | null;
+  actions?: readonly ChatCardFollowUpAction[];
+  notes?: readonly ChatCardOutcomeNote[];
+  /** The total is not damage to a creature: no "apply damage" buttons. */
+  suppressDamageButtons?: boolean;
 }
 
 export interface SheetChatCardRequest {
@@ -601,6 +706,8 @@ export interface ConditionVisualSpec {
   readonly valued: boolean;
   readonly maxValue?: number;
   readonly color?: string;
+  /** Not a condition: only the picture of a token overlay such as `dead`. */
+  readonly overlayOnly?: boolean;
 }
 
 export interface EntityIconResolver {
@@ -677,6 +784,23 @@ export interface TokenHudEffectBadge {
   readonly isCondition?: boolean;
   readonly tooltip?: string;
   readonly removeActionId?: string;
+  /** Source item of the effect (missing for plain conditions). */
+  readonly itemId?: string;
+  readonly group?: 'affliction' | 'effect';
+  readonly description?: string;
+  /** Localized remaining duration, e.g. "3 rounds remaining". */
+  readonly remaining?: string;
+  readonly expired?: boolean;
+  /** Must be hidden from players: `label` and `description` hold the real data. */
+  readonly unidentified?: boolean;
+  readonly isAura?: boolean;
+  /** Held by another item: it cannot be changed or removed. */
+  readonly locked?: boolean;
+  readonly sustained?: boolean;
+  readonly badgeType?: 'counter' | 'formula' | 'value';
+  readonly increaseActionId?: string;
+  readonly decreaseActionId?: string;
+  readonly chatActionId?: string;
 }
 
 export interface TokenHudShieldInfo {
@@ -708,6 +832,13 @@ export interface TokenHudNpcExtras {
   readonly recallKnowledgeTooltip?: string;
   readonly traitsTooltip?: string;
   readonly hasNotes?: boolean;
+  /** NPC notes popup. `privateNotes` is filled for the GM only. */
+  readonly notes?: {
+    readonly traits: readonly string[];
+    readonly blurb: string;
+    readonly publicNotes: string;
+    readonly privateNotes: string;
+  };
 }
 
 export interface TokenHudDrawerVariantChip {
@@ -717,11 +848,60 @@ export interface TokenHudDrawerVariantChip {
   readonly actionId?: string;
   readonly tone?: 'attack' | 'damage' | 'crit' | 'trait' | 'default';
   readonly tooltip?: string;
+  /** Run by the right button: asks for another statistic, DC or penalty first. */
+  readonly alternateActionId?: string;
+  /** Selected state of a toggle chip (versatile damage type, two-hand grip, blast action cost). */
+  readonly active?: boolean;
+  readonly disabled?: boolean;
+}
+
+/** One extra line of chips on a card (versatile types, grip, draw / stow, alternative damage). */
+export interface TokenHudDrawerChipRow {
+  readonly id: string;
+  readonly label?: string;
+  readonly chips: readonly TokenHudDrawerVariantChip[];
+}
+
+/** Small icon button of a card (carry type, invest, repair, identify, edit, delete...). */
+export interface TokenHudItemControl {
+  readonly id: string;
+  readonly label: string;
+  /** Lucide icon name from the `@delve/ui` registry. */
+  readonly icon: string;
+  readonly actionId: string;
+  readonly active?: boolean;
+  readonly disabled?: boolean;
+  readonly tone?: 'default' | 'danger';
+  /** The UI must ask for a second click before it sends `actionId`. */
+  readonly confirm?: boolean;
+}
+
+/** Numeric field of a card: quantity, uses, charges, frequency. */
+export interface TokenHudItemCounter {
+  readonly id: string;
+  readonly label: string;
+  readonly value: number;
+  readonly max?: number;
+  readonly decActionId: string;
+  readonly incActionId: string;
+}
+
+/** Drop-down of a card. The UI sends `actionPrefix + value`. */
+export interface TokenHudItemSelect {
+  readonly id: string;
+  readonly label: string;
+  readonly selected: string;
+  readonly options: readonly { readonly value: string; readonly label: string }[];
+  readonly actionPrefix: string;
 }
 
 export interface TokenHudDrawerItem {
   readonly id: string;
   readonly label: string;
+  /** Run by the right button: asks for another statistic, DC or penalty first. */
+  readonly alternateActionId?: string;
+  /** Overrides the roll mode of the chat, e.g. for secret checks. */
+  readonly rollMode?: SheetRollRequest['rollMode'];
   readonly subtitle?: string;
   readonly img?: string;
   readonly actionCost?: string;
@@ -730,13 +910,20 @@ export interface TokenHudDrawerItem {
   readonly rarity?: 'common' | 'uncommon' | 'rare' | 'unique';
   readonly badges?: readonly string[];
   readonly formula?: string;
-  readonly mapButtons?: readonly { readonly label: string; readonly formula: string }[];
+  readonly mapButtons?: readonly {
+    readonly label: string;
+    readonly formula: string;
+    /** When set, the UI sends this action instead of rolling `formula` (attacks that spend ammunition). */
+    readonly actionId?: string;
+  }[];
   /** General clickable variant chips (skill sub-actions, attack MAP, damage/crit, traits). */
   readonly variantChips?: readonly TokenHudDrawerVariantChip[];
   readonly damageFormula?: string;
   readonly critDamageFormula?: string;
   readonly damageType?: string;
   readonly traits?: readonly string[];
+  /** `traits` in the viewer's language, in the same order. */
+  readonly traitLabels?: readonly string[];
   readonly kind?:
     | 'strike'
     | 'spell'
@@ -754,6 +941,10 @@ export interface TokenHudDrawerItem {
   readonly actionId?: string;
   readonly toggleActive?: boolean;
   readonly proficient?: boolean;
+  /** Cast rank of a spell. Rituals have none. */
+  readonly rank?: number;
+  /** A click must ask which of `variantChips` to use (Arrest a Fall, Grab an Edge). */
+  readonly chooseVariant?: boolean;
   readonly requireTrained?: boolean;
   readonly bulkText?: string;
   readonly secondaryAction?: { readonly label: string; readonly actionId: string };
@@ -765,6 +956,14 @@ export interface TokenHudDrawerItem {
     readonly width?: number;
     readonly angle?: number;
   } | null;
+  /** Nesting level: contents of a container, feats granted by another feat. */
+  readonly depth?: number;
+  /** Spent, stowed or otherwise unavailable card, drawn dimmed. */
+  readonly inactive?: boolean;
+  readonly chipRows?: readonly TokenHudDrawerChipRow[];
+  readonly controls?: readonly TokenHudItemControl[];
+  readonly counters?: readonly TokenHudItemCounter[];
+  readonly selects?: readonly TokenHudItemSelect[];
 }
 
 export interface TokenHudDrawerSection {
@@ -815,7 +1014,12 @@ export interface TokenHudModel {
   readonly ac?: { readonly value: number; readonly tooltip?: string } | null;
   readonly shield?: TokenHudShieldInfo | null;
   readonly dying?: TokenHudDyingInfo | null;
-  readonly speeds?: readonly { readonly label: string; readonly value: number }[];
+  /** `type` is the system's movement type (`land`, `fly`...); the HUD remembers which one is shown. */
+  readonly speeds?: readonly {
+    readonly label: string;
+    readonly value: number;
+    readonly type?: string;
+  }[];
   readonly perception?: TokenHudStatPill | null;
   readonly saves?: readonly TokenHudStatPill[];
   /** Key tactical skills displayed directly on the HUD (Stealth & Athletics in PF2e HUD). */
@@ -834,6 +1038,67 @@ export interface TokenHudModel {
   } | null;
   readonly toggles?: readonly TokenHudToggle[];
   readonly drawers?: readonly TokenHudDrawerGroup[];
+  /** Hardness of hazards and vehicles. */
+  readonly hardness?: number | null;
+  readonly tempHp?: number | null;
+  readonly stamina?: { readonly value: number; readonly max: number } | null;
+  /** Resolve Points (Stamina variant rule); `canSteel` = the actor has Steel Your Resolve. */
+  readonly resolve?: {
+    readonly value: number;
+    readonly max: number;
+    readonly canSteel?: boolean;
+  } | null;
+}
+
+/** What the provider may know about the viewer. Without it the viewer is treated as a player. */
+export interface TokenHudViewerContext {
+  readonly isGm?: boolean;
+  /** `false` blocks actions that need an encounter (stances). */
+  readonly inCombat?: boolean;
+  /** Reads a world setting of the active game system. */
+  readonly getSetting?: (key: string) => unknown;
+  /** Macros pinned to this actor, listed in the Extras sidebar. */
+  readonly macros?: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly img?: string | null;
+  }[];
+}
+
+export interface TokenHudDialogField {
+  readonly id: string;
+  readonly label: string;
+  readonly type: 'select' | 'number' | 'checkbox';
+  readonly value: string | number | boolean;
+  /** `select` */
+  readonly options?: readonly { readonly value: string; readonly label: string }[];
+  /** `number` */
+  readonly min?: number;
+  readonly max?: number;
+  readonly slider?: boolean;
+}
+
+/** A question the HUD asks before an action goes on: a choice, an amount, or both. */
+export interface TokenHudDialog {
+  readonly title: string;
+  readonly hint?: string;
+  readonly img?: string;
+  /** Facts shown above the controls, e.g. the DC of every skill that identifies an item. */
+  readonly rows?: readonly { readonly label: string; readonly value: string; readonly hint?: string }[];
+  /** Changing the selection runs `actionPrefix + value` and shows the dialog it returns. */
+  readonly select?: TokenHudItemSelect;
+  readonly form?: {
+    readonly fields: readonly TokenHudDialogField[];
+    /** Gets the values appended as a query string: `dc=15&agile=true`. */
+    readonly actionPrefix: string;
+    readonly confirmLabel: string;
+  };
+  readonly options?: readonly {
+    readonly label: string;
+    readonly img?: string;
+    readonly hint?: string;
+    readonly actionId: string;
+  }[];
 }
 
 export interface TokenHudInteractionResult {
@@ -843,6 +1108,19 @@ export interface TokenHudInteractionResult {
   readonly rollRequest?: SheetRollRequest;
   readonly chatCard?: SheetChatCardRequest;
   readonly message?: string;
+  /** The action was not performed; `message` says why. */
+  readonly refused?: boolean;
+  /** Ask the client to open the sheet of an embedded item. */
+  readonly openItemSheet?: { readonly itemId: string; readonly actorId: string };
+  /** Ask the client to run a macro. */
+  readonly executeMacroId?: string;
+  /** Nothing happened yet: the answer runs the next action. */
+  readonly dialog?: TokenHudDialog;
+  /**
+   * Nothing happened yet: the action needs compendium data that is being loaded. The host waits for
+   * the promise (it never rejects) and runs the same action once more.
+   */
+  readonly pending?: Promise<void>;
 }
 
 export interface TokenHudModelProvider {
@@ -851,12 +1129,63 @@ export interface TokenHudModelProvider {
     token: TokenDocument,
     actor: ActorDocument | null,
     locale: 'ru' | 'en',
+    viewer?: TokenHudViewerContext,
   ): TokenHudModel | null;
   onHudAction?(
     actor: ActorDocument,
     actionId: string,
     locale: 'ru' | 'en',
+    viewer?: TokenHudViewerContext,
   ): TokenHudInteractionResult | null;
+}
+
+// ---------------------------------------------------------------------------
+// System-Agnostic Token <-> Actor Synchronization Contract (Foundry v13 / PF2e RBV, Size, Bars, Auras)
+// ---------------------------------------------------------------------------
+export interface TokenSyncContext {
+  readonly rulesBasedVision?: boolean;
+  readonly autoscale?: boolean;
+  readonly isCreate?: boolean;
+}
+
+export interface TokenSyncPatchResult {
+  readonly tokenPatch?: Partial<TokenDocument>;
+  readonly defaultActorLink?: boolean;
+  readonly forceActorLink?: boolean;
+}
+
+export interface TokenSyncProvider {
+  readonly id: string;
+  /** True when the system replaces the 4-way Disposition select in TokenConfig with a "Secret Disposition" checkbox (PF2e). */
+  readonly usesSecretDispositionOnly?: boolean;
+  /** Default prototypeToken overrides applied when creating a new actor of `actor.type`. */
+  getDefaultPrototypeToken?(actor: ActorDocument): Partial<ActorDocument['prototypeToken']>;
+  /** Synchronizes derived actor state (size, autoscale, RBV vision/senses, alliance, auras, tokenOverrides) onto a token. */
+  syncTokenFromActor?(
+    token: TokenDocument,
+    actor: ActorDocument,
+    ctx?: TokenSyncContext,
+  ): TokenSyncPatchResult | null;
+  /** Tracked bar attributes offered in TokenConfig Resources (HP, Stamina, Shield, Focus, Resolve, SpecialResources). */
+  getTrackedAttributeOptions?(
+    actor: ActorDocument | null,
+    locale: 'ru' | 'en',
+  ): ReadonlyArray<{ readonly value: string; readonly label: string }>;
+  /** HUD action that sets a bar edited on the token; `null` when the bar is read-only. */
+  getBarActionId?(attribute: string, value: number, current: number): string | null;
+  /** Reads a bar attribute value/max/temp/shield from an ActorDocument. */
+  readBarAttribute?(
+    actor: ActorDocument,
+    attribute: string,
+  ): {
+    readonly value: number;
+    readonly max: number;
+    readonly temp?: number;
+    readonly shield?: number;
+    readonly editable?: boolean;
+  } | null;
+  /** Returns an actor's effective movement speed in feet for a given TokenMovementAction (used by v13 Drag Ruler). */
+  getMovementSpeed?(actor: ActorDocument, action: TokenDocument['movementAction']): number;
 }
 
 export interface GridRulesDefinition {
@@ -1027,6 +1356,7 @@ export interface GameSystemContext extends PluginContext {
   registerSheet(sheet: SheetRegistration): Disposable;
   registerHudProvider(provider: HudActionProvider): Disposable;
   registerTokenHudProvider(provider: TokenHudModelProvider): Disposable;
+  registerTokenSyncProvider(provider: TokenSyncProvider): Disposable;
   registerGridRules(rules: GridRulesDefinition): Disposable;
   registerCombatHooks(hooks: CombatHooksDefinition): Disposable;
   registerCompendiumPack(reg: CompendiumPackRegistration): Disposable;

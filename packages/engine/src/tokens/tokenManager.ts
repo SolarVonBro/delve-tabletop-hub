@@ -11,12 +11,14 @@ import {
   type TokenFootprint,
 } from '../grid/index.js';
 import {
+  boundsIntersectsRect,
   clamp,
   easeOutCubic,
   lerp,
   normalizeRect,
   pointInRect,
   rectIntersects,
+  type Bounds,
   type Point,
   type Rect,
 } from '../math/index.js';
@@ -40,6 +42,12 @@ export interface TokenTargetIndicator {
   color: string;
 }
 
+export interface TokenExtraEffectIcon {
+  slug: string;
+  img: string;
+  badge?: string | null;
+}
+
 export interface TokenVisualState {
   id: string;
   document: TokenDocument;
@@ -57,6 +65,7 @@ export interface TokenVisualState {
   videoPolicy: TokenVideoPolicy;
   targets: TokenTargetIndicator[];
   resources: TokenResourceValue[];
+  extraEffectIcons: TokenExtraEffectIcon[];
 }
 
 export interface TokenMoveOptions {
@@ -64,6 +73,15 @@ export interface TokenMoveOptions {
   durationMs?: number;
   snap?: boolean;
   freeMove?: boolean;
+}
+
+/** Changes made with a drag besides the position; they are in place before `tokens:moved` is emitted. */
+export interface TokenDragChange {
+  /** Added to the elevation of every dragged token, so a group keeps its differences. */
+  elevationDelta?: number;
+  movementAction?: TokenDocument['movementAction'];
+  /** Drag ruler points from start to destination; every dragged token follows them with its own offset. */
+  path?: ReadonlyArray<{ x: number; y: number; elevation: number }>;
 }
 
 export interface ActiveTokenTween {
@@ -102,6 +120,11 @@ export interface TokenCommittedMove {
   fromY: number;
   toX: number;
   toY: number;
+  /**
+   * Points the token was dragged through between start and end (its top-left corner). Empty for a straight
+   * drag, missing when the path is unknown.
+   */
+  waypoints?: Array<{ x: number; y: number; elevation: number }>;
 }
 
 export interface TokenManagerEvents {
@@ -193,13 +216,13 @@ export function computeStatusIconLayout(
     });
   }
 
-  // Adaptive compact grid in top-left/top edge of token
-  const iconSize = clamp(Math.min(widthPx, heightPx) * 0.22, 14, 24);
+  // Canonical Foundry column-major top-to-bottom layout (iconSize ≈ grid/5, height*5 icons per column)
+  const iconSize = clamp(Math.floor(Math.min(widthPx, heightPx) / 5), 14, 26);
   const gap = 2;
-  const cols = Math.max(1, Math.floor((widthPx - 4) / (iconSize + gap)));
+  const rows = Math.max(1, Math.floor((heightPx - 4) / (iconSize + gap)));
   return parsed.map((item, idx) => {
-    const col = idx % cols;
-    const row = Math.floor(idx / cols);
+    const col = Math.floor(idx / rows);
+    const row = idx % rows;
     return {
       ...item,
       x: 2 + col * (iconSize + gap),
@@ -225,10 +248,13 @@ export class TokenManager {
   private profile: PerformanceProfile;
   private isGm: boolean;
   private statusIconLayout: StatusIconLayout;
+  private ownerTokenIds = new Set<string>();
+  private ownershipEnforced = false;
 
   private readonly tokens = new Map<string, TokenDocument>();
   private readonly renderPositions = new Map<string, { x: number; y: number; rotation: number }>();
   private readonly resourceOverrides = new Map<string, TokenResourceValue[]>();
+  private readonly extraEffectIcons = new Map<string, TokenExtraEffectIcon[]>();
   private readonly selectedIds = new Set<string>();
   private readonly targetsByUser = new Map<string, { color: string; tokenIds: Set<string> }>();
   private readonly tweens = new Map<string, ActiveTokenTween>();
@@ -236,6 +262,7 @@ export class TokenManager {
   private activeDrag: ActiveGroupDrag | null = null;
   private marqueeRect: Rect | null = null;
   private marqueeStart: Point | null = null;
+  private shownFilter: ((state: TokenVisualState) => boolean) | null = null;
 
   private readonly bus = new EventBus<TokenManagerEvents>();
 
@@ -287,7 +314,148 @@ export class TokenManager {
   setViewerIsGm(isGm: boolean): void {
     if (this.isGm === isGm) return;
     this.isGm = isGm;
+    if (!isGm) {
+      for (const id of [...this.selectedIds]) {
+        if (!this.canControlToken(id)) {
+          this.selectedIds.delete(id);
+        }
+      }
+    }
     this.bus.emit('tokens:changed', { reason: 'role' });
+  }
+
+  /**
+   * Configures the set of token IDs owned/controllable by the current non-GM player.
+   * Once set, selection, marquee, drag, and target interactions strictly honor ownership & secret rules.
+   */
+  setOwnerTokenIds(ids: Iterable<string>): void {
+    this.ownerTokenIds = new Set(ids);
+    this.ownershipEnforced = true;
+    if (!this.isGm) {
+      let changed = false;
+      for (const id of [...this.selectedIds]) {
+        if (!this.canControlToken(id)) {
+          this.selectedIds.delete(id);
+          changed = true;
+        }
+      }
+      if (changed) {
+        this.bus.emit('tokens:selectionChanged', { selectedIds: this.getSelectedIds() });
+      }
+    }
+    this.bus.emit('tokens:changed', { reason: 'ownership' });
+  }
+
+  getOwnerTokenIds(): ReadonlySet<string> {
+    return this.ownerTokenIds;
+  }
+
+  /** Limits pointer interaction to tokens the viewer really sees (detection, active level). */
+  setShownFilter(filter: ((state: TokenVisualState) => boolean) | null): void {
+    this.shownFilter = filter;
+  }
+
+  private isShown(state: TokenVisualState): boolean {
+    return !this.shownFilter || this.shownFilter(state);
+  }
+
+  canControlToken(tokenId: string): boolean {
+    const doc = this.tokens.get(tokenId);
+    if (!doc) return false;
+    if (this.isGm) return true;
+    if (doc.hidden) return false;
+    if (doc.disposition === 'secret' && !this.ownerTokenIds.has(tokenId)) return false;
+    if (!this.ownershipEnforced) return true;
+    return this.ownerTokenIds.has(tokenId);
+  }
+
+  canInteractWithToken(tokenId: string): boolean {
+    const doc = this.tokens.get(tokenId);
+    if (!doc) return false;
+    if (this.isGm) return true;
+    if (doc.hidden) return false;
+    if (doc.disposition === 'secret' && !this.ownerTokenIds.has(tokenId)) return false;
+    return true;
+  }
+
+  bringToFront(tokenIds: readonly string[]): TokenDocument[] {
+    let maxSort = 0;
+    for (const d of this.tokens.values()) {
+      if (d.sort > maxSort) maxSort = d.sort;
+    }
+    const updated: TokenDocument[] = [];
+    for (const id of tokenIds) {
+      const doc = this.tokens.get(id);
+      if (!doc || !this.canControlToken(id)) continue;
+      maxSort += 1;
+      doc.sort = maxSort;
+      updated.push(structuredClone(doc));
+    }
+    if (updated.length > 0) this.bus.emit('tokens:changed', { reason: 'sort' });
+    return updated;
+  }
+
+  sendToBack(tokenIds: readonly string[]): TokenDocument[] {
+    let minSort = 0;
+    for (const d of this.tokens.values()) {
+      if (d.sort < minSort) minSort = d.sort;
+    }
+    const updated: TokenDocument[] = [];
+    for (const id of tokenIds) {
+      const doc = this.tokens.get(id);
+      if (!doc || !this.canControlToken(id)) continue;
+      minSort -= 1;
+      doc.sort = minSort;
+      updated.push(structuredClone(doc));
+    }
+    if (updated.length > 0) this.bus.emit('tokens:changed', { reason: 'sort' });
+    return updated;
+  }
+
+  /**
+   * PF2e `TokenLayerPF2e#cycleStack`: the top token of the stack under the pointer goes to the bottom.
+   * `shared` is false when the viewer may not edit the whole stack: the new order is then local only.
+   */
+  cycleStackAt(worldPoint: Point): { top: TokenDocument; shared: boolean } | null {
+    const states = this.getVisibleTokensSorted();
+    const hovered = [...states]
+      .reverse()
+      .find(
+        (s) =>
+          pointInRect(worldPoint, s.footprint.boundingRect) &&
+          this.canInteractWithToken(s.id) &&
+          this.isShown(s),
+      );
+    if (!hovered) return null;
+    const b = hovered.footprint.boundingRect;
+    const area: Rect = { x: b.x + 1, y: b.y + 1, width: b.width - 2, height: b.height - 2 };
+    const stack = states
+      .filter(
+        (s) =>
+          this.isShown(s) &&
+          s.document.disposition !== 'secret' &&
+          s.document.elevation === hovered.document.elevation &&
+          rectIntersects(area, s.footprint.boundingRect),
+      )
+      .reverse();
+    if (stack.length < 2) return null;
+    stack.push(stack.shift()!);
+    stack.forEach((s, i) => {
+      s.document.sort = stack.length - (1 + i);
+    });
+    this.bus.emit('tokens:changed', { reason: 'sort' });
+    return {
+      top: structuredClone(stack[0]!.document),
+      shared: stack.every((s) => this.canControlToken(s.id)),
+    };
+  }
+
+  setTokenLocked(tokenId: string, locked: boolean): TokenDocument | null {
+    const doc = this.tokens.get(tokenId);
+    if (!doc || !this.canControlToken(tokenId)) return null;
+    doc.locked = locked;
+    this.bus.emit('tokens:changed', { reason: 'lock' });
+    return structuredClone(doc);
   }
 
   setStatusIconLayout(layout: StatusIconLayout): void {
@@ -355,11 +523,16 @@ export class TokenManager {
     this.bus.emit('tokens:changed', { reason: 'hover' });
   }
 
-  hasPlayingVideoTokens(): boolean {
+  /** A video token plays on screen: off-screen and undetected tokens are paused and need no frames. */
+  hasPlayingVideoTokens(visibleBounds?: Bounds): boolean {
     if (resolveTokenVideoPolicy(this.profile) !== 'play') return false;
     for (const doc of this.tokens.values()) {
-      if (!this.isGm && doc.hidden) continue;
-      if (isVideoTokenSource(doc.texture.src)) return true;
+      if (!isVideoTokenSource(doc.texture.src)) continue;
+      const state = this.getVisualState(doc.id);
+      if (!state || !this.isShown(state)) continue;
+      if (!visibleBounds || boundsIntersectsRect(visibleBounds, state.footprint.boundingRect)) {
+        return true;
+      }
     }
     return false;
   }
@@ -381,7 +554,7 @@ export class TokenManager {
 
   rotateToken(tokenId: string, degrees: number, animate = false): TokenDocument | null {
     const doc = this.tokens.get(tokenId);
-    if (!doc || doc.lockRotation) return null;
+    if (!doc || doc.locked) return null;
     const normalized = ((degrees % 360) + 360) % 360;
     if (!animate) {
       doc.rotation = normalized;
@@ -439,19 +612,17 @@ export class TokenManager {
   // -------------------------------------------------------------------------
   hitTestToken(worldPoint: Point): TokenDocument | null {
     const candidates = this.getVisibleTokensSorted();
-    // Iterate top-most first (reverse elevation / order)
+    // Iterate top-most first (reverse elevation / sort order), skipping secret tokens for non-owners
     for (let i = candidates.length - 1; i >= 0; i--) {
       const state = candidates[i]!;
-      if (pointInRect(worldPoint, state.footprint.boundingRect)) {
-        return state.document;
-      }
+      if (!pointInRect(worldPoint, state.footprint.boundingRect)) continue;
+      if (this.canInteractWithToken(state.id) && this.isShown(state)) return state.document;
     }
     return null;
   }
 
   selectToken(tokenId: string, additive = false): string[] {
-    const doc = this.tokens.get(tokenId);
-    if (!doc || (!this.isGm && doc.hidden)) {
+    if (!this.canControlToken(tokenId)) {
       return this.getSelectedIds();
     }
     if (!additive) {
@@ -468,11 +639,28 @@ export class TokenManager {
     return ids;
   }
 
+  selectAllControllable(): string[] {
+    this.selectedIds.clear();
+    for (const state of this.getVisibleTokensSorted()) {
+      if (this.canControlToken(state.id)) {
+        this.selectedIds.add(state.id);
+      }
+    }
+    const ids = this.getSelectedIds();
+    this.bus.emit('tokens:selectionChanged', { selectedIds: ids });
+    this.bus.emit('tokens:changed', { reason: 'selectAll' });
+    return ids;
+  }
+
   clearSelection(): void {
     if (this.selectedIds.size === 0) return;
     this.selectedIds.clear();
     this.bus.emit('tokens:selectionChanged', { selectedIds: [] });
     this.bus.emit('tokens:changed', { reason: 'clearSelection' });
+  }
+
+  isSelected(tokenId: string): boolean {
+    return this.selectedIds.has(tokenId);
   }
 
   getSelectedIds(): string[] {
@@ -502,6 +690,7 @@ export class TokenManager {
       this.selectedIds.clear();
     }
     for (const state of this.getVisibleTokensSorted()) {
+      if (!this.canControlToken(state.id) || !this.isShown(state)) continue;
       if (rectIntersects(rect, state.footprint.boundingRect)) {
         this.selectedIds.add(state.id);
       }
@@ -509,6 +698,33 @@ export class TokenManager {
     const ids = this.getSelectedIds();
     this.bus.emit('tokens:selectionChanged', { selectedIds: ids });
     this.bus.emit('tokens:changed', { reason: 'marqueeCommit' });
+    return ids;
+  }
+
+  /**
+   * Foundry Target Tool marquee: targets all non-secret visible tokens inside the marquee rect.
+   */
+  commitTargetMarquee(userId: string, userColor = '#c9b07a', additive = false): string[] {
+    const rect = this.marqueeRect;
+    this.marqueeStart = null;
+    this.marqueeRect = null;
+    if (!rect) return this.getTargetsForUser(userId);
+    let entry = this.targetsByUser.get(userId);
+    if (!entry) {
+      entry = { color: userColor, tokenIds: new Set() };
+      this.targetsByUser.set(userId, entry);
+    }
+    entry.color = userColor;
+    if (!additive) entry.tokenIds.clear();
+    for (const state of this.getVisibleTokensSorted()) {
+      if (!this.canInteractWithToken(state.id) || !this.isShown(state)) continue;
+      if (rectIntersects(rect, state.footprint.boundingRect)) {
+        entry.tokenIds.add(state.id);
+      }
+    }
+    const ids = Array.from(entry.tokenIds);
+    this.bus.emit('tokens:targetsChanged', { userId, targetIds: ids });
+    this.bus.emit('tokens:changed', { reason: 'target' });
     return ids;
   }
 
@@ -523,8 +739,7 @@ export class TokenManager {
   // Targeting (multi-target per user, multi-user color reticles)
   // -------------------------------------------------------------------------
   toggleTarget(tokenId: string, userId: string, userColor = '#c9b07a', additive = true): string[] {
-    const doc = this.tokens.get(tokenId);
-    if (!doc || (!this.isGm && doc.hidden)) {
+    if (!this.canInteractWithToken(tokenId)) {
       return this.getTargetsForUser(userId);
     }
 
@@ -580,7 +795,7 @@ export class TokenManager {
   // -------------------------------------------------------------------------
   beginDrag(anchorTokenId: string, pointerStartWorld: Point, freeMove = false): boolean {
     const anchor = this.tokens.get(anchorTokenId);
-    if (!anchor || anchor.locked || (!this.isGm && anchor.hidden)) {
+    if (!anchor || anchor.locked || !this.canControlToken(anchorTokenId)) {
       return false;
     }
 
@@ -594,7 +809,7 @@ export class TokenManager {
     >();
     for (const id of this.selectedIds) {
       const doc = this.tokens.get(id);
-      if (!doc || doc.locked) continue;
+      if (!doc || doc.locked || !this.canControlToken(id)) continue;
       // Stop any running tween on dragged token
       this.tweens.delete(id);
       entries.set(id, {
@@ -637,16 +852,30 @@ export class TokenManager {
     this.bus.emit('tokens:changed', { reason: 'dragMove' });
   }
 
-  commitDrag(animate = false): TokenCommittedMove[] {
+  commitDrag(animate = false, change: TokenDragChange = {}): TokenCommittedMove[] {
     if (!this.activeDrag) return [];
     const drag = this.activeDrag;
     this.activeDrag = null;
 
+    const elevationDelta = change.elevationDelta ?? 0;
+    const path = change.path ?? [];
+    const pathStart = path[0];
+    let fieldsChanged = false;
     const moves: TokenCommittedMove[] = [];
     for (const [id, entry] of drag.entries.entries()) {
       const doc = this.tokens.get(id);
       if (!doc) continue;
-      if (entry.previewX === entry.originX && entry.previewY === entry.originY) continue;
+      const stayed = entry.previewX === entry.originX && entry.previewY === entry.originY;
+      if (stayed && elevationDelta === 0) continue;
+      const startElevation = doc.elevation;
+      if (elevationDelta !== 0) {
+        doc.elevation += elevationDelta;
+        fieldsChanged = true;
+      }
+      if (change.movementAction && doc.movementAction !== change.movementAction) {
+        doc.movementAction = change.movementAction;
+        fieldsChanged = true;
+      }
       doc.x = entry.previewX;
       doc.y = entry.previewY;
       if (animate) {
@@ -673,12 +902,23 @@ export class TokenManager {
         fromY: entry.originY,
         toX: entry.previewX,
         toY: entry.previewY,
+        ...(pathStart && path.length >= 2
+          ? {
+              waypoints: path.slice(1, -1).map((p) => ({
+                x: entry.originX + p.x - pathStart.x,
+                y: entry.originY + p.y - pathStart.y,
+                elevation: startElevation + p.elevation - pathStart.elevation,
+              })),
+            }
+          : {}),
       });
     }
 
     if (moves.length > 0) {
       this.bus.emit('tokens:moved', { moves });
     }
+    // `tokens:moved` carries positions only; the GM's bridge picks other fields up from this reason
+    if (fieldsChanged) this.bus.emit('tokens:changed', { reason: 'elevation' });
     this.bus.emit('tokens:changed', { reason: 'dragCommit' });
     return moves;
   }
@@ -821,6 +1061,18 @@ export class TokenManager {
   // -------------------------------------------------------------------------
   // Render Snapshot
   // -------------------------------------------------------------------------
+  setTokenExtraEffects(tokenId: string, icons: readonly TokenExtraEffectIcon[]): void {
+    if (icons.length === 0) {
+      this.extraEffectIcons.delete(tokenId);
+    } else {
+      this.extraEffectIcons.set(
+        tokenId,
+        icons.map((i) => ({ ...i })),
+      );
+    }
+    this.bus.emit('tokens:changed', { reason: 'extraEffects' });
+  }
+
   getVisualState(id: string): TokenVisualState | null {
     const doc = this.tokens.get(id);
     if (!doc) return null;
@@ -850,6 +1102,7 @@ export class TokenManager {
       isVideo: isVideoTokenSource(doc.texture.src),
       videoPolicy: resolveTokenVideoPolicy(this.profile),
       resources: this.resourceOverrides.get(doc.id) ?? [],
+      extraEffectIcons: this.extraEffectIcons.get(doc.id) ?? [],
       targets,
     };
   }
@@ -888,14 +1141,17 @@ export class TokenManager {
         videoPolicy,
         targets,
         resources: this.resourceOverrides.get(doc.id) ?? [],
+        extraEffectIcons: this.extraEffectIcons.get(doc.id) ?? [],
       });
     }
 
-    // Sort by elevation ascending, then selected/dragging tokens slightly above peers
+    // Sort by elevation ascending, then document.sort ascending, then dragging tokens above peers
     list.sort((a, b) => {
       if (a.document.elevation !== b.document.elevation) {
         return a.document.elevation - b.document.elevation;
       }
+      const sortDiff = (a.document.sort ?? 0) - (b.document.sort ?? 0);
+      if (sortDiff !== 0) return sortDiff;
       return Number(a.isDragging) - Number(b.isDragging);
     });
 

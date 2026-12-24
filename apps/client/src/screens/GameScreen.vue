@@ -113,6 +113,7 @@ function onKeyDown(ev: KeyboardEvent): void {
     return;
   }
   ev.preventDefault();
+  if (!gameMenuOpen.value && workspaceRef.value?.dismissCanvasUi()) return;
   gameMenuOpen.value = !gameMenuOpen.value;
 }
 

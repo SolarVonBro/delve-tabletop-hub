@@ -36,12 +36,15 @@ import {
   type CharacterDerivedData,
   type HazardDerivedData,
   type NpcDerivedData,
+  resolveActorChange,
+  tempHpMessage,
 } from '../actors/index.js';
 
 import { PF2E_DELVE_ACTOR_MAPPER } from '../delve/delveActorMapper.js';
 import { PF2E_COMBAT_AUTOMATION } from '../combat/index.js';
-import { PF2E_CONDITION_VISUALS, resolvePf2eIcon } from '../icons/index.js';
+import { PF2E_CONDITION_VISUALS, PF2E_DEAD_OVERLAY_VISUAL, resolvePf2eIcon } from '../icons/index.js';
 import { PF2E_TOKEN_HUD_PROVIDER } from '../hud/pf2eHudProvider.js';
+import { PF2E_TOKEN_SYNC_PROVIDER } from '../tokens/pf2eTokenSync.js';
 
 export const PF2E_SYSTEM_ID = 'delve.system.pf2e';
 export const SYSTEM_PF2E_PACKAGE_VERSION = '1.16.0';
@@ -152,6 +155,110 @@ export const PF2E_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
     scope: 'world',
     type: 'boolean',
     default: false,
+  },
+  {
+    key: 'metagameSecretChecks',
+    name: 'pf2e.settings.metagameSecretChecks.name',
+    hint: 'pf2e.settings.metagameSecretChecks.hint',
+    scope: 'world',
+    type: 'boolean',
+    default: false,
+  },
+  {
+    key: 'rulesBasedVision',
+    name: 'pf2e.settings.rulesBasedVision.name',
+    hint: 'pf2e.settings.rulesBasedVision.hint',
+    scope: 'world',
+    type: 'boolean',
+    default: true,
+  },
+  {
+    key: 'tokensAutoscale',
+    name: 'pf2e.settings.tokensAutoscale.name',
+    hint: 'pf2e.settings.tokensAutoscale.hint',
+    scope: 'world',
+    type: 'boolean',
+    default: true,
+  },
+  {
+    key: 'identifyMagicNotMatchingTraditionModifier',
+    name: 'pf2e.settings.identifyMagicModifier.name',
+    hint: 'pf2e.settings.identifyMagicModifier.hint',
+    scope: 'world',
+    type: 'select',
+    default: '5',
+    choices: {
+      '0': 'pf2e.settings.identifyMagicModifier.choices.0',
+      '2': 'pf2e.settings.identifyMagicModifier.choices.2',
+      '5': 'pf2e.settings.identifyMagicModifier.choices.5',
+      '10': 'pf2e.settings.identifyMagicModifier.choices.10',
+    },
+  },
+  {
+    key: 'partyVision',
+    name: 'pf2e.settings.partyVision.name',
+    hint: 'pf2e.settings.partyVision.hint',
+    scope: 'world',
+    type: 'boolean',
+    default: false,
+  },
+  {
+    key: 'flankingDetection',
+    name: 'pf2e.settings.flankingDetection.name',
+    hint: 'pf2e.settings.flankingDetection.hint',
+    scope: 'world',
+    type: 'boolean',
+    default: true,
+  },
+  {
+    key: 'reachEnforcement',
+    name: 'pf2e.settings.reachEnforcement.name',
+    hint: 'pf2e.settings.reachEnforcement.hint',
+    scope: 'world',
+    type: 'boolean',
+    default: false,
+  },
+  {
+    key: 'actorsDeadAtZero',
+    name: 'pf2e.settings.actorsDeadAtZero.name',
+    hint: 'pf2e.settings.actorsDeadAtZero.hint',
+    scope: 'world',
+    type: 'select',
+    default: 'both',
+    choices: {
+      neither: 'pf2e.settings.actorsDeadAtZero.choices.neither',
+      npcsOnly: 'pf2e.settings.actorsDeadAtZero.choices.npcsOnly',
+      both: 'pf2e.settings.actorsDeadAtZero.choices.both',
+    },
+  },
+  {
+    key: 'tokenSetsNameVisibility',
+    name: 'pf2e.settings.tokenSetsNameVisibility.name',
+    hint: 'pf2e.settings.tokenSetsNameVisibility.hint',
+    scope: 'world',
+    type: 'boolean',
+    default: false,
+  },
+  {
+    key: 'showEffectPanel',
+    name: 'pf2e.settings.showEffectPanel.name',
+    hint: 'pf2e.settings.showEffectPanel.hint',
+    scope: 'client',
+    type: 'boolean',
+    default: true,
+  },
+  {
+    key: 'distanceDisplay',
+    name: 'pf2e.settings.distanceDisplay.name',
+    hint: 'pf2e.settings.distanceDisplay.hint',
+    scope: 'client',
+    type: 'select',
+    default: 'always',
+    choices: {
+      always: 'pf2e.settings.distanceDisplay.choices.always',
+      encounters: 'pf2e.settings.distanceDisplay.choices.encounters',
+      never: 'pf2e.settings.distanceDisplay.choices.never',
+    },
   },
 ];
 
@@ -383,17 +490,34 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
       }
 
       // 5. Derived Data Pipeline (respects live world settings for PWL, ABP, Stamina & Dual Class)
+      const prepareActor = (actor: ActorDocument): ActorDocument =>
+        preparePf2eActor(actor, {
+          proficiencyWithoutLevel: Boolean(ctx.getSetting<boolean>('proficiencyWithoutLevel')),
+          automaticBonusProgression: Boolean(
+            ctx.getSetting<boolean>('automaticBonusProgression'),
+          ),
+          stamina: Boolean(ctx.getSetting<boolean>('stamina')),
+          dualClass: Boolean(ctx.getSetting<boolean>('dualClass')),
+          worldActors: options.getWorldActors?.(),
+        });
       ctx.registerDataPipeline({
-        prepareActorData: (actor: ActorDocument) =>
-          preparePf2eActor(actor, {
-            proficiencyWithoutLevel: Boolean(ctx.getSetting<boolean>('proficiencyWithoutLevel')),
-            automaticBonusProgression: Boolean(
-              ctx.getSetting<boolean>('automaticBonusProgression'),
-            ),
-            stamina: Boolean(ctx.getSetting<boolean>('stamina')),
-            dualClass: Boolean(ctx.getSetting<boolean>('dualClass')),
-            worldActors: options.getWorldActors?.(),
-          }),
+        prepareActorData: prepareActor,
+        onActorChanged: (before, after) => {
+          const change = resolveActorChange(before, after, prepareActor);
+          if (!change) return null;
+          const { hp, tempGain } = change;
+          return {
+            systemPatch: { attributes: { hp } },
+            messages: tempGain
+              ? [
+                  {
+                    ru: tempHpMessage(after.name, tempGain, 'ru'),
+                    en: tempHpMessage(after.name, tempGain, 'en'),
+                  },
+                ]
+              : [],
+          };
+        },
         prepareItemData: (item: ItemDocument, parentActor?: ActorDocument | null) =>
           preparePf2eItem(item, parentActor),
       });
@@ -439,9 +563,10 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
         getActionsForToken: buildHudActionsForPf2eActor,
       });
       ctx.registerTokenHudProvider(PF2E_TOKEN_HUD_PROVIDER);
+      ctx.registerTokenSyncProvider(PF2E_TOKEN_SYNC_PROVIDER);
 
       // 9b. Official foundryvtt/pf2e color icons & all 42 condition visuals (Phase 25)
-      ctx.registerConditionVisuals(PF2E_CONDITION_VISUALS);
+      ctx.registerConditionVisuals([...PF2E_CONDITION_VISUALS, PF2E_DEAD_OVERLAY_VISUAL]);
       ctx.registerIconResolver({
         resolveIcon: (img, category) => resolvePf2eIcon(img, category),
       });
@@ -452,7 +577,7 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
       // 10. Delve Platform autosync (Phase 13): NPC Studio statblocks and wiki characters → PF2e actors
       ctx.registerDelveActorMapper(PF2E_DELVE_ACTOR_MAPPER);
 
-      // 11. PF2e Visual Rule Element Constructor (all 38 keys + 1-click presets + JSON validator)
+      // 11. PF2e Visual Rule Element Constructor (all 41 keys + 1-click presets + JSON validator)
       ctx.registerRuleBuilderConfig({
         systemId: PF2E_SYSTEM_ID,
         titleRu: 'Конструктор Rule Elements (PF2e Remaster — 38 ключей)',

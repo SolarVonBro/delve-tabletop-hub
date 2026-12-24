@@ -31,6 +31,7 @@ export type ChatCardActionType =
   | 'heroPointReroll'
   | 'undoDamage'
   | 'placeTemplate'
+  | 'systemAction'
   | string;
 
 export interface ChatCardTemplateMeta {
@@ -48,8 +49,27 @@ export interface ChatCardFlatCheck {
   passed: boolean;
 }
 
+/** Button that continues a game-system action from its card, e.g. restoring Hit Points after Repair. */
+export interface ChatCardFollowUp {
+  readonly label: string;
+  readonly actionId: string;
+  /** Degrees of success the button is offered for; every result when omitted. */
+  readonly outcomes?: readonly DegreeOfSuccess[];
+}
+
+/** Line of a roll card shown for some degrees of success only. */
+export interface ChatCardOutcomeNote {
+  readonly text: string;
+  readonly outcomes?: readonly DegreeOfSuccess[];
+}
+
+/** Only these ids may be run from a chat card: a card can come from another player. */
+export const CARD_ACTION_PREFIX = 'card:';
+
 export interface ChatCardUndoEntry {
   tokenId: string;
+  /** Name that opens this creature's line of the report; the host takes both out for players. */
+  name?: string;
   actorId: string | null;
   hpBefore: number;
   hpAfter: number;
@@ -66,6 +86,8 @@ export interface ChatCardActionPayload {
   amount?: number;
   damageType?: string;
   effectSlug?: string;
+  /** `systemAction`: which follow-up button of the card was pressed. */
+  systemActionId?: string;
   targetTokenIds?: string[];
   userId: string;
 }
@@ -126,8 +148,14 @@ export interface StructuredRollInput {
   heroPointReroll?: boolean;
   flatChecks?: readonly ChatCardFlatCheck[];
   targetName?: string | null;
+  /** Lets the host withhold the name from players who cannot see the nameplate. */
+  targetTokenId?: string | null;
   flanking?: boolean;
   template?: ChatCardTemplateMeta | null;
+  actions?: readonly ChatCardFollowUp[];
+  notes?: readonly ChatCardOutcomeNote[];
+  /** The total is not damage to a creature: no "apply damage" buttons. */
+  suppressDamageButtons?: boolean;
 }
 
 export interface StructuredChatCardInput {
@@ -144,6 +172,10 @@ export interface StructuredChatCardInput {
   template?: ChatCardTemplateMeta | null;
   undoEntries?: readonly ChatCardUndoEntry[];
   isDamageReport?: boolean;
+  /** Stands in for the names players must not see in a damage report. */
+  targetLabel?: string;
+  /** Users who alone see the card, besides its author. */
+  whisper?: readonly string[];
 }
 
 export type DegreeOfSuccess = 'criticalSuccess' | 'success' | 'failure' | 'criticalFailure';
@@ -188,6 +220,8 @@ export function buildStructuredRollRecord(
     const natural = d20Term?.results.find((r) => r.active)?.value;
     degree = computeDegreeOfSuccess(evaluated.total, card.dc, natural);
   }
+  const applies = (entry: { readonly outcomes?: readonly DegreeOfSuccess[] }): boolean =>
+    !entry.outcomes || (degree !== undefined && entry.outcomes.includes(degree));
   return {
     ...serializeRoll(evaluated),
     kind: card.kind ?? 'check',
@@ -213,8 +247,20 @@ export function buildStructuredRollRecord(
       ? { flatChecks: card.flatChecks.map((fc) => ({ ...fc })) }
       : {}),
     ...(card.targetName ? { targetName: card.targetName } : {}),
+    ...(card.targetTokenId ? { targetTokenId: card.targetTokenId } : {}),
     ...(card.flanking ? { flanking: true } : {}),
     ...(card.template ? { template: { ...card.template } } : {}),
+    ...(card.actions && card.actions.length > 0
+      ? {
+          actions: card.actions
+            .filter(applies)
+            .map((a) => ({ label: a.label, actionId: a.actionId })),
+        }
+      : {}),
+    ...(card.notes && card.notes.length > 0
+      ? { notes: card.notes.filter(applies).map((n) => n.text) }
+      : {}),
+    ...(card.suppressDamageButtons ? { suppressDamageButtons: true } : {}),
   };
 }
 
@@ -599,6 +645,7 @@ export class ChatController {
               ? { undoEntries: input.undoEntries.map((e) => ({ ...e })) }
               : {}),
             ...(input.isDamageReport ? { isDamageReport: true } : {}),
+            ...(input.targetLabel ? { targetLabel: input.targetLabel } : {}),
           },
         ]
       : [];
@@ -607,6 +654,7 @@ export class ChatController {
         author: ctx.author.id,
         style: input.isDamageReport ? 'system' : 'ic',
         rollMode,
+        whisper: [...(input.whisper ?? [])],
         flavor: input.subtitle ? `${input.title} — ${input.subtitle}` : input.title,
         content: input.content,
         rolls: cardRollMeta,

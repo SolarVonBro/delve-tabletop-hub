@@ -108,6 +108,7 @@ async function setAllowGuests(next: boolean): Promise<void> {
           :host="host"
           :allow-guests="allowGuests"
           @update:allow-guests="setAllowGuests"
+          @close="emit('update:open', false)"
         />
 
         <div v-else-if="activeTab === 'system'" class="system-panel">

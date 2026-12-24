@@ -110,11 +110,12 @@ const SELECTOR_PARENTS: Record<string, readonly string[]> = {
   // Vitals, Speed, Inventory limits (separate roots from `all` checks & DCs)
   hp: [],
   speed: [],
-  'land-speed': ['speed'],
-  'fly-speed': ['speed'],
-  'swim-speed': ['speed'],
-  'climb-speed': ['speed'],
-  'burrow-speed': ['speed'],
+  'all-speeds': [],
+  'land-speed': ['all-speeds', 'speed'],
+  'fly-speed': ['all-speeds', 'speed'],
+  'swim-speed': ['all-speeds', 'speed'],
+  'climb-speed': ['all-speeds', 'speed'],
+  'burrow-speed': ['all-speeds', 'speed'],
   'bulk-encumbered': [],
   'bulk-max': [],
   'invested-max': [],
@@ -219,19 +220,72 @@ export function getSpeedSelectorDomains(speedType: SpeedType): string[] {
   return expandSelector(`${speedType}-speed`);
 }
 
+/** What the domains of an attack depend on (`getStrikeAttackDomains`, `getStrikeDamageDomains`). */
+export interface AttackDomainInfo {
+  readonly category?: string | null;
+  readonly group?: string | null;
+  readonly baseType?: string | null;
+  readonly tags?: readonly string[];
+  readonly isRanged: boolean;
+  readonly proficiencyRank?: number;
+  /** Further ids by which rules may name the weapon. */
+  readonly aliases?: readonly string[];
+}
+
+const RANK_NAMES = ['untrained', 'trained', 'expert', 'master', 'legendary'] as const;
+
 export function getWeaponAttackDomains(
   itemId: string,
   itemSlug?: string,
   attribute?: AttributeSlug,
+  info?: AttackDomainInfo,
 ): string[] {
   const extra: string[] = [`${itemId}-attack`];
   if (itemSlug) extra.push(`${itemSlug}-attack`);
+  if (info) {
+    const usage = info.isRanged ? 'ranged' : 'melee';
+    if (itemSlug) extra.push(`${itemSlug}-attack-roll`);
+    extra.push(...(info.aliases ?? []).map((id) => `${id}-attack`));
+    if (info.baseType) extra.push(`${info.baseType}-base-attack-roll`);
+    if (info.group) extra.push(`${info.group}-group-attack-roll`);
+    extra.push(...(info.tags ?? []).map((t) => `${t}-tag-attack-roll`));
+    extra.push(
+      `${info.category === 'unarmed' ? 'unarmed' : 'weapon'}-attack-roll`,
+      `${usage}-attack-roll`,
+      `${usage}-strike-attack-roll`,
+    );
+    const rank = RANK_NAMES[info.proficiencyRank ?? -1];
+    if (rank) extra.push(`${rank}-attack`);
+    if (attribute) extra.push(`${attribute}-attack`);
+  }
   return expandSelector('strike-attack-roll', { extraDomains: extra, attribute });
 }
 
-export function getWeaponDamageDomains(itemId: string, itemSlug?: string): string[] {
+export function getWeaponDamageDomains(
+  itemId: string,
+  itemSlug?: string,
+  attribute?: AttributeSlug,
+  info?: AttackDomainInfo,
+): string[] {
   const extra: string[] = [`${itemId}-damage`];
   if (itemSlug) extra.push(`${itemSlug}-damage`);
+  if (info) {
+    const usage = info.isRanged ? 'ranged' : 'melee';
+    extra.push(...(info.aliases ?? []).map((id) => `${id}-damage`));
+    extra.push(...[itemId, ...(info.aliases ?? [])].map((id) => `${id}-${usage}-damage`));
+    if (info.group) extra.push(`${info.group}-weapon-group-damage`);
+    if (info.baseType) extra.push(`${info.baseType}-base-damage`);
+    extra.push(...(info.tags ?? []).map((t) => `${t}-tag-damage`));
+    extra.push(
+      `${info.category === 'unarmed' ? 'unarmed' : 'weapon'}-damage`,
+      `${usage}-strike-damage`,
+      `${usage}-damage`,
+      'attack-damage',
+    );
+    const rank = RANK_NAMES[info.proficiencyRank ?? -1];
+    if (rank) extra.push(`${rank}-damage`);
+    if (attribute) extra.push(`${attribute}-damage`);
+  }
   return expandSelector('strike-damage', { extraDomains: extra });
 }
 

@@ -27,6 +27,8 @@ export interface RollOptionsActorInput {
 
 export interface RollOptionsItemInput {
   readonly id?: string;
+  /** Item whose rule granted this one. */
+  readonly granterId?: string;
   readonly slug?: string;
   readonly type?: string;
   readonly category?: string;
@@ -40,6 +42,16 @@ export interface RollOptionsItemInput {
   readonly hands?: number;
   readonly isMelee?: boolean;
   readonly isRanged?: boolean;
+  readonly isThrown?: boolean;
+  readonly baseType?: string;
+  readonly tags?: readonly string[];
+  readonly equipped?: boolean;
+  readonly damageType?: string;
+  readonly damageDice?: number;
+  readonly damageDie?: string;
+  readonly rangeIncrement?: number;
+  /** Hands of the usage: `1`, `1+` or `2`. */
+  readonly usageHands?: string;
 }
 
 export interface RollOptionsContext {
@@ -76,12 +88,14 @@ function extractActorInput(actor: ActorDocument | RollOptionsActorInput): RollOp
 
   const sys = actor.system as Record<string, unknown>;
   const details = (sys.details as Record<string, unknown> | undefined) ?? {};
-  const traitsObj = (sys.traits as Record<string, unknown> | undefined) ?? {};
+  const traitsObj = { ...(sys.traits as Record<string, unknown> | undefined) };
   const attributes = (sys.attributes as Record<string, unknown> | undefined) ?? {};
   const hpObj = (attributes.hp as Record<string, unknown> | undefined) ?? {};
   const shieldObj = (attributes.shield as Record<string, unknown> | undefined) ?? {};
   const derived = (sys.derived as Record<string, unknown> | undefined) ?? {};
   const bulkObj = (derived.bulk as Record<string, unknown> | undefined) ?? {};
+
+  if (Array.isArray(derived.traits)) traitsObj.value = derived.traits;
 
   const levelRaw =
     typeof details.level === 'number'
@@ -243,6 +257,7 @@ function extractItemInput(item: ItemDocument | RollOptionsItemInput): RollOption
 
   return {
     id: item.id,
+    granterId: granterOf(item),
     slug,
     type: item.type,
     category: typeof sys.category === 'string' ? sys.category : undefined,
@@ -260,11 +275,55 @@ function extractItemInput(item: ItemDocument | RollOptionsItemInput): RollOption
         ? sys.range === null || sys.range === 0 || sys.range === undefined
         : undefined,
     isRanged: item.type === 'weapon' ? typeof sys.range === 'number' && sys.range > 0 : undefined,
+    isThrown: item.type === 'weapon' && traits.includes('thrown'),
+    baseType: typeof sys.baseItem === 'string' ? sys.baseItem : undefined,
+    tags: itemTags(item),
+    equipped: sys.equipped === true || sys.carryType === 'held',
+    ...(item.type === 'weapon' ? weaponInput(sys) : {}),
   };
 }
 
+function granterOf(item: ItemDocument): string | undefined {
+  const flags = item.flags?.pf2e as { grantedBy?: { id?: unknown } | null } | undefined;
+  return typeof flags?.grantedBy?.id === 'string' ? flags.grantedBy.id : undefined;
+}
+
+/** `system.traits.otherTags` of the rules data. */
+export function itemTags(item: ItemDocument): string[] {
+  const sys = item.system as { otherTags?: unknown; traits?: { otherTags?: unknown } };
+  const list = sys.otherTags ?? sys.traits?.otherTags;
+  return Array.isArray(list) ? list.filter((t): t is string => typeof t === 'string') : [];
+}
+
+function weaponInput(sys: Record<string, unknown>): Partial<RollOptionsItemInput> {
+  const damage = (sys.damage as Record<string, unknown> | undefined) ?? {};
+  return {
+    damageType: typeof damage.damageType === 'string' ? damage.damageType : undefined,
+    damageDice: typeof damage.dice === 'number' ? damage.dice : undefined,
+    damageDie: typeof damage.die === 'string' ? damage.die : undefined,
+    rangeIncrement: typeof sys.range === 'number' && sys.range > 0 ? sys.range : undefined,
+    usageHands: typeof sys.hands === 'string' ? sys.hands : undefined,
+  };
+}
+
+const DAMAGE_CATEGORY_OF: Readonly<Record<string, string>> = {
+  bludgeoning: 'physical',
+  piercing: 'physical',
+  slashing: 'physical',
+  bleed: 'physical',
+  acid: 'energy',
+  cold: 'energy',
+  electricity: 'energy',
+  fire: 'energy',
+  force: 'energy',
+  sonic: 'energy',
+  vitality: 'energy',
+  void: 'energy',
+};
+
 function addItemOptions(set: Set<string>, item: RollOptionsItemInput): void {
   if (item.id) set.add(`item:id:${item.id}`);
+  if (item.granterId) set.add(`item:granter:id:${item.granterId}`);
   if (item.slug) set.add(`item:slug:${item.slug}`);
   if (item.type) set.add(`item:type:${item.type}`);
   if (item.category) set.add(`item:category:${item.category}`);
@@ -289,6 +348,24 @@ function addItemOptions(set: Set<string>, item: RollOptionsItemInput): void {
   }
   if (item.isMelee) set.add('item:melee');
   if (item.isRanged) set.add('item:ranged');
+  if (item.isThrown) set.add('item:thrown');
+  if (item.baseType) set.add(`item:base:${item.baseType}`);
+  for (const tag of item.tags ?? []) set.add(`item:tag:${tag}`);
+  if (item.equipped) set.add('item:equipped');
+  if (item.damageType) {
+    set.add(`item:damage:type:${item.damageType}`);
+    const category = DAMAGE_CATEGORY_OF[item.damageType];
+    if (category) set.add(`item:damage:category:${category}`);
+  }
+  if (item.damageDie) {
+    set.add(`item:damage:die:faces:${item.damageDie.replace(/^d/, '')}`);
+    if (item.damageDice) {
+      set.add(`item:damage:die:number:${item.damageDice}`);
+      set.add(`item:damage-dice:${item.damageDice}`);
+    }
+  }
+  if (item.rangeIncrement) set.add(`item:range-increment:${item.rangeIncrement}`);
+  if (item.usageHands && item.usageHands !== '0') set.add(`item:usage:hands:${item.usageHands}`);
   if (typeof item.hands === 'number') set.add(`item:hands:${item.hands}`);
   if (item.traits) {
     for (const t of item.traits) {

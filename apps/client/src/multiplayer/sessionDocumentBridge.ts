@@ -13,6 +13,7 @@ import {
   type RollMode,
   type SettingDocument,
   type StructuredRollCard,
+  type WorldDocument,
 } from '@delve/shared';
 
 /**
@@ -31,8 +32,20 @@ export interface SessionDocumentSink {
   getActors(): readonly ActorDocument[];
   setActors(next: ActorDocument[]): void;
   chat: Pick<ChatController, 'appendMessage' | 'getAllMessages' | 'onMessage'>;
-  /** Called after the bridge changed actors or chat, so the screen can refresh once. */
-  onChanged(what: { actors: boolean; chat: boolean }): void;
+  /**
+   * Called after the bridge changed actors or chat, so the screen can refresh once. `actorIds` are the
+   * actors somebody else created, changed, shared or deleted: their tokens (bars, conditions, who
+   * controls them) must be brought up to date.
+   */
+  onChanged(what: { actors: boolean; chat: boolean; actorIds: readonly string[] }): void;
+  /**
+   * The game's pause. Host: the state to start the session with; later toggles go through
+   * `HostStateEngine.setPausedAsHost`. `applyRemote` receives changes made on another machine.
+   */
+  pause?: {
+    isPaused(): boolean;
+    applyRemote(paused: boolean): void;
+  };
   /**
    * World settings (phase 20). Host: the documents to seed the session with (later changes are
    * published as they happen). Player: receives the settings the host sent.
@@ -59,6 +72,7 @@ export function bindHostDocuments(
   for (const doc of sink.settings?.worldDocuments() ?? []) {
     host.upsertDocument('Setting', doc, { broadcast: false });
   }
+  if (sink.pause) host.setPausedAsHost(sink.pause.isPaused());
   for (const msg of sink.chat.getAllMessages()) {
     known.add(msg.id);
     host.upsertDocument('ChatMessage', msg, { broadcast: false });
@@ -75,7 +89,14 @@ export function bindHostDocuments(
       if (!ev.doc || known.has(ev.id)) return;
       known.add(ev.id);
       sink.chat.appendMessage(cloneDefault(ev.doc as ChatMessageDocument));
-      sink.onChanged({ actors: false, chat: true });
+      sink.onChanged({ actors: false, chat: true, actorIds: [] });
+      return;
+    }
+    if (ev.collection === 'World') {
+      const paused = (ev.doc as WorldDocument | null)?.paused;
+      if (sink.pause && paused !== undefined && paused !== sink.pause.isPaused()) {
+        sink.pause.applyRemote(paused);
+      }
       return;
     }
     if (ev.collection !== 'Actor') return;
@@ -84,7 +105,7 @@ export function bindHostDocuments(
     if (!ev.doc) {
       if (idx < 0) return;
       sink.setActors(actors.filter((a) => a.id !== ev.id));
-      sink.onChanged({ actors: true, chat: false });
+      sink.onChanged({ actors: true, chat: false, actorIds: [ev.id] });
       return;
     }
     const incoming = ev.doc as ActorDocument;
@@ -94,7 +115,7 @@ export function bindHostDocuments(
     if (idx >= 0) next[idx] = cloneDefault(incoming);
     else next.push(cloneDefault(incoming));
     sink.setActors(next);
-    sink.onChanged({ actors: true, chat: false });
+    sink.onChanged({ actors: true, chat: false, actorIds: [ev.id] });
   });
 
   return {
@@ -111,6 +132,14 @@ function deltaCollections(ops: readonly WireDeltaOp[]): Set<string> {
   return out;
 }
 
+function changedActorIds(ops: readonly WireDeltaOp[]): string[] {
+  const out = new Set<string>();
+  for (const op of ops) {
+    if (op.collection === 'Actor') out.add('parentId' in op ? op.parentId : op.id);
+  }
+  return [...out];
+}
+
 /**
  * Player side. Pulls actors and chat from the client engine on the first snapshot and on every delta
  * that touches them.
@@ -121,8 +150,16 @@ export function bindClientDocuments(
 ): SessionDocumentBridge {
   const known = new Set(sink.chat.getAllMessages().map((m) => m.id));
 
-  const pull = (actors: boolean, chat: boolean): void => {
-    if (actors) sink.setActors(client.listDocuments('Actor'));
+  /** `actorIds`: the actors to refresh, or `'all'` for a whole new list. */
+  const pull = (actorIds: readonly string[] | 'all', chat: boolean): void => {
+    const actors = actorIds.length > 0;
+    let changed: readonly string[] = [];
+    if (actors) {
+      const before = sink.getActors().map((a) => a.id);
+      const next = client.listDocuments('Actor');
+      changed = actorIds === 'all' ? [...new Set([...before, ...next.map((a) => a.id)])] : actorIds;
+      sink.setActors(next);
+    }
     let chatChanged = false;
     if (chat) {
       const incoming = client
@@ -135,27 +172,35 @@ export function bindClientDocuments(
         chatChanged = true;
       }
     }
-    if (actors || chatChanged) sink.onChanged({ actors, chat: chatChanged });
+    if (actors || chatChanged) sink.onChanged({ actors, chat: chatChanged, actorIds: changed });
   };
 
   const pullSettings = (): void => {
     sink.settings?.applyRemote(client.listDocuments('Setting'));
   };
 
+  const pullPause = (): void => {
+    const paused = client.isWorldPaused();
+    if (sink.pause && sink.pause.isPaused() !== paused) sink.pause.applyRemote(paused);
+  };
+
   const offSnapshot = client.onSnapshot(() => {
     // Settings first: sheets prepared for the new actors already see the world's rules.
     pullSettings();
-    pull(true, true);
+    pullPause();
+    pull('all', true);
   });
   const offDelta = client.onDelta((ops) => {
     const touched = deltaCollections(ops);
     if (touched.has('Setting')) pullSettings();
-    const actors = touched.has('Actor');
+    if (touched.has('World')) pullPause();
+    const actorIds = changedActorIds(ops);
     const chat = touched.has('ChatMessage');
-    if (actors || chat) pull(actors, chat);
+    if (actorIds.length > 0 || chat) pull(actorIds, chat);
   });
   pullSettings();
-  pull(true, true);
+  pullPause();
+  pull('all', true);
 
   return {
     dispose(): void {

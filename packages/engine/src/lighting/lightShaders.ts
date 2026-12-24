@@ -1,4 +1,4 @@
-import { GlProgram, GpuProgram, Shader, UniformGroup } from 'pixi.js';
+import { GlProgram, GpuProgram, Shader, UniformGroup, type TextureSource } from 'pixi.js';
 import type { LightConfig, PerformanceProfile } from '@delve/shared';
 
 export type LightAnimationType = LightConfig['animation']['type'];
@@ -32,6 +32,47 @@ export const LIGHT_ANIMATION_IDS: Readonly<Record<LightAnimationType, number>> =
   siren: 22,
   smokepatch: 23,
 };
+
+/**
+ * Foundry coloration techniques (`LightData.coloration`), in the order and with the ids of the
+ * "Coloration Technique" list of the light window.
+ */
+export const LIGHT_COLORATION_TECHNIQUES = [
+  { id: 0, key: 'legacy' },
+  { id: 1, key: 'adaptiveLuminance' },
+  { id: 2, key: 'internalHalo' },
+  { id: 3, key: 'externalHalo' },
+  { id: 4, key: 'colorBurn' },
+  { id: 5, key: 'internalBurn' },
+  { id: 6, key: 'externalBurn' },
+  { id: 7, key: 'lowAbsorption' },
+  { id: 8, key: 'highAbsorption' },
+  { id: 9, key: 'invertAbsorption' },
+  { id: 10, key: 'naturalLight' },
+] as const;
+export type LightColorationKey = (typeof LIGHT_COLORATION_TECHNIQUES)[number]['key'];
+
+const DEFAULT_COLORATION = 1;
+
+/** A stored technique as a known id; anything else falls back to Adaptive Luminance. */
+export function resolveColorationTechnique(value: number): number {
+  return LIGHT_COLORATION_TECHNIQUES.some((t) => t.id === value) ? value : DEFAULT_COLORATION;
+}
+
+/**
+ * Whether a technique looks at the picture under the light. Legacy Coloration does not; the others need the
+ * backdrop texture, which `eco` never renders: there the blend unit weighs the colour by the scene.
+ */
+export function colorationUsesBackdrop(technique: number): boolean {
+  return technique !== 0;
+}
+
+/** Hardware blend mode the shader's output is made for (see pass 1 of the fragment shader). */
+export function colorationBlendMode(technique: number, backdrop: boolean): 'screen' | 'multiply' {
+  if (technique >= 4 && technique <= 6) return 'multiply';
+  if (backdrop || technique === 0 || technique === 9) return 'screen';
+  return 'multiply';
+}
 
 export interface VisibilityFanMeshData {
   positions: Float32Array;
@@ -118,7 +159,7 @@ export function profileToShaderQuality(profile: PerformanceProfile): number {
 // ---------------------------------------------------------------------------
 // Shared WebGL2 / WebGL1 GLSL Vertex & Fragment Shader (All 23 Foundry Lights)
 // ---------------------------------------------------------------------------
-const LIGHT_VERTEX_GLSL = `
+const lightVertexGlsl = (backdrop: boolean): string => `
 precision highp float;
 
 attribute vec2 aPosition;
@@ -129,15 +170,17 @@ uniform mat3 uWorldTransformMatrix;
 uniform mat3 uTransformMatrix;
 
 varying vec2 vUV;
+${backdrop ? 'uniform vec4 uLightBackdrop;\nvarying vec2 vBackdrop;' : ''}
 
 void main() {
   vUV = aUV;
+${backdrop ? '  vBackdrop = aPosition * uLightBackdrop.xy + uLightBackdrop.zw;' : ''}
   mat3 mvp = uProjectionMatrix * uWorldTransformMatrix * uTransformMatrix;
   gl_Position = vec4((mvp * vec3(aPosition, 1.0)).xy, 0.0, 1.0);
 }
 `;
 
-const LIGHT_FRAGMENT_GLSL = `
+const lightFragmentGlsl = (backdrop: boolean): string => `
 precision highp float;
 
 varying vec2 vUV;
@@ -149,6 +192,8 @@ uniform vec4 uLightColorMod;  // (saturation, contrast, passMode [0=illum,1=colo
 uniform vec4 uLightAnim;      // (timeSec, animId [0..23], speed [0..10], intensity [0..10])
 uniform vec4 uLightAnimExtra; // (reverse [+1/-1], isNegative [0/1], seed, darkvisionLift)
 uniform vec4 uLightCone;      // (cosHalfCone, dirX, dirY, isCone [0/1])
+uniform vec4 uLightTechnique; // (coloration technique [0..10], scene darkness [0..1], 0, 0)
+${backdrop ? 'uniform sampler2D uLightBackdropTexture;\nvarying vec2 vBackdrop;' : ''}
 
 const float PI = 3.14159265359;
 const float TAU = 6.28318530718;
@@ -230,6 +275,29 @@ vec3 applyColorAdjust(vec3 col, float sat, float contrast) {
   vec3 c = mix(vec3(lum), col, clamp(1.0 + sat, 0.0, 2.0));
   c = (c - 0.5) * clamp(1.0 + contrast * 0.75, 0.25, 2.0) + 0.5;
   return clamp(c, 0.0, 1.0);
+}
+
+// Strength of the glow over the light's area: Internal Halo flares inside the bright radius, External Halo
+// makes a ring in the dim one, Natural Light grows with the darkness of the scene.
+float techniqueGlow(int technique, float dist, float brightRatio, float darknessLevel) {
+  if (technique == 2 || technique == 5) {
+    return 0.55 + 1.65 * (1.0 - smoothstep(0.0, max(brightRatio, 0.05), dist));
+  }
+  if (technique == 3 || technique == 6) {
+    float ringStart = brightRatio * 0.5;
+    float ringPeak = max(mix(brightRatio, 1.0, 0.35), ringStart + 0.05);
+    return 0.3 + 2.1 * smoothstep(ringStart, ringPeak, dist);
+  }
+  if (technique == 10) return darknessLevel;
+  return 1.0;
+}
+
+// Per-channel multiplier of the scene (0..2) as premultiplied output for the 'multiply' blend mode:
+// dst * src + dst * (1 - alpha) = dst * m.
+vec4 encodeSceneMultiplier(vec3 m) {
+  vec3 c = clamp(m, 0.0, 2.0);
+  float keep = min(1.0, min(c.r, min(c.g, c.b)));
+  return vec4(c - vec3(keep), 1.0 - keep);
 }
 
 void main() {
@@ -439,13 +507,48 @@ void main() {
     vec3 illumCol = mix(vec3(1.0), max(tint, vec3(0.32)), 0.38);
     gl_FragColor = vec4(illumCol * lightStrength, lightStrength);
   } else if (passMode < 1.5) {
-    // PASS 1 — COLORATION CHANNEL (rendered over scene with hardware 'screen' blend)
+    // PASS 1 — COLORATION CHANNEL (blend mode per technique: colorationBlendMode)
     vec3 adj = applyColorAdjust(tint, sat, contrast);
     float lumBoost = clamp(0.75 + luminosity * 0.45, 0.25, 1.25);
     float baseTint = 0.36 * animBoost;
     float patternGlow = max(0.0, pattern) * 0.78;
-    float colorAlpha = clamp(uLightColor.a * radial * (baseTint + patternGlow) * lumBoost, 0.0, 0.68);
-    gl_FragColor = vec4(adj * colorAlpha, colorAlpha);
+    float strength = uLightColor.a * radial * (baseTint + patternGlow) * lumBoost;
+    int technique = int(uLightTechnique.x + 0.5);
+    float glow = techniqueGlow(technique, dist, brightRatio, clamp(uLightTechnique.y, 0.0, 1.0));
+    bool burn = technique >= 4 && technique <= 6;
+${
+  backdrop
+    ? `
+    vec3 base = texture2D(uLightBackdropTexture, vBackdrop).rgb;
+    float lum = sqrt(dot(base * base, vec3(0.299, 0.587, 0.114)));
+    if (burn) {
+      vec3 burned = vec3(1.0) - min(vec3(1.0), (vec3(1.0) - base) / clamp(adj * 0.85, vec3(0.2), vec3(1.0)));
+      vec3 ratio = burned / max(base, vec3(0.04)) + adj * smoothstep(0.55, 0.9, lum) * 0.6;
+      vec3 m = mix(vec3(1.0), ratio, clamp(strength * glow * 1.6, 0.0, 1.0));
+      gl_FragColor = encodeSceneMultiplier(m * (vec3(1.0) + adj * strength * max(0.0, glow - 1.0)));
+    } else {
+      float inv = 1.0 - lum;
+      float reflected = 2.0 * lum;
+      if (technique == 0) reflected = 1.0;
+      else if (technique == 7) reflected = 2.2 * lum * smoothstep(0.2, 0.6, lum);
+      else if (technique == 8) reflected = 2.4 * lum * smoothstep(0.45, 0.85, lum);
+      else if (technique == 9) reflected = 2.2 * inv * smoothstep(0.2, 0.6, inv);
+      float s = clamp(strength * glow * reflected, 0.0, 0.85);
+      gl_FragColor = vec4(adj * s, s);
+    }`
+    : `
+    if (burn) {
+      vec3 m = mix(vec3(1.0), adj * 0.85, clamp(strength * glow * 1.6, 0.0, 1.0));
+      gl_FragColor = encodeSceneMultiplier(m * (vec3(1.0) + adj * strength * max(0.0, glow - 1.0)));
+    } else if (technique == 0 || technique == 9) {
+      float s = clamp(strength, 0.0, 0.68);
+      gl_FragColor = vec4(adj * s, s);
+    } else {
+      // Matched to the backdrop formula on mid-bright ground, where most maps are
+      float gain = technique == 7 ? 0.75 : (technique == 8 ? 0.5 : 1.0);
+      gl_FragColor = vec4(clamp(adj * strength * glow * gain, 0.0, 1.0), 0.0);
+    }`
+}
   } else {
     // PASS 2 — TRUE DARKNESS SOURCE (rendered with 'normal' premultiplied alpha)
     float darkPattern = animated > 0.5 ? clamp(0.82 + pattern * 0.45, 0.62, 1.0) : 1.0;
@@ -459,7 +562,7 @@ void main() {
 // ---------------------------------------------------------------------------
 // Shared WebGPU WGSL Vertex & Fragment Shader (exact parity with GLSL above)
 // ---------------------------------------------------------------------------
-const LIGHT_SHADER_WGSL = `
+const lightShaderWgsl = (backdrop: boolean): string => `
 struct GlobalUniforms {
   uProjectionMatrix: mat3x3<f32>,
   uWorldTransformMatrix: mat3x3<f32>,
@@ -480,15 +583,23 @@ struct LightUniforms {
   uLightAnim: vec4<f32>,
   uLightAnimExtra: vec4<f32>,
   uLightCone: vec4<f32>,
+  uLightTechnique: vec4<f32>,
+  uLightBackdrop: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globalUniforms : GlobalUniforms;
 @group(1) @binding(0) var<uniform> localUniforms : LocalUniforms;
 @group(2) @binding(0) var<uniform> lightUniforms : LightUniforms;
+${
+  backdrop
+    ? '@group(2) @binding(1) var uLightBackdropTexture : texture_2d<f32>;\n@group(2) @binding(2) var uLightBackdropSampler : sampler;'
+    : ''
+}
 
 struct VSOutput {
   @builtin(position) position: vec4<f32>,
   @location(0) vUV: vec2<f32>,
+${backdrop ? '  @location(1) vBackdrop: vec2<f32>,' : ''}
 };
 
 @vertex
@@ -498,6 +609,11 @@ fn mainVert(
 ) -> VSOutput {
   var out: VSOutput;
   out.vUV = aUV;
+${
+  backdrop
+    ? '  out.vBackdrop = aPosition * lightUniforms.uLightBackdrop.xy + lightUniforms.uLightBackdrop.zw;'
+    : ''
+}
   let mvp = globalUniforms.uProjectionMatrix * globalUniforms.uWorldTransformMatrix * localUniforms.uTransformMatrix;
   let clip = (mvp * vec3<f32>(aPosition, 1.0)).xy;
   out.position = vec4<f32>(clip, 0.0, 1.0);
@@ -582,8 +698,34 @@ fn applyColorAdjust(col: vec3<f32>, sat: f32, contrast: f32) -> vec3<f32> {
   return clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// Strength of the glow over the light's area: Internal Halo flares inside the bright radius, External Halo
+// makes a ring in the dim one, Natural Light grows with the darkness of the scene.
+fn techniqueGlow(technique: i32, dist: f32, brightRatio: f32, darknessLevel: f32) -> f32 {
+  if (technique == 2 || technique == 5) {
+    return 0.55 + 1.65 * (1.0 - smoothstep(0.0, max(brightRatio, 0.05), dist));
+  }
+  if (technique == 3 || technique == 6) {
+    let ringStart = brightRatio * 0.5;
+    let ringPeak = max(mix(brightRatio, 1.0, 0.35), ringStart + 0.05);
+    return 0.3 + 2.1 * smoothstep(ringStart, ringPeak, dist);
+  }
+  if (technique == 10) { return darknessLevel; }
+  return 1.0;
+}
+
+// Per-channel multiplier of the scene (0..2) as premultiplied output for the 'multiply' blend mode:
+// dst * src + dst * (1 - alpha) = dst * m.
+fn encodeSceneMultiplier(m: vec3<f32>) -> vec4<f32> {
+  let c = clamp(m, vec3<f32>(0.0), vec3<f32>(2.0));
+  let keep = min(1.0, min(c.r, min(c.g, c.b)));
+  return vec4<f32>(c - vec3<f32>(keep), 1.0 - keep);
+}
+
 @fragment
-fn mainFrag(@location(0) vUV: vec2<f32>) -> @location(0) vec4<f32> {
+fn mainFrag(
+  @location(0) vUV: vec2<f32>,
+${backdrop ? '  @location(1) vBackdrop: vec2<f32>,' : ''}
+) -> @location(0) vec4<f32> {
   let dist = length(vUV);
   if (dist > 1.005) { discard; }
 
@@ -793,8 +935,44 @@ fn mainFrag(@location(0) vUV: vec2<f32>) -> @location(0) vec4<f32> {
     let lumBoost = clamp(0.75 + luminosity * 0.45, 0.25, 1.25);
     let baseTint = 0.36 * animBoost;
     let patternGlow = max(0.0, pattern) * 0.78;
-    let colorAlpha = clamp(lightUniforms.uLightColor.a * radial * (baseTint + patternGlow) * lumBoost, 0.0, 0.68);
-    return vec4<f32>(adj * colorAlpha, colorAlpha);
+    let strength = lightUniforms.uLightColor.a * radial * (baseTint + patternGlow) * lumBoost;
+    let technique = i32(lightUniforms.uLightTechnique.x + 0.5);
+    let glow = techniqueGlow(technique, dist, brightRatio, clamp(lightUniforms.uLightTechnique.y, 0.0, 1.0));
+    let burn = technique >= 4 && technique <= 6;
+    let one = vec3<f32>(1.0);
+${
+  backdrop
+    ? `
+    let base = textureSampleLevel(uLightBackdropTexture, uLightBackdropSampler, vBackdrop, 0.0).rgb;
+    let lum = sqrt(dot(base * base, vec3<f32>(0.299, 0.587, 0.114)));
+    if (burn) {
+      let burned = one - min(one, (one - base) / clamp(adj * 0.85, vec3<f32>(0.2), one));
+      let ratio = burned / max(base, vec3<f32>(0.04)) + adj * smoothstep(0.55, 0.9, lum) * 0.6;
+      let m = mix(one, ratio, clamp(strength * glow * 1.6, 0.0, 1.0));
+      return encodeSceneMultiplier(m * (one + adj * strength * max(0.0, glow - 1.0)));
+    }
+    let inv = 1.0 - lum;
+    var reflected = 2.0 * lum;
+    if (technique == 0) { reflected = 1.0; }
+    else if (technique == 7) { reflected = 2.2 * lum * smoothstep(0.2, 0.6, lum); }
+    else if (technique == 8) { reflected = 2.4 * lum * smoothstep(0.45, 0.85, lum); }
+    else if (technique == 9) { reflected = 2.2 * inv * smoothstep(0.2, 0.6, inv); }
+    let s = clamp(strength * glow * reflected, 0.0, 0.85);
+    return vec4<f32>(adj * s, s);`
+    : `
+    if (burn) {
+      let m = mix(one, adj * 0.85, clamp(strength * glow * 1.6, 0.0, 1.0));
+      return encodeSceneMultiplier(m * (one + adj * strength * max(0.0, glow - 1.0)));
+    }
+    if (technique == 0 || technique == 9) {
+      let s = clamp(strength, 0.0, 0.68);
+      return vec4<f32>(adj * s, s);
+    }
+    var gain = 1.0;
+    if (technique == 7) { gain = 0.75; }
+    else if (technique == 8) { gain = 0.5; }
+    return vec4<f32>(clamp(adj * strength * glow * gain, vec3<f32>(0.0), one), 0.0);`
+}
   } else {
     let darkPattern = select(1.0, clamp(0.82 + pattern * 0.45, 0.62, 1.0), animated);
     let darkAlpha = clamp(lightUniforms.uLightColor.a * radial * darkPattern, 0.0, 0.98);
@@ -803,6 +981,14 @@ fn mainFrag(@location(0) vUV: vec2<f32>) -> @location(0) vec4<f32> {
   }
 }
 `;
+
+const LIGHT_VERTEX_GLSL = lightVertexGlsl(false);
+const LIGHT_FRAGMENT_GLSL = lightFragmentGlsl(false);
+const LIGHT_SHADER_WGSL = lightShaderWgsl(false);
+/** The same shaders reading the picture under the light (coloration techniques; never used in `eco`). */
+const BACKDROP_VERTEX_GLSL = lightVertexGlsl(true);
+const BACKDROP_FRAGMENT_GLSL = lightFragmentGlsl(true);
+const BACKDROP_SHADER_WGSL = lightShaderWgsl(true);
 
 let sharedGlProgram: GlProgram | null = null;
 let sharedGpuProgram: GpuProgram | null = null;
@@ -835,10 +1021,34 @@ export function getSharedLightGpuProgram(): GpuProgram {
   return sharedGpuProgram;
 }
 
+let sharedBackdropGlProgram: GlProgram | null = null;
+let sharedBackdropGpuProgram: GpuProgram | null = null;
+
+function getSharedBackdropGlProgram(): GlProgram {
+  sharedBackdropGlProgram ??= GlProgram.from({
+    name: 'delve-light-backdrop-gl',
+    vertex: BACKDROP_VERTEX_GLSL,
+    fragment: BACKDROP_FRAGMENT_GLSL,
+  });
+  return sharedBackdropGlProgram;
+}
+
+function getSharedBackdropGpuProgram(): GpuProgram {
+  sharedBackdropGpuProgram ??= GpuProgram.from({
+    name: 'delve-light-backdrop-gpu',
+    vertex: { source: BACKDROP_SHADER_WGSL, entryPoint: 'mainVert' },
+    fragment: { source: BACKDROP_SHADER_WGSL, entryPoint: 'mainFrag' },
+  });
+  return sharedBackdropGpuProgram;
+}
+
 export const LIGHT_SHADER_SOURCES = {
   vertexGlsl: LIGHT_VERTEX_GLSL,
   fragmentGlsl: LIGHT_FRAGMENT_GLSL,
   wgsl: LIGHT_SHADER_WGSL,
+  backdropVertexGlsl: BACKDROP_VERTEX_GLSL,
+  backdropFragmentGlsl: BACKDROP_FRAGMENT_GLSL,
+  backdropWgsl: BACKDROP_SHADER_WGSL,
 } as const;
 
 export interface LightUniformBundle {
@@ -849,6 +1059,9 @@ export interface LightUniformBundle {
   uLightAnim: Float32Array;
   uLightAnimExtra: Float32Array;
   uLightCone: Float32Array;
+  uLightTechnique: Float32Array;
+  /** World to backdrop texture: (scaleX, scaleY, offsetX, offsetY). */
+  uLightBackdrop: Float32Array;
 }
 
 export interface LightShaderInstance extends LightUniformBundle {
@@ -865,6 +1078,8 @@ export function createLightUniformGroup(): LightUniformBundle {
   const uLightAnim = new Float32Array([0, 0, 5, 5]);
   const uLightAnimExtra = new Float32Array([1, 0, 0, 0]);
   const uLightCone = new Float32Array([-1, 0, -1, 0]);
+  const uLightTechnique = new Float32Array([0, 0, 0, 0]);
+  const uLightBackdrop = new Float32Array([0, 0, 0, 0]);
 
   const uniforms = new UniformGroup({
     uLightColor: { value: uLightColor, type: 'vec4<f32>' },
@@ -873,6 +1088,8 @@ export function createLightUniformGroup(): LightUniformBundle {
     uLightAnim: { value: uLightAnim, type: 'vec4<f32>' },
     uLightAnimExtra: { value: uLightAnimExtra, type: 'vec4<f32>' },
     uLightCone: { value: uLightCone, type: 'vec4<f32>' },
+    uLightTechnique: { value: uLightTechnique, type: 'vec4<f32>' },
+    uLightBackdrop: { value: uLightBackdrop, type: 'vec4<f32>' },
   });
 
   return {
@@ -883,6 +1100,8 @@ export function createLightUniformGroup(): LightUniformBundle {
     uLightAnim,
     uLightAnimExtra,
     uLightCone,
+    uLightTechnique,
+    uLightBackdrop,
   };
 }
 
@@ -904,4 +1123,19 @@ export function createLightShaderInstance(): LightShaderInstance {
     shader,
     ...bundle,
   };
+}
+
+/** Coloration shader that also samples the scene under the light (`backdrop`, same size as the viewport). */
+export function createBackdropLightShaderInstance(backdrop: TextureSource): LightShaderInstance {
+  const bundle = createLightUniformGroup();
+  const shader = new Shader({
+    glProgram: getSharedBackdropGlProgram(),
+    gpuProgram: getSharedBackdropGpuProgram(),
+    resources: {
+      lightUniforms: bundle.uniforms,
+      uLightBackdropTexture: backdrop,
+      uLightBackdropSampler: backdrop.style,
+    },
+  });
+  return { shader, ...bundle };
 }

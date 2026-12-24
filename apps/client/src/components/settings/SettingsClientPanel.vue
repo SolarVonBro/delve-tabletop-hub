@@ -54,6 +54,8 @@ const clientSettings = computed<SettingEntry[]>(() => {
   void props.host.worldSettings.revision.value;
   return props.host.registry.listSettings().filter((s) => s.scope === 'client' && !s.hidden);
 });
+const hudSettings = computed(() => clientSettings.value.filter((s) => s.key.startsWith('hud.')));
+const moduleSettings = computed(() => clientSettings.value.filter((s) => !s.key.startsWith('hud.')));
 
 function setClientSetting(payload: { pluginId: string; key: string; value: unknown }): void {
   props.host.registry.setSetting(payload.pluginId, payload.key, payload.value);
@@ -138,12 +140,20 @@ function resetWindows(): void {
       </DuiField>
     </div>
 
-    <div v-if="clientSettings.length > 0" class="group-card">
+    <div v-if="hudSettings.length > 0" class="group-card" data-testid="hud-settings">
+      <h2 class="group-title">
+        <DuiIcon name="heart-pulse" :size="18" />
+        <span>{{ t('game.hudSettings.heading') }}</span>
+      </h2>
+      <SettingFieldList :entries="hudSettings" @change="setClientSetting" />
+    </div>
+
+    <div v-if="moduleSettings.length > 0" class="group-card">
       <h2 class="group-title">
         <DuiIcon name="puzzle" :size="18" />
         <span>{{ t('settings.client.moduleHeading') }}</span>
       </h2>
-      <SettingFieldList :entries="clientSettings" @change="setClientSetting" />
+      <SettingFieldList :entries="moduleSettings" @change="setClientSetting" />
     </div>
 
     <AppSettingsSection

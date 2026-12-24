@@ -184,4 +184,13 @@ describe('interface guards', () => {
     }
     expect([...new Set(hits)]).toEqual([]);
   });
+
+  it('reads system settings by the id of the world system, never by a literal PF2e id', () => {
+    // The bundled system is registered under the id of its package, so a literal id silently reads nothing
+    const hits = walk(join(ROOT, 'apps/client/src'))
+      .filter((f) => /\.(ts|vue)$/.test(f) && !f.endsWith('.test.ts'))
+      .filter((f) => readFileSync(f, 'utf8').includes('delve.system.pf2e'))
+      .map(rel);
+    expect(hits).toEqual([]);
+  });
 });

@@ -15,6 +15,8 @@ const props = defineProps<{
   combats: readonly CombatDocument[];
   activeCombat: CombatDocument | null;
   isGm: boolean;
+  /** By combatant: whether players can read its name. Missing when the world does not hide names. */
+  nameVisibility?: Readonly<Record<string, boolean>> | null;
 }>();
 
 const emit = defineEmits<{
@@ -29,6 +31,7 @@ const emit = defineEmits<{
   'resume-turn': [combatantId: string];
   'move-combatant': [payload: { id: string; toIndex: number }];
   'toggle-hidden': [combatantId: string];
+  'toggle-name': [combatantId: string];
   'toggle-defeated': [combatantId: string];
 }>();
 
@@ -147,6 +150,15 @@ const visibleCombatants = computed(() => {
               size="sm"
               :label="t('docs.combat.toggleHidden')"
               @click="emit('toggle-hidden', cb.id)"
+            />
+            <DuiIconButton
+              v-if="nameVisibility?.[cb.id] !== undefined"
+              icon="signature"
+              size="sm"
+              :pressed="nameVisibility[cb.id]"
+              :label="t(nameVisibility[cb.id] ? 'docs.combat.hideName' : 'docs.combat.revealName')"
+              data-testid="toggle-name"
+              @click="emit('toggle-name', cb.id)"
             />
             <DuiIconButton
               icon="skull"

@@ -9,6 +9,7 @@ import type {
   SystemToolContext,
 } from '@delve/sdk';
 import { createPf2eSystemPlugin, PF2E_SYSTEM_MANIFEST } from './plugin/pf2ePlugin.js';
+import { pf2eEffectLibrary } from './effects/index.js';
 import { LazyPf2eCompendiumStore } from './ui/lazyCompendiumStore.js';
 import CompendiumWorker from './compendium/compendiumWorker.ts?worker&inline';
 import Pf2eCharacterSheet from './ui/Pf2eCharacterSheet.vue';
@@ -45,6 +46,8 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
     versionStamp: PF2E_SYSTEM_MANIFEST.version,
     workerFactory: typeof Worker === 'undefined' ? null : () => new CompendiumWorker(),
   });
+  // Self-applied effects and aura effects are taken from the same compendium
+  pf2eEffectLibrary.setSource(store);
 
   // Bind store into Browser & Builder wrapper components cleanly without global state leaks
   /* eslint-disable vue/one-component-per-file -- two tiny wrappers that hand this world's store to the browser and the builder */

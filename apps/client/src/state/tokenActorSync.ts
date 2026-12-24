@@ -67,7 +67,7 @@ export function conditionRecordToStatusEffects(
     .map(([slug, val]) => (typeof val === 'number' ? `${slug}:${val}` : slug));
 }
 
-function deepMergePlain(
+export function deepMergePlain(
   base: Record<string, unknown>,
   patch: Record<string, unknown>,
 ): Record<string, unknown> {

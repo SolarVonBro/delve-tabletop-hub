@@ -22,6 +22,7 @@ import {
 } from '../modifiers/index.js';
 import {
   RULE_ELEMENT_KEYS,
+  RULE_ELEMENT_KEY_ALIASES,
   createEmptyRuleSynthetics,
   type ActiveEffectLikeEntry,
   type BaseRuleElementSource,
@@ -33,10 +34,14 @@ import {
   type Pf2eAuraEffectEntry,
   type Pf2eAuraSaveConfig,
   type RollNoteEntry,
+  type RuleChangeMode,
   type RuleElementKey,
   type RuleElementSynthetics,
+  type StrikeAdjustmentEntry,
 } from './types.js';
 import {
+  applyDotPathChange,
+  interpolatePredicate,
   resolveRuleNumber,
   resolveRuleString,
   type DamageDieSize,
@@ -44,7 +49,7 @@ import {
 } from './valueResolver.js';
 
 /**
- * Full 38-Key PF2e Remaster Rule Elements Processor:
+ * PF2e Remaster Rule Elements Processor:
  * Evaluates raw Foundry-compatible `rules[]` from actors and items in deterministic priority order,
  * producing `RuleElementSynthetics` that directly feed character/NPC stats, strikes, IWR, auras,
  * battle forms, token overrides, and combat automation.
@@ -53,6 +58,11 @@ import {
 export interface RuleElementSourceBatch {
   readonly source: string;
   readonly itemLevel?: number;
+  readonly itemId?: string;
+  readonly itemName?: string;
+  readonly itemImg?: string | null;
+  /** Counter value of an effect. */
+  readonly itemBadge?: number;
   readonly rules: readonly Record<string, unknown>[];
   readonly selections?: Readonly<Record<string, string | number>>;
 }
@@ -64,9 +74,28 @@ export interface ProcessRuleElementsInput {
   readonly toggles?: Readonly<Record<string, boolean>>;
   readonly suboptionSelections?: Readonly<Record<string, string>>;
   readonly batches: readonly RuleElementSourceBatch[];
+  /** System data that formulas may read (`@actor.attributes.hp.max`). */
+  readonly actorData?: Readonly<Record<string, unknown>>;
 }
 
 const VALID_KEYS = new Set<string>(RULE_ELEMENT_KEYS);
+const CHANGE_MODES = new Set<string>([
+  'add',
+  'subtract',
+  'remove',
+  'multiply',
+  'override',
+  'upgrade',
+  'downgrade',
+]);
+const asChangeMode = (raw: unknown, fallback: RuleChangeMode): RuleChangeMode =>
+  typeof raw === 'string' && CHANGE_MODES.has(raw) ? (raw as RuleChangeMode) : fallback;
+
+const isLocalizationKey = (value: unknown): boolean =>
+  typeof value === 'string' && /^(?:PF2E|SF2E|TYPES)\./.test(value);
+
+/** Rules about an attack name `@weapon`, which exists only while that attack is prepared. */
+const WEAPON_REFERENCE = /[@{]weapon[.|]/;
 const VALID_MOD_TYPES = new Set<string>(MODIFIER_TYPES);
 const VALID_DAMAGE_TYPES = new Set<string>(DAMAGE_TYPES);
 const VALID_SIZES = new Set<string>(CREATURE_SIZES);
@@ -82,6 +111,7 @@ const DEFAULT_PRIORITY_BY_KEY: Record<RuleElementKey, number> = {
   ActiveEffectLike: 20,
   ItemAlteration: 25,
   BattleForm: 30,
+  ActorTraits: 51,
   CreatureSize: 35,
   BaseSpeed: 36,
   Sense: 37,
@@ -94,18 +124,20 @@ const DEFAULT_PRIORITY_BY_KEY: Record<RuleElementKey, number> = {
   AdjustModifier: 55,
   AdjustDegreeOfSuccess: 56,
   RollTwice: 57,
+  SubstituteRoll: 57,
   MultipleAttackPenalty: 58,
   Strike: 60,
   AdjustStrike: 62,
   DamageDice: 64,
   DamageAlteration: 66,
-  CritSpec: 68,
+  CriticalSpecialization: 68,
   Note: 70,
   Immunity: 75,
   Weakness: 76,
   Resistance: 77,
   FastHealing: 78,
   TempHP: 79,
+  LoseHitPoints: 79,
   Aura: 82,
   EphemeralEffect: 84,
   TokenImage: 90,
@@ -114,6 +146,9 @@ const DEFAULT_PRIORITY_BY_KEY: Record<RuleElementKey, number> = {
   TokenEffectIcon: 93,
   TokenMark: 94,
 };
+
+const titleOf = (slug: string): string =>
+  slug.replace(/-/g, ' ').replace(/^./, (ch) => ch.toUpperCase());
 
 function asPredicate(raw: unknown): RawPredicate {
   return Array.isArray(raw) ? (raw as RawPredicate) : [];
@@ -132,6 +167,12 @@ function asDieSize(raw: unknown, fallback: DamageDieSize = 'd6'): DamageDieSize 
 function asDamageType(raw: unknown, fallback: DamageType = 'bludgeoning'): DamageType {
   if (typeof raw === 'string' && VALID_DAMAGE_TYPES.has(raw)) return raw as DamageType;
   return fallback;
+}
+
+/** A text value, or the number it stands for when it is a formula. */
+function resolveFormulaOrText(raw: string, ctx: RuleValueContext): string | number {
+  const formula = resolveRuleNumber(raw, ctx, Number.NaN);
+  return /@|\(/.test(raw) && Number.isFinite(formula) ? formula : resolveRuleString(raw, ctx);
 }
 
 function addModifier(syn: RuleElementSynthetics, domain: string, mod: Pf2eModifierInput): void {
@@ -155,7 +196,7 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
     readonly priority: number;
     readonly order: number;
     readonly source: string;
-    readonly itemLevel: number;
+    readonly batch: RuleElementSourceBatch;
     readonly raw: BaseRuleElementSource;
     readonly selections: Readonly<Record<string, string | number>>;
   }
@@ -172,7 +213,10 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
     for (const rawObj of batch.rules) {
       if (!rawObj || typeof rawObj !== 'object') continue;
       if (rawObj.ignored === true) continue;
-      const key = rawObj.key;
+      const key =
+        typeof rawObj.key === 'string'
+          ? (RULE_ELEMENT_KEY_ALIASES[rawObj.key] ?? rawObj.key)
+          : rawObj.key;
       if (typeof key !== 'string' || !VALID_KEYS.has(key)) {
         if (typeof key === 'string') {
           syn.errors.push({
@@ -191,26 +235,31 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
         priority,
         order: order++,
         source: batch.source,
-        itemLevel: batch.itemLevel ?? input.actorLevel,
+        batch,
         raw: rawObj as BaseRuleElementSource,
         selections: batch.selections ?? {},
       });
     }
   }
 
+  const actorFlags: Record<string, unknown> = {};
   queue.sort((a, b) => a.priority - b.priority || a.order - b.order);
 
   for (const entry of queue) {
-    const { key, raw, source, itemLevel } = entry;
+    const { key, raw, source, batch } = entry;
     const ctx: RuleValueContext = {
       actorLevel: input.actorLevel,
-      itemLevel,
+      itemLevel: batch.itemLevel ?? input.actorLevel,
+      itemId: batch.itemId,
+      itemBadge: batch.itemBadge,
+      actorFlags,
+      extraData: input.actorData ? { actor: input.actorData } : undefined,
       abilities: input.abilities,
       selections: { ...syn.choiceSelections, ...entry.selections },
     };
 
     try {
-      const predicate = asPredicate(raw.predicate);
+      const predicate = interpolatePredicate(asPredicate(raw.predicate), ctx);
 
       // Rules whose predicates are checked dynamically at roll-time keep their predicate on the synthetic.
       // Rules that mutate actor state during preparation evaluate their predicate right now against live rollOptions.
@@ -219,7 +268,6 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
         key === 'RollOption' ||
         key === 'GrantItem' ||
         key === 'ActiveEffectLike' ||
-        key === 'ItemAlteration' ||
         key === 'BattleForm' ||
         key === 'CreatureSize' ||
         key === 'BaseSpeed' ||
@@ -230,6 +278,8 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
         key === 'Resistance' ||
         key === 'FastHealing' ||
         key === 'TempHP' ||
+        key === 'LoseHitPoints' ||
+        key === 'ActorTraits' ||
         key === 'MartialProficiency' ||
         key === 'SpecialStatistic' ||
         key === 'SpecialResource' ||
@@ -348,7 +398,8 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
           const selectors = Array.isArray(raw.selector)
             ? raw.selector.map((s) => resolveRuleString(s, ctx))
             : [resolveRuleString(raw.selector ?? 'all', ctx, 'all')];
-          const modVal = resolveRuleNumber(raw.value, ctx, 0);
+          const ofWeapon = WEAPON_REFERENCE.test(JSON.stringify(raw.value ?? null));
+          const modVal = ofWeapon ? 0 : resolveRuleNumber(raw.value, ctx, 0);
           const rawType =
             typeof raw.type === 'string' && VALID_MOD_TYPES.has(raw.type)
               ? (raw.type as ModifierType)
@@ -381,6 +432,7 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
               damageCategory,
               critical,
               hideIfDisabled: Boolean(raw.hideIfDisabled),
+              ...(ofWeapon ? { weaponValue: { value: raw.value, context: ctx } } : {}),
               source,
             });
           }
@@ -477,6 +529,20 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         // 10. Strike (Natural / Unarmed / Impulse Strike)
         case 'Strike': {
+          // The built-in unarmed attack already is a fist
+          if (raw.fist === true) break;
+          const named = [raw.label, raw.labelRu].find((l) => typeof l === 'string' && l);
+          const strikeSlug =
+            typeof raw.slug === 'string' && raw.slug
+              ? resolveRuleString(raw.slug, ctx)
+              : slugifyPf2e(
+                  isLocalizationKey(named)
+                    ? String(named).split('.').pop()!
+                    : resolveRuleString(named ?? batch.itemName ?? key, ctx),
+                );
+          const strikeLabel = isLocalizationKey(named)
+            ? titleOf(strikeSlug)
+            : resolveRuleString(named ?? batch.itemName ?? titleOf(strikeSlug), ctx);
           const dmgObj = (raw.damage as Record<string, unknown> | undefined) ?? {};
           const base = (dmgObj.base as Record<string, unknown> | undefined) ?? dmgObj;
           const dice = Math.max(1, resolveRuleNumber(base.dice ?? 1, ctx, 1));
@@ -499,18 +565,29 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
                 ? rangeObj.increment
                 : null;
           syn.strikes.push({
-            slug,
-            label,
+            slug: strikeSlug,
+            label: strikeLabel,
             category,
-            group: typeof raw.group === 'string' ? raw.group : 'brawling',
-            ability: typeof raw.ability === 'string' ? (raw.ability as AttributeSlug) : null,
+            group: typeof raw.group === 'string' ? resolveRuleString(raw.group, ctx) : 'brawling',
+            ability:
+              typeof raw.ability === 'string' && raw.ability
+                ? (resolveRuleString(raw.ability, ctx) as AttributeSlug)
+                : null,
             damage: { dice, die, damageType, modifier: dmgMod },
             range,
             traits: asStringArray(raw.traits).map((t) => t.toLowerCase()),
             attackModifierOverride:
-              raw.attackModifier !== undefined
+              raw.attackModifier !== undefined && raw.attackModifier !== null
                 ? resolveRuleNumber(raw.attackModifier, ctx)
                 : undefined,
+            ownIfHigher: raw.ownIfHigher !== false,
+            baseType: typeof raw.baseType === 'string' ? raw.baseType : null,
+            otherTags: asStringArray(raw.otherTags),
+            handsHeld: raw.handsHeld === 2 ? 2 : 1,
+            replaceAll: raw.replaceAll === true,
+            replaceBasicUnarmed: raw.replaceBasicUnarmed === true,
+            img: typeof raw.img === 'string' && raw.img ? raw.img : (batch.itemImg ?? undefined),
+            itemId: batch.itemId,
             predicate,
             source,
           });
@@ -519,17 +596,21 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         // 11. AdjustStrike
         case 'AdjustStrike': {
-          const mode = (typeof raw.mode === 'string' ? raw.mode : 'add') as
-            'add' | 'remove' | 'override' | 'upgrade' | 'downgrade';
-          const property = (typeof raw.property === 'string' ? raw.property : 'traits') as
-            'traits' | 'weapon-traits' | 'materials' | 'range-increment' | 'damage-die';
+          const mode = asChangeMode(raw.mode, 'add');
+          const property = (
+            typeof raw.property === 'string' ? raw.property : 'traits'
+          ) as StrikeAdjustmentEntry['property'];
           const value =
-            typeof raw.value === 'number' ? raw.value : resolveRuleString(raw.value ?? '', ctx);
+            property === 'range-increment'
+              ? resolveRuleNumber(raw.value, ctx, 0)
+              : typeof raw.value === 'number'
+                ? raw.value
+                : resolveRuleString(raw.value ?? '', ctx);
           syn.strikeAdjustments.push({
             mode,
             property,
             value,
-            definition: asPredicate(raw.definition),
+            definition: interpolatePredicate(asPredicate(raw.definition), ctx),
             predicate,
             source,
           });
@@ -585,8 +666,8 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
           break;
         }
 
-        // 14. CritSpec
-        case 'CritSpec': {
+        // 14. CriticalSpecialization
+        case 'CriticalSpecialization': {
           syn.criticalSpecializations.push({
             text: typeof raw.text === 'string' ? resolveRuleString(raw.text, ctx) : undefined,
             alternate: Boolean(raw.alternate),
@@ -663,13 +744,59 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
         // 19. TempHP
         case 'TempHP': {
           const value = Math.max(0, resolveRuleNumber(raw.value, ctx, 0));
-          const rawEvents = asStringArray(raw.events);
-          const events = (rawEvents.length > 0 ? rawEvents : ['immediate']) as (
-            'turn-start' | 'turn-end' | 'immediate'
-          )[];
+          // Our constructor writes a list, the rules data an object
+          const list = asStringArray(raw.events);
+          const own = (raw.events ?? {}) as { onCreate?: unknown; onTurnStart?: unknown };
+          const onTurnStart = own.onTurnStart === true || list.includes('turn-start');
+          const onCreate =
+            own.onCreate === true ||
+            list.includes('immediate') ||
+            (own.onCreate === undefined && !onTurnStart);
           if (value > 0) {
-            syn.tempHp.push({ value, events, source });
+            syn.tempHp.push({ value, onCreate, onTurnStart, itemId: batch.itemId, source });
           }
+          break;
+        }
+
+        case 'LoseHitPoints': {
+          const value = Math.trunc(Math.abs(resolveRuleNumber(raw.value, ctx, 0)));
+          if (value > 0) syn.hitPointLosses.push({ value, itemId: batch.itemId, source });
+          break;
+        }
+
+        case 'ActorTraits': {
+          const slugs = (list: unknown): string[] =>
+            asStringArray(list)
+              .map((t) => resolveRuleString(t, ctx).toLowerCase())
+              .filter(Boolean);
+          for (const trait of slugs(raw.add)) {
+            syn.actorTraits.add.add(trait);
+            syn.actorTraits.remove.delete(trait);
+            syn.rollOptions.add(`self:trait:${trait}`);
+          }
+          for (const trait of slugs(raw.remove)) {
+            syn.actorTraits.remove.add(trait);
+            syn.actorTraits.add.delete(trait);
+            syn.rollOptions.delete(`self:trait:${trait}`);
+          }
+          break;
+        }
+
+        // Read by the roll itself
+        case 'SubstituteRoll': {
+          syn.substituteRolls.push({
+            slug,
+            label,
+            selector: resolveRuleString(raw.selector ?? 'check', ctx, 'check'),
+            value: resolveRuleNumber(raw.value, ctx, 0),
+            required: raw.required === true,
+            effectType:
+              raw.effectType === 'fortune' || raw.effectType === 'misfortune'
+                ? raw.effectType
+                : null,
+            predicate,
+            source,
+          });
           break;
         }
 
@@ -845,8 +972,10 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
                 : typeof raw.value === 'object' && raw.value !== null && 'brackets' in raw.value
                   ? resolveRuleNumber(raw.value, ctx)
                   : typeof raw.value === 'string'
-                    ? resolveRuleString(raw.value, ctx)
+                    ? resolveFormulaOrText(raw.value, ctx)
                     : raw.value;
+            const flag = /^flags\.(?:system|pf2e)\.(.+)$/.exec(path)?.[1];
+            if (flag) applyDotPathChange(actorFlags, flag, mode, resolvedVal);
             syn.activeEffectLikes.push({
               path,
               mode,
@@ -860,17 +989,28 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         // 25. ItemAlteration
         case 'ItemAlteration': {
-          const itemType = resolveRuleString(raw.itemType ?? 'weapon', ctx, 'weapon');
-          const mode = (typeof raw.mode === 'string' ? raw.mode : 'override') as
-            'add' | 'remove' | 'override' | 'upgrade' | 'downgrade';
+          // The predicate asks about the altered item, so it is tested with each item
+          const itemId =
+            typeof raw.itemId === 'string' ? resolveRuleString(raw.itemId, ctx) : undefined;
+          const itemType =
+            itemId === undefined ? resolveRuleString(raw.itemType ?? 'weapon', ctx, 'weapon') : null;
+          const mode = asChangeMode(raw.mode, 'override');
           const property = resolveRuleString(raw.property ?? 'traits', ctx, 'traits');
           const value =
             typeof raw.value === 'string'
-              ? resolveRuleString(raw.value, ctx)
-              : typeof raw.value === 'object' && raw.value !== null && 'brackets' in raw.value
-                ? resolveRuleNumber(raw.value, ctx)
-                : raw.value;
-          syn.itemAlterations.push({ itemType, mode, property, value, predicate, source });
+              ? resolveFormulaOrText(raw.value, ctx)
+              : typeof raw.value !== 'object' || raw.value === null || Array.isArray(raw.value)
+                ? raw.value
+                : 'brackets' in raw.value
+                  ? resolveRuleNumber(raw.value, ctx)
+                  : 'trait' in raw.value && 'annotation' in raw.value
+                    ? `${String(raw.value.trait)}-${
+                        /^d\d+$/.test(String(raw.value.annotation))
+                          ? String(raw.value.annotation)
+                          : resolveRuleNumber(raw.value.annotation, ctx)
+                      }`
+                    : raw.value;
+          syn.itemAlterations.push({ itemType, itemId, mode, property, value, predicate, source });
           break;
         }
 
@@ -1031,7 +1171,13 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
           syn.rollOptions.add('self:effect:polymorph');
           syn.rollOptions.add('self:effect:battle-form');
           if (tempHp > 0) {
-            syn.tempHp.push({ value: tempHp, events: ['immediate'], source });
+            syn.tempHp.push({
+              value: tempHp,
+              onCreate: true,
+              onTurnStart: false,
+              itemId: batch.itemId,
+              source,
+            });
           }
           break;
         }
@@ -1047,12 +1193,15 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         // 32. BaseSpeed
         case 'BaseSpeed': {
-          const spType = resolveRuleString(raw.selector ?? 'land', ctx, 'land');
-          const speedVal = Math.max(0, resolveRuleNumber(raw.value, ctx, 0));
+          const spType = resolveRuleString(raw.selector ?? 'land', ctx, 'land').replace(/-speed$/, '');
           if (VALID_SPEEDS.has(spType)) {
-            const keySpeed = spType as SpeedType;
-            const prev = syn.baseSpeeds[keySpeed] ?? 0;
-            syn.baseSpeeds[keySpeed] = Math.max(prev, speedVal);
+            syn.baseSpeeds.push({
+              type: spType as SpeedType,
+              value: raw.value,
+              force: raw.force === true,
+              context: ctx,
+              source,
+            });
           }
           break;
         }

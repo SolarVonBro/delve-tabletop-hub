@@ -64,6 +64,7 @@ export type SidebarCombatAction =
   | { type: 'resume'; combatantId: string }
   | { type: 'move'; id: string; toIndex: number }
   | { type: 'toggle-hidden'; id: string }
+  | { type: 'toggle-name'; id: string }
   | { type: 'toggle-defeated'; id: string };
 
 export type SidebarDocAction =
@@ -129,6 +130,7 @@ const props = defineProps<{
   rollMode: RollMode;
   // Combat
   combats: readonly CombatDocument[];
+  nameVisibility?: Readonly<Record<string, boolean>> | null;
   activeCombat: CombatDocument | null;
   // Documents
   scenes: readonly SceneDocument[];
@@ -375,6 +377,8 @@ const macroItems = computed<DirectoryItem[]>(() =>
         :combats="combats"
         :active-combat="activeCombat"
         :is-gm="isGm"
+        :name-visibility="nameVisibility"
+        @toggle-name="emit('combat-action', { type: 'toggle-name', id: $event })"
         @create-combat="emit('combat-action', { type: 'create' })"
         @select-combat="emit('combat-action', { type: 'select', id: $event })"
         @roll-init="emit('combat-action', { type: 'roll-init', target: $event })"

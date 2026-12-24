@@ -41,6 +41,9 @@ export const LightConfigSchema = s
     bright: s.number({ min: 0 }).default(0),
     dim: s.number({ min: 0 }).default(0),
     color: ColorHexSchema.nullable().default(null),
+    walls: s.boolean().default(true),
+    vision: s.boolean().default(false),
+    coloration: s.number({ int: true, min: 0, max: 10 }).default(1),
     attenuation: s.number({ min: 0, max: 1 }).default(0.5),
     luminosity: s.number({ min: -1, max: 1 }).default(0.5),
     saturation: s.number({ min: -1, max: 1 }).default(0),
@@ -70,6 +73,9 @@ export const LightConfigSchema = s
     bright: 0,
     dim: 0,
     color: null,
+    walls: true,
+    vision: false,
+    coloration: 1,
     attenuation: 0.5,
     luminosity: 0.5,
     saturation: 0,
@@ -221,16 +227,74 @@ export const TOKEN_DISPLAY_MODES = [
 ] as const;
 
 export const DETECTION_MODE_IDS = [
+  'lightPerception',
   'basicSight',
   'lowLightVision',
   'darkvision',
   'greaterDarkvision',
+  'hearing',
+  'feelTremor',
   'tremorsense',
   'scent',
   'truesight',
   'seeInvisibility',
+  'senseInvisibility',
   'blindsight',
+  'seeAll',
+  'senseAll',
 ] as const;
+
+export const TOKEN_SHAPES = [
+  'ellipse1',
+  'ellipse2',
+  'trapezoid1',
+  'trapezoid2',
+  'rectangle1',
+  'rectangle2',
+] as const;
+export type TokenShape = (typeof TOKEN_SHAPES)[number];
+
+export const TOKEN_TEXTURE_FIT_MODES = ['contain', 'cover', 'fill', 'width', 'height'] as const;
+export type TokenTextureFitMode = (typeof TOKEN_TEXTURE_FIT_MODES)[number];
+
+export const TOKEN_MOVEMENT_ACTIONS = [
+  'walk',
+  'crawl',
+  'climb',
+  'swim',
+  'fly',
+  'burrow',
+  'blink',
+  'displace',
+  'jump',
+  'travel',
+  'deploy',
+  'drive',
+] as const;
+export type TokenMovementAction = (typeof TOKEN_MOVEMENT_ACTIONS)[number];
+
+export const TOKEN_TURN_MARKER_MODES = ['default', 'disabled', 'custom'] as const;
+export type TokenTurnMarkerMode = (typeof TOKEN_TURN_MARKER_MODES)[number];
+
+export const TokenBarRefSchema = s
+  .object({
+    attribute: s.string().nullable().default(null),
+  })
+  .default(() => ({ attribute: null }));
+
+export const TokenTurnMarkerSchema = s
+  .object({
+    mode: s.enum(TOKEN_TURN_MARKER_MODES).default('default'),
+    animation: s.enum(['spin', 'pulse', 'spinPulse', 'none'] as const).default('spin'),
+    src: s.string().nullable().default(null),
+    disposition: s.boolean().default(false),
+  })
+  .default(() => ({
+    mode: 'default' as const,
+    animation: 'spin' as const,
+    src: null,
+    disposition: false,
+  }));
 
 export const TokenBarSchema = s.object({
   attribute: s.string().nullable().default(null),
@@ -248,6 +312,7 @@ export const TokenAuraSchema = s.object({
   borderStyle: s.enum(['solid', 'dashed', 'runes', 'pulse'] as const).default('solid'),
   visibility: s.enum(['all', 'gm', 'owner', 'hover'] as const).default('all'),
   wallsBlock: s.boolean().default(true),
+  traits: s.array(s.string()).optional(),
   systemSlug: s.string().nullable().default(null),
 });
 export type TokenAura = Infer<typeof TokenAuraSchema>;
@@ -276,7 +341,14 @@ export const TokenSightSchema = s
     range: s.number({ min: 0 }).default(0),
     angle: s.number({ min: 0, max: 360 }).default(360),
     visionMode: s
-      .enum(['basic', 'darkvision', 'monochromatic', 'tremorsense', 'lightAmplification'] as const)
+      .enum([
+        'basic',
+        'darkvision',
+        'monochromatic',
+        'tremorsense',
+        'lightAmplification',
+        'blindness',
+      ] as const)
       .default('basic'),
     color: ColorHexSchema.nullable().default(null),
     attenuation: s.number({ min: 0, max: 1 }).default(0.1),
@@ -309,12 +381,43 @@ export const TokenVariantSchema = s.object({
   assetHash: s.string().nullable().default(null),
   scaleX: s.number().default(1),
   scaleY: s.number().default(1),
+  width: s.number({ min: 0.25, max: 32 }).nullable().default(null),
+  height: s.number({ min: 0.25, max: 32 }).nullable().default(null),
+  subjectSrc: s.string().nullable().default(null),
   ringColor: ColorHexSchema.nullable().default(null),
 });
 export type TokenVariant = Infer<typeof TokenVariantSchema>;
 
 export const TOKEN_SELECTION_SHAPES = ['circle', 'square'] as const;
 export type TokenSelectionShape = (typeof TOKEN_SELECTION_SHAPES)[number];
+
+export const TokenTextureSchema = s
+  .object({
+    src: s.string().default(''),
+    assetHash: s.string().nullable().default(null),
+    scaleX: s.number().default(1),
+    scaleY: s.number().default(1),
+    anchorX: s.number({ min: 0, max: 1 }).default(0.5),
+    anchorY: s.number({ min: 0, max: 1 }).default(0.5),
+    offsetX: s.number().default(0),
+    offsetY: s.number().default(0),
+    rotation: s.number().default(0),
+    fit: s.enum(TOKEN_TEXTURE_FIT_MODES).default('contain'),
+    tint: ColorHexSchema.nullable().default(null),
+  })
+  .default(() => ({
+    src: '',
+    assetHash: null,
+    scaleX: 1,
+    scaleY: 1,
+    anchorX: 0.5,
+    anchorY: 0.5,
+    offsetX: 0,
+    offsetY: 0,
+    rotation: 0,
+    fit: 'contain' as const,
+    tint: null,
+  }));
 
 export const TokenSchema = s.object({
   ...EmbeddedBaseShape,
@@ -325,29 +428,37 @@ export const TokenSchema = s.object({
   x: s.number().default(0),
   y: s.number().default(0),
   elevation: s.number().default(0),
+  sort: s.number({ int: true }).default(0),
   width: s.number({ min: 0.25, max: 32 }).default(1),
   height: s.number({ min: 0.25, max: 32 }).default(1),
+  depth: s.number({ min: 0.25, max: 32 }).default(1),
+  shape: s.enum(TOKEN_SHAPES).default('ellipse1'),
   rotation: s.number().default(0),
   lockRotation: s.boolean().default(false),
   alpha: s.number({ min: 0, max: 1 }).default(1),
   hidden: s.boolean().default(false),
   locked: s.boolean().default(false),
   disposition: s.enum(TOKEN_DISPOSITIONS).default('neutral'),
-  texture: s
+  occludable: s
     .object({
-      src: s.string().default(''),
-      assetHash: s.string().nullable().default(null),
-      scaleX: s.number().default(1),
-      scaleY: s.number().default(1),
-      tint: ColorHexSchema.nullable().default(null),
+      radius: s.number({ min: 0 }).default(0),
     })
-    .default(() => ({ src: '', assetHash: null, scaleX: 1, scaleY: 1, tint: null })),
+    .default(() => ({ radius: 0 })),
+  texture: TokenTextureSchema,
   variants: s.array(TokenVariantSchema).default(() => []),
   activeVariantId: IdSchema.nullable().default(null),
-  circularMask: s.boolean().default(true),
+  circularMask: s.boolean().default(false),
   selectionShape: s.enum(TOKEN_SELECTION_SHAPES).default('circle'),
   ring: TokenDynamicRingSchema,
+  displayBars: s.enum(TOKEN_DISPLAY_MODES).default('owner'),
+  bar1: s
+    .object({ attribute: s.string().nullable().default('attributes.hp') })
+    .default(() => ({ attribute: 'attributes.hp' })),
+  bar2: TokenBarRefSchema,
   bars: s.array(TokenBarSchema, { maxLength: 3 }).default(() => []),
+  overlayEffect: s.string().nullable().default(null),
+  movementAction: s.enum(TOKEN_MOVEMENT_ACTIONS).default('walk'),
+  turnMarker: TokenTurnMarkerSchema,
   sight: TokenSightSchema,
   detectionModes: s.array(TokenDetectionModeSchema).default(() => []),
   light: LightConfigSchema,

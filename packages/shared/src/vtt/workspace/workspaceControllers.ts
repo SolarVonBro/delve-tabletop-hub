@@ -365,6 +365,8 @@ export const DEFAULT_HOTKEYS: readonly HotkeyBinding[] = [
   { actionId: 'canvas.fit', label: 'Вписать сцену', combo: 'F', group: 'canvas' },
   { actionId: 'token.target', label: 'Выбрать цель', combo: 'T', group: 'canvas' },
   { actionId: 'object.delete', label: 'Удалить выделенное', combo: 'Delete', group: 'canvas' },
+  { actionId: 'hud.setActor', label: 'HUD: назначить персонажа', combo: '', group: 'canvas' },
+  { actionId: 'hud.filter', label: 'HUD: фильтр панели', combo: 'Ctrl+F', group: 'canvas' },
   ...LAYER_HOTKEYS,
   ...HOTBAR_HOTKEYS,
   { actionId: 'combat.nextTurn', label: 'Следующий ход', combo: 'Alt+Right', group: 'combat' },

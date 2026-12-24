@@ -49,6 +49,8 @@ export interface Pf2eModifierInput {
   readonly critical?: boolean | null;
   readonly hideIfDisabled?: boolean;
   readonly tags?: readonly string[];
+  /** Formula with `@weapon`: known only for a particular attack, 0 everywhere else. */
+  readonly weaponValue?: { readonly value: unknown; readonly context: unknown };
 }
 
 export interface ResolvedPf2eModifier {

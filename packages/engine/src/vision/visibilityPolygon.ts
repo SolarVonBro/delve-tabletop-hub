@@ -14,7 +14,7 @@ export interface VisibilityPolygonRequest {
   channel: SenseChannel;
   /** Cone opening angle in degrees (360 = full circle). */
   angle?: number;
-  /** Facing heading in degrees (0° = North/-Y, 90° = East/+X, 180° = South/+Y, 270° = West/-X). */
+  /** Facing heading in degrees following Foundry VTT standard (0° = South/+Y, 90° = West/-X, 180° = North/-Y, 270° = East/+X). */
   rotation?: number;
   elevation?: number;
   /** Optional scene bounds clip when radius is huge. */
@@ -80,11 +80,11 @@ function normalizeAngleRad(angle: number): number {
 }
 
 /**
- * Converts Delve/Token heading degrees (0° = North/-Y, 90° = East/+X, 180° = South/+Y)
- * into standard math radians (`atan2(dy, dx)`).
+ * Converts Foundry VTT heading degrees (0° = South/+Y, 90° = West/-X, 180° = North/-Y, 270° = East/+X)
+ * into standard canvas math radians (`atan2(dy, dx)` where +X is right and +Y is down).
  */
 export function headingDegToMathRad(headingDeg: number): number {
-  return normalizeAngleRad(((headingDeg - 90) * Math.PI) / 180);
+  return normalizeAngleRad(((headingDeg + 90) * Math.PI) / 180);
 }
 
 function angleInCone(angle: number, coneCenter: number, halfCone: number): boolean {

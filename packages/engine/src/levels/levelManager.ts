@@ -19,7 +19,13 @@ export interface EvaluatedTileVisual {
 
 export interface RoofOcclusionContext {
   /** World-space centers of controlled/observed tokens on the scene. */
-  observerPoints: ReadonlyArray<{ point: Point; elevation: number; visionRadiusPx?: number }>;
+  observerPoints: ReadonlyArray<{
+    point: Point;
+    elevation: number;
+    visionRadiusPx?: number;
+    /** Token `occludable.radius`: how far a `radial` roof opens around the token (0 = default). */
+    occludableRadiusPx?: number;
+  }>;
   /** Active camera/viewer elevation band (null = show all floors, e.g. overview). */
   activeLevel: SceneLevel | null;
   isGm: boolean;
@@ -269,7 +275,7 @@ export class LevelManager {
           if (obs.elevation >= tile.elevation) return false;
           if (pointInRect(obs.point, rect)) return true;
           if (tile.occlusion.mode === 'radial') {
-            const margin = 48;
+            const margin = obs.occludableRadiusPx || 48;
             return pointInRect(obs.point, {
               x: rect.x - margin,
               y: rect.y - margin,

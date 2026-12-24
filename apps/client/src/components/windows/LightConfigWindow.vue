@@ -13,6 +13,7 @@ import {
   type SelectOption,
   type TabItem,
 } from '@delve/ui';
+import { LIGHT_COLORATION_TECHNIQUES } from '@delve/engine';
 import { LIGHT_ANIMATION_TYPES, type AmbientLightDocument } from '@delve/shared';
 import type { SceneEditorContext } from './editorContext';
 
@@ -36,6 +37,13 @@ const tabs = computed<TabItem[]>(() => [
   { id: 'animation', label: t('game.windows.light.tabs.animation'), icon: 'sparkles' },
   { id: 'advanced', label: t('game.windows.light.tabs.advanced'), icon: 'sliders-horizontal' },
 ]);
+
+const colorationOptions = computed<SelectOption<number>[]>(() =>
+  LIGHT_COLORATION_TECHNIQUES.map(({ id, key }) => ({
+    value: id,
+    label: t(`game.windows.light.colorations.${key}`),
+  })),
+);
 
 const animOptions = computed<SelectOption<(typeof LIGHT_ANIMATION_TYPES)[number]>[]>(() =>
   LIGHT_ANIMATION_TYPES.map((type) => ({
@@ -215,6 +223,13 @@ function patchLight(
           :model-value="light.walls"
           :label="t('game.windows.light.walls')"
           @update:model-value="patchLight({ walls: $event })"
+        />
+        <DuiSelect
+          :model-value="light.config.coloration"
+          :options="colorationOptions"
+          :label="t('game.windows.light.coloration')"
+          size="sm"
+          @update:model-value="patchLight({ config: { coloration: $event } })"
         />
         <DuiSlider
           :model-value="light.config.attenuation"

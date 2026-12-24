@@ -28,4 +28,5 @@ export * from './actors/index.js';
 export * from './compendium/index.js';
 export * from './tools/index.js';
 export * from './plugin/index.js';
+export * from './tokens/pf2eTokenSync.js';
 export * from './delve/delveActorMapper.js';

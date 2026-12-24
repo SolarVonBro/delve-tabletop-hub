@@ -86,6 +86,19 @@ export const WeaponSystemSchema = s.object(
       })),
     range: s.number({ int: true, min: 0 }).nullable().default(null),
     reload: s.string().default('-'),
+    /** Ammunition the weapon takes; absent on items made before it was stored. */
+    ammo: s
+      .object({
+        baseType: s.string().nullable().default(null),
+        builtIn: s.boolean().default(false),
+        capacity: s.number({ int: true, min: 1 }).nullable().default(null),
+      })
+      .nullable()
+      .optional(),
+    /** Units of ammunition spent by one attack. */
+    expend: s.number({ int: true, min: 0 }).nullable().optional(),
+    /** Linked stack of the inventory, for a weapon without reload. */
+    selectedAmmoId: s.string().nullable().optional(),
     hands: s.enum(['0', '1', '1+', '2'] as const).default('1'),
     runes: s
       .object({
@@ -283,6 +296,8 @@ export const SpellcastingEntrySystemSchema = s.object(
           value: s.number({ int: true, min: 0 }).default(0),
           max: s.number({ int: true, min: 0 }).default(0),
           preparedIds: s.array(s.string()).default(() => []),
+          /** Prepared casters: which prepared spell of the rank was spent, by position. */
+          expended: s.array(s.boolean()).optional(),
         }),
       )
       .default(() => ({})),
@@ -500,8 +515,12 @@ export const EffectSystemSchema = s.object(
     tokenIconShow: s.boolean().default(true),
     badge: s
       .object({
-        type: s.enum(['counter', 'formula'] as const),
+        type: s.enum(['counter', 'formula', 'value'] as const),
         value: s.number({ int: true }).default(1),
+        min: s.number({ int: true }).optional(),
+        max: s.number({ int: true }).optional(),
+        loop: s.boolean().optional(),
+        labels: s.array(s.string()).optional(),
       })
       .nullable()
       .default(null),

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { DuiIcon, DuiSwitch, useI18n } from '@delve/ui';
+import { DuiButton, DuiIcon, DuiSwitch, useI18n } from '@delve/ui';
 import { CORE_NAMESPACE } from '../../state/worldSettings';
 import SettingFieldList, { type SettingEntry } from './SettingFieldList.vue';
 import type { GameSettingsHost } from './settingsHost';
@@ -12,9 +12,21 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:allowGuests': [value: boolean];
+  /** A floating window opens below this modal dialog, so the dialog has to go. */
+  close: [];
 }>();
 
 const { t } = useI18n();
+
+function openHealthStatus(): void {
+  emit('close');
+  props.host.openHealthStatus();
+}
+
+function openPrototypeOverrides(): void {
+  emit('close');
+  props.host.openPrototypeOverrides();
+}
 
 const SECTIONS: Array<{ id: string; icon: string; keys: string[] }> = [
   { id: 'documentsHeading', icon: 'shield', keys: ['defaultOwnership'] },
@@ -28,6 +40,7 @@ const SECTIONS: Array<{ id: string; icon: string; keys: string[] }> = [
       'tokenEnemyHealthMode',
       'tokenAllyConditionsVisibility',
       'tokenEnemyConditionsVisibility',
+      'tokenDisplayGlobalOverride',
     ],
   },
   { id: 'scenesHeading', icon: 'map', keys: ['fogExplorationDefault', 'tokenVisionDefault'] },
@@ -88,6 +101,26 @@ function change(payload: { pluginId: string; key: string; value: unknown }): voi
         <span>{{ t(`settings.world.${section.id}`) }}</span>
       </h3>
       <SettingFieldList :entries="section.entries" @change="change" />
+      <DuiButton
+        v-if="section.id === 'tokensHeading'"
+        variant="secondary"
+        size="sm"
+        icon="heart-pulse"
+        data-testid="open-health-status"
+        @click="openHealthStatus"
+      >
+        {{ t('game.healthStatus.open') }}
+      </DuiButton>
+      <DuiButton
+        v-if="section.id === 'tokensHeading'"
+        variant="secondary"
+        size="sm"
+        icon="user"
+        data-testid="open-prototype-overrides"
+        @click="openPrototypeOverrides"
+      >
+        {{ t('game.protoOverrides.open') }}
+      </DuiButton>
     </section>
   </div>
 </template>

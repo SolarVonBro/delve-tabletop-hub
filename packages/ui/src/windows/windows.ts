@@ -31,6 +31,8 @@ export interface WindowManager {
   /** Closes unless `beforeClose` refuses (or `force`). Resolves to whether it closed. */
   close(id: string, options?: { force?: boolean }): Promise<boolean>;
   closeTop(): Promise<boolean>;
+  /** Lets the content of an open window answer `beforeClose` itself, e.g. to drop a preview. */
+  guardClose(id: string, beforeClose: () => boolean | Promise<boolean>): void;
   content(id: string): Entry | undefined;
   setWorkArea(area: Rect): void;
   dispose(): void;
@@ -100,7 +102,13 @@ export function createWindowManager(
     version,
     open(opts) {
       const { component, props, beforeClose, ...spec } = opts;
-      entries.set(spec.id, { component: markRaw(component), props: props ?? {}, beforeClose });
+      // Opening a window that is open already keeps the guard its content has set
+      const guard = beforeClose ?? entries.get(spec.id)?.beforeClose;
+      entries.set(spec.id, {
+        component: markRaw(component),
+        props: props ?? {},
+        beforeClose: guard,
+      });
       return stack.open(spec);
     },
     async close(id, closeOpts = {}) {
@@ -112,6 +120,10 @@ export function createWindowManager(
     async closeTop() {
       const top = stack.top();
       return top ? manager.close(top.id) : false;
+    },
+    guardClose(id, beforeClose) {
+      const entry = entries.get(id);
+      if (entry) entries.set(id, { ...entry, beforeClose });
     },
     content: (id) => entries.get(id),
     setWorkArea: (area) => stack.setWorkArea(area),

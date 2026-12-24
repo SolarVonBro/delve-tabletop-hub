@@ -42,7 +42,7 @@ export interface RequiredFlatCheck {
   readonly reason: string;
   readonly reasonRu: string;
   readonly dc: number;
-  readonly kind: 'targeting' | 'stupefied' | 'manipulate';
+  readonly kind: 'targeting' | 'stupefied' | 'manipulate' | 'auditory';
 }
 
 export interface FlatCheckRollOutcome extends RequiredFlatCheck {
@@ -55,12 +55,14 @@ export function collectRequiredFlatChecks(input: {
   targetConditions?: Readonly<ConditionMap>;
   isSpell?: boolean;
   isManipulate?: boolean;
+  isAuditory?: boolean;
 }): RequiredFlatCheck[] {
   const checks: RequiredFlatCheck[] = [];
   const atk = expandConditionsWithDependencies(input.attackerConditions ?? {}).effective;
   const tgt = expandConditionsWithDependencies(input.targetConditions ?? {}).effective;
 
-  // Targeting flat check: highest applicable among target Hidden/Undetected/Invisible (11), Concealed (5), attacker Dazzled (5)
+  // Targeting flat check: highest applicable among target Hidden/Undetected/Invisible (11), attacker Blinded (11),
+  // target Concealed (5), attacker Dazzled (5)
   let targetingDc = 0;
   let targetingReason = '';
   let targetingReasonRu = '';
@@ -69,6 +71,10 @@ export function collectRequiredFlatChecks(input: {
     targetingDc = 11;
     targetingReason = 'Target Hidden / Undetected';
     targetingReasonRu = 'Цель спрятана / необнаружена';
+  } else if (atk['blinded']) {
+    targetingDc = 11;
+    targetingReason = 'Attacker Blinded';
+    targetingReasonRu = 'Атакующий ослеплён';
   } else if (tgt['concealed']) {
     targetingDc = 5;
     targetingReason = 'Target Concealed';
@@ -108,6 +114,16 @@ export function collectRequiredFlatChecks(input: {
       reasonRu: 'Схвачен (действие с трейтом манипуляция)',
       dc: 5,
       kind: 'manipulate',
+    });
+  }
+
+  // Deafened flat check for auditory actions (DC 5)
+  if (input.isAuditory && atk['deafened']) {
+    checks.push({
+      reason: 'Deafened (Auditory action)',
+      reasonRu: 'Оглушён (слуховое действие)',
+      dc: 5,
+      kind: 'auditory',
     });
   }
 

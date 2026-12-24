@@ -18,7 +18,7 @@ import {
 } from './sessionDocumentBridge';
 
 function makeSink(initialActors: ActorDocument[] = []) {
-  const state = { actors: initialActors, changes: 0 };
+  const state = { actors: initialActors, changes: 0, actorIds: [] as string[], paused: false };
   const chat = new ChatController();
   const sink: SessionDocumentSink = {
     getActors: () => state.actors,
@@ -26,8 +26,15 @@ function makeSink(initialActors: ActorDocument[] = []) {
       state.actors = next;
     },
     chat,
-    onChanged: () => {
+    onChanged: ({ actorIds }) => {
       state.changes += 1;
+      state.actorIds.push(...actorIds);
+    },
+    pause: {
+      isPaused: () => state.paused,
+      applyRemote: (paused) => {
+        state.paused = paused;
+      },
     },
   };
   return { state, chat, sink };
@@ -115,6 +122,47 @@ describe('session document bridge (phase 19)', () => {
     await client.sendCommand(actorUpdateCommand(hero.id, { system: { hp: 12 } }));
     expect(gmSide.state.actors.find((a) => a.id === hero.id)!.system).toEqual({ hp: 12 });
     expect(playerSide.state.actors.find((a) => a.id === hero.id)!.system).toEqual({ hp: 12 });
+  });
+
+  it('names the actors that somebody else changed or shared', async () => {
+    const { host, client, hero, villain, gmSide, playerSide } = await setup();
+    gmSide.state.actorIds.length = 0;
+    playerSide.state.actorIds.length = 0;
+
+    await client.sendCommand(actorUpdateCommand(hero.id, { system: { hp: 5 } }));
+    expect(gmSide.state.actorIds).toEqual([hero.id]);
+
+    playerSide.state.actorIds.length = 0;
+    host.upsertDocument('Actor', {
+      ...villain,
+      ownership: { default: OWNERSHIP_LEVELS.OWNER, users: {} },
+    });
+    expect(playerSide.state.actorIds).toEqual([villain.id]);
+    expect(playerSide.state.actors.map((a) => a.id)).toContain(villain.id);
+  });
+
+  it('pauses the game for players and stops their moves', async () => {
+    const { host, playerSide } = await setup();
+    expect(playerSide.state.paused).toBe(false);
+    expect(host.setPausedAsHost(true)).toBe(true);
+    expect(playerSide.state.paused).toBe(true);
+    expect(host.getWorld().paused).toBe(true);
+    host.setPausedAsHost(false);
+    expect(playerSide.state.paused).toBe(false);
+  });
+
+  it('a session started while paused is paused for everyone who joins', async () => {
+    const { host, gmSide, hostBridge } = await setup();
+    hostBridge.dispose();
+    gmSide.state.paused = true;
+    bindHostDocuments(host, gmSide.sink);
+    const pair = createMemoryTransportPair('peer_late');
+    host.attachPeer(pair.hostLink);
+    const late = new ClientStateEngine({ auth: { displayName: 'Bob', authMethod: 'guest' } });
+    await late.connect(pair.clientLink);
+    const lateSide = makeSink();
+    bindClientDocuments(late, lateSide.sink);
+    expect(lateSide.state.paused).toBe(true);
   });
 
   it('stops mirroring after dispose', async () => {

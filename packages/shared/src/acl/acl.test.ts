@@ -224,6 +224,92 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
     expect(scene.walls[0]?.door).toBe('secret');
   });
 
+  it('strips secret disposition tokens and private enemy delta/statusEffects on host for non-owners', () => {
+    const goblin = createDocument('Actor', {
+      name: 'Гоблин',
+      type: 'npc',
+      ownership: { default: OWNERSHIP_LEVELS.NONE, users: {} },
+    });
+    const scene = createDocument('Scene', {
+      active: true,
+      tokens: [
+        createDocument('Token', {
+          name: 'Гоблин-воин',
+          actorId: goblin.id,
+          disposition: 'hostile',
+          statusEffects: ['frightened:2'],
+          delta: {
+            items: [{ id: 'i1', name: 'Тайный яд' }],
+            system: {
+              attributes: { hp: { value: 6, max: 12, temp: 2 }, ac: 19 },
+              secretNote: 'boss minion',
+            },
+          },
+        }),
+        createDocument('Token', {
+          name: 'Скрытая ловушка',
+          disposition: 'secret',
+          statusEffects: ['off-guard'],
+          delta: { system: { hp: { value: 50, max: 50 } } },
+        }),
+      ],
+    });
+
+    const filtered = filterDocumentForUser('Scene', scene, PLAYER_A, {
+      actorsById: new Map([[goblin.id, goblin]]),
+      tokenPrivacy: { enemyHealthMode: 'estimate', enemyConditionsVisibility: 'gm' },
+    })!;
+
+    // Enemy token has secret items/AC/conditions stripped and HP quantized to percentage!
+    const foe = filtered.tokens[0]!;
+    expect(foe.statusEffects).toEqual([]);
+    expect((foe.delta as Record<string, unknown>).items).toBeUndefined();
+    expect(
+      ((foe.delta as Record<string, unknown>).system as Record<string, Record<string, unknown>>)
+        ?.attributes?.ac,
+    ).toBeUndefined();
+    expect(
+      ((foe.delta as Record<string, unknown>).system as Record<string, Record<string, unknown>>)
+        ?.attributes?.hp,
+    ).toEqual({ value: 50, max: 100, temp: 0 });
+
+    // Secret disposition token has name, statuses, delta, bars, and auras completely stripped!
+    const sec = filtered.tokens[1]!;
+    expect(sec.name).toBe('');
+    expect(sec.statusEffects).toEqual([]);
+    expect(sec.delta).toEqual({});
+  });
+
+  it('uses the ally settings for friendly tokens and never rounds a wound away', () => {
+    const hp = (value: number) => ({
+      system: { attributes: { hp: { value, max: 300, temp: 0 } } },
+    });
+    const scene = createDocument('Scene', {
+      active: true,
+      tokens: [
+        createDocument('Token', {
+          disposition: 'friendly',
+          statusEffects: ['prone'],
+          delta: hp(7),
+        }),
+        createDocument('Token', { disposition: 'hostile', delta: hp(299) }),
+        createDocument('Token', { disposition: 'hostile', delta: hp(1) }),
+        createDocument('Token', { disposition: 'hostile', delta: hp(0) }),
+      ],
+    });
+    const { tokens } = filterDocumentForUser('Scene', scene, PLAYER_A, {
+      tokenPrivacy: {
+        allyHealthMode: 'numbers',
+        allyConditionsVisibility: 'gm',
+        enemyHealthMode: 'bar',
+        enemyConditionsVisibility: 'all',
+      },
+    })!;
+    const values = tokens.map((t) => (t.delta as ReturnType<typeof hp>).system.attributes.hp.value);
+    expect(values).toEqual([7, 99, 1, 0]);
+    expect(tokens[0]!.statusEffects).toEqual([]);
+  });
+
   it('enforces ChatMessage privacy for public, gmroll, blindroll, selfroll, and whispers', () => {
     const blindMsg = createDocument('ChatMessage', {
       author: PLAYER_A.id,

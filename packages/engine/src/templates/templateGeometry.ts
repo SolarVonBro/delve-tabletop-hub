@@ -7,8 +7,14 @@ import {
   type GridConfig,
 } from '../grid/index.js';
 import { clamp, type Bounds, type Point, type Rect } from '../math/index.js';
-import { hasLineOfSense, headingDegToMathRad } from '../vision/index.js';
+import { hasLineOfSense } from '../vision/index.js';
 import type { WallBvh } from '../walls/bvh.js';
+
+export function templateDirectionToMathRad(directionDeg: number): number {
+  let a = (((directionDeg - 90) * Math.PI) / 180) % (Math.PI * 2);
+  if (a < 0) a += Math.PI * 2;
+  return a;
+}
 
 export interface TemplateEvaluationOptions {
   /** Optional WallBvh to clip line-of-effect (solid walls block blasts/cones). */
@@ -99,7 +105,7 @@ export function pointInTemplate(
       const dist = Math.hypot(dx, dy);
       if (dist > radiusPx + 1e-3) return false;
       if (dist < 1e-3) return true;
-      const centerRad = headingDegToMathRad(template.direction);
+      const centerRad = templateDirectionToMathRad(template.direction);
       const ptRad = Math.atan2(dy, dx);
       let diff = ptRad - centerRad;
       while (diff > Math.PI) diff -= Math.PI * 2;
@@ -110,7 +116,7 @@ export function pointInTemplate(
 
     case 'ray': {
       const widthPx = Math.max(grid.size * 0.5, unitsToPx(template.width || grid.distance, grid));
-      const rad = headingDegToMathRad(template.direction);
+      const rad = templateDirectionToMathRad(template.direction);
       const cos = Math.cos(rad);
       const sin = Math.sin(rad);
       const along = dx * cos + dy * sin;
@@ -119,7 +125,7 @@ export function pointInTemplate(
     }
 
     case 'rect': {
-      const rad = -headingDegToMathRad(template.direction + 90);
+      const rad = -templateDirectionToMathRad(template.direction + 90);
       const cos = Math.cos(rad);
       const sin = Math.sin(rad);
       const lx = dx * cos - dy * sin;

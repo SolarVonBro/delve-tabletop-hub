@@ -9,47 +9,50 @@ import type {
   SpeedType,
 } from '../../constants/index.js';
 import type { ModifierType, Pf2eModifierInput, RawPredicate } from '../modifiers/index.js';
+import type { RuleValueContext } from './valueResolver.js';
 
 /**
- * Complete catalog of all 38 official Pathfinder 2e Remaster Rule Element keys
- * (100% parity with docs/PF2E_SYSTEM_SPEC.md §4 and Foundry PF2e JSON compatibility).
+ * Rule Element keys of `foundryvtt/pf2e` (`rules/index.ts`), plus our own `Suboption`.
  */
 export const RULE_ELEMENT_KEYS = [
-  // Modifiers & Rolls (7)
+  // Modifiers & Rolls
   'FlatModifier',
   'AdjustModifier',
   'AdjustDegreeOfSuccess',
   'RollTwice',
+  'SubstituteRoll',
   'MultipleAttackPenalty',
   'Note',
   'Suboption',
-  // Damage & Strikes (5)
+  // Damage & Strikes
   'Strike',
   'AdjustStrike',
   'DamageDice',
   'DamageAlteration',
-  'CritSpec',
-  // Defense & IWR (6)
+  'CriticalSpecialization',
+  // Defense & IWR
   'Immunity',
   'Weakness',
   'Resistance',
   'FastHealing',
   'TempHP',
+  'LoseHitPoints',
   'DexterityModifierCap',
-  // Auras & Effects (5)
+  // Auras & Effects
   'Aura',
   'EphemeralEffect',
   'GrantItem',
   'RollOption',
   'ChoiceSet',
-  // Data & Item Alterations (6)
+  // Data & Item Alterations
   'ActiveEffectLike',
+  'ActorTraits',
   'ItemAlteration',
   'MartialProficiency',
   'SpecialStatistic',
   'SpecialResource',
   'CraftingAbility',
-  // Form, Size, Speed, Senses & Token (9)
+  // Form, Size, Speed, Senses & Token
   'BattleForm',
   'CreatureSize',
   'BaseSpeed',
@@ -62,6 +65,11 @@ export const RULE_ELEMENT_KEYS = [
 ] as const;
 
 export type RuleElementKey = (typeof RULE_ELEMENT_KEYS)[number];
+
+/** Names under which rules were stored by earlier versions. */
+export const RULE_ELEMENT_KEY_ALIASES: Readonly<Record<string, RuleElementKey>> = {
+  CritSpec: 'CriticalSpecialization',
+};
 
 export interface BracketEntry<T = number | string> {
   readonly start?: number;
@@ -173,13 +181,38 @@ export interface SyntheticStrikeEntry {
   readonly range: number | null;
   readonly traits: readonly string[];
   readonly attackModifierOverride?: number;
+  /** The own attack modifier stays when it is higher than the fixed one. */
+  readonly ownIfHigher: boolean;
+  readonly baseType: string | null;
+  readonly otherTags: readonly string[];
+  readonly handsHeld: 1 | 2;
+  /** No other attack is available while this one is. */
+  readonly replaceAll: boolean;
+  readonly replaceBasicUnarmed: boolean;
+  readonly img?: string;
+  readonly itemId?: string;
   readonly predicate: RawPredicate;
   readonly source: string;
 }
 
+export type RuleChangeMode =
+  | 'add'
+  | 'subtract'
+  | 'remove'
+  | 'multiply'
+  | 'override'
+  | 'upgrade'
+  | 'downgrade';
+
 export interface StrikeAdjustmentEntry {
-  readonly mode: 'add' | 'remove' | 'override' | 'upgrade' | 'downgrade';
-  readonly property: 'traits' | 'weapon-traits' | 'materials' | 'range-increment' | 'damage-die';
+  readonly mode: RuleChangeMode;
+  readonly property:
+    | 'traits'
+    | 'weapon-traits'
+    | 'materials'
+    | 'property-runes'
+    | 'range-increment'
+    | 'damage-die';
   readonly value: string | number;
   readonly definition: RawPredicate;
   readonly predicate: RawPredicate;
@@ -244,9 +277,40 @@ export interface FastHealingEntry {
   readonly source: string;
 }
 
+/** Temporary HP given when the item appears and/or renewed when the turn of its owner starts. */
 export interface TempHpEntry {
   readonly value: number;
-  readonly events: readonly ('turn-start' | 'turn-end' | 'immediate')[];
+  readonly onCreate: boolean;
+  readonly onTurnStart: boolean;
+  readonly itemId?: string;
+  readonly source: string;
+}
+
+/** Hit points lost, without damage, when the item appears. */
+export interface HitPointLossEntry {
+  readonly value: number;
+  readonly itemId?: string;
+  readonly source: string;
+}
+
+/** A base Speed; the value may depend on the final land Speed, so it is resolved with the Speeds. */
+export interface BaseSpeedEntry {
+  readonly type: SpeedType;
+  readonly value: unknown;
+  readonly force: boolean;
+  readonly context: RuleValueContext;
+  readonly source: string;
+}
+
+/** Fixed d20 result a roll may use instead of the die. */
+export interface SubstituteRollEntry {
+  readonly slug: string;
+  readonly label: string;
+  readonly selector: string;
+  readonly value: number;
+  readonly required: boolean;
+  readonly effectType: 'fortune' | 'misfortune' | null;
+  readonly predicate: RawPredicate;
   readonly source: string;
 }
 
@@ -340,8 +404,10 @@ export interface ActiveEffectLikeEntry {
 }
 
 export interface ItemAlterationEntry {
-  readonly itemType: string;
-  readonly mode: 'add' | 'remove' | 'override' | 'upgrade' | 'downgrade';
+  readonly itemType: string | null;
+  /** One particular item instead of a type. */
+  readonly itemId?: string;
+  readonly mode: RuleChangeMode;
   readonly property: string;
   readonly value: unknown;
   readonly predicate: RawPredicate;
@@ -474,6 +540,7 @@ export interface RuleElementSynthetics {
   readonly resistances: SyntheticResistance[];
   readonly fastHealing: FastHealingEntry[];
   readonly tempHp: TempHpEntry[];
+  readonly hitPointLosses: HitPointLossEntry[];
   readonly dexterityModifierCap: number | null;
   readonly auras: Pf2eAuraDefinition[];
   readonly ephemeralEffects: EphemeralEffectEntry[];
@@ -490,7 +557,9 @@ export interface RuleElementSynthetics {
   readonly craftingAbilities: CraftingAbilityEntry[];
   readonly battleForm: BattleFormState | null;
   readonly sizeOverride: CreatureSize | null;
-  readonly baseSpeeds: Partial<Record<SpeedType, number>>;
+  readonly baseSpeeds: BaseSpeedEntry[];
+  readonly actorTraits: { readonly add: Set<string>; readonly remove: Set<string> };
+  readonly substituteRolls: SubstituteRollEntry[];
   readonly senses: SenseRuleEntry[];
   readonly tokenOverrides: TokenOverridesState;
   readonly errors: RuleElementError[];
@@ -515,6 +584,7 @@ export function createEmptyRuleSynthetics(): RuleElementSynthetics {
     resistances: [],
     fastHealing: [],
     tempHp: [],
+    hitPointLosses: [],
     dexterityModifierCap: null,
     auras: [],
     ephemeralEffects: [],
@@ -531,7 +601,9 @@ export function createEmptyRuleSynthetics(): RuleElementSynthetics {
     craftingAbilities: [],
     battleForm: null,
     sizeOverride: null,
-    baseSpeeds: {},
+    baseSpeeds: [],
+    actorTraits: { add: new Set(), remove: new Set() },
+    substituteRolls: [],
     senses: [],
     tokenOverrides: {
       effectIcons: [],

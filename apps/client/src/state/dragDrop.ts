@@ -28,6 +28,8 @@ export interface DelveDragPayload {
   conditionValue?: number | null;
   rawDocument?: Record<string, unknown>;
   fromSlot?: number;
+  /** Slot of the Persistent HUD this shortcut was dragged from. */
+  fromShortcut?: number;
   actorId?: string;
   itemId?: string;
   actionKind?: 'strike' | 'spell' | 'skill' | 'save' | 'item' | 'action';
@@ -66,6 +68,7 @@ export function readDragPayload(ev: DragEvent): DelveDragPayload | null {
     if (parsed.conditionValue !== undefined) result.conditionValue = parsed.conditionValue;
     if (parsed.rawDocument !== undefined) result.rawDocument = parsed.rawDocument;
     if (parsed.fromSlot !== undefined) result.fromSlot = parsed.fromSlot;
+    if (typeof parsed.fromShortcut === 'number') result.fromShortcut = parsed.fromShortcut;
     if (parsed.actorId !== undefined) result.actorId = parsed.actorId;
     if (parsed.itemId !== undefined) result.itemId = parsed.itemId;
     if (parsed.actionKind !== undefined) result.actionKind = parsed.actionKind;

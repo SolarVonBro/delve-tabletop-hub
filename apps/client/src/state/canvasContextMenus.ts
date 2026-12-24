@@ -10,6 +10,7 @@ export interface CanvasContextMenuHandlers {
   onConfigureScene: () => void;
   onConfigureObject: (ref: SceneObjectRef) => void;
   onOpenActorSheet?: (actorId: string) => void;
+  onOpenTokenSheet?: (tokenId: string) => void;
   onDuplicateObject: (ref: SceneObjectRef) => void;
   onDeleteObject: (ref: SceneObjectRef) => void;
   onPreviewSound: (soundId: string) => void;
@@ -165,13 +166,16 @@ export function buildCanvasContextMenu(
 
   if (ref.kind === 'token') {
     const tokDoc = h.engine.tokens.getToken(ref.id);
-    if (tokDoc?.actorId && h.onOpenActorSheet) {
+    if (tokDoc?.actorId && (h.onOpenTokenSheet || h.onOpenActorSheet)) {
       const linkedActorId = tokDoc.actorId;
       entries.unshift({
         id: 'ctx-open-sheet',
         label: t('sheets.openSheet'),
         icon: 'user',
-        onSelect: () => h.onOpenActorSheet?.(linkedActorId),
+        onSelect: () => {
+          if (h.onOpenTokenSheet) h.onOpenTokenSheet(ref.id);
+          else h.onOpenActorSheet?.(linkedActorId);
+        },
       });
     }
     entries.push(

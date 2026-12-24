@@ -52,9 +52,14 @@ function unitsToPixels(units: number | null, gridSize: number, gridDistance: num
   return (units / Math.max(0.1, gridDistance)) * gridSize;
 }
 
-function hasStatus(token: TokenDocument, statusName: string): boolean {
+export function hasTokenStatus(token: TokenDocument, statusName: string): boolean {
   const lower = statusName.toLowerCase();
   return token.statusEffects.some((s) => s.toLowerCase().split(':')[0] === lower);
+}
+
+/** Blinded condition or the `blindness` vision mode: no sight beyond the token's own space. */
+export function isTokenBlinded(token: TokenDocument): boolean {
+  return token.sight.visionMode === 'blindness' || hasTokenStatus(token, 'blinded');
 }
 
 function isWithinCone(
@@ -154,28 +159,50 @@ export function evaluateTokenDetection(
   };
   const distPx = Math.hypot(tgtCenter.x - obsCenter.x, tgtCenter.y - obsCenter.y);
 
-  const isTargetInvisible = hasStatus(target, 'invisible');
-  const isTargetFlying = hasStatus(target, 'flying') || target.elevation !== observer.elevation;
+  const isObserverBlinded = isTokenBlinded(observer);
+  const isObserverDeafened = hasTokenStatus(observer, 'deafened');
+  const isTargetInvisible = hasTokenStatus(target, 'invisible');
+  const isTargetHidden = hasTokenStatus(target, 'hidden');
+  const isTargetUndetected = hasTokenStatus(target, 'undetected') || hasTokenStatus(target, 'unnoticed');
+  const isTargetFlying = hasTokenStatus(target, 'flying') || target.elevation !== observer.elevation;
 
   // Illumination & darkness state at target
   const illum: IlluminatedPointState = ctx.evaluateIllumination
     ? ctx.evaluateIllumination(tgtCenter, target.elevation)
     : computeDefaultPointIllumination(tgtCenter, target.elevation, ctx);
 
-  // Build effective detection modes list (always include basicSight if sight.enabled)
+  // Build effective detection modes list (always include basicSight/lightPerception if sight.enabled & not blinded)
   const modes = new Map<DetectionModeId, number>();
-  if (observer.sight.enabled) {
+  if (observer.sight.enabled && !isObserverBlinded) {
     const basicRangePx =
       observer.sight.range > 0
         ? unitsToPixels(observer.sight.range, ctx.gridSize, ctx.gridDistance)
         : Infinity;
     modes.set('basicSight', basicRangePx);
-    if (observer.sight.visionMode === 'darkvision') {
+    modes.set('lightPerception', Infinity);
+    if (observer.sight.visionMode === 'darkvision' || observer.sight.visionMode === 'monochromatic') {
       modes.set('darkvision', basicRangePx);
+    }
+    if (observer.sight.visionMode === 'lightAmplification') {
+      modes.set('lowLightVision', Infinity);
     }
   }
   for (const mode of observer.detectionModes) {
     if (!mode.enabled) continue;
+    if (
+      isObserverBlinded &&
+      (mode.id === 'basicSight' ||
+        mode.id === 'lightPerception' ||
+        mode.id === 'lowLightVision' ||
+        mode.id === 'darkvision' ||
+        mode.id === 'greaterDarkvision' ||
+        mode.id === 'seeInvisibility' ||
+        mode.id === 'truesight' ||
+        mode.id === 'seeAll')
+    ) {
+      continue;
+    }
+    if (isObserverDeafened && mode.id === 'hearing') continue;
     modes.set(mode.id, unitsToPixels(mode.range, ctx.gridSize, ctx.gridDistance));
   }
 
@@ -187,6 +214,16 @@ export function evaluateTokenDetection(
     }
     return cachedSightLos;
   };
+
+  // 0. Foundry Core seeAll / senseAll
+  const seeAllRange = modes.get('seeAll');
+  if (seeAllRange !== undefined && distPx <= seeAllRange && inCone && checkSightLos()) {
+    return { tokenId: target.id, visible: true, precision: 'precise', detectedBy: 'seeAll', monochrome: false };
+  }
+  const senseAllRange = modes.get('senseAll');
+  if (senseAllRange !== undefined && distPx <= senseAllRange) {
+    return { tokenId: target.id, visible: true, precision: 'imprecise', detectedBy: 'senseAll', monochrome: true };
+  }
 
   // 1. Truesight: pierces invisibility & darkness within range with LOS
   const truesightRange = modes.get('truesight');
@@ -212,12 +249,12 @@ export function evaluateTokenDetection(
     };
   }
 
-  // 3. Visual senses (blocked if target is invisible unless seeInvisibility is active)
+  // 3. Visual senses (blocked if target is undetected/unnoticed, hidden, or invisible without seeInvisibility)
   const canSeeInvisible =
     !isTargetInvisible ||
     (modes.get('seeInvisibility') !== undefined && distPx <= modes.get('seeInvisibility')!);
 
-  if (canSeeInvisible && inCone && checkSightLos()) {
+  if (!isTargetUndetected && !isTargetHidden && canSeeInvisible && inCone && checkSightLos()) {
     // 3a. Greater Darkvision: sees through magical True Darkness AND ambient darkness!
     const greaterDvRange = modes.get('greaterDarkvision');
     if (greaterDvRange !== undefined && distPx <= greaterDvRange) {
@@ -265,8 +302,8 @@ export function evaluateTokenDetection(
         };
       }
 
-      // 3d. Basic Sight: requires lit area (bright or dim light, not darkness)
-      const basicRange = modes.get('basicSight');
+      // 3d. Basic Sight / Light Perception: requires lit area (bright or dim light, not darkness)
+      const basicRange = modes.get('basicSight') ?? modes.get('lightPerception');
       if (
         basicRange !== undefined &&
         distPx <= basicRange &&
@@ -284,21 +321,46 @@ export function evaluateTokenDetection(
     }
   }
 
-  // 4. Tremorsense (imprecise): detects non-flying targets on same surface EVEN THROUGH WALLS!
-  const tremorRange = modes.get('tremorsense');
-  if (tremorRange !== undefined && distPx <= tremorRange && !isTargetFlying) {
+  // 4. Sense Invisibility (imprecise)
+  const senseInvRange = modes.get('senseInvisibility');
+  if (isTargetInvisible && senseInvRange !== undefined && distPx <= senseInvRange && checkSightLos()) {
+    return { tokenId: target.id, visible: true, precision: 'imprecise', detectedBy: 'senseInvisibility', monochrome: true };
+  }
+
+  // 5. Tremorsense / feelTremor (imprecise): detects non-flying targets on same surface EVEN THROUGH WALLS (blocked if undetected/unnoticed)
+  const tremorRange = modes.get('feelTremor') ?? modes.get('tremorsense');
+  if (!isTargetUndetected && tremorRange !== undefined && distPx <= tremorRange && !isTargetFlying) {
     return {
       tokenId: target.id,
       visible: true,
       precision: 'imprecise',
-      detectedBy: 'tremorsense',
+      detectedBy: modes.has('feelTremor') ? 'feelTremor' : 'tremorsense',
       monochrome: true,
     };
   }
 
-  // 5. Scent (imprecise): detects creatures within range unless blocked by airtight sound walls
+  // 6. Hearing (imprecise): detects non-undetected/non-unnoticed creatures via sound LOS (PF2e perception/modes.ts)
+  const hearingRange = modes.get('hearing');
+  if (
+    !isTargetUndetected &&
+    !isObserverDeafened &&
+    hearingRange !== undefined &&
+    distPx <= hearingRange &&
+    hasLineOfSense(ctx.bvh, obsCenter, tgtCenter, 'sound', observer.elevation)
+  ) {
+    return {
+      tokenId: target.id,
+      visible: true,
+      precision: 'imprecise',
+      detectedBy: 'hearing',
+      monochrome: true,
+    };
+  }
+
+  // 7. Scent (imprecise): detects creatures within range unless blocked by airtight sound walls
   const scentRange = modes.get('scent');
   if (
+    !isTargetUndetected &&
     scentRange !== undefined &&
     distPx <= scentRange &&
     hasLineOfSense(ctx.bvh, obsCenter, tgtCenter, 'sound', observer.elevation)

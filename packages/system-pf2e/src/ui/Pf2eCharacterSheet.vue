@@ -10,6 +10,7 @@ import type {
   SaveType,
 } from '../constants/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
+import { consumeWeaponAmmo, weaponAmmoState } from '../inventory/index.js';
 import {
   evaluateAfflictionSave,
   restForTheNight,
@@ -333,12 +334,32 @@ function rollReport(
   });
 }
 
+/** Takes the ammunition of one attack; `false` when there is none, and the attack is not made. */
+function spendStrikeAmmo(strike: PreparedWeaponStrike): boolean {
+  if (strike.usingThrown) return true;
+  const items = props.ctx.getRawDocument()?.items ?? [];
+  const weapon = items.find((it) => it.id === strike.itemId);
+  const ammo = weapon ? weaponAmmoState(weapon, items) : null;
+  if (!ammo || ammo.builtIn) return true;
+  const next = consumeWeaponAmmo(items, strike.itemId, strike.usingDoubleBarrel);
+  if (!next) {
+    pushToast({
+      tone: 'warning',
+      title: t(ammo.requiresReload ? 'pf2e.character.notLoaded' : 'pf2e.character.noAmmoLeft'),
+    });
+    return false;
+  }
+  if (props.ctx.editable) props.ctx.updateDocument({ items: next });
+  return true;
+}
+
 function rollStrikeAttack(
   strike: PreparedWeaponStrike,
   mapIndex: 0 | 1 | 2,
   ev?: MouseEvent,
 ): void {
   if (!preparedActor.value) return;
+  if (!spendStrikeAmmo(strike)) return;
   const mapPenalty = strike.map[mapIndex];
   const total = strike.attackModifier + mapPenalty;
   const mods = reportToSheetModifiers(strike.inspector, loc.value);

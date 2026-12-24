@@ -16,11 +16,17 @@ export interface MapTokenGeometry {
   readonly widthSquares: number;
   readonly heightSquares: number;
   readonly elevation?: number;
+  /** Height in grid squares (default 1). */
+  readonly depthSquares?: number;
   /** Melee reach in feet (default 5 ft; 10 ft for reach weapons or Large creatures). */
   readonly reachFt?: number;
   readonly disposition: 'friendly' | 'neutral' | 'hostile' | 'secret';
   /** False if unconscious, paralyzed, or otherwise unable to act/threaten. */
   readonly canThreaten?: boolean;
+  /** False if creature has All-Around Vision or immunity to flanking/off-guard. */
+  readonly flankable?: boolean;
+  /** True if attacker has Gang Up feat (flanks whenever attacker and any ally are both in melee reach). */
+  readonly hasGangUp?: boolean;
 }
 
 export interface FlankingEvaluationResult {
@@ -31,11 +37,19 @@ export interface FlankingEvaluationResult {
   readonly acModifier: Pf2eModifierInput | null;
 }
 
+/**
+ * PF2e `mechanicalBounds`: Tiny tokens (< 1 square) expand to their full occupied 1×1 grid square
+ * for distance, aura emanation, and flanking calculations (matching `TokenDocumentPF2e.mechanicalBounds`).
+ */
 function getTokenBounds(token: MapTokenGeometry, gridSize: number) {
-  const minX = token.x;
-  const minY = token.y;
-  const maxX = token.x + token.widthSquares * gridSize;
-  const maxY = token.y + token.heightSquares * gridSize;
+  const isTinyW = token.widthSquares < 1;
+  const isTinyH = token.heightSquares < 1;
+  const minX = isTinyW ? Math.floor(token.x / gridSize) * gridSize : token.x;
+  const minY = isTinyH ? Math.floor(token.y / gridSize) * gridSize : token.y;
+  const effW = Math.max(1, token.widthSquares) * gridSize;
+  const effH = Math.max(1, token.heightSquares) * gridSize;
+  const maxX = minX + effW;
+  const maxY = minY + effH;
   return {
     minX,
     minY,
@@ -47,31 +61,47 @@ function getTokenBounds(token: MapTokenGeometry, gridSize: number) {
 }
 
 /**
- * Edge-to-edge PF2e grid distance (in feet) between two tokens, respecting 3D elevation.
+ * Squares between two intervals given in squares: 0 when they overlap, 1 when they touch. Edges off the grid
+ * are snapped towards the other interval, like `measureDistanceCuboid`.
  */
-export function computeTokenEdgeDistanceFt(
+function axisSquares(a0: number, a1: number, b0: number, b1: number): number {
+  const snap = (v: number, up: boolean): number => (up ? Math.ceil(v - 1e-4) : Math.floor(v + 1e-4));
+  const aStart = snap(a0, a0 < b0);
+  const bStart = snap(b0, b0 < a0);
+  const aEnd = aStart + Math.ceil(a1 - a0 - 1e-4);
+  const bEnd = bStart + Math.ceil(b1 - b0 - 1e-4);
+  const gap = Math.max(aStart - bEnd, bStart - aEnd);
+  return gap >= 0 ? gap + 1 : 0;
+}
+
+/**
+ * Distance between two token spaces by PF2e counting (`measureDistanceCuboid`), in feet: 5 for adjacent
+ * tokens, 0 for overlapping ones, 5-10-5 diagonals in 3D. With `reachFt` the result is meant to be compared
+ * with that reach: a 10-foot reach covers 2 squares diagonally.
+ */
+export function computeTokenDistanceFt(
   a: MapTokenGeometry,
   b: MapTokenGeometry,
   gridSize = 100,
   gridDistance = 5,
+  reachFt?: number,
 ): number {
   const ba = getTokenBounds(a, gridSize);
   const bb = getTokenBounds(b, gridSize);
+  const gs = gridSize;
 
-  const dxPx = Math.max(0, bb.minX - ba.maxX, ba.minX - bb.maxX);
-  const dyPx = Math.max(0, bb.minY - ba.maxY, ba.minY - bb.maxY);
+  const overlaps =
+    bb.maxX > ba.minX && bb.minX < ba.maxX && bb.maxY > ba.minY && bb.minY < ba.maxY;
+  const nx = overlaps ? 0 : axisSquares(ba.minX / gs, ba.maxX / gs, bb.minX / gs, bb.maxX / gs);
+  const ny = overlaps ? 0 : axisSquares(ba.minY / gs, ba.maxY / gs, bb.minY / gs, bb.maxY / gs);
+  const za = (a.elevation ?? 0) / gridDistance;
+  const zb = (b.elevation ?? 0) / gridDistance;
+  const nz =
+    za === zb ? 0 : axisSquares(za, za + (a.depthSquares ?? 1), zb, zb + (b.depthSquares ?? 1));
 
-  const dxSq = Math.round(dxPx / gridSize);
-  const dySq = Math.round(dyPx / gridSize);
-  const dzSq = Math.round(Math.abs((a.elevation ?? 0) - (b.elevation ?? 0)) / gridDistance);
-
-  // PF2e reach/adjacency: 5-10-5 diagonals or 5 ft adjacent
-  const maxHorizontal = Math.max(dxSq, dySq);
-  const minHorizontal = Math.min(dxSq, dySq);
-  // First diagonal costs 5 ft, every 2nd diagonal adds +5 ft (5-10-5 rule!)
-  const horizSquares = maxHorizontal + Math.floor(minHorizontal / 2);
-  const totalSquares = Math.max(horizSquares, dzSq);
-  return totalSquares * gridDistance;
+  const [low, mid, high] = [nx, ny, nz].sort((u, v) => u - v) as [number, number, number];
+  const reduction = mid > 1 && reachFt === 10 ? 1 : 0;
+  return (Math.floor(low * 1.75 + (mid - low) * 1.5 + (high - mid)) - reduction) * gridDistance;
 }
 
 function segmentIntersectsSegment(
@@ -202,11 +232,19 @@ export function evaluateFlanking(
   const gridSize = options.gridSize ?? 100;
   const gridDistance = options.gridDistance ?? 5;
 
+  if (target.flankable === false) {
+    return {
+      isFlanked: false,
+      attackerInReach: false,
+      flankingAllyIds: [],
+      rollOptions: [],
+      acModifier: null,
+    };
+  }
+
   const attackerReach = attacker.reachFt ?? 5;
-  const atkDist = computeTokenEdgeDistanceFt(attacker, target, gridSize, gridDistance);
-  // Adjacent tokens have edge-to-edge distance 0 ft (5 ft reach covers edge distance <= reach - 5 ft)
-  const attackerInReach =
-    attacker.canThreaten !== false && atkDist <= Math.max(0, attackerReach - gridDistance);
+  const atkDist = computeTokenDistanceFt(attacker, target, gridSize, gridDistance, attackerReach);
+  const attackerInReach = attacker.canThreaten !== false && atkDist <= attackerReach;
 
   if (!attackerInReach) {
     return {
@@ -228,8 +266,14 @@ export function evaluateFlanking(
     if (ally.canThreaten === false) continue;
 
     const allyReach = ally.reachFt ?? 5;
-    const allyDist = computeTokenEdgeDistanceFt(ally, target, gridSize, gridDistance);
-    if (allyDist > Math.max(0, allyReach - gridDistance)) continue;
+    const allyDist = computeTokenDistanceFt(ally, target, gridSize, gridDistance, allyReach);
+    if (allyDist > allyReach) continue;
+
+    // Gang Up of either flanker: threatening the target together is enough, whatever the positions
+    if (attacker.hasGangUp || ally.hasGangUp) {
+      flankingAllyIds.push(ally.id);
+      continue;
+    }
 
     const allyCenters = getOccupiedSquareCenters(ally, gridSize);
     let flanks = false;

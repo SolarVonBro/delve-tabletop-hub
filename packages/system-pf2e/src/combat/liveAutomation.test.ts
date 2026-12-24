@@ -135,6 +135,15 @@ describe('Phase 26 — Live PF2e Combat Automation Provider', () => {
     expect(poisonHit.hpAfter).toBe(30);
     expect(poisonHit.iwrSummary).toContain('immune');
 
+    // Dead at 0 HP: twice the maximum at once, or a death effect; the text never tells the totals
+    const hit = (rawAmount: number, traits?: string[]) =>
+      PF2E_COMBAT_AUTOMATION.applyDamage({ token: heroTok, actor: hero, rawAmount, traits });
+    expect(hit(40).instantDeath).toBe(false);
+    expect(hit(40, ['death']).instantDeath).toBe(true);
+    expect(hit(10, ['death']).instantDeath).toBe(false);
+    expect(hit(200).instantDeath).toBe(true);
+    expect(hit(40).summaryLine).toBe('Страж: −40 ОЗ');
+
     // Shield Block against 12 slashing: hardness 5 blocks 5, remaining 7 hits both hero (30->23) and shield (20->13)
     const blocked = PF2E_COMBAT_AUTOMATION.applyDamage({
       token: heroTok,

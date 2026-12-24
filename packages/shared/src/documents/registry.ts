@@ -1,9 +1,14 @@
-import { DataModel, type DeepPartial } from '../schema/index.js';
+import { DataModel, type DeepPartial, type MigrationStep } from '../schema/index.js';
 import {
   CURRENT_SCHEMA_VERSION,
   type CoreDocumentType,
   type EmbeddedDocumentType,
 } from './base.js';
+import {
+  FACING_SCHEMA_VERSION,
+  migrateActorFacing,
+  migrateSceneFacing,
+} from './facingMigration.js';
 import {
   ActorSchema,
   CardSchema,
@@ -116,11 +121,13 @@ export type DocumentModelRegistry = {
 function makeModel<T extends Record<string, unknown>>(
   name: string,
   schema: DataModel<T>['schema'],
+  migrations: readonly MigrationStep[] = [],
 ): DataModel<T> {
   return new DataModel<T>({
     name,
-    currentVersion: CURRENT_SCHEMA_VERSION,
+    currentVersion: migrations.at(-1)?.toVersion ?? CURRENT_SCHEMA_VERSION,
     schema,
+    migrations: [...migrations],
   });
 }
 
@@ -128,8 +135,12 @@ export const DOCUMENT_MODELS: DocumentModelRegistry = {
   // Core Documents
   World: makeModel('World', WorldSchema),
   User: makeModel('User', UserSchema),
-  Scene: makeModel('Scene', SceneSchema),
-  Actor: makeModel('Actor', ActorSchema),
+  Scene: makeModel('Scene', SceneSchema, [
+    { fromVersion: 1, toVersion: FACING_SCHEMA_VERSION, migrate: migrateSceneFacing },
+  ]),
+  Actor: makeModel('Actor', ActorSchema, [
+    { fromVersion: 1, toVersion: FACING_SCHEMA_VERSION, migrate: migrateActorFacing },
+  ]),
   Item: makeModel('Item', ItemSchema),
   JournalEntry: makeModel('JournalEntry', JournalEntrySchema),
   RollTable: makeModel('RollTable', RollTableSchema),

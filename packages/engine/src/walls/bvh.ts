@@ -135,7 +135,10 @@ export function segmentIntersectSegment(
  * Enables O(log N) AABB queries, closest-hit raycasts, multi-hit raycasts (for terrain walls),
  * and collision checks across hundreds of walls in microseconds.
  */
+let nextWallBvhRevision = 1;
+
 export class WallBvh {
+  private revisionId = 0;
   private nodes: BvhNode[] = [];
   private ordered: WallSegmentEntry[] = [];
   private readonly stackBuf = new Int32Array(128);
@@ -150,11 +153,17 @@ export class WallBvh {
     return this.ordered.length;
   }
 
+  /** Changes with every rebuild (walls edited, a door opened): the key for results cached per wall state. */
+  get revision(): number {
+    return this.revisionId;
+  }
+
   getAllEntries(): readonly WallSegmentEntry[] {
     return this.ordered;
   }
 
   rebuild(walls: readonly WallDocument[]): void {
+    this.revisionId = nextWallBvhRevision++;
     this.nodes = [];
     const entries: WallSegmentEntry[] = [];
 

@@ -25,7 +25,8 @@ const positionStyle = computed(() => {
   const vh = Math.max(240, props.viewportHeight || 720);
   if (!b) return { display: 'none' };
   const cx = Math.min(vw - 90, Math.max(90, b.x + b.width * 0.5));
-  const top = Math.max(58, Math.min(vh - 140, b.y - 42));
+  // Q11: Anchor cleanly BELOW the token nameplate so it never collides with Bar 2, centered-above Elevation, or HUD!
+  const top = Math.max(58, Math.min(vh - 96, b.y + b.height + 24));
   return {
     left: `${Math.round(cx)}px`,
     top: `${Math.round(top)}px`,

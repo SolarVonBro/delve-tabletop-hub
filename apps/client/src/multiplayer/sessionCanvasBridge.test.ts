@@ -1,12 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_WORLD_PERMISSIONS,
   MemoryStorageAdapter,
   OWNERSHIP_LEVELS,
   USER_ROLES,
   createDocument,
+  settingDocumentId,
   type SceneDocument,
   type TokenDocument,
   type WallDocument,
+  type WorldPermissionMatrix,
 } from '@delve/shared';
 import { ClientStateEngine, HostStateEngine, createMemoryTransportPair } from '@delve/networking';
 import { bindClientToCanvas, bindHostToCanvas, type BridgeCanvas } from './sessionCanvasBridge';
@@ -43,6 +46,7 @@ class FakeCanvas implements BridgeCanvas {
       const doc = this.docs.get(id);
       return doc ? structuredClone(doc) : null;
     },
+    getAllTokens: () => [...this.docs.values()].map((doc) => structuredClone(doc)),
     upsertToken: (doc: TokenDocument) => {
       this.docs.set(doc.id, structuredClone(doc));
       this.log.push(`upsert:${doc.name}`);
@@ -85,9 +89,26 @@ class FakeCanvas implements BridgeCanvas {
     this.tokens.moveToken(id, x, y);
   }
 
+  /** A drag with a movement action chosen on the way: in place before the move is announced. */
+  dragWith(id: string, x: number, y: number, change: Partial<TokenDocument>): void {
+    Object.assign(this.docs.get(id)!, change);
+    this.tokens.moveToken(id, x, y);
+    this.emit('tokens:changed', { reason: 'elevation' });
+  }
+
   useDoor(wallId: string, ds: WallDocument['ds']): void {
     this.walls.set(wallId, ds);
     this.emit('door:stateChanged', { wallId, previousState: 'closed', nextState: ds });
+  }
+
+  /** An edit from the token HUD or its window. */
+  edit(id: string, patch: Partial<TokenDocument>): void {
+    this.tokens.upsertToken({ ...this.docs.get(id)!, ...patch });
+  }
+
+  setElevation(id: string, elevation: number): void {
+    this.docs.get(id)!.elevation = elevation;
+    this.emit('tokens:changed', { reason: 'elevation' });
   }
 
   setHidden(id: string, hidden: boolean): void {
@@ -98,7 +119,7 @@ class FakeCanvas implements BridgeCanvas {
 
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 
-async function setup() {
+async function setup(permissions?: Partial<WorldPermissionMatrix>) {
   const hero = createDocument('Actor', {
     name: 'Герой',
     type: 'character',
@@ -139,9 +160,29 @@ async function setup() {
   host.upsertDocument('Actor', foeActor, { broadcast: false });
   host.upsertDocument('Scene', scene, { broadcast: false });
 
+  if (permissions) {
+    host.upsertDocument(
+      'Setting',
+      createDocument('Setting', {
+        id: settingDocumentId('core', 'permissions'),
+        namespace: 'core',
+        key: 'permissions',
+        scope: 'world',
+        value: { ...DEFAULT_WORLD_PERMISSIONS, ...permissions },
+      }),
+      { broadcast: false },
+    );
+  }
+
   const gmCanvas = new FakeCanvas();
   gmCanvas.load(scene);
-  const hostBridge = bindHostToCanvas({ host, canvas: gmCanvas, getSceneId: () => scene.id });
+  const gmTouched: string[] = [];
+  const hostBridge = bindHostToCanvas({
+    host,
+    canvas: gmCanvas,
+    getSceneId: () => scene.id,
+    onTokensChanged: (ids) => gmTouched.push(...ids),
+  });
 
   const pair = createMemoryTransportPair('player');
   host.attachPeer(pair.hostLink);
@@ -173,6 +214,10 @@ async function setup() {
     host,
     client,
     scene,
+    hero,
+    foeActor,
+    hostBridge,
+    gmTouched,
     heroToken,
     foe,
     ambush,
@@ -207,6 +252,34 @@ describe('session ↔ canvas bridge', () => {
     expect(shown).toEqual([scene.id]);
     expect(playerCanvas.log.filter((l) => !l.startsWith('move:'))).toEqual([`load:${scene.id}`]);
     expect(gmCanvas.log.filter((l) => !l.startsWith('move:'))).toEqual([`load:${scene.id}`]);
+    dispose();
+  });
+
+  it('a player drag carries its movement action and stack order in the same command', async () => {
+    const { host, client, scene, heroToken, foe, gmCanvas, playerCanvas, dispose } = await setup();
+    const sent = vi.spyOn(client, 'updateTokenOptimistic');
+    const change = { movementAction: 'fly', sort: 5 } as const;
+    playerCanvas.dragWith(heroToken.id, 200, 100, change);
+    await tick();
+    expect(tokenOnHost(host, scene.id, heroToken.id)).toMatchObject({ x: 200, ...change });
+    expect(gmCanvas.docs.get(heroToken.id)).toMatchObject({ x: 200, ...change });
+    expect(sent).not.toHaveBeenCalled();
+
+    // Refused: position and fields go back together
+    host.setPausedAsHost(true);
+    playerCanvas.dragWith(heroToken.id, 300, 100, { movementAction: 'swim', sort: 9 });
+    await tick(20);
+    expect(tokenOnHost(host, scene.id, heroToken.id)).toMatchObject({ x: 200, ...change });
+    expect(playerCanvas.docs.get(heroToken.id)).toMatchObject({ x: 200, ...change });
+
+    host.setPausedAsHost(false);
+    playerCanvas.dragWith(foe.id, 700, 100, { movementAction: 'swim', sort: 9 });
+    await tick(20);
+    expect(tokenOnHost(host, scene.id, foe.id)).toMatchObject({
+      x: 500,
+      movementAction: 'walk',
+      sort: 0,
+    });
     dispose();
   });
 
@@ -271,6 +344,127 @@ describe('session ↔ canvas bridge', () => {
     host.upsertDocument('Scene', next);
     await tick();
     expect(shown.at(-1)).toBe(next.id);
+    dispose();
+  });
+
+  const tokenOnHost = (host: HostStateEngine, sceneId: string, id: string) =>
+    host.getDocument('Scene', sceneId)!.tokens.find((t) => t.id === id);
+
+  it("sends a player's conditions, HP, rotation and elevation to the host and the GM canvas", async () => {
+    const { host, scene, heroToken, gmCanvas, gmTouched, playerCanvas, dispose } = await setup();
+    const delta = { system: { attributes: { hp: { value: 3, max: 20 } } } };
+    playerCanvas.edit(heroToken.id, { statusEffects: ['prone'], delta, rotation: 90 });
+    await tick();
+    expect(tokenOnHost(host, scene.id, heroToken.id)).toMatchObject({
+      statusEffects: ['prone'],
+      delta,
+      rotation: 90,
+    });
+    expect(gmCanvas.docs.get(heroToken.id)).toMatchObject({ statusEffects: ['prone'], delta });
+    expect(gmTouched).toEqual([heroToken.id]);
+
+    // The canvas sets the elevation of a drag after it announced the move.
+    playerCanvas.drag(heroToken.id, 200, 100);
+    playerCanvas.setElevation(heroToken.id, 15);
+    await tick();
+    expect(tokenOnHost(host, scene.id, heroToken.id)).toMatchObject({ x: 200, elevation: 15 });
+    expect(gmCanvas.docs.get(heroToken.id)).toMatchObject({ x: 200, elevation: 15 });
+    dispose();
+  });
+
+  it("the GM's next edit keeps what the player changed", async () => {
+    const { host, scene, heroToken, foe, gmCanvas, playerCanvas, dispose } = await setup();
+    playerCanvas.edit(heroToken.id, { statusEffects: ['prone'] });
+    await tick();
+    gmCanvas.edit(foe.id, { statusEffects: ['blinded'], shape: 'rectangle1' });
+    gmCanvas.edit(heroToken.id, { alpha: 0.5 });
+    await tick();
+    expect(tokenOnHost(host, scene.id, heroToken.id)).toMatchObject({
+      statusEffects: ['prone'],
+      alpha: 0.5,
+    });
+    expect(tokenOnHost(host, scene.id, foe.id)!.shape).toBe('rectangle1');
+    expect(playerCanvas.docs.get(foe.id)!.shape).toBe('rectangle1');
+    dispose();
+  });
+
+  it('without tokenConfigure the look of a token stays with the GM', async () => {
+    const { host, scene, heroToken, playerCanvas, dispose } = await setup();
+    playerCanvas.edit(heroToken.id, { name: 'Renamed', width: 4, statusEffects: ['prone'] });
+    await tick();
+    expect(tokenOnHost(host, scene.id, heroToken.id)).toMatchObject({
+      name: 'hero',
+      width: 1,
+      statusEffects: ['prone'],
+    });
+    dispose();
+  });
+
+  it('a deleted token leaves everywhere, or comes back when the player may not delete it', async () => {
+    const strict = await setup();
+    strict.playerCanvas.tokens.removeToken(strict.heroToken.id);
+    await tick();
+    expect(tokenOnHost(strict.host, strict.scene.id, strict.heroToken.id)).toBeDefined();
+    expect(strict.playerCanvas.docs.has(strict.heroToken.id)).toBe(true);
+    strict.dispose();
+
+    const open = await setup({ tokenDelete: [USER_ROLES.PLAYER] });
+    open.playerCanvas.tokens.removeToken(open.heroToken.id);
+    await tick();
+    expect(tokenOnHost(open.host, open.scene.id, open.heroToken.id)).toBeUndefined();
+    expect(open.gmCanvas.docs.has(open.heroToken.id)).toBe(false);
+    open.dispose();
+  });
+
+  it('a token the player places reaches everyone, or goes away without the permission', async () => {
+    const open = await setup({ tokenCreate: [USER_ROLES.PLAYER] });
+    const placed = createDocument('Token', { name: 'second', actorId: open.hero.id, x: 300 });
+    open.playerCanvas.tokens.upsertToken(placed);
+    await tick();
+    expect(tokenOnHost(open.host, open.scene.id, placed.id)).toMatchObject({ x: 300 });
+    expect(open.gmCanvas.docs.get(placed.id)?.name).toBe('second');
+    open.dispose();
+
+    const strict = await setup();
+    strict.playerCanvas.tokens.upsertToken(placed);
+    await tick();
+    expect(tokenOnHost(strict.host, strict.scene.id, placed.id)).toBeUndefined();
+    expect(strict.playerCanvas.docs.has(placed.id)).toBe(false);
+    strict.dispose();
+  });
+
+  it('undo on the GM canvas is published to players', async () => {
+    const { host, scene, foe, gmCanvas, playerCanvas, hostBridge, dispose } = await setup();
+    const before = host.getDocument('Scene', scene.id)!;
+    gmCanvas.drag(foe.id, 600, 100);
+    await tick();
+    expect(playerCanvas.docs.get(foe.id)!.x).toBe(600);
+
+    gmCanvas.load(before);
+    hostBridge.publishScene({ ...before, active: true });
+    await tick();
+    expect(tokenOnHost(host, scene.id, foe.id)!.x).toBe(500);
+    expect(playerCanvas.docs.get(foe.id)!.x).toBe(500);
+    // The bridge still follows the canvas afterwards.
+    gmCanvas.drag(foe.id, 700, 100);
+    await tick();
+    expect(playerCanvas.docs.get(foe.id)!.x).toBe(700);
+    dispose();
+  });
+
+  it('a player who receives an actor mid-session can edit its token', async () => {
+    const { host, scene, foe, foeActor, playerCanvas, dispose } = await setup();
+    playerCanvas.edit(foe.id, { statusEffects: ['prone'] });
+    await tick();
+    expect(tokenOnHost(host, scene.id, foe.id)!.statusEffects).toEqual([]);
+
+    host.upsertDocument('Actor', {
+      ...foeActor,
+      ownership: { default: OWNERSHIP_LEVELS.OWNER, users: {} },
+    });
+    playerCanvas.edit(foe.id, { statusEffects: ['blinded'] });
+    await tick();
+    expect(tokenOnHost(host, scene.id, foe.id)!.statusEffects).toEqual(['blinded']);
     dispose();
   });
 });

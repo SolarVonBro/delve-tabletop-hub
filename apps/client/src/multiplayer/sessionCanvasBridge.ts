@@ -1,5 +1,16 @@
 import type { DoorController, TokenManager } from '@delve/engine';
-import type { SceneDocument, TokenDocument, WallDocument } from '@delve/shared';
+import type {
+  ClientCommandAction,
+  MoveWaypoint,
+  TokenMoveFields,
+  TokenRights,
+} from '@delve/networking';
+import {
+  pickPlayerTokenPatch,
+  type SceneDocument,
+  type TokenDocument,
+  type WallDocument,
+} from '@delve/shared';
 
 /**
  * Keeps the canvas and a multiplayer session in step, both ways:
@@ -7,8 +18,9 @@ import type { SceneDocument, TokenDocument, WallDocument } from '@delve/shared';
  * - session → canvas: token moves (animated), tokens appearing / disappearing (the host's filter decides
  *   what a player sees), token changes, door states, and on a player's screen the whole scene when the GM
  *   shows another one or edits its walls, lights or map;
- * - canvas → session: moves the local person made by dragging, door use, and on the GM's side hiding,
- *   revealing, rotating and raising tokens.
+ * - canvas → session: moves the local person made by dragging, door use and token edits. The GM's edits
+ *   are applied as they are; a player's go to the host as commands, limited to the fields a player may
+ *   change on tokens of their own actors.
  *
  * Diffs rely on the session's structural sharing: an unchanged token or wall is the same object in the
  * next version of the scene, so the work per update is proportional to what changed.
@@ -18,7 +30,7 @@ import type { SceneDocument, TokenDocument, WallDocument } from '@delve/shared';
 export interface BridgeCanvas {
   readonly tokens: Pick<
     TokenManager,
-    'getToken' | 'upsertToken' | 'removeToken' | 'moveToken' | 'on'
+    'getToken' | 'getAllTokens' | 'upsertToken' | 'removeToken' | 'moveToken' | 'on'
   >;
   readonly doors: Pick<DoorController, 'on'>;
   setDoorState(wallId: string, ds: WallDocument['ds']): Promise<boolean>;
@@ -36,6 +48,7 @@ export interface BridgeHost {
     patches: ReadonlyArray<{ id: string; patch: Partial<TokenDocument> }>,
   ): number;
   setDoorStateAsHost(sceneId: string, wallId: string, ds: WallDocument['ds']): boolean;
+  upsertDocument(collection: 'Scene', doc: SceneDocument): number;
 }
 
 /** What a player's side needs from the client engine. */
@@ -50,25 +63,112 @@ export interface BridgeClient {
     x: number,
     y: number,
     elevation?: number,
+    rotation?: number,
+    waypoints?: readonly MoveWaypoint[],
+    fields?: TokenMoveFields,
   ): Promise<void>;
-  sendCommand(action: {
-    type: 'door.toggle';
-    sceneId: string;
-    wallId: string;
-    state?: 'closed' | 'open' | 'locked';
-  }): Promise<void>;
+  updateTokenOptimistic(
+    sceneId: string,
+    tokenId: string,
+    patch: Record<string, unknown>,
+  ): Promise<void>;
+  getTokenRights(token: TokenDocument): TokenRights;
+  sendCommand(action: ClientCommandAction): Promise<void>;
 }
 
 export interface SessionCanvasBridge {
   /** Takes the session's current scene as what the canvas shows (after the canvas loaded a scene). */
   resync(): void;
+  /**
+   * Shares a scene the canvas already shows, after undo or redo replaced it as a whole. On a player's
+   * side nothing is published: the canvas goes back to the scene the host has.
+   */
+  publishScene(scene: SceneDocument): void;
   dispose(): void;
 }
 
+/** What a drag changed besides the position: it travels with the move, so both apply or neither does. */
+function moveFields(stored: TokenDocument | undefined, current: TokenDocument | null) {
+  const fields: TokenMoveFields = {};
+  if (!stored || !current) return fields;
+  if (current.movementAction !== stored.movementAction) {
+    fields.movementAction = current.movementAction;
+  }
+  if (current.sort !== stored.sort) fields.sort = current.sort;
+  return fields;
+}
+
 const REMOTE_MOVE_MS = 150;
-/** Token fields only the GM changes from the canvas; positions travel through `tokens:moved`. */
-const GM_TOKEN_FIELDS = ['hidden', 'elevation', 'rotation'] as const;
-const GM_TOKEN_REASONS = new Set(['hidden', 'elevation', 'rotate']);
+/** Token fields synced from canvas edits; positions travel through `tokens:moved`. */
+const TOKEN_EDIT_FIELDS = [
+  'hidden',
+  'elevation',
+  'rotation',
+  'sort',
+  'locked',
+  'disposition',
+  'name',
+  'width',
+  'height',
+  'depth',
+  'shape',
+  'lockRotation',
+  'occludable',
+  'actorId',
+  'actorLink',
+  'alpha',
+  'circularMask',
+  'selectionShape',
+  'overlayEffect',
+  'movementAction',
+  'displayName',
+  'displayBars',
+  'bar1',
+  'bar2',
+  'bars',
+  'statusEffects',
+  'delta',
+  'texture',
+  'ring',
+  'sight',
+  'detectionModes',
+  'light',
+  'auras',
+  'variants',
+  'activeVariantId',
+  'turnMarker',
+  'flags',
+  'gmNotes',
+] as const satisfies readonly (keyof TokenDocument)[];
+/** Canvas events after which a token may differ from the session's copy. */
+const TOKEN_EDIT_REASONS = new Set([
+  'hidden',
+  'elevation',
+  'rotate',
+  'sort',
+  'lock',
+  'flip',
+  'upsert',
+  'status',
+  'resources',
+]);
+
+function tokenFieldChanged(a: unknown, b: unknown): boolean {
+  if (a === b) return false;
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    return JSON.stringify(a) !== JSON.stringify(b);
+  }
+  return true;
+}
+
+/** What was edited on the canvas (`current`) compared with the session's copy (`stored`). */
+function diffToken(stored: TokenDocument, current: TokenDocument): Partial<TokenDocument> | null {
+  const patch: Record<string, unknown> = {};
+  for (const field of TOKEN_EDIT_FIELDS) {
+    if (tokenFieldChanged(current[field], stored[field])) patch[field] = current[field];
+  }
+  return Object.keys(patch).length > 0 ? (patch as Partial<TokenDocument>) : null;
+}
 
 /** Scene fields that do not require reloading the canvas when they change. */
 const LIVE_SCENE_FIELDS = new Set([
@@ -102,57 +202,107 @@ const DOOR_STATE = new Set(['ds']);
 interface PullResult {
   /** The scene changed beyond tokens and doors (walls moved, lights, map, grid...). */
   structural: boolean;
+  /** Tokens whose document changed on the canvas other than by moving. */
+  tokenIds: string[];
+}
+
+function moveOnCanvas(canvas: BridgeCanvas, token: TokenDocument): boolean {
+  return canvas.tokens.moveToken(token.id, token.x, token.y, {
+    animate: true,
+    durationMs: REMOTE_MOVE_MS,
+    snap: false,
+  });
+}
+
+/** Player's screen: every token becomes what the host sent. */
+function followTokens(canvas: BridgeCanvas, prev: SceneDocument, next: SceneDocument): string[] {
+  const touched: string[] = [];
+  const before = new Map(prev.tokens.map((t) => [t.id, t]));
+  for (const token of next.tokens) {
+    const old = before.get(token.id);
+    before.delete(token.id);
+    if (old === token) continue;
+    const current = canvas.tokens.getToken(token.id);
+    const positional =
+      current !== null &&
+      old !== undefined &&
+      onlyFieldsDiffer(
+        old as unknown as Record<string, unknown>,
+        token as unknown as Record<string, unknown>,
+        POSITION,
+      );
+    const moved =
+      current !== null &&
+      (current.x !== token.x || current.y !== token.y) &&
+      moveOnCanvas(canvas, token);
+    if (positional && (moved || (current.x === token.x && current.y === token.y))) continue;
+    canvas.tokens.upsertToken(token);
+    touched.push(token.id);
+  }
+  for (const id of before.keys()) canvas.tokens.removeToken(id);
+  return touched;
 }
 
 /**
- * Applies the difference between two versions of the same scene to the canvas. `full` also applies
- * non-positional token changes (a player's screen follows everything); the GM's canvas is the source of
- * those changes and only takes positions and door states that players caused.
+ * GM's screen: the canvas is where the GM edits, so only what this update changed is taken over, field by
+ * field. After the GM's own edit the canvas has those values already and nothing happens; what is left is
+ * what players did.
+ */
+function mergeTokens(canvas: BridgeCanvas, prev: SceneDocument, next: SceneDocument): string[] {
+  const touched: string[] = [];
+  const before = new Map(prev.tokens.map((t) => [t.id, t]));
+  for (const token of next.tokens) {
+    const old = before.get(token.id);
+    before.delete(token.id);
+    if (old === token) continue;
+    if (!old) {
+      if (!canvas.tokens.getToken(token.id)) {
+        canvas.tokens.upsertToken(token);
+        touched.push(token.id);
+      }
+      continue;
+    }
+    const keys = (Object.keys(token) as (keyof TokenDocument)[]).filter((key) =>
+      tokenFieldChanged(old[key], token[key]),
+    );
+    if (keys.length === 0) continue;
+    const current = canvas.tokens.getToken(token.id);
+    if (!current) continue;
+    const incoming = keys.filter((key) => tokenFieldChanged(current[key], token[key]));
+    if (incoming.length === 0) continue;
+    const moved =
+      incoming.some((key) => POSITION.has(key)) &&
+      moveOnCanvas(canvas, { ...current, x: token.x, y: token.y });
+    if (moved && incoming.every((key) => POSITION.has(key))) continue;
+    const merged: Record<string, unknown> = { ...current };
+    for (const key of incoming) merged[key] = token[key];
+    canvas.tokens.upsertToken(merged as unknown as TokenDocument);
+    touched.push(token.id);
+  }
+  for (const id of before.keys()) {
+    if (canvas.tokens.getToken(id)) canvas.tokens.removeToken(id);
+  }
+  return touched;
+}
+
+/**
+ * Applies the difference between two versions of the same scene to the canvas: everything on a player's
+ * screen (`follow`), only what players caused on the GM's (`merge`).
  */
 function pullScene(
   canvas: BridgeCanvas,
   prev: SceneDocument,
   next: SceneDocument,
-  full: boolean,
+  mode: 'follow' | 'merge',
 ): PullResult {
   let structural = !onlyFieldsDiffer(
     prev as unknown as Record<string, unknown>,
     next as unknown as Record<string, unknown>,
     LIVE_SCENE_FIELDS,
   );
-
+  let tokenIds: string[] = [];
   if (prev.tokens !== next.tokens) {
-    const before = new Map(prev.tokens.map((t) => [t.id, t]));
-    for (const token of next.tokens) {
-      const old = before.get(token.id);
-      before.delete(token.id);
-      if (old === token) continue;
-      const current = canvas.tokens.getToken(token.id);
-      if (!current) {
-        if (full) canvas.tokens.upsertToken(token);
-        continue;
-      }
-      const positional =
-        !old ||
-        onlyFieldsDiffer(
-          old as unknown as Record<string, unknown>,
-          token as unknown as Record<string, unknown>,
-          POSITION,
-        );
-      if (positional || !full) {
-        if (current.x !== token.x || current.y !== token.y) {
-          const moved = canvas.tokens.moveToken(token.id, token.x, token.y, {
-            animate: true,
-            durationMs: REMOTE_MOVE_MS,
-            snap: false,
-          });
-          if (!moved && full) canvas.tokens.upsertToken(token);
-        }
-        if (!full) continue;
-      }
-      if (!positional) canvas.tokens.upsertToken(token);
-    }
-    if (full) for (const id of before.keys()) canvas.tokens.removeToken(id);
+    tokenIds = (mode === 'follow' ? followTokens : mergeTokens)(canvas, prev, next);
   }
 
   if (prev.walls !== next.walls) {
@@ -178,7 +328,7 @@ function pullScene(
       }
     }
   }
-  return { structural };
+  return { structural, tokenIds };
 }
 
 /**
@@ -189,8 +339,10 @@ export function bindHostToCanvas(options: {
   host: BridgeHost;
   canvas: BridgeCanvas;
   getSceneId: () => string | null;
+  /** Players changed these tokens (HP, conditions, look): refresh what is computed from them. */
+  onTokensChanged?: (tokenIds: string[]) => void;
 }): SessionCanvasBridge {
-  const { host, canvas, getSceneId } = options;
+  const { host, canvas, getSceneId, onTokensChanged } = options;
   let shown: SceneDocument | null = null;
   let applying = false;
 
@@ -208,12 +360,18 @@ export function bindHostToCanvas(options: {
       return;
     }
     if (shown && shown.id === next.id) {
+      const prev = shown;
+      shown = next;
+      let tokenIds: string[];
+      const outer = applying;
       applying = true;
       try {
-        pullScene(canvas, shown, next, false);
+        tokenIds = pullScene(canvas, prev, next, 'merge').tokenIds;
       } finally {
-        applying = false;
+        applying = outer;
       }
+      if (tokenIds.length > 0) onTokensChanged?.(tokenIds);
+      return;
     }
     shown = next;
   });
@@ -229,22 +387,15 @@ export function bindHostToCanvas(options: {
 
   const offChanged = canvas.tokens.on('tokens:changed', ({ reason }) => {
     const id = getSceneId();
-    if (applying || !id || !GM_TOKEN_REASONS.has(reason)) return;
+    if (applying || !id || !TOKEN_EDIT_REASONS.has(reason)) return;
     const scene = host.peekDocument('Scene', id);
     if (!scene) return;
     const patches: { id: string; patch: Partial<TokenDocument> }[] = [];
     for (const token of scene.tokens) {
       const current = canvas.tokens.getToken(token.id);
       if (!current) continue;
-      const patch: Partial<TokenDocument> = {};
-      let changed = false;
-      for (const field of GM_TOKEN_FIELDS) {
-        if (current[field] !== token[field]) {
-          (patch as Record<string, unknown>)[field] = current[field];
-          changed = true;
-        }
-      }
-      if (changed) patches.push({ id: token.id, patch });
+      const patch = diffToken(token, current);
+      if (patch) patches.push({ id: token.id, patch });
     }
     if (patches.length) host.patchTokensAsHost(id, patches);
   });
@@ -257,6 +408,11 @@ export function bindHostToCanvas(options: {
 
   return {
     resync: peekShown,
+    publishScene(scene) {
+      if (scene.id !== getSceneId()) return;
+      host.upsertDocument('Scene', scene);
+      peekShown();
+    },
     dispose() {
       offMutation();
       offMoved();
@@ -276,25 +432,150 @@ export function bindClientToCanvas(options: {
   canvas: BridgeCanvas;
   /** Loads a whole scene into the canvas and the surrounding UI (levels, darkness, fog...). */
   showScene: (scene: SceneDocument) => void;
+  /** The host changed these tokens (HP, conditions, look): refresh what is computed from them. */
+  onTokensChanged?: (tokenIds: string[]) => void;
 }): SessionCanvasBridge {
-  const { client, canvas, showScene } = options;
+  const { client, canvas, showScene, onTokensChanged } = options;
   let shown: SceneDocument | null = null;
   let applying = false;
+  let disposed = false;
+  let flushQueued = false;
+  /** Tokens of the shown scene that are on the canvas: one that goes missing was deleted here. */
+  const present = new Set<string>();
+  /** Every token the host ever showed: anything else on the canvas was placed here. */
+  const known = new Set<string>();
+  /** Tokens placed here that the host has not confirmed yet. */
+  const placing = new Set<string>();
 
-  const sync = (): void => {
-    const next = client.peekActiveScene() as SceneDocument | null;
-    if (!next || next === shown) return;
+  const trackTokens = (scene: SceneDocument): void => {
+    const ids = new Set(scene.tokens.map((t) => t.id));
+    for (const id of present) if (!ids.has(id)) present.delete(id);
+    for (const id of ids) {
+      known.add(id);
+      if (!present.has(id) && canvas.tokens.getToken(id)) present.add(id);
+    }
+  };
+
+  /** Puts the host's version of a token back on the canvas (or takes the token off it). */
+  const restoreToken = (id: string): void => {
+    const stored = client.peekActiveScene()?.tokens.find((t) => t.id === id);
     applying = true;
     try {
-      if (!shown || shown.id !== next.id) {
-        showScene(next);
-      } else if (pullScene(canvas, shown, next, true).structural) {
-        showScene(next);
+      if (stored) {
+        canvas.tokens.upsertToken(stored);
+        present.add(id);
+      } else {
+        canvas.tokens.removeToken(id);
       }
     } finally {
       applying = false;
     }
+    if (stored) onTokensChanged?.([id]);
+  };
+
+  /** Sends what the player changed on the canvas since the last look. */
+  const flushEdits = (): void => {
+    flushQueued = false;
+    const scene = client.peekActiveScene();
+    if (disposed || !shown || !scene || scene.id !== shown.id) return;
+    const sceneId = scene.id;
+
+    for (const id of [...present]) {
+      if (canvas.tokens.getToken(id)) continue;
+      const stored = scene.tokens.find((t) => t.id === id);
+      present.delete(id);
+      if (!stored) continue;
+      if (!client.getTokenRights(stored).delete) {
+        restoreToken(id);
+        continue;
+      }
+      client
+        .sendCommand({
+          type: 'embedded.delete',
+          collection: 'Scene',
+          parentId: sceneId,
+          field: 'tokens',
+          id,
+        })
+        .catch(() => restoreToken(id));
+    }
+
+    const stored = new Map(scene.tokens.map((t) => [t.id, t]));
+    for (const current of canvas.tokens.getAllTokens()) {
+      const token = stored.get(current.id);
+      if (!token) {
+        if (known.has(current.id) || placing.has(current.id)) continue;
+        if (!client.getTokenRights(current).create) {
+          restoreToken(current.id);
+          continue;
+        }
+        placing.add(current.id);
+        client
+          .sendCommand({
+            type: 'embedded.create',
+            collection: 'Scene',
+            parentId: sceneId,
+            field: 'tokens',
+            data: current as unknown as Record<string, unknown>,
+          })
+          .catch(() => restoreToken(current.id))
+          .finally(() => placing.delete(current.id));
+        continue;
+      }
+      const rights = client.getTokenRights(token);
+      if (!rights.control) continue;
+      if (current.x !== token.x || current.y !== token.y) {
+        void client
+          .moveTokenOptimistic(
+            sceneId,
+            token.id,
+            current.x,
+            current.y,
+            undefined,
+            undefined,
+            undefined,
+            moveFields(token, current),
+          )
+          .catch(() => {});
+      }
+      const diff = diffToken(
+        // The move above has put its fields into the session's copy already.
+        client.peekActiveScene()?.tokens.find((t) => t.id === token.id) ?? token,
+        current,
+      );
+      if (!diff) continue;
+      // Fields derived from the actor (size, senses, auras) change here too when the player's sheet
+      // changes. Without `tokenConfigure` they are not sent: the GM's side derives them itself.
+      const patch = rights.gamemaster ? diff : pickPlayerTokenPatch(token, diff, rights);
+      if (Object.keys(patch).length === 0) continue;
+      void client
+        .updateTokenOptimistic(sceneId, token.id, patch as Record<string, unknown>)
+        .catch(() => {});
+    }
+  };
+
+  const sync = (): void => {
+    const next = client.peekActiveScene() as SceneDocument | null;
+    if (!next || next === shown) return;
+    let tokenIds: string[] = [];
+    applying = true;
+    try {
+      if (!shown || shown.id !== next.id) {
+        // Loading takes time: what is on the canvas until then belongs to the previous scene.
+        for (const token of canvas.tokens.getAllTokens()) known.add(token.id);
+        present.clear();
+        showScene(next);
+      } else {
+        const pulled = pullScene(canvas, shown, next, 'follow');
+        tokenIds = pulled.tokenIds;
+        if (pulled.structural) showScene(next);
+      }
+    } finally {
+      applying = false;
+    }
+    if (shown?.tokens !== next.tokens) trackTokens(next);
     shown = next;
+    if (tokenIds.length > 0) onTokensChanged?.(tokenIds);
   };
 
   const offDelta = client.onDelta(sync);
@@ -303,8 +584,33 @@ export function bindClientToCanvas(options: {
   const offMoved = canvas.tokens.on('tokens:moved', ({ moves }) => {
     if (applying || !shown) return;
     for (const move of moves) {
-      void client.moveTokenOptimistic(shown.id, move.id, move.toX, move.toY).catch(() => {});
+      // Walls are checked at the height the move started from; a new elevation goes as an edit.
+      const { waypoints } = move as { waypoints?: readonly MoveWaypoint[] };
+      const stored = client.peekActiveScene()?.tokens.find((t) => t.id === move.id);
+      const fields = moveFields(stored, canvas.tokens.getToken(move.id));
+      void client
+        .moveTokenOptimistic(
+          shown.id,
+          move.id,
+          move.toX,
+          move.toY,
+          undefined,
+          undefined,
+          waypoints,
+          fields,
+        )
+        .catch(() => {});
     }
+  });
+
+  const offChanged = canvas.tokens.on('tokens:changed', ({ reason }) => {
+    // The canvas finished loading the scene.
+    if (reason === 'setTokens' && shown) trackTokens(shown);
+    if (applying || !shown || flushQueued) return;
+    if (reason !== 'remove' && !TOKEN_EDIT_REASONS.has(reason)) return;
+    // One action often changes a token in several steps: send the result once.
+    flushQueued = true;
+    queueMicrotask(flushEdits);
   });
 
   const offDoor = canvas.doors.on('door:stateChanged', ({ wallId, nextState }) => {
@@ -325,10 +631,16 @@ export function bindClientToCanvas(options: {
       shown = null;
       sync();
     },
+    publishScene() {
+      shown = null;
+      sync();
+    },
     dispose() {
+      disposed = true;
       offDelta();
       offSnapshot();
       offMoved();
+      offChanged();
       offDoor();
     },
   };

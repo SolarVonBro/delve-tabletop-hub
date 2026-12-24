@@ -1,4 +1,11 @@
 import {
+  TOKEN_PRIVACY_NAMESPACE,
+  TOKEN_PRIVACY_SETTING_KEYS,
+  applyPlayerTokenPatch,
+  buildPlayerToken,
+  TOKEN_NAMES_SETTING_KEY,
+  filterDocumentForUser,
+  tokenPrivacyFromSettings,
   CORE_PERMISSIONS_SETTING,
   DEFAULT_WORLD_PERMISSIONS,
   hasWorldPermission,
@@ -16,22 +23,29 @@ import {
   createDocument,
   filterCollectionForUser,
   generateId,
+  hasPlayerOwner,
   isGamemaster,
   resolveOwnership,
   safeDeepMerge,
   sha256Hex,
+  validateDocument,
   verifyUserPasswordProof,
   type AclUser,
   type ActorDocument,
   type ChatMessageDocument,
+  type CombatDocument,
   type CoreDocumentType,
   type CoreDocumentTypeMap,
+  type EmbeddedDocumentType,
   type HostFilterContext,
   type JournalEntryDocument,
   type SceneDocument,
+  type SettingDocument,
   type StorageAdapter,
+  CARD_ACTION_PREFIX,
   type StructuredRollCard,
   type TokenDocument,
+  type TokenPrivacy,
   type UserDocument,
   type UserRole,
   type WallDocument,
@@ -52,12 +66,20 @@ import {
   type JoinUserOption,
   type LobbyCharacterChoice,
   type LobbyPlayerInfo,
+  type MoveWaypoint,
   type StateWireMessage,
   type WireDeltaOp,
   type WorldJoinInfo,
 } from '../protocol/index.js';
 import type { PeerLink } from '../transport/index.js';
-import { DeltaRingBuffer, computeFilteredOpsForUser } from './deltaLog.js';
+import {
+  DeltaRingBuffer,
+  computeFilteredOpsForUser,
+  computeRefilterOps,
+  computeTokenVisibilityOps,
+  filterTokensForUser,
+  type DeltaLogEntry,
+} from './deltaLog.js';
 
 export type TokenMoveValidator = (params: {
   scene: SceneDocument;
@@ -65,6 +87,8 @@ export type TokenMoveValidator = (params: {
   x: number;
   y: number;
   elevation: number;
+  /** Token positions between the start and (x, y); absent when the peer did not say how it moved. */
+  waypoints?: readonly MoveWaypoint[];
   user: AclUser;
 }) => { allowed: boolean; x?: number; y?: number; elevation?: number; reason?: string };
 
@@ -153,7 +177,7 @@ const DEFAULT_PLAYER_COLORS = [
   '#a890fe',
 ];
 
-const EMBEDDED_TYPE_BY_FIELD: Record<string, Record<string, string>> = {
+const EMBEDDED_TYPE_BY_FIELD: Record<string, Record<string, EmbeddedDocumentType>> = {
   Scene: {
     tokens: 'Token',
     walls: 'Wall',
@@ -193,8 +217,81 @@ const ALL_COLLECTIONS: readonly CoreDocumentType[] = [
 
 const DELVE_PROOF_TIMEOUT_MS = 60_000;
 
+/** More than a drag ruler ever holds: a longer list is not a path somebody drew. */
+const MAX_MOVE_WAYPOINTS = 128;
+
+/** The waypoints of a move from an untrusted peer: `undefined` when absent, `null` when malformed. */
+function readWaypoints(raw: unknown): MoveWaypoint[] | undefined | null {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw) || raw.length > MAX_MOVE_WAYPOINTS) return null;
+  const out: MoveWaypoint[] = [];
+  for (const point of raw as unknown[]) {
+    const { x, y, elevation } = (point ?? {}) as Record<string, unknown>;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    if (elevation !== undefined && !Number.isFinite(elevation)) return null;
+    out.push({
+      x: x as number,
+      y: y as number,
+      ...(elevation !== undefined ? { elevation: elevation as number } : {}),
+    });
+  }
+  return out;
+}
+
 const UNREPLACEABLE_KEYS = new Set(['id', '__proto__', 'constructor', 'prototype']);
 const ROLL_KINDS = new Set(['check', 'attack', 'damage', 'spell', 'save', 'skill']);
+
+type LoggedChange = Pick<DeltaLogEntry, 'collection' | 'id' | 'beforeDoc' | 'afterDoc'>;
+
+function isTokenPrivacySetting(entry: LoggedChange, systemId: string): boolean {
+  if (entry.collection !== 'Setting') return false;
+  const doc = (entry.afterDoc ?? entry.beforeDoc) as SettingDocument | null;
+  if (doc?.scope === 'world' && doc.namespace === systemId && doc.key === TOKEN_NAMES_SETTING_KEY) {
+    return true;
+  }
+  return (
+    doc?.namespace === TOKEN_PRIVACY_NAMESPACE &&
+    doc.scope === 'world' &&
+    TOKEN_PRIVACY_SETTING_KEYS.has(doc.key)
+  );
+}
+
+/** Whether the players' view of a token's name was switched on this scene. */
+function nameplatesChanged(entry: LoggedChange): boolean {
+  if (entry.collection !== 'Scene' || !entry.beforeDoc || !entry.afterDoc) return false;
+  const before = (entry.beforeDoc as SceneDocument).tokens;
+  const after = (entry.afterDoc as SceneDocument).tokens;
+  if (before === after) return false;
+  const modes = new Map(before.map((t) => [t.id, t.displayName]));
+  return after.some((t) => modes.has(t.id) && modes.get(t.id) !== t.displayName);
+}
+
+/** Whether an actor change gave this user more or less of the actor. */
+function ownershipChanged(entry: LoggedChange, user: AclUser): boolean {
+  if (entry.collection !== 'Actor') return false;
+  const before = entry.beforeDoc as ActorDocument | null;
+  const after = entry.afterDoc as ActorDocument | null;
+  return resolveOwnership(before?.ownership, user) !== resolveOwnership(after?.ownership, user);
+}
+
+/** Whether an actor change gave the actor its first player owner or took the last one away. */
+function playerOwnerChanged(entry: LoggedChange, users: readonly AclUser[]): boolean {
+  if (entry.collection !== 'Actor') return false;
+  return (
+    hasPlayerOwner(entry.beforeDoc as ActorDocument | null, users) !==
+    hasPlayerOwner(entry.afterDoc as ActorDocument | null, users)
+  );
+}
+
+/** A user joined the world, left it or got another role: the set of player-owned actors may differ. */
+function userRoleChanged(entry: LoggedChange): boolean {
+  if (entry.collection !== 'User') return false;
+  const before = entry.beforeDoc as UserDocument | null;
+  const after = entry.afterDoc as UserDocument | null;
+  return before?.role !== after?.role;
+}
+
+const DEGREES_OF_SUCCESS = ['criticalSuccess', 'success', 'failure', 'criticalFailure'] as const;
 
 function clampText(value: unknown, max: number): string {
   return typeof value === 'string' ? value.slice(0, max) : '';
@@ -240,6 +337,31 @@ export function sanitizeRollCard(card: unknown): StructuredRollCard {
   if (damageFormula) out.damageFormula = damageFormula;
   const damageType = clampText(raw['damageType'], 40);
   if (damageType) out.damageType = damageType;
+  const outcomesOf = (entry: Record<string, unknown>) => {
+    const outcomes = entry['outcomes'];
+    return Array.isArray(outcomes)
+      ? { outcomes: DEGREES_OF_SUCCESS.filter((d) => outcomes.includes(d)) }
+      : {};
+  };
+  if (Array.isArray(raw['notes'])) {
+    const notes = raw['notes'].slice(0, 8).flatMap((n) => {
+      const entry = (n && typeof n === 'object' ? n : {}) as Record<string, unknown>;
+      const line = clampText(entry['text'], 300);
+      return line ? [{ text: line, ...outcomesOf(entry) }] : [];
+    });
+    if (notes.length > 0) out.notes = notes;
+  }
+  if (Array.isArray(raw['actions'])) {
+    const actions = raw['actions'].slice(0, 8).flatMap((a) => {
+      const entry = (a && typeof a === 'object' ? a : {}) as Record<string, unknown>;
+      const label = clampText(entry['label'], 80);
+      const actionId = clampText(entry['actionId'], 200);
+      if (!label || !actionId.startsWith(CARD_ACTION_PREFIX)) return [];
+      return [{ label, actionId, ...outcomesOf(entry) }];
+    });
+    if (actions.length > 0) out.actions = actions;
+  }
+  if (raw['suppressDamageButtons'] === true) out.suppressDamageButtons = true;
   return out;
 }
 
@@ -504,6 +626,14 @@ export class HostStateEngine {
     }
     if (tokens) this.commitDocument('Scene', { ...scene, tokens, updatedAt: Date.now() });
     return changed;
+  }
+
+  /** The GM paused or resumed the game on their own screen: players see it and their moves stop. */
+  setPausedAsHost(paused: boolean): boolean {
+    const world = this.peekDocument('World', this.worldId);
+    if (!world || world.paused === paused) return false;
+    this.commitDocument('World', { ...world, paused, updatedAt: Date.now() });
+    return true;
   }
 
   /** A door opened, closed or locked on the GM's own canvas. */
@@ -832,7 +962,147 @@ export class HostStateEngine {
     for (const [id, raw] of this.collections.get('JournalEntry')!.entries()) {
       journalsById.set(id, raw as unknown as JournalEntryDocument);
     }
-    return { actorsById, journalsById };
+    const users: { id: string; role: AclUser['role']; name: string }[] = [];
+    for (const raw of this.collections.get('User')!.values()) {
+      const { id, role, name } = raw as unknown as UserDocument;
+      users.push({ id, role, name });
+    }
+    return {
+      actorsById,
+      journalsById,
+      tokenPrivacy: this.tokenPrivacy(),
+      users,
+      findToken: this.tokenFinder(),
+    };
+  }
+
+  /** Looks tokens up on every scene; the index is built on first use. `replaced` stands in for a scene. */
+  private tokenFinder(replaced?: SceneDocument): (id: string) => TokenDocument | undefined {
+    let index: Map<string, TokenDocument> | null = null;
+    return (id) => {
+      if (!index) {
+        index = new Map();
+        for (const raw of this.collections.get('Scene')!.values()) {
+          const scene = raw as unknown as SceneDocument;
+          for (const token of (scene.id === replaced?.id ? replaced : scene).tokens) {
+            index.set(token.id, token);
+          }
+        }
+      }
+      return index.get(id);
+    };
+  }
+
+  private systemId(): string {
+    const world = this.peekDocument('World', this.worldId);
+    return world?.system ?? '';
+  }
+
+  /**
+   * The combat tracker and the chat name creatures. When the names players may see changed (the setting,
+   * a nameplate, an owner), both are sent again as they look now.
+   */
+  private nameVisibilityOps(
+    entry: LoggedChange,
+    user: AclUser,
+    before: HostFilterContext | null,
+    ctx: HostFilterContext,
+  ): WireDeltaOp[] {
+    const on = (c: HostFilterContext): boolean => c.tokenPrivacy?.namesFollowTokens === true;
+    let old = before;
+    if (entry.collection === 'Scene' && on(ctx) && entry.beforeDoc && entry.afterDoc) {
+      if (!nameplatesChanged(entry)) return [];
+      old = { ...ctx, findToken: this.tokenFinder(entry.beforeDoc as SceneDocument) };
+    }
+    if (!old || (!on(old) && !on(ctx))) return [];
+    const ops: WireDeltaOp[] = [];
+    for (const raw of this.collections.get('Combat')!.values()) {
+      ops.push(
+        ...computeRefilterOps('Combat', raw as unknown as CombatDocument, user, old, ctx),
+      );
+    }
+    for (const raw of this.collections.get('ChatMessage')!.values()) {
+      ops.push(
+        ...computeRefilterOps('ChatMessage', raw as unknown as ChatMessageDocument, user, old, ctx),
+      );
+    }
+    return ops;
+  }
+
+  /**
+   * What players may learn about other tokens, from the GM's world settings. `override` stands in for a
+   * stored setting document (the version before a change).
+   */
+  private tokenPrivacy(override?: { id: string; doc: SettingDocument | null }): TokenPrivacy {
+    const read = (namespace: string, key: string): unknown => {
+      const id = settingDocumentId(namespace, key);
+      const doc = override?.id === id ? override.doc : this.peekDocument('Setting', id);
+      return doc?.value;
+    };
+    return tokenPrivacyFromSettings(
+      (key) => read(TOKEN_PRIVACY_NAMESPACE, key),
+      (key) => read(this.systemId(), key),
+    );
+  }
+
+  /**
+   * Token data of scenes that did not change themselves, but look different to a player after this
+   * mutation: a privacy setting was switched, an actor changed hands, or a user changed role.
+   */
+  private tokenVisibilityOps(
+    entry: LoggedChange,
+    user: AclUser,
+    ctx: HostFilterContext,
+  ): WireDeltaOp[] {
+    if (isGamemaster(user)) return [];
+    if (entry.collection === 'Scene') return this.nameVisibilityOps(entry, user, null, ctx);
+    let before: HostFilterContext;
+    let affected: ((token: TokenDocument) => boolean) | undefined;
+    if (isTokenPrivacySetting(entry, this.systemId())) {
+      const doc = entry.beforeDoc as SettingDocument | null;
+      before = { ...ctx, tokenPrivacy: this.tokenPrivacy({ id: entry.id, doc }) };
+    } else if (entry.collection === 'Actor') {
+      if (!ownershipChanged(entry, user) && !playerOwnerChanged(entry, ctx.users ?? [])) return [];
+      const old = entry.beforeDoc as ActorDocument | null;
+      const actorsById = new Map(ctx.actorsById);
+      if (old) actorsById.set(entry.id, old);
+      else actorsById.delete(entry.id);
+      before = { ...ctx, actorsById };
+      affected = (token) => token.actorId === entry.id;
+    } else if (userRoleChanged(entry)) {
+      const old = entry.beforeDoc as UserDocument | null;
+      const users = (ctx.users ?? []).filter((u) => u.id !== entry.id);
+      if (old) users.push({ id: old.id, role: old.role, name: old.name });
+      before = { ...ctx, users };
+      affected = (token) => token.actorId !== null;
+    } else {
+      return [];
+    }
+    const ops: WireDeltaOp[] = [];
+    for (const raw of this.collections.get('Scene')!.values()) {
+      const scene = raw as unknown as SceneDocument;
+      ops.push(...computeTokenVisibilityOps(scene, user, before, ctx, affected));
+    }
+    ops.push(...this.nameVisibilityOps(entry, user, before, ctx));
+    return ops;
+  }
+
+  /** One token as this player may see it, as an op that replaces their copy. */
+  private tokenPutFor(
+    user: AclUser,
+    scene: SceneDocument,
+    token: TokenDocument,
+  ): WireDeltaOp | undefined {
+    const visible = filterTokensForUser(scene, [token], user, this.buildHostFilterContext())?.[0];
+    if (!visible) return undefined;
+    return {
+      kind: 'embedded.put',
+      collection: 'Scene',
+      parentId: scene.id,
+      field: 'tokens',
+      id: token.id,
+      doc: visible as unknown as Record<string, unknown>,
+    };
   }
 
   private recordAndQueueMutation<K extends CoreDocumentType>(
@@ -858,6 +1128,7 @@ export class HostStateEngine {
       if (!session.authenticated || !session.user) continue;
       const aclUser: AclUser = { id: session.user.id, role: session.user.role };
       const ops = computeFilteredOpsForUser(collection, id, beforeDoc, afterDoc, aclUser, ctx);
+      ops.push(...this.tokenVisibilityOps({ collection, id, beforeDoc, afterDoc }, aclUser, ctx));
       const isOrigin = Boolean(options?.cmdId && options.originUserId === session.user.id);
 
       if (ops.length > 0 || isOrigin) {
@@ -1441,6 +1712,63 @@ export class HostStateEngine {
       );
       ops.push(...filteredOps);
     }
+    // Old entries are filtered with today's rules. If the rules themselves changed meanwhile, the diffs
+    // do not say how the untouched tokens look now: send those as they are.
+    if (
+      !isGamemaster(aclUser) &&
+      missed.some((e) => e.collection === 'Actor' || isTokenPrivacySetting(e, this.systemId()) || userRoleChanged(e))
+    ) {
+      const users = ctx.users ?? [];
+      const changed = missed.some((e) => isTokenPrivacySetting(e, this.systemId()) || userRoleChanged(e))
+        ? null
+        : new Set(
+            missed
+              .filter((e) => ownershipChanged(e, aclUser) || playerOwnerChanged(e, users))
+              .map((e) => e.id),
+          );
+      for (const raw of this.collections.get('Scene')!.values()) {
+        const scene = raw as unknown as SceneDocument;
+        const tokens = changed
+          ? scene.tokens.filter((t) => t.actorId !== null && changed.has(t.actorId))
+          : scene.tokens;
+        if (tokens.length === 0) continue;
+        for (const token of filterTokensForUser(scene, tokens, aclUser, ctx) ?? []) {
+          ops.push({
+            kind: 'embedded.put',
+            collection: 'Scene',
+            parentId: scene.id,
+            field: 'tokens',
+            id: token.id,
+            doc: token as unknown as Record<string, unknown>,
+          });
+        }
+      }
+    }
+
+    if (
+      !isGamemaster(aclUser) &&
+      missed.some(
+        (e) =>
+          isTokenPrivacySetting(e, this.systemId()) ||
+          userRoleChanged(e) ||
+          (ctx.tokenPrivacy?.namesFollowTokens &&
+            (nameplatesChanged(e) || playerOwnerChanged(e, ctx.users ?? []))),
+      )
+    ) {
+      for (const collection of ['Combat', 'ChatMessage'] as const) {
+        for (const raw of this.collections.get(collection)!.values()) {
+          const visible = filterDocumentForUser(
+            collection,
+            raw as unknown as CoreDocumentTypeMap[typeof collection],
+            aclUser,
+            ctx,
+          );
+          if (!visible) continue;
+          const doc = visible as unknown as Record<string, unknown>;
+          ops.push({ kind: 'doc.put', collection, id: visible.id, doc });
+        }
+      }
+    }
 
     session.link.send(
       'state',
@@ -1567,7 +1895,14 @@ export class HostStateEngine {
             parentId: scene.id,
             field: 'tokens',
             id: token.id,
-            diff: { x: token.x, y: token.y, elevation: token.elevation, rotation: token.rotation },
+            diff: {
+              x: token.x,
+              y: token.y,
+              elevation: token.elevation,
+              rotation: token.rotation,
+              movementAction: token.movementAction,
+              sort: token.sort,
+            },
           });
 
           if (world.paused && !gm) {
@@ -1586,9 +1921,29 @@ export class HostStateEngine {
             return;
           }
 
+          if (token.locked && !gm) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Token is locked.', makeCorrection());
+            return;
+          }
+
           let nextX = action.x;
           let nextY = action.y;
           let nextElev = action.elevation ?? token.elevation;
+          const nextRotation = action.rotation ?? token.rotation;
+          const waypoints = readWaypoints(action.waypoints);
+          if (
+            waypoints === null ||
+            ![nextX, nextY, nextElev, nextRotation].every((n) => Number.isFinite(n))
+          ) {
+            this.rejectCmd(
+              session,
+              cmd.cmdId,
+              'VALIDATION_FAILED',
+              'Invalid position.',
+              makeCorrection(),
+            );
+            return;
+          }
           if (this.tokenMoveValidator) {
             const check = this.tokenMoveValidator({
               scene,
@@ -1596,6 +1951,7 @@ export class HostStateEngine {
               x: nextX,
               y: nextY,
               elevation: nextElev,
+              ...(waypoints ? { waypoints } : {}),
               user: aclUser,
             });
             if (!check.allowed) {
@@ -1613,19 +1969,39 @@ export class HostStateEngine {
             nextElev = check.elevation ?? nextElev;
           }
 
+          // Fields chosen with the drag follow the same rules as `token.update`; nothing else of the
+          // command is read, so a move cannot carry any other field.
+          const edit = applyPlayerTokenPatch({
+            token,
+            patch: { movementAction: action.movementAction, sort: action.sort },
+            actor,
+            gm,
+            configure: this.allowed(aclUser, 'tokenConfigure'),
+            paused: world.paused,
+          });
+          if (!edit.ok) {
+            this.rejectCmd(session, cmd.cmdId, edit.code, edit.message, makeCorrection());
+            return;
+          }
+
           const updatedTokens = [...scene.tokens];
           updatedTokens[idx] = {
-            ...token,
+            ...edit.token,
             x: nextX,
             y: nextY,
             elevation: nextElev,
-            rotation: action.rotation ?? token.rotation,
+            rotation: nextRotation,
           };
           this.commitDocument(
             'Scene',
             { ...scene, tokens: updatedTokens, updatedAt: Date.now() },
             { cmdId: cmd.cmdId, originUserId: user.id },
           );
+          return;
+        }
+
+        case 'token.update': {
+          this.handleTokenUpdate(session, cmd.cmdId, action.sceneId, action.tokenId, action.patch);
           return;
         }
 
@@ -1881,11 +2257,43 @@ export class HostStateEngine {
           const list = Array.isArray(parentRec[action.field])
             ? [...(parentRec[action.field] as Array<Record<string, unknown>>)]
             : [];
-          const newItem = {
-            ...cloneDefault(action.data),
-            id: typeof action.data['id'] === 'string' ? action.data['id'] : generateId(),
-            author: user.id,
-          };
+          const id = typeof action.data['id'] === 'string' ? action.data['id'] : generateId();
+          if (list.some((item) => item['id'] === id)) {
+            this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'This id is already in use.');
+            return;
+          }
+          let newItem: Record<string, unknown>;
+          if (embeddedType === 'Token' && !gm) {
+            // Placing a token of an actor needs that actor; the GM's fields come from its prototype.
+            const actorId = action.data['actorId'];
+            const actor = typeof actorId === 'string' ? this.peekDocument('Actor', actorId) : null;
+            if (!actor || !canEdit(actor, aclUser)) {
+              this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'You do not own this actor.');
+              return;
+            }
+            const built = buildPlayerToken({
+              data: cloneDefault(action.data),
+              actor,
+              configure: this.allowed(aclUser, 'tokenConfigure'),
+              id,
+            });
+            if (!built.ok) {
+              this.rejectCmd(session, cmd.cmdId, built.code, built.message);
+              return;
+            }
+            newItem = built.token as unknown as Record<string, unknown>;
+          } else {
+            const parsed = validateDocument(embeddedType, {
+              ...cloneDefault(action.data),
+              id,
+              author: user.id,
+            });
+            if (!parsed.success) {
+              this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', `Invalid ${embeddedType}.`);
+              return;
+            }
+            newItem = parsed.data as unknown as Record<string, unknown>;
+          }
           list.push(newItem);
           parentRec[action.field] = list;
           parentRec['updatedAt'] = Date.now();
@@ -1913,13 +2321,27 @@ export class HostStateEngine {
             return;
           }
           const existingItem = list[idx]!;
+          const embeddedType = EMBEDDED_TYPE_BY_FIELD[action.collection]?.[action.field];
+          if (embeddedType === 'Token') {
+            this.handleTokenUpdate(session, cmd.cmdId, action.parentId, action.id, action.patch);
+            return;
+          }
           const isAuthor = existingItem['author'] === user.id;
           if (!gm && !isAuthor) {
             this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Cannot edit embedded document.');
             return;
           }
-          const updatedItem = safeDeepMerge(existingItem, action.patch);
+          let updatedItem = safeDeepMerge(existingItem, action.patch);
           updatedItem['id'] = action.id;
+          if (!gm && embeddedType) {
+            updatedItem['author'] = user.id;
+            const parsed = validateDocument(embeddedType, updatedItem);
+            if (!parsed.success) {
+              this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', `Invalid ${embeddedType}.`);
+              return;
+            }
+            updatedItem = parsed.data as unknown as Record<string, unknown>;
+          }
           list[idx] = updatedItem;
           parentRec[action.field] = list;
           parentRec['updatedAt'] = Date.now();
@@ -1947,7 +2369,20 @@ export class HostStateEngine {
             return;
           }
           const existingItem = list[idx]!;
-          if (!gm && existingItem['author'] !== user.id) {
+          if (EMBEDDED_TYPE_BY_FIELD[action.collection]?.[action.field] === 'Token') {
+            const token = existingItem as unknown as TokenDocument;
+            const actor = token.actorId ? this.peekDocument('Actor', token.actorId) : null;
+            if (!canControlToken(token, actor, aclUser) || !this.allowed(aclUser, 'tokenDelete')) {
+              this.rejectCmd(
+                session,
+                cmd.cmdId,
+                'FORBIDDEN',
+                'Cannot delete this token.',
+                this.tokenPutFor(aclUser, parent as SceneDocument, token),
+              );
+              return;
+            }
+          } else if (!gm && existingItem['author'] !== user.id) {
             this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Cannot delete embedded document.');
             return;
           }
@@ -1966,6 +2401,76 @@ export class HostStateEngine {
       const message = err instanceof Error ? err.message : 'Command execution failed';
       this.rejectCmd(session, cmd.cmdId, 'INTERNAL_ERROR', message);
     }
+  }
+
+  /** `token.update`: the owner of the token's actor changes it; every field is checked. */
+  private handleTokenUpdate(
+    session: ConnectedPeerSession,
+    cmdId: string,
+    sceneId: string,
+    tokenId: string,
+    patch: unknown,
+  ): void {
+    const user: AclUser = { id: session.user!.id, role: session.user!.role };
+    const scene = this.peekDocument('Scene', sceneId);
+    const idx = scene?.tokens.findIndex((t) => t.id === tokenId) ?? -1;
+    if (!scene || idx < 0) {
+      this.rejectCmd(session, cmdId, 'NOT_FOUND', 'Token not found.');
+      return;
+    }
+    const token = scene.tokens[idx]!;
+    const actor = token.actorId ? this.peekDocument('Actor', token.actorId) : null;
+    if (!canControlToken(token, actor, user)) {
+      // A hidden token answers like one that does not exist.
+      if (token.hidden) this.rejectCmd(session, cmdId, 'NOT_FOUND', 'Token not found.');
+      else {
+        this.rejectCmd(
+          session,
+          cmdId,
+          'FORBIDDEN',
+          'You do not have permission to change this token.',
+          this.tokenPutFor(user, scene, token),
+        );
+      }
+      return;
+    }
+    const requested =
+      patch !== null && typeof patch === 'object' ? (patch as Record<string, unknown>) : {};
+    const result = applyPlayerTokenPatch({
+      token,
+      patch: cloneDefault(requested),
+      actor,
+      gm: isGamemaster(user),
+      configure: this.allowed(user, 'tokenConfigure'),
+      paused: this.peekDocument('World', this.worldId)?.paused ?? false,
+    });
+    if (!result.ok) {
+      this.rejectCmd(
+        session,
+        cmdId,
+        result.code,
+        result.message,
+        this.tokenPutFor(user, scene, token),
+      );
+      return;
+    }
+    // The peer already shows what it asked for. Where the host decided otherwise (parsed values, the look
+    // of a variant), a diff against the host's previous version would not tell: send the token itself.
+    const applied = result.token as unknown as Record<string, unknown>;
+    const asRequested = Object.entries(requested).every(
+      ([key, value]) => JSON.stringify(applied[key]) === JSON.stringify(value),
+    );
+    if (!asRequested) {
+      const put = this.tokenPutFor(user, scene, result.token);
+      if (put) session.pendingOps.push(put);
+    }
+    const tokens = [...scene.tokens];
+    tokens[idx] = result.token;
+    this.commitDocument(
+      'Scene',
+      { ...scene, tokens, updatedAt: Date.now() },
+      { cmdId, originUserId: user.id },
+    );
   }
 
   private handleEphemeralMessage(session: ConnectedPeerSession, msg: EphemeralWireMessage): void {

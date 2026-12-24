@@ -1,6 +1,7 @@
 import { cloneDefault } from '../schema/index.js';
 import {
   OWNERSHIP_LEVELS,
+  createDocument,
   type ActorDocument,
   type CardsDocument,
   type ChatMessageDocument,
@@ -18,13 +19,50 @@ import {
   type RollTableDocument,
   type SceneDocument,
   type SettingDocument,
+  type TokenDocument,
   type UserDocument,
 } from '../documents/index.js';
+import { isGmFlagKey } from './gmFlags.js';
 import { isGamemaster, resolveOwnership, type AclUser } from './permissions.js';
+import { hasPlayerOwner, withPlayerOwnedMark } from './playerOwner.js';
+import type { TokenHealthPrivacy, TokenPrivacy } from './tokenPrivacy.js';
 
 export interface HostFilterContext {
   actorsById?: ReadonlyMap<string, ActorDocument>;
   journalsById?: ReadonlyMap<string, JournalEntryDocument>;
+  /** Optional world token privacy settings used to strip enemy HP/delta/conditions on the host. */
+  tokenPrivacy?: TokenPrivacy;
+  /** Users of the world: tells players which tokens belong to a player's actor (Party Vision). */
+  users?: readonly (AclUser & { readonly name?: string })[];
+  /** Finds a token on any scene: decides whether players may read its name in the tracker and the chat. */
+  findToken?: (tokenId: string) => TokenDocument | undefined;
+}
+
+/** PF2e `TokenDocument#playersCanSeeName`: the nameplate is shown to everyone, or a player owns the actor. */
+function isNameHidden(
+  token: Pick<TokenDocument, 'displayName'>,
+  actor: ActorDocument | undefined,
+  context: HostFilterContext,
+): boolean {
+  return (
+    token.displayName !== 'always' &&
+    token.displayName !== 'hover' &&
+    !hasPlayerOwner(actor, context.users ?? [])
+  );
+}
+
+/** Whether a combatant or a chat message must not name this creature to players. */
+export function isCreatureNameHidden(
+  tokenId: string | null | undefined,
+  actorId: string | null | undefined,
+  context: HostFilterContext | undefined,
+): boolean {
+  if (!context?.tokenPrivacy?.namesFollowTokens) return false;
+  const token = tokenId ? context.findToken?.(tokenId) : undefined;
+  const actor = context.actorsById?.get(token?.actorId ?? actorId ?? '');
+  // A token that is gone is judged by the prototype of its actor
+  const shown = token ?? actor?.prototypeToken;
+  return shown ? isNameHidden(shown, actor, context) : false;
 }
 
 const SECRET_TAG_NAMES = new Set(['section', 'div', 'aside', 'blockquote', 'span', 'p']);
@@ -86,26 +124,10 @@ export function stripSecretHtml(html: string): string {
 export function stripGmFlags(flags: DocumentFlags): DocumentFlags {
   const cleaned: DocumentFlags = {};
   for (const [ns, data] of Object.entries(flags)) {
-    const lowerNs = ns.toLowerCase();
-    if (
-      lowerNs === 'gm' ||
-      lowerNs === '__gm' ||
-      lowerNs.startsWith('_gm') ||
-      lowerNs === 'secret'
-    ) {
-      continue;
-    }
+    if (isGmFlagKey(ns)) continue;
     const cleanNs: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(data)) {
-      const lowerKey = k.toLowerCase();
-      if (
-        lowerKey === 'gm' ||
-        lowerKey === '__gm' ||
-        lowerKey.startsWith('_gm') ||
-        lowerKey === 'secret'
-      ) {
-        continue;
-      }
+      if (isGmFlagKey(k)) continue;
       cleanNs[k] = cloneDefault(v);
     }
     cleaned[ns] = cleanNs;
@@ -202,6 +224,127 @@ function filterJournalForUser(
   return cloned;
 }
 
+/** HP of a token as a non-owner may know it: exact, as a percentage, or nothing. */
+function maskTokenDelta(
+  delta: TokenDocument['delta'],
+  mode: TokenHealthPrivacy,
+): TokenDocument['delta'] {
+  const sys = (delta['system'] ?? {}) as Record<string, unknown>;
+  const attrs = (sys['attributes'] ?? {}) as Record<string, unknown>;
+  const hp = (attrs['hp'] ?? sys['hp']) as
+    { value?: number; max?: number; temp?: number } | undefined;
+  if (mode === 'none' || !hp || typeof hp.max !== 'number') return {};
+  const max = Math.max(1, Number(hp.max));
+  const value = Number(hp.value ?? hp.max);
+  if (mode === 'numbers') {
+    return { system: { attributes: { hp: { value, max, temp: Number(hp.temp ?? 0) } } } };
+  }
+  // Rounding must not make a wounded creature look healthy or a living one dead.
+  let percent = Math.round((value / max) * 100);
+  if (value > 0) percent = Math.max(1, percent);
+  if (value < max) percent = Math.min(99, percent);
+  return { system: { attributes: { hp: { value: percent, max: 100, temp: 0 } } } };
+}
+
+/** GM-only parts of an unlinked token's own actor data (the same fields the actor filter strips). */
+function stripGmDelta(delta: TokenDocument['delta']): TokenDocument['delta'] {
+  const { gmNotes: _notes, ownership: _ownership, ...rest } = delta;
+  const out: TokenDocument['delta'] = rest;
+  if (out['flags'] && typeof out['flags'] === 'object') {
+    out['flags'] = stripGmFlags(out['flags'] as DocumentFlags);
+  }
+  if (Array.isArray(out['items'])) {
+    out['items'] = (out['items'] as Record<string, unknown>[]).map((item) => ({
+      ...item,
+      ...('gmNotes' in item ? { gmNotes: '' } : {}),
+      ...(item['flags'] ? { flags: stripGmFlags(item['flags'] as DocumentFlags) } : {}),
+    }));
+  }
+  return out;
+}
+
+/**
+ * A token as a player gets it. A `secret` token of somebody else looks like any plain neutral token
+ * without an actor: every field that could tell it apart is set to an ordinary value.
+ */
+function filterTokenForUser(
+  token: TokenDocument,
+  user: AclUser,
+  context?: HostFilterContext,
+): TokenDocument | null {
+  // Hidden tokens NEVER leave the host.
+  if (token.hidden) return null;
+  const actor = token.actorId ? context?.actorsById?.get(token.actorId) : undefined;
+  const level = actor ? resolveOwnership(actor.ownership, user) : OWNERSHIP_LEVELS.NONE;
+  const isOwner = level >= OWNERSHIP_LEVELS.OWNER;
+
+  if (token.disposition === 'secret' && !isOwner) {
+    return createDocument(
+      'Token',
+      {
+        x: token.x,
+        y: token.y,
+        elevation: token.elevation,
+        sort: token.sort,
+        width: token.width,
+        height: token.height,
+        depth: token.depth,
+        shape: token.shape,
+        rotation: token.rotation,
+        lockRotation: token.lockRotation,
+        alpha: token.alpha,
+        occludable: token.occludable,
+        texture: token.texture,
+        circularMask: token.circularMask,
+        selectionShape: token.selectionShape,
+        ring: token.ring,
+        light: token.light,
+        name: '',
+        displayName: 'none',
+        displayBars: 'none',
+        disposition: 'neutral',
+      },
+      { id: token.id },
+    );
+  }
+
+  const clean: TokenDocument = {
+    ...token,
+    gmNotes: '',
+    flags: withPlayerOwnedMark(
+      stripGmFlags(token.flags),
+      hasPlayerOwner(actor, context?.users ?? []),
+    ),
+    delta: stripGmDelta(token.delta),
+    auras: token.auras.filter(
+      (aura) => aura.visibility !== 'gm' && (aura.visibility !== 'owner' || isOwner),
+    ),
+  };
+  if (context?.tokenPrivacy?.namesFollowTokens && isNameHidden(token, actor, context)) clean.name = '';
+  if (isOwner) return clean;
+
+  // Other forms of the creature (a disguise, a second phase) are for its owner only.
+  clean.variants = [];
+  clean.activeVariantId = null;
+  if (level >= OWNERSHIP_LEVELS.OBSERVER) return clean;
+
+  const privacy = context?.tokenPrivacy;
+  const ally = token.disposition === 'friendly';
+  const conditions =
+    (ally ? privacy?.allyConditionsVisibility : undefined) ??
+    privacy?.enemyConditionsVisibility ??
+    'all';
+  const health =
+    (ally ? privacy?.allyHealthMode : undefined) ?? privacy?.enemyHealthMode ?? 'numbers';
+  if (conditions !== 'all') {
+    clean.statusEffects = [];
+    // Everyone sees that a creature is down; any other big icon is a condition too.
+    clean.overlayEffect = token.overlayEffect === 'dead' ? 'dead' : null;
+  }
+  clean.delta = maskTokenDelta(token.delta, health);
+  return clean;
+}
+
 function filterSceneForUser(
   doc: SceneDocument,
   user: AclUser,
@@ -217,25 +360,9 @@ function filterSceneForUser(
   cloned.gmNotes = '';
   cloned.flags = stripGmFlags(cloned.flags);
 
-  // Hidden tokens NEVER leave the host.
   cloned.tokens = cloned.tokens
-    .filter((t) => !t.hidden)
-    .map((t) => {
-      const actor = t.actorId ? context?.actorsById?.get(t.actorId) : undefined;
-      const isOwner = actor
-        ? resolveOwnership(actor.ownership, user) >= OWNERSHIP_LEVELS.OWNER
-        : false;
-      return {
-        ...t,
-        gmNotes: '',
-        flags: stripGmFlags(t.flags),
-        auras: t.auras.filter((aura) => {
-          if (aura.visibility === 'gm') return false;
-          if (aura.visibility === 'owner' && !isOwner) return false;
-          return true;
-        }),
-      };
-    });
+    .map((token) => filterTokenForUser(token, user, context))
+    .filter((token): token is TokenDocument => token !== null);
 
   // Closed or locked secret doors are disguised as ordinary walls so players cannot inspect JSON.
   cloned.walls = cloned.walls.map((w) => {
@@ -304,7 +431,11 @@ function filterSceneForUser(
   return cloned;
 }
 
-function filterCombatForUser(doc: CombatDocument, user: AclUser): CombatDocument {
+function filterCombatForUser(
+  doc: CombatDocument,
+  user: AclUser,
+  context?: HostFilterContext,
+): CombatDocument {
   const cloned = cloneDefault(doc);
   if (isGamemaster(user)) return cloned;
 
@@ -313,15 +444,64 @@ function filterCombatForUser(doc: CombatDocument, user: AclUser): CombatDocument
     .filter((c) => !c.hidden)
     .map((c) => ({
       ...c,
+      ...(isCreatureNameHidden(c.tokenId, c.actorId, context) ? { name: '' } : {}),
       gmNotes: '',
       flags: stripGmFlags(c.flags),
     }));
   return cloned;
 }
 
+const asRecord = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+const asId = (value: unknown): string | null => (typeof value === 'string' ? value : null);
+
+/**
+ * Takes out of a message what this player must not learn: names of creatures whose nameplate they cannot
+ * see, and the exact hit points a damage report keeps for its Undo button.
+ */
+function hideCreatureData(
+  msg: ChatMessageDocument,
+  user: AclUser,
+  context: HostFilterContext | undefined,
+): void {
+  if (msg.speaker.alias && isCreatureNameHidden(msg.speaker.token, msg.speaker.actor, context)) {
+    msg.speaker.alias = context?.users?.find((u) => u.id === msg.author)?.name ?? '';
+  }
+  msg.rolls = msg.rolls.map((raw) => {
+    const roll = { ...asRecord(raw) };
+    if (roll['targetName'] && isCreatureNameHidden(asId(roll['targetTokenId']), null, context)) {
+      delete roll['targetName'];
+    }
+    const undo = roll['undoEntries'];
+    if (Array.isArray(undo)) {
+      // One line of the report per entry
+      const lines = msg.content.split('\n');
+      const label = typeof roll['targetLabel'] === 'string' ? roll['targetLabel'] : '';
+      undo.forEach((rawEntry, i) => {
+        const entry = asRecord(rawEntry);
+        const name = asId(entry['name']);
+        const line = lines[i];
+        if (!name || !line?.startsWith(name)) return;
+        if (isCreatureNameHidden(asId(entry['tokenId']), asId(entry['actorId']), context)) {
+          lines[i] = label + line.slice(name.length);
+        }
+      });
+      msg.content = lines.join('\n');
+      const own = undo.filter((rawEntry) => {
+        const actor = context?.actorsById?.get(asId(asRecord(rawEntry)['actorId']) ?? '');
+        return actor && resolveOwnership(actor.ownership, user) >= OWNERSHIP_LEVELS.OWNER;
+      });
+      if (own.length > 0) roll['undoEntries'] = own;
+      else delete roll['undoEntries'];
+    }
+    return roll;
+  }) as ChatMessageDocument['rolls'];
+}
+
 function filterChatMessageForUser(
   doc: ChatMessageDocument,
   user: AclUser,
+  context?: HostFilterContext,
 ): ChatMessageDocument | null {
   const gm = isGamemaster(user);
   const isAuthor = doc.author === user.id;
@@ -366,6 +546,7 @@ function filterChatMessageForUser(
   if (!gm) {
     cloned.gmNotes = '';
     cloned.flags = stripGmFlags(cloned.flags);
+    hideCreatureData(cloned, user, context);
   }
   return cloned;
 }
@@ -476,9 +657,9 @@ export function filterDocumentForUser<K extends CoreDocumentType>(
       return filterSceneForUser(doc as SceneDocument, user, context) as
         CoreDocumentTypeMap[K] | null;
     case 'Combat':
-      return filterCombatForUser(doc as CombatDocument, user) as CoreDocumentTypeMap[K];
+      return filterCombatForUser(doc as CombatDocument, user, context) as CoreDocumentTypeMap[K];
     case 'ChatMessage':
-      return filterChatMessageForUser(doc as ChatMessageDocument, user) as
+      return filterChatMessageForUser(doc as ChatMessageDocument, user, context) as
         CoreDocumentTypeMap[K] | null;
     case 'Cards':
       return filterCardsForUser(doc as CardsDocument, user) as CoreDocumentTypeMap[K] | null;

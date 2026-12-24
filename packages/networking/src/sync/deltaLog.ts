@@ -7,6 +7,8 @@ import {
   type CoreDocumentType,
   type CoreDocumentTypeMap,
   type HostFilterContext,
+  type SceneDocument,
+  type TokenDocument,
 } from '@delve/shared';
 import type { WireDeltaOp } from '../protocol/index.js';
 
@@ -222,7 +224,15 @@ function computeFilteredOpsFull<K extends CoreDocumentType>(
   const afterFiltered = afterDoc
     ? filterDocumentForUser(collection, afterDoc, user, context)
     : null;
+  return diffFilteredDocs(collection, id, beforeFiltered, afterFiltered);
+}
 
+function diffFilteredDocs<K extends CoreDocumentType>(
+  collection: K,
+  id: string,
+  beforeFiltered: CoreDocumentTypeMap[K] | null,
+  afterFiltered: CoreDocumentTypeMap[K] | null,
+): WireDeltaOp[] {
   if (!beforeFiltered && !afterFiltered) {
     return [];
   }
@@ -317,6 +327,77 @@ function computeFilteredOpsFull<K extends CoreDocumentType>(
     ops.push({ kind: 'doc.patch', collection, id, diff });
   }
   return ops;
+}
+
+/** Ops for an unchanged document that a user sees differently because the filter rules changed. */
+export function computeRefilterOps<K extends CoreDocumentType>(
+  collection: K,
+  doc: CoreDocumentTypeMap[K],
+  user: AclUser,
+  before: HostFilterContext,
+  after: HostFilterContext,
+): WireDeltaOp[] {
+  return diffFilteredDocs(
+    collection,
+    doc.id,
+    filterDocumentForUser(collection, doc, user, before),
+    filterDocumentForUser(collection, doc, user, after),
+  );
+}
+
+/**
+ * Tokens of an unchanged scene can look different to a player after the filter rules changed: the GM
+ * switched a privacy setting or gave away an actor. Compares how the user saw `scene` under `before`
+ * with how they see it under `after`. `tokenFilter` narrows the work to the tokens that can differ.
+ */
+export function computeTokenVisibilityOps(
+  scene: SceneDocument,
+  user: AclUser,
+  before: HostFilterContext,
+  after: HostFilterContext,
+  tokenFilter?: (token: TokenDocument) => boolean,
+): WireDeltaOp[] {
+  const tokens = tokenFilter ? scene.tokens.filter(tokenFilter) : scene.tokens;
+  if (tokens.length === 0) return [];
+  const old = filterTokensForUser(scene, tokens, user, before);
+  const next = filterTokensForUser(scene, tokens, user, after);
+  if (!old || !next) return [];
+  const oldById = new Map(old.map((t) => [t.id, t]));
+  const ops: WireDeltaOp[] = [];
+  for (const token of next) {
+    const prev = oldById.get(token.id);
+    const base = {
+      collection: 'Scene' as const,
+      parentId: scene.id,
+      field: 'tokens',
+      id: token.id,
+    };
+    if (!prev) {
+      ops.push({ kind: 'embedded.put', ...base, doc: token as unknown as Record<string, unknown> });
+      continue;
+    }
+    const diff = computeDiff(
+      prev as unknown as Record<string, unknown>,
+      token as unknown as Record<string, unknown>,
+    );
+    if (Object.keys(diff).length > 0) ops.push({ kind: 'embedded.patch', ...base, diff });
+  }
+  return ops;
+}
+
+/** The given tokens of `scene` as the user may see them; `null` when the scene itself is not visible. */
+export function filterTokensForUser(
+  scene: SceneDocument,
+  tokens: readonly TokenDocument[],
+  user: AclUser,
+  context: HostFilterContext,
+): TokenDocument[] | null {
+  const bare: Record<string, unknown> = { ...scene };
+  for (const field of EMBEDDED_ARRAY_FIELDS.Scene!) bare[field] = [];
+  bare['tokens'] = tokens;
+  return (
+    filterDocumentForUser('Scene', bare as unknown as SceneDocument, user, context)?.tokens ?? null
+  );
 }
 
 /**

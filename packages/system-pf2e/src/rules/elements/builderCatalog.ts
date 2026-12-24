@@ -3,7 +3,7 @@ import { RULE_ELEMENT_KEYS } from './types.js';
 
 /**
  * Visual Rule Element Builder Catalog & Bidirectional Form <-> Foundry JSON Converter:
- * Powers the click-based automation constructor in UI for all 38 PF2e Rule Elements,
+ * Powers the click-based automation constructor in UI for the PF2e Rule Elements,
  * plus 1-click curated presets (Fear Aura, Status Buff, Resistance, Persistent Poison,
  * Toggleable Stance, Sneak Attack Dice, Evasion Degree Shift, Battle Form, etc.).
  */
@@ -86,7 +86,7 @@ const DAMAGE_TYPE_OPTIONS = [
 ] as const;
 
 /**
- * Structured field schemas for all 38 PF2e Rule Elements.
+ * Structured field schemas for the PF2e Rule Elements.
  */
 export const PF2E_RULE_KEY_DESCRIPTORS: readonly Pf2eRuleKeyDescriptor[] = [
   {
@@ -472,7 +472,7 @@ export const PF2E_RULE_KEY_DESCRIPTORS: readonly Pf2eRuleKeyDescriptor[] = [
     ],
   },
   {
-    key: 'CritSpec',
+    key: 'CriticalSpecialization',
     category: 'combat',
     labelRu: 'Критическая специализация',
     labelEn: 'Critical Specialization',
@@ -619,6 +619,57 @@ export const PF2E_RULE_KEY_DESCRIPTORS: readonly Pf2eRuleKeyDescriptor[] = [
         type: 'string-list',
         default: ['immediate'],
       },
+    ],
+  },
+  {
+    key: 'LoseHitPoints',
+    category: 'defense',
+    labelRu: 'Потеря ОЗ',
+    labelEn: 'Lose Hit Points',
+    descriptionRu: 'Отнимает ОЗ при появлении предмета, без броска урона и сопротивлений.',
+    fields: [
+      { name: 'value', labelRu: 'Количество', labelEn: 'Amount', type: 'number', default: 5 },
+    ],
+  },
+  {
+    key: 'SubstituteRoll',
+    category: 'modifiers',
+    labelRu: 'Замена броска',
+    labelEn: 'Substitute Roll',
+    descriptionRu: 'Позволяет взять указанное число вместо броска d20.',
+    fields: [
+      {
+        name: 'selector',
+        labelRu: 'Селектор',
+        labelEn: 'Selector',
+        type: 'text',
+        default: 'skill-check',
+      },
+      { name: 'value', labelRu: 'Значение d20', labelEn: 'd20 value', type: 'number', default: 10 },
+      {
+        name: 'required',
+        labelRu: 'Обязательная замена',
+        labelEn: 'Required',
+        type: 'boolean',
+        default: false,
+      },
+    ],
+  },
+  {
+    key: 'ActorTraits',
+    category: 'alterations',
+    labelRu: 'Черты существа',
+    labelEn: 'Actor Traits',
+    descriptionRu: 'Добавляет существу черты или убирает их.',
+    fields: [
+      {
+        name: 'add',
+        labelRu: 'Добавить',
+        labelEn: 'Add',
+        type: 'string-list',
+        default: ['undead'],
+      },
+      { name: 'remove', labelRu: 'Убрать', labelEn: 'Remove', type: 'string-list', default: [] },
     ],
   },
   {

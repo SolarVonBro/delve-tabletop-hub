@@ -30,3 +30,27 @@ export {
   stripSecretHtml,
   type HostFilterContext,
 } from './filter.js';
+
+export { hasPlayerOwner, isTokenPlayerOwned } from './playerOwner.js';
+
+export {
+  TOKEN_PRIVACY_NAMESPACE,
+  TOKEN_PRIVACY_SETTING_KEYS,
+  TOKEN_NAMES_SETTING_KEY,
+  tokenPrivacyFromSettings,
+  type TokenConditionsPrivacy,
+  type TokenHealthPrivacy,
+  type TokenPrivacy,
+} from './tokenPrivacy.js';
+
+export {
+  TOKEN_CONFIG_FIELDS,
+  TOKEN_GM_FIELDS,
+  TOKEN_PLAY_FIELDS,
+  applyPlayerTokenPatch,
+  availableTokenVariants,
+  buildPlayerToken,
+  pickPlayerTokenPatch,
+  tokenVariantPatch,
+  type TokenEditResult,
+} from './tokenEdits.js';

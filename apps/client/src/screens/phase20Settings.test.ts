@@ -78,6 +78,8 @@ async function makeHost(isGm: boolean) {
     },
     modules: [],
     setModuleEnabled: async () => {},
+    openHealthStatus: () => undefined,
+    openPrototypeOverrides: () => undefined,
     openModuleManager: () => {},
     diagnostics: null,
     pluginErrors: [],

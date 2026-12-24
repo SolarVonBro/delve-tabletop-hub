@@ -197,12 +197,31 @@ describe('TokenManager (Sizes, Selection, Group Drag, Esc Cancel, Targeting, Twe
     ).toBe(true);
   });
 
-  it('defaults tokens to circular mask, circular selection ring, and computes Health Estimate tiers', () => {
+  it('defaults tokens to Foundry natural art (circularMask=false), circular selection ring, sort order, ownership ACL, and Health Estimate tiers', () => {
     const tok = createDocument('Token', { id: 'tok-circle', name: 'Knight' });
-    expect(tok.circularMask).toBe(true);
+    expect(tok.circularMask).toBe(false);
     expect(tok.selectionShape).toBe('circle');
     expect(tok.variants).toEqual([]);
     expect(tok.activeVariantId).toBeNull();
+    expect(tok.sort).toBe(0);
+    expect(tok.depth).toBe(1);
+    expect(tok.displayBars).toBe('owner');
+    expect(tok.bar1.attribute).toBe('attributes.hp');
+
+    // Ownership enforcement & secret disposition isolation for non-GM players
+    const mgr = new TokenManager({ grid: SQUARE_GRID, isGm: false });
+    const own = createDocument('Token', { id: 'p-own', name: 'Hero', x: 0, y: 0, sort: 1 });
+    const enemy = createDocument('Token', { id: 'p-foe', name: 'Goblin', x: 100, y: 0, disposition: 'hostile', sort: 2 });
+    const secret = createDocument('Token', { id: 'p-sec', name: 'Trap', x: 200, y: 0, disposition: 'secret', sort: 3 });
+    mgr.setTokens([enemy, own, secret]);
+    mgr.setOwnerTokenIds(['p-own']);
+    expect(mgr.getVisibleTokensSorted().map((t) => t.id)).toEqual(['p-own', 'p-foe', 'p-sec']);
+    expect(mgr.selectToken('p-foe')).toEqual([]);
+    expect(mgr.selectToken('p-sec')).toEqual([]);
+    expect(mgr.selectToken('p-own')).toEqual(['p-own']);
+    expect(mgr.beginDrag('p-foe', { x: 150, y: 50 })).toBe(false);
+    expect(mgr.hitTestToken({ x: 250, y: 50 })).toBeNull(); // secret token invisible to non-owner hit test
+    expect(mgr.toggleTarget('p-sec', 'u1')).toEqual([]);
 
     expect(computeHealthEstimate(100, 100, 'ru').key).toBe('uninjured');
     expect(computeHealthEstimate(85, 100, 'ru').label).toBe('Слегка ранен');

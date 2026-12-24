@@ -664,6 +664,8 @@ export function evaluateWeaponRunes(input: {
   potency: PotencyRank;
   striking: StrikingRune;
   property: readonly string[];
+  /** Runes given by an effect, beyond the places of the weapon. */
+  granted?: readonly string[];
   baseDice?: number;
   materialType?: string | null;
   materialGrade?: MaterialGrade | null;
@@ -672,7 +674,9 @@ export function evaluateWeaponRunes(input: {
   const extraSlot = matSpec?.extraPropertySlotAtHighGrade && input.materialGrade === 'high' ? 1 : 0;
   const maxPropertySlots = input.potency + extraSlot;
   const propertyOverflow = input.property.length > maxPropertySlots;
-  const activePropertyRunes = input.property.slice(0, maxPropertySlots);
+  const activePropertyRunes = [
+    ...new Set([...input.property.slice(0, maxPropertySlots), ...(input.granted ?? [])]),
+  ];
 
   const strikingDice = STRIKING_DICE_MAP[input.striking];
   const baseDice = Math.max(1, input.baseDice ?? 1);

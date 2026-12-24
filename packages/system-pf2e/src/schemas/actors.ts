@@ -99,6 +99,7 @@ export const CharacterSystemSchema = s.object(
         allies: s.string().default(''),
         enemies: s.string().default(''),
         organizations: s.string().default(''),
+        alliance: s.enum(['party', 'opposition'] as const).nullable().default('party'),
       })
       .default(() => ({
         level: 1,
@@ -122,6 +123,7 @@ export const CharacterSystemSchema = s.object(
         allies: '',
         enemies: '',
         organizations: '',
+        alliance: 'party' as const,
       })),
     abilities: Pf2eAttributesMapSchema,
     traits: Pf2eActorTraitsSchema,
@@ -131,6 +133,8 @@ export const CharacterSystemSchema = s.object(
           .object({
             value: s.number({ int: true, min: 0 }).default(16),
             temp: s.number({ int: true, min: 0 }).default(0),
+            /** Item that gave the temporary hit points. */
+            tempSource: s.string().nullable().optional(),
             flatBonus: s.number({ int: true }).default(0),
           })
           .default(() => ({ value: 16, temp: 0, flatBonus: 0 })),
@@ -319,6 +323,7 @@ export const CharacterSystemSchema = s.object(
           twoHand: s.boolean().default(false),
           versatile: s.string().nullable().default(null),
           modular: s.string().nullable().default(null),
+          doubleBarrel: s.boolean().optional(),
           thrown: s.boolean().default(false),
           ammo: s.number({ int: true, min: 0 }).nullable().default(null),
           loaded: s.boolean().default(true),
@@ -353,6 +358,7 @@ export const NpcSystemSchema = s.object(
         languages: s.array(s.string()).default(() => ['common']),
         source: s.string().default(''),
         recallKnowledgeSkills: s.array(s.string()).default(() => []),
+        alliance: s.enum(['party', 'opposition'] as const).nullable().default('opposition'),
       })
       .default(() => ({
         level: 1,
@@ -362,6 +368,7 @@ export const NpcSystemSchema = s.object(
         languages: ['common'],
         source: '',
         recallKnowledgeSkills: [],
+        alliance: 'opposition' as const,
       })),
     abilities: Pf2eAttributesMapSchema,
     traits: Pf2eActorTraitsSchema,
@@ -373,6 +380,8 @@ export const NpcSystemSchema = s.object(
             value: s.number({ int: true, min: 0 }).default(20),
             max: s.number({ int: true, min: 1 }).default(20),
             temp: s.number({ int: true, min: 0 }).default(0),
+            /** Item that gave the temporary hit points. */
+            tempSource: s.string().nullable().optional(),
             details: s.string().default(''),
           })
           .default(() => ({ value: 20, max: 20, temp: 0, details: '' })),
@@ -628,6 +637,8 @@ export const FamiliarSystemSchema = s.object(
           .object({
             value: s.number({ int: true, min: 0 }).default(5),
             temp: s.number({ int: true, min: 0 }).default(0),
+            /** Item that gave the temporary hit points. */
+            tempSource: s.string().nullable().optional(),
           })
           .default(() => ({ value: 5, temp: 0 })),
         speed: Pf2eSpeedsSchema,
@@ -735,6 +746,25 @@ export function createPf2eActor<T extends Pf2eActorType>(
   const schema = PF2E_ACTOR_SCHEMAS[type];
   const system = schema.parse(systemOverrides ?? {}) as Record<string, unknown>;
 
+  const sizeRaw = ((system.traits as { size?: string } | undefined)?.size ?? 'med') as string;
+  const dim =
+    type === 'familiar'
+      ? 0.5
+      : type === 'vehicle'
+        ? 2
+        : sizeRaw === 'tiny'
+          ? 0.5
+          : sizeRaw === 'lg'
+            ? 2
+            : sizeRaw === 'huge'
+              ? 3
+              : sizeRaw === 'grg'
+                ? 4
+                : 1;
+  const scale = sizeRaw === 'sm' ? 0.8 : 1;
+  const linkableSize =
+    type === 'character' || type === 'npc' || type === 'familiar' || type === 'vehicle';
+
   return createDocument(
     'Actor',
     {
@@ -746,13 +776,28 @@ export function createPf2eActor<T extends Pf2eActorType>(
       items,
       prototypeToken: {
         name,
-        actorLink: type === 'character' || type === 'familiar' || type === 'party',
+        actorLink:
+          type === 'character' || type === 'familiar' || type === 'party' || type === 'loot',
+        width: dim,
+        height: dim,
+        depth: dim,
+        texture: { scaleX: scale, scaleY: scale },
+        sight: {
+          enabled: type === 'character' || type === 'familiar' || type === 'party',
+          range: type === 'party' ? 1 : 0,
+        },
         disposition:
           type === 'character' || type === 'familiar' || type === 'party'
             ? 'friendly'
             : type === 'npc' || type === 'hazard'
               ? 'hostile'
               : 'neutral',
+        flags: {
+          pf2e: {
+            linkToActorSize: linkableSize,
+            autoscale: linkableSize,
+          },
+        },
       },
     },
     docOverrides.id ? { id: docOverrides.id } : undefined,

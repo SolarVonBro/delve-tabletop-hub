@@ -1,6 +1,7 @@
 import { Application, Graphics, Ticker, type Texture } from 'pixi.js';
 import {
   createDocument,
+  isTokenPlayerOwned,
   type AmbientLightDocument,
   type AmbientSoundDocument,
   type DrawingDocument,
@@ -29,7 +30,12 @@ import {
   type NoteHoverPreview,
   type PingStyle,
 } from '../annotations/index.js';
-import { AuraLayerRenderer, AuraManager, type EvaluatedAura } from '../auras/index.js';
+import {
+  AuraLayerRenderer,
+  AuraManager,
+  isTokenInsideAura,
+  type EvaluatedAura,
+} from '../auras/index.js';
 import { CameraController } from '../camera/index.js';
 import { FogLayerRenderer, FogOfWarManager } from '../fog/index.js';
 import {
@@ -43,19 +49,28 @@ import {
   type CalibrationResult,
   type GridConfig,
 } from '../grid/index.js';
-import { LayerStack } from '../layers/index.js';
+import { LayerStack, type CanvasLayerName } from '../layers/index.js';
 import { LevelManager, TileOverlayRenderer } from '../levels/index.js';
 import {
   collectActiveLightSources,
   computeDayNightState,
+  evaluatePointIllumination,
   hasAnyAnimatedLight,
   LightingLayerRenderer,
   TOKEN_LIGHT_PRESETS,
+  type DarkvisionAppearance,
   type DayNightState,
   type LightHandleKind,
   type ResolvedLightSource,
 } from '../lighting/index.js';
-import { clamp, normalizeRect, parseHexColor, type Point } from '../math/index.js';
+import {
+  boundsIntersectsRect,
+  clamp,
+  normalizeRect,
+  parseHexColor,
+  type Bounds,
+  type Point,
+} from '../math/index.js';
 import { PreferenceManager } from '../preferences/index.js';
 import { RegionEngine, RegionLayerRenderer, type RegionActionResult } from '../regions/index.js';
 import {
@@ -82,11 +97,20 @@ import {
   type TilePyramidManifest,
 } from '../tiles/index.js';
 import {
+  FlankingAndDistanceRenderer,
+  FloatyTextLayer,
   TokenLayerRenderer,
   TokenManager,
+  computeTokenDistanceUnits,
+  findFlankingPairs,
+  type FlankingLineSegment,
+  type FloatyTextOptions,
   type StatusIconLayout,
   type TokenDisplayPolicy,
+  type TokenExtraEffectIcon,
   type TokenResourceValue,
+  type HoverDistanceRenderInput,
+  type TokenVisualState,
 } from '../tokens/index.js';
 import {
   EffectSequencer,
@@ -95,8 +119,14 @@ import {
   type ProceduralEffectType,
 } from '../vfx/index.js';
 import {
+  evaluateTokenDetection,
+  hasTokenStatus,
+  isTokenBlinded,
+  pointInVisibilityPolygon,
   VisibilityWorkerClient,
   type ComputedLightPolygon,
+  type DarknessZoneInput,
+  type TokenDetectionResult,
   type VisibilityPolygonRequest,
 } from '../vision/index.js';
 import {
@@ -110,6 +140,29 @@ import {
   weldWallVertices,
   type WallPresetType,
 } from '../walls/index.js';
+import { DEFAULT_CANVAS_LABELS, type CanvasLabels } from './canvasLabels.js';
+
+/** What the light falls on (Foundry's primary canvas group): coloration techniques react to it. */
+const LIT_LAYERS = [
+  'background',
+  'tilesUnderfoot',
+  'drawingsUnder',
+  'tokens',
+  'tilesOverhead',
+  'drawingsOver',
+] as const satisfies readonly CanvasLayerName[];
+/** Leases of animations that change those layers without marking the canvas dirty. */
+const LIT_LAYER_LEASES = ['video-tokens', 'turn-marker', 'sense-pulse', 'token-tweens'] as const;
+
+/** Which tokens the viewer sees through, besides the owned ones (`setOwnerTokenIds`). */
+export interface TokenVisionAccess {
+  /** Tokens of actors the viewer has OBSERVER or higher permission for. */
+  observerTokenIds?: Iterable<string>;
+  /** Tokens of actors owned by any player: vision sources while Party Vision is on. */
+  playerOwnedTokenIds?: Iterable<string>;
+  /** Tokens of the character assigned to the viewer (flanking highlight without a selection). */
+  characterTokenIds?: Iterable<string>;
+}
 
 export type SceneLayerId =
   | 'tokens'
@@ -196,6 +249,9 @@ export type CanvasToolMode =
   | 'fogReveal'
   | 'fogHide';
 
+/** Screen distance that turns a press on empty canvas into a selection marquee. */
+const MARQUEE_DRAG_PX = 5;
+
 export interface VttCanvasEngineOptions {
   container: HTMLElement;
   initialProfile?: PerformanceProfile;
@@ -207,13 +263,21 @@ export interface VttCanvasEngineOptions {
   onGridCalibrated?: (result: CalibrationResult) => void;
   onNoteHover?: (preview: NoteHoverPreview | null) => void;
   onTokenHover?: (tokenId: string | null) => void;
+  /** Left button pressed on the canvas (before selection or dragging); `null` = not on a controllable token. */
+  onCanvasPress?: (tokenId: string | null) => void;
+  /** Plain left click (no modifiers, no drag) on a controllable token with the Select tool. */
+  onTokenClick?: (tokenId: string) => void;
   onRegionNotification?: (message: string, gmOnly: boolean) => void;
   onSelectionChange?: (selectedTokenIds: string[]) => void;
   onActiveObjectSelect?: (ref: SceneObjectRef | null) => void;
   onObjectDoubleClick?: (ref: SceneObjectRef) => void;
+  onObjectDoubleRightClick?: (ref: SceneObjectRef) => void;
   onObjectContextMenu?: (ev: CanvasContextMenuEvent) => void;
   onSceneMutated?: (reason: string) => void;
   onCameraChange?: () => void;
+  onTogglePause?: () => void;
+  onOpenControlledSheet?: (tokenId: string) => void;
+  getTokenSpeed?: (tokenId: string, action: TokenDocument['movementAction']) => number;
   /**
    * The app routes the rebindable keys (target, delete) through its own hotkey map and calls
    * `toggleTargetSelected()` / `deleteSelectedObject()`; the engine keeps only tool keys
@@ -267,23 +331,65 @@ export class VttCanvasEngine {
   private readonly fogRenderer: FogLayerRenderer;
   private readonly weatherRenderer: WeatherLayerRenderer;
   private readonly vfxRenderer: VfxLayerRenderer;
+  private readonly floatyTextLayer: FloatyTextLayer;
+  private readonly flankingDistanceRenderer: FlankingAndDistanceRenderer;
   private readonly calibrationOverlay: Graphics;
   private readonly onGridCalibrated?: (result: CalibrationResult) => void;
   private readonly onNoteHover?: (preview: NoteHoverPreview | null) => void;
   private readonly onTokenHover?: (tokenId: string | null) => void;
+  private readonly onCanvasPress?: (tokenId: string | null) => void;
+  private readonly onTokenClick?: (tokenId: string) => void;
+  private pressedTokenId: string | null = null;
+  private distanceShowLabel = true;
+  private distanceOrigin: ((hoveredTokenId: string) => string | null) | null = null;
   private readonly onRegionNotification?: (message: string, gmOnly: boolean) => void;
   private readonly onSelectionChange?: (selectedTokenIds: string[]) => void;
   private readonly onActiveObjectSelect?: (ref: SceneObjectRef | null) => void;
   private readonly onObjectDoubleClick?: (ref: SceneObjectRef) => void;
+  private onObjectDoubleRightClick?: (ref: SceneObjectRef) => void;
   private readonly onObjectContextMenu?: (ev: CanvasContextMenuEvent) => void;
   private readonly onSceneMutated?: (reason: string) => void;
   private readonly onCameraChange?: () => void;
+  private onTogglePause?: () => void;
+  private onOpenControlledSheet?: (tokenId: string) => void;
+  private getTokenSpeed?: (tokenId: string, action: TokenDocument['movementAction']) => number;
   private statusIconResolver: ((slug: string) => string | null) | null = null;
   private tokenDisplayPolicy: TokenDisplayPolicy | null = null;
   private dropTargetTokenId: string | null = null;
   private lastHoveredTokenId: string | null = null;
   private lastSelectedSignature = '';
   private lastEvaluatedAuras: EvaluatedAura[] = [];
+  private ownerTokenIds = new Set<string>();
+  private ownershipEnforced = false;
+  private partyVisionEnabled = false;
+  private observerTokenIds: ReadonlySet<string> = new Set();
+  private playerOwnedTokenIds: ReadonlySet<string> | null = null;
+  private characterTokenIds: ReadonlySet<string> | null = null;
+  private tokenReachResolver: ((tokenId: string) => number | null) | null = null;
+  private canvasLabels: Partial<CanvasLabels> | null = null;
+  private canDeleteTokens = false;
+  private gamePaused = false;
+  private unconstrainedMovement = false;
+  private distanceDisplayMode: 'always' | 'encounters' | 'never' = 'always';
+  private distanceLineWidth = 2;
+  private inCombat = false;
+  private altPressed = false;
+  private dragRulerHidden = false;
+  private dragMovementAction: TokenDocument['movementAction'] = 'walk';
+  /** Since the last frame an animation changed the layers the lights fall on. */
+  private litLayersMoved = false;
+  private dragElevation = 0;
+  private dragElevationStart = 0;
+  private copiedTokens: TokenDocument[] = [];
+  private lastPointerWorld: Point = { x: 0, y: 0 };
+  private lastRightClickAt = 0;
+  private lastRightClickRefKey = '';
+  private longPressPingTimer: ReturnType<typeof setTimeout> | null = null;
+  private longPressStartScreen: Point | null = null;
+  private longPressWorld: Point | null = null;
+  private longPressModifiers = { altKey: false, shiftKey: false };
+  private heldMoveCodes = new Set<string>();
+  private detectedTokens = new Map<string, TokenDetectionResult>();
 
   private app: Application | null = null;
   private rendererType: 'webgpu' | 'webgl' | 'headless' = 'headless';
@@ -307,6 +413,7 @@ export class VttCanvasEngine {
     origin: Point;
     radiusPx: number;
     polygon: Float32Array;
+    appearance?: DarkvisionAppearance;
   }> = [];
   private viewerHasLowLight = false;
   private activeDarknessPolygons: Float32Array[] = [];
@@ -398,7 +505,7 @@ export class VttCanvasEngine {
   private usePathfinding = false;
   private tokenSpeed = 25;
 
-  private spacePressed = false;
+  private isTargetMarqueeSelecting = false;
   private isPanning = false;
   private rightButtonPanning = false;
   private rightDownScreen: Point = { x: 0, y: 0 };
@@ -420,20 +527,27 @@ export class VttCanvasEngine {
     this.onGridCalibrated = options.onGridCalibrated;
     this.onNoteHover = options.onNoteHover;
     this.onTokenHover = options.onTokenHover;
+    this.onCanvasPress = options.onCanvasPress;
+    this.onTokenClick = options.onTokenClick;
     this.onRegionNotification = options.onRegionNotification;
     this.onSelectionChange = options.onSelectionChange;
     this.onActiveObjectSelect = options.onActiveObjectSelect;
     this.onObjectDoubleClick = options.onObjectDoubleClick;
+    this.onObjectDoubleRightClick = options.onObjectDoubleRightClick;
     this.onObjectContextMenu = options.onObjectContextMenu;
     this.onSceneMutated = options.onSceneMutated;
     this.onCameraChange = options.onCameraChange;
+    this.onTogglePause = options.onTogglePause;
+    this.onOpenControlledSheet = options.onOpenControlledSheet;
+    this.getTokenSpeed = options.getTokenSpeed;
 
     this.preferences = new PreferenceManager(options.initialProfile ?? 'balanced');
     this.currentGrid = {
       type: 'square',
       size: 100,
       distance: 5,
-      units: 'фт',
+      // No scene yet: `CanvasLabels.distanceUnit` stands in until one names its unit
+      units: '',
       color: '#c9b07a',
       alpha: 0.22,
       offsetX: 0,
@@ -473,6 +587,8 @@ export class VttCanvasEngine {
     this.fogRenderer = new FogLayerRenderer();
     this.weatherRenderer = new WeatherLayerRenderer();
     this.vfxRenderer = new VfxLayerRenderer();
+    this.floatyTextLayer = new FloatyTextLayer();
+    this.flankingDistanceRenderer = new FlankingAndDistanceRenderer();
     this.calibrationOverlay = new Graphics();
     this.calibrationOverlay.label = 'delve-grid-calibrator';
 
@@ -501,6 +617,8 @@ export class VttCanvasEngine {
         this.soundRenderer.view,
         this.noteRenderer.view,
         this.rulerRenderer.view,
+        this.flankingDistanceRenderer.view,
+        this.floatyTextLayer.view,
         this.pingRenderer.view,
         this.drawingRenderer.draftOverlay,
         this.tokenRenderer.interfaceOverlay,
@@ -545,6 +663,7 @@ export class VttCanvasEngine {
       profile: this.preferences.getProfile(),
       isGm: this.isGm,
     });
+    this.tokens.setShownFilter((state) => this.isTokenShown(state));
     this.tokens.on('tokens:changed', ({ reason }) => {
       if (
         reason === 'dragMove' ||
@@ -1136,10 +1255,8 @@ export class VttCanvasEngine {
     }
     if (prevKey !== nextKey) {
       this.onActiveObjectSelect?.(this.selectedObject ? { ...this.selectedObject } : null);
-      if (this.isGm) {
-        this.fogRenderer.invalidate();
-        this.scheduleVisibilityRecompute();
-      }
+      this.fogRenderer.invalidate();
+      this.scheduleVisibilityRecompute();
     }
     this.scheduler.markDirty();
   }
@@ -1241,29 +1358,58 @@ export class VttCanvasEngine {
   }
 
   deleteSelectedObject(): boolean {
+    // Multi-select token deletion takes precedence on the Tokens layer and enforces GM / TOKEN_DELETE permissions
+    if (this.activeLayer === 'tokens') {
+      const selectedTokens = this.tokens.getSelectedIds();
+      if (selectedTokens.length > 0) {
+        if (!this.isGm && !this.canDeleteTokens) return false;
+        let removedAny = false;
+        for (const id of selectedTokens) {
+          if (!this.isGm && !this.tokens.canControlToken(id)) continue;
+          if (this.tokens.removeToken(id)) removedAny = true;
+        }
+        if (removedAny) {
+          if (this.selectedObject?.kind === 'token') this.selectObject(null);
+          this.scheduleVisibilityRecompute();
+          this.scheduler.markDirty();
+          this.onSceneMutated?.('delete:token');
+        }
+        return removedAny;
+      }
+    }
+
     if (this.selectedObject) {
       const { kind, id } = this.selectedObject;
       let removed = false;
       switch (kind) {
         case 'token':
+          if (!this.isGm && (!this.canDeleteTokens || !this.tokens.canControlToken(id))) {
+            return false;
+          }
           removed = this.deleteToken(id);
           break;
         case 'wall':
+          if (!this.isGm) return false;
           removed = this.deleteWall(id);
           break;
         case 'light':
+          if (!this.isGm) return false;
           removed = this.deleteLight(id);
           break;
         case 'sound':
+          if (!this.isGm) return false;
           removed = this.deleteSound(id);
           break;
         case 'region':
+          if (!this.isGm) return false;
           removed = this.deleteRegion(id);
           break;
         case 'tile':
+          if (!this.isGm) return false;
           removed = this.deleteTile(id);
           break;
         case 'note':
+          if (!this.isGm) return false;
           removed = this.deleteNote(id);
           break;
         case 'drawing':
@@ -1278,14 +1424,18 @@ export class VttCanvasEngine {
     }
 
     const tokenIds = this.tokens.getSelectedIds();
-    if (tokenIds.length > 0 && this.isGm) {
+    if (tokenIds.length > 0 && (this.isGm || this.canDeleteTokens)) {
+      let removedAny = false;
       for (const id of tokenIds) {
-        this.tokens.removeToken(id);
+        if (!this.isGm && !this.tokens.canControlToken(id)) continue;
+        if (this.tokens.removeToken(id)) removedAny = true;
       }
-      this.scheduleVisibilityRecompute();
-      this.scheduler.markDirty();
-      this.onSceneMutated?.('delete:token');
-      return true;
+      if (removedAny) {
+        this.scheduleVisibilityRecompute();
+        this.scheduler.markDirty();
+        this.onSceneMutated?.('delete:token');
+      }
+      return removedAny;
     }
     return false;
   }
@@ -2122,6 +2272,292 @@ export class VttCanvasEngine {
     this.scheduler.markDirty();
   }
 
+  /**
+   * Synchronizes the set of tokens owned/controllable by the current user.
+   * Enforces Foundry-accurate player vision isolation, token selection/drag ACL,
+   * owner aura visibility, and `owner`/`ownerHover` display modes on canvas.
+   */
+  setOwnerTokenIds(ids: Iterable<string>): void {
+    this.ownerTokenIds = new Set(ids);
+    this.ownershipEnforced = true;
+    this.tokens.setOwnerTokenIds(this.ownerTokenIds);
+    this.scheduleVisibilityRecompute();
+    this.scheduler.markDirty();
+  }
+
+  /** Tokens the viewer sees through without owning them; omitted lists fall back to what the engine knows. */
+  setVisionAccess(access: TokenVisionAccess): void {
+    this.observerTokenIds = new Set(access.observerTokenIds ?? []);
+    this.playerOwnedTokenIds = access.playerOwnedTokenIds
+      ? new Set(access.playerOwnedTokenIds)
+      : null;
+    this.characterTokenIds = access.characterTokenIds ? new Set(access.characterTokenIds) : null;
+    this.scheduleVisibilityRecompute();
+    this.scheduler.markDirty();
+  }
+
+  /** Attack reach (scene units) for the flanking highlight; `null` = the token cannot flank. */
+  setTokenReachResolver(resolver: ((tokenId: string) => number | null) | null): void {
+    this.tokenReachResolver = resolver;
+    this.scheduler.markDirty();
+  }
+
+  /** Replaces the texts drawn on the canvas; omitted ones keep the built-in RU/EN wording. */
+  setCanvasLabels(labels: Partial<CanvasLabels> | null): void {
+    this.canvasLabels = labels;
+    this.scheduler.markDirty();
+  }
+
+  getCanvasLabels(): CanvasLabels {
+    const locale = this.tokenDisplayPolicy?.locale === 'en' ? 'en' : 'ru';
+    return { ...DEFAULT_CANVAS_LABELS[locale], ...this.canvasLabels };
+  }
+
+  /** Whether a token stands in another token's aura (same distance and wall rules as the drawn area). */
+  isTokenInAura(
+    sourceTokenId: string,
+    targetTokenId: string,
+    aura: { radius: number; wallsBlock: boolean; traits?: readonly string[] },
+  ): boolean {
+    const source = this.tokens.getToken(sourceTokenId);
+    const target = this.tokens.getToken(targetTokenId);
+    if (!source || !target) return false;
+    return isTokenInsideAura(
+      source,
+      target,
+      { radius: aura.radius, wallsBlock: aura.wallsBlock, traits: [...(aura.traits ?? [])] },
+      this.currentGrid,
+      this.localWallBvh,
+    );
+  }
+
+  setPartyVisionEnabled(enabled: boolean): void {
+    if (this.partyVisionEnabled === enabled) return;
+    this.partyVisionEnabled = enabled;
+    this.scheduleVisibilityRecompute();
+    this.scheduler.markDirty();
+  }
+
+  setCanDeleteTokens(allowed: boolean): void {
+    this.canDeleteTokens = allowed;
+  }
+
+  setGamePaused(paused: boolean): void {
+    if (this.gamePaused === paused) return;
+    this.gamePaused = paused;
+    if (paused && !this.isGm && this.tokens.isDragging) {
+      this.tokens.cancelMovement();
+      this.ruler.clear();
+    }
+    this.scheduler.markDirty();
+  }
+
+  getGamePaused(): boolean {
+    return this.gamePaused;
+  }
+
+  setUnconstrainedMovement(enabled: boolean): void {
+    const next = this.isGm ? Boolean(enabled) : false;
+    if (this.unconstrainedMovement === next) return;
+    this.unconstrainedMovement = next;
+    this.scheduler.markDirty();
+  }
+
+  getUnconstrainedMovement(): boolean {
+    return this.unconstrainedMovement;
+  }
+
+  setDistanceDisplayOptions(opts: {
+    mode?: 'always' | 'encounters' | 'never';
+    lineWidth?: number;
+    inCombat?: boolean;
+    /** False when the app shows the distance in its own tooltip and needs only the line. */
+    showLabel?: boolean;
+    /** Token the distance is measured from; without a resolver: the single selected or first own token. */
+    origin?: ((hoveredTokenId: string) => string | null) | null;
+  }): void {
+    if (opts.mode !== undefined) this.distanceDisplayMode = opts.mode;
+    if (opts.showLabel !== undefined) this.distanceShowLabel = opts.showLabel;
+    if (opts.origin !== undefined) this.distanceOrigin = opts.origin;
+    if (opts.lineWidth !== undefined) this.distanceLineWidth = clamp(opts.lineWidth, 0, 20);
+    if (opts.inCombat !== undefined) this.inCombat = opts.inCombat;
+    this.scheduler.markDirty();
+  }
+
+  setTokenSpeedResolver(
+    resolver: ((tokenId: string, action: TokenDocument['movementAction']) => number) | null,
+  ): void {
+    this.getTokenSpeed = resolver ?? undefined;
+  }
+
+  setCanvasActionCallbacks(callbacks: {
+    onTogglePause?: () => void;
+    onOpenControlledSheet?: (tokenId: string) => void;
+    onObjectDoubleRightClick?: (ref: SceneObjectRef) => void;
+  }): void {
+    if (callbacks.onTogglePause !== undefined) this.onTogglePause = callbacks.onTogglePause;
+    if (callbacks.onOpenControlledSheet !== undefined) {
+      this.onOpenControlledSheet = callbacks.onOpenControlledSheet;
+    }
+    if (callbacks.onObjectDoubleRightClick !== undefined) {
+      this.onObjectDoubleRightClick = callbacks.onObjectDoubleRightClick;
+    }
+  }
+
+  setTokenExtraEffects(tokenId: string, icons: readonly TokenExtraEffectIcon[]): void {
+    this.tokens.setTokenExtraEffects(tokenId, icons);
+    this.scheduler.markDirty();
+  }
+
+  showFloatyText(tokenId: string, text: string, opts?: FloatyTextOptions): boolean {
+    const state = this.tokens.getVisualState(tokenId);
+    if (!state) return false;
+    const origin = {
+      x: state.renderX + state.footprint.widthPx * 0.5,
+      y: state.renderY + state.footprint.heightPx * 0.3,
+    };
+    this.floatyTextLayer.emit(origin, text, opts, this.preferences.getProfile());
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+    return true;
+  }
+
+  rotateSelectedTokens(deltaDeg: number): boolean {
+    const selected = this.tokens.getSelectedIds();
+    if (selected.length === 0) return false;
+    let rotated = false;
+    for (const id of selected) {
+      if (!this.tokens.canControlToken(id)) continue;
+      const doc = this.tokens.getToken(id);
+      if (!doc || doc.locked) continue;
+      if (this.tokens.rotateToken(id, doc.rotation + deltaDeg, false)) {
+        rotated = true;
+      }
+    }
+    if (rotated) {
+      this.scheduleVisibilityRecompute();
+      this.scheduler.markDirty();
+      this.onSceneMutated?.('rotate:token');
+    }
+    return rotated;
+  }
+
+  toggleTargetAtCursor(additive = false): string[] {
+    if (this.lastHoveredTokenId && this.tokens.canInteractWithToken(this.lastHoveredTokenId)) {
+      const ids = this.tokens.toggleTarget(
+        this.lastHoveredTokenId,
+        this.viewerId,
+        this.viewerColor,
+        additive,
+      );
+      this.rings.triggerFlash(this.lastHoveredTokenId, 'target');
+      this.syncAnimationLeases();
+      this.scheduler.markDirty();
+      return ids;
+    }
+    const sel = this.tokens.getSelectedIds();
+    if (sel.length > 0) {
+      let last: string[] = [];
+      for (const id of sel) {
+        last = this.tokens.toggleTarget(
+          id,
+          this.viewerId,
+          this.viewerColor,
+          additive || sel.length > 1,
+        );
+      }
+      this.scheduler.markDirty();
+      return last;
+    }
+    return this.tokens.getTargetsForUser(this.viewerId);
+  }
+
+  copySelectedTokens(): number {
+    const selected = this.tokens.getSelectedIds();
+    const docs: TokenDocument[] = [];
+    for (const id of selected) {
+      if (!this.tokens.canControlToken(id)) continue;
+      const doc = this.tokens.getToken(id);
+      if (doc) docs.push(structuredClone(doc));
+    }
+    if (docs.length > 0) this.copiedTokens = docs;
+    return docs.length;
+  }
+
+  cutSelectedTokens(): number {
+    const count = this.copySelectedTokens();
+    if (count > 0 && (this.isGm || this.canDeleteTokens)) {
+      this.deleteSelectedObject();
+    }
+    return count;
+  }
+
+  pasteCopiedTokens(targetWorld?: Point): TokenDocument[] {
+    if (this.copiedTokens.length === 0 || !this.isGm) return [];
+    const anchor = targetWorld ?? this.lastPointerWorld;
+    const minX = Math.min(...this.copiedTokens.map((t) => t.x));
+    const minY = Math.min(...this.copiedTokens.map((t) => t.y));
+    const created: TokenDocument[] = [];
+    const gs = Math.max(1, this.currentGrid.size);
+    for (const src of this.copiedTokens) {
+      const { id: _oldId, ...rest } = structuredClone(src);
+      const rawX = anchor.x + (src.x - minX);
+      const rawY = anchor.y + (src.y - minY);
+      const snappedX =
+        this.currentGrid.offsetX + Math.round((rawX - this.currentGrid.offsetX) / gs) * gs;
+      const snappedY =
+        this.currentGrid.offsetY + Math.round((rawY - this.currentGrid.offsetY) / gs) * gs;
+      const doc = this.addToken({
+        ...rest,
+        x: snappedX,
+        y: snappedY,
+      });
+      created.push(doc);
+    }
+    if (created.length > 0) {
+      this.tokens.clearSelection();
+      for (const c of created) this.tokens.selectToken(c.id, true);
+      this.selectedObject = { kind: 'token', id: created[0]!.id };
+      this.onActiveObjectSelect?.({ kind: 'token', id: created[0]!.id });
+      this.onSceneMutated?.('paste:token');
+    }
+    return created;
+  }
+
+  duplicateSelectedTokens(): TokenDocument[] {
+    if (!this.isGm) return [];
+    const copied = this.copySelectedTokens();
+    if (copied === 0) return [];
+    const minX = Math.min(...this.copiedTokens.map((t) => t.x));
+    const minY = Math.min(...this.copiedTokens.map((t) => t.y));
+    return this.pasteCopiedTokens({
+      x: minX + this.currentGrid.size,
+      y: minY,
+    });
+  }
+
+  cycleOwnedTokens(reverse = false): TokenDocument | null {
+    const controllable = this.tokens
+      .getVisibleTokensSorted()
+      .filter((t) => this.tokens.canControlToken(t.id));
+    if (controllable.length === 0) return null;
+    const currentId = this.tokens.getSelectedIds()[0] ?? null;
+    const idx = currentId ? controllable.findIndex((t) => t.id === currentId) : -1;
+    const nextIdx = reverse
+      ? idx <= 0
+        ? controllable.length - 1
+        : idx - 1
+      : (idx + 1) % controllable.length;
+    const target = controllable[nextIdx]!;
+    this.selectObject({ kind: 'token', id: target.id });
+    this.flyToToken(target.id);
+    return target.document;
+  }
+
+  getTokenDetection(tokenId: string): TokenDetectionResult | null {
+    return this.detectedTokens.get(tokenId) ?? null;
+  }
+
   setDropTargetToken(tokenId: string | null): void {
     if (this.dropTargetTokenId === tokenId) return;
     this.dropTargetTokenId = tokenId;
@@ -2427,6 +2863,8 @@ export class VttCanvasEngine {
     this.lightingRenderer.destroy();
     this.fogRenderer.destroy();
     this.weatherRenderer.destroy();
+    this.floatyTextLayer.destroy();
+    this.flankingDistanceRenderer.destroy();
     this.calibrationOverlay.destroy();
     this.layers.destroy();
 
@@ -2436,6 +2874,73 @@ export class VttCanvasEngine {
       canvas.remove();
       this.app = null;
     }
+  }
+
+  /** Tokens of other floors are not drawn while a level is active. */
+  private isTokenOnVisibleLevel(state: TokenVisualState): boolean {
+    const level = this.levels.getActiveLevel();
+    if (!level) return true;
+    return this.levels.isElevationVisible(state.document.elevation, level.bottom, {
+      targetPoint: {
+        x: state.renderX + state.footprint.widthPx * 0.5,
+        y: state.renderY + state.footprint.heightPx * 0.5,
+      },
+      overheadTiles: this.tiles,
+    });
+  }
+
+  /** Token visibility depends on vision: always for players, for the GM only while previewing a token. */
+  private get detectionActive(): boolean {
+    if (this.currentScene?.tokenVision === false) return false;
+    // The preview ends with the selection, not when the next visibility result arrives: until then clicks
+    // on tokens outside the old preview would be lost
+    if (this.isGm) return this.gmVisionPreviewActive && this.tokens.getSelectedIds().length > 0;
+    return this.ownershipEnforced || this.detectedTokens.size > 0;
+  }
+
+  /**
+   * Foundry `Token#isVisible`: controlled tokens skip the vision test. The GM owns every token, so for the GM
+   * only the selection counts; players always see their own tokens.
+   */
+  private skipsVisionTest(tokenId: string): boolean {
+    return (!this.isGm && this.ownerTokenIds.has(tokenId)) || this.tokens.isSelected(tokenId);
+  }
+
+  private isTokenDetected(tokenId: string): boolean {
+    if (!this.detectionActive || this.skipsVisionTest(tokenId)) return true;
+    return this.detectedTokens.get(tokenId)?.visible ?? false;
+  }
+
+  private isTokenShown(state: TokenVisualState): boolean {
+    return this.isTokenOnVisibleLevel(state) && this.isTokenDetected(state.id);
+  }
+
+  /**
+   * Players' vision sources (Foundry and PF2e `Token#_isVisionSource`): the controlled tokens with sight, or,
+   * with none controlled, every token the player may observe. Party Vision adds the tokens of all
+   * player-owned actors in both cases.
+   */
+  private resolvePlayerSightTokens(
+    tokens: readonly TokenDocument[],
+    selected: ReadonlySet<string>,
+  ): TokenDocument[] {
+    const withSight = tokens.filter((t) => t.sight.enabled);
+    if (!this.ownershipEnforced) return withSight;
+    const observed = withSight.filter(
+      (t) => this.ownerTokenIds.has(t.id) || this.observerTokenIds.has(t.id),
+    );
+    const controlled = observed.filter((t) => selected.has(t.id));
+    const sources = new Set(controlled.length > 0 ? controlled : observed);
+    if (this.partyVisionEnabled) {
+      for (const t of withSight) {
+        const inParty = this.playerOwnedTokenIds
+          ? // On a player's side the host marks tokens of actors the player never receives
+            this.playerOwnedTokenIds.has(t.id) || isTokenPlayerOwned(t)
+          : t.disposition === 'friendly';
+        if (inParty) sources.add(t);
+      }
+    }
+    return [...sources];
   }
 
   // -------------------------------------------------------------------------
@@ -2496,20 +3001,27 @@ export class VttCanvasEngine {
           Math.min(this.currentScene?.width ?? 4000, 2400),
         );
 
-        // Foundry Token Vision Preview: when GM selects token(s) with sight enabled on the Tokens layer,
-        // preview strictly those selected token(s)' line of sight; deselecting restores full GM overview.
+        // GM: only the selected tokens (vision preview on the Tokens layer), else the whole scene.
         const selectedSet = new Set(this.tokens.getSelectedIds());
+        const tokenVision = this.currentScene?.tokenVision !== false;
         const gmPreviewTokens =
-          this.isGm && this.activeLayer === 'tokens'
+          this.isGm && tokenVision && this.activeLayer === 'tokens'
             ? visibleTokens.filter((t) => selectedSet.has(t.id) && t.sight.enabled)
             : [];
-        this.gmVisionPreviewActive = gmPreviewTokens.length > 0;
-        const sightTokens = this.gmVisionPreviewActive ? gmPreviewTokens : visibleTokens;
+        const gmPreview = gmPreviewTokens.length > 0;
+        const sightTokens = this.isGm
+          ? gmPreview
+            ? gmPreviewTokens
+            : visibleTokens
+          : this.resolvePlayerSightTokens(visibleTokens, selectedSet);
+        const blindedIds = new Set(sightTokens.filter(isTokenBlinded).map((t) => t.id));
 
         for (const tok of sightTokens) {
           if (!tok.sight.enabled) continue;
-          const radiusPx =
-            tok.sight.range > 0
+          // A blinded token sees no further than its own space
+          const radiusPx = blindedIds.has(tok.id)
+            ? Math.max(tok.width, tok.height) * this.currentGrid.size * 0.5
+            : tok.sight.range > 0
               ? (tok.sight.range / Math.max(0.1, this.currentGrid.distance)) * this.currentGrid.size
               : fallbackVisionRadius;
           visionRequests.push({
@@ -2531,18 +3043,27 @@ export class VttCanvasEngine {
         const visionBatch = await this.visibility.computeVisionBatch(visionRequests);
         if (this.destroyed) return;
 
-        this.liveVisionPolygons = visionBatch.results.map((r) => r.result.points);
+        this.gmVisionPreviewActive = gmPreview;
+        const useObserverVision = tokenVision && (!this.isGm || gmPreview);
+        // Lights that provide vision show their area to everybody
+        const visionLightPolygons = useObserverVision
+          ? activeSources
+              .filter((src) => src.vision && !src.negative)
+              .flatMap((src) => nextPolys.get(src.id) ?? [])
+          : [];
+        this.liveVisionPolygons = [
+          ...visionBatch.results.map((r) => r.result.points),
+          ...visionLightPolygons.map((p) => p.polygon),
+        ];
 
         // Compute observer vision modes (Low-Light Vision & Darkvision) for lighting composition
-        const useObserverVision = !this.isGm || this.gmVisionPreviewActive;
         let hasLowLight = false;
-        const darkvisionPolys: Array<{ origin: Point; radiusPx: number; polygon: Float32Array }> =
-          [];
+        const darkvisionPolys: typeof this.liveDarkvisionPolygons = [];
         if (useObserverVision) {
           const sightById = new Map(sightTokens.map((tk) => [tk.id, tk]));
           for (const vr of visionBatch.results) {
             const tok = sightById.get(vr.tokenId);
-            if (!tok) continue;
+            if (!tok || blindedIds.has(tok.id)) continue;
             const mode = tok.sight.visionMode;
             const det = tok.detectionModes ?? [];
             if (
@@ -2565,6 +3086,15 @@ export class VttCanvasEngine {
                 origin: vr.result.origin,
                 radiusPx: Math.max(1, dvRadiusPx),
                 polygon: vr.result.points,
+                appearance: {
+                  color: tok.sight.color,
+                  attenuation: tok.sight.attenuation,
+                  brightness: tok.sight.brightness,
+                  // 0 is the untouched schema default: darkvision is monochrome unless a colour is chosen
+                  saturation:
+                    tok.sight.saturation === 0 && !tok.sight.color ? -1 : tok.sight.saturation,
+                  contrast: tok.sight.contrast,
+                },
               });
             }
           }
@@ -2572,9 +3102,93 @@ export class VttCanvasEngine {
         this.viewerHasLowLight = hasLowLight;
         this.liveDarkvisionPolygons = darkvisionPolys;
 
+        // Wire evaluateTokenDetection for non-GM players & GM Token Vision Preview (invisible, darkness, tremorsense, hearing)
+        const nextDetected = new Map<string, TokenDetectionResult>();
+        if (useObserverVision && sightTokens.length > 0) {
+          const darknessZones: DarknessZoneInput[] = activeSources
+            .filter((src) => src.negative)
+            .map((src) => ({
+              x: src.x,
+              y: src.y,
+              radius: Math.max(src.brightPx, src.dimPx),
+              elevation: src.elevation,
+              darknessRank: src.darknessRank,
+            }));
+          const detCtx = {
+            bvh: this.localWallBvh,
+            gridSize: this.currentGrid.size,
+            gridDistance: this.currentGrid.distance,
+            globalDarkness: this.globalDarkness,
+            globalLightEnabled: this.globalLightEnabled,
+            darknessZones,
+            evaluateIllumination: (pt: Point, elev: number) =>
+              evaluatePointIllumination(
+                pt,
+                elev,
+                activeSources,
+                nextPolys,
+                this.globalDarkness,
+                this.globalLightEnabled,
+              ),
+          };
+
+          for (const token of visibleTokens) {
+            // GM-hidden tokens stay visible to the GM and take the usual vision test
+            const target = this.isGm && token.hidden ? { ...token, hidden: false } : token;
+            const inVisionLight =
+              visionLightPolygons.length > 0 &&
+              !hasTokenStatus(target, 'invisible') &&
+              visionLightPolygons.some((p) =>
+                pointInVisibilityPolygon(
+                  {
+                    x: target.x + target.width * this.currentGrid.size * 0.5,
+                    y: target.y + target.height * this.currentGrid.size * 0.5,
+                  },
+                  p.polygon,
+                ),
+              );
+            if (inVisionLight || this.skipsVisionTest(target.id)) {
+              nextDetected.set(target.id, {
+                tokenId: target.id,
+                visible: true,
+                precision: 'precise',
+                detectedBy: 'basicSight',
+                monochrome: false,
+              });
+              continue;
+            }
+            let best: TokenDetectionResult | null = null;
+            for (const obs of sightTokens) {
+              const res = evaluateTokenDetection(obs, target, detCtx);
+              if (!res.visible) continue;
+              if (!best || (best.precision === 'imprecise' && res.precision === 'precise')) {
+                best = res;
+                if (res.precision === 'precise' && !res.monochrome) break;
+              }
+            }
+            nextDetected.set(
+              target.id,
+              best ?? {
+                tokenId: target.id,
+                visible: false,
+                precision: 'hidden',
+                detectedBy: null,
+                monochrome: false,
+              },
+            );
+          }
+        }
+        this.detectedTokens = nextDetected;
+
         if (this.fogManager && this.fogEnabled && !this.gmVisionPreviewActive) {
-          for (const poly of this.liveVisionPolygons) {
-            this.fogManager.revealPolygon(this.viewerId, poly);
+          for (const r of visionBatch.results) {
+            // A blinded token explores nothing
+            if (!blindedIds.has(r.tokenId)) {
+              this.fogManager.revealPolygon(this.viewerId, r.result.points);
+            }
+          }
+          for (const light of visionLightPolygons) {
+            this.fogManager.revealPolygon(this.viewerId, light.polygon);
           }
           this.fogRenderer.invalidate();
         } else if (this.gmVisionPreviewActive) {
@@ -2640,14 +3254,15 @@ export class VttCanvasEngine {
       this.scheduler.releaseLease('pings');
     }
 
-    if (this.tokens.hasPlayingVideoTokens()) {
+    const visibleBounds = this.camera.getVisibleWorldBounds(64);
+    if (this.tokens.hasPlayingVideoTokens(visibleBounds)) {
       this.scheduler.acquireLease('video-tokens');
     } else {
       this.scheduler.releaseLease('video-tokens');
     }
 
-    const visibleBounds = this.camera.getVisibleWorldBounds(64);
     if (
+      this.preferences.getConfig().animatedLightFps > 0 &&
       hasAnyAnimatedLight(this.activeLightSources, this.preferences.getProfile(), visibleBounds)
     ) {
       this.scheduler.acquireLease('animated-lights');
@@ -2657,10 +3272,28 @@ export class VttCanvasEngine {
 
     const now = performance.now();
     const profile = this.preferences.getProfile();
+    // The marker spins for a whole turn: capped frame rate, on screen only, never in `eco`
+    if (profile !== 'eco' && this.isTurnMarkerAnimated(visibleBounds)) {
+      this.scheduler.acquireLease('turn-marker');
+    } else {
+      this.scheduler.releaseLease('turn-marker');
+    }
+    if (profile === 'ultra' && this.hasPulsingSense(visibleBounds)) {
+      this.scheduler.acquireLease('sense-pulse');
+    } else {
+      this.scheduler.releaseLease('sense-pulse');
+    }
+
     if (this.rings.hasActiveAnimations(now, profile)) {
       this.scheduler.acquireLease('ring-flashes');
     } else {
       this.scheduler.releaseLease('ring-flashes');
+    }
+
+    if (this.floatyTextLayer.hasActive) {
+      this.scheduler.acquireLease('floaty-text');
+    } else {
+      this.scheduler.releaseLease('floaty-text');
     }
 
     if (this.vfx.hasActiveEffects(now)) {
@@ -2669,7 +3302,7 @@ export class VttCanvasEngine {
       this.scheduler.releaseLease('vfx');
     }
 
-    if (this.auras.hasPulsingAura(profile)) {
+    if (this.auras.hasPulsingAura(profile, visibleBounds)) {
       this.scheduler.acquireLease('aura-pulse');
     } else {
       this.scheduler.releaseLease('aura-pulse');
@@ -2680,6 +3313,35 @@ export class VttCanvasEngine {
     } else {
       this.scheduler.releaseLease('weather');
     }
+  }
+
+  private isTurnMarkerAnimated(visibleBounds: Bounds): boolean {
+    const tokenId = this.rings.getActiveTurnTokenId();
+    const state = tokenId ? this.tokens.getVisualState(tokenId) : null;
+    if (!state) return false;
+    const marker = state.document.turnMarker;
+    return (
+      marker.mode !== 'disabled' &&
+      marker.animation !== 'none' &&
+      boundsIntersectsRect(visibleBounds, state.footprint.boundingRect) &&
+      this.isTokenShown(state)
+    );
+  }
+
+  private hasPulsingSense(visibleBounds: Bounds): boolean {
+    if (!this.detectionActive) return false;
+    for (const [tokenId, det] of this.detectedTokens) {
+      if (!det.visible || det.precision !== 'imprecise') continue;
+      const state = this.tokens.getVisualState(tokenId);
+      if (
+        state &&
+        boundsIntersectsRect(visibleBounds, state.footprint.boundingRect) &&
+        this.isTokenShown(state)
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -2739,8 +3401,16 @@ export class VttCanvasEngine {
     const weatherActive = this.weatherRenderer.step(deltaMs, profile);
     if (!weatherActive) this.scheduler.releaseLease('weather');
 
-    const lightsAnimated = this.scheduler.hasLease('animated-lights');
+    const floatyActive = this.floatyTextLayer.update(
+      deltaMs,
+      this.camera.getZoomIndependentScale(),
+    );
+    if (!floatyActive) this.scheduler.releaseLease('floaty-text');
 
+    if (camMoving || tokensMoving || ringsActive) this.litLayersMoved = true;
+
+    // Animated lights are not listed: a `true` here asks for the very next frame, past the profile's
+    // `animatedLightFps`. Their lease alone gives them frames at that rate.
     return (
       camMoving ||
       tokensMoving ||
@@ -2749,7 +3419,7 @@ export class VttCanvasEngine {
       ringsActive ||
       vfxActive ||
       weatherActive ||
-      lightsAnimated
+      floatyActive
     );
   }
 
@@ -2792,15 +3462,7 @@ export class VttCanvasEngine {
     const allVisibleTokens = this.tokens.getVisibleTokensSorted();
     // Multi-level visibility filtering when a floor band is active
     const filteredTokens = activeLevel
-      ? allVisibleTokens.filter((t) =>
-          this.levels.isElevationVisible(t.document.elevation, activeLevel.bottom, {
-            targetPoint: {
-              x: t.renderX + t.footprint.widthPx * 0.5,
-              y: t.renderY + t.footprint.heightPx * 0.5,
-            },
-            overheadTiles: this.tiles,
-          }),
-        )
+      ? allVisibleTokens.filter((t) => this.isTokenOnVisibleLevel(t))
       : allVisibleTokens;
 
     // Evaluate underfoot & overhead roof tile occlusion using controlled/visible observer tokens
@@ -2814,6 +3476,9 @@ export class VttCanvasEngine {
         elevation: t.document.elevation,
         visionRadiusPx:
           (t.document.sight.range / Math.max(0.1, this.currentGrid.distance)) *
+          this.currentGrid.size,
+        occludableRadiusPx:
+          (t.document.occludable.radius / Math.max(0.1, this.currentGrid.distance)) *
           this.currentGrid.size,
       }));
 
@@ -2856,16 +3521,28 @@ export class VttCanvasEngine {
     if (selSig !== this.lastSelectedSignature) {
       this.lastSelectedSignature = selSig;
       this.onSelectionChange?.(selectedIds);
-      if (this.isGm && this.activeLayer === 'tokens') {
+      // The GM previews the selected token's vision; a player sees through the selected tokens only
+      if (!this.isGm || this.activeLayer === 'tokens') {
         this.fogRenderer.invalidate();
         this.scheduleVisibilityRecompute();
       }
     }
 
+    // Tokens the viewer does not perceive are not drawn, and neither are their auras
+    const useDetectionFilter = this.detectionActive;
+    const renderTokens = useDetectionFilter
+      ? filteredTokens.filter((t) => this.isTokenDetected(t.id))
+      : filteredTokens;
+    const undetectedTokenIds = new Set(
+      renderTokens === filteredTokens
+        ? []
+        : filteredTokens.filter((t) => !renderTokens.includes(t)).map((t) => t.id),
+    );
+
     // Unified Visual + Mechanical Auras on Layer 5 (`auras`)
     const hoveredToken = filteredTokens.find((t) => t.hovered)?.id ?? null;
     this.lastEvaluatedAuras = this.auras.evaluate({
-      tokens: filteredTokens.map((t) => ({
+      tokens: (this.isGm ? filteredTokens : renderTokens).map((t) => ({
         ...t.document,
         x: t.renderX,
         y: t.renderY,
@@ -2873,17 +3550,36 @@ export class VttCanvasEngine {
       grid: this.currentGrid,
       wallBvh: this.localWallBvh,
       viewerIsGm: this.isGm,
+      ownerTokenIds: this.ownerTokenIds,
       hoveredTokenId: hoveredToken,
+      defaultUnits: this.getCanvasLabels().distanceUnit,
+      undetectedTokenIds,
     });
-    this.auraRenderer.sync(this.lastEvaluatedAuras, visibleBounds, nowMs, profile);
+    this.auraRenderer.sync(this.lastEvaluatedAuras, visibleBounds, nowMs, profile, zoomUiScale);
+
+    const impreciseTokenIds = new Set<string>();
+    const monochromeTokenIds = new Set<string>();
+    if (useDetectionFilter) {
+      for (const [tid, det] of this.detectedTokens.entries()) {
+        if (det.visible && det.precision === 'imprecise') impreciseTokenIds.add(tid);
+        if (det.visible && det.monochrome) monochromeTokenIds.add(tid);
+      }
+    }
 
     this.tokenRenderer.sync({
-      tokens: filteredTokens,
+      tokens: renderTokens,
       visibleBounds,
       zoomIndependentScale: zoomUiScale,
       cameraScale: camState.scale,
       rendererResolution: resolution,
+      gridSize: this.currentGrid.size,
+      gridUnits: this.currentGrid.units,
+      viewerId: this.viewerId,
       isGm: this.isGm,
+      highlightObjects: this.altPressed,
+      ownerTokenIds: this.ownerTokenIds,
+      impreciseTokenIds,
+      monochromeTokenIds,
       statusLayout: this.tokens.iconLayout,
       resolveStatusIcon: this.statusIconResolver ?? undefined,
       marqueeRect: this.tokens.currentMarquee,
@@ -2893,6 +3589,9 @@ export class VttCanvasEngine {
       displayPolicy: this.tokenDisplayPolicy,
       dropTargetTokenId: this.dropTargetTokenId,
     });
+
+    // PF2e Flanking Highlight (Alt held + targeted token) + On-demand Hover Distance Line
+    this.renderFlankingAndDistanceOverlay(renderTokens, zoomUiScale);
 
     // Scene Weather on Layer 12 (`weather`, auto-disabled in `eco`, masked under roofs & suppressWeather regions)
     const weatherElevation = activeElevation ?? 0;
@@ -2975,14 +3674,23 @@ export class VttCanvasEngine {
     const measuredRuler = this.ruler.isActive
       ? this.ruler.measure({
           grid: this.currentGrid,
-          speed: this.tokenSpeed,
+          speed: this.resolveActiveRulerSpeed(),
           bvh: this.localWallBvh,
           usePathfinding: this.usePathfinding,
           getTerrainCostMultiplier: (pt, elev) =>
             this.regions.getMovementCostMultiplierAt(pt, elev),
         })
       : null;
-    this.rulerRenderer.render(measuredRuler, this.ruler.getRemoteRulers(), zoomUiScale);
+    const labels = this.getCanvasLabels();
+    this.rulerRenderer.render(measuredRuler, this.ruler.getRemoteRulers(), zoomUiScale, {
+      movementActionLabel:
+        this.tokens.isDragging && this.dragMovementAction !== 'walk'
+          ? labels.movementActions[this.dragMovementAction]
+          : null,
+      hiddenRuler: this.tokens.isDragging && this.dragRulerHidden,
+      difficultTerrainLabel: labels.difficultTerrain,
+      hiddenLabel: labels.rulerHidden,
+    });
 
     this.pingRenderer.render(this.pings.getActivePings(), zoomUiScale);
 
@@ -3018,7 +3726,13 @@ export class VttCanvasEngine {
           darkvisionRangePx: this.liveDarkvisionPolygons[0]?.radiusPx ?? 0,
           darkvisionPolygons: this.liveDarkvisionPolygons,
         },
+        backdropLayers: LIT_LAYERS.map((name) => this.layers.getLayer(name)),
+        backdropChanged:
+          this.scheduler.isDirtyFrame ||
+          this.litLayersMoved ||
+          LIT_LAYER_LEASES.some((lease) => this.scheduler.hasLease(lease)),
       });
+      this.litLayersMoved = false;
     }
 
     if (this.fogManager) {
@@ -3026,7 +3740,9 @@ export class VttCanvasEngine {
         fogManager: this.fogManager,
         userId: this.viewerId,
         isGm: this.isGm,
-        fogEnabled: this.fogEnabled || this.gmVisionPreviewActive,
+        fogEnabled:
+          this.currentScene?.tokenVision !== false &&
+          (this.fogEnabled || this.gmVisionPreviewActive),
         previewTokenVision: this.gmVisionPreviewActive,
         liveVisionPolygons: this.liveVisionPolygons,
         activeDarknessPolygons: this.activeDarknessPolygons,
@@ -3271,6 +3987,18 @@ export class VttCanvasEngine {
         }
         return;
       }
+      // Foundry VTT canonical token rotation: Shift+Wheel = 45° (hex 60°), Ctrl+Wheel = 15° (hex 5°)
+      if (
+        (ev.shiftKey || ev.ctrlKey) &&
+        this.activeLayer === 'tokens' &&
+        this.tokens.getSelectedIds().length > 0
+      ) {
+        const isHex = this.currentGrid.type !== 'square' && this.currentGrid.type !== 'gridless';
+        const step = ev.shiftKey ? (isHex ? 60 : 45) : isHex ? 5 : 15;
+        const delta = ev.deltaY < 0 ? -step : step;
+        this.rotateSelectedTokens(delta);
+        return;
+      }
       const pt = getScreenPoint(ev);
       const factor = ev.deltaY < 0 ? 1.12 : 1 / 1.12;
       this.camera.zoomAtScreenPoint(factor, pt.x, pt.y);
@@ -3290,7 +4018,10 @@ export class VttCanvasEngine {
           return;
         }
         if (this.ruler.isActive) {
-          this.ruler.addWaypoint(world, activeElevation);
+          this.ruler.addWaypoint(
+            world,
+            this.tokens.isDragging ? this.dragElevation : activeElevation,
+          );
           this.scheduler.markDirty();
           return;
         }
@@ -3326,7 +4057,8 @@ export class VttCanvasEngine {
         return;
       }
 
-      if (ev.button === 1 || (ev.button === 0 && this.spacePressed)) {
+      // Q9: Panning via MMB only (Space is strictly Game Pause, NEVER panning!)
+      if (ev.button === 1) {
         this.isPanning = true;
         this.rightButtonPanning = false;
         this.lastPanScreen = screen;
@@ -3362,14 +4094,17 @@ export class VttCanvasEngine {
         return;
       }
 
-      // Target tool (click token to toggle target)
+      // Target tool: LMB click replaces target (Shift additive); drag marquee box-targets!
       if (this.toolMode === 'target') {
         const hitTok = this.tokens.hitTestToken(world);
         if (hitTok) {
-          this.tokens.toggleTarget(hitTok.id, this.viewerId, this.viewerColor, true);
+          this.tokens.toggleTarget(hitTok.id, this.viewerId, this.viewerColor, ev.shiftKey);
           this.rings.triggerFlash(hitTok.id, 'target');
           this.syncAnimationLeases();
           this.scheduler.markDirty();
+        } else {
+          this.isTargetMarqueeSelecting = true;
+          this.tokens.beginMarquee(world);
         }
         return;
       }
@@ -3393,7 +4128,10 @@ export class VttCanvasEngine {
         if (!this.ruler.isActive) {
           this.ruler.start(world, activeElevation);
         } else {
-          this.ruler.addWaypoint(world, activeElevation);
+          this.ruler.addWaypoint(
+            world,
+            this.tokens.isDragging ? this.dragElevation : activeElevation,
+          );
         }
         this.scheduler.markDirty();
         return;
@@ -3759,10 +4497,11 @@ export class VttCanvasEngine {
         return;
       }
 
-      // Door click in select mode
+      // Door click in select mode (blocked for non-GM while game is paused)
       if (this.toolMode === 'select') {
         const hitDoor = this.wallRenderer.hitTestDoor(this.walls, world, this.isGm, zoomUiScale);
         if (hitDoor) {
+          if (this.gamePaused && !this.isGm) return;
           void this.toggleDoor(hitDoor.id, false).then((changed) => {
             if (changed) this.onSceneMutated?.('door:toggle');
           });
@@ -3830,20 +4569,43 @@ export class VttCanvasEngine {
       }
 
       const hit = this.tokens.hitTestToken(world);
+      const controllable = hit && this.tokens.canControlToken(hit.id) ? hit.id : null;
+      this.pressedTokenId =
+        controllable &&
+        this.toolMode === 'select' &&
+        !ev.shiftKey &&
+        !ev.altKey &&
+        !ev.ctrlKey &&
+        !ev.metaKey
+          ? controllable
+          : null;
+      this.onCanvasPress?.(controllable);
       if (hit) {
+        if (!this.tokens.canControlToken(hit.id)) {
+          // Clicking an unowned visible token focuses it for inspection without gaining control
+          this.selectedObject = { kind: 'token', id: hit.id };
+          this.onActiveObjectSelect?.({ kind: 'token', id: hit.id });
+          return;
+        }
         this.selectedObject = { kind: 'token', id: hit.id };
         this.onActiveObjectSelect?.({ kind: 'token', id: hit.id });
         if (ev.shiftKey) {
           this.tokens.selectToken(hit.id, true);
-        } else {
+        } else if (!this.gamePaused || this.isGm) {
           const started = this.tokens.beginDrag(hit.id, world, false);
           if (started) {
+            this.dragMovementAction = hit.movementAction ?? 'walk';
+            this.dragElevation = hit.elevation;
+            this.dragElevationStart = hit.elevation;
+            this.dragRulerHidden = ev.altKey;
             const center = {
               x: hit.x + hit.width * this.currentGrid.size * 0.5,
               y: hit.y + hit.height * this.currentGrid.size * 0.5,
             };
             this.ruler.start(center, hit.elevation, hit.id);
           }
+        } else {
+          this.tokens.selectToken(hit.id, false);
         }
       } else {
         if (!ev.shiftKey) {
@@ -3852,13 +4614,43 @@ export class VttCanvasEngine {
         }
         this.isMarqueeSelecting = true;
         this.tokens.beginMarquee(world);
+        // Canonical Foundry LMB long-press (~700ms) on canvas fires a Ping!
+        this.clearLongPressPing();
+        this.longPressStartScreen = screen;
+        this.longPressWorld = world;
+        this.longPressModifiers = { altKey: ev.altKey, shiftKey: ev.shiftKey };
+        this.longPressPingTimer = setTimeout(() => {
+          if (!this.longPressWorld || this.destroyed) return;
+          this.isMarqueeSelecting = false;
+          this.tokens.cancelMarquee();
+          const style: PingStyle =
+            this.longPressModifiers.shiftKey && this.isGm
+              ? 'pull'
+              : this.longPressModifiers.altKey
+                ? 'alert'
+                : 'pulse';
+          this.triggerPing(this.longPressWorld.x, this.longPressWorld.y, style);
+          this.clearLongPressPing();
+        }, 700);
       }
     };
 
     const onPointerMove = (ev: PointerEvent) => {
       const screen = getScreenPoint(ev);
       const world = this.camera.screenToWorld(screen.x, screen.y);
+      this.lastPointerWorld = world;
       const zoomUiScale = this.camera.getZoomIndependentScale();
+
+      if (this.longPressStartScreen) {
+        if (
+          Math.hypot(
+            screen.x - this.longPressStartScreen.x,
+            screen.y - this.longPressStartScreen.y,
+          ) > 5
+        ) {
+          this.clearLongPressPing();
+        }
+      }
 
       if (this.isPanning) {
         if (this.rightButtonPanning && !this.rightMoved) {
@@ -3909,7 +4701,8 @@ export class VttCanvasEngine {
               },
             });
           } else if (this.draggingLightHandle.handle === 'rotation') {
-            const rawDeg = ((Math.atan2(dy, dx) * 180) / Math.PI + 90 + 360) % 360;
+            // Canonical Foundry rotation: 0° = South (+Y), clockwise
+            const rawDeg = ((Math.atan2(dy, dx) * 180) / Math.PI - 90 + 360) % 360;
             const deg = ev.shiftKey ? Math.round(rawDeg) : (Math.round(rawDeg / 5) * 5) % 360;
             this.updateLight(light.id, { rotation: deg });
           }
@@ -4104,14 +4897,15 @@ export class VttCanvasEngine {
       }
 
       if (this.tokens.isDragging) {
+        this.dragRulerHidden = ev.altKey;
         this.tokens.updateDrag(world, ev.shiftKey || !this.toolParams.snapToGrid);
         if (this.ruler.isActive) {
-          this.ruler.updateDestination(world);
+          this.ruler.updateDestination(world, this.dragElevation);
         }
         return;
       }
 
-      if (this.isMarqueeSelecting) {
+      if (this.isMarqueeSelecting || this.isTargetMarqueeSelecting) {
         this.tokens.updateMarquee(world);
         return;
       }
@@ -4126,7 +4920,11 @@ export class VttCanvasEngine {
           : null;
       if ((hoveredNote?.id ?? null) !== this.hoveredNoteId) {
         this.hoveredNoteId = hoveredNote?.id ?? null;
-        this.onNoteHover?.(hoveredNote ? buildNotePreview(hoveredNote, this.journalsById) : null);
+        this.onNoteHover?.(
+          hoveredNote
+            ? buildNotePreview(hoveredNote, this.journalsById, this.getCanvasLabels().untitledNote)
+            : null,
+        );
         this.scheduler.markDirty();
       }
 
@@ -4140,6 +4938,8 @@ export class VttCanvasEngine {
     };
 
     const onPointerUp = (ev: PointerEvent) => {
+      this.clearLongPressPing();
+
       if (this.isPanning) {
         const wasRightClick = this.rightButtonPanning && !this.rightMoved && ev.button === 2;
         this.isPanning = false;
@@ -4147,7 +4947,38 @@ export class VttCanvasEngine {
         this.rightMoved = false;
         if (wasRightClick) {
           const hit = this.hitTestSceneObject(this.rightDownWorld);
-          if (hit) this.selectObject(hit);
+          const now = performance.now();
+          const hitKey = hit ? `${hit.kind}:${hit.id}` : '';
+          const isDoubleRmb = Boolean(
+            hit && hitKey === this.lastRightClickRefKey && now - this.lastRightClickAt < 340,
+          );
+          this.lastRightClickAt = now;
+          this.lastRightClickRefKey = hitKey;
+
+          // Double-RMB on a token: open Token Config (GM/owner) or toggle Target (non-owned)
+          if (isDoubleRmb && hit?.kind === 'token') {
+            this.lastRightClickAt = 0;
+            if (this.tokens.canControlToken(hit.id)) {
+              this.onObjectDoubleRightClick?.(hit);
+            } else {
+              this.tokens.toggleTarget(hit.id, this.viewerId, this.viewerColor, ev.shiftKey);
+              this.rings.triggerFlash(hit.id, 'target');
+              this.syncAnimationLeases();
+              this.scheduler.markDirty();
+            }
+            return;
+          }
+
+          // Single RMB on an already-selected token MUST NOT wipe multi-selection!
+          if (hit) {
+            const keepMulti =
+              hit.kind === 'token' &&
+              this.tokens.getSelectedIds().length > 1 &&
+              this.tokens.getSelectedIds().includes(hit.id);
+            if (!keepMulti && (hit.kind !== 'token' || this.tokens.canControlToken(hit.id))) {
+              this.selectObject(hit);
+            }
+          }
           this.onObjectContextMenu?.({
             ref: hit,
             worldPoint: this.rightDownWorld,
@@ -4346,22 +5177,57 @@ export class VttCanvasEngine {
         return;
       }
 
+      const pressedTokenId = this.pressedTokenId;
+      this.pressedTokenId = null;
       if (this.tokens.isDragging) {
-        const bypassWalls = this.isGm && ev.shiftKey;
-        const moves = this.tokens.commitDrag(false);
+        // GM wall bypass via `U` (Unconstrained Movement) or GM+Alt+Shift; `Shift` alone is unsnapped snap-bypass!
+        const bypassWalls = this.isGm && (this.unconstrainedMovement || (ev.shiftKey && ev.altKey));
+        const waypoints = this.ruler.isActive ? this.ruler.getWaypoints() : [];
+        const elevationDelta = this.dragElevation - this.dragElevationStart;
+        const action = this.dragMovementAction;
+        const moves = this.tokens.commitDrag(false, {
+          elevationDelta,
+          movementAction: action,
+          path: waypoints,
+        });
         this.ruler.clear();
+        this.dragRulerHidden = false;
         if (moves.length > 0) {
-          void this.handleCommittedTokenMoves(moves, bypassWalls).then(() => {
+          void this.handleCommittedTokenMoves(
+            moves,
+            // Blinking past walls is the GM's privilege; for players walls block it like any move
+            bypassWalls || (this.isGm && action === 'blink'),
+            waypoints,
+            elevationDelta,
+          ).then(() => {
             this.onSceneMutated?.('move:token');
           });
+        } else if (pressedTokenId) {
+          this.onTokenClick?.(pressedTokenId);
         }
+        this.scheduler.markDirty();
+        return;
+      }
+      // Locked tokens and paused players select without starting a drag; it is still a click.
+      if (pressedTokenId) this.onTokenClick?.(pressedTokenId);
+
+      if (this.isTargetMarqueeSelecting) {
+        this.isTargetMarqueeSelecting = false;
+        this.tokens.commitTargetMarquee(this.viewerId, this.viewerColor, ev.shiftKey);
         this.scheduler.markDirty();
         return;
       }
 
       if (this.isMarqueeSelecting) {
         this.isMarqueeSelecting = false;
-        this.tokens.commitMarquee(ev.shiftKey);
+        // Foundry: a click is not a drag. A press without movement only releases the selection; otherwise it
+        // would pick a token that was hidden from the viewer when the button went down
+        const rect = this.tokens.currentMarquee;
+        const { scale } = this.camera.getState();
+        const dragged =
+          rect !== null && Math.hypot(rect.width, rect.height) * scale >= MARQUEE_DRAG_PX;
+        if (dragged) this.tokens.commitMarquee(ev.shiftKey);
+        else this.tokens.cancelMarquee();
       }
     };
 
@@ -4370,15 +5236,59 @@ export class VttCanvasEngine {
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if ((ev.target as HTMLElement | null)?.isContentEditable) return;
 
+      // Track Alt (Highlight Objects + Flanking Highlight + Hidden Drag Ruler)
+      if (ev.key === 'Alt' && !this.altPressed) {
+        this.altPressed = true;
+        if (this.tokens.isDragging) this.dragRulerHidden = true;
+        this.scheduler.markDirty();
+      }
+
+      // Q9: Space = Waypoint during Ruler/Drag, otherwise strictly Game Pause (NEVER panning!)
       if (ev.code === 'Space') {
         if (this.ruler.isActive) {
           ev.preventDefault();
-          this.ruler.addWaypoint();
+          this.ruler.addWaypoint(undefined, this.dragElevation);
           this.scheduler.markDirty();
           return;
         }
-        this.spacePressed = true;
+        // With app-level hotkeys the pause key is configurable and belongs to the app
+        if (!this.appHotkeys && this.onTogglePause && !ev.repeat) {
+          ev.preventDefault();
+          this.onTogglePause();
+        }
         return;
+      }
+
+      // During Token Drag: E/Q adjust waypoint elevation, Tab cycles movementAction!
+      if (this.tokens.isDragging) {
+        if (ev.code === 'KeyE' || ev.code === 'KeyQ') {
+          ev.preventDefault();
+          const step = this.currentGrid.distance || 5;
+          this.dragElevation += ev.code === 'KeyE' ? step : -step;
+          if (this.ruler.isActive) {
+            const wps = this.ruler.getWaypoints();
+            const last = wps[wps.length - 1];
+            if (last) this.ruler.updateDestination({ x: last.x, y: last.y }, this.dragElevation);
+          }
+          this.scheduler.markDirty();
+          return;
+        }
+        if (ev.code === 'Tab') {
+          ev.preventDefault();
+          const order: TokenDocument['movementAction'][] = [
+            'walk',
+            'crawl',
+            'climb',
+            'swim',
+            'fly',
+            'burrow',
+            'blink',
+          ];
+          const curIdx = order.indexOf(this.dragMovementAction);
+          this.dragMovementAction = order[(curIdx + 1) % order.length]!;
+          this.scheduler.markDirty();
+          return;
+        }
       }
 
       if (ev.key === 'Enter') {
@@ -4426,8 +5336,9 @@ export class VttCanvasEngine {
           this.setToolMode('select');
           return;
         }
-        if (this.isMarqueeSelecting) {
+        if (this.isMarqueeSelecting || this.isTargetMarqueeSelecting) {
           this.isMarqueeSelecting = false;
+          this.isTargetMarqueeSelecting = false;
           this.tokens.cancelMarquee();
           return;
         }
@@ -4435,30 +5346,138 @@ export class VttCanvasEngine {
         return;
       }
 
-      if (
-        !this.appHotkeys &&
-        (ev.key === 't' || ev.key === 'T' || ev.key === 'е' || ev.key === 'Е')
-      ) {
-        this.toggleTargetSelected();
+      // Foundry Core Token Layer hotkeys (Ctrl+C/X/V/D/A, Tab, C, U, R, Backquote)
+      if (this.activeLayer === 'tokens') {
+        if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
+          if (ev.code === 'KeyC') {
+            if (this.copySelectedTokens() > 0) ev.preventDefault();
+            return;
+          }
+          if (ev.code === 'KeyX') {
+            if (this.cutSelectedTokens() > 0) ev.preventDefault();
+            return;
+          }
+          if (ev.code === 'KeyV') {
+            if (this.pasteCopiedTokens().length > 0) ev.preventDefault();
+            return;
+          }
+          if (ev.code === 'KeyD') {
+            if (this.duplicateSelectedTokens().length > 0) ev.preventDefault();
+            return;
+          }
+          if (ev.code === 'KeyA') {
+            ev.preventDefault();
+            this.tokens.selectAllControllable();
+            this.scheduler.markDirty();
+            return;
+          }
+        }
+
+        if (!ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+          if (ev.code === 'Tab') {
+            ev.preventDefault();
+            this.cycleOwnedTokens(ev.shiftKey);
+            return;
+          }
+          if (ev.code === 'KeyC' && !ev.shiftKey) {
+            const selId = this.tokens.getSelectedIds()[0];
+            if (selId && this.onOpenControlledSheet) {
+              ev.preventDefault();
+              this.onOpenControlledSheet(selId);
+              return;
+            }
+          }
+          if (ev.code === 'KeyU' && this.isGm && !ev.shiftKey) {
+            ev.preventDefault();
+            this.setUnconstrainedMovement(!this.unconstrainedMovement);
+            return;
+          }
+          if (ev.code === 'KeyR' && !ev.shiftKey) {
+            ev.preventDefault();
+            this.setToolMode(this.toolMode === 'ruler' ? 'select' : 'ruler');
+            return;
+          }
+          if (ev.code === 'Backquote') {
+            const cycled = this.tokens.cycleStackAt(this.lastPointerWorld);
+            if (cycled) {
+              ev.preventDefault();
+              if (cycled.shared) this.onSceneMutated?.('sort:token');
+              this.selectObject({ kind: 'token', id: cycled.top.id });
+              return;
+            }
+          }
+        }
+      }
+
+      if (!this.appHotkeys && ev.code === 'KeyT' && !ev.ctrlKey && !ev.metaKey) {
+        this.toggleTargetAtCursor(ev.shiftKey);
         return;
       }
 
-      const selected = this.tokens.getSelectedIds();
-      if (selected.length > 0) {
+      // WASD / Arrow movement & Shift+Arrows rotation (by ev.code -> works in RU & EN layouts + 8-dir diagonals!)
+      const isMoveCode =
+        ev.code === 'ArrowLeft' ||
+        ev.code === 'ArrowRight' ||
+        ev.code === 'ArrowUp' ||
+        ev.code === 'ArrowDown' ||
+        ev.code === 'KeyA' ||
+        ev.code === 'KeyD' ||
+        ev.code === 'KeyW' ||
+        ev.code === 'KeyS';
+
+      if (isMoveCode && this.activeLayer === 'tokens' && !ev.ctrlKey && !ev.metaKey) {
+        const selected = this.tokens
+          .getSelectedIds()
+          .filter((id) => this.tokens.canControlToken(id));
+        if (selected.length === 0) return;
+
+        // Shift+Arrows / Shift+WASD rotates selected tokens to face that direction (1-to-1 Foundry!)
+        if (ev.shiftKey) {
+          ev.preventDefault();
+          this.heldMoveCodes.add(ev.code);
+          const dirX =
+            (this.heldMoveCodes.has('ArrowRight') || this.heldMoveCodes.has('KeyD') ? 1 : 0) -
+            (this.heldMoveCodes.has('ArrowLeft') || this.heldMoveCodes.has('KeyA') ? 1 : 0);
+          const dirY =
+            (this.heldMoveCodes.has('ArrowDown') || this.heldMoveCodes.has('KeyS') ? 1 : 0) -
+            (this.heldMoveCodes.has('ArrowUp') || this.heldMoveCodes.has('KeyW') ? 1 : 0);
+          if (dirX !== 0 || dirY !== 0) {
+            // Canonical Foundry heading: 0° = South (+Y), 90° = West (-X), 180° = North (-Y), 270° = East (+X)
+            const targetDeg = ((Math.atan2(dirY, dirX) * 180) / Math.PI - 90 + 360) % 360;
+            let rotated = false;
+            for (const id of selected) {
+              const doc = this.tokens.getToken(id);
+              if (!doc || doc.locked) continue;
+              if (this.tokens.rotateToken(id, targetDeg, false)) rotated = true;
+            }
+            if (rotated) {
+              this.scheduleVisibilityRecompute();
+              this.scheduler.markDirty();
+              this.onSceneMutated?.('rotate:token');
+            }
+          }
+          return;
+        }
+
+        if (this.gamePaused && !this.isGm) return;
+        ev.preventDefault();
+        this.heldMoveCodes.add(ev.code);
+
         const step = this.currentGrid.size;
-        let dx = 0;
-        let dy = 0;
-        if (ev.key === 'ArrowLeft' || ev.key === 'a' || ev.key === 'A') dx = -step;
-        else if (ev.key === 'ArrowRight' || ev.key === 'd' || ev.key === 'D') dx = step;
-        else if (ev.key === 'ArrowUp' || ev.key === 'w' || ev.key === 'W') dy = -step;
-        else if (ev.key === 'ArrowDown' || ev.key === 's' || ev.key === 'S') dy = step;
+        const dirX =
+          (this.heldMoveCodes.has('ArrowRight') || this.heldMoveCodes.has('KeyD') ? 1 : 0) -
+          (this.heldMoveCodes.has('ArrowLeft') || this.heldMoveCodes.has('KeyA') ? 1 : 0);
+        const dirY =
+          (this.heldMoveCodes.has('ArrowDown') || this.heldMoveCodes.has('KeyS') ? 1 : 0) -
+          (this.heldMoveCodes.has('ArrowUp') || this.heldMoveCodes.has('KeyW') ? 1 : 0);
+        const dx = dirX * step;
+        const dy = dirY * step;
 
         if (dx !== 0 || dy !== 0) {
-          ev.preventDefault();
-          const bypassWalls = this.isGm && ev.shiftKey;
+          const bypassWalls = this.isGm && this.unconstrainedMovement;
           for (const id of selected) {
             const doc = this.tokens.getToken(id);
-            if (!doc) continue;
+            if (!doc || doc.locked) continue;
             const halfW = doc.width * this.currentGrid.size * 0.5;
             const halfH = doc.height * this.currentGrid.size * 0.5;
             const fromCenter = { x: doc.x + halfW, y: doc.y + halfH };
@@ -4467,7 +5486,7 @@ export class VttCanvasEngine {
             if (bypassWalls) {
               this.tokens.moveToken(id, doc.x + dx, doc.y + dy, {
                 animate: true,
-                durationMs: 200,
+                durationMs: 180,
                 freeMove: true,
               });
               this.applyRegionTriggersForToken(id);
@@ -4479,7 +5498,7 @@ export class VttCanvasEngine {
                   if (this.destroyed || res.blocked) return;
                   this.tokens.moveToken(id, doc.x + dx, doc.y + dy, {
                     animate: true,
-                    durationMs: 200,
+                    durationMs: 180,
                     freeMove: false,
                   });
                   this.applyRegionTriggersForToken(id);
@@ -4496,8 +5515,20 @@ export class VttCanvasEngine {
     };
 
     const onKeyUp = (ev: KeyboardEvent) => {
-      if (ev.code === 'Space') {
-        this.spacePressed = false;
+      if (ev.key === 'Alt' && this.altPressed) {
+        this.altPressed = false;
+        if (this.tokens.isDragging) this.dragRulerHidden = false;
+        this.scheduler.markDirty();
+      }
+      this.heldMoveCodes.delete(ev.code);
+    };
+
+    const onWindowBlur = () => {
+      this.heldMoveCodes.clear();
+      this.clearLongPressPing();
+      if (this.altPressed) {
+        this.altPressed = false;
+        this.scheduler.markDirty();
       }
     };
 
@@ -4509,6 +5540,7 @@ export class VttCanvasEngine {
     canvas.addEventListener('pointerup', onPointerUp);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
 
     this.detachListeners = [
       () => canvas.removeEventListener('contextmenu', onContextMenu),
@@ -4519,32 +5551,169 @@ export class VttCanvasEngine {
       () => canvas.removeEventListener('pointerup', onPointerUp),
       () => window.removeEventListener('keydown', onKeyDown),
       () => window.removeEventListener('keyup', onKeyUp),
+      () => window.removeEventListener('blur', onWindowBlur),
     ];
+  }
+
+  private clearLongPressPing(): void {
+    if (this.longPressPingTimer) {
+      clearTimeout(this.longPressPingTimer);
+      this.longPressPingTimer = null;
+    }
+    this.longPressStartScreen = null;
+    this.longPressWorld = null;
+  }
+
+  private resolveActiveRulerSpeed(): number {
+    if (this.tokens.isDragging && this.getTokenSpeed) {
+      const selId = this.tokens.getSelectedIds()[0];
+      if (selId) {
+        const sp = this.getTokenSpeed(selId, this.dragMovementAction);
+        if (Number.isFinite(sp) && sp > 0) return sp;
+      }
+    }
+    return this.tokenSpeed;
+  }
+
+  /** PF2e edge-to-edge distance between two tokens, in scene units. */
+  measureTokenDistance(fromTokenId: string, toTokenId: string): number | null {
+    const from = this.tokens.getVisualState(fromTokenId);
+    const to = this.tokens.getVisualState(toTokenId);
+    return from && to ? computeTokenDistanceUnits(from, to, this.currentGrid) : null;
+  }
+
+  private renderFlankingAndDistanceOverlay(
+    visibleTokens: readonly TokenVisualState[],
+    zoomUiScale: number,
+  ): void {
+    const flankingLines: FlankingLineSegment[] = [];
+
+    // 1. PF2e Flanking Highlight (Alt held + viewer has targets): from the controlled tokens and the viewer's
+    //    own character. The GM owns everything, so only the selection counts there.
+    if (this.altPressed) {
+      const ownIds = this.characterTokenIds ?? (this.isGm ? null : this.ownerTokenIds);
+      const centerOf = (t: TokenVisualState): Point => ({
+        x: t.renderX + t.footprint.widthPx * 0.5,
+        y: t.renderY + t.footprint.heightPx * 0.5,
+      });
+      const pairs = findFlankingPairs({
+        tokens: visibleTokens,
+        grid: this.currentGrid,
+        targetIds: this.tokens.getTargetsForUser(this.viewerId),
+        isActor: (t) => t.selected || (ownIds?.has(t.id) ?? false),
+        reachOf: (t) =>
+          this.tokenReachResolver
+            ? this.tokenReachResolver(t.id)
+            : this.currentGrid.distance * Math.max(1, Math.round(t.document.width)),
+      });
+      const label = this.getCanvasLabels().flanking;
+      for (const pair of pairs) {
+        flankingLines.push({ from: centerOf(pair.from), to: centerOf(pair.to), label });
+      }
+    }
+
+    // 2. PF2e Hover Distance Line (on-demand when hovering another non-secret token)
+    let hoverDistance: HoverDistanceRenderInput | null = null;
+    const allowDist =
+      this.distanceDisplayMode === 'always' ||
+      (this.distanceDisplayMode === 'encounters' && this.inCombat);
+    if (allowDist && !this.tokens.isDragging && this.lastHoveredTokenId) {
+      const hovered = visibleTokens.find((t) => t.id === this.lastHoveredTokenId);
+      if (
+        hovered &&
+        !hovered.selected &&
+        (this.isGm ||
+          hovered.document.disposition !== 'secret' ||
+          this.ownerTokenIds.has(hovered.id))
+      ) {
+        const selectedIds = this.tokens.getSelectedIds();
+        const originId = this.distanceOrigin?.(hovered.id) ?? null;
+        const origin = this.distanceOrigin
+          ? visibleTokens.find((t) => t.id === originId)
+          : ((selectedIds.length === 1
+              ? visibleTokens.find((t) => t.id === selectedIds[0])
+              : null) ??
+            (this.isGm ? undefined : visibleTokens.find((t) => this.ownerTokenIds.has(t.id))));
+        if (origin && origin.id !== hovered.id) {
+          const distUnits = computeTokenDistanceUnits(origin, hovered, this.currentGrid);
+          if (distUnits >= this.currentGrid.distance) {
+            hoverDistance = {
+              fromToken: origin,
+              toToken: hovered,
+              grid: this.currentGrid,
+              distanceUnits: distUnits,
+              lineWidth: this.distanceLineWidth,
+              showLine: this.distanceLineWidth > 0,
+              showLabel: this.distanceShowLabel,
+            };
+          }
+        }
+      }
+    }
+
+    this.flankingDistanceRenderer.render({
+      flankingLines,
+      hoverDistance,
+      defaultUnits: this.getCanvasLabels().distanceUnit,
+      zoomIndependentScale: zoomUiScale,
+    });
   }
 
   private async handleCommittedTokenMoves(
     moves: ReadonlyArray<{ id: string; fromX: number; fromY: number; toX: number; toY: number }>,
-    bypassWalls: boolean,
+    ignoreWalls: boolean,
+    waypoints: ReadonlyArray<{ x: number; y: number; elevation: number }> = [],
+    elevationDelta = 0,
   ): Promise<void> {
     for (const m of moves) {
       const doc = this.tokens.getToken(m.id);
       if (!doc) continue;
-      if (!bypassWalls) {
+      if (!ignoreWalls && (m.fromX !== m.toX || m.fromY !== m.toY)) {
         const halfW = doc.width * this.currentGrid.size * 0.5;
         const halfH = doc.height * this.currentGrid.size * 0.5;
-        const check = await this.visibility.checkMovement(
-          { x: m.fromX + halfW, y: m.fromY + halfH },
-          { x: m.toX + halfW, y: m.toY + halfH },
-          doc.elevation,
-        );
-        if (this.destroyed) return;
-        if (check.blocked) {
-          this.tokens.moveToken(
-            m.id,
-            check.resolvedPoint.x - halfW,
-            check.resolvedPoint.y - halfH,
-            { animate: false, snap: false },
-          );
+        const startElevation = doc.elevation - elevationDelta;
+        // Waypoints belong to the dragged token; the others keep their offset in space and height
+        const legs: Array<{ from: Point; to: Point; elevation: number }> = [];
+        const first = waypoints[0];
+        if (first && waypoints.length >= 2) {
+          const deltaX = m.fromX + halfW - first.x;
+          const deltaY = m.fromY + halfH - first.y;
+          for (let i = 0; i < waypoints.length - 1; i++) {
+            const a = waypoints[i]!;
+            const b = waypoints[i + 1]!;
+            const isLast = i === waypoints.length - 2;
+            legs.push({
+              from: { x: a.x + deltaX, y: a.y + deltaY },
+              to: isLast
+                ? { x: m.toX + halfW, y: m.toY + halfH }
+                : { x: b.x + deltaX, y: b.y + deltaY },
+              elevation: startElevation + a.elevation - first.elevation,
+            });
+          }
+        } else {
+          legs.push({
+            from: { x: m.fromX + halfW, y: m.fromY + halfH },
+            to: { x: m.toX + halfW, y: m.toY + halfH },
+            elevation: startElevation,
+          });
+        }
+
+        for (const leg of legs) {
+          const check = await this.visibility.checkMovement(leg.from, leg.to, leg.elevation);
+          if (this.destroyed) return;
+          if (check.blocked) {
+            // Stopped before the leg's end: the height change of that leg did not happen either
+            if (doc.elevation !== leg.elevation) {
+              this.tokens.setTokenElevation(m.id, leg.elevation);
+            }
+            this.tokens.moveToken(
+              m.id,
+              check.resolvedPoint.x - halfW,
+              check.resolvedPoint.y - halfH,
+              { animate: false, snap: false },
+            );
+            break;
+          }
         }
       }
       this.applyRegionTriggersForToken(m.id);

@@ -187,3 +187,13 @@ export const PF2E_CONDITION_VISUALS: readonly ConditionVisualSpec[] = CONDITION_
     };
   },
 );
+
+/** `CONFIG.controlIcons.defeated` of foundryvtt/pf2e: the overlay of a dead or defeated token. */
+export const PF2E_DEAD_OVERLAY_VISUAL: ConditionVisualSpec = {
+  slug: 'dead',
+  labelRu: 'Мёртв',
+  labelEn: 'Dead',
+  img: `${PF2E_ICONS_BASE_PATH}conditions-2/dead.webp`,
+  valued: false,
+  overlayOnly: true,
+};

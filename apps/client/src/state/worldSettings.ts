@@ -4,13 +4,18 @@ import {
   DEFAULT_WORLD_PERMISSIONS,
   OWNERSHIP_LEVELS,
   createDocument,
+  hasWorldPermission,
   normalizeWorldPermissions,
+  parsePrototypeTokenOverrides,
   settingDocumentId,
+  type AclUser,
   type InitiativeTieBreaker,
   type OwnershipLevel,
+  type PrototypeTokenOverrides,
   type RollMode,
   type SettingDocument,
   type StorageAdapter,
+  type WorldPermissionKey,
   type WorldPermissionMatrix,
 } from '@delve/shared';
 import type {
@@ -20,6 +25,8 @@ import type {
   TokenNameVisibilityMode,
 } from '@delve/engine';
 import type { ExtensionRegistry, SettingChange, SettingDefinition } from '@delve/sdk';
+import { healthStatusTiers, parseHealthStatus, type HealthStatusData } from './healthStatus';
+import { HUD_SETTINGS } from './hudSettings';
 
 /**
  * World and client settings (phase 20).
@@ -204,6 +211,32 @@ export const CORE_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
       gm: 'settings.world.tokCondGm',
     },
   },
+  {
+    key: 'tokenDisplayGlobalOverride',
+    name: 'settings.world.tokenDisplayGlobalOverride',
+    hint: 'settings.world.tokenDisplayGlobalOverrideHint',
+    scope: 'world',
+    type: 'boolean',
+    default: false,
+  },
+  {
+    // Edited in the Health Statuses window, `null` = localized defaults.
+    key: 'healthStatusData',
+    name: 'game.healthStatus.title',
+    scope: 'world',
+    type: 'object',
+    default: null,
+    hidden: true,
+  },
+  {
+    // Edited in the Default Prototype Tokens window, `null` = nothing is overridden.
+    key: 'prototypeTokenOverrides',
+    name: 'game.protoOverrides.title',
+    scope: 'world',
+    type: 'object',
+    default: null,
+    hidden: true,
+  },
 ];
 
 const CLIENT_STORAGE_KEY = 'delve.settings.client.v1';
@@ -232,7 +265,7 @@ export class WorldSettingsService {
     this.registry = options.registry;
     this.clientStorage =
       options.clientStorage === undefined ? safeLocalStorage() : options.clientStorage;
-    for (const def of CORE_WORLD_SETTINGS) {
+    for (const def of [...CORE_WORLD_SETTINGS, ...HUD_SETTINGS]) {
       this.cleanups.push(this.registry.registerSetting(CORE_NAMESPACE, def));
     }
     this.cleanups.push(this.registry.onSettingChange((change) => this.onChange(change)));
@@ -292,6 +325,10 @@ export class WorldSettingsService {
     return normalizeWorldPermissions(this.get<unknown>(CORE_PERMISSIONS_SETTING.key));
   }
 
+  hasPermission(user: AclUser, key: WorldPermissionKey): boolean {
+    return hasWorldPermission(user, key, this.permissions());
+  }
+
   defaultOwnershipLevel(): Exclude<OwnershipLevel, typeof OWNERSHIP_LEVELS.INHERIT> {
     const choice = this.get<DefaultOwnershipChoice>('defaultOwnership');
     if (choice === 'observer') return OWNERSHIP_LEVELS.OBSERVER;
@@ -304,7 +341,19 @@ export class WorldSettingsService {
     return mode === 'gmroll' || mode === 'blindroll' || mode === 'selfroll' ? mode : 'public';
   }
 
+  healthStatus(locale: 'ru' | 'en'): HealthStatusData {
+    return parseHealthStatus(this.get('healthStatusData'), locale);
+  }
+
+  prototypeTokenOverrides(): PrototypeTokenOverrides {
+    return parsePrototypeTokenOverrides(this.get('prototypeTokenOverrides'));
+  }
+
   tokenDisplayPolicy(locale: 'ru' | 'en'): TokenDisplayPolicy {
+    const health = this.healthStatus(locale);
+    // With Health Status switched off there is no label to show instead of the numbers.
+    const estimate = (mode: TokenHealthDisplayMode): TokenHealthDisplayMode =>
+      mode === 'estimate' && !health.enabled ? 'none' : mode;
     const pickName = (v: unknown, fb: TokenNameVisibilityMode): TokenNameVisibilityMode =>
       v === 'always' || v === 'hover' || v === 'owner' || v === 'none' ? v : fb;
     const pickHp = (v: unknown, fb: TokenHealthDisplayMode): TokenHealthDisplayMode =>
@@ -316,10 +365,12 @@ export class WorldSettingsService {
     return {
       allyName: pickName(this.get('tokenAllyNameMode'), 'always'),
       enemyName: pickName(this.get('tokenEnemyNameMode'), 'hover'),
-      allyHealth: pickHp(this.get('tokenAllyHealthMode'), 'numbers'),
-      enemyHealth: pickHp(this.get('tokenEnemyHealthMode'), 'estimate'),
+      allyHealth: estimate(pickHp(this.get('tokenAllyHealthMode'), 'numbers')),
+      enemyHealth: estimate(pickHp(this.get('tokenEnemyHealthMode'), 'estimate')),
+      healthStatuses: healthStatusTiers(health),
       allyConditions: pickCond(this.get('tokenAllyConditionsVisibility'), 'all'),
       enemyConditions: pickCond(this.get('tokenEnemyConditionsVisibility'), 'all'),
+      globalOverride: Boolean(this.get('tokenDisplayGlobalOverride')),
       locale,
     };
   }

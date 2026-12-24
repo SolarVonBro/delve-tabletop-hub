@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import type {
   TokenHudDrawerGroup,
   TokenHudDrawerItem,
   TokenHudDrawerSection,
   TokenHudDrawerVariantChip,
+  TokenHudItemControl,
+  TokenHudItemSelect,
 } from '@delve/sdk';
 import { DuiIcon, useI18n, vTooltip } from '@delve/ui';
 import { writeDragPayload } from '../../state/dragDrop';
@@ -14,10 +16,16 @@ const props = withDefaults(
     drawer: TokenHudDrawerGroup;
     placement?: 'above' | 'side-right' | 'side-left';
     compact?: boolean;
+    /** Off: the filter field opens with its button or Ctrl+F, as in `pf2e-hud`. */
+    alwaysFilter?: boolean;
+    /** Grows with every press of the filter hotkey. */
+    filterSignal?: number;
   }>(),
   {
     placement: 'above',
     compact: false,
+    alwaysFilter: true,
+    filterSignal: 0,
   },
 );
 
@@ -37,17 +45,107 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+/** Right button on a statistic action: choose another statistic, DC or penalty first. */
+function openAlternates(actionId: string | undefined): void {
+  if (actionId) emit('hud-action', actionId);
+}
+
 const query = ref('');
-const hideUntrained = ref(false);
+const filterOpen = ref(false);
+const filterInput = ref<HTMLInputElement | null>(null);
+async function toggleFilter(): Promise<void> {
+  if (!props.alwaysFilter && filterOpen.value && query.value) {
+    query.value = '';
+    return;
+  }
+  filterOpen.value = props.alwaysFilter || !filterOpen.value;
+  await nextTick();
+  filterInput.value?.focus();
+}
+function closeFilter(clear: boolean): void {
+  if (clear) query.value = '';
+  filterOpen.value = false;
+  filterInput.value?.blur();
+}
+watch(() => props.filterSignal, () => void toggleFilter());
+
+/** As in the module, the filter is one setting for every actor, kept on this device. */
+const HIDE_UNTRAINED_KEY = 'delve.hud.hideUntrained';
+function readHideUntrained(): boolean {
+  try {
+    return localStorage.getItem(HIDE_UNTRAINED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+const hideUntrained = ref(readHideUntrained());
+watch(hideUntrained, (on) => {
+  try {
+    localStorage.setItem(HIDE_UNTRAINED_KEY, on ? '1' : '0');
+  } catch {
+    // Storage may be blocked: the filter then lives until the page is closed
+  }
+});
+
 const selectedInitiative = ref(props.drawer.initiativeBar?.selected ?? 'perception');
 
 watch(
   () => props.drawer.id,
   () => {
     query.value = '';
-    selectedInitiative.value = props.drawer.initiativeBar?.selected ?? 'perception';
   },
 );
+watch(
+  () => [props.drawer.id, props.drawer.initiativeBar?.selected] as const,
+  ([, selected]) => {
+    selectedInitiative.value = selected ?? 'perception';
+  },
+);
+
+/** Destructive controls need a second click within a few seconds. */
+const CONFIRM_MS = 3000;
+const armedControl = ref<string | null>(null);
+let armedTimer: ReturnType<typeof setTimeout> | undefined;
+function disarm(): void {
+  clearTimeout(armedTimer);
+  armedControl.value = null;
+}
+onBeforeUnmount(disarm);
+
+function onControl(control: TokenHudItemControl): void {
+  if (control.confirm && armedControl.value !== control.actionId) {
+    disarm();
+    armedControl.value = control.actionId;
+    armedTimer = setTimeout(disarm, CONFIRM_MS);
+    return;
+  }
+  disarm();
+  emit('hud-action', control.actionId);
+}
+
+const controlLabel = (control: TokenHudItemControl): string =>
+  armedControl.value === control.actionId
+    ? t('game.hud.sidebar.confirm', { label: control.label })
+    : control.label;
+
+function onSelect(ev: Event, select: TokenHudItemSelect): void {
+  const el = ev.target as HTMLSelectElement;
+  const { value } = el;
+  // The model decides what is selected: a refused change must not stay on screen
+  el.value = select.selected;
+  if (value !== select.selected) emit('hud-action', select.actionPrefix + value);
+}
+
+function onStrikeRoll(item: TokenHudDrawerItem, index: number): void {
+  const button = item.mapButtons?.[index];
+  if (button?.actionId) emit('hud-action', button.actionId);
+  else if (button) emit('trigger-item', { item, formulaOverride: button.formula });
+}
+
+function onStrikeName(item: TokenHudDrawerItem): void {
+  if (item.mapButtons?.[0]?.actionId) onStrikeRoll(item, 0);
+  else if (item.formula) emit('trigger-item', { item });
+}
 
 const columnCount = computed<number>(() => {
   const pref = props.drawer.columns ?? 2;
@@ -69,7 +167,7 @@ const filteredSections = computed<readonly TokenHudDrawerSection[]>(() => {
       return (
         it.label.toLowerCase().includes(q) ||
         (it.subtitle ?? '').toLowerCase().includes(q) ||
-        (it.traits ?? []).some((tr) => tr.toLowerCase().includes(q)) ||
+        [...(it.traits ?? []), ...(it.traitLabels ?? [])].some((tr) => tr.toLowerCase().includes(q)) ||
         (it.variantChips ?? []).some((vc) => vc.label.toLowerCase().includes(q))
       );
     });
@@ -169,13 +267,27 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
           <span>{{ t('game.hud.hideUntrained') }}</span>
         </label>
 
-        <div class="sb-search-box">
+        <button
+          v-if="!alwaysFilter && !filterOpen"
+          v-tooltip="t('game.hud.drawerSearch')"
+          type="button"
+          class="sb-close"
+          :class="{ active: query !== '' }"
+          :aria-label="t('game.hud.drawerSearch')"
+          @click="toggleFilter"
+        >
+          <DuiIcon name="search" :size="14" />
+        </button>
+        <div v-else class="sb-search-box">
           <DuiIcon name="search" :size="12" class="sb-search-ico" />
           <input
+            ref="filterInput"
             v-model="query"
             type="search"
             class="sb-search"
             :placeholder="t('game.hud.drawerSearch')"
+            @keydown.enter.prevent="closeFilter(false)"
+            @keydown.escape.prevent.stop="closeFilter(true)"
           />
         </div>
 
@@ -230,7 +342,12 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
           <DuiIcon name="dices" :size="14" />
           <span>{{ t('game.hud.rollInitiative') }}</span>
         </button>
-        <select v-model="selectedInitiative" class="sb-init-sel" :aria-label="t('game.hud.rollInitiative')">
+        <select
+          v-model="selectedInitiative"
+          class="sb-init-sel"
+          :aria-label="t('game.hud.rollInitiative')"
+          @change="emit('hud-action', `set-initiative-stat:${selectedInitiative}`)"
+        >
           <option v-for="opt in drawer.initiativeBar.options" :key="opt.value" :value="opt.value">
             {{ opt.label }}
           </option>
@@ -300,9 +417,11 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
                 `kind-${item.kind ?? 'action'}`,
                 {
                   untrained: item.proficient === false,
+                  inactive: item.inactive,
                   'toggle-on': item.kind === 'toggle' && item.toggleActive,
                 },
               ]"
+              :style="item.depth ? { marginLeft: `${Math.min(item.depth, 4) * 14}px` } : undefined"
               draggable="true"
               :data-drawer-item="item.id"
               @dragstart="onDragStart($event, item)"
@@ -314,7 +433,8 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
                   <button
                     type="button"
                     class="strike-name-btn"
-                    @click="emit('trigger-item', { item })"
+                    :disabled="!item.formula"
+                    @click="onStrikeName(item)"
                   >
                     {{ item.label }}
                   </button>
@@ -322,18 +442,18 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
                 </div>
 
                 <div v-if="item.traits && item.traits.length > 0" class="chip-row traits">
-                  <span v-for="tr in item.traits.slice(0, 5)" :key="tr" class="v-chip tone-trait">
+                  <span v-for="tr in (item.traitLabels ?? item.traits).slice(0, 5)" :key="tr" class="v-chip tone-trait">
                     {{ tr }}
                   </span>
                 </div>
 
-                <div class="chip-row">
+                <div v-if="item.mapButtons?.length || item.damageFormula" class="chip-row">
                   <button
                     v-for="(mb, idx) in item.mapButtons ?? []"
                     :key="idx"
                     type="button"
                     class="v-chip tone-attack sb-map-btn"
-                    @click="emit('trigger-item', { item, formulaOverride: mb.formula })"
+                    @click="onStrikeRoll(item, idx)"
                   >
                     {{ mb.label }}
                   </button>
@@ -376,6 +496,7 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
                     class="card-main-btn"
                     :disabled="item.proficient === false"
                     @click="onRowClick(item)"
+                    @contextmenu.prevent="openAlternates(item.alternateActionId)"
                   >
                     <span
                       class="card-lbl"
@@ -462,11 +583,102 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
                     class="v-chip"
                     :class="`tone-${vc.tone ?? 'default'}`"
                     @click="onVariantClick(item, vc)"
+                    @contextmenu.prevent="openAlternates(vc.alternateActionId)"
                   >
                     {{ vc.label }}
                   </button>
                 </div>
               </template>
+
+              <!-- Extra chip lines: versatile types, grip, draw / sheathe, extra damage -->
+              <div v-for="row in item.chipRows ?? []" :key="row.id" class="chip-row">
+                <span v-if="row.label" class="row-lbl">{{ row.label }}</span>
+                <button
+                  v-for="chip in row.chips"
+                  :key="chip.id"
+                  v-tooltip="chip.tooltip ?? ''"
+                  type="button"
+                  class="v-chip"
+                  :class="[`tone-${chip.tone ?? 'default'}`, { active: chip.active }]"
+                  :aria-pressed="chip.active === undefined ? undefined : chip.active"
+                  :disabled="chip.disabled"
+                  :data-chip-action="chip.actionId"
+                  @click="onVariantClick(item, chip)"
+                >
+                  {{ chip.label }}
+                </button>
+              </div>
+
+              <!-- Selects, counters and icon controls -->
+              <div
+                v-if="item.selects?.length || item.counters?.length || item.controls?.length"
+                class="ctl-row"
+              >
+                <select
+                  v-for="sel in item.selects ?? []"
+                  :key="sel.id"
+                  class="ctl-select"
+                  :value="sel.selected"
+                  :aria-label="sel.label"
+                  :data-select="sel.id"
+                  @change="onSelect($event, sel)"
+                >
+                  <option v-for="opt in sel.options" :key="opt.value" :value="opt.value">
+                    {{ opt.label }}
+                  </option>
+                </select>
+
+                <div
+                  v-for="cnt in item.counters ?? []"
+                  :key="cnt.id"
+                  v-tooltip="cnt.label"
+                  class="blk-counter"
+                >
+                  <button
+                    type="button"
+                    class="cnt-btn"
+                    :aria-label="t('game.hud.sidebar.decrease', { label: cnt.label })"
+                    :disabled="cnt.value <= 0"
+                    @click="emit('hud-action', cnt.decActionId)"
+                  >
+                    <DuiIcon name="minus" :size="11" />
+                  </button>
+                  <span class="cnt-val">
+                    {{ cnt.max === undefined ? cnt.value : `${cnt.value}/${cnt.max}` }}
+                  </span>
+                  <button
+                    type="button"
+                    class="cnt-btn"
+                    :aria-label="t('game.hud.sidebar.increase', { label: cnt.label })"
+                    :disabled="cnt.max !== undefined && cnt.max > 0 && cnt.value >= cnt.max"
+                    @click="emit('hud-action', cnt.incActionId)"
+                  >
+                    <DuiIcon name="plus" :size="11" />
+                  </button>
+                </div>
+
+                <span v-if="item.controls?.length" class="ctl-icons">
+                  <button
+                    v-for="ctl in item.controls"
+                    :key="ctl.id"
+                    v-tooltip="controlLabel(ctl)"
+                    type="button"
+                    class="ctl-btn"
+                    :class="{
+                      active: ctl.active,
+                      danger: ctl.tone === 'danger',
+                      armed: armedControl === ctl.actionId,
+                    }"
+                    :aria-label="controlLabel(ctl)"
+                    :aria-pressed="ctl.active === undefined ? undefined : ctl.active"
+                    :disabled="ctl.disabled"
+                    :data-control="ctl.id"
+                    @click="onControl(ctl)"
+                  >
+                    <DuiIcon :name="ctl.icon" :size="13" />
+                  </button>
+                </span>
+              </div>
             </div>
           </div>
         </section>
@@ -908,6 +1120,10 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
   filter: grayscale(0.75);
 }
 
+.blk-card.inactive {
+  opacity: 0.68;
+}
+
 .blk-card.toggle-on {
   border-color: var(--dui-accent);
   background: var(--dui-accent-soft);
@@ -945,7 +1161,11 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
   cursor: pointer;
 }
 
-.strike-name-btn:hover {
+.strike-name-btn:disabled {
+  cursor: default;
+}
+
+.strike-name-btn:hover:not(:disabled) {
   color: var(--dui-accent);
 }
 
@@ -1125,9 +1345,81 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
   white-space: nowrap;
 }
 
-.v-chip:hover {
+.v-chip:hover:not(:disabled),
+.v-chip.active {
   border-color: var(--dui-accent);
   color: var(--dui-accent);
+}
+
+.v-chip.active {
+  background: var(--dui-accent-soft);
+}
+
+.v-chip:disabled,
+.cnt-btn:disabled,
+.ctl-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.row-lbl {
+  min-width: 52px;
+  font-size: 11px;
+  color: var(--dui-text-muted);
+}
+
+/* Selects, counters and icon controls of a card */
+.ctl-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ctl-select {
+  height: 22px;
+  max-width: 150px;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid var(--dui-border);
+  background: var(--dui-panel);
+  color: var(--dui-text);
+  font-size: 11px;
+}
+
+.ctl-icons {
+  margin-left: auto;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.ctl-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 3px;
+  border: 1px solid var(--dui-border);
+  background: var(--dui-panel);
+  color: var(--dui-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ctl-btn:hover:not(:disabled),
+.ctl-btn.active {
+  border-color: var(--dui-accent);
+  background: var(--dui-accent-soft);
+  color: var(--dui-accent);
+}
+
+.ctl-btn.danger:hover:not(:disabled),
+.ctl-btn.armed {
+  border-color: var(--dui-danger);
+  background: transparent;
+  color: var(--dui-danger);
 }
 
 /* Exact pf2e-hud attack blue & damage crimson chips! */
