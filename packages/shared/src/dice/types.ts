@@ -1,5 +1,6 @@
 import type { RollMode } from '../documents/index.js';
 import type { RandomSource } from './rng.js';
+import type { DamageRoll } from './damage.js';
 
 export type ComparisonOp = '=' | '!=' | '>' | '>=' | '<' | '<=';
 
@@ -101,6 +102,13 @@ export interface RollEvaluationOptions {
   seed?: string | number;
   flavor?: string;
   strictVariables?: boolean;
+  /**
+   * Rolls the formula as damage: by types, persistent damage apart, 1 at the least. By default the engine
+   * decides by the dice and the tags; it needs the vocabulary of a game system either way.
+   */
+  damage?: boolean;
+  /** Persistent damage is dealt by this very roll (the end of a turn). */
+  evaluatePersistent?: boolean;
   maxDicePerTerm?: number;
   maxTotalDice?: number;
   maxModifierIterations?: number;
@@ -115,6 +123,8 @@ export interface RollResult {
   flavorText: string;
   mode: RollMode;
   isDeterministic: boolean;
+  /** The parts of a damage roll; `total` is their sum. */
+  damage?: DamageRoll;
   seed?: string | number;
   timestamp: number;
 }

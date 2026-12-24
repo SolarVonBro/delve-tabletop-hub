@@ -417,7 +417,7 @@ describe('Phase 8 — PluginManager, No-Restart Toggle, Fault Isolation & GameSy
           defaultUnits: 'фт',
         });
         ctx.registerCombatHooks({
-          initiativeFormula: () => '1d20+4',
+          initiativeRoll: () => ({ label: 'Initiative', formula: '1d20+4' }),
         });
         ctx.registerCompendiumPack({
           pack: createDocument('CompendiumPack', {
@@ -454,7 +454,8 @@ describe('Phase 8 — PluginManager, No-Restart Toggle, Fault Isolation & GameSy
     expect(pm.registry.getItemTypes().map((i) => i.type)).toEqual(['weapon']);
     expect(pm.registry.getSheets('Actor')).toHaveLength(1);
     expect(pm.registry.getGridRules()?.diagonals).toBe('5-10-5');
-    expect(pm.registry.getCombatHooks()?.initiativeFormula?.(null)).toBe('1d20+4');
+    const hero = createDocument('Actor', { name: 'Hero', type: 'hero' });
+    expect(pm.registry.getCombatHooks()?.initiativeRoll?.(hero, 'en')?.formula).toBe('1d20+4');
     expect(pm.registry.getCompendiumPacks()).toHaveLength(1);
     expect(pm.registry.getSetting<boolean>('mini-d20-system', 'variantRule')).toBe(true);
 

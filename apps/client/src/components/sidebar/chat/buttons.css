@@ -1,0 +1,28 @@
+/* Small buttons on the cards of the chat */
+.chat-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex: 1 1 auto;
+  height: 24px;
+  min-width: 0;
+  padding: 0 5px;
+  border: 1px solid var(--dui-border);
+  border-radius: var(--dui-radius-sm);
+  background: var(--dui-bg);
+  color: var(--dui-text);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.chat-btn:hover {
+  border-color: var(--dui-danger);
+  color: var(--dui-danger);
+}
+
+.chat-btn.heal:hover {
+  border-color: var(--dui-success);
+  color: var(--dui-success);
+}

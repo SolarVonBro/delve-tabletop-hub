@@ -1,4 +1,5 @@
-import type { DegreeOfSuccess } from '@delve/shared';
+import type { ChatCardOutcomeNote, DegreeOfSuccess } from '@delve/shared';
+import { DEGREE_OF_SUCCESS_LABELS } from '../constants/index.js';
 
 /**
  * Checks of the skill and basic actions, matching `foundryvtt/pf2e`
@@ -1132,6 +1133,19 @@ const DEGREES: readonly DegreeOfSuccess[] = [
   'failure',
   'criticalFailure',
 ];
+
+/** Names the result a note belongs to: without a DC all of them are shown (`Notes.success` and the rest). */
+export function withResultNames(
+  notes: readonly ChatCardOutcomeNote[],
+  locale: 'ru' | 'en',
+): ChatCardOutcomeNote[] {
+  return notes.map((note) => {
+    const { outcomes } = note;
+    if (note.title || !outcomes?.length) return note;
+    const plain = (['success', 'failure'] as const).find((degree) => outcomes.includes(degree));
+    return { ...note, title: DEGREE_OF_SUCCESS_LABELS[plain ?? outcomes[0]!][locale] };
+  });
+}
 
 /** A result without a text of its own reads as the plain one: a critical success as a success. */
 export function outcomeNotesOf(

@@ -31,6 +31,7 @@ import { coinsToCopper, copperToCoins, multiplyCoinsValue, type Coins } from '..
 import { LootSystemSchema, type LootSystemData } from '../schemas/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import { formatCoinsLabel } from './pf2eSheetHelpers.js';
+import { actOnSheet } from './sheetRolls.js';
 
 const DELVE_DRAG_MIME = 'application/x-delve-drag';
 const PHYSICAL_TYPES = new Set([
@@ -234,12 +235,7 @@ function sellItemFromCustomer(item: ItemDocument): void {
 }
 
 function postItem(item: ItemDocument): void {
-  props.ctx.postChatCard({
-    title: item.name,
-    subtitle: prepared.value?.name,
-    content: String(item.system?.['description'] ?? '') || item.name,
-    img: resolvePf2eIcon(item.img, item.type),
-  });
+  actOnSheet(props.ctx, `item-to-chat:${item.id}`);
 }
 
 function onDropSheet(ev: DragEvent): void {

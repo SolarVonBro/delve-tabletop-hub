@@ -127,9 +127,8 @@ function fullHeroActor(): ActorDocument {
           time: '2',
           defenseSave: 'reflex',
           area: { type: 'burst', value: 20 },
-          damageFormula: '6d6',
-          damageType: 'fire',
-          heightening: { type: 'interval', interval: 1, damage: '2d6' },
+          damage: { 0: { formula: '6d6', type: 'fire' } },
+          heightening: { type: 'interval', interval: 1, damage: { 0: '2d6' } },
           traits: { value: ['concentrate', 'fire', 'manipulate'], rarity: 'common' },
         },
       }),
@@ -518,13 +517,13 @@ describe('Phase 28: Full 9-Tab PF2e Character Sheet Integration', () => {
     await r4Opt!.trigger('click');
     await flushPromises();
     await wrapper.get('[data-testid="pf2e-cast-spell-btn"]').trigger('click');
-    expect(cards.at(-1)!.damageFormula).toBe('8d6');
+    expect(cards.at(-1)!.damageFormula).toBe('{8d6[fire]}');
 
     wrapper.unmount();
   });
 
   it('exercises Crafting, Proficiencies, Feats Compendium deep-links, Effects/Afflictions and Biography', async () => {
-    const { ctx, getDoc, rolls, cards, compendiumCalls } = makeHostCtx(fullHeroActor(), {
+    const { ctx, getDoc, rolls, compendiumCalls } = makeHostCtx(fullHeroActor(), {
       isGm: true,
       settings: { freeArchetype: true },
     });
@@ -569,10 +568,12 @@ describe('Phase 28: Full 9-Tab PF2e Character Sheet Integration', () => {
     await wrapper.get('[data-testid="pf2e-add-condition-btn"]').trigger('click');
     await flushPromises();
     expect(wrapper.find('[data-testid="pf2e-cond-frightened"]').exists()).toBe(true);
-    const prevCards = cards.length;
     await wrapper.get('[data-testid="pf2e-affliction-save-btn"]').trigger('click');
-    expect(cards.length).toBe(prevCards + 1);
-    expect(cards.at(-1)!.title).toContain('Giant Centipede Venom');
+    expect(rolls.at(-1)).toMatchObject({
+      label: expect.stringContaining('Giant Centipede Venom'),
+      kind: 'save',
+      check: { action: 'affliction-save' },
+    });
 
     // Tab 9: Biography -> GM Secret Notes visible for GM
     await clickTab(wrapper, 'Biography');

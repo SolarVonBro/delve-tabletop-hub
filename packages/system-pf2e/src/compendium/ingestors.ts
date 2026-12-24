@@ -218,7 +218,6 @@ export function ingestDelveWikiSpells(
         isCantrip,
         isFocus,
         isRitual,
-        damageType: row.damageTypes?.[0] ?? null,
       },
     };
   });

@@ -6,11 +6,13 @@ withDefaults(
   defineProps<{
     modelValue: boolean;
     label?: string;
+    /** The label is for screen readers only: the row says it already. */
+    hideLabel?: boolean;
     description?: string;
     indeterminate?: boolean;
     disabled?: boolean;
   }>(),
-  { label: undefined, description: undefined, indeterminate: false, disabled: false },
+  { label: undefined, hideLabel: false, description: undefined, indeterminate: false, disabled: false },
 );
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>();
 const id = useId();
@@ -32,7 +34,11 @@ const id = useId();
       <DuiIcon v-if="indeterminate" name="minus" :size="14" :stroke-width="2.5" />
       <DuiIcon v-else-if="modelValue" name="check" :size="14" :stroke-width="2.5" />
     </span>
-    <span v-if="label || $slots.default || description" class="text">
+    <span
+      v-if="label || $slots.default || description"
+      class="text"
+      :class="{ 'dui-visually-hidden': hideLabel }"
+    >
       <span class="label"
         ><slot>{{ label }}</slot></span
       >

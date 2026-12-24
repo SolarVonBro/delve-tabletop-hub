@@ -234,11 +234,11 @@ describe('Phase 29: Remaster NPC Sheet & All 23 Item Types', () => {
     expect(cards.at(-1)!.rollMode).toBe('blindroll');
     expect(cards.at(-1)!.subtitle).toContain('DC 20');
 
-    // Attack Effect button (Grab -> rolls Athletics!)
+    // Attack Effect button: Grab lets the creature Grapple
     const effBtns = wrapper.findAll('[data-testid="pf2e-npc-attack-effect"]');
     expect(effBtns.length).toBe(2);
     await effBtns[0]!.trigger('click');
-    expect(rolls.at(-1)!.label).toContain('Grab');
+    expect(rolls.at(-1)!.check).toMatchObject({ action: 'grapple' });
 
     // Elite adjustment bumps effective level 5 -> 6
     const eliteBtn = wrapper
@@ -457,7 +457,7 @@ describe('Phase 29: Hazard, Loot/Merchant, Vehicle, Familiar & Party Sheets', ()
     });
     await flushPromises();
     await vWrap.get('[data-testid="pf2e-vehicle-collision-btn"]').trigger('click');
-    expect(vHost.rolls.at(-1)!.formula).toBe('3d8');
+    expect(vHost.rolls.at(-1)!.formula).toBe('{(3d8)[bludgeoning]}');
     vWrap.unmount();
 
     // Familiar master inheritance + open master sheet + browse abilities

@@ -68,6 +68,8 @@ export const phase20MessagesRu: MessageDictionary = {
       rollSelf: 'Себе',
       chatBubbles: 'Реплики над токенами',
       chatBubblesHint: 'Сообщения от лица персонажа появляются облачком над его токеном.',
+      chatBubblesPan: 'Показывать говорящего',
+      chatBubblesPanHint: 'Камера переходит к токену, над которым появилась реплика.',
       tokenAllyNameMode: 'Имя союзников на токенах',
       tokenAllyNameModeHint: 'Когда игроки видят имя дружественных токенов и персонажей партии.',
       tokenEnemyNameMode: 'Имя противников и нейтралов',
@@ -118,9 +120,14 @@ export const phase20MessagesRu: MessageDictionary = {
       showActionHud: 'Панель действий выбранного токена',
       showActionHudHint:
         'Показывать сворачиваемую панель ударов, заклинаний и навыков выбранного персонажа над хотбаром.',
-      skipRollDialog: 'Пропускать диалог модификаторов',
-      skipRollDialogHint:
-        'Бросать кубы сразу без окна выбора модификаторов (Shift+клик всё равно откроет диалог).',
+      showCheckDialogs: 'Окно перед проверкой',
+      showCheckDialogsHint:
+        'Перед броском можно выбрать модификаторы. Shift при клике меняет выбор на один бросок.',
+      showDamageDialogs: 'Окно перед броском урона',
+      showDamageDialogsHint:
+        'Перед броском можно выбрать кости и модификаторы. Shift при клике меняет выбор на один бросок.',
+      showDicePanel: 'Панель костей в чате',
+      showDicePanelHint: 'Кости и чистые проверки над полем ввода: бросок в один клик.',
       resetWindows: 'Забыть положения окон',
       resetWindowsHint: 'Окна снова откроются на местах по умолчанию.',
       resetWindowsDone: 'Положения окон сброшены',
@@ -148,6 +155,7 @@ export const phase20MessagesRu: MessageDictionary = {
       actions: {
         game_pause: 'Пауза игры',
         search_quickInsert: 'Быстрый поиск',
+        chat_focus: 'Написать в чат',
         edit_undo: 'Отменить',
         edit_redo: 'Повторить',
         canvas_fit: 'Показать сцену целиком',
@@ -308,6 +316,8 @@ export const phase20MessagesEn: MessageDictionary = {
       rollSelf: 'Self',
       chatBubbles: 'Speech bubbles over tokens',
       chatBubblesHint: "In-character messages appear as a bubble over the speaker's token.",
+      chatBubblesPan: 'Pan to the speaker',
+      chatBubblesPanHint: 'The camera moves to the token a bubble appears over.',
       tokenAllyNameMode: 'Ally token names',
       tokenAllyNameModeHint: 'When players see names on friendly and party tokens.',
       tokenEnemyNameMode: 'Enemy & neutral token names',
@@ -358,9 +368,14 @@ export const phase20MessagesEn: MessageDictionary = {
       showActionHud: 'Selected token Action HUD',
       showActionHudHint:
         'Show the collapsible bar of strikes, spells and skills for the selected token above the hotbar.',
-      skipRollDialog: 'Skip roll modifier dialog',
-      skipRollDialogHint:
-        'Roll immediately without opening the modifier dialog (Shift+click still opens it).',
+      showCheckDialogs: 'Dialog before a check',
+      showCheckDialogsHint:
+        'Choose the modifiers before the roll. Shift+click does the opposite for one roll.',
+      showDamageDialogs: 'Dialog before a damage roll',
+      showDamageDialogsHint:
+        'Choose the dice and modifiers before the roll. Shift+click does the opposite for one roll.',
+      showDicePanel: 'Dice panel in the chat',
+      showDicePanelHint: 'Dice and flat checks above the text box: one click rolls.',
       resetWindows: 'Forget window positions',
       resetWindowsHint: 'Windows open at their default places again.',
       resetWindowsDone: 'Window positions reset',
@@ -388,6 +403,7 @@ export const phase20MessagesEn: MessageDictionary = {
       actions: {
         game_pause: 'Pause the game',
         search_quickInsert: 'Quick search',
+        chat_focus: 'Write in chat',
         edit_undo: 'Undo',
         edit_redo: 'Redo',
         canvas_fit: 'Fit the scene',

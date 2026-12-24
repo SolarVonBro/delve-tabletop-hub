@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import type { ItemDocument } from '@delve/shared';
+import { plainFormula, type ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import {
   DuiBadge,
@@ -26,6 +26,7 @@ import {
   type MAGIC_TRADITIONS,
   SAVE_TYPES,
   SPELLCASTING_TYPES,
+  SPELL_PASSIVE_DEFENSES,
   WEAPON_CATEGORIES,
   WEAPON_GROUPS,
   type AttributeSlug,
@@ -38,7 +39,21 @@ import {
   STRIKING_RUNES,
 } from '../../inventory/index.js';
 import { formatTraitLabel } from '../../compendium/index.js';
-import { CREATURE_SIZE_LABELS } from '../compendiumBrowserConfig.js';
+import { DAMAGE_KINDS } from '../../damage/index.js';
+import {
+  loadSpell,
+  spellBaseRank,
+  spellDamageFormula,
+  spellVariants,
+  type SpellDamagePart,
+} from '../../magic/index.js';
+import type { MeleeSystemData } from '../../schemas/index.js';
+import Pf2eDamageParts, { type DamagePartRow } from './Pf2eDamageParts.vue';
+import {
+  ARMOR_GROUP_LABELS,
+  CREATURE_SIZE_LABELS,
+  WEAPON_GROUP_LABELS,
+} from '../compendiumBrowserConfig.js';
 import {
   getAttributeOptions,
   getAttributeShort,
@@ -105,8 +120,6 @@ const { t } = useI18n();
 
 const newKitItemName = ref('');
 const newKitItemQty = ref<number | null>(1);
-const newDmgFormula = ref('1d6');
-const newDmgType = ref<string>('slashing');
 
 const isPhysical = computed(() => PHYSICAL_TYPES.has(props.item.type));
 
@@ -115,22 +128,29 @@ const weaponCatOptions = computed<SelectOption<string>[]>(() =>
 );
 const weaponGroupOptions = computed<SelectOption<string>[]>(() => [
   { value: '', label: '—' },
-  ...WEAPON_GROUPS.map((g) => ({ value: g, label: formatTraitLabel(g, props.locale) })),
+  ...WEAPON_GROUPS.map((g) => ({ value: g, label: WEAPON_GROUP_LABELS[g][props.locale] })),
 ]);
 const armorCatOptions = computed<SelectOption<string>[]>(() =>
   ARMOR_CATEGORIES.map((c) => ({ value: c, label: t(`pf2e.character.armorCats.${c}`) })),
 );
 const armorGroupOptions = computed<SelectOption<string>[]>(() => [
   { value: '', label: '—' },
-  ...ARMOR_GROUPS.map((g) => ({ value: g, label: formatTraitLabel(g, props.locale) })),
+  ...ARMOR_GROUPS.map((g) => ({ value: g, label: ARMOR_GROUP_LABELS[g][props.locale] })),
 ]);
 const damageTypeOptions = computed<SelectOption<string>[]>(() =>
   DAMAGE_TYPES.map((d) => ({ value: d, label: formatTraitLabel(d, props.locale) })),
 );
-const dieOptions: SelectOption<string>[] = ['d4', 'd6', 'd8', 'd10', 'd12'].map((d) => ({
-  value: d,
-  label: d,
-}));
+const dieOptions: SelectOption<string>[] = [
+  { value: '', label: '—' },
+  ...['d4', 'd6', 'd8', 'd10', 'd12'].map((d) => ({ value: d, label: d })),
+];
+const damageKindOptions = computed<SelectOption<string>[]>(() =>
+  DAMAGE_KINDS.map((kind) => ({ value: kind, label: t(`pf2e.item.damageKinds.${kind}`) })),
+);
+const defenseOptions = computed<SelectOption<string>[]>(() => [
+  { value: '', label: '—' },
+  ...SPELL_PASSIVE_DEFENSES.map((d) => ({ value: d, label: t(`pf2e.item.passiveDefenses.${d}`) })),
+]);
 const handsOptions: SelectOption<string>[] = ['0', '1', '1+', '2'].map((h) => ({
   value: h,
   label: h,
@@ -355,29 +375,115 @@ function removeAfflictionStage(idx: number): void {
 }
 
 // Melee damage rolls editor
-interface MeleeDmgRoll {
-  damage: string;
-  damageType: string;
-}
-
-const meleeDamageRolls = computed<MeleeDmgRoll[]>(() =>
-  Array.isArray(props.sys['damageRolls']) ? (props.sys['damageRolls'] as MeleeDmgRoll[]) : [],
+const meleeDamageRolls = computed<MeleeSystemData['damageRolls']>(() =>
+  Array.isArray(props.sys['damageRolls'])
+    ? (props.sys['damageRolls'] as MeleeSystemData['damageRolls'])
+    : [],
+);
+const meleeParts = computed<DamagePartRow[]>(() =>
+  meleeDamageRolls.value.map((roll, i) => ({
+    id: String(i),
+    formula: roll.damage,
+    type: roll.damageType,
+    category: roll.category,
+  })),
 );
 
-function addMeleeDamageRoll(): void {
-  const formula = newDmgFormula.value.trim();
-  if (!formula || !props.ctx.editable) return;
-  emit('patch-system', {
-    damageRolls: [...meleeDamageRolls.value, { damage: formula, damageType: newDmgType.value }],
+const setMeleeRolls = (damageRolls: unknown[]): void => emit('patch-system', { damageRolls });
+
+function updateMeleePart(id: string, patch: Partial<DamagePartRow>): void {
+  // An empty formula is still being typed
+  if (patch.formula !== undefined && !patch.formula.trim()) return;
+  setMeleeRolls(
+    meleeDamageRolls.value.map((roll, i) =>
+      String(i) === id
+        ? {
+            damage: patch.formula ?? roll.damage,
+            damageType: patch.type ?? roll.damageType,
+            category: patch.category === undefined ? roll.category : patch.category,
+          }
+        : roll,
+    ),
+  );
+}
+
+const spellSteps = computed(() => {
+  const heightening = obj('heightening');
+  return heightening['type'] === 'interval'
+    ? ((heightening['damage'] as Record<string, string> | undefined) ?? {})
+    : null;
+});
+const spellParts = computed<DamagePartRow[]>(() =>
+  Object.entries(obj('damage')).map(([id, part]) => ({
+    ...(part as SpellDamagePart),
+    id,
+    step: spellSteps.value?.[id],
+  })),
+);
+
+function addSpellPart(): void {
+  let id = 0;
+  while (String(id) in obj('damage')) id += 1;
+  emit('patch-nested', 'damage', {
+    [id]: {
+      formula: '1d6',
+      type: 'untyped',
+      category: null,
+      materials: [],
+      kinds: ['damage'],
+      applyMod: false,
+    },
   });
 }
 
-function removeMeleeDamageRoll(idx: number): void {
-  if (!props.ctx.editable) return;
-  emit('patch-system', {
-    damageRolls: meleeDamageRolls.value.filter((_, i) => i !== idx),
-  });
+function updateSpellPart(id: string, patch: Partial<DamagePartRow>): void {
+  const { step, ...rest } = patch;
+  if (step !== undefined) {
+    emit('patch-nested', 'heightening', { damage: { ...spellSteps.value, [id]: step } });
+    return;
+  }
+  if (rest.formula !== undefined && !rest.formula.trim()) return;
+  emit('patch-nested', 'damage', { [id]: { ...(obj('damage')[id] as object), ...rest } });
 }
+
+function removeSpellPart(id: string): void {
+  const { [id]: _removed, ...damage } = obj('damage');
+  emit('patch-system', { damage });
+}
+
+/** What the spell deals at each fixed rank and in each variant. */
+const spellLayers = computed(() => [
+  ...Object.entries((obj('heightening')['levels'] as Record<string, unknown> | undefined) ?? {}).map(
+    ([rank]) => ({ key: `rank-${rank}`, label: `${t('pf2e.character.rank')} ${rank}`, rank: Number(rank) }),
+  ),
+  ...spellVariants(props.item).map((variant) => ({
+    key: variant.id,
+    label: variant.name || props.item.name,
+    variantId: variant.id,
+  })),
+]);
+
+const layerText = (layer: { rank?: number; variantId?: string }): string => {
+  const loaded = loadSpell(props.item, {
+    rank: layer.rank ?? spellBaseRank(props.item),
+    variantId: layer.variantId,
+  });
+  return [plainFormula(spellDamageFormula(loaded)), loaded.target].filter(Boolean).join(' · ');
+};
+
+function patchConsumableDamage(patch: Record<string, unknown>): void {
+  const next = { formula: '', type: 'untyped', kind: 'damage', ...obj('damage'), ...patch };
+  emit('patch-system', { damage: next.formula ? next : null });
+}
+
+function patchPersistent(patch: Record<string, unknown>): void {
+  const own = obj('damage')['persistent'] as Record<string, unknown> | null | undefined;
+  const next = { number: 0, faces: null, type: obj('damage')['damageType'], ...own, ...patch };
+  emit('patch-nested', 'damage', { persistent: Number(next.number) > 0 ? next : null });
+}
+const persistent = computed(
+  () => (obj('damage')['persistent'] as { number: number; faces: number | null; type: string } | null) ?? null,
+);
 </script>
 
 <template>
@@ -500,18 +606,18 @@ function removeMeleeDamageRoll(idx: number): void {
           :model-value="Number(obj('damage')['dice'] ?? 1)"
           :label="t('pf2e.item.damageDice')"
           :disabled="!ctx.editable"
-          :min="1"
+          :min="0"
           :max="12"
           size="sm"
           @update:model-value="$event !== null && emit('patch-nested', 'damage', { dice: $event })"
         />
         <DuiSelect
-          :model-value="String(obj('damage')['die'] ?? 'd8')"
+          :model-value="String(obj('damage')['die'] ?? '')"
           :options="dieOptions"
           :label="t('pf2e.item.die')"
           :disabled="!ctx.editable"
           size="sm"
-          @update:model-value="emit('patch-nested', 'damage', { die: $event })"
+          @update:model-value="emit('patch-nested', 'damage', { die: $event || null })"
         />
         <DuiSelect
           :model-value="String(obj('damage')['damageType'] ?? 'slashing')"
@@ -529,6 +635,42 @@ function removeMeleeDamageRoll(idx: number): void {
           size="sm"
           @update:model-value="emit('patch-system', { range: $event })"
         />
+      </div>
+      <div class="pf2e-grid-4">
+        <DuiNumberField
+          :model-value="Number(obj('damage')['splash'] ?? 0)"
+          :label="t('pf2e.item.splashDamage')"
+          :disabled="!ctx.editable"
+          :min="0"
+          size="sm"
+          @update:model-value="$event !== null && emit('patch-nested', 'damage', { splash: $event })"
+        />
+        <DuiNumberField
+          :model-value="persistent?.number ?? 0"
+          :label="t('pf2e.item.persistentDamage')"
+          :disabled="!ctx.editable"
+          :min="0"
+          size="sm"
+          @update:model-value="patchPersistent({ number: $event ?? 0 })"
+        />
+        <template v-if="persistent">
+          <DuiSelect
+            :model-value="persistent.faces ? `d${persistent.faces}` : ''"
+            :options="dieOptions"
+            :label="t('pf2e.item.die')"
+            :disabled="!ctx.editable"
+            size="sm"
+            @update:model-value="patchPersistent({ faces: Number(String($event).slice(1)) || null })"
+          />
+          <DuiSelect
+            :model-value="persistent.type"
+            :options="damageTypeOptions"
+            :label="t('pf2e.item.damageType')"
+            :disabled="!ctx.editable"
+            size="sm"
+            @update:model-value="patchPersistent({ type: $event })"
+          />
+        </template>
       </div>
       <div class="pf2e-grid-3">
         <DuiSelect
@@ -764,13 +906,29 @@ function removeMeleeDamageRoll(idx: number): void {
           @update:model-value="emit('patch-nested', 'uses', { autoDestroy: $event })"
         />
       </div>
-      <div class="pf2e-grid-2">
+      <div class="pf2e-grid-4">
         <DuiTextField
-          :model-value="String(sys['damageFormula'] ?? '')"
+          :model-value="String(obj('damage')['formula'] ?? '')"
           :label="t('pf2e.item.damageFormula')"
           :disabled="!ctx.editable"
           size="sm"
-          @update:model-value="emit('patch-system', { damageFormula: $event || null })"
+          @update:model-value="patchConsumableDamage({ formula: $event })"
+        />
+        <DuiSelect
+          :model-value="String(obj('damage')['type'] ?? 'untyped')"
+          :options="damageTypeOptions"
+          :label="t('pf2e.item.damageType')"
+          :disabled="!ctx.editable || !obj('damage')['formula']"
+          size="sm"
+          @update:model-value="patchConsumableDamage({ type: $event })"
+        />
+        <DuiSelect
+          :model-value="String(obj('damage')['kind'] ?? 'damage')"
+          :options="damageKindOptions"
+          :label="t('pf2e.item.damageKind')"
+          :disabled="!ctx.editable || !obj('damage')['formula']"
+          size="sm"
+          @update:model-value="patchConsumableDamage({ kind: $event })"
         />
         <DuiTextField
           :model-value="String(sys['spellId'] ?? '')"
@@ -958,20 +1116,19 @@ function removeMeleeDamageRoll(idx: number): void {
         />
       </div>
       <div class="pf2e-grid-3">
-        <DuiTextField
-          :model-value="String(sys['damageFormula'] ?? '')"
-          :label="t('pf2e.item.damageFormula')"
-          :disabled="!ctx.editable"
-          size="sm"
-          @update:model-value="emit('patch-system', { damageFormula: $event })"
-        />
         <DuiSelect
-          :model-value="String(sys['damageType'] ?? '')"
-          :options="[{ value: '', label: '—' }, ...damageTypeOptions]"
-          :label="t('pf2e.item.damageType')"
+          :model-value="String(sys['defensePassive'] ?? '')"
+          :options="defenseOptions"
+          :label="t('pf2e.item.defensePassive')"
           :disabled="!ctx.editable"
           size="sm"
-          @update:model-value="emit('patch-system', { damageType: $event || null })"
+          @update:model-value="emit('patch-system', { defensePassive: $event || null })"
+        />
+        <DuiSwitch
+          :model-value="Boolean(sys['counteraction'])"
+          :label="t('pf2e.item.counteraction')"
+          :disabled="!ctx.editable"
+          @update:model-value="emit('patch-system', { counteraction: $event })"
         />
         <DuiSwitch
           :model-value="Boolean(sys['basicSave'])"
@@ -989,7 +1146,12 @@ function removeMeleeDamageRoll(idx: number): void {
           size="sm"
           @update:model-value="
             emit('patch-system', {
-              heightening: $event ? { type: $event, interval: 1, damage: '' } : null,
+              heightening:
+                $event === 'interval'
+                  ? { type: 'interval', interval: 1, damage: {} }
+                  : $event
+                    ? { type: 'fixed', levels: {} }
+                    : null,
             })
           "
         />
@@ -1005,14 +1167,32 @@ function removeMeleeDamageRoll(idx: number): void {
             $event !== null && emit('patch-nested', 'heightening', { interval: $event })
           "
         />
-        <DuiTextField
-          v-if="obj('heightening')['type'] === 'interval'"
-          :model-value="String(obj('heightening')['damage'] ?? '')"
-          :label="t('pf2e.item.heightenDamageDelta')"
+        <DuiNumberField
+          v-if="obj('heightening')['type'] === 'interval' && obj('area')['type']"
+          :model-value="Number(obj('heightening')['area'] ?? 0)"
+          :label="t('pf2e.item.heightenArea')"
           :disabled="!ctx.editable"
+          :min="0"
+          :step="5"
           size="sm"
-          @update:model-value="emit('patch-nested', 'heightening', { damage: $event })"
+          @update:model-value="
+            $event !== null && emit('patch-nested', 'heightening', { area: $event })
+          "
         />
+      </div>
+      <Pf2eDamageParts
+        :parts="spellParts"
+        :locale="locale"
+        :editable="ctx.editable"
+        :steps="spellSteps !== null"
+        spell
+        @add="addSpellPart"
+        @update="updateSpellPart"
+        @remove="removeSpellPart"
+      />
+      <div v-for="layer in spellLayers" :key="layer.key" class="pf2e-list-item">
+        <span>{{ layer.label }}</span>
+        <span class="pf2e-muted">{{ layerText(layer) }}</span>
       </div>
       <div class="pf2e-row">
         <DuiSwitch
@@ -1752,23 +1932,19 @@ function removeMeleeDamageRoll(idx: number): void {
         size="sm"
         @update:model-value="emit('patch-system', { attackEffects: csvToArr($event) })"
       />
-      <div v-for="(dr, idx) in meleeDamageRolls" :key="`dr-${idx}`" class="pf2e-list-item">
-        <span>{{ `${dr.damage} ${formatTraitLabel(dr.damageType, locale)}` }}</span>
-        <DuiIconButton
-          v-if="ctx.editable"
-          icon="trash-2"
-          size="sm"
-          :label="t('pf2e.common.delete')"
-          @click="removeMeleeDamageRoll(idx)"
-        />
-      </div>
-      <div v-if="ctx.editable" class="pf2e-row">
-        <DuiTextField v-model="newDmgFormula" :placeholder="t('pf2e.item.damageFormula')" size="sm" />
-        <DuiSelect v-model="newDmgType" :options="damageTypeOptions" size="sm" />
-        <DuiButton variant="secondary" icon="plus" size="sm" @click="addMeleeDamageRoll">
-          {{ t('pf2e.common.add') }}
-        </DuiButton>
-      </div>
+      <Pf2eDamageParts
+        :parts="meleeParts"
+        :locale="locale"
+        :editable="ctx.editable"
+        @add="
+          setMeleeRolls([
+            ...meleeDamageRolls,
+            { damage: '1d6', damageType: 'slashing', category: null },
+          ])
+        "
+        @update="updateMeleePart"
+        @remove="setMeleeRolls(meleeDamageRolls.filter((_, i) => String(i) !== $event))"
+      />
     </div>
 
     <!-- 23. CAMPAIGN FEATURE -->

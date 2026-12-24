@@ -8,17 +8,20 @@ import {
   ATTRIBUTE_ABBREVIATIONS,
   CONSUMABLE_CATEGORIES,
   CREATURE_SIZES,
+  DAMAGE_CATEGORIES,
   DAMAGE_TYPES,
   FEAT_CATEGORIES,
   MAGIC_TRADITIONS,
   PROFICIENCY_RANK_VALUES,
   SAVE_TYPES,
   SPELLCASTING_TYPES,
+  SPELL_PASSIVE_DEFENSES,
   WEAPON_CATEGORIES,
   WEAPON_GROUPS,
   slugifyLoreSkill,
   slugifyPf2e,
 } from '../constants/index.js';
+import { DAMAGE_KINDS, DAMAGE_MATERIALS } from '../damage/values.js';
 import {
   POTENCY_RANKS,
   REINFORCING_RUNES,
@@ -71,11 +74,23 @@ export const WeaponSystemSchema = s.object(
     group: s.enum(WEAPON_GROUPS).nullable().default('sword'),
     damage: s
       .object({
-        dice: s.number({ int: true, min: 1, max: 12 }).default(1),
-        die: s.enum(['d4', 'd6', 'd8', 'd10', 'd12'] as const).default('d8'),
+        dice: s.number({ int: true, min: 0, max: 12 }).default(1),
+        /** Without a die `dice` is the damage itself: a blowgun deals 1. */
+        die: s
+          .enum(['d4', 'd6', 'd8', 'd10', 'd12'] as const)
+          .nullable()
+          .default('d8'),
         damageType: s.enum(DAMAGE_TYPES).default('slashing'),
         bonus: s.number({ int: true }).default(0),
         splash: s.number({ int: true, min: 0 }).default(0),
+        persistent: s
+          .object({
+            number: s.number({ int: true, min: 1 }).default(1),
+            faces: s.number({ int: true }).nullable().default(null),
+            type: s.enum(DAMAGE_TYPES).default('fire'),
+          })
+          .nullable()
+          .default(null),
       })
       .default(() => ({
         dice: 1,
@@ -83,6 +98,7 @@ export const WeaponSystemSchema = s.object(
         damageType: 'slashing' as const,
         bonus: 0,
         splash: 0,
+        persistent: null,
       })),
     range: s.number({ int: true, min: 0 }).nullable().default(null),
     reload: s.string().default('-'),
@@ -184,7 +200,14 @@ export const ConsumableSystemSchema = s.object(
       })
       .default(() => ({ value: 1, max: 1, autoDestroy: true })),
     spellId: s.string().nullable().default(null),
-    damageFormula: s.string().nullable().default(null),
+    damage: s
+      .object({
+        formula: s.string({ nonEmpty: true }),
+        type: s.enum(DAMAGE_TYPES).default('untyped'),
+        kind: s.enum(DAMAGE_KINDS).default('damage'),
+      })
+      .nullable()
+      .default(null),
   },
   { passthrough: true },
 );
@@ -243,6 +266,54 @@ export const KitSystemSchema = s.object(
 );
 export type KitSystemData = Infer<typeof KitSystemSchema>;
 
+const SpellAreaSchema = s
+  .object({
+    type: s.enum(['burst', 'cone', 'emanation', 'line', 'square'] as const),
+    value: s.number({ min: 0 }),
+  })
+  .nullable();
+
+/** Parts a higher rank or a variant replaces (`SpellLayer`); absent keys stay as they are. */
+const SpellLayerSchema = s.object(
+  {
+    target: s.string().optional(),
+    range: s.string().optional(),
+    time: s.string().optional(),
+    duration: s.string().optional(),
+    sustained: s.boolean().optional(),
+    area: SpellAreaSchema.optional(),
+    traits: s.array(s.string()).optional(),
+    defenseSave: s.enum(SAVE_TYPES).nullable().optional(),
+    basicSave: s.boolean().optional(),
+    defensePassive: s.enum(SPELL_PASSIVE_DEFENSES).nullable().optional(),
+    damage: s
+      .record(
+        s
+          .object({
+            formula: s.string().optional(),
+            type: s.enum(DAMAGE_TYPES).optional(),
+            category: s.enum(DAMAGE_CATEGORIES).nullable().optional(),
+            materials: s.array(s.enum(DAMAGE_MATERIALS)).optional(),
+            kinds: s.array(s.enum(DAMAGE_KINDS)).optional(),
+            applyMod: s.boolean().optional(),
+          })
+          .nullable(),
+      )
+      .optional(),
+  },
+  { passthrough: true },
+);
+
+const SpellHeighteningSchema = s
+  .object({
+    type: s.enum(['interval', 'fixed'] as const),
+    interval: s.number({ int: true, min: 1 }).optional(),
+    area: s.number({ min: 0 }).optional(),
+    damage: s.record(s.string()).optional(),
+    levels: s.record(SpellLayerSchema).optional(),
+  })
+  .nullable();
+
 // 9. spell
 export const SpellSystemSchema = s.object(
   {
@@ -251,28 +322,47 @@ export const SpellSystemSchema = s.object(
     traditions: s.array(s.enum(MAGIC_TRADITIONS)).default(() => []),
     time: s.string().default('2'),
     range: s.string().default('30 ft'),
-    area: s
-      .object({
-        type: s.enum(['burst', 'cone', 'emanation', 'line', 'square'] as const),
-        value: s.number({ min: 0 }),
-      })
-      .nullable()
-      .default(null),
+    area: SpellAreaSchema.default(null),
     target: s.string().default(''),
     duration: s.string().default(''),
     sustained: s.boolean().default(false),
     defenseSave: s.enum(SAVE_TYPES).nullable().default(null),
     basicSave: s.boolean().default(false),
+    /** Defense a check against the target meets: `ac`, `fortitude-dc`. */
+    defensePassive: s.enum(SPELL_PASSIVE_DEFENSES).nullable().default(null),
     isCantrip: s.boolean().default(false),
     isFocus: s.boolean().default(false),
     isRitual: s.boolean().default(false),
-    damageFormula: s.string().default(''),
-    damageType: s.enum(DAMAGE_TYPES).nullable().default(null),
-    heightening: s
+    damage: s
+      .record(
+        s.object({
+          formula: s.string({ nonEmpty: true }),
+          type: s.enum(DAMAGE_TYPES).default('untyped'),
+          category: s.enum(DAMAGE_CATEGORIES).nullable().default(null),
+          materials: s.array(s.enum(DAMAGE_MATERIALS)).default(() => []),
+          kinds: s.array(s.enum(DAMAGE_KINDS)).default(() => ['damage' as const]),
+          applyMod: s.boolean().default(false),
+        }),
+      )
+      .default(() => ({})),
+    heightening: SpellHeighteningSchema.default(null),
+    variants: s
+      .array(
+        s.object({
+          id: s.string({ nonEmpty: true }),
+          name: s.string().default(''),
+          sort: s.number({ int: true }).default(0),
+          system: SpellLayerSchema,
+        }),
+      )
+      .default(() => []),
+    /** The spell counteracts: its card has a button for the check. */
+    counteraction: s.boolean().default(false),
+    ritual: s
       .object({
-        type: s.enum(['interval', 'fixed'] as const),
-        interval: s.number({ int: true, min: 1 }).optional(),
-        damage: s.string().optional(),
+        primary: s.string().default(''),
+        secondary: s.string().default(''),
+        casters: s.number({ int: true, min: 0 }).default(0),
       })
       .nullable()
       .default(null),
@@ -290,6 +380,9 @@ export const SpellcastingEntrySystemSchema = s.object(
     preparedType: s.enum(SPELLCASTING_TYPES).default('prepared'),
     attribute: s.enum(ATTRIBUTE_ABBREVIATIONS).default('int'),
     proficiencyRank: s.enum(PROFICIENCY_RANK_VALUES).default(1),
+    /** Numbers of a creature that has several entries; `null` = those of the creature itself. */
+    spellDC: s.number({ int: true }).nullable().default(null),
+    spellAttack: s.number({ int: true }).nullable().default(null),
     slots: s
       .record(
         s.object({
@@ -581,6 +674,7 @@ export const MeleeSystemSchema = s.object(
         s.object({
           damage: s.string({ nonEmpty: true }),
           damageType: s.enum(DAMAGE_TYPES).default('bludgeoning'),
+          category: s.enum(DAMAGE_CATEGORIES).nullable().default(null),
         }),
       )
       .default(() => []),

@@ -25,6 +25,7 @@ import {
   SPEED_TYPES,
   type SkillSlug,
 } from '../../constants/index.js';
+import { headerPoints, pointTexts, withPoints } from '../../checks/rerolls.js';
 import type { CharacterDerivedData } from '../../actors/index.js';
 import type { CharacterSystemData } from '../../schemas/index.js';
 import type { RollInspectionReport } from '../../rules/modifiers/index.js';
@@ -53,6 +54,7 @@ const emit = defineEmits<{
   'toggle-shield': [];
   'adjust-shield-hp': [val: number];
   rest: [];
+  'roll-initiative': [ev?: MouseEvent];
   'roll-report': [report: RollInspectionReport, label: string, kind: 'check' | 'save' | 'skill', ev?: MouseEvent];
   'roll-recovery': [];
   'heroic-recovery': [];
@@ -126,7 +128,7 @@ const initiativeOptions = computed<SelectOption<string>[]>(() => [
   })),
   ...props.derived.loreSkills.map((lore) => ({
     value: lore.slug,
-    label: lore.labelRu,
+    label: props.locale === 'ru' ? lore.labelRu : lore.labelEn,
   })),
 ]);
 
@@ -166,12 +168,14 @@ function applyTempHp(val: number): void {
   });
 }
 
-function setHeroPoints(val: number): void {
+const points = computed(() =>
+  headerPoints(props.actor, (key) => props.ctx.getSystemSetting?.(key)),
+);
+const pointsName = computed(() => pointTexts(points.value.slug, props.locale).name);
+
+function setPoints(val: number): void {
   if (!props.ctx.editable) return;
-  const clamped = Math.max(0, Math.min(3, val));
-  emit('patch-attributes', {
-    heroPoints: { ...props.rawSys.attributes.heroPoints, value: clamped },
-  });
+  emit('patch-attributes', withPoints(props.rawSys.attributes, points.value, val));
 }
 
 function setConditionNumeric(slug: 'dying' | 'wounded' | 'doomed', val: number, max: number): void {
@@ -513,7 +517,7 @@ function onDropAbcSlot(ev: DragEvent): void {
               {{ t('pf2e.character.recoveryCheck', { dc: 10 + dyingVal }) }}
             </button>
             <button
-              v-if="rawSys.attributes.heroPoints.value > 0"
+              v-if="points.slug === 'hero-points' && points.value > 0"
               type="button"
               class="pf2e-roll-btn"
               data-testid="pf2e-heroic-recovery-btn"
@@ -614,7 +618,7 @@ function onDropAbcSlot(ev: DragEvent): void {
               type="button"
               class="pf2e-roll-btn primary"
               data-testid="pf2e-roll-initiative-btn"
-              @click="emit('roll-report', derived.initiative, t('pf2e.character.initiative'), 'check', $event)"
+              @click="emit('roll-initiative', $event)"
             >
               {{ `${t('pf2e.character.initShort')} ${formatSigned(derived.initiativeModifier)}` }}
             </button>
@@ -647,18 +651,18 @@ function onDropAbcSlot(ev: DragEvent): void {
           </div>
         </div>
 
-        <!-- Hero Points -->
+        <!-- Hero Points or Mythic Points -->
         <div class="pf2e-stat-box">
-          <span class="pf2e-stat-label">{{ t('pf2e.character.heroPoints') }}</span>
+          <span class="pf2e-stat-label">{{ pointsName }}</span>
           <div class="pf2e-pips">
             <button
               v-for="n in 3"
               :key="n"
               type="button"
               class="pf2e-pip pch-hero-pip"
-              :class="{ filled: rawSys.attributes.heroPoints.value >= n }"
-              :aria-label="`${t('pf2e.character.heroPoints')}: ${n}`"
-              @click="setHeroPoints(rawSys.attributes.heroPoints.value === n ? n - 1 : n)"
+              :class="{ filled: points.value >= n }"
+              :aria-label="`${pointsName}: ${n}`"
+              @click="setPoints(points.value === n ? n - 1 : n)"
             />
           </div>
         </div>

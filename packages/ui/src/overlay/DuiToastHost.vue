@@ -54,7 +54,7 @@ const ICONS: Record<Toast['tone'], string> = {
 <style scoped>
 .dui-toasts {
   position: fixed;
-  right: var(--dui-space-4);
+  right: calc(var(--dui-space-4) + var(--dui-toast-offset));
   bottom: var(--dui-space-4);
   z-index: var(--dui-z-toast);
   display: flex;

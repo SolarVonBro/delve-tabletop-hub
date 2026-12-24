@@ -1,5 +1,6 @@
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { TokenHudEffectBadge, TokenHudInteractionResult } from '@delve/sdk';
+import { afflictionSaveButton, afflictionSaveRoll } from '../combat/afflictions.js';
 import {
   conditionTimers,
   remainingSeconds,
@@ -8,6 +9,7 @@ import {
   timedConditionOf,
 } from '../effects/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
+import { itemCard } from './itemCards.js';
 import {
   descriptionOf,
   num,
@@ -199,14 +201,13 @@ export function extractActiveEffects(
   return out;
 }
 
-const EFFECT_ACTION = /^(increase-effect|decrease-effect|effect-to-chat|remove-effect):(.+)$/;
+const EFFECT_ACTION = /^(increase-effect|decrease-effect|effect-to-chat|remove-effect|(?:card:)?affliction-save):(.+)$/;
 
 /** Handles effect actions. Returns `undefined` when `actionId` is not an effect action. */
 export function handleEffectAction(
   actor: ActorDocument,
   actionId: string,
   locale: HudLocale,
-  worldTime?: number,
 ): TokenHudInteractionResult | null | undefined {
   const match = EFFECT_ACTION.exec(actionId);
   if (!match) return undefined;
@@ -227,18 +228,21 @@ export function handleEffectAction(
         },
       };
     }
-    const isAffliction = item.type === 'affliction';
+    if (item.type === 'effect') return { chatCard: itemCard(item, locale) };
     return {
       chatCard: {
         title: item.name,
-        subtitle: isAffliction
-          ? `${ru ? 'Стадия' : 'Stage'} ${stageOf(item)}`
-          : getRemainingDurationLabel(item, locale, worldTime),
+        subtitle: `${ru ? 'Стадия' : 'Stage'} ${stageOf(item)}`,
         traits: traitsOf(item),
         content: descriptionOf(item),
         img: resolvePf2eIcon(item.img, item.type),
+        actions: [afflictionSaveButton(item, locale)],
       },
     };
+  }
+
+  if (verb.endsWith('affliction-save')) {
+    return item.type === 'affliction' ? { rollRequest: afflictionSaveRoll(item, locale) } : null;
   }
 
   if (isLockedEffect(actor, item)) {

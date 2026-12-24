@@ -565,6 +565,10 @@ export class PluginManager {
         requirePerm('documents', 'registerCombatAutomation');
         return track(this.registry.registerCombatAutomation(pluginId, provider));
       },
+      registerDamageVocabulary: (vocabulary) => {
+        requirePerm('documents', 'registerDamageVocabulary');
+        return track(this.registry.registerDamageVocabulary(vocabulary));
+      },
     };
   }
 

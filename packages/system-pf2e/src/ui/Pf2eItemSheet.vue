@@ -20,10 +20,11 @@ import {
 } from '@delve/ui';
 import { RARITIES, type Rarity } from '../constants/index.js';
 import { formatTraitLabel } from '../compendium/index.js';
+import { itemCard } from '../hud/itemCards.js';
+import { PF2E_TOKEN_HUD_PROVIDER } from '../hud/pf2eHudProvider.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import { searchTraitSuggestions } from './sheets/sheetDomainHelpers.js';
 import {
-  extractTemplateFromText,
   formatCoinsLabel,
   getRarityLabel,
 } from './pf2eSheetHelpers.js';
@@ -150,34 +151,13 @@ function removeTrait(tr: string): void {
 
 function sendToChat(): void {
   if (!item.value) return;
-  const dmg =
-    item.value.type === 'weapon'
-      ? `${(sys.value['damage'] as { dice?: number; die?: string } | undefined)?.dice ?? 1}${(sys.value['damage'] as { die?: string } | undefined)?.die ?? 'd8'}`
-      : typeof sys.value['damageFormula'] === 'string'
-        ? sys.value['damageFormula']
-        : undefined;
-  const dmgType =
-    item.value.type === 'weapon'
-      ? ((sys.value['damage'] as { damageType?: string } | undefined)?.damageType ?? undefined)
-      : typeof sys.value['damageType'] === 'string'
-        ? sys.value['damageType']
-        : undefined;
-  const desc = typeof sys.value['description'] === 'string' ? sys.value['description'] : '';
-  const actionCost =
-    (sys.value['time'] as string | number | undefined) ??
-    (sys.value['actionType'] as string | number | undefined) ??
-    null;
-  props.ctx.postChatCard({
-    title: item.value.name,
-    subtitle: `${t(`pf2e.itemTypes.${item.value.type}`)} · ${t('pf2e.common.lv')} ${level.value}`,
-    traits: traits.value,
-    content: desc || item.value.name,
-    damageFormula: dmg || undefined,
-    damageType: dmgType,
-    img: resolvePf2eIcon(item.value.img, item.value.type),
-    actionCost,
-    template: extractTemplateFromText(desc),
-  });
+  const { parentActorId } = props.ctx;
+  const owner = parentActorId ? props.ctx.getWorldActors().find((a) => a.id === parentActorId) : null;
+  // The spell of a creature is cast with its numbers
+  const card = owner
+    ? PF2E_TOKEN_HUD_PROVIDER.onHudAction?.(owner, `item-to-chat:${item.value.id}`, loc.value)?.chatCard
+    : itemCard(item.value, loc.value);
+  if (card) props.ctx.postChatCard(owner ? { ...card, speakerAlias: owner.name } : card);
 }
 </script>
 

@@ -1086,7 +1086,7 @@ export class VttCanvasEngine {
       lights: structuredClone(this.ambientLights),
       sounds: structuredClone(this.sounds),
       tiles: structuredClone(this.tiles),
-      templates: structuredClone(this.templates),
+      templates: structuredClone([...this.getTemplates()]),
       drawings: structuredClone(this.drawings),
       notes: structuredClone(this.notes),
       regions: this.regions.getRegions(),
@@ -1952,6 +1952,7 @@ export class VttCanvasEngine {
     angle?: number;
     width?: number;
     color?: string;
+    flags?: MeasuredTemplateDocument['flags'];
   }): MeasuredTemplateDocument {
     this.cancelTemplatePreview();
     const cam = this.camera.getState();
@@ -1972,6 +1973,7 @@ export class VttCanvasEngine {
       width: spec.width ?? this.currentGrid.distance,
       borderColor: spec.color ?? '#e89149',
       fillColor: spec.color ?? '#ff8a3d',
+      flags: spec.flags ?? {},
     });
     this.templates.push(tpl);
     this.templatePreviewId = tpl.id;
@@ -2025,9 +2027,38 @@ export class VttCanvasEngine {
     return Array.from(hitIds);
   }
 
-  clearTemplates(): void {
-    this.templates = [];
+  /** Areas that stand on the scene: not the one still following the cursor or being drawn. */
+  getTemplates(): readonly MeasuredTemplateDocument[] {
+    return this.templates.filter((tpl) => !this.isUnfinishedTemplate(tpl));
+  }
+
+  /** Takes over the areas of the scene; the one this person is placing right now stays. */
+  setTemplates(templates: readonly MeasuredTemplateDocument[]): void {
+    this.templates = [
+      ...structuredClone([...templates]),
+      ...this.templates.filter((tpl) => this.isUnfinishedTemplate(tpl)),
+    ];
     this.scheduler.markDirty();
+  }
+
+  private isUnfinishedTemplate(tpl: MeasuredTemplateDocument): boolean {
+    return tpl.id === this.templatePreviewId || tpl.id === this.templateDraftId;
+  }
+
+  /** Removes the areas the person may remove: the GM any, a player their own. */
+  removeTemplates(matches: (tpl: MeasuredTemplateDocument) => boolean = () => true): number {
+    const kept = this.templates.filter(
+      (tpl) =>
+        this.isUnfinishedTemplate(tpl) ||
+        !(this.isGm || tpl.author === this.viewerId) ||
+        !matches(tpl),
+    );
+    const removed = this.templates.length - kept.length;
+    if (removed === 0) return 0;
+    this.templates = kept;
+    this.scheduler.markDirty();
+    this.onSceneMutated?.('delete:template');
+    return removed;
   }
 
   triggerPing(x: number, y: number, style: PingStyle = 'pulse'): void {
@@ -2584,6 +2615,12 @@ export class VttCanvasEngine {
   hitTestTokenAtScreen(localX: number, localY: number): TokenDocument | null {
     const world = this.camera.screenToWorld(localX, localY);
     return this.tokens.hitTestToken(world);
+  }
+
+  /** The viewer sees the token: it is on the shown level and passes the vision test. */
+  isTokenInView(tokenId: string): boolean {
+    const state = this.tokens.getVisualState(tokenId);
+    return state !== undefined && state !== null && this.isTokenShown(state);
   }
 
   /**

@@ -249,11 +249,7 @@ describe('Phase 12 — PF2e Character Builder, Importers, Encounter Builder & Tr
       const gs = d.strikes.find((s) => s.name.includes('Greatsword'))!;
       expect(gs.attackModifier).toBe(14);
       expect(gs.damage.formula).toContain('2d12');
-      expect(
-        gs.damage.extraDamage.some(
-          (ed) => ed.damageType === 'fire' && ed.dice === 1 && ed.die === 'd6',
-        ),
-      ).toBe(true);
+      expect(gs.damage.typed).toContain('1d6[fire]');
       // Spellcasting entry imported
       expect(d.spellcasting).toHaveLength(1);
       expect(d.spellcasting[0]?.tradition).toBe('arcane');

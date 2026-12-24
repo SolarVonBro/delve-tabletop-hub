@@ -25,7 +25,7 @@ describe('links to checks in rules texts', () => {
   it('keeps the DC of the GM from the players', () => {
     const link = (params: Record<string, string>, viewer = {}) =>
       pf2eCheckLink({ value: 'will', dc: '20', ...params }, 'en', { isGm: false, ...viewer });
-    expect(link({})).toEqual({ label: 'Will', dcHidden: true });
+    expect(link({})).toMatchObject({ label: 'Will', dcHidden: true });
     expect(link({}, { knowsDc: true })?.label).toBe('DC 20 Will');
     expect(link({}, { getSetting: (key: string) => key === 'metagameShowDcs' })?.label).toBe('DC 20 Will');
     expect(link({ showdc: 'all' })?.label).toBe('DC 20 Will');
@@ -63,5 +63,14 @@ describe('links to checks in rules texts', () => {
     expect(html.match(/delve-check-btn/g)).toHaveLength(2);
     expect(html).toContain('>Religion</button>');
     expect(html).toContain('data-dc-hidden="true"');
+  });
+
+  it('a secret check is blind for players, unless the world shows such rolls', () => {
+    const mode = (viewer: { isGm: boolean; getSetting?: (key: string) => unknown }) =>
+      PF2E_TOKEN_HUD_PROVIDER.onHudAction!(hero, 'check-link:type=athletics&traits=secret', 'en', viewer)?.rollRequest
+        ?.rollMode;
+    expect(mode({ isGm: false })).toBe('blindroll');
+    expect(mode({ isGm: true })).toBe('gmroll');
+    expect(mode({ isGm: false, getSetting: (key) => key === 'metagameSecretChecks' })).toBeUndefined();
   });
 });

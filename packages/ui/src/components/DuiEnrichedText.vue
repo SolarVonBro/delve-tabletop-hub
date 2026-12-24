@@ -9,7 +9,9 @@ import {
   type ParsedDamageEnricher,
   type ParsedTemplateEnricher,
 } from '@delve/shared';
-import { useEnricherHandlers } from './enricherBus';
+import { getIcon } from '../icons/registry';
+import { useEnricherHandlers, useEnricherOrigin, type EnricherOrigin, type EnricherPost } from './enricherBus';
+import { sanitizeHtml } from './sanitizeHtml';
 
 const props = withDefaults(
   defineProps<{
@@ -19,10 +21,14 @@ const props = withDefaults(
     isGm?: boolean;
     /** The text is the viewer's own: the DCs in it are no secret. */
     knowsDc?: boolean;
+    /** Whose text it is, when the window that holds it does not know: an item on a sheet, a message. */
+    origin?: EnricherOrigin;
+    /** Rolls made when the text was posted; it refers to them with `[[#0]]`. */
+    inlineRolls?: readonly Readonly<Record<string, unknown>>[];
     /** Renders inline `<span>` instead of block `<div>`. */
     inline?: boolean;
   }>(),
-  { isGm: false, knowsDc: false, inline: false },
+  { isGm: false, knowsDc: false, origin: undefined, inlineRolls: undefined, inline: false },
 );
 
 const emit = defineEmits<{
@@ -34,56 +40,90 @@ const emit = defineEmits<{
 }>();
 
 const bus = useEnricherHandlers();
+const holder = useEnricherOrigin();
+
+const origin = computed((): EnricherOrigin => ({ ...holder?.origin(), ...props.origin }));
+
+/** The icons of the links; the text itself cannot bring any drawing. */
+const withIcons = (html: string): string =>
+  html.replace(/<i class="delve-link-icon" data-icon="([\w-]+)"><\/i>/g, (_slot, name: string) => {
+    const shapes = (getIcon(name) ?? []).map(([tag, attrs]) => {
+      const list = Object.entries(attrs).map(([key, value]) => `${key}="${value}"`);
+      return `<${tag} ${list.join(' ')}/>`;
+    });
+    return (
+      '<svg class="delve-link-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+      `stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${shapes.join('')}</svg>`
+    );
+  });
 
 const enrichedHtml = computed(() => {
   const src = props.content ?? '';
   if (!src) return '';
-  return enrichJournalHtml(src, {
+  const reader = {
     isGm: props.isGm,
+    knowsDc: props.knowsDc || holder?.knowsDc() === true,
+    origin: origin.value,
+  };
+  const { html } = enrichJournalHtml(src, {
+    isGm: props.isGm,
+    inlineRolls: props.inlineRolls,
     localize: bus?.localize,
     damageTypeLabel: bus?.damageTypeLabel,
-    checkLink: (params) =>
-      bus?.checkLink?.(params, { isGm: props.isGm, knowsDc: props.knowsDc }) ?? null,
+    checkLink: (params) => bus?.checkLink?.(params, reader) ?? null,
+    damageLink: (params, label) => bus?.damageLink?.(params, label, reader) ?? null,
+    areaLink: (params) => bus?.areaLink?.(params, reader) ?? null,
+    fillFormula: (formula) => bus?.fillFormula?.(formula, reader.origin) ?? formula,
+    repostLabel: bus?.repostLabel?.(reader.origin) ?? undefined,
     actionLink: bus?.actionLink,
-  }).html;
+  });
+  return withIcons(sanitizeHtml(html));
 });
 
 function onClick(ev: MouseEvent): void {
   const target = (ev.target as HTMLElement | null)?.closest<HTMLElement>(
-    'button.delve-check-btn, button.delve-damage-btn, button.delve-template-btn, button.delve-inline-roll, button.delve-action-btn, a.delve-uuid-link',
+    'button.delve-check-btn, button.delve-damage-btn, button.delve-template-btn, button.delve-inline-roll, button.delve-action-btn, button.delve-repost, a.delve-uuid-link',
   );
   if (!target) return;
 
   ev.preventDefault();
   ev.stopPropagation();
 
-  if (target.classList.contains('delve-check-btn')) {
+  if (target.classList.contains('delve-repost')) {
+    const group = target.closest('.delve-check-group')?.querySelectorAll<HTMLElement>('.delve-repost');
+    const posts = [...(group ?? [target])].map(({ dataset }): EnricherPost => ({
+      text: dataset['text'] ?? '',
+      name: dataset['name'] ?? '',
+      hidden: dataset['hidden'] === 'true',
+    }));
+    bus?.onRepost?.(posts, origin.value);
+  } else if (target.classList.contains('delve-check-btn')) {
     const raw = target.dataset.check ?? '';
     const label = target.dataset.label || target.textContent || '';
     const parsed = parseCheckEnricher(raw, label);
     if (target.dataset.dcHidden) parsed.dcHidden = true;
     emit('check', parsed, ev);
-    bus?.onCheck?.(parsed, ev);
+    bus?.onCheck?.(parsed, ev, origin.value);
   } else if (target.classList.contains('delve-damage-btn')) {
     const raw = target.dataset.damage ?? '';
     const label = target.dataset.label || target.textContent || '';
     const parsed = parseDamageEnricher(raw, label);
     emit('damage', parsed, ev);
-    bus?.onDamage?.(parsed, ev);
+    bus?.onDamage?.(parsed, ev, origin.value);
   } else if (target.classList.contains('delve-template-btn')) {
     const raw = target.dataset.template ?? '';
     const label = target.dataset.label || target.textContent || '';
     const parsed = parseTemplateEnricher(raw, label);
     emit('template', parsed, ev);
-    bus?.onTemplate?.(parsed, ev);
+    bus?.onTemplate?.(parsed, ev, origin.value);
   } else if (target.classList.contains('delve-action-btn')) {
-    bus?.onAction?.(target.dataset.action ?? '', target.dataset.params ?? '', ev);
+    bus?.onAction?.(target.dataset.action ?? '', target.dataset.params ?? '', ev, origin.value);
   } else if (target.classList.contains('delve-inline-roll')) {
     const formula = target.dataset.formula ?? '';
     const mode = target.dataset.mode ?? '/r';
     if (!formula) return;
     emit('inlineRoll', formula, mode, ev);
-    bus?.onInlineRoll?.(formula, mode, ev);
+    bus?.onInlineRoll?.({ formula, mode, flavor: target.dataset.flavor ?? '' }, ev, origin.value);
   } else if (target.classList.contains('delve-uuid-link')) {
     const uuid = target.dataset.uuid ?? '';
     const label = target.dataset.label || target.textContent || uuid;
@@ -157,7 +197,7 @@ function onDragStart(ev: DragEvent): void {
 </script>
 
 <template>
-  <!-- eslint-disable vue/no-v-html -- sanitized via sanitizeEnrichedHtml inside enrichJournalHtml -->
+  <!-- eslint-disable vue/no-v-html -- sanitized with sanitizeHtml -->
   <span
     v-if="inline"
     class="dui-enriched"
@@ -189,6 +229,14 @@ function onDragStart(ev: DragEvent): void {
   margin-bottom: 0;
 }
 
+.dui-enriched :deep(.delve-rolled) {
+  padding: 1px 6px;
+  border: 1px solid var(--dui-border);
+  border-radius: var(--dui-radius-sm);
+  background: var(--dui-sunken);
+  cursor: help;
+}
+
 .dui-enriched :deep(.delve-check-btn),
 .dui-enriched :deep(.delve-action-btn),
 .dui-enriched :deep(.delve-damage-btn),
@@ -210,6 +258,54 @@ function onDragStart(ev: DragEvent): void {
   transition:
     border-color var(--dui-duration-fast) var(--dui-ease),
     background-color var(--dui-duration-fast) var(--dui-ease);
+}
+
+.dui-enriched :deep(.delve-link) {
+  display: inline-flex;
+  align-items: stretch;
+  vertical-align: baseline;
+}
+
+.dui-enriched :deep(.delve-check-group) {
+  display: block;
+  line-height: 1.9;
+}
+
+.dui-enriched :deep(.delve-link > button:first-child) {
+  margin-right: 0;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.dui-enriched :deep(.delve-repost) {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 1px;
+  padding: 1px 4px;
+  border: 1px solid var(--dui-border-brass-strong);
+  border-left: 0;
+  border-radius: 0 var(--dui-radius-sm) var(--dui-radius-sm) 0;
+  background: transparent;
+  color: var(--dui-text-secondary);
+  font-size: 0.88em;
+  cursor: pointer;
+}
+
+.dui-enriched :deep(.delve-repost:hover) {
+  background: var(--dui-accent-soft);
+  color: var(--dui-accent);
+}
+
+.dui-enriched :deep(.delve-link-icon) {
+  flex: none;
+  width: 1.1em;
+  height: 1.1em;
+}
+
+.dui-enriched :deep(.delve-damage-btn.altered) {
+  border-style: double;
+  border-width: 3px;
+  padding: 0 4px;
 }
 
 .dui-enriched :deep(.delve-check-btn),

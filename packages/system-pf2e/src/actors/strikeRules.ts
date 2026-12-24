@@ -1,6 +1,7 @@
 import type { ItemDocument } from '@delve/shared';
 import { STRIKING_RUNES } from '../inventory/index.js';
 import {
+  changeNumber,
   resolveRuleNumber,
   stepDamageDie,
   type BaseSpeedEntry,
@@ -27,24 +28,6 @@ const rec = (value: unknown): Raw =>
   typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Raw) : {};
 const strings = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
-
-function changed(mode: RuleChangeMode, current: number, change: number): number {
-  switch (mode) {
-    case 'add':
-      return current + change;
-    case 'subtract':
-    case 'remove':
-      return current - change;
-    case 'multiply':
-      return Math.trunc(current * change);
-    case 'upgrade':
-      return Math.max(current, change);
-    case 'downgrade':
-      return Math.min(current, change);
-    case 'override':
-      return change;
-  }
-}
 
 const ANNOTATED = /^(.+)-(d?)(\d+)$/;
 
@@ -158,7 +141,7 @@ function alterSystem(
     }
     case 'damage-dice-number': {
       if (itemType !== 'weapon' || !Number.isFinite(Number(value))) return null;
-      const dice = changed(mode, Number(damage.dice) || 1, Number(value));
+      const dice = changeNumber(mode, Number(damage.dice) || 1, Number(value));
       return { ...system, damage: { ...damage, dice: Math.max(1, Math.min(12, dice)) } };
     }
     case 'damage-type': {
@@ -167,12 +150,12 @@ function alterSystem(
       return null;
     }
     case 'runes-potency': {
-      const potency = changed(mode, Number(runes.potency) || 0, Number(value) || 0);
+      const potency = changeNumber(mode, Number(runes.potency) || 0, Number(value) || 0);
       return { ...system, runes: { ...runes, potency: Math.max(0, Math.min(4, potency)) } };
     }
     case 'runes-striking': {
       const rank = STRIKING_RUNES.indexOf((runes.striking ?? '') as (typeof STRIKING_RUNES)[number]);
-      const next = changed(mode, Math.max(0, rank), Number(value) || 0);
+      const next = changeNumber(mode, Math.max(0, rank), Number(value) || 0);
       return {
         ...system,
         runes: { ...runes, striking: STRIKING_RUNES[Math.max(0, Math.min(3, next))] },
@@ -195,7 +178,7 @@ function alterSystem(
       const holder = inner ? rec(system[key]) : system;
       const own = holder[inner ?? key];
       if (typeof own !== 'number') return null;
-      const next = changed(mode, own, change);
+      const next = changeNumber(mode, own, change);
       return inner
         ? { ...system, [key]: { ...holder, [inner]: next } }
         : { ...system, [key]: next };

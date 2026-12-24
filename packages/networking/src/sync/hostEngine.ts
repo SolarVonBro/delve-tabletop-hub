@@ -14,8 +14,10 @@ import {
   DiceEngine,
   OWNERSHIP_LEVELS,
   USER_ROLES,
+  buildCardRolls,
   buildChatCardRecord,
-  buildStructuredRollRecord,
+  cardOfMessage,
+  chatVisibility,
   canControlToken,
   canCreateDocument,
   canDelete,
@@ -26,8 +28,12 @@ import {
   generateId,
   hasPlayerOwner,
   isGamemaster,
+  resolveChatVoice,
   resolveOwnership,
+  rollInlineFormulas,
+  textOriginFlags,
   safeDeepMerge,
+  serializeRoll,
   sha256Hex,
   validateDocument,
   verifyUserPasswordProof,
@@ -45,7 +51,13 @@ import {
   type StorageAdapter,
   CARD_ACTION_PREFIX,
   type ChatCardFollowUp,
+  type ChatCardOutcomeNote,
+  type RollDamageRef,
+  type RollEdits,
+  type RerollKeep,
+  type RollInspection,
   type StructuredChatCardInput,
+  type TextLinkRef,
   type StructuredRollCard,
   type TokenDocument,
   type TokenPrivacy,
@@ -65,6 +77,7 @@ import {
   encodeStateMessage,
   type AuthMethod,
   type ClientCommand,
+  type ClientCommandAction,
   type EphemeralWireMessage,
   type TokenTexts,
   type UserTargets,
@@ -107,6 +120,16 @@ export interface DelveIdentityVerifier {
   verify(delveUid: string, nonce: string): Promise<boolean>;
 }
 
+/** Speaker a player names in `chat.send` / `chat.roll`. */
+interface PeerSpeaker {
+  readonly sceneId?: string | null;
+  readonly actorId?: string | null;
+  readonly tokenId?: string | null;
+  readonly alias?: string | null;
+}
+
+const MAX_ROLLS_PER_MESSAGE = 20;
+
 /** A check of a player as the host is about to roll it. */
 export interface PlayerRoll {
   readonly user: UserDocument;
@@ -120,10 +143,47 @@ export interface PlayerRoll {
  * checks. `rolled` receives the finished message, so that its result can be applied.
  */
 export interface PlayerRollResolver {
-  prepare(roll: PlayerRoll): { readonly formula: string; readonly card: StructuredRollCard };
+  prepare(roll: PlayerRoll): PreparedPlayerRoll | Promise<PreparedPlayerRoll>;
+  /** What the player sees before the roll; `null` = the system does not know this check. */
+  preview?(roll: Omit<PlayerRoll, 'formula'>): unknown;
   rolled(message: ChatMessageDocument, user: UserDocument): void;
   /** Item, spell or action card of a player: buttons only for the owner, the DC as the world shows it. */
   prepareCard?(card: PlayerCard, by: Pick<PlayerRoll, 'user' | 'speaker'>): PlayerCard;
+  /** Damage of a card, applied to creatures the player runs, or taken back; the answer is for the player. */
+  applyDamage?(request: PlayerDamage): unknown;
+  undoDamage?(message: ChatMessageDocument, user: UserDocument): unknown;
+  /** The player's own check once more; the answer says why it was not possible. */
+  reroll?(
+    message: ChatMessageDocument,
+    choice: { readonly resource?: string; readonly keep: RerollKeep },
+    user: UserDocument,
+  ): unknown;
+  /** The total of a check becomes the initiative of its creature. */
+  setInitiative?(message: ChatMessageDocument, user: UserDocument): unknown;
+  /** Hit points typed over a token the player runs. */
+  damageToken?(request: { readonly user: UserDocument; readonly tokenId: string; readonly amount: number }): unknown;
+}
+
+/** Checked by the host: the player sees the message and owns every token. */
+export interface PlayerDamage {
+  readonly user: UserDocument;
+  readonly message: ChatMessageDocument;
+  readonly rollIndex: number;
+  readonly multiplier: number;
+  readonly addend: number;
+  readonly tokenIds: readonly string[];
+  readonly shieldBlock?: string | true;
+}
+
+const DAMAGE_MULTIPLIERS: readonly number[] = [-1, 0.5, 1, 2, 3];
+
+export interface PreparedPlayerRoll {
+  readonly formula: string;
+  /** Somebody else than the player speaks for: damage of a text comes from its creature. */
+  readonly speaker?: ChatMessageDocument['speaker'];
+  /** Seen by fewer people than the player asked for: initiative of a hidden creature. */
+  readonly rollMode?: ChatMessageDocument['rollMode'];
+  readonly card: StructuredRollCard;
 }
 
 export type PlayerCard = Omit<StructuredChatCardInput, 'content'>;
@@ -341,7 +401,7 @@ const cleanTraits = (traits: readonly unknown[]): string[] =>
 
 function cleanActions(actions: unknown): ChatCardFollowUp[] {
   if (!Array.isArray(actions)) return [];
-  return actions.slice(0, 8).flatMap((a) => {
+  return actions.slice(0, 16).flatMap((a) => {
     const entry = (a && typeof a === 'object' ? a : {}) as Record<string, unknown>;
     const label = clampText(entry['label'], 80);
     const actionId = clampText(entry['actionId'], 200);
@@ -354,6 +414,10 @@ function cleanActions(actions: unknown): ChatCardFollowUp[] {
         ...outcomesOf(entry),
         ...(entry['bySelected'] === true ? { bySelected: true } : {}),
         ...(Number.isFinite(dc) ? { dc: Math.max(0, Math.min(199, Math.trunc(dc))) } : {}),
+        ...(entry['after'] === 'damage' || entry['after'] === 'template' ? { after: entry['after'] } : {}),
+        ...(typeof entry['row'] === 'string' ? { row: entry['row'].slice(0, 20) } : {}),
+        ...(typeof entry['actionCost'] === 'string' ? { actionCost: entry['actionCost'].slice(0, 12) } : {}),
+        ...(entry['disabled'] === true ? { disabled: true } : {}),
       },
     ];
   });
@@ -372,15 +436,110 @@ function cleanLook(raw: Record<string, unknown>): { img?: string; actionCost?: s
   };
 }
 
+/** Every part of the damage with its types. */
+const MAX_DAMAGE_FORMULA = 600;
+
+const cleanSlug = (value: unknown): string => clampText(value, 80).replace(/[^\w:.+-]/g, '');
+
+const cleanOptions = (options: readonly unknown[]): string[] =>
+  options
+    .slice(0, 32)
+    .map((option) => clampText(option, 120))
+    .filter(Boolean);
+
+const DAMAGE_SOURCES = ['strike', 'spell', 'blast', 'text'] as const;
+const DAMAGE_USAGES = ['thrown', 'melee', 'ranged'] as const;
+const DAMAGE_OUTCOMES = ['criticalSuccess', 'success', 'failure'] as const;
+
+/** Names what deals the damage; the host counts it itself. */
+function cleanDamageRef(value: unknown): RollDamageRef | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  const source = DAMAGE_SOURCES.find((known) => known === raw['source']);
+  const item = cleanSlug(raw['item']);
+  if (!source || !item) return null;
+  const usage = DAMAGE_USAGES.find((known) => known === raw['usage']);
+  const outcome = DAMAGE_OUTCOMES.find((known) => known === raw['outcome']);
+  const [entry, variant, damageType] = ['entry', 'variant', 'damageType'].map((key) => cleanSlug(raw[key]));
+  const rank = Math.trunc(Number(raw['rank'] ?? NaN));
+  const { map, cost, options } = raw;
+  return {
+    source,
+    item,
+    ...(usage ? { usage } : {}),
+    ...(entry ? { entry } : {}),
+    ...(rank >= 1 && rank <= 10 ? { rank } : {}),
+    ...(variant ? { variant } : {}),
+    ...(damageType ? { damageType } : {}),
+    ...(cost === 1 || cost === 2 ? { cost } : {}),
+    ...(outcome ? { outcome } : {}),
+    ...(map === 1 || map === 2 ? { map } : {}),
+    ...(Array.isArray(options) ? { options: cleanOptions(options) } : {}),
+    ...linkOf(raw['link']),
+  };
+}
+
+const LINK_ORIGINS = ['actorId', 'tokenId', 'itemId', 'messageId'] as const;
+
+/** The link in a text a roll comes from. Whether the player may use the text, the workspace decides. */
+function linkOf(value: unknown): { link?: TextLinkRef } {
+  if (!value || typeof value !== 'object') return {};
+  const raw = value as Record<string, unknown>;
+  const params = Object.entries((raw['params'] ?? {}) as Record<string, unknown>)
+    .slice(0, 24)
+    .flatMap(([key, text]) => {
+      const known = clampText(text, key === 'value' ? 1_000 : 400);
+      return /^[a-z-]{1,24}$/.test(key) && known ? [[key, known] as const] : [];
+    });
+  const origins = LINK_ORIGINS.flatMap((key) => {
+    const id = clampText(raw[key], 64);
+    return id ? [[key, id] as const] : [];
+  });
+  return { link: { params: Object.fromEntries(params), ...Object.fromEntries(origins) } };
+}
+
+function cleanNotes(notes: unknown): ChatCardOutcomeNote[] {
+  if (!Array.isArray(notes)) return [];
+  return notes.slice(0, 8).flatMap((note) => {
+    const entry = (note && typeof note === 'object' ? note : {}) as Record<string, unknown>;
+    const text = clampText(entry['text'], 700);
+    const title = clampText(entry['title'], 120);
+    return text ? [{ text, ...(title ? { title } : {}), ...outcomesOf(entry) }] : [];
+  });
+}
+
+function cleanKinds(raw: unknown): { damageKinds?: ('damage' | 'healing')[] } {
+  const kinds = (['damage', 'healing'] as const).filter((kind) => Array.isArray(raw) && raw.includes(kind));
+  return kinds.length > 0 ? { damageKinds: kinds } : {};
+}
+
+/** Only the GM reads it, as plain text. */
+function cleanInspection(value: unknown): { inspect?: RollInspection } {
+  if (!value || typeof value !== 'object') return {};
+  const raw = value as Record<string, unknown>;
+  const type = cleanSlug(raw['type']);
+  if (!type) return {};
+  return {
+    inspect: {
+      type,
+      domains: clampText(raw['domains'], 2000),
+      options: clampText(raw['options'], 20_000),
+    },
+  };
+}
+
 const TEMPLATE_SHAPES = ['circle', 'cone', 'ray', 'rect'] as const;
 
 /** Card of a player without a roll of its own: only known fields, only sane sizes. */
 export function sanitizeChatCard(card: unknown): PlayerCard {
   const raw = (card && typeof card === 'object' ? card : {}) as Record<string, unknown>;
-  const damageFormula = clampText(raw['damageFormula'], 200);
+  const damageFormula = clampText(raw['damageFormula'], MAX_DAMAGE_FORMULA);
   const damageType = clampText(raw['damageType'], 40);
+  const damageRef = cleanDamageRef(raw['damageRef']);
   const actions = cleanActions(raw['actions']);
+  const notes = cleanNotes(raw['notes']);
   const area = (raw['template'] ?? {}) as Record<string, unknown>;
+  const areaLabel = clampText(area['label'], 80);
   const shape = TEMPLATE_SHAPES.find((t) => t === area['t']);
   const size = (key: string): number => {
     const value = Number(area[key]);
@@ -391,7 +550,15 @@ export function sanitizeChatCard(card: unknown): PlayerCard {
     ...(Array.isArray(raw['traits']) ? { traits: cleanTraits(raw['traits']) } : {}),
     ...(damageFormula ? { damageFormula } : {}),
     ...(damageType ? { damageType } : {}),
+    ...(damageRef ? { damageRef } : {}),
+    ...cleanKinds(raw['damageKinds']),
     ...cleanLook(raw),
+    ...(Array.isArray(raw['footer'])
+      ? { footer: raw['footer'].slice(0, 12).map((line) => clampText(line, 120)) }
+      : {}),
+    ...(raw['footerHidden'] === true ? { footerHidden: true } : {}),
+    ...(raw['collapsed'] === true ? { collapsed: true } : {}),
+    ...(notes.length > 0 ? { notes } : {}),
     ...(shape && size('distance') > 0
       ? {
           template: {
@@ -399,10 +566,12 @@ export function sanitizeChatCard(card: unknown): PlayerCard {
             distance: size('distance'),
             ...(size('width') > 0 ? { width: size('width') } : {}),
             ...(size('angle') > 0 ? { angle: Math.min(360, size('angle')) } : {}),
+            ...(areaLabel ? { label: areaLabel } : {}),
           },
         }
       : {}),
     ...(actions.length > 0 ? { actions } : {}),
+    ...cleanInspection(raw['inspect']),
   };
 }
 
@@ -438,41 +607,48 @@ export function sanitizeRollCard(card: unknown): StructuredRollCard {
   if (raw['dc'] !== undefined && Number.isFinite(dc))
     out.dc = Math.max(-99, Math.min(199, Math.trunc(dc)));
   if (raw['dcHidden'] === true) out.dcHidden = true;
-  const damageFormula = clampText(raw['damageFormula'], 200);
+  const damageFormula = clampText(raw['damageFormula'], MAX_DAMAGE_FORMULA);
   if (damageFormula) out.damageFormula = damageFormula;
+  const damageRef = cleanDamageRef(raw['damageRef']);
+  if (damageRef) out.damageRef = damageRef;
   const damageType = clampText(raw['damageType'], 40);
   if (damageType) out.damageType = damageType;
-  if (Array.isArray(raw['notes'])) {
-    const notes = raw['notes'].slice(0, 8).flatMap((n) => {
-      const entry = (n && typeof n === 'object' ? n : {}) as Record<string, unknown>;
-      const line = clampText(entry['text'], 700);
-      return line ? [{ text: line, ...outcomesOf(entry) }] : [];
-    });
-    if (notes.length > 0) out.notes = notes;
-  }
+  const notes = cleanNotes(raw['notes']);
+  if (notes.length > 0) out.notes = notes;
   const actions = cleanActions(raw['actions']);
   if (actions.length > 0) out.actions = actions;
+  Object.assign(out, cleanKinds(raw['damageKinds']));
   if (raw['suppressDamageButtons'] === true) out.suppressDamageButtons = true;
+  // Persistent damage hurts nobody but the creature that rolls it
+  if (raw['hitsSpeaker'] === true && out.kind === 'damage') {
+    out.hitsSpeaker = true;
+    if (Array.isArray(raw['damageOptions'])) out.damageOptions = cleanOptions(raw['damageOptions']);
+    if (raw['degreeOfSuccess'] === 'criticalSuccess') out.degreeOfSuccess = 'criticalSuccess';
+  }
   if (raw['rollTwice'] === 'fortune' || raw['rollTwice'] === 'misfortune') {
     out.rollTwice = raw['rollTwice'];
   }
-  if (raw['heroPointReroll'] === true) out.heroPointReroll = true;
   const title = clampText(raw['title'], 200);
   if (title) out.title = title;
-  const rerollOf = clampText(raw['rerollOf'], 64);
-  if (rerollOf) out.rerollOf = rerollOf;
   const targetTokenId = clampText(raw['targetTokenId'], 64);
   if (targetTokenId) out.targetTokenId = targetTokenId;
   Object.assign(out, cleanLook(raw));
   if (raw['check'] && typeof raw['check'] === 'object') {
     const ref = raw['check'] as Record<string, unknown>;
-    const slug = (key: string): string => clampText(ref[key], 80).replace(/[^\w:.+-]/g, '');
+    const slug = (key: string): string => cleanSlug(ref[key]);
     const action = slug('action');
     if (action) {
       out.check = {
         action,
         ...(slug('variant') ? { variant: slug('variant') } : {}),
         ...(slug('statistic') ? { statistic: slug('statistic') } : {}),
+        ...(slug('item') ? { item: slug('item') } : {}),
+        ...(ref['usage'] === 'thrown' ? { usage: 'thrown' } : {}),
+        ...(ref['map'] === 1 || ref['map'] === 2 ? { map: ref['map'] } : {}),
+        ...(Array.isArray(ref['options']) ? { options: cleanOptions(ref['options']) } : {}),
+        ...linkOf(ref['link']),
+        ...(ref['versus'] === 'text' ? { versus: 'text' } : {}),
+        ...(ref['initiative'] === true ? { initiative: true } : {}),
       };
       const card = (ref['card'] ?? {}) as Record<string, unknown>;
       const messageId = clampText(card['messageId'], 64);
@@ -480,7 +656,63 @@ export function sanitizeRollCard(card: unknown): StructuredRollCard {
       if (messageId && actionId) out.check = { ...out.check, card: { messageId, actionId } };
     }
   }
+  const edits = cleanEdits(raw['edits']);
+  if (edits) out.edits = edits;
   return out;
+}
+
+const DAMAGE_DICE = [4, 6, 8, 10, 12] as const;
+
+/** Type and category of damage added in the dialog; the system ignores those it does not know. */
+const damageKind = (raw: Record<string, unknown>): { damageType?: string; category?: string } => {
+  const [damageType, category] = [cleanSlug(raw['damageType']), cleanSlug(raw['category'])];
+  return { ...(damageType ? { damageType } : {}), ...(category ? { category } : {}) };
+};
+
+/** What the player changed in the dialog of the roll. */
+function cleanEdits(value: unknown): RollEdits | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  const slugs = (key: string): string[] =>
+    (Array.isArray(raw[key]) ? raw[key] : [])
+      .slice(0, 48)
+      .map((slug) => clampText(slug, 120))
+      .filter(Boolean);
+  const added = (Array.isArray(raw['added']) ? raw['added'] : []).slice(0, 12).flatMap((entry) => {
+    const { label, value: amount, type, ...damage } = (entry ?? {}) as Record<string, unknown>;
+    const number = Math.trunc(Number(amount));
+    return Number.isFinite(number) && number !== 0
+      ? [
+          {
+            label: clampText(label, 80),
+            value: Math.max(-999, Math.min(999, number)),
+            type: clampText(type, 20),
+            ...damageKind(damage),
+          },
+        ]
+      : [];
+  });
+  const dice = (Array.isArray(raw['dice']) ? raw['dice'] : []).slice(0, 12).flatMap((entry) => {
+    const { label, number, faces, ...damage } = (entry ?? {}) as Record<string, unknown>;
+    const count = Math.trunc(Number(number));
+    const size = DAMAGE_DICE.find((known) => known === faces);
+    return size && count >= 1 && count <= 99
+      ? [{ label: clampText(label, 80), number: count, faces: size, ...damageKind(damage) }]
+      : [];
+  });
+  const { substitution, rollTwice } = raw;
+  return {
+    off: slugs('off'),
+    on: slugs('on'),
+    added,
+    ...(dice.length > 0 ? { dice } : {}),
+    ...(substitution === null || typeof substitution === 'string'
+      ? { substitution: substitution && clampText(substitution, 80) }
+      : {}),
+    ...(rollTwice === 'normal' || rollTwice === 'fortune' || rollTwice === 'misfortune'
+      ? { rollTwice }
+      : {}),
+  };
 }
 
 function randomSecret(): string {
@@ -2016,6 +2248,42 @@ export class HostStateEngine {
     );
   }
 
+  /** Rolls the dice of a player and posts the message. */
+  private rollForPlayer(
+    session: ConnectedPeerSession,
+    cmdId: string,
+    action: Extract<ClientCommandAction, { type: 'chat.roll' }>,
+    speaker: ChatMessageDocument['speaker'],
+    { formula, card, speaker: dealer, rollMode: seenBy }: Omit<PreparedPlayerRoll, 'card'> & {
+      readonly card: StructuredRollCard | null;
+    },
+  ): void {
+    const user = session.user!;
+    const more = card ? [] : (action.moreFormulas ?? []).slice(0, MAX_ROLLS_PER_MESSAGE - 1);
+    const wrong = [formula, ...more].find((line) => !this.diceEngine.validate(line).valid);
+    if (wrong !== undefined) {
+      this.rejectCmd(session, cmdId, 'VALIDATION_FAILED', `Bad formula: ${wrong}`);
+      return;
+    }
+    const evaluated = this.diceEngine.roll(formula, { evaluatePersistent: card?.hitsSpeaker });
+    const rollMode = seenBy ?? action.rollMode ?? 'public';
+    const msgDoc: ChatMessageDocument = createDocument('ChatMessage', {
+      author: user.id,
+      style: 'roll',
+      content: action.content ?? '',
+      flavor: action.flavor ?? '',
+      rollMode,
+      blind: rollMode === 'blindroll',
+      whisper: action.whisper ?? [],
+      rolls: card
+        ? buildCardRolls(evaluated, card, this.diceEngine)
+        : [evaluated, ...more.map((line) => this.diceEngine.roll(line))].map(serializeRoll),
+      speaker: dealer ?? speaker,
+    });
+    this.upsertDocument('ChatMessage', msgDoc, { cmdId, originUserId: user.id });
+    if (card) this.rollResolver?.rolled(msgDoc, user);
+  }
+
   private handleClientCommand(session: ConnectedPeerSession, cmd: ClientCommand): void {
     const user = session.user!;
     const aclUser: AclUser = { id: user.id, role: user.role };
@@ -2265,80 +2533,196 @@ export class HostStateEngine {
         }
 
         case 'chat.send': {
+          const card = action.card ? sanitizeChatCard(action.card) : null;
+          if (action.replaces !== undefined) {
+            this.replaceCard(session, cmd.cmdId, action, card);
+            return;
+          }
+          let speaker = this.speakerOf(user, aclUser, action.speaker);
+          let style: ChatMessageDocument['style'] = 'ic';
+          if (!card) {
+            const voice = resolveChatVoice(
+              { style: action.style ?? 'ooc', explicitStyle: action.style !== undefined },
+              speaker.actor !== null,
+            );
+            if (!voice) {
+              this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'No creature to speak for.');
+              return;
+            }
+            style = voice.style;
+            if (!voice.asCreature) speaker = this.speakerOf(user, aclUser, { actorId: null });
+          }
           const rollMode = action.rollMode ?? 'public';
-          const speaker = {
-            scene: action.speaker?.sceneId ?? world.activeSceneId,
-            actor: action.speaker?.actorId ?? user.characterId,
-            token: action.speaker?.tokenId ?? null,
-            alias: action.speaker?.alias ?? user.name,
-          };
-          let card = action.card ? sanitizeChatCard(action.card) : null;
-          if (card) card = this.rollResolver?.prepareCard?.(card, { user, speaker }) ?? card;
-          const record = card && buildChatCardRecord(card);
+          const whisper = (action.whisper ?? []).filter((id) => this.peekDocument('User', id));
+          if (action.whisper?.length && whisper.length === 0) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Nobody to whisper to.');
+            return;
+          }
+          const record =
+            card &&
+            buildChatCardRecord(this.rollResolver?.prepareCard?.(card, { user, speaker }) ?? card);
+          const text = card
+            ? { content: action.content, rolls: record ? [record] : [] }
+            : rollInlineFormulas(action.content, this.diceEngine);
           const msgDoc: ChatMessageDocument = createDocument('ChatMessage', {
             author: user.id,
-            ...(record ? { style: 'ic' as const, rolls: [record] } : {}),
-            content: action.content,
+            style,
+            ...text,
             flavor: action.flavor ?? '',
             rollMode,
             blind: rollMode === 'blindroll',
-            whisper: action.whisper ?? [],
+            whisper,
             speaker,
+            flags: textOriginFlags({
+              itemId: cleanSlug(action.itemId) || undefined,
+              rank: card?.damageRef?.rank,
+            }),
           });
           this.upsertDocument('ChatMessage', msgDoc, { cmdId: cmd.cmdId, originUserId: user.id });
           return;
         }
 
-        case 'chat.roll': {
-          const speaker = {
-            scene: action.speaker?.sceneId ?? world.activeSceneId,
-            actor: action.speaker?.actorId ?? user.characterId,
-            token: action.speaker?.tokenId ?? null,
-            alias: action.speaker?.alias ?? user.name,
-          };
-          let formula = action.formula;
-          let card = action.card ? sanitizeRollCard(action.card) : null;
-          if (card && this.rollResolver) {
-            ({ formula, card } = this.rollResolver.prepare({ user, formula, card, speaker }));
+        case 'chat.reveal': {
+          const existing = this.getDocument('ChatMessage', action.messageId);
+          // The author of a blind roll does not know its result and must not show it either
+          if (!existing || (!gm && (existing.author !== user.id || existing.blind))) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Cannot change who sees this message.');
+            return;
           }
-          const evaluated = this.diceEngine.roll(formula);
-          const rollMode = action.rollMode ?? 'public';
-          const msgDoc: ChatMessageDocument = createDocument('ChatMessage', {
-            author: user.id,
-            style: 'roll',
-            content: action.card ? (action.content ?? '') : `${evaluated.total}`,
-            flavor: action.flavor ?? '',
-            rollMode,
-            blind: rollMode === 'blindroll',
-            whisper: action.whisper ?? [],
-            rolls: [
-              card
-                ? buildStructuredRollRecord(evaluated, card)
-                : {
-                    formula: evaluated.formula,
-                    total: evaluated.total,
-                    terms: evaluated.terms.map((t) => ({
-                      expression: t.expression,
-                      total: t.kind === 'number' ? t.value : t.total,
-                      faces: t.kind === 'die' ? t.faces : undefined,
-                      results:
-                        t.kind === 'die'
-                          ? t.results.map((r) => ({
-                              value: r.value,
-                              active: r.active,
-                              exploded: r.exploded,
-                              rerolled: r.rerolled,
-                              success: r.success,
-                              failure: r.failure,
-                            }))
-                          : undefined,
-                    })),
-                  },
-            ],
+          this.upsertDocument(
+            'ChatMessage',
+            {
+              ...existing,
+              ...chatVisibility(action.visible === true, this.gmUserIds()),
+              updatedAt: Math.max(Date.now(), existing.updatedAt + 1),
+            },
+            { cmdId: cmd.cmdId, originUserId: user.id },
+          );
+          return;
+        }
+
+        case 'chat.action': {
+          const message = this.getDocument('ChatMessage', action.messageId);
+          const seen =
+            message && filterDocumentForUser('ChatMessage', message, aclUser, this.buildHostFilterContext());
+          if (!message || !seen || (seen as ChatMessageDocument).blindRedacted) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Message not found.');
+            return;
+          }
+          const findToken = this.tokenFinder();
+          const mayRun = (tokenId: unknown): tokenId is string => {
+            const token = typeof tokenId === 'string' ? findToken(tokenId) : undefined;
+            const actor = token?.actorId ? this.peekDocument('Actor', token.actorId) : null;
+            return token !== undefined && canControlToken(token, actor, aclUser);
+          };
+          if (action.action === 'setInitiative') {
+            if (message.author !== user.id || !mayRun(message.speaker.token)) {
+              this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'This roll belongs to somebody else.');
+              return;
+            }
+            this.answerCmd(session, cmd.cmdId, this.rollResolver?.setInitiative?.(message, user));
+            return;
+          }
+          if (action.action === 'reroll') {
+            const actor = message.speaker.actor ? this.peekDocument('Actor', message.speaker.actor) : null;
+            const owns = actor && resolveOwnership(actor.ownership, aclUser) >= OWNERSHIP_LEVELS.OWNER;
+            if ((message.author !== user.id && !gm) || !(owns || mayRun(message.speaker.token))) {
+              this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'This roll belongs to somebody else.');
+              return;
+            }
+            const resource = cleanSlug(action.resource);
+            const keep = action.keep === 'higher' || action.keep === 'lower' ? action.keep : 'new';
+            this.answerCmd(
+              session,
+              cmd.cmdId,
+              this.rollResolver?.reroll?.(message, { ...(resource ? { resource } : {}), keep }, user),
+            );
+            return;
+          }
+          if (action.action === 'undoDamage') {
+            const card = cardOfMessage(message);
+            const report = card?.['damageReport'] as { tokenId?: string } | undefined;
+            if (!card?.['damageUndo'] || card['undone'] === true || !mayRun(report?.tokenId)) {
+              this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Cannot take this damage back.');
+              return;
+            }
+            this.answerCmd(session, cmd.cmdId, this.rollResolver?.undoDamage?.(message, user));
+            return;
+          }
+          const tokenIds = [...new Set(Array.isArray(action.tokenIds) ? action.tokenIds : [])];
+          if (action.action !== 'applyDamage' || tokenIds.length === 0 || tokenIds.length > 50) {
+            this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'Nobody to deal the damage to.');
+            return;
+          }
+          if (!tokenIds.every(mayRun)) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'These creatures belong to somebody else.');
+            return;
+          }
+          const { rollIndex = 0, multiplier = 1, shieldBlock } = action;
+          if (!message.rolls[rollIndex] || !DAMAGE_MULTIPLIERS.includes(multiplier)) {
+            this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'No such damage.');
+            return;
+          }
+          const addend = Math.trunc(Number(action.addend ?? 0)) || 0;
+          this.answerCmd(
+            session,
+            cmd.cmdId,
+            this.rollResolver?.applyDamage?.({
+              user,
+              message,
+              rollIndex,
+              multiplier,
+              addend: Math.max(-9999, Math.min(9999, addend)),
+              tokenIds,
+              ...(shieldBlock === true || typeof shieldBlock === 'string' ? { shieldBlock } : {}),
+            }),
+          );
+          return;
+        }
+
+        case 'token.damage': {
+          const { tokenId, amount } = action;
+          const token = this.tokenFinder()(tokenId);
+          const actor = token?.actorId ? this.peekDocument('Actor', token.actorId) : null;
+          if (!token || !canControlToken(token, actor, aclUser)) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Token not found.');
+            return;
+          }
+          if (!Number.isInteger(amount) || amount === 0 || Math.abs(amount) > 9999) {
+            this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'No such damage.');
+            return;
+          }
+          this.answerCmd(session, cmd.cmdId, this.rollResolver?.damageToken?.({ user, tokenId, amount }));
+          return;
+        }
+
+        case 'check.prepare': {
+          const speaker = this.speakerOf(user, aclUser, action.speaker);
+          const result = this.rollResolver?.preview?.({
+            user,
+            card: sanitizeRollCard(action.card),
             speaker,
           });
-          this.upsertDocument('ChatMessage', msgDoc, { cmdId: cmd.cmdId, originUserId: user.id });
-          if (card) this.rollResolver?.rolled(msgDoc, user);
+          this.answerCmd(session, cmd.cmdId, result);
+          return;
+        }
+
+        case 'chat.roll': {
+          const speaker = this.speakerOf(user, aclUser, action.speaker);
+          const card = action.card ? sanitizeRollCard(action.card) : null;
+          if (!card || !this.rollResolver) {
+            this.rollForPlayer(session, cmd.cmdId, action, speaker, { formula: action.formula, card });
+            return;
+          }
+          const prepared = this.rollResolver.prepare({ user, formula: action.formula, card, speaker });
+          if (prepared instanceof Promise) {
+            prepared.then(
+              (roll) => this.rollForPlayer(session, cmd.cmdId, action, speaker, roll),
+              () => this.rejectCmd(session, cmd.cmdId, 'INTERNAL_ERROR', 'The check failed.'),
+            );
+          } else {
+            this.rollForPlayer(session, cmd.cmdId, action, speaker, prepared);
+          }
           return;
         }
 
@@ -2399,7 +2783,14 @@ export class HostStateEngine {
             this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', `${action.collection} not found.`);
             return;
           }
-          if (!gm && !canDelete(existing as Parameters<typeof canDelete>[0], aclUser)) {
+          const ownMessage =
+            action.collection === 'ChatMessage' &&
+            (existing as ChatMessageDocument).author === user.id;
+          if (
+            !gm &&
+            !ownMessage &&
+            !canDelete(existing as Parameters<typeof canDelete>[0], aclUser)
+          ) {
             this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', `Cannot delete ${action.collection}.`);
             return;
           }
@@ -2589,6 +2980,85 @@ export class HostStateEngine {
       const message = err instanceof Error ? err.message : 'Command execution failed';
       this.rejectCmd(session, cmd.cmdId, 'INTERNAL_ERROR', message);
     }
+  }
+
+  /**
+   * Who a message of a player is spoken by: only a creature the player owns lends its name, so nobody
+   * can write in the name of the GM or of somebody else's character.
+   */
+  private speakerOf(
+    user: UserDocument,
+    aclUser: AclUser,
+    wanted?: PeerSpeaker,
+  ): ChatMessageDocument['speaker'] {
+    const scene = wanted?.sceneId ?? this.getWorld().activeSceneId;
+    const token = wanted?.tokenId
+      ? (scene ? this.peekDocument('Scene', scene) : undefined)?.tokens.find(
+          (t) => t.id === wanted.tokenId,
+        )
+      : undefined;
+    const actorId =
+      token?.actorId ?? (wanted?.actorId === undefined ? user.characterId : wanted.actorId);
+    const actor = actorId ? this.peekDocument('Actor', actorId) : null;
+    if (!actor || !canEdit(actor, aclUser)) {
+      return { scene, actor: null, token: null, alias: user.name };
+    }
+    const own = token?.actorId === actor.id ? token : undefined;
+    return { scene, actor: actor.id, token: own?.id ?? null, alias: own?.name || actor.name };
+  }
+
+  private gmUserIds(): string[] {
+    return this.listDocuments('User')
+      .filter((user) => user.role >= USER_ROLES.ASSISTANT)
+      .map((user) => user.id);
+  }
+
+  /** Another variant of a spell goes into the message of the cast; its speaker and readers stay. */
+  private replaceCard(
+    session: ConnectedPeerSession,
+    cmdId: string,
+    action: Extract<ClientCommandAction, { type: 'chat.send' }>,
+    card: PlayerCard | null,
+  ): void {
+    const user = session.user!;
+    const aclUser: AclUser = { id: user.id, role: user.role };
+    const message = this.getDocument('ChatMessage', action.replaces ?? '');
+    const seen =
+      message && filterDocumentForUser('ChatMessage', message, aclUser, this.buildHostFilterContext());
+    if (!message || !seen || !card || cardOfMessage(message)?.['cardOnly'] !== true) {
+      this.rejectCmd(session, cmdId, 'NOT_FOUND', 'Card not found.');
+      return;
+    }
+    const { speaker } = message;
+    const actor = speaker.actor ? this.peekDocument('Actor', speaker.actor) : null;
+    if (!actor || !canEdit(actor, aclUser)) {
+      this.rejectCmd(session, cmdId, 'FORBIDDEN', 'This card belongs to somebody else.');
+      return;
+    }
+    const record = buildChatCardRecord(this.rollResolver?.prepareCard?.(card, { user, speaker }) ?? card);
+    this.upsertDocument(
+      'ChatMessage',
+      {
+        ...message,
+        content: action.content,
+        flavor: action.flavor ?? '',
+        rolls: record ? [record] : [],
+        updatedAt: Math.max(Date.now(), message.updatedAt + 1),
+      },
+      { cmdId, originUserId: user.id },
+    );
+  }
+
+  /** Acknowledges a command with what the workspace says to it. */
+  private answerCmd(session: ConnectedPeerSession, cmdId: string, result: unknown): void {
+    const answer = (value: unknown): void => {
+      session.link.send(
+        'state',
+        encodeStateMessage({ type: 'cmd.ack', cmdId, seq: session.deliveredSeq, result: value ?? null }),
+      );
+    };
+    if (result instanceof Promise) void result.then(answer, () => answer(null));
+    else answer(result);
   }
 
   /** `token.update`: the owner of the token's actor changes it; every field is checked. */

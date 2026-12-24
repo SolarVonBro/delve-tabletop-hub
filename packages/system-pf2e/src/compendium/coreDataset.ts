@@ -538,9 +538,8 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
       area: { type: 'burst', value: 20 },
       defenseSave: 'reflex',
       basicSave: true,
-      damageFormula: '6d6',
-      damageType: 'fire',
-      heightening: { type: 'interval', interval: 1, damage: '2d6' },
+      damage: { 0: { formula: '6d6', type: 'fire' } },
+      heightening: { type: 'interval', interval: 1, damage: { 0: '2d6' } },
     },
   },
   {
@@ -565,8 +564,8 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
       traditions: ['divine', 'primal'],
       time: '1 to 3',
       range: 'touch or 30 ft',
-      damageFormula: '1d8 + 8',
-      damageType: 'vitality',
+      damage: { 0: { formula: '1d8 + 8', type: 'vitality', kinds: ['healing'] } },
+      heightening: { type: 'interval', interval: 1, damage: { 0: '1d8 + 8' } },
     },
   },
   {

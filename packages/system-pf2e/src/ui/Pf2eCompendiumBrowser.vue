@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef, watch } from 'vue';
+import type { ItemDocument } from '@delve/shared';
 import type { CompendiumBrowserContext, CompendiumBrowserFilter } from '@delve/sdk';
 import {
   DuiBadge,
@@ -36,6 +37,10 @@ import {
   type CompendiumSpellDefense,
   type Pf2eCompendiumEntry,
 } from '../compendium/index.js';
+import { itemDamageFormula } from '../damage/index.js';
+import { itemCard } from '../hud/itemCards.js';
+import { spellTemplate } from '../hud/spellCards.js';
+import { loadSpell } from '../magic/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import type { LazyPf2eCompendiumStore } from './lazyCompendiumStore.js';
 import {
@@ -74,7 +79,6 @@ import {
 } from './compendiumBrowserConfig.js';
 import {
   TRADITION_DISPLAY,
-  extractTemplateFromText,
   getRarityLabel,
 } from './pf2eSheetHelpers.js';
 
@@ -760,10 +764,10 @@ const previewStats = computed<StatChip[]>(() => {
     }
   } else if (e.category === 'weapon') {
     const dmg = (sys.damage ?? {}) as Record<string, unknown>;
-    if (dmg.dice && dmg.die) {
+    if (dmg.dice) {
       out.push({
         label: t('pf2e.common.damage'),
-        value: `${dmg.dice}${dmg.die} ${String(dmg.damageType ?? '')}`.trim(),
+        value: `${dmg.dice}${dmg.die ?? ''} ${String(dmg.damageType ?? '')}`.trim(),
       });
     }
     if (e.priceCp) {
@@ -819,39 +823,39 @@ async function importEntry(entry: Pf2eCompendiumEntry, spawnOnMap = false): Prom
   }
 }
 
+function entryDamage(entry: Pf2eCompendiumEntry): string | undefined {
+  if (entry.documentType !== 'Item') return undefined;
+  const item = { type: entry.category, system: entry.system ?? {} } as ItemDocument;
+  return itemDamageFormula(item) || undefined;
+}
+
 async function sendEntryToChat(entry: Pf2eCompendiumEntry): Promise<void> {
   if (!props.ctx.postChatCard) return;
   const full = entry.partial ? ((await props.store.getEntry(entry.id)) ?? entry) : entry;
   const title = displayName(full);
-  const desc = displayDescHtml(full);
-  const sys = (full.system ?? {}) as Record<string, unknown>;
-  const dmgFormula =
-    typeof sys.damageFormula === 'string' && sys.damageFormula ? sys.damageFormula : undefined;
-  const actionBadge = formatActionBadge(full.facets?.actionCost, loc.value) || undefined;
-  const area = sys.area as { type?: string; value?: number } | null | undefined;
-  const templateMeta =
-    area && area.type && typeof area.value === 'number'
-      ? {
-          t: (area.type === 'burst' || area.type === 'emanation'
-            ? 'circle'
-            : area.type === 'line'
-              ? 'ray'
-              : area.type === 'square'
-                ? 'rect'
-                : 'cone') as 'circle' | 'cone' | 'ray' | 'rect',
-          distance: area.value,
-        }
-      : extractTemplateFromText(desc);
-
+  const content = displayDescHtml(full);
+  const isItem = full.documentType === 'Item';
+  const item = {
+    id: full.id,
+    name: title,
+    type: full.category,
+    img: resolvePf2eIcon(full.img, full.category),
+    system: { ...full.system, traits: { value: full.traits } },
+  } as unknown as ItemDocument;
+  const card = isItem ? itemCard(item, loc.value) : null;
   props.ctx.postChatCard({
     title,
     subtitle: `${categoryLabel(full.category)} · ${t('pf2e.common.lv')} ${levelBadge(full)} · ${full.source}`,
-    content: desc,
-    img: resolvePf2eIcon(full.img, full.category),
-    actionCost: actionBadge,
     traits: full.traits.map((tr) => traitText(tr)),
-    damageFormula: dmgFormula,
-    template: templateMeta ?? undefined,
+    ...card,
+    itemId: undefined,
+    content,
+    img: item.img,
+    actionCost: card?.actionCost ?? formatActionBadge(full.facets?.actionCost, loc.value) ?? null,
+    // A spell nobody casts: its text, damage and area
+    ...(full.category === 'spell'
+      ? { damageFormula: entryDamage(full), template: spellTemplate(loadSpell(item), loc.value) }
+      : {}),
   });
   pushToast({ tone: 'info', title: t('pf2e.browser.sentToChat', { name: title }) });
 }

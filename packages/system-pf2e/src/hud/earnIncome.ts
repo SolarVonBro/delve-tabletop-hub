@@ -1,4 +1,5 @@
-import type { ChatCardOutcomeNote, TokenHudInteractionResult } from '@delve/sdk';
+import type { ChatCardOutcomeNote } from '@delve/shared';
+import type { TokenHudInteractionResult } from '@delve/sdk';
 import { calculateLevelBasedDC } from '../actors/dcMath.js';
 import { SKILL_SLUGS } from '../constants/index.js';
 import { copperToCoins, formatCoins } from '../inventory/index.js';
@@ -128,6 +129,7 @@ function rollIncome(ctx: HudActionContext, values: URLSearchParams): TokenHudInt
       label: `${t('Заработать деньги', 'Earn Income')} (${skill.label})`,
       formula: formatCheckFormula(skill.mod),
       kind: 'skill',
+      check: { action: 'earn-income', statistic: skill.slug },
       dc: calculateLevelBasedDC(level, {
         proficiencyWithoutLevel: viewer.getSetting?.('proficiencyWithoutLevel') === true,
       }),

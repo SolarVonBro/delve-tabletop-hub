@@ -212,7 +212,7 @@ describe('PF2e Phase 9 — Predicate AST, Selectors, RollOptions, Stacking & Rol
       // Untyped penalties ALWAYS stack: MAP -5 + Range -2 = -7
       { slug: 'map', label: 'Штраф повторной атаки', type: 'untyped', modifier: -5 },
       { slug: 'range', label: 'Штраф дистанции', type: 'untyped', modifier: -2 },
-      // Untyped bonuses do NOT stack unless stackable: true
+      // Untyped bonuses stack too
       { slug: 'untyped-a', label: 'Бонус А', type: 'untyped', modifier: 1 },
       { slug: 'untyped-b', label: 'Бонус Б', type: 'untyped', modifier: 2 },
       // Predicate-gated modifier that fails
@@ -230,9 +230,9 @@ describe('PF2e Phase 9 — Predicate AST, Selectors, RollOptions, Stacking & Rol
     const stat = new StatisticModifier('strike-attack-roll', 'Атака мечом', mods);
     const res = stat.resolve(new Set(['target:trait:humanoid']));
 
-    // Expected total: 4 (str) + 9 (prof) + 3 (heroism) - 2 (frightened) + 2 (aid) + 2 (potency-2) - 5 (map) - 2 (range) + 2 (untyped-b) = 13
-    expect(res.totalModifier).toBe(13);
-    expect(res.dc).toBe(23);
+    // Expected total: 4 (str) + 9 (prof) + 3 (heroism) - 2 (frightened) + 2 (aid) + 2 (potency-2) - 5 (map) - 2 (range) + 1 + 2 (untyped) = 14
+    expect(res.totalModifier).toBe(14);
+    expect(res.dc).toBe(24);
 
     const bySlug = new Map(res.modifiers.map((m) => [m.slug, m]));
     expect(bySlug.get('bless')?.ignored).toBe(true);
@@ -246,7 +246,7 @@ describe('PF2e Phase 9 — Predicate AST, Selectors, RollOptions, Stacking & Rol
     expect(bySlug.get('map')?.ignored).toBe(false);
     expect(bySlug.get('range')?.ignored).toBe(false);
 
-    expect(bySlug.get('untyped-a')?.ignored).toBe(true);
+    expect(bySlug.get('untyped-a')?.ignored).toBe(false);
     expect(bySlug.get('untyped-b')?.ignored).toBe(false);
 
     expect(bySlug.get('undead-slayer')?.ignored).toBe(true);
@@ -263,7 +263,7 @@ describe('PF2e Phase 9 — Predicate AST, Selectors, RollOptions, Stacking & Rol
       mods,
       new Set(['target:trait:undead']),
     );
-    expect(vsUndead.totalModifier).toBe(15);
+    expect(vsUndead.totalModifier).toBe(16);
     expect(vsUndead.suppressedModifiers.find((m) => m.slug === 'aid')?.suppressedBy).toBe(
       'undead-slayer',
     );

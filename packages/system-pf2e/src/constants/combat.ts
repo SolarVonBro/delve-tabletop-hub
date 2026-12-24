@@ -46,6 +46,10 @@ export const DAMAGE_TYPE_LABELS: Record<DamageType, BilingualLabel> = {
 export const DAMAGE_CATEGORIES = ['persistent', 'precision', 'splash'] as const;
 export type DamageCategory = (typeof DAMAGE_CATEGORIES)[number];
 
+/** Defenses a spell may target without a saving throw. */
+export const SPELL_PASSIVE_DEFENSES = ['ac', 'fortitude-dc', 'reflex-dc', 'will-dc'] as const;
+export type SpellPassiveDefense = (typeof SPELL_PASSIVE_DEFENSES)[number];
+
 export const WEAPON_CATEGORIES = ['unarmed', 'simple', 'martial', 'advanced'] as const;
 export type WeaponCategory = (typeof WEAPON_CATEGORIES)[number];
 

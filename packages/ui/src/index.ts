@@ -76,6 +76,9 @@ export {
   useEnricherHandlers,
   ENRICHER_HANDLERS_KEY,
   type EnricherActionHandlers,
+  type EnricherOrigin,
+  type EnricherPost,
+  type EnricherReader,
 } from './components/enricherBus';
 export { normalizeHex } from './components/color';
 export { parseNumberInput, clampNumber, stepNumber } from './components/numberField';

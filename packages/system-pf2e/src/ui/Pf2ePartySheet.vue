@@ -23,6 +23,7 @@ import {
   transferInventoryItem,
   type PartyDerivedData,
 } from '../actors/index.js';
+import { headerPoints } from '../checks/rerolls.js';
 import { copperToCoins } from '../inventory/index.js';
 import { restCard, restForTheNight } from '../hud/rest.js';
 import { PartySystemSchema, type PartySystemData } from '../schemas/index.js';
@@ -56,6 +57,12 @@ const rawSys = computed<PartySystemData>(() =>
 const derived = computed<PartyDerivedData | null>(
   () => (prepared.value?.system?.derived as PartyDerivedData | undefined) ?? null,
 );
+
+/** Hero Points, or Mythic Points of a mythic character. */
+function pointsOfMember(id: string): number {
+  const member = memberActors.value.find((actor) => actor.id === id);
+  return member ? headerPoints(member, (key) => props.ctx.getSystemSetting?.(key)).value : 0;
+}
 
 const memberActors = computed(() => {
   void props.ctx.revision.value;
@@ -306,6 +313,14 @@ function onDropSheet(ev: DragEvent): void {
           >
             {{ t('pf2e.party.transferToScene') }}
           </DuiButton>
+          <DuiIconButton
+            v-if="ctx.isGm && ctx.openSystemTool"
+            icon="dice-d20"
+            size="sm"
+            :label="t('pf2e.tools.checkPrompt.short')"
+            data-testid="pf2e-party-check-prompt"
+            @click="ctx.openSystemTool('pf2e-check-prompt')"
+          />
           <DuiButton
             v-if="ctx.editable"
             variant="secondary"
@@ -390,7 +405,7 @@ function onDropSheet(ev: DragEvent): void {
                   <span>{{ m.carriedBulk }}</span>
                   <DuiBadge v-if="m.isEncumbered" tone="warning">!</DuiBadge>
                 </td>
-                <td>{{ m.heroPoints }}</td>
+                <td>{{ pointsOfMember(m.id) }}</td>
                 <td>
                   <div class="pf2e-row">
                     <DuiBadge v-for="ex in m.exploration" :key="ex" tone="neutral">

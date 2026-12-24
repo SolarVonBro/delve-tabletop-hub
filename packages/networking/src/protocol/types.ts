@@ -1,5 +1,6 @@
 import type {
   CoreDocumentType,
+  RerollKeep,
   RollMode,
   StructuredChatCardInput,
   StructuredRollCard,
@@ -233,9 +234,15 @@ export type ClientCommandAction =
   | {
       type: 'chat.send';
       content: string;
+      /** How the words are said; the speaker decides when omitted. */
+      style?: 'ic' | 'ooc' | 'emote';
       flavor?: string;
       /** Item, spell or action card: traits, damage, area and buttons. */
       card?: Omit<StructuredChatCardInput, 'content'>;
+      /** Item of the speaker that the text belongs to. */
+      itemId?: string;
+      /** The card goes into this message instead of a new one: another variant of the spell. */
+      replaces?: string;
       rollMode?: RollMode;
       whisper?: string[];
       speaker?: {
@@ -248,6 +255,8 @@ export type ClientCommandAction =
   | {
       type: 'chat.roll';
       formula: string;
+      /** Further rolls of the same message: the other lines of a multi-line `/r`. */
+      moreFormulas?: string[];
       flavor?: string;
       content?: string;
       /** Game-system sheet card: modifier breakdown, traits, DC and follow-up damage (`@delve/sdk`). */
@@ -260,6 +269,43 @@ export type ClientCommandAction =
         tokenId?: string | null;
         alias?: string | null;
       };
+    }
+  | {
+      /** Asks what a check would look like (`CheckPreview` of `@delve/sdk`): the answer is in `cmd.ack`. */
+      type: 'check.prepare';
+      card: StructuredRollCard;
+      speaker?: {
+        sceneId?: string | null;
+        actorId?: string | null;
+        tokenId?: string | null;
+        alias?: string | null;
+      };
+    }
+  | {
+      /** Shows a private message to everyone or takes a public one back: its author or the GM. */
+      type: 'chat.reveal';
+      messageId: string;
+      visible: boolean;
+    }
+  | {
+      /** A button of a card that changes creatures: the host does it, `cmd.ack` carries its answer. */
+      type: 'chat.action';
+      messageId: string;
+      action: 'applyDamage' | 'undoDamage' | 'setInitiative' | 'reroll';
+      rollIndex?: number;
+      multiplier?: number;
+      addend?: number;
+      tokenIds?: string[];
+      shieldBlock?: string | true;
+      /** `reroll`: the point that pays for it, and which of the two results counts. */
+      resource?: string;
+      keep?: RerollKeep;
+    }
+  | {
+      /** Hit points typed over a token: exactly that much damage, or healing when below zero. */
+      type: 'token.damage';
+      tokenId: string;
+      amount: number;
     }
   | {
       type: 'scene.activate';

@@ -1,4 +1,4 @@
-import type { ActorDocument, HudShortcutSource } from '@delve/shared';
+import { plainFormula, type ActorDocument, type HudShortcutSource } from '@delve/shared';
 import type {
   TokenHudDrawerGroup,
   TokenHudDrawerItem,
@@ -286,12 +286,12 @@ function attackAlt(item: TokenHudDrawerItem, labels: HudShortcutLabels): HudShor
     ? [
         {
           id: 'damage',
-          label: `${labels.damage} ${item.damageFormula}`,
+          label: `${labels.damage} ${plainFormula(item.damageFormula)}`,
           run: { type: 'roll', payload: { item, rollDamage: true } },
         },
         {
           id: 'crit',
-          label: `${labels.crit} ${item.critDamageFormula ?? ''}`.trim(),
+          label: labels.crit,
           run: { type: 'roll', payload: { item, rollCrit: true } },
         },
       ]

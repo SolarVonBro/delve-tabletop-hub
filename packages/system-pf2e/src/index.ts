@@ -18,6 +18,7 @@ export * from './icons/index.js';
 export * from './rules/modifiers/index.js';
 export * from './rules/elements/index.js';
 export * from './conditions/index.js';
+export * from './damage/index.js';
 export * from './combat/index.js';
 export * from './magic/index.js';
 export * from './classes/index.js';

@@ -162,9 +162,9 @@ describe('Phase 20 — one Settings window', () => {
     const wrapper = mountDialog(host, null);
     await flushPromises();
 
-    const bubbles = wrapper.find('[data-setting="core.chatBubbles"] input');
-    await bubbles.setValue(false);
-    expect(worldSettings.get('chatBubbles')).toBe(false);
+    const vision = wrapper.find('[data-setting="core.tokenVisionDefault"] input');
+    await vision.setValue(false);
+    expect(worldSettings.get('tokenVisionDefault')).toBe(false);
 
     await wrapper.find('[data-testid="allow-guests"] input').setValue(false);
     expect(published).toEqual([{ allowGuests: false }]);

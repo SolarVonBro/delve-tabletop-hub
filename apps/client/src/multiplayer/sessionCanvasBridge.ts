@@ -10,6 +10,7 @@ import type {
 } from '@delve/networking';
 import {
   pickPlayerTokenPatch,
+  type MeasuredTemplateDocument,
   type SceneDocument,
   type TokenDocument,
   type WallDocument,
@@ -24,6 +25,8 @@ import {
  * - canvas → session: moves the local person made by dragging, door use and token edits. The GM's edits
  *   are applied as they are; a player's go to the host as commands, limited to the fields a player may
  *   change on tokens of their own actors.
+ *
+ * Areas placed on the scene go both ways as well: a player sends the ones they put or removed.
  *
  * Targets go both ways too: everybody sees what the others target, and the host needs a player's targets
  * for their rolls.
@@ -47,6 +50,8 @@ export interface BridgeCanvas {
   >;
   readonly doors: Pick<DoorController, 'on'>;
   setDoorState(wallId: string, ds: WallDocument['ds']): Promise<boolean>;
+  getTemplates(): readonly MeasuredTemplateDocument[];
+  setTemplates(templates: readonly MeasuredTemplateDocument[]): void;
 }
 
 /** What the GM's side needs from the host engine. */
@@ -104,6 +109,8 @@ export interface SessionCanvasBridge {
    * side nothing is published: the canvas goes back to the scene the host has.
    */
   publishScene(scene: SceneDocument): void;
+  /** The person placed or removed an area on the canvas (nothing to do on the GM's side). */
+  sendTemplates(): void;
   dispose(): void;
 }
 
@@ -194,6 +201,7 @@ function diffToken(stored: TokenDocument, current: TokenDocument): Partial<Token
 const LIVE_SCENE_FIELDS = new Set([
   'tokens',
   'walls',
+  'templates',
   'updatedAt',
   'active',
   'navigation',
@@ -385,6 +393,11 @@ function bindTargets(options: {
   return () => offs.forEach((off) => off());
 }
 
+const sameIds = (
+  a: readonly { readonly id: string }[],
+  b: readonly { readonly id: string }[],
+): boolean => a.length === b.length && a.every((doc, index) => doc.id === b[index]!.id);
+
 /**
  * GM side: players' moves and door use show up on the GM's canvas; the GM's own moves, door use and
  * token visibility go to the host, which filters and broadcasts them.
@@ -397,8 +410,10 @@ export function bindHostToCanvas(options: {
   getViewerId: () => string;
   /** Players changed these tokens (HP, conditions, look): refresh what is computed from them. */
   onTokensChanged?: (tokenIds: string[]) => void;
+  /** A player placed or removed an area. */
+  onTemplatesChanged?: () => void;
 }): SessionCanvasBridge {
-  const { host, canvas, getSceneId, getViewerId, onTokensChanged } = options;
+  const { host, canvas, getSceneId, getViewerId, onTokensChanged, onTemplatesChanged } = options;
   let shown: SceneDocument | null = null;
   let applying = false;
 
@@ -425,6 +440,11 @@ export function bindHostToCanvas(options: {
         tokenIds = pullScene(canvas, prev, next, 'merge').tokenIds;
       } finally {
         applying = outer;
+      }
+      // The GM's own areas are on the canvas already
+      if (!sameIds(canvas.getTemplates(), next.templates)) {
+        canvas.setTemplates(next.templates);
+        onTemplatesChanged?.();
       }
       if (tokenIds.length > 0) onTokensChanged?.(tokenIds);
       return;
@@ -477,6 +497,7 @@ export function bindHostToCanvas(options: {
       host.upsertDocument('Scene', scene);
       peekShown();
     },
+    sendTemplates() {},
     dispose() {
       offMutation();
       offMoved();
@@ -501,6 +522,8 @@ export function bindClientToCanvas(options: {
   showScene: (scene: SceneDocument) => void;
   /** The host changed these tokens (HP, conditions, look): refresh what is computed from them. */
   onTokensChanged?: (tokenIds: string[]) => void;
+  /** Areas appeared on the canvas or went from it. */
+  onTemplatesChanged?: () => void;
   /** Damage or an effect to show over a token of the scene on the canvas. */
   showTokenTexts?: (tokenId: string, entries: readonly TokenTextEntry[]) => void;
 }): SessionCanvasBridge {
@@ -515,6 +538,43 @@ export function bindClientToCanvas(options: {
   const known = new Set<string>();
   /** Tokens placed here that the host has not confirmed yet. */
   const placing = new Set<string>();
+  /** The same for areas. */
+  const placingAreas = new Map<string, MeasuredTemplateDocument>();
+
+  const showTemplates = (): void => {
+    const stored = client.peekActiveScene()?.templates ?? [];
+    for (const { id } of stored) placingAreas.delete(id);
+    canvas.setTemplates([...stored, ...placingAreas.values()]);
+    options.onTemplatesChanged?.();
+  };
+
+  const sendTemplates = (): void => {
+    const scene = client.peekActiveScene();
+    if (disposed || applying || !shown || !scene || scene.id !== shown.id) return;
+    const target = { collection: 'Scene', parentId: scene.id, field: 'templates' } as const;
+    const current = new Map(canvas.getTemplates().map((tpl) => [tpl.id, tpl]));
+    const stored = new Set(scene.templates.map((tpl) => tpl.id));
+    for (const [id, tpl] of current) {
+      if (stored.has(id) || placingAreas.has(id)) continue;
+      placingAreas.set(id, tpl);
+      client
+        .sendCommand({
+          ...target,
+          type: 'embedded.create',
+          data: tpl as unknown as Record<string, unknown>,
+        })
+        .catch(() => {
+          placingAreas.delete(id);
+          if (!disposed) showTemplates();
+        });
+    }
+    for (const id of stored) {
+      if (current.has(id)) continue;
+      client.sendCommand({ ...target, type: 'embedded.delete', id }).catch(() => {
+        if (!disposed) showTemplates();
+      });
+    }
+  };
 
   const trackTokens = (scene: SceneDocument): void => {
     const ids = new Set(scene.tokens.map((t) => t.id));
@@ -633,11 +693,13 @@ export function bindClientToCanvas(options: {
         // Loading takes time: what is on the canvas until then belongs to the previous scene.
         for (const token of canvas.tokens.getAllTokens()) known.add(token.id);
         present.clear();
+        placingAreas.clear();
         showScene(next);
       } else {
         const pulled = pullScene(canvas, shown, next, 'follow');
         tokenIds = pulled.tokenIds;
         if (pulled.structural) showScene(next);
+        else if (shown.templates !== next.templates) showTemplates();
       }
     } finally {
       applying = false;
@@ -714,6 +776,7 @@ export function bindClientToCanvas(options: {
       shown = null;
       sync();
     },
+    sendTemplates,
     dispose() {
       disposed = true;
       offDelta();

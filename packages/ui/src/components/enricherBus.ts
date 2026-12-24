@@ -1,27 +1,57 @@
 import { getCurrentScope, inject, onScopeDispose, provide, type InjectionKey } from 'vue';
 import type {
+  EnrichedCheck,
+  EnrichedDamage,
+  LinkParams,
   ParsedCheckEnricher,
   ParsedDamageEnricher,
+  ParsedInlineRoll,
   ParsedTemplateEnricher,
 } from '@delve/shared';
 
+/** Whose text it is, in the words of the screen: a sheet, an item, a message. */
+export type EnricherOrigin = Readonly<Record<string, unknown>>;
+
+export interface EnricherReader {
+  readonly isGm: boolean;
+  /** The text belongs to the reader: the DCs in it are no secret. */
+  readonly knowsDc: boolean;
+  readonly origin: EnricherOrigin;
+}
+
+/** A link on its way to the chat. */
+export interface EnricherPost {
+  readonly text: string;
+  /** What the link is about. */
+  readonly name: string;
+  /** Only the GM reads the name. */
+  readonly hidden: boolean;
+}
+
 export interface EnricherActionHandlers {
-  /** `origin`: what the window that holds the text shows (the sheet context of a document). */
-  onCheck?: (check: ParsedCheckEnricher, ev: MouseEvent, origin?: unknown) => void;
-  onDamage?: (damage: ParsedDamageEnricher, ev: MouseEvent, origin?: unknown) => void;
-  onTemplate?: (template: ParsedTemplateEnricher, ev: MouseEvent) => void;
+  onCheck?: (check: ParsedCheckEnricher, ev: MouseEvent, origin: EnricherOrigin) => void;
+  onDamage?: (damage: ParsedDamageEnricher, ev: MouseEvent, origin: EnricherOrigin) => void;
+  onTemplate?: (template: ParsedTemplateEnricher, ev: MouseEvent, origin: EnricherOrigin) => void;
   onUuid?: (uuid: string, label: string, ev: MouseEvent) => void;
-  onInlineRoll?: (formula: string, mode: string, ev: MouseEvent) => void;
+  onInlineRoll?: (roll: ParsedInlineRoll, ev: MouseEvent, origin: EnricherOrigin) => void;
   /** `[[/act …]]`: `query` holds the parameters of the link. */
-  onAction?: (slug: string, query: string, ev: MouseEvent) => void;
+  onAction?: (slug: string, query: string, ev: MouseEvent, origin: EnricherOrigin) => void;
+  /** Several for checks to choose from. */
+  onRepost?: (posts: readonly EnricherPost[], origin: EnricherOrigin) => void;
+  /** Tooltip of the button that posts a link to the chat; `null` when the text is not the reader's. */
+  repostLabel?: (origin: EnricherOrigin) => string | null;
   damageTypeLabel?: (slug: string) => string;
-  checkLink?: (
-    params: Readonly<Record<string, string>>,
-    viewer: { readonly isGm: boolean; readonly knowsDc: boolean },
-  ) => { label: string; dcHidden?: boolean } | null;
+  checkLink?: (params: LinkParams, reader: EnricherReader) => EnrichedCheck | null;
+  damageLink?: (params: LinkParams, label: string | undefined, reader: EnricherReader) => EnrichedDamage | null;
+  areaLink?: (
+    params: LinkParams,
+    reader: EnricherReader,
+  ) => { label: string; icon?: string; distance: number } | null;
+  /** The formula with the numbers of the creature. */
+  fillFormula?: (formula: string, origin: EnricherOrigin) => string;
   actionLink?: (
     slug: string,
-    params: Readonly<Record<string, string>>,
+    params: LinkParams,
     isGm: boolean,
   ) => {
     label: string;
@@ -34,6 +64,13 @@ export interface EnricherActionHandlers {
 
 export const ENRICHER_HANDLERS_KEY: InjectionKey<EnricherActionHandlers> =
   Symbol('delve.enricherHandlers');
+
+interface ProvidedOrigin {
+  readonly origin: () => EnricherOrigin;
+  readonly knowsDc: () => boolean;
+}
+
+const ENRICHER_ORIGIN_KEY: InjectionKey<ProvidedOrigin> = Symbol('delve.enricherOrigin');
 
 /** Handlers of the open screen for the windows: `DuiWindowHost` stands beside the screen, not inside it. */
 let screenHandlers: EnricherActionHandlers | null = null;
@@ -48,20 +85,14 @@ export function provideEnricherHandlers(handlers: EnricherActionHandlers): void 
 }
 
 /**
- * The links inside the calling window tell what document it shows.
+ * The texts inside the calling window tell what document it shows.
  * `knowsDc`: the document belongs to the viewer, its DCs are no secret.
  */
-export function provideEnricherOrigin(origin: () => unknown, knowsDc: () => boolean): void {
-  const outer = useEnricherHandlers();
-  if (!outer) return;
-  provide(ENRICHER_HANDLERS_KEY, {
-    ...outer,
-    checkLink: (params, viewer) =>
-      outer.checkLink?.(params, { ...viewer, knowsDc: viewer.knowsDc || knowsDc() }) ?? null,
-    onCheck: (check, ev) => outer.onCheck?.(check, ev, origin()),
-    onDamage: (damage, ev) => outer.onDamage?.(damage, ev, origin()),
-  });
+export function provideEnricherOrigin(origin: () => EnricherOrigin, knowsDc: () => boolean): void {
+  provide(ENRICHER_ORIGIN_KEY, { origin, knowsDc });
 }
+
+export const useEnricherOrigin = (): ProvidedOrigin | null => inject(ENRICHER_ORIGIN_KEY, null);
 
 export function useEnricherHandlers(): EnricherActionHandlers | null {
   return inject(ENRICHER_HANDLERS_KEY, null) ?? screenHandlers;

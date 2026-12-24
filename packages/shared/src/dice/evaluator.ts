@@ -1,5 +1,14 @@
 import { FORBIDDEN_KEYS } from '../schema/index.js';
 import type { RollMode } from '../documents/index.js';
+import {
+  damageFormulaParts,
+  hasD20,
+  looksLikeDamage,
+  namesDamage,
+  rollDamageParts,
+  type DamageFormulaPart,
+  type DamageVocabulary,
+} from './damage.js';
 import { applyDieModifiers, applyPoolModifiers, rollSingleDie } from './modifiers.js';
 import { parseFormula, type AstNode } from './parser.js';
 import { defaultCryptoRng, SeededRandomSource, type RandomSource } from './rng.js';
@@ -446,11 +455,30 @@ export function parseRollCommand(input: string): ParsedRollCommand {
   return { mode, formula, flavor, isRollCommand };
 }
 
+/** Vocabulary of the running game system, for every engine without one of its own. */
+let systemVocabulary: DamageVocabulary | null = null;
+
+/** Damage types of the game system: from then on damage is rolled by types. */
+export function setSystemDamageVocabulary(vocabulary: DamageVocabulary | null): void {
+  systemVocabulary = vocabulary;
+}
+
 export class DiceEngine {
   private readonly defaultRng: RandomSource;
+  private vocabulary: DamageVocabulary | null = null;
 
   constructor(defaultRng: RandomSource = defaultCryptoRng) {
     this.defaultRng = defaultRng;
+  }
+
+  setDamageVocabulary(vocabulary: DamageVocabulary | null): void {
+    this.vocabulary = vocabulary;
+  }
+
+  /** A damage formula by types, without rolling it. */
+  damageParts(formula: string): DamageFormulaPart[] {
+    const vocabulary = this.vocabulary ?? systemVocabulary;
+    return vocabulary ? damageFormulaParts(formula, vocabulary) : [];
   }
 
   validate(formula: string): { valid: true } | { valid: false; error: DiceError } {
@@ -488,6 +516,29 @@ export class DiceEngine {
       maxModifierIterations: options.maxModifierIterations ?? DEFAULT_MAX_MODIFIER_ITERATIONS,
       totalDiceRolled: 0,
     };
+
+    const vocabulary = this.vocabulary ?? systemVocabulary;
+    const isDamage =
+      vocabulary !== null &&
+      (options.damage ?? (looksLikeDamage(ast) || (!hasD20(ast) && namesDamage(ast, vocabulary))));
+    if (vocabulary && isDamage) {
+      const { damage, terms } = rollDamageParts(ast, vocabulary, (node) => evalNode(node, ctx), {
+        evaluatePersistent: options.evaluatePersistent,
+      });
+      return {
+        formula,
+        normalizedFormula: damage.parts.map((part) => part.formula).join(' + '),
+        total: damage.total,
+        terms,
+        flavors: damage.parts.map((part) => ({ flavor: part.type, total: part.total })),
+        flavorText,
+        mode,
+        isDeterministic: rng.isDeterministic,
+        damage,
+        ...(rng.seed !== undefined ? { seed: rng.seed } : {}),
+        timestamp: Date.now(),
+      };
+    }
 
     const evaluated = evalNode(ast, ctx);
     const flavors: FlavorBreakdown[] = Array.from(evaluated.flavorTotals.entries()).map(

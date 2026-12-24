@@ -44,9 +44,19 @@ const showActionHud = computed({
   set: (v: boolean) => props.appPrefs.patch({ showActionHud: v }),
 });
 
-const skipRollDialog = computed({
-  get: () => props.appPrefs.state.skipRollDialog,
-  set: (v: boolean) => props.appPrefs.patch({ skipRollDialog: v }),
+const showCheckDialogs = computed({
+  get: () => props.appPrefs.state.showCheckDialogs,
+  set: (v: boolean) => props.appPrefs.patch({ showCheckDialogs: v }),
+});
+
+const showDamageDialogs = computed({
+  get: () => props.appPrefs.state.showDamageDialogs,
+  set: (v: boolean) => props.appPrefs.patch({ showDamageDialogs: v }),
+});
+
+const showDicePanel = computed({
+  get: () => props.appPrefs.state.showDicePanel,
+  set: (v: boolean) => props.appPrefs.patch({ showDicePanel: v }),
 });
 
 /** Plugins' own per-device settings (scope `client`). */
@@ -55,7 +65,10 @@ const clientSettings = computed<SettingEntry[]>(() => {
   return props.host.registry.listSettings().filter((s) => s.scope === 'client' && !s.hidden);
 });
 const hudSettings = computed(() => clientSettings.value.filter((s) => s.key.startsWith('hud.')));
-const moduleSettings = computed(() => clientSettings.value.filter((s) => !s.key.startsWith('hud.')));
+const chatSettings = computed(() => clientSettings.value.filter((s) => s.key.startsWith('chat')));
+const moduleSettings = computed(() =>
+  clientSettings.value.filter((s) => !/^(?:hud\.|chat)/.test(s.key)),
+);
 
 function setClientSetting(payload: { pluginId: string; key: string; value: unknown }): void {
   props.host.registry.setSetting(payload.pluginId, payload.key, payload.value);
@@ -123,11 +136,25 @@ function resetWindows(): void {
         <DuiSwitch v-model="showActionHud" />
       </DuiField>
       <DuiField
-        :label="t('settings.client.skipRollDialog')"
-        :hint="t('settings.client.skipRollDialogHint')"
+        :label="t('settings.client.showCheckDialogs')"
+        :hint="t('settings.client.showCheckDialogsHint')"
         inline
       >
-        <DuiSwitch v-model="skipRollDialog" />
+        <DuiSwitch v-model="showCheckDialogs" />
+      </DuiField>
+      <DuiField
+        :label="t('settings.client.showDamageDialogs')"
+        :hint="t('settings.client.showDamageDialogsHint')"
+        inline
+      >
+        <DuiSwitch v-model="showDamageDialogs" />
+      </DuiField>
+      <DuiField
+        :label="t('settings.client.showDicePanel')"
+        :hint="t('settings.client.showDicePanelHint')"
+        inline
+      >
+        <DuiSwitch v-model="showDicePanel" />
       </DuiField>
       <DuiField
         :label="t('settings.client.resetWindows')"
@@ -146,6 +173,14 @@ function resetWindows(): void {
         <span>{{ t('game.hudSettings.heading') }}</span>
       </h2>
       <SettingFieldList :entries="hudSettings" @change="setClientSetting" />
+    </div>
+
+    <div v-if="chatSettings.length > 0" class="group-card" data-testid="chat-settings">
+      <h2 class="group-title">
+        <DuiIcon name="message-square" :size="18" />
+        <span>{{ t('settings.world.chatHeading') }}</span>
+      </h2>
+      <SettingFieldList :entries="chatSettings" @change="setClientSetting" />
     </div>
 
     <div v-if="moduleSettings.length > 0" class="group-card">

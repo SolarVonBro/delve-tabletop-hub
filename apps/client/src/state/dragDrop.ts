@@ -36,8 +36,6 @@ export interface DelveDragPayload {
   actorId?: string;
   itemId?: string;
   actionKind?: 'strike' | 'spell' | 'skill' | 'save' | 'item' | 'action';
-  formula?: string;
-  damageFormula?: string;
   subtitle?: string;
   /** Card of a HUD menu, or a way to use it: what a slot has to store. */
   hud?: HudShortcutSource;
@@ -129,8 +127,6 @@ export function readDragPayload(ev: DragEvent): DelveDragPayload | null {
     if (parsed.actorId !== undefined) result.actorId = parsed.actorId;
     if (parsed.itemId !== undefined) result.itemId = parsed.itemId;
     if (parsed.actionKind !== undefined) result.actionKind = parsed.actionKind;
-    if (parsed.formula !== undefined) result.formula = parsed.formula;
-    if (parsed.damageFormula !== undefined) result.damageFormula = parsed.damageFormula;
     if (parsed.subtitle !== undefined) result.subtitle = parsed.subtitle;
     if (parsed.hud !== undefined && isHudShortcutSource(parsed.hud)) result.hud = parsed.hud;
     if (typeof parsed.tokenId === 'string') result.tokenId = parsed.tokenId;
@@ -193,8 +189,6 @@ export function dragPayloadToHotbarBinding(
     actorId: payload.actorId,
     itemId: payload.itemId,
     actionKind: payload.actionKind,
-    formula: payload.formula,
-    damageFormula: payload.damageFormula,
     subtitle: payload.subtitle,
   };
 }

@@ -21,21 +21,26 @@ import {
   type SkillSlug,
   type SpeedType,
 } from '../constants/index.js';
-import type { IwrProfile } from '../combat/iwr.js';
+import type { IwrProfile } from '../damage/iwr.js';
 import { collectConditionModifiers } from '../conditions/index.js';
+import {
+  isSharedModifier,
+  prepareStrikeDamage,
+  type PreparedStrikeDamage,
+  type StrikeDamageSource,
+} from '../damage/strikeDamage.js';
 import {
   calculateInventoryBulk,
   STRIKING_RUNES,
   weaponAmmoState,
   type BulkInventoryItem,
   type InventoryBulkSummary,
-  type WeaponPropertyRuneDamage,
 } from '../inventory/index.js';
 import {
   applyModifierAdjustments,
   mergeIwrWithSynthetics,
   processRuleElements,
-  resolveWeaponValues,
+  resolveDeferredValues,
   stepDamageDie,
   type BattleFormState,
   type Pf2eAuraDefinition,
@@ -44,6 +49,7 @@ import {
   type TokenOverridesState,
 } from '../rules/elements/index.js';
 import {
+  addShieldOptions,
   buildRollOptions,
   collectBySelector,
   evaluatePredicate,
@@ -52,6 +58,7 @@ import {
   inspectStatistic,
   itemTags,
   resolveStatisticModifiers,
+  setHitPointOptions,
   type Pf2eModifierInput,
   type RawPredicate,
   type RollInspectionReport,
@@ -78,6 +85,7 @@ import {
   type MergedDualClassProfile,
 } from '../variants/index.js';
 import { calculateAbpBonuses } from './dcMath.js';
+import { heldShield, shieldState } from './defenses.js';
 import { preparePf2eItem, type PreparedItemDerived } from './prepareItem.js';
 import { PHYSICAL_ITEM_TYPES, applyActiveEffectLikes, collectRuleBatches } from './ruleBatches.js';
 import {
@@ -99,6 +107,8 @@ export interface Pf2ePrepareOptions {
   readonly dualClass?: boolean;
   /** Additional RollOptions injected at preparation time. */
   readonly extraRollOptions?: readonly string[];
+  /** Token a roll is made against (`TokenMark` rules). */
+  readonly targetTokenId?: string;
   /** Override toggles merged on top of `actor.system.rollOptionToggles`. */
   readonly toggles?: Readonly<Record<string, boolean>>;
   /** Optional map of all actors in the world (for Familiar master & Party member resolution). */
@@ -115,15 +125,6 @@ export interface PreparedSkillStatistic {
   readonly dc: number;
   readonly isLore: boolean;
   readonly inspector: RollInspectionReport;
-}
-
-export interface PreparedStrikeDamage {
-  readonly dice: number;
-  readonly die: string;
-  readonly flatBonus: number;
-  readonly damageType: DamageType;
-  readonly formula: string;
-  readonly extraDamage: readonly WeaponPropertyRuneDamage[];
 }
 
 const FIST_ICON = 'systems/pf2e/icons/features/classes/powerful-fist.webp';
@@ -149,7 +150,9 @@ export interface PreparedWeaponStrike {
   readonly usingDoubleBarrel?: boolean;
   /** Icon of an attack that is not an item. */
   readonly img?: string;
-  /** Materials the attack counts as, besides the one of the weapon. */
+  /** Traits of the action besides those of the weapon: Holy, Unholy. */
+  readonly actionTraits?: readonly string[];
+  /** Materials the attack counts as. */
   readonly materials?: readonly string[];
   readonly thrownRange?: number | null;
   /** The thrown usage of a melee weapon; it has the same `itemId` as its melee attack. */
@@ -195,6 +198,9 @@ export interface CharacterDerivedData {
   readonly armorCheckPenalty: number;
   readonly armorSpeedPenalty: number;
   readonly shield: PreparedShieldSummary | null;
+  readonly hardness: number;
+  /** Vitality harms it and void heals it. */
+  readonly negativeHealing: boolean;
   readonly perception: RollInspectionReport;
   readonly classDC: RollInspectionReport;
   readonly saves: Record<SaveType, RollInspectionReport>;
@@ -208,6 +214,8 @@ export interface CharacterDerivedData {
   readonly initiative: RollInspectionReport;
   readonly initiativeModifier: number;
   readonly initiativeStatistic: string;
+  /** Modifiers of initiative alone, whatever statistic it is rolled with. */
+  readonly initiativeBonuses: readonly Pf2eModifierInput[];
   readonly effectiveSize: CreatureSize;
   /** Traits after `ActorTraits` rules. */
   readonly traits: readonly string[];
@@ -218,23 +226,14 @@ export interface CharacterDerivedData {
   readonly tokenOverrides: TokenOverridesState;
   readonly synthetics: RuleElementSynthetics;
   readonly rollOptions: readonly string[];
+  /** Modifiers of rules, conditions and the player by what they apply to. */
+  readonly domainModifiers: DomainModifiers;
 }
+
+export type DomainModifiers = ReadonlyMap<string, readonly Pf2eModifierInput[]>;
 
 /** Id of the attack every character has. */
 export const UNARMED_STRIKE_ID = 'unarmed-fist';
-
-const damageFormulaOf = (dice: number, die: string, flat: number): string =>
-  flat === 0
-    ? `${dice}${die}`
-    : flat > 0
-      ? `${dice}${die} + ${flat}`
-      : `${dice}${die} - ${Math.abs(flat)}`;
-
-/** What still changes an attack with a fixed modifier: status, circumstance and penalties. */
-const isSharedModifier = (mod: Pf2eModifierInput): boolean =>
-  mod.type === 'status' ||
-  mod.type === 'circumstance' ||
-  (mod.modifier < 0 && mod.type !== 'ability' && mod.type !== 'proficiency');
 
 /** Own traits after `ActorTraits` rules. */
 export function applyActorTraits(
@@ -301,6 +300,16 @@ export function registerConditionModifiers(
   return { drainedValue: expanded.drainedValue };
 }
 
+/** The Ponderous trait of armor (`createPonderousPenalty`); the check penalty counts without the Strength for it. */
+const ponderousPenalty = (checkPenalty: number): Pf2eModifierInput => ({
+  slug: 'ponderous',
+  label: 'Тяжеловесное',
+  labelRu: 'Тяжеловесное',
+  labelEn: 'Ponderous',
+  type: 'untyped',
+  modifier: checkPenalty || -1,
+});
+
 /**
  * Full PF2e Remaster Character Preparation Pipeline:
  * Derives attributes (including Apex), TEML proficiencies, AC, saves, perception,
@@ -330,6 +339,10 @@ export function prepareCharacterData(
     sys: ShieldSystemData;
     derived: PreparedItemDerived;
   } | null = null;
+  const shieldItem = heldShield(preparedItems);
+  const { hp: storedHp } = sys.attributes;
+  const storedMax = Number((storedHp as { max?: unknown }).max) || storedHp.value;
+  const rollHp = storedMax > 0 ? { value: storedHp.value, max: storedMax, temp: storedHp.temp } : undefined;
   let apexAttr: AttributeSlug | null = null;
   let hasUntrainedImprovisation = false;
 
@@ -355,7 +368,7 @@ export function prepareCharacterData(
       spellcastingItems.push({ item, sys: isys as unknown as SpellcastingEntrySystemData });
     } else if (item.type === 'armor' && isys.equipped === true && derived) {
       equippedArmor = { item, sys: isys as unknown as ArmorSystemData, derived };
-    } else if (item.type === 'shield' && isys.equipped === true && derived) {
+    } else if (item === shieldItem && derived) {
       equippedShield = { item, sys: isys as unknown as ShieldSystemData, derived };
     } else if (item.type === 'equipment') {
       const eq = isys as unknown as EquipmentSystemData;
@@ -442,7 +455,8 @@ export function prepareCharacterData(
       traits: sys.traits.value,
       conditions: activeConditions,
       armorCategory: equippedArmor?.sys.category ?? 'unarmored',
-      shieldRaised: Boolean(equippedShield?.sys.raised && !equippedShield.derived.shield?.isBroken),
+      shield: shieldState(shieldItem, []),
+      hp: rollHp,
     },
     toggles: { ...sys.rollOptionToggles, ...options.toggles },
     extra: options.extraRollOptions,
@@ -516,7 +530,8 @@ export function prepareCharacterData(
       traits: sys.traits.value,
       conditions: activeConditions,
       armorCategory: equippedArmor?.sys.category ?? 'unarmored',
-      shieldRaised: Boolean(equippedShield?.sys.raised && !equippedShield.derived.shield?.isBroken),
+      shield: shieldState(shieldItem, []),
+      hp: rollHp,
       encumbered: bulkSummary.isEncumbered,
     },
     toggles: { ...sys.rollOptionToggles, ...options.toggles },
@@ -528,6 +543,7 @@ export function prepareCharacterData(
     abilities,
     rollOptions: preRuleOptions,
     toggles: { ...sys.rollOptionToggles, ...options.toggles },
+    targetTokenId: options.targetTokenId,
     batches: ruleBatches,
     actorData: ruleActorData(sys, equippedArmor?.sys, equippedShield?.derived),
   });
@@ -544,6 +560,7 @@ export function prepareCharacterData(
   const workingSys = structuredClone(sys);
   applyActiveEffectLikes(workingSys, synthetics.activeEffectLikes);
   workingSys.traits.value = applyActorTraits(workingSys.traits.value, synthetics);
+  if (workingSys.attributes.hp.negativeHealing) finalRollOptions.add('self:negative-healing');
 
   // `ItemAlteration` rules may change the armor and the shield in use
   if (equippedArmor) {
@@ -634,22 +651,8 @@ export function prepareCharacterData(
       ? Math.min(0, rawArmorSpeedPenalty + 5)
       : rawArmorSpeedPenalty;
 
-  const shieldDerived = equippedShield?.derived.shield;
-  const shieldSummary: PreparedShieldSummary | null =
-    equippedShield && shieldDerived
-      ? {
-          itemId: equippedShield.item.id,
-          name: equippedShield.item.name,
-          acBonus: equippedShield.sys.acBonus,
-          hardness: shieldDerived.effectiveHardness,
-          hp: equippedShield.sys.hp.value,
-          maxHp: shieldDerived.effectiveMaxHp,
-          brokenThreshold: shieldDerived.effectiveBrokenThreshold,
-          raised: equippedShield.sys.raised && !shieldDerived.isBroken,
-          broken: shieldDerived.isBroken,
-          destroyed: shieldDerived.isDestroyed,
-        }
-      : null;
+  const shieldSummary = shieldState(equippedShield?.item ?? null, synthetics.activeEffectLikes);
+  if (shieldSummary) addShieldOptions(finalRollOptions, shieldSummary);
 
   // 7. Armor Class (AC)
   const defenseRank = Math.max(
@@ -1018,6 +1021,11 @@ export function prepareCharacterData(
     );
   }
   const currentHp = Math.min(workingSys.attributes.hp.value, maxHp);
+  setHitPointOptions(finalRollOptions, {
+    value: currentHp,
+    max: maxHp,
+    temp: workingSys.attributes.hp.temp,
+  });
   // `TempHP` rules act when their item appears or a turn starts (`itemEvents.ts`), not here
   const effectiveTempHp = workingSys.attributes.hp.temp;
 
@@ -1185,7 +1193,7 @@ export function prepareCharacterData(
     const firesBoth = usingDoubleBarrel && !altered.dieUpgraded;
     const baseDie =
       usingTwoHand && twoHandDie ? (twoHandDie as typeof ws.damage.die) : ws.damage.die;
-    const effectiveDie = firesBoth ? stepDamageDie(baseDie, 1) : baseDie;
+    const effectiveDie = firesBoth && baseDie ? stepDamageDie(baseDie, 1) : baseDie;
     const effectiveDamageType: DamageType =
       mode?.versatile && versatileTypes.includes(mode.versatile as DamageType)
         ? (mode.versatile as DamageType)
@@ -1215,12 +1223,22 @@ export function prepareCharacterData(
     const traits = usingThrown
       ? ownTraits.map((tr) => (/^thrown-\d+$/.test(tr) ? 'thrown' : tr))
       : ownTraits;
-    const diceCount =
-      abp && rule?.attackModifierOverride === undefined
-        ? Math.max(ws.damage.dice, abp.weaponDice)
+    // Neither striking runes nor their substitute change a weapon without a die or with several dice
+    const diceCount = !ws.damage.die
+      ? ws.damage.dice
+      : abp && rule?.attackModifierOverride === undefined
+        ? ws.damage.dice === 1
+          ? abp.weaponDice
+          : ws.damage.dice
         : wd.effectiveDice;
     const ammoId = usingThrown ? null : weaponAmmoState(wItem, preparedItems)?.selected?.id;
-    const range = usingThrown ? thrownRange : ws.range;
+    const ownRange = usingThrown ? thrownRange : ws.range;
+    // The Impossible rune doubles the range increment the weapon has by itself
+    const baseRange = Number((wItem.system as { range?: unknown }).range) || 0;
+    const range =
+      ownRange && baseRange > 0 && !usingThrown && wd.runes.activePropertyRunes.includes('impossible')
+        ? baseRange * 2 + Math.abs(ownRange - baseRange)
+        : ownRange;
     const itemRollOpts = new Set([
       ...strikeOptions,
       ...buildRollOptions({
@@ -1274,9 +1292,9 @@ export function prepareCharacterData(
       },
     };
     const modifiersOf = (domains: readonly string[]): Pf2eModifierInput[] =>
-      resolveWeaponValues(
+      resolveDeferredValues(
         domains.flatMap((domain) => domainModifiers.get(domain) ?? []),
-        weaponData,
+        { weapon: weaponData },
       );
 
     const attackDomains = getWeaponAttackDomains(wItem.id, wSlug, attackAttr, domainInfo);
@@ -1344,40 +1362,55 @@ export function prepareCharacterData(
       }
     }
 
-    // Damage calculation (including `strike-damage` / `damage` domain modifiers such as Enfeebled & Rule Elements!)
-    let strDamageBonus = 0;
-    let usesStr = false;
-    if (!effectiveIsRanged || wd.isThrown) {
-      strDamageBonus = abilities.str;
-      usesStr = true;
-    } else if (wd.isPropulsive) {
-      strDamageBonus = abilities.str >= 0 ? Math.floor(abilities.str / 2) : abilities.str;
-      usesStr = true;
-    }
+    // Damage: the attack by itself; what the target changes is added when it is rolled
+    const usesStr = !effectiveIsRanged || wd.isThrown || wd.isPropulsive;
     const damageDomains = getWeaponDamageDomains(
       wItem.id,
       wSlug,
       usesStr ? 'str' : undefined,
       domainInfo,
     );
-    const damageMods = applyModifierAdjustments(
-      'strike-damage',
-      modifiersOf(damageDomains).filter((m) => fixed === undefined || isSharedModifier(m)),
-      synthetics.modifierAdjustments,
-      itemRollOpts,
-      damageDomains,
-    );
-    const extraFlatDmg =
-      damageMods.length > 0
-        ? resolveStatisticModifiers(
-            `${wSlug}-damage`,
-            `${wItem.name} Урон`,
-            damageMods,
-            itemRollOpts,
-          ).totalModifier
-        : 0;
-    const flatDmg =
-      (fixed === undefined ? strDamageBonus : 0) + ws.damage.bonus + extraFlatDmg;
+    const materials = [...new Set([...wd.runes.materials, ...altered.materials])];
+    const damageSource: StrikeDamageSource = {
+      itemId: wItem.id,
+      isNpc: false,
+      isRanged: effectiveIsRanged,
+      traits,
+      group: ws.group,
+      base: {
+        dice: effectiveDie ? diceCount : 0,
+        die: effectiveDie,
+        modifier: effectiveDie ? ws.damage.bonus : ws.damage.bonus || diceCount,
+        damageType: effectiveDamageType,
+        category: null,
+      },
+      persistent: ws.damage.persistent,
+      secondary: [],
+      splash: ws.damage.splash,
+      ownDice: ws.damage.dice,
+      strikingDice: Math.max(0, diceCount - ws.damage.dice),
+      potency: potencyBonus,
+      runes: wd.runes.activePropertyRunes,
+      materials,
+      attribute: usesStr
+        ? {
+            slug: 'str',
+            label: ATTRIBUTE_LABELS.str.ru,
+            labelRu: ATTRIBUTE_LABELS.str.ru,
+            labelEn: ATTRIBUTE_LABELS.str.en,
+            type: 'ability',
+            ability: 'str',
+            modifier:
+              wd.isPropulsive && abilities.str > 0 ? Math.floor(abilities.str / 2) : abilities.str,
+          }
+        : null,
+      bonuses: damageDomains.flatMap((domain) => domainModifiers.get(domain) ?? []),
+      domains: damageDomains,
+      options: [...itemRollOpts],
+      weapon: weaponData,
+      dieUpgraded: altered.dieUpgraded || firesBoth,
+      ...(fixed === undefined ? {} : { closed: 'fixed' as const }),
+    };
 
     return {
       itemId: wItem.id,
@@ -1404,15 +1437,9 @@ export function prepareCharacterData(
       proficiencyRank: attackRank,
       attackModifier: atkReport.totalModifier,
       map: traits.includes('agile') ? [0, -4, -8] : [0, -5, -10],
-      materials: altered.materials,
-      damage: {
-        dice: diceCount,
-        die: effectiveDie,
-        flatBonus: flatDmg,
-        damageType: effectiveDamageType,
-        formula: damageFormulaOf(diceCount, effectiveDie, flatDmg),
-        extraDamage: wd.runes.extraDamage,
-      },
+      actionTraits: wd.runes.actionTraits,
+      materials,
+      damage: prepareStrikeDamage(damageSource, synthetics, itemRollOpts),
       inspector: atkReport,
     };
   };
@@ -1490,29 +1517,79 @@ export function prepareCharacterData(
         ],
         finalRollOptions,
       );
-      const flat = bfs.damage.modifier;
-      const formula = damageFormulaOf(bfs.damage.dice, bfs.damage.die, flat);
+      const isRanged = bfs.range !== null && bfs.range > 0;
+      const itemId = `battle-form-${bfs.slug}`;
+      const damageDomains = getWeaponDamageDomains(itemId, bfs.slug, isRanged ? undefined : 'str', {
+        category: 'unarmed',
+        group: 'brawling',
+        baseType: null,
+        tags: [],
+        isRanged,
+      });
+      const options = [
+        ...strikeOptions,
+        'battle-form',
+        'item:type:weapon',
+        `item:id:${itemId}`,
+        `item:slug:${bfs.slug}`,
+        'item:category:unarmed',
+        'item:group:brawling',
+        `item:${isRanged ? 'ranged' : 'melee'}`,
+        `item:damage:type:${bfs.damage.damageType}`,
+        ...bfs.traits.flatMap((trait) => [trait, `item:trait:${trait}`]),
+      ];
+      const damageSource: StrikeDamageSource = {
+        itemId,
+        isNpc: false,
+        isRanged,
+        traits: bfs.traits,
+        group: 'brawling',
+        base: {
+          dice: bfs.damage.die ? bfs.damage.dice : 0,
+          die: bfs.damage.die,
+          modifier: bfs.damage.modifier,
+          damageType: bfs.damage.damageType,
+          category: null,
+        },
+        persistent: null,
+        secondary: [],
+        splash: 0,
+        ownDice: bfs.damage.dice,
+        strikingDice: 0,
+        potency: 0,
+        runes: [],
+        materials: [],
+        attribute: null,
+        bonuses: damageDomains.flatMap((domain) => domainModifiers.get(domain) ?? []),
+        domains: damageDomains,
+        options,
+        weapon: {
+          level: 0,
+          system: {
+            level: { value: 0 },
+            damage: bfs.damage,
+            runes: { potency: 0, striking: 0, property: [] },
+            splashDamage: { value: 0 },
+          },
+          flags: { system: { attackItemBonus: 0 }, pf2e: { attackItemBonus: 0 } },
+        },
+        dieUpgraded: false,
+        closed: 'battle-form',
+      };
       return {
-        itemId: `battle-form-${bfs.slug}`,
+        itemId,
         slug: bfs.slug,
         name: bfs.label,
         category: 'unarmed',
         group: 'brawling',
         traits: bfs.traits,
-        isRanged: bfs.range !== null && bfs.range > 0,
+        isRanged,
         range: bfs.range,
         attackAttribute: 'str',
         proficiencyRank: 1,
         attackModifier: bfReport.totalModifier,
         map: bfs.traits.includes('agile') ? [0, -4, -8] : [0, -5, -10],
-        damage: {
-          dice: bfs.damage.dice,
-          die: bfs.damage.die,
-          flatBonus: flat,
-          damageType: bfs.damage.damageType,
-          formula,
-          extraDamage: [],
-        },
+        damage: prepareStrikeDamage(damageSource, synthetics, options),
         inspector: bfReport,
       };
     });
@@ -1543,6 +1620,12 @@ export function prepareCharacterData(
         synthetics.modifierAdjustments,
         finalRollOptions,
       ),
+      extraCounteractModifiers: applyModifierAdjustments(
+        'counteract',
+        collectBySelector(domainModifiers, 'counteract', { attribute: scSys.attribute }),
+        synthetics.modifierAdjustments,
+        finalRollOptions,
+      ),
       rollOptions: finalRollOptions,
     }),
   );
@@ -1561,7 +1644,12 @@ export function prepareCharacterData(
       if (loreMatch) baseInitReport = loreMatch.inspector;
     }
   }
-  const initSpecificMods = domainModifiers.get('initiative') ?? [];
+  const initSpecificMods = [
+    ...(domainModifiers.get('initiative') ?? []),
+    ...(equippedArmor?.sys.traits.value.includes('ponderous')
+      ? [ponderousPenalty(meetsArmorStr ? 0 : armorCheckPenalty)]
+      : []),
+  ];
   const initCombinedMods: Pf2eModifierInput[] = [
     ...baseInitReport.appliedModifiers.map((m) => ({
       slug: m.slug,
@@ -1619,6 +1707,8 @@ export function prepareCharacterData(
     armorCheckPenalty,
     armorSpeedPenalty,
     shield: shieldSummary,
+    hardness: workingSys.attributes.hardness,
+    negativeHealing: workingSys.attributes.hp.negativeHealing,
     perception: perceptionReport,
     classDC: classDcReport,
     saves,
@@ -1632,6 +1722,7 @@ export function prepareCharacterData(
     initiative: initiativeReport,
     initiativeModifier,
     initiativeStatistic: initStat,
+    initiativeBonuses: initSpecificMods,
     effectiveSize: finalEffectiveSize,
     traits: workingSys.traits.value,
     focusMax: workingSys.attributes.focusPoints.max,
@@ -1641,6 +1732,7 @@ export function prepareCharacterData(
     tokenOverrides: synthetics.tokenOverrides,
     synthetics,
     rollOptions: Array.from(finalRollOptions).sort(),
+    domainModifiers,
   };
 
   // What rules change stays in `derived`: this system data may be edited and saved again

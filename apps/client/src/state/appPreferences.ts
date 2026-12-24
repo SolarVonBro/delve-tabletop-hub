@@ -21,8 +21,11 @@ export interface AppPreferences {
   heavyWindowLimit: number;
   /** Shows the optional real-actor Token Action HUD bar above the bottom hotbar. */
   showActionHud: boolean;
-  /** When true, normal clicks skip RollModifierDialog and Shift+click opens it instead. */
-  skipRollDialog: boolean;
+  /** A click on a check opens its dialog and Shift+click rolls at once; off: the other way round. */
+  showCheckDialogs: boolean;
+  showDamageDialogs: boolean;
+  /** Dice to click on above the chat box. */
+  showDicePanel: boolean;
 }
 
 const STORAGE_KEY = 'delve.app.preferences.v1';
@@ -40,7 +43,9 @@ export const DEFAULT_APP_PREFERENCES: Readonly<AppPreferences> = {
   masterVolume: 0.85,
   heavyWindowLimit: 4,
   showActionHud: true,
-  skipRollDialog: false,
+  showCheckDialogs: true,
+  showDamageDialogs: true,
+  showDicePanel: true,
 };
 
 export const HEAVY_WINDOW_LIMIT_RANGE = { min: 1, max: 8 } as const;
@@ -87,7 +92,9 @@ export function parseAppPreferences(raw: string | null): AppPreferences {
       );
     }
     if (typeof data.showActionHud === 'boolean') out.showActionHud = data.showActionHud;
-    if (typeof data.skipRollDialog === 'boolean') out.skipRollDialog = data.skipRollDialog;
+    if (typeof data.showCheckDialogs === 'boolean') out.showCheckDialogs = data.showCheckDialogs;
+    if (typeof data.showDamageDialogs === 'boolean') out.showDamageDialogs = data.showDamageDialogs;
+    if (typeof data.showDicePanel === 'boolean') out.showDicePanel = data.showDicePanel;
   } catch {
     // Corrupted localStorage: fall back cleanly to defaults
   }

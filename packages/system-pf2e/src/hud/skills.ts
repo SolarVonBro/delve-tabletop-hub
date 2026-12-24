@@ -26,7 +26,7 @@ import {
   type HudLocale,
 } from './shared.js';
 import { PF2E_SKILL_ACTION_GROUPS, type Pf2eSkillActionDef } from './skillActionsCatalog.js';
-import { getStatistic, secretRollMode, type HudStatistic } from './stats.js';
+import { getStatistic, secretRollMode, statisticCheck, type HudStatistic } from './stats.js';
 
 /** Skills sidebar, matching `reonZ/pf2e-hud` `src/hud/sidebar/skills/**`. */
 
@@ -183,6 +183,7 @@ export function buildSkillsDrawer(
       title: stat.label,
       headerMod: formatSignedModifier(stat.mod),
       headerFormula: formatCheckFormula(stat.mod),
+      headerCheck: statisticCheck(stat.slug),
       headerRankCode: rank !== null ? RANK_CODES[rank] : undefined,
       headerRankLabel: rank !== null ? RANK_LABELS[locale][rank] : undefined,
       items,
@@ -205,6 +206,7 @@ export function buildSkillsDrawer(
           kind: 'skill',
           actorId: actor.id,
           formula: formatCheckFormula(lore.mod),
+          check: statisticCheck(lore.slug),
           proficient: true,
         };
       }),

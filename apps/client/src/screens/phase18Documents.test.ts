@@ -105,6 +105,7 @@ describe('Phase 18 — Right sidebar, directories, ownership, TipTap journal, dr
       installedModules: hub.listInstalledByKind('module'),
       enabledModuleIds: [] as string[],
       hasRuleBuilder: false,
+      chatContext: { isGm: true },
       getModuleDisplayName: (_id: string, fallback: string) => fallback,
       getModuleDescription: (_id: string, fallback: string) => fallback,
     };

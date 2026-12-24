@@ -1,10 +1,11 @@
-/** Parses what a person types into a number field: "1,5", "1 000", "−3" (typographic minus). */
+/** Parses what a person types into a number field: "1,5", "1 000", "+2", "−3" (typographic minus). */
 export function parseNumberInput(text: string): number | null {
   const cleaned = text
     .trim()
     .replace(/[\s\u00a0\u202f]/g, '')
     .replace(/\u2212/g, '-')
-    .replace(',', '.');
+    .replace(',', '.')
+    .replace(/^\+/, '');
   if (!cleaned || cleaned === '-' || cleaned === '.') return null;
   if (!/^-?(\d+\.?\d*|\.\d+)$/.test(cleaned)) return null;
   const value = Number(cleaned);

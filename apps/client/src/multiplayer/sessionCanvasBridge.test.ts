@@ -6,6 +6,7 @@ import {
   USER_ROLES,
   createDocument,
   settingDocumentId,
+  type MeasuredTemplateDocument,
   type SceneDocument,
   type TokenDocument,
   type WallDocument,
@@ -28,6 +29,7 @@ class FakeCanvas implements BridgeCanvas {
     for (const t of scene.tokens) this.docs.set(t.id, structuredClone(t));
     this.walls.clear();
     for (const w of scene.walls) this.walls.set(w.id, w.ds);
+    this.setTemplates(scene.templates);
     this.log.push(`load:${scene.id}`);
   }
 
@@ -89,6 +91,14 @@ class FakeCanvas implements BridgeCanvas {
     on: ((event: string, handler: Handler) =>
       this.on(event, handler)) as BridgeCanvas['doors']['on'],
   };
+
+  areas: MeasuredTemplateDocument[] = [];
+  getTemplates(): readonly MeasuredTemplateDocument[] {
+    return this.areas;
+  }
+  setTemplates(templates: readonly MeasuredTemplateDocument[]): void {
+    this.areas = structuredClone([...templates]);
+  }
 
   async setDoorState(wallId: string, ds: WallDocument['ds']): Promise<boolean> {
     if (this.walls.get(wallId) === ds) return false;
@@ -235,6 +245,7 @@ async function setup(permissions?: Partial<WorldPermissionMatrix>) {
     hero,
     foeActor,
     hostBridge,
+    clientBridge,
     gmTouched,
     heroToken,
     foe,
@@ -552,6 +563,57 @@ describe('session ↔ canvas bridge', () => {
     host.announceTokenTexts({ sceneId, tokenId: foe.id, entries: [] });
     await tick();
     expect(texts).toEqual([[foe.id, hit]]);
+    dispose();
+  });
+
+  it('an area placed by a player appears for the GM and goes when the player removes it', async () => {
+    const { host, client, scene, gmCanvas, playerCanvas, hostBridge, clientBridge, shown, dispose } =
+      await setup();
+    const area = createDocument('MeasuredTemplate', {
+      author: client.getUserId()!,
+      t: 'cone',
+      distance: 15,
+      flags: { delve: { messageId: 'spell-card' } },
+    });
+    playerCanvas.areas.push(area);
+    clientBridge.sendTemplates();
+    clientBridge.sendTemplates();
+    await tick();
+    expect(host.peekDocument('Scene', scene.id)!.templates).toHaveLength(1);
+    expect(gmCanvas.areas).toMatchObject([
+      { id: area.id, author: client.getUserId(), flags: { delve: { messageId: 'spell-card' } } },
+    ]);
+    // The scene is not loaded anew because of an area
+    expect(shown).toEqual([scene.id]);
+
+    // An area of the GM comes to the player, who may not remove it
+    const wall = createDocument('MeasuredTemplate', { author: 'gm-here', t: 'ray', distance: 60 });
+    gmCanvas.areas.push(wall);
+    hostBridge.publishScene({
+      ...host.getDocument('Scene', scene.id)!,
+      templates: [...gmCanvas.areas],
+    });
+    await tick();
+    expect(playerCanvas.areas.map((tpl) => tpl.id)).toEqual([area.id, wall.id]);
+    playerCanvas.areas = [];
+    clientBridge.sendTemplates();
+    await tick();
+    expect(gmCanvas.areas.map((tpl) => tpl.id)).toEqual([wall.id]);
+    expect(playerCanvas.areas.map((tpl) => tpl.id)).toEqual([wall.id]);
+    dispose();
+  });
+
+  it('an area the host refuses disappears from the canvas of the player', async () => {
+    const { client, gmCanvas, playerCanvas, clientBridge, dispose } = await setup({
+      templateCreate: [],
+    });
+    playerCanvas.areas.push(
+      createDocument('MeasuredTemplate', { author: client.getUserId()!, t: 'circle', distance: 20 }),
+    );
+    clientBridge.sendTemplates();
+    await tick();
+    expect(gmCanvas.areas).toEqual([]);
+    expect(playerCanvas.areas).toEqual([]);
     dispose();
   });
 

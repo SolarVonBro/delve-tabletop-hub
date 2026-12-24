@@ -67,8 +67,11 @@ export function calculateLevelBasedDC(
   return options.proficiencyWithoutLevel ? dc - Math.max(lv, 0) : dc;
 }
 
-export function calculateSimpleDC(rank: ProficiencyRank): number {
-  return SIMPLE_DC_TABLE[rank];
+export function calculateSimpleDC(
+  rank: ProficiencyRank,
+  options: { proficiencyWithoutLevel?: boolean } = {},
+): number {
+  return options.proficiencyWithoutLevel ? 10 + 5 * rank : SIMPLE_DC_TABLE[rank];
 }
 
 export function calculateRecallKnowledgeDC(

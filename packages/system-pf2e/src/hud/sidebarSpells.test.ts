@@ -142,7 +142,7 @@ describe('Spells sidebar', () => {
   it('puts the attacks and the saving throw of a spell on its card', () => {
     const actor = pc([
       entry('wiz', 'prepared', {}, { tradition: 'arcane', attribute: 'int' }),
-      spell('spark', { entryId: 'wiz', isCantrip: true, traits: { value: ['attack'] }, damageFormula: '2d4' }),
+      spell('spark', { entryId: 'wiz', isCantrip: true, traits: { value: ['attack'] }, damage: { 0: { formula: '2d4', type: 'fire' } } }),
       spell('arc', { entryId: 'wiz', isCantrip: true, defenseSave: 'reflex', basicSave: true }),
     ]);
     const attacks = run(actor, 'cast:wiz:spark:0')!.chatCard!.actions!;

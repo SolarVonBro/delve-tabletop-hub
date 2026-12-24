@@ -42,6 +42,18 @@ const SPELL_DOC = {
     defense: { save: { basic: true, statistic: 'reflex' } },
     damage: { '0': { formula: '2d4', type: 'electricity', kinds: ['damage'] } },
     heightening: { type: 'interval', interval: 1, damage: { '0': '1d4' } },
+    overlays: {
+      one: {
+        overlayType: 'override',
+        name: 'Electric Arc (Close)',
+        sort: 1,
+        system: {
+          time: { value: '1' },
+          damage: { '0': { formula: '1d4' }, '-=1': null },
+          defense: null,
+        },
+      },
+    },
     area: null,
     publication: ORC,
     rules: [],
@@ -231,9 +243,16 @@ describe('Foundry pf2e -> Delve mapping', () => {
       isCantrip: true,
       defenseSave: 'reflex',
       basicSave: true,
-      damageFormula: '2d4',
-      damageType: 'electricity',
-      heightening: { type: 'interval', interval: 1, damage: '1d4' },
+      damage: { 0: { formula: '2d4', type: 'electricity', kinds: ['damage'] } },
+      heightening: { type: 'interval', interval: 1, damage: { 0: '1d4' } },
+      variants: [
+        {
+          id: 'one',
+          name: 'Electric Arc (Close)',
+          system: { time: '1', damage: { 0: { formula: '1d4' }, 1: null }, defenseSave: null },
+        },
+      ],
+      counteraction: false,
     });
     expect(weapon!.system).toMatchObject({
       damage: { dice: 1, die: 'd6', damageType: 'slashing' },
@@ -267,7 +286,9 @@ describe('Foundry pf2e -> Delve mapping', () => {
     expect(actor.system.details.publicNotes).toContain('Goblins guard');
     const strike = actor.items.find((i) => i.type === 'melee')!;
     expect(strike.name).toBe('Псорез');
-    expect(strike.system.damageRolls).toEqual([{ damage: '1d6', damageType: 'slashing' }]);
+    expect(strike.system.damageRolls).toEqual([
+      { damage: '1d6', damageType: 'slashing', category: null },
+    ]);
     const spellItem = actor.items.find((i) => i.type === 'spell')!;
     expect(spellItem.id).toBe('npcSpellAAAAAAAA');
     expect(spellItem.system.entryId).toBe('entryAAAAAAAAAAA');

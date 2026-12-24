@@ -12,8 +12,7 @@ import {
  * - Within `status`, `circumstance`, and `item`: ONLY the single highest bonus (> 0) and
  *   ONLY the single worst penalty (< 0) apply. Losing modifiers are kept with
  *   `ignored: true`, `suppressionReason`, and `suppressedBy` for transparent Roll Inspector output.
- * - `untyped` penalties (< 0) ALWAYS stack (MAP, range penalty, encumbered penalties, etc.).
- * - `untyped` bonuses (> 0) do NOT stack unless explicitly flagged `stackable: true`.
+ * - `untyped` modifiers always stack, bonuses and penalties alike (`applyStackingRules`).
  * - Predicates are evaluated against active `RollOptions` with full trace capture.
  */
 
@@ -41,7 +40,6 @@ export interface Pf2eModifierInput {
   readonly selector?: string;
   readonly predicate?: RawPredicate;
   readonly enabled?: boolean;
-  /** Allows positive `untyped` bonuses to stack when explicitly required by a special rule. */
   readonly stackable?: boolean;
   readonly source?: string;
   readonly damageType?: DamageType | null;
@@ -49,8 +47,19 @@ export interface Pf2eModifierInput {
   readonly critical?: boolean | null;
   readonly hideIfDisabled?: boolean;
   readonly tags?: readonly string[];
-  /** Formula with `@weapon`: known only for a particular attack, 0 everywhere else. */
-  readonly weaponValue?: { readonly value: unknown; readonly context: unknown };
+  /** Replaces a better modifier of its type instead of losing to it. */
+  readonly force?: boolean;
+  /** Item whose rule gives the modifier. */
+  readonly itemId?: string;
+  /** The item is an effect that ends after a roll with this modifier. */
+  readonly removeAfterRoll?: true | 'if-enabled' | RawPredicate;
+  /** Formula with `@weapon`, `@spell` or `@target`: known only for a particular roll, 0 everywhere else. */
+  readonly deferred?: {
+    readonly value: unknown;
+    readonly min?: unknown;
+    readonly max?: unknown;
+    readonly context: unknown;
+  };
 }
 
 export interface ResolvedPf2eModifier {
@@ -75,6 +84,9 @@ export interface ResolvedPf2eModifier {
   readonly critical: boolean | null;
   readonly hideIfDisabled: boolean;
   readonly tags: readonly string[];
+  readonly force?: boolean;
+  readonly itemId?: string;
+  readonly removeAfterRoll?: Pf2eModifierInput['removeAfterRoll'];
 }
 
 export interface StatisticModifierResult {
@@ -172,17 +184,19 @@ export function resolveStatisticModifiers(
   // Track single best ability & proficiency modifiers if multiple are supplied
   let bestAbility: MutableResolved | null = null;
   let bestProficiency: MutableResolved | null = null;
-  let bestUntypedBonus: MutableResolved | null = null;
 
   for (const item of working) {
     if (item.ignored) continue;
 
-    const { type, modifier, stackable } = item.input;
+    const { type, modifier } = item.input;
 
     if (type === 'ability') {
       if (!bestAbility) {
         bestAbility = item;
-      } else if (modifier > bestAbility.input.modifier) {
+      } else if (
+        item.input.force ||
+        (!bestAbility.input.force && modifier > bestAbility.input.modifier)
+      ) {
         bestAbility.ignored = true;
         bestAbility.suppressionReason = 'stacking-bonus';
         bestAbility.suppressedBy = item.input.slug;
@@ -244,23 +258,6 @@ export function resolveStatisticModifiers(
       continue;
     }
 
-    // `untyped` modifiers:
-    // - Penalties (< 0) ALWAYS stack in PF2e!
-    // - Bonuses (> 0) do NOT stack unless `stackable: true`!
-    if (type === 'untyped' && modifier > 0 && !stackable) {
-      if (!bestUntypedBonus) {
-        bestUntypedBonus = item;
-      } else if (modifier > bestUntypedBonus.input.modifier) {
-        bestUntypedBonus.ignored = true;
-        bestUntypedBonus.suppressionReason = 'stacking-bonus';
-        bestUntypedBonus.suppressedBy = item.input.slug;
-        bestUntypedBonus = item;
-      } else {
-        item.ignored = true;
-        item.suppressionReason = 'stacking-bonus';
-        item.suppressedBy = bestUntypedBonus.input.slug;
-      }
-    }
   }
 
   let total = baseValue;
@@ -291,6 +288,9 @@ export function resolveStatisticModifiers(
       critical: w.input.critical ?? null,
       hideIfDisabled: w.input.hideIfDisabled ?? false,
       tags: w.input.tags ?? [],
+      ...(w.input.force ? { force: true } : {}),
+      ...(w.input.itemId ? { itemId: w.input.itemId } : {}),
+      ...(w.input.removeAfterRoll ? { removeAfterRoll: w.input.removeAfterRoll } : {}),
     };
     resolved.push(rec);
     if (!rec.ignored) {

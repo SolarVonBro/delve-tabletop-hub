@@ -70,6 +70,7 @@
   --dui-dmg-poison: #8fbf6a;
   --dui-dmg-sonic: #c9a8e8;
   --dui-dmg-force: #a8b8f0;
+  --dui-dmg-spirit: #8fd6c4;
   --dui-dmg-mental: #e29ac8;
   --dui-dmg-vitality: #f0e2a0;
   --dui-dmg-void: #9a8fb8;
@@ -141,6 +142,7 @@
   --dui-dmg-poison: #4f7f2a;
   --dui-dmg-sonic: #7f52b0;
   --dui-dmg-force: #4f62b8;
+  --dui-dmg-spirit: #1f7f6b;
   --dui-dmg-mental: #b0407f;
   --dui-dmg-vitality: #8f7a10;
   --dui-dmg-void: #5f527f;
@@ -225,6 +227,8 @@
   --dui-z-dialog: 1000;
   --dui-z-popover: 1100;
   --dui-z-toast: 1200;
+  /* Width of a panel at the right edge that notices must not cover */
+  --dui-toast-offset: 0px;
   --dui-z-tooltip: 1300;
 }
 

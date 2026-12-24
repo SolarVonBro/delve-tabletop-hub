@@ -70,6 +70,7 @@ const GROUPS: { key: string; tokens: [string, string][] }[] = [
       'poison',
       'sonic',
       'force',
+      'spirit',
       'mental',
       'vitality',
       'void',

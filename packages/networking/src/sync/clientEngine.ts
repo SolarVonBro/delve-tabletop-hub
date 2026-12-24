@@ -202,7 +202,7 @@ export class ClientStateEngine {
   private readonly pendingTokenEdits = new Map<string, PendingTokenEdit>();
   private readonly pendingCmdResolvers = new Map<
     string,
-    { resolve: () => void; reject: (err: Error) => void }
+    { resolve: (result?: unknown) => void; reject: (err: Error) => void }
   >();
   private readonly lastEphemeralSentAt = new Map<string, number>();
 
@@ -343,7 +343,7 @@ export class ClientStateEngine {
   /**
    * Sends a validated command to the host and resolves once acknowledged (or rejects on ACL/error).
    */
-  sendCommand(action: ClientCommandAction, cmdId = generateId()): Promise<void> {
+  sendCommand<T = void>(action: ClientCommandAction, cmdId = generateId()): Promise<T> {
     if (!this.link || this.link.getState() !== 'connected') {
       return Promise.reject(new Error('Not connected to host'));
     }
@@ -354,8 +354,8 @@ export class ClientStateEngine {
       action,
     };
 
-    const promise = new Promise<void>((resolve, reject) => {
-      this.pendingCmdResolvers.set(cmdId, { resolve, reject });
+    const promise = new Promise<T>((resolve, reject) => {
+      this.pendingCmdResolvers.set(cmdId, { resolve: (result) => resolve(result as T), reject });
     });
 
     const sent = this.link.send('state', encodeStateMessage({ type: 'cmd', command }));
@@ -431,7 +431,7 @@ export class ClientStateEngine {
     }
 
     const promise = new Promise<void>((resolve, reject) => {
-      this.pendingCmdResolvers.set(cmdId, { resolve, reject });
+      this.pendingCmdResolvers.set(cmdId, { resolve: () => resolve(), reject });
     });
 
     this.link.send(
@@ -852,7 +852,7 @@ export class ClientStateEngine {
         const resolver = this.pendingCmdResolvers.get(msg.cmdId);
         if (resolver) {
           this.pendingCmdResolvers.delete(msg.cmdId);
-          resolver.resolve();
+          resolver.resolve(msg.result);
         }
         return;
       }

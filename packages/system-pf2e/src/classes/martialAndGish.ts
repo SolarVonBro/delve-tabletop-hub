@@ -6,7 +6,7 @@ import {
   type ProficiencyRank,
 } from '../constants/index.js';
 import { calculateLevelBasedDC } from '../actors/dcMath.js';
-import { calculateAutoHeightenedRank } from '../magic/heightening.js';
+import { calculateAutoHeightenedRank } from '../magic/spellData.js';
 import { calculateDegreeOfSuccess, type Pf2eModifierInput } from '../rules/modifiers/index.js';
 
 /**

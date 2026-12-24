@@ -276,8 +276,6 @@ export interface HotbarSlotBinding {
   actorId?: string;
   itemId?: string;
   actionKind?: 'strike' | 'spell' | 'skill' | 'save' | 'item' | 'action';
-  formula?: string;
-  damageFormula?: string;
   subtitle?: string;
   /** `hud`: the card this slot uses, and the unlinked token it was dragged from. */
   hud?: HudShortcutSource;

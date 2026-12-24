@@ -178,7 +178,7 @@ export interface DelvePluginManifest {
 - Вычислительный пайплайн (`prepareActorData`, `prepareItemData`, модификаторы, ауры).
 - UI-компоненты листов, карточек чата и быстрого HUD (`registerSheet`, `registerHudProvider`).
 - Правила сетки/линейки/шаблонов (`gridDistanceRule`: 5-10-5 и др., цвета действий на линейке).
-- Хуки боя (`initiativeFormula`, `tieBreaker`, `onTurnStart`, `onTurnEnd`, `onRoundStart`).
+- Хуки боя (`initiativeRoll`, `tieBreaker`, `onTurnStart`, `onTurnEnd`, `onRoundStart`).
 - Компендиумы и локализации (`registerCompendiumPack`, `registerI18n`).
 - Системные настройки мира (`registerWorldSettings` — например, вариантные правила PF2e).
 

@@ -106,8 +106,6 @@ describe('Phase 25 — Foundry Token HUD 2-Way HP Sync & Hotbar Drag-Drop', () =
       actorId: 'actor-1',
       itemId: 'item-1',
       actionKind: 'strike',
-      formula: '1d20+9',
-      damageFormula: '1d8+4',
       subtitle: '+9 · 1d8+4',
     });
     expect(binding).toMatchObject({
@@ -118,8 +116,6 @@ describe('Phase 25 — Foundry Token HUD 2-Way HP Sync & Hotbar Drag-Drop', () =
       actorId: 'actor-1',
       itemId: 'item-1',
       actionKind: 'strike',
-      formula: '1d20+9',
-      damageFormula: '1d8+4',
     });
   });
 });

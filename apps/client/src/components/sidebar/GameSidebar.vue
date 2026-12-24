@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import type {
   ActorDocument,
   AudioChannel,
   AudioChannelState,
   CardsDocument,
-  ChatCardActionType,
   ChatMessageDocument,
   CombatDocument,
   CompendiumPackDocument,
@@ -29,12 +28,14 @@ import type { DelveDragPayload } from '../../state/dragDrop';
 import type { DirectoryItem } from './directoryTypes';
 import DocumentDirectory from './DocumentDirectory.vue';
 import ChatTab from './ChatTab.vue';
+import type { ChatCardAction, ChatCardContext, ChatMessageCommand, DamageOutcome } from './chat/chatContext';
 import CombatTab from './CombatTab.vue';
 import CompendiumsTab from './CompendiumsTab.vue';
 import PlaylistsTab from './PlaylistsTab.vue';
 import SettingsSidebarTab from './SettingsSidebarTab.vue';
 import TablesTab from './TablesTab.vue';
 import CardsTab from './CardsTab.vue';
+import type { QuickRoll } from '../../state/chatDice';
 import { portraitFor } from '../../state/portraits';
 
 export type CoreSidebarTabId =
@@ -55,7 +56,8 @@ export type DirectoryDocKind = 'Scene' | 'Actor' | 'Item' | 'JournalEntry' | 'Pl
 export type SidebarCombatAction =
   | { type: 'create' }
   | { type: 'select'; id: string }
-  | { type: 'roll-init'; target: 'all' | 'npcs' | 'pcs' }
+  | { type: 'roll-init'; target: 'all' | 'npcs' | { id: string } }
+  | { type: 'reset-init' }
   | { type: 'start' }
   | { type: 'next-turn' }
   | { type: 'prev-turn' }
@@ -123,10 +125,9 @@ const props = defineProps<{
   popoutMode?: boolean;
   /** Optional SDK entity icon resolver so world Item thumbnails show official color icons. */
   resolveEntityIcon?: (img: string | null | undefined, category?: string) => string | null;
-  traitLabel?: (slug: string) => string;
-  canUseCard?: (msg: ChatMessageDocument) => boolean;
-  canReroll?: (msg: ChatMessageDocument) => boolean;
-  viewerId?: string;
+  chatContext: ChatCardContext;
+  /** `null` = the user does not want the panel of dice. */
+  quickRolls?: readonly QuickRoll[] | null;
   isGm: boolean;
   coreVersion: string;
   // Chat
@@ -175,16 +176,12 @@ const emit = defineEmits<{
   'popout-tab': [payload: { id: GameSidebarTabId; label: string; icon: string }];
   // Chat
   'change-roll-mode': [mode: RollMode];
-  'send-chat': [text: string];
-  'roll-damage': [messageId: string];
-  'chat-action': [
-    payload: {
-      messageId: string;
-      action: ChatCardActionType;
-      amount?: number;
-      damageType?: string;
-    },
-  ];
+  'send-chat': [text: string, giveBack: () => void];
+  'roll-die': [faces: number, blind: boolean];
+  'quick-roll': [index: number];
+  'message-command': [messageId: string, command: ChatMessageCommand];
+  'roll-damage': [messageId: string, outcome?: DamageOutcome];
+  'chat-action': [action: ChatCardAction];
   'export-chat': [];
   'clear-chat': [];
   // Grouped domain actions
@@ -209,6 +206,9 @@ const emit = defineEmits<{
 }>();
 
 const { t, locale } = useI18n();
+
+const chatTabRef = ref<InstanceType<typeof ChatTab> | null>(null);
+defineExpose({ focusChat: () => chatTabRef.value?.focusInput() });
 
 const visibleSystemTools = computed(() =>
   (props.systemTools ?? []).filter((tool) => props.isGm || !tool.gmOnly),
@@ -364,17 +364,17 @@ const macroItems = computed<DirectoryItem[]>(() =>
     <div v-if="!collapsed || popoutMode" class="tab-body">
       <ChatTab
         v-if="activeTab === 'chat'"
+        ref="chatTabRef"
         :messages="messages"
         :roll-mode="rollMode"
-        :is-gm="isGm"
-        :resolve-entity-icon="resolveEntityIcon"
-        :trait-label="traitLabel"
-        :can-use-card="canUseCard"
-        :can-reroll="canReroll"
-        :viewer-id="viewerId"
+        :quick-rolls="quickRolls"
+        v-bind="chatContext"
+        @roll-die="(faces, blind) => emit('roll-die', faces, blind)"
+        @quick-roll="emit('quick-roll', $event)"
         @change-roll-mode="emit('change-roll-mode', $event)"
-        @send-chat="emit('send-chat', $event)"
-        @roll-damage="emit('roll-damage', $event)"
+        @send-chat="(text, giveBack) => emit('send-chat', text, giveBack)"
+        @message-command="(id, command) => emit('message-command', id, command)"
+        @roll-damage="(id, outcome) => emit('roll-damage', id, outcome)"
         @chat-action="emit('chat-action', $event)"
         @export-chat="emit('export-chat')"
         @clear-chat="emit('clear-chat')"
@@ -390,6 +390,7 @@ const macroItems = computed<DirectoryItem[]>(() =>
         @create-combat="emit('combat-action', { type: 'create' })"
         @select-combat="emit('combat-action', { type: 'select', id: $event })"
         @roll-init="emit('combat-action', { type: 'roll-init', target: $event })"
+        @reset-init="emit('combat-action', { type: 'reset-init' })"
         @start-combat="emit('combat-action', { type: 'start' })"
         @next-turn="emit('combat-action', { type: 'next-turn' })"
         @prev-turn="emit('combat-action', { type: 'prev-turn' })"

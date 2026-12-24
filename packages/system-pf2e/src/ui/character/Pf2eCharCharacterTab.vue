@@ -14,12 +14,12 @@ import {
 import {
   ATTRIBUTE_ABBREVIATIONS,
   CREATURE_SIZES,
-  DAMAGE_TYPES,
   SENSE_ACUITIES,
   type AttributeSlug,
   type CreatureSize,
 } from '../../constants/index.js';
 import { formatTraitLabel } from '../../compendium/index.js';
+import Pf2eIwrEditor from '../Pf2eIwrEditor.vue';
 import type { CharacterDerivedData } from '../../actors/index.js';
 import type { CharacterSystemData } from '../../schemas/index.js';
 import { CREATURE_SIZE_LABELS } from '../compendiumBrowserConfig.js';
@@ -63,10 +63,6 @@ const newSenseType = ref<string>('darkvision');
 const newSenseAcuity = ref<'precise' | 'imprecise' | 'vague'>('precise');
 const newSenseRange = ref<number | null>(null);
 
-const iwrKind = ref<'immunities' | 'weaknesses' | 'resistances'>('resistances');
-const iwrType = ref<string>('fire');
-const iwrValue = ref<number | null>(5);
-
 const keyAttrOptions = computed<SelectOption<AttributeSlug>[]>(() =>
   getAttributeOptions(props.locale),
 );
@@ -85,16 +81,6 @@ const senseTypeOptions = computed<SelectOption<string>[]>(() =>
 
 const acuityOptions = computed<SelectOption<'precise' | 'imprecise' | 'vague'>[]>(() =>
   SENSE_ACUITIES.map((a) => ({ value: a, label: t(`pf2e.character.acuity.${a}`) })),
-);
-
-const iwrKindOptions = computed<SelectOption<'immunities' | 'weaknesses' | 'resistances'>[]>(() => [
-  { value: 'immunities', label: t('pf2e.character.iwrImmunities') },
-  { value: 'weaknesses', label: t('pf2e.character.iwrWeaknesses') },
-  { value: 'resistances', label: t('pf2e.character.iwrResistances') },
-]);
-
-const iwrTypeOptions = computed<SelectOption<string>[]>(() =>
-  DAMAGE_TYPES.map((d) => ({ value: d, label: formatTraitLabel(d, props.locale) })),
 );
 
 function addTrait(): void {
@@ -148,57 +134,6 @@ function removeSense(type: string): void {
   emit('patch-system', { senses: props.rawSys.senses.filter((s) => s.type !== type) });
 }
 
-function addIwr(): void {
-  if (!props.ctx.editable || !iwrType.value) return;
-  const cur = props.rawSys.attributes.iwr;
-  if (iwrKind.value === 'immunities') {
-    emit('patch-attributes', {
-      iwr: {
-        ...cur,
-        immunities: [
-          ...cur.immunities.filter((x) => x.type !== iwrType.value),
-          { type: iwrType.value, exceptions: [] },
-        ],
-      },
-    });
-  } else if (iwrKind.value === 'weaknesses') {
-    emit('patch-attributes', {
-      iwr: {
-        ...cur,
-        weaknesses: [
-          ...cur.weaknesses.filter((x) => x.type !== iwrType.value),
-          { type: iwrType.value, value: Math.max(1, iwrValue.value ?? 1), exceptions: [] },
-        ],
-      },
-    });
-  } else {
-    emit('patch-attributes', {
-      iwr: {
-        ...cur,
-        resistances: [
-          ...cur.resistances.filter((x) => x.type !== iwrType.value),
-          {
-            type: iwrType.value,
-            value: Math.max(1, iwrValue.value ?? 1),
-            exceptions: [],
-            doubleVs: [],
-          },
-        ],
-      },
-    });
-  }
-}
-
-function removeIwr(kind: 'immunities' | 'weaknesses' | 'resistances', type: string): void {
-  if (!props.ctx.editable) return;
-  const cur = props.rawSys.attributes.iwr;
-  emit('patch-attributes', {
-    iwr: {
-      ...cur,
-      [kind]: cur[kind].filter((x) => x.type !== type),
-    },
-  });
-}
 </script>
 
 <template>
@@ -356,81 +291,13 @@ function removeIwr(kind: 'immunities' | 'weaknesses' | 'resistances', type: stri
     <!-- IWR (Immunities / Weaknesses / Resistances) -->
     <div class="pf2e-card">
       <div class="pf2e-card-head">{{ t('pf2e.npc.iwr') }}</div>
-      <div class="pf2e-row">
-        <span
-          v-for="imm in derived.iwr.immunities"
-          :key="`imm-${imm.type}`"
-          class="pf2e-cond-chip"
-        >
-          <strong>{{ `${t('pf2e.npc.immShort')} ${formatTraitLabel(imm.type, locale)}` }}</strong>
-          <button
-            v-if="ctx.editable"
-            type="button"
-            class="pf2e-cond-btn"
-            @click="removeIwr('immunities', imm.type)"
-          >
-            ×
-          </button>
-        </span>
-        <span
-          v-for="wk in derived.iwr.weaknesses"
-          :key="`wk-${wk.type}`"
-          class="pf2e-cond-chip"
-        >
-          <strong>{{
-            `${t('pf2e.npc.weakShort')} ${formatTraitLabel(wk.type, locale)} ${wk.value}`
-          }}</strong>
-          <button
-            v-if="ctx.editable"
-            type="button"
-            class="pf2e-cond-btn"
-            @click="removeIwr('weaknesses', wk.type)"
-          >
-            ×
-          </button>
-        </span>
-        <span
-          v-for="rs in derived.iwr.resistances"
-          :key="`rs-${rs.type}`"
-          class="pf2e-cond-chip"
-        >
-          <strong>{{
-            `${t('pf2e.npc.resShort')} ${formatTraitLabel(rs.type, locale)} ${rs.value}`
-          }}</strong>
-          <button
-            v-if="ctx.editable"
-            type="button"
-            class="pf2e-cond-btn"
-            @click="removeIwr('resistances', rs.type)"
-          >
-            ×
-          </button>
-        </span>
-        <span
-          v-if="
-            derived.iwr.immunities.length === 0 &&
-            derived.iwr.weaknesses.length === 0 &&
-            derived.iwr.resistances.length === 0
-          "
-          class="pf2e-muted"
-        >
-          —
-        </span>
-      </div>
-      <div v-if="ctx.editable" class="pf2e-row">
-        <DuiSelect v-model="iwrKind" :options="iwrKindOptions" size="sm" />
-        <DuiSelect v-model="iwrType" :options="iwrTypeOptions" size="sm" />
-        <DuiNumberField
-          v-if="iwrKind !== 'immunities'"
-          v-model="iwrValue"
-          :min="1"
-          :max="100"
-          size="sm"
-        />
-        <DuiButton variant="secondary" icon="plus" size="sm" @click="addIwr">
-          {{ t('pf2e.common.add') }}
-        </DuiButton>
-      </div>
+      <Pf2eIwrEditor
+        :stored="rawSys.attributes.iwr"
+        :prepared="derived.iwr"
+        :editable="ctx.editable"
+        :locale="locale"
+        @change="emit('patch-attributes', { iwr: $event })"
+      />
     </div>
   </div>
 </template>

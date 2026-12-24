@@ -14,7 +14,12 @@ const props = defineProps<{
 }>();
 
 provideEnricherOrigin(
-  () => props.ctx,
+  () => {
+    const id = doc.value?.id;
+    return props.ctx.documentType === 'Actor'
+      ? { sheet: props.ctx, actorId: id }
+      : { sheet: props.ctx, actorId: props.ctx.parentActorId ?? undefined, itemId: id };
+  },
   () => props.ctx.editable,
 );
 

@@ -66,12 +66,6 @@ describe('PF2e Token & Actor Parity (Conditions Rules, Synthetic NPCs, PF2e HUD 
         attributes: { ac: 16, hp: { value: 6, max: 6, temp: 0 } },
       },
     });
-    const pcToken = createDocument('Token', {
-      name: 'Valeros',
-      actorId: pc.id,
-      actorLink: true,
-      disposition: 'friendly',
-    });
     const gob1 = createDocument('Token', {
       name: 'Goblin #1',
       actorId: goblinBase.id,
@@ -95,20 +89,6 @@ describe('PF2e Token & Actor Parity (Conditions Rules, Synthetic NPCs, PF2e HUD 
     expect((effGob1.system.derived as { ac: { totalModifier: number } }).ac.totalModifier).toBe(14);
     expect((effGob2.system.derived as { ac: { totalModifier: number } }).ac.totalModifier).toBe(16);
 
-    // Attacking hidden + frightened Goblin #1 triggers automatic DC 11 flat check and uses AC 14
-    const combatAuto = pm.registry.getCombatAutomation()!;
-    const atkCtx = combatAuto.evaluateAttackContext({
-      attackerActor: basePrep,
-      attackerToken: pcToken,
-      targetActor: effGob1,
-      targetToken: gob1,
-      allTokens: [pcToken, gob1, gob2],
-      gridSize: 100,
-      gridDistance: 5,
-    });
-    expect(atkCtx.targetAc).toBe(14);
-    expect(atkCtx.flatChecks.some((fc) => fc.dc === 11)).toBe(true);
-
     // Off-guard does NOT double-subtract -2 AC when already applied in preparedTarget derived AC
     const offGuardGob = createDocument('Token', {
       name: 'Goblin #3',
@@ -124,17 +104,6 @@ describe('PF2e Token & Actor Parity (Conditions Rules, Synthetic NPCs, PF2e HUD 
     expect((effOffGuard.system.derived as { ac: { totalModifier: number } }).ac.totalModifier).toBe(
       14,
     );
-    const ogCtx = combatAuto.evaluateAttackContext({
-      attackerActor: basePrep,
-      attackerToken: pcToken,
-      targetActor: effOffGuard,
-      targetToken: offGuardGob,
-      allTokens: [pcToken, offGuardGob],
-      gridSize: 100,
-      gridDistance: 5,
-    });
-    expect(ogCtx.targetAc).toBe(14);
-
     // Embedded effect item inside token.delta grants Rule Element +2 status AC
     const shieldEffect = createDocument('Item', {
       name: 'Blessing of Protection',

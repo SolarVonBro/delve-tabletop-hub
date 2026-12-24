@@ -12,68 +12,53 @@ import {
   createTrackedEffect,
   executeCounterspell,
   executeRitual,
-  heightenSpell,
+  loadSpell,
+  spellDamageFormula,
   preparePf2eActor,
   prepareSpellInSlot,
   prepareStaffDaily,
   refocusPool,
   spellAreaToTemplateDescriptor,
   type CharacterDerivedData,
-  type SpellDefinitionInput,
+  type LoadedSpell,
+  type SpellSource,
   type SpellcastingEntryState,
 } from '../index.js';
 
-const FIREBALL: SpellDefinitionInput = {
-  id: 'spell-fireball',
-  slug: 'fireball',
-  name: 'Огненный шар',
-  baseRank: 3,
-  traditions: ['arcane', 'primal'],
-  damageFormula: '6d6',
-  damageType: 'fire',
+const spell = (id: string, name: string, system: Record<string, unknown>): SpellSource => ({
+  id: `spell-${id}`,
+  name,
+  system: { slug: id, rank: 1, ...system },
+});
+
+const FIREBALL = spell('fireball', 'Огненный шар', {
+  rank: 3,
+  damage: { 0: { formula: '6d6', type: 'fire' } },
   area: { type: 'burst', value: 20 },
   defenseSave: 'reflex',
   basicSave: true,
-  heightening: { type: 'interval', interval: 1, damageDelta: '2d6' },
-};
+  heightening: { type: 'interval', interval: 1, damage: { 0: '2d6' } },
+});
 
-const HEAL_2A: SpellDefinitionInput = {
-  id: 'spell-heal',
-  slug: 'heal',
-  name: 'Исцеление',
-  baseRank: 1,
-  traditions: ['divine', 'primal'],
-  healingFormula: '1d8 + 8',
-  heightening: { type: 'interval', interval: 1, healingDelta: '1d8 + 8' },
-};
+const HEAL_2A = spell('heal', 'Исцеление', {
+  damage: { 0: { formula: '1d8 + 8', type: 'vitality', kinds: ['healing'] } },
+  heightening: { type: 'interval', interval: 1, damage: { 0: '1d8 + 8' } },
+});
 
-const FEAR_SPELL: SpellDefinitionInput = {
-  id: 'spell-fear',
-  slug: 'fear',
-  name: 'Страх',
-  baseRank: 1,
-  traditions: ['arcane', 'divine', 'occult', 'primal'],
-  targets: '1 creature',
+const FEAR_SPELL = spell('fear', 'Страх', {
+  target: '1 creature',
   duration: 'varies',
-  heightening: {
-    type: 'fixed',
-    levels: {
-      3: { targets: 'up to 5 creatures', notes: 'Вы можете выбрать до 5 целей.' },
-    },
-  },
-};
+  heightening: { type: 'fixed', levels: { 3: { target: 'up to 5 creatures' } } },
+});
 
-const ELECTRIC_ARC: SpellDefinitionInput = {
-  id: 'spell-electric-arc',
-  slug: 'electric-arc',
-  name: 'Электрическая дуга',
-  baseRank: 1,
-  traditions: ['arcane', 'primal'],
+const ELECTRIC_ARC = spell('electric-arc', 'Электрическая дуга', {
   isCantrip: true,
-  damageFormula: '2d4',
-  damageType: 'electricity',
-  heightening: { type: 'interval', interval: 1, damageDelta: '1d4' },
-};
+  damage: { 0: { formula: '2d4', type: 'electricity' } },
+  heightening: { type: 'interval', interval: 1, damage: { 0: '1d4' } },
+});
+
+const damageOf = (loaded: LoadedSpell | null | undefined): string =>
+  loaded ? spellDamageFormula(loaded) : '';
 
 describe('PF2e Phase 11 — Complete Magic System (4 Traditions, Casting Modes, Heightening, Items, Counterspell & Durations)', () => {
   it('auto-heightens Cantrips/Focus spells and computes interval (+1/+2) & fixed-rank heightening accurately', () => {
@@ -82,26 +67,23 @@ describe('PF2e Phase 11 — Complete Magic System (4 Traditions, Casting Modes, 
     expect(calculateAutoHeightenedRank(19)).toBe(10);
 
     // Fireball at 5th rank: 6d6 + 2 * 2d6 = 10d6
-    const fb5 = heightenSpell(FIREBALL, 5);
-    expect(fb5.damageFormula).toBe('10d6');
-    expect(fb5.heightenSteps).toBe(2);
+    const fb5 = loadSpell(FIREBALL, { rank: 5 });
+    expect(damageOf(fb5)).toBe('{10d6[fire]}');
 
     // Heal 2-action at 4th rank: 1d8 + 8 + 3 * (1d8 + 8) = 4d8 + 32
-    const heal4 = heightenSpell(HEAL_2A, 4);
-    expect(heal4.healingFormula).toBe('4d8 + 32');
+    expect(damageOf(loadSpell(HEAL_2A, { rank: 4 }))).toBe('{(4d8 + 32)[healing,vitality]}');
 
     // Fixed heightening: Fear at 3rd rank targets up to 5 creatures
-    const fear3 = heightenSpell(FEAR_SPELL, 3);
-    expect(fear3.targets).toBe('up to 5 creatures');
-    expect(fear3.notes).toHaveLength(1);
+    expect(loadSpell(FEAR_SPELL, { rank: 2 }).target).toBe('1 creature');
+    expect(loadSpell(FEAR_SPELL, { rank: 3 }).target).toBe('up to 5 creatures');
 
     // Cantrip auto-heightening at Level 9 -> Rank 5 -> 2d4 + 4d4 = 6d4
-    const arc9 = heightenSpell(ELECTRIC_ARC, undefined, 9);
+    const arc9 = loadSpell(ELECTRIC_ARC, { actorLevel: 9 });
     expect(arc9.castRank).toBe(5);
-    expect(arc9.damageFormula).toBe('6d4');
+    expect(damageOf(arc9)).toBe('{6d4[electricity]}');
 
     // Area -> MeasuredTemplate conversion
-    expect(spellAreaToTemplateDescriptor(FIREBALL.area)).toEqual({
+    expect(spellAreaToTemplateDescriptor(fb5.area)).toEqual({
       t: 'circle',
       distance: 20,
       emanation: false,
@@ -146,7 +128,7 @@ describe('PF2e Phase 11 — Complete Magic System (4 Traditions, Casting Modes, 
     prepEntry = prepareSpellInSlot(prepEntry, 3, 0, FIREBALL.id);
     const cast1 = castSpellFromEntry(prepEntry, FIREBALL, { castRank: 3 });
     expect(cast1.ok).toBe(true);
-    expect(cast1.heightened?.damageFormula).toBe('6d6');
+    expect(damageOf(cast1.heightened)).toBe('{6d6[fire]}');
     expect(cast1.updatedEntry.slots[3]?.value).toBe(1);
 
     // Cantrip consumes 0 slots
@@ -175,7 +157,7 @@ describe('PF2e Phase 11 — Complete Magic System (4 Traditions, Casting Modes, 
     // Signature Heal CAN be heightened to rank 4!
     const sigHeal = castSpellFromEntry(spontEntry, HEAL_2A, { castRank: 4 });
     expect(sigHeal.ok).toBe(true);
-    expect(sigHeal.heightened?.healingFormula).toBe('4d8 + 32');
+    expect(damageOf(sigHeal.heightened)).toBe('{(4d8 + 32)[healing,vitality]}');
     expect(sigHeal.updatedEntry.slots[4]?.value).toBe(1);
 
     // 3. Focus Pool + Remaster unlimited Refocus (2 × 10 min restores 2 FP up to max 3!)
@@ -190,19 +172,15 @@ describe('PF2e Phase 11 — Complete Magic System (4 Traditions, Casting Modes, 
       signatureSpellIds: [],
       focusPool: { value: 2, max: 3 },
     };
-    const focusSpell: SpellDefinitionInput = {
-      ...FIREBALL,
-      id: 'focus-fire-ray',
-      name: 'Луч огня',
-      baseRank: 1,
+    const focusSpell = spell('focus-fire-ray', 'Луч огня', {
       isFocus: true,
-      damageFormula: '2d6',
-      heightening: { type: 'interval', interval: 1, damageDelta: '2d6' },
-    };
+      damage: { 0: { formula: '2d6', type: 'fire' } },
+      heightening: { type: 'interval', interval: 1, damage: { 0: '2d6' } },
+    });
     const fCast = castSpellFromEntry(focusEntry, focusSpell);
     expect(fCast.ok).toBe(true);
     expect(fCast.focusSpent).toBe(1);
-    expect(fCast.heightened?.damageFormula).toBe('6d6'); // Lv 5 -> Rank 3 (+2 steps)
+    expect(damageOf(fCast.heightened)).toBe('{6d6[fire]}'); // Lv 5 -> Rank 3 (+2 steps)
     expect(fCast.updatedEntry.focusPool?.value).toBe(1);
 
     const refocused = refocusPool(fCast.updatedEntry.focusPool!, 2);
@@ -278,7 +256,7 @@ describe('PF2e Phase 11 — Complete Magic System (4 Traditions, Casting Modes, 
     const w1 = castFromWand(wand);
     expect(w1.ok).toBe(true);
     expect(w1.updatedWand.expendedToday).toBe(true);
-    expect(w1.heightened?.healingFormula).toBe('2d8 + 16');
+    expect(damageOf(w1.heightened)).toBe('{(2d8 + 16)[healing,vitality]}');
 
     const w2Survive = castFromWand(w1.updatedWand, {
       allowOvercharge: true,

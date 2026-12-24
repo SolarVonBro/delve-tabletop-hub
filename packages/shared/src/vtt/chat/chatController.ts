@@ -1,14 +1,20 @@
-import { filterDocumentForUser, type AclUser } from '../../acl/index.js';
+import { filterDocumentForUser, type AclUser, type HostFilterContext } from '../../acl/index.js';
 import { DiceEngine, type RollResult } from '../../dice/index.js';
 import {
+  USER_ROLES,
   createDocument,
   type ChatMessageDocument,
   type RollMode,
   type UserDocument,
 } from '../../documents/index.js';
 import { cloneDefault } from '../../schema/index.js';
-
-export type ChatStyle = ChatMessageDocument['style'];
+import { parseLinkParams, type TextLinkRef, type TextOrigin } from '../links/index.js';
+import {
+  parseChatInput,
+  type ChatInputError,
+  type ChatStyle,
+  type ParsedChatCommand,
+} from './chatCommands.js';
 
 export interface ChatBubbleEvent {
   tokenId: string;
@@ -22,15 +28,12 @@ export interface ChatBubbleEvent {
 
 export type ChatCardActionType =
   | 'applyDamage'
-  | 'applyHalfDamage'
-  | 'applyDoubleDamage'
-  | 'applyHealing'
-  | 'applyShieldBlock'
   | 'applyEffect'
   | 'reroll'
-  | 'heroPointReroll'
   | 'undoDamage'
   | 'placeTemplate'
+  | 'clearTemplates'
+  | 'setInitiative'
   | 'systemAction'
   | string;
 
@@ -39,6 +42,8 @@ export interface ChatCardTemplateMeta {
   distance: number;
   width?: number;
   angle?: number;
+  /** What the button that places it says: "cone, 30 ft." */
+  label?: string;
 }
 
 export interface ChatCardFlatCheck {
@@ -57,6 +62,134 @@ export interface RollCheckRef {
   readonly statistic?: string;
   /** Button this roll answers: the DC is taken from there, the players do not always know it. */
   readonly card?: { readonly messageId: string; readonly actionId: string };
+  /** Weapon, attack or spellcasting entry the roll is made with. */
+  readonly item?: string;
+  /** A melee weapon that is thrown. */
+  readonly usage?: 'thrown';
+  /** Attacks already made this turn: the second and the third one get the multiple attack penalty. */
+  readonly map?: 1 | 2;
+  /** Roll options the source of the roll adds, e.g. those of a link in a text. */
+  readonly options?: readonly string[];
+  /** The link in a text that is rolled. */
+  readonly link?: TextLinkRef;
+  /** The creature of the text is the other side of the check, not the target of the roller. */
+  readonly versus?: 'text';
+  /** The total becomes the initiative of the creature in the active encounter. */
+  readonly initiative?: true;
+}
+
+/** Damage that the game system counts itself: what deals it, and after which result. */
+export interface RollDamageRef {
+  /** `text`: a link in a text, that belongs to a creature or to nobody. */
+  readonly source: 'strike' | 'spell' | 'blast' | 'text';
+  /** Weapon, attack or spell; the element of a blast. */
+  readonly item: string;
+  /** A melee weapon that is thrown; the kind of a blast. */
+  readonly usage?: 'thrown' | 'melee' | 'ranged';
+  /** Spellcasting entry and rank a spell is cast with. */
+  readonly entry?: string;
+  readonly rank?: number;
+  readonly variant?: string;
+  /** Damage type and number of actions of a blast. */
+  readonly damageType?: string;
+  readonly cost?: 1 | 2;
+  readonly outcome?: Exclude<DegreeOfSuccess, 'criticalFailure'>;
+  /** Attacks made before the one that has hit. */
+  readonly map?: 1 | 2;
+  readonly options?: readonly string[];
+  readonly link?: TextLinkRef;
+}
+
+/** Dice added in the dialog of a damage roll. */
+export interface RollEditDice {
+  readonly label: string;
+  readonly number: number;
+  readonly faces: number;
+  readonly damageType?: string | null;
+  readonly category?: string | null;
+}
+
+/** What the roller changed in the dialog; modifiers are named by their slugs. */
+export interface RollEdits {
+  readonly off?: readonly string[];
+  readonly on?: readonly string[];
+  readonly added?: readonly {
+    readonly label: string;
+    readonly value: number;
+    readonly type: string;
+    /** Of a damage roll only. */
+    readonly damageType?: string | null;
+    readonly category?: string | null;
+  }[];
+  readonly dice?: readonly RollEditDice[];
+  /** Slug of the substitution used instead of the die; `null` = none. */
+  readonly substitution?: string | null;
+  readonly rollTwice?: 'normal' | 'fortune' | 'misfortune';
+}
+
+/** The DC on the card: whose it is and what circumstances have changed in it. */
+export interface RollDcInfo {
+  /** "AC", "Fortitude DC". */
+  readonly label: string;
+  /** The DC without its circumstance bonuses and penalties. */
+  readonly preadjusted?: number;
+  readonly circumstances?: readonly { readonly label: string; readonly value: number }[];
+}
+
+/** Dice or a modifier of a damage roll, as the GM inspects them. */
+export interface RollInspectionPart {
+  readonly kind: 'dice' | 'modifier';
+  readonly slug: string;
+  readonly label: string;
+  /** "+1d6", "+4". */
+  readonly value: string;
+  /** Bonus type of a modifier. */
+  readonly type?: string;
+  readonly damageType?: string;
+  readonly category?: string;
+  /** `true` = only on a critical hit, `false` = not doubled by it. */
+  readonly critical?: boolean;
+  readonly enabled: boolean;
+}
+
+/** What stood behind a roll: the GM looks it up when a rule did not work as expected. Never sent to players. */
+export interface RollInspection {
+  readonly type: string;
+  /** One name per line: hundreds of them are kept with every roll, and a single text is cheap to copy. */
+  readonly domains: string;
+  readonly options: string;
+  /** Options known only after the dice fell. */
+  readonly postRoll?: string;
+  /** Dice and modifiers of damage; a check has them on its card. */
+  readonly parts?: readonly RollInspectionPart[];
+}
+
+export type RerollKeep = 'new' | 'higher' | 'lower';
+
+/** The other roll of a check that was rolled again; the message itself carries the one that counts. */
+export interface RerollRecord {
+  /** Which of the two counts. */
+  readonly kept: 'old' | 'new';
+  readonly other: Readonly<Record<string, unknown>>;
+  readonly text: string;
+  readonly icon: string;
+  /** The new roll has other modifiers: its formula is worth showing. */
+  readonly changed?: boolean;
+}
+
+/** What the rules make of a rolled total. */
+export interface SettledRoll {
+  readonly degree?: DegreeOfSuccess;
+  /** The degree before the rules changed it. */
+  readonly unadjusted?: DegreeOfSuccess;
+  /** The rule that changed the degree. */
+  readonly adjustedBy?: string;
+  /** Notes for this result. */
+  readonly notes?: readonly ChatCardOutcomeNote[];
+  readonly flatChecks?: readonly ChatCardFlatCheck[];
+  /** Effects of the roller that end with this roll. */
+  readonly spentItems?: readonly string[];
+  readonly inspect?: RollInspection;
 }
 
 /** What a result has already done to the creatures; the host keeps the data that takes it back. */
@@ -84,42 +217,65 @@ export interface ChatCardFollowUp {
   readonly dc?: number;
   /** Only the GM and the author see the DC. */
   readonly dcHidden?: boolean;
+  /** Stands after the damage button, or after the one that places the area, and not before them. */
+  readonly after?: 'damage' | 'template';
+  /** Buttons with the same name stand in one row. */
+  readonly row?: string;
+  /** Actions it costs, shown next to the label. */
+  readonly actionCost?: string;
+  /** Nobody can press it: nothing is left to use. */
+  readonly disabled?: boolean;
 }
 
 /** Line of a roll card shown for some degrees of success only. */
 export interface ChatCardOutcomeNote {
+  readonly title?: string;
   readonly text: string;
+  /** Shown to the GM, or to the GM and the owner of the creature only. */
+  readonly visibility?: 'gm' | 'owner';
   readonly outcomes?: readonly DegreeOfSuccess[];
 }
 
 /** Only these ids may be run from a chat card: a card can come from another player. */
 export const CARD_ACTION_PREFIX = 'card:';
 
-export interface ChatCardUndoEntry {
-  tokenId: string;
-  /** Name that opens this creature's line of the report; the host takes both out for players. */
-  name?: string;
-  actorId: string | null;
-  hpBefore: number;
-  hpAfter: number;
-  hpMax: number;
-  tempBefore: number;
-  tempAfter: number;
-  shieldBefore: number | null;
-  shieldAfter: number | null;
-  /** Weaknesses and resistances that counted: for the GM and the owner of the creature only. */
-  details?: string;
+/** What damage or healing did to one creature. */
+export interface ChatDamageReport {
+  readonly tokenId: string;
+  readonly actorId: string | null;
+  /** Empty when the player must not know it. */
+  readonly name: string;
+  /** `{actor}` stands for the name. */
+  readonly text: string;
+  readonly healing?: boolean;
+  /** Persistent damage that began besides. */
+  readonly persistent?: readonly string[];
+  /** What changed the healing. */
+  readonly breakdown?: readonly string[];
+  /** Weaknesses and resistances that counted: for the GM, or for all when a player runs the creature. */
+  readonly details?: readonly string[];
+  readonly detailsForAll?: boolean;
 }
+
+/** The report in words. */
+export const damageReportText = ({ text, name }: Pick<ChatDamageReport, 'text' | 'name'>): string =>
+  text.split('{actor}').join(name);
 
 export interface ChatCardActionPayload {
   messageId: string;
   action: ChatCardActionType;
-  amount?: number;
-  damageType?: string;
-  effectSlug?: string;
+  /** `applyDamage`: which roll of the message, and how much of it; a negative multiplier heals. */
+  rollIndex?: number;
+  multiplier?: number;
+  /** Ask for a bonus or penalty first. */
+  adjust?: boolean;
+  /** The shield that takes a part of the blow: the one in use, or the one with this id. */
+  shieldBlock?: string | true;
   /** `systemAction`: which follow-up button of the card was pressed. */
   systemActionId?: string;
-  targetTokenIds?: string[];
+  /** `reroll`: the point that pays for it, and which result counts. */
+  resource?: string;
+  keep?: RerollKeep;
   userId: string;
 }
 
@@ -128,21 +284,15 @@ export type ChatCardActionHandler = (
   message: ChatMessageDocument,
 ) => void | Promise<void>;
 
-export interface ParsedChatCommand {
-  kind: 'message' | 'roll' | 'whisper' | 'macro' | 'clear' | 'help';
-  style: ChatStyle;
-  rollMode: RollMode;
-  formula?: string;
-  content: string;
-  flavor?: string;
-  whisperTargetNames?: string[];
-  macroName?: string;
-}
+/** `history`: the message is older than this machine's part in the game. */
+export type ChatMessageListener = (msg: ChatMessageDocument, history: boolean) => void;
 
 export interface PostChatContext {
   author: AclUser & { name: string };
   defaultRollMode?: RollMode;
   users?: readonly Pick<UserDocument, 'id' | 'name' | 'role'>[];
+  /** Names of characters and the like; `users` are searched when omitted. */
+  resolveWhisper?: (names: readonly string[]) => readonly string[];
   speaker?: {
     scene?: string | null;
     actor?: string | null;
@@ -152,12 +302,17 @@ export interface PostChatContext {
   rollData?: Record<string, unknown>;
 }
 
+export type DamageKindName = 'damage' | 'healing';
+
 export interface StructuredRollModifier {
   label: string;
   value: number;
   type?: string;
   enabled?: boolean;
   suppressed?: boolean;
+  slug?: string;
+  /** Another value took its place in a reroll. */
+  replaced?: boolean;
 }
 
 export interface StructuredRollInput {
@@ -176,7 +331,6 @@ export interface StructuredRollInput {
   img?: string | null;
   actionCost?: string | number | null;
   rollTwice?: 'normal' | 'fortune' | 'misfortune';
-  heroPointReroll?: boolean;
   flatChecks?: readonly ChatCardFlatCheck[];
   targetName?: string | null;
   /** Lets the host withhold the name from players who cannot see the nameplate. */
@@ -184,12 +338,34 @@ export interface StructuredRollInput {
   /** The DC belongs to a creature whose numbers the players do not know. */
   dcHidden?: boolean;
   check?: RollCheckRef;
+  /** The damage this roll is; on any other card: the damage its buttons roll. */
+  damageRef?: RollDamageRef;
+  damageKinds?: readonly DamageKindName[];
+  /** The creature of the message suffers the damage itself, whoever is selected: persistent damage. */
+  hitsSpeaker?: boolean;
+  /** What the damage does to the defenses of its target, in the words of the game system. */
+  damageBypass?: Readonly<Record<string, unknown>>;
+  /** What the rules of the one who is hit may ask about; never sent to the players. */
+  damageOptions?: readonly string[];
+  /** What the damage is made of: "Strength +4", "Flaming +1d6 Fire". */
+  damageBreakdown?: readonly string[];
+  edits?: RollEdits;
+  dcInfo?: RollDcInfo;
+  /** Which of `traits` belong to the item, not to the action. */
+  itemTraits?: readonly string[];
+  /** Further marks of the card: "Fortune (Assurance)", "Range increment 60 ft". */
+  tags?: readonly string[];
+  /** Players who do not own the creature see neither its modifiers nor the formula. */
+  breakdownHidden?: boolean;
+  /** Only the GM sees whether the check succeeded. */
+  resultHidden?: boolean;
+  /** Computes the result by the rules of the system. Lives where the roll is made, never sent. */
+  settle?: (roll: { readonly total: number; readonly natural: number | undefined }) => SettledRoll;
   /** Item or spell the roll is made with, when the label says more. */
   title?: string;
   /** Results that count as better ones: `{ success: 'criticalSuccess' }`. */
   raise?: Partial<Record<DegreeOfSuccess, DegreeOfSuccess>>;
-  /** Message this roll replaces (Hero Point reroll): what its result did is taken back first. */
-  rerollOf?: string;
+  inspect?: RollInspection;
   flanking?: boolean;
   template?: ChatCardTemplateMeta | null;
   actions?: readonly ChatCardFollowUp[];
@@ -206,16 +382,29 @@ export interface StructuredChatCardInput {
   formula?: string;
   damageFormula?: string;
   damageType?: string;
+  damageRef?: RollDamageRef;
+  /** What the damage button of a spell rolls. */
+  damageKinds?: readonly DamageKindName[];
   rollMode?: RollMode;
   img?: string | null;
   actionCost?: string | number | null;
   template?: ChatCardTemplateMeta | null;
-  undoEntries?: readonly ChatCardUndoEntry[];
+  /** Small print: level, price, "heightened +2". */
+  footer?: readonly string[];
+  /** An unidentified item: only the GM reads the small print. */
+  footerHidden?: boolean;
+  /** A long text starts folded. */
+  collapsed?: boolean;
   isDamageReport?: boolean;
-  /** Stands in for the names players must not see in a damage report. */
-  targetLabel?: string;
+  damageReport?: ChatDamageReport;
+  /** Takes the damage of the report back, in the words of the game system; stays on the host. */
+  damageUndo?: Readonly<Record<string, unknown>> | null;
+  notes?: readonly ChatCardOutcomeNote[];
+  inspect?: RollInspection;
   /** Users who alone see the card, besides its author. */
   whisper?: readonly string[];
+  /** Item of the speaker that the text belongs to: the links in it take their numbers from there. */
+  itemId?: string;
   actions?: readonly ChatCardFollowUp[];
 }
 
@@ -227,13 +416,17 @@ export function buildChatCardRecord(
     input.formula ||
     input.damageFormula ||
     input.damageType ||
+    input.damageRef ||
     (input.traits && input.traits.length > 0) ||
     input.img ||
     (input.actionCost !== undefined && input.actionCost !== null) ||
     input.template ||
+    (input.footer && input.footer.length > 0) ||
     (input.actions && input.actions.length > 0) ||
-    (input.undoEntries && input.undoEntries.length > 0) ||
-    input.isDamageReport,
+    (input.notes && input.notes.length > 0) ||
+    input.damageReport ||
+    input.isDamageReport ||
+    input.inspect,
   );
   if (!hasMeta) return null;
   return {
@@ -243,6 +436,11 @@ export function buildChatCardRecord(
     ...(input.formula ? { formula: input.formula } : {}),
     ...(input.damageFormula ? { damageFormula: input.damageFormula } : {}),
     ...(input.damageType ? { damageType: input.damageType } : {}),
+    ...(input.damageRef ? { damageRef: cloneDefault(input.damageRef) } : {}),
+    ...(input.damageKinds?.length ? { damageKinds: [...input.damageKinds] } : {}),
+    ...(input.footer?.length ? { footer: [...input.footer] } : {}),
+    ...(input.footer?.length && input.footerHidden ? { footerHidden: true } : {}),
+    ...(input.collapsed ? { collapsed: true } : {}),
     ...(input.img ? { img: input.img } : {}),
     ...(input.actionCost !== undefined && input.actionCost !== null
       ? { actionCost: input.actionCost }
@@ -251,11 +449,43 @@ export function buildChatCardRecord(
     ...(input.actions && input.actions.length > 0
       ? { actions: input.actions.map((a) => ({ ...a })) }
       : {}),
-    ...(input.undoEntries && input.undoEntries.length > 0
-      ? { undoEntries: input.undoEntries.map((e) => ({ ...e })) }
-      : {}),
     ...(input.isDamageReport ? { isDamageReport: true } : {}),
-    ...(input.targetLabel ? { targetLabel: input.targetLabel } : {}),
+    ...(input.damageReport ? { damageReport: cloneDefault(input.damageReport) } : {}),
+    ...(input.damageUndo ? { damageUndo: cloneDefault(input.damageUndo) } : {}),
+    ...(input.notes?.length ? { notes: input.notes.map((note) => ({ ...note })) } : {}),
+    ...(input.inspect ? { inspect: cloneDefault(input.inspect) } : {}),
+  };
+}
+
+/** What is left of the roll that does not count: its dice. */
+const diceOnly = (roll: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(['formula', 'total', 'terms', 'breakdown'].map((key) => [key, roll[key]]));
+
+/** The part of a message a card fills. */
+export function cardContent(
+  input: StructuredChatCardInput,
+): Pick<ChatMessageDocument, 'content' | 'flavor' | 'rolls'> {
+  const record = buildChatCardRecord(input);
+  return {
+    flavor: input.subtitle ? `${input.title} — ${input.subtitle}` : input.title,
+    content: input.content,
+    rolls: record ? [record] : [],
+  };
+}
+
+/** Flags of a message whose text belongs to an item; a spell may have been cast at a higher rank. */
+export const textOriginFlags = ({ itemId, rank }: TextOrigin): ChatMessageDocument['flags'] =>
+  itemId ? { delve: { itemId, ...(rank ? { rank } : {}) } } : {};
+
+/** Whose text the message carries. */
+export function originOfMessage({ id, speaker, flags }: ChatMessageDocument): TextOrigin {
+  const { itemId, rank } = flags['delve'] ?? {};
+  return {
+    messageId: id,
+    ...(speaker.actor ? { actorId: speaker.actor } : {}),
+    ...(speaker.token ? { tokenId: speaker.token } : {}),
+    ...(typeof itemId === 'string' ? { itemId } : {}),
+    ...(typeof rank === 'number' ? { rank } : {}),
   };
 }
 
@@ -283,6 +513,15 @@ export type StructuredRollCard = Omit<
   'label' | 'formula' | 'flavor' | 'content' | 'rollMode'
 >;
 
+/** What the d20 shows; a substitution puts a plain number in its place. */
+export function naturalResult(evaluated: RollResult): number | undefined {
+  for (const term of evaluated.terms) {
+    if (term.kind === 'die' && term.faces === 20) return term.results.find((r) => r.active)?.value;
+  }
+  const [first] = evaluated.terms;
+  return first?.kind === 'number' ? first.value : undefined;
+}
+
 /**
  * Serialized roll plus the sheet card (`kind`, `modifiers`, `traits`, `dc`, `degreeOfSuccess`,
  * `damageFormula`, `damageType`): the shape chat cards render. Shared by the local chat and the host
@@ -292,18 +531,20 @@ export function buildStructuredRollRecord(
   evaluated: RollResult,
   card: StructuredRollCard,
 ): Record<string, unknown> {
-  let degree = card.degreeOfSuccess;
-  if (!degree && typeof card.dc === 'number') {
-    const d20Term = evaluated.terms.find(
-      (t): t is Extract<RollResult['terms'][number], { kind: 'die' }> =>
-        t.kind === 'die' && t.faces === 20,
-    );
-    const natural = d20Term?.results.find((r) => r.active)?.value;
+  const natural = naturalResult(evaluated);
+  const settled = card.settle?.({ total: evaluated.total, natural });
+  let degree = settled ? settled.degree : card.degreeOfSuccess;
+  if (!settled && !degree && typeof card.dc === 'number') {
     degree = computeDegreeOfSuccess(evaluated.total, card.dc, natural);
     degree = card.raise?.[degree] ?? degree;
   }
+  const flatChecks = settled?.flatChecks ?? card.flatChecks;
   const applies = (entry: { readonly outcomes?: readonly DegreeOfSuccess[] }): boolean =>
     !entry.outcomes || (degree !== undefined && entry.outcomes.includes(degree));
+  // Notes of one result would give a hidden one away: all of them are shown then
+  const notes =
+    settled?.notes ??
+    (card.resultHidden ? card.notes : card.notes?.filter((n) => typeof card.dc !== 'number' || applies(n)));
   return {
     ...serializeRoll(evaluated),
     kind: card.kind ?? 'check',
@@ -313,6 +554,8 @@ export function buildStructuredRollRecord(
       type: m.type ?? 'untyped',
       enabled: m.enabled ?? true,
       suppressed: m.suppressed ?? false,
+      ...(m.slug ? { slug: m.slug } : {}),
+      ...(m.replaced ? { replaced: true } : {}),
     })),
     traits: card.traits ? [...card.traits] : [],
     ...(typeof card.dc === 'number' ? { dc: card.dc } : {}),
@@ -324,16 +567,30 @@ export function buildStructuredRollRecord(
       ? { actionCost: card.actionCost }
       : {}),
     ...(card.rollTwice && card.rollTwice !== 'normal' ? { rollTwice: card.rollTwice } : {}),
-    ...(card.heroPointReroll ? { heroPointReroll: true } : {}),
-    ...(card.flatChecks && card.flatChecks.length > 0
-      ? { flatChecks: card.flatChecks.map((fc) => ({ ...fc })) }
+    ...(settled?.unadjusted && settled.unadjusted !== degree
+      ? { unadjustedDegree: settled.unadjusted, adjustedBy: settled.adjustedBy ?? '' }
+      : {}),
+    ...(settled?.spentItems?.length ? { spentItems: [...settled.spentItems] } : {}),
+    ...(card.itemTraits?.length ? { itemTraits: [...card.itemTraits] } : {}),
+    ...(card.tags?.length ? { tags: [...card.tags] } : {}),
+    ...(card.dcInfo ? { dcInfo: cloneDefault(card.dcInfo) } : {}),
+    ...(card.edits ? { edits: cloneDefault(card.edits) } : {}),
+    ...(card.breakdownHidden ? { breakdownHidden: true } : {}),
+    ...(card.resultHidden && degree ? { resultHidden: true } : {}),
+    ...(flatChecks && flatChecks.length > 0
+      ? { flatChecks: flatChecks.map((fc) => ({ ...fc })) }
       : {}),
     ...(card.targetName ? { targetName: card.targetName } : {}),
     ...(card.targetTokenId ? { targetTokenId: card.targetTokenId } : {}),
     ...(card.dcHidden && typeof card.dc === 'number' ? { dcHidden: true } : {}),
     ...(card.check ? { check: { ...card.check } } : {}),
+    ...(card.damageRef ? { damageRef: cloneDefault(card.damageRef) } : {}),
+    ...(card.damageKinds?.length ? { damageKinds: [...card.damageKinds] } : {}),
+    ...(card.hitsSpeaker ? { hitsSpeaker: true } : {}),
+    ...(card.damageBypass ? { damageBypass: cloneDefault(card.damageBypass) } : {}),
+    ...(card.damageOptions?.length ? { damageOptions: [...card.damageOptions] } : {}),
+    ...(card.damageBreakdown?.length ? { damageBreakdown: [...card.damageBreakdown] } : {}),
     ...(card.title ? { title: card.title } : {}),
-    ...(card.rerollOf ? { rerollOf: card.rerollOf } : {}),
     ...(card.flanking ? { flanking: true } : {}),
     ...(card.template ? { template: { ...card.template } } : {}),
     ...(card.actions && card.actions.length > 0
@@ -343,12 +600,51 @@ export function buildStructuredRollRecord(
             .map((a) => ({ label: a.label, actionId: a.actionId })),
         }
       : {}),
-    ...(card.notes && card.notes.length > 0
-      ? { notes: card.notes.filter(applies).map((n) => n.text) }
+    ...(notes && notes.length > 0
+      ? {
+          notes: notes.map(({ title, text, visibility }) => ({
+            text,
+            ...(title ? { title } : {}),
+            ...(visibility ? { visibility } : {}),
+          })),
+        }
       : {}),
     ...(card.suppressDamageButtons ? { suppressDamageButtons: true } : {}),
+    ...((settled?.inspect ?? card.inspect)
+      ? { inspect: cloneDefault(settled?.inspect ?? card.inspect!) }
+      : {}),
     ...(rerollable(card) ? { source: rerollable(card) } : {}),
   };
+}
+
+/**
+ * The rolls of a card. Splash damage goes to every creature nearby, so it follows as rolls of its own that
+ * are applied apart (`DamagePF2e.roll`).
+ */
+export function buildCardRolls(
+  evaluated: RollResult,
+  card: StructuredRollCard,
+  engine: DiceEngine,
+): Record<string, unknown>[] {
+  const first = buildStructuredRollRecord(evaluated, card);
+  const splash = (card.kind === 'damage' ? (evaluated.damage?.parts ?? []) : []).filter(
+    (part) => part.splash > 0,
+  );
+  // All of it is splash damage already: there is nothing to tell apart
+  if (splash.every((part) => part.splash === part.total) && splash.length === evaluated.damage?.parts.length) {
+    return [{ ...first, ...(splash.length > 0 ? { splashOnly: true } : {}) }];
+  }
+  return [
+    first,
+    ...splash.map((part) => ({
+      ...serializeRoll(
+        engine.roll(`{(${part.splash}[splash])[${[part.type, ...part.materials].join(',')}]}`, { damage: true }),
+      ),
+      kind: 'damage',
+      splashOnly: true,
+      ...(card.breakdownHidden ? { breakdownHidden: true } : {}),
+    })),
+  ];
 }
 
 /** Parts of a card that depend on the result: a reroll needs those of every result. */
@@ -356,7 +652,7 @@ export type StructuredRollSource = Pick<StructuredRollCard, 'notes' | 'actions' 
 
 function rerollable(card: StructuredRollCard): StructuredRollSource | null {
   const parts = [...(card.notes ?? []), ...(card.actions ?? [])];
-  if (!card.raise && !parts.some((p) => p.outcomes)) return null;
+  if (!card.raise && parts.length === 0) return null;
   return cloneDefault({
     ...(card.notes?.length ? { notes: card.notes } : {}),
     ...(card.actions?.length ? { actions: card.actions } : {}),
@@ -364,122 +660,94 @@ function rerollable(card: StructuredRollCard): StructuredRollSource | null {
   });
 }
 
+function findUserIds(
+  names: readonly string[],
+  users: readonly Pick<UserDocument, 'id' | 'name' | 'role'>[],
+): string[] {
+  const wanted = names.map((name) => name.toLowerCase());
+  return users
+    .filter(
+      (user) =>
+        wanted.includes(user.name.toLowerCase()) ||
+        wanted.includes(user.role >= USER_ROLES.ASSISTANT ? 'gm' : 'players'),
+    )
+    .map((user) => user.id);
+}
+
 export interface ChatPostResult {
   message: ChatMessageDocument | null;
   command: ParsedChatCommand;
-  bubble?: ChatBubbleEvent;
+  /** Nothing was posted; the author should be told why and keep the text. */
+  error?: ChatInputError;
 }
 
-const INLINE_ROLL_REGEX =
-  /\[\[(\/(?:r|roll|gmr|gmroll|br|broll|blindroll|sr|selfroll)\s+)?([^\]]+)\]\]/gi;
+/** `[[2d6]]` is rolled when the message is posted; `[[/r 2d6]]` stays a button for the reader. */
+const IMMEDIATE_ROLL = /\[\[(?![/#])((?:[^[\]]|\[[^\]]*\])+)\]\]/g;
 
 /**
- * Parses Foundry-compatible slash commands (`/r`, `/gmroll`, `/blindroll`, `/selfroll`,
- * `/w`, `/ic`, `/ooc`, `/em`, `/macro`, `/clear`, `/help`).
+ * Rolls the immediate inline rolls of a text. The text keeps a reference (`[[#0]]`) to its roll, so a
+ * result can only come from the machine that rolled it: a reference the author typed is taken apart.
  */
-export function parseChatInput(
-  raw: string,
-  defaultRollMode: RollMode = 'public',
-): ParsedChatCommand {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith('/')) {
-    return {
-      kind: 'message',
-      style: 'ooc',
-      rollMode: defaultRollMode,
-      content: trimmed,
-    };
+export function rollInlineFormulas(
+  text: string,
+  engine: DiceEngine,
+  data?: Record<string, unknown>,
+): { content: string; rolls: Record<string, unknown>[] } {
+  const rolls: Record<string, unknown>[] = [];
+  const content = text.replaceAll('[[#', '[ [#').replace(IMMEDIATE_ROLL, (full, expr: string) => {
+    try {
+      const evaluated = engine.roll(expr.trim(), { data });
+      rolls.push({ ...serializeRoll(evaluated), inline: true });
+      return `[[#${rolls.length - 1}]]`;
+    } catch {
+      return full;
+    }
+  });
+  return { content, rolls };
+}
+
+/** The roll or card of a message; rolls inside its text are not one. */
+export function cardOfMessage(msg: ChatMessageDocument): Record<string, unknown> | undefined {
+  return msg.rolls.find((roll) => roll['inline'] !== true);
+}
+
+/** Text of a message with the results of its inline rolls written out. */
+export function plainChatText(msg: Pick<ChatMessageDocument, 'content' | 'rolls'>): string {
+  const words = msg.content.replace(
+    /@(?:Check|Damage|Template|UUID)\[((?:[^[\]]|\[[^\]]*\])+)\](?:\{([^}]*)\})?/g,
+    (_full, raw: string, label?: string) => {
+      const { type, value = '' } = parseLinkParams(raw);
+      return label ?? type ?? value;
+    },
+  );
+  return words.replace(/\[\[#(\d+)\]\](?:\{([^}]*)\})?/g, (_full, index: string, label) => {
+    const total = String(msg.rolls[Number(index)]?.['total'] ?? '');
+    return label ? `${String(label)}: ${total}` : total;
+  });
+}
+
+/** Fields that show a message to everyone, or to its author and the GMs only. */
+export function chatVisibility(
+  visible: boolean,
+  gmIds: readonly string[],
+): Pick<ChatMessageDocument, 'rollMode' | 'whisper' | 'blind'> {
+  return visible
+    ? { rollMode: 'public', whisper: [], blind: false }
+    : { rollMode: 'gmroll', whisper: [...gmIds], blind: false };
+}
+
+/** Who says it and how: words of a creature are in character unless `/ooc` was typed. */
+export function resolveChatVoice(
+  command: Pick<ParsedChatCommand, 'style' | 'explicitStyle'>,
+  hasCreature: boolean,
+): { readonly style: ChatStyle; readonly asCreature: boolean } | null {
+  if (command.explicitStyle) {
+    if (command.style === 'ooc') return { style: 'ooc', asCreature: false };
+    return hasCreature ? { style: command.style, asCreature: true } : null;
   }
-
-  const spaceIdx = trimmed.indexOf(' ');
-  const cmd = (spaceIdx < 0 ? trimmed.slice(1) : trimmed.slice(1, spaceIdx)).toLowerCase();
-  const rest = spaceIdx < 0 ? '' : trimmed.slice(spaceIdx + 1).trim();
-
-  const splitFormulaAndFlavor = (expr: string): { formula: string; flavor?: string } => {
-    const hashIdx = expr.indexOf('#');
-    if (hashIdx < 0) return { formula: expr.trim() };
-    return {
-      formula: expr.slice(0, hashIdx).trim(),
-      flavor: expr.slice(hashIdx + 1).trim() || undefined,
-    };
-  };
-
-  switch (cmd) {
-    case 'r':
-    case 'roll': {
-      const { formula, flavor } = splitFormulaAndFlavor(rest);
-      return {
-        kind: 'roll',
-        style: 'roll',
-        rollMode: defaultRollMode,
-        formula,
-        content: rest,
-        flavor,
-      };
-    }
-    case 'gmr':
-    case 'gmroll': {
-      const { formula, flavor } = splitFormulaAndFlavor(rest);
-      return { kind: 'roll', style: 'roll', rollMode: 'gmroll', formula, content: rest, flavor };
-    }
-    case 'br':
-    case 'broll':
-    case 'blindroll': {
-      const { formula, flavor } = splitFormulaAndFlavor(rest);
-      return { kind: 'roll', style: 'roll', rollMode: 'blindroll', formula, content: rest, flavor };
-    }
-    case 'sr':
-    case 'selfroll': {
-      const { formula, flavor } = splitFormulaAndFlavor(rest);
-      return { kind: 'roll', style: 'roll', rollMode: 'selfroll', formula, content: rest, flavor };
-    }
-    case 'w':
-    case 'whisper': {
-      // Supports `/w [Игрок 1, Мастер] текст` or `/w Ария текст`
-      let targetNames: string[] = [];
-      let content = rest;
-      if (rest.startsWith('[')) {
-        const closeIdx = rest.indexOf(']');
-        if (closeIdx > 0) {
-          targetNames = rest
-            .slice(1, closeIdx)
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean);
-          content = rest.slice(closeIdx + 1).trim();
-        }
-      } else {
-        const nextSpace = rest.indexOf(' ');
-        if (nextSpace > 0) {
-          targetNames = [rest.slice(0, nextSpace).trim()];
-          content = rest.slice(nextSpace + 1).trim();
-        }
-      }
-      return {
-        kind: 'whisper',
-        style: 'ooc',
-        rollMode: 'public',
-        content,
-        whisperTargetNames: targetNames,
-      };
-    }
-    case 'ic':
-      return { kind: 'message', style: 'ic', rollMode: 'public', content: rest };
-    case 'ooc':
-      return { kind: 'message', style: 'ooc', rollMode: 'public', content: rest };
-    case 'em':
-    case 'emote':
-    case 'me':
-      return { kind: 'message', style: 'emote', rollMode: 'public', content: rest };
-    case 'macro':
-      return { kind: 'macro', style: 'system', rollMode: 'public', content: rest, macroName: rest };
-    case 'clear':
-      return { kind: 'clear', style: 'system', rollMode: 'public', content: '' };
-    case 'help':
-      return { kind: 'help', style: 'system', rollMode: 'public', content: '' };
-    default:
-      return { kind: 'message', style: 'ooc', rollMode: defaultRollMode, content: trimmed };
-  }
+  return hasCreature
+    ? { style: 'ic', asCreature: true }
+    : { style: 'ooc', asCreature: false };
 }
 
 export function serializeRoll(result: RollResult): Record<string, unknown> {
@@ -494,6 +762,7 @@ export function serializeRoll(result: RollResult): Record<string, unknown> {
     formula: result.formula,
     total: result.total,
     breakdown,
+    ...(result.damage ? { damage: result.damage } : {}),
     terms: result.terms.map((t) => ({
       kind: t.kind,
       expression: t.expression,
@@ -527,7 +796,8 @@ export class ChatController {
   private readonly maxMessages: number;
   private readonly messages: ChatMessageDocument[] = [];
   private readonly actionHandlers = new Map<ChatCardActionType, Set<ChatCardActionHandler>>();
-  private readonly messageListeners = new Set<(msg: ChatMessageDocument) => void>();
+  private readonly messageListeners = new Set<ChatMessageListener>();
+  private readonly removeListeners = new Set<(messageIds: readonly string[]) => void>();
   private readonly bubbleListeners = new Set<(bubble: ChatBubbleEvent) => void>();
 
   constructor(options?: { diceEngine?: DiceEngine; maxMessages?: number }) {
@@ -535,7 +805,7 @@ export class ChatController {
     this.maxMessages = Math.max(100, options?.maxMessages ?? 10_000);
   }
 
-  onMessage(handler: (msg: ChatMessageDocument) => void): () => void {
+  onMessage(handler: ChatMessageListener): () => void {
     this.messageListeners.add(handler);
     return () => this.messageListeners.delete(handler);
   }
@@ -567,120 +837,88 @@ export class ChatController {
   }
 
   /**
-   * Parses and posts user input (plain chat, slash commands, whispers, inline rolls).
+   * Posts what a user typed: words, whispers and rolls. `/macro`, `/clear` and `/help` are left to the
+   * caller; an input with a mistake is not posted and comes back with an `error`.
    */
   postInput(rawInput: string, ctx: PostChatContext): ChatPostResult {
-    const parsed = parseChatInput(rawInput, ctx.defaultRollMode ?? 'public');
+    const command = parseChatInput(rawInput, ctx.defaultRollMode ?? 'public');
+    const fail = (code: ChatInputError['code'], detail?: string): ChatPostResult => ({
+      message: null,
+      command,
+      error: { code, ...(detail ? { detail } : {}) },
+    });
+    const speaker = {
+      scene: ctx.speaker?.scene ?? null,
+      actor: ctx.speaker?.actor ?? null,
+      token: ctx.speaker?.token ?? null,
+      alias: ctx.speaker?.alias ?? ctx.author.name,
+    };
 
-    if (parsed.kind === 'clear') {
-      this.clearLog();
-      return { message: null, command: parsed };
-    }
+    if (command.kind === 'invalid') return fail('unknownCommand', command.command);
 
-    if (parsed.kind === 'help') {
-      const helpMsg = this.appendMessage(
-        createDocument('ChatMessage', {
-          author: ctx.author.id,
-          style: 'system',
-          rollMode: 'selfroll',
-          content:
-            'Команды: /r [формула], /gmr [формула], /br [слепой], /sr [себе], /w [имя] [текст], /ic, /ooc, /em, /macro [имя], /clear',
-          speaker: { alias: 'Система' },
-        }),
-      );
-      return { message: helpMsg, command: parsed };
-    }
-
-    if (parsed.kind === 'macro') {
-      return { message: null, command: parsed };
-    }
-
-    if (parsed.kind === 'roll') {
-      const evaluated = this.diceEngine.roll(parsed.formula || '1d20', { data: ctx.rollData });
-      const msg = this.appendMessage(
+    if (command.kind === 'roll') {
+      const rolls: Record<string, unknown>[] = [];
+      for (const { formula } of command.rolls ?? []) {
+        try {
+          rolls.push(serializeRoll(this.diceEngine.roll(formula, { data: ctx.rollData })));
+        } catch {
+          return fail('badFormula', formula);
+        }
+      }
+      const message = this.appendMessage(
         createDocument('ChatMessage', {
           author: ctx.author.id,
           style: 'roll',
-          rollMode: parsed.rollMode,
-          blind: parsed.rollMode === 'blindroll',
-          flavor: parsed.flavor ?? '',
-          content: `${evaluated.total}`,
-          rolls: [serializeRoll(evaluated)],
-          speaker: {
-            scene: ctx.speaker?.scene ?? null,
-            actor: ctx.speaker?.actor ?? null,
-            token: ctx.speaker?.token ?? null,
-            alias: ctx.speaker?.alias ?? ctx.author.name,
-          },
+          rollMode: command.rollMode,
+          blind: command.rollMode === 'blindroll',
+          flavor: command.flavor ?? '',
+          rolls,
+          speaker,
         }),
       );
-      return { message: msg, command: parsed };
+      return { message, command };
     }
 
-    // Resolve whisper recipients by case-insensitive user name or "gm" / "мастер"
-    const whisperIds: string[] = [];
-    if (parsed.kind === 'whisper' && parsed.whisperTargetNames && ctx.users) {
-      for (const targetName of parsed.whisperTargetNames) {
-        const lower = targetName.toLowerCase();
-        if (lower === 'gm' || lower === 'мастер') {
-          for (const u of ctx.users) {
-            if (u.role >= 3 && !whisperIds.includes(u.id)) whisperIds.push(u.id);
-          }
-        } else {
-          const found = ctx.users.find((u) => u.name.toLowerCase() === lower);
-          if (found && !whisperIds.includes(found.id)) whisperIds.push(found.id);
-        }
-      }
+    if (command.kind !== 'message' && command.kind !== 'whisper') return { message: null, command };
+    if (!command.content) return fail('empty');
+
+    let whisper: readonly string[] = [];
+    if (command.kind === 'whisper') {
+      const names = command.whisperTargetNames ?? [];
+      whisper = command.reply
+        ? this.lastWhisperTo(ctx.author.id)
+        : (ctx.resolveWhisper?.(names) ?? findUserIds(names, ctx.users ?? []));
+      if (whisper.length === 0) return fail('noRecipient', names.join(', '));
     }
 
-    // Expand inline rolls `[[/r 2d6+4]]`
-    const inlineRolls: Record<string, unknown>[] = [];
-    const expandedContent = parsed.content.replace(
-      INLINE_ROLL_REGEX,
-      (_full, _prefix: string | undefined, expr: string) => {
-        try {
-          const ev = this.diceEngine.roll(expr.trim(), { data: ctx.rollData });
-          inlineRolls.push(serializeRoll(ev));
-          return `[${ev.formula} = ${ev.total}]`;
-        } catch {
-          return _full;
-        }
-      },
-    );
-
-    const msg = this.appendMessage(
+    const voice = resolveChatVoice(command, Boolean(speaker.token ?? speaker.actor));
+    if (!voice) return fail('noSpeaker');
+    const { content, rolls } = rollInlineFormulas(command.content, this.diceEngine, ctx.rollData);
+    const message = this.appendMessage(
       createDocument('ChatMessage', {
         author: ctx.author.id,
-        style: parsed.style,
-        rollMode: parsed.rollMode,
-        whisper: whisperIds,
-        content: expandedContent,
-        rolls: inlineRolls,
-        speaker: {
-          scene: ctx.speaker?.scene ?? null,
-          actor: ctx.speaker?.actor ?? null,
-          token: ctx.speaker?.token ?? null,
-          alias: ctx.speaker?.alias ?? ctx.author.name,
-        },
+        style: voice.style,
+        rollMode: command.rollMode,
+        whisper: [...whisper],
+        content,
+        rolls,
+        speaker: voice.asCreature
+          ? speaker
+          : { scene: speaker.scene, actor: null, token: null, alias: ctx.author.name },
       }),
     );
+    return { message, command };
+  }
 
-    let bubble: ChatBubbleEvent | undefined;
-    if ((parsed.style === 'ic' || parsed.style === 'emote') && ctx.speaker?.token) {
-      const now = Date.now();
-      bubble = {
-        tokenId: ctx.speaker.token,
-        sceneId: ctx.speaker.scene ?? null,
-        alias: ctx.speaker.alias ?? ctx.author.name,
-        text: expandedContent,
-        style: parsed.style,
-        createdAt: now,
-        expiresAt: now + Math.max(3000, Math.min(9000, expandedContent.length * 70)),
-      };
-      for (const cb of this.bubbleListeners) cb(bubble);
+  /** Author of the last whisper to a user: that is who `/reply` answers. */
+  lastWhisperTo(userId: string): string[] {
+    for (let i = this.messages.length - 1; i >= 0; i--) {
+      const msg = this.messages[i]!;
+      if (msg.author !== userId && msg.whisper.includes(userId) && !cardOfMessage(msg)) {
+        return [msg.author];
+      }
     }
-
-    return { message: msg, command: parsed, bubble };
+    return [];
   }
 
   /**
@@ -689,8 +927,10 @@ export class ChatController {
    */
   postStructuredRoll(input: StructuredRollInput, ctx: PostChatContext): ChatMessageDocument {
     const rollMode = input.rollMode ?? ctx.defaultRollMode ?? 'public';
-    const evaluated = this.diceEngine.roll(input.formula || '1d20', { data: ctx.rollData });
-    const enrichedRoll = buildStructuredRollRecord(evaluated, input);
+    const evaluated = this.diceEngine.roll(input.formula || '1d20', {
+      data: ctx.rollData,
+      evaluatePersistent: input.hitsSpeaker,
+    });
 
     return this.appendMessage(
       createDocument('ChatMessage', {
@@ -700,7 +940,7 @@ export class ChatController {
         blind: rollMode === 'blindroll',
         flavor: input.flavor ?? input.label,
         content: input.content ?? '',
-        rolls: [enrichedRoll],
+        rolls: buildCardRolls(evaluated, input, this.diceEngine),
         speaker: {
           scene: ctx.speaker?.scene ?? null,
           actor: ctx.speaker?.actor ?? null,
@@ -712,21 +952,49 @@ export class ChatController {
   }
 
   /**
+   * Rolls the check of a message once more (`Check.rerollFromMessage`): the message gives way to a new one
+   * with both rolls. A kept old roll stays what it was, with everything its result has done.
+   */
+  rerollMessage(
+    messageId: string,
+    formula: string,
+    card: StructuredRollCard,
+    { keep, ...said }: Pick<RerollRecord, 'text' | 'icon' | 'changed'> & { readonly keep: RerollKeep },
+  ): ChatMessageDocument | null {
+    const old = this.messages.find((msg) => msg.id === messageId);
+    const before = old && cardOfMessage(old);
+    if (!old || !before) return null;
+    const after = buildStructuredRollRecord(this.diceEngine.roll(formula), card);
+    const change = Number(after['total']) - Number(before['total']);
+    const keepsOld = (keep === 'higher' && change < 0) || (keep === 'lower' && change > 0);
+    const reroll: RerollRecord = {
+      ...said,
+      kept: keepsOld ? 'old' : 'new',
+      other: diceOnly(keepsOld ? after : before),
+    };
+    const { author, style, rollMode, blind, whisper, flavor, content, speaker } = cloneDefault(old);
+    const next = createDocument('ChatMessage', {
+      ...{ author, style, rollMode, blind, whisper, flavor, content, speaker },
+      rolls: [{ ...(keepsOld ? cloneDefault(before) : after), reroll }],
+    });
+    this.removeMessages([messageId]);
+    return this.appendMessage(next);
+  }
+
+  /**
    * Posts a descriptive system card (item, spell, feat, action, or damage-applied report) to chat
    * with optional quick roll, damage, template, or Undo Damage buttons.
    */
   postCard(input: StructuredChatCardInput, ctx: PostChatContext): ChatMessageDocument {
     const rollMode = input.rollMode ?? ctx.defaultRollMode ?? 'public';
-    const record = buildChatCardRecord(input);
     return this.appendMessage(
       createDocument('ChatMessage', {
         author: ctx.author.id,
-        style: input.isDamageReport ? 'system' : 'ic',
+        style: input.isDamageReport || input.damageReport ? 'system' : 'ic',
         rollMode,
         whisper: [...(input.whisper ?? [])],
-        flavor: input.subtitle ? `${input.title} — ${input.subtitle}` : input.title,
-        content: input.content,
-        rolls: record ? [record] : [],
+        ...cardContent(input),
+        flags: textOriginFlags({ itemId: input.itemId, rank: input.damageRef?.rank }),
         speaker: {
           scene: ctx.speaker?.scene ?? null,
           actor: ctx.speaker?.actor ?? null,
@@ -735,16 +1003,6 @@ export class ChatController {
         },
       }),
     );
-  }
-
-  /** Marks a damage-applied report card as undone so Undo Damage cannot be applied twice. */
-  markMessageUndone(messageId: string): boolean {
-    const msg = this.messages.find((m) => m.id === messageId);
-    if (!msg) return false;
-    const first = msg.rolls[0] as Record<string, unknown> | undefined;
-    if (!first || first['undone'] === true) return false;
-    first['undone'] = true;
-    return true;
   }
 
   /** Takes a newer version of a message the host has changed. */
@@ -755,30 +1013,107 @@ export class ChatController {
     return true;
   }
 
+  /** Puts another card into a message: a different variant of the spell. Who sees it stays as it was. */
+  replaceCard(messageId: string, input: StructuredChatCardInput): ChatMessageDocument | null {
+    const msg = this.messages.find((m) => m.id === messageId);
+    if (!msg) return null;
+    Object.assign(msg, cardContent(input));
+    msg.updatedAt = Math.max(Date.now(), msg.updatedAt + 1);
+    return cloneDefault(msg);
+  }
+
   /** Adds data to the roll of a message; returns the changed message. */
   patchRoll(messageId: string, patch: Record<string, unknown>): ChatMessageDocument | null {
     const msg = this.messages.find((m) => m.id === messageId);
-    const first = msg?.rolls[0] as Record<string, unknown> | undefined;
+    const first = msg && cardOfMessage(msg);
     if (!msg || !first) return null;
     Object.assign(first, patch);
     msg.updatedAt = Math.max(Date.now(), msg.updatedAt + 1);
     return cloneDefault(msg);
   }
 
-  appendMessage(doc: ChatMessageDocument): ChatMessageDocument {
+  /** `history`: the message is not new, only new to this machine; it is not spoken over a token. */
+  appendMessage(doc: ChatMessageDocument, options?: { history?: boolean }): ChatMessageDocument {
     const copy = cloneDefault(doc);
     this.messages.push(copy);
     if (this.messages.length > this.maxMessages) {
       this.messages.shift();
     }
-    for (const cb of this.messageListeners) cb(cloneDefault(copy));
+    for (const cb of this.messageListeners) cb(cloneDefault(copy), options?.history === true);
+    if (!options?.history) this.speakBubble(copy);
     return cloneDefault(copy);
   }
 
-  getMessagesForUser(user: AclUser): ChatMessageDocument[] {
+  /** Words said by a creature appear over its token; cards, whispers and requests (they are HTML) do not. */
+  private speakBubble(msg: ChatMessageDocument): void {
+    const spoken = msg.style === 'ic' || msg.style === 'emote';
+    if (!spoken || !msg.speaker.token || msg.whisper.length > 0 || msg.flavor || cardOfMessage(msg)) {
+      return;
+    }
+    if (msg.content.startsWith('<')) {
+      return;
+    }
+    const text = plainChatText(msg);
+    const now = Date.now();
+    const bubble: ChatBubbleEvent = {
+      tokenId: msg.speaker.token,
+      sceneId: msg.speaker.scene,
+      alias: msg.speaker.alias ?? '',
+      text,
+      style: msg.style,
+      createdAt: now,
+      expiresAt: now + Math.max(3000, Math.min(9000, text.length * 70)),
+    };
+    for (const cb of this.bubbleListeners) cb(bubble);
+  }
+
+  getMessage(messageId: string): ChatMessageDocument | null {
+    const msg = this.messages.find((m) => m.id === messageId);
+    return msg ? cloneDefault(msg) : null;
+  }
+
+  /** The log of a saved world: nobody is told about it. */
+  loadMessages(docs: readonly ChatMessageDocument[]): void {
+    this.messages.splice(
+      0,
+      this.messages.length,
+      ...docs.map((doc) => cloneDefault(doc)).sort((a, b) => a.timestamp - b.timestamp),
+    );
+  }
+
+  /** Changes the message itself (who sees it); returns the new version. */
+  updateMessage(
+    messageId: string,
+    patch: Partial<Pick<ChatMessageDocument, 'rollMode' | 'whisper' | 'blind'>>,
+  ): ChatMessageDocument | null {
+    const msg = this.messages.find((m) => m.id === messageId);
+    if (!msg) return null;
+    Object.assign(msg, cloneDefault(patch));
+    msg.updatedAt = Math.max(Date.now(), msg.updatedAt + 1);
+    return cloneDefault(msg);
+  }
+
+  /** Deletes messages here; `onRemove` hears which ones were there. */
+  removeMessages(ids: readonly string[]): string[] {
+    const gone = new Set(ids);
+    const removed = this.messages.filter((msg) => gone.has(msg.id)).map((msg) => msg.id);
+    if (removed.length === 0) return removed;
+    const kept = this.messages.filter((msg) => !gone.has(msg.id));
+    this.messages.splice(0, this.messages.length, ...kept);
+    for (const cb of this.removeListeners) cb(removed);
+    return removed;
+  }
+
+  onRemove(handler: (messageIds: readonly string[]) => void): () => void {
+    this.removeListeners.add(handler);
+    return () => this.removeListeners.delete(handler);
+  }
+
+  /** `context` names the actors: without them nobody counts as the owner of the creature that speaks. */
+  getMessagesForUser(user: AclUser, context?: HostFilterContext): ChatMessageDocument[] {
     const out: ChatMessageDocument[] = [];
     for (const msg of this.messages) {
-      const filtered = filterDocumentForUser('ChatMessage', msg, user);
+      const filtered = filterDocumentForUser('ChatMessage', msg, user, context);
       if (filtered) out.push(filtered);
     }
     return out;
@@ -788,8 +1123,8 @@ export class ChatController {
     return this.messages.map((m) => cloneDefault(m));
   }
 
-  clearLog(): void {
-    this.messages.length = 0;
+  clearLog(): string[] {
+    return this.removeMessages(this.messages.map((msg) => msg.id));
   }
 
   exportLog(format: 'txt' | 'markdown' | 'json', user?: AclUser): string {
@@ -800,18 +1135,17 @@ export class ChatController {
 
     return list
       .map((m) => {
-        const time = new Date(m.timestamp).toISOString().slice(11, 19);
+        const time = new Date(m.timestamp).toLocaleTimeString('ru-RU');
         const speaker = m.speaker.alias ?? m.author;
-        const rollSummary =
-          m.rolls.length > 0
-            ? ` (${m.rolls
-                .map((r) => `${String(r['formula'] ?? '')} = ${String(r['total'] ?? '')}`)
-                .join(', ')})`
-            : '';
-        if (format === 'markdown') {
-          return `- **${time}** _${speaker}_: ${m.flavor ? `${m.flavor} — ` : ''}${m.content}${rollSummary}`;
-        }
-        return `[${time}] ${speaker}: ${m.flavor ? `${m.flavor} — ` : ''}${m.content}${rollSummary}`;
+        const rolls = m.rolls
+          .filter((r) => r['inline'] !== true && r['total'] !== undefined)
+          .map((r) => `${String(r['formula'] ?? '')} = ${String(r['total'])}`)
+          .join(', ');
+        const report = cardOfMessage(m)?.['damageReport'] as ChatDamageReport | undefined;
+        const text = [m.flavor, plainChatText(m), report && damageReportText(report), rolls]
+          .filter(Boolean)
+          .join(' — ');
+        return format === 'markdown' ? `- **${time}** _${speaker}_: ${text}` : `[${time}] ${speaker}: ${text}`;
       })
       .join('\n');
   }

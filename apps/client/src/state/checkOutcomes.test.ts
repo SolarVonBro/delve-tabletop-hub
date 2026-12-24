@@ -10,16 +10,15 @@ import {
   addToFormula,
   applyOutcome,
   cardActions,
-  completeCheck,
-  completePlayerCard,
-  mergeModifiers,
+  cardButton,
+  endSpentEffects,
   undoOutcome,
   type CheckWorld,
 } from './checkOutcomes';
 
 const effect = (id: string): ItemDocument => createDocument('Item', { name: id, type: 'effect' }, { id });
 
-function makeWorld(result: () => CheckOutcomeResult | null, manualTarget = {}) {
+function makeWorld(result: () => CheckOutcomeResult | null) {
   const hero = createDocument('Actor', { name: 'Hero', type: 'character' });
   const ogre = createDocument('Actor', {
     name: 'Ogre',
@@ -31,10 +30,14 @@ function makeWorld(result: () => CheckOutcomeResult | null, manualTarget = {}) {
     createDocument('Token', { name: 'Hero', actorId: hero.id }),
     createDocument('Token', { name: 'Ogre', actorId: ogre.id, statusEffects: ['prone'] }),
   ];
-  const calls = { setConditions: vi.fn(), changeItems: vi.fn() };
+  const calls = {
+    setConditions: vi.fn(),
+    setSystem: vi.fn(),
+    changeItems: vi.fn(),
+    removeItems: vi.fn(),
+  };
   const actorOf = (tok: TokenDocument): ActorDocument => (tok.actorId === hero.id ? hero : ogre);
   const automation = {
-    resolveCheck: () => ({ dc: 18, dcHidden: true, ...manualTarget }),
     resolveCheckOutcome: result,
   } as unknown as CombatAutomationProvider;
   const world: CheckWorld = {
@@ -44,6 +47,7 @@ function makeWorld(result: () => CheckOutcomeResult | null, manualTarget = {}) {
     actorOfToken: actorOf,
     sourceOfToken: actorOf,
     actor: (id) => [hero, ogre].find((a) => a.id === id) ?? null,
+    source: (id) => [hero, ogre].find((a) => a.id === id) ?? null,
     message: () => null,
     hasPlayerOwner: (actor) => actor.id === hero.id,
     setting: () => undefined,
@@ -102,6 +106,22 @@ describe('result of a check', () => {
     expect(undoOutcome(world, undone)).toBe(false);
   });
 
+  it('changes the system data of the creature, and Undo keeps what was added since', async () => {
+    const { world, calls, message, self, hero } = makeWorld(() => ({
+      lines: ['Persistent damage ended: fire'],
+      changes: [{ who: 'self', system: { persistentDamage: [] } }],
+    }));
+    hero.system.persistentDamage = [{ id: 'fire' }];
+    const done = await applyOutcome(world, message());
+    expect(calls.setSystem).toHaveBeenCalledWith(self, { persistentDamage: [] });
+
+    hero.system.persistentDamage = [{ id: 'bleed' }];
+    undoOutcome(world, message({ outcome: done!.report, outcomeUndo: done!.undo }));
+    expect(calls.setSystem).toHaveBeenLastCalledWith(self, {
+      persistentDamage: [{ id: 'bleed' }, { id: 'fire' }],
+    });
+  });
+
   it('waits for the GM after a blind roll or when the world applies nothing by itself', async () => {
     const { world, calls, message } = makeWorld(grabbed);
     const held = await applyOutcome(world, message(), { hold: true });
@@ -128,60 +148,40 @@ describe('result of a check', () => {
   });
 });
 
-describe('roll of a player on the host', () => {
-  it('gets the hidden DC and the modifiers of the target', () => {
-    const { world, self, target, hero } = makeWorld(grabbed, {
-      modifiers: [{ slug: 'weak', label: 'Weak', type: 'circumstance', modifier: 2, enabled: true }],
-    });
-    const card = {
-      title: 'Grapple',
-      kind: 'skill' as const,
-      check: { action: 'grapple' },
-      modifiers: [],
-    };
-    const roll = { formula: '1d20 + 7', card };
-    const done = completePlayerCard(world, roll, { token: self, actor: hero }, target);
-    expect(done.formula).toBe('1d20 + 9');
-    expect(done.card).toMatchObject({ dc: 18, dcHidden: true, targetName: 'Ogre' });
-    // A reroll carries the modifier already
-    const again = completePlayerCard(world, done, { token: self, actor: hero }, target);
-    expect(again.formula).toBe('1d20 + 9');
-  });
+it('ends the effects a roll used up, with a token or without one', () => {
+  const { world, calls, message, self, hero } = makeWorld(() => null);
+  endSpentEffects(world, message({ spentItems: ['luck'] }));
+  expect(calls.changeItems).toHaveBeenCalledWith(self, [], ['luck']);
+  const alone = message({ spentItems: ['luck'] });
+  endSpentEffects(world, { ...alone, speaker: { ...alone.speaker, token: null } });
+  expect(calls.removeItems).toHaveBeenCalledWith(hero.id, ['luck']);
+  endSpentEffects(world, message());
+  expect(calls.changeItems).toHaveBeenCalledTimes(1);
+});
 
-  it('adds to a formula and never stacks bonuses of one type', () => {
+describe('modifiers of a roll', () => {
+  it('adds to a formula', () => {
     expect(addToFormula('1d20 + 7', -9)).toBe('1d20 - 2');
     expect(addToFormula('1d20 - 2', 2)).toBe('1d20');
     expect(addToFormula('2d20kh1', 3)).toBe('2d20kh1 + 3');
-    const entry = (modifier: number) => ({ label: `m${modifier}`, type: 'item', modifier, enabled: true });
-    const merge = (value: number) =>
-      mergeModifiers([entry(2)], [entry(value)], (m) => m.modifier, (m) => m as ReturnType<typeof entry>).delta;
-    expect([merge(1), merge(3), merge(-1)]).toEqual([0, 1, -1]);
   });
 });
 
 describe('saving throw from a spell card', () => {
   const button = { label: 'Reflex', actionId: 'card:save:reflex', bySelected: true, dc: 17 };
 
-  it('takes the DC from the card and hides it from the players while the world does', () => {
+  it('keeps the DC on the card and hides it from the players while the world does', () => {
     const { world } = makeWorld(() => null);
     const card = createDocument('ChatMessage', {
       author: 'gm',
-      rolls: [{ cardOnly: true, actions: cardActions(world, [button]) }],
+      rolls: [{ cardOnly: true, actions: cardActions(world, null, [button]) }],
     });
-    const known: CheckWorld = { ...world, message: (id) => (id === card.id ? card : null) };
-    const save = (messageId: string) =>
-      completeCheck(
-        known,
-        {
-          kind: 'save',
-          check: { action: 'card', card: { messageId, actionId: button.actionId } },
-        },
-        { token: null, actor: null },
-        null,
-      );
-    expect(save(card.id)).toMatchObject({ dc: 17, dcHidden: true, targetName: null });
-    expect(save('gone').dc).toBeUndefined();
-    const open = { setting: (key: string) => key === 'metagameShowDcs' };
-    expect(cardActions(open, [button])).toEqual([button]);
+    expect(cardButton(card, button.actionId)).toEqual({ ...button, dcHidden: true });
+    expect(cardButton(null, button.actionId)).toBeNull();
+    const open = { ...world, setting: (key: string) => key === 'metagameShowDcs' };
+    expect(cardActions(open, null, [button])).toEqual([button]);
+    // Everybody knows the DC of a creature of a player
+    const hero = createDocument('Actor', { name: 'Hero', type: 'character' });
+    expect(cardActions({ ...world, hasPlayerOwner: () => true }, hero, [button])).toEqual([button]);
   });
 });

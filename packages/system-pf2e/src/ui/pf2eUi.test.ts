@@ -94,8 +94,7 @@ function fighter(): ActorDocument {
           slug: 'force-barrage',
           rank: 1,
           time: '1',
-          damageFormula: '1d4+1',
-          damageType: 'force',
+          damage: { 0: { formula: '1d4+1', type: 'force' } },
         },
       }),
       createDocument('Item', {
@@ -106,8 +105,7 @@ function fighter(): ActorDocument {
           rank: 1,
           isCantrip: true,
           time: '2',
-          damageFormula: '2d4',
-          damageType: 'fire',
+          damage: { 0: { formula: '2d4', type: 'fire' } },
           traits: { value: ['attack', 'cantrip', 'fire'], rarity: 'common' },
         },
       }),
@@ -227,6 +225,8 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
     await wrapper.get('[data-testid="pf2e-strike-roll-1"]').trigger('click');
     const first = rolls.at(-1)!;
     expect(first.kind).toBe('attack');
+    expect(first.check).toMatchObject({ action: 'strike', variant: 'melee' });
+    expect(first.check).not.toHaveProperty('map');
     expect(first.formula).toMatch(/^1d20 [+-] \d+$/);
     expect(first.damageFormula).toBeTruthy();
     expect(first.modifiers?.length).toBeGreaterThan(0);
@@ -239,7 +239,8 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
     const rollButtons = strikeRows[0]!.findAll('.pf2e-strike-btns button');
     await rollButtons[1]!.trigger('click');
     const second = rolls.at(-1)!;
-    expect(second.modifiers?.some((m) => m.slug === 'map' && m.modifier === -5)).toBe(true);
+    expect(second.modifiers?.some((m) => m.slug === 'multiple-attack-penalty' && m.modifier === -5)).toBe(true);
+    expect(second.check).toMatchObject({ action: 'strike', item: first.check?.item, map: 1 });
     wrapper.unmount();
   });
 
@@ -265,7 +266,7 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
     expect(rolls).toHaveLength(0);
     expect(cards).toHaveLength(1);
     expect(cards[0]!.title).toContain('Force Barrage');
-    expect(cards[0]!.damageFormula).toBe('1d4+1');
+    expect(cards[0]!.damageFormula).toBe('{(1d4 + 1)[force]}');
     expect(cards[0]!.actions ?? []).toHaveLength(0);
     const entry = (ctx.getDocument() as ActorDocument).items.find(
       (i) => i.type === 'spellcastingEntry',
@@ -276,7 +277,7 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
     await rowOf('Ignition')!.trigger('click');
     expect(rolls).toHaveLength(0);
     expect(cards[1]!.title).toContain('Ignition');
-    expect(cards[1]!.damageFormula).toBe('2d4');
+    expect(cards[1]!.damageFormula).toBe('{2d4[fire]}');
     expect(cards[1]!.actions!.map((a) => a.actionId)).toEqual(
       [0, 1, 2].map((step) => expect.stringContaining(`card:spell-attack:${step}:`)),
     );

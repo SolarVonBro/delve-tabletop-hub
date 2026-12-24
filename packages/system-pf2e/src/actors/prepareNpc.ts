@@ -1,4 +1,4 @@
-import type { ActorDocument, ItemDocument } from '@delve/shared';
+import type { ActorDocument } from '@delve/shared';
 import {
   SAVE_LABELS,
   SAVE_TYPES,
@@ -10,43 +10,44 @@ import {
   type SaveType,
   type Rarity,
 } from '../constants/index.js';
-import type { IwrProfile } from '../combat/iwr.js';
+import type { IwrProfile } from '../damage/iwr.js';
 import {
   applyModifierAdjustments,
   mergeIwrWithSynthetics,
   processRuleElements,
-  resolveWeaponValues,
   type Pf2eAuraDefinition,
   type RuleElementSynthetics,
-  type SyntheticStrikeEntry,
 } from '../rules/elements/index.js';
 import {
+  addShieldOptions,
   buildRollOptions,
   collectBySelector,
   evaluatePredicate,
-  getWeaponAttackDomains,
-  getWeaponDamageDomains,
   inspectStatistic,
-  itemTags,
   type Pf2eModifierInput,
   type RawPredicate,
+  setHitPointOptions,
   type RollInspectionReport,
 } from '../rules/modifiers/index.js';
 import {
   NpcSystemSchema,
-  type MeleeSystemData,
   type NpcSystemData,
+  type SpellcastingEntrySystemData,
   type Pf2eCustomModifierData,
 } from '../schemas/index.js';
 import { calculateRecallKnowledgeDC } from './dcMath.js';
 import {
   applyActorTraits,
   registerConditionModifiers,
+  type DomainModifiers,
   type Pf2ePrepareOptions,
+  type PreparedShieldSummary,
 } from './prepareCharacter.js';
+import { heldShield, shieldState } from './defenses.js';
 import { preparePf2eItem } from './prepareItem.js';
 import { applyActiveEffectLikes, collectRuleBatches } from './ruleBatches.js';
-import { alterItem, selectBaseSpeed } from './strikeRules.js';
+import { npcAttackOf, prepareNpcStrike, type NpcStrikeSetup, type PreparedNpcStrike } from './npcStrikes.js';
+import { selectBaseSpeed } from './strikeRules.js';
 
 export type NpcAdjustment = 'normal' | 'weak' | 'elite';
 
@@ -115,21 +116,14 @@ export function calculateNpcAdjustmentDeltas(
   };
 }
 
-export interface PreparedNpcStrike {
-  readonly itemId: string;
-  readonly slug: string;
-  readonly name: string;
-  /** Icon of an attack that a rule gives; it is not an item of the actor. */
-  readonly img?: string;
-  readonly weaponType: 'melee' | 'ranged';
-  readonly attackModifier: number;
-  readonly map: readonly [number, number, number];
-  readonly damageRolls: ReadonlyArray<{ readonly damage: string; readonly damageType: string }>;
-  readonly attackEffects: readonly string[];
-  /** Materials the attack counts as (`AdjustStrike`). */
-  readonly materials: readonly string[];
-  readonly traits: readonly string[];
-  readonly inspector: RollInspectionReport;
+/** Id for the spells of a creature without a spellcasting entry. */
+export const NO_ENTRY = 'none';
+
+export interface NpcSpellcasting {
+  readonly entryId: string;
+  readonly spellAttack: RollInspectionReport;
+  readonly spellDC: RollInspectionReport;
+  readonly counteract: RollInspectionReport;
 }
 
 export interface NpcDerivedData {
@@ -146,6 +140,8 @@ export interface NpcDerivedData {
   readonly speeds: Record<string, number>;
   readonly spellDC: number | null;
   readonly spellAttack: number | null;
+  /** Both with the conditions and rules that change them, for every spellcasting entry. */
+  readonly spellcasting: readonly NpcSpellcasting[];
   readonly recallKnowledgeDC: number;
   readonly rarity: Rarity;
   readonly effectiveSize: CreatureSize;
@@ -153,117 +149,14 @@ export interface NpcDerivedData {
   readonly traits: readonly string[];
   readonly strikes: readonly PreparedNpcStrike[];
   readonly iwr: IwrProfile;
+  readonly shield: PreparedShieldSummary | null;
+  readonly hardness: number;
+  /** Vitality harms it and void heals it. */
+  readonly negativeHealing: boolean;
   readonly auras: readonly Pf2eAuraDefinition[];
   readonly synthetics: RuleElementSynthetics;
   readonly rollOptions: readonly string[];
-}
-
-function adjustDamageFormulaString(formula: string, delta: number): string {
-  if (delta === 0) return formula;
-  // "2d8+7" with +3 reads "2d8 + 10"
-  const [, dice = formula, sign = '+', flat = '0'] =
-    /^(.*\dd\d+)\s*([+-])\s*(\d+)$/.exec(formula.trim()) ?? [];
-  const total = Number(`${sign}${flat}`) + delta;
-  return total === 0 ? dice : `${dice} ${total > 0 ? '+' : '-'} ${Math.abs(total)}`;
-}
-
-const isRangedNpcAttack = (item: ItemDocument): boolean => {
-  const { weaponType, traits } = item.system as unknown as MeleeSystemData;
-  return weaponType === 'ranged' || traits.value.some((t) => t.toLowerCase().startsWith('range-'));
-};
-
-/** `item:*` options an NPC attack has besides the common ones (`melee/document.ts`). */
-function npcItemOptions(item: ItemDocument): string[] {
-  const { damageRolls } = item.system as unknown as MeleeSystemData;
-  const isRanged = isRangedNpcAttack(item);
-  const traits = (item.system as unknown as MeleeSystemData).traits.value;
-  return [
-    'item:equipped',
-    isRanged ? 'item:ranged' : 'item:melee',
-    ...(traits.some((t) => t.startsWith('thrown')) ? ['item:thrown'] : []),
-    ...(damageRolls[0] ? [`item:damage:type:${damageRolls[0].damageType}`] : []),
-  ];
-}
-
-const REACH_OF_SIZE: Readonly<Record<CreatureSize, number>> = {
-  tiny: 0,
-  sm: 5,
-  med: 5,
-  lg: 5,
-  huge: 10,
-  grg: 15,
-};
-/** Reach of an attack with the `reach` trait. */
-const LONG_REACH_OF_SIZE: Readonly<Record<CreatureSize, number | null>> = {
-  tiny: null,
-  sm: 10,
-  med: 10,
-  lg: 15,
-  huge: 20,
-  grg: 25,
-};
-
-/** An attack of a `Strike` rule as an NPC attack (`WeaponPF2e#toNPCAttacks`). */
-function npcAttackOf(
-  strike: SyntheticStrikeEntry,
-  npc: {
-    readonly abilities: Readonly<Record<string, number>>;
-    readonly level: number;
-    readonly baseLevel: number;
-    readonly size: CreatureSize;
-  },
-): ItemDocument {
-  const fixed = strike.attackModifierOverride;
-  const isRanged = strike.range !== null;
-  // Without a fixed modifier the numbers are those of a dangerous creature of this level
-  const dice = fixed
-    ? strike.damage.dice
-    : Math.max(1, Math.min(4, Math.round((npc.baseLevel + 2) / 4)));
-  const ability = npc.abilities[isRanged && !strike.traits.includes('thrown') ? 'dex' : 'str'] ?? 0;
-  const flat = fixed ? (strike.damage.modifier ?? 0) : ability + (npc.level > 1 ? dice : 0);
-  const reach = REACH_OF_SIZE[npc.size];
-  const longReach = LONG_REACH_OF_SIZE[npc.size];
-  const traits = strike.traits.flatMap((t) =>
-    t === 'reach'
-      ? longReach
-        ? [`reach-${longReach}`]
-        : []
-      : t === 'thrown' && strike.range
-        ? [`thrown-${strike.range}`]
-        : [t],
-  );
-  if (!isRanged && reach !== 5 && !traits.some((t) => t.startsWith('reach'))) {
-    traits.push(`reach-${reach}`);
-  }
-  if (isRanged && !traits.some((t) => t.startsWith('thrown-'))) {
-    traits.push(`range-increment-${strike.range}`);
-  }
-  return preparePf2eItem({
-    id: `rule-strike-${strike.slug}`,
-    type: 'melee',
-    name: strike.label,
-    img: strike.img ?? null,
-    flags: {},
-    ownership: {},
-    items: [],
-    system: {
-      slug: strike.slug,
-      weaponType: isRanged ? 'ranged' : 'melee',
-      bonus: fixed || Math.round(1.5 * npc.level + 7),
-      damageRolls: [
-        {
-          damage: `${dice}${strike.damage.die}${flat === 0 ? '' : flat > 0 ? ` + ${flat}` : ` - ${-flat}`}`,
-          damageType: strike.damage.damageType,
-        },
-      ],
-      traits: { value: traits, rarity: 'common' },
-      category: strike.category,
-      group: strike.group,
-      baseItem: strike.baseType,
-      otherTags: strike.otherTags,
-      rangeIncrement: strike.range,
-    },
-  } as unknown as ItemDocument);
+  readonly domainModifiers: DomainModifiers;
 }
 
 function toMod(raw: Pf2eCustomModifierData, source: string): Pf2eModifierInput {
@@ -343,6 +236,8 @@ export function prepareNpcData(
       size: sys.traits.size,
       traits: sys.traits.value,
       conditions: activeConditions,
+      shield: shieldState(heldShield(preparedItems), []),
+      hp: sys.attributes.hp,
     },
     toggles: { ...sys.rollOptionToggles, ...options.toggles },
     extra: options.extraRollOptions,
@@ -353,6 +248,7 @@ export function prepareNpcData(
     abilities: sys.abilities,
     rollOptions: baseRollOptions,
     toggles: { ...sys.rollOptionToggles, ...options.toggles },
+    targetTokenId: options.targetTokenId,
     batches: collectRuleBatches({
       source: `npc:${actor.name}`,
       level: effectiveLevel,
@@ -373,6 +269,9 @@ export function prepareNpcData(
   applyActiveEffectLikes(changedSys, synthetics.activeEffectLikes);
   changedSys.traits.value = applyActorTraits(changedSys.traits.value, synthetics);
   sys = changedSys;
+  if (sys.attributes.hp.negativeHealing) rollOptions.add('self:negative-healing');
+  const shield = shieldState(heldShield(preparedItems), synthetics.activeEffectLikes);
+  if (shield) addShieldOptions(rollOptions, shield);
   const effectiveSize = synthetics.sizeOverride ?? sys.traits.size;
   const mergedIwr = mergeIwrWithSynthetics(sys.attributes.iwr, synthetics);
   const adjusted = (selector: string, mods: readonly Pf2eModifierInput[]): Pf2eModifierInput[] =>
@@ -383,6 +282,7 @@ export function prepareNpcData(
     hpMods.length > 0 ? inspectStatistic('hp', 'ОЗ', hpMods, rollOptions).totalModifier : 0;
   const maxHp = Math.max(1, sys.attributes.hp.max + deltas.hpDelta + hpExtra - drainedHpPenalty);
   const currentHp = Math.min(sys.attributes.hp.value, maxHp);
+  setHitPointOptions(rollOptions, { value: currentHp, max: maxHp, temp: sys.attributes.hp.temp });
 
   const makeTemplateMod = (selector: string): Pf2eModifierInput[] =>
     deltas.statDelta !== 0
@@ -482,133 +382,27 @@ export function prepareNpcData(
     );
   }
 
-  const prepareStrike = (source: ItemDocument, rule?: SyntheticStrikeEntry): PreparedNpcStrike => {
-    const aliases = rule?.itemId ? [rule.itemId] : [];
-    const { category, group, baseItem } = source.system as {
-      category?: string;
-      group?: string;
-      baseItem?: string | null;
-    };
-    const altered = alterItem({
-      item: source,
-      synthetics,
-      rollOptions,
-      aliases,
-      isStrike: true,
-      extraItemOptions: npcItemOptions(source),
-    });
-    const ms = altered.item.system as unknown as MeleeSystemData;
-    const slug = ms.slug || slugifyPf2e(source.name);
-    const traits = ms.traits.value.map((t) => t.toLowerCase());
-    const isRanged = isRangedNpcAttack(altered.item);
-    const attackAttr = isRanged || traits.includes('finesse') ? 'dex' : 'str';
-    const itemOpts = new Set([
-      ...rollOptions,
-      ...buildRollOptions({ item: altered.item }),
-      ...npcItemOptions(altered.item),
-      ...aliases.map((id) => `item:id:${id}`),
-      'action:strike',
-      'self:action:slug:strike',
-      ...traits,
-    ]);
-    const info = {
-      category: category ?? (traits.includes('unarmed') ? 'unarmed' : null),
-      group,
-      baseType: baseItem,
-      tags: itemTags(altered.item),
-      isRanged,
-      aliases,
-    };
-    const base = ms.damageRolls[0];
-    const firstDie = /^(\d+)(d\d+)/.exec(base?.damage.replace(/\s/g, '') ?? '');
-    const weaponData = {
-      level: 0,
-      system: {
-        level: { value: 0 },
-        damage: {
-          dice: Number(firstDie?.[1] ?? 0),
-          die: firstDie?.[2] ?? null,
-          damageType: base?.damageType ?? null,
-        },
-        runes: { potency: 0, striking: 0, property: [] },
-        splashDamage: { value: 0 },
-      },
-      flags: { system: { attackItemBonus: 0 }, pf2e: { attackItemBonus: 0 } },
-    };
-    const modifiersOf = (selector: string, domains: readonly string[]): Pf2eModifierInput[] =>
-      applyModifierAdjustments(
-        selector,
-        resolveWeaponValues(
-          domains.flatMap((domain) => domainMap.get(domain) ?? []),
-          weaponData,
-        ),
-        synthetics.modifierAdjustments,
-        itemOpts,
-        domains,
-      );
-
-    const attackDomains = getWeaponAttackDomains(source.id, slug, attackAttr, info);
-    const report = inspectStatistic(
-      'strike-attack-roll',
-      source.name,
-      [
-        {
-          slug: `npc-strike-${source.id}`,
-          label: source.name,
-          type: 'untyped',
-          modifier: ms.bonus,
-          stackable: true,
-        },
-        ...makeTemplateMod('strike-attack-roll'),
-        ...modifiersOf('strike-attack-roll', attackDomains),
-      ],
-      itemOpts,
-      { selectorOptions: { extraDomains: attackDomains, attribute: attackAttr } },
-    );
-
-    // Apply strike-damage modifiers (e.g., Enfeebled -N on melee NPC strikes, FlatModifier REs)
-    const dmgMods = modifiersOf(
-      'strike-damage',
-      getWeaponDamageDomains(source.id, slug, isRanged ? undefined : 'str', info),
-    );
-    const extraDmgDelta =
-      dmgMods.length > 0
-        ? inspectStatistic('strike-damage', `${source.name} Damage`, dmgMods, itemOpts)
-            .totalModifier
-        : 0;
-    const totalDmgDelta = deltas.damageDelta + extraDmgDelta;
-
-    return {
-      itemId: source.id,
-      slug,
-      name: source.name,
-      img: rule ? (source.img ?? undefined) : undefined,
-      weaponType: isRanged ? 'ranged' : 'melee',
-      attackModifier: report.totalModifier,
-      map: traits.includes('agile') ? [0, -4, -8] : [0, -5, -10],
-      damageRolls: ms.damageRolls.map((dr, idx) => ({
-        damage: idx === 0 ? adjustDamageFormulaString(dr.damage, totalDmgDelta) : dr.damage,
-        damageType: dr.damageType,
-      })),
-      attackEffects: ms.attackEffects,
-      materials: altered.materials,
-      traits,
-      inspector: report,
-    };
+  const strikeSetup: NpcStrikeSetup = {
+    synthetics,
+    rollOptions,
+    domainMap,
+    damageDelta: deltas.damageDelta,
+    extraModifiers: makeTemplateMod('strike-attack-roll'),
   };
   const strikes: PreparedNpcStrike[] = [
-    ...preparedItems.filter((it) => it.type === 'melee').map((it) => prepareStrike(it)),
+    ...preparedItems.filter((it) => it.type === 'melee').map((it) => prepareNpcStrike(it, strikeSetup)),
     // Attacks of `Strike` rules become NPC attacks; the last rule with a slug wins
     ...[...new Map(synthetics.strikes.map((s) => [s.slug, s] as const)).values()]
       .filter((s) => evaluatePredicate(s.predicate, rollOptions))
       .map((s) =>
-        prepareStrike(
+        prepareNpcStrike(
           npcAttackOf(s, {
             abilities: sys.abilities,
             level: effectiveLevel,
             baseLevel: sys.details.level,
             size: effectiveSize,
           }),
+          strikeSetup,
           s,
         ),
       ),
@@ -642,10 +436,57 @@ export function prepareNpcData(
     speeds.land = 0;
   }
 
+  const spellReport = (
+    selector: 'spell-attack-roll' | 'spell-dc' | 'counteract',
+    value: number,
+    [ru, en]: readonly [string, string],
+  ): RollInspectionReport =>
+    inspectStatistic(
+      selector,
+      ru,
+      [
+        {
+          slug: `npc-base-${selector}`,
+          label: ru,
+          labelRu: ru,
+          labelEn: en,
+          type: 'untyped',
+          modifier: value,
+        },
+        ...makeTemplateMod(selector),
+        ...adjusted(selector, collectBySelector(domainMap, selector)),
+      ],
+      rollOptions,
+    );
+  const spellReports = (
+    attack: number | null,
+    dc: number | null,
+  ): Omit<NpcSpellcasting, 'entryId'> | null => {
+    if (attack === null && dc === null) return null;
+    const attackLabel = ['Базовая атака заклинанием', 'Base Spell Attack'] as const;
+    return {
+      spellAttack: spellReport('spell-attack-roll', attack ?? 0, attackLabel),
+      spellDC: spellReport('spell-dc', dc ?? 0, ['Базовая КС заклинаний', 'Base Spell DC']),
+      // A creature has no proficiency of its own: its attack modifier counts
+      counteract: spellReport('counteract', attack ?? 0, attackLabel),
+    };
+  };
+  const { spellAttack: ownAttack, spellDC: ownDC } = sys.attributes;
+  const ownReports = spellReports(ownAttack, ownDC);
+  const spellcasting: NpcSpellcasting[] = [
+    ...preparedItems
+      .filter((it) => it.type === 'spellcastingEntry')
+      .map((it) => {
+        const entry = it.system as Partial<SpellcastingEntrySystemData>;
+        const reports = spellReports(entry.spellAttack ?? ownAttack, entry.spellDC ?? ownDC);
+        return { entryId: it.id, reports };
+      }),
+    { entryId: NO_ENTRY, reports: ownReports },
+  ].flatMap(({ entryId, reports }) => (reports ? [{ entryId, ...reports }] : []));
   const spellDC =
-    sys.attributes.spellDC !== null ? sys.attributes.spellDC + deltas.statDelta : null;
+    ownDC !== null ? (ownReports?.spellDC.totalModifier ?? null) : null;
   const spellAttack =
-    sys.attributes.spellAttack !== null ? sys.attributes.spellAttack + deltas.statDelta : null;
+    ownAttack !== null ? (ownReports?.spellAttack.totalModifier ?? null) : null;
 
   const recallKnowledgeDC = calculateRecallKnowledgeDC(effectiveLevel, sys.traits.rarity, {
     proficiencyWithoutLevel: options.proficiencyWithoutLevel,
@@ -665,15 +506,20 @@ export function prepareNpcData(
     speeds,
     spellDC,
     spellAttack,
+    spellcasting,
     recallKnowledgeDC,
     rarity: sys.traits.rarity,
     effectiveSize,
     traits: sys.traits.value,
     strikes,
     iwr: mergedIwr,
+    shield,
+    hardness: sys.attributes.hardness,
+    negativeHealing: sys.attributes.hp.negativeHealing,
     auras: synthetics.auras,
     synthetics,
     rollOptions: Array.from(rollOptions).sort(),
+    domainModifiers: domainMap,
   };
 
   return {

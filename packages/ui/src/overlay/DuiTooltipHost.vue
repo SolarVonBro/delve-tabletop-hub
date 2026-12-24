@@ -50,6 +50,7 @@ watch(
   align-items: center;
   gap: var(--dui-space-2);
   max-width: 18rem;
+  white-space: pre-line;
   padding: var(--dui-space-1) var(--dui-space-2);
   background: var(--dui-text);
   color: var(--dui-bg);

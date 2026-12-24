@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { I18nManager, createDocument } from '@delve/shared';
+import { I18nManager } from '@delve/shared';
 import { PluginManager, SDK_PACKAGE_VERSION } from '@delve/sdk';
 import {
   PF2E_ACTOR_TYPES,
@@ -236,8 +236,10 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
     expect(swordStrike.attackModifier).toBe(14);
     expect(swordStrike.map).toEqual([0, -5, -10]);
     expect(swordStrike.damage.formula).toBe('2d8 + 4');
-    expect(swordStrike.damage.extraDamage[0]?.damageType).toBe('fire');
-    expect(swordStrike.traits).toContain('silver');
+    expect(swordStrike.damage.typed).toBe('{(2d8 + 4)[slashing,silver],1d6[fire]}');
+    expect(swordStrike.materials).toEqual(['silver']);
+    expect(swordStrike.traits).not.toContain('silver');
+    expect(swordStrike.traits).toContain('magical');
 
     const daggerStrike = d.strikes.find((s) => s.slug === 'dagger')!;
     expect(daggerStrike.map).toEqual([0, -4, -8]);
@@ -786,20 +788,15 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
     expect((preparedNormal.system.derived as CharacterDerivedData).perception.totalModifier).toBe(
       10,
     ); // WIS 2 + Expert(4+4)
-    expect(pm.registry.getCombatHooks()?.initiativeFormula?.(preparedNormal)).toBe('1d20 + 10');
+    expect(pm.registry.getCombatHooks()?.initiativeRoll?.(preparedNormal, 'en')).toMatchObject({
+      label: 'Initiative: Perception',
+      formula: '1d20 + 10',
+    });
 
     // Flip PWL setting on the fly via SDK without restart!
     pm.registry.setSetting(PF2E_SYSTEM_ID, 'proficiencyWithoutLevel', true);
     const preparedPwl = pm.registry.runPrepareActorData(rogue);
     expect((preparedPwl.system.derived as CharacterDerivedData).perception.totalModifier).toBe(6); // WIS 2 + Expert(4)
-
-    // Collect HUD actions via SDK
-    const token = createDocument('Token', { name: 'Мира', actorId: rogue.id });
-    const hudActions = pm.registry.collectHudActions(token, preparedNormal);
-    expect(hudActions.some((a) => a.id === 'pf2e-perception')).toBe(true);
-    expect(hudActions.some((a) => a.id === 'pf2e-save-reflex')).toBe(true);
-    expect(hudActions.some((a) => a.id === 'pf2e-skill-stealth')).toBe(true);
-    expect(hudActions.some((a) => a.category === 'attacks')).toBe(true);
 
     // Disable without restart -> 100% zero-leak teardown!
     expect(await pm.disablePlugin(PF2E_SYSTEM_ID, 'world-pf2e')).toBe(true);
@@ -807,6 +804,5 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
     expect(pm.registry.getItemTypes()).toHaveLength(0);
     expect(pm.registry.getGridRules()).toBeNull();
     expect(pm.registry.getCombatHooks()).toBeNull();
-    expect(pm.registry.collectHudActions(token, preparedNormal)).toHaveLength(0);
   });
 });

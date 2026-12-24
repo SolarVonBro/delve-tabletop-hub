@@ -2,28 +2,23 @@ import {
   createDocument,
   type ActorDocument,
   type ItemDocument,
-  type TokenDocument,
 } from '@delve/shared';
 import type {
   DelvePluginManifest,
   GameSystemContext,
   GameSystemPlugin,
   SettingDefinition,
-  SystemHudAction,
 } from '@delve/sdk';
 import {
   PF2E_I18N_EN,
   PF2E_I18N_RU,
-  SAVE_LABELS,
-  SAVE_TYPES,
-  SKILL_SLUGS,
 } from '../constants/index.js';
 import {
   PF2E_RULE_KEY_DESCRIPTORS,
   PF2E_RULE_PRESET_TEMPLATES,
   validateRuleElementJson,
 } from '../rules/elements/index.js';
-import { formatCheckFormula, formatSignedModifier } from '../rules/modifiers/index.js';
+import { initiativeRoll } from '../checks/initiative.js';
 import {
   PF2E_CORE_COMPENDIUM_ENTRIES,
   Pf2eBilingualCompendium,
@@ -33,14 +28,16 @@ import { PF2E_ACTOR_DEFINITIONS, PF2E_ITEM_DEFINITIONS } from '../schemas/index.
 import {
   preparePf2eActor,
   preparePf2eItem,
-  type CharacterDerivedData,
-  type HazardDerivedData,
-  type NpcDerivedData,
+  livePreparation,
+  setLivePreparation,
   resolveActorChange,
   tempHpMessage,
 } from '../actors/index.js';
 
 import { PF2E_DELVE_ACTOR_MAPPER } from '../delve/delveActorMapper.js';
+import {
+  PF2E_DAMAGE_VOCABULARY,
+} from '../damage/index.js';
 import { PF2E_COMBAT_AUTOMATION } from '../combat/index.js';
 import { PF2E_CONDITION_VISUALS, PF2E_DEAD_OVERLAY_VISUAL, resolvePf2eIcon } from '../icons/index.js';
 import { PF2E_TOKEN_HUD_PROVIDER } from '../hud/pf2eHudProvider.js';
@@ -157,6 +154,22 @@ export const PF2E_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
     default: false,
   },
   {
+    key: 'metagameShowResults',
+    name: 'pf2e.settings.metagameShowResults.name',
+    hint: 'pf2e.settings.metagameShowResults.hint',
+    scope: 'world',
+    type: 'boolean',
+    default: true,
+  },
+  {
+    key: 'metagameShowBreakdowns',
+    name: 'pf2e.settings.metagameShowBreakdowns.name',
+    hint: 'pf2e.settings.metagameShowBreakdowns.hint',
+    scope: 'world',
+    type: 'boolean',
+    default: false,
+  },
+  {
     key: 'metagameSecretChecks',
     name: 'pf2e.settings.metagameSecretChecks.name',
     hint: 'pf2e.settings.metagameSecretChecks.hint',
@@ -227,6 +240,14 @@ export const PF2E_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
     default: false,
   },
   {
+    key: 'iwr',
+    name: 'pf2e.settings.iwr.name',
+    hint: 'pf2e.settings.iwr.hint',
+    scope: 'world',
+    type: 'boolean',
+    default: true,
+  },
+  {
     key: 'removeExpiredEffects',
     name: 'pf2e.settings.removeExpiredEffects.name',
     hint: 'pf2e.settings.removeExpiredEffects.hint',
@@ -241,6 +262,26 @@ export const PF2E_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
     scope: 'world',
     type: 'boolean',
     default: true,
+  },
+  {
+    key: 'critRule',
+    name: 'pf2e.settings.critRule.name',
+    hint: 'pf2e.settings.critRule.hint',
+    scope: 'world',
+    type: 'select',
+    default: 'doubledamage',
+    choices: {
+      doubledamage: 'pf2e.settings.critRule.choices.doubledamage',
+      doubledice: 'pf2e.settings.critRule.choices.doubledice',
+    },
+  },
+  {
+    key: 'automaticFlatChecks',
+    name: 'pf2e.settings.automaticFlatChecks.name',
+    hint: 'pf2e.settings.automaticFlatChecks.hint',
+    scope: 'world',
+    type: 'boolean',
+    default: false,
   },
   {
     key: 'reachEnforcement',
@@ -301,200 +342,6 @@ export interface CreatePf2ePluginOptions {
   extraCompendiumEntries?: readonly Pf2eCompendiumEntry[];
 }
 
-function resolveInitiativeFormulaForActor(actor: ActorDocument | null): string {
-  if (!actor) return '1d20';
-  const prepared = actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
-
-  if (prepared.type === 'character') {
-    const d = prepared.system.derived as CharacterDerivedData;
-    return formatCheckFormula(d.initiativeModifier);
-  }
-  if (prepared.type === 'npc') {
-    const d = prepared.system.derived as NpcDerivedData;
-    return formatCheckFormula(d.perception.totalModifier);
-  }
-  if (prepared.type === 'hazard') {
-    const d = prepared.system.derived as HazardDerivedData;
-    return formatCheckFormula(d.stealthBonus);
-  }
-  return '1d20';
-}
-
-function buildHudActionsForPf2eActor(
-  _token: TokenDocument,
-  actor: ActorDocument | null,
-): SystemHudAction[] {
-  if (!actor) return [];
-  const prepared = actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
-  const actions: SystemHudAction[] = [];
-  const itemsById = new Map(actor.items.map((it) => [it.id, it]));
-
-  if (prepared.type === 'character') {
-    const d = prepared.system.derived as CharacterDerivedData;
-
-    for (const strike of d.strikes) {
-      const item = itemsById.get(strike.itemId);
-      actions.push({
-        id: `pf2e-strike-${strike.itemId}`,
-        category: 'attacks',
-        kind: 'strike',
-        actorId: actor.id,
-        itemId: strike.itemId,
-        label: strike.name,
-        img: resolvePf2eIcon(item?.img, 'weapon'),
-        formula: formatCheckFormula(strike.attackModifier),
-        damageFormula: strike.damage.formula,
-        damageType: strike.damage.damageType,
-        traits: strike.traits,
-        subtitle: `${formatSignedModifier(strike.attackModifier)} · MAP ${strike.map[1]}/${strike.map[2]} · ${strike.damage.formula}`,
-      });
-    }
-
-    // Actual spells owned by this actor (real spells, never fabricated!)
-    for (const item of actor.items) {
-      if (item.type !== 'spell') continue;
-      const sys = item.system as Record<string, unknown>;
-      const rank = typeof sys.rank === 'number' ? sys.rank : 1;
-      const isCantrip = Boolean(sys.isCantrip);
-      const dmgFormula = typeof sys.damageFormula === 'string' ? sys.damageFormula : undefined;
-      const dmgType = typeof sys.damageType === 'string' ? sys.damageType : undefined;
-      const desc = typeof sys.description === 'string' ? sys.description : undefined;
-      const sc = d.spellcasting[0];
-      actions.push({
-        id: `pf2e-spell-${item.id}`,
-        category: 'spells',
-        kind: 'spell',
-        actorId: actor.id,
-        itemId: item.id,
-        label: item.name,
-        img: resolvePf2eIcon(item.img, 'spell'),
-        formula: sc?.spellAttack.formula,
-        damageFormula: dmgFormula,
-        damageType: dmgType,
-        description: desc,
-        subtitle: isCantrip
-          ? `Заговор · ${dmgFormula ?? 'Заклинание'}`
-          : `Ранг ${rank}${dmgFormula ? ` · ${dmgFormula}` : ''}`,
-      });
-    }
-
-    // Consumables & usable actions owned by this actor
-    for (const item of actor.items) {
-      if (item.type !== 'consumable' && item.type !== 'action') continue;
-      const sys = item.system as Record<string, unknown>;
-      const qty = typeof sys.quantity === 'number' ? sys.quantity : 1;
-      if (item.type === 'consumable' && qty <= 0) continue;
-      actions.push({
-        id: `pf2e-item-${item.id}`,
-        category: item.type === 'consumable' ? 'items' : 'actions',
-        kind: item.type === 'consumable' ? 'item' : 'action',
-        actorId: actor.id,
-        itemId: item.id,
-        label: item.name,
-        img: resolvePf2eIcon(item.img, item.type),
-        description: typeof sys.description === 'string' ? sys.description : undefined,
-        subtitle: item.type === 'consumable' ? `×${qty}` : undefined,
-      });
-    }
-
-    actions.push({
-      id: 'pf2e-perception',
-      category: 'skills',
-      kind: 'skill',
-      actorId: actor.id,
-      label: 'Внимание',
-      img: resolvePf2eIcon(null, 'perception'),
-      formula: d.perception.formula,
-      subtitle: `${formatSignedModifier(d.perception.totalModifier)} (КС ${d.perception.dc})`,
-    });
-
-    for (const save of SAVE_TYPES) {
-      const rep = d.saves[save];
-      actions.push({
-        id: `pf2e-save-${save}`,
-        category: 'actions',
-        kind: 'save',
-        actorId: actor.id,
-        label: SAVE_LABELS[save].ru,
-        img: resolvePf2eIcon(null, 'save'),
-        formula: rep.formula,
-        subtitle: formatSignedModifier(rep.totalModifier),
-      });
-    }
-
-    for (const slug of SKILL_SLUGS) {
-      const sk = d.skills[slug];
-      if (sk.rank === 0) continue;
-      actions.push({
-        id: `pf2e-skill-${slug}`,
-        category: 'skills',
-        kind: 'skill',
-        actorId: actor.id,
-        label: sk.labelRu,
-        img: resolvePf2eIcon(null, 'skill'),
-        formula: sk.inspector.formula,
-        subtitle: formatSignedModifier(sk.totalModifier),
-      });
-    }
-
-    for (const lore of d.loreSkills) {
-      actions.push({
-        id: `pf2e-lore-${lore.slug}`,
-        category: 'skills',
-        kind: 'skill',
-        actorId: actor.id,
-        label: lore.labelRu,
-        img: resolvePf2eIcon(null, 'lore'),
-        formula: lore.inspector.formula,
-        subtitle: formatSignedModifier(lore.totalModifier),
-      });
-    }
-  } else if (prepared.type === 'npc') {
-    const d = prepared.system.derived as NpcDerivedData;
-    for (const strike of d.strikes) {
-      const item = itemsById.get(strike.itemId);
-      actions.push({
-        id: `pf2e-npc-strike-${strike.itemId}`,
-        category: 'attacks',
-        kind: 'strike',
-        actorId: actor.id,
-        itemId: strike.itemId,
-        label: strike.name,
-        img: resolvePf2eIcon(item?.img, 'melee'),
-        formula: formatCheckFormula(strike.attackModifier),
-        damageFormula: strike.damageRolls[0]?.damage,
-        damageType: strike.damageRolls[0]?.damageType,
-        traits: strike.traits,
-        subtitle: `${formatSignedModifier(strike.attackModifier)} · ${strike.damageRolls[0]?.damage ?? ''}`,
-      });
-    }
-    actions.push({
-      id: 'pf2e-npc-perception',
-      category: 'skills',
-      kind: 'skill',
-      actorId: actor.id,
-      label: 'Внимание',
-      img: resolvePf2eIcon(null, 'perception'),
-      formula: d.perception.formula,
-      subtitle: formatSignedModifier(d.perception.totalModifier),
-    });
-    for (const save of SAVE_TYPES) {
-      actions.push({
-        id: `pf2e-npc-save-${save}`,
-        category: 'actions',
-        kind: 'save',
-        actorId: actor.id,
-        label: SAVE_LABELS[save].ru,
-        img: resolvePf2eIcon(null, 'save'),
-        formula: d.saves[save].formula,
-        subtitle: formatSignedModifier(d.saves[save].totalModifier),
-      });
-    }
-  }
-
-  return actions;
-}
-
 /**
  * Official Pathfinder 2e Remaster `GameSystemPlugin` registered strictly through `@delve/sdk`.
  * Core packages and `apps/client` never import `@delve/system-pf2e` directly.
@@ -522,16 +369,15 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
       }
 
       // 5. Derived Data Pipeline (respects live world settings for PWL, ABP, Stamina & Dual Class)
+      setLivePreparation(() => ({
+        proficiencyWithoutLevel: Boolean(ctx.getSetting<boolean>('proficiencyWithoutLevel')),
+        automaticBonusProgression: Boolean(ctx.getSetting<boolean>('automaticBonusProgression')),
+        stamina: Boolean(ctx.getSetting<boolean>('stamina')),
+        dualClass: Boolean(ctx.getSetting<boolean>('dualClass')),
+        worldActors: options.getWorldActors?.(),
+      }));
       const prepareActor = (actor: ActorDocument): ActorDocument =>
-        preparePf2eActor(actor, {
-          proficiencyWithoutLevel: Boolean(ctx.getSetting<boolean>('proficiencyWithoutLevel')),
-          automaticBonusProgression: Boolean(
-            ctx.getSetting<boolean>('automaticBonusProgression'),
-          ),
-          stamina: Boolean(ctx.getSetting<boolean>('stamina')),
-          dualClass: Boolean(ctx.getSetting<boolean>('dualClass')),
-          worldActors: options.getWorldActors?.(),
-        });
+        preparePf2eActor(actor, livePreparation());
       ctx.registerDataPipeline({
         prepareActorData: prepareActor,
         onActorChanged: (before, after) => {
@@ -568,7 +414,7 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
 
       // 7. PF2e Combat Hooks (Perception/Skill initiative, NPC-first tie-breaker)
       ctx.registerCombatHooks({
-        initiativeFormula: resolveInitiativeFormulaForActor,
+        initiativeRoll,
         tieBreaker: 'npc-first',
       });
 
@@ -589,11 +435,7 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
         isDefault: true,
       });
 
-      // 9. PF2e Token Action HUD Provider + Full PF2e HUD Model Provider
-      ctx.registerHudProvider({
-        id: 'pf2e-core-hud',
-        getActionsForToken: buildHudActionsForPf2eActor,
-      });
+      // 9. HUD of a token
       ctx.registerTokenHudProvider(PF2E_TOKEN_HUD_PROVIDER);
       ctx.registerTokenSyncProvider(PF2E_TOKEN_SYNC_PROVIDER);
 
@@ -605,6 +447,7 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
 
       // 9c. Live PF2e Combat Automation (Flanking, Cover, Flat Checks, IWR, Shield Block, Turn Hooks, Hero Points)
       ctx.registerCombatAutomation(PF2E_COMBAT_AUTOMATION);
+      ctx.registerDamageVocabulary(PF2E_DAMAGE_VOCABULARY);
 
       // 10. Delve Platform autosync (Phase 13): NPC Studio statblocks and wiki characters → PF2e actors
       ctx.registerDelveActorMapper(PF2E_DELVE_ACTOR_MAPPER);

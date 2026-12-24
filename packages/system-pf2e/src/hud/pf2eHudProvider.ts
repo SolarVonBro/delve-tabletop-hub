@@ -15,30 +15,36 @@ import {
   type CharacterDerivedData,
   type NpcDerivedData,
 } from '../actors/index.js';
+import { headerPoints, pointTexts, withPoints } from '../checks/rerolls.js';
 import { formatTraitLabel } from '../compendium/traitLabels.js';
 import { SAVE_LABELS, SAVE_TYPES, SKILL_DEFINITIONS } from '../constants/index.js';
+import { collisionFormula } from '../damage/index.js';
 import { formatCheckFormula, formatSignedModifier } from '../rules/modifiers/index.js';
 import {
   buildActionItemSections,
-  buildBlastSection,
   buildNpcStrikeSection,
   buildRollOptionSection,
   buildStanceSection,
   buildStrikeSection,
   handleSidebarAction,
 } from './actions.js';
+import { buildBlastSection } from './blasts.js';
 import { conditionDurations, extractActiveEffects, handleEffectAction } from './effects.js';
 import { handleAlternates } from './alternates.js';
 import { handleActionLink, pf2eActionLink } from './actionLinks.js';
-import { handleCheckLink, pf2eCheckLink } from './checkLinks.js';
+import { pf2eDamageLink } from '../checks/textDamage.js';
+import { handleCheckLink, pf2eAreaLink, pf2eCheckLink } from './checkLinks.js';
 import { handleDescribe } from './describe.js';
 import { handleEarnIncome } from './earnIncome.js';
 import { handleTreatWounds } from './treatWounds.js';
 import { buildExtrasDrawer, handleExtraAction } from './extras.js';
 import { buildFeatsDrawer } from './feats.js';
+import { handleItemCard } from './itemCards.js';
+import { handlePersistentDamage } from './persistent.js';
 import { buildItemsDrawer, handleItemAction } from './items.js';
 import { buildFamiliarHud, buildHazardHud, buildVehicleHud } from './otherActors.js';
 import {
+  critRuleOf,
   cloneActorSystem,
   foundryActionIcon,
   num,
@@ -57,7 +63,7 @@ import {
   formatInspectorTooltip,
   formatIwrList,
 } from './statBlock.js';
-import { getStatistic } from './stats.js';
+import { getStatistic, statisticCheck } from './stats.js';
 
 const isReadyShield = (it: ItemDocument): boolean =>
   it.type === 'shield' && (sysOf(it).equipped === true || sysOf(it).carryType === 'held');
@@ -89,6 +95,7 @@ function buildCharacterHud(
     value: formatSignedModifier(d.perception.totalModifier),
     formula: formatCheckFormula(d.perception.totalModifier),
     kind: 'check',
+    check: statisticCheck('perception'),
     icon: STAT_VISUALS.perception.icon,
     color: STAT_VISUALS.perception.color,
     clickable: true,
@@ -116,6 +123,7 @@ function buildCharacterHud(
       value: formatSignedModifier(rep.totalModifier),
       formula: formatCheckFormula(rep.totalModifier),
       kind: 'save',
+      check: statisticCheck(st),
       icon: STAT_VISUALS[st].icon,
       color: STAT_VISUALS[st].color,
       clickable: true,
@@ -134,6 +142,7 @@ function buildCharacterHud(
       value: formatSignedModifier(sk.totalModifier),
       formula: formatCheckFormula(sk.totalModifier),
       kind: 'skill',
+      check: statisticCheck(slug),
       icon: STAT_VISUALS[slug].icon,
       color: STAT_VISUALS[slug].color,
       clickable: true,
@@ -141,10 +150,8 @@ function buildCharacterHud(
     };
   });
 
-  const hpObj = (attrs.heroPoints as { value?: number; max?: number } | undefined) ?? {
-    value: 1,
-    max: 3,
-  };
+  const points = headerPoints(actor, viewer.getSetting);
+  const pointNames = pointTexts(points.slug, locale);
   const focusObj = (attrs.focusPoints as { value?: number; max?: number } | undefined) ?? {
     value: 0,
     max: 0,
@@ -152,13 +159,13 @@ function buildCharacterHud(
   const resources: TokenHudResourceCounter[] = [
     {
       id: 'hero-points',
-      label: isRu ? 'Очки Героя' : 'Hero Points',
-      value: Number(hpObj.value ?? 1),
-      max: Math.max(1, Number(hpObj.max ?? 3)),
-      icon: 'sparkles',
+      label: pointNames.name,
+      value: points.value,
+      max: points.max,
+      icon: pointNames.icon,
       tone: 'accent',
       actionId: 'cycle-hero-point',
-      tooltip: isRu ? 'Очки Героя' : 'Hero Points',
+      tooltip: pointNames.name,
     },
   ];
   if (Number(focusObj.max ?? 0) > 0) {
@@ -258,7 +265,7 @@ function buildCharacterHud(
       buildRollOptionSection(actor, locale),
       buildStanceSection(actor, locale),
       buildBlastSection(actor, locale),
-      buildStrikeSection(actor, locale),
+      buildStrikeSection(actor, locale, critRuleOf(viewer)),
       ...buildActionItemSections(actor, locale, true),
     ].filter((sec) => sec !== null),
   };
@@ -269,7 +276,7 @@ function buildCharacterHud(
   const featsDrawer = buildFeatsDrawer(actor, locale);
   const extrasDrawer = buildExtrasDrawer(actor, locale, viewer);
 
-  const iwrFormatted = formatIwrList(d.iwr);
+  const iwrFormatted = formatIwrList(d.iwr, locale);
   const sensesList = (d.senses ?? []).map((s) =>
     typeof s === 'string' ? s : s.range ? `${s.type} ${s.range} ${isRu ? 'фт' : 'ft'}` : s.type,
   );
@@ -343,6 +350,7 @@ function buildNpcHud(
     value: formatSignedModifier(d.perception.totalModifier),
     formula: formatCheckFormula(d.perception.totalModifier),
     kind: 'check',
+    check: statisticCheck('perception'),
     icon: STAT_VISUALS.perception.icon,
     color: STAT_VISUALS.perception.color,
     clickable: true,
@@ -370,6 +378,7 @@ function buildNpcHud(
       value: formatSignedModifier(rep.totalModifier),
       formula: formatCheckFormula(rep.totalModifier),
       kind: 'save',
+      check: statisticCheck(st),
       icon: STAT_VISUALS[st].icon,
       color: STAT_VISUALS[st].color,
       clickable: true,
@@ -387,6 +396,7 @@ function buildNpcHud(
       value: formatSignedModifier(mod),
       formula: formatCheckFormula(mod),
       kind: 'skill',
+      check: statisticCheck(slug),
       icon: STAT_VISUALS[slug].icon,
       color: STAT_VISUALS[slug].color,
       clickable: true,
@@ -394,7 +404,7 @@ function buildNpcHud(
   });
 
   const actionSections = [
-    buildNpcStrikeSection(actor, locale),
+    buildNpcStrikeSection(actor, locale, critRuleOf(viewer)),
     buildRollOptionSection(actor, locale),
     ...buildActionItemSections(actor, locale, false),
   ].filter((sec) => sec !== null);
@@ -412,7 +422,7 @@ function buildNpcHud(
   const extrasDrawer = buildExtrasDrawer(actor, locale, viewer);
 
   const details = rec(sys.details);
-  const iwrFormatted = formatIwrList(d.iwr);
+  const iwrFormatted = formatIwrList(d.iwr, locale);
   const traitNames = d.traits.map((slug) => formatTraitLabel(slug, locale));
   const rawSenses = Array.isArray(attrs.senses) ? (attrs.senses as Array<string | { type?: string }>) : [];
   const sensesList = rawSenses.map((s) => (typeof s === 'string' ? s : String(s.type ?? ''))).filter(Boolean);
@@ -501,9 +511,8 @@ function handleStatusAction(
     case 'inc-hero-point':
     case 'dec-hero-point':
     case 'set-hero-point': {
-      const pool = rec(attrs.heroPoints);
-      const max = Math.max(1, num(pool.max, 3));
-      const cur = num(pool.value, 1);
+      const points = headerPoints(actor, ctx.viewer.getSetting);
+      const { value: cur, max } = points;
       const next =
         verb === 'set-hero-point'
           ? num(arg, cur)
@@ -514,10 +523,7 @@ function handleStatusAction(
               : cur >= max
                 ? 0
                 : cur + 1;
-      sys.attributes = {
-        ...attrs,
-        heroPoints: { value: Math.max(0, Math.min(max, Math.trunc(next))), max },
-      };
+      sys.attributes = withPoints(attrs, points, next);
       return { actorSystemPatch: sys };
     }
     case 'inc-dying':
@@ -647,11 +653,9 @@ function handleStatusAction(
         ? {
             rollRequest: {
               label: `${t('Столкновение', 'Collision')}: ${actor.name}`,
-              formula,
+              formula: collisionFormula(formula),
               kind: 'damage',
-              damageFormula: formula,
               damageType: 'bludgeoning',
-              skipDialog: true,
             },
           }
         : null;
@@ -684,6 +688,8 @@ const HANDLERS = [
   handleTreatWounds,
   handleSidebarAction,
   handleItemAction,
+  handleItemCard,
+  handlePersistentDamage,
   handleSpellAction,
   handleSkillAction,
   handleExtraAction,
@@ -754,6 +760,19 @@ export const PF2E_TOKEN_HUD_PROVIDER: TokenHudModelProvider = {
   traitLabel: (slug, locale) => formatTraitLabel(slug, locale),
   actionLink: pf2eActionLink,
   checkLink: pf2eCheckLink,
+  damageLink: pf2eDamageLink,
+  areaLink: pf2eAreaLink,
+  quickRolls: (locale) =>
+    [5, 11].map((dc) => ({
+      text: String(dc),
+      request: {
+        label: locale === 'ru' ? `Чистая проверка, КС ${dc}` : `Flat Check DC ${dc}`,
+        formula: '1d20',
+        kind: 'check',
+        dc,
+        check: { action: 'flat-check' },
+      },
+    })),
 
   buildHudModel(token, actor, locale, viewer = {}): TokenHudModel | null {
     const model = actor && buildModel(token, prepare(actor), locale, viewer);
@@ -765,7 +784,7 @@ export const PF2E_TOKEN_HUD_PROVIDER: TokenHudModelProvider = {
   },
 
   onHudAction(actor, actionId, locale, viewer = {}): TokenHudInteractionResult | null {
-    const effectResult = handleEffectAction(actor, actionId, locale, viewer.worldTime);
+    const effectResult = handleEffectAction(actor, actionId, locale);
     if (effectResult !== undefined) return withoutDerived(effectResult);
     const ctx: HudActionContext = {
       actor,

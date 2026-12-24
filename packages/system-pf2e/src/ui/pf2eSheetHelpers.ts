@@ -13,7 +13,7 @@ import {
   type SaveType,
 } from '../constants/index.js';
 import { CONDITION_CATALOG, CONDITION_SLUGS, type ConditionSlug } from '../conditions/index.js';
-import type { Coins } from '../inventory/index.js';
+import { formatCoins, type Coins } from '../inventory/index.js';
 import { formatSignedModifier, type RollInspectionReport } from '../rules/modifiers/index.js';
 
 export type Pf2eLocale = 'ru' | 'en';
@@ -120,16 +120,7 @@ export function getTraditionOptions(
 }
 
 export function formatCoinsLabel(coins: Partial<Coins> | undefined, locale: Pf2eLocale): string {
-  const pp = coins?.pp ?? 0;
-  const gp = coins?.gp ?? 0;
-  const sp = coins?.sp ?? 0;
-  const cp = coins?.cp ?? 0;
-  const parts: string[] = [];
-  if (pp) parts.push(`${pp} ${locale === 'ru' ? 'пм' : 'pp'}`);
-  if (gp || parts.length === 0) parts.push(`${gp} ${locale === 'ru' ? 'зм' : 'gp'}`);
-  if (sp) parts.push(`${sp} ${locale === 'ru' ? 'см' : 'sp'}`);
-  if (cp) parts.push(`${cp} ${locale === 'ru' ? 'мм' : 'cp'}`);
-  return parts.join(', ');
+  return formatCoins(coins ?? {}, locale);
 }
 
 export function formatSigned(val: number): string {

@@ -162,22 +162,29 @@ export const CONDITION_CATALOG: Record<ConditionSlug, ConditionSpec> = {
   },
   deafened: {
     slug: 'deafened',
-    ru: 'Оглушён',
+    ru: 'Глухота',
     en: 'Deafened',
     valued: false,
-    buildModifiers: () => [
-      {
-        slug: 'condition-deafened-perception',
-        label: 'Оглушён (слух)',
-        labelRu: 'Оглушён (слух)',
-        labelEn: 'Deafened (Auditory)',
-        selector: 'perception',
+    // Initiative by Perception, and skill actions that are heard
+    buildModifiers: () =>
+      ['perception', 'skill-check'].map((selector) => ({
+        slug: `condition-deafened-${selector}`,
+        label: 'Глухота',
+        labelRu: 'Глухота',
+        labelEn: 'Deafened',
+        selector,
         type: 'status',
         modifier: -2,
-        predicate: ['check:trait:auditory'],
+        predicate: [
+          {
+            or: [
+              { and: ['check:type:skill', 'item:trait:auditory'] },
+              { and: ['check:statistic:base:perception', 'check:statistic:initiative'] },
+            ],
+          },
+        ],
         source: 'condition:deafened',
-      },
-    ],
+      })),
   },
   doomed: {
     slug: 'doomed',
@@ -497,7 +504,7 @@ export const CONDITION_CATALOG: Record<ConditionSlug, ConditionSpec> = {
   },
   stunned: {
     slug: 'stunned',
-    ru: 'Оглушён (Stunned)',
+    ru: 'Оглушён',
     en: 'Stunned',
     valued: true,
   },

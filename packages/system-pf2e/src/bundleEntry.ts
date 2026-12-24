@@ -23,6 +23,7 @@ import Pf2eItemSheet from './ui/Pf2eItemSheet.vue';
 import Pf2eCompendiumBrowser from './ui/Pf2eCompendiumBrowser.vue';
 import Pf2eCharacterBuilder from './ui/Pf2eCharacterBuilder.vue';
 import Pf2eEncounterBuilder from './ui/tools/Pf2eEncounterBuilder.vue';
+import Pf2eCheckPrompt from './ui/tools/Pf2eCheckPrompt.vue';
 import Pf2eTreasureGenerator from './ui/tools/Pf2eTreasureGenerator.vue';
 import Pf2eImportWindow from './ui/tools/Pf2eImportWindow.vue';
 import { pf2eUiMessagesEn, pf2eUiMessagesRu } from './ui/i18n/pf2eUiMessages.js';
@@ -78,6 +79,16 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
     },
     setup(props) {
       return () => h(Pf2eEncounterBuilder, { ctx: props.ctx, store });
+    },
+  });
+
+  const BoundCheckPrompt = defineComponent({
+    name: 'Pf2eBoundCheckPrompt',
+    props: {
+      ctx: { type: Object as () => SystemToolContext, required: true },
+    },
+    setup(props) {
+      return () => h(Pf2eCheckPrompt, { ctx: props.ctx, store });
     },
   });
 
@@ -251,6 +262,20 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
         defaultHeight: 600,
         minWidth: 580,
         minHeight: 460,
+      });
+
+      ctx.registerSystemTool({
+        id: 'pf2e-check-prompt',
+        label: 'Создать проверку',
+        labelEn: 'Check Prompt Generator',
+        icon: 'dice-d20',
+        category: 'gm',
+        gmOnly: true,
+        component: BoundCheckPrompt,
+        defaultWidth: 420,
+        defaultHeight: 640,
+        minWidth: 360,
+        minHeight: 420,
       });
 
       ctx.registerSystemTool({

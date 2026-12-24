@@ -95,7 +95,6 @@ describe('Phase 26 — Universal Enrichers & Rich Chat Card Metadata', () => {
         img: 'assets/pf2e-icons/equipment/weapons/longsword.webp',
         actionCost: '1',
         rollTwice: 'fortune',
-        heroPointReroll: true,
         targetName: 'Гоблин',
         flanking: true,
         flatChecks: [
@@ -115,7 +114,6 @@ describe('Phase 26 — Universal Enrichers & Rich Chat Card Metadata', () => {
     expect(first['img']).toContain('longsword.webp');
     expect(first['actionCost']).toBe('1');
     expect(first['rollTwice']).toBe('fortune');
-    expect(first['heroPointReroll']).toBe(true);
     expect(first['targetName']).toBe('Гоблин');
     expect(first['flanking']).toBe(true);
     expect(Array.isArray(first['flatChecks'])).toBe(true);
@@ -123,28 +121,16 @@ describe('Phase 26 — Universal Enrichers & Rich Chat Card Metadata', () => {
     const reportMsg = chat.postCard(
       {
         title: 'Применение урона',
-        content: 'Гоблин: −10 ОЗ (16 → 6)',
-        isDamageReport: true,
+        content: '',
         template: { t: 'circle', distance: 20 },
-        undoEntries: [
-          {
-            tokenId: 'tok-1',
-            actorId: 'act-1',
-            hpBefore: 16,
-            hpAfter: 6,
-            hpMax: 16,
-            tempBefore: 0,
-            tempAfter: 0,
-            shieldBefore: null,
-            shieldAfter: null,
-          },
-        ],
+        damageReport: { tokenId: 'tok-1', actorId: 'act-1', name: 'Гоблин', text: '{actor} получает 10 урона.' },
+        damageUndo: { hp: 10 },
       },
       { author: gm },
     );
 
-    expect(chat.markMessageUndone(reportMsg.id)).toBe(true);
-    expect(chat.markMessageUndone(reportMsg.id)).toBe(false);
+    expect(chat.exportLog('txt')).toContain('Гоблин получает 10 урона.');
+    chat.patchRoll(reportMsg.id, { undone: true });
     const reloaded = chat.getAllMessages().find((m) => m.id === reportMsg.id);
     expect((reloaded?.rolls[0] as Record<string, unknown>)['undone']).toBe(true);
   });

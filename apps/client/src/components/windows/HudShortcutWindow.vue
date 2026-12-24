@@ -11,6 +11,7 @@ const props = defineProps<{
   item: TokenHudDrawerItem | null;
   img: string | null;
   isGm: boolean;
+  tokenId: string;
   pickImage?: (onPick: (src: string) => void) => void;
   onChat?: () => void;
   onSave?: (custom: HudShortcutSource['custom']) => void;
@@ -76,7 +77,13 @@ function save(): void {
     <div v-if="item?.traits?.length" class="traits">
       <span v-for="trait in item.traitLabels ?? item.traits" :key="trait">{{ trait }}</span>
     </div>
-    <DuiEnrichedText v-if="item?.description" :content="item.description" :is-gm="isGm" knows-dc />
+    <DuiEnrichedText
+      v-if="item?.description"
+      :content="item.description"
+      :is-gm="isGm"
+      :origin="{ tokenId, itemId: item.itemId }"
+      knows-dc
+    />
     <p v-else-if="item" class="empty">{{ t('game.hudShortcuts.noDescription') }}</p>
   </div>
 </template>

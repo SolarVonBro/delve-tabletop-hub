@@ -88,6 +88,7 @@ describe('Phase 30 PF2e GM & Player Tool Windows', () => {
     expect(tools.map((t) => t.id)).toEqual([
       'pf2e-encounter-builder',
       'pf2e-treasure-generator',
+      'pf2e-check-prompt',
       'pf2e-actor-importer',
     ]);
     expect(manager.registry.getSystemTool('pf2e-encounter-builder')?.gmOnly).toBe(true);

@@ -2,39 +2,31 @@
 import { computed, ref } from 'vue';
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
-import { DuiIcon, DuiTabs, confirmDialog, pushToast, type TabItem, useI18n } from '@delve/ui';
-import type {
-  AttributeSlug,
-  DamageType,
-  MagicTradition,
-  SaveType,
-} from '../constants/index.js';
+import { DuiIcon, DuiTabs, confirmDialog, type TabItem, useI18n } from '@delve/ui';
+import type { AttributeSlug } from '../constants/index.js';
 import { restCard, restForTheNight } from '../hud/rest.js';
-import { damageTypeOf } from '../hud/shared.js';
-import { spellCardActions } from '../hud/spellCards.js';
-import { resolvePf2eIcon } from '../icons/index.js';
-import { consumeWeaponAmmo, weaponAmmoState } from '../inventory/index.js';
 import {
-  evaluateAfflictionSave,
-  rollRecoveryCheck,
+  actOnSheet,
+  checkOfReport,
+  rollStrikeDamageOnSheet,
+  rollStrikeOnSheet,
+} from './sheetRolls.js';
+import { resolvePf2eIcon } from '../icons/index.js';
+import {
   spendHeroPointsToStabilize,
-  type AfflictionState,
   type VitalsState,
 } from '../combat/index.js';
+import { describeDamage } from '../damage/index.js';
+import { spellBaseRank } from '../magic/index.js';
 import {
-  heightenSpell,
-  type SpellDefinitionInput,
-  type SpellHeighteningConfig,
-} from '../magic/index.js';
-import {
+  NO_ENTRY,
   prepareCharacterData,
   type CharacterDerivedData,
   type PreparedWeaponStrike,
 } from '../actors/index.js';
 import { CharacterSystemSchema, type CharacterSystemData } from '../schemas/index.js';
-import { formatCheckFormula, type RollInspectionReport } from '../rules/modifiers/index.js';
+import type { RollInspectionReport } from '../rules/modifiers/index.js';
 import {
-  extractTemplateFromText,
   formatSigned,
   getSaveLabel,
   reportToSheetModifiers,
@@ -183,26 +175,6 @@ function currentVitalsState(): VitalsState {
   };
 }
 
-function handleRecoveryCheck(): void {
-  if (!props.ctx.editable || !preparedActor.value) return;
-  const res = rollRecoveryCheck(currentVitalsState());
-  patchConditions({
-    dying: res.vitals.dying > 0 ? res.vitals.dying : null,
-    wounded: res.vitals.wounded > 0 ? res.vitals.wounded : null,
-  });
-  const outcomeKey = res.isDead
-    ? 'pf2e.character.recoveryDead'
-    : res.stabilized
-      ? 'pf2e.character.recoveryStabilized'
-      : 'pf2e.character.recoveryUpdate';
-  props.ctx.postChatCard({
-    title: t('pf2e.character.recoveryCheck', { dc: res.dc }),
-    subtitle: `${res.rolled} vs ${t('pf2e.common.dc')} ${res.dc} · ${t(`pf2e.character.degrees.${res.degree}`)}`,
-    content: t(outcomeKey, { dying: res.vitals.dying, wounded: res.vitals.wounded }),
-    speakerAlias: preparedActor.value.name,
-  });
-}
-
 function handleHeroicRecovery(): void {
   if (!props.ctx.editable || !preparedActor.value) return;
   const res = spendHeroPointsToStabilize(currentVitalsState());
@@ -266,61 +238,6 @@ function sendSummaryToChat(): void {
   });
 }
 
-function handleAfflictionSave(aff: ItemDocument): void {
-  if (!preparedActor.value || !derived.value) return;
-  const saveType = ((aff.system?.['saveType'] as SaveType | undefined) ?? 'fortitude');
-  const saveDC = Number(aff.system?.['saveDC'] ?? 15);
-  const saveMod = derived.value.saves[saveType].totalModifier;
-  const rawStages = Array.isArray(aff.system?.['stages'])
-    ? (aff.system['stages'] as Array<{
-        stage?: number;
-        damage?: string;
-        conditions?: string[];
-        description?: string;
-      }>)
-    : [];
-  const stages =
-    rawStages.length > 0
-      ? rawStages.map((st, idx) => ({
-          stage: st.stage ?? idx + 1,
-          durationSeconds: 6,
-          damage: st.damage,
-          conditions: st.conditions,
-          description: st.description,
-        }))
-      : [{ stage: 1, durationSeconds: 6 }];
-  const state: AfflictionState = {
-    id: aff.id,
-    name: aff.name,
-    category:
-      (aff.system?.['category'] as 'disease' | 'poison' | 'curse' | undefined) ?? 'poison',
-    saveType,
-    saveDC,
-    onsetRemainingSeconds: 0,
-    stage: Math.max(0, Number(aff.system?.['stage'] ?? 1)),
-    stageRemainingSeconds: 6,
-    virulentSuccesses: 0,
-    stages,
-  };
-  const outcome = evaluateAfflictionSave(state, saveMod);
-  if (props.ctx.editable) {
-    props.ctx.updateEmbeddedItem(aff.id, {
-      system: { ...aff.system, stage: outcome.newStage },
-    });
-  }
-  const summaryKey = outcome.cured
-    ? 'pf2e.character.afflictionCured'
-    : 'pf2e.character.afflictionStageChange';
-  props.ctx.postChatCard({
-    title: `${aff.name} — ${getSaveLabel(saveType, loc.value)}`,
-    subtitle: `${outcome.total} vs ${t('pf2e.common.dc')} ${saveDC} · ${t(`pf2e.character.degrees.${outcome.degree}`)}`,
-    content: t(summaryKey, { prev: outcome.previousStage, next: outcome.newStage }),
-    damageFormula: outcome.activeStageSpec?.damage || undefined,
-    img: resolvePf2eIcon(aff.img, 'affliction'),
-    speakerAlias: preparedActor.value.name,
-  });
-}
-
 function rollReport(
   report: RollInspectionReport,
   label: string,
@@ -333,28 +250,10 @@ function rollReport(
     formula: report.formula,
     kind,
     modifiers: reportToSheetModifiers(report, loc.value),
+    check: checkOfReport(preparedActor.value, report),
     skipDialog: ev?.shiftKey,
     speakerAlias: preparedActor.value.name,
   });
-}
-
-/** Takes the ammunition of one attack; `false` when there is none, and the attack is not made. */
-function spendStrikeAmmo(strike: PreparedWeaponStrike): boolean {
-  if (strike.usingThrown) return true;
-  const items = props.ctx.getRawDocument()?.items ?? [];
-  const weapon = items.find((it) => it.id === strike.itemId);
-  const ammo = weapon ? weaponAmmoState(weapon, items) : null;
-  if (!ammo || ammo.builtIn) return true;
-  const next = consumeWeaponAmmo(items, strike.itemId, strike.usingDoubleBarrel);
-  if (!next) {
-    pushToast({
-      tone: 'warning',
-      title: t(ammo.requiresReload ? 'pf2e.character.notLoaded' : 'pf2e.character.noAmmoLeft'),
-    });
-    return false;
-  }
-  if (props.ctx.editable) props.ctx.updateDocument({ items: next });
-  return true;
 }
 
 function rollStrikeAttack(
@@ -362,204 +261,31 @@ function rollStrikeAttack(
   mapIndex: 0 | 1 | 2,
   ev?: MouseEvent,
 ): void {
-  if (!preparedActor.value) return;
-  if (!spendStrikeAmmo(strike)) return;
-  const mapPenalty = strike.map[mapIndex];
-  const total = strike.attackModifier + mapPenalty;
-  const mods = reportToSheetModifiers(strike.inspector, loc.value);
-  if (mapPenalty !== 0) {
-    mods.push({
-      slug: 'map',
-      label: t('pf2e.character.mapLabel', { n: mapIndex + 1 }),
-      type: 'untyped',
-      modifier: mapPenalty,
-      enabled: true,
-      suppressed: false,
-    });
-  }
-  const suffix = mapIndex === 0 ? '' : ` (MAP ${mapPenalty})`;
-  const weapon = preparedActor.value.items.find((it) => it.id === strike.itemId);
-  props.ctx.roll({
-    label: `${strike.name}${suffix}`,
-    formula: formatCheckFormula(total),
-    kind: 'attack',
-    check: { action: 'strike', variant: strike.isRanged ? 'ranged' : 'melee' },
-    modifiers: mods,
-    traits: [...strike.traits],
-    damageFormula: strike.damage.formula,
-    damageType: strike.damage.damageType,
-    img: resolvePf2eIcon(weapon?.img, 'weapon'),
-    actionCost: '1',
-    skipDialog: ev?.shiftKey,
-    speakerAlias: preparedActor.value.name,
-  });
+  rollStrikeOnSheet(props.ctx, strike.itemId, mapIndex, loc.value, ev, strike.usingThrown);
 }
 
-function rollStrikeDamage(strike: PreparedWeaponStrike, critical: boolean): void {
-  if (!preparedActor.value) return;
-  const formula = critical ? `(${strike.damage.formula}) * 2` : strike.damage.formula;
-  const weapon = preparedActor.value.items.find((it) => it.id === strike.itemId);
-  props.ctx.roll({
-    label: `${strike.name} — ${critical ? t('pf2e.character.criticalDamage') : t('pf2e.common.damage')} (${strike.damage.damageType})`,
-    formula,
-    kind: 'damage',
-    traits: [...strike.traits],
-    damageType: strike.damage.damageType,
-    img: resolvePf2eIcon(weapon?.img, 'weapon'),
-    speakerAlias: preparedActor.value.name,
-  });
+function rollStrikeDamage(strike: PreparedWeaponStrike, critical: boolean, ev?: MouseEvent): void {
+  rollStrikeDamageOnSheet(props.ctx, strike.itemId, critical, loc.value, ev, strike.usingThrown);
 }
 
 function postStrikeToChat(strike: PreparedWeaponStrike): void {
-  if (!preparedActor.value) return;
-  const weapon = preparedActor.value.items.find((it) => it.id === strike.itemId);
-  const desc =
-    typeof weapon?.system?.['description'] === 'string' ? weapon.system['description'] : '';
-  props.ctx.postChatCard({
-    title: strike.name,
-    subtitle: `${formatSigned(strike.attackModifier)} · ${strike.damage.formula} ${strike.damage.damageType}`,
-    traits: [...strike.traits],
-    content: desc || `${strike.name}: ${strike.damage.formula} ${strike.damage.damageType}`,
-    damageFormula: strike.damage.formula,
-    damageType: strike.damage.damageType,
-    img: resolvePf2eIcon(weapon?.img, 'weapon'),
-    actionCost: '1',
-    speakerAlias: preparedActor.value.name,
-  });
+  actOnSheet(props.ctx, `strike-to-chat:${strike.itemId}${strike.usingThrown ? ':thrown' : ''}`);
 }
 
-function postItemToChat(item: ItemDocument, category?: string): void {
-  if (!preparedActor.value) return;
-  const desc = typeof item.system?.['description'] === 'string' ? item.system['description'] : '';
-  const traits = Array.isArray((item.system?.['traits'] as { value?: string[] } | undefined)?.value)
-    ? (item.system?.['traits'] as { value: string[] }).value
-    : [];
-  const dmg =
-    typeof item.system?.['damageFormula'] === 'string' && item.system['damageFormula']
-      ? item.system['damageFormula']
-      : undefined;
-  const dmgType = damageTypeOf(item);
-  const actionCost =
-    (item.system?.['time'] as string | number | undefined) ??
-    (item.system?.['actionType'] as string | number | undefined) ??
-    null;
-  props.ctx.postChatCard({
-    title: item.name,
-    subtitle: `${item.type} · ${t('pf2e.common.lv')} ${Number(item.system?.['level'] ?? 1)}`,
-    traits,
-    content: desc || item.name,
-    damageFormula: dmg,
-    damageType: dmgType,
-    img: resolvePf2eIcon(item.img, category ?? item.type),
-    actionCost,
-    template: extractTemplateFromText(desc),
-    speakerAlias: preparedActor.value.name,
-  });
+function postItemToChat(item: ItemDocument): void {
+  actOnSheet(props.ctx, `item-to-chat:${item.id}`);
 }
 
 function castSpell(
   spell: ItemDocument,
   entryIdx: number,
   requestedRank?: number,
+  ev?: MouseEvent,
+  slotIdx?: number,
 ): void {
-  if (!preparedActor.value || !derived.value) return;
-  const sys = spell.system ?? {};
-  const baseRank = Math.max(1, Math.min(10, Number(sys['rank'] ?? 1)));
-  const rawH = sys['heightening'] as
-    | {
-        type?: 'interval' | 'fixed';
-        interval?: number;
-        damage?: string;
-        damageDelta?: string;
-        healingDelta?: string;
-        levels?: Record<number, Record<string, unknown>>;
-      }
-    | null
-    | undefined;
-  let heightening: SpellHeighteningConfig | null = null;
-  if (rawH?.type === 'interval') {
-    heightening = {
-      type: 'interval',
-      interval: rawH.interval ?? 1,
-      damageDelta: rawH.damageDelta ?? rawH.damage,
-      healingDelta: rawH.healingDelta,
-    };
-  } else if (rawH?.type === 'fixed' && rawH.levels) {
-    heightening = {
-      type: 'fixed',
-      levels: rawH.levels as Record<number, { damageFormula?: string; healingFormula?: string }>,
-    };
-  }
-  const spellDef: SpellDefinitionInput = {
-    id: spell.id,
-    slug: String(sys['slug'] ?? spell.id),
-    name: spell.name,
-    baseRank,
-    traditions: Array.isArray(sys['traditions']) ? (sys['traditions'] as MagicTradition[]) : [],
-    isCantrip: Boolean(sys['isCantrip']),
-    isFocus: Boolean(sys['isFocus']),
-    damageFormula: String(sys['damageFormula'] ?? ''),
-    damageType: (sys['damageType'] as DamageType | null | undefined) ?? null,
-    heightening,
-  };
-  const heightened = heightenSpell(spellDef, requestedRank, derived.value.level);
-  const castRank = heightened.castRank;
-  const dmg = heightened.damageFormula;
-  const sc = derived.value.spellcasting[entryIdx];
-  const traits = Array.isArray((sys['traits'] as { value?: string[] } | undefined)?.value)
-    ? (sys['traits'] as { value: string[] }).value
-    : [];
-
-  // Decrement focus point or spell slot of castRank
-  const entryItem = spellEntries.value[entryIdx];
-  if (props.ctx.editable && sys['isFocus']) {
-    const fp = rawSys.value.attributes.focusPoints;
-    if (fp.value > 0) {
-      patchAttributes({ focusPoints: { ...fp, value: fp.value - 1 } });
-    }
-  } else if (props.ctx.editable && entryItem && !sys['isCantrip'] && !sys['isFocus']) {
-    const slots = {
-      ...((entryItem.system?.['slots'] as
-        Record<string, { value: number; max: number }> | undefined) ?? {}),
-    };
-    const key = String(castRank);
-    if (slots[key] && slots[key]!.value > 0) {
-      slots[key] = { ...slots[key]!, value: slots[key]!.value - 1 };
-      props.ctx.updateEmbeddedItem(entryItem.id, {
-        system: { ...entryItem.system, slots },
-      });
-    }
-  }
-
-  const desc = typeof sys['description'] === 'string' ? sys['description'] : '';
-  const damageType = damageTypeOf(spell);
-  const actionCost = (sys['time'] as string | number | undefined) ?? '2';
-  const spellImg = resolvePf2eIcon(spell.img, 'spell');
-  const template = extractTemplateFromText(desc);
-
-  props.ctx.postChatCard({
-    title: spell.name,
-    subtitle: `${t('pf2e.character.rank')} ${castRank}`,
-    traits,
-    content: desc || spell.name,
-    damageFormula: dmg || undefined,
-    damageType,
-    img: spellImg,
-    actionCost,
-    template,
-    actions: sc
-      ? spellCardActions(
-          spell,
-          {
-            entryId: sc.entryId,
-            dc: sc.spellDC.totalModifier,
-            attack: sc.spellAttack.totalModifier,
-          },
-          loc.value,
-        )
-      : undefined,
-    speakerAlias: preparedActor.value.name,
-  });
+  const entryId = spellEntries.value[entryIdx]?.id ?? NO_ENTRY;
+  const slot = slotIdx === undefined ? '' : `:${slotIdx}`;
+  actOnSheet(props.ctx, `cast:${entryId}:${spell.id}:${requestedRank ?? spellBaseRank(spell)}${slot}`, ev);
 }
 
 function writeSheetDrag(ev: DragEvent, payload: Record<string, unknown>): void {
@@ -581,9 +307,7 @@ function onDragStrike(ev: DragEvent, strike: PreparedWeaponStrike): void {
     actorId: preparedActor.value.id,
     itemId: strike.itemId,
     actionKind: 'strike',
-    formula: formatCheckFormula(strike.attackModifier),
-    damageFormula: strike.damage.formula,
-    subtitle: `${formatSigned(strike.attackModifier)} · ${strike.damage.formula}`,
+    subtitle: `${formatSigned(strike.attackModifier)} · ${describeDamage(strike.damage.typed, loc.value)}`,
   });
 }
 
@@ -593,10 +317,6 @@ function onDragSheetItem(
   actionKind: 'spell' | 'item' | 'action',
 ): void {
   if (!preparedActor.value) return;
-  const dmg =
-    typeof item.system?.['damageFormula'] === 'string'
-      ? (item.system['damageFormula'] as string)
-      : undefined;
   writeSheetDrag(ev, {
     kind: 'SystemAction',
     id: `pf2e-${actionKind}-${item.id}`,
@@ -605,7 +325,6 @@ function onDragSheetItem(
     actorId: preparedActor.value.id,
     itemId: item.id,
     actionKind,
-    damageFormula: dmg,
     subtitle: item.type,
   });
 }
@@ -657,7 +376,8 @@ function onDropSheet(ev: DragEvent): void {
       @adjust-shield-hp="adjustShieldHp"
       @rest="handleRest"
       @roll-report="rollReport"
-      @roll-recovery="handleRecoveryCheck"
+      @roll-initiative="actOnSheet(ctx, 'roll-initiative', $event)"
+      @roll-recovery="actOnSheet(ctx, 'dying-recovery')"
       @heroic-recovery="handleHeroicRecovery"
       @send-summary="sendSummaryToChat"
     />
@@ -778,7 +498,7 @@ function onDropSheet(ev: DragEvent): void {
           @patch-system="patchSystem"
           @patch-conditions="patchConditions"
           @post-item="postItemToChat"
-          @roll-affliction-save="handleAfflictionSave"
+          @roll-affliction-save="(item: ItemDocument) => actOnSheet(ctx, `affliction-save:${item.id}`)"
         />
 
         <!-- 9. Biography -->

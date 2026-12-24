@@ -136,8 +136,11 @@ export const CharacterSystemSchema = s.object(
             /** Item that gave the temporary hit points. */
             tempSource: s.string().nullable().optional(),
             flatBonus: s.number({ int: true }).default(0),
+            /** Vitality harms it and void heals it: the undead, dhampirs. */
+            negativeHealing: s.boolean().default(false),
           })
-          .default(() => ({ value: 16, temp: 0, flatBonus: 0 })),
+          .default(() => ({ value: 16, temp: 0, flatBonus: 0, negativeHealing: false })),
+        hardness: s.number({ int: true, min: 0 }).default(0),
         sp: s
           .object({
             value: s.number({ int: true, min: 0 }).default(0),
@@ -150,6 +153,13 @@ export const CharacterSystemSchema = s.object(
             max: s.number({ int: true, min: 1, max: 3 }).default(3),
           })
           .default(() => ({ value: 1, max: 3 })),
+        /** Take the place of Hero Points for a character with a mythic calling. */
+        mythicPoints: s
+          .object({
+            value: s.number({ int: true, min: 0, max: 3 }).default(0),
+            max: s.number({ int: true, min: 0, max: 3 }).default(0),
+          })
+          .default(() => ({ value: 0, max: 0 })),
         focusPoints: s
           .object({
             value: s.number({ int: true, min: 0, max: 3 }).default(0),
@@ -161,9 +171,11 @@ export const CharacterSystemSchema = s.object(
         iwr: Pf2eIwrBlockSchema,
       })
       .default(() => ({
-        hp: { value: 16, temp: 0, flatBonus: 0 },
+        hp: { value: 16, temp: 0, flatBonus: 0, negativeHealing: false },
+        hardness: 0,
         sp: { value: 0, max: 0 },
         heroPoints: { value: 1, max: 3 },
+        mythicPoints: { value: 0, max: 0 },
         focusPoints: { value: 0, max: 0 },
         speed: { land: 25, fly: 0, swim: 0, climb: 0, burrow: 0, notes: '' },
         initiativeStatistic: 'perception',
@@ -383,9 +395,14 @@ export const NpcSystemSchema = s.object(
             /** Item that gave the temporary hit points. */
             tempSource: s.string().nullable().optional(),
             details: s.string().default(''),
+            /** Vitality harms it and void heals it: the undead, dhampirs. */
+            negativeHealing: s.boolean().default(false),
           })
-          .default(() => ({ value: 20, max: 20, temp: 0, details: '' })),
+          .default(() => ({ value: 20, max: 20, temp: 0, details: '', negativeHealing: false })),
+        hardness: s.number({ int: true, min: 0 }).default(0),
         perception: s.number({ int: true }).default(5),
+        /** What initiative is rolled with; Perception unless said otherwise. */
+        initiativeStatistic: s.string().optional(),
         saves: s
           .object({
             fortitude: s.number({ int: true }).default(5),
@@ -401,7 +418,8 @@ export const NpcSystemSchema = s.object(
       })
       .default(() => ({
         ac: 15,
-        hp: { value: 20, max: 20, temp: 0, details: '' },
+        hp: { value: 20, max: 20, temp: 0, details: '', negativeHealing: false },
+        hardness: 0,
         perception: 5,
         saves: { fortitude: 5, reflex: 5, will: 5, details: '' },
         speed: { land: 25, fly: 0, swim: 0, climb: 0, burrow: 0, notes: '' },

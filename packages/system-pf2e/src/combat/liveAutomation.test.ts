@@ -1,172 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { createDocument } from '@delve/shared';
+import { createDocument, DiceEngine } from '@delve/shared';
+import { PF2E_DAMAGE_VOCABULARY } from '../damage/index.js';
 import { createPf2eActor, createPf2eItem } from '../schemas/index.js';
+import { resolveCheck } from '../actions/checkOutcome.js';
 import { PF2E_COMBAT_AUTOMATION } from './liveAutomation.js';
 
 describe('Phase 26 — Live PF2e Combat Automation Provider', () => {
-  it('evaluates Flanking (-2 Target AC), Cover (+2 AC), and Hidden/Stupefied Flat Checks', () => {
-    const hero = createPf2eActor('character', 'Ролан');
-    const ally = createPf2eActor('character', 'Элара');
-    const goblin = createPf2eActor('npc', 'Гоблин', {
-      attributes: {
-        ac: 18,
-        hp: { value: 20, max: 20, temp: 0 },
-        perception: 5,
-      },
-    });
-
-    // Place hero at (100,100), goblin at (200,100), ally directly opposite at (300,100) -> Flanking!
-    const heroTok = createDocument('Token', {
-      name: 'Ролан',
-      actorId: hero.id,
-      actorLink: true,
-      disposition: 'friendly',
-      x: 100,
-      y: 100,
-      width: 1,
-      height: 1,
-      statusEffects: ['stupefied:2'],
-    });
-    const goblinTok = createDocument('Token', {
-      name: 'Гоблин',
-      actorId: goblin.id,
-      actorLink: false,
-      disposition: 'hostile',
-      x: 200,
-      y: 100,
-      width: 1,
-      height: 1,
-      statusEffects: ['hidden'],
-    });
-    const allyTok = createDocument('Token', {
-      name: 'Элара',
-      actorId: ally.id,
-      actorLink: true,
-      disposition: 'friendly',
-      x: 300,
-      y: 100,
-      width: 1,
-      height: 1,
-    });
-
-    const meleeCtx = PF2E_COMBAT_AUTOMATION.evaluateAttackContext({
-      attackerToken: heroTok,
-      attackerActor: hero,
-      targetToken: goblinTok,
-      targetActor: goblin,
-      allTokens: [heroTok, goblinTok, allyTok],
-      gridSize: 100,
-      gridDistance: 5,
-      isMelee: true,
-    });
-
-    expect(meleeCtx.flanking).toBe(true);
-    expect(meleeCtx.targetAc).toBe(16); // 18 - 2 Off-Guard from flanking
-    expect(meleeCtx.flatChecks.some((fc) => fc.dc === 11)).toBe(true); // Hidden DC 11
-
-    const spellCtx = PF2E_COMBAT_AUTOMATION.evaluateAttackContext({
-      attackerToken: heroTok,
-      attackerActor: hero,
-      targetToken: goblinTok,
-      targetActor: goblin,
-      allTokens: [heroTok, goblinTok, allyTok],
-      gridSize: 100,
-      gridDistance: 5,
-      isSpell: true,
-      coverLevel: 'standard',
-    });
-
-    expect(spellCtx.flanking).toBe(false);
-    expect(spellCtx.coverBonus).toBe(2);
-    expect(spellCtx.targetAc).toBe(20); // 18 + 2 standard cover
-    expect(spellCtx.flatChecks.some((fc) => fc.dc === 7)).toBe(true); // Stupefied 2 -> DC 7
-  });
-
-  it('applies IWR (Weakness / Resistance / Immunity), Shield Block, Healing, and preserves sibling actor data', () => {
-    const shield = createPf2eItem('shield', 'Стальной щит', {
-      hardness: 5,
-      hp: { value: 20, max: 20, brokenThreshold: 10 },
-      equipped: true,
-      carryType: 'held',
-    });
-    const hero = createPf2eActor('character', 'Страж', {
-      details: { level: 3 },
-      attributes: {
-        hp: { value: 30, max: 32, temp: 0 },
-        heroPoints: { value: 2, max: 3 },
-        iwr: {
-          weaknesses: [{ type: 'fire', value: 5 }],
-          resistances: [{ type: 'cold', value: 4 }],
-          immunities: [{ type: 'poison' }],
-        },
-      },
-    });
-    hero.items = [shield];
-
-    const heroTok = createDocument('Token', {
-      name: 'Страж',
-      actorId: hero.id,
-      actorLink: true,
-      disposition: 'friendly',
-    });
-
-    // Fire 10 + Weakness 5 = 15 final damage
-    const fireHit = PF2E_COMBAT_AUTOMATION.applyDamage({
-      token: heroTok,
-      actor: hero,
-      rawAmount: 10,
-      damageType: 'fire',
-      locale: 'ru',
-    });
-    expect(fireHit.hpBefore).toBe(30);
-    expect(fireHit.hpAfter).toBe(15);
-    expect(fireHit.iwrSummary).toContain('слабость +5');
-    // The chat line is for everyone
-    expect(fireHit.summaryLine).not.toContain('слабость');
-    expect(fireHit.actorSystemPatch).toBeDefined();
-    expect((fireHit.actorSystemPatch as Record<string, unknown>)['details']).toBeDefined();
-
-    // Poison immunity -> 0 damage
-    const poisonHit = PF2E_COMBAT_AUTOMATION.applyDamage({
-      token: heroTok,
-      actor: hero,
-      rawAmount: 12,
-      damageType: 'poison',
-      locale: 'en',
-    });
-    expect(poisonHit.hpAfter).toBe(30);
-    expect(poisonHit.iwrSummary).toContain('immune');
-
-    // Dead at 0 HP: twice the maximum at once, or a death effect; the text never tells the totals
-    const hit = (rawAmount: number, traits?: string[]) =>
-      PF2E_COMBAT_AUTOMATION.applyDamage({ token: heroTok, actor: hero, rawAmount, traits });
-    expect(hit(40).instantDeath).toBe(false);
-    expect(hit(40, ['death']).instantDeath).toBe(true);
-    expect(hit(10, ['death']).instantDeath).toBe(false);
-    expect(hit(200).instantDeath).toBe(true);
-    expect(hit(40).summaryLine).toBe('Страж: −40 ОЗ');
-
-    // Shield Block against 12 slashing: hardness 5 blocks 5, remaining 7 hits both hero (30->23) and shield (20->13)
-    const blocked = PF2E_COMBAT_AUTOMATION.applyDamage({
-      token: heroTok,
-      actor: hero,
-      rawAmount: 12,
-      damageType: 'slashing',
-      useShieldBlock: true,
-      locale: 'ru',
-    });
-    expect(blocked.shieldBlocked).toBe(5);
-    expect(blocked.hpAfter).toBe(23);
-    expect(blocked.shieldBefore).toBe(20);
-    expect(blocked.shieldAfter).toBe(13);
-    expect(blocked.actorItemsPatch).toBeDefined();
-
-    // Hero Point spend 2 -> 1
-    const spent1 = PF2E_COMBAT_AUTOMATION.spendHeroPoint!(hero);
-    expect(spent1.ok).toBe(true);
-    expect(spent1.remaining).toBe(1);
-  });
-
   it('automates Turn-Start (Slowed action budget) and Turn-End (Frightened decay & Persistent Damage)', () => {
     const hero = createPf2eActor('character', 'Ролан', {
       attributes: { hp: { value: 25, max: 25, temp: 0 } },
@@ -187,7 +26,86 @@ describe('Phase 26 — Live PF2e Combat Automation Provider', () => {
 
     const endRes = PF2E_COMBAT_AUTOMATION.runTurnEnd({ token: tok, actor: hero, locale: 'ru' });
     expect(endRes.tokenStatusEffects).toContain('frightened:1');
-    expect(endRes.messages.some((m) => m.title.includes('Тикающий урон'))).toBe(true);
-    expect(endRes.messages.some((m) => m.detail.includes('frightened 2→1'))).toBe(true);
+    expect(endRes.messages.map((m) => m.detail)).toEqual(['Испуг: 2 → 1']);
+    // The damage is rolled into the chat, nothing is taken off by itself
+    expect(endRes.rolls).toMatchObject([
+      {
+        label: 'Продолжительный урон (1d4 кровотечение)',
+        hitsSpeaker: true,
+        actions: [{ actionId: 'card:persistent-recovery:bleed-1' }],
+      },
+    ]);
+  });
+
+  it('rolls fast healing and the recovery check of a dying creature into the chat', () => {
+    const troll = createPf2eActor('npc', 'Тролль', {
+      attributes: { hp: { value: 10, max: 60 } },
+    });
+    const regeneration = createPf2eItem('action', 'Регенерация', {
+      rules: [
+        { key: 'FastHealing', type: 'regeneration', value: 15, deactivatedBy: ['fire', 'acid'] },
+      ],
+    });
+    const actor = { ...troll, items: [regeneration] };
+    const token = createDocument('Token', { name: 'Тролль', actorId: actor.id });
+    const calm = PF2E_COMBAT_AUTOMATION.runTurnStart({ token, actor, locale: 'ru' });
+    expect(calm.rolls).toMatchObject([
+      {
+        label: 'Получена регенерация',
+        kind: 'damage',
+        formula: '{(15)[healing]}',
+        rollMode: 'gmroll',
+        notes: [{ text: 'Отключается с помощью: огонь, кислота', visibility: 'owner' }],
+      },
+    ]);
+    const owned = { token, actor, hasPlayerOwner: true };
+    expect(PF2E_COMBAT_AUTOMATION.runTurnStart(owned).rolls).toMatchObject([{ rollMode: 'public' }]);
+    // The hit points change when the healing is applied from the card
+    expect(calm.actorSystemPatch).toBeUndefined();
+
+    const hero = createPf2eActor('character', 'Ролан', { attributes: { hp: { value: 0, max: 25 } } });
+    const down = createDocument('Token', {
+      name: 'Ролан',
+      actorId: hero.id,
+      actorLink: true,
+      statusEffects: ['dying:2'],
+    });
+    const start = PF2E_COMBAT_AUTOMATION.runTurnStart({ token: down, actor: hero, locale: 'ru' });
+    expect(start.rolls).toMatchObject([{ dc: 12, check: { action: 'recovery-check' } }]);
+  });
+
+  it('persistent damage hurts when it is rolled, and a recovery check ends it', () => {
+    const hero = createPf2eActor('character', 'Ролан', {
+      attributes: { hp: { value: 25, max: 25, temp: 0 } },
+      conditions: { 'persistent-damage': true },
+      persistentDamage: [{ id: 'pd-1', formula: '4', damageType: 'fire', dc: 10 }],
+    });
+    const token = createDocument('Token', { name: 'Ролан', actorId: hero.id, actorLink: true });
+    const [roll] = PF2E_COMBAT_AUTOMATION.runTurnEnd({ token, actor: hero, locale: 'ru' }).rolls!;
+    const engine = new DiceEngine();
+    engine.setDamageVocabulary(PF2E_DAMAGE_VOCABULARY);
+    const { damage } = engine.roll(roll!.formula, { evaluatePersistent: true });
+    const hit = PF2E_COMBAT_AUTOMATION.applyDamage({
+      target: { token, actor: hero, source: hero },
+      damage: damage!,
+      persistentNow: true,
+      locale: 'ru',
+    });
+    expect(hit).toMatchObject({ applied: 4, persistent: [] });
+
+    const check = { action: 'persistent-recovery', item: 'pd-1' };
+    const input = { check, actor: hero, token, targetActor: null, targetToken: null, locale: 'ru' as const };
+    expect(resolveCheck(input)).toMatchObject({ dc: 10 });
+    expect(
+      PF2E_COMBAT_AUTOMATION.resolveCheckOutcome!({ ...input, total: 4, degree: 'failure' }),
+    ).toBeNull();
+    expect(
+      PF2E_COMBAT_AUTOMATION.resolveCheckOutcome!({ ...input, total: 14, degree: 'success' }),
+    ).toMatchObject({
+      changes: [
+        { who: 'self', system: { persistentDamage: [] }, conditions: { 'persistent-damage': null } },
+      ],
+      lines: ['Продолжительный урон прекратился: огонь'],
+    });
   });
 });

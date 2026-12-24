@@ -210,24 +210,23 @@ describe('names players cannot see above the token', () => {
     });
     host.upsertDocument('Combat', combat);
     const gm = host.listDocuments('User').find((u) => u.role === USER_ROLES.GM)!;
-    const undo = (name: string, tokenId: string, actorId: string) => ({
-      name,
-      tokenId,
-      actorId,
-      hpBefore: 7,
-      hpAfter: 2,
-      hpMax: 28,
-    });
     const report = createDocument('ChatMessage', {
       author: gm.id,
-      content: 'Goblin: -5 HP\nHero: -3 HP',
+      content: 'Goblin takes 5 damage.',
       speaker: { alias: 'Goblin', token: foe.id, actor: goblin.id },
       rolls: [
         {
           targetName: 'Goblin',
           targetTokenId: foe.id,
-          targetLabel: 'The target',
-          undoEntries: [undo('Goblin', foe.id, goblin.id), undo('Hero', mine.id, hero.id)],
+          damageOptions: ['self:trait:fiend'],
+          damageReport: {
+            tokenId: foe.id,
+            actorId: goblin.id,
+            name: 'Goblin',
+            text: '{actor} takes 5 damage.',
+            details: ['Weakness: fire +5'],
+          },
+          damageUndo: { hp: 5 },
         },
       ],
     });
@@ -246,14 +245,15 @@ describe('names players cannot see above the token', () => {
     expect([seen(foe.id).name, seen(mine.id).name]).toEqual(['', 'Hero']);
     expect(names()).toEqual(['Hero', '']);
     expect(message().speaker.alias).toBe('GM');
-    expect(message().content).toBe('The target: -5 HP\nHero: -3 HP');
+    expect(message().content).toBe('');
+    expect(message().rolls[0]).toMatchObject({ damageReport: { name: '', text: '{actor} takes 5 damage.' } });
     expect(JSON.stringify(message())).not.toContain('Goblin');
     expect(stored(foe.id).name).toBe('Goblin');
 
     show('hover');
     expect(seen(foe.id).name).toBe('Goblin');
     expect(names()).toEqual(['Hero', 'Goblin']);
-    expect(message().content).toContain('Goblin: -5 HP');
+    expect(message().content).toContain('Goblin takes');
 
     show('none');
     expect(names()).toEqual(['Hero', '']);
@@ -261,10 +261,33 @@ describe('names players cannot see above the token', () => {
     expect(names()).toEqual(['Hero', 'Goblin']);
   });
 
-  it('exact hit points of others never come with a damage report', async () => {
-    const { message, mine } = await battle();
-    const [roll] = message().rolls as { undoEntries: { tokenId: string }[] }[];
-    expect(roll!.undoEntries.map((e) => e.tokenId)).toEqual([mine.id]);
+  it('a damage report tells neither weaknesses of others nor how to take it back', async () => {
+    const { message, host, goblin } = await battle();
+    const card = () => message().rolls[0] as Record<string, unknown>;
+    expect(card()['damageReport']).not.toHaveProperty('details');
+    for (const key of ['damageUndo', 'damageOptions', 'mayUndo']) expect(card()).not.toHaveProperty(key);
+
+    // Whoever runs the creature may undo it, but the host keeps the data
+    host.upsertDocument('Actor', {
+      ...goblin,
+      ownership: { default: OWNERSHIP_LEVELS.OWNER, users: {} },
+    });
+    const stored = host.getDocument('ChatMessage', message().id)!;
+    host.upsertDocument('ChatMessage', {
+      ...stored,
+      rolls: [
+        {
+          ...(stored.rolls[0] as Record<string, unknown>),
+          damageReport: {
+            ...(stored.rolls[0] as { damageReport: object }).damageReport,
+            detailsForAll: true,
+          },
+        },
+      ],
+      updatedAt: stored.updatedAt + 1,
+    });
+    expect(card()).toMatchObject({ mayUndo: true, damageReport: { details: ['Weakness: fire +5'] } });
+    expect(card()).not.toHaveProperty('damageUndo');
   });
 
   it('a player who was away gets the tracker and the chat by the new rules', async () => {

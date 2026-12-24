@@ -1,4 +1,5 @@
-import type { ChatCardOutcomeNote, TokenHudDialogField, TokenHudInteractionResult } from '@delve/sdk';
+import type { ChatCardOutcomeNote } from '@delve/shared';
+import type { TokenHudDialogField, TokenHudInteractionResult } from '@delve/sdk';
 import { SKILL_DEFINITIONS, SKILL_SLUGS } from '../constants/index.js';
 import { actionRollRequest, escapeStatistic } from './actionRolls.js';
 import { num, type HudActionContext, type Pf2eActionGlyph } from './shared.js';

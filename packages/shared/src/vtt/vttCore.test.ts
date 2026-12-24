@@ -28,9 +28,25 @@ import {
 const PERF_SLACK = process.env.CI ? 4 : 1;
 
 describe('Phase 6 — Core VTT Tools (Combat, Chat, Journals, Tables, Cards, Macros, Search, Audio, Workspace)', () => {
+  it('rolls initiative only for those without it, and takes it back from everybody', () => {
+    const tracker = new CombatTrackerEngine();
+    const { id } = tracker.createCombat({ activate: true });
+    tracker.addCombatant(id, { name: 'Ronan', initiative: 15, isNpc: false });
+    tracker.addCombatant(id, { name: 'Mira', isNpc: false });
+    tracker.addCombatant(id, { name: 'Ogre', isNpc: true });
+    const missing = (target?: 'all' | 'npcs') =>
+      tracker.combatantsWithoutInitiative(id, target).map(({ name }) => name).sort();
+    expect(missing()).toEqual(['Mira', 'Ogre']);
+    expect(missing('npcs')).toEqual(['Ogre']);
+    tracker.startCombat(id);
+    expect(tracker.getCurrentCombatant(id)?.name).toBe('Ronan');
+    tracker.resetInitiative(id);
+    expect(missing()).toHaveLength(3);
+    expect(tracker.getCurrentCombatant(id)?.name).toBe('Ronan');
+  });
+
   it('runs multi-encounter Combat Tracker with PF2e tie-breakers, Delay/Resume, drag reorder, and all 5 lifecycle hooks', () => {
-    const dice = new DiceEngine(new SeededRandomSource(42));
-    const tracker = new CombatTrackerEngine({ diceEngine: dice, tieBreaker: 'npc-first' });
+    const tracker = new CombatTrackerEngine({ tieBreaker: 'npc-first' });
     const events: string[] = [];
 
     tracker.on('onCombatStart', (e) => events.push(`start:r${e.round}`));
@@ -113,24 +129,56 @@ describe('Phase 6 — Core VTT Tools (Combat, Chat, Journals, Tables, Cards, Mac
     expect(chat.getMessagesForUser(p1)[1]?.blindRedacted).toBe(true);
     expect(chat.getMessagesForUser(p2)).toHaveLength(1);
 
+    // The page of a player goes through the messages once more: the owner keeps the buttons and own notes
+    const own = createDocument('Actor', { name: 'Hero', ownership: { default: 0, users: { [p1.id]: 3 } } });
+    const rolled = chat.appendMessage(
+      createDocument('ChatMessage', {
+        author: gm.id,
+        speaker: { scene: null, actor: own.id, token: null, alias: 'Hero' },
+        rolls: [
+          { total: 4, actions: [{ label: 'Recover', actionId: 'x' }], notes: [{ text: 'mine', visibility: 'owner' }] },
+        ],
+      }),
+    );
+    const context = { actorsById: new Map([[own.id, own]]) };
+    const seenBy = (user: typeof p1) => chat.getMessagesForUser(user, context).at(-1)!.rolls[0]!;
+    expect(seenBy(p1)).toMatchObject({ actions: [{ label: 'Recover' }], notes: [{ text: 'mine' }] });
+    expect(seenBy(p2)).toMatchObject({ actions: [], notes: [] });
+    chat.removeMessages([rolled.id]);
+
     // Whisper from p1 to Мастер
-    chat.postInput('/w Мастер Я ищу ловушки на сундуке', { author: p1, users });
+    chat.postInput('/gm Я ищу ловушки на сундуке', { author: p1, users });
     expect(chat.getMessagesForUser(gm)).toHaveLength(3);
     expect(chat.getMessagesForUser(p2)).toHaveLength(1);
+    expect(chat.postInput('/reply Там игла', { author: gm, users }).message?.whisper).toEqual([p1.id]);
+    // A mistyped whisper or name is not read out to the table
+    expect(chat.postInput('/gmm секрет', { author: p1, users }).error?.code).toBe('unknownCommand');
+    expect(chat.postInput('/w Никто секрет', { author: p1, users }).error?.code).toBe('noRecipient');
+    expect(chat.postInput('/r 2d6+', { author: p1, users }).error).toEqual({
+      code: 'badFormula',
+      detail: '2d6+',
+    });
+    expect(chat.postInput('/em кивает', { author: p1, users }).error?.code).toBe('noSpeaker');
+    // Two lines are two rolls of one message
+    const twice = chat.postInput('/gmr 1d20 # Дубль\n/r 1d4', { author: p1, users }).message!;
+    expect([twice.rolls.length, twice.rollMode, twice.flavor]).toEqual([2, 'gmroll', 'Дубль']);
+    expect(chat.removeMessages([twice.id])).toEqual([twice.id]);
 
-    // IC speech with inline roll emits speech bubble
-    const icRes = chat.postInput('/ic Моя клятва крепка! [[/r 1d4+1]]', {
+    // Words of a creature are in character: an immediate roll is part of the text, `/r` is a button
+    const icRes = chat.postInput('Моя клятва крепка! [[1d4+1]]{раз} [[/r 1d4+1]]', {
       author: p1,
       users,
       speaker: { scene: 's_1', token: 'tok_kira', alias: 'Брана' },
     });
-    expect(icRes.message?.content).toContain('=');
+    expect(icRes.message?.style).toBe('ic');
+    expect(icRes.message?.content).toBe('Моя клятва крепка! [[#0]]{раз} [[/r 1d4+1]]');
+    expect(icRes.message?.rolls[0]).toMatchObject({ inline: true, formula: '1d4+1' });
     expect(bubbles).toHaveLength(1);
     expect(bubbles[0]?.tokenId).toBe('tok_kira');
 
     const md = chat.exportLog('markdown', gm);
     expect(md).toContain('Удар топором');
-    expect(JSON.parse(chat.exportLog('json', gm))).toHaveLength(4);
+    expect(JSON.parse(chat.exportLog('json', gm))).toHaveLength(5);
   });
 
   it('manages Multi-Page Journals, TOC, TipTap/Foundry enrichers, secret isolation, and Show to Players', () => {

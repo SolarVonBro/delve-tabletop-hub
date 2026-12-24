@@ -7,11 +7,8 @@ import {
   evaluateFlanking,
   type MapTokenGeometry,
 } from './flankingAndCover.js';
-import {
-  PF2E_COMBAT_AUTOMATION,
-  deriveActorReachFt,
-  resolveTokenFlankingReach,
-} from './liveAutomation.js';
+import { PF2E_COMBAT_AUTOMATION } from './liveAutomation.js';
+import { deriveActorReachFt, resolveTokenFlankingReach } from './tokenGeometry.js';
 
 const at = (
   id: string,

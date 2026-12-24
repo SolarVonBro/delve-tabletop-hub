@@ -1,5 +1,5 @@
 import { cloneDefault, createDocument, type ActorDocument, type ItemDocument } from '@delve/shared';
-import type { IwrProfile } from '../combat/iwr.js';
+import type { IwrProfile } from '../damage/iwr.js';
 import {
   SKILL_SLUGS,
   SPEED_TYPES,
@@ -30,6 +30,7 @@ import {
   type FamiliarSystemData,
   type HazardSystemData,
   type LootSystemData,
+  type NpcSystemData,
   type PartySystemData,
   type VehicleSystemData,
 } from '../schemas/index.js';
@@ -53,6 +54,7 @@ import {
   type CharacterDerivedData,
   type Pf2ePrepareOptions,
 } from './prepareCharacter.js';
+import { prepareNpcStrike, type NpcStrikeSetup, type PreparedNpcStrike } from './npcStrikes.js';
 import { preparePf2eItem } from './prepareItem.js';
 import { collectRuleBatches } from './ruleBatches.js';
 import { selectBaseSpeed } from './strikeRules.js';
@@ -72,15 +74,45 @@ export interface HazardDerivedData {
   readonly brokenThreshold: number;
   readonly isBroken: boolean;
   readonly isDestroyed: boolean;
+  readonly strikes: readonly PreparedNpcStrike[];
+  readonly iwr: IwrProfile;
+  readonly synthetics: RuleElementSynthetics;
+  readonly rollOptions: readonly string[];
 }
 
-export function prepareHazardData(actor: ActorDocument): ActorDocument {
+export function prepareHazardData(actor: ActorDocument, options: Pf2ePrepareOptions = {}): ActorDocument {
   const sys: HazardSystemData = HazardSystemSchema.parse(actor.system ?? {});
   const preparedItems = (actor.items ?? []).map((it) => preparePf2eItem(it, actor));
   const bt = sys.attributes.hp.brokenThreshold ?? Math.floor(sys.attributes.hp.max / 2);
 
+  const { level } = sys.details;
+  const { rollOptionToggles } = sys as Partial<Pick<NpcSystemData, 'rollOptionToggles'>>;
+  const toggles = { ...rollOptionToggles, ...options.toggles };
+  const rollOptions = buildRollOptions({
+    self: { type: 'hazard', level, traits: sys.traits.value },
+    toggles,
+    extra: options.extraRollOptions,
+  });
+  const synthetics = processRuleElements({
+    actorLevel: level,
+    abilities: {},
+    rollOptions,
+    toggles,
+    targetTokenId: options.targetTokenId,
+    batches: collectRuleBatches({ source: `hazard:${actor.name}`, level, rules: sys.rules, items: preparedItems }),
+    actorData: { attributes: { ...sys.attributes, hp: { ...sys.attributes.hp } } },
+  });
+  for (const option of synthetics.rollOptions) rollOptions.add(option);
+  const setup: NpcStrikeSetup = {
+    synthetics,
+    rollOptions,
+    domainMap: synthetics.modifiers,
+    damageDelta: 0,
+    extraModifiers: [],
+  };
+
   const derived: HazardDerivedData = {
-    level: sys.details.level,
+    level,
     isComplex: sys.details.isComplex,
     stealthBonus: sys.attributes.stealth.value,
     stealthDC: sys.attributes.stealth.dc,
@@ -91,6 +123,10 @@ export function prepareHazardData(actor: ActorDocument): ActorDocument {
     brokenThreshold: bt,
     isBroken: sys.attributes.hp.max > 0 && sys.attributes.hp.value <= bt,
     isDestroyed: sys.attributes.hp.max > 0 && sys.attributes.hp.value <= 0,
+    strikes: preparedItems.filter((it) => it.type === 'melee').map((it) => prepareNpcStrike(it, setup)),
+    iwr: mergeIwrWithSynthetics(sys.attributes.iwr, synthetics),
+    synthetics,
+    rollOptions: [...rollOptions],
   };
 
   return {
@@ -562,10 +598,8 @@ export interface FamiliarDerivedData {
   readonly ac: number;
   readonly saves: Record<SaveType, number>;
   readonly perception: number;
-  readonly acrobatics: number;
-  readonly stealth: number;
-  /** Modifier of a skill without rules about it. */
-  readonly otherSkills: number;
+  /** Level alone (`FamiliarPF2e#attackStatistic`). */
+  readonly attack: number;
   readonly skills: Record<SkillSlug, number>;
   readonly speeds: Partial<Record<SpeedType, number>>;
   readonly effectiveSize: CreatureSize;
@@ -738,9 +772,7 @@ export function prepareFamiliarData(
     ac,
     saves,
     perception: levelBonus + attributeBonus + bonusTo('perception'),
-    acrobatics: skills.acrobatics,
-    stealth: skills.stealth,
-    otherSkills: levelBonus,
+    attack: levelBonus + bonusTo('attack-roll'),
     skills,
     speeds,
     abilityLimit: sys.details.abilityCount,
@@ -786,7 +818,6 @@ export interface PartyMemberSummary {
   readonly reflex: number;
   readonly will: number;
   readonly landSpeed: number;
-  readonly heroPoints: number;
   readonly carriedBulk: number;
   readonly isEncumbered: boolean;
   readonly languages: readonly string[];
@@ -833,7 +864,6 @@ export function preparePartyData(
     const prepared = prepareCharacterData(m, options);
     const d = prepared.system.derived as CharacterDerivedData;
     const det = prepared.system.details as { languages?: string[] };
-    const attrs = prepared.system.attributes as { heroPoints?: { value?: number } };
     const exploration = Array.isArray(prepared.system.exploration)
       ? (prepared.system.exploration as string[])
       : [];
@@ -859,7 +889,6 @@ export function preparePartyData(
       reflex: d.saves.reflex.totalModifier,
       will: d.saves.will.totalModifier,
       landSpeed: d.speeds.land,
-      heroPoints: attrs.heroPoints?.value ?? 1,
       carriedBulk: d.bulk.carriedBulk,
       isEncumbered: d.bulk.isEncumbered,
       languages: langs,

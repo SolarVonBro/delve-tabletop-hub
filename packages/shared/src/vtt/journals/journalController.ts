@@ -10,6 +10,18 @@ import {
   type JournalPageDocument,
 } from '../../documents/index.js';
 import { cloneDefault } from '../../schema/index.js';
+import {
+  CHECK_TAG,
+  DAMAGE_TAG,
+  INLINE_ROLL_TAG,
+  formatLinkParams,
+  isDcHidden,
+  parseLinkParams,
+  checkGroup,
+  splitCheckParams,
+  splitFlavor,
+  type LinkParams,
+} from '../links/index.js';
 
 export interface JournalTocItem {
   pageId: string;
@@ -45,6 +57,15 @@ export interface ParsedDamageEnricher {
   options: string[];
   label: string;
   raw: string;
+  /** Every parameter of the link by its lower-case name; the formula as it is written is `value`. */
+  params: Record<string, string>;
+}
+
+/** `[[/gmr 1d4 #rounds]]{1d4 rounds}` */
+export interface ParsedInlineRoll {
+  readonly formula: string;
+  readonly mode: string;
+  readonly flavor: string;
 }
 
 export interface ParsedTemplateEnricher {
@@ -74,44 +95,28 @@ export interface JournalShowEvent {
   timestamp: number;
 }
 
-const INLINE_ROLL_TAG =
-  /\[\[(\/(?:r|roll|gmr|gmroll|br|broll|blindroll|sr|selfroll)\s+)?((?:[^[\]]|\[[^\]]*\])+)\]\]/gi;
+/** Result of a roll that was made when the text was posted; the number is its place in `inlineRolls`. */
+const ROLLED_TAG = /\[\[#(\d+)\]\](?:\{([^}]*)\})?/g;
 const ACTION_TAG = /\[\[\/act\s+([a-z0-9-]+)([^\]]*)\]\](?:\{([^}]+)\})?/gi;
 const UUID_TAG = /@UUID\[([^\]]+)\](?:\{([^}]+)\})?/g;
-const CHECK_TAG = /@Check\[((?:[^[\]]|\[[^\]]*\])+)\](?:\{([^}]+)\})?/g;
-const DAMAGE_TAG = /@Damage\[((?:[^[\]]|\[[^\]]*\])+)\](?:\{([^}]+)\})?/g;
 const TEMPLATE_TAG = /@Template\[((?:[^[\]]|\[[^\]]*\])+)\](?:\{([^}]+)\})?/g;
 const LOCALIZE_TAG = /@Localize\[([^\]]+)\]/g;
 const DELVE_MENTION_TAG = /(^|[\s(>])@([\p{L}\p{N}_-]{2,40})/gu;
 
+/** Also hides `@` and `[`: what is written once must not be taken for another link. */
 function escapeAttr(val: string): string {
   return val
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
-function parsePipeParams(raw: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const part of raw.split('|')) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const colon = trimmed.indexOf(':');
-    if (colon > 0) {
-      out[trimmed.slice(0, colon).trim().toLowerCase()] = trimmed.slice(colon + 1).trim();
-    } else if (trimmed.toLowerCase() === 'basic') {
-      out['basic'] = 'true';
-    } else if (!out['value']) {
-      out['value'] = trimmed;
-    }
-  }
-  return out;
+    .replace(/>/g, '&gt;')
+    .replace(/@/g, '&#64;')
+    .replace(/\[/g, '&#91;');
 }
 
 /** Parses `@Check[type:athletics|dc:20|traits:attack,manipulate|basic:true]` parameters. */
 export function parseCheckEnricher(rawParams: string, label?: string): ParsedCheckEnricher {
-  const params = parsePipeParams(rawParams);
+  const params = parseLinkParams(rawParams);
   const type = (params['type'] ?? params['value'] ?? 'check').trim().toLowerCase();
   const dcRaw = params['dc'] ? Number(params['dc']) : NaN;
   const dc = Number.isFinite(dcRaw) ? dcRaw : null;
@@ -132,27 +137,17 @@ export function parseCheckEnricher(rawParams: string, label?: string): ParsedChe
   };
 }
 
-/** `type:arcana,religion|adjustment:0,-2`: one button for every statistic. */
-function splitCheck(rawParams: string): string[] {
-  const { value, ...params } = parsePipeParams(rawParams);
-  const types = (params['type'] ?? value ?? '').split(',').map((type) => type.trim());
-  if (types.length < 2) return [rawParams];
-  const adjustments = (params['adjustment'] ?? '').split(',');
-  return types.filter(Boolean).map((type, i) =>
-    Object.entries({ ...params, type, adjustment: adjustments[i]?.trim() || '0' })
-      .map(([key, val]) => `${key}:${val}`)
-      .join('|'),
-  );
-}
-
 /**
  * Parses `@Damage[(2d6+4)[fire]|options:area-damage]` or `@Damage[4d6[slashing]]`.
  * Strips PF2e `[type]` bracket syntax from the rollable dice formula while preserving `damageType`.
  */
 export function parseDamageEnricher(rawExpr: string, label?: string): ParsedDamageEnricher {
   const [exprPart = '', ...rest] = rawExpr.split('|');
-  const params = parsePipeParams(rest.join('|'));
   const cleanExpr = exprPart.trim();
+  const params: Record<string, string> = {
+    ...parseLinkParams(`|${rest.join('|')}`),
+    value: cleanExpr,
+  };
 
   // Extract first bracketed damage type (e.g. `4d6[fire]`, `(2d6+4)[piercing,cold]`)
   const typeMatch = cleanExpr.match(/\[([a-zA-Z0-9,\s_-]+)\]/);
@@ -167,6 +162,7 @@ export function parseDamageEnricher(rawExpr: string, label?: string): ParsedDama
     .filter(Boolean);
 
   return {
+    params,
     formula: rollFormula || '1d6',
     damageType,
     options,
@@ -179,7 +175,7 @@ export function parseDamageEnricher(rawExpr: string, label?: string): ParsedDama
  * Parses `@Template[type:cone|distance:15]` or `@Template[burst|distance:20]` into canvas template specs.
  */
 export function parseTemplateEnricher(rawParams: string, label?: string): ParsedTemplateEnricher {
-  const params = parsePipeParams(rawParams);
+  const params = parseLinkParams(rawParams);
   const kind = (params['type'] ?? params['value'] ?? 'burst').trim().toLowerCase();
   const distRaw = Number(params['distance'] ?? '15');
   const distance = Number.isFinite(distRaw) && distRaw > 0 ? distRaw : 15;
@@ -219,6 +215,45 @@ export function sanitizeEnrichedHtml(raw: string): string {
     .replace(/\b(href|src)\s*=\s*(['"])\s*javascript:[^'"]*\2/gi, '$1=$2#$2');
 }
 
+export interface EnrichedCheck {
+  readonly label: string;
+  readonly icon?: string;
+  /** The reader must not learn the DC. */
+  readonly dcHidden?: boolean;
+  /** What the link says once the creature and the item of the text are taken into account. */
+  readonly params?: LinkParams;
+  /** Words only: somebody else rolls it. */
+  readonly plain?: boolean;
+  /** What a repost is called, and who reads that name. */
+  readonly name?: string;
+}
+
+export interface EnrichedDamage {
+  readonly label: string;
+  readonly icon?: string;
+  readonly title?: string;
+  /** The creature has changed the damage. */
+  readonly altered?: boolean;
+}
+
+/** A place for an icon: the component that shows the text puts it there. */
+const iconSlot = (icon: string | undefined): string =>
+  icon ? `<i class="delve-link-icon" data-icon="${escapeAttr(icon)}"></i>` : '';
+
+/** A link with the button that posts it to the chat. */
+function withRepost(
+  button: string,
+  post: { readonly text: string; readonly name: string; readonly hidden: boolean },
+  title: string | undefined,
+): string {
+  if (!title) return button;
+  return (
+    `<span class="delve-link">${button}<button type="button" class="delve-repost" data-text="${escapeAttr(post.text)}" ` +
+    `data-name="${escapeAttr(post.name)}"${post.hidden ? ' data-hidden="true"' : ''} title="${escapeAttr(title)}" ` +
+    `aria-label="${escapeAttr(title)}">${iconSlot('message-square')}</button></span>`
+  );
+}
+
 /**
  * Enriches TipTap / PF2e / Delve HTML with interactive Foundry-parity tokens:
  * - Inline rolls `[[/r 2d6+4]]` / `[[/br 1d20+5]]`
@@ -239,10 +274,18 @@ export function enrichJournalHtml(
     isGm?: boolean;
     localize?: (key: string) => string;
     damageTypeLabel?: (slug: string) => string;
-    /** Name of `@Check[…]`, with the DC when the reader may know it. */
-    checkLink?: (
-      params: Readonly<Record<string, string>>,
-    ) => { label: string; dcHidden?: boolean } | null;
+    /** What the game system makes of `@Check[…]`: its name, with the DC when the reader may know it. */
+    checkLink?: (params: LinkParams, label: string | undefined) => EnrichedCheck | null;
+    /** The same of `@Damage[…]`: the formula of the creature whose text it is. */
+    damageLink?: (params: LinkParams, label: string | undefined) => EnrichedDamage | null;
+    /** The same of `@Template[…]`; the distance may be a formula. */
+    areaLink?: (params: LinkParams) => { label: string; icon?: string; distance: number } | null;
+    /** Formula of `[[/r …]]` with the numbers of the creature. */
+    fillFormula?: (formula: string) => string;
+    /** Tooltip of the button that posts a link to the chat; without it there are no such buttons. */
+    repostLabel?: string;
+    /** Rolls the text refers to with `[[#0]]`. */
+    inlineRolls?: readonly Readonly<Record<string, unknown>>[];
     /** Name and details of `[[/act <slug> …]]`; the game system knows its actions. */
     actionLink?: (
       slug: string,
@@ -280,22 +323,47 @@ export function enrichJournalHtml(
     const display = link?.details ? `${name} (${link.details})` : name;
     tokens.push({ kind: 'action', raw: full, label: display, payload: { ...params, slug } });
     const query = new URLSearchParams(params).toString();
-    return (
+    return withRepost(
       `<button type="button" class="delve-action-btn" data-action="${escapeAttr(slug)}" ` +
-      `data-params="${escapeAttr(query)}" title="${escapeAttr((link?.traits ?? []).join(', '))}">` +
-      (link?.glyph
-        ? `<span class="delve-action-glyph">${escapeAttr(/^\d$/.test(link.glyph) ? `${link.glyph}A` : link.glyph)}</span>`
-        : '') +
-      `${escapeAttr(display)}</button>`
+        `data-params="${escapeAttr(query)}" title="${escapeAttr((link?.traits ?? []).join(', '))}">` +
+        (link?.glyph
+          ? `<span class="delve-action-glyph">${escapeAttr(/^\d$/.test(link.glyph) ? `${link.glyph}A` : link.glyph)}</span>`
+          : '') +
+        `${escapeAttr(display)}</button>`,
+      { text: full, name: '', hidden: false },
+      options?.repostLabel,
     );
   });
 
-  html = html.replace(INLINE_ROLL_TAG, (full, prefix: string | undefined, expr: string) => {
-    const formula = expr.trim();
-    const mode = (prefix ?? '/r').trim();
-    tokens.push({ kind: 'inlineRoll', raw: full, label: formula, payload: { formula, mode } });
-    return `<button type="button" class="delve-inline-roll" data-formula="${escapeAttr(formula)}" data-mode="${escapeAttr(mode)}">${escapeAttr(formula)}</button>`;
-  });
+  if (options?.inlineRolls) {
+    const rolls = options.inlineRolls;
+    html = html.replace(ROLLED_TAG, (_full, index: string, label: string | undefined) => {
+      const roll = rolls[Number(index)];
+      const total = roll ? String(roll['total'] ?? '') : '?';
+      const how = roll ? `${String(roll['formula'] ?? '')}: ${String(roll['breakdown'] ?? '')}` : '';
+      return (
+        `<span class="delve-rolled" title="${escapeAttr(how)}">` +
+        `${label ? `${escapeAttr(label.trim())}: ` : ''}<strong>${escapeAttr(total)}</strong></span>`
+      );
+    });
+  }
+
+  html = html.replace(
+    INLINE_ROLL_TAG,
+    (full, prefix: string | undefined, body: string, label: string | undefined) => {
+      const { formula: written, flavor } = splitFlavor(body);
+      const formula = options?.fillFormula?.(written) ?? written;
+      const mode = (prefix ?? '/r').trim();
+      const display = label?.trim() || formula;
+      tokens.push({ kind: 'inlineRoll', raw: full, label: display, payload: { formula, mode } });
+      return (
+        `<button type="button" class="delve-inline-roll" data-formula="${escapeAttr(formula)}" ` +
+        `data-mode="${escapeAttr(mode)}"${flavor ? ` data-flavor="${escapeAttr(flavor)}"` : ''} ` +
+        `title="${escapeAttr([formula, flavor].filter(Boolean).join(' - '))}">` +
+        `${escapeAttr(display)}</button>`
+      );
+    },
+  );
 
   html = html.replace(UUID_TAG, (full, uuid: string, label: string | undefined) => {
     const cleanUuid = uuid.trim();
@@ -304,30 +372,48 @@ export function enrichJournalHtml(
     return `<a class="delve-uuid-link" draggable="true" data-uuid="${escapeAttr(cleanUuid)}" data-label="${escapeAttr(display)}">${escapeAttr(display)}</a>`;
   });
 
-  html = html.replace(CHECK_TAG, (full, allParams: string, label: string | undefined) =>
-    splitCheck(allParams)
-      .map((rawParams) => {
-        const parsed = parseCheckEnricher(rawParams, label);
-        const link = options?.checkLink?.(parsed.params);
-        const dc = parsed.dc !== null ? ` КС ${parsed.dc}` : '';
-        const display = (
-          label ??
-          link?.label ??
-          `${parsed.basic ? 'Баз. ' : ''}${parsed.type}${dc}`
-        ).trim();
-        tokens.push({ kind: 'check', raw: full, label: display, payload: parsed.params });
-        return (
-          `<button type="button" class="delve-check-btn" data-check="${escapeAttr(rawParams)}"` +
-          `${link?.dcHidden ? ' data-dc-hidden="true"' : ''} data-label="${escapeAttr(display)}">${escapeAttr(display)}</button>`
-        );
-      })
-      .join(' '),
-  );
+  html = html.replace(CHECK_TAG, (full, allParams: string, label: string | undefined) => {
+    const links = splitCheckParams(parseLinkParams(allParams)).map((params) => {
+      const link = options?.checkLink?.(params, label);
+      const known = link?.params ?? params;
+      const hidden = link?.dcHidden === true || isDcHidden(known);
+      const dc = !hidden && known['dc'] ? ` КС ${known['dc']}` : '';
+      const display = (
+        label ??
+        link?.label ??
+        `${params['basic'] === 'true' ? 'Баз. ' : ''}${params['type']}${dc}`
+      ).trim();
+      tokens.push({ kind: 'check', raw: full, label: display, payload: { ...known } });
+      const raw = formatLinkParams(known);
+      return { link, raw, hidden, display, text: `@Check[${raw}]${label ? `{${label}}` : ''}` };
+    });
+    const buttons = links.map(({ link, raw, hidden, display, text }) =>
+      link?.plain
+        ? escapeAttr(display)
+        : withRepost(
+            `<button type="button" class="delve-check-btn" data-check="${escapeAttr(raw)}"` +
+              `${hidden ? ' data-dc-hidden="true"' : ''} data-label="${escapeAttr(display)}">` +
+              `${iconSlot(link?.icon)}${escapeAttr(display)}</button>`,
+            {
+              text,
+              name: link?.name ?? '',
+              hidden: hidden || (link?.params?.['showdc'] ?? 'all') !== 'all',
+            },
+            options?.repostLabel,
+          ),
+    );
+    return buttons.length > 1 ? checkGroup(buttons) : (buttons[0] ?? '');
+  });
 
   html = html.replace(DAMAGE_TAG, (full, expr: string, label: string | undefined) => {
     const parsed = parseDamageEnricher(expr, label);
+    const link = options?.damageLink?.(parsed.params, label);
     const type = parsed.damageType && options?.damageTypeLabel?.(parsed.damageType).toLowerCase();
-    const display = (label ?? (type ? `${parsed.formula} ${type}` : parsed.label)).trim();
+    const display = (
+      link?.label ??
+      label ??
+      (type ? `${parsed.formula} ${type}` : parsed.label)
+    ).trim();
     tokens.push({
       kind: 'damage',
       raw: full,
@@ -337,12 +423,22 @@ export function enrichJournalHtml(
         ...(parsed.damageType ? { damageType: parsed.damageType } : {}),
       },
     });
-    return `<button type="button" class="delve-damage-btn" data-damage="${escapeAttr(expr.trim())}" data-label="${escapeAttr(display)}">${escapeAttr(display)}</button>`;
+    return (
+      `<button type="button" class="delve-damage-btn${link?.altered ? ' altered' : ''}" ` +
+      `data-damage="${escapeAttr(expr.trim())}" data-label="${escapeAttr(display)}"` +
+      `${link?.title ? ` title="${escapeAttr(link.title)}"` : ''}>` +
+      `${iconSlot(link?.icon)}${escapeAttr(display)}</button>`
+    );
   });
 
   html = html.replace(TEMPLATE_TAG, (full, rawParams: string, label: string | undefined) => {
-    const parsed = parseTemplateEnricher(rawParams, label);
-    const display = (label ?? parsed.label).trim();
+    const params = parseLinkParams(rawParams);
+    const link = options?.areaLink?.({ ...params, type: params['type'] ?? params['value'] ?? '' });
+    const raw = link
+      ? rawParams.replace(/distance:[^|]*/i, `distance:${link.distance}`)
+      : rawParams;
+    const parsed = parseTemplateEnricher(raw, label);
+    const display = (label ?? link?.label ?? parsed.label).trim();
     tokens.push({
       kind: 'template',
       raw: full,
@@ -354,7 +450,7 @@ export function enrichJournalHtml(
         width: String(parsed.width),
       },
     });
-    return `<button type="button" class="delve-template-btn" data-template="${escapeAttr(rawParams)}" data-label="${escapeAttr(display)}">${escapeAttr(display)}</button>`;
+    return `<button type="button" class="delve-template-btn" data-template="${escapeAttr(raw)}" data-label="${escapeAttr(display)}">${iconSlot(link?.icon)}${escapeAttr(display)}</button>`;
   });
 
   html = html.replace(

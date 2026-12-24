@@ -1,4 +1,4 @@
-import type { BilingualLabel, DamageType } from '../constants/index.js';
+import type { BilingualLabel } from '../constants/index.js';
 import type { Pf2eModifierInput } from '../rules/modifiers/index.js';
 
 /**
@@ -42,7 +42,7 @@ export const PRECIOUS_MATERIALS = [
   'duskwood',
   'orichalcum',
   'abysium',
-  'djeset',
+  'djezet',
   'inubrix',
   'noqual',
   'peachwood',
@@ -146,15 +146,15 @@ export const PRECIOUS_MATERIAL_SPECS: Record<PreciousMaterialType, PreciousMater
     armorSpeedPenaltyReductionFt: 0,
     attackTraits: ['abysium'],
   },
-  djeset: {
-    slug: 'djeset',
+  djezet: {
+    slug: 'djezet',
     ru: 'Джезет',
-    en: 'Djeset',
+    en: 'Djezet',
     reducesBulk: false,
     armorStrengthReduction: 0,
     armorCheckPenaltyReduction: 0,
     armorSpeedPenaltyReductionFt: 0,
-    attackTraits: ['djeset'],
+    attackTraits: ['djezet'],
   },
   inubrix: {
     slug: 'inubrix',
@@ -251,6 +251,7 @@ export const PRECIOUS_MATERIAL_SPECS: Record<PreciousMaterialType, PreciousMater
 const MATERIAL_ALIAS_MAP: Record<string, PreciousMaterialType> = {
   mithral: 'dawnsilver',
   darkwood: 'duskwood',
+  djeset: 'djezet',
 };
 
 export function normalizePreciousMaterial(
@@ -267,155 +268,6 @@ export function getMaterialSpec(raw: string | null | undefined): PreciousMateria
   const norm = normalizePreciousMaterial(raw);
   return norm ? PRECIOUS_MATERIAL_SPECS[norm] : null;
 }
-
-// ---------------------------------------------------------------------------
-// Weapon Property Runes Catalog
-// ---------------------------------------------------------------------------
-export interface WeaponPropertyRuneDamage {
-  readonly dice: number;
-  readonly die: string;
-  readonly damageType: DamageType;
-  readonly predicate?: readonly string[];
-}
-
-export interface WeaponPropertyRuneSpec extends BilingualLabel {
-  readonly slug: string;
-  readonly level: number;
-  readonly traits: readonly string[];
-  readonly damage?: WeaponPropertyRuneDamage;
-}
-
-export const WEAPON_PROPERTY_RUNES: Record<string, WeaponPropertyRuneSpec> = {
-  flaming: {
-    slug: 'flaming',
-    ru: 'Пылающая',
-    en: 'Flaming',
-    level: 8,
-    traits: ['fire', 'magical'],
-    damage: { dice: 1, die: 'd6', damageType: 'fire' },
-  },
-  greaterFlaming: {
-    slug: 'greaterFlaming',
-    ru: 'Великая пылающая',
-    en: 'Greater Flaming',
-    level: 15,
-    traits: ['fire', 'magical'],
-    damage: { dice: 1, die: 'd6', damageType: 'fire' },
-  },
-  frost: {
-    slug: 'frost',
-    ru: 'Морозная',
-    en: 'Frost',
-    level: 8,
-    traits: ['cold', 'magical'],
-    damage: { dice: 1, die: 'd6', damageType: 'cold' },
-  },
-  shock: {
-    slug: 'shock',
-    ru: 'Шокирующая',
-    en: 'Shock',
-    level: 8,
-    traits: ['electricity', 'magical'],
-    damage: { dice: 1, die: 'd6', damageType: 'electricity' },
-  },
-  corrosive: {
-    slug: 'corrosive',
-    ru: 'Разъедающая',
-    en: 'Corrosive',
-    level: 8,
-    traits: ['acid', 'magical'],
-    damage: { dice: 1, die: 'd6', damageType: 'acid' },
-  },
-  thundering: {
-    slug: 'thundering',
-    ru: 'Громовая',
-    en: 'Thundering',
-    level: 8,
-    traits: ['sonic', 'magical'],
-    damage: { dice: 1, die: 'd6', damageType: 'sonic' },
-  },
-  astral: {
-    slug: 'astral',
-    ru: 'Астральная',
-    en: 'Astral',
-    level: 8,
-    traits: ['spirit', 'magical'],
-    damage: { dice: 1, die: 'd6', damageType: 'spirit' },
-  },
-  vitalizing: {
-    slug: 'vitalizing',
-    ru: 'Животворная',
-    en: 'Vitalizing',
-    level: 5,
-    traits: ['vitality', 'magical'],
-    damage: { dice: 1, die: 'd6', damageType: 'vitality', predicate: ['target:trait:undead'] },
-  },
-  holy: {
-    slug: 'holy',
-    ru: 'Святая',
-    en: 'Holy',
-    level: 11,
-    traits: ['holy', 'magical'],
-    damage: { dice: 1, die: 'd4', damageType: 'spirit', predicate: ['target:trait:unholy'] },
-  },
-  unholy: {
-    slug: 'unholy',
-    ru: 'Нечестивая',
-    en: 'Unholy',
-    level: 11,
-    traits: ['unholy', 'magical'],
-    damage: { dice: 1, die: 'd4', damageType: 'spirit', predicate: ['target:trait:holy'] },
-  },
-  ghostTouch: {
-    slug: 'ghostTouch',
-    ru: 'Призрачное касание',
-    en: 'Ghost Touch',
-    level: 4,
-    traits: ['ghost-touch', 'magical'],
-  },
-  returning: {
-    slug: 'returning',
-    ru: 'Возвращающаяся',
-    en: 'Returning',
-    level: 3,
-    traits: ['magical'],
-  },
-  shifting: {
-    slug: 'shifting',
-    ru: 'Изменчивая',
-    en: 'Shifting',
-    level: 6,
-    traits: ['magical'],
-  },
-  wounding: {
-    slug: 'wounding',
-    ru: 'Ранящая',
-    en: 'Wounding',
-    level: 7,
-    traits: ['magical'],
-  },
-  fearsome: {
-    slug: 'fearsome',
-    ru: 'Устрашающая',
-    en: 'Fearsome',
-    level: 5,
-    traits: ['emotion', 'fear', 'mental', 'magical'],
-  },
-  keen: {
-    slug: 'keen',
-    ru: 'Острая',
-    en: 'Keen',
-    level: 13,
-    traits: ['magical'],
-  },
-  speed: {
-    slug: 'speed',
-    ru: 'Скорости',
-    en: 'Speed',
-    level: 16,
-    traits: ['magical'],
-  },
-};
 
 // ---------------------------------------------------------------------------
 // Armor Property Runes Catalog
@@ -654,8 +506,11 @@ export interface EvaluatedWeaponRunes {
   readonly weaponDice: number;
   readonly maxPropertySlots: number;
   readonly activePropertyRunes: readonly string[];
-  readonly extraDamage: readonly WeaponPropertyRuneDamage[];
   readonly addedTraits: readonly string[];
+  /** Traits of the Strike itself: Holy and Unholy. */
+  readonly actionTraits: readonly string[];
+  /** What the weapon counts as against weaknesses and resistances. */
+  readonly materials: readonly string[];
   readonly isMagical: boolean;
   readonly propertyOverflow: boolean;
 }
@@ -680,32 +535,24 @@ export function evaluateWeaponRunes(input: {
 
   const strikingDice = STRIKING_DICE_MAP[input.striking];
   const baseDice = Math.max(1, input.baseDice ?? 1);
-  // In PF2e, Striking sets total weapon dice to 2/3/4 (or baseDice if base is somehow higher)
-  const weaponDice = Math.max(baseDice, strikingDice);
+  // "increasing the weapon damage dice it deals to two instead of one": other weapons stay as they are
+  const weaponDice = baseDice === 1 ? strikingDice : baseDice;
 
   const traits = new Set<string>();
-  const extraDamage: WeaponPropertyRuneDamage[] = [];
 
   const isMagical = input.potency > 0 || input.striking !== '' || activePropertyRunes.length > 0;
   if (isMagical) traits.add('magical');
-  if (matSpec) {
-    for (const t of matSpec.attackTraits) traits.add(t);
-  }
-
-  for (const runeSlug of activePropertyRunes) {
-    const spec = WEAPON_PROPERTY_RUNES[runeSlug];
-    if (!spec) continue;
-    for (const t of spec.traits) traits.add(t);
-    if (spec.damage) extraDamage.push(spec.damage);
-  }
+  if (activePropertyRunes.includes('hooked')) traits.add('trip');
+  if (activePropertyRunes.includes('merciful')) traits.add('nonlethal');
 
   return {
     attackItemBonus: input.potency,
     weaponDice,
     maxPropertySlots,
     activePropertyRunes,
-    extraDamage,
     addedTraits: Array.from(traits),
+    actionTraits: activePropertyRunes.filter((rune) => rune === 'holy' || rune === 'unholy'),
+    materials: matSpec?.attackTraits ?? [],
     isMagical,
     propertyOverflow,
   };

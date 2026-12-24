@@ -5,7 +5,7 @@ import { preparePf2eActor } from '../actors/index.js';
 import { pf2eEffectLibrary, slugRef } from '../effects/index.js';
 import { getStatistic } from '../hud/stats.js';
 import { createPf2eActor } from '../schemas/index.js';
-import { ACTION_CHECKS, outcomeNotesOf } from './actionChecks.js';
+import { ACTION_CHECKS, outcomeNotesOf, withResultNames } from './actionChecks.js';
 import { concernsTarget, feintEffectsAgainst, resolveCheck, resolveCheckOutcome } from './checkOutcome.js';
 
 const hero = createPf2eActor('character', 'Hero', {
@@ -259,6 +259,13 @@ describe('Action table', () => {
     expect(notes.map((n) => n.outcomes)).toEqual([
       ['criticalSuccess', 'success'],
       ['failure', 'criticalFailure'],
+    ]);
+    expect(withResultNames(notes, 'en').map((n) => n.title)).toEqual(['Success', 'Failure']);
+    const climb = outcomeNotesOf(ACTION_CHECKS['climb'], 'ru');
+    expect(withResultNames(climb, 'ru').map((n) => n.title)).toEqual([
+      'Критический успех',
+      'Успех',
+      'Критический провал',
     ]);
   });
 

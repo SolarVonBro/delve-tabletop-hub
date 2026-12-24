@@ -18,7 +18,6 @@ import {
   useI18n,
 } from '@delve/ui';
 import {
-  DAMAGE_TYPES,
   SAVE_TYPES,
   SKILL_DEFINITIONS,
   SKILL_SLUGS,
@@ -26,16 +25,25 @@ import {
   type SkillSlug,
 } from '../constants/index.js';
 import { formatTraitLabel } from '../compendium/index.js';
-import { prepareHazardData, type HazardDerivedData } from '../actors/index.js';
+import {
+  prepareHazardData,
+  type HazardDerivedData,
+  type PreparedNpcStrike,
+} from '../actors/index.js';
+import { describeDamage } from '../damage/index.js';
 import { HazardSystemSchema, createPf2eItem, type HazardSystemData } from '../schemas/index.js';
 import { formatCheckFormula } from '../rules/modifiers/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
+import Pf2eIwrEditor from './Pf2eIwrEditor.vue';
+import { statisticCheck } from '../hud/stats.js';
 import {
   extractTemplateFromText,
+  formatBreakdownTooltip,
   formatSigned,
   getRarityLabel,
   getSaveLabel,
 } from './pf2eSheetHelpers.js';
+import { actOnSheet, rollStrikeDamageOnSheet, rollStrikeOnSheet } from './sheetRolls.js';
 
 const DELVE_DRAG_MIME = 'application/x-delve-drag';
 
@@ -47,9 +55,6 @@ const descMode = ref<'read' | 'edit'>('read');
 const newDisableSkill = ref<SkillSlug>('thievery');
 const newDisableDc = ref<number | null>(18);
 const newDisableNotes = ref('');
-const iwrKind = ref<'immunities' | 'weaknesses' | 'resistances'>('immunities');
-const iwrType = ref<string>('mental');
-const iwrValue = ref<number | null>(5);
 
 const loc = computed(() => props.ctx.locale.value);
 const { t } = useI18n();
@@ -81,16 +86,6 @@ const skillOptions = computed<SelectOption<SkillSlug>[]>(() =>
   })),
 );
 
-const iwrKindOptions = computed<SelectOption<'immunities' | 'weaknesses' | 'resistances'>[]>(() => [
-  { value: 'immunities', label: t('pf2e.character.iwrImmunities') },
-  { value: 'weaknesses', label: t('pf2e.character.iwrWeaknesses') },
-  { value: 'resistances', label: t('pf2e.character.iwrResistances') },
-]);
-
-const iwrTypeOptions = computed<SelectOption<string>[]>(() =>
-  DAMAGE_TYPES.map((d) => ({ value: d, label: formatTraitLabel(d, loc.value) })),
-);
-
 const hazardAttacks = computed(() =>
   (prepared.value?.items ?? []).filter((i) => i.type === 'melee' || i.type === 'action'),
 );
@@ -118,17 +113,6 @@ function pickPortrait(): void {
   });
 }
 
-function rollStealth(ev?: MouseEvent): void {
-  if (!prepared.value || !derived.value) return;
-  props.ctx.roll({
-    label: `${prepared.value.name} — ${t('pf2e.hazard.stealthInitiative')}`,
-    formula: formatCheckFormula(derived.value.stealthBonus),
-    kind: 'check',
-    skipDialog: ev?.shiftKey,
-    speakerAlias: prepared.value.name,
-  });
-}
-
 function rollSave(save: SaveType, ev?: MouseEvent): void {
   if (!prepared.value) return;
   const val = rawSys.value.attributes.saves[save];
@@ -137,6 +121,7 @@ function rollSave(save: SaveType, ev?: MouseEvent): void {
     label: `${prepared.value.name} — ${getSaveLabel(save, loc.value)}`,
     formula: formatCheckFormula(val),
     kind: 'save',
+    check: statisticCheck(save),
     skipDialog: ev?.shiftKey,
     speakerAlias: prepared.value.name,
   });
@@ -165,80 +150,18 @@ function removeDisableCheck(idx: number): void {
   });
 }
 
-function addIwr(): void {
-  if (!props.ctx.editable || !iwrType.value) return;
-  const cur = rawSys.value.attributes.iwr;
-  if (iwrKind.value === 'immunities') {
-    patchAttributes({
-      iwr: {
-        ...cur,
-        immunities: [
-          ...cur.immunities.filter((x) => x.type !== iwrType.value),
-          { type: iwrType.value, exceptions: [] },
-        ],
-      },
-    });
-  } else if (iwrKind.value === 'weaknesses') {
-    patchAttributes({
-      iwr: {
-        ...cur,
-        weaknesses: [
-          ...cur.weaknesses.filter((x) => x.type !== iwrType.value),
-          { type: iwrType.value, value: Math.max(1, iwrValue.value ?? 1), exceptions: [] },
-        ],
-      },
-    });
-  } else {
-    patchAttributes({
-      iwr: {
-        ...cur,
-        resistances: [
-          ...cur.resistances.filter((x) => x.type !== iwrType.value),
-          {
-            type: iwrType.value,
-            value: Math.max(1, iwrValue.value ?? 1),
-            exceptions: [],
-            doubleVs: [],
-          },
-        ],
-      },
-    });
-  }
-}
-
-function removeIwr(kind: 'immunities' | 'weaknesses' | 'resistances', type: string): void {
-  if (!props.ctx.editable) return;
-  const cur = rawSys.value.attributes.iwr;
-  patchAttributes({ iwr: { ...cur, [kind]: cur[kind].filter((x) => x.type !== type) } });
-}
-
 function addHazardAttack(): void {
   if (!props.ctx.editable) return;
   const lv = derived.value?.level ?? 1;
   const atk = createPf2eItem('melee', t('pf2e.common.strike'), {
     bonus: lv + 8,
-    damageRolls: [{ damage: '2d6+4', damageType: 'piercing' }],
+    damageRolls: [{ damage: '2d6+4', damageType: 'piercing', category: null }],
   });
   props.ctx.addEmbeddedItem(atk);
 }
 
-function rollHazardAttack(item: ItemDocument, ev?: MouseEvent): void {
-  if (!prepared.value) return;
-  const bonus = Number(item.system?.['bonus'] ?? 0);
-  const rolls = Array.isArray(item.system?.['damageRolls'])
-    ? (item.system['damageRolls'] as Array<{ damage: string; damageType: string }>)
-    : [];
-  props.ctx.roll({
-    label: `${prepared.value.name} — ${item.name}`,
-    formula: formatCheckFormula(bonus),
-    kind: 'attack',
-    damageFormula: rolls[0]?.damage,
-    damageType: rolls[0]?.damageType,
-    img: resolvePf2eIcon(item.img, item.type),
-    skipDialog: ev?.shiftKey,
-    speakerAlias: prepared.value.name,
-  });
-}
+const strikeOf = (item: ItemDocument): PreparedNpcStrike | undefined =>
+  derived.value?.strikes.find((strike) => strike.itemId === item.id);
 
 function sendHazardToChat(): void {
   if (!prepared.value || !derived.value) return;
@@ -371,11 +294,20 @@ function onDropSheet(ev: DragEvent): void {
       <div class="pf2e-scroll">
         <!-- Vitals & Saves Strip -->
         <div class="pf2e-vitals-bar">
-          <button type="button" class="pf2e-stat-box clickable" @click="rollStealth($event)">
-            <span class="pf2e-stat-label">{{ t('pf2e.common.stealth') }}</span>
+          <component
+            :is="derived.isComplex ? 'button' : 'div'"
+            :type="derived.isComplex ? 'button' : undefined"
+            class="pf2e-stat-box"
+            :class="{ clickable: derived.isComplex }"
+            data-testid="pf2e-hazard-stealth"
+            @click="derived.isComplex && actOnSheet(ctx, 'roll-initiative', $event)"
+          >
+            <span class="pf2e-stat-label">
+              {{ t(derived.isComplex ? 'pf2e.hazard.stealthInitiative' : 'pf2e.common.stealth') }}
+            </span>
             <span class="pf2e-stat-val">{{ formatSigned(derived.stealthBonus) }}</span>
             <span class="pf2e-stat-sub">{{ `${t('pf2e.common.dc')} ${derived.stealthDC}` }}</span>
-          </button>
+          </component>
           <div class="pf2e-stat-box">
             <span class="pf2e-stat-label">{{ t('pf2e.common.ac') }}</span>
             <span class="pf2e-stat-val accent">{{ derived.ac }}</span>
@@ -477,14 +409,31 @@ function onDropSheet(ev: DragEvent): void {
               </button>
             </div>
             <div class="pf2e-row">
-              <button
-                v-if="it.type === 'melee'"
-                type="button"
-                class="pf2e-roll-btn primary"
-                @click="rollHazardAttack(it, $event)"
-              >
-                {{ formatSigned(Number(it.system?.['bonus'] ?? 0)) }}
-              </button>
+              <template v-for="strike in [strikeOf(it)]" :key="strike?.itemId ?? it.id">
+                <template v-if="strike">
+                  <span class="pf2e-muted">{{ describeDamage(strike.damage.typed, loc) }}</span>
+                  <button
+                    v-for="step in [0, 1, 2] as const"
+                    :key="step"
+                    v-tooltip="step === 0 ? formatBreakdownTooltip(strike.inspector, loc) : undefined"
+                    type="button"
+                    class="pf2e-roll-btn"
+                    :class="{ primary: step === 0 }"
+                    @click="rollStrikeOnSheet(ctx, it.id, step, loc, $event)"
+                  >
+                    {{ formatSigned(strike.attackModifier + strike.map[step]) }}
+                  </button>
+                  <button
+                    v-for="crit in [false, true]"
+                    :key="String(crit)"
+                    type="button"
+                    class="pf2e-roll-btn"
+                    @click="rollStrikeDamageOnSheet(ctx, it.id, crit, loc, $event)"
+                  >
+                    {{ crit ? t('pf2e.common.crit') : t('pf2e.npc.damageShort') }}
+                  </button>
+                </template>
+              </template>
               <DuiIconButton
                 v-if="ctx.editable"
                 icon="trash-2"
@@ -571,65 +520,13 @@ function onDropSheet(ev: DragEvent): void {
               @update:model-value="patchDetails({ isComplex: $event })"
             />
           </div>
-          <div class="pf2e-row">
-            <span
-              v-for="im in rawSys.attributes.iwr.immunities"
-              :key="`im-${im.type}`"
-              class="pf2e-cond-chip"
-            >
-              <strong>{{ `${t('pf2e.npc.immShort')} ${formatTraitLabel(im.type, loc)}` }}</strong>
-              <button
-                v-if="ctx.editable"
-                type="button"
-                class="pf2e-cond-btn"
-                @click="removeIwr('immunities', im.type)"
-              >
-                ×
-              </button>
-            </span>
-            <span
-              v-for="wk in rawSys.attributes.iwr.weaknesses"
-              :key="`wk-${wk.type}`"
-              class="pf2e-cond-chip"
-            >
-              <strong>{{
-                `${t('pf2e.npc.weakShort')} ${formatTraitLabel(wk.type, loc)} ${wk.value}`
-              }}</strong>
-              <button
-                v-if="ctx.editable"
-                type="button"
-                class="pf2e-cond-btn"
-                @click="removeIwr('weaknesses', wk.type)"
-              >
-                ×
-              </button>
-            </span>
-            <span
-              v-for="rs in rawSys.attributes.iwr.resistances"
-              :key="`rs-${rs.type}`"
-              class="pf2e-cond-chip"
-            >
-              <strong>{{
-                `${t('pf2e.npc.resShort')} ${formatTraitLabel(rs.type, loc)} ${rs.value}`
-              }}</strong>
-              <button
-                v-if="ctx.editable"
-                type="button"
-                class="pf2e-cond-btn"
-                @click="removeIwr('resistances', rs.type)"
-              >
-                ×
-              </button>
-            </span>
-          </div>
-          <div v-if="ctx.editable" class="pf2e-row">
-            <DuiSelect v-model="iwrKind" :options="iwrKindOptions" size="sm" />
-            <DuiSelect v-model="iwrType" :options="iwrTypeOptions" size="sm" />
-            <DuiNumberField v-if="iwrKind !== 'immunities'" v-model="iwrValue" :min="1" size="sm" />
-            <DuiButton variant="secondary" icon="plus" size="sm" @click="addIwr">
-              {{ t('pf2e.common.add') }}
-            </DuiButton>
-          </div>
+          <Pf2eIwrEditor
+            :stored="rawSys.attributes.iwr"
+            :prepared="derived?.iwr ?? rawSys.attributes.iwr"
+            :editable="ctx.editable"
+            :locale="loc"
+            @change="patchAttributes({ iwr: $event })"
+          />
         </div>
 
         <!-- Routine, Reset & Description (TipTap + Enrichers) -->

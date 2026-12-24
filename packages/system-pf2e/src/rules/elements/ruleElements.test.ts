@@ -213,7 +213,7 @@ describe('PF2e Phase 10 — All 41 Rule Elements Engine & Visual Constructor Cat
         key: 'EphemeralEffect',
         selectors: ['strike-attack-roll'],
         affects: 'target',
-        slug: 'off-guard',
+        uuid: 'Compendium.pf2e.conditionitems.Item.Off-Guard',
       },
       // 23. GrantItem
       {
@@ -372,7 +372,11 @@ describe('PF2e Phase 10 — All 41 Rule Elements Engine & Visual Constructor Cat
     expect(syn.tempHp.length).toBeGreaterThanOrEqual(2); // TempHP 12 + BattleForm TempHP 15
     expect(syn.dexterityModifierCap).toBe(0);
     expect(syn.auras[0]).toMatchObject({ slug: 'fear-aura', radius: 15 });
-    expect(syn.ephemeralEffects[0]?.slug).toBe('off-guard');
+    expect(syn.ephemeralEffects[0]).toMatchObject({
+      selectors: ['strike-attack-roll'],
+      affects: 'target',
+      uuid: 'Compendium.pf2e.conditionitems.Item.Off-Guard',
+    });
     expect(syn.grantedItems[0]?.slug).toBe('shield-block');
     expect(syn.activeEffectLikes[0]).toMatchObject({ path: 'attributes.hp.flatBonus', value: 10 });
     expect(syn.itemAlterations[0]?.itemType).toBe('weapon');

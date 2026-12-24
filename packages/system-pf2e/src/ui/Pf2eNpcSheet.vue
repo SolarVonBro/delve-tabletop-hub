@@ -27,11 +27,11 @@ import {
   type TabItem,
   useI18n,
 } from '@delve/ui';
+import Pf2eIwrEditor from './Pf2eIwrEditor.vue';
 import Pf2eMaxHp from './Pf2eMaxHp.vue';
 import {
   ATTRIBUTE_ABBREVIATIONS,
   CREATURE_SIZES,
-  DAMAGE_TYPES,
   RARITIES,
   SAVE_TYPES,
   SKILL_DEFINITIONS,
@@ -45,6 +45,8 @@ import {
 import { CONDITION_CATALOG, type ConditionSlug } from '../conditions/index.js';
 import { formatTraitLabel } from '../compendium/index.js';
 import {
+  attackEffectAction,
+  attackEffectName,
   collectLootFromDefeated,
   prepareNpcData,
   transferInventoryItem,
@@ -53,14 +55,22 @@ import {
   type PreparedNpcStrike,
 } from '../actors/index.js';
 import { NpcSystemSchema, createPf2eItem, type NpcSystemData } from '../schemas/index.js';
-import { damageTypeOf } from '../hud/shared.js';
-import { NO_ENTRY, spellCardActions } from '../hud/spellCards.js';
-import { formatCheckFormula, type RollInspectionReport } from '../rules/modifiers/index.js';
+import { describeDamage } from '../damage/index.js';
+import { loadSpell } from '../magic/index.js';
+import { NO_ENTRY, type NpcSpellcasting } from '../actors/index.js';
+import { spellTemplate } from '../hud/spellCards.js';
+import {
+  actOnSheet,
+  checkOfReport,
+  isUsableAction,
+  rollStrikeDamageOnSheet,
+  rollStrikeOnSheet,
+} from './sheetRolls.js';
+import type { RollInspectionReport } from '../rules/modifiers/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import { CREATURE_SIZE_LABELS } from './compendiumBrowserConfig.js';
 import { computeNpcRecallKnowledge } from './sheets/sheetDomainHelpers.js';
 import {
-  extractTemplateFromText,
   formatActionCost,
   formatBreakdownTooltip,
   formatCoinsLabel,
@@ -95,9 +105,6 @@ const newSkillSlug = ref<SkillSlug>('athletics');
 const newSkillBonus = ref<number | null>(5);
 const newTrait = ref('');
 const newCondSlug = ref<ConditionSlug>('frightened');
-const iwrKind = ref<'immunities' | 'weaknesses' | 'resistances'>('resistances');
-const iwrType = ref<string>('fire');
-const iwrValue = ref<number | null>(5);
 const transferTargetId = ref('');
 
 const loc = computed(() => props.ctx.locale.value);
@@ -150,18 +157,13 @@ const skillOptions = computed<SelectOption<SkillSlug>[]>(() =>
   })),
 );
 
-const conditionOptions = computed<SelectOption<ConditionSlug>[]>(() =>
-  getConditionOptions(loc.value),
-);
-
-const iwrKindOptions = computed<SelectOption<'immunities' | 'weaknesses' | 'resistances'>[]>(() => [
-  { value: 'immunities', label: t('pf2e.character.iwrImmunities') },
-  { value: 'weaknesses', label: t('pf2e.character.iwrWeaknesses') },
-  { value: 'resistances', label: t('pf2e.character.iwrResistances') },
+const initiativeOptions = computed<SelectOption<string>[]>(() => [
+  { value: 'perception', label: t('pf2e.common.perception') },
+  ...skillOptions.value,
 ]);
 
-const iwrTypeOptions = computed<SelectOption<string>[]>(() =>
-  DAMAGE_TYPES.map((d) => ({ value: d, label: formatTraitLabel(d, loc.value) })),
+const conditionOptions = computed<SelectOption<ConditionSlug>[]>(() =>
+  getConditionOptions(loc.value),
 );
 
 const recallKnowledge = computed(() =>
@@ -297,55 +299,6 @@ function removeSkill(slug: string): void {
   patchSystem({ skills: next });
 }
 
-function addIwr(): void {
-  if (!props.ctx.editable || !iwrType.value) return;
-  const cur = rawSys.value.attributes.iwr;
-  if (iwrKind.value === 'immunities') {
-    patchAttributes({
-      iwr: {
-        ...cur,
-        immunities: [
-          ...cur.immunities.filter((x) => x.type !== iwrType.value),
-          { type: iwrType.value, exceptions: [] },
-        ],
-      },
-    });
-  } else if (iwrKind.value === 'weaknesses') {
-    patchAttributes({
-      iwr: {
-        ...cur,
-        weaknesses: [
-          ...cur.weaknesses.filter((x) => x.type !== iwrType.value),
-          { type: iwrType.value, value: Math.max(1, iwrValue.value ?? 1), exceptions: [] },
-        ],
-      },
-    });
-  } else {
-    patchAttributes({
-      iwr: {
-        ...cur,
-        resistances: [
-          ...cur.resistances.filter((x) => x.type !== iwrType.value),
-          {
-            type: iwrType.value,
-            value: Math.max(1, iwrValue.value ?? 1),
-            exceptions: [],
-            doubleVs: [],
-          },
-        ],
-      },
-    });
-  }
-}
-
-function removeIwr(kind: 'immunities' | 'weaknesses' | 'resistances', type: string): void {
-  if (!props.ctx.editable) return;
-  const cur = rawSys.value.attributes.iwr;
-  patchAttributes({
-    iwr: { ...cur, [kind]: cur[kind].filter((x) => x.type !== type) },
-  });
-}
-
 function addCondition(): void {
   if (!props.ctx.editable) return;
   const spec = CONDITION_CATALOG[newCondSlug.value];
@@ -386,7 +339,13 @@ function addMeleeStrike(weaponType: 'melee' | 'ranged' = 'melee'): void {
   const item = createPf2eItem('melee', t('pf2e.common.strike'), {
     weaponType,
     bonus: (derived.value?.effectiveLevel ?? 1) + 7,
-    damageRolls: [{ damage: '1d6+3', damageType: weaponType === 'ranged' ? 'piercing' : 'slashing' }],
+    damageRolls: [
+      {
+        damage: '1d6+3',
+        damageType: weaponType === 'ranged' ? 'piercing' : 'slashing',
+        category: null,
+      },
+    ],
   });
   props.ctx.addEmbeddedItem(item);
 }
@@ -417,87 +376,30 @@ function rollReport(
     formula: report.formula,
     kind,
     modifiers: reportToSheetModifiers(report, loc.value),
+    check: checkOfReport(preparedNpc.value, report),
     skipDialog: ev?.shiftKey,
     speakerAlias: preparedNpc.value.name,
   });
 }
 
 function rollNpcStrike(strike: PreparedNpcStrike, mapIdx: 0 | 1 | 2, ev?: MouseEvent): void {
-  if (!preparedNpc.value) return;
-  const pen = strike.map[mapIdx];
-  const dmg = strike.damageRolls[0]?.damage;
-  const dmgType = strike.damageRolls[0]?.damageType;
-  const item = preparedNpc.value.items.find((it) => it.id === strike.itemId);
-  props.ctx.roll({
-    label: `${strike.name}${pen ? ` (MAP ${pen})` : ''}`,
-    formula: formatCheckFormula(strike.attackModifier + pen),
-    kind: 'attack',
-    check: { action: 'strike', variant: strike.weaponType },
-    modifiers: reportToSheetModifiers(strike.inspector, loc.value),
-    traits: [...strike.traits],
-    damageFormula: dmg,
-    damageType: dmgType,
-    img: resolvePf2eIcon(item?.img, 'melee'),
-    actionCost: '1',
-    skipDialog: ev?.shiftKey,
-    speakerAlias: preparedNpc.value.name,
-  });
+  rollStrikeOnSheet(props.ctx, strike.itemId, mapIdx, loc.value, ev);
 }
 
-function rollNpcDamage(strike: PreparedNpcStrike, crit: boolean): void {
-  if (!preparedNpc.value) return;
-  const raw = strike.damageRolls[0]?.damage || '1d6';
-  const dmgType = strike.damageRolls[0]?.damageType || 'bludgeoning';
-  props.ctx.roll({
-    label: `${strike.name} — ${crit ? t('pf2e.npc.critDamage') : t('pf2e.common.damage')} (${formatTraitLabel(dmgType, loc.value)})`,
-    formula: crit ? `(${raw}) * 2` : raw,
-    kind: 'damage',
-    damageType: dmgType,
-    speakerAlias: preparedNpc.value.name,
-  });
+function rollNpcDamage(strike: PreparedNpcStrike, crit: boolean, ev?: MouseEvent): void {
+  rollStrikeDamageOnSheet(props.ctx, strike.itemId, crit, loc.value, ev);
 }
 
-function triggerAttackEffect(strike: PreparedNpcStrike, effectName: string): void {
-  if (!preparedNpc.value) return;
-  const lower = effectName.toLowerCase();
-  const isManeuver = /grab|push|knockdown|shove|trip|swallow/.test(lower);
-  const athletics = derived.value?.skills['athletics'];
-  if (isManeuver && athletics) {
-    props.ctx.roll({
-      label: `${strike.name}: ${effectName}`,
-      formula: athletics.formula,
-      kind: 'skill',
-      modifiers: reportToSheetModifiers(athletics, loc.value),
-      actionCost: /improved/.test(lower) ? 'free' : '1',
-      speakerAlias: preparedNpc.value.name,
-    });
-    return;
-  }
-  props.ctx.postChatCard({
-    title: `${strike.name} — ${effectName}`,
-    subtitle: preparedNpc.value.name,
-    content: effectName,
-    actionCost: /improved/.test(lower) ? 'free' : '1',
-    speakerAlias: preparedNpc.value.name,
-  });
+/** "plus Grab": the check it allows against the creature that was hit, or its text. */
+function useAttackEffect(effect: string, ev?: MouseEvent): void {
+  if (preparedNpc.value) actOnSheet(props.ctx, attackEffectAction(preparedNpc.value, effect), ev);
 }
+
+const effectName = (effect: string): string =>
+  preparedNpc.value ? attackEffectName(preparedNpc.value, effect, loc.value) : effect;
 
 function postNpcStrikeToChat(strike: PreparedNpcStrike): void {
-  if (!preparedNpc.value) return;
-  const dmg = strike.damageRolls[0]?.damage;
-  const dmgType = strike.damageRolls[0]?.damageType;
-  const item = preparedNpc.value.items.find((it) => it.id === strike.itemId);
-  props.ctx.postChatCard({
-    title: strike.name,
-    subtitle: `${formatSigned(strike.attackModifier)} · ${strike.damageRolls.map((d) => `${d.damage} ${formatTraitLabel(d.damageType, loc.value)}`).join(' + ')}`,
-    traits: [...strike.traits],
-    content: strike.attackEffects.join(', ') || strike.name,
-    damageFormula: dmg,
-    damageType: dmgType,
-    img: resolvePf2eIcon(item?.img, 'melee'),
-    actionCost: '1',
-    speakerAlias: preparedNpc.value.name,
-  });
+  actOnSheet(props.ctx, `strike-to-chat:${strike.itemId}`);
 }
 
 function rollRecallKnowledge(): void {
@@ -544,70 +446,45 @@ function sendStatblockToChat(): void {
 }
 
 function postAbility(item: ItemDocument): void {
-  const desc = String(item.system?.['description'] ?? '') || item.name;
-  props.ctx.postChatCard({
-    title: item.name,
-    subtitle: preparedNpc.value?.name,
-    content: desc,
-    img: resolvePf2eIcon(item.img, item.type),
-    actionCost:
-      (item.system?.['actions'] as number | undefined) ??
-      (item.system?.['actionType'] as string | undefined) ??
-      null,
-    template: extractTemplateFromText(desc),
-    speakerAlias: preparedNpc.value?.name,
-  });
+  actOnSheet(props.ctx, `item-to-chat:${item.id}`);
 }
 
-function templateOfSpell(sp: ItemDocument): ChatCardTemplateMeta | null {
-  const area = sp.system?.['area'] as { type?: string; value?: number } | null | undefined;
-  if (area?.type && typeof area.value === 'number' && area.value > 0) {
-    const map: Record<string, ChatCardTemplateMeta['t']> = {
-      burst: 'circle',
-      emanation: 'circle',
-      cone: 'cone',
-      line: 'ray',
-      square: 'rect',
-    };
-    const mapped = map[area.type];
-    if (mapped) return { t: mapped, distance: area.value, angle: mapped === 'cone' ? 90 : undefined };
-  }
-  return extractTemplateFromText(String(sp.system?.['description'] ?? ''));
-}
+const templateOfSpell = (spell: ItemDocument): ChatCardTemplateMeta | undefined =>
+  spellTemplate(loadSpell(spell, { actorLevel: derived.value?.effectiveLevel }), loc.value);
 
-function castNpcSpell(sp: ItemDocument): void {
-  if (!preparedNpc.value || !derived.value) return;
-  const rank = Number(sp.system?.['rank'] ?? 1);
-  const dmg = String(sp.system?.['damageFormula'] ?? '');
-  const dmgType = damageTypeOf(sp);
-  const desc = String(sp.system?.['description'] ?? '');
-  const traits = Array.isArray((sp.system?.['traits'] as { value?: string[] } | undefined)?.value)
-    ? (sp.system?.['traits'] as { value: string[] }).value
-    : [];
-  const entryId = String(sp.system?.['entryId'] ?? '');
-  const entries = preparedNpc.value.items.filter((i) => i.type === 'spellcastingEntry');
-  const entry = entries.find((i) => i.id === entryId) ?? entries[0];
-  props.ctx.postChatCard({
-    title: sp.name,
-    subtitle: `${t('pf2e.character.rank')} ${rank}`,
-    traits,
-    content: desc || sp.name,
-    damageFormula: dmg || undefined,
-    damageType: dmgType,
-    img: resolvePf2eIcon(sp.img, 'spell'),
-    actionCost: (sp.system?.['time'] as string | undefined) ?? '2',
-    template: templateOfSpell(sp),
-    actions: spellCardActions(
-      sp,
-      {
-        entryId: entry?.id ?? NO_ENTRY,
-        dc: derived.value.spellDC,
-        attack: derived.value.spellAttack,
-      },
-      loc.value,
-    ),
+const statsOfEntry = (entryId: string): NpcSpellcasting | undefined =>
+  derived.value?.spellcasting.find((stats) => stats.entryId === entryId);
+
+const ENTRY_NUMBERS = [
+  { key: 'spellDC', label: 'pf2e.character.spellDc' },
+  { key: 'spellAttack', label: 'pf2e.character.spellAttack' },
+] as const;
+
+/** An entry without numbers of its own uses those of the creature. */
+const entryNumber = (entry: ItemDocument, key: 'spellDC' | 'spellAttack'): number =>
+  Number(entry.system[key] ?? rawSys.value.attributes[key] ?? 0);
+
+function rollSpellAttack(entryId: string, ev?: MouseEvent): void {
+  const report = statsOfEntry(entryId)?.spellAttack;
+  if (!report || !preparedNpc.value) return;
+  props.ctx.roll({
+    label: `${preparedNpc.value.name} — ${t('pf2e.character.spellAttack')}`,
+    formula: report.formula,
+    kind: 'spell',
+    modifiers: reportToSheetModifiers(report, loc.value),
+    check: { action: 'spell-attack', item: entryId },
+    skipDialog: ev?.shiftKey,
     speakerAlias: preparedNpc.value.name,
   });
+}
+
+const entryOfSpell = (spell: ItemDocument): string =>
+  (spellEntries.value.find((entry) => entry.id === spell.system.entryId) ?? spellEntries.value[0])?.id ??
+  NO_ENTRY;
+
+/** A creature casts a prepared spell at the rank it is prepared at: no rank is named here. */
+function castNpcSpell(spell: ItemDocument): void {
+  actOnSheet(props.ctx, `cast:${entryOfSpell(spell)}:${spell.id}`);
 }
 
 function transferSingleItem(item: ItemDocument): void {
@@ -660,8 +537,6 @@ function onDragStrike(ev: DragEvent, st: PreparedNpcStrike): void {
     actorId: preparedNpc.value.id,
     itemId: st.itemId,
     actionKind: 'strike',
-    formula: formatCheckFormula(st.attackModifier),
-    damageFormula: st.damageRolls[0]?.damage,
   });
   ev.dataTransfer.setData(DELVE_DRAG_MIME, payload);
   ev.dataTransfer.setData('text/plain', payload);
@@ -881,6 +756,25 @@ function onDropSheet(ev: DragEvent): void {
               <span class="pf2e-stat-val">{{ formatSigned(derived.perception.totalModifier) }}</span>
             </button>
 
+            <div class="pf2e-stat-box">
+              <button
+                type="button"
+                class="pf2e-roll-btn primary"
+                data-testid="pf2e-npc-initiative"
+                @click="actOnSheet(ctx, 'roll-initiative', $event)"
+              >
+                {{ t('pf2e.character.initiative') }}
+              </button>
+              <DuiSelect
+                v-if="ctx.editable"
+                :model-value="rawSys.attributes.initiativeStatistic ?? 'perception'"
+                :options="initiativeOptions"
+                size="sm"
+                data-testid="pf2e-npc-initiative-select"
+                @update:model-value="patchAttributes({ initiativeStatistic: $event })"
+              />
+            </div>
+
             <button
               v-for="save in SAVE_TYPES"
               :key="save"
@@ -1098,57 +992,13 @@ function onDropSheet(ev: DragEvent): void {
             class="pf2e-card"
           >
             <div class="pf2e-card-head">{{ t('pf2e.npc.iwr') }}</div>
-            <div class="pf2e-row">
-              <span v-for="im in derived.iwr.immunities" :key="`im-${im.type}`" class="pf2e-cond-chip">
-                <strong>{{ `${t('pf2e.npc.immShort')} ${formatTraitLabel(im.type, loc)}` }}</strong>
-                <button
-                  v-if="editing && ctx.editable"
-                  type="button"
-                  class="pf2e-cond-btn"
-                  @click="removeIwr('immunities', im.type)"
-                >
-                  ×
-                </button>
-              </span>
-              <span v-for="wk in derived.iwr.weaknesses" :key="`wk-${wk.type}`" class="pf2e-cond-chip">
-                <strong>{{
-                  `${t('pf2e.npc.weakShort')} ${formatTraitLabel(wk.type, loc)} ${wk.value}`
-                }}</strong>
-                <button
-                  v-if="editing && ctx.editable"
-                  type="button"
-                  class="pf2e-cond-btn"
-                  @click="removeIwr('weaknesses', wk.type)"
-                >
-                  ×
-                </button>
-              </span>
-              <span
-                v-for="rs in derived.iwr.resistances"
-                :key="`rs-${rs.type}`"
-                class="pf2e-cond-chip"
-              >
-                <strong>{{
-                  `${t('pf2e.npc.resShort')} ${formatTraitLabel(rs.type, loc)} ${rs.value}`
-                }}</strong>
-                <button
-                  v-if="editing && ctx.editable"
-                  type="button"
-                  class="pf2e-cond-btn"
-                  @click="removeIwr('resistances', rs.type)"
-                >
-                  ×
-                </button>
-              </span>
-            </div>
-            <div v-if="editing && ctx.editable" class="pf2e-row">
-              <DuiSelect v-model="iwrKind" :options="iwrKindOptions" size="sm" />
-              <DuiSelect v-model="iwrType" :options="iwrTypeOptions" size="sm" />
-              <DuiNumberField v-if="iwrKind !== 'immunities'" v-model="iwrValue" :min="1" size="sm" />
-              <DuiButton variant="secondary" icon="plus" size="sm" @click="addIwr">
-                {{ t('pf2e.common.add') }}
-              </DuiButton>
-            </div>
+            <Pf2eIwrEditor
+              :stored="rawSys.attributes.iwr"
+              :prepared="derived.iwr"
+              :editable="editing && ctx.editable"
+              :locale="loc"
+              @change="patchAttributes({ iwr: $event })"
+            />
           </div>
 
           <!-- Strikes (Melee & Ranged + Attack Effects Buttons) -->
@@ -1217,11 +1067,7 @@ function onDropSheet(ev: DragEvent): void {
                         {{ formatTraitLabel(tr, loc) }}
                       </span>
                       <span class="pf2e-muted">
-                        {{
-                          st.damageRolls
-                            .map((d) => `${d.damage} ${formatTraitLabel(d.damageType, loc)}`)
-                            .join(' + ')
-                        }}
+                        {{ describeDamage(st.damage.typed, loc) }}
                       </span>
                     </div>
                   </div>
@@ -1242,10 +1088,10 @@ function onDropSheet(ev: DragEvent): void {
                   <button type="button" class="pf2e-roll-btn" @click="rollNpcStrike(st, 2, $event)">
                     {{ formatSigned(st.attackModifier + st.map[2]) }}
                   </button>
-                  <button type="button" class="pf2e-roll-btn" @click="rollNpcDamage(st, false)">
+                  <button type="button" class="pf2e-roll-btn" @click="rollNpcDamage(st, false, $event)">
                     {{ t('pf2e.npc.damageShort') }}
                   </button>
-                  <button type="button" class="pf2e-roll-btn" @click="rollNpcDamage(st, true)">
+                  <button type="button" class="pf2e-roll-btn" @click="rollNpcDamage(st, true, $event)">
                     {{ t('pf2e.common.crit') }}
                   </button>
                   <DuiIconButton
@@ -1273,9 +1119,9 @@ function onDropSheet(ev: DragEvent): void {
                   type="button"
                   class="pf2e-roll-btn"
                   data-testid="pf2e-npc-attack-effect"
-                  @click="triggerAttackEffect(st, eff)"
+                  @click="useAttackEffect(eff, $event)"
                 >
-                  {{ eff }}
+                  {{ effectName(eff) }}
                 </button>
               </div>
             </div>
@@ -1327,6 +1173,15 @@ function onDropSheet(ev: DragEvent): void {
                   </button>
                 </div>
                 <div class="pf2e-row">
+                  <button
+                    v-if="ctx.editable && isUsableAction(ab)"
+                    type="button"
+                    class="pf2e-roll-btn primary"
+                    data-testid="pf2e-npc-use-action"
+                    @click="actOnSheet(ctx, `use-on-sheet:${ab.id}`)"
+                  >
+                    {{ t('pf2e.character.useAction') }}
+                  </button>
                   <DuiIconButton
                     icon="pencil"
                     size="sm"
@@ -1352,6 +1207,7 @@ function onDropSheet(ev: DragEvent): void {
                 v-if="expandedAbilityId === ab.id && String(ab.system?.['description'] ?? '').trim()"
                 :content="String(ab.system?.['description'] ?? '')"
                 :is-gm="ctx.isGm"
+                :origin="{ itemId: ab.id }"
                 class="pns-expanded-desc"
               />
             </div>
@@ -1365,21 +1221,14 @@ function onDropSheet(ev: DragEvent): void {
             <div class="pf2e-card-head">
               <div class="pf2e-row">
                 <span>{{ t('pf2e.common.spells') }}</span>
-                <DuiBadge v-if="derived.spellDC !== null" tone="accent">
+                <DuiBadge v-if="spellEntries.length === 0 && derived.spellDC !== null" tone="accent">
                   {{ `${t('pf2e.character.spellDc')} ${derived.spellDC}` }}
                 </DuiBadge>
                 <button
-                  v-if="derived.spellAttack !== null"
+                  v-if="spellEntries.length === 0 && derived.spellAttack !== null"
                   type="button"
                   class="pf2e-roll-btn primary"
-                  @click="
-                    ctx.roll({
-                      label: `${preparedNpc.name} — ${t('pf2e.character.spellAttack')}`,
-                      formula: formatCheckFormula(derived.spellAttack),
-                      kind: 'spell',
-                      speakerAlias: preparedNpc.name,
-                    })
-                  "
+                  @click="rollSpellAttack(NO_ENTRY, $event)"
                 >
                   {{ `${t('pf2e.character.attackShort')} ${formatSigned(derived.spellAttack)}` }}
                 </button>
@@ -1399,7 +1248,7 @@ function onDropSheet(ev: DragEvent): void {
               </div>
             </div>
 
-            <div v-if="editing && ctx.editable" class="pf2e-grid-2">
+            <div v-if="editing && ctx.editable && spellEntries.length === 0" class="pf2e-grid-2">
               <DuiNumberField
                 :model-value="rawSys.attributes.spellDC"
                 :label="t('pf2e.character.spellDc')"
@@ -1418,6 +1267,34 @@ function onDropSheet(ev: DragEvent): void {
               <button type="button" class="pf2e-link-btn" @click="ctx.openItemSheet(ent)">
                 {{ ent.name }}
               </button>
+              <div v-if="editing && ctx.editable" class="pf2e-row">
+                <DuiNumberField
+                  v-for="field in ENTRY_NUMBERS"
+                  :key="field.key"
+                  :model-value="entryNumber(ent, field.key)"
+                  :label="t(field.label)"
+                  :data-testid="`pf2e-npc-entry-${field.key}`"
+                  size="sm"
+                  @update:model-value="
+                    ctx.updateEmbeddedItem(ent.id, { system: { ...ent.system, [field.key]: $event } })
+                  "
+                />
+              </div>
+              <div v-else-if="statsOfEntry(ent.id)" class="pf2e-row">
+                <DuiBadge tone="accent">
+                  {{ `${t('pf2e.character.spellDc')} ${statsOfEntry(ent.id)!.spellDC.totalModifier}` }}
+                </DuiBadge>
+                <button
+                  type="button"
+                  class="pf2e-roll-btn primary"
+                  data-testid="pf2e-npc-spell-attack"
+                  @click="rollSpellAttack(ent.id, $event)"
+                >
+                  {{
+                    `${t('pf2e.character.attackShort')} ${formatSigned(statsOfEntry(ent.id)!.spellAttack.totalModifier)}`
+                  }}
+                </button>
+              </div>
               <DuiIconButton
                 v-if="ctx.editable"
                 icon="trash-2"

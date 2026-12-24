@@ -1,4 +1,4 @@
-import type { ActorDocument, ItemDocument, TokenDocument } from '@delve/shared';
+import type { ActorDocument, TokenDocument } from '@delve/shared';
 import type {
   TokenHudDrawerGroup,
   TokenHudDrawerItem,
@@ -13,28 +13,22 @@ import type {
   VehicleDerivedData,
 } from '../actors/index.js';
 import {
-  DAMAGE_TYPE_LABELS,
   SAVE_LABELS,
   SAVE_TYPES,
   SKILL_DEFINITIONS,
-  type DamageType,
   type SkillSlug,
 } from '../constants/index.js';
-import { formatCheckFormula, formatSignedModifier } from '../rules/modifiers/index.js';
-import { resolvePf2eIcon } from '../icons/index.js';
-import { buildActionItemSections } from './actions.js';
+import { buildActionItemSections, buildNpcStrikeSection } from './actions.js';
 import { extractActiveEffects } from './effects.js';
 import { FAMILIAR_ABILITY_LABELS } from './familiarAbilities.js';
 import { buildExtrasDrawer } from './extras.js';
 import { buildItemsDrawer } from './items.js';
 import {
-  descriptionOf,
+  critRuleOf,
   foundryActionIcon,
   num,
   rec,
-  sysOf,
   text,
-  traitsOf,
   type HudLocale,
 } from './shared.js';
 import { buildSkillsDrawer } from './skills.js';
@@ -67,46 +61,6 @@ const card = (
   ...extra,
 });
 
-/** Attacks of actors whose preparation does not derive strikes: the `melee` items as they are. */
-function flatStrikes(actor: ActorDocument, locale: HudLocale): TokenHudDrawerItem[] {
-  return actor.items
-    .filter((it) => it.type === 'melee')
-    .map((it: ItemDocument): TokenHudDrawerItem => {
-      const s = sysOf(it);
-      const bonus = num(s.bonus);
-      const step = traitsOf(it).includes('agile') ? 4 : 5;
-      const rolls = (Array.isArray(s.damageRolls) ? s.damageRolls : []).map(rec);
-      const damage = text(rolls[0]?.damage);
-      return {
-        id: `melee-${it.id}`,
-        label: it.name,
-        subtitle:
-          rolls
-            .map(
-              (r) =>
-                `${text(r.damage)} ${(DAMAGE_TYPE_LABELS[r.damageType as DamageType]?.[locale] ?? text(r.damageType)).toLowerCase()}`,
-            )
-            .join(' + ') || undefined,
-        img: resolvePf2eIcon(it.img, 'melee'),
-        actionGlyph: '1',
-        kind: 'strike',
-        itemId: it.id,
-        actorId: actor.id,
-        formula: formatCheckFormula(bonus),
-        mapButtons: [0, 1, 2].map((i) => ({
-          label: formatSignedModifier(bonus - step * i),
-          formula: formatCheckFormula(bonus - step * i),
-        })),
-        damageFormula: damage || undefined,
-        critDamageFormula: damage ? `(${damage}) * 2` : undefined,
-        damageType: text(rolls[0]?.damageType) || undefined,
-        traits: traitsOf(it),
-        description: descriptionOf(it),
-        proficient: true,
-      };
-    });
-}
-
 function actionsDrawer(sections: readonly TokenHudDrawerSection[], locale: HudLocale): TokenHudDrawerGroup {
   const filled = sections.filter((sec) => sec.items.length > 0);
   return {
@@ -128,10 +82,11 @@ export function buildHazardHud(
   const ru = locale === 'ru';
   const t = (r: string, e: string): string => (ru ? r : e);
   const d = actor.system.derived as HazardDerivedData;
+  const strikes = buildNpcStrikeSection(actor, locale, critRuleOf(viewer));
   const details = rec(actor.system.details);
   const attrs = rec(actor.system.attributes);
   const rawSaves = rec(attrs.saves);
-  const iwr = formatIwrList(rec(attrs.iwr));
+  const iwr = formatIwrList(rec(attrs.iwr), locale);
 
   // How the hazard works and is disabled is known to the GM only
   const gmItems: TokenHudDrawerItem[] = [];
@@ -185,7 +140,7 @@ export function buildHazardHud(
     drawers: [
       actionsDrawer(
         [
-          { title: t('Атаки', 'Strikes'), items: flatStrikes(actor, locale) },
+          strikes ?? { title: '', items: [] },
           ...buildActionItemSections(actor, locale, false),
           { title: t('Устройство опасности', 'Hazard Details'), items: gmItems },
         ],
@@ -215,7 +170,7 @@ export function buildVehicleHud(
     speeds: buildSpeedsList(rec(details.speeds), locale),
     saves: [flatStatPill('fortitude', d.fortitude, SAVE_LABELS.fortitude[locale], locale)],
     activeEffects: extractActiveEffects(actor, locale, viewer.worldTime),
-    iwr: formatIwrList(rec(rec(actor.system.attributes).iwr)),
+    iwr: formatIwrList(rec(rec(actor.system.attributes).iwr), locale),
     drawers: [
       actionsDrawer(
         [
@@ -245,7 +200,6 @@ export function buildVehicleHud(
               }),
             ],
           },
-          { title: t('Атаки', 'Strikes'), items: flatStrikes(actor, locale) },
           ...buildActionItemSections(actor, locale, false),
         ],
         locale,
@@ -265,7 +219,7 @@ export function buildFamiliarHud(
   const d = actor.system.derived as FamiliarDerivedData;
   const attrs = rec(actor.system.attributes);
   const details = rec(actor.system.details);
-  const iwr = formatIwrList(d.iwr);
+  const iwr = formatIwrList(d.iwr, locale);
   const senses = (Array.isArray(actor.system.senses) ? actor.system.senses : [])
     .map((s) => (typeof s === 'string' ? s : text(rec(s).type)))
     .filter(Boolean);

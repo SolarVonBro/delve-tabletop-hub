@@ -22,7 +22,9 @@ const props = defineProps<{
 const emit = defineEmits<{
   'create-combat': [];
   'select-combat': [id: string];
-  'roll-init': [target: 'all' | 'npcs' | 'pcs'];
+  /** Everybody without initiative, the NPCs among them, or one combatant. */
+  'roll-init': [target: 'all' | 'npcs' | { id: string }];
+  'reset-init': [];
   'start-combat': [];
   'next-turn': [];
   'prev-turn': [];
@@ -87,6 +89,13 @@ const visibleCombatants = computed(() => {
           <DuiButton variant="ghost" size="sm" @click="emit('roll-init', 'npcs')">
             {{ t('docs.combat.rollNpc') }}
           </DuiButton>
+          <DuiIconButton
+            icon="undo-2"
+            size="sm"
+            :label="t('docs.combat.resetInitiative')"
+            data-testid="reset-initiative"
+            @click="emit('reset-init')"
+          />
         </div>
       </div>
     </div>
@@ -107,7 +116,15 @@ const visibleCombatants = computed(() => {
           hidden: cb.hidden,
         }"
       >
-        <span class="cb-init">{{ cb.initiative ?? '—' }}</span>
+        <DuiIconButton
+          v-if="cb.initiative === null && isGm"
+          icon="dices"
+          size="sm"
+          :label="t('docs.combat.rollOne')"
+          data-testid="roll-initiative"
+          @click="emit('roll-init', { id: cb.id })"
+        />
+        <span v-else class="cb-init">{{ cb.initiative ?? '—' }}</span>
         <div class="cb-meta">
           <strong class="cb-name">{{ cb.name }}</strong>
           <div class="cb-tags">
@@ -222,6 +239,10 @@ const visibleCombatants = computed(() => {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+}
+
+.round-row {
+  flex-wrap: wrap;
 }
 
 .combat-list {

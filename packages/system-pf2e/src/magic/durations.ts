@@ -1,4 +1,4 @@
-import type { SpellDefinitionInput } from './heightening.js';
+import type { SpellArea } from './spellData.js';
 
 /**
  * PF2e Spell Area -> MeasuredTemplate Adapter & Real-Time / Combat-Round Duration Tracker:
@@ -18,7 +18,7 @@ export interface SpellTemplateDescriptor {
 }
 
 export function spellAreaToTemplateDescriptor(
-  area: SpellDefinitionInput['area'],
+  area: SpellArea | null | undefined,
 ): SpellTemplateDescriptor | null {
   if (!area || area.value <= 0) return null;
   switch (area.type) {

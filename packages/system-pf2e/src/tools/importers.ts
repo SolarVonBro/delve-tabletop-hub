@@ -9,6 +9,7 @@ import {
   type ProficiencyRank,
   type SkillSlug,
 } from '../constants/index.js';
+import type { MeleeSystemData } from '../schemas/index.js';
 import { legacyScoreToModifier, preparePf2eActor } from '../actors/index.js';
 import {
   PF2E_ACTOR_TYPES,
@@ -161,6 +162,7 @@ export function importPathbuilder2eJson(
                   : 'slashing',
             bonus: Number(w.extraDamage ?? 0) || 0,
             splash: 0,
+            persistent: null,
           },
           equipped: true,
           carryType: 'held',
@@ -359,10 +361,14 @@ export function importFoundryPf2eActor(
       if (itType === 'melee') {
         const dmgMap =
           (itSys.damageRolls as
-            Record<string, { damage?: string; damageType?: string }> | undefined) ?? {};
+            Record<string, { damage?: string; damageType?: string; category?: string | null }> | undefined) ?? {};
         const damageRolls = Object.values(dmgMap)
           .filter((d) => d && typeof d.damage === 'string')
-          .map((d) => ({ damage: d.damage!, damageType: d.damageType ?? 'bludgeoning' }));
+          .map((d) => ({
+            damage: d.damage!,
+            damageType: d.damageType ?? 'bludgeoning',
+            category: d.category ?? null,
+          }));
         embeddedItems.push(
           createPf2eItem('melee', itName, {
             weaponType:
@@ -370,7 +376,7 @@ export function importFoundryPf2eActor(
                 ? 'ranged'
                 : 'melee',
             bonus: Number((itSys.bonus as { value?: number } | undefined)?.value ?? 0),
-            damageRolls: damageRolls as Array<{ damage: string; damageType: 'bludgeoning' }>,
+            damageRolls: damageRolls as MeleeSystemData['damageRolls'],
             attackEffects: Array.isArray(
               (itSys.attackEffects as { value?: string[] } | undefined)?.value,
             )

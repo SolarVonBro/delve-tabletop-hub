@@ -75,6 +75,104 @@ function nameLinks(entries, names, canonicalPack) {
   return named;
 }
 
+const CONDITION_ALIASES = {
+  grappled: 'Grabbed',
+  paralysed: 'Paralyzed',
+  fatigue: 'Fatigued',
+  confusion: 'Confused',
+  'flat-footed': 'Off-Guard',
+};
+const conditionName = (raw) =>
+  CONDITION_ALIASES[raw.trim().toLowerCase()] ??
+  raw.trim().replace(/(^|[\s-])([a-z])/g, (_, before, letter) => before + letter.toUpperCase());
+
+/**
+ * The translation module has short links of its own (`@Condition[Grabbed]{...}`, `@SpellLink[id]{...}`), which
+ * nothing but the module reads: they become the links of the system. `@Embed` shows the text of another
+ * document, so that text takes its place.
+ */
+function plainLinks(entries) {
+  const byDoc = new Map(entries.map((e) => [e.id.slice(e.id.lastIndexOf('-') + 1), e]));
+  let count = 0;
+  const fix = (text, ru, depth = 0) =>
+    text
+      .replace(/<p>\s*(@Embed\[[^\]]+\])\s*<\/p>/g, '$1')
+      .replace(
+        /@(Condition|SpellLink|ItemLink|Unit|Counteract|Embed)\[([^\]]+)\](?:\{([^}]*)\})?/g,
+        (full, kind, target, label) => {
+          const shown = label === undefined ? '' : `{${label}}`;
+          let out = full;
+          if (kind === 'Condition') {
+            out = `@UUID[Compendium.pf2e.conditionitems.Item.${conditionName(target)}]${shown}`;
+          } else if (kind === 'SpellLink') out = `@UUID[Compendium.pf2e.spells-srd.Item.${target}]${shown}`;
+          else if (kind === 'ItemLink') out = `@UUID[Compendium.pf2e.equipment-srd.Item.${target}]${shown}`;
+          else if (kind === 'Unit') out = label ?? full;
+          else if (kind === 'Counteract') {
+            const mod = /^mod:(\d+)/.exec(target)?.[1];
+            const name = label ?? (ru ? 'Нейтрализация' : 'Counteract');
+            out = mod ? `[[/r 1d20+${mod} #${ru ? 'Нейтрализация' : 'Counteract'}]]{${name}}` : name;
+          } else if (depth < 2) {
+            const doc = byDoc.get(target.split(' ')[0].split('.').at(-1));
+            const body = doc && ((ru && doc.descRu) || doc.descEn);
+            if (body) out = fix(body, ru, depth + 1);
+          }
+          if (out !== full) count++;
+          return out;
+        },
+      );
+  const SHORT = /@(?:Condition|SpellLink|ItemLink|Unit|Counteract|Embed)\[/;
+  const walk = (value, key) => {
+    if (typeof value === 'string') {
+      return SHORT.test(value) ? fix(value, key !== 'descEn' && /[а-яё]/i.test(value)) : value;
+    }
+    if (Array.isArray(value)) return value.map((v) => walk(v, key));
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, k)]));
+  };
+  for (let i = 0; i < entries.length; i++) entries[i] = walk(entries[i], '');
+  return count;
+}
+
+const LOCALIZED = /@Localize\[([^\]]+)\]/g;
+
+/**
+ * Common abilities of monsters are written once, in the language file (`@Localize[PF2E.NPC.Abilities...]`),
+ * and Foundry reads them at run time. The client has no such file, so the text takes the place of the key.
+ */
+function expandTexts(entries, langs, stats) {
+  const expand = (text, ru, depth = 0) =>
+    text.replace(/<p>\s*(@Localize\[[^\]]+\])\s*<\/p>/g, '$1').replace(LOCALIZED, (full, key) => {
+      const found = (ru && langs.ru(key.trim())) || langs.en(key.trim());
+      if (depth === 0) stats[found ? 'localized' : 'notLocalized']++;
+      if (!found) return full;
+      return depth < 3 ? expand(found, ru, depth + 1) : found;
+    });
+  /** The text is nothing but keys: it exists in Russian as soon as the keys do. */
+  const translated = (text) => {
+    const keys = [...text.matchAll(LOCALIZED)].map(([, key]) => key.trim());
+    const rest = text.replace(LOCALIZED, '').replace(/<[^>]*>/g, '').trim();
+    return keys.length > 0 && !rest && keys.every((key) => langs.ru(key)) ? expand(text, true) : '';
+  };
+  const walk = (value, key) => {
+    if (typeof value === 'string') {
+      return value.includes('@Localize[') ? expand(value, /Ru$/.test(key)) : value;
+    }
+    if (Array.isArray(value)) return value.map((v) => walk(v, key));
+    if (!value || typeof value !== 'object') return value;
+    const out = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, k)]));
+    for (const [en, ru] of [
+      ['descEn', 'descRu'],
+      ['description', 'descriptionRu'],
+    ]) {
+      if (typeof value[en] !== 'string' || value[ru]) continue;
+      const text = translated(value[en]);
+      if (text) out[ru] = text;
+    }
+    return out;
+  };
+  for (let i = 0; i < entries.length; i++) entries[i] = walk(entries[i], '');
+}
+
 function parseArgs(argv) {
   const args = {};
   for (let i = 0; i < argv.length; i++) {
@@ -286,6 +384,41 @@ function loadBabeleOverlay(pf2e, babeleDir, foundryEnLangPath) {
   };
 }
 
+/** Texts of the rules in one language: the first file that has the key answers. */
+function loadLang(...files) {
+  const sources = files
+    .filter((file) => fs.existsSync(file))
+    .map((file) => JSON.parse(fs.readFileSync(file, 'utf8')));
+  const find = (source, key) =>
+    nonEmpty(key.split('.').reduce((value, part) => value?.[part], source));
+  return (key) => {
+    for (const source of sources) {
+      const text = find(source, key);
+      if (text) return text;
+    }
+    return undefined;
+  };
+}
+
+const RULE_TEXT_FIELDS = ['label', 'text', 'title', 'relabel', 'prompt', 'details'];
+
+/** Rules name their texts by localization keys: puts the texts next to them, `labelRu` and `labelEn`. */
+function translateRules(rules, langs, stats) {
+  return rules.map((rule) => {
+    const out = { ...rule };
+    for (const field of RULE_TEXT_FIELDS) {
+      const key = rule[field];
+      if (typeof key !== 'string' || !/^(?:PF2E|SF2E)\./.test(key)) continue;
+      const en = langs.en(key);
+      const ru = langs.ru(key);
+      if (en) out[`${field}En`] = en;
+      if (ru) out[`${field}Ru`] = ru;
+      stats[en ? (ru ? 'ruleRu' : 'ruleEn') : 'ruleNone']++;
+    }
+    return out;
+  });
+}
+
 function stableStringify(value) {
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
   if (value && typeof value === 'object') {
@@ -398,6 +531,18 @@ async function main() {
     ruAny: 0,
     withImg: 0,
     compacted: 0,
+    ruleRu: 0,
+    ruleEn: 0,
+    ruleNone: 0,
+    localized: 0,
+    notLocalized: 0,
+  };
+  const langDir = path.join(foundryRoot, 'static', 'lang');
+  const langs = {
+    en: loadLang(
+      ...['en.json', 're-en.json', 'action-en.json'].map((name) => path.join(langDir, name)),
+    ),
+    ru: loadLang(path.join(babeleDir, 'generated', 'lang', 'ru.json')),
   };
 
   const validate = (entry) => {
@@ -437,6 +582,20 @@ async function main() {
         continue;
       }
       name(doc, entry.nameRu || entry.nameEn);
+      if (entry.rules?.length) entry = { ...entry, rules: translateRules(entry.rules, langs, stats) };
+      if (entry.embeddedItems?.some((ei) => ei.system.rules?.length)) {
+        entry = {
+          ...entry,
+          embeddedItems: entry.embeddedItems.map((ei) =>
+            ei.system.rules?.length
+              ? {
+                  ...ei,
+                  system: { ...ei.system, rules: translateRules(ei.system.rules, langs, stats) },
+                }
+              : ei,
+          ),
+        };
+      }
       if (usedIds.has(entry.id)) entry = { ...entry, id: `fvtt-${pack}-${doc._id}` };
       try {
         validate(entry);
@@ -479,7 +638,15 @@ async function main() {
   stats.ruName += namedEffects.length;
   console.log(`[pf2e-compendium] ${namedEffects.length} effects named after their source`);
 
+  expandTexts(entries, langs, stats);
+  console.log(
+    `[pf2e-compendium] ${stats.localized} texts of the language file put in place, ${stats.notLocalized} not found`,
+  );
+  console.log(`[pf2e-compendium] ${plainLinks(entries)} short links of the translation turned into plain ones`);
   const namedLinks = nameLinks(entries, docNames, pf2e.canonicalFoundryPack);
+  console.log(
+    `[pf2e-compendium] texts of rules: ${stats.ruleRu} in both languages, ${stats.ruleEn} in English only, ${stats.ruleNone} not found`,
+  );
   console.log(`[pf2e-compendium] ${namedLinks} links by id got the name of their document`);
 
   // NPCs carry copies of spells, gear and glossary abilities: keep a reference plus the changed
@@ -511,6 +678,9 @@ async function main() {
       if (mapped) criticalCards.push(mapped);
     }
   }
+
+  expandTexts(rollTables, langs, stats);
+  expandTexts(criticalCards, langs, stats);
 
   // Segments: one category per file, sorted by name, split by size.
   const byCategory = new Map();

@@ -1,3 +1,4 @@
+import { hideCheckDcs } from '../vtt/links/index.js';
 import { cloneDefault } from '../schema/index.js';
 import {
   OWNERSHIP_LEVELS,
@@ -455,9 +456,18 @@ const asRecord = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 const asId = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 
+function ownsSpeaker(
+  { speaker }: ChatMessageDocument,
+  user: AclUser,
+  context: HostFilterContext | undefined,
+): boolean {
+  const actor = context?.actorsById?.get(speaker.actor ?? '');
+  return !!actor && resolveOwnership(actor.ownership, user) >= OWNERSHIP_LEVELS.OWNER;
+}
+
 /**
  * Takes out of a message what this player must not learn: names of creatures whose nameplate they cannot
- * see, and the exact hit points a damage report keeps for its Undo button.
+ * see, their weaknesses, and what a damage report keeps for its Undo button.
  */
 function hideCreatureData(
   msg: ChatMessageDocument,
@@ -475,12 +485,37 @@ function hideCreatureData(
     if (roll['dcHidden']) {
       delete roll['dc'];
       delete roll['dcHidden'];
+      delete roll['dcInfo'];
     }
-    if (Array.isArray(roll['actions']) && msg.author !== user.id) {
-      roll['actions'] = roll['actions'].map((entry) => {
-        const { dc, dcHidden, ...rest } = asRecord(entry);
-        return dcHidden || dc === undefined ? rest : { ...rest, dc };
+    const owns = ownsSpeaker(msg, user, context);
+    if (roll['breakdownHidden'] && !owns) hideBreakdown(roll);
+    delete roll['breakdownHidden'];
+    if (roll['footerHidden']) {
+      delete roll['footer'];
+      delete roll['footerHidden'];
+    }
+    if (roll['resultHidden']) {
+      for (const key of ['degreeOfSuccess', 'unadjustedDegree', 'adjustedBy']) delete roll[key];
+      // What happened to the target tells the result as well
+      delete roll['outcome'];
+    }
+    if (Array.isArray(roll['notes'])) {
+      roll['notes'] = roll['notes'].filter((note) => {
+        const { visibility } = asRecord(note);
+        return visibility === undefined || (visibility === 'owner' && owns);
       });
+    }
+    // Notes of every result and used up effects: only the host needs them
+    delete roll['source'];
+    delete roll['spentItems'];
+    if (Array.isArray(roll['actions']) && msg.author !== user.id) {
+      roll['actions'] = roll['actions']
+        // Buttons of the owner carry the modifiers of the creature
+        .filter((entry) => owns || asRecord(entry)['bySelected'] === true)
+        .map((entry) => {
+          const { dc, dcHidden, ...rest } = asRecord(entry);
+          return dcHidden || dc === undefined ? rest : { ...rest, dc };
+        });
     }
     delete roll['outcomeUndo'];
     if (roll['outcome']) {
@@ -488,30 +523,53 @@ function hideCreatureData(
       delete outcome['gmLines'];
       roll['outcome'] = outcome;
     }
-    const undo = roll['undoEntries'];
-    if (Array.isArray(undo)) {
-      // One line of the report per entry
-      const lines = msg.content.split('\n');
-      const label = typeof roll['targetLabel'] === 'string' ? roll['targetLabel'] : '';
-      undo.forEach((rawEntry, i) => {
-        const entry = asRecord(rawEntry);
-        const name = asId(entry['name']);
-        const line = lines[i];
-        if (!name || !line?.startsWith(name)) return;
-        if (isCreatureNameHidden(asId(entry['tokenId']), asId(entry['actorId']), context)) {
-          lines[i] = label + line.slice(name.length);
-        }
-      });
-      msg.content = lines.join('\n');
-      const own = undo.filter((rawEntry) => {
-        const actor = context?.actorsById?.get(asId(asRecord(rawEntry)['actorId']) ?? '');
-        return actor && resolveOwnership(actor.ownership, user) >= OWNERSHIP_LEVELS.OWNER;
-      });
-      if (own.length > 0) roll['undoEntries'] = own;
-      else delete roll['undoEntries'];
+    delete roll['damageOptions'];
+    delete roll['inspect'];
+    if (roll['damageReport']) {
+      const { details, ...report } = asRecord(roll['damageReport']);
+      const actorId = asId(report['actorId']);
+      const isHidden = isCreatureNameHidden(asId(report['tokenId']), actorId, context);
+      const creature = context?.actorsById?.get(actorId ?? '');
+      roll['damageReport'] = {
+        ...report,
+        ...(isHidden ? { name: '' } : {}),
+        ...(details && report['detailsForAll'] ? { details } : {}),
+      };
+      if (isHidden) msg.content = '';
+      if (roll['damageUndo'] && creature && resolveOwnership(creature.ownership, user) >= OWNERSHIP_LEVELS.OWNER) {
+        roll['mayUndo'] = true;
+      }
     }
+    delete roll['damageUndo'];
     return roll;
   }) as ChatMessageDocument['rolls'];
+}
+
+/** How the total came about: the modifiers, the dice and whatever repeats them. */
+function hideBreakdown(roll: Record<string, unknown>): void {
+  for (const key of ['modifiers', 'terms', 'breakdown', 'damageBreakdown', 'damageFormula', 'edits']) {
+    delete roll[key];
+  }
+  const damage = asRecord(roll['damage']);
+  if (Array.isArray(damage['parts'])) {
+    roll['damage'] = {
+      ...damage,
+      parts: damage['parts'].map((raw) => {
+        const { type, persistent, materials, kinds, total, splash, formula: dice } = asRecord(raw);
+        // Persistent damage is its dice until the turn ends
+        return { type, persistent, materials, kinds, total, splash, ...(persistent ? { formula: dice } : {}) };
+      }),
+    };
+  }
+  const reroll = asRecord(roll['reroll']);
+  if (reroll['other']) {
+    const other = { ...asRecord(reroll['other']) };
+    hideBreakdown(other);
+    roll['reroll'] = { ...reroll, other };
+  }
+  const formula = typeof roll['formula'] === 'string' ? roll['formula'] : '';
+  const dice = roll['kind'] === 'damage' ? undefined : /^\s*\d*d20(?:k[hl]\d*)?/i.exec(formula)?.[0];
+  roll['formula'] = dice ? `${dice.trim()} + ??` : '???';
 }
 
 function filterChatMessageForUser(
@@ -553,8 +611,15 @@ function filterChatMessageForUser(
     }
   }
 
-  // Explicit whispers: visible only to author, recipients, and GM.
-  if (doc.whisper.length > 0 && !gm && !isAuthor && !doc.whisper.includes(user.id)) {
+  // Whispers are between their author and recipients: a GM who was not addressed does not read them
+  // (Foundry `ChatMessage#visible`). Rolls and cards kept from the players stay visible to the GM.
+  const isPrivateTalk = doc.rollMode === 'public' && doc.rolls.every((r) => r['inline'] === true);
+  if (
+    doc.whisper.length > 0 &&
+    !isAuthor &&
+    !doc.whisper.includes(user.id) &&
+    (!gm || isPrivateTalk)
+  ) {
     return null;
   }
 
@@ -562,6 +627,11 @@ function filterChatMessageForUser(
   if (!gm) {
     cloned.gmNotes = '';
     cloned.flags = stripGmFlags(cloned.flags);
+    if (!isAuthor) {
+      cloned.content = hideCheckDcs(stripSecretHtml(cloned.content), (visibility) =>
+        visibility === 'owner' ? ownsSpeaker(cloned, user, context) : visibility === 'all',
+      );
+    }
     hideCreatureData(cloned, user, context);
   }
   return cloned;

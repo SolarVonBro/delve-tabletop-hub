@@ -13,6 +13,7 @@ import {
   type SenseAcuity,
   type SpeedType,
 } from '../../constants/index.js';
+import type { IwrException } from '../../damage/iwr.js';
 import {
   MODIFIER_TYPES,
   evaluatePredicate,
@@ -28,12 +29,15 @@ import {
   type BaseRuleElementSource,
   type BattleFormState,
   type BattleFormStrikeSpec,
+  type DamageAlterationEntry,
   type DegreeAdjustmentAmount,
   type DegreeAdjustmentKey,
   type ModifierAdjustmentMode,
   type Pf2eAuraEffectEntry,
   type Pf2eAuraSaveConfig,
+  type RemoveAfterRoll,
   type RollNoteEntry,
+  type RuleText,
   type RuleChangeMode,
   type RuleElementKey,
   type RuleElementSynthetics,
@@ -74,6 +78,8 @@ export interface ProcessRuleElementsInput {
   readonly toggles?: Readonly<Record<string, boolean>>;
   readonly suboptionSelections?: Readonly<Record<string, string>>;
   readonly batches: readonly RuleElementSourceBatch[];
+  /** Token the roll is made against: rules about a marked token count only for it. */
+  readonly targetTokenId?: string;
   /** System data that formulas may read (`@actor.attributes.hp.max`). */
   readonly actorData?: Readonly<Record<string, unknown>>;
 }
@@ -91,11 +97,48 @@ const CHANGE_MODES = new Set<string>([
 const asChangeMode = (raw: unknown, fallback: RuleChangeMode): RuleChangeMode =>
   typeof raw === 'string' && CHANGE_MODES.has(raw) ? (raw as RuleChangeMode) : fallback;
 
-const isLocalizationKey = (value: unknown): boolean =>
+const isLocalizationKey = (value: unknown): value is string =>
   typeof value === 'string' && /^(?:PF2E|SF2E|TYPES)\./.test(value);
 
-/** Rules about an attack name `@weapon`, which exists only while that attack is prepared. */
-const WEAPON_REFERENCE = /[@{]weapon[.|]/;
+/** Domains a rule is about: `selector` or `selectors`, one or several. */
+function selectorsOf(
+  raw: BaseRuleElementSource,
+  ctx: RuleValueContext,
+  fallback: string,
+): string[] {
+  const list = [raw.selector ?? raw.selectors ?? fallback].flat();
+  return list.map((s) => resolveRuleString(s, ctx)).filter(Boolean);
+}
+
+/**
+ * A text of a rule in both languages: `text` with `textRu` and `textEn` that the compendium build
+ * resolves from localization keys. A key that was not resolved gives the fallback.
+ */
+function ruleText(
+  raw: BaseRuleElementSource,
+  field: string,
+  ctx: RuleValueContext,
+  fallback: string,
+): RuleText {
+  const own = isLocalizationKey(raw[field]) ? undefined : raw[field];
+  const pick = (...values: unknown[]): string =>
+    resolveRuleString(values.find((v) => typeof v === 'string' && v) ?? fallback, ctx, fallback);
+  return {
+    ru: pick(raw[`${field}Ru`], own, raw[`${field}En`]),
+    en: pick(raw[`${field}En`], own, raw[`${field}Ru`]),
+  };
+}
+
+/** Only effects end by themselves. */
+function removalOf(raw: BaseRuleElementSource, ctx: RuleValueContext): RemoveAfterRoll | undefined {
+  const rule = raw.removeAfterRoll;
+  if (rule === true || rule === 'if-enabled') return rule;
+  return Array.isArray(rule) ? interpolatePredicate(asPredicate(rule), ctx) : undefined;
+}
+
+/** `@weapon`, `@spell`, `@blast` and `@target` exist only while a roll is prepared. */
+const ROLL_REFERENCE = /[@{](?:weapon|spell|blast|target)[.|]/;
+const dependsOnRoll = (value: unknown): boolean => ROLL_REFERENCE.test(JSON.stringify(value ?? null));
 const VALID_MOD_TYPES = new Set<string>(MODIFIER_TYPES);
 const VALID_DAMAGE_TYPES = new Set<string>(DAMAGE_TYPES);
 const VALID_SIZES = new Set<string>(CREATURE_SIZES);
@@ -163,6 +206,14 @@ function asDieSize(raw: unknown, fallback: DamageDieSize = 'd6'): DamageDieSize 
   if (typeof raw === 'string' && VALID_DIES.has(raw)) return raw as DamageDieSize;
   return fallback;
 }
+
+const damageTypeOf = (raw: unknown, ctx: RuleValueContext): DamageType | null => {
+  const type = typeof raw === 'string' ? resolveRuleString(raw, ctx) : '';
+  return VALID_DAMAGE_TYPES.has(type) ? (type as DamageType) : null;
+};
+
+const damageCategoryOf = (raw: unknown): DamageCategory | null =>
+  raw === 'persistent' || raw === 'precision' || raw === 'splash' ? raw : null;
 
 function asDamageType(raw: unknown, fallback: DamageType = 'bludgeoning'): DamageType {
   if (typeof raw === 'string' && VALID_DAMAGE_TYPES.has(raw)) return raw as DamageType;
@@ -298,8 +349,17 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
         continue;
       }
 
-      const label = resolveRuleString(raw.label ?? raw.labelRu ?? raw.slug ?? key, ctx, key);
-      const slug = resolveRuleString(raw.slug ?? slugifyPf2e(label), ctx, slugifyPf2e(key));
+      const label = isLocalizationKey(raw.label)
+        ? resolveRuleString(raw.labelRu ?? raw.labelEn ?? batch.itemName ?? key, ctx, key)
+        : resolveRuleString(raw.label ?? raw.labelRu ?? raw.slug ?? key, ctx, key);
+      const slug = resolveRuleString(
+        raw.slug ??
+          slugifyPf2e(isLocalizationKey(raw.label) ? raw.label.split('.').pop()! : label),
+        ctx,
+        slugifyPf2e(key),
+      );
+      /** Name of the rule in texts for the players: that of its item unless it has its own. */
+      const named = ruleText(raw, 'label', ctx, batch.itemName ?? titleOf(slug));
 
       switch (key) {
         // 1. ChoiceSet
@@ -361,6 +421,9 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
             input.suboptionSelections?.[option] ??
             (typeof raw.selection === 'string' ? raw.selection : suboptions[0]?.value);
 
+          if (raw.removeAfterRoll === true && option && batch.itemId) {
+            syn.spentByRoll.push({ domain, option, itemId: batch.itemId });
+          }
           if (active && option) {
             syn.rollOptions.add(option);
             if (selectedSub) {
@@ -395,34 +458,49 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         // 4. FlatModifier
         case 'FlatModifier': {
-          const selectors = Array.isArray(raw.selector)
-            ? raw.selector.map((s) => resolveRuleString(s, ctx))
-            : [resolveRuleString(raw.selector ?? 'all', ctx, 'all')];
-          const ofWeapon = WEAPON_REFERENCE.test(JSON.stringify(raw.value ?? null));
-          const modVal = ofWeapon ? 0 : resolveRuleNumber(raw.value, ctx, 0);
+          const selectors = selectorsOf(raw, ctx, 'all');
+          const deferred = dependsOnRoll(raw.value);
           const rawType =
             typeof raw.type === 'string' && VALID_MOD_TYPES.has(raw.type)
               ? (raw.type as ModifierType)
               : 'untyped';
-          const damageType =
-            typeof raw.damageType === 'string' && VALID_DAMAGE_TYPES.has(raw.damageType)
-              ? (raw.damageType as DamageType)
+          // A modifier of the type "ability" is worth that attribute unless it says otherwise
+          const ability =
+            typeof raw.ability === 'string' && raw.ability in ctx.abilities
+              ? (raw.ability as AttributeSlug)
               : null;
+          const limited = (value: number): number => {
+            const low = raw.min === undefined ? -Infinity : resolveRuleNumber(raw.min, ctx, -Infinity);
+            const high = raw.max === undefined ? Infinity : resolveRuleNumber(raw.max, ctx, Infinity);
+            return Math.max(low, Math.min(high, value));
+          };
+          const modVal = deferred
+            ? 0
+            : limited(
+                raw.value === undefined && ability
+                  ? (ctx.abilities[ability] ?? 0)
+                  : resolveRuleNumber(raw.value, ctx, 0),
+              );
+          const removeAfterRoll = removalOf(raw, ctx);
+          const damageType = damageTypeOf(raw.damageType, ctx);
+          // Bleed damage is always persistent, splash damage is never doubled
           const damageCategory =
-            raw.damageCategory === 'persistent' ||
-            raw.damageCategory === 'precision' ||
-            raw.damageCategory === 'splash'
-              ? (raw.damageCategory as DamageCategory)
-              : null;
-          const critical = typeof raw.critical === 'boolean' ? raw.critical : null;
+            damageType === 'bleed' ? 'persistent' : damageCategoryOf(raw.damageCategory);
+          const critical =
+            typeof raw.critical === 'boolean' ? raw.critical : damageCategory === 'splash' ? false : null;
 
           for (const sel of selectors) {
             if (!sel) continue;
             addModifier(syn, sel, {
               slug,
-              label,
-              labelRu: typeof raw.labelRu === 'string' ? raw.labelRu : undefined,
-              labelEn: typeof raw.labelEn === 'string' ? raw.labelEn : undefined,
+              label: named.ru,
+              labelRu: named.ru,
+              labelEn: named.en,
+              ...(ability ? { ability } : {}),
+              ...(raw.force === true ? { force: true } : {}),
+              ...(batch.itemId ? { itemId: batch.itemId } : {}),
+              ...(removeAfterRoll ? { removeAfterRoll } : {}),
+              ...(Array.isArray(raw.tags) ? { tags: asStringArray(raw.tags) } : {}),
               selector: sel,
               modifier: modVal,
               type: rawType,
@@ -432,7 +510,9 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
               damageCategory,
               critical,
               hideIfDisabled: Boolean(raw.hideIfDisabled),
-              ...(ofWeapon ? { weaponValue: { value: raw.value, context: ctx } } : {}),
+              ...(deferred
+                ? { deferred: { value: raw.value, min: raw.min, max: raw.max, context: ctx } }
+                : {}),
               source,
             });
           }
@@ -441,25 +521,24 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         // 5. AdjustModifier
         case 'AdjustModifier': {
-          const selectors = Array.isArray(raw.selector)
-            ? raw.selector.map((s) => resolveRuleString(s, ctx))
-            : [resolveRuleString(raw.selector ?? 'all', ctx, 'all')];
+          const selectors = selectorsOf(raw, ctx, 'all');
           const mode = (
             typeof raw.mode === 'string' ? raw.mode : 'override'
           ) as ModifierAdjustmentMode;
           const value = raw.value !== undefined ? resolveRuleNumber(raw.value, ctx) : undefined;
           const suppress = Boolean(raw.suppress || mode === 'suppress');
-          const targetSlug =
-            typeof raw.relabel === 'string'
-              ? raw.relabel
-              : typeof raw.slug === 'string'
-                ? raw.slug
-                : undefined;
+          const targetSlug = typeof raw.slug === 'string' && raw.slug ? slug : undefined;
+          const relabel =
+            typeof raw.relabel === 'string' ? ruleText(raw, 'relabel', ctx, named.en) : undefined;
+          const damageType = damageTypeOf(raw.damageType, ctx);
           for (const selector of selectors) {
             syn.modifierAdjustments.push({
               slug,
               selector,
               targetSlug,
+              ...(relabel ? { relabel } : {}),
+              ...(damageType ? { damageType } : {}),
+              ...(typeof raw.maxApplications === 'number' ? { maxApplications: raw.maxApplications } : {}),
               mode,
               value,
               suppress,
@@ -472,15 +551,14 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         // 6. AdjustDegreeOfSuccess
         case 'AdjustDegreeOfSuccess': {
-          const selectors = Array.isArray(raw.selector)
-            ? raw.selector.map((s) => resolveRuleString(s, ctx))
-            : [resolveRuleString(raw.selector ?? 'saving-throw', ctx, 'saving-throw')];
+          const selectors = selectorsOf(raw, ctx, 'saving-throw');
           const adjObj =
             typeof raw.adjustment === 'object' && raw.adjustment !== null
               ? (raw.adjustment as Partial<Record<DegreeAdjustmentKey, DegreeAdjustmentAmount>>)
               : {};
           for (const selector of selectors) {
             syn.degreeOfSuccessAdjustments.push({
+              label: named,
               selector,
               adjustments: adjObj,
               predicate,
@@ -492,37 +570,43 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         // 7. RollTwice (Fortune / Misfortune)
         case 'RollTwice': {
-          const selectors = Array.isArray(raw.selector)
-            ? raw.selector.map((s) => resolveRuleString(s, ctx))
-            : [resolveRuleString(raw.selector ?? 'd20', ctx, 'd20')];
+          const selectors = selectorsOf(raw, ctx, 'check');
+          const removeAfterRoll = removalOf(raw, ctx);
           const keep = raw.keep === 'lower' ? 'lower' : 'higher';
           for (const selector of selectors) {
-            syn.rollTwice.push({ selector, keep, predicate, source });
+            syn.rollTwice.push({
+              selector,
+              keep,
+              predicate,
+              source,
+              itemId: batch.itemId,
+              removeAfterRoll,
+            });
           }
           break;
         }
 
         // 8. MultipleAttackPenalty (e.g. Flurry Ranger -3/-6 or -2/-4 Agile)
         case 'MultipleAttackPenalty': {
-          const selector = resolveRuleString(raw.selector ?? 'strike-attack-roll', ctx);
           const value = resolveRuleNumber(raw.value, ctx, -5);
-          syn.multipleAttackPenalties.push({ selector, value, label, predicate, source });
+          for (const selector of selectorsOf(raw, ctx, 'attack')) {
+            syn.multipleAttackPenalties.push({ selector, value, label: named, predicate, source });
+          }
           break;
         }
 
         // 9. Note
         case 'Note': {
-          const selectors = Array.isArray(raw.selector)
-            ? raw.selector.map((s) => resolveRuleString(s, ctx))
-            : [resolveRuleString(raw.selector ?? 'all', ctx, 'all')];
-          const text = resolveRuleString(raw.text ?? label, ctx);
-          const title =
-            typeof raw.title === 'string' ? resolveRuleString(raw.title, ctx) : undefined;
+          const text = ruleText(raw, 'text', ctx, '');
+          if (!text.ru) break;
+          const title = raw.title ? ruleText(raw, 'title', ctx, named.en) : undefined;
+          const visibility =
+            raw.visibility === 'gm' || raw.visibility === 'owner' ? raw.visibility : undefined;
           const outcome = Array.isArray(raw.outcome)
             ? (raw.outcome as RollNoteEntry['outcome'])
             : undefined;
-          for (const selector of selectors) {
-            syn.rollNotes.push({ selector, title, text, outcome, predicate, source });
+          for (const selector of selectorsOf(raw, ctx, 'all')) {
+            syn.rollNotes.push({ selector, title, text, outcome, visibility, predicate, source });
           }
           break;
         }
@@ -619,32 +703,49 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         // 12. DamageDice
         case 'DamageDice': {
-          const selectors = Array.isArray(raw.selector)
-            ? raw.selector.map((s) => resolveRuleString(s, ctx))
-            : [resolveRuleString(raw.selector ?? 'strike-damage', ctx, 'strike-damage')];
-          const diceNumber = resolveRuleNumber(raw.diceNumber ?? 1, ctx, 1);
-          const dieSize = raw.dieSize ? asDieSize(resolveRuleString(raw.dieSize, ctx), 'd6') : null;
-          const rawDmgType = raw.damageType ? resolveRuleString(raw.damageType, ctx) : null;
-          const damageType =
-            rawDmgType && VALID_DAMAGE_TYPES.has(rawDmgType) ? (rawDmgType as DamageType) : null;
-          const category =
-            raw.category === 'persistent' ||
-            raw.category === 'precision' ||
-            raw.category === 'splash'
-              ? (raw.category as DamageCategory)
+          const damageType = damageTypeOf(raw.damageType, ctx);
+          const category = damageType === 'bleed' ? 'persistent' : damageCategoryOf(raw.category);
+          const own =
+            typeof raw.override === 'object' && raw.override !== null
+              ? (raw.override as Readonly<Record<string, unknown>>)
               : null;
-          const critical = typeof raw.critical === 'boolean' ? raw.critical : null;
-          for (const selector of selectors) {
+          const later = [raw.diceNumber, own?.diceNumber].some(dependsOnRoll);
+          const numberOf = (value: unknown): number =>
+            dependsOnRoll(value) ? 0 : Math.max(0, Math.trunc(resolveRuleNumber(value ?? 0, ctx)));
+          const newType = damageTypeOf(own?.damageType, ctx);
+          const override = own && {
+            ...(own.upgrade === true ? { upgrade: true } : {}),
+            ...(own.downgrade === true ? { downgrade: true } : {}),
+            ...(newType ? { damageType: newType } : {}),
+            ...(own.diceNumber === undefined ? {} : { diceNumber: numberOf(own.diceNumber) }),
+            ...(own.dieSize === undefined
+              ? {}
+              : { dieSize: asDieSize(resolveRuleString(own.dieSize, ctx)) }),
+          };
+          for (const selector of selectorsOf(raw, ctx, 'strike-damage')) {
             syn.damageDice.push({
               slug,
               selector,
-              label,
-              diceNumber,
-              dieSize,
+              label: named,
+              diceNumber: numberOf(raw.diceNumber),
+              dieSize: raw.dieSize ? asDieSize(resolveRuleString(raw.dieSize, ctx)) : null,
               damageType,
               category,
-              critical,
-              predicate,
+              critical:
+                typeof raw.critical === 'boolean' ? raw.critical : category === 'splash' ? false : null,
+              tags: asStringArray(raw.tags),
+              hideIfDisabled: raw.hideIfDisabled === true,
+              override,
+              ...(later
+                ? {
+                    deferred: {
+                      diceNumber: raw.diceNumber,
+                      overrideNumber: own?.diceNumber,
+                      context: ctx,
+                    },
+                  }
+                : {}),
+              predicate: raw.battleForm === true ? [...predicate, 'battle-form'] : predicate,
               source,
             });
           }
@@ -653,74 +754,96 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         // 13. DamageAlteration
         case 'DamageAlteration': {
-          const selectors = Array.isArray(raw.selectors)
-            ? raw.selectors.map((s) => resolveRuleString(s, ctx))
-            : [resolveRuleString(raw.selector ?? 'strike-damage', ctx, 'strike-damage')];
-          const mode = (typeof raw.mode === 'string' ? raw.mode : 'override') as
-            'override' | 'upgrade' | 'downgrade' | 'add' | 'remove';
-          const property = (typeof raw.property === 'string' ? raw.property : 'damage-type') as
-            'dice-faces' | 'dice-number' | 'damage-type' | 'tags';
-          const value =
-            typeof raw.value === 'number' ? raw.value : resolveRuleString(raw.value ?? '', ctx);
-          syn.damageAlterations.push({ selectors, mode, property, value, predicate, source });
-          break;
-        }
-
-        // 14. CriticalSpecialization
-        case 'CriticalSpecialization': {
-          syn.criticalSpecializations.push({
-            text: typeof raw.text === 'string' ? resolveRuleString(raw.text, ctx) : undefined,
-            alternate: Boolean(raw.alternate),
+          syn.damageAlterations.push({
+            slug: typeof raw.slug === 'string' && raw.slug ? slug : null,
+            selectors: selectorsOf(raw, ctx, 'strike-damage'),
+            mode: asChangeMode(raw.mode, 'add'),
+            property: (typeof raw.property === 'string'
+              ? raw.property
+              : 'damage-type') as DamageAlterationEntry['property'],
+            value: raw.value ?? null,
+            context: ctx,
+            ...(typeof raw.relabel === 'string'
+              ? { relabel: ruleText(raw, 'relabel', ctx, named.en) }
+              : {}),
             predicate,
             source,
           });
           break;
         }
 
-        // 15. Immunity
-        case 'Immunity': {
-          const types = Array.isArray(raw.type)
-            ? raw.type.map((t) => resolveRuleString(t, ctx))
-            : [resolveRuleString(raw.type ?? '', ctx)];
-          const exceptions = asStringArray(raw.exceptions).map((e) => e.toLowerCase());
-          for (const type of types) {
-            if (type) syn.immunities.push({ type: type.toLowerCase(), exceptions, source });
-          }
+        // 14. CriticalSpecialization
+        case 'CriticalSpecialization': {
+          const part = (value: unknown): Readonly<Record<string, unknown>> | null =>
+            typeof value === 'object' && value !== null
+              ? (value as Readonly<Record<string, unknown>>)
+              : null;
+          const dice = part(raw.damageDice);
+          const bonus = part(raw.modifier);
+          const typed = (own: Readonly<Record<string, unknown>>) => ({
+            damageType: damageTypeOf(own.damageType, ctx),
+            category: damageCategoryOf(own.category),
+          });
+          syn.criticalSpecializations.push({
+            alternate: raw.alternate === true,
+            ...(typeof raw.text === 'string' ? { text: ruleText(raw, 'text', ctx, named.en) } : {}),
+            ...(dice
+              ? { damageDice: { number: dice.number, faces: Number(dice.faces) || 6, ...typed(dice) } }
+              : {}),
+            ...(bonus
+              ? {
+                  modifier: {
+                    type: (VALID_MOD_TYPES.has(String(bonus.type)) ? bonus.type : 'untyped') as ModifierType,
+                    value: bonus.value,
+                    ...typed(bonus),
+                  },
+                }
+              : {}),
+            context: ctx,
+            predicate,
+            source,
+          });
           break;
         }
 
-        // 16. Weakness
-        case 'Weakness': {
-          const types = Array.isArray(raw.type)
-            ? raw.type.map((t) => resolveRuleString(t, ctx))
-            : [resolveRuleString(raw.type ?? '', ctx)];
-          const value = Math.max(0, resolveRuleNumber(raw.value, ctx, 0));
-          const exceptions = asStringArray(raw.exceptions).map((e) => e.toLowerCase());
-          for (const type of types) {
-            if (type && value > 0) {
-              syn.weaknesses.push({ type: type.toLowerCase(), value, exceptions, source });
-            }
-          }
-          break;
-        }
-
-        // 17. Resistance
+        // 15–17. Immunity, weakness, resistance
+        case 'Immunity':
+        case 'Weakness':
         case 'Resistance': {
-          const types = Array.isArray(raw.type)
-            ? raw.type.map((t) => resolveRuleString(t, ctx))
-            : [resolveRuleString(raw.type ?? '', ctx)];
-          const value = Math.max(0, resolveRuleNumber(raw.value, ctx, 0));
-          const exceptions = asStringArray(raw.exceptions).map((e) => e.toLowerCase());
-          const doubleVs = asStringArray(raw.doubleVs).map((e) => e.toLowerCase());
+          const types = (Array.isArray(raw.type) ? raw.type : [raw.type ?? ''])
+            .map((t) => resolveRuleString(t, ctx).toLowerCase())
+            .filter(Boolean);
+          const value = Math.floor(resolveRuleNumber(raw.value, ctx, 0));
+          const entriesOf = (list: unknown): IwrException[] =>
+            (Array.isArray(list) ? list : []).flatMap((entry: unknown): IwrException[] => {
+              if (typeof entry === 'string') return [resolveRuleString(entry, ctx).toLowerCase()];
+              const { definition, label } = (entry ?? {}) as Record<string, unknown>;
+              return definition
+                ? [{ definition: interpolatePredicate(asPredicate(definition), ctx), label: String(label ?? '') }]
+                : [];
+            });
+          const exceptions = entriesOf(raw.exceptions);
           for (const type of types) {
-            if (type && value > 0) {
-              syn.resistances.push({
-                type: type.toLowerCase(),
-                value,
-                exceptions,
-                doubleVs,
-                source,
-              });
+            const entry = {
+              type,
+              exceptions,
+              ...(raw.mode === 'remove' ? { mode: 'remove' as const } : {}),
+              ...(raw.override === true ? { override: true } : {}),
+              ...(type === 'custom'
+                ? {
+                    definition: interpolatePredicate(asPredicate(raw.definition), ctx),
+                    label: ruleText(raw, 'label', ctx, named.en),
+                  }
+                : {}),
+              source,
+            };
+            if (key === 'Immunity') syn.immunities.push(entry);
+            else if (value <= 0 && raw.mode !== 'remove') continue;
+            else if (key === 'Resistance') {
+              syn.resistances.push({ ...entry, value, doubleVs: entriesOf(raw.doubleVs) });
+            } else {
+              const once = typeof raw.applyOnce === 'boolean' ? { applyOnce: raw.applyOnce } : {};
+              syn.weaknesses.push({ ...entry, value, ...once });
             }
           }
           break;
@@ -734,8 +857,12 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
           syn.fastHealing.push({
             type: fhType,
             value,
+            ...(typeof raw.value === 'string' && /^[\dd+\s-]*\dd\d[\dd+\s-]*$/.test(raw.value)
+              ? { formula: raw.value }
+              : {}),
             deactivatedBy,
-            details: typeof raw.details === 'string' ? raw.details : undefined,
+            name: named,
+            ...(raw.details ? { details: ruleText(raw, 'details', ctx, named.en) } : {}),
             source,
           });
           break;
@@ -787,19 +914,20 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         // Read by the roll itself
         case 'SubstituteRoll': {
-          syn.substituteRolls.push({
-            slug,
-            label,
-            selector: resolveRuleString(raw.selector ?? 'check', ctx, 'check'),
-            value: resolveRuleNumber(raw.value, ctx, 0),
-            required: raw.required === true,
-            effectType:
-              raw.effectType === 'fortune' || raw.effectType === 'misfortune'
-                ? raw.effectType
-                : null,
-            predicate,
-            source,
-          });
+          for (const selector of selectorsOf(raw, ctx, 'check')) {
+            syn.substituteRolls.push({
+              slug,
+              label: named,
+              selector,
+              value: resolveRuleNumber(raw.value, ctx, 0),
+              required: raw.required === true,
+              effectType: raw.effectType === 'misfortune' ? 'misfortune' : 'fortune',
+              predicate,
+              source,
+              itemId: batch.itemId,
+              removeAfterRoll: removalOf(raw, ctx),
+            });
+          }
           break;
         }
 
@@ -923,18 +1051,17 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         // 22. EphemeralEffect
         case 'EphemeralEffect': {
-          const selectors = Array.isArray(raw.selectors)
-            ? raw.selectors.map((s) => resolveRuleString(s, ctx))
-            : [resolveRuleString(raw.selector ?? 'attack-roll', ctx, 'attack-roll')];
-          const affects =
-            raw.affects === 'origin' || raw.affects === 'self' ? raw.affects : 'target';
-          const effSlug = resolveRuleString(raw.slug ?? raw.uuid ?? 'off-guard', ctx, 'off-guard');
-          const value = raw.value !== undefined ? resolveRuleNumber(raw.value, ctx) : undefined;
+          const uuid = resolveRuleString(raw.uuid ?? raw.slug ?? '', ctx);
+          if (!uuid) break;
           syn.ephemeralEffects.push({
-            selectors,
-            affects,
-            slug: effSlug,
-            value,
+            selectors: selectorsOf(raw, ctx, 'attack-roll'),
+            affects: raw.affects === 'origin' ? 'origin' : 'target',
+            uuid,
+            alterations: Array.isArray(raw.alterations)
+              ? raw.alterations.filter(
+                  (a): a is Record<string, unknown> => typeof a === 'object' && a !== null,
+                )
+              : [],
             predicate,
             source,
           });
@@ -976,7 +1103,7 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
                   ? resolveRuleNumber(raw.value, ctx)
                   : typeof raw.value === 'string'
                     ? resolveFormulaOrText(raw.value, ctx)
-                    : raw.value;
+                    : interpolatePredicate(raw.value, ctx);
             const flag = /^flags\.(?:system|pf2e)\.(.+)$/.exec(path)?.[1];
             if (flag) applyDotPathChange(actorFlags, flag, mode, resolvedVal);
             syn.activeEffectLikes.push({
@@ -1283,8 +1410,7 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
                 label: string;
               }>
             ).push({ slug, targetTokenId, label });
-            syn.rollOptions.add(`self:mark:${slug}`);
-            if (targetTokenId) {
+            if (targetTokenId && input.targetTokenId && targetTokenId.endsWith(input.targetTokenId)) {
               syn.rollOptions.add(`target:mark:${slug}`);
             }
           }

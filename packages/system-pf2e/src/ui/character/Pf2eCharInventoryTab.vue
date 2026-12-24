@@ -16,12 +16,12 @@ import {
 } from '@delve/ui';
 import { addCoins, coinsToCopper, copperToCoins, subtractCoins } from '../../inventory/index.js';
 import { isSpellConsumable } from '../../hud/items.js';
-import { PF2E_TOKEN_HUD_PROVIDER } from '../../hud/pf2eHudProvider.js';
 import { resolvePf2eIcon } from '../../icons/index.js';
 import type { CharacterDerivedData } from '../../actors/index.js';
 import type { CharacterSystemData } from '../../schemas/index.js';
 import { formatTraitLabel } from '../../compendium/index.js';
 import type { Pf2eLocale } from '../pf2eSheetHelpers.js';
+import { actOnSheet } from '../sheetRolls.js';
 
 const DELVE_DRAG_MIME = 'application/x-delve-drag';
 const PHYSICAL_GROUPS = [
@@ -174,16 +174,8 @@ function duplicateItem(item: ItemDocument): void {
 
 /** The same rules as in the HUD: a potion heals at once, a scroll or wand casts its spell. */
 function useConsumable(item: ItemDocument): void {
-  const raw = props.ctx.getRawDocument();
-  if (!props.ctx.editable || !raw) return;
-  const verb = isSpellConsumable(item) ? 'cast-item' : 'use-consumable';
-  const res = PF2E_TOKEN_HUD_PROVIDER.onHudAction?.(raw, `${verb}:${item.id}`, props.locale);
-  if (!res) return;
-  if (res.message) pushToast({ tone: res.refused ? 'warning' : 'info', title: res.message });
-  if (res.actorItemsPatch) props.ctx.updateDocument({ items: res.actorItemsPatch });
-  const speakerAlias = props.actor.name;
-  if (res.chatCard) props.ctx.postChatCard({ ...res.chatCard, speakerAlias });
-  if (res.rollRequest) props.ctx.roll({ ...res.rollRequest, speakerAlias });
+  if (!props.ctx.editable) return;
+  actOnSheet(props.ctx, `${isSpellConsumable(item) ? 'cast-item' : 'use-consumable'}:${item.id}`);
 }
 
 function runeBadges(item: ItemDocument): string[] {

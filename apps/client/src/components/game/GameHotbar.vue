@@ -117,8 +117,6 @@ function onSlotDragStart(ev: DragEvent, item: HotbarSlotView): void {
     actorId: b.actorId,
     itemId: b.itemId,
     actionKind: b.actionKind,
-    formula: b.formula,
-    damageFormula: b.damageFormula,
     subtitle: b.subtitle,
   });
 }

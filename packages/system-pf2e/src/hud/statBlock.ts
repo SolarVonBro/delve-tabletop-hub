@@ -1,9 +1,10 @@
+import { iwrLabel, type IwrImmunity, type IwrProfile } from '../damage/iwr.js';
 import type { ActorDocument, TokenDocument } from '@delve/shared';
 import type { TokenHudInfoBadge, TokenHudModel, TokenHudStatPill } from '@delve/sdk';
 import { SAVE_TYPES } from '../constants/index.js';
 import { formatCheckFormula, formatSignedModifier } from '../rules/modifiers/index.js';
 import type { HudLocale } from './shared.js';
-import { getStatistic } from './stats.js';
+import { getStatistic, statisticCheck } from './stats.js';
 
 /** Statistic pills, speeds, IWR and info badges shared by the HUD models of every actor type. */
 
@@ -68,32 +69,13 @@ export function buildSpeedsList(
   return out;
 }
 
-export function formatIwrList(
-  iwr:
-    | {
-        immunities?: readonly unknown[];
-        weaknesses?: readonly unknown[];
-        resistances?: readonly unknown[];
-      }
-    | undefined,
-): TokenHudModel['iwr'] {
-  if (!iwr) return null;
-  const immunities = (iwr.immunities ?? [])
-    .map((x) => (typeof x === 'string' ? x : String((x as { type?: string }).type ?? '')))
-    .filter(Boolean);
-  const weaknesses = (iwr.weaknesses ?? [])
-    .map((x) => {
-      const o = x as { type?: string; value?: number };
-      return o.type ? `${o.type} ${o.value ?? ''}`.trim() : '';
-    })
-    .filter(Boolean);
-  const resistances = (iwr.resistances ?? [])
-    .map((x) => {
-      const o = x as { type?: string; value?: number };
-      return o.type ? `${o.type} ${o.value ?? ''}`.trim() : '';
-    })
-    .filter(Boolean);
-  if (immunities.length === 0 && weaknesses.length === 0 && resistances.length === 0) return null;
+export function formatIwrList(iwr: Partial<IwrProfile> | undefined, locale: 'ru' | 'en'): TokenHudModel['iwr'] {
+  const names = (entries: readonly IwrImmunity[] | undefined): string[] =>
+    (entries ?? []).map((entry) => iwrLabel(entry, locale));
+  const immunities = names(iwr?.immunities);
+  const weaknesses = names(iwr?.weaknesses);
+  const resistances = names(iwr?.resistances);
+  if (immunities.length + weaknesses.length + resistances.length === 0) return null;
   return { immunities, weaknesses, resistances };
 }
 
@@ -177,6 +159,7 @@ export function flatStatPill(
     value: formatSignedModifier(mod),
     formula: formatCheckFormula(mod),
     kind: isSave ? 'save' : slug === 'perception' ? 'check' : 'skill',
+    check: statisticCheck(slug),
     icon: STAT_VISUALS[slug].icon,
     color: STAT_VISUALS[slug].color,
     clickable: true,

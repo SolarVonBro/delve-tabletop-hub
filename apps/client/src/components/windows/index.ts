@@ -324,6 +324,8 @@ export function openHudShortcutWindow(
     key: string;
     view: Pick<HudShortcutView, 'source' | 'item' | 'img' | 'title'>;
     isGm: boolean;
+    /** The creature whose card it is: links in the text count with its numbers. */
+    tokenId: string;
     pickImage?: (onPick: (src: string) => void) => void;
     onChat?: () => void;
     /** Own name and image of the shortcut; without it the window only shows the card. */

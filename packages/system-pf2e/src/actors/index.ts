@@ -10,9 +10,12 @@ import {
 } from './prepareOtherActors.js';
 
 export * from './dcMath.js';
+export * from './defenses.js';
 export * from './itemEvents.js';
 export * from './prepareItem.js';
+export * from './livePreparation.js';
 export * from './prepareCharacter.js';
+export * from './npcStrikes.js';
 export * from './prepareNpc.js';
 export * from './prepareOtherActors.js';
 
@@ -29,7 +32,7 @@ export function preparePf2eActor(
     case 'npc':
       return prepareNpcData(actor, options);
     case 'hazard':
-      return prepareHazardData(actor);
+      return prepareHazardData(actor, options);
     case 'loot':
       return prepareLootData(actor);
     case 'vehicle':
@@ -42,3 +45,4 @@ export function preparePf2eActor(
       return actor;
   }
 }
+export * from './attackEffects.js';

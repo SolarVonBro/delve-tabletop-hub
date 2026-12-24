@@ -157,8 +157,9 @@ export function formatCoins(coins: Partial<Coins>, locale: 'ru' | 'en' = 'ru'): 
       : { pp: 'pp', gp: 'gp', sp: 'sp', cp: 'cp' };
   const parts: string[] = [];
   if (c.pp > 0) parts.push(`${c.pp} ${units.pp}`);
-  if (c.gp > 0) parts.push(`${c.gp} ${units.gp}`);
+  // Nothing at all is "0 gp"
+  if (c.gp > 0 || c.pp + c.sp + c.cp === 0) parts.push(`${c.gp} ${units.gp}`);
   if (c.sp > 0) parts.push(`${c.sp} ${units.sp}`);
-  if (c.cp > 0 || parts.length === 0) parts.push(`${c.cp} ${units.cp}`);
-  return parts.join(' ');
+  if (c.cp > 0) parts.push(`${c.cp} ${units.cp}`);
+  return parts.join(', ');
 }

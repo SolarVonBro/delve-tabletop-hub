@@ -296,7 +296,7 @@ describe('Hazard, vehicle and familiar HUD', () => {
     const m = model(hazard);
     expect(m).toMatchObject({ hardness: 9, actorType: 'hazard' });
     expect(m.saves?.map((s) => s.value)).toEqual(['+8', '+3']);
-    expect(card(m, 'melee-b')?.mapButtons?.map((b) => b.label)).toEqual(['+14', '+9', '+4']);
+    expect(card(m, 'npc-strike-b')?.mapButtons?.map((b) => b.label)).toEqual(['+14', '+9', '+4']);
     expect(JSON.stringify(m)).not.toContain('red wire');
     expect(card(model(hazard, { isGm: true }), 'hazard-disable')?.subtitle).toBe('Thievery DC 22');
   });
@@ -304,7 +304,7 @@ describe('Hazard, vehicle and familiar HUD', () => {
   it('shows a vehicle and rolls its collision', () => {
     const cart = createPf2eActor('vehicle', 'Cart', { details: { collisionDamage: '3d8' } });
     expect(model(cart)).toMatchObject({ hardness: 5, speeds: [{ label: 'Land', value: 25 }] });
-    expect(run(cart, 'roll-collision-damage')?.rollRequest?.formula).toBe('3d8');
+    expect(run(cart, 'roll-collision-damage')?.rollRequest?.formula).toBe('{(3d8)[bludgeoning]}');
   });
 
   it('shows the saves, speed, skills and abilities of a familiar', () => {

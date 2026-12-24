@@ -1,13 +1,16 @@
 import { DiceEngine, type RandomSource } from '@delve/shared';
 import type { DegreeOfSuccess, MagicTradition } from '../constants/index.js';
-import { evaluateCounteract, type CounteractResult } from '../combat/dyingAndAfflictions.js';
+import { evaluateCounteract, type CounteractResult } from '../combat/dying.js';
 import { calculateDegreeOfSuccess } from '../rules/modifiers/index.js';
 import {
   calculateAutoHeightenedRank,
-  heightenSpell,
-  type HeightenedSpellResult,
-  type SpellDefinitionInput,
-} from './heightening.js';
+  isCantripSpell,
+  isFocusSpell,
+  loadSpell,
+  spellBaseRank,
+  type LoadedSpell,
+  type SpellSource,
+} from './spellData.js';
 
 /**
  * Full PF2e Remaster Spellcasting Engine:
@@ -51,7 +54,7 @@ export interface CastSpellOutcome {
   readonly ok: boolean;
   readonly error?: string;
   readonly updatedEntry: SpellcastingEntryState;
-  readonly heightened: HeightenedSpellResult | null;
+  readonly heightened: LoadedSpell | null;
   readonly slotRankSpent: number | null;
   readonly focusSpent: number;
 }
@@ -88,17 +91,17 @@ export function prepareSpellInSlot(
  */
 export function castSpellFromEntry(
   entry: SpellcastingEntryState,
-  spell: SpellDefinitionInput,
+  spell: SpellSource,
   options: { castRank?: number; slotIndex?: number } = {},
 ): CastSpellOutcome {
   // Cantrips never consume slots or focus points and auto-heighten to ceil(level/2)
-  if (spell.isCantrip) {
-    const h = heightenSpell(spell, calculateAutoHeightenedRank(entry.actorLevel), entry.actorLevel);
+  if (isCantripSpell(spell)) {
+    const h = loadSpell(spell, { rank: calculateAutoHeightenedRank(entry.actorLevel), actorLevel: entry.actorLevel });
     return { ok: true, updatedEntry: entry, heightened: h, slotRankSpent: null, focusSpent: 0 };
   }
 
   // Focus Spells
-  if (entry.type === 'focus' || spell.isFocus) {
+  if (entry.type === 'focus' || isFocusSpell(spell)) {
     const pool = entry.focusPool ?? { value: 0, max: 1 };
     if (pool.value < 1) {
       return {
@@ -110,7 +113,7 @@ export function castSpellFromEntry(
         focusSpent: 0,
       };
     }
-    const h = heightenSpell(spell, calculateAutoHeightenedRank(entry.actorLevel), entry.actorLevel);
+    const h = loadSpell(spell, { rank: calculateAutoHeightenedRank(entry.actorLevel), actorLevel: entry.actorLevel });
     return {
       ok: true,
       updatedEntry: { ...entry, focusPool: { ...pool, value: pool.value - 1 } },
@@ -133,7 +136,7 @@ export function castSpellFromEntry(
         focusSpent: 0,
       };
     }
-    const h = heightenSpell(spell, options.castRank ?? spell.baseRank, entry.actorLevel);
+    const h = loadSpell(spell, { rank: options.castRank ?? spellBaseRank(spell), actorLevel: entry.actorLevel });
     return {
       ok: true,
       updatedEntry: {
@@ -149,7 +152,7 @@ export function castSpellFromEntry(
     };
   }
 
-  const targetRank = Math.max(spell.baseRank, options.castRank ?? spell.baseRank);
+  const targetRank = Math.max(spellBaseRank(spell), options.castRank ?? spellBaseRank(spell));
   const rankSlot = entry.slots[targetRank];
   if (!rankSlot || rankSlot.value < 1) {
     return {
@@ -176,10 +179,10 @@ export function castSpellFromEntry(
         focusSpent: 0,
       };
     }
-    if (entry.type === 'spontaneous' && targetRank > spell.baseRank && !isSignature) {
+    if (entry.type === 'spontaneous' && targetRank > spellBaseRank(spell) && !isSignature) {
       return {
         ok: false,
-        error: `Спонтанный заклинатель может усиливать «${spell.name}» выше ${spell.baseRank}-го ранга только если оно Сигнатурное.`,
+        error: `Спонтанный заклинатель может усиливать «${spell.name}» выше ${spellBaseRank(spell)}-го ранга только если оно Сигнатурное.`,
         updatedEntry: entry,
         heightened: null,
         slotRankSpent: null,
@@ -187,7 +190,7 @@ export function castSpellFromEntry(
       };
     }
 
-    const h = heightenSpell(spell, targetRank, entry.actorLevel);
+    const h = loadSpell(spell, { rank: targetRank, actorLevel: entry.actorLevel });
     return {
       ok: true,
       updatedEntry: {
@@ -222,7 +225,7 @@ export function castSpellFromEntry(
   }
 
   const nextPrepared = rankSlot.prepared.map((s, i) => (i === idx ? { ...s, expended: true } : s));
-  const h = heightenSpell(spell, targetRank, entry.actorLevel);
+  const h = loadSpell(spell, { rank: targetRank, actorLevel: entry.actorLevel });
 
   return {
     ok: true,
@@ -292,7 +295,7 @@ export function prepareStaffDaily(
  */
 export function castFromStaff(
   staff: StaffState,
-  spell: SpellDefinitionInput,
+  spell: SpellSource,
   castRank: number,
   options: { useSpontaneousSplit?: boolean; spontaneousEntry?: SpellcastingEntryState } = {},
 ): {
@@ -300,13 +303,13 @@ export function castFromStaff(
   error?: string;
   updatedStaff: StaffState;
   updatedEntry?: SpellcastingEntryState;
-  heightened: HeightenedSpellResult | null;
+  heightened: LoadedSpell | null;
 } {
-  if (spell.isCantrip) {
+  if (isCantripSpell(spell)) {
     return {
       ok: true,
       updatedStaff: staff,
-      heightened: heightenSpell(spell, castRank),
+      heightened: loadSpell(spell, { rank: castRank }),
     };
   }
 
@@ -350,14 +353,14 @@ export function castFromStaff(
     ok: true,
     updatedStaff: { ...staff, charges: staff.charges - chargeCost },
     updatedEntry,
-    heightened: heightenSpell(spell, castRank),
+    heightened: loadSpell(spell, { rank: castRank }),
   };
 }
 
 export interface WandState {
   readonly id: string;
   readonly name: string;
-  readonly spell: SpellDefinitionInput;
+  readonly spell: SpellSource;
   readonly rank: number;
   readonly expendedToday: boolean;
   readonly overchargedToday: boolean;
@@ -369,7 +372,7 @@ export interface CastWandOutcome {
   readonly ok: boolean;
   readonly error?: string;
   readonly updatedWand: WandState;
-  readonly heightened: HeightenedSpellResult | null;
+  readonly heightened: LoadedSpell | null;
   readonly overchargeRoll?: number;
 }
 
@@ -396,7 +399,7 @@ export function castFromWand(
     return {
       ok: true,
       updatedWand: { ...wand, expendedToday: true },
-      heightened: heightenSpell(wand.spell, wand.rank),
+      heightened: loadSpell(wand.spell, { rank: wand.rank }),
     };
   }
 
@@ -413,7 +416,7 @@ export function castFromWand(
     return {
       ok: true,
       updatedWand: { ...wand, broken: true, destroyed: true },
-      heightened: heightenSpell(wand.spell, wand.rank),
+      heightened: loadSpell(wand.spell, { rank: wand.rank }),
     };
   }
 
@@ -430,14 +433,14 @@ export function castFromWand(
       broken: true,
       destroyed: !survived,
     },
-    heightened: heightenSpell(wand.spell, wand.rank),
+    heightened: loadSpell(wand.spell, { rank: wand.rank }),
   };
 }
 
 export interface ScrollState {
   readonly id: string;
   readonly name: string;
-  readonly spell: SpellDefinitionInput;
+  readonly spell: SpellSource;
   readonly rank: number;
   readonly quantity: number;
 }
@@ -446,7 +449,7 @@ export function castFromScroll(scroll: ScrollState): {
   ok: boolean;
   error?: string;
   updatedScroll: ScrollState;
-  heightened: HeightenedSpellResult | null;
+  heightened: LoadedSpell | null;
 } {
   if (scroll.quantity < 1) {
     return {
@@ -459,7 +462,7 @@ export function castFromScroll(scroll: ScrollState): {
   return {
     ok: true,
     updatedScroll: { ...scroll, quantity: scroll.quantity - 1 },
-    heightened: heightenSpell(scroll.spell, scroll.rank),
+    heightened: loadSpell(scroll.spell, { rank: scroll.rank }),
   };
 }
 

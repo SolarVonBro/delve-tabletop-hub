@@ -85,6 +85,7 @@ function ownPath(path: string): string {
   if (block) return `proficiencies.${block}.${kind}`;
   if (path === 'perception.rank') return 'proficiencies.perception';
   if (path === 'resources.focus.max') return 'attributes.focusPoints.max';
+  if (path === 'attributes.hardness.value') return 'attributes.hardness';
   return path;
 }
 

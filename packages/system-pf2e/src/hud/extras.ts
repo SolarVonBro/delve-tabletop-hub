@@ -8,9 +8,11 @@ import type {
   TokenHudViewerContext,
 } from '@delve/sdk';
 import { SKILL_SLUGS } from '../constants/index.js';
-import { actionCheckOf, actionTraitsOf, outcomeNotesOf } from '../actions/actionChecks.js';
+import { actionTraitsOf } from '../actions/actionChecks.js';
+import { recoveryCheckRoll } from '../combat/turnRolls.js';
 import type { CharacterDerivedData, NpcDerivedData } from '../actors/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
+import { initiativeRoll, initiativeStatistic } from '../checks/initiative.js';
 import { formatCheckFormula, formatSignedModifier } from '../rules/modifiers/index.js';
 import { actionRollRequest, escapeStatistic, statisticModifiers } from './actionRolls.js';
 import { infoOf } from './describe.js';
@@ -27,7 +29,7 @@ import {
 import { restCard, restForTheNight, withResourceValue } from './rest.js';
 import { PF2E_EXTRA_ACTIONS } from './skillActionsCatalog.js';
 import { loresOf } from './skills.js';
-import { getStatistic, secretRollMode } from './stats.js';
+import { getStatistic, secretRollMode, statisticCheck } from './stats.js';
 
 /** Extras sidebar, matching `reonZ/pf2e-hud` `src/hud/sidebar/extras/**` and `templates/sidebar/extras.hbs`. */
 
@@ -216,6 +218,7 @@ export function buildExtrasDrawer(
           kind: 'action',
           itemId: source?.id,
           actorId: prepared.id,
+          chatActionId: source && `item-to-chat:${source.id}`,
           proficient: true,
           counters: [
             {
@@ -275,10 +278,7 @@ export function buildExtrasDrawer(
     initiativeBar:
       isCharacter || prepared.type === 'npc'
         ? {
-            selected:
-              (isCharacter &&
-                (prepared.system.derived as CharacterDerivedData).initiativeStatistic) ||
-              'perception',
+            selected: initiativeStatistic(prepared) ?? 'perception',
             options: ['perception', ...SKILL_SLUGS].flatMap((slug) => {
               const s = stat(slug);
               return s ? [{ value: slug, label: s.label }] : [];
@@ -336,7 +336,7 @@ function rollRecallKnowledge(ctx: HudActionContext, slug: string): TokenHudInter
       formula: '1d20',
       kind: 'skill',
       actionCost: '1',
-      skipDialog: slug === 'all' || undefined,
+      skipDialog: slug === 'all' ? 'always' : undefined,
       traits: actionTraitsOf(action),
       rollMode: secretRollMode(ctx.viewer),
       check: slug === 'all' ? { action } : undefined,
@@ -386,6 +386,7 @@ function rollStat(
       formula: formatCheckFormula(stat.mod),
       kind: isSave ? 'save' : slug === 'perception' ? 'check' : 'skill',
       modifiers: statisticModifiers(stat, ctx.locale),
+      check: statisticCheck(slug),
       ...extra,
     },
   };
@@ -411,9 +412,9 @@ export function handleExtraAction(
   const [verb, arg = '', arg2 = ''] = actionId.split(':') as [string, ...string[]];
   switch (verb) {
     case 'roll-initiative':
-      return rollStat(ctx, t('Инициатива', 'Initiative'), arg || 'perception', { kind: 'check' });
+      return { rollRequest: initiativeRoll(prepared, locale, arg || undefined) ?? undefined };
     case 'set-initiative-stat': {
-      if (actor.type !== 'character' || !getStatistic(prepared, arg, locale)) return null;
+      if (!initiativeStatistic(prepared) || !getStatistic(prepared, arg, locale)) return null;
       const sys = cloneActorSystem(actor);
       sys.attributes = { ...rec(sys.attributes), initiativeStatistic: arg };
       return { actorSystemPatch: sys };
@@ -431,17 +432,7 @@ export function handleExtraAction(
       if (dying < 1) {
         return refuse(t('Персонаж не при смерти', 'The character is not dying'));
       }
-      return {
-        rollRequest: {
-          label: t(`Проверка восстановления (При смерти ${dying})`, `Recovery Check (Dying ${dying})`),
-          formula: '1d20',
-          kind: 'check',
-          dc: 10 + dying,
-          skipDialog: true,
-          check: { action: 'recovery-check' },
-          notes: outcomeNotesOf(actionCheckOf('recovery-check'), locale),
-        },
-      };
+      return { rollRequest: recoveryCheckRoll(dying, locale) };
     }
     case 'rest-for-night':
       return restAfterQuestion(ctx, arg === 'confirmed');

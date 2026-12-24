@@ -11,15 +11,24 @@ const props = withDefaults(
     title: string;
     description?: string;
     /** `xl`: wide windows with their own navigation (Settings). */
-    size?: 'sm' | 'md' | 'lg' | 'xl';
+    size?: 'sm' | 'compact' | 'md' | 'lg' | 'xl';
     /** Esc, the close button and a click on the backdrop close it. */
     dismissable?: boolean;
     /** Off: no backdrop, the page behind stays usable and the header moves the window. */
     modal?: boolean;
     /** Selector of the element focused on open (defaults to the first field or button). */
     initialFocus?: string;
+    /** How many windows of the same kind lie under this one: it is moved aside to leave them visible. */
+    shift?: number;
   }>(),
-  { description: undefined, size: 'md', dismissable: true, modal: true, initialFocus: undefined },
+  {
+    description: undefined,
+    size: 'md',
+    dismissable: true,
+    modal: true,
+    initialFocus: undefined,
+    shift: 0,
+  },
 );
 const emit = defineEmits<{ 'update:open': [value: boolean]; close: [] }>();
 const { t } = useI18n();
@@ -100,7 +109,7 @@ watch(
   () => props.open,
   async (isOpen) => {
     if (isOpen) {
-      offset.value = { x: 0, y: 0 };
+      offset.value = { x: props.shift * 28, y: props.shift * 28 };
       returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       await nextTick();
       const root = panel.value;
@@ -191,6 +200,9 @@ onBeforeUnmount(() => returnTo?.isConnected && returnTo.focus());
 }
 .s-sm {
   max-width: 24rem;
+}
+.s-compact {
+  max-width: 26.25rem;
 }
 .s-lg {
   max-width: 46rem;

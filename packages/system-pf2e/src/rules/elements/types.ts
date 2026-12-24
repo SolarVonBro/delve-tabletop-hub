@@ -1,3 +1,4 @@
+import type { IwrChange, IwrImmunity, IwrResistance, IwrWeakness } from '../../damage/iwr.js';
 import type {
   AttributeSlug,
   CreatureSize,
@@ -8,8 +9,9 @@ import type {
   SenseAcuity,
   SpeedType,
 } from '../../constants/index.js';
+import type { DamageDiceOverride } from '../../damage/formula.js';
 import type { ModifierType, Pf2eModifierInput, RawPredicate } from '../modifiers/index.js';
-import type { RuleValueContext } from './valueResolver.js';
+import type { DamageDieSize, RuleValueContext } from './valueResolver.js';
 
 /**
  * Rule Element keys of `foundryvtt/pf2e` (`rules/index.ts`), plus our own `Suboption`.
@@ -103,13 +105,23 @@ export interface BaseRuleElementSource {
 export type ModifierAdjustmentMode =
   'override' | 'add' | 'upgrade' | 'downgrade' | 'multiply' | 'suppress';
 
+/** When the effect a rule belongs to ends after a roll that used the rule. */
+export type RemoveAfterRoll = true | 'if-enabled' | RawPredicate;
+
 export interface ModifierAdjustmentEntry {
   readonly slug: string;
   readonly selector: string;
+  /** Modifier the rule changes; every one when omitted. */
   readonly targetSlug?: string;
+  /** New name of the changed modifier. */
+  readonly relabel?: RuleText;
   readonly mode: ModifierAdjustmentMode;
   readonly value?: number;
   readonly suppress?: boolean;
+  /** New type of the damage the modifier adds. */
+  readonly damageType?: DamageType;
+  /** How many modifiers of one statistic the rule may change. */
+  readonly maxApplications?: number;
   readonly predicate: RawPredicate;
   readonly source: string;
 }
@@ -127,7 +139,14 @@ export type DegreeAdjustmentAmount =
 export type DegreeAdjustmentKey =
   'all' | 'criticalFailure' | 'failure' | 'success' | 'criticalSuccess';
 
+/** Text of a rule in both languages. */
+export interface RuleText {
+  readonly ru: string;
+  readonly en: string;
+}
+
 export interface DegreeOfSuccessAdjustmentEntry {
+  readonly label: RuleText;
   readonly selector: string;
   readonly adjustments: Readonly<Partial<Record<DegreeAdjustmentKey, DegreeAdjustmentAmount>>>;
   readonly predicate: RawPredicate;
@@ -135,6 +154,8 @@ export interface DegreeOfSuccessAdjustmentEntry {
 }
 
 export interface RollTwiceEntry {
+  readonly itemId?: string;
+  readonly removeAfterRoll?: RemoveAfterRoll;
   readonly selector: string;
   readonly keep: 'higher' | 'lower';
   readonly predicate: RawPredicate;
@@ -144,15 +165,17 @@ export interface RollTwiceEntry {
 export interface MapRuleEntry {
   readonly selector: string;
   readonly value: number;
-  readonly label: string;
+  readonly label: RuleText;
   readonly predicate: RawPredicate;
   readonly source: string;
 }
 
 export interface RollNoteEntry {
   readonly selector: string;
-  readonly title?: string;
-  readonly text: string;
+  readonly title?: RuleText;
+  readonly text: RuleText;
+  /** Notes for the GM or the owner of the creature only. */
+  readonly visibility?: 'gm' | 'owner';
   readonly outcome?: readonly ('criticalSuccess' | 'success' | 'failure' | 'criticalFailure')[];
   readonly predicate: RawPredicate;
   readonly source: string;
@@ -222,58 +245,76 @@ export interface StrikeAdjustmentEntry {
 export interface DamageDiceEntry {
   readonly slug: string;
   readonly selector: string;
-  readonly label: string;
+  readonly label: RuleText;
   readonly diceNumber: number;
-  readonly dieSize: 'd4' | 'd6' | 'd8' | 'd10' | 'd12' | null;
+  /** The die of the base damage when absent. */
+  readonly dieSize: DamageDieSize | null;
   readonly damageType: DamageType | null;
   readonly category: DamageCategory | null;
   readonly critical: boolean | null;
+  readonly tags: readonly string[];
+  readonly hideIfDisabled: boolean;
+  /** Changes the base damage instead of adding to it. */
+  readonly override: DamageDiceOverride | null;
+  /** Numbers that depend on the weapon, the spell or the target of the roll. */
+  readonly deferred?: {
+    readonly diceNumber?: unknown;
+    readonly overrideNumber?: unknown;
+    readonly context: RuleValueContext;
+  };
   readonly predicate: RawPredicate;
   readonly source: string;
 }
 
 export interface DamageAlterationEntry {
+  /** Dice or modifier the rule changes, `base` for the weapon or spell itself; `null` = every one. */
+  readonly slug: string | null;
   readonly selectors: readonly string[];
-  readonly mode: 'override' | 'upgrade' | 'downgrade' | 'add' | 'remove';
+  readonly mode: RuleChangeMode;
   readonly property: 'dice-faces' | 'dice-number' | 'damage-type' | 'tags';
-  readonly value: string | number;
+  /** Resolved with `context` for every roll. */
+  readonly value: unknown;
+  readonly context: RuleValueContext;
+  readonly relabel?: RuleText;
   readonly predicate: RawPredicate;
   readonly source: string;
 }
 
 export interface CritSpecEntry {
-  readonly text?: string;
+  /** Replaces the usual effect of the weapon group. */
   readonly alternate: boolean;
+  readonly text?: RuleText;
+  readonly damageDice?: {
+    readonly number: unknown;
+    readonly faces: number;
+    readonly damageType: DamageType | null;
+    readonly category: DamageCategory | null;
+  };
+  readonly modifier?: {
+    readonly type: ModifierType;
+    readonly value: unknown;
+    readonly damageType: DamageType | null;
+    readonly category: DamageCategory | null;
+  };
+  readonly context: RuleValueContext;
   readonly predicate: RawPredicate;
   readonly source: string;
 }
 
-export interface SyntheticImmunity {
-  readonly type: string;
-  readonly exceptions: readonly string[];
-  readonly source: string;
-}
-
-export interface SyntheticWeakness {
-  readonly type: string;
-  readonly value: number;
-  readonly exceptions: readonly string[];
-  readonly source: string;
-}
-
-export interface SyntheticResistance {
-  readonly type: string;
-  readonly value: number;
-  readonly exceptions: readonly string[];
-  readonly doubleVs: readonly string[];
-  readonly source: string;
-}
+type Sourced<T extends IwrImmunity> = IwrChange<T> & { readonly source: string };
+export type SyntheticImmunity = Sourced<IwrImmunity>;
+export type SyntheticWeakness = Sourced<IwrWeakness>;
+export type SyntheticResistance = Sourced<IwrResistance>;
 
 export interface FastHealingEntry {
   readonly type: 'fast-healing' | 'regeneration';
   readonly value: number;
+  /** Instead of the value when it has dice. */
+  readonly formula?: string;
   readonly deactivatedBy: readonly string[];
-  readonly details?: string;
+  readonly name: { readonly ru: string; readonly en: string };
+  /** Said to the owner in place of the name. */
+  readonly details?: { readonly ru: string; readonly en: string };
   readonly source: string;
 }
 
@@ -307,11 +348,13 @@ export interface BaseSpeedEntry {
 /** Fixed d20 result a roll may use instead of the die. */
 export interface SubstituteRollEntry {
   readonly slug: string;
-  readonly label: string;
+  readonly label: RuleText;
+  readonly itemId?: string;
+  readonly removeAfterRoll?: RemoveAfterRoll;
   readonly selector: string;
   readonly value: number;
   readonly required: boolean;
-  readonly effectType: 'fortune' | 'misfortune' | null;
+  readonly effectType: 'fortune' | 'misfortune';
   readonly predicate: RawPredicate;
   readonly source: string;
 }
@@ -361,9 +404,12 @@ export interface Pf2eAuraDefinition {
 
 export interface EphemeralEffectEntry {
   readonly selectors: readonly string[];
-  readonly affects: 'target' | 'origin' | 'self';
-  readonly slug: string;
-  readonly value?: number;
+  /** Side of the roll that has the effect while the roll is made. */
+  readonly affects: 'target' | 'origin';
+  /** Compendium reference of the effect or condition. */
+  readonly uuid: string;
+  /** Changes of the effect, in the form of `ItemAlteration`. */
+  readonly alterations: readonly Record<string, unknown>[];
   readonly predicate: RawPredicate;
   readonly source: string;
 }
@@ -548,6 +594,8 @@ export interface RuleElementSynthetics {
   readonly ephemeralEffects: EphemeralEffectEntry[];
   readonly grantedItems: GrantedItemSpec[];
   readonly rollOptions: Set<string>;
+  /** Effects that end once a roll in the domain had the option (`RollOption` with `removeAfterRoll`). */
+  readonly spentByRoll: { readonly domain: string; readonly option: string; readonly itemId: string }[];
   readonly rollOptionToggles: RollOptionToggleEntry[];
   readonly choiceSets: ChoiceSetEntry[];
   readonly choiceSelections: Record<string, string | number>;
@@ -592,6 +640,7 @@ export function createEmptyRuleSynthetics(): RuleElementSynthetics {
     ephemeralEffects: [],
     grantedItems: [],
     rollOptions: new Set(),
+    spentByRoll: [],
     rollOptionToggles: [],
     choiceSets: [],
     choiceSelections: {},

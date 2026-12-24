@@ -45,7 +45,7 @@ const SECTIONS: Array<{ id: string; icon: string; keys: string[] }> = [
   },
   { id: 'scenesHeading', icon: 'map', keys: ['fogExplorationDefault', 'tokenVisionDefault'] },
   { id: 'combatHeading', icon: 'swords', keys: ['combatTieBreaker', 'combatSkipDefeated'] },
-  { id: 'chatHeading', icon: 'message-square', keys: ['playerRollMode', 'chatBubbles'] },
+  { id: 'chatHeading', icon: 'message-square', keys: ['playerRollMode'] },
 ];
 
 const coreEntries = computed<SettingEntry[]>(() => {

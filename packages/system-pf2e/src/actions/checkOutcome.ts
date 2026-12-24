@@ -4,10 +4,18 @@ import type {
   CheckOutcomeInput,
   CheckOutcomeResult,
   CheckTargetInput,
-  CheckTargetResult,
+  SheetModifierEntry,
   SheetRollRequest,
 } from '@delve/sdk';
 import { preparePf2eActor, type NpcDerivedData } from '../actors/index.js';
+import {
+  AFFLICTION_SAVE,
+  afflictionDc,
+  stageAfterSave,
+  stageDamageRoll,
+} from '../combat/afflictions.js';
+import { readPersistentDamage } from '../combat/persistence.js';
+import { persistentTypeName, RECOVERY_DC } from '../combat/persistentDamage.js';
 import { CONDITION_CATALOG, normalizeConditionSlug, type ConditionMap } from '../conditions/index.js';
 import { RARITY_DC_ADJUSTMENTS, SKILL_SLUGS } from '../constants/index.js';
 import {
@@ -28,6 +36,20 @@ import { actionCheckOf, type OutcomeSink, type Until } from './actionChecks.js';
 /** DC and consequences of an action aimed at another creature (`action-macros/**` of `foundryvtt/pf2e`). */
 
 type Locale = 'ru' | 'en';
+
+/** What the target, or what the check is about, adds to it. */
+export interface CheckTargetResult {
+  /** DC of the target; `null` when the action has none, and the check is then an ordinary roll. */
+  readonly dc: number | null;
+  readonly dcHidden?: boolean;
+  /** Modifiers that depend on the target; they are not in the formula yet. */
+  readonly modifiers?: readonly SheetModifierEntry[];
+  /** Results that count as better ones: `{ success: 'criticalSuccess' }`. */
+  readonly raise?: SheetRollRequest['raise'];
+  /** Why the action makes no sense against this target. */
+  readonly warning?: string;
+}
+
 type Who = 'self' | 'target';
 
 const CREATURES = new Set(['character', 'npc', 'familiar']);
@@ -157,10 +179,20 @@ const TARGETED = new Set([
 ]);
 
 /** Statistic of the target that sets the DC; a check from a text names it itself. */
-const defenseOf = (check: RollCheckRef): string | undefined =>
+export const defenseOf = (check: RollCheckRef): string | undefined =>
   check.action === 'against-defense'
     ? check.variant
     : actionCheckOf(check.action, check.variant)?.against;
+
+export function setsInitiative(check: RollCheckRef, traits: readonly string[]): boolean {
+  const { statistic } = check;
+  return (
+    statistic !== undefined &&
+    !check.initiative &&
+    !['fortitude', 'reflex', 'will', 'unarmed'].includes(statistic) &&
+    !traits.includes('downtime')
+  );
+}
 
 export function concernsTarget(check: RollCheckRef): boolean {
   return (
@@ -168,10 +200,21 @@ export function concernsTarget(check: RollCheckRef): boolean {
   );
 }
 
+const afflictionOf = (actor: ActorDocument | null, check: RollCheckRef): ItemDocument | undefined =>
+  actor?.items.find((it) => it.id === check.item && it.type === 'affliction');
+
 export function resolveCheck(input: CheckTargetInput): CheckTargetResult | null {
   const { check } = input;
   const ru = (input.locale ?? 'ru') === 'ru';
   const target = prepared(input.targetActor);
+  if (check.action === RECOVERY) {
+    const entry = readPersistentDamage(input.actor).find(({ id }) => id === check.item);
+    return entry ? { dc: entry.dc ?? RECOVERY_DC } : null;
+  }
+  if (check.action === AFFLICTION_SAVE) {
+    const affliction = afflictionOf(input.actor, check);
+    return affliction ? { dc: afflictionDc(affliction) } : null;
+  }
   if (check.action === 'treat-wounds') {
     const { risky, mortal } = treatWoundsOptions(check.variant);
     return { dc: null, raise: risky || mortal ? { success: 'criticalSuccess' } : undefined };
@@ -311,10 +354,75 @@ function sideOf(token: TokenDocument | null, rawActor: ActorDocument | null): Si
 /** Traits that make a whole action useless against a creature immune to them. */
 const IMMUNITY_TRAITS = ['mental', 'emotion', 'fear', 'fear-effects', 'auditory', 'linguistic'] as const;
 
+/** Flat check against persistent damage (`ConditionPF2e#rollRecovery`). */
+const RECOVERY = 'persistent-recovery';
+
+function recoveryOutcome(
+  { check, degree, actor }: CheckOutcomeInput,
+  t: (ru: string, en: string) => string,
+  locale: Locale,
+): CheckOutcomeResult | null {
+  const entries = readPersistentDamage(actor);
+  const entry = entries.find(({ id }) => id === check.item);
+  if (!entry || !degree?.toLowerCase().endsWith('success')) return null;
+  const left = entries.filter((other) => other !== entry);
+  const type = persistentTypeName(entry.damageType, locale);
+  return {
+    changes: [
+      {
+        who: 'self',
+        system: { persistentDamage: left },
+        ...(left.length === 0 ? { conditions: { 'persistent-damage': null } } : {}),
+      },
+    ],
+    lines: [t(`Продолжительный урон прекратился: ${type}`, `Persistent damage ended: ${type}`)],
+  };
+}
+
+/** The affliction moves to another stage, which deals its damage, or ends. */
+function afflictionOutcome(
+  { check, degree, actor }: CheckOutcomeInput,
+  t: (ru: string, en: string) => string,
+  locale: Locale,
+): CheckOutcomeResult | null {
+  const item = afflictionOf(actor, check);
+  if (!item || !degree) return null;
+  const before = Math.max(1, num(item.system.stage, 1));
+  const { stage, successes } = stageAfterSave(item, degree);
+  if (stage === 0) {
+    return {
+      changes: [{ who: 'self', removeItemIds: [item.id] }],
+      lines: [t(`Недуг прошёл: ${item.name}`, `The affliction is over: ${item.name}`)],
+    };
+  }
+  const moved: ItemDocument = {
+    ...item,
+    system: { ...item.system, stage, virulentSuccesses: successes },
+  };
+  const damage = stage === before ? null : stageDamageRoll(item, stage, locale);
+  return {
+    changes: [{ who: 'self', removeItemIds: [item.id], addItems: [moved] }],
+    lines: [
+      stage === before
+        ? successes > 0
+          ? t(
+              `Стадия прежняя: ${stage} (нужен ещё один успех подряд)`,
+              `The stage stays: ${stage} (one more success in a row is needed)`,
+            )
+          : t(`Стадия прежняя: ${stage}`, `The stage stays: ${stage}`)
+        : t(`Стадия: ${before} → ${stage}`, `Stage: ${before} → ${stage}`),
+    ],
+    rolls: damage ? [damage] : [],
+  };
+}
+
 export function resolveCheckOutcome(input: CheckOutcomeInput): CheckOutcomeResult | null {
   const { check, degree } = input;
   const locale: Locale = input.locale ?? 'ru';
   const t = (ru: string, en: string): string => (locale === 'ru' ? ru : en);
+
+  if (check.action === RECOVERY) return recoveryOutcome(input, t, locale);
+  if (check.action === AFFLICTION_SAVE) return afflictionOutcome(input, t, locale);
 
   if (check.action === 'recall-knowledge' && !check.statistic) {
     return { changes: [], ...knowledgeReport(input, locale) };

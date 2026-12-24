@@ -18,7 +18,7 @@ export interface RuleValueContext {
   readonly itemBadge?: number;
   /** `flags.system` of the actor, as the rules processed so far have set them. */
   readonly actorFlags?: Readonly<Record<string, unknown>>;
-  /** `weapon`: the attack being prepared; `actor`: further system data of the actor. */
+  /** `weapon`, `spell`, `target` of the roll being prepared; `actor`: further system data of the actor. */
   readonly extraData?: Readonly<Record<string, unknown>>;
 }
 
@@ -90,11 +90,13 @@ function resolveFieldPath(path: string, ctx: RuleValueContext): unknown {
   if (ctx.extraData && Object.prototype.hasOwnProperty.call(ctx.extraData, clean)) {
     return ctx.extraData[clean];
   }
-  const ref = /^@?(actor|item|weapon|armor)[|.](.+)$/.exec(clean);
+  const ref = /^@?(actor|item|weapon|spell|blast|target|armor)[|.](.+)$/.exec(clean);
   if (!ref) return undefined;
   const root = ref[1]!;
   const rest = ref[2]!;
-  if (root === 'weapon') return readPath(ctx.extraData?.weapon, rest);
+  if (root === 'weapon' || root === 'spell' || root === 'blast' || root === 'target') {
+    return readPath(ctx.extraData?.[root], rest);
+  }
   if (root === 'armor') return readPath(ctx.extraData?.actor, `armor.${rest}`);
 
   const selection = /(?:^|\.)rulesSelections\.(.+)$/.exec(rest)?.[1];
@@ -193,6 +195,10 @@ export function resolveRuleNumber(
           item: {
             level: ctx.itemLevel,
             badge: { value: ctx.itemBadge ?? 0 },
+            flags: {
+              system: { rulesSelections: ctx.selections },
+              pf2e: { rulesSelections: ctx.selections },
+            },
             system: { level: { value: ctx.itemLevel }, badge: { value: ctx.itemBadge ?? 0 } },
           },
         },
@@ -235,14 +241,33 @@ export function resolveRuleString(
   return fallback;
 }
 
-const DIE_PROGRESSION = ['d4', 'd6', 'd8', 'd10', 'd12'] as const;
-export type DamageDieSize = (typeof DIE_PROGRESSION)[number];
+export const DAMAGE_DIE_SIZES = ['d4', 'd6', 'd8', 'd10', 'd12'] as const;
+export type DamageDieSize = (typeof DAMAGE_DIE_SIZES)[number];
+
+/** A number after a rule has changed it (`AELikeRuleElement.getNewValue`). */
+export function changeNumber(mode: RuleChangeMode, current: number, change: number): number {
+  switch (mode) {
+    case 'add':
+      return current + change;
+    case 'subtract':
+    case 'remove':
+      return current - change;
+    case 'multiply':
+      return Math.trunc(current * change);
+    case 'upgrade':
+      return Math.max(current, change);
+    case 'downgrade':
+      return Math.min(current, change);
+    case 'override':
+      return change;
+  }
+}
 
 export function stepDamageDie(current: DamageDieSize, steps: number): DamageDieSize {
-  const idx = DIE_PROGRESSION.indexOf(current);
+  const idx = DAMAGE_DIE_SIZES.indexOf(current);
   if (idx < 0) return current;
-  const next = Math.max(0, Math.min(DIE_PROGRESSION.length - 1, idx + steps));
-  return DIE_PROGRESSION[next]!;
+  const next = Math.max(0, Math.min(DAMAGE_DIE_SIZES.length - 1, idx + steps));
+  return DAMAGE_DIE_SIZES[next]!;
 }
 
 /**

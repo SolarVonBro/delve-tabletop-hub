@@ -1,6 +1,7 @@
 import {
   OWNERSHIP_LEVELS,
   createDocument,
+  generateId,
   type ActorDocument,
   type CombatDocument,
   type FolderDocument,
@@ -101,6 +102,7 @@ export function buildStarterContent(
         type: 'weapon',
         system: {
           slug: 'longsword',
+          price: { value: { gp: 1 }, per: 1 },
           category: 'martial',
           group: 'sword',
           carryType: 'held',
@@ -113,11 +115,71 @@ export function buildStarterContent(
         type: 'armor',
         system: {
           slug: 'chain-shirt',
+          price: { value: { gp: 5 }, per: 1 },
           category: 'light',
           carryType: 'worn',
           equipped: true,
           acBonus: 2,
           dexCap: 3,
+        },
+      }),
+      createDocument('Item', {
+        name: isRu ? 'Стальной щит' : 'Steel Shield',
+        type: 'shield',
+        system: {
+          slug: 'steel-shield',
+          price: { value: { gp: 2 }, per: 1 },
+          carryType: 'held',
+          bulk: 1,
+          hardness: 5,
+          hp: { value: 20, max: 20 },
+          brokenThreshold: 10,
+          acBonus: 2,
+        },
+      }),
+      createDocument('Item', {
+        name: isRu ? 'Зелье исцеления (Слабое)' : 'Healing Potion (Minor)',
+        type: 'consumable',
+        system: {
+          slug: 'healing-potion-minor',
+          level: 1,
+          quantity: 2,
+          bulk: 'L',
+          price: { value: { gp: 4 }, per: 1 },
+          category: 'potion',
+          uses: { value: 1, max: 1, autoDestroy: true },
+          damage: { formula: '1d8', type: 'vitality', kind: 'healing' },
+          traits: {
+            value: ['consumable', 'healing', 'magical', 'potion', 'vitality'],
+            rarity: 'common',
+          },
+        },
+      }),
+      createDocument('Item', {
+        name: isRu ? 'Ответный удар' : 'Reactive Strike',
+        type: 'action',
+        system: {
+          slug: 'reactive-strike',
+          actionType: 'reaction',
+          category: 'defensive',
+          description: isRu
+            ? '<p><strong>Условие:</strong> существо рядом с вами двигается, стреляет или совершает действие с воздействием.</p><hr /><p>Вы бьёте открывшегося врага: один Удар ближнего боя без штрафа за множественные атаки.</p>'
+            : '<p><strong>Trigger:</strong> a creature within your reach moves, shoots or uses a manipulate action.</p><hr /><p>You lash out at a foe that leaves an opening: one melee Strike without the multiple attack penalty.</p>',
+        },
+      }),
+      createDocument('Item', {
+        name: isRu ? 'Внезапный натиск' : 'Sudden Charge',
+        type: 'feat',
+        system: {
+          slug: 'sudden-charge',
+          category: 'class',
+          level: 1,
+          actionType: 'action',
+          actions: 2,
+          traits: { value: ['fighter', 'flourish'], rarity: 'common' },
+          description: isRu
+            ? 'Дважды Переместитесь. Если рядом оказался враг, нанесите ему Удар ближнего боя.'
+            : 'Stride twice. If you end within reach of an enemy, make a melee Strike against it.',
         },
       }),
     ],
@@ -138,6 +200,63 @@ export function buildStarterContent(
         skills: { athletics: 1, survival: 1, intimidation: 1 },
       },
       coins: { pp: 0, gp: 15, sp: 0, cp: 0 },
+    },
+  });
+
+  const forceBarrage = createDocument('Item', {
+    name: isRu ? 'Силовая стрела' : 'Force Barrage',
+    type: 'spell',
+    system: {
+      slug: 'force-barrage',
+      rank: 1,
+      traditions: ['arcane', 'occult'],
+      time: '1 to 3',
+      range: '120 ft',
+      target: isRu ? '1 существо' : '1 creature',
+      damage: { 0: { formula: '1d4+1', type: 'force' } },
+      traits: { value: ['concentrate', 'force', 'manipulate'], rarity: 'common' },
+      description: isRu
+        ? 'Выпускает безошибочный снаряд чистой силы.'
+        : 'Fires an unerring shard of force.',
+    },
+  });
+  const breatheFire = createDocument('Item', {
+    name: isRu ? 'Дыхание огнём' : 'Breathe Fire',
+    type: 'spell',
+    system: {
+      slug: 'breathe-fire',
+      rank: 1,
+      traditions: ['arcane', 'primal'],
+      time: '2',
+      area: { type: 'cone', value: 15 },
+      defenseSave: 'reflex',
+      basicSave: true,
+      damage: { 0: { formula: '2d6', type: 'fire' } },
+      heightening: { type: 'interval', interval: 1, damage: { 0: '2d6' } },
+      traits: { value: ['concentrate', 'fire', 'manipulate'], rarity: 'common' },
+      description: isRu
+        ? 'Пламя вырывается изо рта и обжигает всех в конусе (базовый спасбросок Реакции).'
+        : 'Flame gushes from your mouth and burns everyone in the cone (basic Reflex save).',
+    },
+  });
+  const dispelScrollId = generateId();
+  const dispelMagic = createDocument('Item', {
+    name: isRu ? 'Рассеять магию' : 'Dispel Magic',
+    type: 'spell',
+    system: {
+      slug: 'dispel-magic',
+      rank: 2,
+      // The scroll holds the spell: it is not in the spellbook
+      entryId: dispelScrollId,
+      traditions: ['arcane', 'divine', 'occult', 'primal'],
+      time: '2',
+      range: '120 ft',
+      target: isRu ? '1 эффект заклинания или магический предмет' : '1 spell effect or magic item',
+      counteraction: true,
+      traits: { value: ['concentrate', 'manipulate'], rarity: 'common' },
+      description: isRu
+        ? 'Вы распутываете чужие чары: проверка нейтрализации решает, развеется ли эффект.'
+        : 'You unravel the magic behind an effect: a counteract check decides whether it ends.',
     },
   });
 
@@ -208,7 +327,7 @@ export function buildStarterContent(
           tradition: 'arcane',
           preparedType: 'prepared',
           slots: {
-            '1': { value: 2, max: 2, preparedIds: [] },
+            '1': { value: 2, max: 2, preparedIds: [breatheFire.id, forceBarrage.id] },
           },
         },
       }),
@@ -222,10 +341,11 @@ export function buildStarterContent(
           traditions: ['arcane', 'primal'],
           time: '2',
           range: '30 ft',
+          target: isRu ? '1 или 2 существа' : '1 or 2 creatures',
           defenseSave: 'reflex',
           basicSave: true,
-          damageFormula: '2d4',
-          damageType: 'electricity',
+          damage: { 0: { formula: '2d4', type: 'electricity' } },
+          heightening: { type: 'interval', interval: 1, damage: { 0: '1d4' } },
           traits: {
             value: ['cantrip', 'concentrate', 'electricity', 'manipulate'],
             rarity: 'common',
@@ -245,32 +365,49 @@ export function buildStarterContent(
           traditions: ['arcane', 'primal'],
           time: '2',
           range: '30 ft',
-          damageFormula: '2d4',
-          damageType: 'fire',
+          target: isRu ? '1 существо' : '1 creature',
+          damage: { 0: { formula: '2d4', type: 'fire' } },
+          heightening: { type: 'interval', interval: 1, damage: { 0: '1d4' } },
+          variants: [
+            { id: 'ranged', name: '', sort: 1, system: {} },
+            {
+              id: 'melee',
+              name: isRu ? 'Возгорание (ближний бой)' : 'Ignition (Melee)',
+              sort: 2,
+              system: {
+                range: isRu ? 'касание' : 'touch',
+                damage: { 0: { formula: '2d6' } },
+                heightening: { type: 'interval', damage: { 0: '1d6' } },
+              },
+            },
+          ],
           traits: {
             value: ['attack', 'cantrip', 'concentrate', 'fire', 'manipulate'],
             rarity: 'common',
           },
           description: isRu
-            ? 'Бросок атаки заклинанием против КБ цели: при попадании 2d4 урона огнём.'
-            : 'Make a spell attack roll against the target’s AC: 2d4 fire damage on a hit.',
+            ? 'Бросок атаки заклинанием против КБ цели: при попадании 2d4 урона огнём, а вплотную 2d6.'
+            : 'Make a spell attack roll against the target’s AC: 2d4 fire damage on a hit, or 2d6 up close.',
         },
       }),
+      breatheFire,
+      forceBarrage,
+      dispelMagic,
       createDocument('Item', {
-        name: isRu ? 'Силовая стрела' : 'Force Barrage',
-        type: 'spell',
+        id: dispelScrollId,
+        name: isRu ? 'Свиток: Рассеять магию' : 'Scroll of Dispel Magic',
+        type: 'consumable',
         system: {
-          slug: 'force-barrage',
-          rank: 1,
-          traditions: ['arcane', 'occult'],
-          time: '1',
-          range: '120 ft',
-          damageFormula: '1d4+1',
-          damageType: 'force',
-          traits: { value: ['concentrate', 'force', 'manipulate'], rarity: 'common' },
-          description: isRu
-            ? 'Выпускает безошибочный снаряд чистой силы.'
-            : 'Fires an unerring shard of force.',
+          slug: 'scroll-of-2nd-rank-spell',
+          level: 3,
+          quantity: 1,
+          bulk: 'L',
+          carryType: 'held',
+          price: { value: { gp: 12 }, per: 1 },
+          category: 'scroll',
+          uses: { value: 1, max: 1, autoDestroy: true },
+          spellId: dispelMagic.id,
+          traits: { value: ['consumable', 'magical', 'scroll'], rarity: 'common' },
         },
       }),
       createDocument('Item', {
@@ -383,6 +520,16 @@ export function buildStarterContent(
           description: isRu
             ? 'Наносит дополнительные 1d6 точного урона застигнутым врасплох целям.'
             : 'Deals an extra 1d6 precision damage to off-guard creatures.',
+          rules: [
+            {
+              key: 'DamageDice',
+              selector: 'strike-damage',
+              category: 'precision',
+              diceNumber: 1,
+              dieSize: 'd6',
+              predicate: ['target:condition:off-guard'],
+            },
+          ],
         },
       }),
       createDocument('Item', {
@@ -454,6 +601,7 @@ export function buildStarterContent(
         type: 'weapon',
         system: {
           slug: 'rapier',
+          price: { value: { gp: 2 }, per: 1 },
           category: 'martial',
           group: 'sword',
           carryType: 'held',
@@ -466,12 +614,59 @@ export function buildStarterContent(
         type: 'weapon',
         system: {
           slug: 'shortbow',
+          price: { value: { gp: 3 }, per: 1 },
           category: 'martial',
           group: 'bow',
           carryType: 'held',
           range: 60,
+          reload: '0',
           damage: { dice: 1, die: 'd6', damageType: 'piercing', bonus: 0, splash: 0 },
           traits: { value: ['deadly-d10'], rarity: 'common' },
+        },
+      }),
+      createDocument('Item', {
+        name: isRu ? 'Стрелы' : 'Arrows',
+        type: 'consumable',
+        system: {
+          slug: 'arrows',
+          price: { value: { sp: 1 }, per: 10 },
+          baseItem: 'arrows',
+          level: 0,
+          quantity: 20,
+          bulk: 0.1,
+          category: 'ammo',
+          uses: { value: 1, max: 1, autoDestroy: true },
+          traits: { value: ['consumable'], rarity: 'common' },
+        },
+      }),
+      createDocument('Item', {
+        name: isRu ? 'Алхимический огонь (Малый)' : "Alchemist's Fire (Lesser)",
+        type: 'weapon',
+        system: {
+          slug: 'alchemists-fire-lesser',
+          price: { value: { gp: 3 }, per: 1 },
+          level: 1,
+          quantity: 3,
+          bulk: 'L',
+          category: 'martial',
+          group: 'bomb',
+          baseItem: 'alchemical-bomb',
+          carryType: 'held',
+          range: 20,
+          reload: '-',
+          expend: 1,
+          damage: {
+            dice: 1,
+            die: 'd8',
+            damageType: 'fire',
+            bonus: 0,
+            splash: 1,
+            persistent: { number: 1, faces: null, type: 'fire' },
+          },
+          traits: {
+            value: ['alchemical', 'bomb', 'consumable', 'fire', 'splash'],
+            rarity: 'common',
+          },
         },
       }),
       createDocument('Item', {
@@ -479,6 +674,7 @@ export function buildStarterContent(
         type: 'armor',
         system: {
           slug: 'leather-armor',
+          price: { value: { gp: 2 }, per: 1 },
           category: 'light',
           carryType: 'worn',
           equipped: true,
@@ -504,6 +700,56 @@ export function buildStarterContent(
         skills: { stealth: 1, thievery: 1, acrobatics: 1, deception: 1, survival: 1 },
       },
       coins: { pp: 0, gp: 12, sp: 5, cp: 0 },
+    },
+  });
+
+  // The bow shoots the arrows of the pack
+  const [, shortbow, arrows] = hero3.items;
+  shortbow!.system = { ...shortbow!.system, selectedAmmoId: arrows!.id };
+
+  // Something to try weaknesses, resistances and immunities on
+  const npcSentry = createDocument('Actor', {
+    name: isRu ? 'Костяной страж' : 'Bone Sentry',
+    type: 'npc',
+    ownership: { default: OWNERSHIP_LEVELS.NONE, users: {} },
+    items: [
+      createDocument('Item', {
+        name: isRu ? 'Ржавый меч' : 'Rusty Sword',
+        type: 'melee',
+        system: {
+          bonus: 8,
+          damageRolls: [{ damage: '1d8+2', damageType: 'slashing' }],
+          traits: { value: ['versatile-p'], rarity: 'common' },
+        },
+      }),
+    ],
+    system: {
+      summary: isRu ? 'Нежить из-под моста · Уровень 1' : 'Undead from under the Bridge · Level 1',
+      hp: { value: 20, max: 20 },
+      details: {
+        level: 1,
+        blurb: isRu
+          ? 'Клинки скользят по костям, а огонь и дробящие удары берут их хорошо.'
+          : 'Blades glance off its bones, but fire and heavy blows do not.',
+        languages: ['common'],
+      },
+      traits: { value: ['undead', 'skeleton', 'mindless'], rarity: 'common' },
+      attributes: {
+        ac: 16,
+        hp: { value: 20, max: 20, temp: 0, details: '', negativeHealing: true },
+        perception: 5,
+        speed: { land: 25 },
+        senses: ['darkvision'],
+        saves: { fortitude: 6, reflex: 7, will: 4, details: '' },
+        iwr: {
+          immunities: ['bleed', 'death-effects', 'disease', 'mental', 'paralyzed', 'poison', 'unconscious'].map(
+            (type) => ({ type }),
+          ),
+          weaknesses: [{ type: 'fire', value: 3 }],
+          resistances: [{ type: 'physical', value: 3, exceptions: ['bludgeoning'] }],
+        },
+      },
+      skills: { athletics: 6 },
     },
   });
 
@@ -809,6 +1055,16 @@ export function buildStarterContent(
       tokenCutthroat1,
       tokenCutthroat2,
       createDocument('Token', {
+        name: npcSentry.name,
+        actorId: npcSentry.id,
+        actorLink: false,
+        x: 1500,
+        y: 1100,
+        disposition: 'hostile',
+        ring: { ...cutthroatRing, ringColor: '#b9b4a6', backgroundColor: '#22241f' },
+        bars: cutthroatBars,
+      }),
+      createDocument('Token', {
         name: npcCaptain.name,
         actorId: npcCaptain.id,
         x: 600,
@@ -886,7 +1142,7 @@ export function buildStarterContent(
     active: true,
     started: false,
     round: 0,
-    turn: 0,
+    turn: null,
     combatants: [
       combatant(tokenHero3, 21, false),
       combatant(tokenHero1, 18, false),
@@ -905,7 +1161,7 @@ export function buildStarterContent(
 
   return {
     scenes: [scene],
-    actors: [hero1, hero2, hero3, npcCaptain, npcScout, npcCutthroat],
+    actors: [hero1, hero2, hero3, npcCaptain, npcScout, npcCutthroat, npcSentry],
     journals: [howToJournal, guideJournal],
     folders: [loreFolder],
     combats: [combat],

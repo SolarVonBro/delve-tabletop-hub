@@ -164,7 +164,7 @@ describe('session document bridge (phase 19)', () => {
     const seen: string[] = [];
     const { host, client, hero, gmSide, playerSide } = await setup({
       prepare: ({ card }) => {
-        seen.push(JSON.stringify([card.check, card.img ?? null, card.rerollOf ?? null]));
+        seen.push(JSON.stringify([card.check, card.img ?? null]));
         return { formula: '1d20 + 9', card: { ...card, dc: 21, dcHidden: true } };
       },
       rolled: (msg) => {
@@ -196,7 +196,7 @@ describe('session document bridge (phase 19)', () => {
       }),
     );
     expect(seen).toEqual([
-      JSON.stringify([{ action: 'grappleimg', statistic: 'athletics' }, null, null]),
+      JSON.stringify([{ action: 'grappleimg', statistic: 'athletics' }, null]),
     ]);
     const rollOf = (side: typeof gmSide) => {
       const own = side.chat.getAllMessages().filter((m) => m.flavor === 'Grapple');
@@ -209,6 +209,44 @@ describe('session document bridge (phase 19)', () => {
     expect(shown['degreeOfSuccess']).toBeTruthy();
     expect(Object.keys(shown)).not.toEqual(expect.arrayContaining(['dc']));
     expect(JSON.stringify(shown)).not.toMatch(/DC 21|secret|outcomeUndo|dcHidden/);
+  });
+
+  it('shows the player a check before it is rolled, and takes only sane changes of it', async () => {
+    const asked: unknown[] = [];
+    const { client, hero, gmSide } = await setup({
+      prepare: async ({ formula, card }) => {
+        asked.push(card.edits);
+        return { formula, card };
+      },
+      rolled: () => {},
+      preview: ({ card, speaker }) => {
+        asked.push([card.check, speaker.actor]);
+        return Promise.resolve({ total: 9 });
+      },
+    });
+    const card = {
+      kind: 'attack' as const,
+      check: { action: 'strike', item: 'w1', map: 2 as const, usage: 'thrown' as const, options: ['a:b'] },
+      edits: {
+        off: ['aid', 7 as unknown as string],
+        added: [
+          { label: 'Rope', value: 5000, type: 'item' },
+          { label: 'Nothing', value: 0, type: 'item' },
+        ],
+        rollTwice: 'thrice' as 'fortune',
+      },
+    };
+    const speaker = { actorId: hero.id };
+    expect(await client.sendCommand({ type: 'check.prepare', card, speaker })).toEqual({ total: 9 });
+    expect(gmSide.chat.getAllMessages()).toHaveLength(1);
+    await client.sendCommand(
+      sheetRollCommand({ formula: '1d20', flavor: 'Sword', rollMode: 'public', card, speaker }),
+    );
+    expect(asked).toEqual([
+      [card.check, hero.id],
+      { off: ['aid'], on: [], added: [{ label: 'Rope', value: 999, type: 'item' }] },
+    ]);
+    expect(gmSide.chat.getAllMessages().at(-1)?.flavor).toBe('Sword');
   });
 
   it('keeps the buttons of a spell card a player casts, and only sane data in them', async () => {
@@ -303,6 +341,84 @@ describe('session document bridge (phase 19)', () => {
     expect(lateSide.state.paused).toBe(true);
   });
 
+  it('says words in the name of a creature only for its owner', async () => {
+    const { client, hero, villain, gmSide } = await setup();
+    const last = () => gmSide.chat.getAllMessages().at(-1)!;
+    await client.sendCommand({
+      type: 'chat.send',
+      content: 'Hi [[2d6]]{hits}',
+      speaker: { actorId: hero.id },
+    });
+    expect(last()).toMatchObject({
+      style: 'ic',
+      content: 'Hi [[#0]]{hits}',
+      speaker: { actor: hero.id, alias: hero.name },
+    });
+    expect(last().rolls[0]).toMatchObject({ inline: true, formula: '2d6' });
+    await client.sendCommand({
+      type: 'chat.send',
+      content: 'I am evil',
+      speaker: { actorId: villain.id, alias: 'The GM' },
+    });
+    expect(last()).toMatchObject({ style: 'ooc', speaker: { actor: null } });
+    expect(last().speaker.alias).not.toBe('The GM');
+    await expect(
+      client.sendCommand({
+        type: 'chat.send',
+        content: 'x',
+        style: 'ic',
+        speaker: { actorId: villain.id },
+      }),
+    ).rejects.toThrow(/VALIDATION_FAILED/);
+    await expect(client.sendCommand({ type: 'chat.roll', formula: '1d20+' })).rejects.toThrow(
+      /VALIDATION_FAILED/,
+    );
+  });
+
+  it('rolls every line of a multi-line command into one message', async () => {
+    const { client, playerSide } = await setup();
+    await client.sendCommand({ type: 'chat.roll', formula: '1d20', moreFormulas: ['2d6', '3'] });
+    const formulas = playerSide.chat.getAllMessages().at(-1)!.rolls.map((r) => r['formula']);
+    expect(formulas).toEqual(['1d20', '2d6', '3']);
+  });
+
+  it('deletes messages for everyone and shows a private one', async () => {
+    const { host, client, hero, gmSide, playerSide } = await setup();
+    const say = (content: string) =>
+      client.sendCommand({ type: 'chat.send', content, speaker: { actorId: hero.id } });
+    const texts = (side: typeof gmSide) => side.chat.getAllMessages().map((m) => m.content);
+    await say('one');
+    await say('two');
+    const one = gmSide.chat.getAllMessages().at(-2)!;
+    // The author deletes their own message
+    await client.sendCommand({ type: 'doc.delete', collection: 'ChatMessage', id: one.id });
+    expect(texts(gmSide)).not.toContain('one');
+    expect(texts(playerSide)).not.toContain('one');
+    // The GM clears the log here and at the players
+    gmSide.chat.clearLog();
+    expect(texts(playerSide)).toEqual([]);
+    expect(host.listDocuments('ChatMessage')).toEqual([]);
+
+    const secret = createDocument('ChatMessage', {
+      author: 'gm',
+      content: 'secret',
+      whisper: ['gm'],
+    });
+    gmSide.chat.appendMessage(secret);
+    expect(texts(playerSide)).toEqual([]);
+    await expect(
+      client.sendCommand({ type: 'doc.delete', collection: 'ChatMessage', id: secret.id }),
+    ).rejects.toThrow(/FORBIDDEN/);
+    await expect(
+      client.sendCommand({ type: 'chat.reveal', messageId: secret.id, visible: true }),
+    ).rejects.toThrow(/FORBIDDEN/);
+
+    await client.sendCommand({ type: 'chat.roll', formula: '1d20', rollMode: 'gmroll' });
+    const own = gmSide.chat.getAllMessages().at(-1)!;
+    await client.sendCommand({ type: 'chat.reveal', messageId: own.id, visible: true });
+    expect(gmSide.chat.getMessage(own.id)).toMatchObject({ rollMode: 'public', whisper: [] });
+  });
+
   it('stops mirroring after dispose', async () => {
     const { client, hero, gmSide, hostBridge } = await setup();
     hostBridge.dispose();
@@ -312,27 +428,38 @@ describe('session document bridge (phase 19)', () => {
 
   it('turns chat input into host commands', () => {
     const speaker = { actorId: 'a1' };
-    const resolve = (names: readonly string[]) => names.map((n) => `id:${n}`);
-    expect(chatInputCommand('/r 1d20+5 # Perception', 'public', speaker, resolve)).toMatchObject({
-      type: 'chat.roll',
-      formula: '1d20+5',
-      flavor: 'Perception',
-      rollMode: 'public',
+    const whisper = {
+      resolve: (names: readonly string[]) => names.filter((n) => n !== 'nobody').map((n) => `id:${n}`),
+      replyTo: () => ['id:ann'],
+    };
+    const command = (input: string, who: { actorId: string | null } = speaker) =>
+      chatInputCommand(input, 'public', who, whisper);
+    expect(command('/r 1d20+5 # Perception')).toMatchObject({
+      action: { type: 'chat.roll', formula: '1d20+5', flavor: 'Perception', rollMode: 'public' },
     });
-    expect(chatInputCommand('/gmroll 2d6', 'public', speaker, resolve)).toMatchObject({
-      type: 'chat.roll',
-      rollMode: 'gmroll',
+    expect(command('/gmroll 2d6')).toMatchObject({
+      action: { type: 'chat.roll', rollMode: 'gmroll' },
     });
-    expect(chatInputCommand('Hello', 'public', speaker, resolve)).toMatchObject({
-      type: 'chat.send',
-      content: 'Hello',
-      whisper: [],
+    expect(command('/r 1d20\n/r 2d6')).toMatchObject({
+      action: { type: 'chat.roll', formula: '1d20', moreFormulas: ['2d6'] },
     });
-    expect(chatInputCommand('/w gm a secret', 'public', speaker, resolve)).toMatchObject({
-      type: 'chat.send',
-      whisper: ['id:gm'],
+    expect(command('Hello')).toEqual({
+      action: { type: 'chat.send', content: 'Hello', rollMode: 'public', whisper: [], speaker },
     });
-    expect(chatInputCommand('/help', 'public', speaker, resolve)).toBeNull();
+    expect(command('/ooc Hello')).toMatchObject({ action: { type: 'chat.send', style: 'ooc' } });
+    expect(command('/w gm a secret')).toMatchObject({
+      action: { type: 'chat.send', whisper: ['id:gm'] },
+    });
+    expect(command('/reply yes')).toMatchObject({ action: { whisper: ['id:ann'] } });
+    expect(command('/help')).toMatchObject({ local: { kind: 'help' } });
+    // Mistakes are found before anything is sent
+    expect(command('/foo bar')).toMatchObject({ error: { code: 'unknownCommand' } });
+    expect(command('/r 1d20+')).toMatchObject({ error: { code: 'badFormula' } });
+    expect(command('/w nobody psst')).toEqual({ error: { code: 'noRecipient', detail: 'nobody' } });
+    expect(command('/em waves', { actorId: null })).toEqual({ error: { code: 'noSpeaker' } });
+  });
+
+  it('turns an actor edit into a host command', () => {
     expect(actorUpdateCommand('a1', { system: { hp: 1 }, ownership: undefined })).toEqual({
       type: 'doc.update',
       collection: 'Actor',

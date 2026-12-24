@@ -516,7 +516,8 @@ export class CompendiumSearchCore {
       categoryCounts,
       sources: [...sources].sort((a, b) => a.localeCompare(b)),
       traits: sortedTraits,
-      traitLabels: this.traitLabels,
+      // The names that sheets and chat cards use win, so that a trait has one name everywhere
+      traitLabels: { ...this.traitLabels, ...CORE_TRAIT_LABELS_RU },
     };
   }
 

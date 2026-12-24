@@ -6,6 +6,8 @@
  * `StompingRhino/pf2ru-translation` + `foundryvtt/pf2e`) extend this built-in core dictionary.
  */
 
+import { MORE_TRAIT_LABELS_RU } from './traitLabelsMore.js';
+
 export const CORE_TRAIT_LABELS_RU: Readonly<Record<string, string>> = {
   // Supplement traits missing from Foundry ru.json (100% coverage over 530 traits)
   faun: 'Фавн',
@@ -44,11 +46,12 @@ export const CORE_TRAIT_LABELS_RU: Readonly<Record<string, string>> = {
   attack: 'Атака',
   auditory: 'Слуховое',
   aura: 'Аура',
-  backstabber: 'Подлый удар',
+  backstabber: 'Подлое',
   backswing: 'Обратный замах',
   barbarian: 'Варвар',
   bard: 'Бард',
   beast: 'Зверь',
+  bomb: 'Бомба',
   cantrip: 'Заговор',
   champion: 'Чемпион',
   cleric: 'Жрец',
@@ -86,7 +89,7 @@ export const CORE_TRAIT_LABELS_RU: Readonly<Record<string, string>> = {
   flourish: 'Росчерк',
   focus: 'Фокус',
   force: 'Силовое поле',
-  forceful: 'Мощное',
+  forceful: 'Напористое',
   fortune: 'Удача',
   'free-hand': 'Свободная рука',
   general: 'Общая',
@@ -163,6 +166,28 @@ export const CORE_TRAIT_LABELS_RU: Readonly<Record<string, string>> = {
   spellshape: 'Формирование заклинания',
   spirit: 'Дух',
   splash: 'Брызги',
+  kickback: 'Отдача',
+  tearing: 'Разрывающее',
+  venomous: 'Ядовитое',
+  concussive: 'Сотрясающее',
+  scatter: 'Разброс',
+  abysium: 'Абисий',
+  adamantine: 'Адамантин',
+  'cold-iron': 'Холодное железо',
+  dawnsilver: 'Рассветное серебро',
+  djezet: 'Джезет',
+  duskwood: 'Сумеречное дерево',
+  inubrix: 'Инубрикс',
+  'keep-stone': 'Стражкамень',
+  noqual: 'Ноквал',
+  orichalcum: 'Орихалк',
+  peachwood: 'Персиковое дерево',
+  siccatite: 'Сиккатит',
+  silver: 'Серебро',
+  'sisterstone-dusk': 'Сестрин-камень (сумеречный)',
+  'sisterstone-scarlet': 'Сестрин-камень (алый)',
+  'sovereign-steel': 'Суверенная сталь',
+  warpglass: 'Искажённое стекло',
   staff: 'Посох',
   stance: 'Стойка',
   subtle: 'Скрытное',
@@ -217,7 +242,8 @@ const PARAMETERIZED_RU: ReadonlyArray<{
   readonly format: (m: RegExpExecArray) => string;
 }> = [
   { re: /^two-hand-(d\d+)$/, format: (m) => `Двуручное ${m[1]}` },
-  { re: /^deadly-(d\d+)$/, format: (m) => `Смертельное ${m[1]}` },
+  { re: /^deadly-(\d?d\d+)$/, format: (m) => `Смертельное ${m[1]}` },
+  { re: /^boost-(\d?d\d+)$/, format: (m) => `Форсирование ${m[1]}` },
   { re: /^fatal-(d\d+)$/, format: (m) => `Фатальное ${m[1]}` },
   { re: /^fatal-aim-(d\d+)$/, format: (m) => `Фатальный прицел ${m[1]}` },
   { re: /^jousting-(d\d+)$/, format: (m) => `Турнирное ${m[1]}` },
@@ -259,7 +285,7 @@ export function formatTraitLabel(
   const key = slug.trim().toLowerCase();
   if (!key) return '';
   if (locale === 'en') return formatTraitEn(key);
-  const hit = customRu?.[key] ?? CORE_TRAIT_LABELS_RU[key];
+  const hit = customRu?.[key] ?? CORE_TRAIT_LABELS_RU[key] ?? MORE_TRAIT_LABELS_RU[key];
   if (hit) return hit;
   for (const rule of PARAMETERIZED_RU) {
     const m = rule.re.exec(key);

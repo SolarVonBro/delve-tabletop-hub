@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue';
-import type { ActorDocument, ChatCardTemplateMeta, ItemDocument } from '@delve/shared';
+import {
+  plainFormula,
+  type ActorDocument,
+  type ChatCardTemplateMeta,
+  type ItemDocument,
+} from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import {
   DuiBadge,
@@ -16,7 +21,6 @@ import {
 import {
   SPELLCASTING_TYPES,
   type AttributeSlug,
-  type DamageType,
   type MagicTradition,
   type ProficiencyRank,
   type SaveType,
@@ -26,9 +30,8 @@ import { formatTraitLabel } from '../../compendium/index.js';
 import type { CharacterDerivedData } from '../../actors/index.js';
 import {
   calculateAutoHeightenedRank,
-  heightenSpell,
-  type SpellDefinitionInput,
-  type SpellHeighteningConfig,
+  loadSpell,
+  spellDamageFormula,
 } from '../../magic/index.js';
 import { createPf2eItem, type CharacterSystemData } from '../../schemas/index.js';
 import type { RollInspectionReport } from '../../rules/modifiers/index.js';
@@ -73,6 +76,7 @@ const emit = defineEmits<{
     entryIdx: number,
     castRank: number,
     ev?: MouseEvent,
+    slotIdx?: number,
   ];
   'post-item': [item: ItemDocument, category?: string];
   'drag-item': [ev: DragEvent, item: ItemDocument, actionKind: 'spell' | 'item' | 'action'];
@@ -273,10 +277,7 @@ function castPreparedSlot(
   const spellId = preparedSlotIds(entry, rankKey)[slotIdx];
   const spell = spellItems.value.find((s) => s.id === spellId);
   if (!spell) return;
-  if (props.ctx.editable) {
-    togglePreparedExpended(entry, rankKey, slotIdx, true);
-  }
-  emit('cast-spell', spell, entryIdx, Number(rankKey), ev);
+  emit('cast-spell', spell, entryIdx, Number(rankKey), ev, slotIdx);
 }
 
 function eligiblePreparedOptions(rank: number, entry: ItemDocument, entryIdx: number): SelectOption<string>[] {
@@ -339,47 +340,12 @@ function heightenOptionsFor(spell: ItemDocument): SelectOption<number>[] {
   return opts;
 }
 
-function heightenedPreview(spell: ItemDocument) {
-  const sys = spell.system ?? {};
-  const rawH = sys['heightening'] as
-    | {
-        type?: 'interval' | 'fixed';
-        interval?: number;
-        damage?: string;
-        damageDelta?: string;
-        healingDelta?: string;
-        levels?: Record<number, Record<string, unknown>>;
-      }
-    | null
-    | undefined;
-  let heightening: SpellHeighteningConfig | null = null;
-  if (rawH?.type === 'interval') {
-    heightening = {
-      type: 'interval',
-      interval: rawH.interval ?? 1,
-      damageDelta: rawH.damageDelta ?? rawH.damage,
-      healingDelta: rawH.healingDelta,
-    };
-  } else if (rawH?.type === 'fixed' && rawH.levels) {
-    heightening = {
-      type: 'fixed',
-      levels: rawH.levels as Record<number, { damageFormula?: string; healingFormula?: string }>,
-    };
-  }
-  const def: SpellDefinitionInput = {
-    id: spell.id,
-    slug: String(sys['slug'] ?? spell.id),
-    name: spell.name,
-    baseRank: Math.max(1, Math.min(10, Number(sys['rank'] ?? 1))),
-    traditions: Array.isArray(sys['traditions']) ? (sys['traditions'] as MagicTradition[]) : [],
-    isCantrip: Boolean(sys['isCantrip']),
-    isFocus: Boolean(sys['isFocus']),
-    damageFormula: String(sys['damageFormula'] ?? ''),
-    damageType: (sys['damageType'] as DamageType | null | undefined) ?? null,
-    heightening,
-  };
-  return heightenSpell(def, castRankOf(spell), props.derived.level);
-}
+const damagePreview = (spell: ItemDocument): string =>
+  plainFormula(
+    spellDamageFormula(
+      loadSpell(spell, { rank: castRankOf(spell), actorLevel: props.derived.level }),
+    ),
+  );
 
 function templateOfSpell(spell: ItemDocument): ChatCardTemplateMeta | null {
   const area = spell.system?.['area'] as
@@ -732,8 +698,8 @@ function traitsOf(spell: ItemDocument): string[] {
               <span v-if="sp.system?.['defenseSave']" class="pf2e-muted">
                 {{ getSaveLabel(sp.system['defenseSave'] as SaveType, locale) }}
               </span>
-              <DuiBadge v-if="heightenedPreview(sp).damageFormula" tone="danger">
-                {{ heightenedPreview(sp).damageFormula }}
+              <DuiBadge v-if="damagePreview(sp)" tone="danger">
+                {{ damagePreview(sp) }}
               </DuiBadge>
             </div>
             <div v-if="traitsOf(sp).length > 0" class="pf2e-traits">

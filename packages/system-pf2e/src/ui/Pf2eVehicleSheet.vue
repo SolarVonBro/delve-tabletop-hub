@@ -17,9 +17,11 @@ import {
 } from '@delve/ui';
 import { formatTraitLabel } from '../compendium/index.js';
 import { prepareVehicleData, type VehicleDerivedData } from '../actors/index.js';
+import { actOnSheet } from './sheetRolls.js';
 import { VehicleSystemSchema, type VehicleSystemData } from '../schemas/index.js';
 import { formatCheckFormula } from '../rules/modifiers/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
+import { statisticCheck } from '../hud/stats.js';
 import { formatSigned } from './pf2eSheetHelpers.js';
 
 const DELVE_DRAG_MIME = 'application/x-delve-drag';
@@ -121,19 +123,14 @@ function rollFortitude(ev?: MouseEvent): void {
     label: `${prepared.value.name} — ${t('pf2e.vehicle.fortitude')}`,
     formula: formatCheckFormula(derived.value.fortitude),
     kind: 'save',
+    check: statisticCheck('fortitude'),
     skipDialog: ev?.shiftKey,
     speakerAlias: prepared.value.name,
   });
 }
 
-function rollCollision(): void {
-  if (!prepared.value || !derived.value) return;
-  props.ctx.roll({
-    label: `${prepared.value.name} — ${t('pf2e.vehicle.collisionDamage')} (${t('pf2e.common.dc')} ${derived.value.collisionDC})`,
-    formula: derived.value.collisionDamage || '2d6',
-    kind: 'damage',
-    speakerAlias: prepared.value.name,
-  });
+function rollCollision(ev?: MouseEvent): void {
+  actOnSheet(props.ctx, 'roll-collision-damage', ev);
 }
 
 function postPilotingPrompt(): void {

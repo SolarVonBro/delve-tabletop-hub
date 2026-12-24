@@ -45,7 +45,15 @@ export const PF2E_I18N_RU: MessageDictionary = {
       },
       metagameShowDcs: {
         name: 'Показывать КС игрокам',
-        hint: 'Карточки бросков показывают игрокам КС и степень успеха.',
+        hint: 'Карточки бросков показывают игрокам КС и КБ существ, которыми не владеют игроки.',
+      },
+      metagameShowResults: {
+        name: 'Показывать исход проверок',
+        hint: 'Игроки видят степень успеха проверок: критический успех, успех, провал или критический провал.',
+      },
+      metagameShowBreakdowns: {
+        name: 'Показывать разбор бросков',
+        hint: 'Игроки видят модификаторы и формулы бросков существ, которыми управляет мастер.',
       },
       metagameSecretChecks: {
         name: 'Показывать тайные проверки',
@@ -80,6 +88,10 @@ export const PF2E_I18N_RU: MessageDictionary = {
         name: 'Общее зрение партии',
         hint: 'Игроки видят карту глазами всех союзных токенов партии.',
       },
+      iwr: {
+        name: 'Иммунитеты, слабости и сопротивления',
+        hint: 'Урон, который наносят существу, пересчитывается с учётом его иммунитетов, слабостей и сопротивлений.',
+      },
       removeExpiredEffects: {
         name: 'Удалять истёкшие эффекты',
         hint: 'Истёкшие эффекты снимаются с актёров автоматически (мастер должен быть в игре).',
@@ -87,6 +99,15 @@ export const PF2E_I18N_RU: MessageDictionary = {
       flankingDetection: {
         name: 'Автоопределение фланкирования',
         hint: 'Автоматически определяет фланкирование и штраф −2 к КБ цели.',
+      },
+      critRule: {
+        name: 'Правило критического урона',
+        hint: 'Что удваивает критическое попадание.',
+        choices: { doubledamage: 'Удвоение урона', doubledice: 'Удвоение количества костей урона' },
+      },
+      automaticFlatChecks: {
+        name: 'Плоские проверки перед атакой',
+        hint: 'Атака по скрытой или невидимой цели сначала бросает плоскую проверку: при провале атака промахивается. Когда выключено, плоскую проверку бросают вручную.',
       },
       reachEnforcement: {
         name: 'Проверка досягаемости для лута/трупов',
@@ -168,7 +189,6 @@ export const PF2E_I18N_RU: MessageDictionary = {
       perception: 'Внимание',
       hp: 'ОЗ',
       classDc: 'КС класса',
-      heroPoints: 'Очки героизма',
       bulk: 'Нагрузка',
       encumbered: 'Перегружен',
       invested: 'Вложенные предметы',
@@ -242,7 +262,15 @@ export const PF2E_I18N_EN: MessageDictionary = {
       },
       metagameShowDcs: {
         name: 'Show DCs to players',
-        hint: 'Roll cards show players the DC and the degree of success.',
+        hint: 'Roll cards show players the DC and the AC of creatures that no player owns.',
+      },
+      metagameShowResults: {
+        name: 'Show Check Outcomes',
+        hint: 'Players can see the degree of success of checks: critical success, success, failure or critical failure.',
+      },
+      metagameShowBreakdowns: {
+        name: 'Show Roll Breakdowns',
+        hint: 'Players can see the modifiers and formulas of rolls made by creatures of the GM.',
       },
       metagameSecretChecks: {
         name: 'Show Secret Checks',
@@ -277,6 +305,10 @@ export const PF2E_I18N_EN: MessageDictionary = {
         name: 'Shared Party Vision',
         hint: 'Players see through all friendly party tokens.',
       },
+      iwr: {
+        name: 'Immunities, Weaknesses, & Resistances',
+        hint: "When applying damage to an actor, adjust its value according to the actor's immunities, weaknesses, and resistances.",
+      },
       removeExpiredEffects: {
         name: 'Remove Expired Effects',
         hint: 'Expired effects are automatically removed from actors (requires a GM to be logged in).',
@@ -284,6 +316,15 @@ export const PF2E_I18N_EN: MessageDictionary = {
       flankingDetection: {
         name: 'Automatic Flanking Detection',
         hint: 'Automatically evaluates flanking geometry and Off-Guard (−2 AC).',
+      },
+      critRule: {
+        name: 'Critical Damage Rule',
+        hint: 'What a critical hit doubles.',
+        choices: { doubledamage: 'Double the damage', doubledice: 'Double the number of dice' },
+      },
+      automaticFlatChecks: {
+        name: 'Flat Checks Before an Attack',
+        hint: 'An attack against a concealed or hidden target rolls the flat check first and misses when it fails. When off, the flat check is rolled by hand.',
       },
       reachEnforcement: {
         name: 'Enforce Reach on Loot / Corpses',
@@ -365,7 +406,6 @@ export const PF2E_I18N_EN: MessageDictionary = {
       perception: 'Perception',
       hp: 'HP',
       classDc: 'Class DC',
-      heroPoints: 'Hero Points',
       bulk: 'Bulk',
       encumbered: 'Encumbered',
       invested: 'Invested Items',

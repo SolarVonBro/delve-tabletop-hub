@@ -7,3 +7,4 @@ export * from './macros/index.js';
 export * from './search/index.js';
 export * from './audio/index.js';
 export * from './workspace/index.js';
+export * from './links/index.js';

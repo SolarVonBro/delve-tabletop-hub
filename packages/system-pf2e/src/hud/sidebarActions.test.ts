@@ -18,7 +18,7 @@ function apply(actor: ActorDocument, id: string, viewer?: TokenHudViewerContext)
   return {
     ...actor,
     system: res!.actorSystemPatch ?? actor.system,
-    items: res!.actorItemsPatch ?? actor.items,
+    items: res!.actorItemsPatch ?? res!.rollRequest?.spend?.(actor.items) ?? actor.items,
   };
 }
 const card = (m: TokenHudModel, id: string) =>
@@ -256,9 +256,13 @@ describe('Actions sidebar: strikes', () => {
     const thrown = run(actor, 'strike-attack:dagger:0:thrown')!.rollRequest!;
     // Strength 4 in melee, Dexterity 2 when thrown; the damage keeps Strength
     expect(thrown.formula).not.toBe(melee);
-    expect(thrown.damageFormula).toBe('1d4 + 4');
+    expect(thrown.damageFormula).toBe('{(1d4 + 4)[piercing]}');
+    expect(thrown.damageRef).toEqual({ source: 'strike', item: 'dagger', usage: 'thrown' });
     expect(thrown.traits).toContain('thrown');
-    expect(run(actor, 'strike-damage:dagger:crit:thrown')?.rollRequest?.formula).toBe('(1d4 + 4) * 2');
+    expect(run(actor, 'strike-damage:dagger:crit:thrown')?.rollRequest).toMatchObject({
+      kind: 'damage',
+      damageRef: { source: 'strike', item: 'dagger', usage: 'thrown', outcome: 'criticalSuccess' },
+    });
   });
 
   it('rolls every damage part of an NPC attack', () => {
@@ -275,16 +279,21 @@ describe('Actions sidebar: strikes', () => {
       { id: 'jaws' },
     );
     const npc = createPf2eActor('npc', 'Drake', {}, [jaws]);
-    expect(chips(model(npc), 'npc-strike-jaws').map((c) => c.actionId)).toEqual([
-      'npc-damage:jaws:1:normal',
-      'npc-damage:jaws:1:crit',
-    ]);
-    expect(run(npc, 'npc-damage:jaws:1:crit')?.rollRequest).toMatchObject({
-      formula: '(1d6) * 2',
-      damageType: 'fire',
+    // One roll with every part, like `StrikeAttackPopout` and the sheet
+    expect(card(model(npc), 'npc-strike-jaws')).toMatchObject({
+      subtitle: '2d8 + 4 piercing + 1d6 fire',
+      damageRef: { source: 'strike', item: 'jaws' },
+      critDamageText: '2 * (2d8 + 4) piercing + 2 * 1d6 fire',
+    });
+    expect(run(npc, 'strike-damage:jaws:crit')?.rollRequest).toMatchObject({
+      formula: '{(2d8 + 4)[piercing],1d6[fire]}',
+      damageRef: { source: 'strike', item: 'jaws', outcome: 'criticalSuccess' },
       kind: 'damage',
     });
-    expect(run(npc, 'npc-damage:jaws:7:normal')).toBeNull();
+    expect(run(npc, 'strike-attack:jaws:1')?.rollRequest).toMatchObject({
+      check: { action: 'strike', item: 'jaws', map: 1 },
+      damageRef: { source: 'strike', item: 'jaws', map: 1 },
+    });
   });
 });
 
@@ -340,7 +349,13 @@ describe('Actions sidebar: elemental blasts', () => {
     };
     expect(mod(0) - mod(2)).toBe(10);
     actor = apply(actor, 'set-blast-type:air:slashing');
-    expect(run(actor, 'blast-damage:air:ranged:normal')?.rollRequest?.damageType).toBe('slashing');
+    expect(run(actor, 'blast-damage:air:ranged:normal')?.rollRequest?.damageRef).toMatchObject({
+      source: 'blast',
+      item: 'air',
+      usage: 'ranged',
+      damageType: 'slashing',
+      cost: 1,
+    });
     expect(run(actor, 'set-blast-type:air:fire')).toBeNull();
     const one = run(actor, 'blast-damage:air:ranged:normal')?.rollRequest?.formula;
     actor = apply(actor, 'toggle-blast-cost');
@@ -450,14 +465,18 @@ describe('Items sidebar', () => {
     const potion = createPf2eItem(
       'consumable',
       'Healing Potion',
-      { category: 'potion', damageFormula: '1d8', traits: { value: ['healing', 'potion'] } },
+      {
+        category: 'potion',
+        damage: { formula: '1d8', type: 'untyped', kind: 'healing' },
+        traits: { value: ['healing', 'potion'] },
+      },
       { id: 'potion' },
     );
     const res = run(pc([potion]), 'use-consumable:potion');
     expect(res?.chatCard).toBeUndefined();
     expect(res?.rollRequest).toMatchObject({
       kind: 'damage',
-      formula: '1d8',
+      formula: '{(1d8)[healing]}',
       damageType: 'healing',
       title: 'Healing Potion',
     });

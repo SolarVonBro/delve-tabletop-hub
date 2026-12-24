@@ -36,8 +36,9 @@ describe('PF2e Phase 9 — Coins, Exact Bulk/Containers, Encumbrance, Invested &
     expect(split.shares[0]).toEqual({ pp: 0, gp: 2, sp: 5, cp: 1 });
     expect(coinsToCopper(split.remainder)).toBe(1);
 
-    expect(formatCoins({ pp: 0, gp: 12, sp: 5, cp: 0 }, 'ru')).toBe('12 зм 5 см');
-    expect(formatCoins({ pp: 0, gp: 12, sp: 5, cp: 0 }, 'en')).toBe('12 gp 5 sp');
+    expect(formatCoins({ pp: 0, gp: 12, sp: 5, cp: 0 }, 'ru')).toBe('12 зм, 5 см');
+    expect(formatCoins({}, 'ru')).toBe('0 зм');
+    expect(formatCoins({ pp: 0, gp: 12, sp: 5, cp: 0 }, 'en')).toBe('12 gp, 5 sp');
   });
 
   it('computes exact integer Light-unit Bulk (10L = 1B), worn Backpack -2B, Spacious Pouch & nesting warnings', () => {
@@ -223,10 +224,9 @@ describe('PF2e Phase 9 — Coins, Exact Bulk/Containers, Encumbrance, Invested &
     expect(wRunes.maxPropertySlots).toBe(2);
     expect(wRunes.propertyOverflow).toBe(true);
     expect(wRunes.activePropertyRunes).toEqual(['flaming', 'holy']);
-    expect(wRunes.extraDamage).toHaveLength(2);
-    expect(wRunes.addedTraits).toContain('silver');
-    expect(wRunes.addedTraits).toContain('fire');
-    expect(wRunes.addedTraits).toContain('holy');
+    expect(wRunes.materials).toEqual(['silver', 'dawnsilver']);
+    expect(wRunes.addedTraits).toEqual(['magical']);
+    expect(wRunes.actionTraits).toEqual(['holy']);
 
     // High-grade Orichalcum grants +1 extra property rune slot (3 potency + 1 = 4 slots!)
     const oriRunes = evaluateWeaponRunes({

@@ -1,4 +1,3 @@
-import { DiceEngine } from '../../dice/index.js';
 import {
   createDocument,
   type CombatDocument,
@@ -22,9 +21,7 @@ export type CombatHookEvent =
 export type CombatHookHandler = (payload: CombatLifecyclePayload) => void;
 
 export interface CombatTrackerOptions {
-  diceEngine?: DiceEngine;
   tieBreaker?: InitiativeTieBreaker;
-  defaultInitiativeFormula?: string;
 }
 
 export interface AddCombatantInput {
@@ -43,15 +40,13 @@ export interface AddCombatantInput {
 /**
  * System-agnostic multi-encounter Combat Tracker engine with:
  * - Multiple concurrent encounters (scene-bound or global).
- * - Auto initiative rolling & tie-breakers (PF2e-compatible NPC-first default, configurable).
+ * - Turn order by initiative with tie-breakers (PF2e-compatible NPC-first default, configurable).
  * - Drag-and-drop manual turn reordering, `Delay` / `Resume` turn flow, hidden & defeated toggles.
  * - Full lifecycle hooks (`onCombatStart`, `onRoundStart`, `onTurnStart`, `onTurnEnd`, `onCombatEnd`).
  */
 export class CombatTrackerEngine {
-  private readonly diceEngine: DiceEngine;
   private tieBreaker: InitiativeTieBreaker;
   private skipDefeated = true;
-  private readonly defaultFormula: string;
 
   private readonly combats = new Map<string, CombatDocument>();
   private activeCombatId: string | null = null;
@@ -64,9 +59,7 @@ export class CombatTrackerEngine {
   };
 
   constructor(options: CombatTrackerOptions = {}) {
-    this.diceEngine = options.diceEngine ?? new DiceEngine();
     this.tieBreaker = options.tieBreaker ?? 'npc-first';
-    this.defaultFormula = options.defaultInitiativeFormula ?? '1d20';
   }
 
   /** Order of equal initiatives (world setting); re-sorts every combat. */
@@ -245,25 +238,17 @@ export class CombatTrackerEngine {
     return cloneDefault(combat);
   }
 
-  rollInitiative(
-    combatId: string,
-    target: 'all' | 'npcs' | 'pcs' | readonly string[] = 'all',
-    formulaResolver?: (combatant: CombatantDocument) => string,
-  ): CombatDocument {
+  /** Those who have not rolled yet: "Roll All" and "Roll NPCs" leave the others alone. */
+  combatantsWithoutInitiative(combatId: string, target: 'all' | 'npcs' = 'all'): CombatantDocument[] {
+    return this.requireCombat(combatId)
+      .combatants.filter((c) => c.initiative === null && (target === 'all' || c.isNpc))
+      .map((c) => cloneDefault(c));
+  }
+
+  resetInitiative(combatId: string): CombatDocument {
     const combat = this.requireCombat(combatId);
     const activeId = this.getCurrentCombatantId(combat);
-    const idFilter = Array.isArray(target) ? new Set(target) : null;
-
-    for (const c of combat.combatants) {
-      if (target === 'npcs' && !c.isNpc) continue;
-      if (target === 'pcs' && c.isNpc) continue;
-      if (idFilter && !idFilter.has(c.id)) continue;
-
-      const formula = formulaResolver ? formulaResolver(c) : this.defaultFormula;
-      const result = this.diceEngine.roll(formula);
-      c.initiative = result.total;
-    }
-
+    for (const c of combat.combatants) c.initiative = null;
     this.sortCombatantsInPlace(combat);
     this.restoreTurnPointer(combat, activeId);
     combat.updatedAt = Date.now();

@@ -5,11 +5,15 @@ import type {
   WireDeltaOp,
 } from '@delve/networking';
 import {
+  DiceEngine,
   cloneDefault,
   parseChatInput,
+  resolveChatVoice,
   type ActorDocument,
   type ChatController,
+  type ChatInputError,
   type ChatMessageDocument,
+  type ParsedChatCommand,
   type RollMode,
   type SettingDocument,
   type StructuredRollCard,
@@ -32,7 +36,16 @@ import {
 export interface SessionDocumentSink {
   getActors(): readonly ActorDocument[];
   setActors(next: ActorDocument[]): void;
-  chat: Pick<ChatController, 'appendMessage' | 'getAllMessages' | 'onMessage' | 'replaceMessage'>;
+  chat: Pick<
+    ChatController,
+    | 'appendMessage'
+    | 'getAllMessages'
+    | 'getMessage'
+    | 'onMessage'
+    | 'onRemove'
+    | 'removeMessages'
+    | 'replaceMessage'
+  >;
   /**
    * People of the world. Whoever joins gets a User document on the host: without it the workspace would
    * not know whose actor it is, whom to whisper to, or that a blind roll came from a player.
@@ -98,6 +111,12 @@ export function bindHostDocuments(
     known.add(msg.id);
     host.upsertDocument('ChatMessage', msg);
   });
+  const offRemoved = sink.chat.onRemove((ids) => {
+    for (const id of ids) {
+      known.delete(id);
+      host.deleteDocument('ChatMessage', id);
+    }
+  });
 
   const { users } = sink;
   /** The host has the newest version of everyone it knows. */
@@ -115,10 +134,23 @@ export function bindHostDocuments(
       return;
     }
     if (ev.collection === 'ChatMessage') {
-      if (!ev.doc || known.has(ev.id)) return;
+      const chatChanged = (): void => sink.onChanged({ actors: false, chat: true, actorIds: [] });
+      if (!ev.doc) {
+        if (known.has(ev.id) && sink.chat.removeMessages([ev.id]).length > 0) chatChanged();
+        return;
+      }
+      const incoming = cloneDefault(ev.doc as ChatMessageDocument);
+      if (known.has(ev.id)) {
+        // The author of a message has shown it to everyone or taken it back
+        const own = sink.chat.getMessage(ev.id);
+        if (own && own.updatedAt < incoming.updatedAt && sink.chat.replaceMessage(incoming)) {
+          chatChanged();
+        }
+        return;
+      }
       known.add(ev.id);
-      sink.chat.appendMessage(cloneDefault(ev.doc as ChatMessageDocument));
-      sink.onChanged({ actors: false, chat: true, actorIds: [] });
+      sink.chat.appendMessage(incoming);
+      chatChanged();
       return;
     }
     if (ev.collection === 'World') {
@@ -150,6 +182,7 @@ export function bindHostDocuments(
   return {
     dispose(): void {
       offLocal();
+      offRemoved();
       offMutation();
     },
   };
@@ -180,7 +213,7 @@ export function bindClientDocuments(
   const known = new Map(sink.chat.getAllMessages().map((m) => [m.id, m.updatedAt]));
 
   /** `actorIds`: the actors to refresh, or `'all'` for a whole new list. */
-  const pull = (actorIds: readonly string[] | 'all', chat: boolean): void => {
+  const pull = (actorIds: readonly string[] | 'all', chat: boolean, history = false): void => {
     const actors = actorIds.length > 0;
     let changed: readonly string[] = [];
     if (actors) {
@@ -191,15 +224,21 @@ export function bindClientDocuments(
     }
     let chatChanged = false;
     if (chat) {
-      const incoming = client
-        .listDocuments('ChatMessage')
+      const all = client.listDocuments('ChatMessage');
+      const present = new Set(all.map((m) => m.id));
+      const gone = [...known.keys()].filter((id) => !present.has(id));
+      if (gone.length > 0) {
+        for (const id of gone) known.delete(id);
+        chatChanged = sink.chat.removeMessages(gone).length > 0;
+      }
+      const incoming = all
         // New messages, and those the host changed since: the result of a check, an undone card
         .filter((m) => known.get(m.id) !== m.updatedAt)
         .sort((a, b) => a.timestamp - b.timestamp);
       for (const msg of incoming) {
         const seen = known.has(msg.id);
         known.set(msg.id, msg.updatedAt);
-        if (!seen || !sink.chat.replaceMessage(msg)) sink.chat.appendMessage(msg);
+        if (!seen || !sink.chat.replaceMessage(msg)) sink.chat.appendMessage(msg, { history });
         chatChanged = true;
       }
     }
@@ -224,7 +263,7 @@ export function bindClientDocuments(
     pullSettings();
     pullUsers();
     pullWorld();
-    pull('all', true);
+    pull('all', true, true);
   });
   const offDelta = client.onDelta((ops) => {
     const touched = deltaCollections(ops);
@@ -238,7 +277,7 @@ export function bindClientDocuments(
   pullSettings();
   pullUsers();
   pullWorld();
-  pull('all', true);
+  pull('all', true, true);
 
   return {
     dispose(): void {
@@ -298,37 +337,68 @@ export function sheetRollCommand(params: {
   };
 }
 
+export type ChatInputOutcome =
+  | { readonly action: ClientCommandAction }
+  | { readonly error: ChatInputError }
+  /** `/clear`, `/help` and `/macro` are carried out on this machine. */
+  | { readonly local: ParsedChatCommand };
+
+const formulaCheck = new DiceEngine();
+
 /**
- * What the player typed in the chat box, as a host command: `/r`, `/gmroll`, `/blindroll`, `/selfroll`
- * become `chat.roll` (rolled on the host); messages, emotes and whispers become `chat.send`.
- * Local-only commands (`/clear`, `/help`, `/macro`) return `null`.
+ * What the player typed in the chat box, as a host command: rolls become `chat.roll` (rolled on the
+ * host), words and whispers become `chat.send`. A mistake is found here, before anything is sent.
  */
 export function chatInputCommand(
   raw: string,
   defaultRollMode: RollMode,
   speaker: PlayerSpeaker,
-  resolveWhisper: (names: readonly string[]) => string[],
-): ClientCommandAction | null {
+  whisper: {
+    resolve(names: readonly string[]): readonly string[];
+    /** Who whispered to the player last. */
+    replyTo(): readonly string[];
+  },
+): ChatInputOutcome {
   const parsed = parseChatInput(raw, defaultRollMode);
-  if (parsed.kind === 'roll' && parsed.formula) {
+  const fail = (code: ChatInputError['code'], detail?: string): ChatInputOutcome => ({
+    error: { code, ...(detail ? { detail } : {}) },
+  });
+  if (parsed.kind === 'invalid') return fail('unknownCommand', parsed.command);
+  if (parsed.kind === 'roll') {
+    const [first, ...more] = (parsed.rolls ?? []).map((roll) => roll.formula);
+    const wrong = [first ?? '', ...more].find((formula) => !formulaCheck.validate(formula).valid);
+    if (wrong !== undefined) return fail('badFormula', wrong);
     return {
-      type: 'chat.roll',
-      formula: parsed.formula,
-      flavor: parsed.flavor,
-      rollMode: parsed.rollMode,
-      speaker,
+      action: {
+        type: 'chat.roll',
+        formula: first!,
+        ...(more.length > 0 ? { moreFormulas: more } : {}),
+        flavor: parsed.flavor,
+        rollMode: parsed.rollMode,
+        speaker,
+      },
     };
   }
-  if (parsed.kind === 'message' || parsed.kind === 'whisper') {
-    if (!parsed.content.trim()) return null;
-    return {
+  if (parsed.kind !== 'message' && parsed.kind !== 'whisper') return { local: parsed };
+  if (!parsed.content.trim()) return fail('empty');
+
+  let to: readonly string[] = [];
+  if (parsed.kind === 'whisper') {
+    const names = parsed.whisperTargetNames ?? [];
+    to = parsed.reply ? whisper.replyTo() : whisper.resolve(names);
+    if (to.length === 0) return fail('noRecipient', names.join(', '));
+  }
+  if (!resolveChatVoice(parsed, Boolean(speaker.tokenId ?? speaker.actorId))) {
+    return fail('noSpeaker');
+  }
+  return {
+    action: {
       type: 'chat.send',
       content: parsed.content,
-      flavor: parsed.flavor,
+      ...(parsed.explicitStyle ? { style: parsed.style as 'ic' | 'ooc' | 'emote' } : {}),
       rollMode: parsed.rollMode,
-      whisper: parsed.kind === 'whisper' ? resolveWhisper(parsed.whisperTargetNames ?? []) : [],
+      whisper: [...to],
       speaker,
-    };
-  }
-  return null;
+    },
+  };
 }

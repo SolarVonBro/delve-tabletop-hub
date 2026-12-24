@@ -58,6 +58,7 @@ export function buildFeatsDrawer(actor: ActorDocument, locale: HudLocale): Token
         kind: 'feat',
         itemId: feat.id,
         actorId: actor.id,
+        chatActionId: `item-to-chat:${feat.id}`,
         depth: depth > 0 ? depth : undefined,
         traits: traitsOf(feat),
         description: descriptionOf(feat),

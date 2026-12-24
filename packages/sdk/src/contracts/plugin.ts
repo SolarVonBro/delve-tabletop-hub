@@ -1,6 +1,7 @@
 import type {
   ActorDocument,
   ChatCardActionHandler,
+  ChatCardOutcomeNote,
   CombatLifecyclePayload,
   CompendiumPackDocument,
   InitiativeTieBreaker,
@@ -9,12 +10,20 @@ import type {
   MigrationStep,
   OwnershipLevel,
   RollCheckRef,
+  RollInspection,
+  RollInspectionPart,
+  DamageRoll,
+  DegreeOfSuccess,
+  RollDamageRef,
+  RollDcInfo,
+  RollEdits,
   RollMode,
   Schema,
   SearchableEntry,
   StructuredRollInput,
   TokenDocument,
   UserDocument,
+  DamageVocabulary,
 } from '@delve/shared';
 import type { DelvePluginManifest } from './manifest.js';
 
@@ -175,6 +184,8 @@ export interface SheetModifierEntry {
   modifier: number;
   enabled?: boolean;
   suppressed?: boolean;
+  /** Another value took its place in a reroll. */
+  replaced?: boolean;
 }
 
 export interface CombatFlatCheckReport {
@@ -185,67 +196,72 @@ export interface CombatFlatCheckReport {
   readonly passed: boolean;
 }
 
-export interface CombatAttackContextInput {
-  attackerActor: ActorDocument | null;
-  attackerToken: TokenDocument | null;
-  targetActor: ActorDocument | null;
-  targetToken: TokenDocument | null;
-  allTokens: readonly TokenDocument[];
-  /** Optional map of world/effective actors keyed by actorId or tokenId for reach/threat/flank checks. */
-  actorsById?: ReadonlyMap<string, ActorDocument>;
-  gridSize: number;
-  gridDistance: number;
-  attackTraits?: readonly string[];
-  isMelee?: boolean;
-  isSpell?: boolean;
-  isAuditory?: boolean;
-  coverLevel?: 'none' | 'lesser' | 'standard' | 'greater';
-  getSetting?: (key: string) => unknown;
-}
-
-export interface CombatAttackContextResult {
-  targetAc: number | null;
-  flanking: boolean;
-  coverBonus: number;
-  flatChecks: CombatFlatCheckReport[];
-  allFlatChecksPassed: boolean;
-  extraModifiers: SheetModifierEntry[];
-  notes: string[];
+/** Changes of one creature: of its actor, or of the token when the token has a state of its own. */
+export interface CreaturePatches {
+  readonly actorSystemPatch?: Record<string, unknown>;
+  readonly actorItemsPatch?: ItemDocument[];
+  readonly tokenDeltaPatch?: Record<string, unknown>;
+  readonly tokenStatusEffects?: string[];
 }
 
 export interface CombatDamageApplyInput {
-  actor: ActorDocument | null;
-  token: TokenDocument;
-  rawAmount: number;
-  damageType?: string | null;
-  multiplier?: 0.5 | 1 | 2;
-  useShieldBlock?: boolean;
-  isHealing?: boolean;
-  /** When true (e.g. direct Token HUD HP delta), skips IWR reduction while still absorbing Temp HP and updating Dying/Wounded. */
-  skipIwr?: boolean;
-  /** Traits of the attack or spell that dealt the damage. */
-  traits?: readonly string[];
-  locale?: 'ru' | 'en';
+  /** The creature that takes it; its token is known. */
+  readonly target: CheckSide;
+  /** The creature that deals it. */
+  readonly origin?: CheckSide | null;
+  /** Rolled damage goes through weaknesses and resistances, a number does not; a negative one heals. */
+  readonly damage: DamageRoll | number;
+  /** Exactly this much, whatever the creature is made of: hit points typed over a token. */
+  readonly final?: boolean;
+  /** Persistent damage of the roll hurts now, at the end of a turn, and does not begin anew. */
+  readonly persistentNow?: boolean;
+  /** What the roll was about, as `PreparedDamage.options` told. */
+  readonly options?: readonly string[];
+  readonly outcome?: DegreeOfSuccess;
+  readonly bypass?: Readonly<Record<string, unknown>>;
+  /** The shield that takes a part of the blow: the one in use, or the one with this id. */
+  readonly shieldBlock?: string | true;
+  readonly locale?: 'ru' | 'en';
+  readonly getSetting?: (key: string) => unknown;
 }
 
-export interface CombatDamageApplyResult {
+export interface CombatDamageApplyResult extends CreaturePatches {
+  /** Hit points lost, those past zero as well; below zero: regained. */
+  readonly applied: number;
+  readonly hpAfter: number;
   /** The creature died at once: a death effect or massive damage. */
-  instantDeath?: boolean;
-  appliedAmount: number;
-  hpBefore: number;
-  hpAfter: number;
-  hpMax: number;
-  tempBefore: number;
-  tempAfter: number;
-  shieldBefore: number | null;
-  shieldAfter: number | null;
-  shieldBlocked: number;
-  shieldBroken: boolean;
-  iwrSummary: string;
-  summaryLine: string;
-  actorSystemPatch?: Record<string, unknown>;
-  actorItemsPatch?: ItemDocument[];
-  tokenDeltaPatch?: Record<string, unknown>;
+  readonly instantDeath: boolean;
+  /** What happened, for the chat; `{actor}` stands for the name. */
+  readonly text: string;
+  /** Persistent damage that began besides the damage. */
+  readonly persistent: readonly string[];
+  /** Weaknesses, resistances and the like: only for those who know the creature. */
+  readonly details: readonly string[];
+  /** What changed the healing: "Curse −2". */
+  readonly breakdown: readonly string[];
+  readonly notes: readonly ChatCardOutcomeNote[];
+  /** For the one who applied it: the shield is broken or was not raised. */
+  readonly warnings: readonly string[];
+  readonly inspect?: RollInspection;
+  /** Takes it back (`undoDamage`); `null` when nothing changed. */
+  readonly undo: Readonly<Record<string, unknown>> | null;
+}
+
+export interface CombatDamageUndoInput {
+  readonly target: CheckSide;
+  readonly undo: Readonly<Record<string, unknown>>;
+  readonly locale?: 'ru' | 'en';
+}
+
+export interface CombatDamageUndoResult extends CreaturePatches {
+  readonly hpAfter: number;
+  readonly message: string;
+}
+
+export interface ShieldOption {
+  readonly id: string;
+  readonly name: string;
+  readonly hint: string;
 }
 
 export interface CombatTurnTickInput {
@@ -253,8 +269,10 @@ export interface CombatTurnTickInput {
   token: TokenDocument | null;
   /** Prepared actor of the token, with the items of its delta. */
   effectiveActor?: ActorDocument | null;
+  hasPlayerOwner?: boolean;
   round?: number;
   locale?: 'ru' | 'en';
+  getSetting?: (key: string) => unknown;
 }
 
 export interface CombatTurnTickMessage {
@@ -270,6 +288,8 @@ export interface CombatTurnTickResult {
   tokenStatusEffects?: string[];
   tokenDeltaPatch?: Record<string, unknown>;
   messages: CombatTurnTickMessage[];
+  /** Rolls the turn calls for: persistent damage. The creature itself makes them. */
+  rolls?: readonly SheetRollRequest[];
 }
 
 /** A check against a creature, before the roll. The host asks for it: only the host knows every actor. */
@@ -283,18 +303,6 @@ export interface CheckTargetInput {
   readonly targetHasPlayerOwner: boolean;
   readonly locale?: 'ru' | 'en';
   readonly getSetting?: (key: string) => unknown;
-}
-
-export interface CheckTargetResult {
-  /** DC of the target; `null` when the action has none, and the check is then an ordinary roll. */
-  readonly dc: number | null;
-  readonly dcHidden?: boolean;
-  /** Modifiers that depend on the target; they are not in the formula yet. */
-  readonly modifiers?: readonly SheetModifierEntry[];
-  /** Results that count as better ones: `{ success: 'criticalSuccess' }`. */
-  readonly raise?: StructuredRollInput['raise'];
-  /** Why the action makes no sense against this target. */
-  readonly warning?: string;
 }
 
 export interface CheckOutcomeInput extends CheckTargetInput {
@@ -314,6 +322,8 @@ export interface CheckOutcomeChange {
   readonly conditions?: Readonly<Record<string, number | boolean | null>>;
   readonly addItems?: readonly ItemDocument[];
   readonly removeItemIds?: readonly string[];
+  /** Fields of the system data that get a new value. */
+  readonly system?: Readonly<Record<string, unknown>>;
 }
 
 /** A choice that belongs to somebody else than the one who rolled. */
@@ -336,6 +346,201 @@ export interface CheckOutcomeResult {
   readonly rolls?: readonly SheetRollRequest[];
   /** Compendium data is being loaded: call again when the promise is done (it never rejects). */
   readonly pending?: Promise<void>;
+}
+
+/** One of the two creatures of a roll. */
+export interface CheckSide {
+  readonly token: TokenDocument | null;
+  /** With derived data and the changes of the token. */
+  readonly actor: ActorDocument | null;
+  /** The same actor without derived data: the system prepares it again for this roll. */
+  readonly source: ActorDocument | null;
+}
+
+/** A modifier of a check that is being prepared. */
+export interface CheckModifierRow {
+  readonly slug: string;
+  readonly label: string;
+  readonly type: string;
+  readonly modifier: number;
+  /** Counts in the total: it is on and no better modifier of its type covers it. */
+  readonly enabled: boolean;
+  /** Switched off, by its own condition or by the roller. */
+  readonly ignored: boolean;
+  /** Its condition is not met and the rule asks not to offer it. */
+  readonly hidden?: boolean;
+}
+
+export interface CheckSubstitutionRow {
+  readonly slug: string;
+  readonly label: string;
+  /** Used instead of the d20. */
+  readonly value: number;
+  readonly selected: boolean;
+  /** The rules leave no choice. */
+  readonly required: boolean;
+}
+
+/** What the dialog shows before the roll. */
+export interface CheckPreview {
+  readonly modifiers: readonly CheckModifierRow[];
+  readonly total: number;
+  readonly substitutions: readonly CheckSubstitutionRow[];
+  readonly rollTwice: 'normal' | 'fortune' | 'misfortune';
+  readonly traits: readonly string[];
+  readonly itemTraits: readonly string[];
+  readonly flanking: boolean;
+}
+
+/** What damage may be, for the dialogs and cards. */
+export interface DamageKindOption {
+  readonly value: string;
+  readonly label: string;
+  /** Name of a UI icon. */
+  readonly icon?: string;
+  /** Colour of the design system: `fire` = `--dui-dmg-fire`. */
+  readonly color?: string;
+}
+
+export interface DamageDiceRow {
+  readonly slug: string;
+  readonly label: string;
+  /** "2d6", "+1 die", "Upgrade Die Size". */
+  readonly value: string;
+  readonly damageType: string | null;
+  readonly category: string | null;
+  readonly enabled: boolean;
+  /** Changes the dice of the base damage; the same dice may also be added to it. */
+  readonly override?: boolean;
+  readonly hidden?: boolean;
+}
+
+export interface DamageModifierRow extends CheckModifierRow {
+  readonly damageType: string | null;
+  readonly category: string | null;
+}
+
+/** What the dialog of a damage roll shows. */
+export interface DamagePreview {
+  /** What deals the damage. */
+  readonly name: string;
+  readonly critical: boolean;
+  /** Formulas with types: `{(1d8 + 4)[slashing],1d6[fire]}`. */
+  readonly base: string;
+  readonly formula: string;
+  /** Changes of the base dice first, then the dice that are added. */
+  readonly dice: readonly DamageDiceRow[];
+  readonly modifiers: readonly DamageModifierRow[];
+  readonly traits: readonly string[];
+  readonly itemTraits: readonly string[];
+}
+
+/** Damage with everything the rules add to it against this target. */
+export interface PreparedDamage extends DamagePreview {
+  /** "Sneak Attack +1d6". */
+  readonly breakdown: readonly string[];
+  readonly tags: readonly string[];
+  readonly notes: readonly ChatCardOutcomeNote[];
+  readonly bypass?: Readonly<Record<string, unknown>>;
+  /** What weaknesses and other rules of the one who is hit may ask about; the host keeps it to itself. */
+  readonly options?: readonly string[];
+  readonly inspect?: RollInspection;
+  /** Result of the attack the damage follows from. */
+  readonly outcome?: DegreeOfSuccess;
+  /** The target counts: the damage comes from an attack. */
+  readonly aimed: boolean;
+  readonly warning?: string;
+}
+
+export type DamagePrepareInput = Omit<CheckPrepareInput, 'check' | 'reroll' | 'dc' | 'dcHidden'> & {
+  readonly damage: RollDamageRef;
+};
+
+/** A check with everything the rules add to it, ready to be rolled. */
+export interface PreparedCheck extends CheckPreview {
+  readonly formula: string;
+  readonly tags: readonly string[];
+  readonly dc?: number;
+  readonly dcHidden?: boolean;
+  readonly dcInfo?: RollDcInfo;
+  /** The target counts for this check. */
+  readonly aimed: boolean;
+  /** Why the check makes no sense, e.g. the target is not dying. */
+  readonly warning?: string;
+  readonly settle: NonNullable<StructuredRollInput['settle']>;
+}
+
+export interface CheckPrepareInput {
+  readonly check: RollCheckRef;
+  readonly edits?: RollEdits;
+  /** The check is rolled again: nothing is rolled twice and no effect ends because of it. */
+  readonly reroll?: { readonly resource?: string };
+  readonly self: CheckSide;
+  /** The creature the check is made against, or the one that a saving throw is made because of. */
+  readonly target: CheckSide;
+  readonly targetHasPlayerOwner?: boolean;
+  /** Where both stand; `null` when the target is on no scene. */
+  readonly scene: {
+    readonly tokens: readonly TokenDocument[];
+    readonly gridSize: number;
+    readonly gridDistance: number;
+    readonly actorOf: (token: TokenDocument) => ActorDocument | null;
+  } | null;
+  readonly traits?: readonly string[];
+  readonly notes?: readonly ChatCardOutcomeNote[];
+  /** A DC known without the target: of a link or of the card the roll answers. */
+  readonly dc?: number;
+  readonly dcHidden?: boolean;
+  /** The link in a text that is rolled. */
+  readonly link?: TextLink;
+  readonly locale: 'ru' | 'en';
+  readonly getSetting?: (key: string) => unknown;
+}
+
+export interface RerollResourceInput {
+  /** The creature that made the check. */
+  readonly actor: ActorDocument;
+  /** Somebody else may pay: the master of a familiar. */
+  readonly actorOf: (id: string) => ActorDocument | null;
+  readonly locale: 'ru' | 'en';
+  readonly getSetting?: (key: string) => unknown;
+}
+
+export interface RerollResource {
+  readonly id: string;
+  /** The item of the message menu: "Reroll using a Hero Point". */
+  readonly label: string;
+  /** Also a button of the card itself, under this name. */
+  readonly button?: string;
+  /** Said by the new message. */
+  readonly spent: string;
+  /** Names of UI icons. */
+  readonly icon: string;
+  /** Who pays. */
+  readonly payerId: string;
+}
+
+export interface RerollPaymentInput {
+  readonly resource: string;
+  readonly payer: ActorDocument;
+  /** The creature that rolls. */
+  readonly actor: ActorDocument;
+  readonly modifiers: readonly SheetModifierEntry[];
+  readonly locale: 'ru' | 'en';
+  readonly getSetting?: (key: string) => unknown;
+}
+
+export interface RerollPayment {
+  /** System data of the payer without the point. */
+  readonly system: Record<string, unknown>;
+  /** The roll changes with it: its new modifiers and what they add to the total. */
+  readonly modifiers?: readonly SheetModifierEntry[];
+  readonly bonus?: number;
+}
+
+/** Compendium data is being loaded: call again when the promise is done (it never rejects). */
+export interface PendingCheck {
+  readonly pending: Promise<void>;
 }
 
 export interface ClockCombatant {
@@ -380,19 +585,40 @@ export interface CombatAutomationProvider {
   trackEffects?(input: EffectTrackInput): EffectTrackResult | null;
   /** Whether the action has a target at all: a player's screen names it before the host adds the DC. */
   concernsTarget?(check: RollCheckRef): boolean;
-  /** DC, modifiers and secrecy of a check that is made against a target. */
-  resolveCheck?(input: CheckTargetInput): CheckTargetResult | null;
+  /** The total of the check may become the initiative of its creature. */
+  setsInitiative?(check: RollCheckRef, traits: readonly string[]): boolean;
+  /**
+   * Prepares a check the system knows by its reference: modifiers against this very target, DC,
+   * substitutions and what the result means. `null` = the request goes as it is.
+   */
+  prepareCheck?(input: CheckPrepareInput): PreparedCheck | PendingCheck | null;
+  /** Prepares damage the system knows by its reference; `null` = nothing is dealt. */
+  prepareDamage?(input: DamagePrepareInput): PreparedDamage | PendingCheck | null;
+  /** What `@actor.level` and the like mean in the formulas of a creature. */
+  rollData?(source: TextSource): Readonly<Record<string, unknown>>;
+  damageTypes?(locale: 'ru' | 'en'): readonly DamageKindOption[];
+  /** Persistent, precision and splash damage. */
+  damageCategories?(locale: 'ru' | 'en'): readonly DamageKindOption[];
+  /** Applies the stacking rules to the modifiers in the dialog. */
+  stackModifiers?(rows: readonly CheckModifierRow[]): readonly CheckModifierRow[];
+  /** Types a modifier added in the dialog can have, the default one first. */
+  readonly modifierTypes?: readonly string[];
   /** Conditions and effects that follow from the result of a check. Runs on the host only. */
   resolveCheckOutcome?(input: CheckOutcomeInput): CheckOutcomeResult | null;
-  evaluateAttackContext(input: CombatAttackContextInput): CombatAttackContextResult;
-  applyDamage(input: CombatDamageApplyInput): CombatDamageApplyResult;
+  /** Damage or healing of one creature. */
+  applyDamage(input: CombatDamageApplyInput): CombatDamageApplyResult | PendingCheck;
+  /** Takes damage back without losing what happened since. */
+  undoDamage(input: CombatDamageUndoInput): CombatDamageUndoResult;
+  /** Shields a creature can block with, when it has a choice. */
+  blockingShields?(actor: ActorDocument, locale: 'ru' | 'en'): ShieldOption[];
   runTurnStart(input: CombatTurnTickInput): CombatTurnTickResult;
   runTurnEnd(input: CombatTurnTickInput): CombatTurnTickResult;
-  spendHeroPoint?(actor: ActorDocument): {
-    ok: boolean;
-    remaining: number;
-    actorSystemPatch?: Record<string, unknown>;
-  };
+  /** Points this creature may pay with to roll its check again; only those that are left. */
+  rerollResources?(input: RerollResourceInput): RerollResource[];
+  /** Takes the point; `null` when this check cannot be rolled with it. */
+  payReroll?(input: RerollPaymentInput): RerollPayment | null;
+  /** What the rules may ask about dice or a modifier of a roll: shown by the inspector. */
+  partOptions?(part: RollInspectionPart, domains: readonly string[]): string[];
   /** Attack reach for the flanking highlight; `null` when the token cannot flank. */
   getFlankingReach?(
     token: TokenDocument,
@@ -467,12 +693,14 @@ export interface ChatCardFollowUpAction {
   readonly bySelected?: boolean;
   /** What the button rolls against. */
   readonly dc?: number;
-}
-
-/** Line added to a roll card for some degrees of success, e.g. the money earned. */
-export interface ChatCardOutcomeNote {
-  readonly text: string;
-  readonly outcomes?: ChatCardFollowUpAction['outcomes'];
+  /** Stands after the damage button, or after the one that places the area, and not before them. */
+  readonly after?: 'damage' | 'template';
+  /** Buttons with the same name stand in one row. */
+  readonly row?: string;
+  /** Actions it costs, shown next to the label. */
+  readonly actionCost?: string;
+  /** Nobody can press it: nothing is left to use. */
+  readonly disabled?: boolean;
 }
 
 export interface SheetRollRequest {
@@ -492,20 +720,40 @@ export interface SheetRollRequest {
   speakerAlias?: string;
   /** Token the roll is made for, when it is not the selected one. */
   speakerTokenId?: string;
-  /** Skips `RollModifierDialog` when true (e.g. Shift+click). */
-  skipDialog?: boolean;
+  /** Shift+click: the opposite of what the user has chosen. `always` = a roll without any choice. */
+  skipDialog?: boolean | 'always';
   img?: string | null;
   actionCost?: string | number | null;
   rollTwice?: 'normal' | 'fortune' | 'misfortune';
-  heroPointReroll?: boolean;
   flatChecks?: readonly CombatFlatCheckReport[];
   targetName?: string | null;
   targetTokenId?: string | null;
   /** The action the check belongs to: the DC and the result come from the target. */
   check?: RollCheckRef;
+  /** The damage this roll is; for an attack or a spell: the damage the buttons of its card roll. */
+  damageRef?: RollDamageRef;
+  /** What the damage button of a spell rolls. */
+  damageKinds?: StructuredRollInput['damageKinds'];
+  /** The creature of the message suffers the damage itself, whoever is selected. */
+  hitsSpeaker?: boolean;
+  damageBypass?: StructuredRollInput['damageBypass'];
+  damageOptions?: StructuredRollInput['damageOptions'];
+  damageBreakdown?: readonly string[];
+  /** Result of the attack that damage follows from. */
+  degreeOfSuccess?: DegreeOfSuccess;
   dcHidden?: boolean;
   raise?: StructuredRollInput['raise'];
-  rerollOf?: string;
+  edits?: RollEdits;
+  dcInfo?: RollDcInfo;
+  itemTraits?: readonly string[];
+  tags?: readonly string[];
+  settle?: StructuredRollInput['settle'];
+  flanking?: boolean;
+  breakdownHidden?: boolean;
+  resultHidden?: boolean;
+  /** What the roll uses up: gives the items of the roller after it, `null` = nothing changes. */
+  spend?: (items: readonly ItemDocument[]) => readonly ItemDocument[] | null;
+  inspect?: StructuredRollInput['inspect'];
   actions?: readonly ChatCardFollowUpAction[];
   notes?: readonly ChatCardOutcomeNote[];
   /** The total is not damage to a creature: no "apply damage" buttons. */
@@ -520,10 +768,21 @@ export interface SheetChatCardRequest {
   formula?: string;
   damageFormula?: string;
   damageType?: string;
+  damageRef?: RollDamageRef;
+  damageKinds?: StructuredRollInput['damageKinds'];
   rollMode?: RollMode;
   speakerAlias?: string;
+  /** The item the text belongs to: its links take their numbers from there. */
+  itemId?: string;
   img?: string | null;
   actionCost?: string | number | null;
+  /** Small print: level, price, "heightened +2". */
+  footer?: readonly string[];
+  /** An unidentified item: only the GM reads the small print. */
+  footerHidden?: boolean;
+  /** A long text starts folded. */
+  collapsed?: boolean;
+  notes?: readonly ChatCardOutcomeNote[];
   template?: {
     t: 'circle' | 'cone' | 'ray' | 'rect';
     distance: number;
@@ -534,6 +793,7 @@ export interface SheetChatCardRequest {
   actions?: readonly ChatCardFollowUpAction[];
   /** Token the card belongs to: an unlinked one has its own statistics. */
   speakerTokenId?: string;
+  inspect?: RollInspection;
 }
 
 export interface SheetDropPayload {
@@ -619,6 +879,8 @@ export interface SheetContext<
   spawnActorToken?(actorId: string): void;
   /** Opens another world actor's sheet window (e.g. clicking a Party member or Familiar master). */
   openActorSheet?(actorId: string): void;
+  /** Opens a tool window of the system. */
+  openSystemTool?(toolId: string): void;
   /** Returns all world actors (for Familiar→Master, Party→Members, Loot→Split coins). */
   getWorldActors(): readonly ActorDocument[];
   /** Updates another world actor (e.g., Party group rest, XP distribution, Loot transfers). */
@@ -795,6 +1057,7 @@ export interface SystemToolContext {
     options?: { addToCombat?: boolean; startCombat?: boolean },
   ): readonly TokenDocument[];
   openActorSheet(actorId: string): void;
+  postChatCard?(request: SheetChatCardRequest): void;
   notify?(message: string, tone?: 'info' | 'success' | 'warning' | 'danger'): void;
   close(): void;
 }
@@ -860,6 +1123,9 @@ export interface SystemHudAction {
   kind?: 'strike' | 'spell' | 'skill' | 'save' | 'action' | 'item';
   damageFormula?: string;
   damageType?: string;
+  /** The check and the damage as the system knows them; then `formula` is only shown. */
+  check?: RollCheckRef;
+  damageRef?: RollDamageRef;
   traits?: readonly string[];
   description?: string;
   execute?: () => void | Promise<void>;
@@ -880,6 +1146,8 @@ export interface TokenHudStatPill {
   readonly value: string;
   readonly formula?: string;
   readonly kind?: 'save' | 'skill' | 'check' | 'ac' | 'dc';
+  /** What a click rolls; `formula` alone is a bare number. */
+  readonly check?: RollCheckRef;
   /** Minimalist Lucide icon name (e.g. 'castle', 'zap', 'sparkles', 'eye', 'eye-off', 'hand'). */
   readonly icon?: string;
   /** Semantic color accent matching PF2e HUD stat blocks. */
@@ -1031,6 +1299,8 @@ export interface TokenHudItemSelect {
 export interface TokenHudDrawerItem {
   readonly id: string;
   readonly label: string;
+  /** What `formula` rolls: the system prepares it against the target. */
+  readonly check?: RollCheckRef;
   /** Run by the right button: asks for another statistic, DC or penalty first. */
   readonly alternateActionId?: string;
   /** Opens the text of the action, when it is not on the card itself (`description`). */
@@ -1058,8 +1328,12 @@ export interface TokenHudDrawerItem {
   /** General clickable variant chips (skill sub-actions, attack MAP, damage/crit, traits). */
   readonly variantChips?: readonly TokenHudDrawerVariantChip[];
   readonly damageFormula?: string;
-  readonly critDamageFormula?: string;
   readonly damageType?: string;
+  /** Damage the system counts itself: the item offers a damage and a critical damage button. */
+  readonly damageRef?: RollDamageRef;
+  /** Hints of the two buttons: "2 * (1d8 + 4) slashing". */
+  readonly damageText?: string;
+  readonly critDamageText?: string;
   readonly traits?: readonly string[];
   /** `traits` in the viewer's language, in the same order. */
   readonly traitLabels?: readonly string[];
@@ -1111,6 +1385,7 @@ export interface TokenHudDrawerSection {
   /** Optional numeric modifier shown on clickable Skill block headers (`+7 Атлетика [Э]`). */
   readonly headerMod?: string;
   readonly headerFormula?: string;
+  readonly headerCheck?: RollCheckRef;
   readonly headerRankCode?: 'U' | 'T' | 'E' | 'M' | 'L';
   readonly headerRankLabel?: string;
   readonly headerActionId?: string;
@@ -1209,10 +1484,13 @@ export interface TokenHudViewerContext {
   /** Chat card whose button is pressed. */
   readonly card?: {
     readonly title: string;
+    readonly subtitle?: string;
     readonly traits: readonly string[];
     readonly img?: string;
     readonly damageFormula?: string;
     readonly damageType?: string;
+    readonly damageRef?: RollDamageRef;
+    readonly damageKinds?: StructuredRollInput['damageKinds'];
   };
 }
 
@@ -1266,6 +1544,8 @@ export interface TokenHudInteractionResult {
   readonly tokenDispositionPatch?: TokenDocument['disposition'];
   readonly rollRequest?: SheetRollRequest;
   readonly chatCard?: SheetChatCardRequest;
+  /** The card takes the place of the one whose button was pressed: another variant of the spell. */
+  readonly replacesCard?: boolean;
   /** Show this text in a window of the viewer. */
   readonly describe?: {
     readonly title: string;
@@ -1301,11 +1581,52 @@ export interface TextActionLink {
   readonly traits?: readonly string[];
 }
 
+/** Whose text it is: the numbers of its links come from there. */
+export interface TextSource {
+  /** Prepared. */
+  readonly actor: ActorDocument | null;
+  readonly token?: TokenDocument | null;
+  readonly item: ItemDocument | null;
+  /** The rank a spell was cast at. */
+  readonly rank?: number;
+  readonly hasPlayerOwner?: boolean;
+}
+
+/** A link that is rolled, with the creature and the item of its text. */
+export interface TextLink extends TextSource {
+  readonly params: Readonly<Record<string, string>>;
+}
+
 /** How a link to a check (`@Check[will|dc:20]`) of a rules text looks. */
 export interface TextCheckLink {
   readonly label: string;
+  /** Name of a registry icon. */
+  readonly icon?: string;
   /** The viewer must not learn the DC from the text, nor from the roll. */
   readonly dcHidden?: boolean;
+  /** The link with everything the creature and the item of the text add to it. */
+  readonly params?: Readonly<Record<string, string>>;
+  /** Words only: the creature of the text makes the check, and it is not the viewer's. */
+  readonly plain?: boolean;
+  /** What the check is about: the item. */
+  readonly name?: string;
+}
+
+/** How a link to damage (`@Damage[(@actor.level)d6[fire]]`) looks. */
+export interface TextDamageLink {
+  readonly label: string;
+  readonly icon?: string;
+  readonly title?: string;
+  /** The creature changes the damage of the text. */
+  readonly altered?: boolean;
+}
+
+/** How a link to an area (`@Template[cone|distance:15]`) looks. */
+export interface TextAreaLink {
+  readonly label: string;
+  readonly icon?: string;
+  /** Feet; the text may hold a formula. */
+  readonly distance: number;
 }
 
 /** Who reads the text. */
@@ -1313,6 +1634,9 @@ export interface TextLinkViewer {
   readonly isGm: boolean;
   /** The text belongs to a creature or a message of the viewer. */
   readonly knowsDc?: boolean;
+  /** The viewer plays the creature of the text. */
+  readonly mayAct?: boolean;
+  readonly source?: TextSource;
   getSetting?(key: string): unknown;
 }
 
@@ -1334,6 +1658,20 @@ export interface TokenHudModelProvider {
     locale: 'ru' | 'en',
     viewer: TextLinkViewer,
   ): TextCheckLink | null;
+  /** A link to damage; a click rolls `damageRef` with the source `text`. */
+  damageLink?(
+    params: Readonly<Record<string, string>>,
+    locale: 'ru' | 'en',
+    viewer: TextLinkViewer,
+    label?: string,
+  ): TextDamageLink | null;
+  areaLink?(
+    params: Readonly<Record<string, string>>,
+    locale: 'ru' | 'en',
+    viewer: TextLinkViewer,
+  ): TextAreaLink | null;
+  /** Checks for the panel of dice in the chat; `text` stands on the die. */
+  quickRolls?(locale: 'ru' | 'en'): readonly { readonly text: string; readonly request: SheetRollRequest }[];
   /** Name of a trait in the viewer's language, for cards and dialogs that carry its slug. */
   traitLabel?(slug: string, locale: 'ru' | 'en'): string;
   buildHudModel(
@@ -1407,7 +1745,8 @@ export interface GridRulesDefinition {
 }
 
 export interface CombatHooksDefinition {
-  initiativeFormula?: (actor: ActorDocument | null) => string;
+  /** Initiative of a creature as a check of the system; without it a plain `1d20` is rolled. */
+  initiativeRoll?: (actor: ActorDocument, locale: 'ru' | 'en') => SheetRollRequest | null;
   tieBreaker?: InitiativeTieBreaker;
   onCombatStart?: (payload: CombatLifecyclePayload) => void;
   onRoundStart?: (payload: CombatLifecyclePayload) => void;
@@ -1580,6 +1919,8 @@ export interface GameSystemContext extends PluginContext {
   registerConditionVisuals(specs: readonly ConditionVisualSpec[]): Disposable;
   registerIconResolver(resolver: EntityIconResolver): Disposable;
   registerCombatAutomation(provider: CombatAutomationProvider): Disposable;
+  /** Damage types and materials of the system: the dice engine rolls damage by types from then on. */
+  registerDamageVocabulary(vocabulary: DamageVocabulary): Disposable;
 }
 
 export interface DelvePlugin {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   MemoryStorageAdapter,
   OWNERSHIP_LEVELS,
@@ -7,9 +7,9 @@ import {
   createDocument,
 } from '@delve/shared';
 import { createMemoryTransportPair } from '../transport/index.js';
-import { ClientStateEngine, HostStateEngine, sanitizeRollCard } from './index.js';
+import { ClientStateEngine, HostStateEngine, sanitizeRollCard, type PlayerRollResolver } from './index.js';
 
-async function setup() {
+async function setup(rollResolver?: PlayerRollResolver) {
   const storage = new MemoryStorageAdapter();
   await storage.open();
   const gm = createDocument('User', { name: 'GM', role: USER_ROLES.GM });
@@ -24,6 +24,7 @@ async function setup() {
     gmUser: gm,
     storage,
     batchWindowMs: 0,
+    rollResolver,
   });
   host.upsertDocument('Actor', hero, { broadcast: false });
   const pair = createMemoryTransportPair('peer_player');
@@ -81,6 +82,41 @@ describe('sheet commands from players (phase 19)', () => {
     expect(seen['degreeOfSuccess']).toBe(roll['degreeOfSuccess']);
   });
 
+  it('puts another variant of a spell into its own card, and into nothing else', async () => {
+    const { host, client, hero } = await setup();
+    const send = (title: string, more: Record<string, unknown> = {}) =>
+      client.sendCommand({
+        type: 'chat.send',
+        content: title,
+        style: 'ic',
+        flavor: title,
+        speaker: { actorId: hero.id },
+        card: { actions: [{ label: 'Variant', actionId: 'card:spell-variant:x' }], subtitle: 'Rank 3' },
+        ...more,
+      } as Parameters<typeof client.sendCommand>[0]);
+    await send('Heal');
+    const [before] = host.listDocuments('ChatMessage');
+    await send('Heal (Touch)', { replaces: before!.id });
+    const after = host.listDocuments('ChatMessage');
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ id: before!.id, flavor: 'Heal (Touch)', speaker: before!.speaker });
+    expect(after[0]!.timestamp).toBe(before!.timestamp);
+
+    const text = createDocument('ChatMessage', { author: 'gm', content: 'Words', speaker: before!.speaker });
+    const lich = createDocument('Actor', { name: 'Lich', type: 'npc' });
+    host.upsertDocument('Actor', lich);
+    const others = createDocument('ChatMessage', {
+      author: 'gm',
+      speaker: { scene: null, actor: lich.id, token: null, alias: 'Lich' },
+      rolls: [{ cardOnly: true }],
+    });
+    for (const doc of [text, others]) {
+      host.upsertDocument('ChatMessage', doc);
+      await expect(send('Mine', { replaces: doc.id })).rejects.toThrow();
+      expect(host.getDocument('ChatMessage', doc.id)!.flavor).toBe(doc.flavor);
+    }
+  });
+
   it('never trusts a card: sizes are bounded, junk is dropped and the degree is recomputed', () => {
     const card = sanitizeRollCard({
       kind: 'exploit',
@@ -96,11 +132,41 @@ describe('sheet commands from players (phase 19)', () => {
     expect(card.traits).toEqual(['x'.repeat(40)]);
     expect(card.dc).toBeUndefined();
     expect(card.degreeOfSuccess).toBeUndefined();
-    expect(card.damageFormula).toHaveLength(200);
+    expect(card.damageFormula).toHaveLength(600);
     expect(sanitizeRollCard({ modifiers: [{ label: 'a', value: Infinity }] }).modifiers).toEqual(
       [],
     );
     expect(sanitizeRollCard(null)).toEqual({});
+  });
+
+  it('takes from the player what deals the damage and what the dialog changed, and nothing it counts itself', () => {
+    const card = sanitizeRollCard({
+      kind: 'damage',
+      damageRef: { source: 'strike', item: 'w1', usage: 'thrown', outcome: 'criticalSuccess', map: 2, evil: 1 },
+      damageBypass: { immunity: ['fire'] },
+      damageBreakdown: ['Sneak Attack +9d6'],
+      degreeOfSuccess: 'criticalSuccess',
+      edits: {
+        off: ['die:sneak'],
+        dice: [
+          { label: 'Extra', number: 2, faces: 6, damageType: 'fire', category: 'persistent' },
+          { label: 'Too big', number: 2, faces: 100 },
+          { label: 'Too many', number: 5000, faces: 6 },
+        ],
+        added: [{ label: 'Mine', value: 3, type: 'status', damageType: 'cold' }],
+      },
+    });
+    expect(card.damageRef).toMatchObject({ source: 'strike', item: 'w1', usage: 'thrown', outcome: 'criticalSuccess' });
+    expect(card.damageRef).not.toHaveProperty('evil');
+    for (const own of ['damageBypass', 'damageBreakdown', 'degreeOfSuccess']) expect(card).not.toHaveProperty(own);
+    expect(card.edits).toMatchObject({
+      off: ['die:sneak'],
+      dice: [{ label: 'Extra', number: 2, faces: 6, damageType: 'fire', category: 'persistent' }],
+      added: [{ label: 'Mine', value: 3, type: 'status', damageType: 'cold' }],
+    });
+    expect(card.edits?.dice).toHaveLength(1);
+    expect(sanitizeRollCard({ damageRef: { source: 'macro', item: 'w1' } }).damageRef).toBeUndefined();
+    expect(sanitizeRollCard({ damageRef: { source: 'spell' } }).damageRef).toBeUndefined();
   });
 
   it('replaces whole fields on request so removed keys disappear, but never ownership', async () => {
@@ -137,5 +203,94 @@ describe('sheet commands from players (phase 19)', () => {
       conditions: { prone: false },
       hp: 15,
     });
+  });
+
+  it('damage of a card goes to creatures the player runs, and is counted by the workspace', async () => {
+    const applyDamage = vi.fn(() => ['The shield is broken.']);
+    const undoDamage = vi.fn(() => 'Undone');
+    const damageToken = vi.fn(() => []);
+    const { host, client, hero } = await setup({
+      prepare: ({ formula, card }) => ({ formula, card }),
+      rolled: () => undefined,
+      applyDamage,
+      undoDamage,
+      damageToken,
+    });
+    const goblin = createDocument('Actor', { name: 'Goblin', type: 'npc' });
+    const mine = createDocument('Token', { name: 'Hero', actorId: hero.id, actorLink: true });
+    const foe = createDocument('Token', { name: 'Goblin', actorId: goblin.id });
+    host.upsertDocument('Actor', goblin, { broadcast: false });
+    host.upsertDocument('Scene', createDocument('Scene', { name: 'Cave', active: true, tokens: [mine, foe] }), {
+      broadcast: false,
+    });
+    const gm = host.listDocuments('User').find((user) => user.role === USER_ROLES.GM)!;
+    const post = (more: Record<string, unknown>, roll: Record<string, unknown> = { total: 7, kind: 'damage' }) => {
+      const message = createDocument('ChatMessage', { author: gm.id, rolls: [roll], ...more });
+      host.upsertDocument('ChatMessage', message);
+      return message.id;
+    };
+    const messageId = post({});
+    const ask = { type: 'chat.action', action: 'applyDamage', messageId, tokenIds: [mine.id] } as const;
+    expect(await client.sendCommand({ ...ask, multiplier: 0.5, addend: 1e9, shieldBlock: 'sh1' })).toEqual([
+      'The shield is broken.',
+    ]);
+    expect(applyDamage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ rollIndex: 0, multiplier: 0.5, addend: 9999, tokenIds: [mine.id], shieldBlock: 'sh1' }),
+    );
+    await expect(client.sendCommand({ ...ask, tokenIds: [mine.id, foe.id] })).rejects.toThrow('FORBIDDEN');
+    await expect(client.sendCommand({ ...ask, multiplier: 100 })).rejects.toThrow('VALIDATION_FAILED');
+    await expect(client.sendCommand({ ...ask, rollIndex: 3 })).rejects.toThrow('VALIDATION_FAILED');
+    await expect(client.sendCommand({ ...ask, tokenIds: [] })).rejects.toThrow('VALIDATION_FAILED');
+    // A message the player does not see
+    const secret = post({ rollMode: 'gmroll' });
+    await expect(client.sendCommand({ ...ask, messageId: secret })).rejects.toThrow('NOT_FOUND');
+    expect(applyDamage).toHaveBeenCalledTimes(1);
+
+    const report = (tokenId: string, more = {}) =>
+      post({}, { cardOnly: true, damageReport: { tokenId, text: '' }, damageUndo: { hp: 7 }, ...more });
+    const undo = (id: string) =>
+      client.sendCommand({ type: 'chat.action', action: 'undoDamage', messageId: id });
+    expect(await undo(report(mine.id))).toBe('Undone');
+    await expect(undo(report(foe.id))).rejects.toThrow('FORBIDDEN');
+    await expect(undo(report(mine.id, { undone: true }))).rejects.toThrow('FORBIDDEN');
+    expect(undoDamage).toHaveBeenCalledTimes(1);
+
+    await client.sendCommand({ type: 'token.damage', tokenId: mine.id, amount: -4 });
+    expect(damageToken).toHaveBeenCalledWith(expect.objectContaining({ tokenId: mine.id, amount: -4 }));
+    await expect(client.sendCommand({ type: 'token.damage', tokenId: foe.id, amount: 4 })).rejects.toThrow('NOT_FOUND');
+    await expect(client.sendCommand({ type: 'token.damage', tokenId: mine.id, amount: 0.5 })).rejects.toThrow(
+      'VALIDATION_FAILED',
+    );
+  });
+
+  it('a check is rolled again only by its author, for a creature they own', async () => {
+    const reroll = vi.fn(() => 'No points left');
+    const { host, client, hero } = await setup({
+      prepare: ({ formula, card }) => ({ formula, card }),
+      rolled: () => undefined,
+      reroll,
+    });
+    const goblin = createDocument('Actor', { name: 'Goblin', type: 'npc' });
+    host.upsertDocument('Actor', goblin, { broadcast: false });
+    const player = host.listDocuments('User').find((user) => user.role < USER_ROLES.GM)!;
+    const post = (author: string, actor: string) => {
+      const message = createDocument('ChatMessage', { author, speaker: { actor }, rolls: [{ total: 7, kind: 'check' }] });
+      host.upsertDocument('ChatMessage', message);
+      return message.id;
+    };
+    const ask = (messageId: string, more = {}) =>
+      client.sendCommand({ type: 'chat.action', action: 'reroll', messageId, ...more });
+    const own = post(player.id, hero.id);
+    expect(await ask(own, { resource: 'hero-points<b>', keep: 'anything' })).toBe('No points left');
+    expect(reroll).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: own }),
+      { resource: 'hero-pointsb', keep: 'new' },
+      expect.objectContaining({ id: player.id }),
+    );
+    await ask(own, { keep: 'higher' });
+    expect(reroll.mock.lastCall).toEqual([expect.anything(), { keep: 'higher' }, expect.anything()]);
+    await expect(ask(post('somebody', hero.id))).rejects.toThrow('FORBIDDEN');
+    await expect(ask(post(player.id, goblin.id))).rejects.toThrow('FORBIDDEN');
+    expect(reroll).toHaveBeenCalledTimes(2);
   });
 });

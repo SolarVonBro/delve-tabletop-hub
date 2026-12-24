@@ -2,9 +2,7 @@ import type {
   CheckOutcomeChange,
   CheckOutcomeResult,
   CheckTargetInput,
-  CombatAttackContextResult,
   CombatAutomationProvider,
-  SheetModifierEntry,
   SheetRollRequest,
 } from '@delve/sdk';
 import type {
@@ -15,7 +13,6 @@ import type {
   ItemDocument,
   RollCheckRef,
   RollOutcomeReport,
-  StructuredRollCard,
   TokenDocument,
 } from '@delve/shared';
 
@@ -42,103 +39,25 @@ export interface CheckWorld {
   /** The same actor without prepared data: what Undo writes back. */
   sourceOfToken(token: TokenDocument): ActorDocument | null;
   actor(id: string): ActorDocument | null;
+  /** The same actor without prepared data. */
+  source(id: string): ActorDocument | null;
   message(id: string): ChatMessageDocument | null;
+  /** An item that belongs to nobody. */
+  item?(id: string): ItemDocument | null;
   hasPlayerOwner(actor: ActorDocument): boolean;
   setting(key: string): unknown;
   locale(): 'ru' | 'en';
   setConditions(token: TokenDocument, conditions: NonNullable<CheckOutcomeChange['conditions']>): void;
+  /** Gives fields of the system data new values. */
+  setSystem(token: TokenDocument, system: Readonly<Record<string, unknown>>): void;
   changeItems(token: TokenDocument, add: readonly ItemDocument[], removeIds: readonly string[]): void;
+  /** Items of an actor that has no token. */
+  removeItems(actorId: string, ids: readonly string[]): void;
 }
 
 export interface CheckSubject {
   readonly token: TokenDocument | null;
   readonly actor: ActorDocument | null;
-}
-
-/** Everything the target adds to a roll. */
-export interface CompletedCheck {
-  readonly dc?: number;
-  readonly dcHidden?: boolean;
-  readonly raise?: SheetRollRequest['raise'];
-  readonly targetName: string | null;
-  readonly targetTokenId: string | null;
-  readonly flanking: boolean;
-  readonly flatChecks?: CombatAttackContextResult['flatChecks'];
-  /** Modifiers that are not in the formula yet. */
-  readonly modifiers: readonly SheetModifierEntry[];
-  readonly warning?: string;
-}
-
-type CheckRequest = Pick<SheetRollRequest, 'kind' | 'traits' | 'dc' | 'check'>;
-
-const NO_TARGET: CompletedCheck = {
-  targetName: null,
-  targetTokenId: null,
-  flanking: false,
-  modifiers: [],
-};
-
-export function completeCheck(
-  world: CheckWorld,
-  request: CheckRequest,
-  subject: CheckSubject,
-  target: TokenDocument | null,
-): CompletedCheck {
-  const { kind, check, traits, dc } = request;
-  const automation = world.automation();
-  if (check?.card) {
-    const button = cardButton(world.message(check.card.messageId), check.card.actionId);
-    return { ...NO_TARGET, dc: button?.dc, dcHidden: button?.dcHidden === true };
-  }
-  const targetActor = target ? world.actorOfToken(target) : null;
-
-  if (kind === 'attack' || kind === 'spell') {
-    const scene = target ? world.sceneOf(target.id) : null;
-    if (!target || !scene || !automation) return NO_TARGET;
-    const actorsById = new Map(
-      scene.tokens.flatMap((tok) => {
-        const actor = world.actorOfToken(tok);
-        return actor ? [[tok.id, actor] as const] : [];
-      }),
-    );
-    const ctx = automation.evaluateAttackContext({
-      attackerToken: subject.token,
-      attackerActor: subject.actor,
-      targetToken: target,
-      targetActor,
-      allTokens: [...scene.tokens],
-      gridSize: scene.gridSize,
-      gridDistance: scene.gridDistance,
-      attackTraits: traits,
-      isSpell: kind === 'spell',
-      ...(check?.action === 'strike' ? { isMelee: check.variant !== 'ranged' } : {}),
-      actorsById,
-      getSetting: (key) => world.setting(key),
-    });
-    return {
-      dc: dc === undefined && ctx.targetAc !== null ? ctx.targetAc : undefined,
-      dcHidden: hidesNumbers(world, targetActor),
-      targetName: target.name,
-      targetTokenId: target.id,
-      flanking: ctx.flanking,
-      flatChecks: ctx.flatChecks.length > 0 ? ctx.flatChecks : undefined,
-      modifiers: ctx.extraModifiers,
-    };
-  }
-
-  if (!check || !automation?.resolveCheck) return NO_TARGET;
-  const result = automation.resolveCheck(targetInput(world, check, subject, target, targetActor));
-  if (!result) return NO_TARGET;
-  return {
-    dc: result.dc ?? undefined,
-    dcHidden: result.dcHidden,
-    raise: result.raise,
-    targetName: target?.name ?? null,
-    targetTokenId: target?.id ?? null,
-    flanking: false,
-    modifiers: result.modifiers ?? [],
-    warning: result.warning,
-  };
 }
 
 /** Button of a chat card by its action. */
@@ -151,20 +70,20 @@ export function cardButton(
   return (actions as ChatCardFollowUp[]).find((a) => a.actionId === actionId) ?? null;
 }
 
-/** The buttons as they are stored: with a mark on every DC the players are not shown. */
-export const cardActions = (
-  world: Pick<CheckWorld, 'setting'>,
+/**
+ * The buttons as they are stored: with a mark on every DC the players are not shown. They know the DCs of
+ * creatures a player owns (`UserVisibilityPF2e.process`).
+ */
+export function cardActions(
+  world: Pick<CheckWorld, 'setting' | 'hasPlayerOwner'>,
+  actor: ActorDocument | null,
   actions: readonly ChatCardFollowUp[] | undefined,
-): ChatCardFollowUp[] | undefined =>
-  actions?.map(({ dcHidden: _, ...action }) =>
-    action.dc !== undefined && world.setting('metagameShowDcs') !== true
-      ? { ...action, dcHidden: true }
-      : action,
+): ChatCardFollowUp[] | undefined {
+  const known = (actor && world.hasPlayerOwner(actor)) || world.setting('metagameShowDcs') === true;
+  return actions?.map(({ dcHidden: _, ...action }) =>
+    action.dc !== undefined && !known ? { ...action, dcHidden: true } : action,
   );
-
-/** The players do not know the numbers of a creature nobody of them owns, unless the world shows DCs. */
-const hidesNumbers = (world: CheckWorld, actor: ActorDocument | null): boolean =>
-  actor !== null && !world.hasPlayerOwner(actor) && world.setting('metagameShowDcs') !== true;
+}
 
 function targetInput(
   world: CheckWorld,
@@ -196,86 +115,6 @@ export function addToFormula(formula: string, amount: number): string {
   return total === 0 ? dice : `${dice} ${total > 0 ? '+' : '-'} ${Math.abs(total)}`;
 }
 
-interface CardModifier {
-  readonly type?: string;
-  readonly enabled?: boolean;
-  readonly suppressed?: boolean;
-}
-
-/** Adds the modifiers of the target; a bonus that a better one of its type covers changes nothing. */
-export function mergeModifiers<T extends CardModifier>(
-  current: readonly T[],
-  added: readonly SheetModifierEntry[],
-  valueOf: (modifier: T) => number,
-  make: (entry: SheetModifierEntry) => T,
-): { modifiers: T[]; delta: number } {
-  let modifiers = [...current];
-  let delta = 0;
-  for (const entry of added) {
-    const rival = modifiers.find(
-      (m) =>
-        entry.modifier > 0 &&
-        entry.type !== undefined &&
-        entry.type !== 'untyped' &&
-        m.type === entry.type &&
-        m.enabled !== false &&
-        !m.suppressed &&
-        valueOf(m) > 0,
-    );
-    if (rival && valueOf(rival) >= entry.modifier) {
-      modifiers.push(make({ ...entry, suppressed: true }));
-      continue;
-    }
-    if (rival) {
-      modifiers = modifiers.map((m) => (m === rival ? { ...m, suppressed: true } : m));
-      delta -= valueOf(rival);
-    }
-    modifiers.push(make(entry));
-    delta += entry.modifier;
-  }
-  return { modifiers, delta };
-}
-
-/** Completes the roll of a player on the host; `card` already went through the sanitizer. */
-export function completePlayerCard(
-  world: CheckWorld,
-  roll: { readonly formula: string; readonly card: StructuredRollCard },
-  subject: CheckSubject,
-  target: TokenDocument | null,
-): { formula: string; card: StructuredRollCard } {
-  const { card } = roll;
-  const done = completeCheck(world, card, subject, target);
-  const own = card.modifiers ?? [];
-  const { modifiers, delta } = mergeModifiers(
-    own,
-    // A reroll already carries them
-    done.modifiers.filter((m) => !own.some((o) => o.label === m.label && o.value === m.modifier)),
-    (m) => m.value,
-    ({ label, modifier, type, enabled, suppressed }) => ({
-      label,
-      value: modifier,
-      type,
-      enabled,
-      suppressed,
-    }),
-  );
-  return {
-    formula: addToFormula(roll.formula, delta),
-    card: {
-      ...card,
-      modifiers,
-      dc: done.dc ?? card.dc,
-      // A DC the player set by hand is no secret
-      dcHidden: done.dc !== undefined ? done.dcHidden === true : card.dcHidden === true,
-      raise: done.raise,
-      targetName: done.targetName,
-      targetTokenId: done.targetTokenId,
-      flanking: done.flanking,
-      flatChecks: done.flatChecks,
-    },
-  };
-}
-
 // --- After the roll ----------------------------------------------------------------------------------
 
 /** What takes the changes of one creature back. */
@@ -284,6 +123,8 @@ export interface OutcomeUndoEntry {
   readonly conditions: Readonly<Record<string, number | boolean | null>>;
   readonly removeItemIds: readonly string[];
   readonly restoreItems: readonly ItemDocument[];
+  /** Fields of the system data as they were. */
+  readonly system?: Readonly<Record<string, unknown>>;
 }
 
 export interface OutcomeOfRoll {
@@ -294,6 +135,22 @@ export interface OutcomeOfRoll {
 
 const idOf = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
 
+/** The creature a message speaks for. */
+export function speakerSubject(world: CheckWorld, { speaker }: ChatMessageDocument): CheckSubject {
+  const token = speaker.token ? world.token(speaker.token) : null;
+  if (token) return { token, actor: world.actorOfToken(token) };
+  return { token: null, actor: speaker.actor ? world.actor(speaker.actor) : null };
+}
+
+/** Effects that end with the roll, e.g. a bonus to the next attack. A reroll does not bring them back. */
+export function endSpentEffects(world: CheckWorld, message: ChatMessageDocument): void {
+  const ids = record(message.rolls[0])['spentItems'];
+  if (!Array.isArray(ids) || ids.length === 0) return;
+  const { token, actor } = speakerSubject(world, message);
+  if (token) world.changeItems(token, [], ids as string[]);
+  else if (actor) world.removeItems(actor.id, ids as string[]);
+}
+
 /** The check of a message, with the creatures it was about; `null` = nothing follows from the roll. */
 export function checkOfMessage(
   world: CheckWorld,
@@ -303,20 +160,15 @@ export function checkOfMessage(
   const raw = record(roll['check']);
   const action = idOf(raw['action']);
   if (!action) return null;
-  const token = message.speaker.token ? world.token(message.speaker.token) : null;
-  const actor = token
-    ? world.actorOfToken(token)
-    : message.speaker.actor
-      ? world.actor(message.speaker.actor)
-      : null;
   const targetId = idOf(roll['targetTokenId']);
   return {
     check: {
       action,
       variant: idOf(raw['variant']) ?? undefined,
       statistic: idOf(raw['statistic']) ?? undefined,
+      item: idOf(raw['item']) ?? undefined,
     },
-    subject: { token, actor },
+    subject: speakerSubject(world, message),
     target: targetId ? world.token(targetId) : null,
     roll,
   };
@@ -414,10 +266,25 @@ function applyChange(
     ),
     removeItemIds: add.map((it) => it.id),
     restoreItems: (before?.items ?? []).filter((it) => gone.has(it.id)),
+    ...(change.system
+      ? {
+          system: Object.fromEntries(
+            Object.keys(change.system).map((key) => [key, before?.system[key] ?? null]),
+          ),
+        }
+      : {}),
   };
+  if (change.system) world.setSystem(token, change.system);
   if (Object.keys(conditions).length > 0) world.setConditions(token, conditions);
   if (add.length + gone.size > 0) world.changeItems(token, add, [...gone]);
   return entry;
+}
+
+/** The old value; in a list what is missing comes back and what was added since stays. */
+function withRestored(now: unknown, old: unknown): unknown {
+  if (!Array.isArray(now) || !Array.isArray(old)) return old;
+  const ids = new Set(now.map((entry) => record(entry)['id']));
+  return [...(now as unknown[]), ...(old as unknown[]).filter((entry) => !ids.has(record(entry)['id']))];
 }
 
 /** Takes the result of a message back, latest change first. */
@@ -428,6 +295,15 @@ export function undoOutcome(world: CheckWorld, message: ChatMessageDocument): bo
   for (const entry of [...(entries as OutcomeUndoEntry[])].reverse()) {
     const token = world.token(entry.tokenId);
     if (!token) continue;
+    if (entry.system) {
+      const now = world.sourceOfToken(token)?.system ?? {};
+      world.setSystem(
+        token,
+        Object.fromEntries(
+          Object.entries(entry.system).map(([key, old]) => [key, withRestored(now[key], old)]),
+        ),
+      );
+    }
     if (Object.keys(entry.conditions).length > 0) world.setConditions(token, entry.conditions);
     if (entry.removeItemIds.length + entry.restoreItems.length > 0) {
       world.changeItems(token, entry.restoreItems, entry.removeItemIds);

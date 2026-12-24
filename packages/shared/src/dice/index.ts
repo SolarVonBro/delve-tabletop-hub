@@ -33,4 +33,23 @@ export {
   type AppliedDieModifiersResult,
   type AppliedPoolModifiersResult,
 } from './modifiers.js';
-export { DiceEngine, defaultDiceEngine, parseRollCommand, rollDice } from './evaluator.js';
+export {
+  DiceEngine,
+  defaultDiceEngine,
+  parseRollCommand,
+  rollDice,
+  setSystemDamageVocabulary,
+} from './evaluator.js';
+export {
+  UNTYPED_DAMAGE,
+  alterDamage,
+  damageFormulaParts,
+  looksLikeDamage,
+  plainFormula,
+  type DamageComponent,
+  type DamageDie,
+  type DamageFormulaPart,
+  type DamagePart,
+  type DamageRoll,
+  type DamageVocabulary,
+} from './damage.js';

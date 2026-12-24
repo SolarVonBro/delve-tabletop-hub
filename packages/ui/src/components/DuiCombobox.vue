@@ -18,6 +18,8 @@ const props = withDefaults(
     disabled?: boolean;
     /** Rendered matches; the rest are reached by typing more. */
     limit?: number;
+    /** Enter also takes what is not in the list. */
+    custom?: boolean;
   }>(),
   {
     label: undefined,
@@ -26,9 +28,10 @@ const props = withDefaults(
     size: 'md',
     disabled: false,
     limit: 100,
+    custom: false,
   },
 );
-const emit = defineEmits<{ 'update:modelValue': [value: V] }>();
+const emit = defineEmits<{ 'update:modelValue': [value: V]; custom: [text: string] }>();
 const { t, tp } = useI18n();
 const id = useId();
 const listId = `${id}-list`;
@@ -88,9 +91,14 @@ function onKey(ev: KeyboardEvent): void {
     if (shown.value.length)
       active.value = moveActive(shown.value, active.value, k === 'ArrowDown' ? 1 : -1);
   } else if (k === 'Enter') {
+    const text = query.value.trim();
     if (open.value && active.value >= 0) {
       ev.preventDefault();
       choose(active.value);
+    } else if (props.custom && open.value && text) {
+      ev.preventDefault();
+      emit('custom', text);
+      hide();
     }
   } else if (k === 'Escape' && open.value) {
     ev.preventDefault();

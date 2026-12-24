@@ -7,6 +7,7 @@ import type {
   TokenHudItemControl,
   TokenHudItemCounter,
 } from '@delve/sdk';
+import { itemDamageFormula } from '../damage/index.js';
 import type { CharacterDerivedData } from '../actors/index.js';
 import { calculateLevelBasedDC } from '../actors/dcMath.js';
 import { formatCheckFormula } from '../rules/modifiers/index.js';
@@ -44,7 +45,7 @@ const PHYSICAL_TYPES = new Set(CATEGORIES.flatMap((c) => c.types));
 const CARRY_ORDER = ['held', 'worn', 'stowed', 'dropped'] as const;
 const MAX_INVESTED = 10;
 
-const isPhysical = (item: ItemDocument): boolean => PHYSICAL_TYPES.has(item.type);
+export const isPhysical = (item: ItemDocument): boolean => PHYSICAL_TYPES.has(item.type);
 
 const quantityOf = (item: ItemDocument): number =>
   Math.max(0, Math.trunc(num(sysOf(item).quantity, 1)));
@@ -78,7 +79,7 @@ function isInside(actor: ActorDocument, containerId: string, itemId: string): bo
   return false;
 }
 
-const isAmmoLike = (item: ItemDocument): boolean => sysOf(item).category === 'ammo';
+export const isAmmoLike = (item: ItemDocument): boolean => sysOf(item).category === 'ammo';
 export const isSpellConsumable = (item: ItemDocument): boolean =>
   item.type === 'consumable' && ['scroll', 'wand'].includes(text(sysOf(item).category));
 
@@ -220,6 +221,7 @@ export function buildItemsDrawer(
       kind: 'item',
       itemId: it.id,
       actorId: actor.id,
+      chatActionId: `item-to-chat:${it.id}`,
       depth: depth > 0 ? depth : undefined,
       inactive: qty === 0 || undefined,
       traits: hidden ? undefined : traitsOf(it),
@@ -369,15 +371,16 @@ function useConsumable(ctx: HudActionContext, item: ItemDocument): TokenHudInter
   const patch = spendConsumable(actor, item);
   const name = publicNameOf(item, locale);
   if (!patch) return refuse(t(`Нечего использовать: ${name}`, `Nothing left to use: ${name}`));
-  const after = patch.find((it) => it.id === item.id);
-  const left = after ? quantityOf(after) : 0;
-  const uses = after ? usesOf(after) : null;
+  const uses = usesOf(item);
   const hidden = isUnidentifiedItem(item);
+  const left = uses.value - 1;
   const spent =
-    uses && uses.max > 1
-      ? t(`Использовано (зарядов: ${uses.value}/${uses.max})`, `Used (${uses.value}/${uses.max} uses left)`)
-      : t(`Использовано (осталось ${left})`, `Used (${left} left)`);
-  const damage = text(sysOf(item).damageFormula);
+    uses.max > 1
+      ? left < 1
+        ? t(`${name} истощено`, `Exhausted ${name}`)
+        : t(`Использует ${name}, осталось ${left}`, `Uses ${name}, ${left} remain`)
+      : t(`Использует ${name}`, `Uses ${name}`);
+  const damage = itemDamageFormula(item);
   // Like `ConsumablePF2e#consume`: a potion is drunk and heals at once
   if (damage) {
     const type = damageTypeOf(item);
@@ -385,7 +388,7 @@ function useConsumable(ctx: HudActionContext, item: ItemDocument): TokenHudInter
       actorItemsPatch: patch,
       rollRequest: {
         kind: 'damage',
-        label: `${name} — ${spent}`,
+        label: spent,
         title: name,
         formula: damage,
         damageType: type,
@@ -397,8 +400,7 @@ function useConsumable(ctx: HudActionContext, item: ItemDocument): TokenHudInter
   return {
     actorItemsPatch: patch,
     chatCard: {
-      title: name,
-      subtitle: spent,
+      title: spent,
       content: hidden ? '' : descriptionOf(item),
       traits: hidden ? undefined : traitsOf(item),
       img: publicImgOf(item),
@@ -477,7 +479,6 @@ export function handleItemAction(
           formula: '2d6',
           kind: 'damage',
           img: publicImgOf(item),
-          skipDialog: true,
           suppressDamageButtons: true,
           content: `${t('Твёрдость', 'Hardness')} ${Math.max(0, num(s.hardness))}`,
           actions: [
@@ -574,6 +575,7 @@ export function handleItemAction(
           label: `${t('Починка', 'Repair')}: ${publicNameOf(item, locale)}`,
           formula: formatCheckFormula(crafting?.mod ?? 0),
           kind: 'skill',
+          check: { action: 'repair', statistic: 'crafting' },
           dc: calculateLevelBasedDC(num(s.level), {
             proficiencyWithoutLevel: ctx.viewer.getSetting?.('proficiencyWithoutLevel') === true,
           }),

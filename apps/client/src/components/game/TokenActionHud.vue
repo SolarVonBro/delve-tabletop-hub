@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import type { TokenDocument } from '@delve/shared';
 import type {
+  SheetRollRequest,
   TokenHudDrawerGroup,
   TokenHudDrawerItem,
   TokenHudModel,
@@ -64,7 +65,7 @@ const emit = defineEmits<{
       show?: 'window' | 'chat';
     },
   ];
-  'trigger-section-roll': [payload: { label: string; formula: string }];
+  'trigger-section-roll': [payload: Pick<SheetRollRequest, 'label' | 'formula' | 'check'>];
   'hud-action': [actionId: string];
   'pin-to-persistent': [];
   'open-sheet': [];
@@ -388,7 +389,7 @@ function toggleDrawer(id: TokenHudDrawerGroup['id']): void {
         </template>
         <template v-else>
           <div v-if="heroResource" class="ex-slider">
-            <DuiIcon name="sparkles" :size="12" class="ico-ac" />
+            <DuiIcon :name="heroResource.icon" :size="12" class="ico-ac" />
             <button type="button" class="ex-arr" @click="emit('hud-action', 'dec-hero-point')">
               <DuiIcon name="chevron-left" :size="11" />
             </button>

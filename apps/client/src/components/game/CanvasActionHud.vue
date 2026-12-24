@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { TokenVariant } from '@delve/shared';
 import type {
   ConditionVisualSpec,
+  SheetRollRequest,
   SystemHudAction,
   TokenHudDrawerGroup,
   TokenHudDrawerItem,
@@ -124,7 +125,7 @@ const emit = defineEmits<{
       show?: 'window' | 'chat';
     },
   ];
-  'trigger-section-roll': [payload: { label: string; formula: string }];
+  'trigger-section-roll': [payload: Pick<SheetRollRequest, 'label' | 'formula' | 'check'>];
   'trigger-stat': [pill: TokenHudStatPill];
   'hud-action': [actionId: string];
   'commit-hp': [expr: string];
@@ -945,7 +946,7 @@ function onShortcutRun(run: HudShortcutRun): void {
             class="res-slider"
             data-testid="persistent-hud-hero-points"
           >
-            <DuiIcon name="sparkles" :size="13" class="ico-accent" />
+            <DuiIcon :name="heroResource.icon" :size="13" class="ico-accent" />
             <button
               type="button"
               class="sl-arr"

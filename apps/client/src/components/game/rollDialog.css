@@ -1,0 +1,83 @@
+/* Dialogs before a check and before damage. */
+.roll-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: var(--dui-text-sm);
+}
+
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.roll-dialog > section,
+.roll-dialog > .add {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--dui-border);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.row.head {
+  min-height: 20px;
+  color: var(--dui-text-muted);
+  font-size: var(--dui-text-xs);
+}
+
+.list {
+  max-height: 38vh;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.kind {
+  flex: none;
+  width: 116px;
+}
+
+.value {
+  flex: none;
+  width: 32px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.row.off .name,
+.row.off .kind,
+.row.off .value {
+  opacity: 0.5;
+}
+
+.none {
+  margin: 4px 0;
+  color: var(--dui-text-muted);
+}
+
+.add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.submit {
+  width: 100%;
+}

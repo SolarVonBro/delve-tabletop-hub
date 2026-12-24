@@ -1,11 +1,20 @@
 import type { TokenHudViewerContext } from '@delve/sdk';
-import type { ActorDocument } from '@delve/shared';
-import type {
-  CharacterDerivedData,
-  FamiliarDerivedData,
-  NpcDerivedData,
+import type { ActorDocument, ItemDocument, RollCheckRef } from '@delve/shared';
+import {
+  calculateLevelBasedDC,
+  type CharacterDerivedData,
+  type FamiliarDerivedData,
+  type HazardDerivedData,
+  type NpcDerivedData,
+  type VehicleDerivedData,
 } from '../actors/index.js';
-import { SAVE_LABELS, SKILL_DEFINITIONS, type SaveType, type SkillSlug } from '../constants/index.js';
+import {
+  MAGIC_TRADITION_LABELS,
+  SAVE_LABELS,
+  SKILL_DEFINITIONS,
+  type SaveType,
+  type SkillSlug,
+} from '../constants/index.js';
 import type { RollInspectionReport } from '../rules/modifiers/index.js';
 import { num, rec, type HudLocale } from './shared.js';
 
@@ -17,19 +26,120 @@ export interface HudStatistic {
   readonly label: string;
   /** Where the modifier comes from; a familiar has bare numbers only. */
   readonly report?: RollInspectionReport;
+  /** The DC and its parts when they are more than 10 and the modifier. */
+  readonly dc?: number;
+  readonly dcReport?: RollInspectionReport;
 }
+
+export const dcOfStatistic = (stat: Pick<HudStatistic, 'dc' | 'mod'>): number => stat.dc ?? 10 + stat.mod;
+
+/** A plain check of a statistic, as a click on it makes. */
+export const statisticCheck = (statistic: string): RollCheckRef => ({ action: 'statistic', statistic });
 
 const isSave = (slug: string): slug is SaveType => slug in SAVE_LABELS;
 
-/** Resolves perception, saves, skills and lores of a PREPARED actor (`Actor#getStatistic`). */
+const CLASS_DC = new Set(['class', 'class-dc', 'classdc']);
+const SPELL = new Set(['spell', 'spell-attack', 'spell-dc']);
+
+type Spellcasting = (CharacterDerivedData | NpcDerivedData)['spellcasting'][number];
+
+const best = <T>(list: readonly T[], value: (entry: T) => number): T | undefined =>
+  [...list].sort((a, b) => value(b) - value(a))[0];
+
+/** The modifier of a statistic that is known by its DC. */
+const ofDc = (
+  slug: string,
+  label: string,
+  report: RollInspectionReport,
+  extra: Partial<HudStatistic> = {},
+): HudStatistic => ({
+  slug,
+  label,
+  mod: report.totalModifier - 10,
+  rank: null,
+  dc: report.totalModifier,
+  dcReport: report,
+  ...extra,
+});
+
+/** Class and spell statistics; `undefined` = the name means something else. */
+function castingStatistic(
+  actor: ActorDocument,
+  slug: string,
+  locale: HudLocale,
+  item: ItemDocument | null,
+): HudStatistic | null | undefined {
+  if (actor.type !== 'character' && actor.type !== 'npc') return undefined;
+  const ru = locale === 'ru';
+  const derived = actor.system.derived as CharacterDerivedData | NpcDerivedData;
+  const entries: readonly Spellcasting[] = derived.spellcasting;
+  const attack = (entry: Spellcasting): number => entry.spellAttack.totalModifier;
+  const ofEntry = (entry: Spellcasting | undefined, label: string): HudStatistic | null =>
+    entry
+      ? ofDc(slug, label, entry.spellDC, { mod: entry.spellAttack.totalModifier, report: entry.spellAttack })
+      : null;
+  const spellLabel = ru ? 'Заклинания' : 'Spell';
+  const classLabel = ru ? 'Класс' : 'Class';
+  // The spell is on the sheet: the entry it is in
+  const own = item?.type === 'spell' ? entries.find((e) => e.entryId === item.system.entryId) : undefined;
+
+  if (SPELL.has(slug)) {
+    const by = slug === 'spell-dc' ? (e: Spellcasting) => e.spellDC.totalModifier : attack;
+    return ofEntry(own ?? best(entries, by), spellLabel);
+  }
+  if (slug === 'counteract') {
+    const report = (own ?? best(entries, (e) => e.counteract.totalModifier))?.counteract;
+    if (!report) return null;
+    const label = ru ? 'Нейтрализация' : 'Counteract';
+    return { slug, label, mod: report.totalModifier, rank: null, report };
+  }
+  if (slug in MAGIC_TRADITION_LABELS) {
+    const label = MAGIC_TRADITION_LABELS[slug as keyof typeof MAGIC_TRADITION_LABELS][locale];
+    const known = actor.items.filter((it) => it.type === 'spellcastingEntry' && it.system.tradition === slug);
+    return ofEntry(best(entries.filter((e) => known.some((it) => it.id === e.entryId)), attack), label);
+  }
+
+  if (actor.type === 'npc') {
+    if (!CLASS_DC.has(slug)) return undefined;
+    // The DC of its level; elite and weak creatures have theirs changed as all others
+    const { baseLevel, adjustment } = derived as NpcDerivedData;
+    const dc =
+      calculateLevelBasedDC(baseLevel) + (adjustment === 'elite' ? 2 : adjustment === 'weak' ? -2 : 0);
+    return { slug, label: classLabel, mod: dc - 10, rank: null, dc };
+  }
+  const { classDC, rollOptions } = derived as CharacterDerivedData;
+  const isClass = (name: string): boolean => rollOptions.includes(`class:${name}`);
+  if (slug === 'class-spell') {
+    const spell = ofEntry(best(entries, attack), spellLabel);
+    const ofClass = ofDc(slug, classLabel, classDC);
+    return spell && spell.mod > ofClass.mod ? spell : ofClass;
+  }
+  // The impulses of a kineticist go by the class DC
+  if (CLASS_DC.has(slug) || isClass(slug) || (slug === 'impulse' && isClass('kineticist'))) {
+    return ofDc(slug, classLabel, classDC);
+  }
+  return undefined;
+}
+
+/**
+ * Resolves a statistic of a PREPARED actor by its name (`Actor#getStatistic`): perception, saves, skills,
+ * lores, armor, class and spells. `item`: the spell whose own entry counts.
+ */
 export function getStatistic(
   actor: ActorDocument,
   slug: string,
   locale: HudLocale,
+  item: ItemDocument | null = null,
 ): HudStatistic | null {
   const ru = locale === 'ru';
   const derived = actor.system.derived;
   if (!derived) return null;
+  if (slug === 'ac' || slug === 'armor') {
+    const { ac } = derived as { ac?: RollInspectionReport };
+    return ac && typeof ac === 'object' ? ofDc('ac', ru ? 'КБ' : 'AC', ac) : null;
+  }
+  const casting = castingStatistic(actor, slug, locale, item);
+  if (casting !== undefined) return casting;
   const def = SKILL_DEFINITIONS[slug as SkillSlug] as { ru: string; en: string; attribute: string } | undefined;
   const label = isSave(slug)
     ? ru
@@ -109,9 +219,17 @@ export function getStatistic(
       : null;
   }
 
-  // A hazard or a vehicle has only the saves its entry names
+  // A hazard or a vehicle has only what its entry names
   if (actor.type === 'hazard' || actor.type === 'vehicle') {
-    const mod = isSave(slug) ? rec(rec(actor.system.attributes).saves)[slug] : undefined;
+    const { stealthBonus, fortitude } = derived as Partial<HazardDerivedData & VehicleDerivedData>;
+    const mod =
+      slug === 'stealth'
+        ? stealthBonus
+        : actor.type === 'vehicle' && slug === 'fortitude'
+          ? fortitude
+          : isSave(slug)
+            ? rec(rec(actor.system.attributes).saves)[slug]
+            : undefined;
     return typeof mod === 'number' ? { slug, mod, rank: null, label } : null;
   }
 
@@ -119,6 +237,9 @@ export function getStatistic(
     const d = derived as FamiliarDerivedData;
     if (slug === 'perception') return { slug, mod: d.perception, rank: null, label };
     if (isSave(slug)) return { slug, mod: d.saves[slug], rank: null, label };
+    if (slug === 'attack-roll') {
+      return { slug, mod: d.attack, rank: null, label: ru ? 'Проверка атаки' : 'Attack Roll' };
+    }
     if (!def) return null;
     return { slug, mod: d.skills[slug as SkillSlug], rank: null, label };
   }

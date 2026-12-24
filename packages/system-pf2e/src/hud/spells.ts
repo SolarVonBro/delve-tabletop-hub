@@ -7,13 +7,22 @@ import type {
   TokenHudItemControl,
   TokenHudItemCounter,
 } from '@delve/sdk';
-import type { CharacterDerivedData, NpcDerivedData } from '../actors/index.js';
-import { SAVE_LABELS, type DamageType, type SaveType } from '../constants/index.js';
+import {
+  NO_ENTRY,
+  type CharacterDerivedData,
+  type NpcDerivedData,
+  type NpcSpellcasting,
+} from '../actors/index.js';
+import { SAVE_LABELS, type SaveType } from '../constants/index.js';
+import { describeDamage } from '../damage/describe.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import {
   calculateAutoHeightenedRank,
-  heightenSpell,
-  type SpellHeighteningConfig,
+  isCantripSpell as isCantrip,
+  isFocusSpell,
+  loadSpell,
+  spellBaseRank as baseRankOf,
+  type LoadedSpell,
 } from '../magic/index.js';
 import {
   formatCheckFormula,
@@ -23,7 +32,6 @@ import {
 import { isSpellConsumable, spendConsumable, usesOf } from './items.js';
 import {
   cloneActorSystem,
-  damageTypeOf,
   descriptionOf,
   isUnidentifiedItem,
   num,
@@ -41,10 +49,13 @@ import {
   type Raw,
 } from './shared.js';
 import {
-  NO_ENTRY,
+  changeSpellVariant,
   rollCardSave,
+  rollCounteract,
   rollSpellAttack,
-  spellCardActions,
+  spellCard,
+  spellDamageButton,
+  spellTemplate,
   type CastStatistic,
 } from './spellCards.js';
 
@@ -62,6 +73,7 @@ interface EntryView {
   readonly dc: number | null;
   readonly attack: number | null;
   readonly attackReport?: RollInspectionReport;
+  readonly counteract?: RollInspectionReport;
   readonly spells: readonly ItemDocument[];
 }
 
@@ -77,6 +89,7 @@ const castStatistic = (entry: EntryView | null): CastStatistic => ({
   dc: entry?.dc ?? null,
   attack: entry?.attack ?? null,
   attackReport: entry?.attackReport,
+  counteract: entry?.counteract,
 });
 
 interface SlotState {
@@ -91,16 +104,8 @@ interface SlotState {
 const isStaff = (item: ItemDocument): boolean =>
   (item.type === 'weapon' || item.type === 'equipment') && traitsOf(item).includes('staff');
 
-const isFocusSpell = (spell: ItemDocument): boolean => {
-  const s = sysOf(spell);
-  return s.isFocus === true || s.isFocusSpell === true || traitsOf(spell).includes('focus');
-};
-const isCantrip = (spell: ItemDocument): boolean =>
-  sysOf(spell).isCantrip === true || traitsOf(spell).includes('cantrip');
 const isRitual = (spell: ItemDocument): boolean => sysOf(spell).isRitual === true;
 const isSignature = (spell: ItemDocument): boolean => sysOf(spell).signature === true;
-const baseRankOf = (spell: ItemDocument): number =>
-  Math.max(1, Math.min(10, Math.trunc(num(sysOf(spell).rank, 1))));
 
 function levelOf(prepared: ActorDocument): number {
   const d = rec(prepared.system.derived);
@@ -149,7 +154,7 @@ function entriesOf(prepared: ActorDocument, locale: HudLocale): EntryView[] {
   const ids = new Set(prepared.items.filter((it) => it.type !== 'spell').map((it) => it.id));
   const spells = prepared.items.filter((it) => it.type === 'spell');
   const derived = prepared.system.derived as Partial<CharacterDerivedData & NpcDerivedData>;
-  const stats = Array.isArray(derived.spellcasting) ? derived.spellcasting : [];
+  const stats: readonly NpcSpellcasting[] = derived.spellcasting ?? [];
   const npcDc = typeof derived.spellDC === 'number' ? derived.spellDC : null;
   const npcAttack = typeof derived.spellAttack === 'number' ? derived.spellAttack : null;
   // A spell without a (living) entry belongs to the first one
@@ -171,6 +176,8 @@ function entriesOf(prepared: ActorDocument, locale: HudLocale): EntryView[] {
             flexible: false,
             dc: npcDc,
             attack: npcAttack,
+            attackReport: stats.find((x) => x.entryId === NO_ENTRY)?.spellAttack,
+            counteract: stats.find((x) => x.entryId === NO_ENTRY)?.counteract,
             spells: own,
           },
         ];
@@ -187,57 +194,23 @@ function entriesOf(prepared: ActorDocument, locale: HudLocale): EntryView[] {
       dc: stat?.spellDC.totalModifier ?? npcDc,
       attack: stat?.spellAttack.totalModifier ?? npcAttack,
       attackReport: stat?.spellAttack,
+      counteract: stat?.counteract,
       spells: spells.filter((sp) => ownerOf(sp) === entry.id),
     };
   });
 }
 
-function heighten(spell: ItemDocument, rank: number, level: number): ReturnType<typeof heightenSpell> {
-  const s = sysOf(spell);
-  const h = rec(s.heightening);
-  let heightening: SpellHeighteningConfig | null = null;
-  if (h.type === 'interval') {
-    heightening = {
-      type: 'interval',
-      interval: num(h.interval, 1),
-      damageDelta: text(h.damageDelta) || text(h.damage) || undefined,
-      healingDelta: text(h.healingDelta) || undefined,
-    };
-  } else if (h.type === 'fixed' && Object.keys(rec(h.levels)).length > 0) {
-    heightening = { type: 'fixed', levels: rec(h.levels) as Record<number, Raw> };
-  }
-  const area = rec(s.area);
-  return heightenSpell(
-    {
-      id: spell.id,
-      slug: text(s.slug),
-      name: spell.name,
-      baseRank: baseRankOf(spell),
-      traditions: [],
-      isCantrip: isCantrip(spell),
-      isFocus: isFocusSpell(spell),
-      damageFormula: text(s.damageFormula),
-      damageType: (s.damageType as DamageType | null | undefined) ?? null,
-      area: num(area.value) > 0 ? (area as { type: 'burst'; value: number }) : null,
-      heightening,
-    },
-    rank,
-    level,
-  );
-}
-
-function templateOf(area: ReturnType<typeof heightenSpell>['area']): TokenHudDrawerItem['template'] {
-  if (!area) return undefined;
-  switch (area.type) {
-    case 'cone':
-      return { t: 'cone', distance: area.value, angle: 90 };
-    case 'line':
-      return { t: 'ray', distance: area.value, width: 5 };
-    case 'square':
-      return { t: 'rect', distance: area.value };
-    default:
-      return { t: 'circle', distance: area.value };
-  }
+/** The damage button of a spell in the sidebar. */
+function damageOf(
+  spell: ItemDocument,
+  loaded: LoadedSpell,
+  entryId: string,
+  locale: HudLocale,
+): Pick<TokenHudDrawerItem, 'damageFormula' | 'damageType' | 'damageRef' | 'damageText'> {
+  const { damageKinds: _, ...button } = spellDamageButton(spell, loaded, entryId);
+  return button.damageFormula
+    ? { ...button, damageText: describeDamage(button.damageFormula, locale) }
+    : {};
 }
 
 const castTimeOf = (spell: ItemDocument): string => text(sysOf(spell).time) || '2';
@@ -325,7 +298,7 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
   }): TokenHudDrawerItem => {
     const { spell, rank, dc, attack } = input;
     const traits = traitsOf(spell);
-    const h = heighten(spell, rank, level);
+    const h = loadSpell(spell, { rank, actorLevel: level });
     const spent = input.spent === true;
     return {
       id: `spell-${spell.id}-${input.entryId}-${rank}${input.suffix ?? ''}`,
@@ -345,12 +318,12 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
       rank: isRitual(spell) ? undefined : rank,
       itemId: spell.id,
       actorId: prepared.id,
+      chatActionId: `item-to-chat:${spell.id}:${rank}`,
       formula: attack !== null && traits.includes('attack') ? formatCheckFormula(attack) : undefined,
-      damageFormula: h.damageFormula || undefined,
-      damageType: damageTypeOf(spell),
+      ...damageOf(spell, h, input.entryId, locale),
       traits,
       description: descriptionOf(spell),
-      template: templateOf(h.area),
+      template: spellTemplate(h, locale),
       inactive: spent || undefined,
       controls: [
         ...(input.controls ?? []),
@@ -563,7 +536,7 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
     const spell = isUnidentifiedItem(item) ? null : consumableSpell(prepared, item);
     const mustDraw = needsHand(item);
     const spent = usesOf(item).value < 1;
-    const h = spell ? heighten(spell, Math.max(rank, baseRankOf(spell)), level) : null;
+    const h = spell ? loadSpell(spell, { rank, actorLevel: level }) : null;
     add(rank, {
       id: `spell-item-${item.id}`,
       label: publicNameOf(item, locale),
@@ -574,11 +547,11 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
       rank: rank > 0 ? rank : undefined,
       itemId: item.id,
       actorId: prepared.id,
-      damageFormula: h?.damageFormula || undefined,
-      damageType: spell ? damageTypeOf(spell) : undefined,
+      chatActionId: `item-to-chat:${item.id}`,
+      ...(spell && h ? damageOf(spell, h, best?.id ?? '', locale) : {}),
       traits: isUnidentifiedItem(item) ? undefined : traitsOf(spell ?? item),
       description: isUnidentifiedItem(item) ? undefined : descriptionOf(spell ?? item),
-      template: h ? templateOf(h.area) : undefined,
+      template: h ? spellTemplate(h, locale) : undefined,
       inactive: spent || undefined,
       badges: num(sysOf(item).quantity, 1) > 1 ? [`x${num(sysOf(item).quantity, 1)}`] : undefined,
       controls: [
@@ -647,42 +620,6 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
 // ---------------------------------------------------------------------------
 // Actions
 // ---------------------------------------------------------------------------
-function spellCard(
-  ctx: HudActionContext,
-  spell: ItemDocument,
-  rank: number,
-  stats: CastStatistic,
-  source: string,
-): NonNullable<TokenHudInteractionResult['chatCard']> {
-  const traits = traitsOf(spell);
-  const h = heighten(spell, rank, levelOf(ctx.prepared));
-  const kind = isRitual(spell)
-    ? ctx.t('Ритуал', 'Ritual')
-    : isCantrip(spell)
-      ? ctx.t('Заговор', 'Cantrip')
-      : isFocusSpell(spell)
-        ? ctx.t('Фокусное заклинание', 'Focus Spell')
-        : ctx.t('Заклинание', 'Spell');
-  return {
-    title: spell.name,
-    subtitle: [
-      kind,
-      `${ctx.t('Круг', 'Rank')} ${h.castRank}`,
-      source,
-    ]
-      .filter(Boolean)
-      .join(' · '),
-    traits,
-    content: descriptionOf(spell),
-    actions: spellCardActions(spell, stats, ctx.locale),
-    damageFormula: h.damageFormula || undefined,
-    damageType: damageTypeOf(spell),
-    img: resolvePf2eIcon(spell.img, 'spell'),
-    actionCost: castTimeOf(spell),
-    template: templateOf(h.area) ?? null,
-  };
-}
-
 function patchSlot(
   actor: ActorDocument,
   entry: ItemDocument,
@@ -709,6 +646,17 @@ function setSlotExpended(
   });
 }
 
+/** Rank a spell is ready at: the lowest one it is prepared at and not yet cast from. */
+function readyRank(entry: EntryView, spell: ItemDocument): number {
+  const own = baseRankOf(spell);
+  if (!entry.item || entry.kind !== 'prepared') return own;
+  for (let rank = own; rank <= 10; rank++) {
+    const slot = slotOf(entry.item, rank);
+    if (slot?.preparedIds.some((id, i) => id === spell.id && !slot.expended[i])) return rank;
+  }
+  return own;
+}
+
 function castSpell(
   ctx: HudActionContext,
   entry: EntryView,
@@ -722,7 +670,7 @@ function castSpell(
   const source = entry.item ? entry.name : '';
   const done = (rank: number, patch: Partial<TokenHudInteractionResult> = {}): TokenHudInteractionResult => ({
     ...patch,
-    chatCard: spellCard(ctx, spell, rank, castStatistic(entry), source),
+    chatCard: spellCard(ctx, { spell, rank, stats: castStatistic(entry), source }),
   });
 
   if (entry.kind === 'ritual' || isRitual(spell)) return done(own);
@@ -824,13 +772,12 @@ function castItem(ctx: HudActionContext, itemId: string): TokenHudInteractionRes
     const best = bestEntry(entriesOf(prepared, locale));
     return {
       actorItemsPatch: patch,
-      chatCard: spellCard(
-        ctx,
+      chatCard: spellCard(ctx, {
         spell,
-        Math.max(consumableRank(item), baseRankOf(spell)),
-        castStatistic(best),
-        name,
-      ),
+        rank: Math.max(consumableRank(item), baseRankOf(spell)),
+        stats: castStatistic(best),
+        source: name,
+      }),
     };
   }
   return {
@@ -878,7 +825,23 @@ function castFromStaffItem(
     actorItemsPatch: cantrip
       ? undefined
       : replaceItem(actor, staffId, { charges: { value: charges.value - rank, max: charges.max } }),
-    chatCard: spellCard(ctx, spell, rank, castStatistic(best), name),
+    chatCard: spellCard(ctx, { spell, rank, stats: castStatistic(best), source: name }),
+  };
+}
+
+/** The card of a spell without casting it. A spell of a scroll, wand or staff uses the best spellcasting. */
+export function showSpell(ctx: HudActionContext, spell: ItemDocument, rank?: number): TokenHudInteractionResult {
+  const entries = entriesOf(ctx.prepared, ctx.locale);
+  const own = entries.find((e) => e.spells.some((sp) => sp.id === spell.id));
+  const holder = own ? null : ctx.prepared.items.find((it) => it.id === text(sysOf(spell).entryId));
+  const auto = isCantrip(spell) || isFocusSpell(spell);
+  return {
+    chatCard: spellCard(ctx, {
+      spell,
+      rank: rank ?? (auto ? calculateAutoHeightenedRank(levelOf(ctx.prepared)) : baseRankOf(spell)),
+      stats: castStatistic(own ?? bestEntry(entries)),
+      source: own ? (own.item?.name ?? '') : holder ? publicNameOf(holder, ctx.locale) : '',
+    }),
   };
 }
 
@@ -888,22 +851,25 @@ export function handleSpellAction(
   actionId: string,
 ): TokenHudInteractionResult | null | undefined {
   const { actor, prepared, locale, t } = ctx;
-  const [verb, a = '', b = '', c = '', d] = actionId.split(':') as [string, ...string[]];
+  const [verb, a = '', b = '', c = '', d, e = ''] = actionId.split(':') as [string, ...string[]];
   const findSpell = (id: string): ItemDocument | undefined =>
     actor.items.find((it) => it.id === id && it.type === 'spell');
 
   switch (verb) {
     case 'card': {
       if (a === 'save') return rollCardSave(ctx, b);
-      if (a !== 'spell-attack') return undefined;
-      const entry = entriesOf(prepared, locale).find((e) => e.id === c);
-      return entry ? rollSpellAttack(ctx, castStatistic(entry), num(b)) : null;
+      const statOf = (id: string | undefined): CastStatistic =>
+        castStatistic(entriesOf(prepared, locale).find((entry) => entry.id === id) ?? null);
+      if (a === 'spell-attack') return rollSpellAttack(ctx, statOf(c), num(b), num(d, 1));
+      if (a === 'counteract') return rollCounteract(ctx, statOf(b), num(c, 1));
+      if (a !== 'spell-variant') return undefined;
+      return changeSpellVariant(ctx, { spellId: b, rank: num(c, 1), stats: statOf(d), variantId: e || null });
     }
     case 'cast': {
       const entry = entriesOf(prepared, locale).find((e) => e.id === a);
       const spell = findSpell(b);
       if (!entry || !spell || !entry.spells.some((sp) => sp.id === b)) return null;
-      return castSpell(ctx, entry, spell, num(c, baseRankOf(spell)), d === undefined ? null : num(d));
+      return castSpell(ctx, entry, spell, num(c, readyRank(entry, spell)), d === undefined ? null : num(d));
     }
     // Ids stored in shortcuts before the sidebar knew spellcasting entries
     case 'cast-focus':

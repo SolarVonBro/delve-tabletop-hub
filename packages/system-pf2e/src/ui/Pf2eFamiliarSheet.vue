@@ -14,10 +14,11 @@ import {
   useI18n,
 } from '@delve/ui';
 import Pf2eMaxHp from './Pf2eMaxHp.vue';
-import { SAVE_TYPES, SPEED_TYPES, type AttributeSlug } from '../constants/index.js';
+import { SAVE_TYPES, SKILL_SLUGS, SPEED_TYPES, type AttributeSlug } from '../constants/index.js';
 import { CONDITION_CATALOG, type ConditionSlug } from '../conditions/index.js';
 import { prepareFamiliarData, type FamiliarDerivedData } from '../actors/index.js';
 import { FamiliarSystemSchema, type FamiliarSystemData } from '../schemas/index.js';
+import { getStatistic, statisticCheck, type HudStatistic } from '../hud/stats.js';
 import { formatCheckFormula } from '../rules/modifiers/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import { COMMON_FAMILIAR_ABILITIES } from './sheets/sheetDomainHelpers.js';
@@ -139,12 +140,29 @@ function setCurrentHp(val: number): void {
   });
 }
 
-function rollCheck(label: string, mod: number, ev?: MouseEvent): void {
-  if (!prepared.value) return;
+/** Every skill by name, then the attack roll (`familiar/sheet.hbs`). */
+const skills = computed<HudStatistic[]>(() => {
+  const actor = prepared.value;
+  if (!actor) return [];
+  const statOf = (slug: string): HudStatistic[] => {
+    const stat = getStatistic(actor, slug, loc.value);
+    return stat ? [stat] : [];
+  };
+  return [
+    ...SKILL_SLUGS.flatMap(statOf).sort((a, b) => a.label.localeCompare(b.label, loc.value)),
+    ...statOf('attack-roll'),
+  ];
+});
+
+function rollStatistic(slug: string, ev?: MouseEvent): void {
+  const stat = prepared.value && getStatistic(prepared.value, slug, loc.value);
+  if (!prepared.value || !stat) return;
+  const isSave = (SAVE_TYPES as readonly string[]).includes(slug);
   props.ctx.roll({
-    label: `${prepared.value.name} — ${label}`,
-    formula: formatCheckFormula(mod),
-    kind: 'check',
+    label: stat.label,
+    formula: formatCheckFormula(stat.mod),
+    kind: isSave ? 'save' : slug === 'perception' || slug === 'attack-roll' ? 'check' : 'skill',
+    check: statisticCheck(slug),
     skipDialog: ev?.shiftKey,
     speakerAlias: prepared.value.name,
   });
@@ -262,7 +280,7 @@ function onDropSheet(ev: DragEvent): void {
           <button
             type="button"
             class="pf2e-stat-box clickable"
-            @click="rollCheck(t('pf2e.common.perception'), derived.perception, $event)"
+            @click="rollStatistic('perception', $event)"
           >
             <span class="pf2e-stat-label">{{ t('pf2e.common.perception') }}</span>
             <span class="pf2e-stat-val">{{ formatSigned(derived.perception) }}</span>
@@ -272,27 +290,29 @@ function onDropSheet(ev: DragEvent): void {
             :key="save"
             type="button"
             class="pf2e-stat-box clickable"
-            @click="rollCheck(getSaveLabel(save, loc), derived.saves[save], $event)"
+            @click="rollStatistic(save, $event)"
           >
             <span class="pf2e-stat-label">{{ getSaveLabel(save, loc) }}</span>
             <span class="pf2e-stat-val">{{ formatSigned(derived.saves[save]) }}</span>
           </button>
-          <button
-            type="button"
-            class="pf2e-stat-box clickable"
-            @click="rollCheck(t('pf2e.familiar.acrobaticsStealth'), derived.stealth, $event)"
-          >
-            <span class="pf2e-stat-label">{{ t('pf2e.common.stealth') }}</span>
-            <span class="pf2e-stat-val">{{ formatSigned(derived.stealth) }}</span>
-          </button>
-          <button
-            type="button"
-            class="pf2e-stat-box clickable"
-            @click="rollCheck(t('pf2e.familiar.otherSkills'), derived.otherSkills, $event)"
-          >
-            <span class="pf2e-stat-label">{{ t('pf2e.familiar.otherSkills') }}</span>
-            <span class="pf2e-stat-val">{{ formatSigned(derived.otherSkills) }}</span>
-          </button>
+        </div>
+
+        <!-- Skills: a familiar without a master has none -->
+        <div v-if="derived.masterId" class="pf2e-card">
+          <div class="pf2e-card-head">{{ t('pf2e.familiar.skills') }}</div>
+          <div class="pfs-skills">
+            <button
+              v-for="skill in skills"
+              :key="skill.slug"
+              type="button"
+              class="pfs-skill"
+              :data-testid="`pf2e-familiar-${skill.slug}`"
+              @click="rollStatistic(skill.slug, $event)"
+            >
+              <span class="pfs-skill-mod">{{ formatSigned(skill.mod) }}</span>
+              <span>{{ skill.label }}</span>
+            </button>
+          </div>
         </div>
 
         <!-- Speeds & Conditions -->
@@ -426,6 +446,36 @@ function onDropSheet(ev: DragEvent): void {
 </template>
 
 <style scoped>
+.pfs-skills {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 2px 8px;
+}
+
+.pfs-skill {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 3px 6px;
+  font: inherit;
+  color: var(--dui-text);
+  text-align: left;
+  cursor: pointer;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+}
+
+.pfs-skill:hover {
+  background: var(--dui-hover);
+}
+
+.pfs-skill-mod {
+  min-width: 26px;
+  font-weight: 700;
+  color: var(--dui-accent);
+}
+
 .pfs-portrait-btn {
   padding: 0;
   border: 2px solid var(--dui-border-brass-strong);

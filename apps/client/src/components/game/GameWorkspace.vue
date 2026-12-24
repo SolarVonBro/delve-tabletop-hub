@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, markRaw, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
+import { computed, defineAsyncComponent, markRaw, nextTick, onMounted, onUnmounted, ref, shallowRef, watch, watchEffect } from 'vue';
 import {
   prototypeTokenName,
   AudioPlaylistController,
@@ -22,19 +22,27 @@ import {
   SceneNavController,
   USER_ROLES,
   applyPrototypeTokenOverrides,
+  chatVisibility,
   createDocument,
   resolveOwnership,
+  originOfMessage,
+  filterDocumentForUser,
+  hiddenCheckParams,
+  checkGroup,
+  type LinkParams,
+  type TextLinkRef,
+  type TextOrigin,
+  type UserRole,
   rollDice,
   type ActorDocument,
   type CardsDocument,
   type ChatBubbleEvent,
-  type ChatCardActionType,
-  type ChatCardFlatCheck,
   type ChatCardTemplateMeta,
-  type ChatCardUndoEntry,
+  type ChatInputError,
   CARD_ACTION_PREFIX,
   type ChatMessageDocument,
   type CombatDocument,
+  type CombatantDocument,
   type CompendiumPackDocument,
   type FolderDocument,
   type ItemDocument,
@@ -46,20 +54,23 @@ import {
   type ParsedTemplateEnricher,
   type PerformanceProfile,
   type PlaylistDocument,
-  type RollCheckRef,
+  type RollEdits,
   type RollMode,
+  type RollInspectionPart,
   type RollOutcomeReport,
   type RollTableDocument,
+  type MeasuredTemplateDocument,
   type SceneDocument,
   type SceneLevel,
   type SearchHit,
   type StorageAdapter,
-  type StructuredRollCard,
-  type StructuredRollSource,
   type TokenDocument,
   type TokenVariant,
   type UserDocument,
   type WorldDocument,
+  cardOfMessage,
+  type RollDamageRef,
+  type StructuredRollCard,
 } from '@delve/shared';
 import {
   VttCanvasEngine,
@@ -93,6 +104,9 @@ import {
   confirmDialog,
   openContextMenu,
   provideEnricherHandlers,
+  type EnricherOrigin,
+  type EnricherPost,
+  type EnricherReader,
   pushToast,
   useI18n,
   useWindows,
@@ -112,6 +126,7 @@ import {
   type HostSessionInfo,
   type LobbyCharacterChoice,
   type LobbyPlayerInfo,
+  type PlayerRoll,
   type PlayerRollResolver,
   type TransportKind,
   type TokenTextEntry,
@@ -136,17 +151,22 @@ import {
   type SheetChatCardRequest,
   type SheetContext,
   type SheetDropPayload,
+  type CheckPreview,
+  type DamagePreview,
   type SheetRollRequest,
   type SidebarTabRegistration,
   type SystemToolRegistration,
   type SystemToolSpawnTokenInput,
   type SystemHudAction,
+  type TextLinkViewer,
   type TokenHudDrawerItem,
   type TokenHudModel,
   type TokenHudStatPill,
   type TokenHudDialog,
   type TokenHudViewerContext,
   type ToolbarToolRegistration,
+  type ShieldOption,
+  type RerollResource,
 } from '@delve/sdk';
 import {
   bindClientToCanvas,
@@ -191,17 +211,49 @@ import {
 } from '../../state/hudShortcuts';
 import { loadHotbar, saveHotbar } from '../../state/hotbarStorage';
 import {
-  addToFormula,
   applyOutcome,
   cardActions,
   cardButton,
-  completeCheck,
-  completePlayerCard,
-  mergeModifiers,
+  endSpentEffects,
   undoOutcome,
+  type CheckSubject,
   type CheckWorld,
-  type CompletedCheck,
 } from '../../state/checkOutcomes';
+import {
+  cardOfRequest,
+  isCheckFormula,
+  plainPlan,
+  planRoll,
+  previewForPlayer,
+  requestOfCard,
+  when,
+  type Eventually,
+  type RollPlan,
+} from '../../state/checkRolls';
+import {
+  fillFormula,
+  settleLinks,
+  settleTyped,
+  sourceOfText,
+  subjectOfLink,
+  type LinkRules,
+} from '../../state/textLinks';
+import {
+  isRerollable,
+  rerollMessage,
+  rerollResources,
+  type RerollChoice,
+  type RerollWorld,
+} from '../../state/rerolls';
+import { damageKindsOf } from '../../state/damageKinds';
+import {
+  applyCardDamage,
+  applyTypedDamage,
+  undoCardDamage,
+  type DamageRequest,
+  type DamageWorld,
+} from '../../state/damageCards';
+import DamageAdjustDialog from './DamageAdjustDialog.vue';
 import { closeHudSidebar, isHudWheelFree, useHudDragFade } from '../../state/hudSidebar';
 import { readPoolInput } from '../../state/poolInput';
 import {
@@ -290,7 +342,8 @@ import TokenVariantBar from './TokenVariantBar.vue';
 import CombatCarousel from './CombatCarousel.vue';
 import GameHotbar from './GameHotbar.vue';
 import QuickSearchDialog from './QuickSearchDialog.vue';
-import RollModifierDialog, { type RollDialogResult } from './RollModifierDialog.vue';
+import CheckDialog from './CheckDialog.vue';
+import DamageDialog from './DamageDialog.vue';
 import GameSidebar, {
   type GameSidebarTabId,
   type SidebarAudioAction,
@@ -301,6 +354,16 @@ import GameSidebar, {
   type SidebarSettingsModal,
 } from '../sidebar/GameSidebar.vue';
 import SidebarPopoutWindow from '../sidebar/SidebarPopoutWindow.vue';
+import ChatMessageWindow from '../sidebar/chat/ChatMessageWindow.vue';
+import RollInspector from '../sidebar/chat/RollInspector.vue';
+import type {
+  ChatCardAction,
+  ChatCardContext,
+  ChatMessageCommand,
+  DamageOutcome,
+} from '../sidebar/chat/chatContext';
+import ChatBubbles, { type PlacedBubble } from './ChatBubbles.vue';
+import { ChatLogStore, diceOfMessage, resolveWhisperNames } from '../../state/worldChat';
 import Dice3dOverlay from '../Dice3dOverlay.vue';
 import LobbyModal from '../LobbyModal.vue';
 import DelveSyncModal from '../DelveSyncModal.vue';
@@ -333,15 +396,19 @@ const props = withDefaults(
     playerSession?: ActivePlayerSession;
     packageHub: PackageHub;
     showActionHud?: boolean;
-    skipRollDialog?: boolean;
+    showCheckDialogs?: boolean;
+    showDamageDialogs?: boolean;
+    showDicePanel?: boolean;
   }>(),
-  { devDemo: undefined, playerSession: undefined, showActionHud: true, skipRollDialog: false },
+  { devDemo: undefined, playerSession: undefined, showActionHud: true, showCheckDialogs: true, showDamageDialogs: true, showDicePanel: true },
 );
 
 const emit = defineEmits<{
   openGameMenu: [];
   openInvite: [];
   openSettings: [];
+  'update:showCheckDialogs': [show: boolean];
+  'update:showDamageDialogs': [show: boolean];
 }>();
 
 const appI18n = useI18n();
@@ -412,6 +479,14 @@ function loadSidebarWidth(): number {
 const sidebarWidth = ref(loadSidebarWidth());
 const sidebarCollapsed = ref(false);
 const sidebarTab = ref<GameSidebarTabId>('chat');
+const sidebarRef = ref<{ focusChat(): void } | null>(null);
+// Notices appear next to the sidebar: at the edge they would cover the chat box
+watchEffect(() =>
+  document.documentElement.style.setProperty(
+    '--dui-toast-offset',
+    sidebarCollapsed.value ? '0px' : `${sidebarWidth.value}px`,
+  ),
+);
 const mobileTab = ref<'map' | 'sidebar' | 'character'>('map');
 
 // 3D Dice, Foundry Token HUD & Hotbar
@@ -483,6 +558,13 @@ const viewerColor = computed(
     '#c9b07a',
 );
 // The canvas has to know the same user as the rolls do, or their targets are not found
+/** Name of the viewer as the others see it. */
+const viewerName = computed(
+  () =>
+    worldUsersList.value.find((u) => u.id === viewerUserId.value)?.name ??
+    lobbyPlayers.value.find((p) => p.userId === viewerUserId.value)?.name ??
+    (isGm.value ? t('game.topBar.roleGm') : t('game.topBar.rolePlayer')),
+);
 watch([viewerUserId, viewerColor], ([id, color]) => engineRef.value?.setViewer({ id, color }), {
   flush: 'sync',
 });
@@ -533,6 +615,14 @@ const enabledWorldModuleIds = shallowRef<string[]>([]);
 
 const LOCAL_WORLD_ID = props.world.id;
 const localWorldStorage: StorageAdapter = markRaw(props.storage);
+/** The chat of somebody else's game replaced the one of this world. */
+let chatIsForeign = false;
+const chatLog = new ChatLogStore(
+  localWorldStorage,
+  LOCAL_WORLD_ID,
+  chatCtrl,
+  () => !chatIsForeign && props.mode !== 'player' && !props.devDemo,
+);
 // World assets: `asset:` images for tokens/tiles and tile pyramids of scene backgrounds.
 // Players fetch missing files from the host through the session's chunked transfer.
 const sceneAssets = markRaw(
@@ -731,7 +821,7 @@ const dockPlayers = computed<DockPlayerItem[]>(() => {
   return [
     {
       id: viewerUserId.value,
-      name: isGm.value ? t('game.topBar.roleGm') : t('game.topBar.rolePlayer'),
+      name: viewerName.value,
       color: '#c9b07a',
       isGm: isGm.value,
       characterName: null,
@@ -1030,8 +1120,7 @@ function handleTriggerLayerAction(action: LayerToolAction): void {
       break;
     }
     case 'clearTemplates':
-      engine.clearTemplates();
-      commitSceneMutation(t('game.tools.clearTemplates'));
+      engine.removeTemplates();
       break;
     case 'toggleOverheadTiles':
       handlePatchToolParams({ tileOverhead: !toolParams.value.tileOverhead });
@@ -2387,6 +2476,14 @@ const hoveredTokenTooltipData = computed<HoveredTokenTooltipData | null>(() => {
   };
 });
 
+const placedBubbles = computed<PlacedBubble[]>(() => {
+  void tokenHudCameraTick.value;
+  return activeBubbles.value.flatMap((bubble) => {
+    const bounds = engineRef.value?.getTokenScreenBounds(bubble.tokenId);
+    return bounds ? [{ bubble, x: bounds.x + bounds.width / 2, y: bounds.y }] : [];
+  });
+});
+
 const showTooltipStatus = computed(() => {
   void worldSettings.revision.value;
   return hudSettings.value.tooltipStatus && worldSettings.healthStatus(sheetLocale.value).enabled;
@@ -2462,48 +2559,17 @@ const effectsPanelData = computed(() => {
   };
 });
 
-interface PersistentDamageLine {
-  formula: string;
-  damageType: string;
-  dc?: number;
-}
-function persistentDamageOf(tokenId: string): PersistentDamageLine[] {
+function persistentDamageOf(tokenId: string): { id: string; dc?: number }[] {
   const raw = getEffectiveActorForToken(hudTokenDocument(tokenId))?.system.persistentDamage;
-  return Array.isArray(raw) ? (raw as PersistentDamageLine[]) : [];
+  const entries = Array.isArray(raw) ? (raw as { id?: string; dc?: number }[]) : [];
+  return entries.map(({ id, dc }, index) => ({ id: id ?? `pd-${index}`, dc }));
 }
 
-function handleRollPersistentDamage(tokenId: string): void {
-  const tok = hudTokenDocument(tokenId);
-  for (const line of persistentDamageOf(tokenId)) {
-    handleSheetRoll(
-      {
-        label: t('game.effectsPanel.persistentRoll'),
-        formula: line.formula,
-        kind: 'damage',
-        damageFormula: line.formula,
-        damageType: line.damageType,
-        speakerAlias: tok?.name,
-        skipDialog: true,
-      },
-      tok?.actorId ?? undefined,
-    );
+/** Every persistent damage of a creature runs the same action of the game system. */
+function runPersistentDamage(tokenId: string, action: 'damage' | 'recovery'): void {
+  for (const { id } of persistentDamageOf(tokenId)) {
+    handleHudActionForToken(tokenId, `persistent-${action}:${id}`);
   }
-}
-
-function handlePersistentRecovery(tokenId: string): void {
-  const tok = hudTokenDocument(tokenId);
-  const dc = persistentDamageOf(tokenId)[0]?.dc ?? 15;
-  handleSheetRoll(
-    {
-      label: t('game.effectsPanel.recovery', { dc }),
-      formula: '1d20',
-      kind: 'check',
-      dc,
-      speakerAlias: tok?.name,
-      skipDialog: !props.skipRollDialog,
-    },
-    tok?.actorId ?? undefined,
-  );
 }
 
 function handleEffectsPanelCondition(slug: string, action: 'increase' | 'decrease' | 'chat'): void {
@@ -2546,13 +2612,73 @@ function canUseCard(msg: ChatMessageDocument): boolean {
   return actor !== undefined && ownsActor(actor);
 }
 
-/** Hero Point reroll: only for the own check of a character that has a point left. */
-function canHeroReroll(msg: ChatMessageDocument): boolean {
-  if (!canUseCard(msg)) return false;
-  const spend = pluginManager.registry.getCombatAutomation()?.spendHeroPoint;
+/** How the check may be rolled again: only one's own, and by the owner of the creature. */
+function rerollsOf(msg: ChatMessageDocument): readonly RerollResource[] | null {
+  const mayTouch = isGm.value || msg.author === viewerUserId.value;
   const actor = actorsList.value.find((a) => a.id === msg.speaker.actor);
-  return !spend || (actor !== undefined && spend(actor).ok);
+  const owns = isGm.value || (actor !== undefined && ownsActor(actor));
+  return mayTouch && owns && isRerollable(msg) ? rerollResources(checkWorld, msg) : null;
 }
+
+function chatPortrait(msg: ChatMessageDocument): string | null {
+  const tok = msg.speaker.token ? tokenOnAnyScene(msg.speaker.token) : null;
+  const actor = actorsList.value.find((a) => a.id === (tok?.actorId ?? msg.speaker.actor));
+  const src = tok?.texture.src || actor?.prototypeToken.texture.src || actor?.img;
+  if (src) return resolveEntityIcon(src) ?? (resolveMediaUrl(src) || null);
+  return actor ? portraitFor(actor.id, actor.name, '') : null;
+}
+
+/** Token of the message that the viewer sees on the scene. */
+function visibleSpeaker(msg: ChatMessageDocument): TokenDocument | null {
+  const { token } = msg.speaker;
+  const shown = engineRef.value?.tokens.getVisibleTokensSorted().find(({ id }) => id === token);
+  return shown?.document ?? null;
+}
+
+function hoverSpeaker(msg: ChatMessageDocument, inside: boolean): void {
+  const token = inside ? visibleSpeaker(msg) : null;
+  const tokens = engineRef.value?.tokens;
+  tokens?.setHoveredToken(token && !tokens.isSelected(token.id) ? token.id : null);
+}
+
+function findSpeaker(msg: ChatMessageDocument, keepSelected: boolean): void {
+  const engine = engineRef.value;
+  const token = visibleSpeaker(msg);
+  if (!engine || !token || !canEditTokenDocument(token)) return;
+  if (engine.tokens.isSelected(token.id)) engine.tokens.selectToken(token.id, true);
+  else engine.tokens.selectToken(token.id, keepSelected);
+  engine.flyToToken(token.id, Math.max(1, engine.camera.getState().scale));
+}
+
+const damageKinds = computed(() => {
+  // The game system is loaded after the workspace
+  void editorRevision.value;
+  return damageKindsOf(pluginManager.registry.getCombatAutomation(), sheetLocale.value);
+});
+
+const chatContext = computed<ChatCardContext>(() => {
+  void resolvedAssetUrls.value;
+  void editorRevision.value;
+  return {
+    isGm: isGm.value,
+    viewerId: viewerUserId.value,
+    resolveEntityIcon,
+    traitLabel,
+    damageKinds: damageKinds.value,
+    canUseCard,
+    rerollsOf,
+    hasSelection: () => (engineRef.value?.tokens.getSelectedIds().length ?? 0) > 0,
+    blockingShields,
+    hasTemplate: hasTemplateOf,
+    initiativeOf: (msg) => initiativeToken(msg)?.name ?? null,
+    onHover: hoverSpeaker,
+    findSpeaker,
+    portraitOf: chatPortrait,
+    userOf: (id) =>
+      worldUsersList.value.find((u) => u.id === id) ??
+      (id === viewerUserId.value ? { name: viewerName.value, color: viewerColor.value } : null),
+  };
+});
 
 /** Favourites are stored as HUD token ids: `actor:<id>`, or the id of an unlinked token. */
 const ownedActorCards = computed<OwnedActorCard[]>(() => {
@@ -2838,17 +2964,18 @@ const canvasViewportSize = computed(() => {
  * changed; the caller commits the scene.
  */
 function markDeadAtZero(tokenId: string, hp: number, instantDeath = false): boolean {
-  const engine = engineRef.value;
-  const tok = engine?.tokens.getToken(tokenId);
+  const tok = tokenOnAnyScene(tokenId);
   const actor = actorsList.value.find((a) => a.id === tok?.actorId);
-  if (!engine || !tok || !actor) return false;
+  if (!tok || !actor) return false;
   const mode = getSystemSetting<string>('actorsDeadAtZero') ?? 'both';
   const isNpc = actor.type === 'npc';
   if (isNpc ? mode === 'neither' : actor.type !== 'character' || mode !== 'both') return false;
   const dead = hp <= 0;
   if (dead && !isNpc && !instantDeath) return false;
   if (dead === (tok.overlayEffect === 'dead')) return false;
-  engine.updateToken(tokenId, { overlayEffect: dead ? 'dead' : null });
+  const mark: Partial<TokenDocument> = { overlayEffect: dead ? 'dead' : null };
+  if (onCanvas(tokenId)) engineRef.value?.updateToken(tokenId, mark);
+  else updateStoredToken(tokenId, mark);
   const combat = combatCtrl.getActiveCombat();
   const combatant = combat?.combatants.find((c) => c.tokenId === tokenId);
   if (isGm.value && combat && combatant && combatant.defeated !== dead) {
@@ -2861,51 +2988,39 @@ function markDeadAtZero(tokenId: string, hp: number, instantDeath = false): bool
 const commitHpForToken = (tokenId: string, expr: string): void =>
   asDamage(() => changeHpOfToken(tokenId, expr));
 
+function dealTypedDamage(tokenId: string, amount: number): void {
+  const session = remotePlayerClient();
+  if (session && !tokenId.startsWith(ACTOR_HUD_PREFIX)) {
+    sendPlayerCommand(session, { type: 'token.damage', tokenId, amount });
+    return;
+  }
+  void when(applyTypedDamage(damageWorld, tokenId, amount, viewerUserId.value), warnAll);
+}
+
+const warnAll = (warnings: readonly string[]): void => {
+  for (const text of warnings) notify(text, 'warning');
+};
+
 function changeHpOfToken(tokenId: string, expr: string): void {
   const hud = buildTokenHudSnapshotForId(tokenId);
   const engine = engineRef.value;
   if (!hud || !engine || !hud.canEdit) return;
-  const trimmed = expr.trim();
-  const isRelative = trimmed.startsWith('+') || trimmed.startsWith('-');
+  const trimmed = expr.trim().replace(',', '.');
   const nextHp = parseRelativeOrAbsoluteValue(trimmed, hud.hpCurrent, 0, hud.hpMax);
   if (nextHp === null) return;
-  const delta = nextHp - hud.hpCurrent;
-  if (delta === 0 && !(isRelative && trimmed.startsWith('-') && hud.hpTemp > 0)) return;
-
-  const effectiveActor = getEffectiveActorForToken(hud.document);
-  const combatAuto = pluginManager.registry.getCombatAutomation();
-  const flash: 'damage' | 'heal' = delta < 0 || (isRelative && trimmed.startsWith('-')) ? 'damage' : 'heal';
-
-  // Foundry PF2e `modifyTokenAttribute`: relative damage (and typing 0 for a combatant) routes through
-  // `applyDamage({ skipIwr: true })` so Temp HP is absorbed first and Dying/Wounded triggers automatically!
-  const isDamage = trimmed.startsWith('-') || (delta < 0 && nextHp === 0 && hud.inCombat);
-  if (combatAuto && effectiveActor && isDamage) {
-    const rawDmg = isRelative ? Math.abs(Number(trimmed.replace('%', '')) || Math.abs(delta)) : Math.abs(delta);
-    const amount = trimmed.endsWith('%') ? Math.round((rawDmg / 100) * hud.hpMax) : rawDmg;
-    const res = combatAuto.applyDamage({
-      actor: effectiveActor,
-      token: hud.document,
-      rawAmount: Math.max(0, amount),
-      skipIwr: true,
-      locale: sheetLocale.value,
-    });
-    if (res.actorSystemPatch && hud.document.actorId && hud.document.actorLink) {
-      updateActorDoc(hud.document.actorId, {
-        system: res.actorSystemPatch,
-        ...(res.actorItemsPatch ? { items: res.actorItemsPatch } : {}),
-      });
-    } else if (res.tokenDeltaPatch) {
-      engine.updateToken(hud.document.id, {
-        delta: res.tokenDeltaPatch,
-      });
-    }
-    if (markDeadAtZero(hud.document.id, res.hpAfter, res.instantDeath) || res.tokenDeltaPatch) {
-      commitSceneMutation(t('game.hud.hp'), `hud:hp:${hud.document.id}`);
-    }
-    syncTokenResourcesForToken(hud.document.id, 'damage');
-    syncSelectedTokenHud();
+  const isRelative = /^[+-]/.test(trimmed);
+  const change = !isRelative
+    ? nextHp - hud.hpCurrent
+    : trimmed.endsWith('%')
+      ? Math.round((Number(trimmed.slice(0, -1)) / 100) * hud.hpMax)
+      : Math.trunc(Number(trimmed));
+  if (change === 0) return;
+  // The rest sets the number as it is: nobody was hurt or healed
+  if (isRelative || (nextHp === 0 && hud.inCombat)) {
+    dealTypedDamage(tokenId, -change);
     return;
   }
+  const flash = change < 0 ? 'damage' : 'heal';
 
   const rawActor = hud.document.actorId
     ? (actorsList.value.find((a) => a.id === hud.document.actorId) ?? null)
@@ -3243,6 +3358,7 @@ function handleHudStatForToken(tokenId: string, pill: TokenHudStatPill): void {
       label: pill.label,
       formula: pill.formula,
       kind: pill.kind === 'save' ? 'save' : pill.kind === 'skill' ? 'skill' : 'check',
+      check: pill.check,
       speakerAlias: hud.document.name,
     },
     hud.document.actorId ?? undefined,
@@ -3251,14 +3367,13 @@ function handleHudStatForToken(tokenId: string, pill: TokenHudStatPill): void {
 
 function handleHudSectionRollForToken(
   tokenId: string,
-  payload: { label: string; formula: string },
+  payload: Pick<SheetRollRequest, 'label' | 'formula' | 'check'>,
 ): void {
   const hud = buildTokenHudSnapshotForId(tokenId);
   if (!hud || !payload.formula) return;
   handleSheetRoll(
     {
-      label: payload.label,
-      formula: payload.formula,
+      ...payload,
       kind: 'skill',
       speakerAlias: hud.document.name,
     },
@@ -3278,6 +3393,7 @@ function showHudCard(tokenId: string, item: TokenHudDrawerItem, show: 'window' |
       key: `card:${tokenId}:${item.id}`,
       view: { source: drawerItemSource(item), item, img: item.img ?? null, title: item.label },
       isGm: isGm.value,
+      tokenId,
       onChat: () => showHudCard(tokenId, item, 'chat'),
     });
   }
@@ -3313,22 +3429,21 @@ function handleHudDrawerItemForToken(
     return;
   }
 
-  if ((rollDamage || rollCrit) && (item.damageFormula || item.critDamageFormula)) {
-    const dmgFormula = rollCrit
-      ? (item.critDamageFormula ?? item.damageFormula!)
-      : item.damageFormula!;
-    const rollLabel = rollCrit ? `${item.label} (${t('game.hud.critShort')})` : item.label;
+  if ((rollDamage || rollCrit) && item.damageFormula) {
+    const { damageRef } = item;
     handleSheetRoll(
       {
-        label: rollLabel,
-        formula: dmgFormula,
+        label: t('sheets.chat.damageOf', { name: item.label }),
+        formula: item.damageFormula,
         kind: 'damage',
-        damageFormula: dmgFormula,
         damageType: item.damageType,
+        damageRef: damageRef && {
+          ...damageRef,
+          ...(damageRef.source === 'spell' ? {} : { outcome: rollCrit ? 'criticalSuccess' : 'success' }),
+        },
         traits: item.traits,
         img: item.img ?? null,
         speakerAlias: hud.document.name,
-        skipDialog: true,
       },
       item.actorId ?? hud.document.actorId ?? undefined,
     );
@@ -3350,11 +3465,13 @@ function handleHudDrawerItemForToken(
               : item.kind === 'save'
                 ? 'save'
                 : 'skill',
+        check: item.check,
         rollMode: item.rollMode,
         img: item.img ?? null,
         actionCost: item.actionCost ?? null,
         damageFormula: item.damageFormula,
         damageType: item.damageType,
+        damageRef: item.damageRef,
         traits: item.traits,
         content: item.description,
         speakerAlias: hud.document.name,
@@ -3364,6 +3481,10 @@ function handleHudDrawerItemForToken(
     return;
   }
 
+  if (item.chatActionId) {
+    handleHudActionForToken(tokenId, item.chatActionId);
+    return;
+  }
   handleSheetChatCard(
     {
       title: item.label,
@@ -3374,6 +3495,7 @@ function handleHudDrawerItemForToken(
       content: item.description || item.subtitle || item.label,
       damageFormula: item.damageFormula,
       damageType: item.damageType,
+      damageRef: item.damageRef,
       template: item.template ?? null,
       speakerAlias: hud.document.name,
     },
@@ -3405,12 +3527,18 @@ function cardForHud(message: ChatMessageDocument): TokenHudViewerContext['card']
   const roll = (message.rolls[0] ?? {}) as Record<string, unknown>;
   const text = (key: string): string | undefined =>
     typeof roll[key] === 'string' ? roll[key] : undefined;
+  const title = text('title') ?? message.flavor;
   return {
-    title: text('title') ?? message.flavor,
+    title,
     traits: Array.isArray(roll['traits']) ? (roll['traits'] as string[]) : [],
     img: text('img'),
     damageFormula: text('damageFormula'),
     damageType: text('damageType'),
+    damageRef: roll['damageRef'] as RollDamageRef | undefined,
+    damageKinds: roll['damageKinds'] as StructuredRollCard['damageKinds'],
+    subtitle: message.flavor.startsWith(`${title} — `)
+      ? message.flavor.slice(title.length + 3)
+      : undefined,
   };
 }
 
@@ -3471,7 +3599,13 @@ function handleCardSystemAction(msg: ChatMessageDocument, rawActionId: string): 
     });
   }
   if (res.rollRequest) handleSheetRoll({ ...res.rollRequest, speakerAlias: actor.name }, actor.id);
-  if (res.chatCard) handleSheetChatCard({ ...res.chatCard, speakerAlias: actor.name }, actor.id);
+  if (res.chatCard) {
+    handleSheetChatCard(
+      { ...res.chatCard, speakerAlias: actor.name },
+      actor.id,
+      res.replacesCard ? msg.id : undefined,
+    );
+  }
   if (res.message) notify(res.message, res.refused ? 'warning' : 'info');
 }
 
@@ -3523,7 +3657,7 @@ function handleHudActionForToken(
       dialog: res.dialog,
       actorId: hud.document.actorId ?? undefined,
       tokenId,
-      run: (next) => handleHudActionForToken(tokenId, next),
+      run: (next) => handleHudActionForToken(tokenId, next, card),
     };
     return;
   }
@@ -3560,7 +3694,7 @@ function handleHudActionForToken(
     syncSelectedTokenHud();
   }
   if (res.rollRequest) {
-    queueSheetRoll(
+    handleSheetRoll(
       {
         ...res.rollRequest,
         speakerAlias: hud.document.name,
@@ -3582,6 +3716,7 @@ function handleHudActionForToken(
     handleSheetChatCard(
       { ...res.chatCard, speakerAlias: hud.document.name, speakerTokenId: hud.document.id },
       hud.document.actorId ?? undefined,
+      res.replacesCard ? card?.message.id : undefined,
     );
   }
   if (res.describe) {
@@ -3597,6 +3732,7 @@ function handleHudActionForToken(
       key: `card:${tokenId}:${actionId}`,
       view: { source: drawerItemSource(item), item, img: img ?? null, title },
       isGm: isGm.value,
+      tokenId,
       onChat: () => showHudCard(tokenId, item, 'chat'),
     });
   }
@@ -3686,6 +3822,7 @@ function handleOpenHudShortcut(view: HudShortcutView, tab: number, slots: HudSho
     key: `${actorId}:${tab}:${view.slot}`,
     view,
     isGm: isGm.value,
+    tokenId,
     pickImage: isGm.value ? (onPick) => openFiles({ accept: 'image', onPick }) : undefined,
     onChat: item
       ? () => handleHudDrawerItemForToken(tokenId, { item: { ...item, formula: undefined } })
@@ -3739,8 +3876,10 @@ function handleActionHudTrigger(payload: QuickActionPayload): void {
                 ? 'save'
                 : 'skill',
         img: payload.img ?? null,
+        check: payload.check,
         damageFormula: payload.damageFormula,
         damageType: payload.damageType,
+        damageRef: payload.damageRef,
         traits: payload.traits,
         content: payload.description,
         speakerAlias,
@@ -3757,6 +3896,7 @@ function handleActionHudTrigger(payload: QuickActionPayload): void {
         content: payload.description || payload.subtitle || payload.label,
         damageFormula: payload.damageFormula,
         damageType: payload.damageType,
+        damageRef: payload.damageRef,
         speakerAlias,
       },
       payload.actorId ?? hud?.document.actorId ?? undefined,
@@ -3793,23 +3933,17 @@ function startSidebarResize(ev: PointerEvent): void {
 // ---------------------------------------------------------------------------
 // Chat, Rolls, Dice 3D, Macros, Search, Audio, Combat, Journals
 // ---------------------------------------------------------------------------
-function extractDiceSpecs(formula: string): DiceRollSpec[] {
-  const specs: DiceRollSpec[] = [];
-  const regex = /(\d*)d(4|6|8|10|12|20|100)/gi;
-  let m: RegExpExecArray | null;
-  while ((m = regex.exec(formula)) !== null) {
-    const count = Math.min(12, Math.max(1, Number(m[1] || '1')));
-    const die = `d${m[2]}` as Dice3dType;
-    const sides = Number(m[2]);
-    for (let i = 0; i < count && specs.length < 12; i++) {
-      specs.push({
-        type: die,
-        targetValue: Math.max(1, Math.min(sides, Math.ceil(Math.random() * sides))),
-        theme: diceTheme.value,
-      });
-    }
-  }
-  return specs;
+/** The dice of the viewer's own rolls fall on the table with the values that were rolled. */
+function showDiceOf(msg: ChatMessageDocument): void {
+  if (msg.author !== viewerUserId.value || msg.blindRedacted) return;
+  const specs = diceOfMessage(msg).map(
+    ({ faces, value }): DiceRollSpec => ({
+      type: `d${faces}` as Dice3dType,
+      targetValue: value,
+      theme: diceTheme.value,
+    }),
+  );
+  if (specs.length > 0) dice3dRef.value?.rollDice(specs);
 }
 
 function markUserSpeaking(userId: string): void {
@@ -3829,16 +3963,16 @@ async function executeMacroById(macroId: string): Promise<void> {
     sceneId: currentSceneRef.value?.id ?? null,
     chat: (txt) => handleSendChat(txt),
     roll: (formula, flavor) => {
-      const posted = chatCtrl.postInput(`/r ${formula}${flavor ? ` # ${flavor}` : ''}`, {
-        author: {
-          id: viewerUserId.value,
-          name: isGm.value ? t('game.topBar.roleGm') : t('game.topBar.rolePlayer'),
-          role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
-        },
-        defaultRollMode: chatRollMode.value,
-      });
-      refreshWorkspaceState();
-      return Number(posted.message?.rolls[0]?.['total'] ?? 0);
+      const line = `/r ${formula}${flavor ? ` # ${flavor}` : ''}`;
+      if (remotePlayerClient()) {
+        // The host rolls for a player: the result is in the chat, the macro does not get it
+        handleSendChat(line);
+        return 0;
+      }
+      const speaker = chatSpeaker();
+      return Number(
+        postLocalChat(withSpeakerNumbers(line, speaker), speaker).message?.rolls[0]?.['total'] ?? 0,
+      );
     },
     notify: (msg) => notify(msg, 'info'),
     drawTable: (tableId) => handleRollTable(tableId),
@@ -3846,81 +3980,223 @@ async function executeMacroById(macroId: string): Promise<void> {
   refreshWorkspaceState();
 }
 
-/** Whisper names (`/w Ann Bob`, `/w gm`) to user ids of the session's players and GM. */
-function resolveWhisperTargets(names: readonly string[]): string[] {
-  const ids = new Set<string>();
-  for (const raw of names) {
-    const name = raw.toLowerCase();
-    for (const p of lobbyPlayers.value) {
-      const isGmName = name === 'gm' || name === t('game.topBar.roleGm').toLowerCase();
-      if ((isGmName && p.role >= USER_ROLES.ASSISTANT) || p.name.toLowerCase() === name) {
-        ids.add(p.userId);
-      }
-    }
-  }
-  return [...ids];
+function whisperTargets(names: readonly string[]): string[] {
+  return resolveWhisperNames(names, worldUsersList.value, actorsList.value, [
+    t('game.topBar.roleGm'),
+  ]);
 }
 
-function handleSendChat(rawInput: string): void {
-  const trimmed = rawInput.trim();
-  if (!trimmed) return;
-  const senderName = isGm.value ? t('game.topBar.roleGm') : t('game.topBar.rolePlayer');
-  markUserSpeaking(viewerUserId.value);
-  const session = remotePlayerClient();
-  if (session) {
-    const action = chatInputCommand(
-      trimmed,
-      chatRollMode.value,
-      {
-        sceneId: currentSceneRef.value?.id ?? null,
-        actorId: selectedCharacterId.value,
-        tokenId: selectedTokenHud.value?.document.id ?? null,
-        alias: selectedTokenHud.value?.document.name ?? null,
-      },
-      (names) => resolveWhisperTargets(names),
-    );
-    if (action) {
-      sendPlayerCommand(session, action);
-      return;
-    }
+/** Who speaks when the viewer writes: the selected creature, or their own character, as in Foundry. */
+function chatSpeaker(): { scene: string | null; actor: string | null; token: string | null; alias: string } {
+  const scene = currentSceneRef.value?.id ?? null;
+  const selected = selectedTokenHud.value?.document;
+  if (selected && canEditTokenDocument(selected)) {
+    return { scene, actor: selected.actorId, token: selected.id, alias: selected.name };
   }
-  const res = chatCtrl.postInput(trimmed, {
+  const ownId =
+    selectedCharacterId.value ??
+    worldUsersList.value.find((u) => u.id === viewerUserId.value)?.characterId;
+  const own = ownId ? actorsList.value.find((a) => a.id === ownId) : undefined;
+  if (!own) return { scene, actor: null, token: null, alias: viewerName.value };
+  const token = engineRef.value?.tokens.getAllTokens().find((tok) => tok.actorId === own.id);
+  return { scene, actor: own.id, token: token?.id ?? null, alias: token?.name ?? own.name };
+}
+
+function explainChatError(error: ChatInputError, input: string): void {
+  const reply = error.code === 'noRecipient' && /^\/reply\b/i.test(input);
+  notify(
+    t(`docs.chat.error.${reply ? 'noReply' : error.code}`, { detail: error.detail ?? '' }),
+    'warning',
+  );
+}
+
+type ChatSpeaker = ReturnType<typeof chatSpeaker>;
+
+function postLocalChat(input: string, speaker: ChatSpeaker): ReturnType<typeof chatCtrl.postInput> {
+  const posted = chatCtrl.postInput(input, {
     author: {
       id: viewerUserId.value,
-      name: senderName,
+      name: viewerName.value,
       role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
     },
     defaultRollMode: chatRollMode.value,
-    speaker: {
-      scene: currentSceneRef.value?.id ?? null,
-      token: selectedTokenHud.value?.document.id ?? null,
-      alias: selectedTokenHud.value?.document.name ?? senderName,
+    resolveWhisper: whisperTargets,
+    speaker,
+  });
+  refreshWorkspaceState();
+  return posted;
+}
+
+/** Posts what the viewer wrote. `giveBack` returns the text to the box when it was not posted. */
+function handleSendChat(
+  rawInput: string,
+  giveBack?: () => void,
+  speaker: ChatSpeaker = chatSpeaker(),
+): void {
+  const input = withSpeakerNumbers(rawInput.trim(), speaker);
+  if (!input) return;
+  const refuse = (error: ChatInputError): void => {
+    explainChatError(error, input);
+    giveBack?.();
+  };
+  const session = remotePlayerClient();
+  let local: { kind: string; macroName?: string };
+  if (session) {
+    const { scene, actor, token, alias } = speaker;
+    const outcome = chatInputCommand(
+      input,
+      chatRollMode.value,
+      { sceneId: scene, actorId: actor, tokenId: token, alias },
+      { resolve: whisperTargets, replyTo: () => chatCtrl.lastWhisperTo(viewerUserId.value) },
+    );
+    if ('error' in outcome) return refuse(outcome.error);
+    if ('action' in outcome) {
+      markUserSpeaking(viewerUserId.value);
+      sendPlayerCommand(session, outcome.action, giveBack);
+      return;
+    }
+    local = outcome.local;
+  } else {
+    const posted = postLocalChat(input, speaker);
+    if (posted.error) return refuse(posted.error);
+    if (posted.message) markUserSpeaking(viewerUserId.value);
+    local = posted.command;
+  }
+  if (local.kind === 'help') pushToast({ title: t('docs.chat.help'), tone: 'info', timeout: 20_000 });
+  else if (local.kind === 'clear') void handleClearChat();
+  else if (local.kind === 'macro') {
+    const found = macroCtrl.findByName(local.macroName ?? '');
+    if (found) void executeMacroById(found.id);
+    else {
+      notify(t('docs.chat.error.noMacro', { detail: local.macroName ?? '' }), 'warning');
+      giveBack?.();
+    }
+  }
+}
+
+const systemQuickRolls = computed(() => {
+  void systemTypeLabels.value;
+  return pluginManager.registry.getTokenHudProvider()?.quickRolls?.(sheetLocale.value) ?? [];
+});
+const quickRolls = computed(() =>
+  props.showDicePanel
+    ? systemQuickRolls.value.map(({ text, request }) => ({ text, label: request.label }))
+    : null,
+);
+
+function rollDie(faces: number, blind: boolean): void {
+  handleSendChat(`${blind ? '/br' : '/r'} 1d${faces}`);
+}
+
+/** Rolls for the only selected token, else for the character of the user. */
+function rollQuick(index: number): void {
+  const request = systemQuickRolls.value[index]?.request;
+  if (!request) return;
+  const { actor, token, alias } = chatSpeaker();
+  handleSheetRoll(
+    { ...request, skipDialog: 'always', speakerTokenId: token ?? undefined, speakerAlias: alias },
+    actor ?? undefined,
+  );
+}
+
+function handleExportChat(): void {
+  const viewer = { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER };
+  const blob = new Blob([chatCtrl.exportLog('txt', viewer)], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `delve-chat-${new Date().toISOString().slice(0, 10)}.txt`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/** Deletes the whole log for everybody; only the GM may. */
+async function handleClearChat(): Promise<void> {
+  if (!isGm.value) {
+    notify(t('sheets.rejectReason.FORBIDDEN'), 'warning');
+    return;
+  }
+  const ok = await confirmDialog({
+    title: t('docs.chat.clearConfirmTitle'),
+    message: t('docs.chat.clearConfirm'),
+    danger: true,
+  });
+  if (!ok) return;
+  chatCtrl.clearLog();
+  refreshWorkspaceState();
+}
+
+function inspectRoll(messageId: string): void {
+  const message = chatMessages.value.find((m) => m.id === messageId);
+  floatingWindows.open({
+    id: `chat-inspect:${messageId}`,
+    title: t('docs.chat.inspect.title', { name: message?.flavor || (message?.speaker.alias ?? '') }),
+    icon: 'glasses',
+    width: 650,
+    height: 500,
+    minWidth: 420,
+    minHeight: 260,
+    component: RollInspector,
+    props: {
+      messageId,
+      getMessages: () => chatMessages.value,
+      getKinds: () => damageKinds.value,
+      partOptions: (part: RollInspectionPart, domains: readonly string[]) =>
+        pluginManager.registry.getCombatAutomation()?.partOptions?.(part, domains) ?? [],
     },
   });
+}
 
-  if (res.command.kind === 'macro' && res.command.macroName) {
-    const found = macroCtrl.findByName(res.command.macroName);
-    if (found) void executeMacroById(found.id);
+function handleMessageCommand(messageId: string, command: ChatMessageCommand): void {
+  if (command === 'inspect') {
+    inspectRoll(messageId);
+    return;
   }
-
-  if (/^\/(?:r|roll|gmroll|blindroll|selfroll)\s+/i.test(trimmed)) {
-    const specs = extractDiceSpecs(trimmed);
-    if (specs.length > 0) {
-      dice3dRef.value?.rollDice(specs);
-    }
+  if (command === 'popout') {
+    const message = chatMessages.value.find((m) => m.id === messageId);
+    floatingWindows.open({
+      id: `chat-message:${messageId}`,
+      title: t('docs.chat.messageTitle', { name: message?.speaker.alias ?? '' }),
+      icon: 'message-square',
+      width: 340,
+      height: 320,
+      minWidth: 280,
+      minHeight: 160,
+      component: ChatMessageWindow,
+      props: {
+        messageId,
+        getMessages: () => chatMessages.value,
+        getContext: () => chatContext.value,
+        handlers: {
+          'roll-damage': handleFollowupDamage,
+          'chat-action': handleChatCardAction,
+          command: handleMessageCommand,
+        },
+      },
+    });
+    return;
+  }
+  const session = remotePlayerClient();
+  if (session) {
+    sendPlayerCommand(
+      session,
+      command === 'delete'
+        ? { type: 'doc.delete', collection: 'ChatMessage', id: messageId }
+        : { type: 'chat.reveal', messageId, visible: command === 'show' },
+    );
+    return;
+  }
+  if (command === 'delete') chatCtrl.removeMessages([messageId]);
+  else {
+    const gmIds = worldUsersList.value.filter((u) => u.role >= USER_ROLES.ASSISTANT).map((u) => u.id);
+    const doc = chatCtrl.updateMessage(messageId, chatVisibility(command === 'show', gmIds));
+    if (doc) hostSessionRef.value?.state.upsertDocument('ChatMessage', doc);
   }
   refreshWorkspaceState();
 }
 
-function handleExportChat(): void {
-  const text = chatCtrl.exportLog('markdown');
-  const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `delve-chat-${Date.now()}.md`;
-  a.click();
-  URL.revokeObjectURL(url);
+function handleChatCardAction(ev: ChatCardAction): void {
+  void chatCtrl.triggerCardAction({ ...ev, userId: viewerUserId.value });
 }
 
 function handleRollTable(tableId: string): void {
@@ -4137,6 +4413,7 @@ function openSystemTool(toolId: string): void {
       };
     },
     createActor: upsertWorldActor,
+    postChatCard: (req) => handleSheetChatCard(req),
     spawnTokensOnScene: (
       entries: readonly SystemToolSpawnTokenInput[],
       options?: { addToCombat?: boolean; startCombat?: boolean },
@@ -4318,19 +4595,25 @@ function openPrototypeTokenForActor(actorId: string): void {
 // Chat Card Combat Actions (IWR / Shield Block / Undo / Hero Point Reroll) &
 // Live Combat Turn-Start / Turn-End Automation
 // ---------------------------------------------------------------------------
-const pendingRollDialog = shallowRef<{
-  request: SheetRollRequest;
-  actorId?: string;
-  targetName: string | null;
-  targetFlanking: boolean;
-  flatChecks: ChatCardFlatCheck[];
-} | null>(null);
-
-function startInteractiveTemplatePreview(spec: ChatCardTemplateMeta): void {
+function startInteractiveTemplatePreview(spec: ChatCardTemplateMeta, messageId?: string): void {
   const engine = engineRef.value;
   if (!engine) return;
-  engine.beginTemplatePreview(spec);
+  engine.beginTemplatePreview({
+    ...spec,
+    ...(messageId ? { flags: { delve: { messageId } } } : {}),
+  });
   notify(t('game.templatePreview.hint'), 'info');
+}
+
+const isTemplateOf =
+  (message: ChatMessageDocument) =>
+  (tpl: MeasuredTemplateDocument): boolean =>
+    tpl.flags.delve?.messageId === message.id;
+
+/** An area of the card that the viewer may remove. */
+function hasTemplateOf(message: ChatMessageDocument): boolean {
+  const areas = engineRef.value?.getTemplates().filter(isTemplateOf(message)) ?? [];
+  return areas.some((tpl) => isGm.value || tpl.author === viewerUserId.value);
 }
 
 /** Targets of the viewer: those of other users never steer the viewer's rolls and buttons. */
@@ -4342,15 +4625,22 @@ function ownTargetTokens(): TokenDocument[] {
     .flatMap((id) => engine.tokens.getToken(id) ?? []);
 }
 
-function getTargetedOrSelectedTokens(): TokenDocument[] {
-  const engine = engineRef.value;
-  if (!engine) return [];
-  const targeted = ownTargetTokens();
-  if (targeted.length > 0) return targeted;
-  const selectedIds = engine.tokens.getSelectedIds();
-  const selected = engine.tokens.getAllTokens().filter((tok) => selectedIds.includes(tok.id));
-  if (selected.length > 0) return selected;
-  return selectedTokenHud.value ? [selectedTokenHud.value.document] : [];
+/** Creatures the viewer deals damage to: the selected ones, or the own character; says so when nobody is. */
+function damagedTokens(): TokenDocument[] {
+  const tokens = controlledTokenIds().flatMap((id) => {
+    const tok = engineRef.value?.tokens.getToken(id);
+    return tok && canEditTokenDocument(tok) ? [tok] : [];
+  });
+  if (tokens.length === 0) notify(t('docs.hotbar.noTokens'), 'danger');
+  return tokens;
+}
+
+function blockingShields(): readonly ShieldOption[] | null {
+  const [token, ...others] = damagedTokens();
+  if (!token) return null;
+  const actor = others.length === 0 ? getEffectiveActorForToken(token) : null;
+  const automation = pluginManager.registry.getCombatAutomation();
+  return (actor && automation?.blockingShields?.(actor, sheetLocale.value)) ?? [];
 }
 
 // --- Checks against a target ---------------------------------------------------------------------------
@@ -4413,7 +4703,9 @@ const checkWorld: CheckWorld = {
       (a) => a,
     ),
   actor: getPreparedActorById,
-  message: (id) => chatCtrl.getAllMessages().find((m) => m.id === id) ?? null,
+  source: (id) => actorsList.value.find((a) => a.id === id) ?? null,
+  message: (id) => chatCtrl.getMessage(id),
+  item: (id) => itemsList.value.find((it) => it.id === id) ?? null,
   hasPlayerOwner(actor) {
     const players = worldUsersList.value.filter((u) => u.role < USER_ROLES.GM);
     return players.some((u) => resolveOwnership(actor.ownership, u) >= OWNERSHIP_LEVELS.OWNER);
@@ -4438,6 +4730,25 @@ const checkWorld: CheckWorld = {
       }
     }
   },
+  setSystem(token, patch) {
+    const tok = tokenOnAnyScene(token.id);
+    const base = actorsList.value.find((a) => a.id === tok?.actorId);
+    if (!tok) return;
+    if (tok.actorLink && base) {
+      updateActorDoc(base.id, { system: { ...base.system, ...patch } });
+      return;
+    }
+    const system = { ...(tok.delta?.system as Record<string, unknown> | undefined), ...patch };
+    const delta = { ...tok.delta, system };
+    if (!onCanvas(tok.id)) {
+      updateStoredToken(tok.id, { delta });
+      return;
+    }
+    updateTokenDelta(tok.id, { delta });
+    syncUnlinkedToken(tok.id);
+    commitSceneMutation(t('game.hud.status'));
+    editorRevision.value += 1;
+  },
   changeItems(token, add, removeIds) {
     changeTokenItems(token.id, add, removeIds);
     if (!onCanvas(token.id)) return;
@@ -4445,7 +4756,111 @@ const checkWorld: CheckWorld = {
     editorRevision.value += 1;
     syncSelectedTokenHud();
   },
+  removeItems(actorId, ids) {
+    const actor = actorsList.value.find((a) => a.id === actorId);
+    if (actor) updateActorDoc(actorId, { items: actor.items.filter((it) => !ids.includes(it.id)) });
+  },
 };
+
+/** Damage changes creatures of any scene; the players see what happened to them. */
+const damageWorld: DamageWorld = {
+  ...checkWorld,
+  write(token, { actorSystemPatch: system, actorItemsPatch: items, tokenDeltaPatch: delta, tokenStatusEffects }) {
+    asDamage(() => {
+      const actorId = token.actorId;
+      if (actorId && (system || items)) {
+        updateActorDoc(actorId, { ...(system ? { system } : {}), ...(items ? { items } : {}) });
+      }
+      const patch: Partial<TokenDocument> = {
+        ...(delta ? { delta } : {}),
+        ...(tokenStatusEffects ? { statusEffects: tokenStatusEffects } : {}),
+      };
+      if (!onCanvas(token.id)) updateStoredToken(token.id, patch);
+      // A linked token has followed its actor already
+      else if (delta) updateTokenDelta(token.id, patch);
+    });
+  },
+  settle(token, { hpAfter, instantDeath, healing }) {
+    asDamage(() => {
+      const isMarked = markDeadAtZero(token.id, hpAfter, instantDeath);
+      if (!engineRef.value?.tokens.getToken(token.id)) return;
+      if (isMarked || !token.actorLink) commitSceneMutation(t('game.combatAuto.damageReportTitle'));
+      syncTokenResourcesForToken(token.id, healing ? 'heal' : 'damage');
+    });
+    syncSelectedTokenHud();
+    refreshWorkspaceState();
+  },
+  hitPoints: (token) => resolveTokenHpState(token, getEffectiveActorForToken(token)),
+  setHitPoints(token, value) {
+    const actor = actorsList.value.find((a) => a.id === token.actorId) ?? null;
+    const { max } = resolveTokenHpState(token, getEffectiveActorForToken(token));
+    const mut = buildTokenHpMutation(token, actor, value, max);
+    return mut.target === 'actor' ? { actorSystemPatch: mut.systemPatch } : { tokenDeltaPatch: mut.delta };
+  },
+  report(token, card, userId) {
+    // Without a token the numbers of a sheet are only corrected
+    if (token.id.startsWith(ACTOR_HUD_PREFIX)) return;
+    const author = worldUsersList.value.find((u) => u.id === userId);
+    chatCtrl.postCard(card, {
+      author: {
+        id: userId,
+        name: author?.name ?? viewerName.value,
+        role: author?.role ?? (isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER),
+      },
+      speaker: {
+        scene: sceneWithToken(token.id)?.id ?? currentSceneRef.value?.id ?? null,
+        actor: token.actorId,
+        token: token.id,
+        alias: token.name,
+      },
+    });
+  },
+  gmIds: gmUserIds,
+  markUndone: (messageId) => patchMessageRoll(messageId, { undone: true }),
+  say: (key, values) =>
+    key === 'undone'
+      ? t('game.combatAuto.plainUndone', values)
+      : t(key === 'healing' ? 'game.combatAuto.plainHealing' : 'game.combatAuto.plainDamage', {
+          actor: '{actor}',
+          ...values,
+        }),
+};
+
+/** Damage that waits for a bonus or a penalty (Shift). */
+const pendingAdjustment = shallowRef<{ messageId: string; request: DamageRequest } | null>(null);
+
+/** Damage goes through the host: only there is everything about the creature known. */
+function dealCardDamage(messageId: string, request: DamageRequest): void {
+  const session = remotePlayerClient();
+  const message = checkWorld.message(messageId);
+  if (session) {
+    void askHost<readonly string[]>(session, { type: 'chat.action', action: 'applyDamage', messageId, ...request, tokenIds: [...request.tokenIds] }).then(
+      (warnings) => warnAll(warnings ?? []),
+    );
+  } else if (message) {
+    void when(applyCardDamage(damageWorld, message, request, viewerUserId.value), warnAll);
+  }
+}
+
+function confirmAdjustment(amount: number): void {
+  const waiting = pendingAdjustment.value;
+  pendingAdjustment.value = null;
+  if (!waiting) return;
+  const { messageId, request } = waiting;
+  // "+3" to healing is more healing
+  dealCardDamage(messageId, { ...request, addend: amount * Math.sign(request.multiplier) });
+}
+
+function undoReportedDamage(messageId: string): void {
+  const session = remotePlayerClient();
+  const message = checkWorld.message(messageId);
+  const done = (text: string | null | undefined): void => {
+    if (text) notify(text, 'info');
+  };
+  if (session) {
+    void askHost<string>(session, { type: 'chat.action', action: 'undoDamage', messageId }).then(done);
+  } else if (message) done(undoCardDamage(damageWorld, message));
+}
 
 /** Conditions and effects that follow from a check. The GM's machine does it for every roll. */
 async function settleOutcome(
@@ -4454,8 +4869,10 @@ async function settleOutcome(
 ): Promise<void> {
   const roll = message.rolls[0] as Record<string, unknown> | undefined;
   if (!roll) return;
-  const replaced = typeof roll['rerollOf'] === 'string' ? roll['rerollOf'] : null;
-  if (replaced && !confirmed && !option) undoMessageOutcome(replaced);
+  if (!confirmed && !option) {
+    endSpentEffects(checkWorld, message);
+    if ((roll as unknown as StructuredRollCard).check?.initiative) setInitiativeFrom(message);
+  }
   const author = worldUsersList.value.find((u) => u.id === message.author);
   const outcome = await applyOutcome(checkWorld, message, {
     hold: message.blind && author !== undefined && author.role < USER_ROLES.GM,
@@ -4492,44 +4909,235 @@ function patchMessageRoll(messageId: string, patch: Record<string, unknown>): vo
 }
 
 function undoMessageOutcome(messageId: string): boolean {
-  const message = chatCtrl.getAllMessages().find((m) => m.id === messageId);
+  const message = chatCtrl.getMessage(messageId);
   if (!message || !undoOutcome(checkWorld, message)) return false;
   const outcome = (message.rolls[0] as Record<string, unknown>)['outcome'] as RollOutcomeReport;
   patchMessageRoll(messageId, { outcome: { ...outcome, undone: true } });
   return true;
 }
 
+/**
+ * A link that a player rolls: it must stand in a text the player can read, and says about somebody else's
+ * creature no more than the GM lets it.
+ */
+function linkOfPlayer(link: TextLinkRef, user: PlayerRoll['user']): TextLinkRef {
+  const { params, messageId } = link;
+  const loose: TextLinkRef = { params: { ...params, showdc: 'gm' } };
+  if (messageId) {
+    const message = chatCtrl.getMessage(messageId);
+    const seen = message && filterDocumentForUser('ChatMessage', message, user);
+    if (!seen) return loose;
+    const written = hiddenCheckParams(message.content, params);
+    return { messageId, params: written ?? params };
+  }
+  const { actor, item } = sourceOfText(checkWorld, link);
+  const owner = actor ?? item;
+  const level = owner ? resolveOwnership(owner.ownership, user) : OWNERSHIP_LEVELS.NONE;
+  if (level < OWNERSHIP_LEVELS.OBSERVER) return loose;
+  return level >= OWNERSHIP_LEVELS.OWNER ? link : { ...link, params: { ...params, showdc: 'gm' } };
+}
+
+/** The card of a player with links the host has checked. */
+function cardWithCheckedLinks(card: PlayerRoll['card'], user: PlayerRoll['user']): PlayerRoll['card'] {
+  const { check, damageRef } = card;
+  return {
+    ...card,
+    ...(check?.link ? { check: { ...check, link: linkOfPlayer(check.link, user) } } : {}),
+    ...(damageRef?.link ? { damageRef: { ...damageRef, link: linkOfPlayer(damageRef.link, user) } } : {}),
+  };
+}
+
+/** A roll of a player as the host sees it: only the owner of a creature makes something happen with it. */
+function hostedRoll({ user, card, speaker }: Pick<PlayerRoll, 'user' | 'card' | 'speaker'>): {
+  owns: boolean;
+  subject: CheckSubject;
+  target: TokenDocument | null;
+} {
+  const actor = speaker.actor ? (actorsList.value.find((a) => a.id === speaker.actor) ?? null) : null;
+  const owns = actor !== null && resolveOwnership(actor.ownership, user) >= OWNERSHIP_LEVELS.OWNER;
+  const targets = hostSessionRef.value?.state.getTargetsOf(user.id) ?? [];
+  // Damage goes to whom the attack went to, even when the player aims at somebody else by now
+  const isAimed = (tokenId: string): boolean =>
+    targets.includes(tokenId) ||
+    (card.kind === 'damage' &&
+      chatCtrl
+        .getAllMessages()
+        .some((m) => m.author === user.id && cardOfMessage(m)?.['targetTokenId'] === tokenId));
+  const own = speaker.token ? tokenOnAnyScene(speaker.token) : null;
+  const token = own?.actorId === actor?.id ? own : null;
+  return {
+    owns,
+    subject: {
+      token,
+      actor: token ? getEffectiveActorForToken(token) : actor && getPreparedActorById(actor.id),
+    },
+    target:
+      owns && card.targetTokenId && isAimed(card.targetTokenId)
+        ? tokenOnAnyScene(card.targetTokenId)
+        : null,
+  };
+}
+
+const settleRolled = (message: ChatMessageDocument): void => void settleOutcome(message);
+
+const rerollWorld: RerollWorld = {
+  checks: checkWorld,
+  chat: chatCtrl,
+  setActorSystem: (actorId, system) => updateActorDoc(actorId, { system }),
+  takeBack: (message) => void undoOutcome(checkWorld, message),
+  say: (key, values) => t(`docs.chat.reroll.${key}`, values),
+};
+
+/** Rolls the check of a message again; the GM's machine does it for everybody. */
+function rerollCheck(messageId: string, choice: RerollChoice): void {
+  const session = remotePlayerClient();
+  const answer = session
+    ? askHost<string | null>(session, { type: 'chat.action', action: 'reroll', messageId, ...choice })
+    : rerollMessage(rerollWorld, messageId, choice, settleRolled);
+  void when(answer, (reason) => {
+    if (reason) notify(reason, 'warning');
+    refreshWorkspaceState();
+  });
+}
+
 /** Rolls of the players: the host adds the target's numbers, rolls and applies the result. */
 const playerRollResolver: PlayerRollResolver = {
-  prepare({ user, formula, card, speaker }) {
-    const actor = speaker.actor ? (actorsList.value.find((a) => a.id === speaker.actor) ?? null) : null;
-    const token = speaker.token ? tokenOnAnyScene(speaker.token) : null;
-    const owns = actor !== null && resolveOwnership(actor.ownership, user) >= OWNERSHIP_LEVELS.OWNER;
-    const targets = hostSessionRef.value?.state.getTargetsOf(user.id) ?? [];
-    const target =
-      owns && card.targetTokenId && targets.includes(card.targetTokenId)
-        ? tokenOnAnyScene(card.targetTokenId)
-        : null;
-    const replaced = chatCtrl.getAllMessages().find((m) => m.id === card.rerollOf);
-    const own: StructuredRollCard = {
-      ...card,
-      // Only the owner of a creature makes something happen with it, and only to their own rolls
-      check: owns ? card.check : undefined,
-      rerollOf: replaced?.author === user.id ? card.rerollOf : undefined,
-    };
-    const subject = {
-      token: token?.actorId === actor?.id ? token : null,
-      actor: token && token.actorId === actor?.id ? getEffectiveActorForToken(token) : actor,
-    };
-    return completePlayerCard(checkWorld, { formula, card: own }, subject, target);
+  prepare(roll) {
+    const { formula } = roll;
+    const card = cardWithCheckedLinks(roll.card, roll.user);
+    const { owns, subject, target } = hostedRoll(roll);
+    const request = requestOfCard({ ...card, check: owns ? card.check : undefined }, formula);
+    // Damage of a text comes from its creature, whoever clicks on it
+    const dealer = card.damageRef?.link && subjectOfLink(checkWorld, card.damageRef.link);
+    return when(planRoll(checkWorld, request, subject, target, card.edits), (plan) => ({
+      formula: plan.request.formula,
+      card: cardOfRequest(plan.request),
+      ...(plan.request.check?.initiative && isHiddenCombatant(subject.token) ? { rollMode: 'gmroll' } : {}),
+      ...(dealer?.actor
+        ? {
+            speaker: {
+              scene: roll.speaker.scene,
+              actor: dealer.actor.id,
+              token: dealer.token?.id ?? null,
+              alias: dealer.token?.name || dealer.actor.name,
+            },
+          }
+        : {}),
+    }));
   },
-  rolled: (message) => void settleOutcome(message),
+  preview(roll) {
+    const { owns, subject, target } = hostedRoll(roll);
+    if (!owns) return null;
+    const refusal = roll.card.check?.initiative && initiativeRefusal(subject.token, roll.speaker.alias);
+    if (refusal) return refusal;
+    const card = cardWithCheckedLinks(roll.card, roll.user);
+    return previewForPlayer(checkWorld, requestOfCard(card, '1d20'), subject, target, card.edits);
+  },
+  rolled: settleRolled,
+  applyDamage: ({ user, message, ...request }) => applyCardDamage(damageWorld, message, request, user.id),
+  undoDamage: (message) => undoCardDamage(damageWorld, message),
+  setInitiative: (message) => setInitiativeFrom(message),
+  reroll: (message, choice) =>
+    when(rerollMessage(rerollWorld, message.id, choice, settleRolled), (reason) => {
+      refreshWorkspaceState();
+      return reason;
+    }),
+  damageToken: ({ user, tokenId, amount }) => applyTypedDamage(damageWorld, tokenId, amount, user.id),
   prepareCard(card, { user, speaker }) {
     const actor = actorsList.value.find((a) => a.id === speaker.actor);
     const owns = actor && resolveOwnership(actor.ownership, user) >= OWNERSHIP_LEVELS.OWNER;
-    return { ...card, actions: owns ? cardActions(checkWorld, card.actions) : undefined };
+    return { ...card, actions: owns ? cardActions(checkWorld, actor, card.actions) : undefined };
   },
 };
+
+const linkRules = (): LinkRules => ({
+  provider: pluginManager.registry.getTokenHudProvider() ?? null,
+  rollData: (source) => checkWorld.automation()?.rollData?.(source) ?? {},
+  locale: sheetLocale.value,
+  getSetting: getSystemSetting,
+});
+
+/** Formulas and links that the viewer typed take their numbers from the creature that speaks. */
+function withSpeakerNumbers(input: string, { actor, token }: ChatSpeaker): string {
+  if (!/@|\[\[/.test(input)) return input;
+  const source = sourceOfText(checkWorld, { actorId: actor ?? undefined, tokenId: token ?? undefined });
+  return settleTyped(input, source, linkRules());
+}
+
+/** Whose text a link stands in: what the window or the message says about itself. */
+function textOriginOf(origin: EnricherOrigin): TextOrigin {
+  const text = (key: string): string | undefined =>
+    typeof origin[key] === 'string' ? (origin[key] as string) : undefined;
+  return {
+    actorId: text('actorId'),
+    tokenId: text('tokenId'),
+    itemId: text('itemId'),
+    messageId: text('messageId'),
+    ...(typeof origin['rank'] === 'number' ? { rank: origin['rank'] } : {}),
+  };
+}
+
+const isOwnedByViewer = (doc: Pick<ActorDocument, 'ownership'>): boolean =>
+  isGm.value || resolveOwnership(doc.ownership, viewerAcl()) >= OWNERSHIP_LEVELS.OWNER;
+
+const viewerAcl = (): { id: string; role: UserRole } =>
+  worldUsersList.value.find((u) => u.id === viewerUserId.value) ?? {
+    id: viewerUserId.value,
+    role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
+  };
+
+function linkViewer(reader: EnricherReader): TextLinkViewer {
+  const source = sourceOfText(checkWorld, textOriginOf(reader.origin));
+  return {
+    isGm: reader.isGm,
+    knowsDc: reader.knowsDc,
+    mayAct: source.actor !== null && isOwnedByViewer(source.actor),
+    source,
+    getSetting: getSystemSetting,
+  };
+}
+
+/** Links go to the chat from the texts of the viewer: a creature, an item, a message, a journal of the GM. */
+function mayRepost(origin: EnricherOrigin): boolean {
+  if (isGm.value) return true;
+  const { messageId, ...own } = textOriginOf(origin);
+  if (messageId && chatCtrl.getMessage(messageId)?.author === viewerUserId.value) return true;
+  const { actor, item } = sourceOfText(checkWorld, messageId ? { messageId } : own);
+  const owner = actor ?? item;
+  return owner !== null && isOwnedByViewer(owner);
+}
+
+const speakerOfText = (origin: TextOrigin): ChatSpeaker | null => {
+  const { actor, token } = sourceOfText(checkWorld, origin);
+  if (!actor || !isOwnedByViewer(actor)) return null;
+  const scene = currentSceneRef.value?.id ?? null;
+  return { scene, actor: actor.id, token: token?.id ?? null, alias: token?.name || actor.name };
+};
+
+const escapeHtml = (text: string): string =>
+  text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+
+/** Posts a link, so that others can roll it (`repostAction`). */
+function repostLinks(posts: readonly EnricherPost[], from: EnricherOrigin): void {
+  const origin = textOriginOf(from);
+  const speaker = speakerOfText(origin) ?? chatSpeaker();
+  const links = posts.map(({ text, name, hidden }) =>
+    name ? `<span${hidden ? ' data-secret="gm"' : ''}>${escapeHtml(name)}</span> ${text}` : text,
+  );
+  const { itemId } = origin.messageId
+    ? originOfMessage(chatCtrl.getMessage(origin.messageId)!)
+    : origin;
+  handleSheetChatCard(
+    {
+      title: '',
+      content: `<p>${links.length > 1 ? checkGroup(links) : links.join('')}</p>`,
+      itemId,
+      speakerTokenId: speaker.token ?? undefined,
+      speakerAlias: speaker.alias,
+    },
+    speaker.actor ?? undefined,
+  );
+}
 
 interface EnricherRoller {
   readonly actor: ActorDocument;
@@ -4539,61 +5147,95 @@ interface EnricherRoller {
 const SAVES: readonly string[] = ['fortitude', 'reflex', 'will'];
 
 /**
- * Who rolls a link in a text (`inline-roll-links.ts`): the creature of the sheet it stands in, else the
- * selected token, else the character of the player, else the owner of the item (but never for a save).
+ * Who rolls a link in a text (`inline-roll-links.ts`): whom the link names, the creature of the sheet it
+ * stands in, all selected tokens, the character of the player, else the creature of the text (but never for
+ * a save).
  */
-function enricherRoller(origin: unknown, save: boolean): EnricherRoller | null {
-  const sheet = origin as SheetContext | undefined;
+function enricherRollers(from: EnricherOrigin, params: LinkParams, save: boolean): EnricherRoller[] {
+  const byActor = (actor: ActorDocument | null, tokenId?: string): EnricherRoller[] =>
+    actor && isOwnedByViewer(actor)
+      ? [{ actor, roll: (req) => handleSheetRoll({ ...req, speakerTokenId: tokenId }, actor.id) }]
+      : [];
+  const { actor: owner, token } = sourceOfText(checkWorld, textOriginOf(from));
+  if (params['roller'] === 'self') return byActor(owner, token?.id);
+  if (params['roller'] === 'party') {
+    return byActor(getPreparedActorById(actorsList.value.find((a) => a.type === 'party')?.id ?? null));
+  }
+  const sheet = from['sheet'] as SheetContext | undefined;
   if (sheet?.documentType === 'Actor' && sheet.editable) {
     const actor = sheet.getDocument() as ActorDocument | null;
-    if (actor && !['loot', 'party'].includes(actor.type)) return { actor, roll: sheet.roll };
+    if (actor && !['loot', 'party'].includes(actor.type)) return [{ actor, roll: sheet.roll }];
   }
-  const token = hudTokenDocument(controlledTokenIds()[0] ?? '');
-  const selected = token && canEditTokenDocument(token) ? getEffectiveActorForToken(token) : null;
-  const actor = selected ?? getPreparedActorById(selectedCharacterId.value);
-  if (actor && actor.type !== 'loot') return { actor, roll: (req) => handleSheetRoll(req, actor.id) };
-  const owner = save || !sheet?.editable ? null : getPreparedActorById(sheet.parentActorId);
-  return owner && { actor: owner, roll: (req) => handleSheetRoll(req, owner.id) };
+  const selected = controlledTokenIds().flatMap((id) => {
+    const tok = hudTokenDocument(id);
+    const actor = tok && canEditTokenDocument(tok) ? getEffectiveActorForToken(tok) : null;
+    return actor && !['loot', 'party'].includes(actor.type) ? byActor(actor, id) : [];
+  });
+  if (selected.length > 0) return selected;
+  const own = byActor(getPreparedActorById(selectedCharacterId.value));
+  return own.length > 0 || save ? own : byActor(owner, token?.id);
 }
 
-function handleEnricherCheck(check: ParsedCheckEnricher, ev: MouseEvent, origin?: unknown): void {
-  const roller = enricherRoller(origin, SAVES.includes(check.type.toLowerCase()));
-  if (!roller) {
+function handleEnricherCheck(check: ParsedCheckEnricher, ev: MouseEvent, from: EnricherOrigin): void {
+  const rollers = enricherRollers(from, check.params, SAVES.includes(check.type.toLowerCase()));
+  if (rollers.length === 0) {
     notify(t('docs.hotbar.noTokens'), 'warning');
     return;
   }
-  const { actor } = roller;
   const query = new URLSearchParams(check.params);
-  if (check.dcHidden) query.set('dc-hidden', 'true');
-  const res = pluginManager.registry
-    .getTokenHudProvider()
-    ?.onHudAction?.(actor, `check-link:${query.toString()}`, sheetLocale.value, hudViewer(actor));
-  if (res?.message) notify(res.message, res.refused ? 'warning' : 'info');
-  if (res?.refused) return;
-  const request: SheetRollRequest = res?.rollRequest ?? {
-    label: check.label,
-    formula: '1d20',
-    kind: 'check',
-    traits: check.traits,
-    dc: check.dc ?? undefined,
-    dcHidden: check.dcHidden,
-  };
-  roller.roll({ ...request, skipDialog: ev.shiftKey, speakerAlias: actor.name });
+  const link: TextLinkRef = { ...textOriginOf(from), params: check.params };
+  const answers = rollers.map(({ actor, roll }) => ({
+    actor,
+    roll,
+    res: pluginManager.registry
+      .getTokenHudProvider()
+      ?.onHudAction?.(actor, `check-link:${query.toString()}`, sheetLocale.value, hudViewer(actor)),
+  }));
+  // Those who lack the statistic are left out; nobody has it: the roll was a mistake
+  const reason = answers.every(({ res }) => res?.refused) ? answers[0]?.res?.message : undefined;
+  if (reason) notify(reason, 'warning');
+  for (const { actor, roll, res } of answers) {
+    if (res?.refused) continue;
+    const known = res?.rollRequest;
+    const request: SheetRollRequest = known
+      ? { ...known, ...(known.check ? { check: { ...known.check, link } } : {}) }
+      : {
+          label: check.label,
+          formula: '1d20',
+          kind: 'check',
+          traits: check.traits,
+          dc: check.dc ?? undefined,
+          dcHidden: check.dcHidden,
+        };
+    roll({ ...request, skipDialog: ev.shiftKey, speakerAlias: actor.name });
+  }
 }
 
-function handleEnricherDamage(damage: ParsedDamageEnricher, ev: MouseEvent, origin?: unknown): void {
-  const roller = enricherRoller(origin, false);
-  const request: SheetRollRequest = {
-    kind: 'damage',
-    label: damage.label,
-    formula: damage.formula,
-    damageType: damage.damageType ?? undefined,
-    traits: damage.damageType ? [damage.damageType] : undefined,
-    skipDialog: !ev.shiftKey,
-    speakerAlias: roller?.actor.name,
-  };
-  if (roller) roller.roll(request);
-  else handleSheetRoll(request);
+function handleEnricherDamage(damage: ParsedDamageEnricher, ev: MouseEvent, from: EnricherOrigin): void {
+  const origin = textOriginOf(from);
+  const source = sourceOfText(checkWorld, origin);
+  const { actor, token, item } = source;
+  const known = checkWorld.automation()?.prepareDamage !== undefined;
+  const owner = origin.messageId ? chatCtrl.getMessage(origin.messageId)?.speaker.actor : origin.actorId;
+  const mayAct = actor ? isOwnedByViewer(actor) : !owner;
+  handleSheetRoll(
+    {
+      kind: 'damage',
+      label: damage.params['name'] ?? item?.name ?? t('sheets.chat.damage'),
+      formula: fillFormula(damage.formula, source, linkRules()),
+      ...(known
+        ? { damageRef: { source: 'text', item: item?.id ?? 'text', link: { ...origin, params: damage.params } } }
+        : {
+            damageType: damage.damageType ?? undefined,
+            traits: damage.damageType ? [damage.damageType] : undefined,
+          }),
+      // Somebody else's creature: its numbers are not the player's to see
+      skipDialog: mayAct ? (known ? ev.shiftKey : !ev.shiftKey) : 'always',
+      speakerTokenId: token?.id,
+      speakerAlias: actor?.name,
+    },
+    actor?.id,
+  );
 }
 
 function handleEnricherTemplate(tmpl: ParsedTemplateEnricher): void {
@@ -4642,36 +5284,48 @@ function handleEnricherUuid(uuid: string, label: string): void {
   openCompendiumBrowser(null, undefined, { text: query });
 }
 
-/** A link to an action rolls for the selected creature, else for the character of the player. */
-function runActionLink(slug: string, query: string): void {
-  const own = [...controlledTokenIds(), hudTokenIdForActor(selectedCharacterId.value ?? '')];
-  const tokenId = own.find((id) => id && buildTokenHudSnapshotForId(id)?.canEdit);
-  if (!tokenId) {
-    notify(t('docs.hotbar.noTokens'), 'warning');
-    return;
-  }
-  handleHudActionForToken(tokenId, `act-link:${slug}${query ? `?${query}` : ''}`);
+/** A link to an action rolls for every selected creature, else for the character of the player. */
+function runActionLink(slug: string, query: string, from: EnricherOrigin): void {
+  const editable = (id: string | null | undefined): id is string =>
+    Boolean(id && buildTokenHudSnapshotForId(id)?.canEdit);
+  const { actorId, tokenId } = textOriginOf(from);
+  const own = [hudTokenIdForActor(selectedCharacterId.value ?? ''), tokenId, hudTokenIdForActor(actorId ?? '')];
+  const selected = controlledTokenIds().filter(editable);
+  const rollers = selected.length > 0 ? selected : own.filter(editable).slice(0, 1);
+  if (rollers.length === 0) notify(t('docs.hotbar.noTokens'), 'warning');
+  for (const id of rollers) handleHudActionForToken(id, `act-link:${slug}${query ? `?${query}` : ''}`);
 }
 
 provideEnricherHandlers({
-  onCheck: (check, ev, origin) => handleEnricherCheck(check, ev, origin),
-  onDamage: (damage, ev, origin) => handleEnricherDamage(damage, ev, origin),
+  onCheck: handleEnricherCheck,
+  onDamage: handleEnricherDamage,
   onTemplate: (tmpl) => handleEnricherTemplate(tmpl),
   onUuid: (uuid, label) => handleEnricherUuid(uuid, label),
-  onAction: (slug, query) => runActionLink(slug, query),
+  onAction: (slug, query, _ev, from) => runActionLink(slug, query, from),
+  onRepost: repostLinks,
+  repostLabel: (from) => (mayRepost(from) ? t('docs.chat.repost') : null),
   damageTypeLabel: (slug) => traitLabel(slug),
-  checkLink: (params, viewer) =>
-    pluginManager.registry.getTokenHudProvider()?.checkLink?.(params, sheetLocale.value, {
-      ...viewer,
-      getSetting: hudViewer(null).getSetting,
-    }) ?? null,
+  checkLink: (params, reader) =>
+    linkRules().provider?.checkLink?.(params, sheetLocale.value, linkViewer(reader)) ?? null,
+  damageLink: (params, label, reader) =>
+    linkRules().provider?.damageLink?.(params, sheetLocale.value, linkViewer(reader), label) ?? null,
+  areaLink: (params, reader) =>
+    pluginManager.registry
+      .getTokenHudProvider()
+      ?.areaLink?.(params, sheetLocale.value, linkViewer(reader)) ?? null,
+  fillFormula: (formula, from) =>
+    fillFormula(formula, sourceOfText(checkWorld, textOriginOf(from)), linkRules()),
   actionLink: (slug, params, isGm) =>
     pluginManager.registry
       .getTokenHudProvider()
       ?.actionLink?.(slug, params, sheetLocale.value, isGm) ?? null,
-  onInlineRoll: (formula, mode) => {
-    const cmd = mode && mode.startsWith('/') ? mode : '/r';
-    handleSendChat(`${cmd} ${formula}`);
+  onInlineRoll: ({ formula, mode, flavor }, _ev, from) => {
+    const command = mode.startsWith('/') ? mode : '/r';
+    handleSendChat(
+      `${command} ${formula}${flavor ? ` # ${flavor}` : ''}`,
+      undefined,
+      speakerOfText(textOriginOf(from)) ?? undefined,
+    );
   },
   localize: (key) => {
     const translated = t(key);
@@ -4679,489 +5333,273 @@ provideEnricherHandlers({
   },
 });
 
-function executeResolvedRoll(
-  req: SheetRollRequest,
-  actorId?: string,
-  meta?: {
-    targetName?: string | null;
-    flanking?: boolean;
-    flatChecks?: readonly ChatCardFlatCheck[];
-    rollTwice?: 'normal' | 'fortune' | 'misfortune';
-    heroPointReroll?: boolean;
-  },
-): void {
-  const senderName = isGm.value ? t('game.topBar.roleGm') : t('game.topBar.rolePlayer');
+/** Rolls what is ready to be rolled: here, or on the host when this machine belongs to a player. */
+function executeResolvedRoll(req: SheetRollRequest, actorId?: string): void {
   markUserSpeaking(viewerUserId.value);
-  const flatChecks = meta?.flatChecks ?? req.flatChecks;
-  const targetName = meta?.targetName ?? req.targetName ?? undefined;
-  const flanking = meta?.flanking ?? false;
-  const rollTwice = meta?.rollTwice ?? req.rollTwice;
-  const heroPointReroll = meta?.heroPointReroll ?? req.heroPointReroll;
-
+  const flavor = req.flavor ?? req.label;
+  const rollMode = req.rollMode ?? chatRollMode.value;
+  const card = cardOfRequest(req);
+  const tokenId = req.speakerTokenId ?? selectedTokenHud.value?.document.id ?? null;
   const session = remotePlayerClient();
   if (session) {
     sendPlayerCommand(
       session,
       sheetRollCommand({
         formula: req.formula,
-        flavor: req.flavor ?? req.label,
+        flavor,
         content: req.content,
-        rollMode: req.rollMode ?? chatRollMode.value,
-        card: {
-          kind: req.kind,
-          modifiers: req.modifiers?.map((m) => ({
-            label: m.label,
-            value: m.modifier,
-            type: m.type,
-            enabled: m.enabled,
-            suppressed: m.suppressed,
-          })),
-          traits: req.traits,
-          dc: req.dc,
-          dcHidden: req.dcHidden,
-          damageFormula: req.damageFormula,
-          damageType: req.damageType,
-          img: req.img,
-          actionCost: req.actionCost,
-          rollTwice,
-          heroPointReroll,
-          flatChecks,
-          targetName,
-          targetTokenId: req.targetTokenId,
-          check: req.check,
-          title: req.title,
-          rerollOf: req.rerollOf,
-          flanking,
-          actions: req.actions,
-          notes: req.notes,
-          suppressDamageButtons: req.suppressDamageButtons,
-        },
+        rollMode,
+        card,
         speaker: {
           sceneId: currentSceneRef.value?.id ?? null,
           actorId: actorId ?? null,
-          tokenId: req.speakerTokenId ?? selectedTokenHud.value?.document.id ?? null,
+          tokenId,
           alias: req.speakerAlias ?? null,
         },
       }),
     );
-    return;
+  } else {
+    const message = chatCtrl.postStructuredRoll(
+      { ...card, label: req.label, formula: req.formula, flavor, content: req.content, rollMode },
+      {
+        author: {
+          id: viewerUserId.value,
+          name: viewerName.value,
+          role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
+        },
+        defaultRollMode: chatRollMode.value,
+        speaker: {
+          scene: currentSceneRef.value?.id ?? null,
+          actor: actorId ?? null,
+          token: tokenId,
+          alias: req.speakerAlias ?? viewerName.value,
+        },
+      },
+    );
+    refreshWorkspaceState();
+    void settleOutcome(message);
   }
-  const message = chatCtrl.postStructuredRoll(
-    {
-      label: req.label,
-      formula: req.formula,
-      kind: req.kind,
-      modifiers: req.modifiers?.map((m) => ({
-        label: m.label,
-        value: m.modifier,
-        type: m.type,
-        enabled: m.enabled,
-        suppressed: m.suppressed,
-      })),
-      traits: req.traits,
-      dc: req.dc,
-      damageFormula: req.damageFormula,
-      damageType: req.damageType,
-      img: req.img,
-      actionCost: req.actionCost,
-      rollTwice,
-      heroPointReroll,
-      flatChecks,
-      targetName,
-      targetTokenId: req.targetTokenId,
-      dcHidden: req.dcHidden,
-      check: req.check,
-      raise: req.raise,
-      title: req.title,
-      rerollOf: req.rerollOf,
-      flanking,
-      actions: req.actions,
-      notes: req.notes,
-      suppressDamageButtons: req.suppressDamageButtons,
-      flavor: req.flavor ?? req.label,
-      content: req.content,
-      rollMode: req.rollMode ?? chatRollMode.value,
-    },
-    {
-      author: {
-        id: viewerUserId.value,
-        name: senderName,
-        role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
-      },
-      defaultRollMode: chatRollMode.value,
-      speaker: {
-        scene: currentSceneRef.value?.id ?? null,
-        actor: actorId ?? null,
-        token: req.speakerTokenId ?? selectedTokenHud.value?.document.id ?? null,
-        alias: req.speakerAlias ?? senderName,
-      },
-    },
+  if (req.spend) spendForRoll(req.spend, tokenId, actorId);
+}
+
+/** Ammunition and thrown consumables go with the roll, not with the click that opened its dialog. */
+function spendForRoll(
+  spend: NonNullable<SheetRollRequest['spend']>,
+  tokenId: string | null,
+  actorId: string | undefined,
+): void {
+  const token = tokenId ? tokenOnAnyScene(tokenId) : null;
+  const base = actorsList.value.find((a) => a.id === (token?.actorId ?? actorId)) ?? null;
+  const own = token && base ? resolveEffectiveTokenActor(token, base, (a) => a) : base;
+  const left = own && spend(own.items);
+  if (!own || !left) return;
+  if (token && !token.actorLink) {
+    const kept = new Set(left.map((it) => it.id));
+    const before = new Map(own.items.map((it) => [it.id, it]));
+    changeTokenItems(
+      token.id,
+      left.filter((it) => before.get(it.id) !== it),
+      own.items.filter((it) => !kept.has(it.id)).map((it) => it.id),
+    );
+  } else {
+    updateActorDoc(own.id, { items: [...left] });
+  }
+  editorRevision.value += 1;
+  syncSelectedTokenHud();
+}
+
+/** A roll on its way: who makes it against whom, and what its dialog shows. */
+interface OpenRoll {
+  readonly id: string;
+  readonly request: SheetRollRequest;
+  readonly actorId?: string;
+  readonly subject: CheckSubject;
+  readonly target: TokenDocument | null;
+  readonly plan: RollPlan;
+}
+
+const openRolls = shallowRef<readonly OpenRoll[]>([]);
+
+/** Shift at the last click or key: buttons of the HUD, the cards and the menus roll without telling. */
+let clickedWithShift = false;
+const noteShift = (ev: MouseEvent | KeyboardEvent): void => {
+  clickedWithShift = ev.shiftKey;
+};
+onMounted(() => {
+  window.addEventListener('click', noteShift, true);
+  window.addEventListener('keydown', noteShift, true);
+});
+onUnmounted(() => {
+  window.removeEventListener('click', noteShift, true);
+  window.removeEventListener('keydown', noteShift, true);
+});
+
+/**
+ * The token a creature speaks through: the named one, the selected one of this actor, or any of them on the
+ * scene. A roll from a sheet belongs to its actor, whatever token is selected.
+ */
+function speakingToken(actorId?: string, tokenId?: string | null): TokenDocument | null {
+  const tokens = engineRef.value?.tokens;
+  const selected = selectedTokenHud.value?.document ?? null;
+  return (
+    tokens?.getToken(tokenId ?? '') ??
+    (tokenId ? tokenOnAnyScene(tokenId) : null) ??
+    (!actorId || selected?.actorId === actorId ? selected : null) ??
+    (actorId ? (tokens?.getAllTokens().find((tok) => tok.actorId === actorId) ?? null) : null)
   );
-  const specs = extractDiceSpecs(`/r ${req.formula}`);
-  if (specs.length > 0) dice3dRef.value?.rollDice(specs);
-  refreshWorkspaceState();
-  void settleOutcome(message);
 }
 
 function handleSheetRoll(req: SheetRollRequest, actorId?: string): void {
-  const engine = engineRef.value;
-  const selectedDoc = selectedTokenHud.value?.document ?? null;
-  // A roll from the Persistent HUD or a sheet belongs to that actor, whatever token is selected.
-  const speakerToken = engine?.tokens.getToken(req.speakerTokenId ?? '') ?? null;
-  const attackerToken =
-    speakerToken ??
-    (!actorId || selectedDoc?.actorId === actorId ? selectedDoc : null) ??
-    (actorId
-      ? (engine?.tokens.getAllTokens().find((tok) => tok.actorId === actorId) ?? null)
-      : null);
-  const attackerActor = getPreparedActorById(actorId ?? attackerToken?.actorId ?? null);
-
-  const target =
-    (req.targetTokenId ? tokenOnAnyScene(req.targetTokenId) : null) ?? ownTargetTokens()[0] ?? null;
+  const token = speakingToken(actorId, req.speakerTokenId);
+  const subject: CheckSubject = {
+    token,
+    actor: token ? getEffectiveActorForToken(token) : getPreparedActorById(actorId ?? null),
+  };
+  const joining = req.check?.initiative === true;
+  const isHosted = remotePlayerClient() !== null;
+  const refusal = joining && !isHosted && initiativeRefusal(token, req.speakerAlias);
+  if (refusal) {
+    tellInitiative(refusal);
+    return;
+  }
+  const known = req.kind === 'damage' && req.damageRef !== undefined;
   const aimed =
+    known ||
     req.kind === 'attack' ||
     req.kind === 'spell' ||
     (req.check !== undefined &&
       !req.check.card &&
       checkWorld.automation()?.concernsTarget?.(req.check) !== false);
-  // A player knows neither the DC nor the traits of the target: the host adds them (`playerRollResolver`)
-  const remote = remotePlayerClient() !== null;
-  const done: CompletedCheck = remote
-    ? {
-        targetName: (aimed && target?.name) || null,
-        targetTokenId: aimed && target ? target.id : null,
-        flanking: false,
-        modifiers: [],
-      }
-    : completeCheck(
-        checkWorld,
-        req,
-        {
-          token: attackerToken,
-          actor: attackerToken ? getEffectiveActorForToken(attackerToken) : attackerActor,
-        },
-        target,
-      );
-  if (done.warning) notify(done.warning, 'warning');
-  const { modifiers, delta } = mergeModifiers(
-    req.modifiers ?? [],
-    done.modifiers,
-    (m) => m.modifier,
-    (entry) => entry,
-  );
-  const targetName = done.targetName ?? req.targetName ?? null;
-  const targetFlanking = done.flanking;
-  const flatChecks: ChatCardFlatCheck[] = [...(done.flatChecks ?? req.flatChecks ?? [])];
-  const enrichedReq: SheetRollRequest = {
+  const target =
+    (req.targetTokenId ? tokenOnAnyScene(req.targetTokenId) : null) ?? ownTargetTokens()[0] ?? null;
+  const request: SheetRollRequest = {
     ...req,
-    formula: addToFormula(req.formula, delta),
-    dc: done.dc ?? req.dc,
-    dcHidden: done.dc !== undefined ? done.dcHidden === true : req.dcHidden,
-    raise: done.raise ?? req.raise,
-    modifiers: modifiers.length > 0 ? modifiers : req.modifiers,
-    targetName,
-    targetTokenId: done.targetTokenId,
-    flatChecks: flatChecks.length > 0 ? flatChecks : undefined,
-    speakerTokenId: attackerToken?.id,
+    ...(joining && isHiddenCombatant(token) ? { rollMode: 'gmroll' } : {}),
+    speakerTokenId: token?.id,
+    // The name on the scene: the actor may be called what the players do not know yet
+    speakerAlias: token?.name || req.speakerAlias,
+    targetTokenId: aimed ? target?.id : undefined,
+    targetName: (aimed && target?.name) || req.targetName,
   };
 
-  // Damage rolls execute immediately unless user explicitly requested the dialog (`skipDialog === false`).
-  // Check/Attack/Save/Skill/Spell rolls open RollModifierDialog by default; Shift+click inverts `skipRollDialog`.
-  const isDamage = req.kind === 'damage';
-  const shouldSkip = isDamage
-    ? req.skipDialog !== false
-    : Boolean(req.skipDialog) !== Boolean(props.skipRollDialog);
-
-  if (shouldSkip) {
-    executeResolvedRoll(enrichedReq, actorId, {
-      targetName,
-      flanking: targetFlanking,
-      flatChecks,
-    });
+  // Shift turns the choice of the user over. A bare damage formula is rolled at once unless asked otherwise.
+  const shifted = Boolean(req.skipDialog ?? clickedWithShift);
+  const asks =
+    req.skipDialog !== 'always' &&
+    (req.kind !== 'damage'
+      ? shifted !== props.showCheckDialogs
+      : known
+        ? shifted !== props.showDamageDialogs
+        : req.skipDialog === false);
+  const roll = { id: crypto.randomUUID(), request, actorId, subject, target };
+  if (!asks && isHosted && !joining) {
+    executeResolvedRoll(request, actorId);
     return;
   }
-
-  pendingRollDialog.value = {
-    request: enrichedReq,
-    actorId,
-    targetName,
-    targetFlanking,
-    flatChecks,
-  };
+  void when(planOf(roll), (plan) => {
+    if (plan.refusal) {
+      tellInitiative(plan.refusal);
+      return;
+    }
+    if (plan.warning) notify(plan.warning, 'warning');
+    // A miss without splash damage
+    if (known && !plan.request.formula) return;
+    if (asks) openRolls.value = [...openRolls.value, { ...roll, plan }];
+    else executeResolvedRoll(plan.request, actorId);
+  });
 }
 
-/** Rolls waiting for the dialog of another one: a save of every selected creature. */
-const queuedRolls: { readonly request: SheetRollRequest; readonly actorId?: string }[] = [];
-
-function queueSheetRoll(request: SheetRollRequest, actorId?: string): void {
-  if (pendingRollDialog.value && request.check?.card) queuedRolls.push({ request, actorId });
-  else handleSheetRoll(request, actorId);
+/** What the roll looks like now. A player asks the host, who alone knows the target. */
+function planOf(
+  { request, subject, target }: Omit<OpenRoll, 'plan'>,
+  edits?: RollEdits,
+): Eventually<RollPlan & { readonly refusal?: InitiativeRefusal }> {
+  const session = remotePlayerClient();
+  if (!session) return planRoll(checkWorld, request, subject, target, edits);
+  const own = plainPlan(checkWorld, request, edits);
+  const isDamage = request.kind === 'damage';
+  if (isDamage ? !request.damageRef : !request.check) return own;
+  return session.state
+    .sendCommand<CheckPreview | DamagePreview | InitiativeRefusal | null>({
+      type: 'check.prepare',
+      card: cardOfRequest({ ...request, edits }),
+      speaker: {
+        sceneId: currentSceneRef.value?.id ?? null,
+        actorId: subject.actor?.id ?? null,
+        tokenId: subject.token?.id ?? null,
+      },
+    })
+    .then(
+      (preview) => {
+        if (!preview) return own;
+        if ('error' in preview) return { ...own, refusal: preview };
+        const asked = { ...request, edits };
+        return 'base' in preview
+          ? { request: asked, preview: own.preview, damage: preview }
+          : { request: asked, preview };
+      },
+      () => own,
+    );
 }
 
-function closeRollDialog(): void {
-  pendingRollDialog.value = null;
-  const next = queuedRolls.shift();
-  // The dialog of the previous roll closes first
-  if (next) void nextTick(() => queueSheetRoll(next.request, next.actorId));
+function editRoll(id: string, edits: RollEdits): void {
+  const roll = openRolls.value.find((r) => r.id === id);
+  if (!roll) return;
+  const answer = planOf(roll, edits);
+  latestEdits.set(id, edits);
+  void when(answer, (plan) => {
+    // The answer to an earlier change may come after that to a later one
+    if (latestEdits.get(id) !== edits) return;
+    openRolls.value = openRolls.value.map((r) => (r.id === id ? { ...r, plan } : r));
+  });
+}
+const latestEdits = new Map<string, RollEdits>();
+
+function closeRoll(id: string): void {
+  openRolls.value = openRolls.value.filter((r) => r.id !== id);
+  latestEdits.delete(id);
 }
 
-function handleRollDialogConfirm(result: RollDialogResult): void {
-  const pending = pendingRollDialog.value;
-  closeRollDialog();
-  if (!pending) return;
-  executeResolvedRoll(
-    {
-      ...pending.request,
-      formula: result.formula,
-      modifiers: result.modifiers,
-      rollMode: result.rollMode,
-      dc: result.dc,
-    },
-    pending.actorId,
-    {
-      targetName: pending.targetName,
-      flanking: pending.targetFlanking,
-      flatChecks: pending.flatChecks,
-      rollTwice: result.rollTwice,
-    },
+/** The board may have changed while the dialog was open: the roll is prepared once more. */
+function confirmRoll(roll: OpenRoll, edits: RollEdits | undefined, rollMode: RollMode): void {
+  closeRoll(roll.id);
+  const session = remotePlayerClient();
+  const ready = session ? roll.plan : planOf(roll, edits);
+  void when(ready, ({ request }) =>
+    executeResolvedRoll(
+      { ...request, ...(session && request.edits ? { edits } : {}), rollMode },
+      roll.actorId,
+    ),
   );
 }
 
 // Register live chat card action handlers (IWR damage, Shield Block, Heal, Undo Damage, Hero Point Reroll, Place Template)
 function registerChatCardActionHandlers(): () => void {
-  const senderCtx = () => ({
-    author: {
-      id: viewerUserId.value,
-      name: isGm.value ? t('game.topBar.roleGm') : t('game.topBar.rolePlayer'),
-      role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
-    },
-    defaultRollMode: chatRollMode.value,
-  });
-
-  const handleDamageOrHeal = (
-    payload: {
-      messageId: string;
-      action: ChatCardActionType;
-      amount?: number;
-      damageType?: string;
-    },
-    msg: ChatMessageDocument,
-  ): void => {
-    const engine = engineRef.value;
-    if (!engine) return;
-    const targets = getTargetedOrSelectedTokens();
-    if (targets.length === 0) {
-      notify(t('game.combatAuto.noTargetToast'), 'warning');
-      return;
-    }
-    const first = msg.rolls[0] as Record<string, unknown> | undefined;
-    const rawAmount =
-      typeof payload.amount === 'number'
-        ? payload.amount
-        : typeof first?.['total'] === 'number'
-          ? first['total']
-          : 0;
-    const damageType =
-      payload.damageType ??
-      (typeof first?.['damageType'] === 'string' ? first['damageType'] : undefined);
-    const traits = Array.isArray(first?.['traits'])
-      ? first['traits'].filter((tr): tr is string => typeof tr === 'string')
-      : undefined;
-    const isHealing = payload.action === 'applyHealing';
-    const useShieldBlock = payload.action === 'applyShieldBlock';
-    const multiplier =
-      payload.action === 'applyHalfDamage' ? 0.5 : payload.action === 'applyDoubleDamage' ? 2 : 1;
-
-    const combatAuto = pluginManager.registry.getCombatAutomation();
-    const summaryLines: string[] = [];
-    const undoEntries: ChatCardUndoEntry[] = [];
-    let mutatedUnlinkedToken = false;
-
-    for (const tok of targets) {
-      const rawActor = tok.actorId
-        ? (actorsList.value.find((a) => a.id === tok.actorId) ?? null)
-        : null;
-      if (combatAuto) {
-        const res = combatAuto.applyDamage({
-          token: tok,
-          actor: rawActor,
-          rawAmount,
-          multiplier,
-          damageType,
-          traits,
-          isHealing,
-          useShieldBlock,
-          locale: sheetLocale.value,
-        });
-        if (res.actorSystemPatch && rawActor) {
-          updateActorDoc(rawActor.id, {
-            system: res.actorSystemPatch,
-            ...(res.actorItemsPatch ? { items: res.actorItemsPatch } : {}),
-          });
-        } else if (res.actorItemsPatch && rawActor) {
-          updateActorDoc(rawActor.id, { items: res.actorItemsPatch });
-        }
-        if (res.tokenDeltaPatch) {
-          engine.updateToken(tok.id, { delta: res.tokenDeltaPatch });
-          mutatedUnlinkedToken = true;
-        }
-        if (markDeadAtZero(tok.id, res.hpAfter, res.instantDeath)) mutatedUnlinkedToken = true;
-        syncTokenResourcesForToken(tok.id, isHealing ? 'heal' : 'damage');
-        summaryLines.push(res.summaryLine);
-        undoEntries.push({
-          tokenId: tok.id,
-          name: tok.name,
-          actorId: rawActor?.id ?? null,
-          hpBefore: res.hpBefore,
-          hpAfter: res.hpAfter,
-          hpMax: res.hpMax,
-          tempBefore: res.tempBefore,
-          tempAfter: res.tempAfter,
-          shieldBefore: res.shieldBefore,
-          shieldAfter: res.shieldAfter,
-          details: res.iwrSummary || undefined,
-        });
-      } else {
-        const prepared = getPreparedActorById(tok.actorId);
-        const cur = resolveTokenHpState(tok, prepared);
-        const scaled = Math.max(0, Math.floor(rawAmount * multiplier));
-        const nextHp = isHealing
-          ? Math.min(cur.max, cur.current + scaled)
-          : Math.max(0, cur.current - scaled);
-        const mut = buildTokenHpMutation(tok, rawActor, nextHp, cur.max);
-        if (mut.target === 'actor') {
-          updateActorDoc(mut.actorId, { system: mut.systemPatch });
-        } else {
-          engine.updateToken(mut.tokenId, { delta: mut.delta });
-          mutatedUnlinkedToken = true;
-        }
-        if (markDeadAtZero(tok.id, nextHp)) mutatedUnlinkedToken = true;
-        syncTokenResourcesForToken(tok.id, isHealing ? 'heal' : 'damage');
-        summaryLines.push(`${tok.name}: ${isHealing ? '+' : '−'}${Math.abs(nextHp - cur.current)}`);
-        undoEntries.push({
-          tokenId: tok.id,
-          name: tok.name,
-          actorId: rawActor?.id ?? null,
-          hpBefore: cur.current,
-          hpAfter: nextHp,
-          hpMax: cur.max,
-          tempBefore: cur.temp,
-          tempAfter: cur.temp,
-          shieldBefore: null,
-          shieldAfter: null,
-        });
-      }
-    }
-
-    if (mutatedUnlinkedToken) {
-      commitSceneMutation(t('game.combatAuto.damageReportTitle'));
-    }
-
-    const playerOwned = (index: number): boolean => {
-      const actor = actorsList.value.find((a) => a.id === undoEntries[index]?.actorId);
-      return actor !== undefined && checkWorld.hasPlayerOwner(actor);
-    };
-    const rows = summaryLines.map((_, index) => index);
-    // "Hide Damage-Taken Message": what others than the characters of players took is told to the GM alone
-    const hidden =
-      getSystemSetting('metagameSecretDamage') === true
-        ? rows.filter((index) => !playerOwned(index))
-        : [];
-    for (const group of [rows.filter((index) => !hidden.includes(index)), hidden]) {
-      if (group.length === 0) continue;
-      chatCtrl.postCard(
-        {
-          title: isHealing
-            ? t('game.combatAuto.healReportTitle')
-            : t('game.combatAuto.damageReportTitle'),
-          content: group.map((index) => summaryLines[index]).join('\n'),
-          isDamageReport: !isHealing,
-          targetLabel: t('game.combatAuto.targetLabel'),
-          undoEntries: group.map((index) => undoEntries[index]!),
-          whisper: group === hidden ? gmUserIds() : undefined,
-        },
-        senderCtx(),
-      );
-    }
-    syncSelectedTokenHud();
-    refreshWorkspaceState();
-  };
-
-  const applyFromCard: typeof handleDamageOrHeal = (payload, msg) =>
-    asDamage(() => handleDamageOrHeal(payload, msg));
-
   const unsubs = [
-    chatCtrl.registerCardAction('applyDamage', applyFromCard),
-    chatCtrl.registerCardAction('applyHalfDamage', applyFromCard),
-    chatCtrl.registerCardAction('applyDoubleDamage', applyFromCard),
-    chatCtrl.registerCardAction('applyHealing', applyFromCard),
-    chatCtrl.registerCardAction('applyShieldBlock', applyFromCard),
+    chatCtrl.registerCardAction('applyDamage', ({ rollIndex = 0, multiplier = 1, adjust, shieldBlock }, msg) => {
+      const { token: speakerId } = msg.speaker;
+      const speaker = speakerId ? tokenOnAnyScene(speakerId) : null;
+      const hitsSpeaker = cardOfMessage(msg)?.['hitsSpeaker'] === true;
+      const tokenIds = !hitsSpeaker
+        ? damagedTokens().map((tok) => tok.id)
+        : speaker && canEditTokenDocument(speaker)
+          ? [speaker.id]
+          : [];
+      if (tokenIds.length === 0) return;
+      const request: DamageRequest = {
+        rollIndex,
+        multiplier,
+        addend: 0,
+        tokenIds,
+        ...(shieldBlock ? { shieldBlock } : {}),
+      };
+      if (adjust) pendingAdjustment.value = { messageId: msg.id, request };
+      else dealCardDamage(msg.id, request);
+    }),
+    chatCtrl.registerCardAction('undoDamage', (_payload, msg) => undoReportedDamage(msg.id)),
     chatCtrl.registerCardAction('systemAction', (payload, msg) =>
       handleCardSystemAction(msg, payload.systemActionId ?? ''),
     ),
-    chatCtrl.registerCardAction('undoDamage', (payload, msg) => asDamage(() => {
-      const engine = engineRef.value;
-      const first = msg.rolls[0] as Record<string, unknown> | undefined;
-      if (!engine || !first || first['undone'] === true) return;
-      const entries = first['undoEntries'] as ChatCardUndoEntry[] | undefined;
-      if (!Array.isArray(entries) || entries.length === 0) return;
-
-      let mutatedToken = false;
-      for (const entry of entries) {
-        const tok = engine.tokens.getToken(entry.tokenId);
-        const rawActor = entry.actorId
-          ? (actorsList.value.find((a) => a.id === entry.actorId) ?? null)
-          : null;
-        if (tok && tok.actorLink && rawActor) {
-          const mut = buildTokenHpMutation(tok, rawActor, entry.hpBefore, entry.hpMax);
-          if (mut.target === 'actor') {
-            const attrs =
-              (mut.systemPatch['attributes'] as Record<string, unknown> | undefined) ?? {};
-            const attrHp = (attrs['hp'] as Record<string, unknown> | undefined) ?? {};
-            mut.systemPatch['attributes'] = {
-              ...attrs,
-              hp: { ...attrHp, value: entry.hpBefore, max: entry.hpMax, temp: entry.tempBefore },
-            };
-            let nextItems: ItemDocument[] | undefined;
-            if (entry.shieldBefore !== null) {
-              const shield = rawActor.items.find((it) => it.type === 'shield');
-              if (shield) {
-                const s = shield.system as Record<string, unknown>;
-                const shHp = (s['hp'] as Record<string, unknown> | undefined) ?? {};
-                nextItems = rawActor.items.map((it) =>
-                  it.id === shield.id
-                    ? {
-                        ...it,
-                        system: { ...s, hp: { ...shHp, value: entry.shieldBefore }, broken: false },
-                      }
-                    : it,
-                );
-              }
-            }
-            updateActorDoc(rawActor.id, {
-              system: mut.systemPatch,
-              ...(nextItems ? { items: nextItems } : {}),
-            });
-          }
-        } else if (tok) {
-          const mut = buildTokenHpMutation(tok, rawActor, entry.hpBefore, entry.hpMax);
-          if (mut.target === 'tokenDelta') {
-            engine.updateToken(tok.id, { delta: mut.delta });
-            mutatedToken = true;
-          }
-        }
-        if (tok) {
-          if (markDeadAtZero(tok.id, entry.hpBefore)) mutatedToken = true;
-          syncTokenResourcesForToken(tok.id, 'heal');
-        }
-      }
-
-      patchMessageRoll(payload.messageId, { undone: true });
-      if (mutatedToken) commitSceneMutation(t('docs.chat.undoDamage'));
-      notify(t('game.combatAuto.undoneToast'), 'info');
-      syncSelectedTokenHud();
-      refreshWorkspaceState();
-    })),
     chatCtrl.registerCardAction('applyOutcome', ({ systemActionId: option }, msg) => {
       const roll = msg.rolls[0] as { outcome?: RollOutcomeReport } | undefined;
       const outcome = roll?.outcome;
@@ -5174,75 +5612,33 @@ function registerChatCardActionHandlers(): () => void {
       notify(t('game.combatAuto.outcomeUndoneToast'), 'info');
       refreshWorkspaceState();
     }),
-    chatCtrl.registerCardAction('heroPointReroll', (_payload, msg) => {
-      const first = msg.rolls[0] as Record<string, unknown> | undefined;
-      if (!first) return;
-      const actorId = msg.speaker.actor ?? selectedTokenHud.value?.document.actorId ?? null;
-      const actor = actorId ? (actorsList.value.find((a) => a.id === actorId) ?? null) : null;
-      const combatAuto = pluginManager.registry.getCombatAutomation();
-      if (actor && combatAuto?.spendHeroPoint) {
-        const spent = combatAuto.spendHeroPoint(actor);
-        if (!spent.ok) {
-          notify(t('game.combatAuto.noHeroPointsToast'), 'warning');
-          return;
-        }
-        if (spent.actorSystemPatch) {
-          updateActorDoc(actor.id, { system: spent.actorSystemPatch });
-        }
-        notify(t('game.combatAuto.heroPointSpentToast', { left: spent.remaining }), 'success');
-      }
-      const rawFormula = typeof first['formula'] === 'string' ? first['formula'] : '1d20';
-      const cleanFormula = rawFormula.replace(/\b2d20k[hl]1\b/i, '1d20');
-      const kind = (first['kind'] as SheetRollRequest['kind']) ?? 'check';
-      const modsRaw = Array.isArray(first['modifiers']) ? first['modifiers'] : [];
-      const modifiers = modsRaw
-        .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
-        .map((m, idx) => ({
-          slug: String(m['slug'] ?? `mod-${idx}`),
-          label: String(m['label'] ?? ''),
-          modifier: Number(m['modifier'] ?? m['value'] ?? 0),
-          type: typeof m['type'] === 'string' ? m['type'] : undefined,
-          enabled: m['enabled'] !== false,
-          suppressed: Boolean(m['suppressed']),
-        }));
-      executeResolvedRoll(
-        {
-          label: msg.flavor || t('docs.chat.heroPointTag'),
-          formula: cleanFormula,
-          kind,
-          modifiers,
-          traits: Array.isArray(first['traits']) ? first['traits'].map(String) : undefined,
-          dc: typeof first['dc'] === 'number' ? first['dc'] : undefined,
-          damageFormula:
-            typeof first['damageFormula'] === 'string' ? first['damageFormula'] : undefined,
-          damageType: typeof first['damageType'] === 'string' ? first['damageType'] : undefined,
-          img: typeof first['img'] === 'string' ? first['img'] : undefined,
-          speakerAlias: msg.speaker.alias ?? undefined,
-          targetTokenId:
-            typeof first['targetTokenId'] === 'string' ? first['targetTokenId'] : null,
-          speakerTokenId: msg.speaker.token ?? undefined,
-          dcHidden: first['dcHidden'] === true,
-          check: first['check'] as RollCheckRef | undefined,
-          ...((first['source'] as StructuredRollSource | undefined) ?? {}),
-          title: typeof first['title'] === 'string' ? first['title'] : undefined,
-          rerollOf: msg.id,
-          rollMode: msg.rollMode,
-        },
-        actorId ?? undefined,
-        {
-          targetName: typeof first['targetName'] === 'string' ? first['targetName'] : null,
-          flanking: first['flanking'] === true,
-          rollTwice: 'fortune',
-          heroPointReroll: true,
-        },
-      );
-    }),
+    chatCtrl.registerCardAction('reroll', ({ messageId, resource, keep }) =>
+      rerollCheck(messageId, { resource, keep }),
+    ),
     chatCtrl.registerCardAction('placeTemplate', (_payload, msg) => {
       const first = msg.rolls[0] as Record<string, unknown> | undefined;
       const tmpl = first?.['template'] as ChatCardTemplateMeta | undefined;
       if (tmpl && typeof tmpl.distance === 'number') {
-        startInteractiveTemplatePreview(tmpl);
+        startInteractiveTemplatePreview(tmpl, msg.id);
       }
+    }),
+    chatCtrl.registerCardAction('clearTemplates', (_payload, msg) => {
+      engineRef.value?.removeTemplates(isTemplateOf(msg));
+    }),
+    chatCtrl.registerCardAction('setInitiative', (_payload, msg) => {
+      const session = remotePlayerClient();
+      if (!session) {
+        tellInitiative(setInitiativeFrom(msg));
+        return;
+      }
+      void session.state
+        .sendCommand<InitiativeAnswer | null>({
+          type: 'chat.action',
+          action: 'setInitiative',
+          messageId: msg.id,
+        })
+        .then((answer) => answer && tellInitiative(answer))
+        .catch(() => {});
     }),
   ];
 
@@ -5252,37 +5648,95 @@ function registerChatCardActionHandlers(): () => void {
 }
 const disposeChatCardActions = registerChatCardActionHandlers();
 
-/**
- * The active system's initiative formula for each combatant's actor (PF2e: Perception or the
- * initiative statistic); the tracker's default `1d20` when the system has none.
- */
-function systemInitiativeResolver():
-  ((combatant: { actorId: string | null }) => string) | undefined {
-  const hook = pluginManager.registry.getCombatHooks()?.initiativeFormula;
-  if (!hook) return undefined;
-  return (combatant) => {
-    const actor = combatant.actorId
-      ? (actorsList.value.find((a) => a.id === combatant.actorId) ?? null)
-      : null;
-    try {
-      return hook(actor) || '1d20';
-    } catch {
-      return '1d20';
-    }
-  };
+/** What became of the wish to take a check as initiative. */
+type InitiativeRefusal = { readonly error: 'noEncounter' | 'noToken'; readonly name: string };
+type InitiativeAnswer = { readonly name: string; readonly value: number } | InitiativeRefusal;
+
+/** Token of the creature that made the check, when its total may become the initiative. */
+function initiativeToken(msg: ChatMessageDocument): TokenDocument | null {
+  const isOwn = msg.author === viewerUserId.value && !msg.blind;
+  const roll = msg.rolls[0] as (StructuredRollCard & { total?: number }) | undefined;
+  if (!(isGm.value || isOwn) || typeof roll?.total !== 'number' || !roll.check) return null;
+  const allowed = pluginManager.registry
+    .getCombatAutomation()
+    ?.setsInitiative?.(roll.check, roll.traits ?? []);
+  const token = allowed && msg.speaker.token ? tokenOnAnyScene(msg.speaker.token) : null;
+  return token?.actorId ? token : null;
 }
 
-/** "Roll damage" on an attack or spell card: a damage roll by the same speaker, with the damage type as a trait. */
-function handleFollowupDamage(messageId: string): void {
+/** Puts the creature into the active encounter with the total of its check. */
+function setInitiativeFrom(msg: ChatMessageDocument): InitiativeAnswer {
+  const token = msg.speaker.token ? tokenOnAnyScene(msg.speaker.token) : null;
+  const name = token?.name ?? msg.speaker.alias ?? '';
+  const combat = combatCtrl.getActiveCombat();
+  if (!combat) return { error: 'noEncounter', name };
+  if (!token) return { error: 'noToken', name };
+  const actor = getPreparedActorById(token.actorId);
+  const combatant =
+    combat.combatants.find((c) => c.tokenId === token.id) ??
+    combatCtrl.addCombatant(combat.id, {
+      tokenId: token.id,
+      actorId: token.actorId,
+      sceneId: sceneWithToken(token.id)?.id ?? currentSceneRef.value?.id ?? '',
+      name: token.name,
+      img: token.texture.src,
+      hidden: token.hidden,
+      isNpc: actor ? actor.type !== 'character' : token.disposition === 'hostile',
+    });
+  const value = Number((msg.rolls[0] as Record<string, unknown> | undefined)?.['total'] ?? 0);
+  combatCtrl.setInitiative(combat.id, combatant.id, value);
+  refreshWorkspaceState();
+  syncSelectedTokenHud();
+  return { name, value };
+}
+
+/** Why the creature cannot roll initiative now; the encounters are known to the host alone. */
+function initiativeRefusal(token: TokenDocument | null, name?: string | null): InitiativeRefusal | null {
+  if (combatCtrl.getActiveCombat() && token) return null;
+  return { error: combatCtrl.getActiveCombat() ? 'noToken' : 'noEncounter', name: token?.name ?? name ?? '' };
+}
+
+/** Initiative of a hidden combatant is for the GM. */
+const isHiddenCombatant = (token: TokenDocument | null): boolean =>
+  (combatCtrl.getActiveCombat()?.combatants.find((c) => c.tokenId === token?.id)?.hidden ??
+    token?.hidden) === true;
+
+function tellInitiative(answer: InitiativeAnswer): void {
+  const { name } = answer;
+  if ('error' in answer) notify(t(`docs.combat.${answer.error}`, { name }), 'danger');
+  else notify(t('docs.combat.initiativeSet', { name, value: answer.value }), 'info');
+}
+
+/** Initiative is a check like any other (`Combat#rollInitiative`): with its window, card and reroll. */
+function rollInitiativeOf(combatants: readonly CombatantDocument[]): void {
+  const system = pluginManager.registry.getCombatHooks()?.initiativeRoll;
+  for (const { tokenId, actorId, name } of combatants) {
+    const token = tokenId ? tokenOnAnyScene(tokenId) : null;
+    const actor = token ? getEffectiveActorForToken(token) : getPreparedActorById(actorId);
+    const known = actor && system?.(actor, sheetLocale.value);
+    handleSheetRoll(
+      {
+        label: t('docs.combat.initiative'),
+        formula: '1d20',
+        kind: 'check',
+        ...known,
+        check: { action: 'initiative', ...known?.check, initiative: true },
+        speakerTokenId: tokenId ?? undefined,
+        speakerAlias: name,
+      },
+      actorId ?? undefined,
+    );
+  }
+}
+
+/** The damage buttons of an attack or spell card: a damage roll by the same speaker against the same target. */
+function handleFollowupDamage(messageId: string, outcome?: DamageOutcome): void {
   const msg = chatCtrl.getAllMessages().find((m) => m.id === messageId);
-  const first = msg?.rolls[0] as Record<string, unknown> | undefined;
-  const formula = typeof first?.['damageFormula'] === 'string' ? first['damageFormula'] : '';
-  if (!msg || !formula) return;
-  const damageType = typeof first?.['damageType'] === 'string' ? first['damageType'] : undefined;
-  const name = typeof first?.['title'] === 'string' ? first['title'] : msg.flavor;
-  const heals =
-    damageType === 'healing' ||
-    (Array.isArray(first?.['traits']) && first['traits'].includes('healing'));
+  const card = msg && (cardOfMessage(msg) as (StructuredRollCard & Record<string, unknown>) | undefined);
+  if (!msg || !card?.damageFormula) return;
+  const { damageType, damageRef } = card;
+  const name = card.title || msg.flavor;
+  const heals = damageType === 'healing' || card.traits?.includes('healing');
   const traits = [...new Set([damageType, heals ? 'healing' : undefined])].filter(
     (trait) => trait !== undefined,
   );
@@ -5292,9 +5746,12 @@ function handleFollowupDamage(messageId: string): void {
       label: name
         ? t(damageType === 'healing' ? 'sheets.chat.healingOf' : 'sheets.chat.damageOf', { name })
         : t('sheets.chat.rollDamage'),
-      formula,
+      formula: card.damageFormula,
       damageType,
+      damageRef: damageRef && { ...damageRef, ...(outcome ? { outcome } : {}) },
+      targetTokenId: card.targetTokenId ?? undefined,
       traits: traits.length > 0 ? traits : undefined,
+      img: card.img,
       speakerAlias: msg.speaker.alias ?? undefined,
       speakerTokenId: msg.speaker.token ?? undefined,
     },
@@ -5302,64 +5759,77 @@ function handleFollowupDamage(messageId: string): void {
   );
 }
 
-function handleSheetChatCard(req: SheetChatCardRequest, actorId?: string): void {
-  const senderName = isGm.value ? t('game.topBar.roleGm') : t('game.topBar.rolePlayer');
+/** `replaces`: the card of the chat that this one takes the place of. */
+function handleSheetChatCard(req: SheetChatCardRequest, actorId?: string, replaces?: string): void {
+  const { title, subtitle, itemId } = req;
+  const rollMode = req.rollMode ?? chatRollMode.value;
+  const token = actorId ? speakingToken(actorId, req.speakerTokenId) : null;
+  const rank = req.damageRef?.rank;
+  const source = sourceOfText(checkWorld, { actorId, tokenId: token?.id, itemId, rank });
+  const content = settleLinks(req.content, source, linkRules());
+  const look = {
+    title,
+    traits: req.traits,
+    damageFormula: req.damageFormula,
+    damageType: req.damageType,
+    damageRef: req.damageRef,
+    damageKinds: req.damageKinds,
+    img: req.img,
+    actionCost: req.actionCost,
+    template: req.template,
+    actions: req.actions,
+    notes: req.notes,
+    footer: req.footer,
+    footerHidden: req.footerHidden,
+    collapsed: req.collapsed,
+  };
   const session = remotePlayerClient();
   if (session) {
     sendPlayerCommand(session, {
       type: 'chat.send',
-      content: req.content,
-      flavor: req.subtitle ? `${req.title} — ${req.subtitle}` : req.title,
-      card: {
-        title: req.title,
-        traits: req.traits,
-        damageFormula: req.damageFormula,
-        damageType: req.damageType,
-        img: req.img,
-        actionCost: req.actionCost,
-        template: req.template,
-        actions: req.actions,
-      },
-      rollMode: req.rollMode ?? chatRollMode.value,
+      content,
+      flavor: subtitle ? `${title} — ${subtitle}` : title,
+      itemId,
+      card: look,
+      rollMode,
+      replaces,
       speaker: {
         sceneId: currentSceneRef.value?.id ?? null,
         actorId: actorId ?? null,
-        tokenId: req.speakerTokenId ?? null,
+        tokenId: token?.id ?? null,
         alias: req.speakerAlias ?? null,
       },
     });
     return;
   }
-  chatCtrl.postCard(
-    {
-      title: req.title,
-      subtitle: req.subtitle,
-      traits: req.traits,
-      content: req.content,
-      formula: req.formula,
-      damageFormula: req.damageFormula,
-      damageType: req.damageType,
-      img: req.img,
-      actionCost: req.actionCost,
-      template: req.template,
-      actions: cardActions(checkWorld, req.actions),
-      rollMode: req.rollMode ?? chatRollMode.value,
-    },
-    {
+  const card = {
+    ...look,
+    subtitle,
+    content,
+    itemId,
+    formula: req.formula,
+    actions: cardActions(checkWorld, actorId ? getPreparedActorById(actorId) : null, req.actions),
+    rollMode,
+  };
+  if (replaces) {
+    const doc = chatCtrl.replaceCard(replaces, card);
+    if (doc) hostSessionRef.value?.state.upsertDocument('ChatMessage', doc);
+  } else {
+    chatCtrl.postCard(card, {
       author: {
         id: viewerUserId.value,
-        name: senderName,
+        name: viewerName.value,
         role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
       },
       defaultRollMode: chatRollMode.value,
       speaker: {
         scene: currentSceneRef.value?.id ?? null,
         actor: actorId ?? null,
-        token: req.speakerTokenId ?? null,
-        alias: req.speakerAlias ?? senderName,
+        token: token?.id ?? null,
+        alias: token?.name || (req.speakerAlias ?? viewerName.value),
       },
-    },
-  );
+    });
+  }
   refreshWorkspaceState();
 }
 
@@ -5476,7 +5946,7 @@ function systemAfterChange(
       {
         author: {
           id: viewerUserId.value,
-          name: isGm.value ? t('game.topBar.roleGm') : t('game.topBar.rolePlayer'),
+          name: viewerName.value,
           role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
         },
         speaker: {
@@ -5728,6 +6198,7 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
     postChatCard: (req) => handleSheetChatCard(req, actorId),
     openItemSheet: (item) => openItemSheet(item.id, actorId),
     openPrototypeTokenConfig: () => openPrototypeTokenForActor(actorId),
+    openSystemTool,
     openOwnership: () => openDocumentOwnership('Actor', actorId),
     openCompendium: (filter) => openCompendiumBrowser(null, undefined, filter),
     openCharacterBuilder: pluginManager.registry.getCharacterBuilder()
@@ -6456,9 +6927,16 @@ function applyCombatTurnAutomation(
           token,
           actor,
           effectiveActor: getEffectiveActorForToken(token),
+          hasPlayerOwner: actor !== null && checkWorld.hasPlayerOwner(actor),
           locale: sheetLocale.value,
         })
-      : combatAuto.runTurnEnd({ token, actor, locale: sheetLocale.value });
+      : combatAuto.runTurnEnd({
+          token,
+          actor,
+          effectiveActor: getEffectiveActorForToken(token),
+          locale: sheetLocale.value,
+          getSetting: (key) => getSystemSetting(key),
+        });
 
   if (res.actorSystemPatch && actor) {
     updateActorDoc(actor.id, { system: res.actorSystemPatch });
@@ -6478,6 +6956,13 @@ function applyCombatTurnAutomation(
     commitSceneMutation(combatant.name);
   }
 
+  for (const roll of res.rolls ?? []) {
+    handleSheetRoll(
+      { ...roll, speakerAlias: combatant.name, speakerTokenId: token?.id },
+      actor?.id,
+    );
+  }
+
   for (const m of res.messages) {
     chatCtrl.postCard(
       {
@@ -6489,7 +6974,7 @@ function applyCombatTurnAutomation(
       {
         author: {
           id: viewerUserId.value,
-          name: isGm.value ? t('game.topBar.roleGm') : t('game.topBar.rolePlayer'),
+          name: viewerName.value,
           role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
         },
         defaultRollMode: chatRollMode.value,
@@ -6580,7 +7065,14 @@ function handleSidebarCombatAction(action: SidebarCombatAction): void {
   if (!active) return;
   switch (action.type) {
     case 'roll-init':
-      combatCtrl.rollInitiative(active.id, action.target, systemInitiativeResolver());
+      rollInitiativeOf(
+        typeof action.target === 'string'
+          ? combatCtrl.combatantsWithoutInitiative(active.id, action.target)
+          : active.combatants.filter((c) => c.id === (action.target as { id: string }).id),
+      );
+      return;
+    case 'reset-init':
+      combatCtrl.resetInitiative(active.id);
       break;
     case 'start':
       advanceCombat('start');
@@ -7282,6 +7774,16 @@ function useHotbarCard(binding: HotbarSlotBinding): void {
   }
 }
 
+/** A thing without a card in the HUD of its creature: the slot puts its text into the chat (`rollItemMacro`). */
+function showSlotItem({ actorId, itemId, label }: HotbarSlotBinding): void {
+  const owner = actorId ? getPreparedActorById(actorId) : null;
+  if (!owner?.items.some((it) => it.id === itemId)) {
+    notify(t('docs.hotbar.cardUnavailable', { name: label }), 'warning');
+    return;
+  }
+  handleHudActionForToken(hudTokenIdForActor(owner.id), `item-to-chat:${itemId}`);
+}
+
 function handleActivateHotbarSlot(slot: number): void {
   const binding = hotbarMgr.getSlot(slot);
   if (!binding) return;
@@ -7328,43 +7830,7 @@ function handleActivateHotbarSlot(slot: number): void {
       }
     }
   } else if (binding.kind === 'action') {
-    const actor = binding.actorId ? getPreparedActorById(binding.actorId) : null;
-    const item = binding.itemId && actor ? actor.items.find((i) => i.id === binding.itemId) : null;
-    const desc =
-      item && typeof (item.system as Record<string, unknown>).description === 'string'
-        ? ((item.system as Record<string, unknown>).description as string)
-        : undefined;
-    if (binding.formula) {
-      handleSheetRoll(
-        {
-          label: binding.label,
-          formula: binding.formula,
-          kind:
-            binding.actionKind === 'strike'
-              ? 'attack'
-              : binding.actionKind === 'spell'
-                ? 'spell'
-                : binding.actionKind === 'save'
-                  ? 'save'
-                  : 'skill',
-          damageFormula: binding.damageFormula,
-          content: desc,
-          speakerAlias: actor?.name,
-        },
-        binding.actorId,
-      );
-    } else {
-      handleSheetChatCard(
-        {
-          title: binding.label,
-          subtitle: binding.subtitle,
-          content: desc || binding.subtitle || binding.label,
-          damageFormula: binding.damageFormula,
-          speakerAlias: actor?.name,
-        },
-        binding.actorId,
-      );
-    }
+    showSlotItem(binding);
   } else if (binding.kind === 'item') {
     const item = itemsList.value.find((it) => it.id === binding.targetId);
     if (!item) {
@@ -7382,8 +7848,6 @@ function handleActivateHotbarSlot(slot: number): void {
               subtitle: binding.subtitle ?? documentTypeLabel('Item', res.doc.type),
               content: desc,
               img: binding.img,
-              damageFormula:
-                typeof sys.damageFormula === 'string' ? sys.damageFormula : binding.damageFormula,
             });
             return;
           }
@@ -7392,7 +7856,6 @@ function handleActivateHotbarSlot(slot: number): void {
             subtitle: binding.subtitle,
             content: binding.subtitle || binding.label,
             img: binding.img,
-            damageFormula: binding.damageFormula,
           });
         });
         return;
@@ -7407,7 +7870,6 @@ function handleActivateHotbarSlot(slot: number): void {
       subtitle: item ? documentTypeLabel('Item', item.type) : binding.subtitle,
       content: desc,
       img: binding.img,
-      damageFormula: binding.damageFormula,
     });
   } else {
     handleSendChat(binding.label);
@@ -7420,6 +7882,10 @@ function handleLinkHotbarSlotToChat(slot: number): void {
   if (binding.kind === 'hud') {
     const found = hotbarView(binding);
     if (found?.view.item) showHudCard(found.tokenId, found.view.item, 'chat');
+    return;
+  }
+  if (binding.kind === 'action') {
+    showSlotItem(binding);
     return;
   }
   const actor = binding.actorId ? getPreparedActorById(binding.actorId) : null;
@@ -7436,8 +7902,6 @@ function handleLinkHotbarSlotToChat(slot: number): void {
       title: binding.label,
       subtitle: binding.subtitle ?? (item ? documentTypeLabel('Item', item.type) : undefined),
       content: desc,
-      formula: binding.formula,
-      damageFormula: binding.damageFormula,
       speakerAlias: actor?.name,
     },
     binding.actorId,
@@ -7473,6 +7937,8 @@ function getSidebarBindingProps(): Record<string, unknown> {
     systemTools: systemToolsList.value,
     documentTypeLabel,
     resolveEntityIcon,
+    chatContext: chatContext.value,
+    quickRolls: quickRolls.value,
     getModuleDisplayName,
     getModuleDescription,
   };
@@ -7500,16 +7966,14 @@ function handlePopoutSidebarTab(payload: {
         'change-roll-mode': (mode: RollMode) => {
           chatRollMode.value = mode;
         },
-        'send-chat': (text: string) => handleSendChat(text),
-        'roll-damage': (messageId: string) => handleFollowupDamage(messageId),
-        'chat-action': (ev: { messageId: string; action: ChatCardActionType; amount?: number }) => {
-          void chatCtrl.triggerCardAction({ ...ev, userId: viewerUserId.value });
-        },
+        'send-chat': (text: string, giveBack: () => void) => handleSendChat(text, giveBack),
+        'roll-die': rollDie,
+        'quick-roll': rollQuick,
+        'message-command': handleMessageCommand,
+        'roll-damage': handleFollowupDamage,
+        'chat-action': handleChatCardAction,
         'export-chat': () => handleExportChat(),
-        'clear-chat': () => {
-          chatCtrl.clearLog();
-          refreshWorkspaceState();
-        },
+        'clear-chat': () => void handleClearChat(),
         'combat-action': (action: SidebarCombatAction) => handleSidebarCombatAction(action),
         'doc-action': (action: SidebarDocAction) => handleSidebarDocAction(action),
         'drop-item-on-actor': (ev: { targetId: string; drag: DelveDragPayload }) =>
@@ -7666,6 +8130,7 @@ async function openHostSession(payload: {
         getSceneId: () => currentSceneRef.value?.id ?? null,
         getViewerId: () => viewerUserId.value,
         onTokensChanged: refreshRemoteTokens,
+        onTemplatesChanged: () => (editorRevision.value += 1),
       });
     }
     const info = await controller.open();
@@ -7818,6 +8283,7 @@ async function joinMultiplayerSession(payload: {
         getViewerId: () => viewerUserId.value,
         showScene: showSessionScene,
         onTokensChanged: refreshRemoteTokens,
+        onTemplatesChanged: () => (editorRevision.value += 1),
         showTokenTexts,
       });
     }
@@ -7902,6 +8368,7 @@ function makeDocumentSink(): SessionDocumentSink {
 function attachClientDocuments(client: ClientSessionController['state']): void {
   const userId = client.getUserId();
   if (userId) viewerUserId.value = userId;
+  chatIsForeign = true;
   documentBridge?.dispose();
   documentBridge = bindClientDocuments(client, makeDocumentSink());
 }
@@ -7911,13 +8378,28 @@ function remotePlayerClient(): ClientSessionController | null {
   return !isGm.value && !hostSessionRef.value ? clientSessionRef.value : null;
 }
 
-function sendPlayerCommand(client: ClientSessionController, action: ClientCommandAction): void {
-  void client.state.sendCommand(action).catch((err: unknown) => {
+/** Sends a command to the host; its refusal is shown here, and the answer is `undefined` then. */
+function askHost<T>(
+  client: ClientSessionController,
+  action: ClientCommandAction,
+  onRejected?: () => void,
+): Promise<T | null | undefined> {
+  return client.state.sendCommand<T | null>(action).catch((err: unknown) => {
+    onRejected?.();
     const text = err instanceof Error ? err.message : String(err);
     const key = `sheets.rejectReason.${text.split(':')[0]}`;
     const known = t(key);
     notify(t('sheets.commandRejected', { reason: known === key ? text : known }), 'danger');
+    return undefined;
   });
+}
+
+function sendPlayerCommand(
+  client: ClientSessionController,
+  action: ClientCommandAction,
+  onRejected?: () => void,
+): void {
+  void askHost(client, action, onRejected);
 }
 
 function closeActiveSessions(): void {
@@ -8231,8 +8713,6 @@ async function handleDelveExportSession(payload: {
   title: string;
 }): Promise<void> {
   const gmViewer = { id: viewerUserId.value, role: USER_ROLES.GM };
-  const escapeHtml = (s: string) =>
-    s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
   const lines = chatCtrl
     .getMessagesForUser(gmViewer)
     .filter((m) => !m.blind && m.whisper.length === 0)
@@ -8494,6 +8974,7 @@ async function syncCurrentWorkspaceToStorage(): Promise<void> {
   for (const pl of audioCtrl.listPlaylists()) {
     await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Playlist', pl);
   }
+  await chatLog.flush();
 }
 
 async function handleExportWorldBackup(): Promise<void> {
@@ -8542,7 +9023,10 @@ async function handleImportWorldBackup(file: File): Promise<void> {
 function refreshWorkspaceState(): void {
   const viewer = { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER };
   gamePaused.value = pauseCtrl.isPaused();
-  chatMessages.value = chatCtrl.getMessagesForUser(viewer);
+  chatMessages.value = chatCtrl.getMessagesForUser(viewer, {
+    actorsById: new Map(actorsList.value.map((actor) => [actor.id, actor])),
+  });
+  chatLog.queue();
   combatsList.value = combatCtrl.listCombats();
   activeCombat.value = combatCtrl.getActiveCombat();
   journalsList.value = journalCtrl.listEntries(viewer);
@@ -8652,6 +9136,9 @@ async function loadPersistedWorld(): Promise<void> {
   actorsList.value = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Actor');
   itemsList.value = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Item');
   worldUsersList.value = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'User');
+  const gmUser = worldUsersList.value.find((u) => u.role === USER_ROLES.GM);
+  // What the GM posts has a real author: players see the name and can whisper back
+  if (gmUser && isGm.value) viewerUserId.value = gmUser.id;
   for (const f of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Folder')) {
     folderMgr.loadFolder(f);
   }
@@ -8667,16 +9154,9 @@ async function loadPersistedWorld(): Promise<void> {
   for (const pl of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Playlist')) {
     audioCtrl.loadPlaylist(pl);
   }
+  await chatLog.load();
   for (const c of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Combat')) {
-    const created = combatCtrl.createCombat({ sceneId: c.sceneId, activate: c.active });
-    for (const cb of c.combatants) {
-      combatCtrl.addCombatant(created.id, {
-        name: cb.name,
-        initiative: cb.initiative ?? undefined,
-        isNpc: cb.isNpc,
-        hidden: cb.hidden,
-      });
-    }
+    combatCtrl.loadCombat(c);
   }
 
   journalCtrl.onShowToPlayers((ev) => {
@@ -8707,9 +9187,17 @@ async function loadPersistedWorld(): Promise<void> {
     });
   loadSceneIntoCanvas(activeScene);
 
+  chatCtrl.onMessage((msg, history) => {
+    if (!history) showDiceOf(msg);
+  });
   chatCtrl.onBubble((b) => {
-    if (worldSettings.get<boolean>('chatBubbles') === false) return;
-    activeBubbles.value = [...activeBubbles.value, b];
+    const engine = engineRef.value;
+    if (worldSettings.get<boolean>('chatBubbles') === false || !engine) return;
+    if (b.sceneId !== currentSceneRef.value?.id || !engine.isTokenInView(b.tokenId)) return;
+    activeBubbles.value = [...activeBubbles.value.filter((item) => item.tokenId !== b.tokenId), b];
+    if (worldSettings.get<boolean>('chatBubblesPan') !== false) {
+      engine.flyToToken(b.tokenId, Math.max(1, engine.camera.getState().scale));
+    };
     window.setTimeout(
       () => {
         activeBubbles.value = activeBubbles.value.filter((item) => item !== b);
@@ -8796,6 +9284,11 @@ function runHotkeyAction(action: string, isTyping: boolean): boolean {
   }
 
   switch (action) {
+    case 'chat.focus':
+      sidebarCollapsed.value = false;
+      sidebarTab.value = 'chat';
+      void nextTick(() => sidebarRef.value?.focusChat());
+      return true;
     case 'edit.undo':
       if (!isGm.value) return false;
       handleUndo();
@@ -9010,6 +9503,8 @@ async function saveAndClose(): Promise<void> {
     activeSystemHandle = null;
   }
   unsubPluginChange();
+  chatLog.dispose();
+  document.documentElement.style.removeProperty('--dui-toast-offset');
   window.removeEventListener('keydown', onGlobalKeyDown);
   closeActiveSessions();
   delveClient.dispose();
@@ -9232,6 +9727,10 @@ onMounted(async () => {
       },
       onSceneMutated: (reason) => {
         commitSceneMutation(reason);
+        if (reason === 'add:template' || reason === 'delete:template') {
+          canvasBridge?.sendTemplates();
+          editorRevision.value += 1;
+        }
         if (reason === 'move:token' || reason === 'add:token') runAuraAutomation();
       },
       onCameraChange: () => {
@@ -9240,7 +9739,8 @@ onMounted(async () => {
           selectedTokenHud.value ||
           hoveredTokenId.value ||
           tooltipTokenId.value ||
-          clickedHudTokenId.value
+          clickedHudTokenId.value ||
+          activeBubbles.value.length > 0
         ) {
           tokenHudCameraTick.value += 1;
         }
@@ -9458,12 +9958,7 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <div v-if="activeBubbles.length > 0" class="bubbles-stack">
-        <div v-for="b in activeBubbles" :key="`${b.tokenId}:${b.createdAt}`" class="speech-bubble">
-          <strong>{{ b.alias }}</strong>
-          <span>{{ b.text }}</span>
-        </div>
-      </div>
+      <ChatBubbles v-if="placedBubbles.length > 0" :bubbles="placedBubbles" />
 
       <CanvasTokenHud
         v-if="openTokenHudSnapshot"
@@ -9576,8 +10071,8 @@ onUnmounted(() => {
         @increase-condition="(slug) => handleEffectsPanelCondition(slug, 'increase')"
         @decrease-condition="(slug) => handleEffectsPanelCondition(slug, 'decrease')"
         @condition-to-chat="(slug) => handleEffectsPanelCondition(slug, 'chat')"
-        @roll-persistent="effectsPanelData && handleRollPersistentDamage(effectsPanelData.tokenId)"
-        @recover-persistent="effectsPanelData && handlePersistentRecovery(effectsPanelData.tokenId)"
+        @roll-persistent="effectsPanelData && runPersistentDamage(effectsPanelData.tokenId, 'damage')"
+        @recover-persistent="effectsPanelData && runPersistentDamage(effectsPanelData.tokenId, 'recovery')"
         @edit="effectsPanelData && openTokenActorSheet(effectsPanelData.tokenId)"
       />
 
@@ -9760,6 +10255,7 @@ onUnmounted(() => {
       :style="!sidebarCollapsed ? { width: `${sidebarWidth}px` } : undefined"
     >
       <GameSidebar
+        ref="sidebarRef"
         :collapsed="sidebarCollapsed"
         :active-tab="sidebarTab"
         :is-gm="isGm"
@@ -9790,10 +10286,8 @@ onUnmounted(() => {
         :system-tools="systemToolsList"
         :document-type-label="documentTypeLabel"
         :resolve-entity-icon="resolveEntityIcon"
-        :can-use-card="canUseCard"
-        :can-reroll="canHeroReroll"
-        :viewer-id="viewerUserId"
-        :trait-label="traitLabel"
+        :chat-context="chatContext"
+        :quick-rolls="quickRolls"
         :get-module-display-name="getModuleDisplayName"
         :get-module-description="getModuleDescription"
         @toggle-collapse="sidebarCollapsed = !sidebarCollapsed"
@@ -9801,13 +10295,13 @@ onUnmounted(() => {
         @popout-tab="handlePopoutSidebarTab"
         @change-roll-mode="chatRollMode = $event"
         @send-chat="handleSendChat"
+        @roll-die="rollDie"
+        @quick-roll="rollQuick"
         @roll-damage="handleFollowupDamage"
-        @chat-action="void chatCtrl.triggerCardAction({ ...$event, userId: viewerUserId })"
+        @message-command="handleMessageCommand"
+        @chat-action="handleChatCardAction"
         @export-chat="handleExportChat"
-        @clear-chat="
-          chatCtrl.clearLog();
-          refreshWorkspaceState();
-        "
+        @clear-chat="handleClearChat"
         @combat-action="handleSidebarCombatAction"
         @doc-action="handleSidebarDocAction"
         @drop-item-on-actor="handleDropItemOnActor"
@@ -9983,17 +10477,47 @@ onUnmounted(() => {
       @run="answerHudDialog"
       @close="hudDialog = null"
     />
-    <RollModifierDialog
-      :open="Boolean(pendingRollDialog)"
-      :request="pendingRollDialog?.request ?? null"
-      :default-roll-mode="chatRollMode"
-      :target-name="pendingRollDialog?.targetName ?? null"
-      :target-flanking="pendingRollDialog?.targetFlanking ?? false"
-      :trait-label="traitLabel"
-      :is-gm="isGm"
-      @cancel="closeRollDialog"
-      @confirm="handleRollDialogConfirm"
+    <DamageAdjustDialog
+      v-if="pendingAdjustment"
+      :healing="pendingAdjustment.request.multiplier < 0"
+      @confirm="confirmAdjustment"
+      @cancel="pendingAdjustment = null"
     />
+    <template v-for="(roll, index) in openRolls" :key="roll.id">
+      <DamageDialog
+        v-if="roll.plan.damage"
+        :preview="roll.plan.damage"
+        :kinds="damageKinds"
+        :default-roll-mode="roll.request.rollMode ?? chatRollMode"
+        :show-by-default="showDamageDialogs"
+        :shift="index"
+        :target-name="roll.request.targetTokenId ? roll.target?.name : null"
+        :roller-name="roll.request.speakerAlias"
+        :modifier-types="checkWorld.automation()?.modifierTypes"
+        :trait-label="traitLabel"
+        @cancel="closeRoll(roll.id)"
+        @edit="editRoll(roll.id, $event)"
+        @confirm="(edits, mode) => confirmRoll(roll, edits, mode)"
+        @show-by-default="emit('update:showDamageDialogs', $event)"
+      />
+      <CheckDialog
+        v-else
+        :title="roll.request.label"
+        :preview="roll.plan.preview"
+        :default-roll-mode="roll.request.rollMode ?? chatRollMode"
+        :show-by-default="showCheckDialogs"
+        :shift="index"
+        :target-name="roll.request.targetName"
+        :roller-name="roll.request.speakerAlias"
+        :is-check="isCheckFormula(roll.request.formula)"
+        :modifier-types="checkWorld.automation()?.modifierTypes"
+        :trait-label="traitLabel"
+        @cancel="closeRoll(roll.id)"
+        @edit="editRoll(roll.id, $event)"
+        @confirm="(edits, mode) => confirmRoll(roll, edits, mode)"
+        @show-by-default="emit('update:showCheckDialogs', $event)"
+      />
+    </template>
   </div>
 </template>
 
@@ -10132,29 +10656,6 @@ onUnmounted(() => {
   font-weight: 700;
   letter-spacing: 0.04em;
   pointer-events: none;
-}
-
-.bubbles-stack {
-  position: absolute;
-  top: calc(var(--game-topbar-h) + var(--game-params-h) + 56px);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 22;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  pointer-events: none;
-}
-
-.speech-bubble {
-  display: flex;
-  gap: 6px;
-  padding: 6px 12px;
-  border-radius: var(--dui-radius-md);
-  background: var(--dui-panel);
-  border: 1px solid var(--dui-border);
-  font-size: var(--dui-text-xs);
-  box-shadow: var(--dui-shadow-2);
 }
 
 .note-preview {

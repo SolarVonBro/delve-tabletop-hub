@@ -1,8 +1,9 @@
-import type { ActorDocument, RollCheckRef } from '@delve/shared';
-import type { ChatCardOutcomeNote, SheetModifierEntry, SheetRollRequest } from '@delve/sdk';
-import { actionCheckOf, actionTraitsOf, outcomeNotesOf } from '../actions/actionChecks.js';
+import type { ActorDocument, ChatCardOutcomeNote, RollCheckRef } from '@delve/shared';
+import type { SheetModifierEntry, SheetRollRequest } from '@delve/sdk';
+import { actionCheckOf, actionTraitsOf, outcomeNotesOf, withResultNames } from '../actions/actionChecks.js';
 import type { CharacterDerivedData } from '../actors/index.js';
-import { formatCheckFormula, type RollInspectionReport } from '../rules/modifiers/index.js';
+import { modifierTypeOf } from '../checks/stacking.js';
+import { formatCheckFormula, type Pf2eModifierInput, type RollInspectionReport } from '../rules/modifiers/index.js';
 import {
   num,
   rec,
@@ -72,11 +73,12 @@ export function withBonus(
 export const totalOf = (modifiers: readonly SheetModifierEntry[]): number =>
   modifiers.reduce((sum, m) => (m.enabled && !m.suppressed ? sum + m.modifier : sum), 0);
 
+type BonusContext = Pick<HudActionContext, 'prepared' | 't'>;
+
 const POTENCY = new Set(['weapon-potency', 'abp-attack-potency']);
 
 /** Potency of the best held weapon with the trait of the maneuver (`getManeuverWeapon`). */
-function weaponModifiers(ctx: HudActionContext, trait: string): SheetModifierEntry[] {
-  const { prepared, t } = ctx;
+function weaponModifiers({ prepared, t }: BonusContext, trait: string): SheetModifierEntry[] {
   // A ranged weapon trips from afar, but with a penalty
   const traits = trait === 'trip' ? ['trip', 'ranged-trip'] : [trait];
   const fits = (list: readonly string[]): boolean => traits.some((tr) => list.includes(tr));
@@ -129,8 +131,7 @@ function weaponModifiers(ctx: HudActionContext, trait: string): SheetModifierEnt
   return out;
 }
 
-function speedModifiers(ctx: HudActionContext, speed: 'climb' | 'swim'): SheetModifierEntry[] {
-  const { prepared, t } = ctx;
+function speedModifiers({ prepared, t }: BonusContext, speed: 'climb' | 'swim'): SheetModifierEntry[] {
   const speeds = rec(rec(prepared.system.derived).speeds);
   if (num(speeds[speed]) <= 0) return [];
   return [
@@ -153,18 +154,34 @@ export const mapModifier = (ctx: HudActionContext, penalty: number): SheetModifi
   enabled: true,
 });
 
+function bonusesOf(ctx: BonusContext, action: string, variant?: string): SheetModifierEntry[] {
+  const def = actionCheckOf(action, variant);
+  return [
+    ...(def?.weaponTrait ? weaponModifiers(ctx, def.weaponTrait) : []),
+    ...(def?.speedBonus ? speedModifiers(ctx, def.speedBonus) : []),
+  ];
+}
+
+/** What the action itself adds to the statistic: potency of the weapon, a Speed that helps. */
+export const actionBonuses = (
+  prepared: ActorDocument,
+  { action, variant }: Pick<RollCheckRef, 'action' | 'variant'>,
+  locale: HudLocale,
+): Pf2eModifierInput[] =>
+  bonusesOf({ prepared, t: (ru, en) => (locale === 'ru' ? ru : en) }, action, variant).map((m) => ({
+    slug: m.slug ?? action,
+    label: m.label,
+    type: modifierTypeOf(m.type ?? 'untyped'),
+    modifier: m.modifier,
+  }));
+
 /** Everything the action changes in the statistic; the card and its roll show the same number. */
 export function actionModifiers(
   ctx: HudActionContext,
   spec: Pick<ActionRollSpec, 'action' | 'variant' | 'statistic' | 'map'>,
 ): SheetModifierEntry[] {
-  const def = actionCheckOf(spec.action, spec.variant);
   let modifiers = statisticModifiers(spec.statistic, ctx.locale);
-  const extra = [
-    ...(def?.weaponTrait ? weaponModifiers(ctx, def.weaponTrait) : []),
-    ...(def?.speedBonus ? speedModifiers(ctx, def.speedBonus) : []),
-  ];
-  for (const bonus of extra) modifiers = withBonus(modifiers, bonus);
+  for (const bonus of bonusesOf(ctx, spec.action, spec.variant)) modifiers = withBonus(modifiers, bonus);
   if (spec.map) {
     modifiers.push(mapModifier(ctx, spec.map));
   }
@@ -178,7 +195,12 @@ export function actionRollRequest(ctx: HudActionContext, spec: ActionRollSpec): 
   const def = actionCheckOf(action, variant);
   const traits = actionTraitsOf(action, variant);
   const modifiers = actionModifiers(ctx, spec);
-  const check: RollCheckRef = { action, ...(variant ? { variant } : {}), statistic: stat.slug };
+  const check: RollCheckRef = {
+    action,
+    ...(variant ? { variant } : {}),
+    statistic: stat.slug,
+    ...(spec.map ? { map: spec.map < -5 ? 2 : 1 } : {}),
+  };
   return {
     label: `${label} (${stat.label})`,
     formula: formatCheckFormula(totalOf(modifiers)),
@@ -189,7 +211,7 @@ export function actionRollRequest(ctx: HudActionContext, spec: ActionRollSpec): 
     img: spec.img,
     actionCost: spec.glyph && spec.glyph !== 'P' ? spec.glyph : undefined,
     rollMode: traits.includes('secret') ? secretRollMode(ctx.viewer) : undefined,
-    notes: spec.notes ?? outcomeNotesOf(def, ctx.locale),
+    notes: withResultNames(spec.notes ?? outcomeNotesOf(def, ctx.locale), ctx.locale),
     check,
   };
 }

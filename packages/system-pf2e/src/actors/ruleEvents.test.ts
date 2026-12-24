@@ -275,7 +275,7 @@ describe('familiars', () => {
     // The attribute of the master counts as at least +3
     expect(base.perception).toBe(8);
     expect(buffed.ac).toBe(base.ac + 1);
-    expect(buffed.skills.stealth).toBe(base.stealth + 2);
+    expect(buffed.skills.stealth).toBe(base.skills.stealth + 2);
     expect(buffed.perception).toBe(base.perception);
     expect(buffed.speeds.fly).toBe(25);
   });

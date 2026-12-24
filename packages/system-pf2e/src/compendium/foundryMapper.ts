@@ -6,6 +6,7 @@ import {
   ATTRIBUTE_ABBREVIATIONS,
   CONSUMABLE_CATEGORIES,
   CREATURE_SIZES,
+  DAMAGE_CATEGORIES,
   DAMAGE_TYPES,
   FEAT_CATEGORIES,
   MAGIC_TRADITIONS,
@@ -13,6 +14,7 @@ import {
   SAVE_TYPES,
   SENSE_ACUITIES,
   SPELLCASTING_TYPES,
+  SPELL_PASSIVE_DEFENSES,
   WEAPON_CATEGORIES,
   WEAPON_GROUPS,
   slugifyLoreSkill,
@@ -26,6 +28,7 @@ import {
   RESILIENT_RUNES,
   STRIKING_RUNES,
 } from '../inventory/runes.js';
+import { DAMAGE_KINDS, DAMAGE_MATERIALS } from '../damage/values.js';
 import type { Pf2eItemType } from '../schemas/index.js';
 import { extractEntryFacets } from './facets.js';
 import type { CompendiumCategory, Pf2eCompendiumEntry, Pf2eEmbeddedItem } from './types.js';
@@ -327,6 +330,7 @@ function handsOf(sys: Raw): '0' | '1' | '1+' | '2' {
 
 function weaponSystem(sys: Raw): Raw {
   const damage = obj(sys.damage);
+  const persistent = obj(damage.persistent);
   const runes = obj(sys.runes);
   const range = num(sys.range, 0);
   return {
@@ -334,11 +338,18 @@ function weaponSystem(sys: Raw): Raw {
     category: oneOf(sys.category, WEAPON_CATEGORIES, 'simple'),
     group: oneOfOrNull(sys.group, WEAPON_GROUPS),
     damage: {
-      dice: int(damage.dice, 1, 1, 12),
-      die: oneOf(damage.die, DIE_SIZES, 'd4'),
+      dice: int(damage.dice, 1, 0, 12),
+      die: oneOfOrNull(damage.die, DIE_SIZES),
       damageType: oneOf(damage.damageType, DAMAGE_TYPES, 'bludgeoning'),
       bonus: int(wrapped(sys.bonusDamage), 0),
       splash: int(wrapped(sys.splashDamage), 0, 0),
+      persistent: num(persistent.number, 0) > 0
+        ? {
+            number: int(persistent.number, 1, 1),
+            faces: num(persistent.faces, 0) > 0 ? int(persistent.faces, 4) : null,
+            type: oneOf(persistent.type, DAMAGE_TYPES, 'untyped'),
+          }
+        : null,
     },
     range: range > 0 ? Math.trunc(range) : null,
     reload: str(wrapped(sys.reload)) || '-',
@@ -386,6 +397,8 @@ function shieldSystem(sys: Raw): Raw {
   const runes = obj(sys.runes);
   return {
     ...physicalBase(sys),
+    // Creatures carry their shields in the hand
+    equipped: obj(sys.equipped).carryType === 'held',
     acBonus: int(sys.acBonus, 2, 0, 6),
     speedPenalty: int(sys.speedPenalty, 0, -30, 0),
     hardness: int(sys.hardness, 0, 0),
@@ -417,7 +430,13 @@ function consumableSystem(sys: Raw, rawType: string): Raw {
       autoDestroy: uses.autoDestroy !== false,
     },
     spellId: null,
-    damageFormula: str(damage.formula) || null,
+    damage: str(damage.formula)
+      ? {
+          formula: str(damage.formula),
+          type: oneOf(damage.type, DAMAGE_TYPES, 'untyped'),
+          kind: oneOf(damage.kind, DAMAGE_KINDS, 'damage'),
+        }
+      : null,
   };
 }
 
@@ -472,16 +491,94 @@ function kitSystem(sys: Raw): Raw {
   return { price: priceOf(sys), items: out };
 }
 
+const areaOf = (raw: unknown): Raw | null => {
+  const area = obj(raw);
+  const type = oneOfOrNull(area.type, AREA_TYPES);
+  return type ? { type, value: Math.max(0, num(area.value, 5)) } : null;
+};
+
+/** Keys of a damage part that the source really has: a layer changes only those. */
+function damagePartOf(raw: Raw): Raw {
+  return {
+    ...('formula' in raw ? { formula: str(raw.formula).trim() || '0' } : {}),
+    ...('type' in raw ? { type: oneOf(raw.type, DAMAGE_TYPES, 'untyped') } : {}),
+    ...('category' in raw ? { category: oneOfOrNull(raw.category, DAMAGE_CATEGORIES) } : {}),
+    ...('materials' in raw
+      ? { materials: strings(raw.materials).filter((m) => oneOfOrNull(m, DAMAGE_MATERIALS)) }
+      : {}),
+    ...('kinds' in raw
+      ? { kinds: strings(raw.kinds).filter((k) => oneOfOrNull(k, DAMAGE_KINDS)) }
+      : {}),
+    ...('applyMod' in raw ? { applyMod: raw.applyMod === true } : {}),
+  };
+}
+
+const defenseOf = (raw: unknown): Raw => {
+  const defense = obj(raw);
+  const save = obj(defense.save);
+  return {
+    defenseSave: oneOfOrNull(save.statistic, SAVE_TYPES),
+    basicSave: Boolean(save.basic),
+    defensePassive: oneOfOrNull(obj(defense.passive).statistic, SPELL_PASSIVE_DEFENSES),
+  };
+};
+
+/** `kind` is what the spell itself has: a variant may name only the parts it changes. */
+function spellHeighteningOf(raw: unknown, kind?: unknown): Raw | null {
+  const heightening = obj(raw);
+  const type = heightening.type ?? (Object.keys(heightening).length > 0 ? kind : null);
+  if (type === 'interval') {
+    return {
+      type,
+      ...('interval' in heightening || kind === undefined
+        ? { interval: int(heightening.interval, 1, 1) }
+        : {}),
+      ...(num(heightening.area, 0) > 0 ? { area: num(heightening.area, 0) } : {}),
+      damage: Object.fromEntries(
+        Object.entries(obj(heightening.damage)).filter(
+          (entry): entry is [string, string] => typeof entry[1] === 'string',
+        ),
+      ),
+    };
+  }
+  if (type !== 'fixed') return null;
+  return {
+    type,
+    levels: Object.fromEntries(
+      Object.entries(obj(heightening.levels)).map(([rank, layer]) => [rank, spellLayerOf(obj(layer))]),
+    ),
+  };
+}
+
+/** What a higher rank or a variant of a spell changes. */
+function spellLayerOf(raw: Raw, heighteningType?: unknown): Raw {
+  const duration = obj(raw.duration);
+  return {
+    ...('target' in raw ? { target: str(wrapped(raw.target)) } : {}),
+    ...('range' in raw ? { range: str(wrapped(raw.range)) } : {}),
+    ...('time' in raw ? { time: str(wrapped(raw.time)) || '2' } : {}),
+    ...('value' in duration ? { duration: str(duration.value) } : {}),
+    ...('sustained' in duration ? { sustained: Boolean(duration.sustained) } : {}),
+    ...('area' in raw ? { area: areaOf(raw.area) } : {}),
+    ...(Array.isArray(obj(raw.traits).value) ? { traits: strings(obj(raw.traits).value) } : {}),
+    ...('defense' in raw ? defenseOf(raw.defense) : {}),
+    ...('damage' in raw
+      ? {
+          damage: Object.fromEntries(
+            Object.entries(obj(raw.damage)).map(([id, part]) =>
+              id.startsWith('-=') ? [id.slice(2), null] : [id, part ? damagePartOf(obj(part)) : null],
+            ),
+          ),
+        }
+      : {}),
+    ...('heightening' in raw
+      ? { heightening: spellHeighteningOf(raw.heightening, heighteningType ?? null) }
+      : {}),
+  };
+}
+
 function spellSystem(sys: Raw, traits: string[]): Raw {
-  const area = obj(sys.area);
-  const areaType = oneOfOrNull(area.type, AREA_TYPES);
-  const save = obj(obj(sys.defense).save);
-  const damage = Object.values(obj(sys.damage)).map(obj);
-  const firstDamage = damage[0] ?? {};
-  const heightening = obj(sys.heightening);
-  const heightenDamage = Object.values(obj(heightening.damage)).find(
-    (d): d is string => typeof d === 'string',
-  );
+  const ritual = obj(sys.ritual);
   const rank = int(wrapped(sys.level), 1, 1, 10);
   return {
     rank,
@@ -490,27 +587,38 @@ function spellSystem(sys: Raw, traits: string[]): Raw {
     ),
     time: str(wrapped(sys.time)) || '2',
     range: str(wrapped(sys.range)),
-    area: areaType ? { type: areaType, value: Math.max(0, num(area.value, 5)) } : null,
+    area: areaOf(sys.area),
     target: str(wrapped(sys.target)),
     duration: str(wrapped(sys.duration)),
     sustained: Boolean(obj(sys.duration).sustained),
-    defenseSave: oneOfOrNull(save.statistic, SAVE_TYPES),
-    basicSave: Boolean(save.basic),
+    ...defenseOf(sys.defense),
     isCantrip: traits.includes('cantrip'),
     isFocus: traits.includes('focus'),
     isRitual: sys.ritual != null || traits.includes('ritual'),
-    damageFormula: str(firstDamage.formula),
-    damageType: oneOfOrNull(firstDamage.type, DAMAGE_TYPES),
-    heightening:
-      heightening.type === 'interval'
-        ? {
-            type: 'interval',
-            interval: int(heightening.interval, 1, 1),
-            ...(heightenDamage ? { damage: heightenDamage } : {}),
-          }
-        : heightening.type === 'fixed'
-          ? { type: 'fixed' }
-          : null,
+    damage: Object.fromEntries(
+      Object.entries(obj(sys.damage)).map(([id, part]) => [
+        id,
+        { formula: '0', type: 'untyped', category: null, materials: [], ...damagePartOf(obj(part)) },
+      ]),
+    ),
+    heightening: spellHeighteningOf(sys.heightening),
+    variants: Object.entries(obj(sys.overlays))
+      .map(([id, raw]) => ({ id, overlay: obj(raw) }))
+      .filter(({ overlay }) => overlay.overlayType === 'override')
+      .map(({ id, overlay }) => ({
+        id,
+        name: str(overlay.name),
+        sort: int(overlay.sort, 0),
+        system: spellLayerOf(obj(overlay.system), obj(sys.heightening).type),
+      })),
+    counteraction: sys.counteraction === true,
+    ritual: sys.ritual
+      ? {
+          primary: str(obj(ritual.primary).check),
+          secondary: str(obj(ritual.secondary).checks),
+          casters: int(obj(ritual.secondary).casters, 0, 0),
+        }
+      : null,
     entryId: str(wrapped(sys.location)) || null,
   };
 }
@@ -795,6 +903,7 @@ function meleeSystem(sys: Raw, traits: string[]): Raw {
       .map((d) => ({
         damage: str(d.damage),
         damageType: oneOf(d.damageType, DAMAGE_TYPES, 'bludgeoning'),
+        category: oneOfOrNull(d.category, DAMAGE_CATEGORIES),
       })),
     attackEffects: strings(obj(sys.attackEffects).value),
     rangeIncrement: range ?? (int(obj(sys.range).increment, 0, 0) || null),
@@ -831,6 +940,9 @@ function spellcastingEntrySystem(sys: Raw): Raw {
     preparedType: oneOf(wrapped(sys.prepared), SPELLCASTING_TYPES, 'innate'),
     attribute: oneOf(wrapped(sys.ability), ATTRIBUTE_ABBREVIATIONS, 'cha'),
     proficiencyRank: 1,
+    ...(num(obj(sys.spelldc).dc, 0) > 0
+      ? { spellDC: int(obj(sys.spelldc).dc, 10), spellAttack: int(obj(sys.spelldc).value, 0) }
+      : {}),
     slots,
     autoHeightenRank: (() => {
       const r = int(wrapped(sys.autoHeightenLevel), 0, 0, 10);
@@ -968,7 +1080,8 @@ function npcSystem(sys: Raw, items: Raw[]): Raw {
     traits: { value: strings(traits.value), rarity: rarityOf(traits), size: sizeOf(traits) },
     attributes: {
       ac: int(wrapped(attrs.ac), 10, 1),
-      hp: { value: int(hp.value, max, 0), max, temp: 0, details: str(hp.details) },
+      hp: { value: int(hp.value, max, 0), max, temp: 0, details: str(hp.details), negativeHealing: false },
+      hardness: int(wrapped(attrs.hardness), 0, 0),
       perception: int(perception.mod, 0),
       saves: {
         fortitude: int(obj(saves.fortitude).value, 0),

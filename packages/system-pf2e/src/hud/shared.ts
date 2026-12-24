@@ -1,7 +1,9 @@
-import type { ActorDocument, ItemDocument } from '@delve/shared';
+import type { ActorDocument, ItemDocument, RollDamageRef } from '@delve/shared';
 import type { TokenHudInteractionResult, TokenHudViewerContext } from '@delve/sdk';
-import { slugifyPf2e } from '../constants/index.js';
+import type { CharacterDerivedData, NpcDerivedData } from '../actors/index.js';
+import { DAMAGE_TYPE_LABELS, slugifyPf2e, type DamageType } from '../constants/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
+import type { RollOptionToggleEntry } from '../rules/elements/index.js';
 import { createPf2eItem } from '../schemas/index.js';
 import { foundryActionIcon, type Pf2eActionGlyph } from './skillActionsCatalog.js';
 
@@ -38,8 +40,12 @@ export function traitsOf(item: ItemDocument): string[] {
  * its roll has the healing button alone. Heal keeps `vitality`, since it also harms the undead.
  */
 export function damageTypeOf(item: ItemDocument): string | undefined {
-  const type = text(sysOf(item).damageType);
-  if (traitsOf(item).includes('healing') && (!type || type === 'untyped')) return 'healing';
+  const damage = rec(sysOf(item).damage);
+  const first = item.type === 'spell' ? rec(Object.values(damage)[0]) : damage;
+  const type = text(first.type);
+  if (damage.kind === 'healing') return 'healing';
+  const heals = traitsOf(item).includes('healing');
+  if (heals && (!type || type === 'untyped')) return 'healing';
   return type || undefined;
 }
 
@@ -162,3 +168,62 @@ export function createMarkerEffect(input: {
     { img: input.img },
   );
 }
+
+export const damageTypeLabel = (type: string, locale: HudLocale): string =>
+  DAMAGE_TYPE_LABELS[type as DamageType]?.[locale] ?? type;
+
+export const PHYSICAL_TYPES: readonly DamageType[] = ['bludgeoning', 'piercing', 'slashing'];
+
+export function togglesOf(prepared: ActorDocument): readonly RollOptionToggleEntry[] {
+  const d = prepared.system.derived as Partial<CharacterDerivedData & NpcDerivedData> | undefined;
+  const seen = new Set<string>();
+  return (d?.synthetics?.rollOptionToggles ?? []).filter((entry) => {
+    if (!entry.toggleable || !entry.option || seen.has(entry.option)) return false;
+    seen.add(entry.option);
+    return true;
+  });
+}
+
+const DEFAULT_WEAPON_MODE = {
+  twoHand: false,
+  versatile: null,
+  modular: null,
+} as const;
+const weaponMode = (actor: ActorDocument, itemId: string): Raw => ({
+  ...DEFAULT_WEAPON_MODE,
+  ...rec(rec(actor.system.weaponModes)[itemId]),
+});
+
+export function patchWeaponMode(actor: ActorDocument, itemId: string, patch: Raw): Raw {
+  const sys = cloneActorSystem(actor);
+  sys.weaponModes = {
+    ...rec(sys.weaponModes),
+    [itemId]: { ...weaponMode(actor, itemId), ...patch },
+  };
+  return sys;
+}
+
+export const critRuleOf = (viewer: TokenHudViewerContext): 'doubledamage' | 'doubledice' =>
+  viewer.getSetting?.('critRule') === 'doubledice' ? 'doubledice' : 'doubledamage';
+
+/** Result a damage button stands for. */
+export const outcomeOf = (detail: string | undefined): NonNullable<RollDamageRef['outcome']> =>
+  detail === 'crit' ? 'criticalSuccess' : 'success';
+
+/** "Damage Roll: Longsword". */
+export const damageTitle = (name: string, locale: HudLocale): string =>
+  `${locale === 'ru' ? 'Бросок урона' : 'Damage Roll'}: ${name}`;
+
+/** A damage roll the system counts itself, against the target and with its dialog. */
+export const damageRoll = (
+  label: string,
+  damageRef: RollDamageRef,
+  extra: { readonly img?: string; readonly formula?: string } = {},
+): NonNullable<TokenHudInteractionResult['rollRequest']> => ({
+  label,
+  // Rolled as it is when the system cannot find what deals the damage any more
+  formula: extra.formula || '0',
+  kind: 'damage',
+  damageRef,
+  img: extra.img,
+});

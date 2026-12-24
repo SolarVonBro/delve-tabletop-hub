@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { plainFormula } from '@delve/shared';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import type {
+  SheetRollRequest,
   TokenHudDrawerGroup,
   TokenHudDrawerItem,
   TokenHudDrawerSection,
@@ -12,6 +14,7 @@ import { DuiIcon, useI18n, vTooltip } from '@delve/ui';
 import { hudDragPayload, readDragPayload, writeDragPayload } from '../../state/dragDrop';
 import { drawerChipSource, drawerItemSource, isDraggableChip } from '../../state/hudShortcuts';
 import { hudDragActive } from '../../state/hudSidebar';
+import ActionGlyph from '../ActionGlyph.vue';
 
 const props = withDefaults(
   defineProps<{
@@ -47,7 +50,7 @@ const emit = defineEmits<{
       show?: 'window' | 'chat';
     },
   ];
-  'trigger-section-roll': [payload: { label: string; formula: string }];
+  'trigger-section-roll': [payload: Pick<SheetRollRequest, 'label' | 'formula' | 'check'>];
   'hud-action': [actionId: string];
 }>();
 
@@ -406,7 +409,13 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
               v-if="sec.headerFormula"
               type="button"
               class="blk-head-roll"
-              @click="emit('trigger-section-roll', { label: sec.title, formula: sec.headerFormula })"
+              @click="
+                emit('trigger-section-roll', {
+                  label: sec.title,
+                  formula: sec.headerFormula,
+                  check: sec.headerCheck,
+                })
+              "
             >
               <span class="blk-mod">{{ sec.headerMod }}</span>
               <span class="blk-title">{{ sec.title }}</span>
@@ -503,14 +512,16 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
                   </button>
                   <button
                     v-if="item.damageFormula"
+                    v-tooltip="item.damageText"
                     type="button"
                     class="v-chip tone-damage"
                     @click="emit('trigger-item', { item, rollDamage: true })"
                   >
-                    {{ item.damageFormula }}
+                    {{ plainFormula(item.damageFormula) }}
                   </button>
                   <button
-                    v-if="item.critDamageFormula"
+                    v-if="item.critDamageText"
+                    v-tooltip="item.critDamageText"
                     type="button"
                     class="v-chip tone-crit"
                     @click="emit('trigger-item', { item, rollDamage: true, rollCrit: true })"
@@ -559,31 +570,7 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
                       {{ item.label }}
                     </span>
 
-                    <!-- Crisp SVG PF2e Action Glyph -->
-                    <span
-                      v-if="item.actionGlyph && item.actionGlyph !== 'P'"
-                      class="act-glyph"
-                      aria-hidden="true"
-                    >
-                      <svg v-if="item.actionGlyph === '1'" viewBox="0 0 12 12" width="11" height="11">
-                        <polygon points="6,1 11,6 6,11 1,6" fill="currentColor" />
-                      </svg>
-                      <svg v-else-if="item.actionGlyph === '2'" viewBox="0 0 20 12" width="18" height="11">
-                        <polygon points="5,1 9.5,6 5,11 0.5,6" fill="currentColor" />
-                        <polygon points="14,1 18.5,6 14,11 9.5,6" fill="currentColor" />
-                      </svg>
-                      <svg v-else-if="item.actionGlyph === '3'" viewBox="0 0 28 12" width="24" height="11">
-                        <polygon points="4.5,1 8.5,6 4.5,11 0.5,6" fill="currentColor" />
-                        <polygon points="13.5,1 17.5,6 13.5,11 9.5,6" fill="currentColor" />
-                        <polygon points="22.5,1 26.5,6 22.5,11 18.5,6" fill="currentColor" />
-                      </svg>
-                      <svg v-else-if="item.actionGlyph === 'F'" viewBox="0 0 12 12" width="11" height="11">
-                        <polygon points="6,1.5 10.5,6 6,10.5 1.5,6" fill="none" stroke="currentColor" stroke-width="1.6" />
-                      </svg>
-                      <svg v-else-if="item.actionGlyph === 'R'" viewBox="0 0 14 14" width="12" height="12">
-                        <path d="M9.5 3.5A4.2 4.2 0 1 0 11 7h-2l2.5-3.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-                      </svg>
-                    </span>
+                    <ActionGlyph :cost="item.actionGlyph" />
 
                     <span
                       v-for="b in item.badges ?? []"
@@ -1207,8 +1194,9 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
 /* Strike Card Block */
 .strike-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 2px 6px;
 }
 
 .card-img-sm {
@@ -1247,7 +1235,6 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
 .strike-dmg-sub {
   font-size: 11px;
   color: var(--dui-text-muted);
-  white-space: nowrap;
 }
 
 /* Standard / Skill Action / Item / Spell Card Row */
@@ -1346,13 +1333,6 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
 
 .card-lbl.rarity-unique {
   color: #d05fff;
-}
-
-.act-glyph {
-  display: inline-flex;
-  align-items: center;
-  color: var(--dui-accent);
-  flex: none;
 }
 
 .card-sub {

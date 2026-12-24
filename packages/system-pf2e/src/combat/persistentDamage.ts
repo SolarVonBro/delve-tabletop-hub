@@ -1,14 +1,11 @@
-import { DiceEngine, type RandomSource } from '@delve/shared';
-import type { DamageType } from '../constants/index.js';
-import { evaluateIwrDamage, type IwrProfile } from './iwr.js';
+import { DiceEngine } from '@delve/shared';
+import type { SheetRollRequest } from '@delve/sdk';
+import { DAMAGE_TYPE_LABELS, type DamageType } from '../constants/index.js';
 
 /**
- * PF2e Remaster Persistent Damage Turn-End Automation:
- * At the end of a creature's turn:
- * 1. Rolls each active persistent damage formula via `DiceEngine`.
- * 2. Applies target's IWR profile (`category: 'persistent'`).
- * 3. Automatically rolls the flat recovery check (DC 15 standard, DC 10 assisted, DC 20 hard).
- * 4. Removes any persistent damage whose recovery check succeeds (`rolled >= dc`).
+ * Persistent damage (`ConditionPF2e#onEndTurn` and `#rollRecovery` of `foundryvtt/pf2e`): at the end of
+ * its turn the creature rolls the damage into the chat, where it is applied like any other, and a button
+ * under it rolls the recovery check.
  */
 
 export interface PersistentDamageEntry {
@@ -17,82 +14,87 @@ export interface PersistentDamageEntry {
   readonly damageType: DamageType;
   /** Recovery flat check DC: 15 (standard), 10 (assisted), 20 (especially hard). */
   readonly dc?: number;
-  readonly traits?: readonly string[];
   readonly materials?: readonly string[];
+  /** Began with a critical hit: the dice are doubled already. */
+  readonly criticalHit?: boolean;
 }
 
-export interface PersistentDamageTickItem {
-  readonly id: string;
-  readonly formula: string;
-  readonly damageType: DamageType;
-  readonly rolledDamage: number;
-  readonly finalDamage: number;
-  readonly recoveryDc: number;
-  readonly recoveryRoll: number;
-  readonly recovered: boolean;
-}
+export const RECOVERY_DC = 15;
 
-export interface PersistentDamageTurnResult {
-  readonly ticks: readonly PersistentDamageTickItem[];
-  readonly totalDamageTaken: number;
-  readonly remaining: readonly PersistentDamageEntry[];
-  readonly removedIds: readonly string[];
-}
+/** Together they give twice the average. */
+const LEAST = new DiceEngine({ isDeterministic: true, nextInt: (min) => min, nextFloat: () => 0 });
+const MOST = new DiceEngine({ isDeterministic: true, nextInt: (_, max) => max, nextFloat: () => 0.999 });
 
-export function processPersistentDamageTurnEnd(
+/** Damage of one type does not add up: only the worst of it hurts (`ConditionPF2e#prepareSiblingData`). */
+export function worstOfEachType(
   entries: readonly PersistentDamageEntry[],
-  iwrProfile: IwrProfile,
-  options: { rng?: RandomSource } = {},
-): PersistentDamageTurnResult {
-  const engine = new DiceEngine(options.rng);
-  const ticks: PersistentDamageTickItem[] = [];
-  const remaining: PersistentDamageEntry[] = [];
-  const removedIds: string[] = [];
-  let totalDamageTaken = 0;
-
+): readonly PersistentDamageEntry[] {
+  const worst = new Map<string, { entry: PersistentDamageEntry; expected: number }>();
   for (const entry of entries) {
-    const rolledDamage = Math.max(0, engine.roll(entry.formula).total);
-    const iwr = evaluateIwrDamage(
-      [
-        {
-          amount: rolledDamage,
-          damageType: entry.damageType,
-          category: 'persistent',
-          traits: entry.traits,
-          materials: entry.materials,
-        },
-      ],
-      iwrProfile,
-      'full',
-    );
-    totalDamageTaken += iwr.totalFinal;
-
-    const recoveryDc = entry.dc ?? 15;
-    const recoveryRoll = engine.roll('1d20').total;
-    const recovered = recoveryRoll >= recoveryDc;
-
-    ticks.push({
-      id: entry.id,
-      formula: entry.formula,
-      damageType: entry.damageType,
-      rolledDamage,
-      finalDamage: iwr.totalFinal,
-      recoveryDc,
-      recoveryRoll,
-      recovered,
-    });
-
-    if (recovered) {
-      removedIds.push(entry.id);
-    } else {
-      remaining.push(entry);
-    }
+    const expected = LEAST.roll(entry.formula).total + MOST.roll(entry.formula).total;
+    const best = worst.get(entry.damageType);
+    if (!best || expected > best.expected) worst.set(entry.damageType, { entry, expected });
   }
+  return [...worst.values()].map(({ entry }) => entry);
+}
 
+export interface PersistentRollContext {
+  readonly locale: 'ru' | 'en';
+  /** The GM reads an unusual DC in the name. */
+  readonly isGm?: boolean;
+  readonly getSetting?: (key: string) => unknown;
+}
+
+export const persistentTypeName = (type: DamageType, locale: 'ru' | 'en'): string =>
+  (DAMAGE_TYPE_LABELS[type]?.[locale] ?? type).toLowerCase();
+
+function nameOf(entry: PersistentDamageEntry, { locale, isGm }: PersistentRollContext): string {
+  const ru = locale === 'ru';
+  const { dc = RECOVERY_DC, formula, damageType } = entry;
+  const details =
+    isGm && dc !== RECOVERY_DC
+      ? `${formula} ${ru ? 'КС' : 'DC'} ${dc}`
+      : `${formula} ${persistentTypeName(damageType, locale)}`;
+  return `${ru ? 'Продолжительный урон' : 'Persistent Damage'} (${details})`;
+}
+
+export function persistentDamageRoll(
+  entry: PersistentDamageEntry,
+  context: PersistentRollContext,
+): SheetRollRequest {
+  const { id, formula, damageType, criticalHit, materials = [] } = entry;
+  const label = nameOf(entry, context);
+  const doubled = criticalHit && context.getSetting?.('critRule') === 'doubledice';
   return {
-    ticks,
-    totalDamageTaken,
-    remaining,
-    removedIds,
+    label,
+    title: label,
+    kind: 'damage',
+    formula: `{(${formula})[${['persistent', damageType, ...materials].join(',')}]}`,
+    damageType,
+    hitsSpeaker: true,
+    skipDialog: 'always',
+    damageOptions: ['item:type:condition', `item:damage:type:${damageType}`],
+    ...(doubled ? { damageBypass: { critRule: 'doubledice' } } : {}),
+    ...(criticalHit ? { degreeOfSuccess: 'criticalSuccess' as const } : {}),
+    actions: [
+      {
+        label: context.locale === 'ru' ? 'Выполнить проверку восстановления' : 'Make Recovery Check',
+        actionId: `card:persistent-recovery:${id}`,
+      },
+    ],
+  };
+}
+
+export function persistentRecoveryRoll(
+  entry: PersistentDamageEntry,
+  context: PersistentRollContext,
+): SheetRollRequest {
+  return {
+    label: `${context.locale === 'ru' ? 'Восстановление' : 'Recovery'}: ${nameOf(entry, context)}`,
+    formula: '1d20',
+    kind: 'check',
+    dc: entry.dc ?? RECOVERY_DC,
+    check: { action: 'persistent-recovery', item: entry.id },
+    skipDialog: 'always',
   };
 }

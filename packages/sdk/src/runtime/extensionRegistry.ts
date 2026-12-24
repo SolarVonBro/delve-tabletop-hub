@@ -1,6 +1,8 @@
 import {
   defaultI18n,
+  setSystemDamageVocabulary,
   type ActorDocument,
+  type DamageVocabulary,
   type I18nManager,
   type ItemDocument,
   type MessageDictionary,
@@ -764,6 +766,11 @@ export class ExtensionRegistry {
         this.combatAutomation = null;
       }
     };
+  }
+
+  registerDamageVocabulary(vocabulary: DamageVocabulary): Disposable {
+    setSystemDamageVocabulary(vocabulary);
+    return () => setSystemDamageVocabulary(null);
   }
 
   getCombatAutomation(): CombatAutomationProvider | null {

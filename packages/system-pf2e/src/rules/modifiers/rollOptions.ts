@@ -14,9 +14,10 @@ export interface RollOptionsActorInput {
   readonly traits?: readonly string[];
   readonly conditions?: Readonly<Record<string, number | boolean>>;
   readonly armorCategory?: string;
-  readonly shieldRaised?: boolean;
+  /** The shield in use. */
+  readonly shield?: { readonly raised: boolean; readonly broken: boolean; readonly destroyed: boolean } | null;
   readonly encumbered?: boolean;
-  readonly hpPercent?: number;
+  readonly hp?: { readonly value: number; readonly max: number; readonly temp?: number };
   readonly feats?: readonly string[];
   readonly ancestrySlug?: string;
   readonly heritageSlug?: string;
@@ -129,7 +130,9 @@ function extractActorInput(actor: ActorDocument | RollOptionsActorInput): RollOp
   let backgroundSlug: string | undefined;
   let classSlug: string | undefined;
   let armorCategory: string | undefined;
-  let shieldRaised = Boolean(shieldObj.raised);
+  let shield: RollOptionsActorInput['shield'] = shieldObj.raised
+    ? { raised: true, broken: false, destroyed: false }
+    : null;
 
   for (const item of actor.items ?? []) {
     const isys = item.system as Record<string, unknown>;
@@ -143,8 +146,10 @@ function extractActorInput(actor: ActorDocument | RollOptionsActorInput): RollOp
     else if (item.type === 'class') classSlug = slug;
     else if (item.type === 'armor' && isys.equipped === true && typeof isys.category === 'string') {
       armorCategory = isys.category;
-    } else if (item.type === 'shield' && isys.raised === true) {
-      shieldRaised = true;
+    } else if (item.type === 'shield' && isys.equipped === true && !shield?.raised) {
+      const own = Number((isys.hp as { value?: unknown } | undefined)?.value ?? 1);
+      const broken = own <= (Number(isys.brokenThreshold) || 0);
+      shield = { raised: isys.raised === true && !broken, broken, destroyed: own <= 0 };
     } else if (item.type === 'condition') {
       const condSlug = typeof isys.slug === 'string' && isys.slug ? isys.slug : slug;
       const valObj = isys.value as Record<string, unknown> | undefined;
@@ -158,8 +163,6 @@ function extractActorInput(actor: ActorDocument | RollOptionsActorInput): RollOp
 
   const hpVal = typeof hpObj.value === 'number' ? hpObj.value : undefined;
   const hpMax = typeof hpObj.max === 'number' && hpObj.max > 0 ? hpObj.max : undefined;
-  const hpPercent =
-    hpVal !== undefined && hpMax !== undefined ? Math.round((hpVal / hpMax) * 100) : undefined;
 
   return {
     type: actor.type,
@@ -168,15 +171,50 @@ function extractActorInput(actor: ActorDocument | RollOptionsActorInput): RollOp
     traits: traitsList,
     conditions,
     armorCategory,
-    shieldRaised,
+    shield,
     encumbered: Boolean(bulkObj.isEncumbered),
-    hpPercent,
+    hp:
+      hpVal !== undefined && hpMax !== undefined
+        ? { value: hpVal, max: hpMax, temp: Number(hpObj.temp) || 0 }
+        : undefined,
     feats,
     ancestrySlug,
     heritageSlug,
     backgroundSlug,
     classSlug,
   };
+}
+
+type ModeOfBeing = 'undead' | 'construct' | 'living';
+
+/** Eidolons and characters are alive, whatever they are made of; only undead characters are not. */
+export function modeOfBeing(type: string, traits: readonly string[] = []): ModeOfBeing {
+  if (traits.includes('eidolon')) return 'living';
+  if (traits.includes('undead')) return 'undead';
+  return traits.includes('construct') && type !== 'character' ? 'construct' : 'living';
+}
+
+export function addShieldOptions(
+  set: Set<string>,
+  shield: NonNullable<RollOptionsActorInput['shield']>,
+  prefix = 'self',
+): void {
+  set.add(`${prefix}:shield:equipped`);
+  for (const state of ['raised', 'broken', 'destroyed'] as const) {
+    if (shield[state]) set.add(`${prefix}:shield:${state}`);
+    else set.delete(`${prefix}:shield:${state}`);
+  }
+}
+
+/** Options about the hit points; the ones from before are replaced. */
+export function setHitPointOptions(
+  set: Set<string>,
+  { value, max, temp = 0 }: NonNullable<RollOptionsActorInput['hp']>,
+): void {
+  for (const option of set) if (/^hp-(?:remaining|percent|temp):\d/.test(option)) set.delete(option);
+  set.add(`hp-remaining:${value}`);
+  set.add(`hp-percent:${Math.floor((value / Math.max(1, max)) * 100)}`);
+  set.add(`hp-temp:${temp}`);
 }
 
 function addActorOptions(
@@ -217,12 +255,9 @@ function addActorOptions(
   } else {
     set.add(`${prefix}:armor:category:unarmored`);
   }
-  if (actor.shieldRaised) {
-    set.add(`${prefix}:shield:raised`);
-  }
-  if (typeof actor.hpPercent === 'number' && Number.isFinite(actor.hpPercent)) {
-    set.add(`${prefix}:hp:percent:${actor.hpPercent}`);
-  }
+  if (actor.shield) addShieldOptions(set, actor.shield, prefix);
+  set.add(`${prefix}:mode:${modeOfBeing(actor.type, actor.traits)}`);
+  if (actor.hp && prefix === 'self') setHitPointOptions(set, actor.hp);
   if (prefix === 'self') {
     if (actor.ancestrySlug) set.add(`ancestry:${actor.ancestrySlug}`);
     if (actor.heritageSlug) set.add(`heritage:${actor.heritageSlug}`);
@@ -341,7 +376,8 @@ function addItemOptions(set: Set<string>, item: RollOptionsItemInput): void {
   if (item.propertyRunes) {
     for (const pr of item.propertyRunes) {
       if (pr) {
-        set.add(`item:rune:property:${pr}`);
+        // `ghostTouch` is `ghost-touch` in predicates
+        set.add(`item:rune:property:${pr.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
         set.add('item:magical');
       }
     }

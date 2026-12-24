@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { createDocument } from '@delve/shared';
 import { PluginManager } from '@delve/sdk';
 import { CONDITION_SLUGS } from '../conditions/index.js';
 import { PF2E_CONDITION_VISUALS, resolvePf2eIcon } from './index.js';
@@ -36,7 +35,7 @@ describe('Phase 25 — Official foundryvtt/pf2e Color Icons & SDK Condition Visu
     );
   });
 
-  it('registers condition visuals, icon resolver, and colored HUD actions strictly via @delve/sdk', async () => {
+  it('registers condition visuals and the icon resolver strictly via @delve/sdk', async () => {
     const pm = new PluginManager({ coreVersion: '1.16.0' });
     const pf2e = createPf2eSystemPlugin();
     pm.installPlugin(pf2e, 'builtin');
@@ -52,32 +51,6 @@ describe('Phase 25 — Official foundryvtt/pf2e Color Icons & SDK Condition Visu
     expect(pm.registry.resolveEntityIcon('', 'consumable')).toBe(
       './systems/pf2e/icons/default-icons/consumable.webp',
     );
-
-    const hero = createDocument('Actor', {
-      name: 'Ronan',
-      type: 'character',
-      items: [
-        createDocument('Item', {
-          name: 'Longsword',
-          type: 'weapon',
-          system: {
-            carryType: 'held',
-            damage: { dice: 1, die: 'd8', damageType: 'slashing', bonus: 0, splash: 0 },
-          },
-        }),
-        createDocument('Item', {
-          name: 'Ignition',
-          type: 'spell',
-          system: { rank: 1, isCantrip: true, damageFormula: '2d4', damageType: 'fire' },
-        }),
-      ],
-    });
-    const tok = createDocument('Token', { name: 'Ronan', actorId: hero.id, actorLink: true });
-    const actions = pm.registry.collectHudActions(tok, hero);
-    const strike = actions.find((a) => a.category === 'attacks' && a.label === 'Longsword');
-    const spell = actions.find((a) => a.category === 'spells' && a.label === 'Ignition');
-    expect(strike?.img).toBe('./systems/pf2e/icons/default-icons/weapon.webp');
-    expect(spell?.img).toBe('./systems/pf2e/icons/default-icons/spell.webp');
 
     await pm.disablePlugin(pf2e.manifest.id);
     expect(pm.registry.getConditionVisuals()).toHaveLength(0);

@@ -7,6 +7,7 @@ import type {
 } from '@delve/sdk';
 import {
   ACTION_TYPES,
+  DAMAGE_CATEGORIES,
   DAMAGE_TYPES,
   MAGIC_TRADITIONS,
   SPELLCASTING_TYPES,
@@ -131,7 +132,11 @@ function npcItems(record: Readonly<Raw>, recordId: string): ItemDocument[] {
         damageRolls: arr(s.damageRolls)
           .map((d) => obj(d))
           .filter((d) => str(d.damage))
-          .map((d) => ({ damage: str(d.damage), damageType: damageType(d.damageType) })),
+          .map((d) => ({
+            damage: str(d.damage),
+            damageType: damageType(d.damageType),
+            category: DAMAGE_CATEGORIES.find((c) => c === d.category) ?? null,
+          })),
         attackEffects: strList(s.attackEffects),
         traits: { value: strList(s.traits), rarity: 'common' },
         description: str(s.description),

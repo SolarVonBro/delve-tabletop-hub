@@ -360,6 +360,7 @@ const SIDEBAR_HOTKEYS: HotkeyBinding[] = [
 export const DEFAULT_HOTKEYS: readonly HotkeyBinding[] = [
   { actionId: 'game.pause', label: 'Пауза игры', combo: 'Space', group: 'general' },
   { actionId: 'search.quickInsert', label: 'Быстрый поиск', combo: 'Ctrl+K', group: 'general' },
+  { actionId: 'chat.focus', label: 'Написать в чат', combo: 'Shift+C', group: 'general' },
   { actionId: 'edit.undo', label: 'Отменить', combo: 'Ctrl+Z', group: 'general' },
   { actionId: 'edit.redo', label: 'Повторить', combo: 'Ctrl+Y', group: 'general' },
   { actionId: 'canvas.fit', label: 'Вписать сцену', combo: 'F', group: 'canvas' },

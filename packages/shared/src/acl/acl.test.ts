@@ -359,7 +359,98 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
     expect(filterDocumentForUser('ChatMessage', whisperMsg, PLAYER_A)).not.toBeNull();
     expect(filterDocumentForUser('ChatMessage', whisperMsg, PLAYER_B)).not.toBeNull();
     expect(filterDocumentForUser('ChatMessage', whisperMsg, TRUSTED)).toBeNull();
-    expect(filterDocumentForUser('ChatMessage', whisperMsg, GM)).not.toBeNull();
+    expect(filterDocumentForUser('ChatMessage', whisperMsg, GM)).toBeNull();
+    const damageReport = { ...whisperMsg, rolls: [{ cardOnly: true }] };
+    expect(filterDocumentForUser('ChatMessage', damageReport, GM)).not.toBeNull();
+  });
+
+  it('keeps the breakdown, the result and the notes of a roll from those who must not know them', () => {
+    const lich = createDocument('Actor', { name: 'Lich', ownership: { default: 0, users: {} } });
+    const hero = createDocument('Actor', { name: 'Hero', ownership: { default: 0, users: { [PLAYER_A.id]: 3 } } });
+    const rollOf = (actor: typeof lich, user: typeof GM, more: Record<string, unknown> = {}) => {
+      const msg = createDocument('ChatMessage', {
+        author: GM.id,
+        rollMode: 'public',
+        speaker: { scene: null, actor: actor.id, token: null, alias: actor.name },
+        rolls: [
+          {
+            kind: 'attack',
+            formula: '2d20kh1 + 31',
+            breakdown: '2d20kh1 [4, 9] + 31',
+            total: 40,
+            terms: [{ total: 9 }],
+            modifiers: [{ label: 'Profane', modifier: 31 }],
+            edits: { on: ['profane'] },
+            breakdownHidden: true,
+            dc: 38,
+            dcHidden: true,
+            dcInfo: { label: 'AC', preadjusted: 40 },
+            degreeOfSuccess: 'success',
+            outcome: { lines: ['Hit'] },
+            notes: [{ text: 'all' }, { text: 'mine', visibility: 'owner' }, { text: 'gm', visibility: 'gm' }],
+            source: { notes: [{ text: 'gm' }] },
+            spentItems: ['x'],
+            ...more,
+          },
+        ],
+      });
+      const actorsById = new Map([lich, hero].map((a) => [a.id, a]));
+      return filterDocumentForUser('ChatMessage', msg, user, { actorsById })!.rolls[0] as Record<string, unknown>;
+    };
+    const seen = rollOf(lich, PLAYER_A);
+    expect(seen).toMatchObject({ formula: '2d20kh1 + ??', total: 40, degreeOfSuccess: 'success', notes: [{ text: 'all' }] });
+    expect(JSON.stringify(seen)).not.toMatch(/31|Profane|preadjusted|breakdown|source|spent/);
+    expect(rollOf(lich, PLAYER_A, { kind: 'damage', formula: '4d6 + 31' })['formula']).toBe('???');
+
+    const damage = {
+      kind: 'damage',
+      formula: '(4d6 + 31)[fire]',
+      damageFormula: '4d6',
+      damageBreakdown: ['Hidden Rage +31'],
+      damage: {
+        total: 45,
+        parts: [
+          { type: 'fire', formula: '4d6 + 31', total: 45, undoubled: 45, precision: 7, kinds: ['damage'], dice: [{ faces: 6 }] },
+          { type: 'bleed', persistent: true, formula: '1d8', total: 0, kinds: ['damage'], dice: [] },
+        ],
+      },
+    };
+    const hurt = rollOf(lich, PLAYER_A, damage);
+    expect(hurt['damage']).toEqual({
+      total: 45,
+      parts: [
+        { type: 'fire', total: 45, kinds: ['damage'] },
+        { type: 'bleed', persistent: true, total: 0, kinds: ['damage'], formula: '1d8' },
+      ],
+    });
+    expect(JSON.stringify(hurt)).not.toMatch(/31|4d6|precision|Rage/);
+    expect(rollOf(hero, PLAYER_A, damage)).toMatchObject(damage);
+
+    const own = rollOf(hero, PLAYER_A);
+    expect(own).toMatchObject({ formula: '2d20kh1 + 31', modifiers: [{ label: 'Profane', modifier: 31 }] });
+    expect((own['notes'] as { text: string }[]).map((n) => n.text)).toEqual(['all', 'mine']);
+    expect(rollOf(lich, GM)).toMatchObject({ formula: '2d20kh1 + 31', dc: 38, breakdownHidden: true });
+
+    const buttons = {
+      footer: ['Item 2'],
+      footerHidden: true,
+      actions: [
+        { label: 'Save', actionId: 'save', bySelected: true, dc: 30, dcHidden: true },
+        { label: 'Attack', actionId: 'attack' },
+      ],
+    };
+    // Somebody else gets the saving throw only, and nobody but the GM the price of an unknown item
+    expect(rollOf(lich, PLAYER_A, buttons)['actions']).toEqual([
+      { label: 'Save', actionId: 'save', bySelected: true },
+    ]);
+    expect(rollOf(hero, PLAYER_A, buttons)['actions']).toHaveLength(2);
+    expect(rollOf(hero, PLAYER_A, buttons)['footer']).toBeUndefined();
+    expect(rollOf(hero, PLAYER_A, { ...buttons, footerHidden: false })['footer']).toEqual(['Item 2']);
+    expect(rollOf(lich, GM, buttons)['footer']).toEqual(['Item 2']);
+
+    const secret = rollOf(hero, PLAYER_A, { resultHidden: true });
+    expect(Object.keys(secret)).not.toEqual(expect.arrayContaining(['degreeOfSuccess']));
+    expect(secret['outcome']).toBeUndefined();
   });
 
   it('filters Actors, Journals, Cards, Combat, FogExploration, and User credentials', () => {

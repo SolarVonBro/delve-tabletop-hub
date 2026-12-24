@@ -12,6 +12,7 @@ import {
   type SkillSlug,
 } from '../constants/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
+import { WEAPON_PROPERTY_RUNES } from '../inventory/weaponPropertyRunes.js';
 import { buildRollOptions, evaluatePredicate, type RawPredicate } from '../rules/modifiers/index.js';
 import { createPf2eItem } from '../schemas/index.js';
 import { pf2eEffectLibrary, parseCompendiumRef, slugRef } from './effectLibrary.js';
@@ -206,18 +207,6 @@ const KEY_LABELS_RU: Readonly<Record<string, string>> = {
   Climb: 'Лазание',
   Fly: 'Полёт',
   Swim: 'Плавание',
-  corrosive: 'Едкая',
-  greaterCorrosive: 'Едкая (высшая)',
-  flaming: 'Пылающая',
-  greaterFlaming: 'Пылающая (высшая)',
-  frost: 'Морозная',
-  greaterFrost: 'Морозная (высшая)',
-  shock: 'Шоковая',
-  greaterShock: 'Шоковая (высшая)',
-  thundering: 'Громовая',
-  greaterThundering: 'Громовая (высшая)',
-  disrupting: 'Разрушающая нежить',
-  greaterDisrupting: 'Разрушающая нежить (высшая)',
   PurpleWorm: 'Пурпурный червь',
   Hybrid: 'Гибрид',
   RuneOfDestruction: 'Руна разрушения',
@@ -249,7 +238,7 @@ export function choiceLabel(label: string, value: unknown, locale: Locale): stri
   if (/\.(?:Numbers|SpellRank)\.\w+$/.test(label)) return String(value);
   if (ru && label) {
     const named = label.split('.').filter((p) => !GENERIC_SEGMENTS.has(p.toLowerCase())).pop() ?? '';
-    const own = KEY_LABELS_RU[named];
+    const own = KEY_LABELS_RU[named] ?? WEAPON_PROPERTY_RUNES[named]?.ru;
     if (own) return own;
   }
   const level = /^PF2E\.Level(\d+)$/.exec(label);

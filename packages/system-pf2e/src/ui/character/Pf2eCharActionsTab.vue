@@ -16,6 +16,7 @@ import {
 } from '@delve/ui';
 import { formatTraitLabel } from '../../compendium/index.js';
 import type { CharacterDerivedData, PreparedWeaponStrike } from '../../actors/index.js';
+import { describeDamage } from '../../damage/index.js';
 import type { CharacterSystemData } from '../../schemas/index.js';
 import type { RollInspectionReport } from '../../rules/modifiers/index.js';
 import { resolvePf2eIcon } from '../../icons/index.js';
@@ -40,6 +41,7 @@ import {
   formatSigned,
   type Pf2eLocale,
 } from '../pf2eSheetHelpers.js';
+import { actOnSheet, isUsableAction } from '../sheetRolls.js';
 
 const MODULAR_TYPES = ['bludgeoning', 'piercing', 'slashing'] as const;
 
@@ -54,7 +56,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'patch-system': [patch: Record<string, unknown>];
   'roll-strike': [strike: PreparedWeaponStrike, mapIndex: 0 | 1 | 2, ev?: MouseEvent];
-  'roll-strike-damage': [strike: PreparedWeaponStrike, critical: boolean];
+  'roll-strike-damage': [strike: PreparedWeaponStrike, critical: boolean, ev: MouseEvent];
   'post-strike': [strike: PreparedWeaponStrike];
   'drag-strike': [ev: DragEvent, strike: PreparedWeaponStrike];
   'roll-report': [report: RollInspectionReport, label: string, kind: 'check' | 'save' | 'skill', ev?: MouseEvent];
@@ -287,7 +289,7 @@ function toggleRollOption(key: string, val: boolean): void {
                     {{ formatTraitLabel(tr, locale) }}
                   </span>
                   <span class="pf2e-muted">
-                    {{ `${strike.damage.formula} ${formatTraitLabel(strike.damage.damageType, locale)}` }}
+                    {{ describeDamage(strike.damage.typed, locale) }}
                   </span>
                 </div>
               </div>
@@ -320,14 +322,14 @@ function toggleRollOption(key: string, val: boolean): void {
               <button
                 type="button"
                 class="pf2e-roll-btn"
-                @click="emit('roll-strike-damage', strike, false)"
+                @click="emit('roll-strike-damage', strike, false, $event)"
               >
                 {{ t('pf2e.common.damage') }}
               </button>
               <button
                 type="button"
                 class="pf2e-roll-btn"
-                @click="emit('roll-strike-damage', strike, true)"
+                @click="emit('roll-strike-damage', strike, true, $event)"
               >
                 {{ t('pf2e.common.crit') }}
               </button>
@@ -349,7 +351,7 @@ function toggleRollOption(key: string, val: boolean): void {
           >
             <span class="pf2e-muted">
               {{
-                `${t('pf2e.character.thrownMode')} (${t('pf2e.common.feet', { n: alt.range ?? 0 })}) · ${alt.damage.formula}`
+                `${t('pf2e.character.thrownMode')} (${t('pf2e.common.feet', { n: alt.range ?? 0 })}) · ${describeDamage(alt.damage.typed, locale)}`
               }}
             </span>
             <div class="pf2e-strike-btns">
@@ -367,14 +369,14 @@ function toggleRollOption(key: string, val: boolean): void {
               <button
                 type="button"
                 class="pf2e-roll-btn"
-                @click="emit('roll-strike-damage', alt, false)"
+                @click="emit('roll-strike-damage', alt, false, $event)"
               >
                 {{ t('pf2e.common.damage') }}
               </button>
               <button
                 type="button"
                 class="pf2e-roll-btn"
-                @click="emit('roll-strike-damage', alt, true)"
+                @click="emit('roll-strike-damage', alt, true, $event)"
               >
                 {{ t('pf2e.common.crit') }}
               </button>
@@ -667,7 +669,12 @@ function toggleRollOption(key: string, val: boolean): void {
                 loading="lazy"
               />
               <DuiBadge tone="accent">
-                {{ formatActionCost(String(act.system?.['actionType'] ?? '1'), locale) }}
+                {{
+                  formatActionCost(
+                    String(act.system['actions'] ?? act.system['actionType'] ?? '1'),
+                    locale,
+                  )
+                }}
               </DuiBadge>
               <button
                 type="button"
@@ -690,6 +697,15 @@ function toggleRollOption(key: string, val: boolean): void {
               </span>
             </div>
             <div class="pf2e-row">
+              <button
+                v-if="ctx.editable && isUsableAction(act)"
+                type="button"
+                class="pf2e-roll-btn primary"
+                data-testid="pf2e-use-action"
+                @click="actOnSheet(ctx, `use-on-sheet:${act.id}`)"
+              >
+                {{ t('pf2e.character.useAction') }}
+              </button>
               <DuiIconButton
                 icon="pencil"
                 size="sm"
@@ -715,6 +731,7 @@ function toggleRollOption(key: string, val: boolean): void {
             v-if="expandedActionId === act.id && typeof act.system?.['description'] === 'string'"
             :content="String(act.system['description'])"
             :is-gm="ctx.isGm"
+            :origin="{ itemId: act.id }"
             class="pca-expanded-desc"
           />
         </div>
