@@ -121,6 +121,8 @@ describe('Phase 26 — Live PF2e Combat Automation Provider', () => {
     expect(fireHit.hpBefore).toBe(30);
     expect(fireHit.hpAfter).toBe(15);
     expect(fireHit.iwrSummary).toContain('слабость +5');
+    // The chat line is for everyone
+    expect(fireHit.summaryLine).not.toContain('слабость');
     expect(fireHit.actorSystemPatch).toBeDefined();
     expect((fireHit.actorSystemPatch as Record<string, unknown>)['details']).toBeDefined();
 

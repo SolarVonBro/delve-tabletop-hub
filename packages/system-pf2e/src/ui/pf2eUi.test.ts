@@ -243,7 +243,7 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
     wrapper.unmount();
   });
 
-  it('character sheet: a spell spends its slot; only attack spells roll a spell attack', async () => {
+  it('character sheet: a spell spends its slot; only the card of an attack spell offers the attack', async () => {
     const { ctx, rolls, cards } = makeCtx(fighter(), { documentType: 'Actor' });
     const wrapper = mount(Pf2eCharacterSheet as Component, {
       props: { ctx },
@@ -266,17 +266,20 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
     expect(cards).toHaveLength(1);
     expect(cards[0]!.title).toContain('Force Barrage');
     expect(cards[0]!.damageFormula).toBe('1d4+1');
+    expect(cards[0]!.actions ?? []).toHaveLength(0);
     const entry = (ctx.getDocument() as ActorDocument).items.find(
       (i) => i.type === 'spellcastingEntry',
     )!;
     expect((entry.system['slots'] as Record<string, { value: number }>)['1']!.value).toBe(1);
 
-    // Ignition is an attack cantrip: a spell attack roll with the damage to follow, no slot spent.
+    // Ignition is an attack cantrip: its card rolls the attack and the damage, no slot is spent.
     await rowOf('Ignition')!.trigger('click');
-    expect(rolls).toHaveLength(1);
-    expect(rolls[0]!.label).toContain('Ignition');
-    expect(rolls[0]!.formula).toMatch(/^1d20/);
-    expect(rolls[0]!.damageFormula).toBe('2d4');
+    expect(rolls).toHaveLength(0);
+    expect(cards[1]!.title).toContain('Ignition');
+    expect(cards[1]!.damageFormula).toBe('2d4');
+    expect(cards[1]!.actions!.map((a) => a.actionId)).toEqual(
+      [0, 1, 2].map((step) => expect.stringContaining(`card:spell-attack:${step}:`)),
+    );
     const after = (ctx.getDocument() as ActorDocument).items.find(
       (i) => i.type === 'spellcastingEntry',
     )!;

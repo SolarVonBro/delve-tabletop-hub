@@ -44,6 +44,37 @@ const SKIPPED_PACKS = new Set([
 
 const SEGMENT_BYTES = 1_500_000;
 
+/**
+ * The Russian texts point to documents by id (`Item.kWc1fhmv9LBiTuei`), often without a label: Foundry
+ * reads the name at run time, a card of ours would show the id. The packs of the system name the document
+ * itself (`Item.Grabbed`), so the ids become names, and the link gets the label in its language.
+ */
+function nameLinks(entries, names, canonicalPack) {
+  const LINK =
+    /@UUID\[Compendium\.pf2e\.([a-z0-9-]+)\.(?:([A-Z][A-Za-z]+)\.)?([^\]]+)\](\{[^}]*\})?/g;
+  let named = 0;
+  const fix = (text, key) =>
+    text.replace(LINK, (full, pack, type, target, label) => {
+      const doc = names.get(`${canonicalPack(pack)}/${target}`);
+      if (!doc) return full;
+      const ru = key === 'descRu' || (key !== 'descEn' && /[а-яё]/i.test(text));
+      const title = ru ? doc.ru : doc.en;
+      const ref = doc.byIdOnly || /[[\]]/.test(doc.en) ? target : doc.en;
+      const shown = label ?? (title === ref ? '' : `{${title}}`);
+      const link = `@UUID[Compendium.pf2e.${pack}.${type ?? doc.type}.${ref}]${shown}`;
+      if (link !== full) named++;
+      return link;
+    });
+  const walk = (value, key) => {
+    if (typeof value === 'string') return value.includes('@UUID[') ? fix(value, key) : value;
+    if (Array.isArray(value)) return value.map((v) => walk(v, key));
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, k)]));
+  };
+  for (let i = 0; i < entries.length; i++) entries[i] = walk(entries[i], '');
+  return named;
+}
+
 function parseArgs(argv) {
   const args = {};
   for (let i = 0; i < argv.length; i++) {
@@ -357,6 +388,7 @@ async function main() {
   const entries = [];
   const usedIds = new Set();
   const usedTraits = new Set();
+  const docNames = new Map();
   const stats = {
     read: 0,
     skipped: 0,
@@ -373,10 +405,29 @@ async function main() {
     if (entry.nameRu !== entry.nameEn || entry.descRu) validator.instantiateDocument(entry, 'ru');
   };
 
+  const infoById = new Map();
   for (const pack of fs.readdirSync(packsDir).sort()) {
-    if (SKIPPED_PACKS.has(pack)) continue;
     const dir = path.join(packsDir, pack);
     if (!fs.statSync(dir).isDirectory()) continue;
+    const packName = pf2e.canonicalFoundryPack(pack);
+    const name = (doc, ru) => {
+      if (typeof doc.name !== 'string') return;
+      const type = doc.prototypeToken ? 'Actor' : doc.pages ? 'JournalEntry' : 'Item';
+      const info = { en: doc.name, ru, type, byIdOnly: type === 'JournalEntry' };
+      infoById.set(doc._id, info);
+      for (const key of [doc._id, doc.name]) docNames.set(`${packName}/${key}`, info);
+      for (const page of doc.pages ?? []) {
+        const key = `${packName}/${doc._id}.JournalEntryPage.${page._id}`;
+        docNames.set(key, { ...info, en: page.name, ru: page.name });
+      }
+    };
+    if (SKIPPED_PACKS.has(pack)) {
+      for (const file of walkJson(dir)) {
+        const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+        name(doc, overlay.babeleByPackAndName.get(`${pack}::${doc.name?.toLowerCase()}`)?.name ?? doc.name);
+      }
+      continue;
+    }
     for (const file of walkJson(dir)) {
       stats.read++;
       const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -385,6 +436,7 @@ async function main() {
         stats.skipped++;
         continue;
       }
+      name(doc, entry.nameRu || entry.nameEn);
       if (usedIds.has(entry.id)) entry = { ...entry, id: `fvtt-${pack}-${doc._id}` };
       try {
         validate(entry);
@@ -418,6 +470,17 @@ async function main() {
       entries.push(entry);
     }
   }
+
+  const namedEffects = pf2e.translateEffectNames(entries);
+  for (const { id, nameRu } of namedEffects) {
+    const info = infoById.get(id.slice(id.lastIndexOf('-') + 1));
+    if (info) info.ru = nameRu;
+  }
+  stats.ruName += namedEffects.length;
+  console.log(`[pf2e-compendium] ${namedEffects.length} effects named after their source`);
+
+  const namedLinks = nameLinks(entries, docNames, pf2e.canonicalFoundryPack);
+  console.log(`[pf2e-compendium] ${namedLinks} links by id got the name of their document`);
 
   // NPCs carry copies of spells, gear and glossary abilities: keep a reference plus the changed
   // fields whenever expanding it gives back exactly the same item.

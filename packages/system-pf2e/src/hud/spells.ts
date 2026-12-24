@@ -15,10 +15,15 @@ import {
   heightenSpell,
   type SpellHeighteningConfig,
 } from '../magic/index.js';
-import { formatCheckFormula, formatSignedModifier } from '../rules/modifiers/index.js';
+import {
+  formatCheckFormula,
+  formatSignedModifier,
+  type RollInspectionReport,
+} from '../rules/modifiers/index.js';
 import { isSpellConsumable, spendConsumable, usesOf } from './items.js';
 import {
   cloneActorSystem,
+  damageTypeOf,
   descriptionOf,
   isUnidentifiedItem,
   num,
@@ -35,6 +40,13 @@ import {
   type HudLocale,
   type Raw,
 } from './shared.js';
+import {
+  NO_ENTRY,
+  rollCardSave,
+  rollSpellAttack,
+  spellCardActions,
+  type CastStatistic,
+} from './spellCards.js';
 
 /** Spells sidebar, matching `reonZ/pf2e-hud` `src/hud/sidebar/spells/**` and `templates/sidebar/spells.hbs`. */
 
@@ -49,8 +61,23 @@ interface EntryView {
   readonly flexible: boolean;
   readonly dc: number | null;
   readonly attack: number | null;
+  readonly attackReport?: RollInspectionReport;
   readonly spells: readonly ItemDocument[];
 }
+
+/** Scrolls, wands and staves are used with the best spellcasting of the creature. */
+const bestEntry = (entries: readonly EntryView[]): EntryView | null =>
+  entries.reduce<EntryView | null>(
+    (acc, e) => (e.dc !== null && (acc === null || (acc.dc ?? 0) < e.dc) ? e : acc),
+    null,
+  );
+
+const castStatistic = (entry: EntryView | null): CastStatistic => ({
+  entryId: entry?.id ?? '',
+  dc: entry?.dc ?? null,
+  attack: entry?.attack ?? null,
+  attackReport: entry?.attackReport,
+});
 
 interface SlotState {
   readonly key: string;
@@ -60,7 +87,6 @@ interface SlotState {
   readonly expended: readonly boolean[];
 }
 
-const NO_ENTRY = 'none';
 
 const isStaff = (item: ItemDocument): boolean =>
   (item.type === 'weapon' || item.type === 'equipment') && traitsOf(item).includes('staff');
@@ -160,6 +186,7 @@ function entriesOf(prepared: ActorDocument, locale: HudLocale): EntryView[] {
       flexible: s.flexible === true || s.preparedType === 'flexible',
       dc: stat?.spellDC.totalModifier ?? npcDc,
       attack: stat?.spellAttack.totalModifier ?? npcAttack,
+      attackReport: stat?.spellAttack,
       spells: spells.filter((sp) => ownerOf(sp) === entry.id),
     };
   });
@@ -297,7 +324,6 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
     showEntry?: boolean;
   }): TokenHudDrawerItem => {
     const { spell, rank, dc, attack } = input;
-    const s = sysOf(spell);
     const traits = traitsOf(spell);
     const h = heighten(spell, rank, level);
     const spent = input.spent === true;
@@ -321,7 +347,7 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
       actorId: prepared.id,
       formula: attack !== null && traits.includes('attack') ? formatCheckFormula(attack) : undefined,
       damageFormula: h.damageFormula || undefined,
-      damageType: text(s.damageType) || undefined,
+      damageType: damageTypeOf(spell),
       traits,
       description: descriptionOf(spell),
       template: templateOf(h.area),
@@ -482,10 +508,7 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
   }
 
   // Staves, scrolls and wands use the statistics of the best spellcasting entry
-  const best = entries.reduce<EntryView | null>(
-    (acc, e) => (e.dc !== null && (acc === null || (acc.dc ?? 0) < e.dc) ? e : acc),
-    null,
-  );
+  const best = bestEntry(entries);
   const drawControl = (item: ItemDocument): TokenHudItemControl => ({
     id: 'draw',
     label: t('Взять в руки', 'Draw'),
@@ -552,7 +575,7 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
       itemId: item.id,
       actorId: prepared.id,
       damageFormula: h?.damageFormula || undefined,
-      damageType: spell ? text(sysOf(spell).damageType) || undefined : undefined,
+      damageType: spell ? damageTypeOf(spell) : undefined,
       traits: isUnidentifiedItem(item) ? undefined : traitsOf(spell ?? item),
       description: isUnidentifiedItem(item) ? undefined : descriptionOf(spell ?? item),
       template: h ? templateOf(h.area) : undefined,
@@ -628,10 +651,9 @@ function spellCard(
   ctx: HudActionContext,
   spell: ItemDocument,
   rank: number,
-  stats: { readonly dc: number | null; readonly attack: number | null },
+  stats: CastStatistic,
   source: string,
 ): NonNullable<TokenHudInteractionResult['chatCard']> {
-  const s = sysOf(spell);
   const traits = traitsOf(spell);
   const h = heighten(spell, rank, levelOf(ctx.prepared));
   const kind = isRitual(spell)
@@ -646,17 +668,15 @@ function spellCard(
     subtitle: [
       kind,
       `${ctx.t('Круг', 'Rank')} ${h.castRank}`,
-      defenseText(spell, stats.dc, ctx.locale),
       source,
     ]
       .filter(Boolean)
       .join(' · '),
     traits,
     content: descriptionOf(spell),
-    formula:
-      stats.attack !== null && traits.includes('attack') ? formatCheckFormula(stats.attack) : undefined,
+    actions: spellCardActions(spell, stats, ctx.locale),
     damageFormula: h.damageFormula || undefined,
-    damageType: text(s.damageType) || undefined,
+    damageType: damageTypeOf(spell),
     img: resolvePf2eIcon(spell.img, 'spell'),
     actionCost: castTimeOf(spell),
     template: templateOf(h.area) ?? null,
@@ -702,7 +722,7 @@ function castSpell(
   const source = entry.item ? entry.name : '';
   const done = (rank: number, patch: Partial<TokenHudInteractionResult> = {}): TokenHudInteractionResult => ({
     ...patch,
-    chatCard: spellCard(ctx, spell, rank, entry, source),
+    chatCard: spellCard(ctx, spell, rank, castStatistic(entry), source),
   });
 
   if (entry.kind === 'ritual' || isRitual(spell)) return done(own);
@@ -801,17 +821,14 @@ function castItem(ctx: HudActionContext, itemId: string): TokenHudInteractionRes
   }
   const spell = isUnidentifiedItem(item) ? null : consumableSpell(actor, item);
   if (spell) {
-    const best = entriesOf(prepared, locale).reduce<EntryView | null>(
-      (acc, e) => (e.dc !== null && (acc === null || (acc.dc ?? 0) < e.dc) ? e : acc),
-      null,
-    );
+    const best = bestEntry(entriesOf(prepared, locale));
     return {
       actorItemsPatch: patch,
       chatCard: spellCard(
         ctx,
         spell,
         Math.max(consumableRank(item), baseRankOf(spell)),
-        { dc: best?.dc ?? null, attack: best?.attack ?? null },
+        castStatistic(best),
         name,
       ),
     };
@@ -856,12 +873,12 @@ function castFromStaffItem(
       ),
     );
   }
-  const best = entriesOf(prepared, locale).find((e) => e.dc !== null);
+  const best = bestEntry(entriesOf(prepared, locale));
   return {
     actorItemsPatch: cantrip
       ? undefined
       : replaceItem(actor, staffId, { charges: { value: charges.value - rank, max: charges.max } }),
-    chatCard: spellCard(ctx, spell, rank, { dc: best?.dc ?? null, attack: best?.attack ?? null }, name),
+    chatCard: spellCard(ctx, spell, rank, castStatistic(best), name),
   };
 }
 
@@ -876,6 +893,12 @@ export function handleSpellAction(
     actor.items.find((it) => it.id === id && it.type === 'spell');
 
   switch (verb) {
+    case 'card': {
+      if (a === 'save') return rollCardSave(ctx, b);
+      if (a !== 'spell-attack') return undefined;
+      const entry = entriesOf(prepared, locale).find((e) => e.id === c);
+      return entry ? rollSpellAttack(ctx, castStatistic(entry), num(b)) : null;
+    }
     case 'cast': {
       const entry = entriesOf(prepared, locale).find((e) => e.id === a);
       const spell = findSpell(b);

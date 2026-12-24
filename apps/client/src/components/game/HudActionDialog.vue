@@ -2,9 +2,15 @@
 import { ref, watch } from 'vue';
 import type { TokenHudDialog, TokenHudDialogField } from '@delve/sdk';
 import { DuiButton, DuiDialog, useI18n } from '@delve/ui';
+import { hudDragPayload, writeDragPayload } from '../../state/dragDrop';
 
 /** Asks what a HUD action needs before it goes on: ammunition, an amount, the difficulty of a check. */
-const props = defineProps<{ dialog: TokenHudDialog | null }>();
+const props = defineProps<{
+  dialog: TokenHudDialog | null;
+  /** Whose HUD asked, for dragging the filled in form to a slot. */
+  actorId?: string;
+  tokenId?: string;
+}>();
 const emit = defineEmits<{ run: [actionId: string]; close: [] }>();
 
 const { t } = useI18n();
@@ -30,19 +36,65 @@ function clamp(field: TokenHudDialogField): void {
   );
 }
 
-function confirm(): void {
-  const form = props.dialog?.form;
-  if (!form) return;
+type Form = NonNullable<TokenHudDialog['form']>;
+
+function actionOf(form: Form, skip?: string): string {
   form.fields.forEach(clamp);
   const query = new URLSearchParams(
-    form.fields.map((f): [string, string] => [f.id, String(values.value[f.id])]),
+    form.fields
+      .filter((f) => f.id !== skip)
+      .map((f): [string, string] => [f.id, String(values.value[f.id])]),
   );
-  emit('run', `${form.actionPrefix}${query}`);
+  return `${form.actionPrefix}${query}`;
+}
+
+function confirm(): void {
+  const form = props.dialog?.form;
+  if (form) emit('run', actionOf(form));
+}
+
+/** Statistic and DC under the name of the slot. */
+function noteOf(form: Form): string {
+  return form.fields
+    .flatMap((f) => {
+      const value = values.value[f.id];
+      if (f.type === 'select' && f.id !== 'map') {
+        return f.options?.find((o) => o.value === value)?.label ?? [];
+      }
+      return f.type === 'number' && value !== '' ? `${f.label}: ${value}` : [];
+    })
+    .join(' · ');
+}
+
+function onDrag(ev: DragEvent): void {
+  const form = props.dialog?.form;
+  if (!form?.drag) return;
+  const { ref: card, name, img, attack } = form.drag;
+  const step = values.value.agile === true ? 4 : 5;
+  writeDragPayload(
+    ev,
+    hudDragPayload(
+      {
+        type: 'item',
+        ref: card,
+        name,
+        img: img ?? null,
+        override: {
+          actionId: actionOf(form, 'map'),
+          note: noteOf(form) || undefined,
+          ...(attack ? { map: [0, -step, -2 * step] } : {}),
+        },
+      },
+      props,
+      null,
+    ),
+  );
 }
 </script>
 
 <template>
   <DuiDialog
+    :modal="false"
     :open="dialog !== null"
     :title="dialog?.title ?? ''"
     size="sm"
@@ -115,7 +167,19 @@ function confirm(): void {
             :aria-label="field.label"
           />
         </template>
-        <DuiButton type="submit" variant="primary">{{ dialog.form.confirmLabel }}</DuiButton>
+        <div class="had-submit">
+          <DuiButton type="submit" variant="primary">{{ dialog.form.confirmLabel }}</DuiButton>
+          <img
+            v-if="dialog.form.drag?.img"
+            v-tooltip="t('game.hud.sidebar.dragVariant')"
+            :src="dialog.form.drag.img"
+            :alt="t('game.hud.sidebar.dragVariant')"
+            class="had-img had-drag"
+            draggable="true"
+            data-testid="alternates-drag"
+            @dragstart="onDrag"
+          />
+        </div>
       </form>
       <div v-if="dialog.options?.length" class="had-options">
         <button
@@ -233,5 +297,18 @@ function confirm(): void {
 .had-option-hint {
   color: var(--dui-text-secondary);
   font-size: 12px;
+}
+.had-submit {
+  display: flex;
+  align-items: center;
+  gap: var(--dui-space-2);
+}
+
+.had-submit > :first-child {
+  flex: 1;
+}
+
+.had-drag {
+  cursor: grab;
 }
 </style>

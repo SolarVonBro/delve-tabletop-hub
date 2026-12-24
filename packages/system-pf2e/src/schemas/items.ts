@@ -510,6 +510,8 @@ export const EffectSystemSchema = s.object(
       .object({
         value: s.number().default(0),
         initiative: s.number().nullable().default(null),
+        /** The effect the host wrote this for: a copy begins anew. */
+        itemId: s.string().optional(),
       })
       .default(() => ({ value: 0, initiative: null })),
     tokenIconShow: s.boolean().default(true),

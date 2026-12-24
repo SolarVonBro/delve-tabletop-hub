@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import type {
   ChatCardActionType,
   ChatCardFlatCheck,
   ChatCardTemplateMeta,
+  ChatCardFollowUp,
   ChatMessageDocument,
   RollMode,
+  RollOutcomeReport,
+  ChatCardUndoEntry,
 } from '@delve/shared';
 import {
   DuiBadge,
@@ -22,7 +25,14 @@ const props = defineProps<{
   messages: readonly ChatMessageDocument[];
   rollMode: RollMode;
   isGm: boolean;
+  /** The feed goes to a message of the viewer's own wherever they were reading. */
+  viewerId?: string;
   resolveEntityIcon?: (img: string | null | undefined, category?: string) => string | null;
+  traitLabel?: (slug: string) => string;
+  /** The viewer may go on with the card: roll its attack and damage, place its area. */
+  canUseCard?: (msg: ChatMessageDocument) => boolean;
+  /** The creature of the roll has a point to reroll it with. */
+  canReroll?: (msg: ChatMessageDocument) => boolean;
 }>();
 
 const emit = defineEmits<{
@@ -68,8 +78,12 @@ const virtualWindow = computed(() => {
       bottomSpacer: 0,
     };
   }
-  const start = Math.max(0, Math.floor(scrollTop.value / ROW_H) - OVERSCAN);
   const count = Math.ceil(VIEW_H / ROW_H) + OVERSCAN * 2;
+  // Cards are taller than ROW_H: at the end of the feed the estimate would run past the last one
+  const start = Math.min(
+    Math.max(0, total - count),
+    Math.max(0, Math.floor(scrollTop.value / ROW_H) - OVERSCAN),
+  );
   const end = Math.min(total, start + count);
   return {
     items: props.messages.slice(start, end),
@@ -78,21 +92,29 @@ const virtualWindow = computed(() => {
   };
 });
 
+/** The reader is at the newest message; the feed then follows new ones, however tall they are. */
+let atBottom = true;
+
+async function toBottom(): Promise<void> {
+  await nextTick();
+  const el = feedRef.value;
+  if (el) el.scrollTop = el.scrollHeight;
+}
+
 watch(
-  () => props.messages.length,
-  async () => {
-    await nextTick();
-    const el = feedRef.value;
-    if (!el) return;
-    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distFromBottom < 240) {
-      el.scrollTop = el.scrollHeight;
-    }
+  () => props.messages,
+  (next, prev) => {
+    const newest = next.at(-1);
+    const isNew = newest !== undefined && newest.id !== prev.at(-1)?.id;
+    if (atBottom || (isNew && newest.author === props.viewerId)) void toBottom();
   },
 );
+onMounted(toBottom);
 
 function onScroll(ev: Event): void {
-  scrollTop.value = (ev.target as HTMLElement).scrollTop;
+  const el = ev.target as HTMLElement;
+  scrollTop.value = el.scrollTop;
+  atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
 }
 
 function submit(): void {
@@ -183,13 +205,30 @@ function rollDc(msg: ChatMessageDocument): number | null {
   return typeof first?.['dc'] === 'number' ? first['dc'] : null;
 }
 
+/** The roll only heals (potion, Soothe): no damage buttons, as in PF2e. */
+const onlyHeals = (msg: ChatMessageDocument): boolean => rollDamageType(msg) === 'healing';
+
+/** Heal harms the undead as well; a plain number without a type may be anything. */
+function mayHeal(msg: ChatMessageDocument): boolean {
+  const traits = firstRoll(msg)?.['traits'];
+  return !rollDamageType(msg) || onlyHeals(msg) || (Array.isArray(traits) && traits.includes('healing'));
+}
+
+const damageButtonLabel = (msg: ChatMessageDocument): string =>
+  t(onlyHeals(msg) ? 'sheets.chat.rollHealingFormula' : 'sheets.chat.rollDamageFormula', {
+    formula: rollDamageFormula(msg) ?? '',
+  });
+
+const isAttack = (msg: ChatMessageDocument): boolean =>
+  ['attack', 'spell'].includes(String(firstRoll(msg)?.['kind']));
+
 function rollDamageType(msg: ChatMessageDocument): string | undefined {
   const raw = firstRoll(msg)?.['damageType'];
   return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
 }
 
 function rollTemplate(msg: ChatMessageDocument): ChatCardTemplateMeta | null {
-  const raw = firstRoll(msg)?.['template'];
+  const raw = canUse(msg) ? firstRoll(msg)?.['template'] : null;
   if (!raw || typeof raw !== 'object') return null;
   const t = (raw as Record<string, unknown>)['t'];
   const distance = (raw as Record<string, unknown>)['distance'];
@@ -206,6 +245,15 @@ function rollTemplate(msg: ChatMessageDocument): ChatCardTemplateMeta | null {
 function hasUndoData(msg: ChatMessageDocument): boolean {
   const raw = firstRoll(msg)?.['undoEntries'];
   return Array.isArray(raw) && raw.length > 0;
+}
+
+/** Weaknesses and resistances of the creatures the viewer runs: the host sends the others no entries. */
+function damageDetails(msg: ChatMessageDocument): string[] {
+  const entries = firstRoll(msg)?.['undoEntries'];
+  if (!Array.isArray(entries)) return [];
+  return (entries as ChatCardUndoEntry[]).flatMap(({ name, details }) =>
+    details ? [`${name ?? ''}: ${details}`] : [],
+  );
 }
 
 function isMessageUndone(msg: ChatMessageDocument): boolean {
@@ -241,7 +289,7 @@ function degreeTone(
 }
 
 function rollDamageFormula(msg: ChatMessageDocument): string | null {
-  const first = firstRoll(msg);
+  const first = canUse(msg) ? firstRoll(msg) : null;
   return typeof first?.['damageFormula'] === 'string' && first['damageFormula'].trim()
     ? first['damageFormula'].trim()
     : null;
@@ -258,19 +306,46 @@ function isCheckRoll(msg: ChatMessageDocument): boolean {
   );
 }
 
-function followUps(msg: ChatMessageDocument): { label: string; actionId: string }[] {
+const canUse = (msg: ChatMessageDocument): boolean => props.canUseCard?.(msg) !== false;
+
+/** A saving throw is open to everybody, the rest only to the owner of the creature. */
+function followUps(msg: ChatMessageDocument): ChatCardFollowUp[] {
   const raw = firstRoll(msg)?.['actions'];
-  return Array.isArray(raw)
-    ? raw.filter(
-        (a): a is { label: string; actionId: string } =>
-          typeof a?.label === 'string' && typeof a?.actionId === 'string',
-      )
-    : [];
+  if (!Array.isArray(raw)) return [];
+  const open = canUse(msg);
+  return raw.filter(
+    (a): a is ChatCardFollowUp =>
+      typeof a?.label === 'string' &&
+      typeof a?.actionId === 'string' &&
+      (open || a.bySelected === true),
+  );
 }
 
 function outcomeNotes(msg: ChatMessageDocument): string[] {
   const raw = firstRoll(msg)?.['notes'];
   return Array.isArray(raw) ? raw.filter((n): n is string => typeof n === 'string') : [];
+}
+
+function outcomeOf(msg: ChatMessageDocument): RollOutcomeReport | null {
+  const raw = firstRoll(msg)?.['outcome'] as RollOutcomeReport | undefined;
+  return raw && Array.isArray(raw.lines) ? raw : null;
+}
+
+function outcomeLines(msg: ChatMessageDocument): readonly string[] {
+  const outcome = outcomeOf(msg);
+  return (props.isGm ? outcome?.gmLines : undefined) ?? outcome?.lines ?? [];
+}
+
+/** Undo is offered to the GM only: the data it needs never leaves the host. */
+const canUndoOutcome = (msg: ChatMessageDocument): boolean =>
+  props.isGm === true && Array.isArray(firstRoll(msg)?.['outcomeUndo']) && !outcomeOf(msg)?.undone;
+
+function useFollowUp(msg: ChatMessageDocument, action: ChatCardFollowUp): void {
+  emit('chat-action', {
+    messageId: msg.id,
+    action: 'systemAction',
+    systemActionId: action.actionId,
+  });
 }
 
 function triggerFollowupDamage(msg: ChatMessageDocument): void {
@@ -352,7 +427,9 @@ function triggerFollowupDamage(msg: ChatMessageDocument): void {
           </div>
 
           <div v-if="rollTraits(msg).length > 0" class="card-traits">
-            <DuiBadge v-for="tr in rollTraits(msg)" :key="tr" tone="neutral">{{ tr }}</DuiBadge>
+            <DuiBadge v-for="tr in rollTraits(msg)" :key="tr" tone="neutral">
+              {{ traitLabel?.(tr) ?? tr }}
+            </DuiBadge>
           </div>
 
           <!-- Automatic PF2e Flat Checks (Concealed / Hidden / Dazzled / Stupefied) -->
@@ -379,15 +456,20 @@ function triggerFollowupDamage(msg: ChatMessageDocument): void {
             v-if="msg.content"
             :content="msg.content"
             :is-gm="isGm"
+            :knows-dc="msg.author === viewerId"
             class="card-text"
           />
+
+          <ul v-if="damageDetails(msg).length > 0" class="dmg-details" data-testid="chat-damage-details">
+            <li v-for="line in damageDetails(msg)" :key="line">{{ line }}</li>
+          </ul>
 
           <div v-if="rollTotal(msg) !== null" class="roll-box">
             <div class="roll-top">
               <span class="roll-formula">{{ rollFormula(msg) }}</span>
               <div class="roll-badges">
                 <DuiBadge v-if="rollDc(msg) !== null" tone="neutral">
-                  {{ t('sheets.chat.dcLabel', { dc: rollDc(msg) ?? 0 }) }}
+                  {{ t(isAttack(msg) ? 'sheets.chat.acLabel' : 'sheets.chat.dcLabel', { dc: rollDc(msg) ?? 0 }) }}
                 </DuiBadge>
                 <DuiBadge v-if="rollDegree(msg)" :tone="degreeTone(rollDegree(msg)!)">
                   {{ t(`sheets.chat.degree.${rollDegree(msg)}`) }}
@@ -417,14 +499,65 @@ function triggerFollowupDamage(msg: ChatMessageDocument): void {
               <li v-for="note in outcomeNotes(msg)" :key="note">{{ note }}</li>
             </ul>
 
+            <div
+              v-if="outcomeLines(msg).length"
+              class="roll-outcome"
+              :class="{ undone: outcomeOf(msg)?.undone, pending: outcomeOf(msg)?.pending }"
+              data-testid="chat-roll-outcome"
+            >
+              <ul>
+                <li v-for="line in outcomeLines(msg)" :key="line">{{ line }}</li>
+              </ul>
+              <DuiBadge v-if="outcomeOf(msg)?.undone" tone="neutral">
+                {{ t('docs.chat.outcomeUndone') }}
+              </DuiBadge>
+            </div>
+
             <div class="roll-actions">
+              <button
+                v-if="isGm && outcomeOf(msg)?.pending"
+                type="button"
+                class="dmg-btn primary"
+                data-testid="chat-apply-outcome"
+                @click="emit('chat-action', { messageId: msg.id, action: 'applyOutcome' })"
+              >
+                {{ t('docs.chat.applyOutcome') }}
+              </button>
+              <template v-if="isGm && !outcomeOf(msg)?.undone">
+                <button
+                  v-for="option in outcomeOf(msg)?.options ?? []"
+                  :key="option.id"
+                  type="button"
+                  class="dmg-btn primary"
+                  data-testid="chat-outcome-option"
+                  @click="
+                    emit('chat-action', {
+                      messageId: msg.id,
+                      action: 'applyOutcome',
+                      systemActionId: option.id,
+                    })
+                  "
+                >
+                  {{ option.label }}
+                </button>
+              </template>
+              <button
+                v-if="canUndoOutcome(msg)"
+                type="button"
+                class="dmg-btn"
+                data-testid="chat-undo-outcome"
+                @click="emit('chat-action', { messageId: msg.id, action: 'undoOutcome' })"
+              >
+                <DuiIcon name="undo-2" :size="12" />
+                <span>{{ t('docs.chat.undoOutcome') }}</span>
+              </button>
               <button
                 v-if="rollDamageFormula(msg)"
                 type="button"
                 class="dmg-btn primary"
                 @click="triggerFollowupDamage(msg)"
               >
-                {{ t('sheets.chat.rollDamageFormula', { formula: rollDamageFormula(msg) ?? '' }) }}
+                {{ damageButtonLabel(msg) }}
               </button>
               <button
                 v-if="rollTemplate(msg)"
@@ -443,7 +576,7 @@ function triggerFollowupDamage(msg: ChatMessageDocument): void {
                 </span>
               </button>
               <button
-                v-if="isCheckRoll(msg) && !isHeroPointReroll(msg)"
+                v-if="isCheckRoll(msg) && !isHeroPointReroll(msg) && canReroll?.(msg) !== false"
                 type="button"
                 class="dmg-btn hero-btn"
                 data-testid="chat-hero-reroll"
@@ -463,81 +596,78 @@ function triggerFollowupDamage(msg: ChatMessageDocument): void {
                 type="button"
                 class="dmg-btn primary"
                 data-testid="chat-follow-up"
-                @click="
-                  emit('chat-action', {
-                    messageId: msg.id,
-                    action: 'systemAction',
-                    systemActionId: action.actionId,
-                  })
-                "
+                @click="useFollowUp(msg, action)"
               >
                 {{ action.label }}
               </button>
               <template
                 v-if="!isCheckRoll(msg) && firstRoll(msg)?.['suppressDamageButtons'] !== true"
               >
+                <template v-if="!onlyHeals(msg)">
+                  <button
+                    type="button"
+                    class="dmg-btn"
+                    data-testid="chat-apply-damage"
+                    @click="
+                      emit('chat-action', {
+                        messageId: msg.id,
+                        action: 'applyDamage',
+                        amount: rollTotal(msg) ?? 0,
+                        damageType: rollDamageType(msg),
+                      })
+                    "
+                  >
+                    {{ t('docs.chat.applyDamage') }}
+                  </button>
+                  <button
+                    type="button"
+                    class="dmg-btn"
+                    data-testid="chat-apply-half"
+                    @click="
+                      emit('chat-action', {
+                        messageId: msg.id,
+                        action: 'applyHalfDamage',
+                        amount: rollTotal(msg) ?? 0,
+                        damageType: rollDamageType(msg),
+                      })
+                    "
+                  >
+                    {{ t('docs.chat.applyHalf') }}
+                  </button>
+                  <button
+                    type="button"
+                    class="dmg-btn"
+                    data-testid="chat-apply-double"
+                    @click="
+                      emit('chat-action', {
+                        messageId: msg.id,
+                        action: 'applyDoubleDamage',
+                        amount: rollTotal(msg) ?? 0,
+                        damageType: rollDamageType(msg),
+                      })
+                    "
+                  >
+                    {{ t('docs.chat.applyDouble') }}
+                  </button>
+                  <button
+                    type="button"
+                    class="dmg-btn shield-btn"
+                    data-testid="chat-shield-block"
+                    @click="
+                      emit('chat-action', {
+                        messageId: msg.id,
+                        action: 'applyShieldBlock',
+                        amount: rollTotal(msg) ?? 0,
+                        damageType: rollDamageType(msg),
+                      })
+                    "
+                  >
+                    <DuiIcon name="shield" :size="12" />
+                    <span>{{ t('docs.chat.shieldBlock') }}</span>
+                  </button>
+                </template>
                 <button
-                  type="button"
-                  class="dmg-btn"
-                  data-testid="chat-apply-damage"
-                  @click="
-                    emit('chat-action', {
-                      messageId: msg.id,
-                      action: 'applyDamage',
-                      amount: rollTotal(msg) ?? 0,
-                      damageType: rollDamageType(msg),
-                    })
-                  "
-                >
-                  {{ t('docs.chat.applyDamage') }}
-                </button>
-                <button
-                  type="button"
-                  class="dmg-btn"
-                  data-testid="chat-apply-half"
-                  @click="
-                    emit('chat-action', {
-                      messageId: msg.id,
-                      action: 'applyHalfDamage',
-                      amount: rollTotal(msg) ?? 0,
-                      damageType: rollDamageType(msg),
-                    })
-                  "
-                >
-                  {{ t('docs.chat.applyHalf') }}
-                </button>
-                <button
-                  type="button"
-                  class="dmg-btn"
-                  data-testid="chat-apply-double"
-                  @click="
-                    emit('chat-action', {
-                      messageId: msg.id,
-                      action: 'applyDoubleDamage',
-                      amount: rollTotal(msg) ?? 0,
-                      damageType: rollDamageType(msg),
-                    })
-                  "
-                >
-                  {{ t('docs.chat.applyDouble') }}
-                </button>
-                <button
-                  type="button"
-                  class="dmg-btn shield-btn"
-                  data-testid="chat-shield-block"
-                  @click="
-                    emit('chat-action', {
-                      messageId: msg.id,
-                      action: 'applyShieldBlock',
-                      amount: rollTotal(msg) ?? 0,
-                      damageType: rollDamageType(msg),
-                    })
-                  "
-                >
-                  <DuiIcon name="shield" :size="12" />
-                  <span>{{ t('docs.chat.shieldBlock') }}</span>
-                </button>
-                <button
+                  v-if="mayHeal(msg)"
                   type="button"
                   class="dmg-btn heal"
                   data-testid="chat-apply-heal"
@@ -555,16 +685,35 @@ function triggerFollowupDamage(msg: ChatMessageDocument): void {
             </div>
           </div>
           <div
-            v-else-if="rollDamageFormula(msg) || rollTemplate(msg) || hasUndoData(msg)"
+            v-else-if="
+              rollDamageFormula(msg) ||
+              rollTemplate(msg) ||
+              hasUndoData(msg) ||
+              followUps(msg).length > 0
+            "
             class="roll-actions"
           >
+            <button
+              v-for="action in followUps(msg)"
+              :key="action.actionId"
+              type="button"
+              class="dmg-btn"
+              :class="{ primary: action.bySelected }"
+              data-testid="chat-card-action"
+              @click="useFollowUp(msg, action)"
+            >
+              <span>{{ action.label }}</span>
+              <span v-if="action.dc !== undefined">
+                {{ t('docs.chat.cardDc', { dc: action.dc }) }}
+              </span>
+            </button>
             <button
               v-if="rollDamageFormula(msg)"
               type="button"
               class="dmg-btn primary"
               @click="triggerFollowupDamage(msg)"
             >
-              {{ t('sheets.chat.rollDamageFormula', { formula: rollDamageFormula(msg) ?? '' }) }}
+              {{ damageButtonLabel(msg) }}
             </button>
             <button
               v-if="rollTemplate(msg)"
@@ -798,6 +947,14 @@ function triggerFollowupDamage(msg: ChatMessageDocument): void {
   color: var(--dui-text);
 }
 
+.dmg-details {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--dui-text-xs);
+  color: var(--dui-text-muted);
+}
+
 .flat-checks-box {
   display: flex;
   flex-direction: column;
@@ -890,6 +1047,32 @@ function triggerFollowupDamage(msg: ChatMessageDocument): void {
 .mod-list li {
   display: flex;
   justify-content: space-between;
+}
+
+.roll-outcome {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-left: 2px solid var(--dui-accent);
+  background: var(--dui-panel);
+  font-size: 12px;
+}
+
+.roll-outcome ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.roll-outcome.pending {
+  border-left-style: dashed;
+}
+
+.roll-outcome.undone ul {
+  text-decoration: line-through;
+  color: var(--dui-text-muted);
 }
 
 .roll-notes {

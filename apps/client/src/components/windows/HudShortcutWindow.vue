@@ -13,7 +13,7 @@ const props = defineProps<{
   isGm: boolean;
   pickImage?: (onPick: (src: string) => void) => void;
   onChat?: () => void;
-  onSave: (custom: HudShortcutSource['custom']) => void;
+  onSave?: (custom: HudShortcutSource['custom']) => void;
 }>();
 
 const { t } = useI18n();
@@ -24,7 +24,7 @@ const image = ref(props.source.custom?.img ?? '');
 
 function save(): void {
   const custom = { name: name.value.trim() || undefined, img: image.value || undefined };
-  props.onSave(custom.name || custom.img ? custom : undefined);
+  props.onSave?.(custom.name || custom.img ? custom : undefined);
   void windows.close(props.windowId);
 }
 </script>
@@ -42,6 +42,7 @@ function save(): void {
         {{ t('game.hudShortcuts.toChat') }}
       </DuiButton>
       <DuiButton
+        v-if="onSave"
         size="sm"
         variant="ghost"
         :aria-expanded="editing"
@@ -53,7 +54,7 @@ function save(): void {
       </DuiButton>
     </header>
 
-    <form v-if="editing" @submit.prevent="save">
+    <form v-if="onSave && editing" @submit.prevent="save">
       <label>
         <span>{{ t('game.hudShortcuts.customName') }}</span>
         <DuiTextField v-model="name" :placeholder="item?.label ?? source.name" />
@@ -75,7 +76,7 @@ function save(): void {
     <div v-if="item?.traits?.length" class="traits">
       <span v-for="trait in item.traitLabels ?? item.traits" :key="trait">{{ trait }}</span>
     </div>
-    <DuiEnrichedText v-if="item?.description" :content="item.description" :is-gm="isGm" />
+    <DuiEnrichedText v-if="item?.description" :content="item.description" :is-gm="isGm" knows-dc />
     <p v-else-if="item" class="empty">{{ t('game.hudShortcuts.noDescription') }}</p>
   </div>
 </template>

@@ -14,6 +14,7 @@ import {
   DiceEngine,
   OWNERSHIP_LEVELS,
   USER_ROLES,
+  buildChatCardRecord,
   buildStructuredRollRecord,
   canControlToken,
   canCreateDocument,
@@ -43,6 +44,8 @@ import {
   type SettingDocument,
   type StorageAdapter,
   CARD_ACTION_PREFIX,
+  type ChatCardFollowUp,
+  type StructuredChatCardInput,
   type StructuredRollCard,
   type TokenDocument,
   type TokenPrivacy,
@@ -63,6 +66,8 @@ import {
   type AuthMethod,
   type ClientCommand,
   type EphemeralWireMessage,
+  type TokenTexts,
+  type UserTargets,
   type JoinUserOption,
   type LobbyCharacterChoice,
   type LobbyPlayerInfo,
@@ -102,6 +107,27 @@ export interface DelveIdentityVerifier {
   verify(delveUid: string, nonce: string): Promise<boolean>;
 }
 
+/** A check of a player as the host is about to roll it. */
+export interface PlayerRoll {
+  readonly user: UserDocument;
+  readonly formula: string;
+  readonly card: StructuredRollCard;
+  readonly speaker: ChatMessageDocument['speaker'];
+}
+
+/**
+ * Completes the check of a player with what only the host knows: the DC of the target, flanking, flat
+ * checks. `rolled` receives the finished message, so that its result can be applied.
+ */
+export interface PlayerRollResolver {
+  prepare(roll: PlayerRoll): { readonly formula: string; readonly card: StructuredRollCard };
+  rolled(message: ChatMessageDocument, user: UserDocument): void;
+  /** Item, spell or action card of a player: buttons only for the owner, the DC as the world shows it. */
+  prepareCard?(card: PlayerCard, by: Pick<PlayerRoll, 'user' | 'speaker'>): PlayerCard;
+}
+
+export type PlayerCard = Omit<StructuredChatCardInput, 'content'>;
+
 export interface HostStateEngineOptions {
   /** Proof of Delve identity for joining players (host signed in to Delve with the world bound). */
   delveIdentity?: DelveIdentityVerifier;
@@ -120,6 +146,7 @@ export interface HostStateEngineOptions {
   maxDeltaHistory?: number;
   maxPeers?: number;
   tokenMoveValidator?: TokenMoveValidator;
+  rollResolver?: PlayerRollResolver;
   diceEngine?: DiceEngine;
   /**
    * Ping every player this often to measure round-trip time and connection quality
@@ -215,6 +242,8 @@ const ALL_COLLECTIONS: readonly CoreDocumentType[] = [
   'Setting',
 ];
 
+/** More targets than this from one user are not shared. */
+const MAX_TARGETS = 200;
 const DELVE_PROOF_TIMEOUT_MS = 60_000;
 
 /** More than a drag ruler ever holds: a longer list is not a path somebody drew. */
@@ -297,6 +326,86 @@ function clampText(value: unknown, max: number): string {
   return typeof value === 'string' ? value.slice(0, max) : '';
 }
 
+const outcomesOf = (entry: Record<string, unknown>) => {
+  const outcomes = entry['outcomes'];
+  return Array.isArray(outcomes)
+    ? { outcomes: DEGREES_OF_SUCCESS.filter((d) => outcomes.includes(d)) }
+    : {};
+};
+
+const cleanTraits = (traits: readonly unknown[]): string[] =>
+  traits
+    .slice(0, 32)
+    .map((tr) => clampText(tr, 40))
+    .filter(Boolean);
+
+function cleanActions(actions: unknown): ChatCardFollowUp[] {
+  if (!Array.isArray(actions)) return [];
+  return actions.slice(0, 8).flatMap((a) => {
+    const entry = (a && typeof a === 'object' ? a : {}) as Record<string, unknown>;
+    const label = clampText(entry['label'], 80);
+    const actionId = clampText(entry['actionId'], 200);
+    if (!label || !actionId.startsWith(CARD_ACTION_PREFIX)) return [];
+    const dc = Number(entry['dc'] ?? NaN);
+    return [
+      {
+        label,
+        actionId,
+        ...outcomesOf(entry),
+        ...(entry['bySelected'] === true ? { bySelected: true } : {}),
+        ...(Number.isFinite(dc) ? { dc: Math.max(0, Math.min(199, Math.trunc(dc))) } : {}),
+      },
+    ];
+  });
+}
+
+/** Picture and action cost of a card. */
+function cleanLook(raw: Record<string, unknown>): { img?: string; actionCost?: string } {
+  // Pictures of the system only: any other address would be opened by every player
+  const img = clampText(raw['img'], 300);
+  const cost = raw['actionCost'];
+  return {
+    ...(/^\.\/systems\/[\w./-]+$/.test(img) && !img.includes('..') ? { img } : {}),
+    ...(typeof cost === 'number' || typeof cost === 'string'
+      ? { actionCost: String(cost).slice(0, 12) }
+      : {}),
+  };
+}
+
+const TEMPLATE_SHAPES = ['circle', 'cone', 'ray', 'rect'] as const;
+
+/** Card of a player without a roll of its own: only known fields, only sane sizes. */
+export function sanitizeChatCard(card: unknown): PlayerCard {
+  const raw = (card && typeof card === 'object' ? card : {}) as Record<string, unknown>;
+  const damageFormula = clampText(raw['damageFormula'], 200);
+  const damageType = clampText(raw['damageType'], 40);
+  const actions = cleanActions(raw['actions']);
+  const area = (raw['template'] ?? {}) as Record<string, unknown>;
+  const shape = TEMPLATE_SHAPES.find((t) => t === area['t']);
+  const size = (key: string): number => {
+    const value = Number(area[key]);
+    return Number.isFinite(value) ? Math.max(0, Math.min(1000, value)) : 0;
+  };
+  return {
+    title: clampText(raw['title'], 200),
+    ...(Array.isArray(raw['traits']) ? { traits: cleanTraits(raw['traits']) } : {}),
+    ...(damageFormula ? { damageFormula } : {}),
+    ...(damageType ? { damageType } : {}),
+    ...cleanLook(raw),
+    ...(shape && size('distance') > 0
+      ? {
+          template: {
+            t: shape,
+            distance: size('distance'),
+            ...(size('width') > 0 ? { width: size('width') } : {}),
+            ...(size('angle') > 0 ? { angle: Math.min(360, size('angle')) } : {}),
+          },
+        }
+      : {}),
+    ...(actions.length > 0 ? { actions } : {}),
+  };
+}
+
 /**
  * A roll card comes from an untrusted peer: keep known fields only, with bounded sizes and types.
  * The degree of success is never taken from the peer; the host derives it from its own roll and the DC.
@@ -324,44 +433,53 @@ export function sanitizeRollCard(card: unknown): StructuredRollCard {
       ];
     });
   }
-  if (Array.isArray(raw['traits'])) {
-    out.traits = raw['traits']
-      .slice(0, 32)
-      .map((tr) => clampText(tr, 40))
-      .filter(Boolean);
-  }
+  if (Array.isArray(raw['traits'])) out.traits = cleanTraits(raw['traits']);
   const dc = Number(raw['dc']);
   if (raw['dc'] !== undefined && Number.isFinite(dc))
     out.dc = Math.max(-99, Math.min(199, Math.trunc(dc)));
+  if (raw['dcHidden'] === true) out.dcHidden = true;
   const damageFormula = clampText(raw['damageFormula'], 200);
   if (damageFormula) out.damageFormula = damageFormula;
   const damageType = clampText(raw['damageType'], 40);
   if (damageType) out.damageType = damageType;
-  const outcomesOf = (entry: Record<string, unknown>) => {
-    const outcomes = entry['outcomes'];
-    return Array.isArray(outcomes)
-      ? { outcomes: DEGREES_OF_SUCCESS.filter((d) => outcomes.includes(d)) }
-      : {};
-  };
   if (Array.isArray(raw['notes'])) {
     const notes = raw['notes'].slice(0, 8).flatMap((n) => {
       const entry = (n && typeof n === 'object' ? n : {}) as Record<string, unknown>;
-      const line = clampText(entry['text'], 300);
+      const line = clampText(entry['text'], 700);
       return line ? [{ text: line, ...outcomesOf(entry) }] : [];
     });
     if (notes.length > 0) out.notes = notes;
   }
-  if (Array.isArray(raw['actions'])) {
-    const actions = raw['actions'].slice(0, 8).flatMap((a) => {
-      const entry = (a && typeof a === 'object' ? a : {}) as Record<string, unknown>;
-      const label = clampText(entry['label'], 80);
-      const actionId = clampText(entry['actionId'], 200);
-      if (!label || !actionId.startsWith(CARD_ACTION_PREFIX)) return [];
-      return [{ label, actionId, ...outcomesOf(entry) }];
-    });
-    if (actions.length > 0) out.actions = actions;
-  }
+  const actions = cleanActions(raw['actions']);
+  if (actions.length > 0) out.actions = actions;
   if (raw['suppressDamageButtons'] === true) out.suppressDamageButtons = true;
+  if (raw['rollTwice'] === 'fortune' || raw['rollTwice'] === 'misfortune') {
+    out.rollTwice = raw['rollTwice'];
+  }
+  if (raw['heroPointReroll'] === true) out.heroPointReroll = true;
+  const title = clampText(raw['title'], 200);
+  if (title) out.title = title;
+  const rerollOf = clampText(raw['rerollOf'], 64);
+  if (rerollOf) out.rerollOf = rerollOf;
+  const targetTokenId = clampText(raw['targetTokenId'], 64);
+  if (targetTokenId) out.targetTokenId = targetTokenId;
+  Object.assign(out, cleanLook(raw));
+  if (raw['check'] && typeof raw['check'] === 'object') {
+    const ref = raw['check'] as Record<string, unknown>;
+    const slug = (key: string): string => clampText(ref[key], 80).replace(/[^\w:.+-]/g, '');
+    const action = slug('action');
+    if (action) {
+      out.check = {
+        action,
+        ...(slug('variant') ? { variant: slug('variant') } : {}),
+        ...(slug('statistic') ? { statistic: slug('statistic') } : {}),
+      };
+      const card = (ref['card'] ?? {}) as Record<string, unknown>;
+      const messageId = clampText(card['messageId'], 64);
+      const actionId = clampText(card['actionId'], 200);
+      if (messageId && actionId) out.check = { ...out.check, card: { messageId, actionId } };
+    }
+  }
   return out;
 }
 
@@ -416,6 +534,7 @@ export class HostStateEngine {
   private readonly batchWindowMs: number;
   private readonly maxPeers: number;
   private readonly tokenMoveValidator?: TokenMoveValidator;
+  private readonly rollResolver?: PlayerRollResolver;
   private readonly delveIdentity: DelveIdentityVerifier | null;
   private readonly diceEngine: DiceEngine;
   private readonly deltaLog: DeltaRingBuffer;
@@ -438,6 +557,9 @@ export class HostStateEngine {
   private readonly stateMsgHooks = new Set<(peerId: string, msg: StateWireMessage) => void>();
   private readonly ephemeralHooks = new Set<(peerId: string, msg: EphemeralWireMessage) => void>();
   private readonly rosterHooks = new Set<(players: LobbyPlayerInfo[]) => void>();
+  private readonly targetHooks = new Set<(targets: UserTargets) => void>();
+  /** What each user at the table targets now. */
+  private readonly targets = new Map<string, UserTargets>();
   private readonly mutationHooks = new Set<(event: HostMutationEvent) => void>();
 
   constructor(options: HostStateEngineOptions) {
@@ -454,6 +576,7 @@ export class HostStateEngine {
       this.pingTimer = setInterval(() => void this.pingPeers(), this.peerPingIntervalMs);
     }
     this.tokenMoveValidator = options.tokenMoveValidator;
+    this.rollResolver = options.rollResolver;
     this.delveIdentity = options.delveIdentity ?? null;
     this.diceEngine = options.diceEngine ?? new DiceEngine();
     this.deltaLog = new DeltaRingBuffer(options.maxDeltaHistory ?? 2048);
@@ -633,6 +756,14 @@ export class HostStateEngine {
     const world = this.peekDocument('World', this.worldId);
     if (!world || world.paused === paused) return false;
     this.commitDocument('World', { ...world, paused, updatedAt: Date.now() });
+    return true;
+  }
+
+  /** The clock of the world, in seconds: the players see what their effects have left. */
+  setWorldTimeAsHost(worldTime: number): boolean {
+    const world = this.peekDocument('World', this.worldId);
+    if (!world || world.worldTime === worldTime) return false;
+    this.commitDocument('World', { ...world, worldTime, updatedAt: Date.now() });
     return true;
   }
 
@@ -900,6 +1031,79 @@ export class HostStateEngine {
   onRosterChange(handler: (players: LobbyPlayerInfo[]) => void): () => void {
     this.rosterHooks.add(handler);
     return () => this.rosterHooks.delete(handler);
+  }
+
+  /** Targets chosen by players. */
+  onTargets(handler: (targets: UserTargets) => void): () => void {
+    this.targetHooks.add(handler);
+    return () => this.targetHooks.delete(handler);
+  }
+
+  getUserTargets(): UserTargets[] {
+    return [...this.targets.values()];
+  }
+
+  getTargetsOf(userId: string): readonly string[] {
+    return this.targets.get(userId)?.tokenIds ?? [];
+  }
+
+  /** The GM's own targets: players see them on the tokens they can see. */
+  setTargetsAsHost(sceneId: string, tokenIds: readonly string[]): void {
+    this.applyTargets(this.gmUser, sceneId, tokenIds);
+  }
+
+  private applyTargets(user: UserDocument, sceneId: string, tokenIds: readonly string[]): void {
+    const wanted = { userId: user.id, color: user.color, sceneId, tokenIds: [...tokenIds] };
+    const targets = this.targetsFor({ id: user.id, role: user.role }, wanted);
+    if (targets.tokenIds.length === 0 && !this.targets.has(user.id)) return;
+    if (targets.tokenIds.length > 0) this.targets.set(user.id, targets);
+    else this.targets.delete(user.id);
+    if (user.id !== this.gmUser.id) for (const cb of this.targetHooks) cb(targets);
+    for (const session of this.peers.values()) {
+      if (session.user?.id !== user.id) this.sendTargets(session, targets);
+    }
+  }
+
+  /** Only tokens that exist and that this user can see: a target never gives a hidden token away. */
+  private targetsFor(user: AclUser, targets: UserTargets): UserTargets {
+    const scene = this.peekDocument('Scene', targets.sceneId);
+    const ids = new Set(targets.tokenIds.slice(0, MAX_TARGETS));
+    const chosen = scene?.tokens.filter((token) => ids.has(token.id)) ?? [];
+    const seen =
+      scene && chosen.length > 0 && (scene.active || isGamemaster(user))
+        ? filterTokensForUser(scene, chosen, user, this.buildHostFilterContext())
+        : [];
+    return { ...targets, tokenIds: (seen ?? []).map((token) => token.id) };
+  }
+
+  private sendTargets(session: ConnectedPeerSession, targets: UserTargets): void {
+    if (!session.authenticated || !session.user) return;
+    const user: AclUser = { id: session.user.id, role: session.user.role };
+    session.link.send(
+      'state',
+      encodeStateMessage({ type: 'user.targets', ...this.targetsFor(user, targets) }),
+    );
+  }
+
+  /** Shows text over a token to every player who can see it. The caller leaves out what is for the GM only. */
+  announceTokenTexts(texts: TokenTexts): void {
+    const scene = this.peekDocument('Scene', texts.sceneId);
+    const token = scene?.tokens.find((t) => t.id === texts.tokenId);
+    if (!scene?.active || !token || texts.entries.length === 0) return;
+    for (const session of this.peers.values()) {
+      if (!session.authenticated || !session.user) continue;
+      const user: AclUser = { id: session.user.id, role: session.user.role };
+      const seen = filterTokensForUser(scene, [token], user, this.buildHostFilterContext());
+      if (!seen?.length) continue;
+      session.link.send('state', encodeStateMessage({ type: 'token.texts', ...texts }));
+    }
+  }
+
+  /** Pings, targets and rulers are told apart by color: one nobody has yet, the GM included. */
+  private freePlayerColor(): string {
+    const taken = new Set(this.listDocuments('User').map((user) => user.color.toLowerCase()));
+    const free = DEFAULT_PLAYER_COLORS.find((color) => !taken.has(color));
+    return free ?? DEFAULT_PLAYER_COLORS[this.colorCursor++ % DEFAULT_PLAYER_COLORS.length]!;
   }
 
   onMutation(handler: (event: HostMutationEvent) => void): () => void {
@@ -1185,6 +1389,7 @@ export class HostStateEngine {
 
   private markPeerOffline(session: ConnectedPeerSession): void {
     session.authenticated = false;
+    if (session.user) this.applyTargets(session.user, '', []);
     if (session.user && session.user.active) {
       const updated: UserDocument = { ...session.user, active: false, updatedAt: Date.now() };
       session.user = updated;
@@ -1313,6 +1518,13 @@ export class HostStateEngine {
       return;
     }
 
+    if (msg.type === 'user.targets') {
+      const aclUser: AclUser = { id: session.user.id, role: session.user.role };
+      if (!this.allowed(aclUser, 'targetSet') || !Array.isArray(msg.tokenIds)) return;
+      this.applyTargets(session.user, String(msg.sceneId), msg.tokenIds.map(String));
+      return;
+    }
+
     // Forward extension messages (e.g. `asset.request`) to attached subsystems
     for (const cb of this.stateMsgHooks) {
       cb(session.peerId, msg);
@@ -1342,7 +1554,7 @@ export class HostStateEngine {
         encodeStateMessage({
           type: 'auth.error',
           code: 'BAD_PASSWORD',
-          message: 'Неверный пароль сессии.',
+          message: 'Wrong session password.',
         }),
       );
       return;
@@ -1355,7 +1567,7 @@ export class HostStateEngine {
         encodeStateMessage({
           type: 'auth.error',
           code: 'INVALID_NAME',
-          message: 'Укажите имя игрока.',
+          message: 'A player name is required.',
         }),
       );
       return;
@@ -1368,7 +1580,7 @@ export class HostStateEngine {
         encodeStateMessage({
           type: 'auth.error',
           code: 'WORLD_FULL',
-          message: 'В комнате достигнут лимит игроков.',
+          message: 'The room is full.',
         }),
       );
       return;
@@ -1397,7 +1609,7 @@ export class HostStateEngine {
           encodeStateMessage({
             type: 'auth.error',
             code: 'USER_NOT_FOUND',
-            message: 'Выбранный игрок не найден в этом мире.',
+            message: 'The selected user does not exist in this world.',
           }),
         );
         return;
@@ -1408,7 +1620,7 @@ export class HostStateEngine {
           encodeStateMessage({
             type: 'auth.error',
             code: 'USER_IN_USE',
-            message: 'Этот игрок уже подключён к игре.',
+            message: 'This user is already connected.',
           }),
         );
         return;
@@ -1465,8 +1677,8 @@ export class HostStateEngine {
           code: msg.authMethod === 'delve' ? 'DELVE_AUTH_REQUIRED' : 'GUESTS_DISABLED',
           message:
             msg.authMethod === 'delve'
-              ? 'Не удалось подтвердить аккаунт Delve для этого мира.'
-              : 'Гостевой вход отключён мастером.',
+              ? 'The Delve account could not be verified for this world.'
+              : 'The GM has turned guest access off.',
         }),
       );
       return;
@@ -1509,7 +1721,7 @@ export class HostStateEngine {
         encodeStateMessage({
           type: 'auth.error',
           code: 'BAD_PASSWORD',
-          message: 'Время проверки пароля истекло. Попробуйте ещё раз.',
+          message: 'The password check timed out.',
         }),
       );
       return;
@@ -1522,7 +1734,7 @@ export class HostStateEngine {
         encodeStateMessage({
           type: 'auth.error',
           code: 'USER_NOT_FOUND',
-          message: 'Выбранный игрок не найден в этом мире.',
+          message: 'The selected user does not exist in this world.',
         }),
       );
       return;
@@ -1533,7 +1745,7 @@ export class HostStateEngine {
         encodeStateMessage({
           type: 'auth.error',
           code: 'USER_IN_USE',
-          message: 'Этот игрок уже подключён к игре.',
+          message: 'This user is already connected.',
         }),
       );
       return;
@@ -1547,7 +1759,7 @@ export class HostStateEngine {
         encodeStateMessage({
           type: 'auth.error',
           code: 'BAD_PASSWORD',
-          message: 'Неверный пароль игрока.',
+          message: 'Wrong user password.',
         }),
       );
       return;
@@ -1576,7 +1788,7 @@ export class HostStateEngine {
         encodeStateMessage({
           type: 'auth.error',
           code: 'DELVE_AUTH_REQUIRED',
-          message: 'Не удалось подтвердить аккаунт Delve для этого мира.',
+          message: 'The Delve account could not be verified for this world.',
         }),
       );
       return;
@@ -1619,8 +1831,7 @@ export class HostStateEngine {
       // Never allow untrusted clients to self-escalate to GM/Assistant!
       const safeRole: UserRole =
         msg.preferredRole === USER_ROLES.TRUSTED ? USER_ROLES.TRUSTED : USER_ROLES.PLAYER;
-      const color = DEFAULT_PLAYER_COLORS[this.colorCursor % DEFAULT_PLAYER_COLORS.length]!;
-      this.colorCursor += 1;
+      const color = this.freePlayerColor();
       userDoc = createDocument('User', {
         name: cleanName,
         role: safeRole,
@@ -1674,6 +1885,9 @@ export class HostStateEngine {
     session.missedDeltas = false;
 
     this.broadcastRoster();
+    for (const targets of this.targets.values()) {
+      if (targets.userId !== userDoc.id) this.sendTargets(session, targets);
+    }
   }
 
   private handleSyncResume(session: ConnectedPeerSession, lastSeq: number): void {
@@ -2050,66 +2264,44 @@ export class HostStateEngine {
           return;
         }
 
-        case 'target.set': {
-          if (!this.allowed(aclUser, 'targetSet')) {
-            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Not allowed to target tokens.');
-            return;
-          }
-          const scene = this.getDocument('Scene', action.sceneId);
-          if (!scene) {
-            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Scene not found.');
-            return;
-          }
-          const token = scene.tokens.find((t) => t.id === action.tokenId);
-          if (!token || (token.hidden && !gm)) {
-            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Token not found.');
-            return;
-          }
-          const existingTargets = Array.isArray(user.flags?.['core']?.['targets'])
-            ? (user.flags['core']['targets'] as string[])
-            : [];
-          const currentTargets = new Set<string>(existingTargets);
-          if (action.targeted) currentTargets.add(action.tokenId);
-          else currentTargets.delete(action.tokenId);
-
-          const updatedUser: UserDocument = {
-            ...user,
-            flags: {
-              ...user.flags,
-              core: {
-                ...(user.flags['core'] ?? {}),
-                targets: Array.from(currentTargets),
-              },
-            },
-            updatedAt: Date.now(),
-          };
-          session.user = updatedUser;
-          this.upsertDocument('User', updatedUser, { cmdId: cmd.cmdId, originUserId: user.id });
-          return;
-        }
-
         case 'chat.send': {
           const rollMode = action.rollMode ?? 'public';
+          const speaker = {
+            scene: action.speaker?.sceneId ?? world.activeSceneId,
+            actor: action.speaker?.actorId ?? user.characterId,
+            token: action.speaker?.tokenId ?? null,
+            alias: action.speaker?.alias ?? user.name,
+          };
+          let card = action.card ? sanitizeChatCard(action.card) : null;
+          if (card) card = this.rollResolver?.prepareCard?.(card, { user, speaker }) ?? card;
+          const record = card && buildChatCardRecord(card);
           const msgDoc: ChatMessageDocument = createDocument('ChatMessage', {
             author: user.id,
+            ...(record ? { style: 'ic' as const, rolls: [record] } : {}),
             content: action.content,
             flavor: action.flavor ?? '',
             rollMode,
             blind: rollMode === 'blindroll',
             whisper: action.whisper ?? [],
-            speaker: {
-              scene: action.speaker?.sceneId ?? world.activeSceneId,
-              actor: action.speaker?.actorId ?? user.characterId,
-              token: action.speaker?.tokenId ?? null,
-              alias: action.speaker?.alias ?? user.name,
-            },
+            speaker,
           });
           this.upsertDocument('ChatMessage', msgDoc, { cmdId: cmd.cmdId, originUserId: user.id });
           return;
         }
 
         case 'chat.roll': {
-          const evaluated = this.diceEngine.roll(action.formula);
+          const speaker = {
+            scene: action.speaker?.sceneId ?? world.activeSceneId,
+            actor: action.speaker?.actorId ?? user.characterId,
+            token: action.speaker?.tokenId ?? null,
+            alias: action.speaker?.alias ?? user.name,
+          };
+          let formula = action.formula;
+          let card = action.card ? sanitizeRollCard(action.card) : null;
+          if (card && this.rollResolver) {
+            ({ formula, card } = this.rollResolver.prepare({ user, formula, card, speaker }));
+          }
+          const evaluated = this.diceEngine.roll(formula);
           const rollMode = action.rollMode ?? 'public';
           const msgDoc: ChatMessageDocument = createDocument('ChatMessage', {
             author: user.id,
@@ -2120,8 +2312,8 @@ export class HostStateEngine {
             blind: rollMode === 'blindroll',
             whisper: action.whisper ?? [],
             rolls: [
-              action.card
-                ? buildStructuredRollRecord(evaluated, sanitizeRollCard(action.card))
+              card
+                ? buildStructuredRollRecord(evaluated, card)
                 : {
                     formula: evaluated.formula,
                     total: evaluated.total,
@@ -2143,14 +2335,10 @@ export class HostStateEngine {
                     })),
                   },
             ],
-            speaker: {
-              scene: action.speaker?.sceneId ?? world.activeSceneId,
-              actor: action.speaker?.actorId ?? user.characterId,
-              token: action.speaker?.tokenId ?? null,
-              alias: action.speaker?.alias ?? user.name,
-            },
+            speaker,
           });
           this.upsertDocument('ChatMessage', msgDoc, { cmdId: cmd.cmdId, originUserId: user.id });
+          if (card) this.rollResolver?.rolled(msgDoc, user);
           return;
         }
 

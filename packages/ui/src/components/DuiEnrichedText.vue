@@ -17,10 +17,12 @@ const props = withDefaults(
     content: string;
     /** Reveals `<section class="secret">` blocks when true (GM). */
     isGm?: boolean;
+    /** The text is the viewer's own: the DCs in it are no secret. */
+    knowsDc?: boolean;
     /** Renders inline `<span>` instead of block `<div>`. */
     inline?: boolean;
   }>(),
-  { isGm: false, inline: false },
+  { isGm: false, knowsDc: false, inline: false },
 );
 
 const emit = defineEmits<{
@@ -39,12 +41,16 @@ const enrichedHtml = computed(() => {
   return enrichJournalHtml(src, {
     isGm: props.isGm,
     localize: bus?.localize,
+    damageTypeLabel: bus?.damageTypeLabel,
+    checkLink: (params) =>
+      bus?.checkLink?.(params, { isGm: props.isGm, knowsDc: props.knowsDc }) ?? null,
+    actionLink: bus?.actionLink,
   }).html;
 });
 
 function onClick(ev: MouseEvent): void {
   const target = (ev.target as HTMLElement | null)?.closest<HTMLElement>(
-    'button.delve-check-btn, button.delve-damage-btn, button.delve-template-btn, button.delve-inline-roll, a.delve-uuid-link',
+    'button.delve-check-btn, button.delve-damage-btn, button.delve-template-btn, button.delve-inline-roll, button.delve-action-btn, a.delve-uuid-link',
   );
   if (!target) return;
 
@@ -55,6 +61,7 @@ function onClick(ev: MouseEvent): void {
     const raw = target.dataset.check ?? '';
     const label = target.dataset.label || target.textContent || '';
     const parsed = parseCheckEnricher(raw, label);
+    if (target.dataset.dcHidden) parsed.dcHidden = true;
     emit('check', parsed, ev);
     bus?.onCheck?.(parsed, ev);
   } else if (target.classList.contains('delve-damage-btn')) {
@@ -69,6 +76,8 @@ function onClick(ev: MouseEvent): void {
     const parsed = parseTemplateEnricher(raw, label);
     emit('template', parsed, ev);
     bus?.onTemplate?.(parsed, ev);
+  } else if (target.classList.contains('delve-action-btn')) {
+    bus?.onAction?.(target.dataset.action ?? '', target.dataset.params ?? '', ev);
   } else if (target.classList.contains('delve-inline-roll')) {
     const formula = target.dataset.formula ?? '';
     const mode = target.dataset.mode ?? '/r';
@@ -181,6 +190,7 @@ function onDragStart(ev: DragEvent): void {
 }
 
 .dui-enriched :deep(.delve-check-btn),
+.dui-enriched :deep(.delve-action-btn),
 .dui-enriched :deep(.delve-damage-btn),
 .dui-enriched :deep(.delve-template-btn),
 .dui-enriched :deep(.delve-inline-roll),
@@ -202,13 +212,15 @@ function onDragStart(ev: DragEvent): void {
     background-color var(--dui-duration-fast) var(--dui-ease);
 }
 
-.dui-enriched :deep(.delve-check-btn) {
+.dui-enriched :deep(.delve-check-btn),
+.dui-enriched :deep(.delve-action-btn) {
   border: 1px solid var(--dui-border-brass-strong);
   background: var(--dui-accent-soft);
   color: var(--dui-accent);
 }
 
-.dui-enriched :deep(.delve-check-btn:hover) {
+.dui-enriched :deep(.delve-check-btn:hover),
+.dui-enriched :deep(.delve-action-btn:hover) {
   background: var(--dui-accent-soft-strong);
 }
 

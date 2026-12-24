@@ -1,4 +1,4 @@
-import type { ActorDocument, TokenDocument } from '@delve/shared';
+import { prototypeTokenName, type ActorDocument, type TokenDocument } from '@delve/shared';
 import type {
   TokenSyncContext,
   TokenSyncPatchResult,
@@ -311,7 +311,7 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
       token.name,
       wantedName,
       backups.name,
-      proto.name || actor.name,
+      prototypeTokenName(actor),
     );
     if (wantedName) nextBackups.name = { original: baseName, applied: wantedName };
     if ((wantedName ?? baseName) !== token.name) patch.name = wantedName ?? baseName;

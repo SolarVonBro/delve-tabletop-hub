@@ -229,6 +229,11 @@ export class SmartRuler {
     this.userColor = userColor;
   }
 
+  setUser(userId: string, userColor: string): void {
+    this.userId = userId;
+    this.userColor = userColor;
+  }
+
   get isActive(): boolean {
     return this.active && this.waypoints.length >= 2;
   }

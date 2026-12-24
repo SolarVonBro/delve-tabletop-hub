@@ -285,7 +285,7 @@ function onDropSheet(ev: DragEvent): void {
     v-if="prepared && derived"
     class="pf2e-sheet"
     @dragover.prevent
-    @drop.prevent="onDropSheet"
+    @drop.prevent.stop="onDropSheet"
   >
     <header class="pf2e-header">
       <div class="pf2e-head-top">

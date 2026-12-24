@@ -28,6 +28,19 @@ export async function resolveEngineAssetUrl(src: string): Promise<string | null>
   return assetResolver ? await assetResolver(src) : null;
 }
 
+/** Pixi takes no image elements; a vector image without a size of its own has no bitmap either. */
+async function drawable(img: HTMLImageElement): Promise<ImageBitmap | HTMLCanvasElement> {
+  try {
+    return await createImageBitmap(img);
+  } catch {
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth || 512;
+    canvas.height = img.naturalHeight || 512;
+    canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  }
+}
+
 /**
  * Decodes an image into a high-clarity GPU Texture with automatic mipmaps and anisotropic
  * filtering enabled — prevents shimmering and downscale blur on tokens, portraits, tiles, and icons.
@@ -44,7 +57,7 @@ async function decodeImage(url: string): Promise<Texture | null> {
     return null;
   }
   const source = new ImageSource({
-    resource: img,
+    resource: await drawable(img),
     autoGenerateMipmaps: true,
     scaleMode: 'linear',
     maxAnisotropy: 4,

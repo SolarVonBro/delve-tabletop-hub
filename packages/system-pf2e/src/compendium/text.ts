@@ -1,3 +1,5 @@
+import { pf2eActionLink } from '../hud/actionLinks.js';
+
 const ENTITIES: Record<string, string> = {
   amp: '&',
   lt: '<',
@@ -48,6 +50,13 @@ export function compendiumHtmlToText(html: string): string {
     return dc ? `${name} DC ${dc}` : name;
   });
   s = s.replace(/@Template\[[^\]]*\]/g, '');
+  s = s.replace(
+    /\[\[\/act ([a-z0-9-]+)[^\]]*\]\](?:\{([^}]*)\})?/gi,
+    (_m, slug: string, label?: string) =>
+      label ??
+      pf2eActionLink(slug, {}, /[а-яё]/i.test(html) ? 'ru' : 'en', false)?.label ??
+      slug.replace(/-/g, ' '),
+  );
   s = s.replace(
     /\[\[\/[a-z]+ ([^\]]*?)(?: #[^\]]*)?\]\](?:\{([^}]*)\})?/gi,
     (_m, f: string, label?: string) => label ?? damageText(f),

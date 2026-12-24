@@ -85,3 +85,15 @@ export function applyPrototypeTokenOverrides(
   }
   return next;
 }
+
+/** The name that prototypes had by default in worlds of earlier versions. */
+const OLD_PLACEHOLDER = 'Токен';
+
+/** Name of a new token: the one of the prototype, otherwise the one of the actor. */
+export function prototypeTokenName(actor: {
+  readonly name: string;
+  readonly prototypeToken: { readonly name: string };
+}): string {
+  const own = actor.prototypeToken.name.trim();
+  return own && own !== OLD_PLACEHOLDER ? own : actor.name;
+}

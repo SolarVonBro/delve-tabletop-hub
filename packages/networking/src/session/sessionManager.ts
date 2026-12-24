@@ -10,6 +10,7 @@ import {
   HostStateEngine,
   type ClientAuthConfig,
   type DelveIdentityVerifier,
+  type PlayerRollResolver,
   type TokenMoveValidator,
 } from '../sync/index.js';
 import {
@@ -55,6 +56,7 @@ export interface OpenHostSessionOptions {
   batchWindowMs?: number;
   maxPeers?: number;
   tokenMoveValidator?: TokenMoveValidator;
+  rollResolver?: PlayerRollResolver;
   webSocketFactory?: WebSocketFactory;
   rtcFactory?: RtcPeerConnectionFactory;
   /** Verifies Delve identities of joining players (host bound to a Delve world); see `HostStateEngineOptions`. */
@@ -121,6 +123,7 @@ export class HostSessionController {
       batchWindowMs: options.batchWindowMs ?? 16,
       maxPeers: options.maxPeers,
       tokenMoveValidator: options.tokenMoveValidator,
+      rollResolver: options.rollResolver,
       delveIdentity: options.delveIdentity,
       peerPingIntervalMs: options.peerPingIntervalMs ?? 4_000,
     });

@@ -189,9 +189,7 @@ export class VisibilityWorkerClient {
       this.worker.terminate();
       this.worker = null;
     }
-    for (const call of this.pending.values()) {
-      call.reject(new Error('VisibilityWorkerClient destroyed'));
-    }
+    // The canvas is gone: nobody waits for the answers, so the calls are dropped, not failed
     this.pending.clear();
     this.inlineEngine = null;
   }

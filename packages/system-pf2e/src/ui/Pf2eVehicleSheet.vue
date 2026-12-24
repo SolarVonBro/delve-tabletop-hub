@@ -280,7 +280,7 @@ function sendVehicleToChat(): void {
             class="pf2e-card"
             data-testid="pf2e-vehicle-crew-card"
             @dragover.prevent
-            @drop.prevent="onDropRoster($event, 'crewActorIds')"
+            @drop.prevent.stop="onDropRoster($event, 'crewActorIds')"
           >
             <div class="pf2e-card-head">
               <span>{{ `${t('pf2e.vehicle.crew')} (${crewActors.length}/${rawSys.details.crewCount})` }}</span>
@@ -323,7 +323,7 @@ function sendVehicleToChat(): void {
             class="pf2e-card"
             data-testid="pf2e-vehicle-passengers-card"
             @dragover.prevent
-            @drop.prevent="onDropRoster($event, 'passengerActorIds')"
+            @drop.prevent.stop="onDropRoster($event, 'passengerActorIds')"
           >
             <div class="pf2e-card-head">
               <span>{{

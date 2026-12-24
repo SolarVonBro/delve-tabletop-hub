@@ -29,6 +29,7 @@ import {
   TOKEN_TEXTURE_FIT_MODES,
   TOKEN_TURN_MARKER_MODES,
   createDocument,
+  prototypeTokenName,
   type ActorDocument,
   type TokenAura,
   type TokenDocument,
@@ -110,7 +111,7 @@ const token = computed<TokenDocument | null>(() => {
       {
         actorId: actor.id,
         actorLink: p.actorLink,
-        name: p.name || actor.name,
+        name: prototypeTokenName(actor),
         displayName: p.displayName,
         displayBars: p.displayBars,
         bar1: p.bar1,

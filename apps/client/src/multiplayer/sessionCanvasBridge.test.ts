@@ -68,9 +68,22 @@ class FakeCanvas implements BridgeCanvas {
       this.emit('tokens:moved', { moves: [{ id, fromX: from.x, fromY: from.y, toX: x, toY: y }] });
       return true;
     },
+    getTargetsForUser: (userId: string) => this.targets.get(userId) ?? [],
+    setRemoteTargets: (userId: string, color: string, ids: readonly string[]) => {
+      this.targets.set(userId, ids.filter((id) => this.docs.has(id)));
+      this.colors.set(userId, color);
+    },
     on: ((event: string, handler: Handler) =>
       this.on(event, handler)) as BridgeCanvas['tokens']['on'],
   };
+  readonly targets = new Map<string, string[]>();
+  readonly colors = new Map<string, string>();
+
+  /** The person at this canvas picks targets (key T, target tool). */
+  target(userId: string, ids: string[]): void {
+    this.targets.set(userId, ids);
+    this.emit('tokens:targetsChanged', { userId, targetIds: ids });
+  }
 
   readonly doors = {
     on: ((event: string, handler: Handler) =>
@@ -152,7 +165,7 @@ async function setup(permissions?: Partial<WorldPermissionMatrix>) {
   await storage.open();
   const host = new HostStateEngine({
     world: createDocument('World', { title: 'Мир', activeSceneId: scene.id }),
-    gmUser: createDocument('User', { name: 'Мастер', role: USER_ROLES.GM }),
+    gmUser: createDocument('User', { name: 'Мастер', role: USER_ROLES.GM, color: '#c9b07a' }),
     storage,
     batchWindowMs: 0,
   });
@@ -181,6 +194,7 @@ async function setup(permissions?: Partial<WorldPermissionMatrix>) {
     host,
     canvas: gmCanvas,
     getSceneId: () => scene.id,
+    getViewerId: () => 'gm-here',
     onTokensChanged: (ids) => gmTouched.push(...ids),
   });
 
@@ -195,13 +209,16 @@ async function setup(permissions?: Partial<WorldPermissionMatrix>) {
 
   const playerCanvas = new FakeCanvas();
   const shown: string[] = [];
+  const texts: unknown[] = [];
   const clientBridge = bindClientToCanvas({
     client,
     canvas: playerCanvas,
+    getViewerId: () => client.getUserId()!,
     showScene: (s) => {
       shown.push(s.id);
       playerCanvas.load(s);
     },
+    showTokenTexts: (tokenId, entries) => texts.push([tokenId, ...entries]),
   });
 
   const dispose = () => {
@@ -213,6 +230,7 @@ async function setup(permissions?: Partial<WorldPermissionMatrix>) {
   return {
     host,
     client,
+    texts,
     scene,
     hero,
     foeActor,
@@ -465,6 +483,83 @@ describe('session ↔ canvas bridge', () => {
     playerCanvas.edit(foe.id, { statusEffects: ['blinded'] });
     await tick();
     expect(tokenOnHost(host, scene.id, foe.id)!.statusEffects).toEqual(['blinded']);
+    dispose();
+  });
+
+  it('everybody sees the targets of the others; the host knows them for rolls', async () => {
+    const { host, client, foe, heroToken, ambush, gmCanvas, playerCanvas, dispose } = await setup();
+    const player = client.getUserId()!;
+    playerCanvas.target(player, [foe.id]);
+    await tick();
+    expect(host.getTargetsOf(player)).toEqual([foe.id]);
+    expect(gmCanvas.targets.get(player)).toEqual([foe.id]);
+    expect(gmCanvas.colors.get(player)).toMatch(/^#/);
+    expect(playerCanvas.targets.size).toBe(1);
+
+    // A hidden token the GM aims at is not given away
+    gmCanvas.target('gm-here', [heroToken.id, ambush.id]);
+    await tick();
+    expect(client.getUserTargets()).toMatchObject([
+      { userId: host.gmUserId, tokenIds: [heroToken.id] },
+    ]);
+    expect(playerCanvas.targets.get(host.gmUserId)).toEqual([heroToken.id]);
+
+    // Nor can a player aim at one by its id
+    playerCanvas.target(player, [ambush.id]);
+    await tick();
+    expect(host.getTargetsOf(player)).toEqual([]);
+    expect(gmCanvas.targets.get(player)).toEqual([]);
+
+    gmCanvas.target('gm-here', []);
+    await tick();
+    expect(playerCanvas.targets.get(host.gmUserId)).toEqual([]);
+    dispose();
+  });
+
+  it('a player who joins later sees the targets, and those of one who left are gone', async () => {
+    const { host, client, foe, gmCanvas, playerCanvas, dispose } = await setup();
+    const player = client.getUserId()!;
+    playerCanvas.target(player, [foe.id]);
+    await tick();
+    const pair = createMemoryTransportPair('late');
+    host.attachPeer(pair.hostLink);
+    const late = new ClientStateEngine({
+      auth: { displayName: 'Опоздавший', authMethod: 'guest' },
+      pingIntervalMs: 0,
+    });
+    await late.connect(pair.clientLink);
+    await tick();
+    expect(late.getUserTargets()).toMatchObject([{ userId: player, tokenIds: [foe.id] }]);
+    // Targets are told apart by the color of their owner
+    const colors = host.getLobbyPlayers().map((p) => p.color.toLowerCase());
+    expect(new Set(colors).size).toBe(3);
+
+    host.detachPeer(host.getLobbyPlayers().find((p) => p.userId === player)!.peerId);
+    await tick();
+    expect(host.getTargetsOf(player)).toEqual([]);
+    expect(late.getUserTargets()).toEqual([]);
+    expect(gmCanvas.targets.get(player)).toEqual([]);
+    late.dispose();
+    dispose();
+  });
+
+  it('texts over tokens reach the players, except over a hidden token', async () => {
+    const { host, foe, ambush, shown, texts, dispose } = await setup();
+    const sceneId = shown.at(-1)!;
+    const hit = { kind: 'hp', amount: -8, share: 0.5 } as const;
+    host.announceTokenTexts({ sceneId, tokenId: foe.id, entries: [hit] });
+    host.announceTokenTexts({ sceneId, tokenId: ambush.id, entries: [hit] });
+    host.announceTokenTexts({ sceneId, tokenId: foe.id, entries: [] });
+    await tick();
+    expect(texts).toEqual([[foe.id, hit]]);
+    dispose();
+  });
+
+  it('targets need the permission to target', async () => {
+    const { host, client, foe, playerCanvas, dispose } = await setup({ targetSet: [] });
+    playerCanvas.target(client.getUserId()!, [foe.id]);
+    await tick();
+    expect(host.getTargetsOf(client.getUserId()!)).toEqual([]);
     dispose();
   });
 });

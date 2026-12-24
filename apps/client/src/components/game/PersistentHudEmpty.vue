@@ -204,7 +204,7 @@ function onDrag(ev: DragEvent, actor: OwnedActorCard): void {
       </button>
     </div>
 
-    <slot name="hotbar" />
+    <div class="he-hotbar"><slot name="hotbar" /></div>
   </section>
 </template>
 
@@ -219,6 +219,14 @@ function onDrag(ev: DragEvent, actor: OwnedActorCard): void {
   align-items: flex-start;
   gap: 6px;
   color: var(--dui-text);
+  pointer-events: none;
+}
+
+.he-menu,
+.he-card,
+.he-patch,
+.he-hotbar {
+  pointer-events: auto;
 }
 
 .hud-empty.middle {

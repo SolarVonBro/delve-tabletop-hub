@@ -187,7 +187,10 @@ describe('Extras sidebar', () => {
     for (const id of ['roll-recall-knowledge:all', 'roll-recall-knowledge:arcana']) {
       expect(run(pc([], lore), id)?.rollRequest?.rollMode).toBe('blindroll');
     }
-    expect(run(pc(), 'roll-recall-knowledge:all')?.rollRequest?.content).toContain('Arcana');
+    // The totals are added after the roll, with the results against a targeted creature
+    expect(run(pc(), 'roll-recall-knowledge:all')?.rollRequest?.check).toEqual({
+      action: 'recall-knowledge',
+    });
     expect(run(pc(), 'roll-recall-knowledge:all')?.rollRequest?.dc).toBeUndefined();
     const npc = createPf2eActor('npc', 'Ogre', {});
     expect(run(npc, 'roll-recall-knowledge')?.rollRequest?.dc).toBeGreaterThan(0);
@@ -211,7 +214,7 @@ describe('Extras sidebar', () => {
     actor = apply(apply(actor, 'adjust-resource:spark:-1'), 'adjust-resource:spark:-1');
     expect(value(actor)).toBe(0);
     expect(run(actor, 'adjust-resource:spark:-1')).toBeNull();
-    expect(value(apply(actor, 'rest-for-night'))).toBe(2);
+    expect(value(apply(actor, 'rest-for-night:confirmed'))).toBe(2);
   });
 
   it('follows the rest rules for conditions and frequencies', () => {
@@ -222,13 +225,37 @@ describe('Extras sidebar', () => {
         attributes: { hp: { value: 1, temp: 4 } },
         conditions: { fatigued: true, drained: 2, doomed: 1, wounded: 1 },
       }),
-      'rest-for-night',
+      'rest-for-night:confirmed',
     );
     expect(actor.system.conditions).toEqual({ drained: 1, wounded: 1 });
     expect(actor.system.attributes).toMatchObject({ hp: { value: 7, temp: 4 } });
     const freq = (id: string) =>
       (actor.items.find((it) => it.id === id)!.system as { frequency: { value: number } }).frequency.value;
     expect([freq('daily'), freq('weekly')]).toEqual([1, 0]);
+  });
+
+  it('asks before a rest, reports it in the chat and heals more with Fast Recovery', () => {
+    const fast = feat('Fast Recovery', {
+      rules: [
+        {
+          key: 'ActiveEffectLike',
+          mode: 'multiply',
+          path: 'system.attributes.hp.recoveryMultiplier',
+          value: 2,
+        },
+      ],
+    });
+    const potion = createPf2eItem('equipment', 'Infused', { temporary: true }, { id: 'infused' });
+    const actor = pc([fast, potion], { attributes: { hp: { value: 1 } }, conditions: { wounded: 1 } });
+    expect(run(actor, 'rest-for-night')?.dialog?.options?.[0]?.actionId).toBe(
+      'rest-for-night:confirmed',
+    );
+    const rest = run(actor, 'rest-for-night:confirmed')!;
+    expect((rest.actorSystemPatch as { attributes: unknown }).attributes).toMatchObject({
+      hp: { value: 13 },
+    });
+    expect(rest.actorItemsPatch!.map((it) => it.id)).not.toContain('infused');
+    expect(rest.chatCard?.content).toContain('12');
   });
 
   it('refuses a recovery check when the character is not dying', () => {

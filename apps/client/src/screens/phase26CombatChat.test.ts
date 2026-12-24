@@ -11,7 +11,12 @@ import {
   type ParsedDamageEnricher,
   type ParsedTemplateEnricher,
 } from '@delve/shared';
-import { createDelveUi, DuiEnrichedText, provideEnricherHandlers } from '@delve/ui';
+import {
+  createDelveUi,
+  DuiEnrichedText,
+  provideEnricherHandlers,
+  provideEnricherOrigin,
+} from '@delve/ui';
 import { appMessagesEn, appMessagesRu } from '../i18n/appMessages';
 import { phase17MessagesEn, phase17MessagesRu } from '../i18n/phase17Messages';
 import { phase18MessagesEn, phase18MessagesRu } from '../i18n/phase18Messages';
@@ -35,6 +40,52 @@ function makeUi() {
 }
 
 describe('Phase 26 — DuiEnrichedText, RollModifierDialog & Rich ChatTab Cards', () => {
+  it('links work in a window beside the screen and tell what document the window shows', async () => {
+    const onCheck = vi.fn();
+    const onAction = vi.fn();
+    const Screen = defineComponent({
+      setup() {
+        provideEnricherHandlers({
+          onCheck,
+          onAction,
+          actionLink: () => ({ label: 'Захват' }),
+        });
+        return () => null;
+      },
+    });
+    const sheet = { documentType: 'Actor' };
+    const Window = defineComponent({
+      setup() {
+        provideEnricherOrigin(
+          () => sheet,
+          () => true,
+        );
+        return () => h(DuiEnrichedText, { content: '[[/act grapple]] @Check[will|dc:20]' });
+      },
+    });
+    const open = defineComponent({ setup: () => () => [h(Screen), h(Window)] });
+    const wrapper = mount(open, { global: { plugins: [makeUi()] } });
+
+    const action = wrapper.get('.delve-action-btn');
+    expect(action.text()).toBe('Захват');
+    await action.trigger('click');
+    expect(onAction).toHaveBeenCalledWith('grapple', '', expect.anything());
+    await wrapper.get('.delve-check-btn').trigger('click');
+    expect(onCheck).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'will', dc: 20 }),
+      expect.anything(),
+      sheet,
+    );
+
+    // The screen is closed: its handlers must not stay
+    wrapper.unmount();
+    const later = mount(DuiEnrichedText, {
+      props: { content: '[[/act grapple]]' },
+      global: { plugins: [makeUi()] },
+    });
+    expect(later.get('.delve-action-btn').text()).toBe('Grapple');
+  });
+
   it('DuiEnrichedText routes @Check, @Damage, @Template, @UUID, and [[/r]] through enricher bus', async () => {
     const ui = makeUi();
     const onCheck = vi.fn<(c: ParsedCheckEnricher) => void>();
@@ -172,6 +223,8 @@ describe('Phase 26 — DuiEnrichedText, RollModifierDialog & Rich ChatTab Cards'
         undoEntries: [
           {
             tokenId: 't1',
+            name: 'Гоблин',
+            details: 'огонь: слабость +5',
             actorId: null,
             hpBefore: 16,
             hpAfter: 8,
@@ -196,6 +249,9 @@ describe('Phase 26 — DuiEnrichedText, RollModifierDialog & Rich ChatTab Cards'
     });
 
     expect(wrapper.find('.card-icon').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="chat-damage-details"]').text()).toBe(
+      'Гоблин: огонь: слабость +5',
+    );
     expect(wrapper.find('.action-pill').text()).toBe('1A');
     expect(wrapper.find('.flat-checks-box').exists()).toBe(true);
 
@@ -209,5 +265,38 @@ describe('Phase 26 — DuiEnrichedText, RollModifierDialog & Rich ChatTab Cards'
     expect(actions).toContain('heroPointReroll');
     expect(actions).toContain('applyShieldBlock');
     expect(actions).toContain('undoDamage');
+  });
+
+  it('the feed follows new messages unless the reader has scrolled up', async () => {
+    const chat = new ChatController({ diceEngine: new DiceEngine(new SeededRandomSource(1)) });
+    const gm = { id: 'gm-1', name: 'Мастер', role: USER_ROLES.GM };
+    const player = { id: 'player-1', name: 'Игрок', role: USER_ROLES.PLAYER };
+    const post = (author: Parameters<typeof chat.postCard>[1]['author']) => chat.postCard({ title: 'Карточка', content: '' }, { author });
+    const wrapper = mount(ChatTab, {
+      props: { messages: [post(gm)], rollMode: 'public', isGm: false, viewerId: player.id },
+      global: { plugins: [makeUi()] },
+    });
+    // Every card is taller than half of the visible feed
+    const feed = wrapper.find('.chat-feed').element as HTMLElement;
+    const height = () => feed.querySelectorAll('.chat-card').length * 400;
+    Object.defineProperty(feed, 'scrollHeight', { get: height });
+    Object.defineProperty(feed, 'clientHeight', { value: 600 });
+    const add = async (author: Parameters<typeof post>[0]) => {
+      const messages = [...wrapper.props('messages'), post(author)];
+      await wrapper.setProps({ messages });
+      await wrapper.vm.$nextTick();
+      await wrapper.find('.chat-feed').trigger('scroll');
+    };
+
+    await add(gm);
+    await add(gm);
+    expect(feed.scrollTop).toBe(1200);
+
+    feed.scrollTop = 100;
+    await wrapper.find('.chat-feed').trigger('scroll');
+    await add(gm);
+    expect(feed.scrollTop).toBe(100);
+    await add(player);
+    expect(feed.scrollTop).toBe(2000);
   });
 });

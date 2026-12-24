@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import type { TokenDocument } from '@delve/shared';
 import type {
   TokenHudDrawerGroup,
@@ -8,6 +8,7 @@ import type {
   TokenHudStatPill,
 } from '@delve/sdk';
 import { DuiIcon, useI18n, vTooltip } from '@delve/ui';
+import { hudDragActive, useHudSidebar } from '../../state/hudSidebar';
 import { readPoolInput } from '../../state/poolInput';
 import TokenHudSidebar from './TokenHudSidebar.vue';
 
@@ -33,14 +34,15 @@ const props = withDefaults(
     viewportWidth: number;
     viewportHeight: number;
     pinnedToPersistent?: boolean;
-    fadeOnDrag?: boolean;
+    /** Opened by hovering: the gaps between the token and the panels hold the pointer. */
+    bridged?: boolean;
     alwaysFilter?: boolean;
     filterSignal?: number;
   }>(),
   {
     mode: 'exploded',
     pinnedToPersistent: false,
-    fadeOnDrag: false,
+    bridged: false,
     alwaysFilter: false,
     filterSignal: 0,
   },
@@ -59,6 +61,7 @@ const emit = defineEmits<{
       rollDamage?: boolean;
       rollCrit?: boolean;
       variantLabel?: string;
+      show?: 'window' | 'chat';
     },
   ];
   'trigger-section-roll': [payload: { label: string; formula: string }];
@@ -73,7 +76,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
-const openDrawerId = ref<TokenHudDrawerGroup['id'] | null>(null);
+const openDrawerId = useHudSidebar('token');
 const hpDraft = ref(String(props.data.hpCurrent));
 const shieldDraft = ref(props.data.shieldCurrent !== null ? String(props.data.shieldCurrent) : '');
 
@@ -121,28 +124,72 @@ const allianceIcon = computed(() => {
   return 'circle-dot';
 });
 
-/** Anchor wrapper directly over the token's screen bounds (exact exploded PF2e HUD geometry!). */
-const anchorStyle = computed(() => {
+/** The token on the screen, kept far enough from the edges for the panels around it. */
+const anchorBox = computed(() => {
   const b = props.data.screenBounds;
-  if (!b) return { display: 'none' };
-  const vw = Math.max(360, props.viewportWidth || 1280);
-  const vh = Math.max(260, props.viewportHeight || 720);
-  const x = Math.max(150, Math.min(vw - 190, b.x));
-  const y = Math.max(96, Math.min(vh - 150, b.y));
+  if (!b) return null;
+  const viewportWidth = Math.max(360, props.viewportWidth || 1280);
+  const viewportHeight = Math.max(260, props.viewportHeight || 720);
   return {
-    left: `${Math.round(x)}px`,
-    top: `${Math.round(y)}px`,
-    width: `${Math.max(44, Math.round(b.width))}px`,
-    height: `${Math.max(44, Math.round(b.height))}px`,
+    left: Math.round(Math.max(150, Math.min(viewportWidth - 190, b.x))),
+    top: Math.round(Math.max(96, Math.min(viewportHeight - 150, b.y))),
+    width: Math.max(44, Math.round(b.width)),
+    height: Math.max(44, Math.round(b.height)),
+    viewportWidth,
+    viewportHeight,
   };
 });
+const anchorStyle = computed(() => {
+  const box = anchorBox.value;
+  return box
+    ? {
+        left: `${box.left}px`,
+        top: `${box.top}px`,
+        width: `${box.width}px`,
+        height: `${box.height}px`,
+      }
+    : { display: 'none' };
+});
 
-const sidebarSide = computed<'side-right' | 'side-left'>(() => {
-  const b = props.data.screenBounds;
-  const vw = Math.max(360, props.viewportWidth || 1280);
-  if (props.mode !== 'exploded') return props.mode === 'left' ? 'side-left' : 'side-right';
-  if (!b) return 'side-right';
-  return b.x + b.width + 520 > vw ? 'side-left' : 'side-right';
+// --- Sidebar: centred over the token and kept inside the canvas, with its own tabs (`sidebarCeption`) -----
+const SIDEBAR_MARGIN = 6;
+const TABS_WIDTH = 40;
+const sidebarEl = ref<HTMLElement | null>(null);
+const sidebarSize = ref({ width: 0, height: 0 });
+let sidebarObserver: ResizeObserver | null = null;
+watch(sidebarEl, (el) => {
+  sidebarObserver?.disconnect();
+  sidebarObserver = null;
+  if (!el) return;
+  const measure = (): void => {
+    sidebarSize.value = { width: el.offsetWidth, height: el.offsetHeight };
+  };
+  measure();
+  if (typeof ResizeObserver === 'undefined') return;
+  sidebarObserver = new ResizeObserver(measure);
+  sidebarObserver.observe(el);
+});
+onBeforeUnmount(() => sidebarObserver?.disconnect());
+
+const TAB_HEIGHT = 30;
+/** A list shorter than the column of tabs carries them on its top edge. */
+const tabsOnTop = computed(() => sidebarSize.value.height < drawers.value.length * TAB_HEIGHT + 8);
+
+const sidebarStyle = computed(() => {
+  const box = anchorBox.value;
+  if (!box) return undefined;
+  const { width, height } = sidebarSize.value;
+  const place = (center: number, size: number, min: number, max: number): number =>
+    Math.max(min, Math.min(max - size - SIDEBAR_MARGIN, center - size / 2));
+  const beside = tabsOnTop.value ? SIDEBAR_MARGIN : TABS_WIDTH + SIDEBAR_MARGIN;
+  const above = tabsOnTop.value ? TABS_WIDTH + SIDEBAR_MARGIN : SIDEBAR_MARGIN;
+  const left = place(box.left + box.width / 2, width, beside, box.viewportWidth);
+  const top = place(box.top + box.height / 2, height, above, box.viewportHeight);
+  return {
+    left: `${Math.round(left - box.left)}px`,
+    top: `${Math.round(top - box.top)}px`,
+    visibility: width > 0 ? undefined : ('hidden' as const),
+  };
 });
 
 /** Commits on blur only (Enter blurs), so a relative value such as "-5" is applied exactly once. */
@@ -177,7 +224,7 @@ function toggleDrawer(id: TokenHudDrawerGroup['id']): void {
   <!-- `pf2e-hud` Token HUD (left click): panels around the token, or one column beside it -->
   <div
     class="exploded-hud-anchor"
-    :class="[`mode-${mode}`, { interactive: !fadeOnDrag, faded: fadeOnDrag }]"
+    :class="[`mode-${mode}`, { bridged, 'has-sidebar': activeDrawer, faded: hudDragActive }]"
     :style="anchorStyle"
     role="region"
     data-testid="token-action-hud"
@@ -475,16 +522,37 @@ function toggleDrawer(id: TokenHudDrawerGroup['id']): void {
 
     </div>
 
-    <!-- Attached Multi-Column PF2e HUD Sidebar opening cleanly beside the Exploded Token HUD -->
+    <!-- Sidebar over the token; the tabs on its edge switch it without going back to the panels -->
     <div
       v-if="activeDrawer"
+      ref="sidebarEl"
       class="ex-sidebar-float"
-      :class="sidebarSide"
+      :style="sidebarStyle"
       @pointerdown.stop
     >
+      <div
+        class="ex-sidebar-tabs"
+        :class="{ top: tabsOnTop, faded: hudDragActive }"
+        data-testid="token-hud-sidebar-tabs"
+      >
+        <button
+          v-for="dr in drawers"
+          :key="dr.id"
+          v-tooltip="dr.label"
+          type="button"
+          class="ex-sb-btn"
+          :class="{ active: openDrawerId === dr.id, disabled: dr.disabled }"
+          :disabled="dr.disabled"
+          :aria-label="dr.label"
+          @click="toggleDrawer(dr.id)"
+        >
+          <DuiIcon :name="dr.icon" :size="15" />
+        </button>
+      </div>
       <TokenHudSidebar
         :drawer="activeDrawer"
-        :placement="sidebarSide"
+        :actor-id="data.token.actorId ?? undefined"
+        :token-id="data.token.id"
         compact
         :always-filter="alwaysFilter"
         :filter-signal="filterSignal"
@@ -508,9 +576,8 @@ function toggleDrawer(id: TokenHudDrawerGroup['id']): void {
   transition: opacity 150ms ease;
 }
 
-.exploded-hud-anchor.faded {
-  opacity: 0.14;
-  pointer-events: none;
+.exploded-hud-anchor.faded .ex-panel {
+  opacity: 0.1;
 }
 
 .ex-panel {
@@ -523,13 +590,17 @@ function toggleDrawer(id: TokenHudDrawerGroup['id']): void {
   white-space: nowrap;
 }
 
-.exploded-hud-anchor.interactive .ex-panel,
-.exploded-hud-anchor.interactive .ex-sidebar-float {
+.exploded-hud-anchor:not(.faded) .ex-panel {
   pointer-events: auto;
 }
 
-/* Invisible hover bridge under each panel so moving cursor from token to panel NEVER drops hover! */
-.ex-panel::before {
+/* Its open sidebar lies above the Persistent HUD, otherwise the Token HUD stays below it */
+.exploded-hud-anchor.has-sidebar {
+  z-index: 27;
+}
+
+/* Opened by hovering, the HUD stays open while the pointer crosses the gap between the token and a panel */
+.bridged .ex-panel::before {
   content: '';
   position: absolute;
   inset: -16px;
@@ -830,28 +901,40 @@ function toggleDrawer(id: TokenHudDrawerGroup['id']): void {
   cursor: default;
 }
 
-/* Floating Multi-Column Sidebar next to the Exploded Token HUD */
+/* The sidebar covers the panels it was opened from, as in the module */
 .ex-sidebar-float {
   position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 28;
+  z-index: 2;
 }
 
-.ex-sidebar-float.side-right {
-  left: calc(100% + 148px);
+.ex-sidebar-tabs {
+  position: absolute;
+  top: 0;
+  right: calc(100% - 1px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--dui-border-brass);
+  border-radius: var(--dui-radius-sm) 0 0 var(--dui-radius-sm);
+  background: var(--dui-surface-grad);
+  box-shadow: var(--dui-shadow-2);
+  pointer-events: auto;
+  transition: opacity 150ms ease;
 }
 
-.ex-sidebar-float.side-left {
-  right: calc(100% + 148px);
+.ex-sidebar-tabs.top {
+  right: auto;
+  left: 8px;
+  top: auto;
+  bottom: calc(100% - 1px);
+  flex-direction: row;
+  border-radius: var(--dui-radius-sm) var(--dui-radius-sm) 0 0;
 }
 
-.mode-left .ex-sidebar-float.side-left {
-  right: calc(100% + 214px);
-}
-
-.mode-right .ex-sidebar-float.side-right {
-  left: calc(100% + 214px);
+.ex-sidebar-tabs.faded {
+  opacity: 0.1;
+  pointer-events: none;
 }
 
 .ico-hp {

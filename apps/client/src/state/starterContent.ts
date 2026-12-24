@@ -223,6 +223,7 @@ export function buildStarterContent(
           time: '2',
           range: '30 ft',
           defenseSave: 'reflex',
+          basicSave: true,
           damageFormula: '2d4',
           damageType: 'electricity',
           traits: {

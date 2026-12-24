@@ -472,6 +472,22 @@ function hideCreatureData(
     if (roll['targetName'] && isCreatureNameHidden(asId(roll['targetTokenId']), null, context)) {
       delete roll['targetName'];
     }
+    if (roll['dcHidden']) {
+      delete roll['dc'];
+      delete roll['dcHidden'];
+    }
+    if (Array.isArray(roll['actions']) && msg.author !== user.id) {
+      roll['actions'] = roll['actions'].map((entry) => {
+        const { dc, dcHidden, ...rest } = asRecord(entry);
+        return dcHidden || dc === undefined ? rest : { ...rest, dc };
+      });
+    }
+    delete roll['outcomeUndo'];
+    if (roll['outcome']) {
+      const outcome = { ...asRecord(roll['outcome']) };
+      delete outcome['gmLines'];
+      roll['outcome'] = outcome;
+    }
     const undo = roll['undoEntries'];
     if (Array.isArray(undo)) {
       // One line of the report per entry

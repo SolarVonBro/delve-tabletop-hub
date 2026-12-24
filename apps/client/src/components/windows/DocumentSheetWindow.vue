@@ -2,6 +2,7 @@
 import { computed, ref, type Component } from 'vue';
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { ExtensionRegistry, SheetContext } from '@delve/sdk';
+import { provideEnricherOrigin } from '@delve/ui';
 import { readDragPayload } from '../../state/dragDrop';
 import GenericActorSheet from './GenericActorSheet.vue';
 import GenericItemSheet from './GenericItemSheet.vue';
@@ -11,6 +12,11 @@ const props = defineProps<{
   registry: ExtensionRegistry;
   windowId: string;
 }>();
+
+provideEnricherOrigin(
+  () => props.ctx,
+  () => props.ctx.editable,
+);
 
 const dragOver = ref(false);
 
@@ -47,7 +53,7 @@ function onDrop(ev: DragEvent): void {
     :class="{ 'drag-over': dragOver }"
     @dragover.prevent="dragOver = ctx.editable"
     @dragleave="dragOver = false"
-    @drop.prevent="onDrop"
+    @drop.prevent.stop="onDrop"
   >
     <component :is="resolvedComponent" :ctx="ctx" />
   </div>

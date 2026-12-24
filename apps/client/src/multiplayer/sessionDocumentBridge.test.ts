@@ -5,9 +5,17 @@ import {
   OWNERSHIP_LEVELS,
   USER_ROLES,
   createDocument,
+  filterDocumentForUser,
   type ActorDocument,
+  type UserDocument,
+  type ChatMessageDocument,
 } from '@delve/shared';
-import { ClientStateEngine, HostStateEngine, createMemoryTransportPair } from '@delve/networking';
+import {
+  ClientStateEngine,
+  HostStateEngine,
+  createMemoryTransportPair,
+  type PlayerRollResolver,
+} from '@delve/networking';
 import {
   actorUpdateCommand,
   bindClientDocuments,
@@ -18,7 +26,13 @@ import {
 } from './sessionDocumentBridge';
 
 function makeSink(initialActors: ActorDocument[] = []) {
-  const state = { actors: initialActors, changes: 0, actorIds: [] as string[], paused: false };
+  const state = {
+    actors: initialActors,
+    users: [] as UserDocument[],
+    changes: 0,
+    actorIds: [] as string[],
+    paused: false,
+  };
   const chat = new ChatController();
   const sink: SessionDocumentSink = {
     getActors: () => state.actors,
@@ -26,6 +40,12 @@ function makeSink(initialActors: ActorDocument[] = []) {
       state.actors = next;
     },
     chat,
+    users: {
+      get: () => state.users,
+      set: (next) => {
+        state.users = next;
+      },
+    },
     onChanged: ({ actorIds }) => {
       state.changes += 1;
       state.actorIds.push(...actorIds);
@@ -40,7 +60,7 @@ function makeSink(initialActors: ActorDocument[] = []) {
   return { state, chat, sink };
 }
 
-async function setup() {
+async function setup(rollResolver?: PlayerRollResolver) {
   const storage = new MemoryStorageAdapter();
   await storage.open();
   const gm = createDocument('User', { name: 'GM', role: USER_ROLES.GM });
@@ -60,6 +80,7 @@ async function setup() {
     gmUser: gm,
     storage,
     batchWindowMs: 0,
+    rollResolver,
   });
   host.upsertDocument('Actor', hero, { broadcast: false });
   host.upsertDocument('Actor', villain, { broadcast: false });
@@ -86,6 +107,21 @@ describe('session document bridge (phase 19)', () => {
     expect(playerSide.chat.getAllMessages().map((m) => m.content)).toEqual([
       'Welcome to the table',
     ]);
+  });
+
+  it('both sides know who is in the world', async () => {
+    const { host, client, gm, gmSide, playerSide } = await setup();
+    const ann = client.getUserId()!;
+    const known = [gm.id, ann].sort();
+    expect(gmSide.state.users.map((u) => u.id).sort()).toEqual(known);
+    expect(gmSide.state.users.find((u) => u.id === ann)).toMatchObject({
+      name: 'Ann',
+      role: USER_ROLES.PLAYER,
+    });
+    expect(playerSide.state.users.map((u) => u.id).sort()).toEqual(known);
+
+    host.deleteDocument('User', ann);
+    expect(gmSide.state.users.map((u) => u.id)).toEqual([gm.id]);
   });
 
   it('publishes GM messages to players, but GM-only rolls stay with the GM', async () => {
@@ -122,6 +158,108 @@ describe('session document bridge (phase 19)', () => {
     await client.sendCommand(actorUpdateCommand(hero.id, { system: { hp: 12 } }));
     expect(gmSide.state.actors.find((a) => a.id === hero.id)!.system).toEqual({ hp: 12 });
     expect(playerSide.state.actors.find((a) => a.id === hero.id)!.system).toEqual({ hp: 12 });
+  });
+
+  it('rolls the check of a player with the numbers of the host and hides them from the player', async () => {
+    const seen: string[] = [];
+    const { host, client, hero, gmSide, playerSide } = await setup({
+      prepare: ({ card }) => {
+        seen.push(JSON.stringify([card.check, card.img ?? null, card.rerollOf ?? null]));
+        return { formula: '1d20 + 9', card: { ...card, dc: 21, dcHidden: true } };
+      },
+      rolled: (msg) => {
+        const [roll] = msg.rolls as Record<string, unknown>[];
+        host.upsertDocument('ChatMessage', {
+          ...msg,
+          updatedAt: msg.updatedAt + 1,
+          rolls: [
+            {
+              ...roll,
+              outcome: { lines: ['Target: Grabbed'], gmLines: ['DC 21'] },
+              outcomeUndo: [{ tokenId: 'secret' }],
+            },
+          ],
+        });
+      },
+    });
+    await client.sendCommand(
+      sheetRollCommand({
+        formula: '1d20+7',
+        flavor: 'Grapple',
+        rollMode: 'public',
+        card: {
+          kind: 'skill',
+          check: { action: 'grapple<img>', statistic: 'athletics' },
+          img: 'https://example.com/spy.png',
+        },
+        speaker: { actorId: hero.id },
+      }),
+    );
+    expect(seen).toEqual([
+      JSON.stringify([{ action: 'grappleimg', statistic: 'athletics' }, null, null]),
+    ]);
+    const rollOf = (side: typeof gmSide) => {
+      const own = side.chat.getAllMessages().filter((m) => m.flavor === 'Grapple');
+      expect(own).toHaveLength(1);
+      return own[0]!.rolls[0] as Record<string, unknown>;
+    };
+    expect(rollOf(gmSide)).toMatchObject({ dc: 21, formula: '1d20 + 9' });
+    const shown = rollOf(playerSide);
+    expect(shown['outcome']).toEqual({ lines: ['Target: Grabbed'] });
+    expect(shown['degreeOfSuccess']).toBeTruthy();
+    expect(Object.keys(shown)).not.toEqual(expect.arrayContaining(['dc']));
+    expect(JSON.stringify(shown)).not.toMatch(/DC 21|secret|outcomeUndo|dcHidden/);
+  });
+
+  it('keeps the buttons of a spell card a player casts, and only sane data in them', async () => {
+    const { client, hero, gmSide, playerSide } = await setup({
+      prepare: ({ formula, card }) => ({ formula, card }),
+      rolled: () => {},
+      prepareCard: (card) => ({
+        ...card,
+        actions: card.actions?.map((a) => ({ ...a, dcHidden: true })),
+      }),
+    });
+    await client.sendCommand({
+      type: 'chat.send',
+      content: 'Boom',
+      flavor: 'Fireball — Spell',
+      card: {
+        title: 'Fireball',
+        traits: ['fire'],
+        damageFormula: '6d6',
+        damageType: 'fire',
+        img: 'https://evil.example/pixel.png',
+        template: { t: 'circle', distance: 99999 },
+        actions: [
+          { label: 'Reflex', actionId: 'card:save:reflex', bySelected: true, dc: 17 },
+          { label: 'Hack', actionId: 'inc-dying' },
+        ],
+      },
+      speaker: { actorId: hero.id },
+    });
+    const message = gmSide.chat.getAllMessages().at(-1)!;
+    expect(message.rolls[0]).toEqual({
+      cardOnly: true,
+      title: 'Fireball',
+      traits: ['fire'],
+      damageFormula: '6d6',
+      damageType: 'fire',
+      template: { t: 'circle', distance: 1000 },
+      actions: [
+        { label: 'Reflex', actionId: 'card:save:reflex', bySelected: true, dc: 17, dcHidden: true },
+      ],
+    });
+    // The caster knows the DC of the spell, another player does not
+    expect(playerSide.chat.getAllMessages().at(-1)!.rolls[0]).toMatchObject({ actions: [{ dc: 17 }] });
+    const seen = filterDocumentForUser(
+      'ChatMessage',
+      message,
+      { id: 'somebody', role: USER_ROLES.PLAYER },
+    ) as ChatMessageDocument;
+    expect((seen.rolls[0] as { actions: unknown[] }).actions).toEqual([
+      { label: 'Reflex', actionId: 'card:save:reflex', bySelected: true },
+    ]);
   });
 
   it('names the actors that somebody else changed or shared', async () => {

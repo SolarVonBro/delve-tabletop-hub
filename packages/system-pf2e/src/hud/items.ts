@@ -12,6 +12,7 @@ import { calculateLevelBasedDC } from '../actors/dcMath.js';
 import { formatCheckFormula } from '../rules/modifiers/index.js';
 import { identifyDialog, postIdentifyChecks } from './identify.js';
 import {
+  damageTypeOf,
   descriptionOf,
   isUnidentifiedItem,
   num,
@@ -372,18 +373,34 @@ function useConsumable(ctx: HudActionContext, item: ItemDocument): TokenHudInter
   const left = after ? quantityOf(after) : 0;
   const uses = after ? usesOf(after) : null;
   const hidden = isUnidentifiedItem(item);
+  const spent =
+    uses && uses.max > 1
+      ? t(`Использовано (зарядов: ${uses.value}/${uses.max})`, `Used (${uses.value}/${uses.max} uses left)`)
+      : t(`Использовано (осталось ${left})`, `Used (${left} left)`);
   const damage = text(sysOf(item).damageFormula);
+  // Like `ConsumablePF2e#consume`: a potion is drunk and heals at once
+  if (damage) {
+    const type = damageTypeOf(item);
+    return {
+      actorItemsPatch: patch,
+      rollRequest: {
+        kind: 'damage',
+        label: `${name} — ${spent}`,
+        title: name,
+        formula: damage,
+        damageType: type,
+        traits: hidden ? undefined : traitsOf(item),
+        img: publicImgOf(item),
+      },
+    };
+  }
   return {
     actorItemsPatch: patch,
     chatCard: {
       title: name,
-      subtitle:
-        uses && uses.max > 1
-          ? t(`Использовано (зарядов: ${uses.value}/${uses.max})`, `Used (${uses.value}/${uses.max} uses left)`)
-          : t(`Использовано (осталось ${left})`, `Used (${left} left)`),
+      subtitle: spent,
       content: hidden ? '' : descriptionOf(item),
       traits: hidden ? undefined : traitsOf(item),
-      damageFormula: !hidden && damage ? damage : undefined,
       img: publicImgOf(item),
     },
   };

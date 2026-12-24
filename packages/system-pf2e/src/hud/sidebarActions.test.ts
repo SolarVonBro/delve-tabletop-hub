@@ -446,6 +446,23 @@ describe('Items sidebar', () => {
     expect(res?.chatCard).toBeUndefined();
   });
 
+  it('a healing potion heals at once', () => {
+    const potion = createPf2eItem(
+      'consumable',
+      'Healing Potion',
+      { category: 'potion', damageFormula: '1d8', traits: { value: ['healing', 'potion'] } },
+      { id: 'potion' },
+    );
+    const res = run(pc([potion]), 'use-consumable:potion');
+    expect(res?.chatCard).toBeUndefined();
+    expect(res?.rollRequest).toMatchObject({
+      kind: 'damage',
+      formula: '1d8',
+      damageType: 'healing',
+      title: 'Healing Potion',
+    });
+  });
+
   it('offers a repair check only for a damaged item', () => {
     const shield = (value: number) =>
       createPf2eItem('shield', 'Buckler', { hp: { value, max: 20 } }, { id: 'shield' });

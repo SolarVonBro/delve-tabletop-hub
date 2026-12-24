@@ -36,6 +36,14 @@ function drainedOf(actor: ActorDocument): number {
   return value;
 }
 
+/** Hit points that cannot be healed for now (`hp.unrecoverable`). */
+export const unrecoverableHp = (synthetics: RuleElementSynthetics | undefined): number =>
+  (synthetics?.hitPointLosses ?? []).reduce((sum, e) => (e.recoverable ? sum : sum + e.value), 0);
+
+const limitsHealing = (item: ItemDocument): boolean =>
+  Array.isArray(item.system.rules) &&
+  item.system.rules.some((rule) => raw(rule).key === 'LoseHitPoints' && raw(rule).recoverable === false);
+
 /** The best temporary HP among rules for the event, if better than what the actor has. */
 export function bestTempHp(
   synthetics: RuleElementSynthetics | undefined,
@@ -69,7 +77,8 @@ export function tempHpMessage(name: string, gain: TempHpGain, locale: 'ru' | 'en
 /**
  * What a change of an actor does to its hit points: items that appear may give temporary HP
  * (`TempHP`) or take hit points (`LoseHitPoints`), an item that goes takes its temporary HP along,
- * and growing Drained costs hit points. `null` when nothing changes.
+ * growing Drained costs hit points, and healing stops at what can be recovered. `null` when nothing
+ * changes.
  *
  * `before` and `after` are source data; `prepare` runs only when rules have to be read.
  */
@@ -106,7 +115,8 @@ export function resolveActorChange(
     return Array.isArray(rules) && rules.length > 0;
   });
   let tempGain: TempHpGain | null = null;
-  if (addsRules || drainedGrowth > 0) {
+  const heals = int(hpAfter.value) > int(hpBefore.value) && after.items.some(limitsHealing);
+  if (addsRules || drainedGrowth > 0 || heals) {
     const prepared = prepare(after);
     const derived = raw(prepared.system.derived);
     const synthetics = derived.synthetics as RuleElementSynthetics | undefined;
@@ -125,7 +135,11 @@ export function resolveActorChange(
     const lost = (synthetics?.hitPointLosses ?? [])
       .filter(isNew)
       .reduce((sum, e) => sum + e.value, drainedGrowth * level);
-    if (lost > 0) hp.value = Math.max(0, int(hpAfter.value) - lost);
+    const ceiling = Math.max(0, int(derived.maxHp) - unrecoverableHp(synthetics));
+    const value = Math.max(0, int(hpAfter.value) - lost);
+    // Never below what the actor had: only healing is limited
+    const limited = heals ? Math.min(value, Math.max(ceiling, int(hpBefore.value) - lost)) : value;
+    if (limited !== int(hpAfter.value)) hp.value = limited;
   }
   return Object.keys(hp).length > 0 ? { hp, tempGain } : null;
 }

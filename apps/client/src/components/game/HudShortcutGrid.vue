@@ -1,14 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue';
+import { computed, ref } from 'vue';
 import { DuiIcon, useI18n } from '@delve/ui';
-import { readDragPayload, writeDragPayload } from '../../state/dragDrop';
-import type {
-  HudRadialOption,
-  HudRadialSection,
-  HudShortcutRun,
-  HudShortcutUse,
-  HudShortcutView,
-} from '../../state/hudShortcuts';
+import { hudDragPayload, readDragPayload, writeDragPayload } from '../../state/dragDrop';
+import type { HudShortcutRun, HudShortcutUse, HudShortcutView } from '../../state/hudShortcuts';
+import HudRadialMenu from './HudRadialMenu.vue';
 
 /** Two rows of live shortcuts with the radial menu (`pf2e-hud` `persistent/shortcuts.ts`). */
 const props = defineProps<{
@@ -16,6 +11,9 @@ const props = defineProps<{
   slots: readonly (HudShortcutView | null)[];
   /** Locked together with the hotbar: slots work, but cannot be changed. */
   locked: boolean;
+  /** Whose shortcuts these are, for slots of the hotbar. */
+  actorId?: string;
+  tokenId?: string;
 }>();
 
 const emit = defineEmits<{
@@ -32,60 +30,16 @@ const { t } = useI18n();
 const root = ref<HTMLElement | null>(null);
 const dragOver = ref<number | null>(null);
 
-// --- Radial menu -------------------------------------------------------------------------------------
-const radial = ref<{ slot: number; sections: readonly HudRadialSection[] } | null>(null);
-const radialEl = ref<HTMLElement | null>(null);
-const radialStyle = ref<Record<string, string>>({});
+const radial = ref<InstanceType<typeof HudRadialMenu> | null>(null);
 
 const slotElement = (slot: number): HTMLElement | null =>
   root.value?.querySelector<HTMLElement>(`[data-shortcut-slot="${slot}"]`) ?? null;
 
-function onOutside(ev: PointerEvent): void {
-  if (!radialEl.value?.contains(ev.target as Node)) closeRadial();
-}
-function onKey(ev: KeyboardEvent): void {
-  if (ev.key !== 'Escape') return;
-  ev.preventDefault();
-  ev.stopPropagation();
-  closeRadial();
-}
-function closeRadial(): void {
-  radial.value = null;
-  window.removeEventListener('pointerdown', onOutside, true);
-  window.removeEventListener('keydown', onKey, true);
-}
-onBeforeUnmount(closeRadial);
-
-async function openRadial(slot: number, sections: readonly HudRadialSection[]): Promise<void> {
-  closeRadial();
-  hovered.value = null;
-  radialStyle.value = { visibility: 'hidden' };
-  radial.value = { slot, sections };
-  window.addEventListener('pointerdown', onOutside, true);
-  window.addEventListener('keydown', onKey, true);
-  await nextTick();
-  const el = radialEl.value;
-  const anchor = slotElement(slot)?.getBoundingClientRect();
-  if (!el || !anchor) return;
-  // Its bottom edge covers the slot, so the pointer is inside at once and leaving it closes the menu
-  const box = el.getBoundingClientRect();
-  const left = anchor.left + anchor.width / 2 - box.width / 2;
-  radialStyle.value = {
-    left: `${Math.max(4, Math.min(window.innerWidth - box.width - 4, left))}px`,
-    top: `${Math.max(4, anchor.bottom - box.height)}px`,
-  };
-}
-
 function perform(slot: number, use: HudShortcutUse | null): void {
   if (!use) return;
   hovered.value = null;
-  if (use.type === 'radial') void openRadial(slot, use.sections);
+  if (use.type === 'radial') void radial.value?.open(slotElement(slot), use.sections);
   else emit('run', use);
-}
-
-function pickOption(option: HudRadialOption): void {
-  closeRadial();
-  if (!option.selected) emit('run', option.run);
 }
 
 // --- Clicks ------------------------------------------------------------------------------------------
@@ -108,18 +62,18 @@ function onDragStart(view: HudShortcutView, ev: DragEvent): void {
     return;
   }
   hovered.value = null;
-  const { item, source } = view;
-  writeDragPayload(ev, {
-    kind: source.type === 'macro' ? 'Macro' : 'SystemAction',
-    id: source.ref,
-    name: view.title,
-    img: view.img,
-    actorId: item?.actorId,
-    itemId: item?.itemId,
-    formula: item?.formula,
-    damageFormula: item?.damageFormula,
-    fromShortcut: view.slot,
-  });
+  const { source } = view;
+  writeDragPayload(
+    ev,
+    source.type === 'macro'
+      ? { kind: 'Macro', id: source.ref, name: view.title, img: view.img, fromShortcut: view.slot }
+      : {
+          ...hudDragPayload(source, props, view.item),
+          name: view.title,
+          img: view.img,
+          fromShortcut: view.slot,
+        },
+  );
   emit('dragging', true);
 }
 
@@ -156,7 +110,7 @@ const usesText = (view: HudShortcutView): string =>
   view.uses?.max !== undefined ? `${view.uses.value} / ${view.uses.max}` : `${view.uses?.value ?? ''}`;
 
 const subtitleOf = (view: HudShortcutView): string => {
-  const parts = [view.item?.subtitle];
+  const parts = [view.subtitle ?? view.item?.subtitle];
   if (view.checked !== null) {
     parts.push(t(view.checked ? 'game.hudShortcuts.enabled' : 'game.hudShortcuts.disabled'));
   }
@@ -236,33 +190,7 @@ const subtitleOf = (view: HudShortcutView): string => {
       </template>
     </div>
 
-    <Teleport to="body">
-      <div
-        v-if="radial"
-        ref="radialEl"
-        class="hud-radial"
-        role="menu"
-        :style="radialStyle"
-        data-testid="shortcut-radial"
-        @contextmenu.prevent.stop
-        @mouseleave="closeRadial"
-      >
-        <div v-for="(section, i) in radial.sections" :key="i" class="rad-section" role="group">
-          <div v-if="section.title" class="rad-title">{{ section.title }}</div>
-          <button
-            v-for="option in section.options"
-            :key="option.id"
-            type="button"
-            role="menuitem"
-            class="rad-option"
-            :class="{ selected: option.selected }"
-            @click="pickOption(option)"
-          >
-            {{ option.label }}
-          </button>
-        </div>
-      </div>
-    </Teleport>
+    <HudRadialMenu ref="radial" @run="(run) => emit('run', run)" />
   </div>
 </template>
 
@@ -280,6 +208,7 @@ const subtitleOf = (view: HudShortcutView): string => {
 
 .sc-tile {
   position: relative;
+  pointer-events: auto;
   width: var(--tile-size);
   height: var(--tile-size);
   padding: 0;
@@ -416,54 +345,4 @@ const subtitleOf = (view: HudShortcutView): string => {
   color: var(--dui-text-muted);
 }
 
-.hud-radial {
-  position: fixed;
-  z-index: var(--dui-z-popover);
-  display: flex;
-  align-items: flex-end;
-  gap: 4px;
-  max-width: calc(100vw - 8px);
-  padding: 4px;
-  border: 1px solid var(--dui-border-brass);
-  border-radius: var(--dui-radius-sm);
-  background: var(--dui-panel);
-  box-shadow: var(--dui-shadow-2);
-}
-
-.rad-section {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 92px;
-}
-
-.rad-title {
-  padding: 2px 6px;
-  color: var(--dui-text-muted);
-  font-size: var(--dui-text-xs);
-  text-align: center;
-}
-
-.rad-option {
-  padding: 5px 10px;
-  border: 1px solid var(--dui-border);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--dui-text);
-  font-size: var(--dui-text-sm);
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.rad-option:hover,
-.rad-option:focus-visible {
-  border-color: var(--dui-accent);
-  color: var(--dui-accent);
-}
-
-.rad-option.selected {
-  border-color: var(--dui-border-brass-strong);
-  background: var(--dui-accent-soft);
-  cursor: default;
-}
 </style>

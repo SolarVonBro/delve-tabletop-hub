@@ -54,6 +54,29 @@ const hpOf = (a: ActorDocument, hp: Rule): ActorDocument => ({
   system: { ...a.system, attributes: { ...(a.system.attributes as Rule), hp } },
 });
 
+describe('hit points that cannot be healed', () => {
+  const mutagen = (recoverable: boolean): ItemDocument =>
+    effect('mutagen', [{ key: 'LoseHitPoints', recoverable, value: '2*@actor.level' }]);
+  const at = (value: number, items: ItemDocument[]): ActorDocument =>
+    hpOf(npc(items), { value, max: 50, temp: 0 });
+
+  it('stop healing while the item is there', () => {
+    const drunk = [mutagen(false)];
+    expect(change(at(50, []), at(50, drunk))?.hp.value).toBe(44);
+    // 50 at most, 6 of them are out of reach
+    expect(change(at(30, drunk), at(50, drunk))?.hp.value).toBe(44);
+    expect(change(at(30, drunk), at(40, drunk))).toBeNull();
+    // Healing takes nothing from an actor that is above the limit already
+    expect(change(at(46, drunk), at(50, drunk))?.hp.value).toBe(46);
+    expect(change(at(44, []), at(50, []))).toBeNull();
+  });
+
+  it('are ordinary ones otherwise', () => {
+    const lost = [mutagen(true)];
+    expect(change(at(44, lost), at(50, lost))).toBeNull();
+  });
+});
+
 describe('strikes of characters', () => {
   const sword = weapon('sword', {
     baseItem: 'longsword',

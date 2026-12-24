@@ -322,11 +322,12 @@ export function openHudShortcutWindow(
   windows: WindowManager,
   params: {
     key: string;
-    view: HudShortcutView;
+    view: Pick<HudShortcutView, 'source' | 'item' | 'img' | 'title'>;
     isGm: boolean;
     pickImage?: (onPick: (src: string) => void) => void;
     onChat?: () => void;
-    onSave: (custom: HudShortcutSource['custom']) => void;
+    /** Own name and image of the shortcut; without it the window only shows the card. */
+    onSave?: (custom: HudShortcutSource['custom']) => void;
   },
 ): void {
   const { key, view, ...rest } = params;

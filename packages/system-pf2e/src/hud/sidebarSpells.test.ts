@@ -139,6 +139,32 @@ describe('Spells sidebar', () => {
     expect(new Set(dcs).size).toBe(2);
   });
 
+  it('puts the attacks and the saving throw of a spell on its card', () => {
+    const actor = pc([
+      entry('wiz', 'prepared', {}, { tradition: 'arcane', attribute: 'int' }),
+      spell('spark', { entryId: 'wiz', isCantrip: true, traits: { value: ['attack'] }, damageFormula: '2d4' }),
+      spell('arc', { entryId: 'wiz', isCantrip: true, defenseSave: 'reflex', basicSave: true }),
+    ]);
+    const attacks = run(actor, 'cast:wiz:spark:0')!.chatCard!.actions!;
+    expect(attacks.map((a) => a.label)).toEqual(['Attack', 'MAP -5', 'MAP -10']);
+    const viewer = { card: { title: 'spark', traits: ['attack'], damageFormula: '6d4' } };
+    const [first, , third] = attacks.map(
+      (a) => PF2E_TOKEN_HUD_PROVIDER.onHudAction!(actor, a.actionId, 'en', viewer)!.rollRequest!,
+    );
+    expect(first).toMatchObject({ kind: 'spell', damageFormula: '6d4', traits: ['attack'] });
+    const modOf = (formula: string) => Number(formula.replace(/^1d20/, '').replace(/ /g, '') || 0);
+    expect(modOf(third!.formula)).toBe(modOf(first!.formula) - 10);
+
+    const [save] = run(actor, 'cast:wiz:arc:0')!.chatCard!.actions!;
+    expect(save).toMatchObject({ label: 'Basic Reflex save', bySelected: true });
+    expect(save!.dc).toBeGreaterThan(10);
+    const ogre = createPf2eActor('npc', 'Ogre', {
+      attributes: { saves: { fortitude: 9, reflex: 3, will: 4 } },
+    } as never);
+    expect(run(ogre, save!.actionId)!.rollRequest).toMatchObject({ kind: 'save', formula: '1d20 + 3' });
+    expect(run(createPf2eActor('loot', 'Chest'), save!.actionId)).toMatchObject({ refused: true });
+  });
+
   it('counts the uses of innate spells', () => {
     let actor = pc([entry('inn', 'innate'), spell('fly', { entryId: 'inn', uses: { value: 1, max: 1 } })]);
     actor = apply(actor, 'cast:inn:fly:1');
@@ -161,7 +187,7 @@ describe('Spells sidebar', () => {
     expect(afterWand.items.some((it) => it.id === 'wand')).toBe(true);
     expectRefused(afterWand, 'cast-item:wand');
     expectRefused(pc([spell('bolt'), item('scroll', 'scroll', 'worn')]), 'cast-item:scroll');
-    expect(run(apply(afterWand, 'rest-for-night'), 'cast-item:wand')?.chatCard?.title).toBe('bolt');
+    expect(run(apply(afterWand, 'rest-for-night:confirmed'), 'cast-item:wand')?.chatCard?.title).toBe('bolt');
   });
 
   it('casts from a staff while it has charges', () => {
@@ -193,7 +219,7 @@ describe('Spells sidebar', () => {
       }),
       spell('heal', { entryId: 'wiz' }),
     ]);
-    actor = apply(actor, 'rest-for-night');
+    actor = apply(actor, 'rest-for-night:confirmed');
     expect(slotsOf(actor, 'wiz')['1']).toMatchObject({ value: 2, expended: [false, false] });
   });
 });

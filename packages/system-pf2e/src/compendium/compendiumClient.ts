@@ -126,7 +126,8 @@ export function createCompendiumRuntimeClient(
     try {
       return await new Promise<T>((resolve, reject) => {
         pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
-        active.postMessage({ ...req, id });
+        // Filters of a component are reactive proxies: a worker message cannot carry those
+        active.postMessage({ ...(JSON.parse(JSON.stringify(req)) as Request), id });
       });
     } catch (err) {
       // A crashed worker falls back; an ordinary failure (HTTP 404…) is reported as is.

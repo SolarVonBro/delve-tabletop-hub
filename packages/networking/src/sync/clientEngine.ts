@@ -27,6 +27,8 @@ import {
   type ClientCommand,
   type ClientCommandAction,
   type EphemeralWireMessage,
+  type TokenTexts,
+  type UserTargets,
   type LobbyCharacterChoice,
   type LobbyPlayerInfo,
   type MoveWaypoint,
@@ -214,6 +216,11 @@ export class ClientStateEngine {
   private readonly ephemeralHooks = new Set<(msg: EphemeralWireMessage) => void>();
   private readonly stateMsgHooks = new Set<(msg: StateWireMessage) => void>();
   private readonly rosterHooks = new Set<(players: LobbyPlayerInfo[]) => void>();
+  private readonly targetHooks = new Set<(targets: UserTargets) => void>();
+  private readonly textHooks = new Set<(texts: TokenTexts) => void>();
+  /** What the other users at the table target. */
+  private readonly targets = new Map<string, UserTargets>();
+  private ownTargets: { sceneId: string; tokenIds: string[] } | null = null;
   private readonly reconcileHooks = new Set<(ev: ReconcileEvent) => void>();
   private readonly connectionHooks = new Set<(state: ConnectionState) => void>();
 
@@ -502,6 +509,12 @@ export class ClientStateEngine {
     return world?.['paused'] === true;
   }
 
+  /** The clock of the world, in seconds. */
+  getWorldTime(): number {
+    const world = this.worldId ? this.collections.get('World')?.get(this.worldId) : undefined;
+    return Number(world?.['worldTime'] ?? 0);
+  }
+
   private tokenEditOp(edit: PendingTokenEdit): WireDeltaOp {
     return {
       kind: 'embedded.patch',
@@ -549,6 +562,43 @@ export class ClientStateEngine {
     }
 
     return this.link.send('ephemeral', encodeEphemeralMessage(msg));
+  }
+
+  private dropTargetsOf(userId: string): void {
+    const old = this.targets.get(userId);
+    if (!old) return;
+    this.targets.delete(userId);
+    for (const cb of this.targetHooks) cb({ ...old, tokenIds: [] });
+  }
+
+  /** Tells the others what this user targets now. */
+  setTargets(sceneId: string, tokenIds: readonly string[]): void {
+    this.ownTargets = tokenIds.length > 0 ? { sceneId, tokenIds: [...tokenIds] } : null;
+    this.sendTargets(sceneId, tokenIds);
+  }
+
+  private sendTargets(sceneId: string, tokenIds: readonly string[]): void {
+    this.sendRawStateMessage({
+      type: 'user.targets',
+      userId: this.userId ?? '',
+      color: '',
+      sceneId,
+      tokenIds: [...tokenIds],
+    });
+  }
+
+  getUserTargets(): UserTargets[] {
+    return [...this.targets.values()];
+  }
+
+  onTargets(handler: (targets: UserTargets) => void): () => void {
+    this.targetHooks.add(handler);
+    return () => this.targetHooks.delete(handler);
+  }
+
+  onTokenTexts(handler: (texts: TokenTexts) => void): () => void {
+    this.textHooks.add(handler);
+    return () => this.textHooks.delete(handler);
   }
 
   onDelta(handler: (ops: WireDeltaOp[], seq: number) => void): () => void {
@@ -717,7 +767,28 @@ export class ClientStateEngine {
           r.resolve(msg);
         }
         for (const cb of this.rosterHooks) cb(this.players);
+        // The host forgets a user's targets when the connection drops.
+        for (const { userId } of this.getUserTargets()) this.dropTargetsOf(userId);
+        if (this.ownTargets) this.sendTargets(this.ownTargets.sceneId, this.ownTargets.tokenIds);
         return;
+
+      case 'user.targets': {
+        const { userId, color, sceneId, tokenIds } = msg;
+        if (tokenIds.length === 0) {
+          this.dropTargetsOf(userId);
+          return;
+        }
+        const targets = { userId, color, sceneId, tokenIds };
+        this.targets.set(userId, targets);
+        for (const cb of this.targetHooks) cb(targets);
+        return;
+      }
+
+      case 'token.texts': {
+        const { sceneId, tokenId, entries } = msg;
+        for (const cb of this.textHooks) cb({ sceneId, tokenId, entries });
+        return;
+      }
 
       case 'auth.error':
         if (this.welcomeResolver) {

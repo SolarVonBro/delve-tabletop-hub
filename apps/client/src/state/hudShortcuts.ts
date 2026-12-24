@@ -1,9 +1,12 @@
-import type { ActorDocument } from '@delve/shared';
+import type { ActorDocument, HudShortcutSource } from '@delve/shared';
 import type {
   TokenHudDrawerGroup,
   TokenHudDrawerItem,
   TokenHudDrawerVariantChip,
 } from '@delve/sdk';
+import { isHudShortcutSource, type DelveDragPayload } from './dragDrop';
+
+export type { HudShortcutSource };
 
 /**
  * Shortcuts of the Persistent HUD (`pf2e-hud` `persistent/shortcuts.ts`). A slot stores only a pointer to a
@@ -12,16 +15,6 @@ import type {
 export const HUD_SHORTCUT_TABS = 3;
 export const HUD_SHORTCUT_MIN = 10;
 export const HUD_SHORTCUT_MAX = 36;
-
-export interface HudShortcutSource {
-  readonly type: 'item' | 'macro';
-  /** Id of the sidebar card, or of the macro. */
-  readonly ref: string;
-  /** Shown while the card does not exist (item sold, weapon lost). */
-  readonly name: string;
-  readonly img?: string | null;
-  readonly custom?: { readonly name?: string; readonly img?: string };
-}
 
 export type HudShortcutSlots = readonly (HudShortcutSource | null)[];
 export type HudShortcutSets = Readonly<Record<string, HudShortcutSlots>>;
@@ -69,6 +62,8 @@ export interface HudShortcutView {
   readonly source: HudShortcutSource;
   readonly item: TokenHudDrawerItem | null;
   readonly title: string;
+  /** Replaces the subtitle of the card: the action a variant belongs to, chosen statistic and DC. */
+  readonly subtitle?: string;
   readonly img: string | null;
   readonly corner: { readonly value: string; readonly kind: 'attack' | 'rank' } | null;
   readonly uses: { readonly value: number; readonly max?: number } | null;
@@ -80,6 +75,8 @@ export interface HudShortcutView {
   readonly alt: HudShortcutUse | null;
 }
 
+const isAttack = (chip: TokenHudDrawerVariantChip): boolean => chip.tone === 'attack';
+
 export interface HudShortcutLabels {
   readonly strike: string;
   readonly damage: string;
@@ -88,17 +85,6 @@ export interface HudShortcutLabels {
 
 // --- Storage: actor flag, per user and per set, as in the module -------------------------------------
 
-const isSource = (raw: unknown): raw is HudShortcutSource => {
-  const s = raw as Partial<HudShortcutSource> | null;
-  return (
-    typeof s === 'object' &&
-    s !== null &&
-    (s.type === 'item' || s.type === 'macro') &&
-    typeof s.ref === 'string' &&
-    typeof s.name === 'string'
-  );
-};
-
 export function readHudShortcuts(actor: ActorDocument | null, userId: string): HudShortcutSets {
   const stored = actor?.flags.delve?.hudShortcuts as Record<string, unknown> | undefined;
   const own = stored?.[userId];
@@ -106,7 +92,7 @@ export function readHudShortcuts(actor: ActorDocument | null, userId: string): H
   return Object.fromEntries(
     Object.entries(own).flatMap(([tab, slots]) =>
       Array.isArray(slots)
-        ? [[tab, slots.slice(0, HUD_SHORTCUT_MAX).map((s) => (isSource(s) ? s : null))]]
+        ? [[tab, slots.slice(0, HUD_SHORTCUT_MAX).map((s) => (isHudShortcutSource(s) ? s : null))]]
         : [],
     ),
   );
@@ -164,10 +150,46 @@ export const drawerItemSource = (item: TokenHudDrawerItem): HudShortcutSource =>
   img: item.img ?? null,
 });
 
+/** One way to do an action, dragged by its own chip. Penalty steps are asked for on every use instead. */
+export const drawerChipSource = (
+  item: TokenHudDrawerItem,
+  chip: TokenHudDrawerVariantChip,
+): HudShortcutSource => ({
+  ...drawerItemSource(item),
+  variant: { id: chip.id, label: chip.label },
+});
+
+/** Chips that are actions of their own; the rest changes the weapon or repeats the attack. */
+export const isDraggableChip = (item: TokenHudDrawerItem, chip: TokenHudDrawerVariantChip): boolean =>
+  item.proficient !== false && Boolean(chip.actionId ?? chip.formula) && !isAttack(chip);
+
 const allItems = (drawers: readonly TokenHudDrawerGroup[], id?: string): TokenHudDrawerItem[] =>
   drawers
     .filter((d) => !id || d.id === id)
     .flatMap((d) => d.sections.flatMap((s) => [...s.items]));
+
+/**
+ * Card of an item that was dragged out of the sheet: the sheet knows only the item, and a slot has to do
+ * the same as the card (penalty steps, ammunition, spell slots, target).
+ */
+export function cardOfItem(
+  drawers: readonly TokenHudDrawerGroup[],
+  itemId: string,
+  strike: boolean,
+): TokenHudDrawerItem | null {
+  const cards = allItems(drawers).filter((it) => it.itemId === itemId);
+  return cards.find((it) => (it.kind === 'strike') === strike) ?? null;
+}
+
+export function withHudCard<T extends DelveDragPayload | null>(
+  payload: T,
+  drawers: readonly TokenHudDrawerGroup[],
+): T {
+  if (!payload?.actorId || payload.hud) return payload;
+  const itemId = payload.itemId ?? (payload.kind === 'Item' ? payload.id : '');
+  const card = itemId && cardOfItem(drawers, itemId, payload.actionKind === 'strike');
+  return card ? { ...payload, id: card.id, hud: drawerItemSource(card) } : payload;
+}
 
 const controlOf = (item: TokenHudDrawerItem, id: string) => item.controls?.find((c) => c.id === id);
 
@@ -224,8 +246,6 @@ const radial = (sections: HudRadialSection[]): HudShortcutUse | null => {
   const filled = sections.filter((s) => s.options.length > 0);
   return filled.length > 0 ? { type: 'radial', sections: filled } : null;
 };
-
-const isAttack = (chip: TokenHudDrawerVariantChip): boolean => chip.tone === 'attack';
 
 /** Left click on an attack: strikes with their multiple attack penalty, reload, or drawing the weapon. */
 function attackUse(item: TokenHudDrawerItem, labels: HudShortcutLabels): HudShortcutUse | null {
@@ -324,13 +344,56 @@ function cardAlt(
     );
   }
   if (item.variantChips?.length && item.proficient !== false) {
+    // "Action Variants": another statistic, DC or penalty
+    if (item.alternateActionId) return made('variants', action(item.alternateActionId));
     return made(
       'variants',
       radial([{ title: item.label, options: item.variantChips.map((c) => chipOption(item, c)) }]),
     );
   }
+  if (item.alternateActionId && item.proficient !== false) {
+    return made('variants', action(item.alternateActionId));
+  }
   const edit = controlOf(item, 'edit');
   return edit ? { kind: 'edit', use: action(edit.actionId) } : null;
+}
+
+const signed = (n: number): string => (n < 0 ? `\u2212${-n}` : `+${n}`);
+
+/** Slot of a single variant, or of an action with chosen statistic and DC. */
+function specialUse(
+  item: TokenHudDrawerItem,
+  { variant, override }: HudShortcutSource,
+): { use: HudShortcutUse | null; alt: ReturnType<typeof cardAlt>; title?: string } | null {
+  if (item.proficient === false) return { use: null, alt: null };
+  if (override) {
+    const { actionId, map } = override;
+    const use = map
+      ? radial([
+          {
+            title: item.label,
+            options: map.map((penalty, i) => ({
+              id: `map-${i}`,
+              label: i === 0 ? item.label : signed(penalty),
+              run: action(`${actionId}&map=${i}`),
+            })),
+          },
+        ])
+      : action(actionId);
+    return { use, alt: null };
+  }
+  if (!variant) return null;
+  const chip = [...(item.variantChips ?? []), ...(item.chipRows ?? []).flatMap((r) => r.chips)].find(
+    (c) => c.id === variant.id,
+  );
+  if (!chip) return { use: null, alt: null };
+  return {
+    use: chip.disabled ? null : chipRun(item, chip),
+    alt: chip.alternateActionId
+      ? { kind: 'variants', use: action(chip.alternateActionId) }
+      : null,
+    title: chip.label,
+  };
 }
 
 const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
@@ -392,8 +455,9 @@ export function resolveShortcut(
     };
   }
   const uses = usesOf(item, copies);
-  const use = cardUse(item, labels);
-  const alt = cardAlt(item, labels);
+  const special = specialUse(item, source);
+  const use = special ? special.use : cardUse(item, labels);
+  const alt = special ? special.alt : cardAlt(item, labels);
   const rank = item.kind === 'spell' && item.rank ? ROMAN[item.rank] : undefined;
   const attack =
     item.kind === 'strike'
@@ -405,7 +469,8 @@ export function resolveShortcut(
     slot,
     source,
     item,
-    title: source.custom?.name ?? (rank ? `${rank} - ${item.label}` : item.label),
+    title: source.custom?.name ?? special?.title ?? (rank ? `${rank} - ${item.label}` : item.label),
+    ...(special ? { subtitle: source.override?.note ?? item.label } : {}),
     img: customImg ?? item.img ?? null,
     corner: attack ? { value: attack, kind: 'attack' } : rank ? { value: rank, kind: 'rank' } : null,
     uses,

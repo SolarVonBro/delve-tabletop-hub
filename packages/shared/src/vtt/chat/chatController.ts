@@ -49,12 +49,41 @@ export interface ChatCardFlatCheck {
   passed: boolean;
 }
 
+/** Action a check belongs to: the game system takes its DC from the target and applies its result. */
+export interface RollCheckRef {
+  readonly action: string;
+  readonly variant?: string;
+  /** Statistic the check is made with. */
+  readonly statistic?: string;
+  /** Button this roll answers: the DC is taken from there, the players do not always know it. */
+  readonly card?: { readonly messageId: string; readonly actionId: string };
+}
+
+/** What a result has already done to the creatures; the host keeps the data that takes it back. */
+export interface RollOutcomeReport {
+  /** Lines without names: "Target: Grabbed". */
+  readonly lines: readonly string[];
+  /** Shown to the GM instead of `lines`; never sent to the players. */
+  readonly gmLines?: readonly string[];
+  /** Nothing has happened yet: the GM decides with a button. */
+  readonly pending?: boolean;
+  /** What the GM still has to decide, one button each. */
+  readonly options?: readonly { readonly id: string; readonly label: string }[];
+  readonly undone?: boolean;
+}
+
 /** Button that continues a game-system action from its card, e.g. restoring Hit Points after Repair. */
 export interface ChatCardFollowUp {
   readonly label: string;
   readonly actionId: string;
   /** Degrees of success the button is offered for; every result when omitted. */
   readonly outcomes?: readonly DegreeOfSuccess[];
+  /** Made by the creatures the viewer has selected, not by the one the card belongs to: a saving throw. */
+  readonly bySelected?: boolean;
+  /** What the button rolls against. */
+  readonly dc?: number;
+  /** Only the GM and the author see the DC. */
+  readonly dcHidden?: boolean;
 }
 
 /** Line of a roll card shown for some degrees of success only. */
@@ -78,6 +107,8 @@ export interface ChatCardUndoEntry {
   tempAfter: number;
   shieldBefore: number | null;
   shieldAfter: number | null;
+  /** Weaknesses and resistances that counted: for the GM and the owner of the creature only. */
+  details?: string;
 }
 
 export interface ChatCardActionPayload {
@@ -150,6 +181,15 @@ export interface StructuredRollInput {
   targetName?: string | null;
   /** Lets the host withhold the name from players who cannot see the nameplate. */
   targetTokenId?: string | null;
+  /** The DC belongs to a creature whose numbers the players do not know. */
+  dcHidden?: boolean;
+  check?: RollCheckRef;
+  /** Item or spell the roll is made with, when the label says more. */
+  title?: string;
+  /** Results that count as better ones: `{ success: 'criticalSuccess' }`. */
+  raise?: Partial<Record<DegreeOfSuccess, DegreeOfSuccess>>;
+  /** Message this roll replaces (Hero Point reroll): what its result did is taken back first. */
+  rerollOf?: string;
   flanking?: boolean;
   template?: ChatCardTemplateMeta | null;
   actions?: readonly ChatCardFollowUp[];
@@ -176,6 +216,47 @@ export interface StructuredChatCardInput {
   targetLabel?: string;
   /** Users who alone see the card, besides its author. */
   whisper?: readonly string[];
+  actions?: readonly ChatCardFollowUp[];
+}
+
+/** What a descriptive card keeps in `rolls[0]`; `null` for a plain text. */
+export function buildChatCardRecord(
+  input: Omit<StructuredChatCardInput, 'content'>,
+): Record<string, unknown> | null {
+  const hasMeta = Boolean(
+    input.formula ||
+    input.damageFormula ||
+    input.damageType ||
+    (input.traits && input.traits.length > 0) ||
+    input.img ||
+    (input.actionCost !== undefined && input.actionCost !== null) ||
+    input.template ||
+    (input.actions && input.actions.length > 0) ||
+    (input.undoEntries && input.undoEntries.length > 0) ||
+    input.isDamageReport,
+  );
+  if (!hasMeta) return null;
+  return {
+    cardOnly: true,
+    title: input.title,
+    traits: input.traits ? [...input.traits] : [],
+    ...(input.formula ? { formula: input.formula } : {}),
+    ...(input.damageFormula ? { damageFormula: input.damageFormula } : {}),
+    ...(input.damageType ? { damageType: input.damageType } : {}),
+    ...(input.img ? { img: input.img } : {}),
+    ...(input.actionCost !== undefined && input.actionCost !== null
+      ? { actionCost: input.actionCost }
+      : {}),
+    ...(input.template ? { template: { ...input.template } } : {}),
+    ...(input.actions && input.actions.length > 0
+      ? { actions: input.actions.map((a) => ({ ...a })) }
+      : {}),
+    ...(input.undoEntries && input.undoEntries.length > 0
+      ? { undoEntries: input.undoEntries.map((e) => ({ ...e })) }
+      : {}),
+    ...(input.isDamageReport ? { isDamageReport: true } : {}),
+    ...(input.targetLabel ? { targetLabel: input.targetLabel } : {}),
+  };
 }
 
 export type DegreeOfSuccess = 'criticalSuccess' | 'success' | 'failure' | 'criticalFailure';
@@ -219,6 +300,7 @@ export function buildStructuredRollRecord(
     );
     const natural = d20Term?.results.find((r) => r.active)?.value;
     degree = computeDegreeOfSuccess(evaluated.total, card.dc, natural);
+    degree = card.raise?.[degree] ?? degree;
   }
   const applies = (entry: { readonly outcomes?: readonly DegreeOfSuccess[] }): boolean =>
     !entry.outcomes || (degree !== undefined && entry.outcomes.includes(degree));
@@ -248,6 +330,10 @@ export function buildStructuredRollRecord(
       : {}),
     ...(card.targetName ? { targetName: card.targetName } : {}),
     ...(card.targetTokenId ? { targetTokenId: card.targetTokenId } : {}),
+    ...(card.dcHidden && typeof card.dc === 'number' ? { dcHidden: true } : {}),
+    ...(card.check ? { check: { ...card.check } } : {}),
+    ...(card.title ? { title: card.title } : {}),
+    ...(card.rerollOf ? { rerollOf: card.rerollOf } : {}),
     ...(card.flanking ? { flanking: true } : {}),
     ...(card.template ? { template: { ...card.template } } : {}),
     ...(card.actions && card.actions.length > 0
@@ -261,7 +347,21 @@ export function buildStructuredRollRecord(
       ? { notes: card.notes.filter(applies).map((n) => n.text) }
       : {}),
     ...(card.suppressDamageButtons ? { suppressDamageButtons: true } : {}),
+    ...(rerollable(card) ? { source: rerollable(card) } : {}),
   };
+}
+
+/** Parts of a card that depend on the result: a reroll needs those of every result. */
+export type StructuredRollSource = Pick<StructuredRollCard, 'notes' | 'actions' | 'raise'>;
+
+function rerollable(card: StructuredRollCard): StructuredRollSource | null {
+  const parts = [...(card.notes ?? []), ...(card.actions ?? [])];
+  if (!card.raise && !parts.some((p) => p.outcomes)) return null;
+  return cloneDefault({
+    ...(card.notes?.length ? { notes: card.notes } : {}),
+    ...(card.actions?.length ? { actions: card.actions } : {}),
+    ...(card.raise ? { raise: card.raise } : {}),
+  });
 }
 
 export interface ChatPostResult {
@@ -617,38 +717,7 @@ export class ChatController {
    */
   postCard(input: StructuredChatCardInput, ctx: PostChatContext): ChatMessageDocument {
     const rollMode = input.rollMode ?? ctx.defaultRollMode ?? 'public';
-    const hasMeta = Boolean(
-      input.formula ||
-      input.damageFormula ||
-      input.damageType ||
-      (input.traits && input.traits.length > 0) ||
-      input.img ||
-      (input.actionCost !== undefined && input.actionCost !== null) ||
-      input.template ||
-      (input.undoEntries && input.undoEntries.length > 0) ||
-      input.isDamageReport,
-    );
-    const cardRollMeta: Record<string, unknown>[] = hasMeta
-      ? [
-          {
-            cardOnly: true,
-            traits: input.traits ? [...input.traits] : [],
-            ...(input.formula ? { formula: input.formula } : {}),
-            ...(input.damageFormula ? { damageFormula: input.damageFormula } : {}),
-            ...(input.damageType ? { damageType: input.damageType } : {}),
-            ...(input.img ? { img: input.img } : {}),
-            ...(input.actionCost !== undefined && input.actionCost !== null
-              ? { actionCost: input.actionCost }
-              : {}),
-            ...(input.template ? { template: { ...input.template } } : {}),
-            ...(input.undoEntries && input.undoEntries.length > 0
-              ? { undoEntries: input.undoEntries.map((e) => ({ ...e })) }
-              : {}),
-            ...(input.isDamageReport ? { isDamageReport: true } : {}),
-            ...(input.targetLabel ? { targetLabel: input.targetLabel } : {}),
-          },
-        ]
-      : [];
+    const record = buildChatCardRecord(input);
     return this.appendMessage(
       createDocument('ChatMessage', {
         author: ctx.author.id,
@@ -657,7 +726,7 @@ export class ChatController {
         whisper: [...(input.whisper ?? [])],
         flavor: input.subtitle ? `${input.title} — ${input.subtitle}` : input.title,
         content: input.content,
-        rolls: cardRollMeta,
+        rolls: record ? [record] : [],
         speaker: {
           scene: ctx.speaker?.scene ?? null,
           actor: ctx.speaker?.actor ?? null,
@@ -676,6 +745,24 @@ export class ChatController {
     if (!first || first['undone'] === true) return false;
     first['undone'] = true;
     return true;
+  }
+
+  /** Takes a newer version of a message the host has changed. */
+  replaceMessage(doc: ChatMessageDocument): boolean {
+    const at = this.messages.findIndex((m) => m.id === doc.id);
+    if (at < 0) return false;
+    this.messages[at] = doc;
+    return true;
+  }
+
+  /** Adds data to the roll of a message; returns the changed message. */
+  patchRoll(messageId: string, patch: Record<string, unknown>): ChatMessageDocument | null {
+    const msg = this.messages.find((m) => m.id === messageId);
+    const first = msg?.rolls[0] as Record<string, unknown> | undefined;
+    if (!msg || !first) return null;
+    Object.assign(first, patch);
+    msg.updatedAt = Math.max(Date.now(), msg.updatedAt + 1);
+    return cloneDefault(msg);
   }
 
   appendMessage(doc: ChatMessageDocument): ChatMessageDocument {

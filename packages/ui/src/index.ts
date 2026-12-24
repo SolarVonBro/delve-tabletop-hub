@@ -72,6 +72,7 @@ export { default as DuiLogo } from './components/DuiLogo.vue';
 export { default as DuiEnrichedText } from './components/DuiEnrichedText.vue';
 export {
   provideEnricherHandlers,
+  provideEnricherOrigin,
   useEnricherHandlers,
   ENRICHER_HANDLERS_KEY,
   type EnricherActionHandlers,

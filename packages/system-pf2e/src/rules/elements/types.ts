@@ -289,6 +289,8 @@ export interface TempHpEntry {
 /** Hit points lost, without damage, when the item appears. */
 export interface HitPointLossEntry {
   readonly value: number;
+  /** `false`: the hit points cannot be healed while the item is there. */
+  readonly recoverable: boolean;
   readonly itemId?: string;
   readonly source: string;
 }
@@ -397,7 +399,7 @@ export interface ChoiceSetEntry {
 
 export interface ActiveEffectLikeEntry {
   readonly path: string;
-  readonly mode: 'add' | 'multiply' | 'override' | 'upgrade' | 'downgrade';
+  readonly mode: 'add' | 'subtract' | 'multiply' | 'override' | 'upgrade' | 'downgrade';
   readonly value: unknown;
   readonly priority: number;
   readonly source: string;

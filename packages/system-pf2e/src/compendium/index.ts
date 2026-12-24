@@ -6,6 +6,7 @@ export * from './ingestors.js';
 export * from './coreDataset.js';
 export * from './searchCore.js';
 export * from './segmented.js';
+export * from './effectNames.js';
 export * from './foundryMapper.js';
 export * from './compendiumClient.js';
 export * from './text.js';

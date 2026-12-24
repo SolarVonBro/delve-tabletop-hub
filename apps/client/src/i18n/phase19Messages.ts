@@ -34,6 +34,14 @@ export const phase19MessagesRu: MessageDictionary = {
     systemLoadError: 'Не удалось загрузить модуль игровой системы',
     itemDroppedToast: 'Добавлено в лист: {name}',
     commandRejected: 'Мастер не принял изменение: {reason}',
+    rejectReason: {
+      FORBIDDEN: 'недостаточно прав',
+      NOT_FOUND: 'этого уже нет',
+      VALIDATION_FAILED: 'неверные данные',
+      PAUSED: 'игра на паузе',
+      COLLISION_BLOCKED: 'путь закрыт стеной',
+      INTERNAL_ERROR: 'ошибка на стороне мастера',
+    },
     generic: {
       summary: 'Описание / роль',
       hp: 'ОЗ',
@@ -53,7 +61,10 @@ export const phase19MessagesRu: MessageDictionary = {
       rollDamage: 'Бросить урон',
       rollDamageFormula: 'Бросить урон: {formula}',
       damageOf: 'Урон: {name}',
+      rollHealingFormula: 'Бросить лечение: {formula}',
+      healingOf: 'Лечение: {name}',
       dcLabel: 'КС {dc}',
+      acLabel: 'КБ {dc}',
       degree: {
         criticalSuccess: 'Крит. успех',
         success: 'Успех',
@@ -99,6 +110,14 @@ export const phase19MessagesEn: MessageDictionary = {
     systemLoadError: 'Failed to load game system bundle',
     itemDroppedToast: 'Added to sheet: {name}',
     commandRejected: 'The GM rejected the change: {reason}',
+    rejectReason: {
+      FORBIDDEN: 'you are not allowed to do this',
+      NOT_FOUND: 'it no longer exists',
+      VALIDATION_FAILED: 'invalid data',
+      PAUSED: 'the game is paused',
+      COLLISION_BLOCKED: 'a wall is in the way',
+      INTERNAL_ERROR: "an error on the GM's side",
+    },
     generic: {
       summary: 'Summary / Role',
       hp: 'HP',
@@ -118,7 +137,10 @@ export const phase19MessagesEn: MessageDictionary = {
       rollDamage: 'Roll Damage',
       rollDamageFormula: 'Roll damage: {formula}',
       damageOf: 'Damage: {name}',
+      rollHealingFormula: 'Roll healing: {formula}',
+      healingOf: 'Healing: {name}',
       dcLabel: 'DC {dc}',
+      acLabel: 'AC {dc}',
       degree: {
         criticalSuccess: 'Crit Success',
         success: 'Success',

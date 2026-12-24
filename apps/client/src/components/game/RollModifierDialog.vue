@@ -31,6 +31,8 @@ const props = defineProps<{
   defaultRollMode: RollMode;
   targetName?: string | null;
   targetFlanking?: boolean;
+  traitLabel?: (slug: string) => string;
+  isGm?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -39,6 +41,18 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+
+const TYPE_KEYS: Readonly<Record<string, string>> = {
+  ability: 'typeAbility',
+  attribute: 'typeAbility',
+  proficiency: 'typeProficiency',
+  circumstance: 'typeCircumstance',
+  status: 'typeStatus',
+  item: 'typeItem',
+  untyped: 'typeUntyped',
+};
+const typeLabel = (type: string): string =>
+  TYPE_KEYS[type] ? t(`game.rollDialog.${TYPE_KEYS[type]}`) : type;
 
 const enabledFlags = ref<boolean[]>([]);
 const customDelta = ref<number | null>(0);
@@ -63,6 +77,9 @@ watch(
   },
   { immediate: true },
 );
+
+/** A DC from a text of the GM: the player rolls against it without knowing it. */
+const hiddenDc = computed(() => props.request?.dcHidden === true && !props.isGm);
 
 const isD20Check = computed(() => {
   const f = (props.request?.formula ?? '').toLowerCase();
@@ -149,6 +166,7 @@ function submit(): void {
 
 <template>
   <DuiDialog
+    :modal="false"
     :open="open"
     :title="request?.label || t('game.rollDialog.title')"
     :description="
@@ -164,7 +182,9 @@ function submit(): void {
         <DuiBadge v-if="targetFlanking" tone="warning">
           {{ t('game.rollDialog.flankingActive') }}
         </DuiBadge>
-        <DuiBadge v-for="tr in request?.traits ?? []" :key="tr" tone="neutral">{{ tr }}</DuiBadge>
+        <DuiBadge v-for="tr in request?.traits ?? []" :key="tr" tone="neutral">
+          {{ traitLabel?.(tr) ?? tr }}
+        </DuiBadge>
       </div>
 
       <!-- Modifier checklist -->
@@ -179,7 +199,7 @@ function submit(): void {
           >
             <DuiCheckbox v-model="enabledFlags[idx]" :label="mod.label" />
             <div class="rd-mod-meta">
-              <span v-if="mod.type" class="rd-mod-type">{{ mod.type }}</span>
+              <span v-if="mod.type" class="rd-mod-type">{{ typeLabel(mod.type) }}</span>
               <strong class="rd-mod-val">
                 {{ `${mod.modifier >= 0 ? '+' : ''}${mod.modifier}` }}
               </strong>
@@ -235,7 +255,7 @@ function submit(): void {
             size="sm"
           />
           <DuiNumberField
-            v-if="isD20Check"
+            v-if="isD20Check && !hiddenDc"
             v-model="dcValue"
             :label="t('game.rollDialog.targetDc')"
             :min="0"

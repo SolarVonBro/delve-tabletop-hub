@@ -15,6 +15,7 @@ import {
   mapFoundryDocument,
   mapFoundryRollTable,
   toIndexRow,
+  translateEffectNames,
   type FoundryRuOverlay,
   type Pf2eCompendiumEntry,
   type SegmentedCompendiumIndex,
@@ -585,5 +586,37 @@ describe('Phase 27 — Afflictions, Babele overlay merge, icons, extras and 6-ta
       pages: [{ text: { content: '<section class="fumble-deck"><h1>Oops</h1></section>' } }],
     });
     expect(card).toMatchObject({ id: 'fvtt-cd-cd1', deck: 'critical-fumble' });
+  });
+});
+
+describe('names of effects', () => {
+  const entry = (category: string, nameEn: string, nameRu = nameEn) => ({ category, nameEn, nameRu });
+
+  it('take the translation of their source', () => {
+    const effects = [
+      entry('effect', 'Spell Effect: Shield'),
+      entry('effect', 'Stance: Crane Stance'),
+      entry('effect', 'Effect: Treat Wounds (Critical Success)'),
+      entry('effect', 'Effect: Treat Wounds Immunity'),
+      entry('effect', 'Effect: Unheard Of'),
+      entry('effect', 'Effect: Known', 'Эффект: своё имя'),
+    ];
+    const renamed = translateEffectNames([
+      entry('shield', 'Shield', 'Щит (предмет)'),
+      entry('spell', 'Shield', 'Щит'),
+      entry('feat', 'Crane Stance', 'Стойка журавля'),
+      entry('action', 'Treat Wounds', 'Лечить раны'),
+      entry('feat', 'Known', 'Известное'),
+      ...effects,
+    ]);
+    expect(effects.map((e) => e.nameRu)).toEqual([
+      'Эффект заклинания: Щит',
+      'Стойка журавля',
+      'Эффект: Лечить раны (критический успех)',
+      'Эффект: Невосприимчивость (Лечить раны)',
+      'Effect: Unheard Of',
+      'Эффект: своё имя',
+    ]);
+    expect(renamed).toHaveLength(4);
   });
 });

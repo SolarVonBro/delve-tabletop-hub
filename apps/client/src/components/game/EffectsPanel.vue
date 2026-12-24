@@ -11,6 +11,8 @@ export interface EffectsPanelCondition {
   value: number | null;
   valued: boolean;
   description: string;
+  /** How long it lasts, when it ends by itself. */
+  remaining?: string;
 }
 
 interface PanelEntry {
@@ -88,7 +90,7 @@ const groups = computed(() => {
       img: c.img,
       badge: c.value === null ? null : String(c.value),
       description: c.description,
-      remaining: null,
+      remaining: c.remaining ?? null,
       expired: false,
       unidentified: false,
       isAura: false,

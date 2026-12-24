@@ -123,6 +123,10 @@ const props = defineProps<{
   popoutMode?: boolean;
   /** Optional SDK entity icon resolver so world Item thumbnails show official color icons. */
   resolveEntityIcon?: (img: string | null | undefined, category?: string) => string | null;
+  traitLabel?: (slug: string) => string;
+  canUseCard?: (msg: ChatMessageDocument) => boolean;
+  canReroll?: (msg: ChatMessageDocument) => boolean;
+  viewerId?: string;
   isGm: boolean;
   coreVersion: string;
   // Chat
@@ -364,6 +368,10 @@ const macroItems = computed<DirectoryItem[]>(() =>
         :roll-mode="rollMode"
         :is-gm="isGm"
         :resolve-entity-icon="resolveEntityIcon"
+        :trait-label="traitLabel"
+        :can-use-card="canUseCard"
+        :can-reroll="canReroll"
+        :viewer-id="viewerId"
         @change-roll-mode="emit('change-roll-mode', $event)"
         @send-chat="emit('send-chat', $event)"
         @roll-damage="emit('roll-damage', $event)"

@@ -29,7 +29,6 @@ import {
   processTurnStartConditions,
   resolveRollTwiceMode,
   resolveShieldBlock,
-  restForTheNight,
   rollRecoveryCheck,
   runCombatTurnEnd,
   runCombatTurnStart,
@@ -42,6 +41,7 @@ import {
   type NpcDerivedData,
   type VitalsState,
 } from '../index.js';
+import { restForTheNight } from '../hud/rest.js';
 
 describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking, Auras, Persistent Damage, Dying, Afflictions & Rest', () => {
   it('expands all 42 PF2e conditions with transitive dependencies and turn start/end lifecycle', () => {
@@ -593,17 +593,21 @@ describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking,
     );
     (tiredHero.system.attributes as { hp: { max?: number } }).hp.max = 53;
 
-    const rested = restForTheNight(tiredHero);
+    const rested = restForTheNight(tiredHero, 'en')!;
     expect(rested.hpRestored).toBe(15);
-    expect(rested.fatiguedCleared).toBe(true);
-    expect(rested.drainedReduced).toBe(true);
-    expect(rested.doomedReduced).toBe(true);
-    expect(rested.focusRestored).toBe(2);
-    expect(rested.spellSlotsRestored).toBe(3);
-    expect((rested.updatedActor.system.conditions as Record<string, unknown>)['drained']).toBe(1);
-    expect(
-      (rested.updatedActor.system.conditions as Record<string, unknown>)['doomed'],
-    ).toBeUndefined();
+    expect(rested.system).toMatchObject({
+      attributes: { hp: { value: 35 }, focusPoints: { value: 2 } },
+      conditions: { drained: 1 },
+    });
+    expect(rested.system.conditions).not.toHaveProperty('doomed');
+    expect(rested.statements).toEqual([
+      'Hit points restored: 15.',
+      'Focus points restored.',
+      'All spell slots restored.',
+      'Drained reduced by 1.',
+      'No longer Fatigued.',
+      'No longer Doomed.',
+    ]);
 
     // 6. Combat Turn-Start (Regeneration disabled by fire vs active) & Turn-End (Persistent + Frightened -1)
     const startOk = runCombatTurnStart({

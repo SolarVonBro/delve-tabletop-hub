@@ -10,6 +10,7 @@ import {
   DuiNumberField,
   DuiSelect,
   DuiTextField,
+  confirmDialog,
   pushToast,
   type SelectOption,
   useI18n,
@@ -23,7 +24,7 @@ import {
   type PartyDerivedData,
 } from '../actors/index.js';
 import { copperToCoins } from '../inventory/index.js';
-import { restForTheNight } from '../combat/index.js';
+import { restCard, restForTheNight } from '../hud/rest.js';
 import { PartySystemSchema, type PartySystemData } from '../schemas/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import { EXPLORATION_ACTIVITY_SPECS } from './character/characterSheetData.js';
@@ -125,14 +126,20 @@ function setCoin(denom: 'pp' | 'gp' | 'sp' | 'cp', val: number | null): void {
   patchSystem({ coins: { ...rawSys.value.coins, [denom]: Math.max(0, Math.trunc(val)) } });
 }
 
-function partyRest(): void {
+async function partyRest(): Promise<void> {
   if (!props.ctx.editable || !props.ctx.updateWorldActor) return;
+  const agreed = await confirmDialog({
+    title: t('pf2e.character.restForTheNight'),
+    message: t('pf2e.character.restPrompt'),
+    confirmLabel: t('pf2e.character.restConfirm'),
+  });
+  if (!agreed) return;
   let count = 0;
   for (const pc of memberActors.value) {
-    const res = restForTheNight(pc);
-    const cleanSys = { ...(res.updatedActor.system ?? {}) };
-    delete cleanSys['derived'];
-    props.ctx.updateWorldActor(pc.id, { items: res.updatedActor.items, system: cleanSys });
+    const rest = restForTheNight(pc, loc.value);
+    if (!rest) continue;
+    props.ctx.updateWorldActor(pc.id, { items: rest.items, system: rest.system });
+    props.ctx.postChatCard({ ...restCard(pc, rest, loc.value), speakerAlias: pc.name });
     count += 1;
   }
   pushToast({
@@ -245,7 +252,7 @@ function onDropSheet(ev: DragEvent): void {
     v-if="prepared && derived"
     class="pf2e-sheet"
     @dragover.prevent
-    @drop.prevent="onDropSheet"
+    @drop.prevent.stop="onDropSheet"
   >
     <header class="pf2e-header">
       <div class="pf2e-head-top">

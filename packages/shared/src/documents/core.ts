@@ -166,7 +166,8 @@ const PROTOTYPE_SIGHT = {
 /** Initial values are those of Foundry v13: names and bars hidden, hostile, no ring. */
 export const PrototypeTokenSchema = s
   .object({
-    name: s.string().default('Токен'),
+    /** Empty: tokens take the name of the actor (`prototypeTokenName`). */
+    name: s.string().default(''),
     displayName: s.enum(TOKEN_DISPLAY_MODES).default('none'),
     actorLink: s.boolean().default(false),
     appendNumber: s.boolean().default(false),
@@ -202,7 +203,7 @@ export const PrototypeTokenSchema = s
     flags: s.record(s.record(s.unknown())).default(() => ({})),
   })
   .default(() => ({
-    name: 'Токен',
+    name: '',
     displayName: 'none' as const,
     actorLink: false,
     appendNumber: false,

@@ -27,6 +27,7 @@ import {
   type TabItem,
   useI18n,
 } from '@delve/ui';
+import Pf2eMaxHp from './Pf2eMaxHp.vue';
 import {
   ATTRIBUTE_ABBREVIATIONS,
   CREATURE_SIZES,
@@ -52,6 +53,8 @@ import {
   type PreparedNpcStrike,
 } from '../actors/index.js';
 import { NpcSystemSchema, createPf2eItem, type NpcSystemData } from '../schemas/index.js';
+import { damageTypeOf } from '../hud/shared.js';
+import { NO_ENTRY, spellCardActions } from '../hud/spellCards.js';
 import { formatCheckFormula, type RollInspectionReport } from '../rules/modifiers/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import { CREATURE_SIZE_LABELS } from './compendiumBrowserConfig.js';
@@ -429,6 +432,7 @@ function rollNpcStrike(strike: PreparedNpcStrike, mapIdx: 0 | 1 | 2, ev?: MouseE
     label: `${strike.name}${pen ? ` (MAP ${pen})` : ''}`,
     formula: formatCheckFormula(strike.attackModifier + pen),
     kind: 'attack',
+    check: { action: 'strike', variant: strike.weaponType },
     modifiers: reportToSheetModifiers(strike.inspector, loc.value),
     traits: [...strike.traits],
     damageFormula: dmg,
@@ -571,43 +575,39 @@ function templateOfSpell(sp: ItemDocument): ChatCardTemplateMeta | null {
   return extractTemplateFromText(String(sp.system?.['description'] ?? ''));
 }
 
-function castNpcSpell(sp: ItemDocument, ev?: MouseEvent): void {
+function castNpcSpell(sp: ItemDocument): void {
   if (!preparedNpc.value || !derived.value) return;
   const rank = Number(sp.system?.['rank'] ?? 1);
   const dmg = String(sp.system?.['damageFormula'] ?? '');
-  const dmgType =
-    typeof sp.system?.['damageType'] === 'string' ? sp.system['damageType'] : undefined;
+  const dmgType = damageTypeOf(sp);
   const desc = String(sp.system?.['description'] ?? '');
   const traits = Array.isArray((sp.system?.['traits'] as { value?: string[] } | undefined)?.value)
     ? (sp.system?.['traits'] as { value: string[] }).value
     : [];
-  const atk = derived.value.spellAttack;
-  const dc = derived.value.spellDC;
-  if (atk !== null && traits.includes('attack')) {
-    props.ctx.roll({
-      label: `${sp.name} (${t('pf2e.character.rank')} ${rank})`,
-      formula: formatCheckFormula(atk),
-      kind: 'spell',
-      traits,
-      damageFormula: dmg || undefined,
-      damageType: dmgType,
-      img: resolvePf2eIcon(sp.img, 'spell'),
-      skipDialog: ev?.shiftKey,
-      speakerAlias: preparedNpc.value.name,
-    });
-  } else {
-    props.ctx.postChatCard({
-      title: `${sp.name} (${t('pf2e.character.rank')} ${rank})`,
-      subtitle: dc !== null ? `${t('pf2e.character.spellDc')} ${dc}` : undefined,
-      traits,
-      content: desc || sp.name,
-      damageFormula: dmg || undefined,
-      damageType: dmgType,
-      img: resolvePf2eIcon(sp.img, 'spell'),
-      template: templateOfSpell(sp),
-      speakerAlias: preparedNpc.value.name,
-    });
-  }
+  const entryId = String(sp.system?.['entryId'] ?? '');
+  const entries = preparedNpc.value.items.filter((i) => i.type === 'spellcastingEntry');
+  const entry = entries.find((i) => i.id === entryId) ?? entries[0];
+  props.ctx.postChatCard({
+    title: sp.name,
+    subtitle: `${t('pf2e.character.rank')} ${rank}`,
+    traits,
+    content: desc || sp.name,
+    damageFormula: dmg || undefined,
+    damageType: dmgType,
+    img: resolvePf2eIcon(sp.img, 'spell'),
+    actionCost: (sp.system?.['time'] as string | undefined) ?? '2',
+    template: templateOfSpell(sp),
+    actions: spellCardActions(
+      sp,
+      {
+        entryId: entry?.id ?? NO_ENTRY,
+        dc: derived.value.spellDC,
+        attack: derived.value.spellAttack,
+      },
+      loc.value,
+    ),
+    speakerAlias: preparedNpc.value.name,
+  });
 }
 
 function transferSingleItem(item: ItemDocument): void {
@@ -698,7 +698,7 @@ function onDropSheet(ev: DragEvent): void {
     v-if="preparedNpc && derived"
     class="pf2e-sheet"
     @dragover.prevent
-    @drop.prevent="onDropSheet"
+    @drop.prevent.stop="onDropSheet"
   >
     <!-- Remaster NPC Statblock Header -->
     <header class="pf2e-header">
@@ -854,7 +854,7 @@ function onDropSheet(ev: DragEvent): void {
                   @change="applyHpDelta(($event.target as HTMLInputElement).value)"
                 />
                 <span>/</span>
-                <strong>{{ derived.maxHp }}</strong>
+                <Pf2eMaxHp :max-hp="derived.maxHp" :synthetics="derived.synthetics" />
                 <input
                   type="number"
                   class="pf2e-mini-num"
@@ -1458,7 +1458,7 @@ function onDropSheet(ev: DragEvent): void {
                 <button
                   type="button"
                   class="pf2e-roll-btn primary"
-                  @click="castNpcSpell(sp, $event)"
+                  @click="castNpcSpell(sp)"
                 >
                   {{ t('pf2e.character.cast') }}
                 </button>

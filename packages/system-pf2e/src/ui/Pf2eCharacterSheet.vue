@@ -2,18 +2,20 @@
 import { computed, ref } from 'vue';
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
-import { DuiIcon, DuiTabs, pushToast, type TabItem, useI18n } from '@delve/ui';
+import { DuiIcon, DuiTabs, confirmDialog, pushToast, type TabItem, useI18n } from '@delve/ui';
 import type {
   AttributeSlug,
   DamageType,
   MagicTradition,
   SaveType,
 } from '../constants/index.js';
+import { restCard, restForTheNight } from '../hud/rest.js';
+import { damageTypeOf } from '../hud/shared.js';
+import { spellCardActions } from '../hud/spellCards.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import { consumeWeaponAmmo, weaponAmmoState } from '../inventory/index.js';
 import {
   evaluateAfflictionSave,
-  restForTheNight,
   rollRecoveryCheck,
   spendHeroPointsToStabilize,
   type AfflictionState,
@@ -221,18 +223,20 @@ function handleHeroicRecovery(): void {
   });
 }
 
-function handleRest(): void {
+async function handleRest(): Promise<void> {
   if (!props.ctx.editable || !preparedActor.value) return;
-  const outcome = restForTheNight(preparedActor.value);
-  const cleanSys = { ...(outcome.updatedActor.system ?? {}) };
-  delete cleanSys['derived'];
-  props.ctx.updateDocument({
-    items: outcome.updatedActor.items,
-    system: cleanSys,
+  const agreed = await confirmDialog({
+    title: t('pf2e.character.restForTheNight'),
+    message: t('pf2e.character.restPrompt'),
+    confirmLabel: t('pf2e.character.restConfirm'),
   });
-  pushToast({
-    tone: 'success',
-    title: t('pf2e.character.restDone', { hpRestored: outcome.hpRestored }),
+  const raw = props.ctx.getRawDocument();
+  const rest = agreed && raw ? restForTheNight(raw, loc.value) : null;
+  if (!rest) return;
+  props.ctx.updateDocument({ items: rest.items, system: rest.system });
+  props.ctx.postChatCard({
+    ...restCard(preparedActor.value, rest, loc.value),
+    speakerAlias: preparedActor.value.name,
   });
 }
 
@@ -379,6 +383,7 @@ function rollStrikeAttack(
     label: `${strike.name}${suffix}`,
     formula: formatCheckFormula(total),
     kind: 'attack',
+    check: { action: 'strike', variant: strike.isRanged ? 'ranged' : 'melee' },
     modifiers: mods,
     traits: [...strike.traits],
     damageFormula: strike.damage.formula,
@@ -433,10 +438,7 @@ function postItemToChat(item: ItemDocument, category?: string): void {
     typeof item.system?.['damageFormula'] === 'string' && item.system['damageFormula']
       ? item.system['damageFormula']
       : undefined;
-  const dmgType =
-    typeof item.system?.['damageType'] === 'string' && item.system['damageType']
-      ? item.system['damageType']
-      : undefined;
+  const dmgType = damageTypeOf(item);
   const actionCost =
     (item.system?.['time'] as string | number | undefined) ??
     (item.system?.['actionType'] as string | number | undefined) ??
@@ -459,7 +461,6 @@ function castSpell(
   spell: ItemDocument,
   entryIdx: number,
   requestedRank?: number,
-  ev?: MouseEvent,
 ): void {
   if (!preparedActor.value || !derived.value) return;
   const sys = spell.system ?? {};
@@ -504,7 +505,6 @@ function castSpell(
   const heightened = heightenSpell(spellDef, requestedRank, derived.value.level);
   const castRank = heightened.castRank;
   const dmg = heightened.damageFormula;
-  const defense = sys['defenseSave'] as SaveType | null | undefined;
   const sc = derived.value.spellcasting[entryIdx];
   const traits = Array.isArray((sys['traits'] as { value?: string[] } | undefined)?.value)
     ? (sys['traits'] as { value: string[] }).value
@@ -532,46 +532,34 @@ function castSpell(
   }
 
   const desc = typeof sys['description'] === 'string' ? sys['description'] : '';
-  const damageType =
-    typeof sys['damageType'] === 'string' && sys['damageType'] ? sys['damageType'] : undefined;
+  const damageType = damageTypeOf(spell);
   const actionCost = (sys['time'] as string | number | undefined) ?? '2';
   const spellImg = resolvePf2eIcon(spell.img, 'spell');
   const template = extractTemplateFromText(desc);
 
-  if (sc && !defense && traits.includes('attack')) {
-    props.ctx.roll({
-      label: `${spell.name} (${t('pf2e.character.rank')} ${castRank})`,
-      formula: sc.spellAttack.formula,
-      kind: 'spell',
-      modifiers: reportToSheetModifiers(sc.spellAttack, loc.value),
-      traits,
-      damageFormula: dmg || undefined,
-      damageType,
-      img: spellImg,
-      actionCost,
-      skipDialog: ev?.shiftKey,
-      content: desc || undefined,
-      speakerAlias: preparedActor.value.name,
-    });
-  } else {
-    props.ctx.postChatCard({
-      title: `${spell.name} (${t('pf2e.character.rank')} ${castRank})`,
-      subtitle:
-        sc && defense
-          ? `${getSaveLabel(defense, loc.value)} · ${t('pf2e.common.dc')} ${sc.spellDC.totalModifier}`
-          : sc
-            ? `${t('pf2e.character.spellDc')} ${sc.spellDC.totalModifier}`
-            : undefined,
-      traits,
-      content: desc || spell.name,
-      damageFormula: dmg || undefined,
-      damageType,
-      img: spellImg,
-      actionCost,
-      template,
-      speakerAlias: preparedActor.value.name,
-    });
-  }
+  props.ctx.postChatCard({
+    title: spell.name,
+    subtitle: `${t('pf2e.character.rank')} ${castRank}`,
+    traits,
+    content: desc || spell.name,
+    damageFormula: dmg || undefined,
+    damageType,
+    img: spellImg,
+    actionCost,
+    template,
+    actions: sc
+      ? spellCardActions(
+          spell,
+          {
+            entryId: sc.entryId,
+            dc: sc.spellDC.totalModifier,
+            attack: sc.spellAttack.totalModifier,
+          },
+          loc.value,
+        )
+      : undefined,
+    speakerAlias: preparedActor.value.name,
+  });
 }
 
 function writeSheetDrag(ev: DragEvent, payload: Record<string, unknown>): void {
@@ -653,7 +641,7 @@ function onDropSheet(ev: DragEvent): void {
     v-if="preparedActor && derived"
     class="pf2e-sheet"
     @dragover.prevent
-    @drop.prevent="onDropSheet"
+    @drop.prevent.stop="onDropSheet"
   >
     <!-- Fixed Remaster Header -->
     <Pf2eCharacterHeader

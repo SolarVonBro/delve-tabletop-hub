@@ -633,7 +633,7 @@ function toggleMovementPalette(): void {
 <style scoped>
 .foundry-token-hud {
   position: absolute;
-  z-index: 26;
+  z-index: 24;
   width: var(--tok-w, 84px);
   height: var(--tok-h, 84px);
   transform: translate(-50%, -50%);

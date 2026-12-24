@@ -141,6 +141,50 @@ describe('dialog', () => {
     expect(w.emitted('update:open')!.at(-1)).toEqual([false]);
     w.unmount();
   });
+
+  it('closes the topmost dialog on Escape when the focus has fallen back to the page', async () => {
+    const open = (title: string) =>
+      mount(DuiDialog, { attachTo: document.body, props: { open: true, title } });
+    const lower = open('Invite');
+    const upper = open('Really?');
+    await nextTick();
+    await nextTick();
+    const press = () => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      const ev = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      document.body.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    expect(press()).toBe(true);
+    expect(upper.emitted('update:open')).toEqual([[false]]);
+    expect(lower.emitted('update:open')).toBeUndefined();
+    await upper.setProps({ open: false });
+    expect(press()).toBe(true);
+    expect(lower.emitted('update:open')).toEqual([[false]]);
+    await lower.setProps({ open: false });
+    expect(press()).toBe(false);
+    upper.unmount();
+    lower.unmount();
+  });
+
+  it('leaves the page usable without a backdrop and still closes on Escape first', async () => {
+    const w = mount(DuiDialog, {
+      attachTo: document.body,
+      props: { open: true, title: 'Roll', modal: false },
+    });
+    await nextTick();
+    expect(document.querySelector('[role="dialog"]')?.getAttribute('aria-modal')).toBe('false');
+    const press = () => {
+      const ev = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      document.body.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    expect(press()).toBe(true);
+    expect(w.emitted('update:open')).toEqual([[false]]);
+    await w.setProps({ open: false });
+    expect(press()).toBe(false);
+    w.unmount();
+  });
 });
 
 describe('lists', () => {

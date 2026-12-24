@@ -51,6 +51,18 @@ export const PF2E_I18N_RU: MessageDictionary = {
         name: 'Показывать тайные проверки',
         hint: 'Игроки видят в чате броски с признаком «Тайное».',
       },
+      metagameSecretDamage: {
+        name: 'Скрывать полученный урон',
+        hint: 'Сообщения о полученном уроне и лечении токенов, которыми не владеют игроки, видит только мастер.',
+      },
+      metagameSecretCondition: {
+        name: 'Скрывать изменения состояний',
+        hint: 'Сообщения об изменении состояний НИП и других существ, которыми не владеют игроки, видит только мастер.',
+      },
+      automateActionResults: {
+        name: 'Применять результаты действий',
+        hint: 'Захват, Деморализация, Финт и другие действия сразу накладывают состояния и эффекты на цель. Без настройки мастер применяет их кнопкой в чате.',
+      },
       rulesBasedVision: {
         name: 'Зрение по правилам PF2e (RBV)',
         hint: 'Автоматически синхронизирует чувства существа (тёмное зрение, слепота, вибрация) с обзором токена.',
@@ -67,6 +79,10 @@ export const PF2E_I18N_RU: MessageDictionary = {
       partyVision: {
         name: 'Общее зрение партии',
         hint: 'Игроки видят карту глазами всех союзных токенов партии.',
+      },
+      removeExpiredEffects: {
+        name: 'Удалять истёкшие эффекты',
+        hint: 'Истёкшие эффекты снимаются с актёров автоматически (мастер должен быть в игре).',
       },
       flankingDetection: {
         name: 'Автоопределение фланкирования',
@@ -232,6 +248,18 @@ export const PF2E_I18N_EN: MessageDictionary = {
         name: 'Show Secret Checks',
         hint: 'Players can see rolls with the Secret trait in chat.',
       },
+      metagameSecretDamage: {
+        name: 'Hide Damage-Taken Message',
+        hint: 'Only the GM can see the damage and healing taken messages of tokens not owned by a player.',
+      },
+      metagameSecretCondition: {
+        name: 'Hide Condition Update Message',
+        hint: 'Only the GM can see the condition update messages for NPCs and other non-player-owned actors.',
+      },
+      automateActionResults: {
+        name: 'Apply Action Results',
+        hint: 'Grapple, Demoralize, Feint and other actions put conditions and effects on the target at once. When off, the GM applies them with a button in the chat.',
+      },
       rulesBasedVision: {
         name: 'Rules-Based Vision (RBV)',
         hint: 'Automatically syncs creature senses (darkvision, blinded, tremorsense) to token sight.',
@@ -248,6 +276,10 @@ export const PF2E_I18N_EN: MessageDictionary = {
       partyVision: {
         name: 'Shared Party Vision',
         hint: 'Players see through all friendly party tokens.',
+      },
+      removeExpiredEffects: {
+        name: 'Remove Expired Effects',
+        hint: 'Expired effects are automatically removed from actors (requires a GM to be logged in).',
       },
       flankingDetection: {
         name: 'Automatic Flanking Detection',

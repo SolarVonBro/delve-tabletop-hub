@@ -23,14 +23,23 @@ export interface MapTokenGeometry {
   readonly disposition: 'friendly' | 'neutral' | 'hostile' | 'secret';
   /** False if unconscious, paralyzed, or otherwise unable to act/threaten. */
   readonly canThreaten?: boolean;
-  /** False if creature has All-Around Vision or immunity to flanking/off-guard. */
+  /** False for a creature that nobody can flank: All-Around Vision, a troop. */
   readonly flankable?: boolean;
-  /** True if attacker has Gang Up feat (flanks whenever attacker and any ally are both in melee reach). */
-  readonly hasGangUp?: boolean;
+  /** Whether flanking makes it off-guard; a number = only for attackers above this level (Deny Advantage). */
+  readonly offGuardable?: boolean | number;
+  readonly level?: number;
+  /**
+   * When positions do not matter (`flanking.canGangUp`): `true` = any other flanker is enough, a number = so
+   * many of them, a kind = a companion of this kind next to the target.
+   */
+  readonly gangUp?: readonly (boolean | number | string)[];
+  readonly companion?: 'animal-companion' | 'eidolon' | null;
 }
 
 export interface FlankingEvaluationResult {
   readonly isFlanked: boolean;
+  /** The flanked creature is off-guard. */
+  readonly offGuard: boolean;
   readonly attackerInReach: boolean;
   readonly flankingAllyIds: readonly string[];
   readonly rollOptions: readonly string[];
@@ -198,31 +207,16 @@ function linePassesOppositeSidesOrCorners(
   return false;
 }
 
-function getOccupiedSquareCenters(
-  token: MapTokenGeometry,
-  gridSize: number,
-): Array<{ x: number; y: number }> {
-  const cols = Math.max(1, Math.ceil(token.widthSquares));
-  const rows = Math.max(1, Math.ceil(token.heightSquares));
-  if (cols === 1 && rows === 1) {
-    const b = getTokenBounds(token, gridSize);
-    return [{ x: b.cx, y: b.cy }];
-  }
-  const pts: Array<{ x: number; y: number }> = [];
-  for (let c = 0; c < cols; c++) {
-    for (let r = 0; r < rows; r++) {
-      pts.push({
-        x: token.x + (c + 0.5) * gridSize,
-        y: token.y + (r + 0.5) * gridSize,
-      });
-    }
-  }
-  return pts;
-}
+const NOT_FLANKED: FlankingEvaluationResult = {
+  isFlanked: false,
+  offGuard: false,
+  attackerInReach: false,
+  flankingAllyIds: [],
+  rollOptions: [],
+  acModifier: null,
+};
 
-/**
- * Automatically evaluates PF2e Remaster Flanking on the battlemap!
- */
+/** Whether the attacker flanks the target (`TokenPF2e#isFlanking`). */
 export function evaluateFlanking(
   attacker: MapTokenGeometry,
   target: MapTokenGeometry,
@@ -231,74 +225,49 @@ export function evaluateFlanking(
 ): FlankingEvaluationResult {
   const gridSize = options.gridSize ?? 100;
   const gridDistance = options.gridDistance ?? 5;
+  const threatens = (token: MapTokenGeometry): boolean => {
+    if (token.canThreaten === false || token.disposition === target.disposition) return false;
+    const reach = token.reachFt ?? 5;
+    return computeTokenDistanceFt(token, target, gridSize, gridDistance, reach) <= reach;
+  };
+  if (target.flankable === false || !threatens(attacker)) return NOT_FLANKED;
 
-  if (target.flankable === false) {
-    return {
-      isFlanked: false,
-      attackerInReach: false,
-      flankingAllyIds: [],
-      rollOptions: [],
-      acModifier: null,
-    };
-  }
+  const buddies = otherTokens.filter(
+    (token) =>
+      token.id !== attacker.id &&
+      token.id !== target.id &&
+      token.disposition === attacker.disposition &&
+      threatens(token),
+  );
+  const isAdjacent = (token: MapTokenGeometry): boolean =>
+    computeTokenDistanceFt(token, target, gridSize, gridDistance) <= gridDistance;
+  const own = attacker.gangUp ?? [];
+  const allCount = own.some((g) => g === true || (typeof g === 'number' && g <= buddies.length));
 
-  const attackerReach = attacker.reachFt ?? 5;
-  const atkDist = computeTokenDistanceFt(attacker, target, gridSize, gridDistance, attackerReach);
-  const attackerInReach = attacker.canThreaten !== false && atkDist <= attackerReach;
-
-  if (!attackerInReach) {
-    return {
-      isFlanked: false,
-      attackerInReach: false,
-      flankingAllyIds: [],
-      rollOptions: [],
-      acModifier: null,
-    };
-  }
-
-  const targetBounds = getTokenBounds(target, gridSize);
-  const attackerCenters = getOccupiedSquareCenters(attacker, gridSize);
-  const flankingAllyIds: string[] = [];
-
-  for (const ally of otherTokens) {
-    if (ally.id === attacker.id || ally.id === target.id) continue;
-    if (ally.disposition !== attacker.disposition) continue;
-    if (ally.canThreaten === false) continue;
-
-    const allyReach = ally.reachFt ?? 5;
-    const allyDist = computeTokenDistanceFt(ally, target, gridSize, gridDistance, allyReach);
-    if (allyDist > allyReach) continue;
-
-    // Gang Up of either flanker: threatening the target together is enough, whatever the positions
-    if (attacker.hasGangUp || ally.hasGangUp) {
-      flankingAllyIds.push(ally.id);
-      continue;
-    }
-
-    const allyCenters = getOccupiedSquareCenters(ally, gridSize);
-    let flanks = false;
-    for (const pA of attackerCenters) {
-      for (const pB of allyCenters) {
-        if (linePassesOppositeSidesOrCorners(pA.x, pA.y, pB.x, pB.y, targetBounds)) {
-          flanks = true;
-          break;
-        }
+  const { cx, cy } = getTokenBounds(attacker, gridSize);
+  const bounds = getTokenBounds(target, gridSize);
+  const flankingAllyIds = buddies
+    .filter((buddy) => {
+      if (allCount || buddy.gangUp?.includes(true)) return true;
+      if (buddy.companion && own.includes(buddy.companion)) {
+        if (isAdjacent(attacker) && isAdjacent(buddy)) return true;
       }
-      if (flanks) break;
-    }
+      const center = getTokenBounds(buddy, gridSize);
+      return linePassesOppositeSidesOrCorners(cx, cy, center.cx, center.cy, bounds);
+    })
+    .map((buddy) => buddy.id);
+  if (flankingAllyIds.length === 0) return { ...NOT_FLANKED, attackerInReach: true };
 
-    if (flanks) {
-      flankingAllyIds.push(ally.id);
-    }
-  }
-
-  const isFlanked = flankingAllyIds.length > 0;
+  const { offGuardable = true } = target;
+  const offGuard =
+    typeof offGuardable === 'number' ? (attacker.level ?? 0) > offGuardable : offGuardable;
   return {
-    isFlanked,
+    isFlanked: true,
+    offGuard,
     attackerInReach: true,
     flankingAllyIds,
-    rollOptions: isFlanked ? ['target:flanked', 'target:condition:off-guard'] : [],
-    acModifier: isFlanked
+    rollOptions: ['target:flanked', ...(offGuard ? ['target:condition:off-guard'] : [])],
+    acModifier: offGuard
       ? {
           slug: 'flanked-off-guard',
           label: 'Фланкирование (Застигнут врасплох)',

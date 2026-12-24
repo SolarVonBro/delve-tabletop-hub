@@ -223,7 +223,7 @@ function rollCraftingCheck(ev?: MouseEvent): void {
     </div>
 
     <!-- Formula Book (Dropzone + Manual Add) -->
-    <div class="pf2e-card" @dragover.prevent @drop.prevent="onDropFormula($event)">
+    <div class="pf2e-card" @dragover.prevent @drop.prevent.stop="onDropFormula($event)">
       <div class="pf2e-card-head">
         <span>{{ `${t('pf2e.character.formulaBook')} (${formulas.length})` }}</span>
         <DuiButton

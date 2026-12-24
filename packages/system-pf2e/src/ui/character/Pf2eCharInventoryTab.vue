@@ -15,6 +15,8 @@ import {
   useI18n,
 } from '@delve/ui';
 import { addCoins, coinsToCopper, copperToCoins, subtractCoins } from '../../inventory/index.js';
+import { isSpellConsumable } from '../../hud/items.js';
+import { PF2E_TOKEN_HUD_PROVIDER } from '../../hud/pf2eHudProvider.js';
 import { resolvePf2eIcon } from '../../icons/index.js';
 import type { CharacterDerivedData } from '../../actors/index.js';
 import type { CharacterSystemData } from '../../schemas/index.js';
@@ -170,45 +172,18 @@ function duplicateItem(item: ItemDocument): void {
   props.ctx.addEmbeddedItem(structuredClone(item));
 }
 
+/** The same rules as in the HUD: a potion heals at once, a scroll or wand casts its spell. */
 function useConsumable(item: ItemDocument): void {
-  if (!props.ctx.editable) return;
-  const uses = (item.system?.['uses'] as { value?: number; max?: number; autoDestroy?: boolean } | undefined) ?? {
-    value: 1,
-    max: 1,
-    autoDestroy: true,
-  };
-  const qty = Number(item.system?.['quantity'] ?? 1);
-  const dmg = typeof item.system?.['damageFormula'] === 'string' ? item.system['damageFormula'] : '';
-
-  emit('post-item', item, 'consumable');
-  if (dmg) {
-    props.ctx.roll({
-      label: item.name,
-      formula: dmg,
-      kind: 'damage',
-      img: resolvePf2eIcon(item.img, 'consumable'),
-      speakerAlias: props.actor.name,
-    });
-  }
-
-  const nextUses = (uses.value ?? 1) - 1;
-  if (nextUses <= 0) {
-    if (qty > 1) {
-      props.ctx.updateEmbeddedItem(item.id, {
-        system: { ...item.system, quantity: qty - 1, uses: { ...uses, value: uses.max ?? 1 } },
-      });
-    } else if (uses.autoDestroy !== false) {
-      props.ctx.deleteEmbeddedItem(item.id);
-    } else {
-      props.ctx.updateEmbeddedItem(item.id, {
-        system: { ...item.system, uses: { ...uses, value: 0 } },
-      });
-    }
-  } else {
-    props.ctx.updateEmbeddedItem(item.id, {
-      system: { ...item.system, uses: { ...uses, value: nextUses } },
-    });
-  }
+  const raw = props.ctx.getRawDocument();
+  if (!props.ctx.editable || !raw) return;
+  const verb = isSpellConsumable(item) ? 'cast-item' : 'use-consumable';
+  const res = PF2E_TOKEN_HUD_PROVIDER.onHudAction?.(raw, `${verb}:${item.id}`, props.locale);
+  if (!res) return;
+  if (res.message) pushToast({ tone: res.refused ? 'warning' : 'info', title: res.message });
+  if (res.actorItemsPatch) props.ctx.updateDocument({ items: res.actorItemsPatch });
+  const speakerAlias = props.actor.name;
+  if (res.chatCard) props.ctx.postChatCard({ ...res.chatCard, speakerAlias });
+  if (res.rollRequest) props.ctx.roll({ ...res.rollRequest, speakerAlias });
 }
 
 function runeBadges(item: ItemDocument): string[] {
@@ -279,7 +254,7 @@ function onDropOnInventory(ev: DragEvent, targetContainerId: string | null): voi
 </script>
 
 <template>
-  <div class="pf2e-scroll" @dragover.prevent @drop.prevent="onDropOnInventory($event, null)">
+  <div class="pf2e-scroll" @dragover.prevent @drop.prevent.stop="onDropOnInventory($event, null)">
     <!-- Bulk, Invested & Coin Purse -->
     <div class="pf2e-card">
       <div class="pf2e-row-between">

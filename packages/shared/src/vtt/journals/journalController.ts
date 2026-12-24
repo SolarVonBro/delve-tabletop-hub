@@ -20,7 +20,7 @@ export interface JournalTocItem {
 }
 
 export interface EnrichedTokenMatch {
-  kind: 'inlineRoll' | 'uuid' | 'check' | 'damage' | 'template' | 'localize' | 'mention';
+  kind: 'inlineRoll' | 'action' | 'uuid' | 'check' | 'damage' | 'template' | 'localize' | 'mention';
   raw: string;
   label: string;
   payload: Record<string, string>;
@@ -33,6 +33,10 @@ export interface ParsedCheckEnricher {
   traits: string[];
   label: string;
   raw: string;
+  /** Every parameter of the link by its lower-case name. */
+  params: Record<string, string>;
+  /** The reader does not know the DC. */
+  dcHidden?: boolean;
 }
 
 export interface ParsedDamageEnricher {
@@ -72,6 +76,7 @@ export interface JournalShowEvent {
 
 const INLINE_ROLL_TAG =
   /\[\[(\/(?:r|roll|gmr|gmroll|br|broll|blindroll|sr|selfroll)\s+)?((?:[^[\]]|\[[^\]]*\])+)\]\]/gi;
+const ACTION_TAG = /\[\[\/act\s+([a-z0-9-]+)([^\]]*)\]\](?:\{([^}]+)\})?/gi;
 const UUID_TAG = /@UUID\[([^\]]+)\](?:\{([^}]+)\})?/g;
 const CHECK_TAG = /@Check\[((?:[^[\]]|\[[^\]]*\])+)\](?:\{([^}]+)\})?/g;
 const DAMAGE_TAG = /@Damage\[((?:[^[\]]|\[[^\]]*\])+)\](?:\{([^}]+)\})?/g;
@@ -123,7 +128,21 @@ export function parseCheckEnricher(rawParams: string, label?: string): ParsedChe
     traits,
     label: (label ?? defaultLabel).trim(),
     raw: rawParams,
+    params,
   };
+}
+
+/** `type:arcana,religion|adjustment:0,-2`: one button for every statistic. */
+function splitCheck(rawParams: string): string[] {
+  const { value, ...params } = parsePipeParams(rawParams);
+  const types = (params['type'] ?? value ?? '').split(',').map((type) => type.trim());
+  if (types.length < 2) return [rawParams];
+  const adjustments = (params['adjustment'] ?? '').split(',');
+  return types.filter(Boolean).map((type, i) =>
+    Object.entries({ ...params, type, adjustment: adjustments[i]?.trim() || '0' })
+      .map(([key, val]) => `${key}:${val}`)
+      .join('|'),
+  );
 }
 
 /**
@@ -203,6 +222,7 @@ export function sanitizeEnrichedHtml(raw: string): string {
 /**
  * Enriches TipTap / PF2e / Delve HTML with interactive Foundry-parity tokens:
  * - Inline rolls `[[/r 2d6+4]]` / `[[/br 1d20+5]]`
+ * - `[[/act grapple dc=20]]{Label}` buttons that use an action of the game system
  * - `@UUID[Collection.id]{Label}` clickable + draggable links
  * - `@Check[type:perception|dc:20|basic:true]{Label}` interactive check buttons
  * - `@Damage[(2d6+4)[fire]]{Label}` clickable damage roll buttons
@@ -214,7 +234,27 @@ export function sanitizeEnrichedHtml(raw: string): string {
  */
 export function enrichJournalHtml(
   rawHtml: string,
-  options?: { viewer?: AclUser; isGm?: boolean; localize?: (key: string) => string },
+  options?: {
+    viewer?: AclUser;
+    isGm?: boolean;
+    localize?: (key: string) => string;
+    damageTypeLabel?: (slug: string) => string;
+    /** Name of `@Check[…]`, with the DC when the reader may know it. */
+    checkLink?: (
+      params: Readonly<Record<string, string>>,
+    ) => { label: string; dcHidden?: boolean } | null;
+    /** Name and details of `[[/act <slug> …]]`; the game system knows its actions. */
+    actionLink?: (
+      slug: string,
+      params: Readonly<Record<string, string>>,
+      isGm: boolean,
+    ) => {
+      label: string;
+      details?: string;
+      glyph?: string;
+      traits?: readonly string[];
+    } | null;
+  },
 ): EnrichHtmlResult {
   const isGm = options?.isGm ?? (options?.viewer ? isGamemaster(options.viewer) : false);
   let html = sanitizeEnrichedHtml(isGm ? rawHtml : stripSecretHtml(rawHtml));
@@ -225,6 +265,29 @@ export function enrichJournalHtml(
     const resolved = options?.localize?.(cleanKey) ?? cleanKey.split('.').pop() ?? cleanKey;
     tokens.push({ kind: 'localize', raw: full, label: resolved, payload: { key: cleanKey } });
     return escapeAttr(resolved);
+  });
+
+  html = html.replace(ACTION_TAG, (full, rawSlug: string, rawParams: string, label?: string) => {
+    const slug = rawSlug.toLowerCase();
+    const params: Record<string, string> = {};
+    for (const part of rawParams.trim().split(/\s+/)) {
+      const [key, value] = part.split('=');
+      if (key && value) params[key.toLowerCase()] = value;
+    }
+    const link = options?.actionLink?.(slug, params, isGm);
+    const words = slug.replace(/-/g, ' ');
+    const name = (label ?? link?.label ?? words.charAt(0).toUpperCase() + words.slice(1)).trim();
+    const display = link?.details ? `${name} (${link.details})` : name;
+    tokens.push({ kind: 'action', raw: full, label: display, payload: { ...params, slug } });
+    const query = new URLSearchParams(params).toString();
+    return (
+      `<button type="button" class="delve-action-btn" data-action="${escapeAttr(slug)}" ` +
+      `data-params="${escapeAttr(query)}" title="${escapeAttr((link?.traits ?? []).join(', '))}">` +
+      (link?.glyph
+        ? `<span class="delve-action-glyph">${escapeAttr(/^\d$/.test(link.glyph) ? `${link.glyph}A` : link.glyph)}</span>`
+        : '') +
+      `${escapeAttr(display)}</button>`
+    );
   });
 
   html = html.replace(INLINE_ROLL_TAG, (full, prefix: string | undefined, expr: string) => {
@@ -241,18 +304,30 @@ export function enrichJournalHtml(
     return `<a class="delve-uuid-link" draggable="true" data-uuid="${escapeAttr(cleanUuid)}" data-label="${escapeAttr(display)}">${escapeAttr(display)}</a>`;
   });
 
-  html = html.replace(CHECK_TAG, (full, rawParams: string, label: string | undefined) => {
-    const parsed = parseCheckEnricher(rawParams, label);
-    const params = parsePipeParams(rawParams);
-    const dc = parsed.dc !== null ? ` КС ${parsed.dc}` : '';
-    const display = (label ?? `${parsed.basic ? 'Баз. ' : ''}${parsed.type}${dc}`).trim();
-    tokens.push({ kind: 'check', raw: full, label: display, payload: params });
-    return `<button type="button" class="delve-check-btn" data-check="${escapeAttr(rawParams)}" data-label="${escapeAttr(display)}">${escapeAttr(display)}</button>`;
-  });
+  html = html.replace(CHECK_TAG, (full, allParams: string, label: string | undefined) =>
+    splitCheck(allParams)
+      .map((rawParams) => {
+        const parsed = parseCheckEnricher(rawParams, label);
+        const link = options?.checkLink?.(parsed.params);
+        const dc = parsed.dc !== null ? ` КС ${parsed.dc}` : '';
+        const display = (
+          label ??
+          link?.label ??
+          `${parsed.basic ? 'Баз. ' : ''}${parsed.type}${dc}`
+        ).trim();
+        tokens.push({ kind: 'check', raw: full, label: display, payload: parsed.params });
+        return (
+          `<button type="button" class="delve-check-btn" data-check="${escapeAttr(rawParams)}"` +
+          `${link?.dcHidden ? ' data-dc-hidden="true"' : ''} data-label="${escapeAttr(display)}">${escapeAttr(display)}</button>`
+        );
+      })
+      .join(' '),
+  );
 
   html = html.replace(DAMAGE_TAG, (full, expr: string, label: string | undefined) => {
     const parsed = parseDamageEnricher(expr, label);
-    const display = (label ?? parsed.label).trim();
+    const type = parsed.damageType && options?.damageTypeLabel?.(parsed.damageType).toLowerCase();
+    const display = (label ?? (type ? `${parsed.formula} ${type}` : parsed.label)).trim();
     tokens.push({
       kind: 'damage',
       raw: full,

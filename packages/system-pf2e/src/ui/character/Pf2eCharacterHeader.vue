@@ -18,6 +18,7 @@ import {
   type SelectOption,
   useI18n,
 } from '@delve/ui';
+import Pf2eMaxHp from '../Pf2eMaxHp.vue';
 import {
   SAVE_TYPES,
   SKILL_SLUGS,
@@ -336,7 +337,7 @@ function onDropAbcSlot(ev: DragEvent): void {
             :key="slot.key"
             class="pch-abc-slot"
             @dragover.prevent
-            @drop.prevent="onDropAbcSlot($event)"
+            @drop.prevent.stop="onDropAbcSlot($event)"
           >
             <span class="pch-abc-lbl">{{ t(slot.labelKey) }}</span>
             <button
@@ -429,7 +430,7 @@ function onDropAbcSlot(ev: DragEvent): void {
               @change="applyHpInput(($event.target as HTMLInputElement).value)"
             />
             <span>/</span>
-            <strong>{{ derived.maxHp }}</strong>
+            <Pf2eMaxHp :max-hp="derived.maxHp" :synthetics="derived.synthetics" />
             <input
               type="number"
               class="pf2e-mini-num"

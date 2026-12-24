@@ -4,6 +4,9 @@ import type {
   MoveWaypoint,
   TokenMoveFields,
   TokenRights,
+  TokenTextEntry,
+  TokenTexts,
+  UserTargets,
 } from '@delve/networking';
 import {
   pickPlayerTokenPatch,
@@ -22,6 +25,9 @@ import {
  *   are applied as they are; a player's go to the host as commands, limited to the fields a player may
  *   change on tokens of their own actors.
  *
+ * Targets go both ways too: everybody sees what the others target, and the host needs a player's targets
+ * for their rolls.
+ *
  * Diffs rely on the session's structural sharing: an unchanged token or wall is the same object in the
  * next version of the scene, so the work per update is proportional to what changed.
  */
@@ -30,7 +36,14 @@ import {
 export interface BridgeCanvas {
   readonly tokens: Pick<
     TokenManager,
-    'getToken' | 'getAllTokens' | 'upsertToken' | 'removeToken' | 'moveToken' | 'on'
+    | 'getToken'
+    | 'getAllTokens'
+    | 'upsertToken'
+    | 'removeToken'
+    | 'moveToken'
+    | 'setRemoteTargets'
+    | 'getTargetsForUser'
+    | 'on'
   >;
   readonly doors: Pick<DoorController, 'on'>;
   setDoorState(wallId: string, ds: WallDocument['ds']): Promise<boolean>;
@@ -49,6 +62,9 @@ export interface BridgeHost {
   ): number;
   setDoorStateAsHost(sceneId: string, wallId: string, ds: WallDocument['ds']): boolean;
   upsertDocument(collection: 'Scene', doc: SceneDocument): number;
+  setTargetsAsHost(sceneId: string, tokenIds: readonly string[]): void;
+  getUserTargets(): UserTargets[];
+  onTargets(handler: (targets: UserTargets) => void): () => void;
 }
 
 /** What a player's side needs from the client engine. */
@@ -74,6 +90,10 @@ export interface BridgeClient {
   ): Promise<void>;
   getTokenRights(token: TokenDocument): TokenRights;
   sendCommand(action: ClientCommandAction): Promise<void>;
+  setTargets(sceneId: string, tokenIds: readonly string[]): void;
+  getUserTargets(): UserTargets[];
+  onTargets(handler: (targets: UserTargets) => void): () => void;
+  onTokenTexts(handler: (texts: TokenTexts) => void): () => void;
 }
 
 export interface SessionCanvasBridge {
@@ -331,6 +351,40 @@ function pullScene(
   return { structural, tokenIds };
 }
 
+/** Shows the targets of the other users and announces the viewer's own. */
+function bindTargets(options: {
+  session: Pick<BridgeHost, 'getUserTargets' | 'onTargets'>;
+  canvas: BridgeCanvas;
+  getViewerId: () => string;
+  getSceneId: () => string | null;
+  announce: (sceneId: string, tokenIds: readonly string[]) => void;
+}): () => void {
+  const { session, canvas, getViewerId, getSceneId, announce } = options;
+  const show = (targets: UserTargets): void => {
+    if (targets.userId === getViewerId()) return;
+    const here = targets.sceneId === getSceneId();
+    canvas.tokens.setRemoteTargets(targets.userId, targets.color, here ? targets.tokenIds : []);
+  };
+  const showAll = (): void => session.getUserTargets().forEach(show);
+  const announceOwn = (tokenIds: readonly string[]): void => announce(getSceneId() ?? '', tokenIds);
+
+  showAll();
+  const own = canvas.tokens.getTargetsForUser(getViewerId());
+  if (own.length > 0) announceOwn(own);
+
+  const offs = [
+    session.onTargets(show),
+    canvas.tokens.on('tokens:targetsChanged', ({ userId, targetIds }) => {
+      if (userId === getViewerId()) announceOwn(targetIds);
+    }),
+    // Another scene was loaded: its tokens may be targeted already.
+    canvas.tokens.on('tokens:changed', ({ reason }) => {
+      if (reason === 'setTokens') showAll();
+    }),
+  ];
+  return () => offs.forEach((off) => off());
+}
+
 /**
  * GM side: players' moves and door use show up on the GM's canvas; the GM's own moves, door use and
  * token visibility go to the host, which filters and broadcasts them.
@@ -339,10 +393,12 @@ export function bindHostToCanvas(options: {
   host: BridgeHost;
   canvas: BridgeCanvas;
   getSceneId: () => string | null;
+  /** The GM as the canvas knows them. */
+  getViewerId: () => string;
   /** Players changed these tokens (HP, conditions, look): refresh what is computed from them. */
   onTokensChanged?: (tokenIds: string[]) => void;
 }): SessionCanvasBridge {
-  const { host, canvas, getSceneId, onTokensChanged } = options;
+  const { host, canvas, getSceneId, getViewerId, onTokensChanged } = options;
   let shown: SceneDocument | null = null;
   let applying = false;
 
@@ -406,6 +462,14 @@ export function bindHostToCanvas(options: {
     host.setDoorStateAsHost(id, wallId, nextState);
   });
 
+  const offTargets = bindTargets({
+    session: host,
+    canvas,
+    getViewerId,
+    getSceneId,
+    announce: (sceneId, tokenIds) => host.setTargetsAsHost(sceneId, tokenIds),
+  });
+
   return {
     resync: peekShown,
     publishScene(scene) {
@@ -418,6 +482,7 @@ export function bindHostToCanvas(options: {
       offMoved();
       offChanged();
       offDoor();
+      offTargets();
     },
   };
 }
@@ -430,12 +495,16 @@ export function bindHostToCanvas(options: {
 export function bindClientToCanvas(options: {
   client: BridgeClient;
   canvas: BridgeCanvas;
+  /** The player as the canvas knows them. */
+  getViewerId: () => string;
   /** Loads a whole scene into the canvas and the surrounding UI (levels, darkness, fog...). */
   showScene: (scene: SceneDocument) => void;
   /** The host changed these tokens (HP, conditions, look): refresh what is computed from them. */
   onTokensChanged?: (tokenIds: string[]) => void;
+  /** Damage or an effect to show over a token of the scene on the canvas. */
+  showTokenTexts?: (tokenId: string, entries: readonly TokenTextEntry[]) => void;
 }): SessionCanvasBridge {
-  const { client, canvas, showScene, onTokensChanged } = options;
+  const { client, canvas, getViewerId, showScene, onTokensChanged } = options;
   let shown: SceneDocument | null = null;
   let applying = false;
   let disposed = false;
@@ -625,6 +694,16 @@ export function bindClientToCanvas(options: {
   });
 
   sync();
+  const offTargets = bindTargets({
+    session: client,
+    canvas,
+    getViewerId,
+    getSceneId: () => shown?.id ?? null,
+    announce: (sceneId, tokenIds) => client.setTargets(sceneId, tokenIds),
+  });
+  const offTexts = client.onTokenTexts(({ sceneId, tokenId, entries }) => {
+    if (sceneId === shown?.id) options.showTokenTexts?.(tokenId, entries);
+  });
 
   return {
     resync() {
@@ -642,6 +721,8 @@ export function bindClientToCanvas(options: {
       offMoved();
       offChanged();
       offDoor();
+      offTargets();
+      offTexts();
     },
   };
 }

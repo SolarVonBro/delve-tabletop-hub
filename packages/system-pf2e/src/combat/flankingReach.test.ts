@@ -1,6 +1,7 @@
 import { createDocument, type ActorDocument, type TokenDocument } from '@delve/shared';
 import { describe, expect, it } from 'vitest';
-import { createPf2eActor } from '../schemas/index.js';
+import { preparePf2eActor } from '../actors/index.js';
+import { createPf2eActor, createPf2eItem } from '../schemas/index.js';
 import {
   computeTokenDistanceFt,
   evaluateFlanking,
@@ -53,7 +54,39 @@ describe('PF2e flanking', () => {
     const west = at('w', 1, 2);
     const north = at('n', 2, 1);
     expect(evaluateFlanking(west, target, [north]).isFlanked).toBe(false);
-    expect(evaluateFlanking(west, target, [{ ...north, hasGangUp: true }]).isFlanked).toBe(true);
+    expect(evaluateFlanking(west, target, [{ ...north, gangUp: [true] }]).isFlanked).toBe(true);
+  });
+
+  it('knows the other ways to gang up', () => {
+    const west = (gangUp: (boolean | number | string)[]) => at('w', 1, 2, { gangUp });
+    const north = at('n', 2, 1);
+    const corner = at('c', 1, 1);
+    const flanks = (attacker: MapTokenGeometry, ...others: MapTokenGeometry[]) =>
+      evaluateFlanking(attacker, target, others).isFlanked;
+    expect(flanks(west([true]), north)).toBe(true);
+    // Pack Tactics: two others have to threaten the target
+    expect(flanks(west([2]), north)).toBe(false);
+    expect(flanks(west([2]), north, corner)).toBe(true);
+    // Side by Side: the companion next to the target
+    const pet = { ...north, companion: 'animal-companion' as const };
+    expect(flanks(west(['animal-companion']), north)).toBe(false);
+    expect(flanks(west(['animal-companion']), pet)).toBe(true);
+  });
+
+  it('is for enemies, measured between the centers of large creatures', () => {
+    const east = at('e', 3, 2);
+    expect(evaluateFlanking(at('w', 1, 2), { ...target, disposition: 'friendly' }, [east]).isFlanked).toBe(false);
+    // Rows 1-2 and row 2: the squares would be opposite, the centers are not on one line through both sides
+    const large = { widthSquares: 2, heightSquares: 2, reachFt: 10 };
+    expect(evaluateFlanking(at('w', 0, 0, large), target, [at('n', 3, 1)]).isFlanked).toBe(false);
+    expect(evaluateFlanking(at('w', 0, 2, large), target, [at('n', 3, 2)]).isFlanked).toBe(true);
+  });
+
+  it('leaves a creature with Deny Advantage on guard against its equals', () => {
+    const wary = { ...target, offGuardable: 5 };
+    const by = (level: number) => evaluateFlanking(at('w', 1, 2, { level }), wary, [at('e', 3, 2)]);
+    expect(by(5)).toMatchObject({ isFlanked: true, offGuard: false, acModifier: null });
+    expect(by(6)).toMatchObject({ isFlanked: true, offGuard: true });
   });
 
   it('does not let a tiny creature without reach flank from the next square', () => {
@@ -81,6 +114,24 @@ describe('PF2e reach', () => {
   it('reports that a hidden token cannot flank', () => {
     const hidden = createDocument('Token', { hidden: true });
     expect(resolveTokenFlankingReach(hidden, npcWith([]))).toBeNull();
+  });
+
+  it('asks the setting, the side and the rules whether a token flanks', () => {
+    const ally = createDocument('Token', { disposition: 'friendly' });
+    const plain = npcWith([]);
+    expect(resolveTokenFlankingReach(ally, plain)).toBe(5);
+    expect(resolveTokenFlankingReach(ally, plain, () => false)).toBeNull();
+    expect(resolveTokenFlankingReach({ ...ally, disposition: 'neutral' }, plain)).toBeNull();
+    expect(resolveTokenFlankingReach({ ...ally, statusEffects: ['stunned:1'] }, plain)).toBeNull();
+
+    const ruled = (path: string, mode: string, value: unknown): ActorDocument => {
+      const actor = createPf2eActor('npc', 'Ruled');
+      const rule = { key: 'ActiveEffectLike', path: `system.attributes.${path}`, mode, value };
+      const item = createPf2eItem('effect', 'Rule', { rules: [rule] });
+      return preparePf2eActor({ ...actor, items: [item] });
+    };
+    expect(resolveTokenFlankingReach(ally, ruled('flanking.canFlank', 'override', false))).toBeNull();
+    expect(resolveTokenFlankingReach(ally, ruled('reach.base', 'add', 10))).toBe(15);
   });
 });
 

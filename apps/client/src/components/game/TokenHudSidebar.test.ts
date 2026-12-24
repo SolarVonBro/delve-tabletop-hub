@@ -104,8 +104,58 @@ describe('TokenHudSidebar', () => {
     await bow!.trigger('click');
     await w.get('.strike-name-btn').trigger('click');
     await sword!.trigger('click');
-    expect(w.emitted('hud-action')).toEqual([['strike-attack:bow:0'], ['strike-attack:bow:0']]);
-    expect(w.emitted('trigger-item')).toHaveLength(1);
+    expect(w.emitted('hud-action')).toEqual([['strike-attack:bow:0']]);
+    const [text, roll] = w.emitted<[{ show?: string; formulaOverride?: string }]>('trigger-item')!;
+    expect(text![0].show).toBe('window');
+    expect(roll![0].formulaOverride).toBe('1d20 + 7');
+  });
+
+  it('opens the description by the name, sends it to the chat by the icon and rolls by the d20', async () => {
+    const grapple: TokenHudDrawerItem = {
+      id: 'grapple',
+      label: 'Grapple',
+      actionId: 'roll:grapple',
+      describeActionId: 'describe:grapple',
+      chatActionId: 'chat:grapple',
+    };
+    const feat: TokenHudDrawerItem = { id: 'feat', label: 'Feat', kind: 'feat', description: 'Text' };
+    const w = mountDrawer([grapple, feat]);
+    for (const sel of ['.card-main-btn', '.card-icon-wrap', '[data-testid="card-roll"]']) {
+      await w.get(`[data-drawer-item="grapple"] ${sel}`).trigger('click');
+    }
+    expect(w.emitted('hud-action')).toEqual([
+      ['describe:grapple'],
+      ['chat:grapple'],
+      ['roll:grapple'],
+    ]);
+    await w.get('[data-drawer-item="feat"] .card-main-btn').trigger('click');
+    await w.get('[data-drawer-item="feat"] .card-icon-wrap').trigger('click');
+    expect(w.emitted('trigger-item')).toEqual([
+      [{ item: feat, show: 'window' }],
+      [{ item: feat, show: 'chat' }],
+    ]);
+    expect(w.find('[data-drawer-item="feat"] [data-testid="card-roll"]').exists()).toBe(false);
+  });
+
+  it('lets variants be dragged, but not the steps of the attack penalty', () => {
+    const w = mountDrawer([
+      {
+        id: 'divert',
+        label: 'Create a Diversion',
+        variantChips: [{ id: 'gesture', label: 'Gesture', actionId: 'roll:gesture' }],
+      },
+      {
+        id: 'trip',
+        label: 'Trip',
+        variantChips: [{ id: 'm0', label: '+7', actionId: 'roll:trip', tone: 'attack' }],
+      },
+      { id: 'forge', label: 'Create Forgery', proficient: false },
+    ]);
+    const drag = (sel: string): string | undefined => w.get(sel).attributes('draggable');
+    expect(drag('[data-chip="gesture"]')).toBe('true');
+    expect(drag('[data-chip="m0"]')).toBe('false');
+    expect(drag('[data-drawer-item="trip"]')).toBe('true');
+    expect(drag('[data-drawer-item="forge"]')).toBe('false');
   });
 
   it('remembers the "hide untrained" filter for the next actor', async () => {

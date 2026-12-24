@@ -231,4 +231,28 @@ describe('TokenManager (Sizes, Selection, Group Drag, Esc Cancel, Targeting, Twe
     expect(computeHealthEstimate(0, 100, 'ru').label).toBe('Без сознания');
     expect(computeHealthEstimate(85, 100, 'en').label).toBe('Barely Injured');
   });
+
+  it('targets follow the viewer, other users and the tokens on the scene', () => {
+    const mgr = new TokenManager({ grid: SQUARE_GRID });
+    const [a, b] = ['a', 'b'].map((id) => createDocument('Token', { id, name: id }));
+    mgr.setTokens([a!, b!]);
+    const announced: string[] = [];
+    mgr.on('tokens:targetsChanged', (e) => announced.push(`${e.userId}:${e.targetIds.join()}`));
+
+    mgr.toggleTarget('a', 'local', '#ffffff', false);
+    mgr.renameTargetUser('local', 'player', '#00ff00');
+    expect(mgr.getTargetsForUser('local')).toEqual([]);
+    expect(mgr.getTargetsForUser('player')).toEqual(['a']);
+
+    mgr.setRemoteTargets('gm', '#ff0000', ['b', 'unknown']);
+    expect(mgr.getTargetsForUser('gm')).toEqual(['b']);
+    expect(announced).toEqual(['local:a']);
+
+    // Another scene without token a
+    mgr.setTokens([b!]);
+    expect(mgr.getTargetsForUser('player')).toEqual([]);
+    expect(announced).toEqual(['local:a', 'player:']);
+    mgr.removeToken('b');
+    expect(announced.at(-1)).toBe('gm:');
+  });
 });

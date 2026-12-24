@@ -475,6 +475,7 @@ export class TokenManager {
       this.tokens.set(doc.id, structuredClone(doc));
       this.renderPositions.set(doc.id, { x: doc.x, y: doc.y, rotation: doc.rotation });
     }
+    this.dropMissingTargets();
     this.bus.emit('tokens:changed', { reason: 'setTokens' });
   }
 
@@ -493,9 +494,7 @@ export class TokenManager {
     this.selectedIds.delete(id);
     this.tweens.delete(id);
     if (this.hoveredId === id) this.hoveredId = null;
-    for (const entry of this.targetsByUser.values()) {
-      entry.tokenIds.delete(id);
-    }
+    this.dropMissingTargets();
     this.bus.emit('tokens:changed', { reason: 'remove' });
     return true;
   }
@@ -766,6 +765,34 @@ export class TokenManager {
     this.bus.emit('tokens:targetsChanged', { userId, targetIds: ids });
     this.bus.emit('tokens:changed', { reason: 'target' });
     return ids;
+  }
+
+  /** A target goes with its token: on deletion and when another scene is shown. */
+  private dropMissingTargets(): void {
+    for (const [userId, entry] of this.targetsByUser) {
+      const before = entry.tokenIds.size;
+      for (const id of entry.tokenIds) if (!this.tokens.has(id)) entry.tokenIds.delete(id);
+      if (entry.tokenIds.size === before) continue;
+      this.bus.emit('tokens:targetsChanged', { userId, targetIds: [...entry.tokenIds] });
+    }
+  }
+
+  /** Targets as another user chose them; nothing is announced back. */
+  setRemoteTargets(userId: string, userColor: string, tokenIds: readonly string[]): void {
+    const ids = tokenIds.filter((id) => this.tokens.has(id));
+    if (ids.length === 0 && !this.targetsByUser.has(userId)) return;
+    if (ids.length === 0) this.targetsByUser.delete(userId);
+    else this.targetsByUser.set(userId, { color: userColor, tokenIds: new Set(ids) });
+    this.bus.emit('tokens:changed', { reason: 'target' });
+  }
+
+  /** The viewer turned out to be another user (a player joined): their targets go with them. */
+  renameTargetUser(fromId: string, toId: string, userColor: string): void {
+    const entry = this.targetsByUser.get(fromId);
+    if (!entry || fromId === toId) return;
+    this.targetsByUser.delete(fromId);
+    this.targetsByUser.set(toId, { color: userColor, tokenIds: entry.tokenIds });
+    this.bus.emit('tokens:changed', { reason: 'target' });
   }
 
   clearTargets(userId: string): void {

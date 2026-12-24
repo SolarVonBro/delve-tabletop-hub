@@ -8,6 +8,7 @@ import {
   slugifyPf2e,
   type CreatureSize,
   type SaveType,
+  type Rarity,
 } from '../constants/index.js';
 import type { IwrProfile } from '../combat/iwr.js';
 import {
@@ -146,6 +147,7 @@ export interface NpcDerivedData {
   readonly spellDC: number | null;
   readonly spellAttack: number | null;
   readonly recallKnowledgeDC: number;
+  readonly rarity: Rarity;
   readonly effectiveSize: CreatureSize;
   /** Traits after `ActorTraits` rules. */
   readonly traits: readonly string[];
@@ -664,6 +666,7 @@ export function prepareNpcData(
     spellDC,
     spellAttack,
     recallKnowledgeDC,
+    rarity: sys.traits.rarity,
     effectiveSize,
     traits: sys.traits.value,
     strikes,

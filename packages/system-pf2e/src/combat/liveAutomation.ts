@@ -43,31 +43,17 @@ import {
 import type { Pf2eAuraDefinition, RuleElementSynthetics } from '../rules/elements/index.js';
 import { Pf2eAuraAutomationEngine, type AuraEffectAction } from './auras.js';
 import { evaluateFlanking, type MapTokenGeometry } from './flankingAndCover.js';
+import { ROUND_SECONDS, trackEffects } from '../effects/effectClock.js';
 import { evaluateIwrDamage, type IwrProfile } from './iwr.js';
 import type { PersistentDamageEntry } from './persistentDamage.js';
 import { resolveShieldBlock } from './shieldBlock.js';
-
-function statusEffectsToConditionMap(
-  token: TokenDocument | null,
-  actor: ActorDocument | null,
-): ConditionMap {
-  const map: ConditionMap = {};
-  const sysConds = (actor?.system?.['conditions'] as Record<string, unknown> | undefined) ?? {};
-  for (const [rawKey, val] of Object.entries(sysConds)) {
-    const slug = normalizeConditionSlug(rawKey);
-    if (!slug) continue;
-    if (typeof val === 'number' && val > 0) map[slug] = val;
-    else if (val === true) map[slug] = true;
-  }
-  for (const raw of token?.statusEffects ?? []) {
-    const [k, v] = raw.split(':');
-    const slug = normalizeConditionSlug(k ?? '');
-    if (!slug) continue;
-    const n = v !== undefined && v !== '' ? Number(v) : NaN;
-    map[slug] = Number.isFinite(n) && n > 0 ? n : true;
-  }
-  return map;
-}
+import {
+  concernsTarget,
+  conditionsOf as statusEffectsToConditionMap,
+  feintEffectsAgainst,
+  resolveCheck,
+  resolveCheckOutcome,
+} from '../actions/checkOutcome.js';
 
 function conditionMapToStatusEffects(map: Readonly<ConditionMap>): string[] {
   const out: string[] = [];
@@ -188,75 +174,99 @@ function readTargetAc(targetActor: ActorDocument | null): number | null {
   return typeof attrs?.ac === 'number' ? attrs.ac : null;
 }
 
-const INCAPACITATING_SLUGS = new Set([
+/** Conditions that do not let a creature flank: it cannot act, or its rules say so. */
+const CANNOT_FLANK = new Set([
+  'confused',
   'dead',
   'dying',
-  'unconscious',
   'paralyzed',
   'petrified',
   'restrained',
+  'stunned',
+  'unconscious',
 ]);
+
+const synthetics = (actor: ActorDocument | null | undefined): RuleElementSynthetics | undefined =>
+  (actor?.system.derived as { synthetics?: RuleElementSynthetics } | undefined)?.synthetics;
+
+/** Values the rules of the items give to a field of `system.attributes`. */
+const ruleChanges = (actor: ActorDocument | null | undefined, path: string) =>
+  (synthetics(actor)?.activeEffectLikes ?? []).filter(
+    (change) => change.path === `system.attributes.${path}`,
+  );
+
+/** The last value a rule has set. */
+const ruleValue = (actor: ActorDocument | null | undefined, path: string): unknown =>
+  ruleChanges(actor, path).at(-1)?.value;
+
+function reachOf(base: number, traits: readonly string[]): number {
+  const slugs = traits.map((trait) => trait.toLowerCase());
+  if (slugs.includes('reach')) return base + 5;
+  const fixed = slugs.map((slug) => /^reach-(\d{1,3})$/.exec(slug)?.[1]).find(Boolean);
+  return Number(fixed) || base;
+}
+
+/** Reach without a weapon: by size, and what the rules add to it. */
+function baseReachFt(t: TokenDocument, actor: ActorDocument | null | undefined): number {
+  const size = t.width >= 4 ? 20 : t.width >= 3 ? 15 : t.width >= 2 ? 10 : t.width < 1 ? 0 : 5;
+  return ruleChanges(actor, 'reach.base').reduce((reach, { mode, value }) => {
+    const amount = Number(value) || 0;
+    if (mode === 'add') return reach + amount;
+    if (mode === 'subtract') return reach - amount;
+    if (mode === 'upgrade') return Math.max(reach, amount);
+    if (mode === 'downgrade') return Math.min(reach, amount);
+    return mode === 'override' ? amount : reach;
+  }, size);
+}
 
 /** Longest melee reach (`CreaturePF2e#getReach`): `reach` adds 5 feet to the base once, `reach-N` sets N. */
 export function deriveActorReachFt(t: TokenDocument, actor?: ActorDocument | null): number {
-  const base = t.width >= 4 ? 20 : t.width >= 3 ? 15 : t.width >= 2 ? 10 : t.width < 1 ? 0 : 5;
-  if (!actor) return base;
-  const prepared = actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
+  const prepared =
+    !actor || actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
+  const base = baseReachFt(t, prepared);
   const melee: Array<readonly string[]> = [];
-  if (prepared.type === 'character') {
+  if (prepared?.type === 'character') {
     for (const st of (prepared.system.derived as CharacterDerivedData).strikes ?? []) {
       if (!st.isRanged) melee.push(st.traits);
     }
-  } else if (prepared.type === 'npc') {
+  } else if (prepared?.type === 'npc') {
     for (const st of (prepared.system.derived as NpcDerivedData).strikes ?? []) {
       if (st.weaponType !== 'ranged') melee.push(st.traits);
     }
   }
-  if (melee.length === 0) return base;
-  return Math.max(
-    ...melee.map((traits) => {
-      const slugs = traits.map((tr) => tr.toLowerCase());
-      if (slugs.includes('reach')) return base + 5;
-      const fixed = slugs.map((slug) => /^reach-(\d{1,3})$/.exec(slug)?.[1]).find(Boolean);
-      return Number(fixed) || base;
-    }),
-  );
+  return melee.length > 0 ? Math.max(...melee.map((traits) => reachOf(base, traits))) : base;
 }
+
+const detectsFlanking = (getSetting?: (key: string) => unknown): boolean =>
+  getSetting?.('flankingDetection') !== false;
 
 /** Reach a token flanks with on the canvas (`TokenPF2e#canFlank`); `null` when it cannot flank at all. */
 export function resolveTokenFlankingReach(
   token: TokenDocument,
   actor: ActorDocument | null,
+  getSetting?: (key: string) => unknown,
 ): number | null {
+  if (!detectsFlanking(getSetting)) return null;
   const geometry = tokenToGeometry(token, actor);
   return geometry.canThreaten === false ? null : (geometry.reachFt ?? 5);
 }
 
 function tokenToGeometry(t: TokenDocument, actor?: ActorDocument | null): MapTokenGeometry {
   const conds = statusEffectsToConditionMap(t, actor ?? null);
-  const hasIncap = Object.entries(conds).some(
-    ([slug, val]) => Boolean(val) && INCAPACITATING_SLUGS.has(slug.toLowerCase()),
+  const canAct = !Object.entries(conds).some(
+    ([slug, val]) => Boolean(val) && CANNOT_FLANK.has(slug.toLowerCase()),
   );
-  const vitals = actor ? readActorVitals(t, actor) : null;
-  const isAlive = vitals ? vitals.hp > 0 : true;
+  const isAlive = actor ? readActorVitals(t, actor).hp > 0 : true;
   const isCreature = !actor || actor.type === 'character' || actor.type === 'npc';
-  const iwrImm =
-    (actor?.system.derived as { iwr?: { immunities?: Array<{ type: string }> } } | undefined)?.iwr
-      ?.immunities ?? [];
-  const flankable =
-    !t.hidden &&
-    !iwrImm.some((im) => im.type === 'off-guard' || im.type === 'flanking') &&
-    !(actor?.items ?? []).some(
-      (it) =>
-        (it.type === 'action' || it.type === 'feat') &&
-        /all-around[\s-]vision|круговое зрение/i.test(it.name),
-    );
-  const hasGangUp = (actor?.items ?? []).some(
-    (it) =>
-      it.type === 'feat' &&
-      (/gang[\s-]up|нападение толпой/i.test(it.name) ||
-        (it.system as { slug?: string }).slug === 'gang-up'),
+  // Neutral creatures belong to no alliance, and flanking takes allies
+  const hasSide = t.disposition === 'friendly' || t.disposition === 'hostile';
+  const derived = actor?.system.derived as
+    { level?: number; iwr?: { immunities?: Array<{ type: string }> } } | undefined;
+  const traits = ((actor?.system.traits as { value?: string[] } | undefined)?.value ?? []).map((v) =>
+    v.toLowerCase(),
   );
+  const immune = (derived?.iwr?.immunities ?? []).some((im) => im.type === 'off-guard');
+  const offGuardable = ruleValue(actor, 'flanking.offGuardable');
   return {
     id: t.id,
     x: t.x,
@@ -265,11 +275,31 @@ function tokenToGeometry(t: TokenDocument, actor?: ActorDocument | null): MapTok
     heightSquares: t.height,
     elevation: t.elevation,
     depthSquares: t.depth,
-    disposition: t.disposition === 'secret' ? 'neutral' : t.disposition,
+    disposition: hasSide ? t.disposition : 'neutral',
     reachFt: deriveActorReachFt(t, actor),
-    canThreaten: !t.hidden && isCreature && isAlive && !hasIncap,
-    flankable,
-    hasGangUp,
+    canThreaten:
+      !t.hidden &&
+      isCreature &&
+      isAlive &&
+      canAct &&
+      hasSide &&
+      ruleValue(actor, 'flanking.canFlank') !== false,
+    flankable:
+      !t.hidden &&
+      !(actor?.type === 'npc' && traits.includes('troop')) &&
+      ruleValue(actor, 'flanking.flankable') !== false,
+    offGuardable: immune
+      ? false
+      : typeof offGuardable === 'number' || typeof offGuardable === 'boolean'
+        ? offGuardable
+        : true,
+    level: derived?.level ?? 0,
+    gangUp: ruleChanges(actor, 'flanking.canGangUp').map((c) => c.value as boolean | number | string),
+    companion: traits.includes('eidolon')
+      ? 'eidolon'
+      : traits.includes('minion') && !traits.includes('construct')
+        ? 'animal-companion'
+        : null,
   };
 }
 
@@ -418,6 +448,12 @@ function evaluateAuras(input: AuraAutomationInput): readonly AuraAutomationActio
 export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
   evaluateAuras,
   getFlankingReach: resolveTokenFlankingReach,
+  roundSeconds: ROUND_SECONDS,
+  trackEffects,
+
+  concernsTarget,
+  resolveCheck,
+  resolveCheckOutcome,
 
   evaluateAttackContext(input: CombatAttackContextInput): CombatAttackContextResult {
     const notes: string[] = [];
@@ -453,7 +489,7 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
       input.isMelee ??
       (!input.isSpell && !traits.includes('ranged') && !traits.some((t) => t.startsWith('range')));
 
-    if (isMelee && input.attackerToken && input.targetToken) {
+    if (isMelee && input.attackerToken && input.targetToken && detectsFlanking(input.getSetting)) {
       const resolvedActors = input.actorsById;
       const getActorForTok = (tok: TokenDocument): ActorDocument | null => {
         if (tok.id === input.attackerToken?.id) return input.attackerActor;
@@ -465,13 +501,17 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
         );
       };
       const others = input.allTokens.map((tok) => tokenToGeometry(tok, getActorForTok(tok)));
+      const attacker = tokenToGeometry(input.attackerToken, input.attackerActor);
       const flank = evaluateFlanking(
-        tokenToGeometry(input.attackerToken, input.attackerActor),
+        // The reach of the attack itself, not the longest one
+        input.attackTraits
+          ? { ...attacker, reachFt: reachOf(baseReachFt(input.attackerToken, input.attackerActor), traits) }
+          : attacker,
         tokenToGeometry(input.targetToken, input.targetActor),
         others,
         { gridSize: input.gridSize, gridDistance: input.gridDistance },
       );
-      if (flank.isFlanked) {
+      if (flank.offGuard) {
         flanking = true;
         if (targetAc !== null && !acAlreadyOffGuard) targetAc -= 2;
         notes.push('Фланкирование: цель застанута врасплох (−2 к КБ)');
@@ -492,6 +532,16 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
     ) {
       if (targetAc !== null && !acAlreadyOffGuard) targetAc -= 2;
       notes.push('Цель застанута врасплох (−2 к КБ)');
+    } else if (
+      !flanking &&
+      isMelee &&
+      feintEffectsAgainst(input.targetActor, {
+        token: input.attackerToken,
+        actor: input.attackerActor,
+      }).length > 0
+    ) {
+      if (targetAc !== null && !acAlreadyOffGuard) targetAc -= 2;
+      notes.push('Цель обманута Финтом (−2 к КБ)');
     }
 
     // 2. Cover bonus to target AC
@@ -674,7 +724,6 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
     );
 
     const details: string[] = [];
-    if (iwrSummary) details.push(iwrSummary);
     if (shieldBlocked > 0) {
       details.push(
         isRu
@@ -691,7 +740,7 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
         !iwrProfile.immunities.some((i) => (i.type as string) === 'death-effects')) ||
         totalApplied >= vitals.maxHp * 2);
 
-    // Totals stay out of the text: everyone reads the chat, and the hit points of an enemy are private
+    // Totals, weaknesses and resistances stay out of the text: everyone reads the chat
     const summaryLine = isRu
       ? `${input.token.name}: −${totalApplied} ОЗ${details.length ? ` [${details.join('; ')}]` : ''}`
       : `${input.token.name}: −${totalApplied} HP${details.length ? ` [${details.join('; ')}]` : ''}`;

@@ -71,9 +71,10 @@ function createEngine(profile: PerformanceProfile, animated = true) {
   return { engine, internals: engine as unknown as EngineInternals };
 }
 
-async function framesPerSecond(profile: PerformanceProfile, animated = true) {
+async function framesPerSecond(profile: PerformanceProfile, animated = true, rain = false) {
   const advance = stubFrames();
-  const { internals } = createEngine(profile, animated);
+  const { engine, internals } = createEngine(profile, animated);
+  if (rain) engine.setWeather('rain');
   // The visibility pipeline that loading started finishes on its own time
   await new Promise((resolve) => setTimeout(resolve, 20));
   await internals.runVisibilityPipeline();
@@ -82,6 +83,17 @@ async function framesPerSecond(profile: PerformanceProfile, animated = true) {
   advance(60);
   return { internals, renders: internals.scheduler.renderCount - before };
 }
+
+describe('Weather keeps to the frame rate of the profile', () => {
+  it('balanced draws it at 30 FPS, ultra at 60, eco not at all', async () => {
+    const balanced = await framesPerSecond('balanced', false, true);
+    expect(balanced.internals.scheduler.hasLease('weather')).toBe(true);
+    expect(balanced.renders).toBeGreaterThanOrEqual(28);
+    expect(balanced.renders).toBeLessThanOrEqual(31);
+    expect((await framesPerSecond('ultra', false, true)).renders).toBeGreaterThanOrEqual(58);
+    expect((await framesPerSecond('eco', false, true)).renders).toBe(0);
+  });
+});
 
 describe('Animated lights keep to the frame rate of the profile', () => {
   it('balanced draws them at 30 FPS, ultra at 60', async () => {

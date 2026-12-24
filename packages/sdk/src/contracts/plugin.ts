@@ -8,9 +8,11 @@ import type {
   MessageDictionary,
   MigrationStep,
   OwnershipLevel,
+  RollCheckRef,
   RollMode,
   Schema,
   SearchableEntry,
+  StructuredRollInput,
   TokenDocument,
   UserDocument,
 } from '@delve/shared';
@@ -198,6 +200,7 @@ export interface CombatAttackContextInput {
   isSpell?: boolean;
   isAuditory?: boolean;
   coverLevel?: 'none' | 'lesser' | 'standard' | 'greater';
+  getSetting?: (key: string) => unknown;
 }
 
 export interface CombatAttackContextResult {
@@ -269,7 +272,118 @@ export interface CombatTurnTickResult {
   messages: CombatTurnTickMessage[];
 }
 
+/** A check against a creature, before the roll. The host asks for it: only the host knows every actor. */
+export interface CheckTargetInput {
+  readonly check: RollCheckRef;
+  readonly actor: ActorDocument | null;
+  readonly token: TokenDocument | null;
+  readonly targetActor: ActorDocument | null;
+  readonly targetToken: TokenDocument | null;
+  /** Somebody besides the GM owns the target: its numbers are no secret to the players. */
+  readonly targetHasPlayerOwner: boolean;
+  readonly locale?: 'ru' | 'en';
+  readonly getSetting?: (key: string) => unknown;
+}
+
+export interface CheckTargetResult {
+  /** DC of the target; `null` when the action has none, and the check is then an ordinary roll. */
+  readonly dc: number | null;
+  readonly dcHidden?: boolean;
+  /** Modifiers that depend on the target; they are not in the formula yet. */
+  readonly modifiers?: readonly SheetModifierEntry[];
+  /** Results that count as better ones: `{ success: 'criticalSuccess' }`. */
+  readonly raise?: StructuredRollInput['raise'];
+  /** Why the action makes no sense against this target. */
+  readonly warning?: string;
+}
+
+export interface CheckOutcomeInput extends CheckTargetInput {
+  /** Missing when the check had no DC. */
+  readonly degree?: 'criticalSuccess' | 'success' | 'failure' | 'criticalFailure';
+  readonly total: number;
+  /** Attack against the target instead of an action (`check.action` is `strike`). */
+  readonly isMelee?: boolean;
+  /** Which of the `options` of the result was picked. */
+  readonly option?: string;
+}
+
+/** What a result does to one creature. */
+export interface CheckOutcomeChange {
+  readonly who: 'self' | 'target';
+  /** Conditions to set; `null` takes one off. */
+  readonly conditions?: Readonly<Record<string, number | boolean | null>>;
+  readonly addItems?: readonly ItemDocument[];
+  readonly removeItemIds?: readonly string[];
+}
+
+/** A choice that belongs to somebody else than the one who rolled. */
+export interface CheckOutcomeOption {
+  readonly id: string;
+  readonly label: string;
+}
+
+export interface CheckOutcomeResult {
+  readonly changes: readonly CheckOutcomeChange[];
+  /** Lines of the card without names, "Target: Grabbed". */
+  readonly lines: readonly string[];
+  /** What the GM reads instead: DCs and results the players must not know. */
+  readonly gmLines?: readonly string[];
+  /** The world wants the GM to press a button first. */
+  readonly manual?: boolean;
+  /** The result goes on as somebody decides: the GM presses one, and the check is resolved with it. */
+  readonly options?: readonly CheckOutcomeOption[];
+  /** Rolls the result calls for, e.g. the healing of Treat Wounds. */
+  readonly rolls?: readonly SheetRollRequest[];
+  /** Compendium data is being loaded: call again when the promise is done (it never rejects). */
+  readonly pending?: Promise<void>;
+}
+
+export interface ClockCombatant {
+  readonly tokenId: string | null;
+  readonly actorId: string | null;
+  /** Every token of the actor is the same creature. */
+  readonly linked: boolean;
+  readonly initiative: number | null;
+}
+
+/** What durations are measured by. */
+export interface GameClock {
+  /** Seconds. */
+  readonly worldTime: number;
+  /** The running encounter. */
+  readonly combat: { readonly combatants: readonly ClockCombatant[]; readonly turn: number } | null;
+  /** An encounter has just ended for this creature. */
+  readonly encounterEnded?: boolean;
+}
+
+export interface EffectTrackInput {
+  /** Source data of the actor, with the items of its token. */
+  readonly actor: ActorDocument;
+  readonly token: TokenDocument | null;
+  /** Slugs of the conditions the creature has. */
+  readonly conditions: readonly string[];
+  readonly clock: GameClock;
+  readonly getSetting?: (key: string) => unknown;
+}
+
+export interface EffectTrackResult {
+  /** New versions of items the actor has. */
+  readonly items: readonly ItemDocument[];
+  readonly removeItemIds: readonly string[];
+  readonly endConditions: readonly string[];
+}
+
 export interface CombatAutomationProvider {
+  /** World time that passes in a round. */
+  readonly roundSeconds?: number;
+  /** What the time does to the effects of an actor; `null` = nothing. Runs on the host only. */
+  trackEffects?(input: EffectTrackInput): EffectTrackResult | null;
+  /** Whether the action has a target at all: a player's screen names it before the host adds the DC. */
+  concernsTarget?(check: RollCheckRef): boolean;
+  /** DC, modifiers and secrecy of a check that is made against a target. */
+  resolveCheck?(input: CheckTargetInput): CheckTargetResult | null;
+  /** Conditions and effects that follow from the result of a check. Runs on the host only. */
+  resolveCheckOutcome?(input: CheckOutcomeInput): CheckOutcomeResult | null;
   evaluateAttackContext(input: CombatAttackContextInput): CombatAttackContextResult;
   applyDamage(input: CombatDamageApplyInput): CombatDamageApplyResult;
   runTurnStart(input: CombatTurnTickInput): CombatTurnTickResult;
@@ -280,7 +394,11 @@ export interface CombatAutomationProvider {
     actorSystemPatch?: Record<string, unknown>;
   };
   /** Attack reach for the flanking highlight; `null` when the token cannot flank. */
-  getFlankingReach?(token: TokenDocument, actor: ActorDocument | null): number | null;
+  getFlankingReach?(
+    token: TokenDocument,
+    actor: ActorDocument | null,
+    getSetting?: (key: string) => unknown,
+  ): number | null;
   /**
    * Applies aura rules to a changed board and returns what to add to or take from the tokens. The first call
    * for a scene only records who already stands in which aura; effect items (`addItems`) follow from the
@@ -345,6 +463,10 @@ export interface ChatCardFollowUpAction {
   readonly actionId: string;
   /** Degrees of success the button is offered for; every result when omitted. */
   readonly outcomes?: readonly ('criticalSuccess' | 'success' | 'failure' | 'criticalFailure')[];
+  /** Made by the creatures the viewer has selected, not by the one the card belongs to: a saving throw. */
+  readonly bySelected?: boolean;
+  /** What the button rolls against. */
+  readonly dc?: number;
 }
 
 /** Line added to a roll card for some degrees of success, e.g. the money earned. */
@@ -354,6 +476,8 @@ export interface ChatCardOutcomeNote {
 }
 
 export interface SheetRollRequest {
+  /** Item or spell the roll is made with, when the label says more: names its damage. */
+  title?: string;
   label: string;
   formula: string;
   kind?: 'check' | 'attack' | 'damage' | 'spell' | 'save' | 'skill';
@@ -377,6 +501,11 @@ export interface SheetRollRequest {
   flatChecks?: readonly CombatFlatCheckReport[];
   targetName?: string | null;
   targetTokenId?: string | null;
+  /** The action the check belongs to: the DC and the result come from the target. */
+  check?: RollCheckRef;
+  dcHidden?: boolean;
+  raise?: StructuredRollInput['raise'];
+  rerollOf?: string;
   actions?: readonly ChatCardFollowUpAction[];
   notes?: readonly ChatCardOutcomeNote[];
   /** The total is not damage to a creature: no "apply damage" buttons. */
@@ -401,6 +530,10 @@ export interface SheetChatCardRequest {
     width?: number;
     angle?: number;
   } | null;
+  /** Buttons that go on from the card. They run `onHudAction`, ids start with `card:`. */
+  actions?: readonly ChatCardFollowUpAction[];
+  /** Token the card belongs to: an unlinked one has its own statistics. */
+  speakerTokenId?: string;
 }
 
 export interface SheetDropPayload {
@@ -900,6 +1033,12 @@ export interface TokenHudDrawerItem {
   readonly label: string;
   /** Run by the right button: asks for another statistic, DC or penalty first. */
   readonly alternateActionId?: string;
+  /** Opens the text of the action, when it is not on the card itself (`description`). */
+  readonly describeActionId?: string;
+  /** Sends that text to the chat. */
+  readonly chatActionId?: string;
+  /** The button of the card does something without dice (rest, a message in the chat). */
+  readonly noRoll?: boolean;
   /** Overrides the roll mode of the chat, e.g. for secret checks. */
   readonly rollMode?: SheetRollRequest['rollMode'];
   readonly subtitle?: string;
@@ -1030,6 +1169,8 @@ export interface TokenHudModel {
   readonly npcExtras?: TokenHudNpcExtras | null;
   readonly resources?: readonly TokenHudResourceCounter[];
   readonly activeEffects?: readonly TokenHudEffectBadge[];
+  /** How long conditions last, by slug; those that do not end by themselves are left out. */
+  readonly conditionDurations?: Readonly<Record<string, string>>;
   readonly canRest?: boolean;
   readonly iwr?: {
     readonly immunities: readonly string[];
@@ -1055,6 +1196,8 @@ export interface TokenHudViewerContext {
   readonly isGm?: boolean;
   /** `false` blocks actions that need an encounter (stances). */
   readonly inCombat?: boolean;
+  /** Seconds, for what effects have left. */
+  readonly worldTime?: number;
   /** Reads a world setting of the active game system. */
   readonly getSetting?: (key: string) => unknown;
   /** Macros pinned to this actor, listed in the Extras sidebar. */
@@ -1063,6 +1206,14 @@ export interface TokenHudViewerContext {
     readonly name: string;
     readonly img?: string | null;
   }[];
+  /** Chat card whose button is pressed. */
+  readonly card?: {
+    readonly title: string;
+    readonly traits: readonly string[];
+    readonly img?: string;
+    readonly damageFormula?: string;
+    readonly damageType?: string;
+  };
 }
 
 export interface TokenHudDialogField {
@@ -1092,6 +1243,14 @@ export interface TokenHudDialog {
     /** Gets the values appended as a query string: `dc=15&agile=true`. */
     readonly actionPrefix: string;
     readonly confirmLabel: string;
+    /** The filled in form can be dragged to a shortcut or to the hotbar as this card. */
+    readonly drag?: {
+      readonly ref: string;
+      readonly name: string;
+      readonly img?: string;
+      /** An attack: the slot asks for the penalty (`map`) on every use. */
+      readonly attack?: boolean;
+    };
   };
   readonly options?: readonly {
     readonly label: string;
@@ -1107,9 +1266,19 @@ export interface TokenHudInteractionResult {
   readonly tokenDispositionPatch?: TokenDocument['disposition'];
   readonly rollRequest?: SheetRollRequest;
   readonly chatCard?: SheetChatCardRequest;
+  /** Show this text in a window of the viewer. */
+  readonly describe?: {
+    readonly title: string;
+    readonly img?: string;
+    /** Trait names in the viewer's language. */
+    readonly traits?: readonly string[];
+    readonly content: string;
+  };
   readonly message?: string;
   /** The action was not performed; `message` says why. */
   readonly refused?: boolean;
+  /** Conditions to set on the token of the HUD; `null` takes one off. */
+  readonly conditions?: Readonly<Record<string, number | boolean | null>>;
   /** Ask the client to open the sheet of an embedded item. */
   readonly openItemSheet?: { readonly itemId: string; readonly actorId: string };
   /** Ask the client to run a macro. */
@@ -1123,8 +1292,50 @@ export interface TokenHudInteractionResult {
   readonly pending?: Promise<void>;
 }
 
+/** How a link to an action (`[[/act grapple dc=20]]`) of a rules text looks. */
+export interface TextActionLink {
+  readonly label: string;
+  /** DC and statistic, shown in brackets. */
+  readonly details?: string;
+  readonly glyph?: string;
+  readonly traits?: readonly string[];
+}
+
+/** How a link to a check (`@Check[will|dc:20]`) of a rules text looks. */
+export interface TextCheckLink {
+  readonly label: string;
+  /** The viewer must not learn the DC from the text, nor from the roll. */
+  readonly dcHidden?: boolean;
+}
+
+/** Who reads the text. */
+export interface TextLinkViewer {
+  readonly isGm: boolean;
+  /** The text belongs to a creature or a message of the viewer. */
+  readonly knowsDc?: boolean;
+  getSetting?(key: string): unknown;
+}
+
 export interface TokenHudModelProvider {
   readonly id: string;
+  /**
+   * A link to an action in a rules text; `null` for an unknown action. A click sends
+   * `act-link:<slug>?<params>` to `onHudAction` of the selected creature.
+   */
+  actionLink?(
+    slug: string,
+    params: Readonly<Record<string, string>>,
+    locale: 'ru' | 'en',
+    isGm: boolean,
+  ): TextActionLink | null;
+  /** A link to a check. A click sends `check-link:<params>` to `onHudAction` of the creature that rolls. */
+  checkLink?(
+    params: Readonly<Record<string, string>>,
+    locale: 'ru' | 'en',
+    viewer: TextLinkViewer,
+  ): TextCheckLink | null;
+  /** Name of a trait in the viewer's language, for cards and dialogs that carry its slug. */
+  traitLabel?(slug: string, locale: 'ru' | 'en'): string;
   buildHudModel(
     token: TokenDocument,
     actor: ActorDocument | null,

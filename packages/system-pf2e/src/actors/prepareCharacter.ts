@@ -126,6 +126,8 @@ export interface PreparedStrikeDamage {
   readonly extraDamage: readonly WeaponPropertyRuneDamage[];
 }
 
+const FIST_ICON = 'systems/pf2e/icons/features/classes/powerful-fist.webp';
+
 export interface PreparedWeaponStrike {
   readonly itemId: string;
   readonly slug: string;
@@ -1381,7 +1383,7 @@ export function prepareCharacterData(
       itemId: wItem.id,
       slug: wSlug,
       name: wItem.name,
-      img: rule ? (wItem.img ?? undefined) : undefined,
+      img: rule ? (wItem.img ?? undefined) : wItem.id === UNARMED_STRIKE_ID ? FIST_ICON : undefined,
       category: ws.category,
       group: ws.group,
       traits,

@@ -1,5 +1,4 @@
 import { parseTemplateEnricher, type ChatCardTemplateMeta } from '@delve/shared';
-import type { SheetModifierEntry } from '@delve/sdk';
 import {
   ATTRIBUTE_ABBREVIATIONS,
   ATTRIBUTE_LABELS,
@@ -42,33 +41,7 @@ export function formatBreakdownTooltip(report: RollInspectionReport, locale: Pf2
   return `${report.formula} — ${activeLine} | ${supPrefix}: ${supParts.join(', ')}`;
 }
 
-export function reportToSheetModifiers(
-  report: RollInspectionReport,
-  locale: Pf2eLocale,
-): SheetModifierEntry[] {
-  const out: SheetModifierEntry[] = [];
-  for (const mod of report.appliedModifiers) {
-    out.push({
-      slug: mod.slug,
-      label: locale === 'ru' ? mod.labelRu || mod.label : mod.labelEn || mod.label,
-      type: mod.type,
-      modifier: mod.modifier,
-      enabled: true,
-      suppressed: false,
-    });
-  }
-  for (const mod of report.suppressedModifiers) {
-    out.push({
-      slug: mod.slug,
-      label: locale === 'ru' ? mod.labelRu || mod.label : mod.labelEn || mod.label,
-      type: mod.type,
-      modifier: mod.modifier,
-      enabled: true,
-      suppressed: true,
-    });
-  }
-  return out;
-}
+export { reportToSheetModifiers } from '../hud/actionRolls.js';
 
 export function getProficiencyOptions(
   locale: Pf2eLocale,

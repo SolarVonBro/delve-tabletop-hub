@@ -13,6 +13,7 @@ import {
   type SelectOption,
   useI18n,
 } from '@delve/ui';
+import Pf2eMaxHp from './Pf2eMaxHp.vue';
 import { SAVE_TYPES, SPEED_TYPES, type AttributeSlug } from '../constants/index.js';
 import { CONDITION_CATALOG, type ConditionSlug } from '../conditions/index.js';
 import { prepareFamiliarData, type FamiliarDerivedData } from '../actors/index.js';
@@ -167,7 +168,7 @@ function onDropSheet(ev: DragEvent): void {
     v-if="prepared && derived"
     class="pf2e-sheet"
     @dragover.prevent
-    @drop.prevent="onDropSheet"
+    @drop.prevent.stop="onDropSheet"
   >
     <header class="pf2e-header">
       <div class="pf2e-head-top">
@@ -251,7 +252,7 @@ function onDropSheet(ev: DragEvent): void {
                 @change="setCurrentHp(Number(($event.target as HTMLInputElement).value) || 0)"
               />
               <span>/</span>
-              <strong>{{ derived.maxHp }}</strong>
+              <Pf2eMaxHp :max-hp="derived.maxHp" :synthetics="derived.synthetics" />
             </div>
           </div>
           <div class="pf2e-stat-box">

@@ -16,6 +16,8 @@ import {
   followEffectsOf,
   FOLLOW_RANK_FLAG,
 } from '../effects/index.js';
+import { actionModifiers, totalOf } from './actionRolls.js';
+import { infoOf } from './describe.js';
 import { askChoice, splitAnswers } from './effectChoices.js';
 import {
   foundryActionIcon,
@@ -48,11 +50,13 @@ const rankIndex = (rank: number | null): 0 | 1 | 2 | 3 | 4 | null =>
   rank === null ? null : (Math.max(0, Math.min(4, Math.trunc(rank))) as 0 | 1 | 2 | 3 | 4);
 
 /** Chirurgeons attempt Medicine checks with Crafting when it is better. */
-function skillStatistic(actor: ActorDocument, slug: string, locale: HudLocale): HudStatistic | null {
+export function skillStatistic(actor: ActorDocument, slug: string, locale: HudLocale): HudStatistic | null {
   const stat = getStatistic(actor, slug, locale);
   if (slug !== 'medicine' || !stat || !hasFeat(actor, ['chirurgeon'])) return stat;
   const crafting = getStatistic(actor, 'crafting', locale);
-  return crafting && crafting.mod > stat.mod ? { ...stat, mod: crafting.mod } : stat;
+  return crafting && crafting.mod > stat.mod
+    ? { ...stat, mod: crafting.mod, report: crafting.report }
+    : stat;
 }
 
 export function loresOf(actor: ActorDocument, locale: HudLocale): HudStatistic[] {
@@ -67,29 +71,32 @@ export function loresOf(actor: ActorDocument, locale: HudLocale): HudStatistic[]
     .flatMap((slug) => getStatistic(actor, slug, locale) ?? []);
 }
 
+/** Every chip and card rolls through the same id, so a shortcut and a click always do the same. */
 function variantsOf(
+  ctx: HudActionContext,
   act: Pf2eSkillActionDef,
-  statistic: string,
-  mod: number,
-  locale: HudLocale,
+  stat: HudStatistic,
 ): TokenHudDrawerVariantChip[] | undefined {
+  const { locale } = ctx;
   if (act.mapAgile !== undefined && act.mapAgile !== null) {
     const step = act.mapAgile ? 4 : 5;
     return [0, 1, 2].map((i) => ({
       id: `${act.key}-m${i}`,
-      label: formatSignedModifier(mod - step * i),
-      formula: formatCheckFormula(mod - step * i),
+      label: formatSignedModifier(
+        totalOf(actionModifiers(ctx, { action: act.key, statistic: stat, map: -step * i })),
+      ),
       tone: 'attack',
-      alternateActionId: `alternates:${statistic}:${act.key}:${i}`,
+      actionId: `use-alternate:${stat.slug}:${act.key}:${i}`,
+      alternateActionId: `alternates:${stat.slug}:${act.key}:${i}`,
     }));
   }
   if (!act.subVariants?.length) return undefined;
   return act.subVariants.map((sv) => ({
     id: `${act.key}-${sv.slug}`,
     label: locale === 'ru' ? sv.labelRu : sv.labelEn,
-    formula: formatCheckFormula(mod),
     tone: 'default',
-    alternateActionId: `alternates:${statistic}:${act.key}:${sv.slug}`,
+    actionId: `use-alternate:${stat.slug}:${act.key}:${sv.slug}`,
+    alternateActionId: `alternates:${stat.slug}:${act.key}:${sv.slug}`,
   }));
 }
 
@@ -131,6 +138,7 @@ export function buildSkillsDrawer(
   viewer: TokenHudViewerContext,
 ): TokenHudDrawerGroup {
   const ru = locale === 'ru';
+  const ctx: HudActionContext = { actor, prepared: actor, locale, viewer, t: (r, e) => (ru ? r : e) };
   const isCharacter = actor.type === 'character';
   const improvises = hasFeat(actor, IMPROVISATION_FEATS);
 
@@ -153,25 +161,20 @@ export function buildSkillsDrawer(
     const items = group.actions
       .filter((act) => !act.requireFeat || (isCharacter && hasFeat(actor, [act.requireFeat])))
       .map((act): TokenHudDrawerItem => {
-        const label = ru ? act.labelRu : act.labelEn;
-        // Recall Knowledge is a secret check: it goes through its own blind roll
-        const recall = act.key === 'recall-knowledge';
         return {
           id: `skact-${group.statistic}-${act.key}`,
-          label,
+          label: ru ? act.labelRu : act.labelEn,
           img: act.img,
           actionGlyph: act.actionGlyph,
           kind: 'skill',
           actorId: actor.id,
           rollMode: act.secret ? secretRollMode(viewer) : undefined,
           alternateActionId: `alternates:${group.statistic}:${act.key}`,
-          actionId: recall
-            ? `roll-recall-knowledge:${group.statistic}`
-            : act.dc
-              ? `use-alternate:${group.statistic}:${act.key}?dc=${act.dc}`
-              : undefined,
-          formula: recall || act.dc ? undefined : formatCheckFormula(stat.mod),
-          variantChips: variantsOf(act, group.statistic, stat.mod, locale),
+          ...infoOf(act.key),
+          // An action with several ways to do it asks which one (`chooseVariant`)
+          actionId: `use-alternate:${group.statistic}:${act.key}`,
+          chooseVariant: Boolean(act.subVariants?.length) || undefined,
+          variantChips: variantsOf(ctx, act, stat),
           proficient: !act.requireTrained || proficient,
           requireTrained: Boolean(act.requireTrained),
         };

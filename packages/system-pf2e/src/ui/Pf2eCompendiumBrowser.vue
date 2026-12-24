@@ -865,6 +865,8 @@ function onDragStart(ev: DragEvent, entry: Pf2eCompendiumEntry): void {
     img: resolvePf2eIcon(entry.img, entry.category),
     packId: 'pf2e-remaster',
     documentType: entry.documentType,
+    itemType: entry.category,
+    slug: entry.slug,
     subtitle: `${categoryLabel(entry.category)} · ${t('pf2e.common.lv')} ${levelBadge(entry)}`,
   });
   ev.dataTransfer.setData(DELVE_DRAG_MIME, payload);

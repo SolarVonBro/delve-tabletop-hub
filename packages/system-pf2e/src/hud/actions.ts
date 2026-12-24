@@ -1,5 +1,6 @@
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type {
+  SheetRollRequest,
   TokenHudDrawerChipRow,
   TokenHudDrawerItem,
   TokenHudDrawerSection,
@@ -7,11 +8,12 @@ import type {
   TokenHudInteractionResult,
   TokenHudItemControl,
 } from '@delve/sdk';
-import type {
-  CharacterDerivedData,
-  NpcDerivedData,
-  PreparedNpcStrike,
-  PreparedWeaponStrike,
+import {
+  UNARMED_STRIKE_ID,
+  type CharacterDerivedData,
+  type NpcDerivedData,
+  type PreparedNpcStrike,
+  type PreparedWeaponStrike,
 } from '../actors/index.js';
 import {
   computeElementalBlast,
@@ -39,11 +41,13 @@ import {
 import { hasStanceEffect, removeWithGrants, selfEffectItemsOf, stanceItemsOf } from '../effects/index.js';
 import type { RollOptionToggleEntry } from '../rules/elements/index.js';
 import { formatCheckFormula, formatSignedModifier } from '../rules/modifiers/index.js';
+import { reportToSheetModifiers } from './actionRolls.js';
 import { makeSelfEffect, preloadFor, splitAnswers } from './effectChoices.js';
 import {
   cloneActorSystem,
   createMarkerEffect,
   descriptionOf,
+  isUnidentifiedItem,
   foundryActionIcon,
   num,
   parseActionGlyph,
@@ -466,6 +470,7 @@ function rollBlast(ctx: HudActionContext, actionId: string): TokenHudInteraction
         traits,
         damageFormula: result.damageFormula,
         damageType,
+        check: { action: 'strike', variant: mode === 'melee' ? 'melee' : 'ranged' },
       },
     };
   }
@@ -617,6 +622,14 @@ function altUsageRow(alt: PreparedWeaponStrike, locale: HudLocale): TokenHudDraw
 const strikeImg = (strike: { readonly img?: string }): string =>
   resolvePf2eIcon(strike.img ?? null, 'weapon');
 
+/** The fist is the one attack without an item or a rule to take the name from. */
+const strikeName = (strike: PreparedWeaponStrike, item: ItemDocument | undefined, locale: HudLocale): string =>
+  item
+    ? publicNameOf(item, locale)
+    : strike.itemId === UNARMED_STRIKE_ID && locale === 'en'
+      ? 'Fist'
+      : strike.name;
+
 function strikeCard(
   prepared: ActorDocument,
   strike: PreparedWeaponStrike,
@@ -681,7 +694,7 @@ function strikeCard(
   const formula = formatCheckFormula(strike.attackModifier + strike.map[0]);
   return {
     id: `strike-${strike.itemId}`,
-    label: item ? publicNameOf(item, locale) : strike.name,
+    label: strikeName(strike, item, locale),
     subtitle: `${dmg} ${damageTypeLabel(strike.damage.damageType, locale).toLowerCase()}`,
     img: item ? publicImgOf(item) : strikeImg(strike),
     actionCost: '1A',
@@ -693,12 +706,13 @@ function strikeCard(
     mapButtons: strike.map.map((penalty, i) => ({
       label: formatSignedModifier(strike.attackModifier + penalty),
       formula: formatCheckFormula(strike.attackModifier + penalty),
-      actionId: usesAmmo ? `strike-attack:${strike.itemId}:${i}` : undefined,
+      actionId: `strike-attack:${strike.itemId}:${i}`,
     })),
     damageFormula: dmg,
     critDamageFormula: critOf(dmg),
     damageType: strike.damage.damageType,
     traits: strike.traits,
+    description: item && !isUnidentifiedItem(item) ? descriptionOf(item) : undefined,
     proficient: true,
     inactive: (ammo && usesAmmo && ammo.available < ammo.expend) || undefined,
     chipRows: rows,
@@ -759,22 +773,70 @@ function findStrike(ctx: HudActionContext, itemId: string, usage: string): Prepa
   return usage === 'thrown' ? (strike.altUsages?.find((a) => a.usingThrown) ?? null) : strike;
 }
 
+/** The part of an attack roll that characters and NPCs share. */
+function strikeRoll(
+  ctx: HudActionContext,
+  strike: Pick<PreparedWeaponStrike, 'attackModifier' | 'map' | 'traits' | 'inspector'>,
+  step: number,
+  isRanged: boolean,
+): Pick<SheetRollRequest, 'formula' | 'kind' | 'modifiers' | 'traits' | 'actionCost' | 'check'> {
+  const penalty = strike.map[step as 0 | 1 | 2];
+  const modifiers = reportToSheetModifiers(strike.inspector, ctx.locale);
+  if (penalty) {
+    modifiers.push({
+      slug: 'multiple-attack-penalty',
+      label: ctx.t('Штраф за множественные атаки', 'Multiple Attack Penalty'),
+      type: 'untyped',
+      modifier: penalty,
+      enabled: true,
+    });
+  }
+  return {
+    formula: formatCheckFormula(strike.attackModifier + penalty),
+    kind: 'attack',
+    modifiers,
+    traits: strike.traits,
+    actionCost: '1',
+    check: { action: 'strike', variant: isRanged ? 'ranged' : 'melee' },
+  };
+}
+
+function npcStrikeAttack(
+  ctx: HudActionContext,
+  itemId: string,
+  step: number,
+): TokenHudInteractionResult | null {
+  const strike = (ctx.prepared.system.derived as NpcDerivedData).strikes.find(
+    (s) => s.itemId === itemId,
+  );
+  if (!strike) return null;
+  const item = ctx.actor.items.find((it) => it.id === itemId);
+  const [damage] = strike.damageRolls;
+  return {
+    rollRequest: {
+      ...strikeRoll(ctx, strike, step, strike.weaponType === 'ranged'),
+      label: strike.name,
+      damageFormula: damage?.damage,
+      damageType: damage?.damageType,
+      img: item ? resolvePf2eIcon(item.img, 'melee') : strikeImg(strike),
+    },
+  };
+}
+
 function strikeAttack(ctx: HudActionContext, actionId: string): TokenHudInteractionResult | null {
   const [, itemId, mapRaw, usage = ''] = actionId.split(':') as [string, string, string, string?];
   const { actor, locale, t } = ctx;
-  const strike = findStrike(ctx, itemId, usage);
+  const step = Math.max(0, Math.min(2, num(mapRaw)));
   const item = actor.items.find((it) => it.id === itemId);
+  if (ctx.prepared.type === 'npc') return npcStrikeAttack(ctx, itemId, step);
+  const strike = findStrike(ctx, itemId, usage);
   if (!strike) return null;
-  const penalty = strike.map[Math.max(0, Math.min(2, num(mapRaw)))] ?? 0;
-  const rollRequest: TokenHudInteractionResult['rollRequest'] = {
-    label: item ? publicNameOf(item, locale) : strike.name,
-    formula: formatCheckFormula(strike.attackModifier + penalty),
-    kind: 'attack',
-    traits: strike.traits,
+  const rollRequest: SheetRollRequest = {
+    ...strikeRoll(ctx, strike, step, strike.isRanged),
+    label: strikeName(strike, item, locale),
     damageFormula: strike.damage.formula,
     damageType: strike.damage.damageType,
     img: item ? publicImgOf(item) : strikeImg(strike),
-    actionCost: '1A',
   };
   const ammo =
     strike.usingThrown || !item
@@ -802,7 +864,7 @@ function strikeDamage(ctx: HudActionContext, actionId: string): TokenHudInteract
   const formula = outcome === 'crit' ? critOf(strike.damage.formula) : strike.damage.formula;
   return {
     rollRequest: damageRoll(
-      item ? publicNameOf(item, ctx.locale) : strike.name,
+      strikeName(strike, item, ctx.locale),
       formula,
       strike.damage.damageType,
       strike.traits,
@@ -916,9 +978,10 @@ function npcStrikeCard(
     itemId: strike.itemId,
     actorId: prepared.id,
     formula: formatCheckFormula(strike.attackModifier + strike.map[0]),
-    mapButtons: strike.map.map((penalty) => ({
+    mapButtons: strike.map.map((penalty, i) => ({
       label: formatSignedModifier(strike.attackModifier + penalty),
       formula: formatCheckFormula(strike.attackModifier + penalty),
+      actionId: `strike-attack:${strike.itemId}:${i}`,
     })),
     damageFormula: first?.damage,
     critDamageFormula: first ? critOf(first.damage) : undefined,

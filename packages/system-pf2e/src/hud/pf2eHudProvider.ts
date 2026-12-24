@@ -27,9 +27,13 @@ import {
   buildStrikeSection,
   handleSidebarAction,
 } from './actions.js';
-import { extractActiveEffects, handleEffectAction } from './effects.js';
+import { conditionDurations, extractActiveEffects, handleEffectAction } from './effects.js';
 import { handleAlternates } from './alternates.js';
+import { handleActionLink, pf2eActionLink } from './actionLinks.js';
+import { handleCheckLink, pf2eCheckLink } from './checkLinks.js';
+import { handleDescribe } from './describe.js';
 import { handleEarnIncome } from './earnIncome.js';
+import { handleTreatWounds } from './treatWounds.js';
 import { buildExtrasDrawer, handleExtraAction } from './extras.js';
 import { buildFeatsDrawer } from './feats.js';
 import { buildItemsDrawer, handleItemAction } from './items.js';
@@ -298,7 +302,7 @@ function buildCharacterHud(
     quickSkills,
     infoBadges: buildInfoBadges(actor, iwrFormatted, sensesList, locale),
     resources,
-    activeEffects: extractActiveEffects(actor, locale),
+    activeEffects: extractActiveEffects(actor, locale, viewer.worldTime),
     canRest: true,
     iwr: iwrFormatted,
     toggles,
@@ -448,7 +452,7 @@ function buildNpcHud(
         privateNotes: viewer.isGm ? actor.gmNotes : '',
       },
     },
-    activeEffects: extractActiveEffects(actor, locale),
+    activeEffects: extractActiveEffects(actor, locale, viewer.worldTime),
     iwr: iwrFormatted,
     toggles: [
       {
@@ -672,8 +676,12 @@ function withoutDerived(result: TokenHudInteractionResult | null): TokenHudInter
 }
 
 const HANDLERS = [
+  handleActionLink,
+  handleCheckLink,
+  handleDescribe,
   handleAlternates,
   handleEarnIncome,
+  handleTreatWounds,
   handleSidebarAction,
   handleItemAction,
   handleSpellAction,
@@ -743,13 +751,21 @@ function withTraitLabels(model: TokenHudModel, locale: 'ru' | 'en'): TokenHudMod
 export const PF2E_TOKEN_HUD_PROVIDER: TokenHudModelProvider = {
   id: 'pf2e-hud-provider',
 
+  traitLabel: (slug, locale) => formatTraitLabel(slug, locale),
+  actionLink: pf2eActionLink,
+  checkLink: pf2eCheckLink,
+
   buildHudModel(token, actor, locale, viewer = {}): TokenHudModel | null {
     const model = actor && buildModel(token, prepare(actor), locale, viewer);
-    return model ? withTraitLabels(model, locale) : null;
+    if (!actor || !model) return null;
+    return {
+      ...withTraitLabels(model, locale),
+      conditionDurations: conditionDurations(actor, locale, viewer.worldTime),
+    };
   },
 
   onHudAction(actor, actionId, locale, viewer = {}): TokenHudInteractionResult | null {
-    const effectResult = handleEffectAction(actor, actionId, locale);
+    const effectResult = handleEffectAction(actor, actionId, locale, viewer.worldTime);
     if (effectResult !== undefined) return withoutDerived(effectResult);
     const ctx: HudActionContext = {
       actor,

@@ -424,7 +424,7 @@ function onItemDrop(ev: DragEvent, target: DirectoryItem): void {
           @contextmenu.prevent="openFolderMenu($event, row.folder)"
           @dragover.prevent="dragOverFolderId = row.folder.id"
           @dragleave="dragOverFolderId = null"
-          @drop.prevent="onFolderDrop($event, row.folder.id)"
+          @drop.prevent.stop="onFolderDrop($event, row.folder.id)"
         >
           <DuiIcon
             :name="collapsedFolders.has(row.folder.id) && !search ? 'folder' : 'folder-open'"
@@ -449,7 +449,7 @@ function onItemDrop(ev: DragEvent, target: DirectoryItem): void {
           @dragstart="onItemDragStart($event, row.item)"
           @dragover.prevent="acceptDropItem && (dragOverDocId = row.item.id)"
           @dragleave="dragOverDocId = null"
-          @drop.prevent="onItemDrop($event, row.item)"
+          @drop.prevent.stop="onItemDrop($event, row.item)"
         >
           <DuiAvatar v-if="row.item.img" :name="row.item.name" :src="row.item.img" size="sm" />
           <span v-else class="doc-thumb">

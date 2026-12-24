@@ -9,20 +9,26 @@ import type {
   TokenHudItemSelect,
 } from '@delve/sdk';
 import { DuiIcon, useI18n, vTooltip } from '@delve/ui';
-import { writeDragPayload } from '../../state/dragDrop';
+import { hudDragPayload, readDragPayload, writeDragPayload } from '../../state/dragDrop';
+import { drawerChipSource, drawerItemSource, isDraggableChip } from '../../state/hudShortcuts';
+import { hudDragActive } from '../../state/hudSidebar';
 
 const props = withDefaults(
   defineProps<{
     drawer: TokenHudDrawerGroup;
-    placement?: 'above' | 'side-right' | 'side-left';
     compact?: boolean;
     /** Off: the filter field opens with its button or Ctrl+F, as in `pf2e-hud`. */
     alwaysFilter?: boolean;
     /** Grows with every press of the filter hotkey. */
     filterSignal?: number;
+    /** Token of this HUD. */
+    /** Whose menu it is: a card dragged out of it stays the card of this creature. */
+    actorId?: string;
+    tokenId?: string;
   }>(),
   {
-    placement: 'above',
+    actorId: undefined,
+    tokenId: undefined,
     compact: false,
     alwaysFilter: true,
     filterSignal: 0,
@@ -38,6 +44,7 @@ const emit = defineEmits<{
       rollDamage?: boolean;
       rollCrit?: boolean;
       variantLabel?: string;
+      show?: 'window' | 'chat';
     },
   ];
   'trigger-section-roll': [payload: { label: string; formula: string }];
@@ -86,6 +93,9 @@ watch(hideUntrained, (on) => {
     // Storage may be blocked: the filter then lives until the page is closed
   }
 });
+
+/** During a drag the sidebar lets the pointer through to the slots below; Extras takes dropped macros itself. */
+const faded = computed(() => hudDragActive.value && props.drawer.id !== 'extras');
 
 const selectedInitiative = ref(props.drawer.initiativeBar?.selected ?? 'perception');
 
@@ -142,10 +152,30 @@ function onStrikeRoll(item: TokenHudDrawerItem, index: number): void {
   else if (button) emit('trigger-item', { item, formulaOverride: button.formula });
 }
 
-function onStrikeName(item: TokenHudDrawerItem): void {
-  if (item.mapButtons?.[0]?.actionId) onStrikeRoll(item, 0);
-  else if (item.formula) emit('trigger-item', { item });
+// --- Card (`statistic-action.hbs`): the name opens the description, the icon sends it to the chat ------
+const hasText = (item: TokenHudDrawerItem): boolean =>
+  item.kind === 'strike' ||
+  Boolean(item.describeActionId || item.description || (item.itemId && item.kind !== 'toggle'));
+
+function onIcon(item: TokenHudDrawerItem): void {
+  if (item.chatActionId) emit('hud-action', item.chatActionId);
+  else if (hasText(item)) emit('trigger-item', { item, show: 'chat' });
+  else run(item);
 }
+
+function onName(item: TokenHudDrawerItem): void {
+  if (item.describeActionId) emit('hud-action', item.describeActionId);
+  else if (hasText(item)) emit('trigger-item', { item, show: 'window' });
+  else run(item);
+}
+
+/** A statistic action with nothing to choose has a d20 at its right end. */
+const canRoll = (item: TokenHudDrawerItem): boolean =>
+  item.kind !== 'toggle' &&
+  item.kind !== 'macro' &&
+  item.proficient !== false &&
+  Boolean(item.actionId ?? item.formula) &&
+  (!item.variantChips?.length || !item.chooseVariant && !item.variantChips.some((c) => c.tone === 'attack'));
 
 const columnCount = computed<number>(() => {
   const pref = props.drawer.columns ?? 2;
@@ -178,7 +208,7 @@ const filteredSections = computed<readonly TokenHudDrawerSection[]>(() => {
   return out;
 });
 
-function onRowClick(item: TokenHudDrawerItem): void {
+function run(item: TokenHudDrawerItem): void {
   if (item.proficient === false) return;
   if (item.actionId) {
     emit('hud-action', item.actionId);
@@ -200,7 +230,30 @@ function onVariantClick(item: TokenHudDrawerItem, chip: TokenHudDrawerVariantChi
   });
 }
 
+function onDropMacro(ev: DragEvent): void {
+  if (props.drawer.id !== 'extras') return;
+  const payload = readDragPayload(ev);
+  if (payload?.kind === 'Macro') emit('hud-action', `pin-macro:${payload.id}`);
+}
+
+function onChipDrag(ev: DragEvent, item: TokenHudDrawerItem, chip: TokenHudDrawerVariantChip): void {
+  writeDragPayload(ev, hudDragPayload(drawerChipSource(item, chip), props, item));
+}
+
 function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
+  if (item.proficient === false) {
+    ev.preventDefault();
+    return;
+  }
+  if (item.kind === 'macro') {
+    writeDragPayload(ev, {
+      kind: 'Macro',
+      id: item.id.replace(/^macro-/, ''),
+      name: item.label,
+      img: item.img ?? null,
+    });
+    return;
+  }
   if (item.kind === 'condition' && item.conditionSlug) {
     const [slug, valRaw] = item.conditionSlug.split(':');
     const parsedVal = valRaw ? Number(valRaw) : null;
@@ -214,35 +267,19 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
     });
     return;
   }
-  writeDragPayload(ev, {
-    kind: 'SystemAction',
-    id: item.id,
-    name: item.label,
-    img: item.img ?? null,
-    actorId: item.actorId,
-    itemId: item.itemId,
-    actionKind:
-      item.kind === 'strike' ||
-      item.kind === 'spell' ||
-      item.kind === 'skill' ||
-      item.kind === 'save' ||
-      item.kind === 'item'
-        ? item.kind
-        : 'action',
-    formula: item.formula,
-    damageFormula: item.damageFormula,
-    subtitle: item.subtitle,
-  });
+  writeDragPayload(ev, hudDragPayload(drawerItemSource(item), props, item));
 }
 </script>
 
 <template>
   <aside
     class="pf2e-sidebar-panel"
-    :class="[`place-${placement}`, `cols-${columnCount}`, { compact }]"
+    :class="[`cols-${columnCount}`, { compact, faded }]"
     :data-drawer-id="drawer.id"
     data-testid="persistent-hud-drawer"
     @pointerdown.stop
+    @dragover="drawer.id === 'extras' && $event.preventDefault()"
+    @drop.prevent.stop="onDropMacro"
   >
     <!-- Header Bar -->
     <header class="sb-top">
@@ -422,19 +459,26 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
                 },
               ]"
               :style="item.depth ? { marginLeft: `${Math.min(item.depth, 4) * 14}px` } : undefined"
-              draggable="true"
+              :draggable="item.proficient !== false"
               :data-drawer-item="item.id"
               @dragstart="onDragStart($event, item)"
             >
               <!-- STRIKE CARD (exact pf2e-hud actions.hbs attack block!) -->
               <template v-if="item.kind === 'strike'">
                 <div class="strike-top">
-                  <img v-if="item.img" :src="item.img" alt="" class="card-img-sm" draggable="false" />
+                  <button
+                    type="button"
+                    class="card-icon-wrap"
+                    :aria-label="t('game.hudShortcuts.toChat')"
+                    @click="onIcon(item)"
+                  >
+                    <img v-if="item.img" :src="item.img" alt="" class="card-img-sm" draggable="false" />
+                    <DuiIcon name="message-square" :size="14" class="card-ico-chat" />
+                  </button>
                   <button
                     type="button"
                     class="strike-name-btn"
-                    :disabled="!item.formula"
-                    @click="onStrikeName(item)"
+                    @click="onName(item)"
                   >
                     {{ item.label }}
                   </button>
@@ -479,7 +523,12 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
               <!-- STANDARD / SKILL ACTION / ITEM / SPELL / FEAT CARD -->
               <template v-else>
                 <div class="card-row">
-                  <div class="card-icon-wrap" @click="onRowClick(item)">
+                  <button
+                    type="button"
+                    class="card-icon-wrap"
+                    :aria-label="hasText(item) ? t('game.hudShortcuts.toChat') : item.label"
+                    @click="onIcon(item)"
+                  >
                     <img
                       v-if="item.img"
                       :src="item.img"
@@ -489,13 +538,18 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
                       draggable="false"
                     />
                     <DuiIcon v-else name="zap" :size="15" class="card-ico-fb" />
-                  </div>
+                    <DuiIcon
+                      v-if="hasText(item)"
+                      name="message-square"
+                      :size="14"
+                      class="card-ico-chat"
+                    />
+                  </button>
 
                   <button
                     type="button"
                     class="card-main-btn"
-                    :disabled="item.proficient === false"
-                    @click="onRowClick(item)"
+                    @click="onName(item)"
                     @contextmenu.prevent="openAlternates(item.alternateActionId)"
                   >
                     <span
@@ -544,10 +598,15 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
                   </button>
 
                   <!-- Right controls: Toggle switch, Secondary action (Use/Cast), or quick d20 -->
-                  <span
+                  <button
                     v-if="item.kind === 'toggle'"
+                    type="button"
                     class="toggle-sw"
+                    role="switch"
                     :class="{ on: item.toggleActive }"
+                    :aria-checked="item.toggleActive === true"
+                    :aria-label="item.label"
+                    @click="run(item)"
                   />
 
                   <button
@@ -560,14 +619,20 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
                   </button>
 
                   <button
-                    v-else-if="item.formula && item.proficient !== false && (!item.variantChips || item.variantChips.length === 0)"
-                    v-tooltip="item.formula"
+                    v-else-if="canRoll(item)"
+                    v-tooltip="item.formula ?? t(`game.hud.sidebar.${item.noRoll ? 'use' : 'roll'}`)"
                     type="button"
                     class="card-roll-ico"
-                    :aria-label="item.label"
-                    @click="onRowClick(item)"
+                    data-testid="card-roll"
+                    :aria-label="
+                      item.noRoll
+                        ? `${t('game.hud.sidebar.use')}: ${item.label}`
+                        : t('game.hud.sidebar.rollNamed', { label: item.label })
+                    "
+                    @click="run(item)"
+                    @contextmenu.prevent="openAlternates(item.alternateActionId)"
                   >
-                    <DuiIcon name="dices" :size="13" />
+                    <DuiIcon :name="item.noRoll ? 'play' : 'dices'" :size="13" />
                   </button>
                 </div>
 
@@ -582,6 +647,9 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
                     type="button"
                     class="v-chip"
                     :class="`tone-${vc.tone ?? 'default'}`"
+                    :draggable="isDraggableChip(item, vc)"
+                    :data-chip="vc.id"
+                    @dragstart.stop="onChipDrag($event, item, vc)"
                     @click="onVariantClick(item, vc)"
                     @contextmenu.prevent="openAlternates(vc.alternateActionId)"
                   >
@@ -702,6 +770,13 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
   overflow: hidden;
   color: var(--dui-text);
   font-size: 13px;
+  pointer-events: auto;
+  transition: opacity 150ms ease;
+}
+
+.pf2e-sidebar-panel.faded {
+  opacity: 0.1;
+  pointer-events: none;
 }
 
 .pf2e-sidebar-panel.cols-1 {
@@ -1183,6 +1258,10 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
 }
 
 .card-icon-wrap {
+  position: relative;
+  padding: 0;
+  border: none;
+  background: transparent;
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -1202,6 +1281,24 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
 .card-img.large {
   width: 34px;
   height: 34px;
+}
+
+.card-ico-chat {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  color: var(--dui-accent);
+  opacity: 0;
+}
+
+.card-icon-wrap:hover .card-ico-chat,
+.card-icon-wrap:focus-visible .card-ico-chat {
+  opacity: 1;
+}
+
+.card-icon-wrap:hover img:has(~ .card-ico-chat),
+.card-icon-wrap:focus-visible img:has(~ .card-ico-chat) {
+  opacity: 0.35;
 }
 
 .card-ico-fb {
@@ -1230,9 +1327,12 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
 .card-lbl {
   flex: 1 1 auto;
   min-width: 0;
+  display: -webkit-box;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-height: 1.25;
   font-weight: 600;
 }
 
@@ -1287,6 +1387,8 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
 .toggle-sw {
   width: 28px;
   height: 15px;
+  padding: 0;
+  cursor: pointer;
   border-radius: 999px;
   background: var(--dui-sunken);
   border: 1px solid var(--dui-border);

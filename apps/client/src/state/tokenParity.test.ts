@@ -422,7 +422,7 @@ describe('Token & Actor Deep Foundry Parity (Core & UI — system-agnostic)', ()
     expect(hud.find('[data-testid="persistent-hud-drawer"]').text()).toContain('Longsword');
     hud.unmount();
 
-    // Interactive on-canvas Token HUD for GM/Owner opens sidebars and emits stat rolls & fade-on-drag
+    // Interactive on-canvas Token HUD for GM/Owner opens sidebars with their own tabs and emits stat rolls
     const ownerTok = createDocument('Token', { name: 'Seelah', disposition: 'friendly' });
     const tokenHud = mount(TokenActionHud, {
       props: {
@@ -440,16 +440,15 @@ describe('Token & Actor Deep Foundry Parity (Core & UI — system-agnostic)', ()
         },
         viewportWidth: 1366,
         viewportHeight: 768,
-        fadeOnDrag: false,
       },
       global: { plugins: [makeUi('ru')] },
     });
     expect(tokenHud.find('[data-testid="token-hud-sidebars"]').exists()).toBe(true);
     await tokenHud.get('[data-testid="token-hud-tab-actions"]').trigger('click');
     expect(tokenHud.find('[data-testid="persistent-hud-drawer"]').text()).toContain('Longsword');
-    await tokenHud.setProps({ fadeOnDrag: true });
-    expect(tokenHud.get('[data-testid="token-action-hud"]').classes()).toContain('faded');
-    await tokenHud.setProps({ fadeOnDrag: false });
+    expect(tokenHud.find('[data-testid="token-hud-sidebar-tabs"]').findAll('button')).toHaveLength(
+      model.drawers!.length,
+    );
 
     // Enter commits a relative HP change exactly once.
     const input = tokenHud.get<HTMLInputElement>('.ex-hp-cell input');

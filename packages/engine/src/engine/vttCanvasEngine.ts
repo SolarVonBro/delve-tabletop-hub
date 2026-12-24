@@ -612,6 +612,7 @@ export class VttCanvasEngine {
     this.layers
       .getLayer('interface')
       .addChild(
+        this.tokenRenderer.tokensInterface,
         this.wallRenderer.doorControlsView,
         this.lightingRenderer.controlsView,
         this.soundRenderer.view,
@@ -925,6 +926,22 @@ export class VttCanvasEngine {
 
   setGridType(type: GridType): void {
     this.setGrid({ type });
+  }
+
+  private isOwnTarget(state: TokenVisualState): boolean {
+    return state.targets.some((target) => target.userId === this.viewerId);
+  }
+
+  /** Who looks at the canvas: targets, pings, rulers, drawings and explored fog belong to this user. */
+  setViewer(viewer: { id: string; color?: string }): void {
+    const color = viewer.color ?? this.viewerColor;
+    if (viewer.id === this.viewerId && color === this.viewerColor) return;
+    this.tokens.renameTargetUser(this.viewerId, viewer.id, color);
+    this.viewerId = viewer.id;
+    this.viewerColor = color;
+    this.ruler.setUser(viewer.id, color);
+    this.scheduleVisibilityRecompute();
+    this.scheduler.markDirty();
   }
 
   setViewerIsGm(isGm: boolean): void {
@@ -2411,7 +2428,7 @@ export class VttCanvasEngine {
 
   showFloatyText(tokenId: string, text: string, opts?: FloatyTextOptions): boolean {
     const state = this.tokens.getVisualState(tokenId);
-    if (!state) return false;
+    if (!state || !this.isTokenShown(state)) return false;
     const origin = {
       x: state.renderX + state.footprint.widthPx * 0.5,
       y: state.renderY + state.footprint.heightPx * 0.3,
@@ -2736,7 +2753,7 @@ export class VttCanvasEngine {
       : (all.find((t) => t.selected) ?? all[0] ?? null);
     const toState = params.toTokenId
       ? this.tokens.getVisualState(params.toTokenId)
-      : (all.find((t) => t.targets.length > 0 && t.id !== fromState?.id) ??
+      : (all.find((t) => this.isOwnTarget(t) && t.id !== fromState?.id) ??
         all.find((t) => t.id !== fromState?.id) ??
         fromState);
 
@@ -2821,7 +2838,7 @@ export class VttCanvasEngine {
           value: Number.isFinite(parsed) ? parsed : null,
         };
       }),
-      targeted: state.targets.length > 0,
+      targeted: this.isOwnTarget(state),
     };
   }
 
@@ -3371,6 +3388,8 @@ export class VttCanvasEngine {
     };
   }
 
+  private weatherWaitMs = 0;
+
   private stepAnimations(deltaMs: number): boolean {
     this.elapsedAnimTimeMs += deltaMs;
 
@@ -3398,8 +3417,14 @@ export class VttCanvasEngine {
     const vfxActive = this.vfx.hasActiveEffects(now);
     if (!vfxActive) this.scheduler.releaseLease('vfx');
 
-    const weatherActive = this.weatherRenderer.step(deltaMs, profile);
-    if (!weatherActive) this.scheduler.releaseLease('weather');
+    // Drawn anew no more often than the profile lets lasting animations run
+    this.weatherWaitMs += deltaMs;
+    const { animatedLightFps } = this.preferences.getConfig();
+    if (animatedLightFps <= 0 || this.weatherWaitMs >= 1000 / animatedLightFps - 0.5) {
+      const raining = this.weatherRenderer.step(this.weatherWaitMs, profile);
+      this.weatherWaitMs = 0;
+      if (!raining) this.scheduler.releaseLease('weather');
+    }
 
     const floatyActive = this.floatyTextLayer.update(
       deltaMs,
@@ -3409,8 +3434,8 @@ export class VttCanvasEngine {
 
     if (camMoving || tokensMoving || ringsActive) this.litLayersMoved = true;
 
-    // Animated lights are not listed: a `true` here asks for the very next frame, past the profile's
-    // `animatedLightFps`. Their lease alone gives them frames at that rate.
+    // Animated lights and weather are not listed: a `true` here asks for the very next frame, past the
+    // profile's `animatedLightFps`. Their lease alone gives them frames at that rate.
     return (
       camMoving ||
       tokensMoving ||
@@ -3418,7 +3443,6 @@ export class VttCanvasEngine {
       pingsActive ||
       ringsActive ||
       vfxActive ||
-      weatherActive ||
       floatyActive
     );
   }

@@ -244,9 +244,32 @@ export const HOTBAR_PAGES = 5;
 export const HOTBAR_SLOTS_PER_PAGE = 10;
 export const HOTBAR_TOTAL_SLOTS = HOTBAR_PAGES * HOTBAR_SLOTS_PER_PAGE;
 
+/**
+ * Pointer to a card of the actor's HUD menus. Slots store no numbers: what is shown and rolled is read
+ * from the live actor.
+ */
+export interface HudShortcutSource {
+  readonly type: 'item' | 'macro';
+  /** Id of the sidebar card, or of the macro. */
+  readonly ref: string;
+  /** Shown while the card does not exist (item sold, weapon lost). */
+  readonly name: string;
+  readonly img?: string | null;
+  readonly custom?: { readonly name?: string; readonly img?: string };
+  /** One way to do the action, dragged by its own chip (Create a Diversion: gesture). */
+  readonly variant?: { readonly id: string; readonly label: string };
+  /** Answers of the "Action Variants" window. */
+  readonly override?: {
+    readonly actionId: string;
+    readonly note?: string;
+    /** Multiple attack penalties to choose from, e.g. `[0, -4, -8]`. */
+    readonly map?: readonly number[];
+  };
+}
+
 export interface HotbarSlotBinding {
   slot: number; // 1..50
-  kind: 'macro' | 'rollTable' | 'item' | 'action' | 'journal' | 'actor' | 'scene' | 'playlist';
+  kind: 'hud' | 'condition' | 'effect' | 'macro' | 'rollTable' | 'item' | 'action' | 'journal' | 'actor' | 'scene' | 'playlist';
   targetId: string;
   label: string;
   img?: string;
@@ -256,6 +279,18 @@ export interface HotbarSlotBinding {
   formula?: string;
   damageFormula?: string;
   subtitle?: string;
+  /** `hud`: the card this slot uses, and the unlinked token it was dragged from. */
+  hud?: HudShortcutSource;
+  tokenId?: string;
+  /** `effect`: the item that is put on the selected tokens and taken off again. */
+  rawDocument?: Record<string, unknown>;
+}
+
+/** What is kept between visits. */
+export interface HotbarData {
+  readonly page: number;
+  readonly locked: boolean;
+  readonly slots: readonly HotbarSlotBinding[];
 }
 
 /**
@@ -294,6 +329,7 @@ export class HotbarManager {
   }
 
   moveSlot(fromSlot: number, toSlot: number): void {
+    if (fromSlot === toSlot) return;
     const a = this.slots.get(fromSlot);
     const b = this.slots.get(toSlot);
     if (a) this.slots.set(toSlot, { ...a, slot: toSlot });
@@ -336,6 +372,22 @@ export class HotbarManager {
     if (!Number.isFinite(offset) || offset < 1 || offset > 10) return null;
     const slot = (this.page - 1) * HOTBAR_SLOTS_PER_PAGE + offset;
     return this.getSlot(slot);
+  }
+
+  getBindings(): HotbarSlotBinding[] {
+    return [...this.slots.values()].map((binding) => ({ ...binding }));
+  }
+
+  /** Replaces everything; slots out of range are dropped. */
+  load(bindings: readonly HotbarSlotBinding[], page = 1): void {
+    this.slots.clear();
+    for (const binding of bindings) {
+      const { slot } = binding;
+      if (Number.isInteger(slot) && slot >= 1 && slot <= HOTBAR_TOTAL_SLOTS) {
+        this.slots.set(slot, { ...binding });
+      }
+    }
+    this.setPage(page);
   }
 
   exportToRecord(): Record<string, string | null> {

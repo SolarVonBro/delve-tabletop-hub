@@ -128,7 +128,7 @@ function onDropSlot(ev: DragEvent, slot: FeatSlotEntry): void {
         :class="{ empty: !slot.feat }"
         :data-testid="`pf2e-feat-slot-${slot.slotKey}`"
         @dragover.prevent
-        @drop.prevent="onDropSlot($event, slot)"
+        @drop.prevent.stop="onDropSlot($event, slot)"
       >
         <div class="pf2e-list-main">
           <DuiBadge tone="accent">{{ `${t('pf2e.common.lv')} ${slot.level}` }}</DuiBadge>

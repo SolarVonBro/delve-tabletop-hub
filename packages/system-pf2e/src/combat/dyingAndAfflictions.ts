@@ -1,4 +1,4 @@
-import { DiceEngine, cloneDefault, type ActorDocument, type RandomSource } from '@delve/shared';
+import { DiceEngine, type RandomSource } from '@delve/shared';
 import type { DegreeOfSuccess, Rarity } from '../constants/index.js';
 import { calculateRecallKnowledgeDC } from '../actors/dcMath.js';
 import {
@@ -455,120 +455,7 @@ export function executeRecallKnowledge(input: RecallKnowledgeInput): RecallKnowl
 }
 
 // ---------------------------------------------------------------------------
-// 5. Rest for the Night (Character & Full Party)
-// ---------------------------------------------------------------------------
-export interface RestOutcome {
-  readonly updatedActor: ActorDocument;
-  readonly hpRestored: number;
-  readonly drainedReduced: boolean;
-  readonly doomedReduced: boolean;
-  readonly fatiguedCleared: boolean;
-  readonly focusRestored: number;
-  readonly spellSlotsRestored: number;
-}
-
-/**
- * PF2e Remaster Rest for the Night:
- * - Restores `max(1, CON) * level` HP (×2 for a full 24h rest).
- * - Clears `Fatigued`, reduces `Drained` by 1 and `Doomed` by 1.
- * - Restores Focus Points to max, spellcasting entry slots to max, and daily action frequencies to max.
- */
-export function restForTheNight(
-  actor: ActorDocument,
-  options: { fullDayRest?: boolean } = {},
-): RestOutcome {
-  const clone = cloneDefault(actor);
-  const sys = clone.system as Record<string, unknown>;
-  const details = (sys.details as { level?: number } | undefined) ?? {};
-  const abilities = (sys.abilities as { con?: number } | undefined) ?? {};
-  const attrs =
-    (sys.attributes as
-      | {
-          hp?: { value: number; max?: number; temp?: number };
-          focusPoints?: { value: number; max: number };
-        }
-      | undefined) ?? {};
-
-  const level = Math.max(1, details.level ?? 1);
-  const con = abilities.con ?? 0;
-  const mult = options.fullDayRest ? 2 : 1;
-  const healAmt = Math.max(1, con) * level * mult;
-
-  let hpRestored = 0;
-  if (attrs.hp) {
-    const prevHp = attrs.hp.value ?? 0;
-    const maxHp = attrs.hp.max ?? prevHp + healAmt;
-    const nextHp = Math.min(maxHp, prevHp + healAmt);
-    hpRestored = Math.max(0, nextHp - prevHp);
-    attrs.hp.value = nextHp;
-    attrs.hp.temp = 0;
-  }
-
-  let focusRestored = 0;
-  if (attrs.focusPoints) {
-    const prev = attrs.focusPoints.value ?? 0;
-    const max = attrs.focusPoints.max ?? 0;
-    focusRestored = Math.max(0, max - prev);
-    attrs.focusPoints.value = max;
-  }
-
-  // Conditions: clear Fatigued, reduce Drained & Doomed by 1
-  const conds: ConditionMap = { ...((sys.conditions as ConditionMap | undefined) ?? {}) };
-  let fatiguedCleared = false;
-  let drainedReduced = false;
-  let doomedReduced = false;
-
-  if (conds['fatigued']) {
-    delete conds['fatigued'];
-    fatiguedCleared = true;
-  }
-  if (typeof conds['drained'] === 'number' && conds['drained'] > 0) {
-    drainedReduced = true;
-    if (conds['drained'] <= 1) delete conds['drained'];
-    else conds['drained'] -= 1;
-  }
-  if (typeof conds['doomed'] === 'number' && conds['doomed'] > 0) {
-    doomedReduced = true;
-    if (conds['doomed'] <= 1) delete conds['doomed'];
-    else conds['doomed'] -= 1;
-  }
-  sys.conditions = conds;
-
-  // Restore spellcasting slots & daily frequencies on embedded items
-  let spellSlotsRestored = 0;
-  for (const item of clone.items) {
-    if (item.type === 'spellcastingEntry') {
-      const slots = item.system.slots as Record<string, { value: number; max: number }> | undefined;
-      if (slots) {
-        for (const slot of Object.values(slots)) {
-          if (slot.value < slot.max) {
-            spellSlotsRestored += slot.max - slot.value;
-            slot.value = slot.max;
-          }
-        }
-      }
-    } else if (item.type === 'action') {
-      const freq = item.system.frequency as
-        { value: number; max: number; per?: string } | null | undefined;
-      if (freq && freq.per === 'day') {
-        freq.value = freq.max;
-      }
-    }
-  }
-
-  return {
-    updatedActor: clone,
-    hpRestored,
-    drainedReduced,
-    doomedReduced,
-    fatiguedCleared,
-    focusRestored,
-    spellSlotsRestored,
-  };
-}
-
-// ---------------------------------------------------------------------------
-// 6. Combat Turn-Start & Turn-End Lifecycle Automation
+// 5. Combat Turn-Start & Turn-End Lifecycle Automation
 // ---------------------------------------------------------------------------
 export interface TurnStartAutomationResult {
   readonly actionBudget: TurnStartActionBudget;

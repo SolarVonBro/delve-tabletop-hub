@@ -539,15 +539,19 @@ export class LightingLayerRenderer {
       const targetH = Math.max(2, Math.round(input.viewportHeight * rtScale));
 
       if (!this.illuminationRT || this.rtWidth !== targetW || this.rtHeight !== targetH) {
-        this.illuminationRT?.destroy(true);
-        this.illuminationRT = RenderTexture.create({
-          width: targetW,
-          height: targetH,
-          resolution: 1,
-        });
+        // Resized, not replaced: Pixi's batches still hold the texture of the last frame
+        if (this.illuminationRT) {
+          this.illuminationRT.resize(targetW, targetH);
+        } else {
+          this.illuminationRT = RenderTexture.create({
+            width: targetW,
+            height: targetH,
+            resolution: 1,
+          });
+          this.illuminationSprite.texture = this.illuminationRT;
+        }
         this.rtWidth = targetW;
         this.rtHeight = targetH;
-        this.illuminationSprite.texture = this.illuminationRT;
       }
 
       const [ambR, ambG, ambB] = this.computeAmbientRgb(

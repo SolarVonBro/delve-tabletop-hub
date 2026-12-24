@@ -1,4 +1,4 @@
-import type { ActorDocument, ItemDocument } from '@delve/shared';
+import type { ActorDocument } from '@delve/shared';
 import type {
   TokenHudDrawerGroup,
   TokenHudDrawerItem,
@@ -8,26 +8,25 @@ import type {
   TokenHudViewerContext,
 } from '@delve/sdk';
 import { SKILL_SLUGS } from '../constants/index.js';
+import { actionCheckOf, actionTraitsOf, outcomeNotesOf } from '../actions/actionChecks.js';
 import type { CharacterDerivedData, NpcDerivedData } from '../actors/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import { formatCheckFormula, formatSignedModifier } from '../rules/modifiers/index.js';
+import { actionRollRequest, escapeStatistic, statisticModifiers } from './actionRolls.js';
+import { infoOf } from './describe.js';
 import {
+  descriptionOf,
   cloneActorSystem,
   foundryActionIcon,
   num,
   rec,
   refuse,
-  slugOf,
-  sysOf,
-  text,
-  withItemSystem,
   type HudActionContext,
   type HudLocale,
-  type Raw,
 } from './shared.js';
+import { restCard, restForTheNight, withResourceValue } from './rest.js';
 import { PF2E_EXTRA_ACTIONS } from './skillActionsCatalog.js';
 import { loresOf } from './skills.js';
-import { restoreDailySpells } from './spells.js';
 import { getStatistic, secretRollMode } from './stats.js';
 
 /** Extras sidebar, matching `reonZ/pf2e-hud` `src/hud/sidebar/extras/**` and `templates/sidebar/extras.hbs`. */
@@ -52,23 +51,6 @@ const CHOICE_ACTIONS: Readonly<Record<string, string>> = {
   'arrest-a-fall': 'roll-arrest-fall',
   'grab-an-edge': 'roll-grab-edge',
 };
-
-const escapeHtml = (raw: string): string =>
-  raw.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-
-/** Escape uses the best of the unarmed attack, Acrobatics and Athletics. */
-export function escapeModifier(prepared: ActorDocument, locale: HudLocale): number {
-  const mods = ['acrobatics', 'athletics'].map(
-    (slug) => getStatistic(prepared, slug, locale)?.mod ?? 0,
-  );
-  if (prepared.type === 'character') {
-    const fist = (prepared.system.derived as CharacterDerivedData).strikes.find(
-      (s) => s.itemId === 'unarmed-fist' || s.slug === 'fist',
-    );
-    if (fist) mods.push(fist.attackModifier);
-  }
-  return Math.max(...mods);
-}
 
 // ---------------------------------------------------------------------------
 // Resources
@@ -106,21 +88,6 @@ function resourcesOf(prepared: ActorDocument, locale: HudLocale): HudResource[] 
     });
   }
   return out;
-}
-
-const isResourceRule = (raw: unknown, slug: string, item: ItemDocument): boolean => {
-  const rule = rec(raw);
-  return rule.key === 'SpecialResource' && (text(rule.slug) || slugOf(item)) === slug;
-};
-
-/** The value of a special resource is stored in the rule of its source item, as in Foundry. */
-function withResourceValue(item: ItemDocument, slug: string, value: number): ItemDocument {
-  const rules = Array.isArray(sysOf(item).rules) ? (sysOf(item).rules as unknown[]) : [];
-  return rules.some((r) => isResourceRule(r, slug, item))
-    ? withItemSystem(item, {
-        rules: rules.map((r) => (isResourceRule(r, slug, item) ? { ...rec(r), value } : r)),
-      })
-    : item;
 }
 
 function adjustResource(
@@ -165,12 +132,13 @@ export function buildExtrasDrawer(
     let variantChips: TokenHudDrawerVariantChip[] | undefined;
     let actionId = ea.actionId;
     if (ea.key === 'escape') {
-      const mod = escapeModifier(prepared, locale);
+      const { mod } = escapeStatistic(prepared, locale);
+      actionId = 'use-alternate:extra:escape:0';
       variantChips = [0, 1, 2].map((i) => ({
         id: `esc-${i}`,
         label: formatSignedModifier(mod - i * 5),
-        formula: formatCheckFormula(mod - i * 5),
         tone: 'attack',
+        actionId: `use-alternate:extra:escape:${i}`,
         alternateActionId: `alternates:extra:escape:${i}`,
       }));
     } else if (CHOICES[ea.key]) {
@@ -188,11 +156,13 @@ export function buildExtrasDrawer(
       img: ea.img,
       actionGlyph: ea.actionGlyph,
       kind: 'action',
+      ...infoOf(ea.key),
       actionId,
       alternateActionId:
         ea.key === 'recall-knowledge' ? 'alternates:extra:recall-knowledge' : undefined,
       variantChips: variantChips?.length ? variantChips : undefined,
       chooseVariant: ea.key in CHOICES || undefined,
+      noRoll: ea.key === 'point-out' || undefined,
       proficient: true,
     };
   });
@@ -205,7 +175,11 @@ export function buildExtrasDrawer(
         {
           id: 'extra-rest',
           label: t('Отдых за ночь', 'Rest for the Night'),
-          subtitle: t('Восстановить ОЗ и ячейки', 'Restore HP & slots'),
+          description: t(
+            '<p>После 8 часов отдыха вы восстанавливаете ОЗ в размере модификатора Телосложения (не меньше 1), умноженного на уровень, а также ячейки заклинаний, очки фокусировки и ежедневные применения. Истощение и Обречённость уменьшаются на 1, Утомление проходит.</p>',
+            '<p>After 8 hours of rest you regain Hit Points equal to your Constitution modifier (minimum 1) multiplied by your level, your spell slots, Focus Points and daily uses. Drained and doomed decrease by 1, fatigued ends.</p>',
+          ),
+          noRoll: true,
           img: foundryActionIcon('P'),
           actionGlyph: 'P',
           kind: 'action',
@@ -214,7 +188,11 @@ export function buildExtrasDrawer(
         },
         {
           id: 'extra-recovery',
-          label: t('Проверка восстановления (При смерти)', 'Recovery Check (Dying)'),
+          label: t('Проверка восстановления', 'Recovery Check'),
+          description: t(
+            '<p>При смерти в начале своего хода вы совершаете простую проверку с КС 10 + значение состояния «При смерти». Крит. успех уменьшает его на 2, успех на 1, провал увеличивает на 1, крит. провал на 2.</p>',
+            '<p>While dying, at the start of your turn attempt a flat check with a DC of 10 + your current dying value. Critical success reduces it by 2, success by 1, failure increases it by 1, critical failure by 2.</p>',
+          ),
           img: foundryActionIcon('P'),
           actionGlyph: 'P',
           kind: 'action',
@@ -232,6 +210,7 @@ export function buildExtrasDrawer(
         const source = prepared.items.find((it) => it.name === res.source || it.id === res.source);
         return {
           id: `resource-${res.key}`,
+          description: source ? descriptionOf(source) : undefined,
           label: /^PF2E\./.test(res.label) ? (source?.name ?? res.key) : res.label,
           img: source ? resolvePf2eIcon(source.img, source.type) : foundryActionIcon('P'),
           kind: 'action',
@@ -264,6 +243,18 @@ export function buildExtrasDrawer(
         actionId: `run-macro:${m.id}`,
         proficient: true,
         controls: [
+          {
+            id: 'use',
+            label: t('Выполнить', 'Execute'),
+            icon: 'play',
+            actionId: `run-macro:${m.id}`,
+          },
+          {
+            id: 'edit',
+            label: t('Изменить макрос', 'Edit Macro'),
+            icon: 'pencil',
+            actionId: `edit-macro:${m.id}`,
+          },
           {
             id: 'unpin',
             label: t('Убрать из списка', 'Remove from the list'),
@@ -302,67 +293,26 @@ export function buildExtrasDrawer(
 // Rest
 // ---------------------------------------------------------------------------
 /** Frequencies longer than a day are not restored by a night of rest. */
-const isDaily = (per: unknown): boolean => !/week|month|year|^P\d+[WMY]/i.test(text(per));
-
-function restForTheNight(ctx: HudActionContext): TokenHudInteractionResult | null {
-  const { actor, prepared, t } = ctx;
+function restAfterQuestion(ctx: HudActionContext, confirmed: boolean): TokenHudInteractionResult | null {
+  const { actor, locale, t } = ctx;
   if (actor.type !== 'character') return null;
-  const derived = prepared.system.derived as CharacterDerivedData;
-  const sys = cloneActorSystem(actor);
-  const attrs = rec(sys.attributes);
-  const hp = rec(attrs.hp);
-  const current = num(hp.value, derived.currentHp);
-  const heal = Math.max(1, derived.abilities.con) * Math.max(1, derived.level);
-  const nextHp = Math.max(current, Math.min(derived.maxHp, current + heal));
-
-  const nextAttrs: Raw = { ...attrs, hp: { ...hp, value: nextHp } };
-  const focusMax = num(rec(attrs.focusPoints).max);
-  if (focusMax > 0) nextAttrs.focusPoints = { ...rec(attrs.focusPoints), value: focusMax };
-  if (derived.stamina) {
-    nextAttrs.sp = { ...rec(attrs.sp), value: derived.stamina.max };
-    nextAttrs.resolve = { ...rec(attrs.resolve), value: derived.stamina.maxResolve };
-  }
-  sys.attributes = nextAttrs;
-
-  const crafting = rec(sys.crafting);
-  const pools = ['versatileVials', 'dailyInfusions'].filter((k) => num(rec(crafting[k]).max) > 0);
-  if (pools.length > 0) {
-    sys.crafting = {
-      ...crafting,
-      ...Object.fromEntries(
-        pools.map((k) => [k, { ...rec(crafting[k]), value: num(rec(crafting[k]).max) }]),
-      ),
+  if (!confirmed) {
+    return {
+      dialog: {
+        title: t('Отдых за ночь', 'Rest for the Night'),
+        hint: t('Отдохнуть за ночь?', 'Rest for the night?'),
+        options: [{ label: t('Отдохнуть', 'Rest'), actionId: 'rest-for-night:confirmed' }],
+      },
     };
   }
-
-  const conditions = { ...rec(sys.conditions) };
-  delete conditions.fatigued;
-  delete conditions.dying;
-  if (nextHp >= derived.maxHp) delete conditions.wounded;
-  for (const slug of ['doomed', 'drained']) {
-    const value = num(conditions[slug]);
-    if (value > 1) conditions[slug] = value - 1;
-    else delete conditions[slug];
-  }
-  sys.conditions = conditions;
-
-  let items = restoreDailySpells(actor).map((it) => {
-    const freq = rec(sysOf(it).frequency);
-    return num(freq.max) > 0 && isDaily(freq.per)
-      ? withItemSystem(it, { frequency: { ...freq, value: num(freq.max) } })
-      : it;
-  });
-  for (const res of derived.synthetics.specialResources) {
-    if (res.value < res.max) items = items.map((it) => withResourceValue(it, res.slug, res.max));
-  }
-  return {
-    actorSystemPatch: sys,
-    actorItemsPatch: items,
-    message: t(
-      `Отдых за ночь: +${nextHp - current} ОЗ (${nextHp}/${derived.maxHp}), ячейки восстановлены`,
-      `Rest for the Night: +${nextHp - current} HP (${nextHp}/${derived.maxHp}), slots restored`,
-    ),
-  };
+  const rest = restForTheNight(actor, locale);
+  return (
+    rest && {
+      actorSystemPatch: rest.system,
+      actorItemsPatch: rest.items,
+      chatCard: restCard(actor, rest, locale),
+    }
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -370,44 +320,54 @@ function restForTheNight(ctx: HudActionContext): TokenHudInteractionResult | nul
 // ---------------------------------------------------------------------------
 function rollRecallKnowledge(ctx: HudActionContext, slug: string): TokenHudInteractionResult | null {
   const { prepared, locale, t } = ctx;
-  const title = t('Вспомнить знания', 'Recall Knowledge');
+  const label = t('Вспомнить знания', 'Recall Knowledge');
+  const action = 'recall-knowledge';
   if (slug && slug !== 'all') {
-    const stat = getStatistic(prepared, slug, locale);
-    if (!stat) return null;
-    return {
-      rollRequest: {
-        label: `${title}: ${stat.label}`,
-        formula: formatCheckFormula(stat.mod),
-        kind: 'skill',
-        traits: ['concentrate', 'secret'],
-        rollMode: secretRollMode(ctx.viewer),
-      },
-    };
+    const statistic = getStatistic(prepared, slug, locale);
+    return statistic
+      ? { rollRequest: actionRollRequest(ctx, { action, label, glyph: '1', statistic }) }
+      : null;
   }
-  // As in the module: a single d20 for every knowledge skill, the GM reads the totals
-  const stats = [
-    ...KNOWLEDGE_SKILLS.flatMap((s) => getStatistic(prepared, s, locale) ?? []),
-    ...loresOf(prepared, locale),
-  ];
+  // As in the module: a single d20 for every knowledge skill. The totals, and the results against a
+  // targeted NPC, are added to the message by `resolveCheckOutcome`
   return {
     rollRequest: {
-      label: title,
+      label,
       formula: '1d20',
       kind: 'skill',
-      traits: ['concentrate', 'secret'],
+      actionCost: '1',
+      skipDialog: slug === 'all' || undefined,
+      traits: actionTraitsOf(action),
       rollMode: secretRollMode(ctx.viewer),
+      check: slug === 'all' ? { action } : undefined,
       // Without a skill the id comes from the "Recall Knowledge DC" button of an NPC
       dc:
         !slug && prepared.type === 'npc'
           ? (prepared.system.derived as NpcDerivedData).recallKnowledgeDC
           : undefined,
-      content:
-        slug === 'all'
-          ? `<ul>${stats
-              .map((s) => `<li>${escapeHtml(s.label)} ${formatSignedModifier(s.mod)}</li>`)
-              .join('')}</ul>`
-          : undefined,
     },
+  };
+}
+
+/** Arrest a Fall and Grab an Edge: the statistic is chosen on the card. */
+function rollReaction(
+  ctx: HudActionContext,
+  action: string,
+  slug: string,
+  dc?: number,
+): TokenHudInteractionResult | null {
+  const def = PF2E_EXTRA_ACTIONS.find((a) => a.key === action);
+  const statistic = getStatistic(ctx.prepared, slug || 'reflex', ctx.locale);
+  if (!def || !statistic) return null;
+  return {
+    rollRequest: actionRollRequest(ctx, {
+      action,
+      label: ctx.t(def.labelRu, def.labelEn),
+      glyph: def.actionGlyph,
+      img: def.img,
+      statistic,
+      dc,
+    }),
   };
 }
 
@@ -425,6 +385,7 @@ function rollStat(
       label: `${title} (${stat.label})`,
       formula: formatCheckFormula(stat.mod),
       kind: isSave ? 'save' : slug === 'perception' ? 'check' : 'skill',
+      modifiers: statisticModifiers(stat, ctx.locale),
       ...extra,
     },
   };
@@ -462,20 +423,9 @@ export function handleExtraAction(
     case 'roll-recall-knowledge':
       return rollRecallKnowledge(ctx, arg);
     case 'roll-arrest-fall':
-      return rollStat(ctx, t('Мягкое приземление', 'Arrest a Fall'), arg || 'reflex', {
-        dc: 15,
-      });
+      return rollReaction(ctx, 'arrest-a-fall', arg, 15);
     case 'roll-grab-edge':
-      return rollStat(ctx, t('Удержаться за край', 'Grab an Edge'), arg || 'reflex');
-    case 'roll-escape':
-      return {
-        rollRequest: {
-          label: t('Освобождение', 'Escape'),
-          formula: formatCheckFormula(escapeModifier(prepared, locale)),
-          kind: 'check',
-          traits: ['attack'],
-        },
-      };
+      return rollReaction(ctx, 'grab-an-edge', arg);
     case 'dying-recovery': {
       const dying = num(rec(actor.system.conditions).dying);
       if (dying < 1) {
@@ -488,11 +438,13 @@ export function handleExtraAction(
           kind: 'check',
           dc: 10 + dying,
           skipDialog: true,
+          check: { action: 'recovery-check' },
+          notes: outcomeNotesOf(actionCheckOf('recovery-check'), locale),
         },
       };
     }
     case 'rest-for-night':
-      return restForTheNight(ctx);
+      return restAfterQuestion(ctx, arg === 'confirmed');
     case 'adjust-resource':
       return adjustResource(ctx, arg, num(arg2));
     case 'run-macro':

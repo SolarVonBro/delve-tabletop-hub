@@ -1,6 +1,7 @@
 import type {
   CoreDocumentType,
   RollMode,
+  StructuredChatCardInput,
   StructuredRollCard,
   TokenDocument,
   UserRole,
@@ -55,6 +56,27 @@ export interface LobbyCharacterChoice {
   name: string;
   img: string | null;
   claimedByUserId: string | null;
+}
+
+/** Tokens a user has targeted (not stored: targets live as long as the user is at the table). */
+export interface UserTargets {
+  userId: string;
+  color: string;
+  sceneId: string;
+  tokenIds: string[];
+}
+
+/** One line of text that rises over a token: lost or regained Hit Points, a gained or lost effect. */
+export type TokenTextEntry =
+  /** `share` is the part of the maximum Hit Points: the bigger, the larger the text. */
+  | { kind: 'hp'; amount: number; share: number }
+  /** Conditions come with their `slug`, so that everyone reads them in their own language. */
+  | { kind: 'effect'; added: boolean; name: string; slug?: string; value?: number };
+
+export interface TokenTexts {
+  sceneId: string;
+  tokenId: string;
+  entries: TokenTextEntry[];
 }
 
 export interface LobbyPlayerInfo {
@@ -209,15 +231,11 @@ export type ClientCommandAction =
       state?: 'closed' | 'open' | 'locked';
     }
   | {
-      type: 'target.set';
-      sceneId: string;
-      tokenId: string;
-      targeted: boolean;
-    }
-  | {
       type: 'chat.send';
       content: string;
       flavor?: string;
+      /** Item, spell or action card: traits, damage, area and buttons. */
+      card?: Omit<StructuredChatCardInput, 'content'>;
       rollMode?: RollMode;
       whisper?: string[];
       speaker?: {
@@ -346,6 +364,14 @@ export type StateWireMessage =
       players: LobbyPlayerInfo[];
       availableCharacters?: LobbyCharacterChoice[];
     }
+  | ({
+      /** Everything a user targets now; the host stamps the user and hides what the recipient cannot see. */
+      type: 'user.targets';
+    } & UserTargets)
+  | ({
+      /** Host to clients: shown once over a token the recipient can see. */
+      type: 'token.texts';
+    } & TokenTexts)
   | {
       type: 'snapshot';
       seq: number;

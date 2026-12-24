@@ -83,7 +83,8 @@ export class FogLayerRenderer {
     }
 
     const ctx = this.ctx;
-    if (!ctx || !this.canvas || !this.texture) return;
+    if (!ctx || !this.canvas || !this.texture || !this.sprite) return;
+    this.sprite.setSize(fogManager.sceneWidth, fogManager.sceneHeight);
 
     const cols = fogManager.cols;
     const rows = fogManager.rows;
@@ -157,27 +158,19 @@ export class FogLayerRenderer {
   }
 
   private resetTexture(fogManager: FogOfWarManager): void {
-    if (this.sprite) {
-      this.view.removeChild(this.sprite);
-      this.sprite.destroy({ texture: false });
-      this.sprite = null;
+    if (this.texture && this.sprite) {
+      // Resized, not replaced: Pixi's batches still hold the texture of the last frame
+      this.texture.source.resize(fogManager.cols, fogManager.rows);
+    } else {
+      const canvas = document.createElement('canvas');
+      canvas.width = fogManager.cols;
+      canvas.height = fogManager.rows;
+      this.canvas = canvas;
+      this.ctx = canvas.getContext('2d');
+      this.texture = Texture.from(canvas);
+      this.sprite = new Sprite(this.texture);
+      this.view.addChild(this.sprite);
     }
-    if (this.texture) {
-      this.texture.destroy(true);
-      this.texture = null;
-    }
-
-    const canvas = document.createElement('canvas');
-    canvas.width = fogManager.cols;
-    canvas.height = fogManager.rows;
-    this.canvas = canvas;
-    this.ctx = canvas.getContext('2d');
-
-    this.texture = Texture.from(canvas);
-    this.sprite = new Sprite(this.texture);
-    this.sprite.width = fogManager.sceneWidth;
-    this.sprite.height = fogManager.sceneHeight;
-    this.view.addChild(this.sprite);
   }
 
   destroy(): void {

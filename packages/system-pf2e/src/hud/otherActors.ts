@@ -180,7 +180,7 @@ export function buildHazardHud(
         `${t('Скрытность', 'Stealth')} ${t('КС', 'DC')} ${d.stealthDC}`,
       ),
     ],
-    activeEffects: extractActiveEffects(actor, locale),
+    activeEffects: extractActiveEffects(actor, locale, viewer.worldTime),
     iwr,
     drawers: [
       actionsDrawer(
@@ -214,7 +214,7 @@ export function buildVehicleHud(
     hardness: d.hardness,
     speeds: buildSpeedsList(rec(details.speeds), locale),
     saves: [flatStatPill('fortitude', d.fortitude, SAVE_LABELS.fortitude[locale], locale)],
-    activeEffects: extractActiveEffects(actor, locale),
+    activeEffects: extractActiveEffects(actor, locale, viewer.worldTime),
     iwr: formatIwrList(rec(rec(actor.system.attributes).iwr)),
     drawers: [
       actionsDrawer(
@@ -287,7 +287,7 @@ export function buildFamiliarHud(
     saves: pills(SAVE_TYPES),
     quickSkills: pills(['stealth', 'athletics']),
     infoBadges: buildInfoBadges(actor, iwr, senses, locale),
-    activeEffects: extractActiveEffects(actor, locale),
+    activeEffects: extractActiveEffects(actor, locale, viewer.worldTime),
     iwr,
     drawers: [
       actionsDrawer(

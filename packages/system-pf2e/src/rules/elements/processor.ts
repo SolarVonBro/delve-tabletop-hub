@@ -760,7 +760,10 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         case 'LoseHitPoints': {
           const value = Math.trunc(Math.abs(resolveRuleNumber(raw.value, ctx, 0)));
-          if (value > 0) syn.hitPointLosses.push({ value, itemId: batch.itemId, source });
+          const recoverable = raw.recoverable !== false;
+          if (value > 0) {
+            syn.hitPointLosses.push({ value, recoverable, itemId: batch.itemId, source });
+          }
           break;
         }
 

@@ -189,7 +189,10 @@ interface StatusBadgeVisual {
 }
 
 interface TokenDisplayNode {
+  /** Art, ring and turn marker. */
   root: Container;
+  /** Bars, conditions and labels: drawn above the art and the marks of every token. */
+  ui: Container;
   turnMarker: Graphics;
   body: Graphics;
   spriteMask: Graphics;
@@ -201,6 +204,7 @@ interface TokenDisplayNode {
   statuses: Graphics;
   statusContainer: Container;
   statusVisuals: Map<string, StatusBadgeVisual>;
+  /** Border and target marks: above the art of every token, below all bars. */
   overlay: Graphics;
   nameText: Text;
   healthText: Text;
@@ -258,6 +262,11 @@ export interface TokenRendererSyncOptions {
  */
 export class TokenLayerRenderer {
   public readonly tokensLayer: Container;
+  /**
+   * What Foundry draws in its interface group (`Token` itself, while `token.mesh` is in the primary group):
+   * a neighbouring token, a roof or darkness never covers a bar or a name.
+   */
+  public readonly tokensInterface: Container;
   public readonly interfaceOverlay: Graphics;
 
   private readonly nodes = new Map<string, TokenDisplayNode>();
@@ -268,6 +277,10 @@ export class TokenLayerRenderer {
     this.tokensLayer = new Container();
     this.tokensLayer.label = 'delve-tokens-container';
     this.tokensLayer.sortableChildren = true;
+
+    this.tokensInterface = new Container();
+    this.tokensInterface.label = 'delve-tokens-interface';
+    this.tokensInterface.sortableChildren = true;
 
     this.interfaceOverlay = new Graphics();
     this.interfaceOverlay.label = 'delve-selection-marquee';
@@ -289,10 +302,13 @@ export class TokenLayerRenderer {
         node = this.createNode(state);
         this.nodes.set(state.id, node);
         this.tokensLayer.addChild(node.root);
+        this.tokensInterface.addChild(node.overlay, node.ui);
       }
 
       const inViewport = boundsIntersectsRect(opts.visibleBounds, state.footprint.boundingRect);
       node.root.visible = inViewport;
+      node.overlay.visible = inViewport;
+      node.ui.visible = inViewport;
       if (!inViewport) {
         if (node.videoEl && !node.videoEl.paused) {
           node.videoEl.pause();
@@ -303,9 +319,12 @@ export class TokenLayerRenderer {
       visibleCount += 1;
       node.root.x = state.renderX;
       node.root.y = state.renderY;
-      node.root.zIndex = zIndex++;
-      // Keep root at full opacity so bars, nameplates, statuses & target reticles NEVER fade with token.alpha!
-      node.root.alpha = 1;
+      node.root.zIndex = zIndex;
+      node.overlay.position.set(state.renderX, state.renderY);
+      node.overlay.zIndex = zIndex;
+      node.ui.position.set(state.renderX, state.renderY);
+      node.ui.zIndex = opts.tokens.length + zIndex;
+      zIndex += 1;
 
       const isOwner = opts.ownerTokenIds?.has(state.id) ?? false;
       const isSecretHidden =
@@ -417,15 +436,14 @@ export class TokenLayerRenderer {
     // Canonical Foundry: centered ABOVE token!
     elevationText.anchor.set(0.5, 1);
 
-    root.addChild(
-      turnMarker,
-      body,
-      spriteMask,
+    root.addChild(turnMarker, body, spriteMask);
+    const ui = new Container();
+    ui.label = `token-interface-${state.id}`;
+    ui.addChild(
       overlayEffectSprite,
       bars,
       statuses,
       statusContainer,
-      overlay,
       nameText,
       healthText,
       elevationText,
@@ -433,6 +451,7 @@ export class TokenLayerRenderer {
 
     return {
       root,
+      ui,
       turnMarker,
       body,
       spriteMask,
@@ -1299,6 +1318,9 @@ export class TokenLayerRenderer {
     }
     this.tokensLayer.removeChild(node.root);
     node.root.destroy({ children: true });
+    this.tokensInterface.removeChild(node.overlay, node.ui);
+    node.overlay.destroy();
+    node.ui.destroy({ children: true });
   }
 
   destroy(): void {
@@ -1307,6 +1329,7 @@ export class TokenLayerRenderer {
     }
     this.nodes.clear();
     this.tokensLayer.destroy({ children: true });
+    this.tokensInterface.destroy({ children: true });
     this.interfaceOverlay.destroy();
   }
 }

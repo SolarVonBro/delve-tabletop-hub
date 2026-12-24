@@ -250,7 +250,7 @@ function onFileDragStart(ev: DragEvent, f: LibraryFile): void {
     data-testid="file-browser"
     @dragover.prevent="host.isGm && (dragOver = true)"
     @dragleave.self="dragOver = false"
-    @drop.prevent="onDrop"
+    @drop.prevent.stop="onDrop"
   >
     <header class="fb-toolbar">
       <DuiTextField

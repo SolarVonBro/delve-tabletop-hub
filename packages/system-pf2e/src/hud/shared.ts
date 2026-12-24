@@ -33,6 +33,16 @@ export function traitsOf(item: ItemDocument): string[] {
   return Array.isArray(list) ? list.map(String) : [];
 }
 
+/**
+ * Damage type of a spell or consumable. An item with the healing trait and no type of its own only heals:
+ * its roll has the healing button alone. Heal keeps `vitality`, since it also harms the undead.
+ */
+export function damageTypeOf(item: ItemDocument): string | undefined {
+  const type = text(sysOf(item).damageType);
+  if (traitsOf(item).includes('healing') && (!type || type === 'untyped')) return 'healing';
+  return type || undefined;
+}
+
 export function descriptionOf(item: ItemDocument): string {
   const raw = sysOf(item).description;
   return typeof raw === 'string' ? raw : text(rec(raw).value);

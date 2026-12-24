@@ -1,17 +1,19 @@
 import type { ChatCardOutcomeNote, TokenHudDialogField, TokenHudInteractionResult } from '@delve/sdk';
 import { SKILL_DEFINITIONS, SKILL_SLUGS } from '../constants/index.js';
-import { formatCheckFormula } from '../rules/modifiers/index.js';
-import { escapeModifier } from './extras.js';
-import { num, type HudActionContext } from './shared.js';
-import { loresOf } from './skills.js';
+import { actionRollRequest, escapeStatistic } from './actionRolls.js';
+import { num, type HudActionContext, type Pf2eActionGlyph } from './shared.js';
+import { loresOf, skillStatistic } from './skills.js';
 import { PF2E_EXTRA_ACTIONS, PF2E_SKILL_ACTION_GROUPS } from './skillActionsCatalog.js';
-import { getStatistic, secretRollMode } from './stats.js';
+import { getStatistic } from './stats.js';
+import { openTreatWounds } from './treatWounds.js';
 
 /**
  * "Action Variants" of `reonZ/pf2e-hud` (`sidebar/statistic.ts` getAlternates): the right button on a
  * statistic action asks for another statistic, DC or multiple attack penalty before rolling.
  *
- * Ids: `alternates:<statistic>:<action>[:<variant>]`; a variant is a MAP step or a sub-action slug.
+ * `alternates:<statistic>:<action>[:<variant>]` opens the window; a variant is a MAP step or a sub-action
+ * slug. `use-alternate:<same>[?statistic=..&dc=..&map=..&agile=..]` rolls; without a query it is the action
+ * as its card shows it, so every statistic action of the HUD goes this way.
  */
 
 /** Actions of the Extras sidebar that offer variants. Escape picks its own statistic. */
@@ -19,6 +21,8 @@ const EXTRAS: Readonly<Record<string, { statistic: string | null; dc?: number; m
   aid: { statistic: 'perception', dc: 15 },
   escape: { statistic: null, map: true },
   'recall-knowledge': { statistic: 'arcana' },
+  'arrest-a-fall': { statistic: 'reflex', dc: 15 },
+  'grab-an-edge': { statistic: 'reflex' },
 };
 
 /** What the helped ally gets, by degree of success and the helper's proficiency. */
@@ -39,7 +43,11 @@ interface AlternateSpec {
   readonly statistic: string | null;
   readonly dc?: number;
   readonly map: { readonly step: number; readonly agile: boolean } | null;
-  readonly secret: boolean;
+  readonly variant?: string;
+  readonly glyph?: Pf2eActionGlyph;
+  readonly img?: string;
+  /** Id of the card in the sidebar. */
+  readonly card: string;
 }
 
 function specOf(
@@ -57,8 +65,10 @@ function specOf(
       key,
       statistic: extra.statistic,
       dc: extra.dc,
-      map: extra.map ? { step: num(Number(variant)), agile: false } : null,
-      secret: key === 'recall-knowledge',
+      map: extra.map ? { step: num(variant), agile: false } : null,
+      glyph: def?.actionGlyph,
+      img: def?.img,
+      card: `extra-${key}`,
     };
   }
   const def = PF2E_SKILL_ACTION_GROUPS.find((g) => g.statistic === statistic)?.actions.find(
@@ -72,8 +82,11 @@ function specOf(
     key,
     statistic,
     dc: def.dc,
-    map: isMap ? { step: num(Number(variant)), agile: def.mapAgile === true } : null,
-    secret: def.secret === true,
+    map: isMap ? { step: num(variant), agile: def.mapAgile === true } : null,
+    variant: sub?.slug,
+    glyph: def.actionGlyph,
+    img: def.img,
+    card: `skact-${statistic}-${key}`,
   };
 }
 
@@ -126,6 +139,7 @@ function openAlternates(ctx: HudActionContext, id: string, spec: AlternateSpec):
         fields,
         actionPrefix: `use-alternate:${id}?`,
         confirmLabel: t('Бросить', 'Use Variants'),
+        drag: { ref: spec.card, name: spec.label, img: spec.img, attack: spec.map !== null },
       },
     },
   };
@@ -137,22 +151,27 @@ function rollAlternate(
   values: URLSearchParams,
 ): TokenHudInteractionResult | null {
   const slug = values.get('statistic') || spec.statistic;
-  const stat = slug ? getStatistic(ctx.prepared, slug, ctx.locale) : null;
-  if (slug && !stat) return null;
-  const step = Math.max(0, Math.min(2, Math.trunc(num(Number(values.get('map'))))));
-  const penalty = spec.map ? step * (values.get('agile') === 'true' ? 4 : 5) : 0;
-  const dc = values.has('dc') ? Math.max(0, Math.min(99, num(Number(values.get('dc'))))) : undefined;
+  const statistic = slug
+    ? // The card of a chirurgeon shows Medicine with the modifier of Crafting
+      (slug === spec.statistic ? skillStatistic : getStatistic)(ctx.prepared, slug, ctx.locale)
+    : escapeStatistic(ctx.prepared, ctx.locale);
+  if (!statistic) return null;
+  const step = Math.max(0, Math.min(2, Math.trunc(num(values.get('map'), spec.map?.step))));
+  const agile = values.has('agile') ? values.get('agile') === 'true' : spec.map?.agile === true;
+  const dc = Math.max(0, Math.min(99, num(values.get('dc'), values.has('dc') ? 0 : spec.dc)));
   return {
-    rollRequest: {
-      label: stat ? `${spec.label} (${stat.label})` : spec.label,
-      formula: formatCheckFormula((stat?.mod ?? escapeModifier(ctx.prepared, ctx.locale)) - penalty),
-      kind: slug && slug !== 'perception' ? 'skill' : 'check',
+    rollRequest: actionRollRequest(ctx, {
+      action: spec.key,
+      variant: spec.variant,
+      label: spec.label,
+      glyph: spec.glyph,
+      img: spec.img,
+      statistic,
+      map: spec.map ? -step * (agile ? 4 : 5) : 0,
       // An empty DC means that the GM decides
       dc: dc || undefined,
-      traits: spec.secret ? ['concentrate', 'secret'] : spec.map ? ['attack'] : undefined,
-      rollMode: spec.secret ? secretRollMode(ctx.viewer) : undefined,
-      notes: spec.key === 'aid' ? aidNotes(ctx, stat?.rank ?? null) : undefined,
-    },
+      notes: spec.key === 'aid' ? aidNotes(ctx, statistic.rank) : undefined,
+    }),
   };
 }
 
@@ -161,6 +180,8 @@ export function handleAlternates(
   ctx: HudActionContext,
   actionId: string,
 ): TokenHudInteractionResult | null | undefined {
+  // Shortcuts made before the chips of Escape had ids of their own
+  if (actionId === 'roll-escape') return handleAlternates(ctx, 'use-alternate:extra:escape');
   const match = /^(alternates|use-alternate):([^:?]+):([^:?]+)(?::([^:?]+))?(?:\?(.*))?$/.exec(actionId);
   if (!match) return undefined;
   const [, verb, statistic, key, variant = '', query = ''] = match as unknown as [
@@ -173,6 +194,7 @@ export function handleAlternates(
   ];
   const spec = specOf(ctx, statistic, key, variant);
   if (!spec) return null;
+  if (key === 'treat-wounds') return openTreatWounds(ctx, statistic);
   const id = [statistic, key, variant].filter(Boolean).join(':');
   return verb === 'alternates'
     ? openAlternates(ctx, id, spec)

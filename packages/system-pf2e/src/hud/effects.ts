@@ -1,6 +1,12 @@
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { TokenHudEffectBadge, TokenHudInteractionResult } from '@delve/sdk';
-import { removeWithGrants, rulesForBadge } from '../effects/index.js';
+import {
+  conditionTimers,
+  remainingSeconds,
+  removeWithGrants,
+  rulesForBadge,
+  timedConditionOf,
+} from '../effects/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import {
   descriptionOf,
@@ -17,13 +23,6 @@ import {
  * Effects panel data and interactions, matching `foundryvtt/pf2e`
  * (`src/module/apps/effects-panel.ts`, `item/effect/document.ts`, `item/affliction/document.ts`).
  */
-
-const UNIT_SECONDS: Record<string, number> = {
-  rounds: 6,
-  minutes: 60,
-  hours: 3_600,
-  days: 86_400,
-};
 
 interface EffectBadgeState {
   readonly type: 'counter' | 'formula' | 'value';
@@ -67,23 +66,20 @@ export function isLockedEffect(actor: ActorDocument, item: ItemDocument): boolea
   );
 }
 
-/**
- * Localized label with the thresholds of Foundry's `getRemainingDurationLabel`.
- * Our `duration.value` is what is left (the tracker decrements it), so no world time is needed.
- */
-export function getRemainingDurationLabel(item: ItemDocument, locale: HudLocale): string {
+/** Localized label with the thresholds of Foundry's `getRemainingDurationLabel`. */
+export function getRemainingDurationLabel(
+  item: ItemDocument,
+  locale: HudLocale,
+  worldTime?: number,
+): string {
   const ru = locale === 'ru';
   const s = sysOf(item);
   const dur = rec(s.duration);
-  const unit = text(dur.unit) || 'unlimited';
-  const value = num(dur.value, -1);
   const expired = ru ? 'Истёк' : 'Expired';
   if (s.expired === true) return expired;
-  if (unit === 'encounter') return ru ? 'До конца столкновения' : 'Until encounter ends';
-  const unitSeconds = UNIT_SECONDS[unit];
-  if (unitSeconds === undefined || value < 0) return ru ? 'Без ограничения' : 'Unlimited duration';
-
-  const remaining = value * unitSeconds;
+  if (dur.unit === 'encounter') return ru ? 'До конца столкновения' : 'Until encounter ends';
+  const remaining = remainingSeconds(item, worldTime);
+  if (remaining === null) return ru ? 'Без ограничения' : 'Unlimited duration';
   const left = (n: number, ruUnit: string, enUnit: string): string =>
     ru ? `Осталось ${ruUnit}: ${n}` : `${n} ${enUnit} remaining`;
   if (remaining >= 63_072_000) return left(Math.floor(remaining / 31_536_000), 'лет', 'years');
@@ -113,15 +109,32 @@ export function getRemainingDurationLabel(item: ItemDocument, locale: HudLocale)
 }
 
 /** Compact duration for the small effect chips. */
-function shortDuration(item: ItemDocument, locale: HudLocale): string | undefined {
-  const dur = rec(sysOf(item).duration);
-  if (typeof dur.value !== 'number' || dur.value < 0) return undefined;
+function shortDuration(
+  item: ItemDocument,
+  locale: HudLocale,
+  worldTime?: number,
+): string | undefined {
+  const left = remainingSeconds(item, worldTime);
+  if (left === null) return undefined;
   const ru = locale === 'ru';
-  const suffix: Record<string, string> = ru
-    ? { rounds: 'р', minutes: 'м', hours: 'ч', days: 'д' }
-    : { rounds: 'r', minutes: 'm', hours: 'h', days: 'd' };
-  const s = suffix[text(dur.unit) || 'rounds'];
-  return s ? `${dur.value}${s}` : undefined;
+  if (left >= 172_800) return `${Math.floor(left / 86_400)}${ru ? 'д' : 'd'}`;
+  if (left > 7_200) return `${Math.floor(left / 3_600)}${ru ? 'ч' : 'h'}`;
+  if (left > 120) return `${Math.floor(left / 60)}${ru ? 'м' : 'm'}`;
+  return `${Math.max(0, Math.ceil(left / 6))}${ru ? 'р' : 'r'}`;
+}
+
+/** How long the conditions last that end by themselves. */
+export function conditionDurations(
+  actor: ActorDocument,
+  locale: HudLocale,
+  worldTime?: number,
+): Record<string, string> {
+  return Object.fromEntries(
+    conditionTimers(actor).map(({ slug, item }) => [
+      slug,
+      getRemainingDurationLabel(item, locale, worldTime),
+    ]),
+  );
 }
 
 function stageOf(item: ItemDocument): number {
@@ -136,18 +149,21 @@ function maxStageOf(item: ItemDocument): number {
 export function extractActiveEffects(
   actor: ActorDocument,
   locale: HudLocale,
+  worldTime?: number,
 ): TokenHudEffectBadge[] {
   const ru = locale === 'ru';
   const out: TokenHudEffectBadge[] = [];
   for (const it of actor.items) {
     if (it.type !== 'effect' && it.type !== 'affliction') continue;
+    // Shown with the condition it measures
+    if (timedConditionOf(it)) continue;
     const s = sysOf(it);
     const isAffliction = it.type === 'affliction';
     const badge = isAffliction ? null : badgeOf(it);
     const stage = stageOf(it);
     const locked = isLockedEffect(actor, it);
     const expired = s.expired === true;
-    const duration = shortDuration(it, locale);
+    const duration = shortDuration(it, locale, worldTime);
     const rules = Array.isArray(s.rules) ? s.rules : [];
     const canIncrease = !locked && !expired && (isAffliction || badge?.type === 'counter');
     out.push({
@@ -166,7 +182,7 @@ export function extractActiveEffects(
       badgeType: isAffliction ? 'counter' : badge?.type,
       description: descriptionOf(it),
       duration,
-      remaining: isAffliction ? undefined : getRemainingDurationLabel(it, locale),
+      remaining: isAffliction ? undefined : getRemainingDurationLabel(it, locale, worldTime),
       expired,
       unidentified: isUnidentifiedEffect(it),
       isAura: rules.some((r) => rec(r).key === 'Aura'),
@@ -190,6 +206,7 @@ export function handleEffectAction(
   actor: ActorDocument,
   actionId: string,
   locale: HudLocale,
+  worldTime?: number,
 ): TokenHudInteractionResult | null | undefined {
   const match = EFFECT_ACTION.exec(actionId);
   if (!match) return undefined;
@@ -216,7 +233,7 @@ export function handleEffectAction(
         title: item.name,
         subtitle: isAffliction
           ? `${ru ? 'Стадия' : 'Stage'} ${stageOf(item)}`
-          : getRemainingDurationLabel(item, locale),
+          : getRemainingDurationLabel(item, locale, worldTime),
         traits: traitsOf(item),
         content: descriptionOf(item),
         img: resolvePf2eIcon(item.img, item.type),

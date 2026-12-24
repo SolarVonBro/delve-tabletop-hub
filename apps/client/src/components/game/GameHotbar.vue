@@ -39,6 +39,8 @@ const emit = defineEmits<{
   'clear-slot': [slot: number];
   'drop-on-slot': [payload: { slot: number; drag: DelveDragPayload }];
   'open-macro-editor': [];
+  /** Click on an empty slot. */
+  'new-macro': [slot: number];
 }>();
 
 const { t } = useI18n();
@@ -53,7 +55,11 @@ function kindIcon(kind: HotbarSlotBinding['kind']): string {
     case 'item':
       return 'backpack';
     case 'action':
+    case 'hud':
       return 'swords';
+    case 'condition':
+    case 'effect':
+      return 'sparkles';
     case 'journal':
       return 'book-open';
     case 'actor':
@@ -81,8 +87,15 @@ function onSlotDragStart(ev: DragEvent, item: HotbarSlotView): void {
   }
   const b = item.binding;
   writeDragPayload(ev, {
+    hud: b.hud,
+    tokenId: b.tokenId,
+    rawDocument: b.rawDocument,
     kind:
-      b.kind === 'macro'
+      b.kind === 'condition'
+        ? 'Condition'
+        : b.kind === 'effect'
+        ? 'Effect'
+        : b.kind === 'macro'
         ? 'Macro'
         : b.kind === 'journal'
           ? 'JournalEntry'
@@ -94,7 +107,7 @@ function onSlotDragStart(ev: DragEvent, item: HotbarSlotView): void {
                 ? 'Playlist'
                 : b.kind === 'rollTable'
                   ? 'RollTable'
-                  : b.kind === 'action'
+                  : b.kind === 'action' || b.kind === 'hud'
                     ? 'SystemAction'
                     : 'Item',
     id: b.targetId,
@@ -112,7 +125,6 @@ function onSlotDragStart(ev: DragEvent, item: HotbarSlotView): void {
 
 function onSlotDrop(ev: DragEvent, slot: number): void {
   dragOverSlot.value = null;
-  if (props.locked) return;
   const payload = readDragPayload(ev);
   if (!payload) return;
   emit('drop-on-slot', { slot, drag: payload });
@@ -196,12 +208,12 @@ function onSlotContextMenu(ev: MouseEvent, item: HotbarSlotView): void {
         }"
         :data-hotbar-slot="item.slot"
         :draggable="Boolean(item.binding) && !locked"
-        @click="item.binding && emit('activate-slot', item.slot)"
+        @click="item.binding ? emit('activate-slot', item.slot) : !locked && emit('new-macro', item.slot)"
         @contextmenu.prevent="onSlotContextMenu($event, item)"
         @dragstart="onSlotDragStart($event, item)"
         @dragover.prevent="!locked && (dragOverSlot = item.slot)"
         @dragleave="dragOverSlot = null"
-        @drop.prevent="onSlotDrop($event, item.slot)"
+        @drop.prevent.stop="onSlotDrop($event, item.slot)"
       >
         <span class="hb-key">{{ item.hotkey }}</span>
         <template v-if="item.binding">
@@ -213,7 +225,8 @@ function onSlotContextMenu(ev: MouseEvent, item: HotbarSlotView): void {
             draggable="false"
           />
           <DuiIcon v-else :name="kindIcon(item.binding.kind)" :size="16" />
-          <span class="hb-label">{{ item.binding.label }}</span>
+          <!-- With an image the name is in the tooltip, as in Foundry: a label would cover the picture -->
+          <span v-if="!item.binding.img" class="hb-label">{{ item.binding.label }}</span>
         </template>
       </button>
     </div>

@@ -13,18 +13,19 @@ import { DuiIcon, useI18n, vTooltip } from '@delve/ui';
 import { readDragPayload, writeDragPayload } from '../../state/dragDrop';
 import {
   HUD_SHORTCUT_TABS,
-  drawerItemSource,
   generateFillShortcuts,
   hudShortcutCount,
   putShortcut,
   resolveShortcut,
   swapShortcuts,
+  withHudCard,
   type HudShortcutMacro,
   type HudShortcutRun,
   type HudShortcutSets,
   type HudShortcutSlots,
   type HudShortcutView,
 } from '../../state/hudShortcuts';
+import { useHudSidebar } from '../../state/hudSidebar';
 import { readPoolInput } from '../../state/poolInput';
 import { avatarImageStyle, type AvatarData } from '../../state/avatar';
 import HudShortcutGrid from './HudShortcutGrid.vue';
@@ -58,7 +59,6 @@ const props = withDefaults(
     avatar?: AvatarData | null;
     /** Every increase flashes the portrait (the user clicked a token of this actor). */
     flash?: number;
-    fadeOnDrag?: boolean;
     model?: TokenHudModel | null;
     statusEffects?: readonly string[];
     conditions?: readonly ConditionVisualSpec[];
@@ -96,7 +96,6 @@ const props = withDefaults(
     cleanPortrait: false,
     avatar: null,
     flash: 0,
-    fadeOnDrag: false,
     model: null,
     statusEffects: () => [],
     conditions: () => [],
@@ -122,6 +121,7 @@ const emit = defineEmits<{
       rollDamage?: boolean;
       rollCrit?: boolean;
       variantLabel?: string;
+      show?: 'window' | 'chat';
     },
   ];
   'trigger-section-roll': [payload: { label: string; formula: string }];
@@ -156,7 +156,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
-const openDrawerId = ref<TokenHudDrawerGroup['id'] | null>(null);
+const openDrawerId = useHudSidebar('persistent');
 const conditionPickerOpen = ref(false);
 const conditionQuery = ref('');
 const portraitEl = ref<HTMLElement | null>(null);
@@ -167,7 +167,6 @@ const shortcutTab = ref(1);
 const shortcutDragging = ref(false);
 const hudRoot = ref<HTMLElement | null>(null);
 const stageWidth = ref(0);
-const hoveringShortcuts = ref(false);
 
 const effectiveActorKey = computed(() => props.actorKey || props.tokenId || props.tokenName);
 
@@ -372,10 +371,6 @@ const shortcutViews = computed<(HudShortcutView | null)[]>(() => {
   });
 });
 
-const isFaded = computed(
-  () => props.fadeOnDrag && !hoveringShortcuts.value && openDrawerId.value !== 'extras',
-);
-
 const allianceIcon = computed(() => {
   if (props.model?.alliance === 'party') return 'shield-check';
   if (props.model?.alliance === 'opposition') return 'skull';
@@ -424,19 +419,17 @@ function saveSlots(slots: HudShortcutSlots): void {
 }
 
 function onShortcutAssign(slot: number, ev: DragEvent): void {
-  hoveringShortcuts.value = false;
-  const payload = readDragPayload(ev);
+  const payload = withHudCard(readDragPayload(ev), props.model?.drawers ?? []);
   if (payload?.kind === 'Macro') {
     const { id: ref, name, img } = payload;
     saveSlots(putShortcut(currentSlots.value, slot, { type: 'macro', ref, name, img: img ?? null }));
-    return;
+  } else if (!payload?.hud) {
+    emit('shortcut-refused', 'notHud');
+  } else if (payload.actorId !== props.actorKey) {
+    emit('shortcut-refused', 'wrongActor');
+  } else {
+    saveSlots(putShortcut(currentSlots.value, slot, payload.hud));
   }
-  const card =
-    payload?.kind === 'SystemAction'
-      ? drawers.value.flatMap((d) => d.sections.flatMap((s) => s.items)).find((it) => it.id === payload.id)
-      : undefined;
-  if (card) saveSlots(putShortcut(currentSlots.value, slot, drawerItemSource(card)));
-  else emit('shortcut-refused', payload?.kind === 'SystemAction' ? 'wrongActor' : 'notHud');
 }
 
 function onShortcutBin(ev: DragEvent): void {
@@ -458,7 +451,7 @@ function onShortcutRun(run: HudShortcutRun): void {
     v-if="hasContent"
     ref="hudRoot"
     class="pf2e-persistent-hud"
-    :class="{ faded: isFaded, middle: display === 'middle' }"
+    :class="{ middle: display === 'middle' }"
     role="region"
     :aria-label="t('game.hud.actionsTitle')"
     data-testid="canvas-action-hud"
@@ -468,7 +461,8 @@ function onShortcutRun(run: HudShortcutRun): void {
     <div v-if="activeDrawer" class="persistent-drawer-anchor">
       <TokenHudSidebar
         :drawer="activeDrawer"
-        placement="above"
+        :actor-id="actorKey || undefined"
+        :token-id="tokenId"
         :always-filter="alwaysFilter"
         :filter-signal="filterSignal"
         @close="openDrawerId = null"
@@ -1120,8 +1114,8 @@ function onShortcutRun(run: HudShortcutRun): void {
       <HudShortcutGrid
         :slots="shortcutViews"
         :locked="shortcutsLocked || !canEdit"
-        @dragenter="hoveringShortcuts = true"
-        @dragleave="hoveringShortcuts = false"
+        :actor-id="actorKey"
+        :token-id="tokenId"
         @run="onShortcutRun"
         @popup="(view) => emit('open-shortcut', view, shortcutTab, currentSlots)"
         @assign="onShortcutAssign"
@@ -1143,14 +1137,23 @@ function onShortcutRun(run: HudShortcutRun): void {
   position: absolute;
   left: 10px;
   bottom: 10px;
-  z-index: 22;
+  /* Above the token HUDs: its sidebars must never be covered by them */
+  z-index: 26;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
   font-size: 13px;
   color: var(--dui-text);
-  transition: opacity 160ms ease;
+  /* Only the panels take the pointer: the canvas keeps working between and beside them */
+  pointer-events: none;
+}
+
+.unified-cond-picker,
+.hud-effects-row > *,
+.p-card,
+.p-hotbar-slot {
+  pointer-events: auto;
 }
 
 .pf2e-persistent-hud.middle {
@@ -1158,14 +1161,9 @@ function onShortcutRun(run: HudShortcutRun): void {
   transform: translateX(-50%);
 }
 
-.pf2e-persistent-hud.faded {
-  opacity: 0.16;
-  pointer-events: none;
-}
-
 .persistent-drawer-anchor {
   position: relative;
-  z-index: 26;
+  z-index: 1;
 }
 
 /* Single Unified 42-Condition Picker Popover */

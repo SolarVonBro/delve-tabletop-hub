@@ -114,6 +114,14 @@ export interface HudWorldData {
   journalId: string | null;
 }
 
+/** Every trial world has an id of its own, so the device forgets the worlds saved longest ago. */
+export const WORLDS_KEPT = 100;
+
+export function withRecentWorld<T>(all: Record<string, T>, key: string, data: T): Record<string, T> {
+  const others = Object.entries(all).filter(([other]) => other !== key);
+  return Object.fromEntries([...others, [key, data] as const].slice(-WORLDS_KEPT));
+}
+
 const WORLD_KEY = 'delve.hud.world.v1';
 const EMPTY: HudWorldData = { savedActorId: null, savedTokenId: null, favorites: [], journalId: null };
 
@@ -157,7 +165,7 @@ export function saveHudWorldData(
   storage: Store | null = safeStorage(),
 ): void {
   try {
-    storage?.setItem(WORLD_KEY, JSON.stringify({ ...readAll(storage), [key]: data }));
+    storage?.setItem(WORLD_KEY, JSON.stringify(withRecentWorld(readAll(storage), key, data)));
   } catch {
     // Quota or private mode: the choice still applies until the page is closed.
   }

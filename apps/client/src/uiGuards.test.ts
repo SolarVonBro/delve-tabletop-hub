@@ -185,6 +185,18 @@ describe('interface guards', () => {
     expect([...new Set(hits)]).toEqual([]);
   });
 
+  it('a drop zone keeps the drop to itself', () => {
+    // Zones are nested (slot, tab, sheet, window, canvas): a drop that travels on is handled several times
+    const hits = vueFiles
+      .filter((file) => !file.endsWith('GameWorkspace.vue'))
+      .flatMap((file) =>
+        [...readFileSync(file, 'utf8').matchAll(/@drop(?![-a-z])[.a-z]*/g)]
+          .filter(([zone]) => !/\.(stop|self)\b/.test(zone))
+          .map(([zone]) => `${rel(file)}: ${zone}`),
+      );
+    expect(hits).toEqual([]);
+  });
+
   it('reads system settings by the id of the world system, never by a literal PF2e id', () => {
     // The bundled system is registered under the id of its package, so a literal id silently reads nothing
     const hits = walk(join(ROOT, 'apps/client/src'))
