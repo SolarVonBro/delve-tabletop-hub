@@ -1,6 +1,7 @@
 import type {
   ActorDocument,
   ChatCardActionHandler,
+  ChatCardEntry,
   ChatCardOutcomeNote,
   CombatLifecyclePayload,
   CompendiumPackDocument,
@@ -12,6 +13,7 @@ import type {
   RollCheckRef,
   RollInspection,
   RollInspectionPart,
+  RollResult,
   DamageRoll,
   DegreeOfSuccess,
   RollDamageRef,
@@ -113,6 +115,10 @@ export interface SettingDefinition<T = unknown> {
   range?: { min: number; max: number; step?: number };
   /** Not shown in the Settings window (stored and synced all the same). */
   hidden?: boolean;
+  /** `string`: a path chosen in the file browser. */
+  file?: 'image' | 'audio';
+  /** Shown in the settings of the combat tracker as well. */
+  combat?: boolean;
   onChange?: (nextValue: T, prevValue: T) => void;
 }
 
@@ -173,7 +179,8 @@ export interface SystemDataPipeline {
    * with source data from before and after the change.
    */
   onActorChanged?: (before: ActorDocument, after: ActorDocument) => ActorChangeEffects | null;
-  prepareActorData?: (actor: ActorDocument) => ActorDocument | void;
+  /** `tokenId`: the actor of an unlinked token, who shares its id with every copy. */
+  prepareActorData?: (actor: ActorDocument, tokenId?: string | null) => ActorDocument | void;
   prepareItemData?: (item: ItemDocument, parentActor?: ActorDocument | null) => ItemDocument | void;
 }
 
@@ -270,6 +277,10 @@ export interface CombatTurnTickInput {
   /** Prepared actor of the token, with the items of its delta. */
   effectiveActor?: ActorDocument | null;
   hasPlayerOwner?: boolean;
+  /** The turn was passed over: it has begun, but nobody acts in it. */
+  passed?: boolean;
+  /** The players do not see the combatant. */
+  hiddenCombatant?: boolean;
   round?: number;
   locale?: 'ru' | 'en';
   getSetting?: (key: string) => unknown;
@@ -281,6 +292,9 @@ export interface CombatTurnTickMessage {
   tone?: 'info' | 'warning' | 'danger' | 'success';
   /** Only for the owners of the actor. */
   ownersOnly?: boolean;
+  gmOnly?: boolean;
+  /** Things listed under the text, each explained on hover. */
+  entries?: readonly ChatCardEntry[];
 }
 
 export interface CombatTurnTickResult {
@@ -543,12 +557,44 @@ export interface PendingCheck {
   readonly pending: Promise<void>;
 }
 
+/** A moment of the encounter as one creature lives it; `other-turn` = somebody else's turn begins. */
+export type EncounterEventKind = 'initiative-roll' | 'turn-start' | 'turn-end' | 'other-turn';
+
+export interface EncounterEventInput {
+  /** Source data of the actor, with the items of its token. */
+  readonly actor: ActorDocument;
+  readonly event: EncounterEventKind;
+}
+
+/** Dice the system has rolled for an effect; the chat only shows them. */
+export interface EffectRoll {
+  readonly label: string;
+  readonly img?: string | null;
+  readonly result: RollResult;
+}
+
+export interface EncounterEventResult {
+  /** New versions of items the actor has. */
+  readonly items: readonly ItemDocument[];
+  readonly rolls: readonly EffectRoll[];
+}
+
 export interface ClockCombatant {
   readonly tokenId: string | null;
   readonly actorId: string | null;
   /** Every token of the actor is the same creature. */
   readonly linked: boolean;
   readonly initiative: number | null;
+  /** What was rolled for initiative. */
+  readonly statistic?: string | null;
+}
+
+/** The running encounter as the rules see it. */
+export interface EncounterView {
+  readonly combatants: readonly ClockCombatant[];
+  readonly turn: number;
+  readonly round: number;
+  readonly threat?: string | null;
 }
 
 /** What durations are measured by. */
@@ -556,7 +602,7 @@ export interface GameClock {
   /** Seconds. */
   readonly worldTime: number;
   /** The running encounter. */
-  readonly combat: { readonly combatants: readonly ClockCombatant[]; readonly turn: number } | null;
+  readonly combat: EncounterView | null;
   /** An encounter has just ended for this creature. */
   readonly encounterEnded?: boolean;
 }
@@ -576,6 +622,8 @@ export interface EffectTrackResult {
   readonly items: readonly ItemDocument[];
   readonly removeItemIds: readonly string[];
   readonly endConditions: readonly string[];
+  /** Values of new effects that were rolled. */
+  readonly rolls?: readonly EffectRoll[];
 }
 
 export interface CombatAutomationProvider {
@@ -583,6 +631,12 @@ export interface CombatAutomationProvider {
   readonly roundSeconds?: number;
   /** What the time does to the effects of an actor; `null` = nothing. Runs on the host only. */
   trackEffects?(input: EffectTrackInput): EffectTrackResult | null;
+  /** What a moment of the encounter does to the items of a creature. */
+  onEncounterEvent?(input: EncounterEventInput): EncounterEventResult | null;
+  /** Actors without a place in the order that act on the turn of this one. */
+  companionsOf?(actor: ActorDocument, actors: readonly ActorDocument[]): readonly ActorDocument[];
+  /** Cards that go to the chat when the creature is defeated. */
+  deathNotes?(actor: ActorDocument, locale: 'ru' | 'en'): readonly SheetChatCardRequest[];
   /** Whether the action has a target at all: a player's screen names it before the host adds the DC. */
   concernsTarget?(check: RollCheckRef): boolean;
   /** The total of the check may become the initiative of its creature. */
@@ -613,6 +667,8 @@ export interface CombatAutomationProvider {
   blockingShields?(actor: ActorDocument, locale: 'ru' | 'en'): ShieldOption[];
   runTurnStart(input: CombatTurnTickInput): CombatTurnTickResult;
   runTurnEnd(input: CombatTurnTickInput): CombatTurnTickResult;
+  /** What is said in the chat when the turn passes to the creature; `null` = nothing. */
+  turnCard?(input: CombatTurnTickInput): CombatTurnTickMessage | null;
   /** Points this creature may pay with to roll its check again; only those that are left. */
   rerollResources?(input: RerollResourceInput): RerollResource[];
   /** Takes the point; `null` when this check cannot be rolled with it. */
@@ -866,6 +922,8 @@ export interface SheetContext<
   readonly richTextEditor?: unknown;
   /** Reads a registered world/system setting value (e.g. PF2e variant rules like `freeArchetype`). */
   getSystemSetting?<T = unknown>(key: string): T | undefined;
+  /** Why the actor cannot roll initiative now; `null` = it can. */
+  initiativeBlock?(): 'noEncounter' | 'alreadyRolled' | null;
   /** Starts interactive measured template placement on the active scene canvas. */
   placeTemplate?(template: {
     t: 'circle' | 'cone' | 'ray' | 'rect';
@@ -1082,6 +1140,7 @@ export interface SystemBundleLoadOptions {
   /** Overrides manifest.id to align with catalog id (e.g. `'pf2e'`). */
   systemIdOverride?: string;
   getWorldActors?: () => ReadonlyMap<string, ActorDocument> | readonly ActorDocument[];
+  getEncounter?: () => EncounterView | null;
   compendiumBackend?: CompendiumSearchBackend | null;
   compendiumUrl?: string;
   fetchImpl?: typeof fetch;
@@ -1744,10 +1803,53 @@ export interface GridRulesDefinition {
   actionCostBands?: Array<{ actions: number; color: string; multiplier: number }>;
 }
 
+/** Somebody in an encounter, with the attitude of its token. */
+export interface EncounterFighter {
+  readonly actor: ActorDocument;
+  readonly disposition: TokenDocument['disposition'];
+}
+
+/** What the header of the combat tracker tells the GM about the encounter. */
+export interface EncounterMetrics {
+  readonly threat: {
+    /** Name of the threat for the rules. */
+    readonly slug: string;
+    readonly label: string;
+    readonly value: string;
+    readonly color: string;
+    readonly tooltip: string;
+  };
+  readonly award: { readonly label: string; readonly value: string; readonly tooltip: string };
+}
+
+export interface InitiativeStatistics {
+  readonly selected: string;
+  readonly options: readonly { readonly value: string; readonly label: string }[];
+}
+
 export interface CombatHooksDefinition {
   /** Initiative of a creature as a check of the system; without it a plain `1d20` is rolled. */
-  initiativeRoll?: (actor: ActorDocument, locale: 'ru' | 'en') => SheetRollRequest | null;
+  initiativeRoll?: (
+    actor: ActorDocument,
+    locale: 'ru' | 'en',
+    statistic?: string,
+  ) => SheetRollRequest | null;
+  /** What initiative can be rolled with instead of the usual statistic. */
+  initiativeStatistics?: (
+    actor: ActorDocument,
+    locale: 'ru' | 'en',
+  ) => InitiativeStatistics | null;
   tieBreaker?: InitiativeTieBreaker;
+  /** What kind of creature never rolls initiative of its own (a minion); `null` = it does. */
+  excludes?: (actor: ActorDocument, locale: 'ru' | 'en') => string | null;
+  /** Actors that enter the encounter instead of this one: the members of a party; `null` = it is no group. */
+  membersOf?: (actor: ActorDocument) => readonly string[] | null;
+  /** Threat and award of the encounter; `null` = nothing to tell yet. */
+  metrics?: (
+    fighters: readonly EncounterFighter[],
+    party: readonly ActorDocument[],
+    locale: 'ru' | 'en',
+  ) => EncounterMetrics | null;
   onCombatStart?: (payload: CombatLifecyclePayload) => void;
   onRoundStart?: (payload: CombatLifecyclePayload) => void;
   onTurnStart?: (payload: CombatLifecyclePayload) => void;

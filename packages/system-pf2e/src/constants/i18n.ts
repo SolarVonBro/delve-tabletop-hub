@@ -113,6 +113,18 @@ export const PF2E_I18N_RU: MessageDictionary = {
         name: 'Проверка досягаемости для лута/трупов',
         hint: 'Не даёт игрокам открывать сундуки и трупы вне досягаемости токена.',
       },
+      statusEffectShowCombatMessage: {
+        name: 'Показывать состояния в бою',
+        hint: 'Отправлять в чат состояния участника боя каждый ход.',
+      },
+      turnAutomation: {
+        name: 'Помощь с ходами',
+        hint: 'В начале хода списывает «Ошеломлён», считает доступные действия и бросает проверку восстановления при смерти. В конце хода уменьшает «Напуган» на 1.',
+      },
+      deathIcon: {
+        name: 'Иконка смерти',
+        hint: 'Чем отмечать мёртвых существ на карте. Пусто: череп из системы.',
+      },
       actorsDeadAtZero: {
         name: 'Смерть при 0 ОЗ',
         hint: 'Помечает существо поверженным, когда урон опускает его ОЗ до 0. Персонажи игроков погибают так только от эффекта смерти или огромного урона.',
@@ -329,6 +341,18 @@ export const PF2E_I18N_EN: MessageDictionary = {
       reachEnforcement: {
         name: 'Enforce Reach on Loot / Corpses',
         hint: 'Prevents players from opening loot/corpses outside token manipulate reach.',
+      },
+      statusEffectShowCombatMessage: {
+        name: 'Show Conditions during Encounters',
+        hint: "Each turn of an encounter, send a chat message containing the conditions of the turn's participant.",
+      },
+      turnAutomation: {
+        name: 'Turn Assistance',
+        hint: 'At the start of a turn, spends Stunned, counts the available actions and rolls the recovery check of a dying creature. At the end of a turn, lowers Frightened by 1.',
+      },
+      deathIcon: {
+        name: 'Death Icon',
+        hint: 'The overlay icon that marks dead creatures. Empty: the skull of the system.',
       },
       actorsDeadAtZero: {
         name: 'Dead at 0 HP',

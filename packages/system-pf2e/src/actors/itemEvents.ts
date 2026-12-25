@@ -8,6 +8,12 @@ const raw = (value: unknown): Raw =>
 const int = (value: unknown): number =>
   typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : 0;
 
+/** The value of the effect is still a formula (`EffectBadgeFormulaSource`). */
+export const isUnsettled = (item: ItemDocument): boolean => {
+  const { type, formula, evaluate } = raw(item.system.badge);
+  return item.type === 'effect' && type === 'formula' && typeof formula === 'string' && evaluate !== false;
+};
+
 const HP_ACTOR_TYPES = new Set(['character', 'npc', 'familiar']);
 
 export interface TempHpGain {
@@ -92,7 +98,13 @@ export function resolveActorChange(
   const hpAfter = hpOf(after);
   const oldIds = new Set((before.items ?? []).map((it) => it.id));
   const newIds = new Set((after.items ?? []).map((it) => it.id));
-  const added = new Set([...newIds].filter((id) => !oldIds.has(id)));
+  // An effect whose value is still to be rolled acts once it has one
+  const pending = (actor: ActorDocument): Set<string> =>
+    new Set((actor.items ?? []).filter(isUnsettled).map((it) => it.id));
+  const [wasPending, isPending] = [pending(before), pending(after)];
+  const added = new Set(
+    [...newIds].filter((id) => (!oldIds.has(id) || wasPending.has(id)) && !isPending.has(id)),
+  );
 
   const hp: Raw = {};
   let temp = int(hpAfter.temp);

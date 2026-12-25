@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowRef } from 'vue';
 import {
+  heldKey,
   isModifierOnlyKey,
   normalizeKeyCombo,
   type HotkeyBinding,
@@ -105,8 +106,9 @@ function onRecordKey(ev: KeyboardEvent, actionId: string): void {
     recordingId.value = null;
     return;
   }
-  if (isModifierOnlyKey(ev)) return;
-  props.hotkeys.rebind(actionId, normalizeKeyCombo(ev));
+  const { hold } = bindings.value.find((b) => b.actionId === actionId) ?? {};
+  if (!hold && isModifierOnlyKey(ev)) return;
+  props.hotkeys.rebind(actionId, hold ? heldKey(ev) : normalizeKeyCombo(ev));
   recordingId.value = null;
 }
 

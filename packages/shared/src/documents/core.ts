@@ -610,14 +610,25 @@ export const CombatantSchema = s.object({
   hidden: s.boolean().default(false),
   defeated: s.boolean().default(false),
   delayed: s.boolean().default(false),
+  /** Name or picture given in the window of the combatant; otherwise they follow the token. */
+  ownName: s.boolean().default(false),
+  ownImg: s.boolean().default(false),
+  /** No player runs it: "Roll NPCs" rolls for it, and it wins ties. */
   isNpc: s.boolean().default(true),
-  sort: s.number({ int: true }).default(0),
+  /** Slug of the statistic the initiative was rolled with. */
+  initiativeStatistic: s.string().nullable().default(null),
+  /** Place among equal initiatives, by initiative: dragged there by the GM. The lower number goes first. */
+  tiePriority: s.record(s.number({ int: true })).default(() => ({})),
+  /** Rounds in which the events of its turn have already run. */
+  roundOfLastTurn: s.number({ int: true }).nullable().default(null),
+  roundOfLastTurnEnd: s.number({ int: true }).nullable().default(null),
   gmNotes: s.string().default(''),
 });
 export type CombatantDocument = Infer<typeof CombatantSchema>;
 
 export const CombatSchema = s.object({
   ...BaseDocumentShape,
+  /** The only scene it is seen on; `null` = everywhere. */
   sceneId: IdSchema.nullable().default(null),
   active: s.boolean().default(false),
   started: s.boolean().default(false),

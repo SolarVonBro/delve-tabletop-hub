@@ -40,6 +40,8 @@ import {
   type AclUser,
   type ActorDocument,
   type ChatMessageDocument,
+  fightingTokens,
+  recordMovement,
   type CombatDocument,
   type CoreDocumentType,
   type CoreDocumentTypeMap,
@@ -78,6 +80,7 @@ import {
   type AuthMethod,
   type ClientCommand,
   type ClientCommandAction,
+  type CombatantAct,
   type EphemeralWireMessage,
   type TokenTexts,
   type UserTargets,
@@ -162,6 +165,20 @@ export interface PlayerRollResolver {
   setInitiative?(message: ChatMessageDocument, user: UserDocument): unknown;
   /** Hit points typed over a token the player runs. */
   damageToken?(request: { readonly user: UserDocument; readonly tokenId: string; readonly amount: number }): unknown;
+  /** A turn, a delay or leaving the encounter, for a combatant the player runs. */
+  actInCombat?(request: PlayerCombatAct): unknown;
+  addToCombat?(request: {
+    readonly user: UserDocument;
+    readonly combatId: string;
+    readonly tokenIds: readonly string[];
+  }): unknown;
+}
+
+export interface PlayerCombatAct {
+  readonly user: UserDocument;
+  readonly combatId: string;
+  readonly combatantId: string;
+  readonly act: CombatantAct;
 }
 
 /** Checked by the host: the player sees the message and owns every token. */
@@ -176,6 +193,7 @@ export interface PlayerDamage {
 }
 
 const DAMAGE_MULTIPLIERS: readonly number[] = [-1, 0.5, 1, 2, 3];
+const COMBATANT_ACTS: readonly CombatantAct[] = ['endTurn', 'previousTurn', 'delay', 'join', 'remove'];
 
 export interface PreparedPlayerRoll {
   readonly formula: string;
@@ -326,6 +344,15 @@ function readWaypoints(raw: unknown): MoveWaypoint[] | undefined | null {
   }
   return out;
 }
+
+/** A move a player may take back (`cmdId` of the move is its key). */
+interface RememberedMove {
+  readonly sceneId: string;
+  readonly before: TokenDocument;
+  readonly after: TokenDocument;
+}
+/** As many steps as the history of a canvas layer has in Foundry v13. */
+const MAX_REMEMBERED_MOVES = 100;
 
 const UNREPLACEABLE_KEYS = new Set(['id', '__proto__', 'constructor', 'prototype']);
 const ROLL_KINDS = new Set(['check', 'attack', 'damage', 'spell', 'save', 'skill']);
@@ -766,6 +793,8 @@ export class HostStateEngine {
   private readonly batchWindowMs: number;
   private readonly maxPeers: number;
   private readonly tokenMoveValidator?: TokenMoveValidator;
+  /** Moves of every user since they came to the table. */
+  private readonly moves = new Map<string, Map<string, RememberedMove>>();
   private readonly rollResolver?: PlayerRollResolver;
   private readonly delveIdentity: DelveIdentityVerifier | null;
   private readonly diceEngine: DiceEngine;
@@ -1253,6 +1282,14 @@ export class HostStateEngine {
   onStateMessage(handler: (peerId: string, msg: StateWireMessage) => void): () => void {
     this.stateMsgHooks.add(handler);
     return () => this.stateMsgHooks.delete(handler);
+  }
+
+  /** A ping of the GM: everybody sees it, whichever scene they look at decides whether it is drawn. */
+  pingAsHost(ping: Omit<Extract<EphemeralWireMessage, { type: 'ping.map' }>, 'type' | 'userId'>): void {
+    const encoded = encodeEphemeralMessage({ type: 'ping.map', userId: this.gmUserId, ...ping });
+    for (const peer of this.peers.values()) {
+      if (peer.authenticated && peer.user) peer.link.send('ephemeral', encoded);
+    }
   }
 
   onEphemeral(handler: (peerId: string, msg: EphemeralWireMessage) => void): () => void {
@@ -2467,8 +2504,18 @@ export class HostStateEngine {
           }
 
           const updatedTokens = [...scene.tokens];
+          const combats = (this.collections.get('Combat')?.values() ?? []) as Iterable<CombatDocument>;
+          const to = {
+            x: nextX,
+            y: nextY,
+            elevation: nextElev,
+            waypoints: waypoints?.map((p) => ({ ...p, elevation: p.elevation ?? token.elevation })),
+          };
           updatedTokens[idx] = {
             ...edit.token,
+            ...(fightingTokens(combats).has(token.id)
+              ? { movementHistory: recordMovement(token, to, edit.token.movementAction) }
+              : {}),
             x: nextX,
             y: nextY,
             elevation: nextElev,
@@ -2479,6 +2526,12 @@ export class HostStateEngine {
             { ...scene, tokens: updatedTokens, updatedAt: Date.now() },
             { cmdId: cmd.cmdId, originUserId: user.id },
           );
+          this.rememberMove(user.id, cmd.cmdId, scene.id, token, updatedTokens[idx]!);
+          return;
+        }
+
+        case 'token.undoMove': {
+          this.handleUndoMove(session, cmd.cmdId, action.moveId);
           return;
         }
 
@@ -2693,6 +2746,54 @@ export class HostStateEngine {
             return;
           }
           this.answerCmd(session, cmd.cmdId, this.rollResolver?.damageToken?.({ user, tokenId, amount }));
+          return;
+        }
+
+        case 'combat.act':
+        case 'combat.add': {
+          const combat = this.getDocument('Combat', action.combatId);
+          const seen =
+            combat && filterDocumentForUser('Combat', combat, aclUser, this.buildHostFilterContext());
+          if (!combat || !seen) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Encounter not found.');
+            return;
+          }
+          const findToken = this.tokenFinder();
+          const mayRun = (tokenId: unknown): boolean => {
+            const token = typeof tokenId === 'string' ? findToken(tokenId) : undefined;
+            const actor = token?.actorId ? this.peekDocument('Actor', token.actorId) : null;
+            return token !== undefined && canControlToken(token, actor, aclUser);
+          };
+          if (action.type === 'combat.add') {
+            const tokenIds = [...new Set(Array.isArray(action.tokenIds) ? action.tokenIds : [])];
+            if (tokenIds.length === 0 || tokenIds.length > 50 || !tokenIds.every(mayRun)) {
+              this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'These creatures belong to somebody else.');
+              return;
+            }
+            this.answerCmd(
+              session,
+              cmd.cmdId,
+              this.rollResolver?.addToCombat?.({ user, combatId: combat.id, tokenIds }),
+            );
+            return;
+          }
+          const { act, combatantId } = action;
+          const combatant = seen.combatants.find((c) => c.id === combatantId);
+          if (!combatant || !COMBATANT_ACTS.includes(act)) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Combatant not found.');
+            return;
+          }
+          const hasTurn = combat.turn !== null && combat.combatants[combat.turn]?.id === combatantId;
+          const changesTurn = act === 'endTurn' || act === 'previousTurn';
+          if (!mayRun(combatant.tokenId) || (changesTurn && !hasTurn)) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'It is somebody else who acts.');
+            return;
+          }
+          this.answerCmd(
+            session,
+            cmd.cmdId,
+            this.rollResolver?.actInCombat?.({ user, combatId: combat.id, combatantId, act }),
+          );
           return;
         }
 
@@ -3062,6 +3163,72 @@ export class HostStateEngine {
   }
 
   /** `token.update`: the owner of the token's actor changes it; every field is checked. */
+  private rememberMove(
+    userId: string,
+    moveId: string,
+    sceneId: string,
+    before: TokenDocument,
+    after: TokenDocument,
+  ): void {
+    if (before.x === after.x && before.y === after.y && before.elevation === after.elevation) return;
+    const own = this.moves.get(userId) ?? new Map<string, RememberedMove>();
+    this.moves.set(userId, own);
+    own.set(moveId, { sceneId, before, after });
+    // The oldest goes first
+    if (own.size > MAX_REMEMBERED_MOVES) own.delete(own.keys().next().value!);
+  }
+
+  /**
+   * `TokenDocument#revertRecordedMovement`: the token goes back to where it was, and so does what it has
+   * walked this turn. A move that somebody has built upon since, or that belongs to a turn that is over,
+   * stays.
+   */
+  private handleUndoMove(session: ConnectedPeerSession, cmdId: string, moveId: string): void {
+    const user: AclUser = { id: session.user!.id, role: session.user!.role };
+    const own = this.moves.get(user.id);
+    const move = own?.get(moveId);
+    const scene = move && this.peekDocument('Scene', move.sceneId);
+    const token = scene?.tokens.find((t) => t.id === move!.after.id);
+    if (!move || !scene || !token) {
+      this.rejectCmd(session, cmdId, 'NOT_FOUND', 'There is no such move to undo.');
+      return;
+    }
+    const actor = token.actorId ? this.peekDocument('Actor', token.actorId) : null;
+    const gm = isGamemaster(user);
+    if (this.peekDocument('World', this.worldId)?.paused && !gm) {
+      this.rejectCmd(session, cmdId, 'PAUSED', 'Game is paused.');
+      return;
+    }
+    if (!canControlToken(token, actor, user) || (token.locked && !gm)) {
+      this.rejectCmd(session, cmdId, 'FORBIDDEN', 'You do not have permission to move this token.');
+      return;
+    }
+    own!.delete(moveId);
+    const { before, after } = move;
+    const isThere =
+      token.x === after.x &&
+      token.y === after.y &&
+      JSON.stringify(token.movementHistory) === JSON.stringify(after.movementHistory);
+    if (!isThere) {
+      this.rejectCmd(session, cmdId, 'VALIDATION_FAILED', 'The token has moved on since.');
+      return;
+    }
+    const { x, y, elevation, movementHistory } = before;
+    const back = { ...token, x, y, elevation, movementHistory };
+    // Turned, or told to move in another way, since: that was no part of the move
+    if (token.rotation === after.rotation) back.rotation = before.rotation;
+    if (token.movementAction === after.movementAction) back.movementAction = before.movementAction;
+    this.commitDocument(
+      'Scene',
+      {
+        ...scene,
+        tokens: scene.tokens.map((t) => (t.id === token.id ? back : t)),
+        updatedAt: Date.now(),
+      },
+      { cmdId, originUserId: user.id },
+    );
+  }
+
   private handleTokenUpdate(
     session: ConnectedPeerSession,
     cmdId: string,

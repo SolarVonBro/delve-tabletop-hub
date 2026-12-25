@@ -2,13 +2,18 @@ import type { SheetRollRequest } from '@delve/sdk';
 import { actionCheckOf, outcomeNotesOf } from '../actions/actionChecks.js';
 import { DAMAGE_TYPE_LABELS, type DamageType } from '../constants/index.js';
 import type { FastHealingEntry } from '../rules/elements/index.js';
+import type { DyingLimits } from './dying.js';
 
 /** Rolls that the start of a turn calls for. */
 
 type Locale = 'ru' | 'en';
 
 /** `CreaturePF2e#rollRecovery`. */
-export function recoveryCheckRoll(dying: number, locale: Locale): SheetRollRequest {
+export function recoveryCheckRoll(
+  dying: number,
+  { recoveryDC }: DyingLimits,
+  locale: Locale,
+): SheetRollRequest {
   return {
     label:
       locale === 'ru'
@@ -16,7 +21,7 @@ export function recoveryCheckRoll(dying: number, locale: Locale): SheetRollReque
         : `Recovery Check (Dying ${dying})`,
     formula: '1d20',
     kind: 'check',
-    dc: 10 + dying,
+    dc: recoveryDC + dying,
     skipDialog: 'always',
     check: { action: 'recovery-check' },
     notes: outcomeNotesOf(actionCheckOf('recovery-check'), locale),

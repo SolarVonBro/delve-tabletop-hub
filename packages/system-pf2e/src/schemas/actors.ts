@@ -719,7 +719,7 @@ export interface Pf2eActorSystemMap {
   party: PartySystemData;
 }
 
-const ACTOR_LABELS: Record<Pf2eActorType, { ru: string; en: string }> = {
+export const ACTOR_LABELS: Record<Pf2eActorType, { ru: string; en: string }> = {
   character: { ru: 'Персонаж', en: 'Character' },
   npc: { ru: 'Существо / NPC', en: 'Creature / NPC' },
   hazard: { ru: 'Опасность / Ловушка', en: 'Hazard' },

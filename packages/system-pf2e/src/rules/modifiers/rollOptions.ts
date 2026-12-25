@@ -19,6 +19,7 @@ export interface RollOptionsActorInput {
   readonly encumbered?: boolean;
   readonly hp?: { readonly value: number; readonly max: number; readonly temp?: number };
   readonly feats?: readonly string[];
+  readonly features?: readonly string[];
   readonly ancestrySlug?: string;
   readonly heritageSlug?: string;
   readonly backgroundSlug?: string;
@@ -124,11 +125,6 @@ function extractActorInput(actor: ActorDocument | RollOptionsActorInput): RollOp
     }
   }
 
-  const feats: string[] = [];
-  let ancestrySlug: string | undefined;
-  let heritageSlug: string | undefined;
-  let backgroundSlug: string | undefined;
-  let classSlug: string | undefined;
   let armorCategory: string | undefined;
   let shield: RollOptionsActorInput['shield'] = shieldObj.raised
     ? { raised: true, broken: false, destroyed: false }
@@ -139,12 +135,7 @@ function extractActorInput(actor: ActorDocument | RollOptionsActorInput): RollOp
     const slug =
       typeof isys.slug === 'string' && isys.slug.length > 0 ? isys.slug : slugifyPf2e(item.name);
 
-    if (item.type === 'feat') feats.push(slug);
-    else if (item.type === 'ancestry') ancestrySlug = slug;
-    else if (item.type === 'heritage') heritageSlug = slug;
-    else if (item.type === 'background') backgroundSlug = slug;
-    else if (item.type === 'class') classSlug = slug;
-    else if (item.type === 'armor' && isys.equipped === true && typeof isys.category === 'string') {
+    if (item.type === 'armor' && isys.equipped === true && typeof isys.category === 'string') {
       armorCategory = isys.category;
     } else if (item.type === 'shield' && isys.equipped === true && !shield?.raised) {
       const own = Number((isys.hp as { value?: unknown } | undefined)?.value ?? 1);
@@ -177,11 +168,42 @@ function extractActorInput(actor: ActorDocument | RollOptionsActorInput): RollOp
       hpVal !== undefined && hpMax !== undefined
         ? { value: hpVal, max: hpMax, temp: Number(hpObj.temp) || 0 }
         : undefined,
+    ...buildOf(actor.items ?? []),
+  };
+}
+
+/** Kinds of `feat` items that nobody chose as a feat (`FEATURE_CATEGORIES`). */
+const FEATURE_CATEGORIES = new Set([
+  'ancestryfeature',
+  'calling',
+  'classfeature',
+  'curse',
+  'deityboon',
+  'pfsboon',
+]);
+
+/** What a character is made of: `feat:toughness`, `feature:rage`, `class:fighter` in the rules data. */
+export function buildOf(
+  items: readonly ItemDocument[],
+): Pick<
+  RollOptionsActorInput,
+  'feats' | 'features' | 'ancestrySlug' | 'heritageSlug' | 'backgroundSlug' | 'classSlug'
+> {
+  const feats: string[] = [];
+  const features: string[] = [];
+  const slugs: Partial<Record<string, string>> = {};
+  for (const { type, name, system } of items) {
+    const slug = typeof system.slug === 'string' && system.slug ? system.slug : slugifyPf2e(name);
+    if (type === 'feat') (FEATURE_CATEGORIES.has(String(system.category)) ? features : feats).push(slug);
+    else slugs[type] = slug;
+  }
+  return {
     feats,
-    ancestrySlug,
-    heritageSlug,
-    backgroundSlug,
-    classSlug,
+    features,
+    ancestrySlug: slugs.ancestry,
+    heritageSlug: slugs.heritage,
+    backgroundSlug: slugs.background,
+    classSlug: slugs.class,
   };
 }
 
@@ -263,11 +285,8 @@ function addActorOptions(
     if (actor.heritageSlug) set.add(`heritage:${actor.heritageSlug}`);
     if (actor.backgroundSlug) set.add(`background:${actor.backgroundSlug}`);
     if (actor.classSlug) set.add(`class:${actor.classSlug}`);
-    if (actor.feats) {
-      for (const f of actor.feats) {
-        if (f) set.add(`feat:${f}`);
-      }
-    }
+    for (const slug of actor.feats ?? []) set.add(`feat:${slug}`);
+    for (const slug of actor.features ?? []) set.add(`feature:${slug}`);
   }
   if (actor.extraOptions) {
     for (const opt of actor.extraOptions) {

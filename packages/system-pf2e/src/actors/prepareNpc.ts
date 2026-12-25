@@ -45,7 +45,8 @@ import {
 } from './prepareCharacter.js';
 import { heldShield, shieldState } from './defenses.js';
 import { preparePf2eItem } from './prepareItem.js';
-import { applyActiveEffectLikes, collectRuleBatches } from './ruleBatches.js';
+import type { DyingLimits } from '../combat/dying.js';
+import { applyActiveEffectLikes, collectRuleBatches, dyingLimits } from './ruleBatches.js';
 import { npcAttackOf, prepareNpcStrike, type NpcStrikeSetup, type PreparedNpcStrike } from './npcStrikes.js';
 import { selectBaseSpeed } from './strikeRules.js';
 
@@ -151,6 +152,7 @@ export interface NpcDerivedData {
   readonly iwr: IwrProfile;
   readonly shield: PreparedShieldSummary | null;
   readonly hardness: number;
+  readonly dying: DyingLimits;
   /** Vitality harms it and void heals it. */
   readonly negativeHealing: boolean;
   readonly auras: readonly Pf2eAuraDefinition[];
@@ -515,6 +517,7 @@ export function prepareNpcData(
     iwr: mergedIwr,
     shield,
     hardness: sys.attributes.hardness,
+    dying: dyingLimits(synthetics.activeEffectLikes),
     negativeHealing: sys.attributes.hp.negativeHealing,
     auras: synthetics.auras,
     synthetics,

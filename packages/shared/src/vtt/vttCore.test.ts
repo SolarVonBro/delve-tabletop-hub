@@ -5,7 +5,6 @@ import {
   AudioPlaylistController,
   CardsController,
   ChatController,
-  CombatTrackerEngine,
   DelveMusicRoomController,
   FolderTreeManager,
   GamePauseController,
@@ -28,75 +27,6 @@ import {
 const PERF_SLACK = process.env.CI ? 4 : 1;
 
 describe('Phase 6 — Core VTT Tools (Combat, Chat, Journals, Tables, Cards, Macros, Search, Audio, Workspace)', () => {
-  it('rolls initiative only for those without it, and takes it back from everybody', () => {
-    const tracker = new CombatTrackerEngine();
-    const { id } = tracker.createCombat({ activate: true });
-    tracker.addCombatant(id, { name: 'Ronan', initiative: 15, isNpc: false });
-    tracker.addCombatant(id, { name: 'Mira', isNpc: false });
-    tracker.addCombatant(id, { name: 'Ogre', isNpc: true });
-    const missing = (target?: 'all' | 'npcs') =>
-      tracker.combatantsWithoutInitiative(id, target).map(({ name }) => name).sort();
-    expect(missing()).toEqual(['Mira', 'Ogre']);
-    expect(missing('npcs')).toEqual(['Ogre']);
-    tracker.startCombat(id);
-    expect(tracker.getCurrentCombatant(id)?.name).toBe('Ronan');
-    tracker.resetInitiative(id);
-    expect(missing()).toHaveLength(3);
-    expect(tracker.getCurrentCombatant(id)?.name).toBe('Ronan');
-  });
-
-  it('runs multi-encounter Combat Tracker with PF2e tie-breakers, Delay/Resume, drag reorder, and all 5 lifecycle hooks', () => {
-    const tracker = new CombatTrackerEngine({ tieBreaker: 'npc-first' });
-    const events: string[] = [];
-
-    tracker.on('onCombatStart', (e) => events.push(`start:r${e.round}`));
-    tracker.on('onRoundStart', (e) => events.push(`round:r${e.round}`));
-    tracker.on('onTurnStart', (e) => events.push(`turnStart:${e.combatant?.name}`));
-    tracker.on('onTurnEnd', (e) => events.push(`turnEnd:${e.combatant?.name}`));
-    tracker.on('onCombatEnd', () => events.push('end'));
-
-    const c1 = tracker.createCombat({ sceneId: 'scene_1', activate: true });
-    const c2 = tracker.createCombat({ sceneId: null, activate: false });
-    expect(tracker.listCombats()).toHaveLength(2);
-    expect(tracker.getActiveCombat()?.id).toBe(c1.id);
-    expect(c2.sceneId).toBeNull();
-
-    const pc = tracker.addCombatant(c1.id, { name: 'Элара', initiative: 15, isNpc: false });
-    const npc = tracker.addCombatant(c1.id, { name: 'Гоблин-шаман', initiative: 15, isNpc: true });
-    const boss = tracker.addCombatant(c1.id, { name: 'Огр', initiative: 10, isNpc: true });
-
-    // Tie at 15 -> NPC wins tie under PF2e npc-first tie-breaker
-    const started = tracker.startCombat(c1.id);
-    expect(started.combatants.map((x) => x.id)).toEqual([npc.id, pc.id, boss.id]);
-    expect(started.round).toBe(1);
-    expect(started.turn).toBe(0);
-
-    // NPC delays turn -> moves to PC immediately
-    const afterDelay = tracker.delayTurn(c1.id, npc.id);
-    expect(afterDelay.combatants[0]?.delayed).toBe(true);
-    expect(afterDelay.turn).toBe(1);
-
-    // Mark boss defeated -> nextTurn skips boss and wraps to Round 2
-    tracker.toggleDefeated(c1.id, boss.id, true);
-    const r2 = tracker.nextTurn(c1.id);
-    expect(r2.round).toBe(2);
-    expect(r2.turn).toBe(0);
-
-    // Delayed NPC resumes at slot 1 and takes initiative
-    const resumed = tracker.resumeDelayedTurn(c1.id, npc.id, 1);
-    expect(resumed.combatants.find((x) => x.id === npc.id)?.delayed).toBe(false);
-
-    // Manual drag-and-drop reorder
-    const reordered = tracker.reorderCombatant(c1.id, pc.id, 0);
-    expect(reordered.combatants[0]?.id).toBe(pc.id);
-
-    tracker.endCombat(c1.id);
-    expect(events).toContain('start:r1');
-    expect(events).toContain('round:r2');
-    expect(events).toContain('turnEnd:Гоблин-шаман');
-    expect(events).toContain('end');
-  });
-
   it('handles Chat slash commands, inline rolls, whispers, blind ACL, speech bubbles, card actions, and export', async () => {
     const dice = new DiceEngine(new SeededRandomSource(7));
     const chat = new ChatController({ diceEngine: dice });
@@ -529,5 +459,24 @@ describe('Phase 6 — Core VTT Tools (Combat, Chat, Journals, Tables, Cards, Mac
     expect(hotkeys.resolveAction({ key: ' ' })).toBe('game.pause');
     hotkeys.rebind('game.pause', 'Ctrl+P');
     expect(hotkeys.resolveAction({ key: 'p', ctrlKey: true })).toBe('game.pause');
+  });
+});
+
+describe('a key that works while it is held', () => {
+  it('is a modifier or any other key, and does not count as a press', () => {
+    const keys = new HotkeyManager();
+    const ctrl = { key: 'Control', code: 'ControlLeft', ctrlKey: true };
+    expect(keys.isHeldBy('combat.alternate', ctrl)).toBe(true);
+    // Letting go of it: the modifier is no longer there
+    expect(keys.isHeldBy('combat.alternate', { ...ctrl, ctrlKey: false })).toBe(true);
+    expect(keys.resolveActions({ key: 'k', code: 'KeyK', ctrlKey: true })).toEqual(['search.quickInsert']);
+    keys.rebind('combat.alternate', 'Q');
+    expect(keys.isHeldBy('combat.alternate', { key: 'q', code: 'KeyQ' })).toBe(true);
+    expect(keys.isHeldBy('combat.alternate', ctrl)).toBe(false);
+    expect(keys.resolveActions({ key: 'q', code: 'KeyQ' })).toEqual([]);
+    keys.applyOverrides({ 'combat.alternate': 'Shift' });
+    expect(keys.isHeldBy('combat.alternate', { key: 'Shift', shiftKey: true })).toBe(true);
+    keys.unbind('combat.alternate');
+    expect(keys.isHeldBy('combat.alternate', { key: 'Shift' })).toBe(false);
   });
 });

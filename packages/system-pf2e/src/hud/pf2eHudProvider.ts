@@ -63,6 +63,7 @@ import {
   formatInspectorTooltip,
   formatIwrList,
 } from './statBlock.js';
+import { dyingLimitsOf, getDyingDeathThreshold } from '../combat/dying.js';
 import { getStatistic, statisticCheck } from './stats.js';
 
 const isReadyShield = (it: ItemDocument): boolean =>
@@ -185,7 +186,7 @@ function buildCharacterHud(
   const doomedVal = Number(conds.doomed ?? 0);
   const dyingInfo = {
     value: dyingVal,
-    max: Math.max(1, 4 - doomedVal),
+    max: getDyingDeathThreshold(doomedVal, d.dying.max),
     wounded: woundedVal,
     doomed: doomedVal,
   };
@@ -533,7 +534,9 @@ function handleStatusAction(
       const key = verb.endsWith('dying') ? 'dying' : 'wounded';
       const conditions = { ...rec(sys.conditions) };
       // Doomed lowers the dying value at which the character dies
-      const max = key === 'dying' ? Math.max(1, 4 - num(conditions.doomed)) : 3;
+      const limit = dyingLimitsOf(prepared).max;
+      const max =
+        key === 'dying' ? getDyingDeathThreshold(num(conditions.doomed), limit) : limit - 1;
       const next = num(conditions[key]) + (verb.startsWith('inc-') ? 1 : -1);
       if (next <= 0) delete conditions[key];
       else conditions[key] = Math.min(max, next);

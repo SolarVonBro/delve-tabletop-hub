@@ -327,6 +327,8 @@ export interface HotkeyBinding {
   /** Normalized combo such as `Space`, `Ctrl+K`, `Alt+Right`; an empty string means unbound. */
   combo: string;
   group?: HotkeyGroup;
+  /** Works while it is held; a modifier alone will do. */
+  hold?: boolean;
 }
 
 const LAYER_HOTKEYS: HotkeyBinding[] = Array.from({ length: 9 }, (_, i) => ({
@@ -372,6 +374,13 @@ export const DEFAULT_HOTKEYS: readonly HotkeyBinding[] = [
   ...HOTBAR_HOTKEYS,
   { actionId: 'combat.nextTurn', label: 'Следующий ход', combo: 'Alt+Right', group: 'combat' },
   { actionId: 'combat.prevTurn', label: 'Предыдущий ход', combo: 'Alt+Left', group: 'combat' },
+  {
+    actionId: 'combat.alternate',
+    label: 'Панель боя: другие кнопки',
+    combo: 'Ctrl',
+    group: 'combat',
+    hold: true,
+  },
   ...SIDEBAR_HOTKEYS,
 ];
 
@@ -409,6 +418,14 @@ export function normalizeKeyCombo(ev: HotkeyEventLike): string {
   return parts.join('+');
 }
 
+/** The key itself, without the modifiers held with it: what a held binding is compared with. */
+export function heldKey(ev: HotkeyEventLike): string {
+  if (ev.key === 'Control' || ev.key === 'Meta') return 'Ctrl';
+  if (isModifierOnlyKey(ev)) return ev.key;
+  const { key, code } = ev;
+  return normalizeKeyCombo({ key, code });
+}
+
 /** Whether the event is only a modifier press (nothing to bind yet). */
 export function isModifierOnlyKey(ev: Pick<HotkeyEventLike, 'key'>): boolean {
   return MODIFIER_KEYS.has(ev.key);
@@ -431,7 +448,7 @@ export function normalizeComboString(combo: string): string {
     else if (lower === 'shift') mods.add('Shift');
     else key = part;
   }
-  if (!key) return '';
+  if (!key) return mods.size === 1 ? [...mods][0]! : '';
   if (key.length === 1) key = key.toUpperCase();
   else if (/^arrow/i.test(key)) key = key.slice(5);
   else if (key.toLowerCase() === 'space') key = 'Space';
@@ -471,6 +488,7 @@ export class HotkeyManager {
       label: existing?.label ?? actionId,
       combo: normalizeComboString(combo),
       group: existing?.group,
+      ...(existing?.hold ? { hold: true } : {}),
     };
     this.bindings.set(actionId, updated);
     this.emit();
@@ -511,9 +529,15 @@ export class HotkeyManager {
     const combo = normalizeKeyCombo(ev).toLowerCase();
     const out: string[] = [];
     for (const b of this.bindings.values()) {
-      if (b.combo && b.combo.toLowerCase() === combo) out.push(b.actionId);
+      if (b.combo && !b.hold && b.combo.toLowerCase() === combo) out.push(b.actionId);
     }
     return out;
+  }
+
+  /** Whether this key is the one that `actionId` works with while it is held. */
+  isHeldBy(actionId: string, ev: HotkeyEventLike): boolean {
+    const combo = this.comboOf(actionId);
+    return combo !== '' && combo.toLowerCase() === heldKey(ev).toLowerCase();
   }
 
   listBindings(): HotkeyBinding[] {

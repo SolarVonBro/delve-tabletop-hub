@@ -70,7 +70,7 @@ function contextualClone(
       system: { ...system, conditions: { ...conditionsOf(side.token, source), ...extra.conditions } },
       items: [...source.items, ...extra.items],
     },
-    { ...livePreparation(), extraRollOptions: options, targetTokenId },
+    { ...livePreparation(), extraRollOptions: options, targetTokenId, tokenId: side.token?.id },
   );
 }
 

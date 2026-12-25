@@ -7,12 +7,12 @@ import type {
   TokenHudInteractionResult,
   TokenHudViewerContext,
 } from '@delve/sdk';
-import { SKILL_SLUGS } from '../constants/index.js';
 import { actionTraitsOf } from '../actions/actionChecks.js';
+import { dyingLimitsOf } from '../combat/dying.js';
 import { recoveryCheckRoll } from '../combat/turnRolls.js';
 import type { CharacterDerivedData, NpcDerivedData } from '../actors/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
-import { initiativeRoll, initiativeStatistic } from '../checks/initiative.js';
+import { initiativeRoll, initiativeStatistic, initiativeStatistics } from '../checks/initiative.js';
 import { formatCheckFormula, formatSignedModifier } from '../rules/modifiers/index.js';
 import { actionRollRequest, escapeStatistic, statisticModifiers } from './actionRolls.js';
 import { infoOf } from './describe.js';
@@ -275,16 +275,7 @@ export function buildExtrasDrawer(
     label: t('Дополнительно', 'Extras'),
     icon: 'box',
     columns: 1,
-    initiativeBar:
-      isCharacter || prepared.type === 'npc'
-        ? {
-            selected: initiativeStatistic(prepared) ?? 'perception',
-            options: ['perception', ...SKILL_SLUGS].flatMap((slug) => {
-              const s = stat(slug);
-              return s ? [{ value: slug, label: s.label }] : [];
-            }),
-          }
-        : undefined,
+    initiativeBar: (prepared.type !== 'hazard' && initiativeStatistics(prepared, locale)) || undefined,
     sections,
   };
 }
@@ -432,7 +423,7 @@ export function handleExtraAction(
       if (dying < 1) {
         return refuse(t('Персонаж не при смерти', 'The character is not dying'));
       }
-      return { rollRequest: recoveryCheckRoll(dying, locale) };
+      return { rollRequest: recoveryCheckRoll(dying, dyingLimitsOf(prepared), locale) };
     }
     case 'rest-for-night':
       return restAfterQuestion(ctx, arg === 'confirmed');

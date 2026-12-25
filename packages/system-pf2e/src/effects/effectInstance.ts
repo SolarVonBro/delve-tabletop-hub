@@ -485,7 +485,7 @@ const foldChoices = (choices: unknown, known: (option: string) => boolean | null
 // ---------------------------------------------------------------------------
 // Rules
 // ---------------------------------------------------------------------------
-const stripPrefix = (name: string): string =>
+export const stripPrefix = (name: string): string =>
   name.replace(/^(?:spell effect|effect|stance|aura|эффект заклинания|эффект|стойка|аура):\s*/i, '');
 
 const readsBadge = (rules: unknown): boolean => /item[.|](?:system\.)?badge\.value/.test(JSON.stringify(rules));

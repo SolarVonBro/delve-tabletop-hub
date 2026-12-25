@@ -1,6 +1,7 @@
-import type { DoorController, TokenManager } from '@delve/engine';
+import type { ActivePing, DoorController, PingSystem, TokenManager } from '@delve/engine';
 import type {
   ClientCommandAction,
+  EphemeralWireMessage,
   MoveWaypoint,
   TokenMoveFields,
   TokenRights,
@@ -31,6 +32,8 @@ import {
  * Targets go both ways too: everybody sees what the others target, and the host needs a player's targets
  * for their rolls.
  *
+ * Pings are shown to everybody who looks at the same scene.
+ *
  * Diffs rely on the session's structural sharing: an unchanged token or wall is the same object in the
  * next version of the scene, so the work per update is proportional to what changed.
  */
@@ -52,7 +55,11 @@ export interface BridgeCanvas {
   setDoorState(wallId: string, ds: WallDocument['ds']): Promise<boolean>;
   getTemplates(): readonly MeasuredTemplateDocument[];
   setTemplates(templates: readonly MeasuredTemplateDocument[]): void;
+  readonly pings: Pick<PingSystem, 'on'>;
+  showPing(ping: Pick<ActivePing, 'x' | 'y' | 'style' | 'userId' | 'color'>): void;
 }
+
+type MapPing = Extract<EphemeralWireMessage, { type: 'ping.map' }>;
 
 /** What the GM's side needs from the host engine. */
 export interface BridgeHost {
@@ -68,6 +75,8 @@ export interface BridgeHost {
   setDoorStateAsHost(sceneId: string, wallId: string, ds: WallDocument['ds']): boolean;
   upsertDocument(collection: 'Scene', doc: SceneDocument): number;
   setTargetsAsHost(sceneId: string, tokenIds: readonly string[]): void;
+  pingAsHost(ping: Omit<MapPing, 'type' | 'userId'>): void;
+  onEphemeral(handler: (peerId: string, msg: EphemeralWireMessage) => void): () => void;
   getUserTargets(): UserTargets[];
   onTargets(handler: (targets: UserTargets) => void): () => void;
 }
@@ -87,7 +96,7 @@ export interface BridgeClient {
     rotation?: number,
     waypoints?: readonly MoveWaypoint[],
     fields?: TokenMoveFields,
-  ): Promise<void>;
+  ): Promise<string>;
   updateTokenOptimistic(
     sceneId: string,
     tokenId: string,
@@ -96,10 +105,15 @@ export interface BridgeClient {
   getTokenRights(token: TokenDocument): TokenRights;
   sendCommand(action: ClientCommandAction): Promise<void>;
   setTargets(sceneId: string, tokenIds: readonly string[]): void;
+  sendEphemeral(msg: EphemeralWireMessage): boolean;
+  onEphemeral(handler: (msg: EphemeralWireMessage) => void): () => void;
   getUserTargets(): UserTargets[];
   onTargets(handler: (targets: UserTargets) => void): () => void;
   onTokenTexts(handler: (texts: TokenTexts) => void): () => void;
 }
+
+/** Steps of the undo history of a canvas layer in Foundry v13. */
+const MAX_UNDO_STEPS = 100;
 
 export interface SessionCanvasBridge {
   /** Takes the session's current scene as what the canvas shows (after the canvas loaded a scene). */
@@ -111,6 +125,11 @@ export interface SessionCanvasBridge {
   publishScene(scene: SceneDocument): void;
   /** The person placed or removed an area on the canvas (nothing to do on the GM's side). */
   sendTemplates(): void;
+  /**
+   * A player takes back their last move (on the GM's side the history of the scene does that): `null` when
+   * there is none, `false` when it is too late for it.
+   */
+  undoMove(): Promise<boolean | null>;
   dispose(): void;
 }
 
@@ -148,6 +167,7 @@ const TOKEN_EDIT_FIELDS = [
   'selectionShape',
   'overlayEffect',
   'movementAction',
+  'movementHistory',
   'displayName',
   'displayBars',
   'bar1',
@@ -239,6 +259,7 @@ function moveOnCanvas(canvas: BridgeCanvas, token: TokenDocument): boolean {
     animate: true,
     durationMs: REMOTE_MOVE_MS,
     snap: false,
+    remote: true,
   });
 }
 
@@ -393,6 +414,28 @@ function bindTargets(options: {
   return () => offs.forEach((off) => off());
 }
 
+/** Pings of the others appear here, and the viewer's own go to the others. */
+function bindPings(options: {
+  canvas: BridgeCanvas;
+  getViewerId: () => string;
+  getSceneId: () => string | null;
+  listen: (show: (msg: EphemeralWireMessage) => void) => () => void;
+  send: (ping: Omit<MapPing, 'type' | 'userId'>) => void;
+}): () => void {
+  const { canvas, getViewerId, getSceneId, listen, send } = options;
+  const offs = [
+    listen((msg) => {
+      if (msg.type !== 'ping.map' || msg.sceneId !== getSceneId()) return;
+      if (msg.userId !== getViewerId()) canvas.showPing(msg);
+    }),
+    canvas.pings.on('ping:created', ({ userId, x, y, style, color }) => {
+      const sceneId = getSceneId();
+      if (sceneId && userId === getViewerId()) send({ sceneId, x, y, style, color });
+    }),
+  ];
+  return () => offs.forEach((off) => off());
+}
+
 const sameIds = (
   a: readonly { readonly id: string }[],
   b: readonly { readonly id: string }[],
@@ -412,10 +455,22 @@ export function bindHostToCanvas(options: {
   onTokensChanged?: (tokenIds: string[]) => void;
   /** A player placed or removed an area. */
   onTemplatesChanged?: () => void;
+  /** The shown scene has changed, and not by the GM's hand on this canvas. */
+  onSceneFollowed?: (before: SceneDocument, after: SceneDocument) => void;
 }): SessionCanvasBridge {
   const { host, canvas, getSceneId, getViewerId, onTokensChanged, onTemplatesChanged } = options;
   let shown: SceneDocument | null = null;
   let applying = false;
+  /** The GM's edit of the canvas is on its way to the host. */
+  let sending = false;
+  const send = (change: () => void): void => {
+    sending = true;
+    try {
+      change();
+    } finally {
+      sending = false;
+    }
+  };
 
   const peekShown = (): void => {
     const id = getSceneId();
@@ -446,6 +501,7 @@ export function bindHostToCanvas(options: {
         canvas.setTemplates(next.templates);
         onTemplatesChanged?.();
       }
+      if (!sending) options.onSceneFollowed?.(prev, next);
       if (tokenIds.length > 0) onTokensChanged?.(tokenIds);
       return;
     }
@@ -455,10 +511,11 @@ export function bindHostToCanvas(options: {
   const offMoved = canvas.tokens.on('tokens:moved', ({ moves }) => {
     const id = getSceneId();
     if (applying || !id || moves.length === 0) return;
-    host.patchTokensAsHost(
-      id,
-      moves.map((m) => ({ id: m.id, patch: { x: m.toX, y: m.toY } })),
-    );
+    const patches = moves.map(({ id: tokenId, toX: x, toY: y }) => {
+      const { movementHistory } = canvas.tokens.getToken(tokenId) ?? {};
+      return { id: tokenId, patch: { x, y, ...(movementHistory ? { movementHistory } : {}) } };
+    });
+    send(() => host.patchTokensAsHost(id, patches));
   });
 
   const offChanged = canvas.tokens.on('tokens:changed', ({ reason }) => {
@@ -473,13 +530,13 @@ export function bindHostToCanvas(options: {
       const patch = diffToken(token, current);
       if (patch) patches.push({ id: token.id, patch });
     }
-    if (patches.length) host.patchTokensAsHost(id, patches);
+    if (patches.length) send(() => host.patchTokensAsHost(id, patches));
   });
 
   const offDoor = canvas.doors.on('door:stateChanged', ({ wallId, nextState }) => {
     const id = getSceneId();
     if (applying || !id) return;
-    host.setDoorStateAsHost(id, wallId, nextState);
+    send(() => host.setDoorStateAsHost(id, wallId, nextState));
   });
 
   const offTargets = bindTargets({
@@ -489,21 +546,30 @@ export function bindHostToCanvas(options: {
     getSceneId,
     announce: (sceneId, tokenIds) => host.setTargetsAsHost(sceneId, tokenIds),
   });
+  const offPings = bindPings({
+    canvas,
+    getViewerId,
+    getSceneId,
+    listen: (show) => host.onEphemeral((_peerId, msg) => show(msg)),
+    send: (ping) => host.pingAsHost(ping),
+  });
 
   return {
     resync: peekShown,
     publishScene(scene) {
       if (scene.id !== getSceneId()) return;
-      host.upsertDocument('Scene', scene);
+      send(() => host.upsertDocument('Scene', scene));
       peekShown();
     },
     sendTemplates() {},
+    undoMove: () => Promise.resolve(null),
     dispose() {
       offMutation();
       offMoved();
       offChanged();
       offDoor();
       offTargets();
+      offPings();
     },
   };
 }
@@ -712,25 +778,44 @@ export function bindClientToCanvas(options: {
   const offDelta = client.onDelta(sync);
   const offSnapshot = client.onSnapshot(sync);
 
+  /** What the player has moved here, newest last: the moves of one gesture are one step. */
+  const steps: { sceneId: string; moves: Promise<string | null>[] }[] = [];
+  let gesture: (typeof steps)[number] | null = null;
+  const remember = (sceneId: string, move: Promise<string | null>): void => {
+    if (!gesture) {
+      gesture = { sceneId, moves: [] };
+      steps.push(gesture);
+      if (steps.length > MAX_UNDO_STEPS) steps.shift();
+      // A region may carry the token on at once: that belongs to the same step
+      queueMicrotask(() => (gesture = null));
+    }
+    gesture.moves.push(move);
+  };
+
   const offMoved = canvas.tokens.on('tokens:moved', ({ moves }) => {
     if (applying || !shown) return;
     for (const move of moves) {
-      // Walls are checked at the height the move started from; a new elevation goes as an edit.
       const { waypoints } = move as { waypoints?: readonly MoveWaypoint[] };
       const stored = client.peekActiveScene()?.tokens.find((t) => t.id === move.id);
-      const fields = moveFields(stored, canvas.tokens.getToken(move.id));
-      void client
-        .moveTokenOptimistic(
-          shown.id,
-          move.id,
-          move.toX,
-          move.toY,
-          undefined,
-          undefined,
-          waypoints,
-          fields,
-        )
-        .catch(() => {});
+      const current = canvas.tokens.getToken(move.id);
+      const fields = moveFields(stored, current);
+      // The host needs the new height with the move: it writes down the movement of the turn
+      const elevation = current?.elevation === stored?.elevation ? undefined : current?.elevation;
+      remember(
+        shown.id,
+        client
+          .moveTokenOptimistic(
+            shown.id,
+            move.id,
+            move.toX,
+            move.toY,
+            elevation,
+            undefined,
+            waypoints,
+            fields,
+          )
+          .catch(() => null),
+      );
     }
   });
 
@@ -763,6 +848,13 @@ export function bindClientToCanvas(options: {
     getSceneId: () => shown?.id ?? null,
     announce: (sceneId, tokenIds) => client.setTargets(sceneId, tokenIds),
   });
+  const offPings = bindPings({
+    canvas,
+    getViewerId,
+    getSceneId: () => shown?.id ?? null,
+    listen: (show) => client.onEphemeral(show),
+    send: (ping) => client.sendEphemeral({ type: 'ping.map', userId: getViewerId(), ...ping }),
+  });
   const offTexts = client.onTokenTexts(({ sceneId, tokenId, entries }) => {
     if (sceneId === shown?.id) options.showTokenTexts?.(tokenId, entries);
   });
@@ -777,6 +869,20 @@ export function bindClientToCanvas(options: {
       sync();
     },
     sendTemplates,
+    async undoMove() {
+      for (let step = steps.pop(); step; step = steps.pop()) {
+        // One the host has refused did not happen
+        const moves = (await Promise.all(step.moves)).filter((id) => id !== null);
+        if (step.sceneId !== shown?.id || moves.length === 0) continue;
+        let done = false;
+        for (const moveId of moves.reverse()) {
+          const sent = client.sendCommand({ type: 'token.undoMove', moveId });
+          done = (await sent.then(() => true, () => false)) || done;
+        }
+        return done;
+      }
+      return null;
+    },
     dispose() {
       disposed = true;
       offDelta();
@@ -785,6 +891,7 @@ export function bindClientToCanvas(options: {
       offChanged();
       offDoor();
       offTargets();
+      offPings();
       offTexts();
     },
   };

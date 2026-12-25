@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ChatController,
+  CombatTrackerEngine,
   MemoryStorageAdapter,
   OWNERSHIP_LEVELS,
   USER_ROLES,
@@ -30,11 +31,19 @@ function makeSink(initialActors: ActorDocument[] = []) {
     actors: initialActors,
     users: [] as UserDocument[],
     changes: 0,
+    combats: 0,
     actorIds: [] as string[],
     paused: false,
   };
   const chat = new ChatController();
+  const tracker = new CombatTrackerEngine();
   const sink: SessionDocumentSink = {
+    combats: {
+      tracker,
+      onRemote: () => {
+        state.combats += 1;
+      },
+    },
     getActors: () => state.actors,
     setActors: (next) => {
       state.actors = next;
@@ -57,7 +66,7 @@ function makeSink(initialActors: ActorDocument[] = []) {
       },
     },
   };
-  return { state, chat, sink };
+  return { state, chat, tracker, sink };
 }
 
 async function setup(rollResolver?: PlayerRollResolver) {
@@ -101,6 +110,34 @@ async function setup(rollResolver?: PlayerRollResolver) {
 }
 
 describe('session document bridge (phase 19)', () => {
+  it('shows the player the encounter as it goes, without those who hide', async () => {
+    const { gmSide, playerSide } = await setup();
+    const { tracker } = gmSide;
+    const { id } = tracker.createCombat({ activate: true });
+    const add = (name: string, initiative: number, hidden = false) =>
+      tracker.addCombatant(id, { id: name, name, initiative, hidden });
+    add('Rat', 5);
+    add('Spy', 12, true);
+    const seen = () => {
+      const combat = playerSide.tracker.getActiveCombat();
+      return combat && [combat.round, combat.turn, combat.combatants.map((c) => c.name).join()];
+    };
+    // The order goes along: whose turn it is depends on it
+    add('Hero', 20);
+    await expect.poll(seen).toEqual([0, null, 'Hero,Rat']);
+    tracker.move(id, 'start');
+    await expect.poll(seen).toEqual([1, 0, 'Hero,Rat']);
+    tracker.move(id, 'nextTurn');
+    await expect.poll(seen).toEqual([1, null, 'Hero,Rat']);
+    tracker.move(id, 'nextTurn');
+    await expect.poll(seen).toEqual([1, 1, 'Hero,Rat']);
+    tracker.setInitiative(id, 'Rat', 30);
+    await expect.poll(seen).toEqual([1, 0, 'Rat,Hero']);
+    tracker.deleteCombat(id);
+    await expect.poll(seen).toBeNull();
+    expect(playerSide.state.combats).toBeGreaterThan(5);
+  });
+
   it('gives the player the actors and chat the host allows, never hidden ones', async () => {
     const { playerSide, hero } = await setup();
     expect(playerSide.state.actors.map((a) => a.id)).toEqual([hero.id]);

@@ -449,12 +449,12 @@ export class ExtensionRegistry {
     return () => this.removeFromArray(this.dataPipelines, entry);
   }
 
-  runPrepareActorData(actor: ActorDocument): ActorDocument {
+  runPrepareActorData(actor: ActorDocument, tokenId?: string | null): ActorDocument {
     let current = actor;
     for (const entry of this.dataPipelines) {
       if (!entry.item.prepareActorData) continue;
       try {
-        const res = entry.item.prepareActorData(current);
+        const res = entry.item.prepareActorData(current, tokenId);
         if (res) current = res;
       } catch (err) {
         this.recordError(entry.pluginId, 'pipeline', err);

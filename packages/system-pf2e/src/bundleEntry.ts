@@ -38,6 +38,7 @@ import { pf2eUiMessagesEn, pf2eUiMessagesRu } from './ui/i18n/pf2eUiMessages.js'
 export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameSystemPlugin {
   const basePlugin = createPf2eSystemPlugin({
     getWorldActors: options.getWorldActors,
+    getEncounter: options.getEncounter,
   });
 
   const store = new LazyPf2eCompendiumStore({

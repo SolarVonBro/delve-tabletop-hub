@@ -13,6 +13,7 @@ import {
   type ChatController,
   type ChatInputError,
   type ChatMessageDocument,
+  type CombatTrackerEngine,
   type ParsedChatCommand,
   type RollMode,
   type SettingDocument,
@@ -81,6 +82,12 @@ export interface SessionDocumentSink {
     worldDocuments(): SettingDocument[];
     applyRemote(docs: readonly SettingDocument[]): void;
   };
+  /** Encounters of the world. Host: every change goes out. Player: what the host shows of them. */
+  combats?: {
+    tracker: Pick<CombatTrackerEngine, 'listAllCombats' | 'onChange' | 'applyRemote'>;
+    /** After the encounters came from the host. */
+    onRemote(): void;
+  };
 }
 
 export interface SessionDocumentBridge {
@@ -105,6 +112,13 @@ export function bindHostDocuments(
     known.add(msg.id);
     host.upsertDocument('ChatMessage', msg, { broadcast: false });
   }
+  for (const combat of sink.combats?.tracker.listAllCombats() ?? []) {
+    host.upsertDocument('Combat', combat, { broadcast: false });
+  }
+  const offCombats = sink.combats?.tracker.onChange((id, combat) => {
+    if (combat) host.upsertDocument('Combat', combat);
+    else host.deleteDocument('Combat', id);
+  });
 
   const offLocal = sink.chat.onMessage((msg) => {
     if (known.has(msg.id)) return;
@@ -183,6 +197,7 @@ export function bindHostDocuments(
     dispose(): void {
       offLocal();
       offRemoved();
+      offCombats?.();
       offMutation();
     },
   };
@@ -251,6 +266,11 @@ export function bindClientDocuments(
 
   const pullUsers = (): void => sink.users?.set(client.listDocuments('User'));
 
+  const pullCombats = (): void => {
+    sink.combats?.tracker.applyRemote(client.listDocuments('Combat'));
+    sink.combats?.onRemote();
+  };
+
   const pullWorld = (): void => {
     const paused = client.isWorldPaused();
     if (sink.pause && sink.pause.isPaused() !== paused) sink.pause.applyRemote(paused);
@@ -264,6 +284,7 @@ export function bindClientDocuments(
     pullUsers();
     pullWorld();
     pull('all', true, true);
+    pullCombats();
   });
   const offDelta = client.onDelta((ops) => {
     const touched = deltaCollections(ops);
@@ -273,11 +294,13 @@ export function bindClientDocuments(
     const actorIds = changedActorIds(ops);
     const chat = touched.has('ChatMessage');
     if (actorIds.length > 0 || chat) pull(actorIds, chat);
+    if (touched.has('Combat')) pullCombats();
   });
   pullSettings();
   pullUsers();
   pullWorld();
   pull('all', true, true);
+  pullCombats();
 
   return {
     dispose(): void {

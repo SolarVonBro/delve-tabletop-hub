@@ -543,6 +543,110 @@ describe('what a player drag carries besides the position', () => {
   });
 });
 
+describe('the movement of a turn', () => {
+  async function fight(started: boolean) {
+    const world = await setup();
+    const { host, mine, foe } = world;
+    const combatants = [mine, foe].map(({ id }) => ({ id: `c_${id}`, tokenId: id, name: id }));
+    host.upsertDocument('Combat', createDocument('Combat', { started, active: true, combatants }));
+    await tick();
+    return world;
+  }
+  const path = (token: TokenDocument) => token.movementHistory.map(({ x, y }) => [x, y]);
+
+  it('is written down by the host with the corners of the path', async () => {
+    const { client, scene, mine, stored, seen } = await fight(true);
+    const move = (x: number, y: number, waypoints?: { x: number; y: number }[]) =>
+      client.moveTokenOptimistic(scene.id, mine.id, x, y, undefined, undefined, waypoints);
+    await move(100, 100, [{ x: 100, y: 0 }]);
+    await move(200, 100);
+    const walked = [
+      [0, 0],
+      [100, 0],
+      [100, 100],
+      [200, 100],
+    ];
+    expect(path(stored(mine.id))).toEqual(walked);
+    await tick();
+    expect(path(seen(mine.id))).toEqual(walked);
+    // It is not for the player to say how far they went
+    await client.updateTokenOptimistic(scene.id, mine.id, { movementHistory: [] }).catch(() => {});
+    expect(path(stored(mine.id))).toEqual(walked);
+  });
+
+  it('can be taken back by the player who made it, step by step', async () => {
+    const { client, scene, mine, stored, seen } = await fight(true);
+    const start = stored(mine.id);
+    const fly = { movementAction: 'fly' } as const;
+    const first = await client.moveTokenOptimistic(scene.id, mine.id, 100, 0);
+    const second = await client.moveTokenOptimistic(scene.id, mine.id, 100, 200, 10, undefined, [], fly);
+    const undo = (moveId: string) => client.sendCommand({ type: 'token.undoMove', moveId });
+    // Not over the head of a later move
+    await expect(undo(first)).rejects.toThrow(/VALIDATION_FAILED/);
+    await undo(second);
+    expect(stored(mine.id)).toMatchObject({ x: 100, y: 0, elevation: 0, movementAction: 'walk' });
+    await tick();
+    expect(path(seen(mine.id))).toEqual([
+      [0, 0],
+      [100, 0],
+    ]);
+    // Once is enough
+    await expect(undo(second)).rejects.toThrow(/NOT_FOUND/);
+
+    const third = await client.moveTokenOptimistic(scene.id, mine.id, 0, 0);
+    await undo(third);
+    expect(stored(mine.id)).toMatchObject({ x: 100, y: 0 });
+    expect(start.movementHistory).toEqual([]);
+  });
+
+  it('stays when it is too late, when the game is paused and when it was made by another', async () => {
+    const { host, client, scene, mine, stored } = await fight(true);
+    const undo = (moveId: string) => client.sendCommand({ type: 'token.undoMove', moveId });
+    const move = (x: number) => client.moveTokenOptimistic(scene.id, mine.id, x, 0);
+    const pair = createMemoryTransportPair('second');
+    host.attachPeer(pair.hostLink);
+    const other = new ClientStateEngine({ auth: { displayName: 'Bob', authMethod: 'guest' } });
+    await other.connect(pair.clientLink);
+    await tick();
+
+    const walked = await move(100);
+    await expect(
+      other.sendCommand({ type: 'token.undoMove', moveId: walked }),
+    ).rejects.toThrow(/NOT_FOUND/);
+    host.setPausedAsHost(true);
+    await expect(undo(walked)).rejects.toThrow(/PAUSED/);
+    host.setPausedAsHost(false);
+    // A new turn has begun: what was walked before it is over
+    host.patchTokensAsHost(scene.id, [{ id: mine.id, patch: { movementHistory: [] } }]);
+    await expect(undo(walked)).rejects.toThrow(/VALIDATION_FAILED/);
+    expect(stored(mine.id).x).toBe(100);
+
+    // The GM has put the token somewhere else
+    const again = await move(200);
+    host.patchTokensAsHost(scene.id, [{ id: mine.id, patch: { x: 700 } }]);
+    await expect(undo(again)).rejects.toThrow(/VALIDATION_FAILED/);
+    expect(stored(mine.id).x).toBe(700);
+  });
+
+  it('is not kept before the encounter has started', async () => {
+    const { client, scene, mine, stored } = await fight(false);
+    await client.moveTokenOptimistic(scene.id, mine.id, 100, 0);
+    expect(stored(mine.id)).toMatchObject({ x: 100, movementHistory: [] });
+  });
+
+  it('of others stays with the GM', async () => {
+    const { host, scene, foe, stored, seen } = await fight(true);
+    const movementHistory = [
+      { x: 900, y: 900, elevation: 0, action: 'walk' as const, free: true },
+      { x: 300, y: 0, elevation: 0, action: 'walk' as const, free: false },
+    ];
+    host.patchTokensAsHost(scene.id, [{ id: foe.id, patch: { x: 300, movementHistory } }]);
+    await tick();
+    expect(stored(foe.id).movementHistory).toHaveLength(2);
+    expect(seen(foe.id)).toMatchObject({ x: 300, movementHistory: [] });
+  });
+});
+
 describe('Party Vision: tokens of player-owned actors', () => {
   async function party() {
     const world = await setup();

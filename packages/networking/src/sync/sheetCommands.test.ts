@@ -263,6 +263,52 @@ describe('sheet commands from players (phase 19)', () => {
     );
   });
 
+  it('a player acts in an encounter for the creatures they run, turns only in their own turn', async () => {
+    const actInCombat = vi.fn(() => 'Done');
+    const addToCombat = vi.fn(() => null);
+    const { host, client, hero } = await setup({
+      prepare: ({ formula, card }) => ({ formula, card }),
+      rolled: () => undefined,
+      actInCombat,
+      addToCombat,
+    });
+    const goblin = createDocument('Actor', { name: 'Goblin', type: 'npc' });
+    const mine = createDocument('Token', { name: 'Hero', actorId: hero.id, actorLink: true });
+    const foe = createDocument('Token', { name: 'Goblin', actorId: goblin.id });
+    const quiet = { broadcast: false };
+    host.upsertDocument('Actor', goblin, quiet);
+    host.upsertDocument('Scene', createDocument('Scene', { name: 'Cave', active: true, tokens: [mine, foe] }), quiet);
+    const [heroIn, foeIn] = [mine, foe].map(({ id, name }) =>
+      createDocument('Combatant', { name, tokenId: id, initiative: 10 }),
+    );
+    const combat = createDocument('Combat', { started: true, round: 1, turn: 1, combatants: [heroIn!, foeIn!] });
+    host.upsertDocument('Combat', combat, quiet);
+    const act = (kind: string, combatantId = heroIn!.id) =>
+      client.sendCommand({ type: 'combat.act', combatId: combat.id, combatantId, act: kind as 'delay' });
+
+    expect(await act('delay')).toBe('Done');
+    expect(actInCombat).toHaveBeenLastCalledWith(
+      expect.objectContaining({ combatId: combat.id, combatantId: heroIn!.id, act: 'delay' }),
+    );
+    await expect(act('endTurn')).rejects.toThrow('FORBIDDEN');
+    await expect(act('endTurn', foeIn!.id)).rejects.toThrow('FORBIDDEN');
+    await expect(act('remove', foeIn!.id)).rejects.toThrow('FORBIDDEN');
+    await expect(act('explode')).rejects.toThrow('NOT_FOUND');
+    host.upsertDocument('Combat', { ...combat, turn: 0 });
+    expect(await act('endTurn')).toBe('Done');
+    // Hidden from the players, whoever runs it
+    host.upsertDocument('Combat', { ...combat, combatants: [{ ...heroIn!, hidden: true }, foeIn!] });
+    await expect(act('join')).rejects.toThrow('NOT_FOUND');
+    expect(actInCombat).toHaveBeenCalledTimes(2);
+
+    const add = (...tokenIds: string[]) =>
+      client.sendCommand({ type: 'combat.add', combatId: combat.id, tokenIds });
+    await add(mine.id, mine.id);
+    expect(addToCombat).toHaveBeenCalledWith(expect.objectContaining({ tokenIds: [mine.id] }));
+    await expect(add(mine.id, foe.id)).rejects.toThrow('FORBIDDEN');
+    await expect(add()).rejects.toThrow('FORBIDDEN');
+  });
+
   it('a check is rolled again only by its author, for a creature they own', async () => {
     const reroll = vi.fn(() => 'No points left');
     const { host, client, hero } = await setup({

@@ -509,6 +509,11 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
       ],
     });
     expect(filterDocumentForUser('Combat', combat, PLAYER_A)!.combatants).toHaveLength(1);
+    const [alice, hidden] = combat.combatants;
+    const fight = { ...combat, started: true, round: 1, combatants: [hidden!, alice!] };
+    const turnFor = (turn: number) => filterDocumentForUser('Combat', { ...fight, turn }, PLAYER_A)!.turn;
+    expect(turnFor(0)).toBeNull();
+    expect(turnFor(1)).toBe(0);
 
     const aliceFog = createDocument('FogExploration', {
       sceneId: 's1',

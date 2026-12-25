@@ -104,7 +104,7 @@ export function deepMergePlain(
 export function resolveEffectiveTokenActor(
   token: TokenDocument,
   baseActor: ActorDocument | null,
-  prepareActor: (actor: ActorDocument) => ActorDocument,
+  prepareActor: (actor: ActorDocument, tokenId?: string) => ActorDocument,
 ): ActorDocument | null {
   if (!baseActor) return null;
 
@@ -114,7 +114,7 @@ export function resolveEffectiveTokenActor(
     const statusConds = statusEffectsToConditionRecord(token.statusEffects);
     const hasMissing = Object.entries(statusConds).some(([k, v]) => sysConds[k] !== v);
     if (!hasMissing) {
-      return prepareActor(baseActor);
+      return prepareActor(baseActor, token.id);
     }
     const mergedActor: ActorDocument = {
       ...baseActor,
@@ -123,7 +123,7 @@ export function resolveEffectiveTokenActor(
         conditions: { ...sysConds, ...statusConds },
       },
     };
-    return prepareActor(mergedActor);
+    return prepareActor(mergedActor, token.id);
   }
 
   // Unlinked NPC synthetic actor: merge baseActor + token.delta + token.statusEffects
@@ -172,7 +172,7 @@ export function resolveEffectiveTokenActor(
     items: mergedItems,
   };
 
-  return prepareActor(synthetic);
+  return prepareActor(synthetic, token.id);
 }
 
 export type ConditionMutationTarget =

@@ -254,6 +254,12 @@ function toChat(entry: PanelEntry): void {
   pointer-events: none;
 }
 
+.effects-panel.compact .ep-item,
+.effects-panel.compact .ep-icon {
+  width: 36px;
+  height: 36px;
+}
+
 .ep-divider {
   width: 46px;
   margin: 2px 0;

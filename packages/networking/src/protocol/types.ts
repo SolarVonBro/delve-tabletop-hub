@@ -156,6 +156,8 @@ export interface MoveWaypoint {
   elevation?: number;
 }
 
+export type CombatantAct = 'endTurn' | 'previousTurn' | 'delay' | 'join' | 'remove';
+
 export type ClientCommandAction =
   | {
       type: 'doc.create';
@@ -214,6 +216,12 @@ export type ClientCommandAction =
       movementAction?: TokenDocument['movementAction'];
       /** Place in the stack of overlapping tokens, applied together with the move. */
       sort?: number;
+    }
+  | {
+      /** Takes back a move of the same user while the token is still where it ended. */
+      type: 'token.undoMove';
+      /** `cmdId` of the move. */
+      moveId: string;
     }
   | {
       /**
@@ -306,6 +314,19 @@ export type ClientCommandAction =
       type: 'token.damage';
       tokenId: string;
       amount: number;
+    }
+  | {
+      /** What a player does with a combatant of their own; turns only change while it has the turn. */
+      type: 'combat.act';
+      combatId: string;
+      combatantId: string;
+      act: CombatantAct;
+    }
+  | {
+      /** Tokens the player runs join an encounter. */
+      type: 'combat.add';
+      combatId: string;
+      tokenIds: string[];
     }
   | {
       type: 'scene.activate';

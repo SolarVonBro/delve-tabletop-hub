@@ -757,6 +757,7 @@ function actionSystem(sys: Raw): Raw {
     trigger: '',
     requirements: '',
     frequency: max >= 1 ? { value: max, max, per: str(freq.per) || 'day' } : null,
+    ...(sys.deathNote === true ? { deathNote: true } : {}),
     ...selfEffectOf(sys),
   };
 }
@@ -803,6 +804,14 @@ function effectSystem(sys: Raw): Raw {
       ? {
           type: badgeType,
           value: int(badge.value, 1),
+          // Rolled when the effect is put on a creature, and again at a moment of the encounter
+          ...(badgeType === 'formula'
+            ? {
+                formula: String(badge.value ?? '1'),
+                ...(badge.evaluate === false ? { evaluate: false } : {}),
+                ...(typeof badge.reevaluate === 'string' ? { reevaluate: badge.reevaluate } : {}),
+              }
+            : {}),
           ...(typeof badge.min === 'number' ? { min: int(badge.min, 1) } : {}),
           ...(typeof badge.max === 'number' ? { max: int(badge.max, 1) } : {}),
           ...(badge.loop === true ? { loop: true } : {}),

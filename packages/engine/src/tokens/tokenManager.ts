@@ -1,5 +1,7 @@
 import {
   EventBus,
+  recordMovement,
+  type MovementStep,
   type PerformanceProfile,
   type TokenDocument,
   type Unsubscribe,
@@ -23,6 +25,8 @@ import {
   type Rect,
 } from '../math/index.js';
 
+import type { DragStop } from './dragPath.js';
+
 export type StatusIconLayout = 'grid' | 'radial';
 export type TokenVideoPolicy = 'play' | 'freeze-frame';
 
@@ -44,6 +48,7 @@ export interface TokenTargetIndicator {
 
 export interface TokenExtraEffectIcon {
   slug: string;
+  name?: string;
   img: string;
   badge?: string | null;
 }
@@ -73,6 +78,10 @@ export interface TokenMoveOptions {
   durationMs?: number;
   snap?: boolean;
   freeMove?: boolean;
+  /** Somebody else moved it: their side has written the movement down. */
+  remote?: boolean;
+  /** A region put it there: no movement is spent. */
+  displaced?: boolean;
 }
 
 /** Changes made with a drag besides the position; they are in place before `tokens:moved` is emitted. */
@@ -82,6 +91,8 @@ export interface TokenDragChange {
   movementAction?: TokenDocument['movementAction'];
   /** Drag ruler points from start to destination; every dragged token follows them with its own offset. */
   path?: ReadonlyArray<{ x: number; y: number; elevation: number }>;
+  /** Asked for every dragged token: where a wall ends its way to `to`, if one does. */
+  stopAt?: (token: Readonly<TokenDocument>, to: Point, freeMove: boolean) => DragStop | null;
 }
 
 export interface ActiveTokenTween {
@@ -97,6 +108,10 @@ export interface ActiveTokenTween {
   targetRotation: number;
   elapsedMs: number;
   durationMs: number;
+  /** Somebody else moves it: it is not for this user to stop. */
+  remote?: boolean;
+  /** What had been walked before this move. */
+  historyBefore?: TokenDocument['movementHistory'];
 }
 
 export interface ActiveGroupDrag {
@@ -259,6 +274,8 @@ export class TokenManager {
   private readonly targetsByUser = new Map<string, { color: string; tokenIds: Set<string> }>();
   private readonly tweens = new Map<string, ActiveTokenTween>();
   private hoveredId: string | null = null;
+  /** Whose movement is written down on this machine; `null` = nobody's. */
+  public recordsMovement: ((tokenId: string) => boolean) | null = null;
   private activeDrag: ActiveGroupDrag | null = null;
   private marqueeRect: Rect | null = null;
   private marqueeStart: Point | null = null;
@@ -290,6 +307,12 @@ export class TokenManager {
 
   get isDragging(): boolean {
     return this.activeDrag !== null;
+  }
+
+  /** Where a dragged token is held over the scene; `null` for the others. */
+  getDragPreview(tokenId: string): Point | null {
+    const entry = this.activeDrag?.entries.get(tokenId);
+    return entry ? { x: entry.previewX, y: entry.previewY } : null;
   }
 
   get currentMarquee(): Rect | null {
@@ -514,6 +537,11 @@ export class TokenManager {
       resources.map((r) => ({ ...r })),
     );
     this.bus.emit('tokens:changed', { reason: 'resources' });
+  }
+
+  /** The stored token under the pointer, not a copy: only for reading. */
+  getHovered(): Readonly<TokenDocument> | null {
+    return (this.hoveredId && this.tokens.get(this.hoveredId)) || null;
   }
 
   setHoveredToken(tokenId: string | null): void {
@@ -884,7 +912,6 @@ export class TokenManager {
     const drag = this.activeDrag;
     this.activeDrag = null;
 
-    const elevationDelta = change.elevationDelta ?? 0;
     const path = change.path ?? [];
     const pathStart = path[0];
     let fieldsChanged = false;
@@ -892,8 +919,15 @@ export class TokenManager {
     for (const [id, entry] of drag.entries.entries()) {
       const doc = this.tokens.get(id);
       if (!doc) continue;
+      const stop = change.stopAt?.(doc, { x: entry.previewX, y: entry.previewY }, drag.freeMove);
+      if (stop) [entry.previewX, entry.previewY] = [stop.x, stop.y];
+      // Stopped before the end of a leg: the height change of that leg did not happen either
+      const elevationDelta = stop ? stop.elevation - doc.elevation : (change.elevationDelta ?? 0);
       const stayed = entry.previewX === entry.originX && entry.previewY === entry.originY;
-      if (stayed && elevationDelta === 0) continue;
+      if (stayed && elevationDelta === 0) {
+        this.renderPositions.set(id, { x: doc.x, y: doc.y, rotation: doc.rotation });
+        continue;
+      }
       const startElevation = doc.elevation;
       if (elevationDelta !== 0) {
         doc.elevation += elevationDelta;
@@ -923,21 +957,24 @@ export class TokenManager {
       } else {
         this.renderPositions.set(id, { x: doc.x, y: doc.y, rotation: doc.rotation });
       }
+      const waypoints = stop
+        ? stop.waypoints
+        : pathStart && path.length >= 2
+          ? path.slice(1, -1).map((p) => ({
+              x: entry.originX + p.x - pathStart.x,
+              y: entry.originY + p.y - pathStart.y,
+              elevation: startElevation + p.elevation - pathStart.elevation,
+            }))
+          : undefined;
+      const from = { x: entry.originX, y: entry.originY, elevation: startElevation };
+      this.record(doc, from, { waypoints });
       moves.push({
         id,
         fromX: entry.originX,
         fromY: entry.originY,
         toX: entry.previewX,
         toY: entry.previewY,
-        ...(pathStart && path.length >= 2
-          ? {
-              waypoints: path.slice(1, -1).map((p) => ({
-                x: entry.originX + p.x - pathStart.x,
-                y: entry.originY + p.y - pathStart.y,
-                elevation: startElevation + p.elevation - pathStart.elevation,
-              })),
-            }
-          : {}),
+        ...(waypoints ? { waypoints } : {}),
       });
     }
 
@@ -948,6 +985,20 @@ export class TokenManager {
     if (fieldsChanged) this.bus.emit('tokens:changed', { reason: 'elevation' });
     this.bus.emit('tokens:changed', { reason: 'dragCommit' });
     return moves;
+  }
+
+  private record(
+    doc: TokenDocument,
+    from: { x: number; y: number; elevation: number },
+    step: Pick<MovementStep, 'waypoints' | 'displaced'>,
+  ): void {
+    if (!this.recordsMovement?.(doc.id)) return;
+    const { x, y, elevation, movementHistory } = doc;
+    doc.movementHistory = recordMovement(
+      { ...from, movementHistory },
+      { x, y, elevation, ...step },
+      doc.movementAction,
+    );
   }
 
   /**
@@ -983,6 +1034,11 @@ export class TokenManager {
     };
     doc.x = snapped.x;
     doc.y = snapped.y;
+    const historyBefore = doc.movementHistory;
+    if (!opts.remote) {
+      const { displaced } = opts;
+      this.record(doc, { x: originX, y: originY, elevation: doc.elevation }, { displaced });
+    }
 
     const animate = opts.animate ?? true;
     const durationMs = opts.durationMs ?? 240;
@@ -1001,6 +1057,8 @@ export class TokenManager {
         targetRotation: doc.rotation,
         elapsedMs: 0,
         durationMs,
+        remote: opts.remote,
+        historyBefore,
       });
     } else {
       this.tweens.delete(tokenId);
@@ -1020,6 +1078,7 @@ export class TokenManager {
    */
   cancelMovement(): string[] {
     const cancelled: string[] = [];
+    const moves: TokenCommittedMove[] = [];
 
     if (this.activeDrag) {
       for (const [id, entry] of this.activeDrag.entries.entries()) {
@@ -1040,7 +1099,10 @@ export class TokenManager {
     if (this.tweens.size > 0) {
       for (const [id, tween] of this.tweens.entries()) {
         const doc = this.tokens.get(id);
-        if (!doc) continue;
+        if (!doc || tween.remote) continue;
+        this.tweens.delete(id);
+        if (tween.historyBefore) doc.movementHistory = tween.historyBefore;
+        moves.push({ id, fromX: doc.x, fromY: doc.y, toX: tween.originX, toY: tween.originY });
         doc.x = tween.originX;
         doc.y = tween.originY;
         doc.rotation = tween.originRotation;
@@ -1051,9 +1113,10 @@ export class TokenManager {
         });
         cancelled.push(id);
       }
-      this.tweens.clear();
     }
 
+    // Those on their way have told everybody where they were going
+    if (moves.length > 0) this.bus.emit('tokens:moved', { moves });
     if (cancelled.length > 0) {
       this.bus.emit('tokens:moveCancelled', { tokenIds: cancelled });
       this.bus.emit('tokens:changed', { reason: 'cancelMovement' });

@@ -1,3 +1,4 @@
+import type { EncounterView } from '@delve/sdk';
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import {
   ATTRIBUTE_ABBREVIATIONS,
@@ -50,6 +51,7 @@ import {
 } from '../rules/elements/index.js';
 import {
   addShieldOptions,
+  buildOf,
   buildRollOptions,
   collectBySelector,
   evaluatePredicate,
@@ -87,7 +89,13 @@ import {
 import { calculateAbpBonuses } from './dcMath.js';
 import { heldShield, shieldState } from './defenses.js';
 import { preparePf2eItem, type PreparedItemDerived } from './prepareItem.js';
-import { PHYSICAL_ITEM_TYPES, applyActiveEffectLikes, collectRuleBatches } from './ruleBatches.js';
+import type { DyingLimits } from '../combat/dying.js';
+import {
+  PHYSICAL_ITEM_TYPES,
+  applyActiveEffectLikes,
+  collectRuleBatches,
+  dyingLimits,
+} from './ruleBatches.js';
 import {
   UNARMED_ALIASES,
   alterItem,
@@ -107,6 +115,10 @@ export interface Pf2ePrepareOptions {
   readonly dualClass?: boolean;
   /** Additional RollOptions injected at preparation time. */
   readonly extraRollOptions?: readonly string[];
+  /** The running encounter: rules may count on the round or on the place in the order. */
+  readonly encounter?: EncounterView | null;
+  /** Token the actor belongs to, when it is not linked. */
+  readonly tokenId?: string | null;
   /** Token a roll is made against (`TokenMark` rules). */
   readonly targetTokenId?: string;
   /** Override toggles merged on top of `actor.system.rollOptionToggles`. */
@@ -199,6 +211,7 @@ export interface CharacterDerivedData {
   readonly armorSpeedPenalty: number;
   readonly shield: PreparedShieldSummary | null;
   readonly hardness: number;
+  readonly dying: DyingLimits;
   /** Vitality harms it and void heals it. */
   readonly negativeHealing: boolean;
   readonly perception: RollInspectionReport;
@@ -447,9 +460,11 @@ export function prepareCharacterData(
 
   // Pre-build initial RollOptions to resolve Bulk/Invested modifiers (e.g. Hefty Hauler)
   const effectiveSize = ancestryItem?.size ?? sys.traits.size;
+  const build = buildOf(actor.items ?? []);
   const prelimOptions = buildRollOptions({
     self: {
       type: 'character',
+      ...build,
       level,
       size: effectiveSize,
       traits: sys.traits.value,
@@ -525,6 +540,7 @@ export function prepareCharacterData(
   const preRuleOptions = buildRollOptions({
     self: {
       type: 'character',
+      ...build,
       level,
       size: effectiveSize,
       traits: sys.traits.value,
@@ -1708,6 +1724,7 @@ export function prepareCharacterData(
     armorSpeedPenalty,
     shield: shieldSummary,
     hardness: workingSys.attributes.hardness,
+    dying: dyingLimits(synthetics.activeEffectLikes),
     negativeHealing: workingSys.attributes.hp.negativeHealing,
     perception: perceptionReport,
     classDC: classDcReport,

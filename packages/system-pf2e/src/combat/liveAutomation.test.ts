@@ -21,8 +21,15 @@ describe('Phase 26 — Live PF2e Combat Automation Provider', () => {
       statusEffects: ['slowed:1', 'frightened:2'],
     });
 
-    const startRes = PF2E_COMBAT_AUTOMATION.runTurnStart({ token: tok, actor: hero, locale: 'ru' });
-    expect(startRes.messages.some((m) => m.detail.includes('2'))).toBe(true);
+    expect(PF2E_COMBAT_AUTOMATION.turnCard?.({ token: tok, actor: hero, locale: 'ru' })).toMatchObject({
+      title: 'Текущие состояния',
+      detail: 'Доступно действий: 2',
+      entries: [
+        { name: 'Испуг 2' },
+        { name: 'Замедлен 1' },
+        { name: 'Продолжительный урон (1d4 кровотечение)' },
+      ],
+    });
 
     const endRes = PF2E_COMBAT_AUTOMATION.runTurnEnd({ token: tok, actor: hero, locale: 'ru' });
     expect(endRes.tokenStatusEffects).toContain('frightened:1');

@@ -3,7 +3,7 @@ import type { ActorDocument } from '@delve/shared';
 import type { PreparedCheck } from '@delve/sdk';
 import { setsInitiative } from '../actions/index.js';
 import { createPf2eActor, createPf2eItem } from '../schemas/index.js';
-import { initiativeRoll } from './initiative.js';
+import { excludedFromInitiative, initiativeRoll } from './initiative.js';
 import { prepareCheck } from './prepareCheck.js';
 
 const effect = (name: string, ...rules: Record<string, unknown>[]) =>
@@ -32,6 +32,15 @@ const roll = (actor: ActorDocument, chosen?: string) => {
 };
 
 describe('initiative', () => {
+  it('is not for minions, eidolons and loot', () => {
+    const kind = (type: Parameters<typeof createPf2eActor>[0], traits: string[] = []) =>
+      excludedFromInitiative(createPf2eActor(type, 'X', { traits: { value: traits } }), 'ru');
+    expect(kind('familiar', ['minion'])).toBe('Прислужник');
+    expect(kind('npc', ['undead', 'eidolon'])).toBe('Эйдолон');
+    expect(kind('loot')).toBe('Сундук / Торговец');
+    expect(kind('npc', ['undead'])).toBeNull();
+  });
+
   it('is a check of the chosen statistic', () => {
     const perception = roll(hero());
     expect(perception).toMatchObject({ label: 'Initiative: Perception', type: 'initiative' });

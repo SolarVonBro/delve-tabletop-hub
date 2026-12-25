@@ -380,7 +380,7 @@ export class ClientStateEngine {
     rotation?: number,
     waypoints?: readonly MoveWaypoint[],
     fields: TokenMoveFields = {},
-  ): Promise<void> {
+  ): Promise<string> {
     const extra: TokenMoveFields = {
       ...(fields.movementAction !== undefined ? { movementAction: fields.movementAction } : {}),
       ...(fields.sort !== undefined ? { sort: fields.sort } : {}),
@@ -430,8 +430,8 @@ export class ClientStateEngine {
       return Promise.reject(new Error('Not connected to host'));
     }
 
-    const promise = new Promise<void>((resolve, reject) => {
-      this.pendingCmdResolvers.set(cmdId, { resolve: () => resolve(), reject });
+    const promise = new Promise<string>((resolve, reject) => {
+      this.pendingCmdResolvers.set(cmdId, { resolve: () => resolve(cmdId), reject });
     });
 
     this.link.send(

@@ -1,3 +1,5 @@
+export { stopAtWall, type DragPoint, type DragStop } from './dragPath.js';
+
 export {
   TokenManager,
   computeStatusIconLayout,
@@ -24,8 +26,10 @@ export {
   FOUNDRY_DISPOSITION_COLORS,
   TokenLayerRenderer,
   computeHealthEstimate,
+  shownTokenEffects,
   type CustomHealthStatusEntry,
   type HealthEstimateTier,
+  type ShownTokenEffect,
   type TokenConditionsVisibilityMode,
   type TokenDisplayPolicy,
   type TokenHealthDisplayMode,
@@ -44,3 +48,10 @@ export {
   type FlankingLineSegment,
   type HoverDistanceRenderInput,
 } from './flankingAndDistanceRenderer.js';
+
+export {
+  DEFAULT_TURN_MARKER,
+  resolveTurnMarker,
+  type TurnMarkerSettings,
+  type TurnMarkerStyle,
+} from './turnMarker.js';

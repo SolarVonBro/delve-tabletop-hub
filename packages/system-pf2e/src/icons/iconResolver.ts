@@ -45,42 +45,148 @@ export const PF2E_CATEGORY_FALLBACK_ICONS: Readonly<Record<string, string>> = {
   default: 'default-icons/mystery-man.webp',
 };
 
-const CONDITION_HINTS_RU: Partial<Record<ConditionSlug, string>> = {
-  blinded: 'Не видит; застанут врасплох, −4 к зрению',
-  broken: 'Предмет повреждён до порога поломки',
-  clumsy: 'Штраф состояния −N ко всем проверкам и КБ на Ловкость',
-  concealed: 'Плоская проверка КС 5 для попадания по цели',
-  confused: 'Застанут врасплох, атакует случайные цели',
-  controlled: 'Действиями существа управляет другой',
-  dazzled: 'Все цели считаются скрытыми (плоская проверка КС 5)',
-  deafened: 'Не слышит; −2 к слуху, плоская проверка КС 5 для слуховых действий',
-  doomed: 'Снижает максимальное значение «При смерти» на N',
-  drained: 'Штраф состояния −N к Выносливости и −N×ур. к макс. ОЗ',
-  dying: 'Без сознания; проверка восстановления в начале хода (4 = гибель)',
-  encumbered: 'Неуклюжесть 1 и −10 фт к скорости',
-  enfeebled: 'Штраф состояния −N к проверкам и урону на Силу',
-  fascinated: '−2 к Вниманию и навыкам, нельзя использовать концентрацию',
-  fatigued: '−1 к КБ и спасброскам, нельзя исследовать',
-  fleeing: 'Обязан убегать от источника',
-  frightened: 'Штраф состояния −N ко всем проверкам и КС (спадает на 1 в конце хода)',
-  grabbed: 'Обездвижен и застанут врасплох; плоская проверка КС 5 для манипуляции',
-  hidden: 'Плоская проверка КС 11 для попадания; цель застанута врасплох',
-  immobilized: 'Не может использовать действия с трейтом перемещения',
-  invisible: 'Невидим (необнаружен для зрения); враги застануты врасплох',
-  'off-guard': 'Штраф обстоятельства −2 к КБ',
-  paralyzed: 'Застанут врасплох, не может действовать (кроме мысленных)',
-  'persistent-damage': 'Урон в конце каждого хода + плоская проверка КС 15 для снятия',
-  petrified: 'Обращён в камень, не может действовать',
-  prone: 'Застанут врасплох, −2 к атакам; штраф к стрельбе по цели',
-  quickened: '+1 дополнительное действие каждый ход',
-  restrained: 'Обездвижен и застанут врасплох; доступны только попытки освободиться',
-  sickened: 'Штраф состояния −N ко всем проверкам и КС; нельзя принимать внутрь',
-  slowed: 'Теряет N действий в начале своего хода',
-  stunned: 'Не может действовать; теряет N действий',
-  stupefied: 'Штраф состояния −N к ИНТ/МДР/ХАР и плоская проверка КС 5+N для заклинаний',
-  unconscious: 'Без сознания, ничком, −4 к КБ/Рефлексу/Вниманию',
-  undetected: 'Позиция неизвестна; плоская проверка КС 11 по клетке',
-  wounded: 'Увеличивает значение «При смерти» при падении на N',
+/** What a condition does, in a line: Russian and English. */
+const CONDITION_HINTS: Partial<Record<ConditionSlug, readonly [ru: string, en: string]>> = {
+  blinded: [
+    'Не видит; застанут врасплох, −4 к зрению',
+    'Cannot see; off-guard, −4 to Perception checks that need sight',
+  ],
+  broken: [
+    'Предмет повреждён до порога поломки',
+    'The item is damaged down to its Broken Threshold',
+  ],
+  clumsy: [
+    'Штраф состояния −N ко всем проверкам и КБ на Ловкость',
+    '−N status penalty to Dexterity-based checks and AC',
+  ],
+  concealed: [
+    'Плоская проверка КС 5 для попадания по цели',
+    'DC 5 flat check to target it',
+  ],
+  confused: [
+    'Застанут врасплох, атакует случайные цели',
+    'Off-guard, attacks random targets',
+  ],
+  controlled: [
+    'Действиями существа управляет другой',
+    "Someone else decides the creature's actions",
+  ],
+  dazzled: [
+    'Все цели считаются скрытыми (плоская проверка КС 5)',
+    'Everything is concealed from it (DC 5 flat check)',
+  ],
+  deafened: [
+    'Не слышит; −2 к слуху, плоская проверка КС 5 для слуховых действий',
+    'Cannot hear; −2 to Perception for sound, DC 5 flat check for auditory actions',
+  ],
+  doomed: [
+    'Снижает максимальное значение «При смерти» на N',
+    'Lowers the dying value at which it dies by N',
+  ],
+  drained: [
+    'Штраф состояния −N к Выносливости и −N×ур. к макс. ОЗ',
+    '−N status penalty to Constitution-based checks; loses N × level maximum HP',
+  ],
+  dying: [
+    'Без сознания; проверка восстановления в начале хода, гибель обычно при 4',
+    'Unconscious; recovery check at the start of the turn, death usually at 4',
+  ],
+  encumbered: [
+    'Неуклюжесть 1 и −10 фт к скорости',
+    'Clumsy 1 and −10 feet to all Speeds',
+  ],
+  enfeebled: [
+    'Штраф состояния −N к проверкам и урону на Силу',
+    '−N status penalty to Strength-based checks and damage',
+  ],
+  fascinated: [
+    '−2 к Вниманию и навыкам, нельзя использовать концентрацию',
+    '−2 to Perception and skills, no concentrate actions',
+  ],
+  fatigued: [
+    '−1 к КБ и спасброскам, нельзя исследовать',
+    '−1 to AC and saving throws, no exploration activities',
+  ],
+  fleeing: [
+    'Обязан убегать от источника',
+    'Must run away from the source',
+  ],
+  frightened: [
+    'Штраф состояния −N ко всем проверкам и КС (спадает на 1 в конце хода)',
+    '−N status penalty to all checks and DCs (goes down by 1 at the end of the turn)',
+  ],
+  grabbed: [
+    'Обездвижен и застанут врасплох; плоская проверка КС 5 для манипуляции',
+    'Immobilized and off-guard; DC 5 flat check for manipulate actions',
+  ],
+  hidden: [
+    'Плоская проверка КС 11 для попадания; цель застанута врасплох',
+    'DC 11 flat check to target it; its target is off-guard',
+  ],
+  immobilized: [
+    'Не может использовать действия с трейтом перемещения',
+    'Cannot use actions with the move trait',
+  ],
+  invisible: [
+    'Невидим (необнаружен для зрения); враги застануты врасплох',
+    'Cannot be seen (undetected by sight); its enemies are off-guard',
+  ],
+  'off-guard': [
+    'Штраф обстоятельства −2 к КБ',
+    '−2 circumstance penalty to AC',
+  ],
+  paralyzed: [
+    'Застанут врасплох, не может действовать (кроме мысленных)',
+    'Off-guard, cannot act (except with its mind alone)',
+  ],
+  'persistent-damage': [
+    'Урон в конце каждого хода + плоская проверка КС 15 для снятия',
+    'Damage at the end of each turn, then a DC 15 flat check to end it',
+  ],
+  petrified: [
+    'Обращён в камень, не может действовать',
+    'Turned to stone, cannot act',
+  ],
+  prone: [
+    'Застанут врасплох, −2 к атакам; можно укрыться от дальних атак',
+    'Off-guard, −2 to attack rolls; can take cover from ranged attacks',
+  ],
+  quickened: [
+    '+1 дополнительное действие каждый ход',
+    '1 additional action each turn',
+  ],
+  restrained: [
+    'Обездвижен и застанут врасплох; доступны только попытки освободиться',
+    'Immobilized and off-guard; can only try to get free',
+  ],
+  sickened: [
+    'Штраф состояния −N ко всем проверкам и КС; нельзя принимать внутрь',
+    '−N status penalty to all checks and DCs; cannot ingest anything',
+  ],
+  slowed: [
+    'Теряет N действий в начале своего хода',
+    'Loses N actions at the start of its turn',
+  ],
+  stunned: [
+    'Не может действовать; теряет N действий',
+    'Cannot act; loses N actions',
+  ],
+  stupefied: [
+    'Штраф состояния −N к ИНТ/МДР/ХАР и плоская проверка КС 5+N для заклинаний',
+    '−N status penalty to INT, WIS and CHA checks; DC 5 + N flat check to cast spells',
+  ],
+  unconscious: [
+    'Без сознания, ничком, −4 к КБ/Рефлексу/Вниманию',
+    'Asleep or knocked out, prone, −4 to AC, Reflex and Perception',
+  ],
+  undetected: [
+    'Позиция неизвестна; плоская проверка КС 11 по клетке',
+    'Its position is unknown; pick a space, then a DC 11 flat check',
+  ],
+  wounded: [
+    'Увеличивает значение «При смерти» при падении на N',
+    'Raises the dying value by N when it is knocked out',
+  ],
 };
 
 const CONDITION_COLORS: Partial<Record<ConditionSlug, string>> = {
@@ -178,8 +284,8 @@ export const PF2E_CONDITION_VISUALS: readonly ConditionVisualSpec[] = CONDITION_
       slug,
       labelRu: spec.ru,
       labelEn: spec.en,
-      descriptionRu: CONDITION_HINTS_RU[slug],
-      descriptionEn: spec.en,
+      descriptionRu: CONDITION_HINTS[slug]?.[0],
+      descriptionEn: CONDITION_HINTS[slug]?.[1],
       img: `${PF2E_ICONS_BASE_PATH}conditions/${slug}.webp`,
       valued: spec.valued,
       maxValue: spec.maxValue,

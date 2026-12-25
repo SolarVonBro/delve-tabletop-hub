@@ -48,7 +48,7 @@ export interface PersistentRollContext {
 export const persistentTypeName = (type: DamageType, locale: 'ru' | 'en'): string =>
   (DAMAGE_TYPE_LABELS[type]?.[locale] ?? type).toLowerCase();
 
-function nameOf(entry: PersistentDamageEntry, { locale, isGm }: PersistentRollContext): string {
+export function persistentDamageName(entry: PersistentDamageEntry, { locale, isGm }: PersistentRollContext): string {
   const ru = locale === 'ru';
   const { dc = RECOVERY_DC, formula, damageType } = entry;
   const details =
@@ -63,7 +63,7 @@ export function persistentDamageRoll(
   context: PersistentRollContext,
 ): SheetRollRequest {
   const { id, formula, damageType, criticalHit, materials = [] } = entry;
-  const label = nameOf(entry, context);
+  const label = persistentDamageName(entry, context);
   const doubled = criticalHit && context.getSetting?.('critRule') === 'doubledice';
   return {
     label,
@@ -90,7 +90,7 @@ export function persistentRecoveryRoll(
   context: PersistentRollContext,
 ): SheetRollRequest {
   return {
-    label: `${context.locale === 'ru' ? 'Восстановление' : 'Recovery'}: ${nameOf(entry, context)}`,
+    label: `${context.locale === 'ru' ? 'Восстановление' : 'Recovery'}: ${persistentDamageName(entry, context)}`,
     formula: '1d20',
     kind: 'check',
     dc: entry.dc ?? RECOVERY_DC,

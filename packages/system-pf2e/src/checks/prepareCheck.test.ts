@@ -7,7 +7,7 @@ import {
   type TokenDocument,
 } from '@delve/shared';
 import type { CheckPrepareInput, PreparedCheck } from '@delve/sdk';
-import { preparePf2eActor, setLivePreparation, UNARMED_STRIKE_ID } from '../actors/index.js';
+import { livePreparation, preparePf2eActor, setLivePreparation, UNARMED_STRIKE_ID } from '../actors/index.js';
 import { pf2eEffectLibrary } from '../effects/index.js';
 import { createPf2eActor, createPf2eItem } from '../schemas/index.js';
 import { prepareCheck } from './prepareCheck.js';
@@ -80,9 +80,9 @@ function inputOf(check: RollCheckRef, setup: Setup, more: Partial<CheckPrepareIn
   const friend = createPf2eActor('character', 'Friend');
   const friendToken = place(friend, (squares + 1) * 100, 'friendly');
   const actors = new Map([
-    [own.id, preparePf2eActor(self)],
+    [own.id, preparePf2eActor(self, livePreparation())],
     [friendToken.id, preparePf2eActor(friend)],
-    ...(target && theirs ? [[theirs.id, preparePf2eActor(target)] as const] : []),
+    ...(target && theirs ? [[theirs.id, preparePf2eActor(target, livePreparation())] as const] : []),
   ]);
   return {
     check,
@@ -198,6 +198,42 @@ describe('a strike', () => {
       }),
     );
     expect(prepare(strike(), { self })).toMatchObject({ dc: 17, flanking: false });
+  });
+
+  it('surprises a slower target, but only in the first round and out of hiding', () => {
+    const target = ogre();
+    const rank = 'participant:initiative:rank';
+    const self = withItems(
+      hero,
+      effect('Surprise Attack', {
+        key: 'EphemeralEffect',
+        predicate: [
+          'encounter:round:1',
+          { lt: [`self:${rank}`, `target:${rank}`] },
+          { or: ['self:participant:initiative:stat:deception', 'self:participant:initiative:stat:stealth'] },
+        ],
+        selectors: ['strike-attack-roll'],
+        uuid: 'Compendium.pf2e.conditionitems.Item.Off-Guard',
+      }),
+    );
+    const dcIn = (round: number, theirs: number, statistic = 'stealth'): unknown => {
+      const fighter = (actor: ActorDocument, initiative: number, stat: string) => ({
+        ...{ tokenId: null, actorId: actor.id, linked: true, initiative, statistic: stat },
+      });
+      setLivePreparation(() => ({
+        encounter: {
+          round,
+          turn: 0,
+          combatants: [fighter(self, 18, statistic), fighter(target, theirs, 'perception')],
+        },
+      }));
+      return prepare(strike(), { self, target }).dc;
+    };
+    expect(dcIn(1, 12)).toBe(17);
+    expect(dcIn(2, 12)).toBe(19);
+    expect(dcIn(1, 20)).toBe(19);
+    expect(dcIn(1, 12, 'perception')).toBe(19);
+    setLivePreparation(() => ({}));
   });
 
   it('uses the penalties of the spell attack of an NPC too', () => {

@@ -18,6 +18,42 @@ export interface SceneHistoryState {
   redoLabel: string | null;
 }
 
+const same = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+type Entry = { readonly id: string };
+const isList = (value: unknown): value is Entry[] =>
+  Array.isArray(value) && value.every((v) => typeof (v as Entry | null)?.id === 'string');
+
+/** `current` with everything that differs between `from` and `to`; the rest of it stays as it is. */
+export function applyChange<T extends object>(from: T, to: T, current: T): T {
+  const out = { ...current } as Record<string, unknown>;
+  const a = from as Record<string, unknown>;
+  const b = to as Record<string, unknown>;
+  for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    const [was, becomes, now] = [a[key], b[key], out[key]];
+    if (same(was, becomes)) continue;
+    out[key] =
+      isList(was) && isList(becomes) && isList(now) ? applyToList(was, becomes, now) : becomes;
+  }
+  return out as T;
+}
+
+function applyToList(from: Entry[], to: Entry[], current: Entry[]): Entry[] {
+  const before = new Map(from.map((entry) => [entry.id, entry]));
+  const after = new Map(to.map((entry) => [entry.id, entry]));
+  const kept = current
+    .filter(({ id }) => after.has(id) || !before.has(id))
+    .map((entry) => {
+      const [was, becomes] = [before.get(entry.id), after.get(entry.id)];
+      return was && becomes && !same(was, becomes) ? applyChange(was, becomes, entry) : entry;
+    });
+  const present = new Set(kept.map(({ id }) => id));
+  const place = new Map(to.map(({ id }, i) => [id, i]));
+  return [...kept, ...to.filter(({ id }) => !before.has(id) && !present.has(id))].sort(
+    (x, y) => (place.get(x.id) ?? to.length) - (place.get(y.id) ?? to.length),
+  );
+}
+
 /**
  * Unified Scene Undo/Redo stack across all 9 layers and floating config windows.
  * Coalesces rapid live-edit updates (e.g. slider drags inside a config window)
@@ -109,22 +145,36 @@ export class SceneHistoryManager {
     return true;
   }
 
-  undo(): { scene: SceneDocument; label: string } | null {
+  /** The scene has changed from `before` to `after` by itself (a player's move): that is no step to undo. */
+  absorb(after: SceneDocument, before: SceneDocument | null = this.baseline): void {
+    if (this.baseline && before) this.baseline = applyChange(before, after, this.baseline);
+  }
+
+  /** Takes back what the last step changed in `current`; what others have done since stays. */
+  undo(current?: SceneDocument | null): { scene: SceneDocument; label: string } | null {
     const entry = this.undoStack.pop();
     if (!entry) return null;
     this.redoStack.push(entry);
-    this.baseline = structuredClone(entry.before);
-    this.syncState();
-    return { scene: structuredClone(entry.before), label: entry.label };
+    return this.step(entry.after, entry.before, current, entry.label);
   }
 
-  redo(): { scene: SceneDocument; label: string } | null {
+  redo(current?: SceneDocument | null): { scene: SceneDocument; label: string } | null {
     const entry = this.redoStack.pop();
     if (!entry) return null;
     this.undoStack.push(entry);
-    this.baseline = structuredClone(entry.after);
+    return this.step(entry.before, entry.after, current, entry.label);
+  }
+
+  private step(
+    from: SceneDocument,
+    to: SceneDocument,
+    current: SceneDocument | null | undefined,
+    label: string,
+  ): { scene: SceneDocument; label: string } {
+    const scene = structuredClone(applyChange(from, to, current ?? from));
+    this.baseline = structuredClone(scene);
     this.syncState();
-    return { scene: structuredClone(entry.after), label: entry.label };
+    return { scene, label };
   }
 
   private syncState(): void {

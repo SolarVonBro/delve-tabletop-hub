@@ -213,6 +213,19 @@ export const hudMessagesRu = {
         name: 'Панель эффектов',
         hint: 'Показывать эффекты персонажа в правом верхнем углу',
       },
+      trackerEnabled: { name: 'Панель боя', hint: 'Показывать очередь ходов справа внизу' },
+      trackerScaling: {
+        name: 'Панель боя: масштаб картинок',
+        hint: 'Показывать участников того же размера, что и на токенах',
+      },
+      trackerStarted: {
+        name: 'Панель боя: только после начала',
+        hint: 'Игроки увидят панель, когда бой начнётся, а не с броска инициативы',
+      },
+      trackerPartyObserved: {
+        name: 'Панель боя: здоровье союзников',
+        hint: 'Игроки видят точное здоровье всех персонажей группы, а не только своих',
+      },
     },
   },
 };
@@ -423,6 +436,19 @@ export const hudMessagesEn: typeof hudMessagesRu = {
       showEffectPanel: {
         name: 'Effects Panel',
         hint: 'Show actor effects in the top right corner',
+      },
+      trackerEnabled: { name: 'Combat Panel', hint: 'Show the turn order in the bottom right corner' },
+      trackerScaling: {
+        name: 'Combat Panel: Texture Scaling',
+        hint: 'Show combatants as large as their tokens',
+      },
+      trackerStarted: {
+        name: 'Combat Panel: Only When Started',
+        hint: 'Players see the panel once the encounter starts, not when initiative is rolled',
+      },
+      trackerPartyObserved: {
+        name: 'Combat Panel: Party Health',
+        hint: 'Players see the exact health of every party member, not only of their own characters',
       },
     },
   },

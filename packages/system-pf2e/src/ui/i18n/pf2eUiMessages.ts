@@ -370,6 +370,10 @@ export const pf2eUiMessagesRu: MessageDictionary = {
       heroicRecoveryDone: 'Потрачены все Очки героизма: состояние «При смерти» снято без усиления «Ранен».',
       initiative: 'Инициатива',
       initShort: 'Иниц.',
+      initiativeBlock: {
+        noEncounter: 'Нет активных боёв',
+        alreadyRolled: 'Инициатива уже брошена: {actor}.',
+      },
       keyShort: 'Ключ.',
       sizeAndTraits: 'Размер и трейты',
       addTraitPlaceholder: 'Добавить трейт (human, elf…)',
@@ -1247,6 +1251,10 @@ export const pf2eUiMessagesEn: MessageDictionary = {
       heroicRecoveryDone: 'Spent all Hero Points: cleared Dying without increasing Wounded.',
       initiative: 'Initiative',
       initShort: 'Init',
+      initiativeBlock: {
+        noEncounter: 'There is no active encounter',
+        alreadyRolled: '{actor} has already rolled initiative.',
+      },
       keyShort: 'Key',
       sizeAndTraits: 'Size & Traits',
       addTraitPlaceholder: 'Add trait (human, elf…)',

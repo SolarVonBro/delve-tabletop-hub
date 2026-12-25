@@ -35,13 +35,15 @@ export interface RerollWorld {
 
 const CHECKS: readonly unknown[] = ['check', 'attack', 'save', 'skill', 'spell'];
 
-/** Rolls of one die: a roll with two of them and a reroll have had their second chance. */
+/** Checks of one d20: a roll with two of them and a reroll have had their second chance. */
 export function isRerollable(message: ChatMessageDocument): boolean {
   const roll = cardOfMessage(message);
   return (
     typeof roll?.['total'] === 'number' &&
     CHECKS.includes(roll['kind']) &&
     !roll['reroll'] &&
+    // The value of an effect is a roll too, but not a check
+    /d20/i.test(String(roll['formula'] ?? '')) &&
     !/\dk[hl]/i.test(String(roll['formula'] ?? ''))
   );
 }

@@ -41,7 +41,8 @@ function badgeOf(item: ItemDocument): EffectBadgeState | null {
   if (raw.value === undefined || raw.value === null) return null;
   const labels = Array.isArray(raw.labels) ? raw.labels.map(String) : null;
   const min = num(raw.min, 1);
-  const value = typeof raw.value === 'number' ? raw.value : text(raw.value);
+  const value =
+    type === 'formula' ? text(raw.formula) : typeof raw.value === 'number' ? raw.value : text(raw.value);
   return {
     type: type === 'formula' || type === 'value' ? type : 'counter',
     value,

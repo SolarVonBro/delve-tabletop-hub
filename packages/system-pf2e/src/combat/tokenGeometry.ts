@@ -2,7 +2,7 @@ import type { ActorDocument, TokenDocument } from '@delve/shared';
 import { conditionsOf } from '../actions/checkOutcome.js';
 import { preparePf2eActor, type CharacterDerivedData, type NpcDerivedData } from '../actors/index.js';
 import type { RuleElementSynthetics } from '../rules/elements/index.js';
-import type { VitalsState } from './dying.js';
+import { dyingLimitsOf, type VitalsState } from './dying.js';
 import { evaluateFlanking, type MapTokenGeometry } from './flankingAndCover.js';
 
 /** What a token on the scene can do in melee: its size, reach and the rules about flanking. */
@@ -74,7 +74,8 @@ export function readActorVitals(token: TokenDocument | null, actor: ActorDocumen
   const heroPoints = typeof heroObj?.value === 'number' ? heroObj.value : 0;
   const unconscious = Boolean(conds.unconscious) || dying > 0 || hp === 0;
 
-  return { hp, maxHp, tempHp, dying, wounded, doomed, heroPoints, unconscious };
+  const dyingMax = dyingLimitsOf(prepared).max;
+  return { hp, maxHp, tempHp, dying, wounded, doomed, heroPoints, unconscious, dyingMax };
 }
 
 /** Conditions that do not let a creature flank: it cannot act, or its rules say so. */

@@ -2,6 +2,8 @@ import type { Component } from 'vue';
 import type { SceneObjectRef } from '@delve/engine';
 import type {
   ActorDocument,
+  CombatantDocument,
+  CombatantPatch,
   ItemDocument,
   MacroController,
   MacroDocument,
@@ -35,6 +37,10 @@ import OwnershipWindow from './OwnershipWindow.vue';
 import HealthStatusWindow from './HealthStatusWindow.vue';
 import PrototypeOverridesWindow from './PrototypeOverridesWindow.vue';
 import AvatarEditorWindow from './AvatarEditorWindow.vue';
+import CombatantConfigWindow from './CombatantConfigWindow.vue';
+import CombatTrackerConfigWindow, {
+  type CombatTrackerConfigHost,
+} from './CombatTrackerConfigWindow.vue';
 import NpcNotesWindow from './NpcNotesWindow.vue';
 import HudShortcutWindow from './HudShortcutWindow.vue';
 import type { HudShortcutSource, HudShortcutView } from '../../state/hudShortcuts';
@@ -297,6 +303,49 @@ export function openPrototypeOverridesWindow(
     minHeight: 360,
     component: PrototypeOverridesWindow,
     props: params,
+  });
+}
+
+export function openCombatantConfigWindow(
+  windows: WindowManager,
+  params: {
+    id: string;
+    title: string;
+    getCombatant: () => CombatantDocument | null;
+    update: (patch: CombatantPatch) => void;
+    pickImage: (onPick: (src: string) => void) => void;
+  },
+): void {
+  const { id, title, ...props } = params;
+  windows.open({
+    id: `combatant:${id}`,
+    memoryKey: 'doc:combatant',
+    title,
+    icon: 'swords',
+    width: 400,
+    height: 390,
+    minWidth: 320,
+    minHeight: 300,
+    component: CombatantConfigWindow,
+    props,
+  });
+}
+
+export function openCombatTrackerConfigWindow(
+  windows: WindowManager,
+  host: CombatTrackerConfigHost,
+  i18n: Pick<DelveI18n, 't'>,
+): void {
+  windows.open({
+    id: 'cfg:combat-tracker',
+    title: i18n.t('docs.combat.settings'),
+    icon: 'swords',
+    width: 520,
+    height: 600,
+    minWidth: 380,
+    minHeight: 320,
+    component: CombatTrackerConfigWindow,
+    props: { host },
   });
 }
 

@@ -1,3 +1,4 @@
+import { dyingLimitsOf } from '../combat/dying.js';
 import type { ActorDocument, DegreeOfSuccess, ItemDocument, RollCheckRef, TokenDocument } from '@delve/shared';
 import type {
   CheckOutcomeChange,
@@ -232,7 +233,7 @@ export function resolveCheck(input: CheckTargetInput): CheckTargetResult | null 
   if (check.action === 'administer-first-aid' && check.variant === 'stabilize') {
     const dying = num(conditionsOf(input.targetToken, target).dying);
     return dying > 0
-      ? { dc: 15 + dying, dcHidden }
+      ? { dc: 5 + dyingLimitsOf(target).recoveryDC + dying, dcHidden }
       : { dc: null, dcHidden, warning: ru ? 'Цель не при смерти' : 'The target is not dying' };
   }
   // The action concerns nobody else: a chosen target has nothing to do with it

@@ -1,4 +1,6 @@
 .cfg-win {
+  /* Holds the invisible inputs of the switches: without it they stretch the window */
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;

@@ -343,6 +343,8 @@ export const phase17MessagesRu = {
     },
     history: {
       undone: 'Отменено: {label}',
+      move: 'перемещение',
+      tooLate: 'Это перемещение уже нельзя отменить',
       redone: 'Повторено: {label}',
       nothingToUndo: 'Нечего отменять',
       nothingToRedo: 'Нечего повторять',
@@ -1249,6 +1251,8 @@ export const phase17MessagesEn: typeof phase17MessagesRu = {
     },
     history: {
       undone: 'Undone: {label}',
+      move: 'movement',
+      tooLate: 'This movement can no longer be undone',
       redone: 'Redone: {label}',
       nothingToUndo: 'Nothing to undo',
       nothingToRedo: 'Nothing to redo',

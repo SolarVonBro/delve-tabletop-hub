@@ -25,6 +25,7 @@ import {
   SPEED_TYPES,
   type SkillSlug,
 } from '../../constants/index.js';
+import { getDyingDeathThreshold } from '../../combat/dying.js';
 import { headerPoints, pointTexts, withPoints } from '../../checks/rerolls.js';
 import type { CharacterDerivedData } from '../../actors/index.js';
 import type { CharacterSystemData } from '../../schemas/index.js';
@@ -103,7 +104,8 @@ const doomedVal = computed(() => {
   const v = props.rawSys.conditions['doomed'];
   return typeof v === 'number' ? v : 0;
 });
-const dyingMax = computed(() => Math.max(1, 4 - doomedVal.value));
+const dyingLimit = computed(() => props.derived.dying.max);
+const dyingMax = computed(() => getDyingDeathThreshold(doomedVal.value, dyingLimit.value));
 
 const assignedUserId = computed(() => {
   return props.ctx.getWorldUsers().find((u) => u.characterId === props.actor.id)?.id ?? '';
@@ -116,6 +118,12 @@ const playerOptions = computed<SelectOption<string>[]>(() => [
     .filter((u) => u.role < USER_ROLES.GM)
     .map((u) => ({ value: u.id, label: u.name })),
 ]);
+
+/** Rolled once an encounter (`CharacterSheetPF2e#toggleInitiativeLink`). */
+const initiativeBlock = computed(() => {
+  void props.ctx.revision.value;
+  return props.ctx.initiativeBlock?.() ?? null;
+});
 
 const initiativeOptions = computed<SelectOption<string>[]>(() => [
   { value: 'perception', label: t('pf2e.common.perception') },
@@ -472,7 +480,7 @@ function onDropAbcSlot(ev: DragEvent): void {
                 v-if="ctx.editable"
                 type="button"
                 class="pf2e-cond-btn"
-                @click="setConditionNumeric('wounded', woundedVal - 1, 4)"
+                @click="setConditionNumeric('wounded', woundedVal - 1, dyingLimit - 1)"
               >
                 -
               </button>
@@ -481,7 +489,7 @@ function onDropAbcSlot(ev: DragEvent): void {
                 v-if="ctx.editable"
                 type="button"
                 class="pf2e-cond-btn"
-                @click="setConditionNumeric('wounded', woundedVal + 1, 4)"
+                @click="setConditionNumeric('wounded', woundedVal + 1, dyingLimit - 1)"
               >
                 +
               </button>
@@ -492,7 +500,7 @@ function onDropAbcSlot(ev: DragEvent): void {
                 v-if="ctx.editable"
                 type="button"
                 class="pf2e-cond-btn"
-                @click="setConditionNumeric('doomed', doomedVal - 1, 3)"
+                @click="setConditionNumeric('doomed', doomedVal - 1, dyingLimit)"
               >
                 -
               </button>
@@ -501,7 +509,7 @@ function onDropAbcSlot(ev: DragEvent): void {
                 v-if="ctx.editable"
                 type="button"
                 class="pf2e-cond-btn"
-                @click="setConditionNumeric('doomed', doomedVal + 1, 3)"
+                @click="setConditionNumeric('doomed', doomedVal + 1, dyingLimit)"
               >
                 +
               </button>
@@ -514,7 +522,7 @@ function onDropAbcSlot(ev: DragEvent): void {
               data-testid="pf2e-recovery-check-btn"
               @click="emit('roll-recovery')"
             >
-              {{ t('pf2e.character.recoveryCheck', { dc: 10 + dyingVal }) }}
+              {{ t('pf2e.character.recoveryCheck', { dc: derived.dying.recoveryDC + dyingVal }) }}
             </button>
             <button
               v-if="points.slug === 'hero-points' && points.value > 0"
@@ -614,11 +622,17 @@ function onDropAbcSlot(ev: DragEvent): void {
               }}</strong>
             </button>
             <button
-              v-tooltip="formatBreakdownTooltip(derived.initiative, locale)"
+              v-tooltip="
+                initiativeBlock
+                  ? t(`pf2e.character.initiativeBlock.${initiativeBlock}`, { actor: actor.name })
+                  : formatBreakdownTooltip(derived.initiative, locale)
+              "
               type="button"
               class="pf2e-roll-btn primary"
+              :class="{ blocked: initiativeBlock }"
+              :aria-disabled="initiativeBlock !== null"
               data-testid="pf2e-roll-initiative-btn"
-              @click="emit('roll-initiative', $event)"
+              @click="initiativeBlock || emit('roll-initiative', $event)"
             >
               {{ `${t('pf2e.character.initShort')} ${formatSigned(derived.initiativeModifier)}` }}
             </button>

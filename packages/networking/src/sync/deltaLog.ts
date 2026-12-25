@@ -227,6 +227,28 @@ function computeFilteredOpsFull<K extends CoreDocumentType>(
   return diffFilteredDocs(collection, id, beforeFiltered, afterFiltered);
 }
 
+const idsOf = (list: unknown): unknown[] =>
+  Array.isArray(list) ? (list as Array<Record<string, unknown>>).map((item) => item['id']) : [];
+
+/**
+ * Patches of single items do not tell their order, and in an encounter it says whose turn it is. True when
+ * the order after the patches would be another one than the host has.
+ */
+function losesOrder(
+  collection: CoreDocumentType,
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+): boolean {
+  if (collection !== 'Combat') return false;
+  const known = idsOf(before['combatants']);
+  const now = idsOf(after['combatants']);
+  const patched = [
+    ...known.filter((id) => now.includes(id)),
+    ...now.filter((id) => !known.includes(id)),
+  ];
+  return patched.some((id, index) => id !== now[index]);
+}
+
 function diffFilteredDocs<K extends CoreDocumentType>(
   collection: K,
   id: string,
@@ -253,6 +275,9 @@ function diffFilteredDocs<K extends CoreDocumentType>(
   const beforeRec = beforeFiltered as unknown as Record<string, unknown>;
   const afterRec = afterFiltered as unknown as Record<string, unknown>;
   const embeddedFields = EMBEDDED_ARRAY_FIELDS[collection];
+  if (losesOrder(collection, beforeRec, afterRec)) {
+    return [{ kind: 'doc.put', collection, id, doc: afterRec }];
+  }
   const ops: WireDeltaOp[] = [];
 
   if (embeddedFields && embeddedFields.length > 0) {

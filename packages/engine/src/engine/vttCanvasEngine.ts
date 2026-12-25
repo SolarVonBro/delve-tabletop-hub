@@ -27,6 +27,7 @@ import {
   PingLayerRenderer,
   PingSystem,
   SoundLayerRenderer,
+  type ActivePing,
   type NoteHoverPreview,
   type PingStyle,
 } from '../annotations/index.js';
@@ -79,7 +80,13 @@ import {
   type RingFlashType,
   type RingStylePreset,
 } from '../rings/index.js';
-import { RulerLayerRenderer, SmartRuler } from '../ruler/index.js';
+import {
+  measurePath,
+  RulerLayerRenderer,
+  SmartRuler,
+  type MeasuredRulerPath,
+  type PassedWaypoint,
+} from '../ruler/index.js';
 import { OnDemandRenderScheduler, type RenderDiagnostics } from '../scheduler/index.js';
 import {
   getTokensAffectedByTemplate,
@@ -103,8 +110,16 @@ import {
   TokenManager,
   computeTokenDistanceUnits,
   findFlankingPairs,
+  shownTokenEffects,
+  stopAtWall,
+  type DragStop,
+  DEFAULT_TURN_MARKER,
+  isVideoTokenSource,
+  resolveTurnMarker,
+  type TurnMarkerSettings,
   type FlankingLineSegment,
   type FloatyTextOptions,
+  type ShownTokenEffect,
   type StatusIconLayout,
   type TokenDisplayPolicy,
   type TokenExtraEffectIcon,
@@ -355,6 +370,7 @@ export class VttCanvasEngine {
   private getTokenSpeed?: (tokenId: string, action: TokenDocument['movementAction']) => number;
   private statusIconResolver: ((slug: string) => string | null) | null = null;
   private tokenDisplayPolicy: TokenDisplayPolicy | null = null;
+  private turnMarker: TurnMarkerSettings = DEFAULT_TURN_MARKER;
   private dropTargetTokenId: string | null = null;
   private lastHoveredTokenId: string | null = null;
   private lastSelectedSignature = '';
@@ -2061,6 +2077,25 @@ export class VttCanvasEngine {
     return removed;
   }
 
+  /** Conditions and effects of a token, as the viewer sees them on the canvas. */
+  getShownEffects(tokenId: string): ShownTokenEffect[] {
+    const state = this.tokens.getVisualState(tokenId);
+    if (!state) return [];
+    return shownTokenEffects(state, {
+      isGm: this.isGm,
+      ownerTokenIds: this.ownerTokenIds,
+      displayPolicy: this.tokenDisplayPolicy,
+      resolveStatusIcon: this.statusIconResolver ?? undefined,
+    });
+  }
+
+  /** The ping of somebody else at the table; the host has checked who may pull the camera. */
+  showPing(ping: Pick<ActivePing, 'x' | 'y' | 'style' | 'userId' | 'color'>): void {
+    this.pings.triggerPing({ ...ping, isGm: true });
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+  }
+
   triggerPing(x: number, y: number, style: PingStyle = 'pulse'): void {
     this.pings.triggerPing({
       x,
@@ -2312,6 +2347,12 @@ export class VttCanvasEngine {
 
   setStatusIconResolver(resolver: ((slug: string) => string | null) | null): void {
     this.statusIconResolver = resolver;
+    this.scheduler.markDirty();
+  }
+
+  /** The marker of the turn for tokens without their own. */
+  setTurnMarker(settings: TurnMarkerSettings): void {
+    this.turnMarker = settings;
     this.scheduler.markDirty();
   }
 
@@ -3012,12 +3053,11 @@ export class VttCanvasEngine {
       while (this.visibilityDirty && !this.destroyed) {
         this.visibilityDirty = false;
         const activeLevel = this.levels.getActiveLevel();
-        const visibleTokens = this.tokens.getVisibleTokensSorted().map((t) => ({
-          ...t.document,
-          x: t.renderX,
-          y: t.renderY,
-          rotation: t.renderRotation,
-        }));
+        const visibleTokens = this.tokens.getVisibleTokensSorted().map((t) => {
+          // Held behind a wall, it sees and shines from where the wall would stop it
+          const { x, y } = this.wallStopOfDragged(t.document) ?? { x: t.renderX, y: t.renderY };
+          return { ...t.document, x, y, rotation: t.renderRotation };
+        });
 
         const lightsForFloor = activeLevel
           ? this.levels.filterLightsForElevation(this.ambientLights, activeLevel.bottom)
@@ -3373,10 +3413,10 @@ export class VttCanvasEngine {
     const tokenId = this.rings.getActiveTurnTokenId();
     const state = tokenId ? this.tokens.getVisualState(tokenId) : null;
     if (!state) return false;
-    const marker = state.document.turnMarker;
+    const marker = resolveTurnMarker(state.document.turnMarker, this.turnMarker);
     return (
-      marker.mode !== 'disabled' &&
-      marker.animation !== 'none' &&
+      marker !== null &&
+      (marker.animation !== 'none' || (marker.src !== null && isVideoTokenSource(marker.src))) &&
       boundsIntersectsRect(visibleBounds, state.footprint.boundingRect) &&
       this.isTokenShown(state)
     );
@@ -3648,6 +3688,7 @@ export class VttCanvasEngine {
       nowMs,
       profile,
       displayPolicy: this.tokenDisplayPolicy,
+      turnMarker: this.turnMarker,
       dropTargetTokenId: this.dropTargetTokenId,
     });
 
@@ -3741,7 +3782,7 @@ export class VttCanvasEngine {
           getTerrainCostMultiplier: (pt, elev) =>
             this.regions.getMovementCostMultiplierAt(pt, elev),
         })
-      : null;
+      : this.measureHoveredMovement();
     const labels = this.getCanvasLabels();
     this.rulerRenderer.render(measuredRuler, this.ruler.getRemoteRulers(), zoomUiScale, {
       movementActionLabel:
@@ -4663,7 +4704,7 @@ export class VttCanvasEngine {
               x: hit.x + hit.width * this.currentGrid.size * 0.5,
               y: hit.y + hit.height * this.currentGrid.size * 0.5,
             };
-            this.ruler.start(center, hit.elevation, hit.id);
+            this.ruler.start(center, hit.elevation, hit.id, this.passedBy(hit));
           }
         } else {
           this.tokens.selectToken(hit.id, false);
@@ -5246,23 +5287,19 @@ export class VttCanvasEngine {
         const waypoints = this.ruler.isActive ? this.ruler.getWaypoints() : [];
         const elevationDelta = this.dragElevation - this.dragElevationStart;
         const action = this.dragMovementAction;
+        // Blinking past walls is the GM's privilege; for players walls block it like any move
+        const ignoresWalls = bypassWalls || (this.isGm && action === 'blink');
         const moves = this.tokens.commitDrag(false, {
           elevationDelta,
           movementAction: action,
           path: waypoints,
+          ...(ignoresWalls ? {} : { stopAt: this.wallStop }),
         });
         this.ruler.clear();
         this.dragRulerHidden = false;
         if (moves.length > 0) {
-          void this.handleCommittedTokenMoves(
-            moves,
-            // Blinking past walls is the GM's privilege; for players walls block it like any move
-            bypassWalls || (this.isGm && action === 'blink'),
-            waypoints,
-            elevationDelta,
-          ).then(() => {
-            this.onSceneMutated?.('move:token');
-          });
+          for (const { id } of moves) this.applyRegionTriggersForToken(id);
+          this.onSceneMutated?.('move:token');
         } else if (pressedTokenId) {
           this.onTokenClick?.(pressedTokenId);
         }
@@ -5535,40 +5572,7 @@ export class VttCanvasEngine {
         const dy = dirY * step;
 
         if (dx !== 0 || dy !== 0) {
-          const bypassWalls = this.isGm && this.unconstrainedMovement;
-          for (const id of selected) {
-            const doc = this.tokens.getToken(id);
-            if (!doc || doc.locked) continue;
-            const halfW = doc.width * this.currentGrid.size * 0.5;
-            const halfH = doc.height * this.currentGrid.size * 0.5;
-            const fromCenter = { x: doc.x + halfW, y: doc.y + halfH };
-            const toCenter = { x: doc.x + dx + halfW, y: doc.y + dy + halfH };
-
-            if (bypassWalls) {
-              this.tokens.moveToken(id, doc.x + dx, doc.y + dy, {
-                animate: true,
-                durationMs: 180,
-                freeMove: true,
-              });
-              this.applyRegionTriggersForToken(id);
-              this.onSceneMutated?.('move:token');
-            } else {
-              void this.visibility
-                .checkMovement(fromCenter, toCenter, doc.elevation)
-                .then((res) => {
-                  if (this.destroyed || res.blocked) return;
-                  this.tokens.moveToken(id, doc.x + dx, doc.y + dy, {
-                    animate: true,
-                    durationMs: 180,
-                    freeMove: false,
-                  });
-                  this.applyRegionTriggersForToken(id);
-                  this.onSceneMutated?.('move:token');
-                  this.syncAnimationLeases();
-                  this.scheduler.markDirty();
-                });
-            }
-          }
+          void this.stepTokens(selected, dx, dy);
           this.syncAnimationLeases();
           this.scheduler.markDirty();
         }
@@ -5623,6 +5627,33 @@ export class VttCanvasEngine {
     }
     this.longPressStartScreen = null;
     this.longPressWorld = null;
+  }
+
+  /** Where the token has been since its turn began: the centres of its places. */
+  private passedBy({ width, height, movementHistory }: TokenDocument): PassedWaypoint[] {
+    const { size } = this.currentGrid;
+    return movementHistory.map(({ x, y, elevation, free }) => ({
+      x: x + width * size * 0.5,
+      y: y + height * size * 0.5,
+      elevation,
+      free,
+    }));
+  }
+
+  /** The way of the token under the pointer, for those who are told it. */
+  private measureHoveredMovement(): MeasuredRulerPath | null {
+    const token = this.tokens.getHovered();
+    if (!token || token.movementHistory.length < 2 || this.tokens.isDragging) return null;
+    const speed = this.getTokenSpeed?.(token.id, token.movementAction) || this.tokenSpeed;
+    return measurePath(
+      [],
+      {
+        grid: this.currentGrid,
+        speed,
+        getTerrainCostMultiplier: (pt, elev) => this.regions.getMovementCostMultiplierAt(pt, elev),
+      },
+      this.passedBy(token),
+    );
   }
 
   private resolveActiveRulerSpeed(): number {
@@ -5720,65 +5751,57 @@ export class VttCanvasEngine {
     });
   }
 
-  private async handleCommittedTokenMoves(
-    moves: ReadonlyArray<{ id: string; fromX: number; fromY: number; toX: number; toY: number }>,
-    ignoreWalls: boolean,
-    waypoints: ReadonlyArray<{ x: number; y: number; elevation: number }> = [],
-    elevationDelta = 0,
-  ): Promise<void> {
-    for (const m of moves) {
-      const doc = this.tokens.getToken(m.id);
-      if (!doc) continue;
-      if (!ignoreWalls && (m.fromX !== m.toX || m.fromY !== m.toY)) {
-        const halfW = doc.width * this.currentGrid.size * 0.5;
-        const halfH = doc.height * this.currentGrid.size * 0.5;
-        const startElevation = doc.elevation - elevationDelta;
-        // Waypoints belong to the dragged token; the others keep their offset in space and height
-        const legs: Array<{ from: Point; to: Point; elevation: number }> = [];
-        const first = waypoints[0];
-        if (first && waypoints.length >= 2) {
-          const deltaX = m.fromX + halfW - first.x;
-          const deltaY = m.fromY + halfH - first.y;
-          for (let i = 0; i < waypoints.length - 1; i++) {
-            const a = waypoints[i]!;
-            const b = waypoints[i + 1]!;
-            const isLast = i === waypoints.length - 2;
-            legs.push({
-              from: { x: a.x + deltaX, y: a.y + deltaY },
-              to: isLast
-                ? { x: m.toX + halfW, y: m.toY + halfH }
-                : { x: b.x + deltaX, y: b.y + deltaY },
-              elevation: startElevation + a.elevation - first.elevation,
-            });
-          }
-        } else {
-          legs.push({
-            from: { x: m.fromX + halfW, y: m.fromY + halfH },
-            to: { x: m.toX + halfW, y: m.toY + halfH },
-            elevation: startElevation,
-          });
-        }
-
-        for (const leg of legs) {
-          const check = await this.visibility.checkMovement(leg.from, leg.to, leg.elevation);
-          if (this.destroyed) return;
-          if (check.blocked) {
-            // Stopped before the leg's end: the height change of that leg did not happen either
-            if (doc.elevation !== leg.elevation) {
-              this.tokens.setTokenElevation(m.id, leg.elevation);
-            }
-            this.tokens.moveToken(
-              m.id,
-              check.resolvedPoint.x - halfW,
-              check.resolvedPoint.y - halfH,
-              { animate: false, snap: false },
-            );
-            break;
-          }
-        }
-      }
-      this.applyRegionTriggersForToken(m.id);
+  /** Moves tokens with the keyboard: those that no wall stops, all at once, so that it is one step. */
+  private async stepTokens(ids: readonly string[], dx: number, dy: number): Promise<void> {
+    const ignoresWalls = this.isGm && this.unconstrainedMovement;
+    const half = this.currentGrid.size * 0.5;
+    const steps = await Promise.all(
+      ids.map(async (id) => {
+        const doc = this.tokens.getToken(id);
+        if (!doc || doc.locked) return null;
+        const step = { id, x: doc.x + dx, y: doc.y + dy };
+        if (ignoresWalls) return step;
+        const from = { x: doc.x + doc.width * half, y: doc.y + doc.height * half };
+        const to = { x: from.x + dx, y: from.y + dy };
+        const { blocked } = await this.visibility.checkMovement(from, to, doc.elevation);
+        return blocked ? null : step;
+      }),
+    );
+    if (this.destroyed) return;
+    let moved = false;
+    for (const step of steps) {
+      if (!step) continue;
+      this.tokens.moveToken(step.id, step.x, step.y, {
+        animate: true,
+        durationMs: 180,
+        freeMove: ignoresWalls,
+      });
+      this.applyRegionTriggersForToken(step.id);
+      moved = true;
     }
+    if (moved) this.onSceneMutated?.('move:token');
+    this.syncAnimationLeases();
+    this.scheduler.markDirty();
+  }
+
+  /** Where a wall ends the way of a token along the drag ruler, if one does. */
+  private readonly wallStop = (
+    token: Readonly<TokenDocument>,
+    to: Point,
+    freeMove: boolean,
+  ): DragStop | null =>
+    stopAtWall(token, to, {
+      bvh: this.localWallBvh,
+      grid: this.currentGrid,
+      path: this.ruler.isActive ? this.ruler.getWaypoints() : [],
+      freeMove,
+    });
+
+  /** The same for a token that is still held over the scene; `null` for all others. */
+  private wallStopOfDragged(token: Readonly<TokenDocument>): DragStop | null {
+    const to = this.tokens.getDragPreview(token.id);
+    if (!to || (this.isGm && this.unconstrainedMovement)) return null;
+    return this.wallStop(token, to, true);
   }
 
   private applyRegionTriggersForToken(tokenId: string): RegionActionResult[] {
@@ -5803,6 +5826,7 @@ export class VttCanvasEngine {
         this.tokens.moveToken(tokenId, act.teleportTarget.x, act.teleportTarget.y, {
           animate: false,
           snap: false,
+          displaced: true,
         });
         if (act.teleportTarget.elevation !== null) {
           this.tokens.setTokenElevation(tokenId, act.teleportTarget.elevation);

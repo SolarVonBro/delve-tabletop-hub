@@ -6,6 +6,8 @@ import type {
   CombatTurnTickInput,
   CombatTurnTickMessage,
   CombatTurnTickResult,
+  EffectTrackInput,
+  EffectTrackResult,
 } from '@delve/sdk';
 import {
   preparePf2eActor,
@@ -47,8 +49,11 @@ import type { Pf2eAuraDefinition, RuleElementSynthetics } from '../rules/element
 import { Pf2eAuraAutomationEngine, type AuraEffectAction } from './auras.js';
 import { readActorVitals, resolveTokenFlankingReach, tokenToGeometry } from './tokenGeometry.js';
 import { ROUND_SECONDS, trackEffects } from '../effects/effectClock.js';
+import { PF2E_CONDITION_VISUALS } from '../icons/iconResolver.js';
 import { applyDamage, blockingShields, undoDamage } from './applyDamage.js';
-import { persistentDamageRoll, worstOfEachType } from './persistentDamage.js';
+import { companionsOf, deathNotes, onEncounterEvent, settleBadges } from './encounterEvents.js';
+import { persistentDamageName, persistentDamageRoll, worstOfEachType } from './persistentDamage.js';
+import { dyingLimitsOf } from './dying.js';
 import { fastHealingRoll, recoveryCheckRoll } from './turnRolls.js';
 import { buildPersistencePatches, readPersistentDamage, statusEffectsOf } from './persistence.js';
 import {
@@ -178,6 +183,77 @@ function evaluateAuras(input: AuraAutomationInput): readonly AuraAutomationActio
   ];
 }
 
+/** Time passes for the effects of a creature; those just put on it get their rolled values first. */
+function trackItems(input: EffectTrackInput): EffectTrackResult | null {
+  const { items: settled, rolls } = settleBadges(input.actor);
+  if (settled.length === 0) return trackEffects(input);
+  const versions = new Map(settled.map((item) => [item.id, item]));
+  const items = input.actor.items.map((item) => versions.get(item.id) ?? item);
+  const tracked = trackEffects({ ...input, actor: { ...input.actor, items } });
+  for (const item of tracked?.items ?? []) versions.set(item.id, item);
+  for (const id of tracked?.removeItemIds ?? []) versions.delete(id);
+  return {
+    items: [...versions.values()],
+    removeItemIds: tracked?.removeItemIds ?? [],
+    endConditions: tracked?.endConditions ?? [],
+    rolls,
+  };
+}
+
+/** Our own help with turns: the rules leave it to the players to count actions and lower Frightened. */
+const helpsWithTurns = (input: CombatTurnTickInput): boolean =>
+  !input.passed && input.getSetting?.('turnAutomation') !== false;
+
+/** What the table should know when a creature begins to act: its conditions (`StatusEffects`), its actions. */
+function turnCard(input: CombatTurnTickInput): CombatTurnTickMessage | null {
+  const isRu = (input.locale ?? 'ru') === 'ru';
+  const conditions = statusEffectsToConditionMap(input.token, input.actor);
+  const holder =
+    input.token?.actorLink === false ? (input.effectiveActor ?? input.actor) : input.actor;
+  const context = { locale: input.locale ?? 'ru', isGm: false } as const;
+  const entries =
+    input.getSetting?.('statusEffectShowCombatMessage') === false
+      ? []
+      : [
+          ...PF2E_CONDITION_VISUALS.flatMap((visual) => {
+            const value = conditions[visual.slug as ConditionSlug];
+            if (!value || visual.slug === 'persistent-damage') return [];
+            const label = isRu ? visual.labelRu : visual.labelEn;
+            const text = isRu ? visual.descriptionRu : visual.descriptionEn;
+            return {
+              name: typeof value === 'number' && visual.valued ? `${label} ${value}` : label,
+              img: visual.img,
+              ...(text && text !== label ? { text } : {}),
+            };
+          }),
+          ...readPersistentDamage(holder).map((entry) => ({
+            name: persistentDamageName(entry, context),
+            img: PF2E_CONDITION_VISUALS.find((visual) => visual.slug === 'persistent-damage')?.img,
+          })),
+        ];
+  const actions = helpsWithTurns(input) ? processTurnStartConditions(conditions).totalActions : 3;
+  if (entries.length === 0 && actions === 3) return null;
+  const isSecret =
+    input.hiddenCombatant ||
+    (!input.hasPlayerOwner && input.getSetting?.('metagameSecretCondition') === true);
+  return {
+    title: isRu ? 'Текущие состояния' : 'Current Conditions',
+    detail:
+      actions === 3 ? '' : isRu ? `Доступно действий: ${actions}` : `Actions available: ${actions}`,
+    tone: actions < 3 ? 'warning' : 'info',
+    entries,
+    ...(isSecret ? { gmOnly: true } : {}),
+  };
+}
+
+/** `CreaturePF2e#isDead`. */
+function isDead(input: CombatTurnTickInput): boolean {
+  if (input.token?.overlayEffect === 'dead') return true;
+  const { hp, maxHp } = readActorVitals(input.token, input.actor);
+  const { dying, unconscious } = statusEffectsToConditionMap(input.token, input.actor);
+  return maxHp > 0 && hp === 0 && !dying && !unconscious;
+}
+
 /**
  * Live PF2e Remaster Combat Automation Provider registered strictly via `@delve/sdk`:
  * - Checks and damage with everything the rules add to them
@@ -190,7 +266,11 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
   evaluateAuras,
   getFlankingReach: resolveTokenFlankingReach,
   roundSeconds: ROUND_SECONDS,
-  trackEffects,
+  trackEffects: trackItems,
+  onEncounterEvent,
+  companionsOf,
+  deathNotes,
+  turnCard,
 
   concernsTarget,
   setsInitiative,
@@ -212,7 +292,8 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
     const vitals = readActorVitals(input.token, input.actor);
     const conds = statusEffectsToConditionMap(input.token, input.actor);
     const locale = input.locale ?? 'ru';
-    const budget = processTurnStartConditions(conds);
+    const helps = helpsWithTurns(input);
+    const updated = helps ? processTurnStartConditions(conds).updatedConditions : conds;
     const messages: CombatTurnTickMessage[] = [];
     const name = input.token?.name ?? input.actor?.name ?? '—';
 
@@ -235,35 +316,26 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
       });
     }
 
-    if (budget.totalActions !== 3) {
-      messages.push({
-        title: isRu ? `Начало хода: ${name}` : `Turn Start: ${name}`,
-        detail: isRu
-          ? `Доступно действий: ${budget.totalActions}`
-          : `Actions available: ${budget.totalActions}`,
-        tone: budget.totalActions < 3 ? 'warning' : 'success',
-      });
-    }
-
-    const patches = input.token
+    const spent = updated.stunned !== conds.stunned;
+    const patches = input.token && (tempGain || spent)
       ? buildPersistencePatches({
           token: input.token,
           actor: input.actor,
           vitals: tempGain ? { ...vitals, tempHp: tempGain.value } : vitals,
-          conditions: budget.updatedConditions,
+          conditions: updated,
           tempSource: tempGain?.itemId,
         })
       : {};
 
     return {
       ...patches,
-      tokenStatusEffects: statusEffectsOf(budget.updatedConditions, input.token),
+      ...(spent ? { tokenStatusEffects: statusEffectsOf(updated, input.token) } : {}),
       messages,
       rolls: [
         ...(synthetics?.fastHealing ?? []).map((entry) =>
           fastHealingRoll(entry, locale, input.hasPlayerOwner === true),
         ),
-        ...(vitals.dying > 0 ? [recoveryCheckRoll(vitals.dying, locale)] : []),
+        ...(helps && vitals.dying > 0 ? [recoveryCheckRoll(vitals.dying, dyingLimitsOf(rulesActor), locale)] : []),
       ],
     };
   },
@@ -275,7 +347,9 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
     // An unlinked token keeps its own list
     const holder =
       input.token?.actorLink === false ? (input.effectiveActor ?? input.actor) : input.actor;
-    const ended = processTurnEndConditions(conds);
+    const ended = helpsWithTurns(input)
+      ? processTurnEndConditions(conds)
+      : { reduced: [], removed: [], updatedConditions: conds };
 
     const messages: CombatTurnTickMessage[] = [];
     const name = input.token?.name ?? input.actor?.name ?? '—';
@@ -306,9 +380,9 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
             conditions: ended.updatedConditions,
           })
         : {}),
-      tokenStatusEffects: statusEffectsOf(ended.updatedConditions, input.token),
+      ...(changed ? { tokenStatusEffects: statusEffectsOf(ended.updatedConditions, input.token) } : {}),
       messages,
-      rolls: worstOfEachType(readPersistentDamage(holder)).map((entry) =>
+      rolls: (isDead(input) ? [] : worstOfEachType(readPersistentDamage(holder))).map((entry) =>
         persistentDamageRoll(entry, {
           locale: input.locale ?? 'ru',
           isGm: true,

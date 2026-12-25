@@ -1,3 +1,4 @@
+import type { ActorDocument } from '@delve/shared';
 import type { DegreeOfSuccess } from '../constants/index.js';
 
 /** Dying, wounded, doomed and the arithmetic of counteracting. */
@@ -11,6 +12,8 @@ export interface VitalsState {
   readonly doomed: number;
   readonly heroPoints: number;
   readonly unconscious: boolean;
+  /** `DyingLimits#max` of the creature. */
+  readonly dyingMax?: number;
 }
 
 export interface VitalsUpdateResult {
@@ -20,8 +23,21 @@ export interface VitalsUpdateResult {
   readonly dyingThreshold: number;
 }
 
-export function getDyingDeathThreshold(doomed: number): number {
-  return Math.max(1, 4 - Math.max(0, Math.trunc(doomed)));
+/** `attributes.dying`: rules of feats and items change both numbers (Diehard, Toughness). */
+export interface DyingLimits {
+  /** The dying value of death, before doomed lowers it. */
+  readonly max: number;
+  /** The DC of a recovery check without the dying value. */
+  readonly recoveryDC: number;
+}
+
+export const DYING_LIMITS: DyingLimits = { max: 4, recoveryDC: 10 };
+
+export const dyingLimitsOf = (prepared: ActorDocument | null | undefined): DyingLimits =>
+  (prepared?.system.derived as { dying?: DyingLimits } | undefined)?.dying ?? DYING_LIMITS;
+
+export function getDyingDeathThreshold(doomed: number, max = DYING_LIMITS.max): number {
+  return Math.max(1, max - Math.max(0, Math.trunc(doomed)));
 }
 
 /**
@@ -29,7 +45,7 @@ export function getDyingDeathThreshold(doomed: number): number {
  * - Absorbs TempHP first.
  * - Dropping to 0 HP applies `Unconscious` + `Dying = (isCritical ? 2 : 1) + Wounded`.
  * - Taking damage while already Dying increases `Dying` by `+1` (`+2` on Crit).
- * - Checks death when `Dying >= 4 - Doomed`.
+ * - Checks death when `Dying` reaches its maximum (4, more with Diehard) less `Doomed`.
  */
 export function applyDamageToVitals(
   current: VitalsState,
@@ -37,7 +53,7 @@ export function applyDamageToVitals(
   options: { isCritical?: boolean; nonlethal?: boolean } = {},
 ): VitalsUpdateResult {
   const amt = Math.max(0, Math.trunc(damage));
-  const threshold = getDyingDeathThreshold(current.doomed);
+  const threshold = getDyingDeathThreshold(current.doomed, current.dyingMax);
 
   const tempAbsorbed = Math.min(Math.max(0, current.tempHp), amt);
   const nextTemp = Math.max(0, current.tempHp - tempAbsorbed);
@@ -79,7 +95,7 @@ export function applyDamageToVitals(
  */
 export function applyHealingToVitals(current: VitalsState, healing: number): VitalsUpdateResult {
   const amt = Math.max(0, Math.trunc(healing));
-  const threshold = getDyingDeathThreshold(current.doomed);
+  const threshold = getDyingDeathThreshold(current.doomed, current.dyingMax);
   const nextHp = Math.min(current.maxHp, current.hp + amt);
 
   let nextDying = current.dying;

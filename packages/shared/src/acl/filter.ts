@@ -329,6 +329,8 @@ function filterTokenForUser(
   clean.activeVariantId = null;
   if (level >= OWNERSHIP_LEVELS.OBSERVER) return clean;
 
+  // It may have come through places the player does not see
+  clean.movementHistory = [];
   const privacy = context?.tokenPrivacy;
   const ally = token.disposition === 'friendly';
   const conditions =
@@ -441,8 +443,11 @@ function filterCombatForUser(
   if (isGamemaster(user)) return cloned;
 
   cloned.flags = stripGmFlags(cloned.flags);
-  cloned.combatants = cloned.combatants
-    .filter((c) => !c.hidden)
+  const visible = cloned.combatants.filter((c) => !c.hidden);
+  // Nobody has the turn while a hidden creature acts
+  const current = cloned.turn === null ? undefined : cloned.combatants[cloned.turn];
+  cloned.turn = current && !current.hidden ? visible.indexOf(current) : null;
+  cloned.combatants = visible
     .map((c) => ({
       ...c,
       ...(isCreatureNameHidden(c.tokenId, c.actorId, context) ? { name: '' } : {}),

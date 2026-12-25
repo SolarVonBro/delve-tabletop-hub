@@ -6,6 +6,7 @@ import type { ActorDocument, StorageAdapter } from '@delve/shared';
 import {
   registerHostRuntimeBridge,
   type CompendiumSearchBackend,
+  type EncounterView,
   type SystemBundleModule,
 } from '@delve/sdk';
 import type { PackageHub } from './packageHub';
@@ -35,6 +36,7 @@ export interface LoadGameSystemOptions {
   systemId: string;
   storage: StorageAdapter;
   getWorldActors: () => readonly ActorDocument[];
+  getEncounter?: () => EncounterView | null;
   /** Optional override for dynamic ESM module import (useful in Vitest / custom hosts). */
   importModule?: (url: string) => Promise<SystemBundleModule>;
   fetchImpl?: typeof fetch;
@@ -75,7 +77,7 @@ export async function loadGameSystemForWorld(
 ): Promise<LoadedGameSystemHandle> {
   ensureHostRuntimeBridge();
 
-  const { packageHub, worldId, systemId, storage, getWorldActors } = options;
+  const { packageHub, worldId, systemId, storage, getWorldActors, getEncounter } = options;
   const compendiumBackend = createCompendiumSearchBackend(storage);
 
   // Disable any previously active system plugin before loading the new world's system
@@ -106,6 +108,7 @@ export async function loadGameSystemForWorld(
     const plugin = mod.createSystemPlugin({
       systemIdOverride: systemId,
       getWorldActors,
+      getEncounter,
       compendiumBackend,
       compendiumUrl,
       fetchImpl: options.fetchImpl,

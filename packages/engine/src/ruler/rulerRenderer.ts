@@ -95,12 +95,19 @@ export class RulerLayerRenderer {
       return;
     }
 
-    const alphaScale = extras.hiddenRuler ? 0.5 : 0.95;
+    const fullAlpha = extras.hiddenRuler ? 0.5 : 0.95;
     let prevActions = 0;
 
     for (let sIdx = 0; sIdx < measured.segments.length; sIdx++) {
       const seg = measured.segments[sIdx]!;
       const color = parseHexColor(seg.color, 0xc9b07a);
+      // What was walked before stays in the background
+      const alphaScale = seg.passed ? fullAlpha * 0.5 : fullAlpha;
+      if (seg.free) {
+        this.graphics.moveTo(seg.from.x, seg.from.y).lineTo(seg.to.x, seg.to.y);
+        this.graphics.stroke({ color: 0xe6e4e0, width: lineW * 0.35, alpha: alphaScale * 0.6 });
+        continue;
+      }
 
       // Dark outer casing for crisp visibility over bright maps
       this.graphics.moveTo(seg.from.x, seg.from.y).lineTo(seg.to.x, seg.to.y);
@@ -151,7 +158,7 @@ export class RulerLayerRenderer {
 
     const start = measured.segments[0]!.from;
     this.graphics.circle(start.x, start.y, dotR * 0.9);
-    this.graphics.fill({ color: 0xc9b07a, alpha: alphaScale });
+    this.graphics.fill({ color: 0xc9b07a, alpha: fullAlpha });
 
     const end = measured.segments[measured.segments.length - 1]!.to;
     const terrainSuffix = 
@@ -167,7 +174,10 @@ export class RulerLayerRenderer {
     const modePrefix = extras.movementActionLabel ? `${extras.movementActionLabel} · ` : '';
     const stealthSuffix = 
       extras.hiddenRuler && extras.hiddenLabel ? ` (${extras.hiddenLabel})` : '';
-    this.labelText.text = `${modePrefix}${measured.totalDistance} ${measured.units}${actionSuffix}${terrainSuffix}${stealthSuffix}`;
+    // The part after the last waypoint, as on the ruler of Foundry v13
+    const { totalDistance, legDistance } = measured;
+    const legSuffix = legDistance > 0 && legDistance !== totalDistance ? ` (+${legDistance})` : '';
+    this.labelText.text = `${modePrefix}${totalDistance} ${measured.units}${legSuffix}${actionSuffix}${terrainSuffix}${stealthSuffix}`;
     this.labelText.x = end.x;
     this.labelText.y = end.y - 14 * uiScale;
     this.labelText.scale.set(uiScale);

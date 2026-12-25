@@ -3,6 +3,7 @@ import { computed, nextTick, ref } from 'vue';
 import {
   cardOfMessage,
   originOfMessage,
+  type ChatCardEntry,
   type ChatCardFlatCheck,
   type ChatCardOutcomeNote,
   type ChatDamageReport as DamageReport,
@@ -287,6 +288,12 @@ function outcomeLines(msg: ChatMessageDocument): readonly string[] {
   return (isGm.value ? outcome?.gmLines : undefined) ?? outcome?.lines ?? [];
 }
 
+/** What the card lists: conditions of the creature whose turn begins. */
+const entries = computed(() => {
+  const list = firstRoll(props.msg)?.['entries'];
+  return Array.isArray(list) ? (list as ChatCardEntry[]) : [];
+});
+
 /** Properties of the item under the card: rank, range, bulk. */
 const footer = computed(() => textsOf(props.msg, 'footer'));
 
@@ -458,6 +465,13 @@ async function expand(): Promise<void> {
         </span>
       </div>
     </div>
+
+    <ul v-if="entries.length > 0" class="card-entries" data-testid="chat-card-entries">
+      <li v-for="entry in entries" :key="entry.name" v-tooltip="entry.text">
+        <img v-if="entry.img" :src="entry.img" alt="" />
+        <span>{{ entry.name }}</span>
+      </li>
+    </ul>
 
     <div
       v-if="msg.content"
@@ -736,6 +750,29 @@ async function expand(): Promise<void> {
   overflow: hidden;
   cursor: pointer;
   mask-image: linear-gradient(to bottom, black 45%, transparent);
+}
+
+.card-entries {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 2px 0 0 4px;
+  list-style: none;
+}
+.card-entries li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  cursor: help;
+}
+.card-entries img {
+  width: 28px;
+  height: 28px;
+}
+.card-entries span {
+  border-bottom: 1px solid var(--dui-border);
 }
 
 .card-footer {

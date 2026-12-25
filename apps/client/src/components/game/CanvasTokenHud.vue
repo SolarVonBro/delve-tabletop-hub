@@ -475,7 +475,7 @@ function toggleMovementPalette(): void {
       </button>
 
       <button
-        v-if="isGm"
+        v-if="token.canEdit"
         v-tooltip="token.inCombat ? t('game.hud.removeCombat') : t('game.hud.addCombat')"
         type="button"
         class="hud-btn"

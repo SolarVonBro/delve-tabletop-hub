@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import type { SettingDefinition } from '@delve/sdk';
 import {
   DuiField,
+  DuiFilePicker,
   DuiIconButton,
   DuiNumberField,
   DuiSelect,
@@ -18,8 +19,10 @@ const props = withDefaults(
   defineProps<{
     entries: readonly SettingEntry[];
     readonly?: boolean;
+    /** Opens the file browser; without it a path is typed. */
+    pickFile?: (accept: 'image' | 'audio', onPick: (src: string) => void) => void;
   }>(),
-  { readonly: false },
+  { readonly: false, pickFile: undefined },
 );
 
 const emit = defineEmits<{
@@ -88,6 +91,13 @@ function set(entry: SettingEntry, value: unknown): void {
               @update:model-value="set(entry, $event ?? entry.default)"
             />
           </div>
+          <DuiFilePicker
+            v-else-if="entry.file && pickFile"
+            :model-value="String(entry.value ?? '')"
+            :disabled="readonly"
+            @update:model-value="set(entry, $event)"
+            @browse="pickFile(entry.file, (src) => set(entry, src))"
+          />
           <DuiTextField
             v-else
             :model-value="String(entry.value ?? '')"

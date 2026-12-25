@@ -318,6 +318,8 @@ export interface StructuredRollModifier {
 export interface StructuredRollInput {
   label: string;
   formula: string;
+  /** The dice have been rolled already, by the rules of the game system on this very machine. */
+  evaluated?: RollResult;
   kind?: 'check' | 'attack' | 'damage' | 'spell' | 'save' | 'skill';
   modifiers?: readonly StructuredRollModifier[];
   traits?: readonly string[];
@@ -374,6 +376,14 @@ export interface StructuredRollInput {
   suppressDamageButtons?: boolean;
 }
 
+/** One of the things a card lists: a condition of the creature. */
+export interface ChatCardEntry {
+  readonly name: string;
+  readonly img?: string | null;
+  /** Explains it on hover. */
+  readonly text?: string;
+}
+
 export interface StructuredChatCardInput {
   title: string;
   subtitle?: string;
@@ -393,6 +403,7 @@ export interface StructuredChatCardInput {
   footer?: readonly string[];
   /** An unidentified item: only the GM reads the small print. */
   footerHidden?: boolean;
+  entries?: readonly ChatCardEntry[];
   /** A long text starts folded. */
   collapsed?: boolean;
   isDamageReport?: boolean;
@@ -424,6 +435,7 @@ export function buildChatCardRecord(
     (input.footer && input.footer.length > 0) ||
     (input.actions && input.actions.length > 0) ||
     (input.notes && input.notes.length > 0) ||
+    (input.entries && input.entries.length > 0) ||
     input.damageReport ||
     input.isDamageReport ||
     input.inspect,
@@ -440,6 +452,7 @@ export function buildChatCardRecord(
     ...(input.damageKinds?.length ? { damageKinds: [...input.damageKinds] } : {}),
     ...(input.footer?.length ? { footer: [...input.footer] } : {}),
     ...(input.footer?.length && input.footerHidden ? { footerHidden: true } : {}),
+    ...(input.entries?.length ? { entries: input.entries.map((entry) => ({ ...entry })) } : {}),
     ...(input.collapsed ? { collapsed: true } : {}),
     ...(input.img ? { img: input.img } : {}),
     ...(input.actionCost !== undefined && input.actionCost !== null
@@ -927,10 +940,12 @@ export class ChatController {
    */
   postStructuredRoll(input: StructuredRollInput, ctx: PostChatContext): ChatMessageDocument {
     const rollMode = input.rollMode ?? ctx.defaultRollMode ?? 'public';
-    const evaluated = this.diceEngine.roll(input.formula || '1d20', {
-      data: ctx.rollData,
-      evaluatePersistent: input.hitsSpeaker,
-    });
+    const evaluated =
+      input.evaluated ??
+      this.diceEngine.roll(input.formula || '1d20', {
+        data: ctx.rollData,
+        evaluatePersistent: input.hitsSpeaker,
+      });
 
     return this.appendMessage(
       createDocument('ChatMessage', {

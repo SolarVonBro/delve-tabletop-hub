@@ -458,6 +458,18 @@ export const TokenSchema = s.object({
   bars: s.array(TokenBarSchema, { maxLength: 3 }).default(() => []),
   overlayEffect: s.string().nullable().default(null),
   movementAction: s.enum(TOKEN_MOVEMENT_ACTIONS).default('walk'),
+  /** Where it has been since its turn in the encounter began; `free` = it cost no movement to get there. */
+  movementHistory: s
+    .array(
+      s.object({
+        x: s.number(),
+        y: s.number(),
+        elevation: s.number().default(0),
+        action: s.enum(TOKEN_MOVEMENT_ACTIONS).default('walk'),
+        free: s.boolean().default(false),
+      }),
+    )
+    .default(() => []),
   turnMarker: TokenTurnMarkerSchema,
   sight: TokenSightSchema,
   detectionModes: s.array(TokenDetectionModeSchema).default(() => []),

@@ -6,6 +6,12 @@ import {
 } from '@delve/shared';
 import { loadImageTexture } from '../assets/textureLoader.js';
 import {
+  DEFAULT_TURN_MARKER,
+  TurnMarkerArt,
+  resolveTurnMarker,
+  type TurnMarkerSettings,
+} from './turnMarker.js';
+import {
   clamp,
   parseHexColor,
   type Bounds,
@@ -194,6 +200,8 @@ interface TokenDisplayNode {
   /** Bars, conditions and labels: drawn above the art and the marks of every token. */
   ui: Container;
   turnMarker: Graphics;
+  /** The marker's own picture; without one it is drawn. */
+  markerArt: TurnMarkerArt | null;
   body: Graphics;
   spriteMask: Graphics;
   sprite: Sprite | null;
@@ -236,6 +244,7 @@ export interface TokenRendererSyncOptions {
   /** Tokens perceived via monochrome darkvision. */
   monochromeTokenIds?: ReadonlySet<string>;
   statusLayout: StatusIconLayout;
+  turnMarker?: TurnMarkerSettings;
   /** Optional SDK-supplied resolver mapping a condition slug (`frightened`, `prone`, `dead`) to a color icon URL. */
   resolveStatusIcon?: (slug: string) => string | null;
   marqueeRect: Rect | null;
@@ -246,6 +255,54 @@ export interface TokenRendererSyncOptions {
   displayPolicy?: TokenDisplayPolicy | null;
   /** Highlighted token id when dragging an effect/item over the canvas. */
   dropTargetTokenId?: string | null;
+}
+
+/** A condition or an effect on a token. */
+export interface ShownTokenEffect {
+  readonly key: string;
+  readonly slug: string;
+  readonly name?: string;
+  readonly valStr: string | null;
+  readonly iconUrl: string;
+}
+
+/** What the viewer may see of the conditions and effects of a token. */
+export function shownTokenEffects(
+  state: Pick<TokenVisualState, 'id' | 'document' | 'extraEffectIcons'>,
+  opts: Pick<
+    TokenRendererSyncOptions,
+    'isGm' | 'ownerTokenIds' | 'displayPolicy' | 'resolveStatusIcon'
+  >,
+): ShownTokenEffect[] {
+  const isOwner = opts.ownerTokenIds?.has(state.id) ?? false;
+  const isAlly = state.document.disposition === 'friendly' || isOwner;
+  const policy =
+    (isAlly ? opts.displayPolicy?.allyConditions : opts.displayPolicy?.enemyConditions) ?? 'all';
+  if (!opts.isGm && policy !== 'all' && !(policy === 'owner' && isOwner)) return [];
+
+  const shown: ShownTokenEffect[] = [];
+  for (const raw of state.document.statusEffects) {
+    const [slugRaw, valRaw] = raw.split(':');
+    const slug = (slugRaw ?? '').trim().toLowerCase();
+    if (!slug) continue;
+    shown.push({
+      key: `cond:${slug}`,
+      slug,
+      valStr: valRaw?.trim() || null,
+      iconUrl: opts.resolveStatusIcon?.(slug) ?? '',
+    });
+  }
+  for (const extra of state.extraEffectIcons ?? []) {
+    if (!extra.slug) continue;
+    shown.push({
+      key: `fx:${extra.slug}`,
+      slug: extra.slug,
+      ...(extra.name ? { name: extra.name } : {}),
+      valStr: extra.badge ?? null,
+      iconUrl: extra.img || opts.resolveStatusIcon?.(extra.slug) || '',
+    });
+  }
+  return shown;
 }
 
 /**
@@ -453,6 +510,7 @@ export class TokenLayerRenderer {
       root,
       ui,
       turnMarker,
+      markerArt: null,
       body,
       spriteMask,
       sprite: null,
@@ -481,17 +539,23 @@ export class TokenLayerRenderer {
   ): void {
     const g = node.turnMarker;
     g.clear();
-    const tm = state.document.turnMarker;
-    if (!ring?.isActiveTurn || tm?.mode === 'disabled') return;
+    const marker = ring?.isActiveTurn
+      ? resolveTurnMarker(state.document.turnMarker, opts.turnMarker ?? DEFAULT_TURN_MARKER)
+      : null;
+    if (node.markerArt && node.markerArt.src !== marker?.src) {
+      node.markerArt.destroy();
+      node.markerArt = null;
+    }
+    if (!marker) return;
 
     const w = state.footprint.widthPx;
     const h = state.footprint.heightPx;
     const cx = w * 0.5;
     const cy = h * 0.5;
     const r = Math.max(w, h) * 0.54;
-    const color = tm?.disposition ? dispColor : 0xe6c16a;
+    const color = marker.disposition ? dispColor : 0xe6c16a;
     const profile = opts.profile ?? 'balanced';
-    const anim = tm?.animation ?? 'spin';
+    const anim = marker.animation;
     const now = opts.nowMs ?? 0;
 
     const pulse =
@@ -502,6 +566,16 @@ export class TokenLayerRenderer {
       profile !== 'eco' && (anim === 'spin' || anim === 'spinPulse')
         ? (now * 0.00085) % (Math.PI * 2)
         : 0;
+    if (marker.src) {
+      if (!node.markerArt) {
+        node.markerArt = new TurnMarkerArt(marker.src, () => this.onTextureReady());
+        node.root.addChildAt(node.markerArt.sprite, 0);
+      }
+      const tint = marker.disposition ? dispColor : 0xffffff;
+      const size = Math.max(w, h) * 1.5 * pulse;
+      node.markerArt.update({ x: cx, y: cy, size, angle: spinRad, tint }, profile !== 'eco');
+      return;
+    }
     const rr = r * pulse;
 
     g.circle(cx, cy, rr);
@@ -936,48 +1010,7 @@ export class TokenLayerRenderer {
     const g = node.statuses;
     g.clear();
 
-    const isOwner = opts.ownerTokenIds?.has(state.id) ?? false;
-    const policy = opts.displayPolicy;
-    const isAlly = state.document.disposition === 'friendly' || isOwner;
-    const condPolicy = policy
-      ? isAlly
-        ? policy.allyConditions
-        : policy.enemyConditions
-      : 'all';
-    const showConditions =
-      !suppress && (opts.isGm || condPolicy === 'all' || (condPolicy === 'owner' && isOwner));
-
-    interface UnifiedBadge {
-      key: string;
-      slug: string;
-      valStr: string | null;
-      iconUrl: string;
-    }
-
-    const unified: UnifiedBadge[] = [];
-    if (showConditions) {
-      for (const raw of state.document.statusEffects) {
-        const [slugRaw, valRaw] = raw.split(':');
-        const slug = (slugRaw ?? '').trim().toLowerCase();
-        if (!slug) continue;
-        const valStr = valRaw && valRaw.trim() !== '' ? valRaw.trim() : null;
-        unified.push({
-          key: `cond:${slug}`,
-          slug,
-          valStr,
-          iconUrl: opts.resolveStatusIcon?.(slug) ?? '',
-        });
-      }
-      for (const extra of state.extraEffectIcons ?? []) {
-        if (!extra.slug) continue;
-        unified.push({
-          key: `fx:${extra.slug}`,
-          slug: extra.slug,
-          valStr: extra.badge ?? null,
-          iconUrl: extra.img || opts.resolveStatusIcon?.(extra.slug) || '',
-        });
-      }
-    }
+    const unified = suppress ? [] : shownTokenEffects(state, opts);
 
     if (unified.length === 0) {
       for (const [key, vis] of node.statusVisuals.entries()) {
@@ -1316,6 +1349,7 @@ export class TokenLayerRenderer {
       node.videoEl.removeAttribute('src');
       node.videoEl = null;
     }
+    node.markerArt?.destroy();
     this.tokensLayer.removeChild(node.root);
     node.root.destroy({ children: true });
     this.tokensInterface.removeChild(node.overlay, node.ui);

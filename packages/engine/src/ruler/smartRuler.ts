@@ -31,6 +31,12 @@ export interface RulerWaypoint {
   elevation: number;
 }
 
+/** A point on the way of a token since its turn began. */
+export interface PassedWaypoint extends RulerWaypoint {
+  /** Nothing was paid to get here from the point before. */
+  free?: boolean;
+}
+
 export interface RulerSegmentMeasurement {
   from: RulerWaypoint;
   to: RulerWaypoint;
@@ -41,12 +47,17 @@ export interface RulerSegmentMeasurement {
   actionBand: ActionBand;
   actionCount: number;
   color: string;
+  /** Walked before this drag. */
+  passed: boolean;
+  free: boolean;
 }
 
 export interface MeasuredRulerPath {
   waypoints: RulerWaypoint[];
   segments: RulerSegmentMeasurement[];
   totalDistance: number;
+  /** From the last point that was pinned or reached before. */
+  legDistance: number;
   units: string;
   speed: number;
   actionsRequired: number;
@@ -214,10 +225,76 @@ function measureLegStepByStep(
 }
 
 /**
+ * Cost of a path, after what was `passed` already: PF2e action bands, difficult terrain, every second
+ * diagonal. `pinned` = index in `path` that `legDistance` is counted from.
+ */
+export function measurePath(
+  path: readonly RulerWaypoint[],
+  options: RulerMeasureOptions,
+  passed: readonly PassedWaypoint[] = [],
+  pinned = 0,
+): MeasuredRulerPath {
+  const { grid, speed = 25, bandColors: colors = PF2E_ACTION_BAND_COLORS } = options;
+  const points: (PassedWaypoint & { passed: boolean })[] = passed.map((p) => ({ ...p, passed: true }));
+  const last = points.at(-1);
+  const [origin, ...rest] = path;
+  const isGap =
+    origin && last && (last.x !== origin.x || last.y !== origin.y || last.elevation !== origin.elevation);
+  if (origin && (!last || isGap)) points.push({ ...origin, free: true, passed: true });
+  const first = points.length - 1;
+  points.push(...rest.map((p) => ({ ...p, passed: false })));
+
+  const segments: RulerSegmentMeasurement[] = [];
+  let cumulative = 0;
+  let beforeLeg = 0;
+  let runningDiagonals = 0;
+  let hasDifficultTerrain = false;
+  for (let i = 0; i < points.length - 1; i++) {
+    if (i <= first + pinned) beforeLeg = cumulative;
+    const [from, to] = [points[i]!, points[i + 1]!];
+    const leg = to.free
+      ? { distance: 0, nextDiagonals: runningDiagonals, maxTerrainMult: 1, elevationDelta: 0 }
+      : measureLegStepByStep(from, to, grid, runningDiagonals, options.getTerrainCostMultiplier);
+    runningDiagonals = leg.nextDiagonals;
+    cumulative = Math.round((cumulative + leg.distance) * 100) / 100;
+    if (leg.maxTerrainMult > 1) hasDifficultTerrain = true;
+    const { band, actions } = classifyActionBand(cumulative, speed);
+    segments.push({
+      from,
+      to,
+      segmentDistance: leg.distance,
+      cumulativeDistance: cumulative,
+      terrainMultiplier: leg.maxTerrainMult,
+      elevationDelta: leg.elevationDelta,
+      actionBand: band,
+      actionCount: actions,
+      color: colors[band],
+      passed: to.passed,
+      free: to.free === true,
+    });
+  }
+
+  const { band, actions } = classifyActionBand(cumulative, speed);
+  return {
+    waypoints: path.map(({ x, y, elevation }) => ({ x, y, elevation })),
+    segments,
+    totalDistance: cumulative,
+    legDistance: Math.round((cumulative - beforeLeg) * 100) / 100,
+    units: grid.units,
+    speed,
+    actionsRequired: actions,
+    finalBand: band,
+    usedPathfinding: false,
+    hasDifficultTerrain,
+  };
+}
+
+/**
  * Stateful Smart Ruler (Foundry V13 + Drag Ruler + PF2e 5-10-5 + Waypoints + A* + Multi-User Sync).
  */
 export class SmartRuler {
   private waypoints: RulerWaypoint[] = [];
+  private passed: readonly PassedWaypoint[] = [];
   private active = false;
   private tokenId: string | null = null;
   private userId: string;
@@ -242,8 +319,15 @@ export class SmartRuler {
     return this.waypoints.map((w) => ({ ...w }));
   }
 
-  start(origin: Point, elevation = 0, tokenId: string | null = null): void {
+  /** `passed`: where the token has been this turn; its movement goes on from there. */
+  start(
+    origin: Point,
+    elevation = 0,
+    tokenId: string | null = null,
+    passed: readonly PassedWaypoint[] = [],
+  ): void {
     this.active = true;
+    this.passed = passed;
     this.tokenId = tokenId;
     this.waypoints = [
       { x: origin.x, y: origin.y, elevation },
@@ -285,6 +369,7 @@ export class SmartRuler {
     this.active = false;
     this.tokenId = null;
     this.waypoints = [];
+    this.passed = [];
   }
 
   /**
@@ -292,99 +377,39 @@ export class SmartRuler {
    * and optional A* wall avoidance across all waypoints.
    */
   measure(options: RulerMeasureOptions): MeasuredRulerPath {
-    const speed = options.speed ?? 25;
-    const colors = options.bandColors ?? PF2E_ACTION_BAND_COLORS;
+    if (this.waypoints.length < 2) return measurePath([], options);
+    const { routed, pinned, usedPathfinding } = this.route(options);
+    return { ...measurePath(routed, options, this.passed, pinned), usedPathfinding };
+  }
 
-    if (this.waypoints.length < 2) {
-      return {
-        waypoints: this.getWaypoints(),
-        segments: [],
-        totalDistance: 0,
-        units: options.grid.units,
-        speed,
-        actionsRequired: 0,
-        finalBand: 'action1',
-        usedPathfinding: false,
-        hasDifficultTerrain: false,
-      };
-    }
-
-    // Expand legs via A* pathfinder when enabled
-    let expandedWaypoints: RulerWaypoint[] = this.waypoints;
+  /** The waypoints with the ways around walls between them; `pinned` = the last one set by hand. */
+  private route({ grid, bvh, usePathfinding, getTerrainCostMultiplier }: RulerMeasureOptions): {
+    routed: RulerWaypoint[];
+    pinned: number;
+    usedPathfinding: boolean;
+  } {
+    const routed: RulerWaypoint[] = [this.waypoints[0]!];
+    let pinned = 0;
     let usedPathfinding = false;
-    if (options.usePathfinding && options.bvh && options.bvh.size > 0) {
-      const routed: RulerWaypoint[] = [this.waypoints[0]!];
-      for (let i = 0; i < this.waypoints.length - 1; i++) {
-        const a = this.waypoints[i]!;
-        const b = this.waypoints[i + 1]!;
-        const path = findGridPath(a, b, {
-          grid: options.grid,
-          bvh: options.bvh,
-          elevation: a.elevation,
-          getTerrainCostMultiplier: options.getTerrainCostMultiplier,
-        });
-        if (path.found && path.worldPoints.length >= 2) {
-          usedPathfinding = true;
-          for (let k = 1; k < path.worldPoints.length; k++) {
-            const wp = path.worldPoints[k]!;
-            routed.push({
-              x: wp.x,
-              y: wp.y,
-              elevation: k === path.worldPoints.length - 1 ? b.elevation : a.elevation,
-            });
-          }
-        } else {
-          routed.push(b);
+    for (let i = 0; i < this.waypoints.length - 1; i++) {
+      pinned = routed.length - 1;
+      const a = this.waypoints[i]!;
+      const b = this.waypoints[i + 1]!;
+      const path =
+        usePathfinding && bvh && bvh.size > 0
+          ? findGridPath(a, b, { grid, bvh, elevation: a.elevation, getTerrainCostMultiplier })
+          : null;
+      if (path?.found && path.worldPoints.length >= 2) {
+        usedPathfinding = true;
+        for (const wp of path.worldPoints.slice(1)) {
+          routed.push({ x: wp.x, y: wp.y, elevation: a.elevation });
         }
+        routed[routed.length - 1]!.elevation = b.elevation;
+      } else {
+        routed.push(b);
       }
-      expandedWaypoints = routed;
     }
-
-    const segments: RulerSegmentMeasurement[] = [];
-    let cumulative = 0;
-    let runningDiagonals = 0;
-    let hasDifficultTerrain = false;
-
-    for (let i = 0; i < expandedWaypoints.length - 1; i++) {
-      const from = expandedWaypoints[i]!;
-      const to = expandedWaypoints[i + 1]!;
-      const leg = measureLegStepByStep(
-        from,
-        to,
-        options.grid,
-        runningDiagonals,
-        options.getTerrainCostMultiplier,
-      );
-      runningDiagonals = leg.nextDiagonals;
-      cumulative = Math.round((cumulative + leg.distance) * 100) / 100;
-      if (leg.maxTerrainMult > 1) hasDifficultTerrain = true;
-
-      const { band, actions } = classifyActionBand(cumulative, speed);
-      segments.push({
-        from,
-        to,
-        segmentDistance: leg.distance,
-        cumulativeDistance: cumulative,
-        terrainMultiplier: leg.maxTerrainMult,
-        elevationDelta: leg.elevationDelta,
-        actionBand: band,
-        actionCount: actions,
-        color: colors[band],
-      });
-    }
-
-    const finalClass = classifyActionBand(cumulative, speed);
-    return {
-      waypoints: expandedWaypoints.map((w) => ({ ...w })),
-      segments,
-      totalDistance: cumulative,
-      units: options.grid.units,
-      speed,
-      actionsRequired: finalClass.actions,
-      finalBand: finalClass.band,
-      usedPathfinding,
-      hasDifficultTerrain,
-    };
+    return { routed, pinned, usedPathfinding };
   }
 
   /**

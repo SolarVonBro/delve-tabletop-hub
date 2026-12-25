@@ -334,6 +334,10 @@
   color: var(--dui-accent);
 }
 
+.pf2e-roll-btn.blocked {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 .pf2e-roll-btn.primary {
   border-color: var(--dui-accent);
   background: var(--dui-accent-soft);

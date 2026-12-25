@@ -1,68 +1,10 @@
 import {
   USER_ROLES,
   type ActorDocument,
-  type ChatController,
   type ChatMessageDocument,
   type RerollRecord,
-  type StorageAdapter,
   type UserDocument,
 } from '@delve/shared';
-
-/** Keeps the chat log of the world in its storage: new and changed messages are written, deleted ones removed. */
-export class ChatLogStore {
-  private readonly saved = new Map<string, number>();
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  private running: Promise<void> = Promise.resolve();
-
-  constructor(
-    private readonly storage: StorageAdapter,
-    private readonly worldId: string,
-    private readonly chat: Pick<ChatController, 'getAllMessages' | 'loadMessages'>,
-    /** The log on screen is the one of this world, not of a game somebody else hosts. */
-    private readonly isOwnLog: () => boolean,
-  ) {}
-
-  async load(): Promise<void> {
-    const docs = await this.storage.listDocuments(this.worldId, 'ChatMessage');
-    this.saved.clear();
-    for (const doc of docs) this.saved.set(doc.id, doc.updatedAt);
-    this.chat.loadMessages(docs);
-  }
-
-  /** Writes a moment later, so that a burst of rolls is one write. */
-  queue(): void {
-    if (this.timer !== null || !this.isOwnLog()) return;
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      void this.flush().catch((err: unknown) => console.warn('Delve: chat was not saved', err));
-    }, 1500);
-  }
-
-  flush(): Promise<void> {
-    this.running = this.running.catch(() => undefined).then(() => this.write());
-    return this.running;
-  }
-
-  dispose(): void {
-    if (this.timer !== null) clearTimeout(this.timer);
-    this.timer = null;
-  }
-
-  private async write(): Promise<void> {
-    if (!this.isOwnLog()) return;
-    const all = this.chat.getAllMessages();
-    const present = new Set(all.map((msg) => msg.id));
-    const changed = all.filter((msg) => this.saved.get(msg.id) !== msg.updatedAt);
-    if (changed.length > 0) {
-      await this.storage.putDocumentsBatch(this.worldId, 'ChatMessage', changed);
-      for (const msg of changed) this.saved.set(msg.id, msg.updatedAt);
-    }
-    for (const id of [...this.saved.keys()].filter((known) => !present.has(known))) {
-      await this.storage.deleteDocument(this.worldId, 'ChatMessage', id);
-      this.saved.delete(id);
-    }
-  }
-}
 
 /**
  * User ids behind the names of a whisper, as in Foundry: `gm` and `players` are groups, then come the

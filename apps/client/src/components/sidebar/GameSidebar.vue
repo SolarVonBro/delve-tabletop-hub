@@ -19,6 +19,7 @@ import type {
   SceneDocument,
 } from '@delve/shared';
 import type {
+  EncounterMetrics,
   InstalledPluginRecord,
   SidebarTabRegistration,
   SystemToolRegistration,
@@ -30,6 +31,8 @@ import DocumentDirectory from './DocumentDirectory.vue';
 import ChatTab from './ChatTab.vue';
 import type { ChatCardAction, ChatCardContext, ChatMessageCommand, DamageOutcome } from './chat/chatContext';
 import CombatTab from './CombatTab.vue';
+import type { CombatRow } from '../../state/combatRows';
+import type { SidebarCombatAction } from './combatActions';
 import CompendiumsTab from './CompendiumsTab.vue';
 import PlaylistsTab from './PlaylistsTab.vue';
 import SettingsSidebarTab from './SettingsSidebarTab.vue';
@@ -52,22 +55,6 @@ export type CoreSidebarTabId =
 
 export type GameSidebarTabId = CoreSidebarTabId | string;
 export type DirectoryDocKind = 'Scene' | 'Actor' | 'Item' | 'JournalEntry' | 'Playlist' | 'Macro';
-
-export type SidebarCombatAction =
-  | { type: 'create' }
-  | { type: 'select'; id: string }
-  | { type: 'roll-init'; target: 'all' | 'npcs' | { id: string } }
-  | { type: 'reset-init' }
-  | { type: 'start' }
-  | { type: 'next-turn' }
-  | { type: 'prev-turn' }
-  | { type: 'end' }
-  | { type: 'delay'; combatantId: string }
-  | { type: 'resume'; combatantId: string }
-  | { type: 'move'; id: string; toIndex: number }
-  | { type: 'toggle-hidden'; id: string }
-  | { type: 'toggle-name'; id: string }
-  | { type: 'toggle-defeated'; id: string };
 
 export type SidebarDocAction =
   | { type: 'open'; kind: DirectoryDocKind; id: string }
@@ -135,7 +122,9 @@ const props = defineProps<{
   rollMode: RollMode;
   // Combat
   combats: readonly CombatDocument[];
-  nameVisibility?: Readonly<Record<string, boolean>> | null;
+  combatRows: readonly CombatRow[];
+  encounterMetrics?: EncounterMetrics | null;
+  mayPing: boolean;
   activeCombat: CombatDocument | null;
   // Documents
   scenes: readonly SceneDocument[];
@@ -384,22 +373,11 @@ const macroItems = computed<DirectoryItem[]>(() =>
         v-else-if="activeTab === 'combat'"
         :combats="combats"
         :active-combat="activeCombat"
+        :rows="combatRows"
+        :metrics="encounterMetrics"
         :is-gm="isGm"
-        :name-visibility="nameVisibility"
-        @toggle-name="emit('combat-action', { type: 'toggle-name', id: $event })"
-        @create-combat="emit('combat-action', { type: 'create' })"
-        @select-combat="emit('combat-action', { type: 'select', id: $event })"
-        @roll-init="emit('combat-action', { type: 'roll-init', target: $event })"
-        @reset-init="emit('combat-action', { type: 'reset-init' })"
-        @start-combat="emit('combat-action', { type: 'start' })"
-        @next-turn="emit('combat-action', { type: 'next-turn' })"
-        @prev-turn="emit('combat-action', { type: 'prev-turn' })"
-        @end-combat="emit('combat-action', { type: 'end' })"
-        @delay-turn="emit('combat-action', { type: 'delay', combatantId: $event })"
-        @resume-turn="emit('combat-action', { type: 'resume', combatantId: $event })"
-        @move-combatant="emit('combat-action', { type: 'move', ...$event })"
-        @toggle-hidden="emit('combat-action', { type: 'toggle-hidden', id: $event })"
-        @toggle-defeated="emit('combat-action', { type: 'toggle-defeated', id: $event })"
+        :may-ping="mayPing"
+        @action="emit('combat-action', $event)"
       />
 
       <DocumentDirectory

@@ -612,6 +612,11 @@ export const EffectSystemSchema = s.object(
       .object({
         type: s.enum(['counter', 'formula', 'value'] as const),
         value: s.number({ int: true }).default(1),
+        /** Of a value that is still to be rolled. */
+        formula: s.string().optional(),
+        evaluate: s.boolean().optional(),
+        /** When the value is rolled again: the moment, or with its formula once it has been rolled. */
+        reevaluate: s.unknown().optional(),
         min: s.number({ int: true }).optional(),
         max: s.number({ int: true }).optional(),
         loop: s.boolean().optional(),

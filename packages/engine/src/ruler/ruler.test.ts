@@ -54,6 +54,37 @@ describe('A* Pathfinder & PF2e 5-10-5 Smart Drag Ruler', () => {
     expect(otherRuler.getRemoteRulers()[0]?.totalDistance).toBe(40);
   });
 
+  it('goes on from what the token has walked this turn', () => {
+    const at = (x: number, y = 50) => ({ x, y, elevation: 0 });
+    const ruler = new SmartRuler();
+    // 20 ft walked and one square of being pushed, which cost nothing
+    const passed = [{ ...at(50), free: true }, at(450), { ...at(550), free: true }];
+    ruler.start(at(550), 0, 'tok-1', passed);
+    ruler.updateDestination({ x: 750, y: 50 });
+    const res = ruler.measure({ grid: GRID, speed: 25 });
+    expect(res.segments.map((s) => [s.cumulativeDistance, s.passed, s.free])).toEqual([
+      [20, true, false],
+      [20, true, true],
+      [30, false, false],
+    ]);
+    expect(res).toMatchObject({ totalDistance: 30, legDistance: 10, actionsRequired: 2 });
+    // Others are told the drag, not where the token came from
+    expect(ruler.toBroadcastPayload(res).waypoints).toHaveLength(2);
+
+    ruler.addWaypoint({ x: 750, y: 50 });
+    ruler.updateDestination({ x: 850, y: 50 });
+    expect(ruler.measure({ grid: GRID, speed: 25 })).toMatchObject({ totalDistance: 35, legDistance: 5 });
+
+    // Moved by something nobody wrote down: the gap is free
+    ruler.start(at(950), 0, 'tok-1', passed);
+    ruler.updateDestination({ x: 1050, y: 50 });
+    expect(ruler.measure({ grid: GRID, speed: 25 }).totalDistance).toBe(25);
+    // The next drag does not remember this one
+    ruler.start(at(50));
+    ruler.updateDestination({ x: 150, y: 50 });
+    expect(ruler.measure({ grid: GRID }).totalDistance).toBe(5);
+  });
+
   it('routes A* path cleanly around solid walls and difficult terrain, and detects unreachable rooms', () => {
     // Vertical wall blocking x=300 from y=0 to y=300 (gap at y=300..400!)
     const wall = createWallFromPreset('normal', [300, 0, 300, 300]);

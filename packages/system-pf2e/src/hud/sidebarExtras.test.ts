@@ -263,6 +263,34 @@ describe('Extras sidebar', () => {
     expect(run(pc([], { conditions: { dying: 2 } }), 'dying-recovery')?.rollRequest?.dc).toBe(12);
   });
 
+  it('counts the recovery DC and the limit of dying as the feats of the character say', () => {
+    const like = (mode: string, path: string, value: number, predicate?: string[]) => ({
+      key: 'ActiveEffectLike',
+      mode,
+      path: `system.attributes.dying.${path}`,
+      value,
+      ...(predicate ? { predicate } : {}),
+    });
+    const feat = (id: string, rules: unknown[]) => createPf2eItem('feat', id, { rules, slug: id }, { id });
+    const toughness = feat('toughness', [like('subtract', 'recoveryDC', 1)]);
+    const stoutness = feat('mountains-stoutness', [
+      like('downgrade', 'recoveryDC', 6, ['feat:toughness']),
+    ]);
+    const diehard = feat('diehard', [like('upgrade', 'max', 5)]);
+    const dying = { conditions: { dying: 2 } };
+    const dc = (...items: ReturnType<typeof feat>[]) =>
+      run(pc(items, dying), 'dying-recovery')?.rollRequest?.dc;
+    expect(dc(toughness)).toBe(11);
+    expect(dc(stoutness)).toBe(12);
+    expect(dc(toughness, stoutness)).toBe(8);
+
+    expect(model(pc([diehard], dying)).dying).toMatchObject({ value: 2, max: 5 });
+    const worse = (items: ReturnType<typeof feat>[]) =>
+      run(pc(items, { conditions: { dying: 4 } }), 'inc-dying')?.actorSystemPatch;
+    expect(worse([])).toMatchObject({ conditions: { dying: 4 } });
+    expect(worse([diehard])).toMatchObject({ conditions: { dying: 5 } });
+  });
+
   it('runs only the macros of the viewer', () => {
     const viewer = { macros: [{ id: 'm1', name: 'Torch' }] };
     expect(card(model(pc(), viewer), 'macro-m1')?.label).toBe('Torch');

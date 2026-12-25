@@ -1138,7 +1138,6 @@ export function buildStarterContent(
 
   // Example fight «Ambush at the bridge»: prepared, not started (see the «How to play» journal).
   const combat = createDocument('Combat', {
-    sceneId: scene.id,
     active: true,
     started: false,
     round: 0,

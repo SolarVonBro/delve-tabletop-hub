@@ -1,18 +1,16 @@
 // @vitest-environment happy-dom
 import { createDocument, type SceneDocument, type TokenDocument } from '@delve/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { TokenCommittedMove, TokenVisualState } from '../tokens/index.js';
+import type { GridConfig } from '../grid/index.js';
+import { stopAtWall, type TokenCommittedMove, type TokenVisualState } from '../tokens/index.js';
+import type { WallBvh } from '../walls/index.js';
 import { resolveDarkvisionUniforms } from '../lighting/index.js';
 import { VttCanvasEngine } from './vttCanvasEngine.js';
 
 /** Internals the pointer handlers and the render loop use; there is no canvas in the test environment. */
 interface EngineInternals {
-  handleCommittedTokenMoves(
-    moves: TokenCommittedMove[],
-    ignoreWalls: boolean,
-    waypoints?: ReadonlyArray<{ x: number; y: number; elevation: number }>,
-    elevationDelta?: number,
-  ): Promise<void>;
+  readonly localWallBvh: WallBvh;
+  readonly currentGrid: GridConfig;
   runVisibilityPipeline(): Promise<void>;
   bindInputListeners(canvas: HTMLCanvasElement): void;
   isTokenShown(state: TokenVisualState): boolean;
@@ -124,20 +122,54 @@ describe('Group drag', () => {
     expect(drag().waypoints).toBeUndefined();
   });
 
-  it('stops at walls and keeps the height of the leg that was reached', async () => {
+  it('stops at the last free space before a wall, at the height of the leg that was reached', () => {
     const { engine, internals } = createEngine(
-      { a: { x: 600, y: 100, elevation: 10 } },
+      { a: { x: 100, y: 100 } },
       { scene: { walls: [wall] } },
     );
-    await settle(internals);
-    const move = { id: 'a', fromX: 100, fromY: 100, toX: 600, toY: 100 };
-    await internals.handleCommittedTokenMoves([move], true, [], 10);
-    expect(engine.tokens.getToken('a')).toMatchObject({ x: 600, elevation: 10 });
+    const at = (x: number, y: number, elevation = 0) => ({ x, y, elevation });
+    const drop = (freeMove: boolean, corner?: { x: number; y: number; elevation: number }) => {
+      engine.tokens.moveToken('a', 100, 100, { animate: false, snap: false });
+      engine.tokens.setTokenElevation('a', 0);
+      engine.tokens.beginDrag('a', { x: 150, y: 150 }, freeMove);
+      engine.tokens.updateDrag({ x: 650, y: 150 }, freeMove);
+      const path = [at(150, 150), ...(corner ? [corner] : []), at(650, 150, 10)];
+      const moves = engine.tokens.commitDrag(false, {
+        elevationDelta: 10,
+        path,
+        stopAt: (token, to, free) =>
+          stopAtWall(token, to, {
+            bvh: internals.localWallBvh,
+            grid: internals.currentGrid,
+            path,
+            freeMove: free,
+          }),
+      });
+      const { x, y, elevation } = engine.tokens.getToken('a')!;
+      return { place: [x, y, elevation], waypoints: moves[0]?.waypoints };
+    };
+    expect(drop(false)).toEqual({ place: [400, 100, 0], waypoints: [] });
+    // With Shift it goes right up to the wall
+    expect(drop(true)).toEqual({ place: [448, 100, 0], waypoints: [] });
+    expect(drop(false, at(150, 350, 5))).toEqual({
+      place: [400, 200, 5],
+      waypoints: [at(100, 300, 5)],
+    });
+  });
 
-    await internals.handleCommittedTokenMoves([move], false, [], 10);
-    const stopped = engine.tokens.getToken('a')!;
-    expect(stopped.x).toBeLessThan(500);
-    expect(stopped.elevation).toBe(0);
+  it('shows a player nothing behind the wall a token is held over', async () => {
+    const { engine, internals } = createEngine(
+      { hero: { x: 100, y: 100 }, orc: { x: 700, y: 100 } },
+      { isGm: false, scene: { walls: [wall] } },
+    );
+    engine.setOwnerTokenIds(['hero']);
+    engine.tokens.beginDrag('hero', { x: 150, y: 150 });
+    engine.tokens.updateDrag({ x: 650, y: 150 });
+    await settle(internals);
+    const xs = internals.liveVisionPolygons.flatMap((p) => [...p].filter((_, i) => i % 2 === 0));
+    // The wall itself is seen, the room behind it is not
+    expect(Math.max(...xs)).toBeLessThan(550);
+    expect(engine.tokens.hitTestToken({ x: 750, y: 150 })?.id).toBeUndefined();
   });
 });
 

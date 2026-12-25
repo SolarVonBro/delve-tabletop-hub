@@ -12,6 +12,7 @@ import {
   type WallDocument,
   type WorldPermissionMatrix,
 } from '@delve/shared';
+import { PingSystem, type ActivePing } from '@delve/engine';
 import { ClientStateEngine, HostStateEngine, createMemoryTransportPair } from '@delve/networking';
 import { bindClientToCanvas, bindHostToCanvas, type BridgeCanvas } from './sessionCanvasBridge';
 
@@ -98,6 +99,13 @@ class FakeCanvas implements BridgeCanvas {
   }
   setTemplates(templates: readonly MeasuredTemplateDocument[]): void {
     this.areas = structuredClone([...templates]);
+  }
+
+  readonly pings = new PingSystem();
+  readonly shownPings: string[] = [];
+  showPing({ x, y, style, userId }: Pick<ActivePing, 'x' | 'y' | 'style' | 'userId' | 'color'>): void {
+    this.shownPings.push(`${style} ${x},${y}`);
+    this.pings.triggerPing({ x, y, style, userId, isGm: true });
   }
 
   async setDoorState(wallId: string, ds: WallDocument['ds']): Promise<boolean> {
@@ -312,6 +320,45 @@ describe('session ↔ canvas bridge', () => {
     dispose();
   });
 
+  it('a player takes back their own moves, one gesture at a time', async () => {
+    const { host, client, clientBridge, scene, heroToken, foe, gmCanvas, playerCanvas, dispose } =
+      await setup();
+    const place = () => tokenOnHost(host, scene.id, heroToken.id)!.x;
+    expect(await clientBridge.undoMove()).toBeNull();
+
+    playerCanvas.drag(heroToken.id, 200, 100);
+    await tick();
+    // A region carries the token on: that is the same step. The one the host refuses is none
+    playerCanvas.drag(heroToken.id, 300, 100);
+    playerCanvas.drag(heroToken.id, 800, 100);
+    await tick();
+    playerCanvas.drag(foe.id, 700, 100);
+    await tick(20);
+    expect(place()).toBe(800);
+
+    expect(await clientBridge.undoMove()).toBe(true);
+    await tick();
+    expect(place()).toBe(200);
+    expect(playerCanvas.docs.get(heroToken.id)!.x).toBe(200);
+    expect(gmCanvas.docs.get(heroToken.id)!.x).toBe(200);
+
+    gmCanvas.drag(heroToken.id, 500, 100);
+    await tick();
+    expect(await clientBridge.undoMove()).toBe(false);
+    expect(place()).toBe(500);
+    expect(await clientBridge.undoMove()).toBeNull();
+
+    // The new height goes with the move
+    const edits = vi.spyOn(client, 'updateTokenOptimistic');
+    playerCanvas.dragWith(heroToken.id, 600, 100, { elevation: 15 });
+    await tick();
+    expect(tokenOnHost(host, scene.id, heroToken.id)).toMatchObject({ x: 600, elevation: 15 });
+    expect(edits).not.toHaveBeenCalled();
+    expect(await clientBridge.undoMove()).toBe(true);
+    expect(tokenOnHost(host, scene.id, heroToken.id)).toMatchObject({ x: 500, elevation: 0 });
+    dispose();
+  });
+
   it('a GM drag reaches the player, a refused player drag snaps back', async () => {
     const { host, scene, foe, gmCanvas, playerCanvas, dispose } = await setup();
     gmCanvas.drag(foe.id, 600, 100);
@@ -494,6 +541,25 @@ describe('session ↔ canvas bridge', () => {
     playerCanvas.edit(foe.id, { statusEffects: ['blinded'] });
     await tick();
     expect(tokenOnHost(host, scene.id, foe.id)!.statusEffects).toEqual(['blinded']);
+    dispose();
+  });
+
+  it('a ping reaches everybody on the same scene, once', async () => {
+    const { host, client, gmCanvas, playerCanvas, dispose } = await setup();
+    const ping = { x: 10, y: 20, style: 'pulse' as const, isGm: true };
+    playerCanvas.pings.triggerPing({ ...ping, userId: client.getUserId()! });
+    await tick();
+    expect(gmCanvas.shownPings).toEqual(['pulse 10,20']);
+    gmCanvas.pings.triggerPing({ ...ping, x: 30, style: 'pull', userId: 'gm-here' });
+    await tick();
+    expect(playerCanvas.shownPings).toEqual(['pull 30,20']);
+    expect(gmCanvas.shownPings).toHaveLength(1);
+
+    client.onEphemeral(() => playerCanvas.log.push('heard'));
+    host.pingAsHost({ sceneId: 'elsewhere', x: 1, y: 1, style: 'pulse', color: '#fff' });
+    await tick();
+    expect(playerCanvas.log).toContain('heard');
+    expect(playerCanvas.shownPings).toHaveLength(1);
     dispose();
   });
 

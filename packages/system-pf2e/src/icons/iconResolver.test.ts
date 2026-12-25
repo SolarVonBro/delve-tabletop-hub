@@ -18,6 +18,16 @@ describe('Phase 25 — Official foundryvtt/pf2e Color Icons & SDK Condition Visu
     }
   });
 
+  it('explains a condition in both languages or in neither', () => {
+    const explained = PF2E_CONDITION_VISUALS.filter((c) => c.descriptionRu || c.descriptionEn);
+    expect(explained.length).toBeGreaterThan(30);
+    for (const { descriptionRu, descriptionEn, labelEn } of explained) {
+      expect(descriptionRu).toMatch(/[а-я]/);
+      expect(descriptionEn).toMatch(/^[^а-яё]{5,}$/i);
+      expect(descriptionEn).not.toBe(labelEn);
+    }
+  });
+
   it('resolves Foundry PF2e icon paths, skips Paizo iconics, and maps category fallbacks', () => {
     expect(resolvePf2eIcon('systems/pf2e/icons/spells/fireball.webp', 'spell')).toBe(
       './systems/pf2e/icons/spells/fireball.webp',

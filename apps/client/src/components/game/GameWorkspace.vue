@@ -41,8 +41,11 @@ import {
   type ChatInputError,
   CARD_ACTION_PREFIX,
   type ChatMessageDocument,
+  fightingTokens,
   type CombatDocument,
   type CombatantDocument,
+  type TurnChange,
+  type TurnMove,
   type CompendiumPackDocument,
   type FolderDocument,
   type ItemDocument,
@@ -69,6 +72,7 @@ import {
   type UserDocument,
   type WorldDocument,
   cardOfMessage,
+  type PostChatContext,
   type RollDamageRef,
   type StructuredRollCard,
 } from '@delve/shared';
@@ -98,6 +102,7 @@ import {
   requestAssetFromHost,
   sceneBackgroundHash,
 } from '../../state/sceneAssets';
+import { InitiativeWatch, turnSteps, turnTakers } from '../../state/turnEvents';
 import { AssetLibrary, type LibraryFile, type MediaKind } from '../../state/assetLibrary';
 import {
   DuiIcon,
@@ -122,6 +127,7 @@ import {
   type AssetTransferProgress,
   type AuthMethod,
   type ClientCommandAction,
+  type CombatantAct,
   type ConnectionState,
   type HostSessionInfo,
   type LobbyCharacterChoice,
@@ -141,10 +147,17 @@ import {
   importUvttScene,
   importWorldBackupZip,
   type AuraAutomationInput,
+  type CombatTurnTickInput,
+  type CombatTurnTickMessage,
+  type EffectRoll,
+  type EncounterEventKind,
+  type EncounterView,
   type GameClock,
   type CompendiumBrowserFilter,
   type ConditionVisualSpec,
   type DelvePlugin,
+  type EncounterFighter,
+  type EncounterMetrics,
   type InstalledPluginRecord,
   type PluginErrorRecord,
   type RuleBuilderConfig,
@@ -278,12 +291,12 @@ import {
   conditionRecordToStatusEffects,
   resolveEffectiveTokenActor,
 } from '../../state/tokenActorSync';
-import { ASSET_SRC_PREFIX, isAssetSrc } from '@delve/engine';
+import { ASSET_SRC_PREFIX, computeHealthEstimate, isAssetSrc } from '@delve/engine';
 import { portraitFor } from '../../state/portraits';
 import { soundPreview } from '../../state/soundPreview';
 import { tokenFieldsFromPrototype, withSystemPrototype } from '../../state/prototypeTokens';
 import { migrateStoredWorld } from '../../state/worldMigration';
-import { WorldSettingsService } from '../../state/worldSettings';
+import { CORE_NAMESPACE, WorldSettingsService } from '../../state/worldSettings';
 import { avatarFlags, readAvatar } from '../../state/avatar';
 import {
   OWNED_ACTORS_LIMIT,
@@ -301,6 +314,8 @@ import { loadGameSystemForWorld, type LoadedGameSystemHandle } from '../../state
 import {
   openAvatarEditorWindow,
   openCharacterBuilderWindow,
+  openCombatTrackerConfigWindow,
+  openCombatantConfigWindow,
   openCompendiumBrowserWindow,
   openFileBrowserWindow,
   openHealthStatusWindow,
@@ -339,7 +354,7 @@ import TokenActionHud, { type TokenActionHudData } from './TokenActionHud.vue';
 import EffectsPanel, { type EffectsPanelCondition } from './EffectsPanel.vue';
 import PersistentHudEmpty, { type OwnedActorCard, type PatchAction } from './PersistentHudEmpty.vue';
 import TokenVariantBar from './TokenVariantBar.vue';
-import CombatCarousel from './CombatCarousel.vue';
+import CombatPanel from './CombatPanel.vue';
 import GameHotbar from './GameHotbar.vue';
 import QuickSearchDialog from './QuickSearchDialog.vue';
 import CheckDialog from './CheckDialog.vue';
@@ -347,12 +362,12 @@ import DamageDialog from './DamageDialog.vue';
 import GameSidebar, {
   type GameSidebarTabId,
   type SidebarAudioAction,
-  type SidebarCombatAction,
   type SidebarDocAction,
   type SidebarFolderAction,
   type SidebarModuleAction,
   type SidebarSettingsModal,
 } from '../sidebar/GameSidebar.vue';
+import type { SidebarCombatAction } from '../sidebar/combatActions';
 import SidebarPopoutWindow from '../sidebar/SidebarPopoutWindow.vue';
 import ChatMessageWindow from '../sidebar/chat/ChatMessageWindow.vue';
 import RollInspector from '../sidebar/chat/RollInspector.vue';
@@ -363,7 +378,33 @@ import type {
   DamageOutcome,
 } from '../sidebar/chat/chatContext';
 import ChatBubbles, { type PlacedBubble } from './ChatBubbles.vue';
-import { ChatLogStore, diceOfMessage, resolveWhisperNames } from '../../state/worldChat';
+import { diceOfMessage, resolveWhisperNames } from '../../state/worldChat';
+import { LiveDocumentStore } from '../../state/liveDocumentStore';
+import {
+  COMBAT_RESOURCE,
+  COMBAT_SOUNDS,
+  COMBAT_TURN_MARKER,
+  combatSoundEvent,
+  parseCombatSounds,
+  parseTurnMarker,
+  playSoundFile,
+} from '../../state/combatSettings';
+import {
+  buildCombatRows,
+  healthHue,
+  panelShown,
+  typedInitiative,
+  type CombatRow,
+  type CombatRowHealth,
+} from '../../state/combatRows';
+import {
+  addTokensToCombat,
+  combatantOfToken,
+  followWorld,
+  removeTokensFromCombat,
+  type EncounterExclusion,
+  type EncounterWorld,
+} from '../../state/encounters';
 import Dice3dOverlay from '../Dice3dOverlay.vue';
 import LobbyModal from '../LobbyModal.vue';
 import DelveSyncModal from '../DelveSyncModal.vue';
@@ -574,7 +615,12 @@ const quickInsertResults = shallowRef<SearchHit[]>([]);
 const quickInsertMs = ref(0);
 const quickInsertTotal = ref(0);
 
-const combatCtrl = markRaw(new CombatTrackerEngine());
+const combatCtrl = markRaw(
+  new CombatTrackerEngine({
+    // The skull on the token counts too
+    isDefeated: ({ tokenId }) => tokenId !== null && tokenOnAnyScene(tokenId)?.overlayEffect === 'dead',
+  }),
+);
 const chatCtrl = markRaw(new ChatController());
 const journalCtrl = markRaw(new JournalController());
 const tableCtrl = markRaw(new RollTableController());
@@ -615,14 +661,74 @@ const enabledWorldModuleIds = shallowRef<string[]>([]);
 
 const LOCAL_WORLD_ID = props.world.id;
 const localWorldStorage: StorageAdapter = markRaw(props.storage);
-/** The chat of somebody else's game replaced the one of this world. */
-let chatIsForeign = false;
-const chatLog = new ChatLogStore(
+/** Chat and encounters of somebody else's game replaced those of this world. */
+let gameIsForeign = false;
+const isOwnGame = (): boolean => !gameIsForeign && props.mode !== 'player' && !props.devDemo;
+const chatLog = new LiveDocumentStore(
   localWorldStorage,
   LOCAL_WORLD_ID,
-  chatCtrl,
-  () => !chatIsForeign && props.mode !== 'player' && !props.devDemo,
+  'ChatMessage',
+  { all: () => chatCtrl.getAllMessages(), load: (docs) => chatCtrl.loadMessages(docs) },
+  isOwnGame,
 );
+const initiatives = new InitiativeWatch();
+
+/** Tokens whose movement is written down, as the encounters were when they were last asked for. */
+let fighting: { readonly version: number; readonly ids: ReadonlySet<string> } = {
+  version: -1,
+  ids: new Set(),
+};
+function tokensInFight(): ReadonlySet<string> {
+  const { version } = combatCtrl;
+  if (fighting.version !== version) {
+    fighting = { version, ids: fightingTokens(combatCtrl.listAllCombats()) };
+  }
+  return fighting.ids;
+}
+
+/** `TokenDocument#clearMovementHistory`: from here on they move anew. */
+function clearMovement(tokenIds: Iterable<string>): void {
+  let shown = false;
+  for (const id of tokenIds) {
+    if (!tokenOnAnyScene(id)?.movementHistory.length) continue;
+    const patch: Partial<TokenDocument> = { movementHistory: [] };
+    if (onCanvas(id)) shown = Boolean(engineRef.value?.updateToken(id, patch)) || shown;
+    else updateStoredToken(id, patch);
+  }
+  if (!shown) return;
+  syncSceneMetaFromEngine();
+  if (currentSceneRef.value) sceneHistory.absorb(currentSceneRef.value);
+}
+const encounterStore = new LiveDocumentStore(
+  localWorldStorage,
+  LOCAL_WORLD_ID,
+  'Combat',
+  {
+    all: () => combatCtrl.listAllCombats(),
+    load: (docs) =>
+      docs.forEach((doc) => {
+        combatCtrl.loadCombat(doc);
+        initiatives.update(doc.id, doc);
+        tokensInFight();
+      }),
+  },
+  isOwnGame,
+);
+combatCtrl.onChange((id, combat) => {
+  encounterStore.queue();
+  const fought = fighting.ids;
+  const left = [...fought].filter((tokenId) => !tokensInFight().has(tokenId));
+  if (left.length > 0 && keepsTime()) queueMicrotask(() => clearMovement(left));
+  const rolled = initiatives.update(id, combat);
+  if (rolled.length === 0 || !keepsTime()) return;
+  // The change is still being made: its consequences come after it
+  queueMicrotask(() => {
+    for (const combatant of rolled) {
+      const { token, actor } = fighterOf(combatant);
+      tellItems(token, actor, 'initiative-roll');
+    }
+  });
+});
 // World assets: `asset:` images for tokens/tiles and tile pyramids of scene backgrounds.
 // Players fetch missing files from the host through the session's chunked transfer.
 const sceneAssets = markRaw(
@@ -679,6 +785,8 @@ function applyWorldSettingEffects(): void {
   }
   // Sync world token display policy (ally/enemy names, HP/estimates, conditions) straight to canvas
   engineRef.value?.setTokenDisplayPolicy(worldSettings.tokenDisplayPolicy(sheetLocale.value));
+  engineRef.value?.setTurnMarker(parseTurnMarker(worldSettings.get(COMBAT_TURN_MARKER)));
+  applyDeadIcon();
   // Variant rules (Stamina, ABP, ...) change maximum HP, so the bars are read again
   syncAllTokenResourceBars();
   const syncKey = JSON.stringify(tokenSyncOptions());
@@ -692,6 +800,14 @@ function applyWorldSettingEffects(): void {
   editorRevision.value += 1;
   refreshWorkspaceState();
 }
+/** The mark of the dead: the picture chosen for the world, or the one of the system. */
+function applyDeadIcon(): void {
+  const visual = (slug: string): string => pluginManager.registry.getConditionVisual(slug)?.img ?? '';
+  deadOverlayIcon.value = getSystemSetting<string>('deathIcon') || visual('dead');
+  engineRef.value?.setStatusIconResolver(
+    (slug) => (slug === 'dead' ? deadOverlayIcon.value : visual(slug)) || null,
+  );
+}
 watch(worldSettings.revision, applyWorldSettingEffects);
 watch(sheetLocale, () => {
   engineRef.value?.setTokenDisplayPolicy(worldSettings.tokenDisplayPolicy(sheetLocale.value));
@@ -700,8 +816,16 @@ watch(gamePaused, (paused) => {
   engineRef.value?.setGamePaused(paused);
 });
 watch(
+  () => currentSceneRef.value?.id ?? null,
+  (sceneId) => {
+    combatCtrl.setViewedScene(sceneId);
+    showEncounters();
+  },
+);
+watch(
   activeCombat,
-  (combat) => {
+  (combat, before) => {
+    announceTurn(before, combat);
     const activeTurn =
       combat && combat.started && combat.turn !== null ? combat.combatants[combat.turn] : null;
     engineRef.value?.setActiveTurnToken(activeTurn?.tokenId ?? null);
@@ -863,6 +987,7 @@ function commitSceneMutation(label: string, coalesceKey?: string): void {
   sceneHistory.commit(exported, label, { coalesceKey });
   syncSceneMetaFromEngine();
   publishActiveScene();
+  if (followCombatants()) showEncounters();
 }
 
 /** Sends the current state of the active scene to the players (no-op outside a hosted session). */
@@ -872,11 +997,21 @@ function publishActiveScene(): void {
   canvasBridge?.publishScene({ ...exported, active: true });
 }
 
+async function undoOwnMove(): Promise<void> {
+  const undone = await canvasBridge?.undoMove();
+  if (undone) notify(t('game.history.undone', { label: t('game.history.move') }), 'info');
+  else if (undone === false) notify(t('game.history.tooLate'), 'warning');
+}
+
 function handleUndo(): void {
   const engine = engineRef.value;
-  // The history of a joined table belongs to its host.
-  if (!engine || remotePlayerClient()) return;
-  const res = sceneHistory.undo();
+  if (!engine) return;
+  if (remotePlayerClient()) {
+    // The history of a joined table belongs to its host: a player takes back only their own moves
+    if (!gamePaused.value) void undoOwnMove();
+    return;
+  }
+  const res = sceneHistory.undo(engine.exportSceneDocument());
   if (!res) return;
   engine.applySceneSnapshot(res.scene);
   syncSceneMetaFromEngine();
@@ -888,7 +1023,7 @@ function handleRedo(): void {
   const engine = engineRef.value;
   // The history of a joined table belongs to its host.
   if (!engine || remotePlayerClient()) return;
-  const res = sceneHistory.redo();
+  const res = sceneHistory.redo(engine.exportSceneDocument());
   if (!res) return;
   engine.applySceneSnapshot(res.scene);
   syncSceneMetaFromEngine();
@@ -1600,10 +1735,13 @@ function handleHudShowNotes(doc: TokenDocument, model: TokenHudModel | null): vo
   if (!notes) return;
   openNpcNotesWindow(floatingWindows, { tokenId: doc.id, name: doc.name, notes, isGm: isGm.value });}
 
+const prepareForToken = (actor: ActorDocument, tokenId?: string): ActorDocument =>
+  pluginManager.registry.runPrepareActorData(actor, tokenId);
+
 function getEffectiveActorForToken(tok: TokenDocument | null | undefined): ActorDocument | null {
   if (!tok?.actorId) return null;
   const raw = actorsList.value.find((a) => a.id === tok.actorId) ?? null;
-  return resolveEffectiveTokenActor(tok, raw, (a) => pluginManager.registry.runPrepareActorData(a));
+  return resolveEffectiveTokenActor(tok, raw, prepareForToken);
 }
 
 const hudSettings = computed<HudSettings>(() => {
@@ -1824,24 +1962,34 @@ function changeTokenItems(
 /** Only the GM's machine measures time; the players get the result. */
 const keepsTime = (): boolean => isGm.value && props.mode !== 'player' && !remotePlayerClient();
 
-function gameClock(): GameClock {
+/** The encounter as the rules see it; read by every preparation of an actor, so it is made once a change. */
+let encounterView: { readonly key: string; readonly view: EncounterView | null } | null = null;
+let encounterThreat: string | null = null;
+
+function viewEncounter(): EncounterView | null {
   const combat = combatCtrl.getActiveCombat();
+  if (!combat?.started || combat.turn === null) return null;
   return {
-    worldTime: worldTimeSec.value,
-    combat:
-      combat?.started && combat.turn !== null
-        ? {
-            turn: combat.turn,
-            combatants: combat.combatants.map((c) => ({
-              tokenId: c.tokenId,
-              actorId: c.actorId,
-              linked: (c.tokenId ? tokenOnAnyScene(c.tokenId)?.actorLink : undefined) ?? true,
-              initiative: c.initiative,
-            })),
-          }
-        : null,
+    turn: combat.turn,
+    round: combat.round,
+    threat: encounterThreat,
+    combatants: combat.combatants.map((c) => ({
+      tokenId: c.tokenId,
+      actorId: c.actorId,
+      linked: (c.tokenId ? tokenOnAnyScene(c.tokenId)?.actorLink : undefined) ?? true,
+      initiative: c.initiative,
+      statistic: c.initiativeStatistic,
+    })),
   };
 }
+
+function encounterNow(): EncounterView | null {
+  const key = `${combatCtrl.version}:${editorRevision.value}`;
+  if (encounterView?.key !== key) encounterView = { key, view: viewEncounter() };
+  return encounterView.view;
+}
+
+const gameClock = (): GameClock => ({ worldTime: worldTimeSec.value, combat: encounterNow() });
 
 /** Starts, ends and removes effects with a duration on every actor and unlinked token of the world. */
 function trackEffects(endedEncounter: CombatDocument | null = null): void {
@@ -1872,6 +2020,7 @@ function trackEffects(endedEncounter: CombatDocument | null = null): void {
     if (result.items.length + result.removeItemIds.length > 0) {
       changeTokenItems(id, result.items, result.removeItemIds);
     }
+    postEffectRolls(result.rolls ?? [], source, token);
     const target = tokenOnAnyScene(id);
     if (target && result.endConditions.length > 0) {
       checkWorld.setConditions(
@@ -2069,7 +2218,9 @@ function syncTokenResourcesForToken(tokenId: string, flash: 'damage' | 'heal' | 
             : null;
       extraIcons.push({
         slug: key,
-        img: it.img ? resolveMediaUrl(it.img) : '',
+        name: it.name,
+        // Without a picture of its own an effect gets that of its kind
+        img: (isAssetSrc(it.img) ? resolveMediaUrl(it.img) : resolveEntityIcon(it.img, it.type)) ?? '',
         badge: badgeVal,
       });
     }
@@ -2737,9 +2888,13 @@ function handlePingActor(id: string): void {
     notify(t('game.ownedActors.noToken'), 'warning');
     return;
   }
-  const size = currentSceneRef.value?.grid.size ?? 100;
   engine.flyToToken(target.id);
-  engine.triggerPing(target.x + target.width * size * 0.5, target.y + target.height * size * 0.5);
+  pingToken(target);
+}
+
+function pingToken({ x, y, width, height }: TokenDocument): void {
+  const size = currentSceneRef.value?.grid.size ?? 100;
+  engineRef.value?.triggerPing(x + (width * size) / 2, y + (height * size) / 2);
 }
 
 function handlePinOwnedActor(): void {
@@ -2976,11 +3131,7 @@ function markDeadAtZero(tokenId: string, hp: number, instantDeath = false): bool
   const mark: Partial<TokenDocument> = { overlayEffect: dead ? 'dead' : null };
   if (onCanvas(tokenId)) engineRef.value?.updateToken(tokenId, mark);
   else updateStoredToken(tokenId, mark);
-  const combat = combatCtrl.getActiveCombat();
-  const combatant = combat?.combatants.find((c) => c.tokenId === tokenId);
-  if (isGm.value && combat && combatant && combatant.defeated !== dead) {
-    combatCtrl.toggleDefeated(combat.id, combatant.id, dead);
-  }
+  if (isGm.value) markCombatantDefeated(tokenId, dead);
   return true;
 }
 
@@ -3205,13 +3356,7 @@ function handleHudToggleOverlay(slug: string, targetTokenId?: string): void {
     if (!tok || !canEditTokenDocument(tok)) continue;
     const nextOverlay = tok.overlayEffect === slug ? null : slug;
     engine.updateToken(id, { overlayEffect: nextOverlay });
-    if (slug === 'dead') {
-      const combat = combatCtrl.getActiveCombat();
-      const comb = combat?.combatants.find((c) => c.tokenId === id);
-      if (combat && comb) {
-        combatCtrl.toggleDefeated(combat.id, comb.id, nextOverlay === 'dead');
-      }
-    }
+    if (slug === 'dead' && isGm.value) markCombatantDefeated(id, nextOverlay === 'dead');
   }
   commitSceneMutation(t('game.hud.status'));
   refreshWorkspaceState();
@@ -3325,28 +3470,13 @@ function handleHudClearStatuses(targetTokenId?: string): void {
   syncSelectedTokenHud();
 }
 
+/** The button of the token HUD: all selected tokens enter the encounter or leave it together. */
 function handleHudToggleCombat(): void {
   const hud = openTokenHudSnapshot.value;
-  if (!hud || !isGm.value) return;
-  let combat = combatCtrl.getActiveCombat();
-  if (!combat) {
-    combat = combatCtrl.createCombat({ sceneId: currentSceneRef.value?.id ?? '' });
-  }
-  const existing = combat.combatants.find((c) => c.tokenId === hud.document.id);
-  if (existing) {
-    combatCtrl.removeCombatant(combat.id, existing.id);
-  } else {
-    const actor = getPreparedActorById(hud.document.actorId);
-    combatCtrl.addCombatant(combat.id, {
-      tokenId: hud.document.id,
-      actorId: hud.document.actorId,
-      sceneId: currentSceneRef.value?.id ?? '',
-      name: hud.document.name,
-      img: hud.document.texture.src,
-      isNpc: actor ? actor.type !== 'character' : hud.document.disposition === 'hostile',
-    });
-  }
-  refreshWorkspaceState();
+  if (!hud) return;
+  const tokenIds = resolveHudBatchTokenIds();
+  if (hud.inCombat) takeOutOfCombat(tokenIds);
+  else bringIntoCombat(tokenIds);
   syncSelectedTokenHud();
 }
 
@@ -4436,11 +4566,6 @@ function openSystemTool(toolId: string): void {
 
       const ensuredActors = new Map<string, ActorDocument>();
       const spawned: TokenDocument[] = [];
-      let combat = options?.addToCombat ? combatCtrl.getActiveCombat() : null;
-      if (options?.addToCombat && !combat) {
-        combat = combatCtrl.createCombat({ sceneId: sc?.id ?? '' });
-      }
-
       entries.forEach((entry, idx) => {
         let actor = ensuredActors.get(entry.actor.id);
         if (!actor) {
@@ -4469,29 +4594,14 @@ function openSystemTool(toolId: string): void {
           },
         });
         spawned.push(token);
-
-        if (combat && options?.addToCombat) {
-          combatCtrl.addCombatant(combat.id, {
-            actorId: actor.id,
-            tokenId: token.id,
-            sceneId: sc?.id ?? null,
-            name: token.name,
-            img: token.texture.src || actor.img || '',
-            hidden: token.hidden,
-            isNpc: actor.type !== 'character',
-          });
-        }
       });
 
       if (spawned.length > 0) {
         commitSceneMutation('spawn:encounter');
       }
-      if (combat && options?.addToCombat) {
-        if (options.startCombat && !combat.started) {
-          combatCtrl.startCombat(combat.id);
-        }
-        combatsList.value = combatCtrl.listCombats();
-        activeCombat.value = combatCtrl.getActiveCombat();
+      if (options?.addToCombat) {
+        bringIntoCombat(spawned.map((token) => token.id));
+        if (options.startCombat) moveCombat('start');
         sidebarTab.value = 'combat';
       }
       refreshWorkspaceState();
@@ -5037,6 +5147,15 @@ const playerRollResolver: PlayerRollResolver = {
   applyDamage: ({ user, message, ...request }) => applyCardDamage(damageWorld, message, request, user.id),
   undoDamage: (message) => undoCardDamage(damageWorld, message),
   setInitiative: (message) => setInitiativeFrom(message),
+  actInCombat({ combatId, combatantId, act }) {
+    actInCombat(combatId, combatantId, act);
+    return null;
+  },
+  addToCombat({ combatId, tokenIds }) {
+    const excluded = addTokensToCombat(encounterWorld, combatId, tokenIds);
+    refreshWorkspaceState();
+    return excluded;
+  },
   reroll: (message, choice) =>
     when(rerollMessage(rerollWorld, message.id, choice, settleRolled), (reason) => {
       refreshWorkspaceState();
@@ -5664,27 +5783,21 @@ function initiativeToken(msg: ChatMessageDocument): TokenDocument | null {
   return token?.actorId ? token : null;
 }
 
+/** The encounter a token fights in: the GM may look at another scene. */
+const encounterOf = (token: TokenDocument | null): CombatDocument | null =>
+  combatCtrl.getActiveCombat((token && encounterWorld.place(token.id)?.sceneId) || undefined);
+
 /** Puts the creature into the active encounter with the total of its check. */
 function setInitiativeFrom(msg: ChatMessageDocument): InitiativeAnswer {
   const token = msg.speaker.token ? tokenOnAnyScene(msg.speaker.token) : null;
   const name = token?.name ?? msg.speaker.alias ?? '';
-  const combat = combatCtrl.getActiveCombat();
+  const combat = encounterOf(token);
   if (!combat) return { error: 'noEncounter', name };
-  if (!token) return { error: 'noToken', name };
-  const actor = getPreparedActorById(token.actorId);
-  const combatant =
-    combat.combatants.find((c) => c.tokenId === token.id) ??
-    combatCtrl.addCombatant(combat.id, {
-      tokenId: token.id,
-      actorId: token.actorId,
-      sceneId: sceneWithToken(token.id)?.id ?? currentSceneRef.value?.id ?? '',
-      name: token.name,
-      img: token.texture.src,
-      hidden: token.hidden,
-      isNpc: actor ? actor.type !== 'character' : token.disposition === 'hostile',
-    });
-  const value = Number((msg.rolls[0] as Record<string, unknown> | undefined)?.['total'] ?? 0);
-  combatCtrl.setInitiative(combat.id, combatant.id, value);
+  const combatant = token && combatantOfToken(encounterWorld, combat.id, token.id);
+  if (!combatant) return { error: 'noToken', name };
+  const roll = msg.rolls[0] as (Partial<StructuredRollCard> & { total?: number }) | undefined;
+  const value = Number(roll?.total ?? 0);
+  combatCtrl.setInitiative(combat.id, combatant.id, value, roll?.check?.statistic ?? null);
   refreshWorkspaceState();
   syncSelectedTokenHud();
   return { name, value };
@@ -5692,14 +5805,14 @@ function setInitiativeFrom(msg: ChatMessageDocument): InitiativeAnswer {
 
 /** Why the creature cannot roll initiative now; the encounters are known to the host alone. */
 function initiativeRefusal(token: TokenDocument | null, name?: string | null): InitiativeRefusal | null {
-  if (combatCtrl.getActiveCombat() && token) return null;
-  return { error: combatCtrl.getActiveCombat() ? 'noToken' : 'noEncounter', name: token?.name ?? name ?? '' };
+  const combat = encounterOf(token);
+  if (combat && token) return null;
+  return { error: combat ? 'noToken' : 'noEncounter', name: token?.name ?? name ?? '' };
 }
 
 /** Initiative of a hidden combatant is for the GM. */
 const isHiddenCombatant = (token: TokenDocument | null): boolean =>
-  (combatCtrl.getActiveCombat()?.combatants.find((c) => c.tokenId === token?.id)?.hidden ??
-    token?.hidden) === true;
+  (encounterOf(token)?.combatants.find((c) => c.tokenId === token?.id)?.hidden ?? token?.hidden) === true;
 
 function tellInitiative(answer: InitiativeAnswer): void {
   const { name } = answer;
@@ -5708,12 +5821,50 @@ function tellInitiative(answer: InitiativeAnswer): void {
 }
 
 /** Initiative is a check like any other (`Combat#rollInitiative`): with its window, card and reroll. */
-function rollInitiativeOf(combatants: readonly CombatantDocument[]): void {
+/** Right click on the die of the combat panel: initiative with another statistic, this once. */
+function askInitiativeStatistic({ id, tokenId, actorId }: CombatantDocument): void {
+  const token = tokenId ? tokenOnAnyScene(tokenId) : null;
+  const actor = token ? getEffectiveActorForToken(token) : getPreparedActorById(actorId);
+  const known = actor && pluginManager.registry.getCombatHooks()?.initiativeStatistics?.(actor, sheetLocale.value);
+  if (!known) return;
+  const prefix = 'initiative?';
+  hudDialog.value = {
+    dialog: {
+      title: t('docs.combat.panel.statistic'),
+      form: {
+        actionPrefix: prefix,
+        confirmLabel: t('docs.combat.rollOne'),
+        fields: [
+          {
+            id: 'statistic',
+            type: 'select',
+            label: t('docs.combat.initiative'),
+            value: known.selected,
+            options: [...known.options],
+          },
+        ],
+      },
+    },
+    actorId: actorId ?? undefined,
+    tokenId: tokenId ?? '',
+    run: (answer) => {
+      const statistic = new URLSearchParams(answer.slice(prefix.length)).get('statistic');
+      const combatant = activeCombat.value?.combatants.find((c) => c.id === id);
+      if (combatant && statistic) rollInitiativeOf([combatant], undefined, statistic);
+    },
+  };
+}
+
+function rollInitiativeOf(
+  combatants: readonly CombatantDocument[],
+  rollMode?: RollMode,
+  statistic?: string,
+): void {
   const system = pluginManager.registry.getCombatHooks()?.initiativeRoll;
   for (const { tokenId, actorId, name } of combatants) {
     const token = tokenId ? tokenOnAnyScene(tokenId) : null;
     const actor = token ? getEffectiveActorForToken(token) : getPreparedActorById(actorId);
-    const known = actor && system?.(actor, sheetLocale.value);
+    const known = actor && system?.(actor, sheetLocale.value, statistic);
     handleSheetRoll(
       {
         label: t('docs.combat.initiative'),
@@ -5721,6 +5872,7 @@ function rollInitiativeOf(combatants: readonly CombatantDocument[]): void {
         kind: 'check',
         ...known,
         check: { action: 'initiative', ...known?.check, initiative: true },
+        ...(rollMode ? { rollMode } : {}),
         speakerTokenId: tokenId ?? undefined,
         speakerAlias: name,
       },
@@ -6047,10 +6199,11 @@ function openTokenActorSheet(tokenId: string): void {
 
   const syntheticCtx: SheetContext<ActorDocument> = {
     ...baseCtx,
+    initiativeBlock: () => initiativeBlockOf((c) => c.tokenId === tokenId),
     getDocument: () => {
       const curTok = readToken();
       const curBase = actorsList.value.find((a) => a.id === baseActor.id) ?? null;
-      return curTok ? resolveEffectiveTokenActor(curTok, curBase, (a) => pluginManager.registry.runPrepareActorData(a)) : null;
+      return curTok ? resolveEffectiveTokenActor(curTok, curBase, prepareForToken) : null;
     },
     getRawDocument: () => {
       const curTok = readToken();
@@ -6143,6 +6296,15 @@ function openTokenActorSheet(tokenId: string): void {
   );
 }
 
+/** Initiative is rolled once an encounter, and only while there is one. */
+function initiativeBlockOf(
+  isOwn: (combatant: CombatantDocument) => boolean,
+): 'noEncounter' | 'alreadyRolled' | null {
+  const combat = combatCtrl.getActiveCombat();
+  if (!combat) return 'noEncounter';
+  return typeof combat.combatants.find(isOwn)?.initiative === 'number' ? 'alreadyRolled' : null;
+}
+
 function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
   const viewer = { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER };
   const initialActor = actorsList.value.find((a) => a.id === actorId);
@@ -6211,6 +6373,7 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
       }),
     richTextEditor: LazySheetRichTextEditor,
     getSystemSetting,
+    initiativeBlock: () => initiativeBlockOf((c) => c.actorId === actorId),
     placeTemplate: (tpl) => {
       engineRef.value?.beginTemplatePreview({
         t: tpl.t,
@@ -6582,6 +6745,9 @@ function handleDeleteScene(id: string): void {
   scenesById.delete(id);
   allScenesList.value = Array.from(scenesById.values());
   void localWorldStorage.deleteDocument(LOCAL_WORLD_ID, 'Scene', id);
+  for (const combat of combatCtrl.listAllCombats()) {
+    if (combat.sceneId === id) combatCtrl.linkToScene(combat.id, null);
+  }
   if (currentSceneRef.value?.id === id) {
     const fallback = allScenesList.value[0];
     if (fallback) loadSceneIntoCanvas(fallback);
@@ -6906,106 +7072,390 @@ function handleDeleteFolder(id: string): void {
   refreshWorkspaceState();
 }
 
-function applyCombatTurnAutomation(
-  combatant: { tokenId: string | null; actorId: string | null; name: string } | undefined,
-  phase: 'start' | 'end',
-): void {
-  if (!combatant) return;
-  const combatAuto = pluginManager.registry.getCombatAutomation();
-  if (!combatAuto) return;
-  const engine = engineRef.value;
-  const token =
-    combatant.tokenId && engine ? (engine.tokens.getToken(combatant.tokenId) ?? null) : null;
-  const actor = combatant.actorId
-    ? (actorsList.value.find((a) => a.id === combatant.actorId) ?? null)
-    : null;
-  if (!token && !actor) return;
+/** Who a card of the running encounter speaks for. */
+function voiceOf(alias: string, actorId?: string | null, tokenId?: string | null): PostChatContext {
+  return {
+    author: {
+      id: viewerUserId.value,
+      name: viewerName.value,
+      role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
+    },
+    defaultRollMode: chatRollMode.value,
+    speaker: {
+      scene: currentSceneRef.value?.id ?? null,
+      actor: actorId ?? null,
+      token: tokenId ?? null,
+      alias,
+    },
+  };
+}
 
-  const res =
-    phase === 'start'
-      ? combatAuto.runTurnStart({
-          token,
-          actor,
-          effectiveActor: getEffectiveActorForToken(token),
-          hasPlayerOwner: actor !== null && checkWorld.hasPlayerOwner(actor),
-          locale: sheetLocale.value,
-        })
-      : combatAuto.runTurnEnd({
-          token,
-          actor,
-          effectiveActor: getEffectiveActorForToken(token),
-          locale: sheetLocale.value,
-          getSetting: (key) => getSystemSetting(key),
-        });
+/** Values of effects that the system has rolled. */
+/** The players do not see the creature on the map, or not among the combatants: no word of its turn. */
+function actsInSecret(tokenId: string | null | undefined): boolean {
+  if (!tokenId) return false;
+  const isIt = (c: CombatantDocument): boolean => c.tokenId === tokenId && c.hidden;
+  return (
+    tokenOnAnyScene(tokenId)?.hidden === true ||
+    combatCtrl.listAllCombats().some((combat) => combat.combatants.some(isIt))
+  );
+}
 
-  if (res.actorSystemPatch && actor) {
-    updateActorDoc(actor.id, { system: res.actorSystemPatch });
-  }
-  let tokenMutated = false;
-  if (token && engine) {
-    const patch: Partial<TokenDocument> = {};
-    if (res.tokenDeltaPatch) patch.delta = res.tokenDeltaPatch;
-    if (res.tokenStatusEffects) patch.statusEffects = res.tokenStatusEffects;
-    if (Object.keys(patch).length > 0) {
-      engine.updateToken(token.id, patch);
-      tokenMutated = true;
-    }
-    syncTokenResourcesForToken(token.id);
-  }
-  if (tokenMutated) {
-    commitSceneMutation(combatant.name);
-  }
-
-  for (const roll of res.rolls ?? []) {
-    handleSheetRoll(
-      { ...roll, speakerAlias: combatant.name, speakerTokenId: token?.id },
-      actor?.id,
-    );
-  }
-
-  for (const m of res.messages) {
-    chatCtrl.postCard(
+function postEffectRolls(rolls: readonly EffectRoll[], actor: ActorDocument, token: TokenDocument | null): void {
+  for (const { label, img, result } of rolls) {
+    chatCtrl.postStructuredRoll(
       {
-        title: m.title,
-        content: m.detail,
-        isDamageReport: m.tone === 'danger',
-        ...(m.ownersOnly && actor ? { whisper: ownerIdsOf(actor) } : {}),
+        label,
+        formula: result.formula,
+        evaluated: result,
+        img,
+        ...(actsInSecret(token?.id) ? { rollMode: 'gmroll' } : {}),
       },
-      {
-        author: {
-          id: viewerUserId.value,
-          name: viewerName.value,
-          role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
-        },
-        defaultRollMode: chatRollMode.value,
-        speaker: {
-          scene: currentSceneRef.value?.id ?? null,
-          actor: combatant.actorId,
-          token: combatant.tokenId,
-          alias: combatant.name,
-        },
-      },
+      voiceOf(token?.name || actor.name, actor.id, token?.id),
     );
-  }
-  if (token) {
-    runAuraAutomation({ type: phase === 'start' ? 'turn-start' : 'turn-end', tokenId: token.id });
   }
 }
 
-/** PF2e tracker: whether players can read a combatant's name; `null` while the setting is off. */
-const combatantNameVisibility = computed<Record<string, boolean> | null>(() => {
-  void editorRevision.value;
-  if (!isGm.value || getSystemSetting('tokenSetsNameVisibility') !== true) return null;
-  const out: Record<string, boolean> = {};
-  for (const c of activeCombat.value?.combatants ?? []) {
-    const tok = c.tokenId ? engineRef.value?.tokens.getToken(c.tokenId) : null;
-    const actor = actorsList.value.find((a) => a.id === (tok?.actorId ?? c.actorId));
-    // The names of the party are always known
-    if (!tok || actor?.type === 'character') continue;
-    out[c.id] = tok.displayName === 'always' || tok.displayName === 'hover';
+function postTurnMessages(
+  messages: readonly CombatTurnTickMessage[],
+  { name, tokenId }: { readonly name: string; readonly tokenId?: string | null },
+  actor: ActorDocument | null,
+): void {
+  const secret = actsInSecret(tokenId);
+  for (const { title, detail, entries, tone, ownersOnly, gmOnly } of messages) {
+    chatCtrl.postCard(
+      {
+        title,
+        content: detail,
+        entries,
+        isDamageReport: tone === 'danger',
+        ...(gmOnly || secret ? { whisper: gmUserIds() } : ownersOnly && actor ? { whisper: ownerIdsOf(actor) } : {}),
+      },
+      voiceOf(name, actor?.id, tokenId),
+    );
   }
-  return out;
+}
+
+/** The creature a combatant stands for, wherever its token is. */
+function fighterOf(combatant: CombatantDocument): { token: TokenDocument | null; actor: ActorDocument | null } {
+  const token = (combatant.tokenId && tokenOnAnyScene(combatant.tokenId)) || null;
+  const actorId = token?.actorId ?? combatant.actorId;
+  return { token, actor: actorsList.value.find((a) => a.id === actorId) ?? null };
+}
+
+function turnInput(combatant: CombatantDocument, passed = false): CombatTurnTickInput {
+  const { token, actor } = fighterOf(combatant);
+  return {
+    token,
+    actor,
+    passed,
+    effectiveActor: token ? getEffectiveActorForToken(token) : getPreparedActorById(actor?.id),
+    hasPlayerOwner: actor !== null && checkWorld.hasPlayerOwner(actor),
+    hiddenCombatant: combatant.hidden,
+    locale: sheetLocale.value,
+    getSetting: (key) => getSystemSetting(key),
+  };
+}
+
+/** Familiars and the like, who have no turn of their own, with their tokens on the scene of the fighter. */
+function companionsOf(combatant: CombatantDocument): { token: TokenDocument | null; actor: ActorDocument }[] {
+  const { token, actor } = fighterOf(combatant);
+  const companions = actor && pluginManager.registry.getCombatAutomation()?.companionsOf?.(actor, actorsList.value);
+  if (!companions?.length) return [];
+  const scene = token && (onCanvas(token.id) ? null : sceneWithToken(token.id));
+  const tokens = scene ? scene.tokens : (engineRef.value?.tokens.getAllTokens() ?? []);
+  return companions.map((other) => ({ actor: other, token: tokens.find((tok) => tok.actorId === other.id) ?? null }));
+}
+
+/** A moment of the encounter changes the items of a creature: uses come back, values are rolled again. */
+function tellItems(token: TokenDocument | null, actor: ActorDocument | null, event: EncounterEventKind): void {
+  const source = token && !token.actorLink ? checkWorld.sourceOfToken(token) : actor;
+  const result = source && pluginManager.registry.getCombatAutomation()?.onEncounterEvent?.({ actor: source, event });
+  if (!result) return;
+  changeTokenItems(token?.id ?? `${ACTOR_HUD_PREFIX}${source.id}`, result.items, []);
+  if (token && onCanvas(token.id)) commitSceneMutation(token.name, 'sync:effects');
+  postEffectRolls(result.rolls, source, token);
+}
+
+function applyTurn(input: CombatTurnTickInput, name: string, phase: 'start' | 'end'): void {
+  const automation = pluginManager.registry.getCombatAutomation();
+  const { token, actor } = input;
+  if (!automation || !(token || actor)) return;
+  const res = phase === 'start' ? automation.runTurnStart(input) : automation.runTurnEnd(input);
+
+  if (res.actorSystemPatch && actor) updateActorDoc(actor.id, { system: res.actorSystemPatch });
+  if (token) {
+    const patch: Partial<TokenDocument> = {
+      ...(res.tokenDeltaPatch ? { delta: res.tokenDeltaPatch } : {}),
+      ...(res.tokenStatusEffects ? { statusEffects: res.tokenStatusEffects } : {}),
+    };
+    if (Object.keys(patch).length > 0) {
+      if (onCanvas(token.id)) {
+        engineRef.value?.updateToken(token.id, patch);
+        commitSceneMutation(name);
+      } else updateStoredToken(token.id, patch);
+    }
+    syncTokenResourcesForToken(token.id);
+  }
+  for (const roll of res.rolls ?? []) {
+    handleSheetRoll({ ...roll, speakerAlias: name, speakerTokenId: token?.id }, actor?.id);
+  }
+  postTurnMessages(res.messages, { name, tokenId: token?.id }, actor);
+}
+
+function applyTurnOf(combatant: CombatantDocument, phase: 'start' | 'end', passed: boolean): void {
+  applyTurn(turnInput(combatant, passed), combatant.name, phase);
+  const event = phase === 'start' ? 'turn-start' : 'turn-end';
+  const { token, actor } = fighterOf(combatant);
+  tellItems(token, actor, event);
+  for (const other of companionsOf(combatant)) {
+    if (phase === 'end') {
+      applyTurn({ ...turnInput(combatant), ...other, effectiveActor: null }, other.token?.name ?? other.actor.name, 'end');
+    }
+    tellItems(other.token, other.actor, event);
+  }
+  if (token) runAuraAutomation({ type: event, tokenId: token.id });
+}
+
+/** PF2e tracker: whether players can read a combatant's name; `null` while the setting is off. */
+/** Something the tracker shows about the tokens has changed. */
+const combatRevision = ref(0);
+let combatRefresh: ReturnType<typeof setTimeout> | null = null;
+function refreshCombatRows(reason: string): void {
+  if (combatRefresh || !activeCombat.value || reason === 'dragMove' || reason === 'marquee') return;
+  combatRefresh = setTimeout(() => {
+    combatRefresh = null;
+    combatRevision.value += 1;
+  }, 50);
+}
+
+const combatantActor = ({ tokenId, actorId }: CombatantDocument): ActorDocument | undefined => {
+  const id = (tokenId && tokenOnAnyScene(tokenId)?.actorId) || actorId;
+  return actorsList.value.find((actor) => actor.id === id);
+};
+
+const mayPing = computed(() => {
+  void editorRevision.value;
+  const role = isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER;
+  return worldSettings.hasPermission({ id: viewerUserId.value, role }, 'pingMap');
 });
+
+/** Hit points for whoever may see them; for the rest how badly it is hurt, if the world lets it. */
+function healthOfCombatant({ tokenId }: CombatantDocument, observed: boolean): CombatRowHealth | null {
+  const token = tokenId ? tokenOnAnyScene(tokenId) : null;
+  const actor = getEffectiveActorForToken(token);
+  const read = pluginManager.registry.getTokenSyncProvider()?.readBarAttribute;
+  // Of a creature the viewer does not know, the token alone tells how much is left
+  if (!token || (actor ? read && !read(actor, 'attributes.hp') : observed)) return null;
+  const { current: hp, max, temp } = resolveTokenHpState(token, actor);
+  const { locale, healthStatuses, allyHealth, enemyHealth } = tokenDisplayPolicy.value;
+  if (!observed) {
+    const shownTo = token.disposition === 'friendly' ? allyHealth : enemyHealth;
+    if (shownTo === 'none' || !worldSettings.healthStatus(sheetLocale.value).enabled) return null;
+  }
+  const total = hp + temp;
+  const stamina = observed && actor ? read?.(actor, 'attributes.hp.sp') : null;
+  return {
+    value: observed ? total : null,
+    hp,
+    max,
+    temp,
+    hue: healthHue(total, max),
+    status: computeHealthEstimate(total, max, locale, healthStatuses).label,
+    stamina: stamina
+      ? { value: stamina.value, max: stamina.max, hue: healthHue(stamina.value, stamina.max) }
+      : null,
+  };
+}
+
+const combatRows = computed<CombatRow[]>(() => {
+  void editorRevision.value;
+  void combatRevision.value;
+  void resolvedAssetUrls.value;
+  const engine = engineRef.value;
+  const setsNames = getSystemSetting('tokenSetsNameVisibility') === true;
+  const users = new Map(worldUsersList.value.map((user) => [user.id, user.name]));
+  const party = new Set(partyMembers.value.map((actor) => actor.id));
+  return buildCombatRows(activeCombat.value, {
+    isGm: isGm.value,
+    viewerId: viewerUserId.value,
+    token: (id) => engine?.tokens.getToken(id) ?? null,
+    isHovered: (id) => engine?.tokens.getVisualState(id)?.hovered === true,
+    image: (combatant) => {
+      if (combatant.img) return resolveMediaUrl(combatant.img);
+      // Without a picture: the same coat of arms as on the token
+      const { tokenId, actorId, name } = combatant;
+      const token = tokenId ? tokenOnAnyScene(tokenId) : null;
+      return portraitFor(token?.actorId || actorId || tokenId || combatant.id, token?.name ?? name, '');
+    },
+    runs: (combatant) => {
+      const actor = combatantActor(combatant);
+      return isGm.value || (actor !== undefined && ownsActor(actor));
+    },
+    observes: (combatant) => {
+      const actor = combatantActor(combatant);
+      if (hudSettings.value.trackerPartyObserved && actor && party.has(actor.id)) return true;
+      return mayObserve(combatant);
+    },
+    isOfPlayer: (combatant) => {
+      const actor = combatantActor(combatant);
+      return actor !== undefined && checkWorld.hasPlayerOwner(actor);
+    },
+    health: healthOfCombatant,
+    isDefeated: (combatant) => combatCtrl.isDefeated(combatant),
+    isParty: (combatant) => {
+      const actor = combatantActor(combatant);
+      return actor !== undefined && (party.has(actor.id) || checkWorld.hasPlayerOwner(actor));
+    },
+    effects: (id) =>
+      (engine?.getShownEffects(id) ?? []).map(({ key, slug, name, valStr, iconUrl }) => ({
+        key,
+        name: name ?? conditionLabel(slug),
+        value: valStr,
+        img: iconUrl,
+      })),
+    resource: (combatant) => {
+      const attribute = worldSettings.get<string>(COMBAT_RESOURCE);
+      const actor = attribute ? combatantActor(combatant) : undefined;
+      // What the enemies have left is for the GM
+      if (!attribute || !actor || !(isGm.value || checkWorld.hasPlayerOwner(actor))) return null;
+      const token = combatant.tokenId ? tokenOnAnyScene(combatant.tokenId) : null;
+      const bar = pluginManager.registry
+        .getTokenSyncProvider()
+        ?.readBarAttribute?.(getEffectiveActorForToken(token) ?? actor, attribute);
+      return bar ? String(bar.value) : null;
+    },
+    nameShown: ({ tokenId, ...combatant }) => {
+      const token = setsNames && tokenId ? engine?.tokens.getToken(tokenId) : null;
+      // The names of the party are always known
+      if (!token || combatantActor({ tokenId, ...combatant })?.type === 'character') return null;
+      return token.displayName === 'always' || token.displayName === 'hover';
+    },
+    targeting: (id) =>
+      (engine?.tokens.getVisualState(id)?.targets ?? []).map(({ userId, color }) => ({
+        userId,
+        name: users.get(userId) ?? (userId === viewerUserId.value ? viewerName.value : ''),
+        color,
+      })),
+  });
+});
+
+const combatPanelShown = computed(() => {
+  const { trackerEnabled, trackerStarted } = hudSettings.value;
+  const viewer = { isGm: isGm.value, onlyStarted: trackerStarted };
+  return trackerEnabled && panelShown(activeCombat.value, combatRows.value, viewer);
+});
+const combatPanelHeight = ref(0);
+/** The effects above it get smaller icons. */
+const combatPanelTall = computed(() => combatPanelHeight.value > window.innerHeight / 2 - 60);
+
+/** The key of the second set of buttons on the combat panel is down (`combat.alternate`). */
+const alternateHeld = ref(false);
+function noteAlternate(ev: KeyboardEvent): void {
+  if (!hotkeyMgr.isHeldBy('combat.alternate', ev)) return;
+  alternateHeld.value = ev.type === 'keydown' && isGm.value && !isTypingIn(ev.target);
+}
+const dropAlternate = (): void => {
+  alternateHeld.value = false;
+};
+onMounted(() => {
+  window.addEventListener('keydown', noteAlternate, true);
+  window.addEventListener('keyup', noteAlternate, true);
+  window.addEventListener('blur', dropAlternate);
+});
+onUnmounted(() => {
+  window.removeEventListener('keydown', noteAlternate, true);
+  window.removeEventListener('keyup', noteAlternate, true);
+  window.removeEventListener('blur', dropAlternate);
+});
+
+/** Threat and award of the encounter, for the GM alone. */
+const encounterMetrics = computed<EncounterMetrics | null>(() => {
+  void editorRevision.value;
+  void combatRevision.value;
+  const metrics = isGm.value ? pluginManager.registry.getCombatHooks()?.metrics : undefined;
+  if (!metrics || !activeCombat.value) return null;
+  const fighters = new Map<string, EncounterFighter>();
+  for (const { tokenId } of activeCombat.value.combatants) {
+    const token = tokenId ? tokenOnAnyScene(tokenId) : null;
+    const actor = token && getEffectiveActorForToken(token);
+    if (actor) fighters.set(token.actorLink ? actor.id : token.id, { actor, disposition: token.disposition });
+  }
+  const party = partyMembers.value.map((actor) => getPreparedActorById(actor.id) ?? actor);
+  return metrics([...fighters.values()], party, sheetLocale.value);
+});
+
+// Kept aside: the actors the threat is counted from are prepared with it
+watch(
+  () => encounterMetrics.value?.threat.slug ?? null,
+  (threat) => {
+    encounterThreat = threat;
+    encounterView = null;
+    editorRevision.value += 1;
+  },
+);
+
+/** Sounds of the encounter, if the GM has chosen files for them. */
+function announceTurn(before: CombatDocument | null, combat: CombatDocument | null): void {
+  const event = combatSoundEvent(before, combat, {
+    isGm: isGm.value,
+    runs: (combatant) => {
+      const actor = combatantActor(combatant);
+      return actor !== undefined && ownsActor(actor);
+    },
+    skips: (combatant) =>
+      combatant.initiative === null ||
+      (worldSettings.get('combatSkipDefeated') !== false && combatCtrl.isDefeated(combatant)),
+  });
+  if (event) playInterfaceSound(parseCombatSounds(worldSettings.get(COMBAT_SOUNDS))[event]);
+}
+
+function playInterfaceSound(src: string): void {
+  const { masterVolume, masterMuted, channels } = audioCtrl.getMixerState();
+  const { volume, muted } = channels.interface;
+  void playSoundFile(src, masterMuted || muted ? 0 : masterVolume * volume);
+}
+
+function openCombatSettings(): void {
+  if (!isGm.value) return;
+  const { registry } = pluginManager;
+  const revised = <T,>(read: () => T): T => {
+    void worldSettings.revision.value;
+    return read();
+  };
+  const marker = () => parseTurnMarker(worldSettings.get(COMBAT_TURN_MARKER));
+  const sounds = () => parseCombatSounds(worldSettings.get(COMBAT_SOUNDS));
+  openCombatTrackerConfigWindow(
+    floatingWindows,
+    {
+      get entries() {
+        const all = revised(() => registry.listSettings().filter((entry) => entry.combat));
+        const isCore = (entry: { pluginId: string }): boolean => entry.pluginId === CORE_NAMESPACE;
+        return { before: all.filter(isCore), after: all.filter((entry) => !isCore(entry)) };
+      },
+      get resource() {
+        return revised(() => worldSettings.get<string>(COMBAT_RESOURCE) ?? '');
+      },
+      get resources() {
+        const options = registry.getTokenSyncProvider()?.getTrackedAttributeOptions?.(null, sheetLocale.value);
+        return [{ value: '', label: t('game.windows.none') }, ...(options ?? [])];
+      },
+      get marker() {
+        return revised(marker);
+      },
+      get sounds() {
+        return revised(sounds);
+      },
+      change: ({ pluginId, key, value }) => registry.setSetting(pluginId, key, value),
+      setResource: (attribute) => worldSettings.set(COMBAT_RESOURCE, attribute),
+      setMarker: (patch) => worldSettings.set(COMBAT_TURN_MARKER, { ...marker(), ...patch }),
+      setSounds: (patch) => worldSettings.set(COMBAT_SOUNDS, { ...sounds(), ...patch }),
+      pickFile: (accept, onPick) => openFiles({ accept, onPick }),
+      play: playInterfaceSound,
+    },
+    { t },
+  );
+}
 
 /** Same steps as PF2e `CombatantPF2e#toggleNameVisibility`. */
 const NAME_TOGGLES: Readonly<Record<TokenDocument['displayName'], TokenDocument['displayName']>> = {
@@ -7025,35 +7475,226 @@ function toggleCombatantName(combatantId: string): void {
   commitSceneMutation(t('docs.combat.toggleName'));
 }
 
-/** Every way to change the turn comes here: ends of turns, passing time and durations hang on it. */
-function advanceCombat(move: 'start' | 'next' | 'previous' | 'delay', combatantId?: string): void {
-  const before = combatCtrl.getActiveCombat();
-  if (!before || !isGm.value) return;
-  const current = (combat: CombatDocument): CombatDocument['combatants'][number] | undefined =>
-    combat.turn === null ? undefined : combat.combatants[combat.turn];
-  if (move === 'next' && before.started) applyCombatTurnAutomation(current(before), 'end');
+// --- Encounters ----------------------------------------------------------------------------------------
+const encounterWorld: EncounterWorld = {
+  tracker: combatCtrl,
+  place(tokenId) {
+    const live = engineRef.value?.tokens.getToken(tokenId);
+    const current = currentSceneRef.value;
+    if (live && current) return { token: live, sceneId: current.id };
+    const scene = sceneWithToken(tokenId);
+    const stored = scene?.id === current?.id ? null : scene?.tokens.find((tok) => tok.id === tokenId);
+    if (scene && stored) return { token: stored, sceneId: scene.id };
+    // While the world is being opened nothing is known about its tokens
+    return scenesById.size === 0 || !engineRef.value ? undefined : null;
+  },
+  actorOf: (token) => actorsList.value.find((actor) => actor.id === token.actorId) ?? null,
+  hasPlayerOwner: (actor) => checkWorld.hasPlayerOwner(actor),
+  excludedAs: (actor) =>
+    pluginManager.registry.getCombatHooks()?.excludes?.(
+      getPreparedActorById(actor.id) ?? actor,
+      sheetLocale.value,
+    ) ?? null,
+  membersOf: (actor) => pluginManager.registry.getCombatHooks()?.membersOf?.(actor) ?? null,
+  tokenOf(actorId, sceneId) {
+    const tokens =
+      sceneId === currentSceneRef.value?.id
+        ? engineRef.value?.tokens.getAllTokens()
+        : storedScenes().find((scene) => scene.id === sceneId)?.tokens;
+    return tokens?.find((token) => token.actorId === actorId && token.actorLink) ?? null;
+  },
+};
 
-  if (move === 'start') combatCtrl.startCombat(before.id);
-  else if (move === 'next') combatCtrl.nextTurn(before.id);
-  else if (move === 'previous') combatCtrl.previousTurn(before.id);
-  else combatCtrl.delayTurn(before.id, combatantId);
-  const after = combatCtrl.getActiveCombat();
-  if (!after) return;
+for (const event of [
+  'onCombatStart',
+  'onRoundStart',
+  'onTurnStart',
+  'onTurnEnd',
+  'onCombatEnd',
+] as const) {
+  combatCtrl.on(event, (payload) => {
+    if (!keepsTime()) return;
+    try {
+      pluginManager.registry.getCombatHooks()?.[event]?.(payload);
+    } catch (err) {
+      console.warn(`Delve: ${event} of the game system failed`, err);
+    }
+  });
+}
 
-  const rounds = before.started ? after.round - before.round : 0;
-  const roundSeconds = pluginManager.registry.getCombatAutomation()?.roundSeconds ?? 0;
-  if (rounds !== 0) passWorldTime(worldTimeSec.value + rounds * roundSeconds);
-  else trackEffects();
-  if (move !== 'previous' && current(after)?.id !== current(before)?.id) {
-    applyCombatTurnAutomation(current(after), 'start');
+/** Brings the encounters in step with the tokens of the world; `true` when something has changed. */
+function followCombatants(): boolean {
+  if (!keepsTime()) return false;
+  let changed = false;
+  const off = combatCtrl.onChange(() => (changed = true));
+  const turns = followWorld(encounterWorld);
+  off();
+  for (const turn of turns) settleTurn(turn);
+  return changed;
+}
+
+/** Foundry `Combatant#toggleDefeated` with everything the change sets off. */
+function markCombatantDefeated(tokenId: string, defeated: boolean): void {
+  let changed = false;
+  for (const combat of combatCtrl.listAllCombats()) {
+    const combatant = combat.combatants.find((c) => c.tokenId === tokenId);
+    if (!combatant || combatant.defeated === defeated) continue;
+    combatCtrl.updateCombatant(combat.id, combatant.id, { defeated });
+    changed = true;
   }
+  if (!changed || !defeated) return;
+  const tokens = engineRef.value?.tokens;
+  if (tokens?.getTargetsForUser(viewerUserId.value).includes(tokenId)) {
+    tokens.toggleTarget(tokenId, viewerUserId.value);
+  }
+  const token = tokenOnAnyScene(tokenId);
+  const actor = token && getEffectiveActorForToken(token);
+  if (!actor) return;
+  const rollMode = checkWorld.hasPlayerOwner(actor) ? 'public' : 'gmroll';
+  const notes = pluginManager.registry.getCombatAutomation()?.deathNotes?.(actor, sheetLocale.value);
+  for (const card of notes ?? []) {
+    handleSheetChatCard({ ...card, rollMode, speakerAlias: token.name, speakerTokenId: tokenId }, actor.id);
+  }
+}
+
+/** The skull of the tracker is the one on the token. */
+function toggleDefeated(combat: CombatDocument, combatantId: string): void {
+  const combatant = combat.combatants.find((c) => c.id === combatantId);
+  if (!combatant) return;
+  const defeated = !combatCtrl.isDefeated(combatant);
+  const token = combatant.tokenId ? tokenOnAnyScene(combatant.tokenId) : null;
+  if (!token) {
+    combatCtrl.updateCombatant(combat.id, combatantId, { defeated });
+    return;
+  }
+  const mark: Partial<TokenDocument> = { overlayEffect: defeated ? 'dead' : null };
+  if (onCanvas(token.id)) {
+    engineRef.value?.updateToken(token.id, mark);
+    commitSceneMutation(t('game.hud.status'));
+  } else updateStoredToken(token.id, mark);
+  markCombatantDefeated(token.id, defeated);
+}
+
+function tellExcluded(excluded: readonly EncounterExclusion[] | null | undefined): void {
+  for (const { name, kind } of excluded ?? []) {
+    notify(t('docs.combat.excluded', { name, kind }), 'info');
+  }
+}
+
+/** The GM opens an encounter when there is none; a player joins with their own creatures. */
+function bringIntoCombat(tokenIds: readonly string[]): void {
+  const session = remotePlayerClient();
+  const combat = combatCtrl.getActiveCombat();
+  if (session) {
+    if (!combat) {
+      notify(t('docs.combat.noEncounter'), 'warning');
+      return;
+    }
+    void askHost<EncounterExclusion[]>(session, {
+      type: 'combat.add',
+      combatId: combat.id,
+      tokenIds: [...tokenIds],
+    }).then(tellExcluded);
+    return;
+  }
+  const { id } = combat ?? combatCtrl.createCombat({ activate: true });
+  tellExcluded(addTokensToCombat(encounterWorld, id, tokenIds));
   refreshWorkspaceState();
+}
+
+function takeOutOfCombat(tokenIds: readonly string[]): void {
+  const combat = combatCtrl.getActiveCombat();
+  if (!combat) return;
+  const session = remotePlayerClient();
+  if (session) {
+    for (const { id, tokenId } of combat.combatants) {
+      if (tokenId && tokenIds.includes(tokenId)) requestCombatAct(id, 'remove');
+    }
+    return;
+  }
+  for (const turn of removeTokensFromCombat(encounterWorld, combat.id, tokenIds)) settleTurn(turn);
+  refreshWorkspaceState();
+}
+
+/** Every change of a turn comes here: ends of turns, passing time and durations hang on it. */
+function settleTurn(change: TurnChange | null): void {
+  if (!change) return;
+  if (change.noneRemaining) notify(t('docs.combat.noneRemaining'), 'warning');
+  clearMovement(turnTakers(change).flatMap(({ tokenId }) => tokenId ?? []));
+  const roundSeconds = pluginManager.registry.getCombatAutomation()?.roundSeconds ?? 0;
+  for (const step of turnSteps(change)) {
+    if (step.kind === 'time') {
+      if (change.rounds !== 0) passWorldTime(worldTimeSec.value + change.rounds * roundSeconds);
+      else trackEffects();
+    } else if (step.kind === 'event') {
+      const { token, actor } = fighterOf(step.combatant);
+      tellItems(token, actor, step.event);
+    } else if (step.kind === 'card') {
+      if (combatCtrl.isDefeated(step.combatant)) continue;
+      const input = turnInput(step.combatant);
+      const card = pluginManager.registry.getCombatAutomation()?.turnCard?.(input);
+      if (card) postTurnMessages([card], step.combatant, input.actor);
+    } else applyTurnOf(step.combatant, step.kind, step.passed);
+  }
+}
+
+function moveCombat(move: TurnMove): void {
+  const combat = combatCtrl.getActiveCombat();
+  if (!combat || !keepsTime()) return;
+  settleTurn(combatCtrl.move(combat.id, move));
+  refreshWorkspaceState();
+}
+
+/** On the GM's machine, for the GM or for the player who runs the combatant. */
+function actInCombat(combatId: string, combatantId: string, act: CombatantAct): void {
+  const acts: Record<CombatantAct, () => TurnChange | null> = {
+    endTurn: () => combatCtrl.move(combatId, 'nextTurn'),
+    previousTurn: () => combatCtrl.move(combatId, 'previousTurn'),
+    delay: () => combatCtrl.delay(combatId, combatantId),
+    join: () => combatCtrl.join(combatId, combatantId),
+    remove: () => combatCtrl.removeCombatant(combatId, combatantId),
+  };
+  settleTurn(acts[act]());
+  refreshWorkspaceState();
+  syncSelectedTokenHud();
+}
+
+function requestCombatAct(combatantId: string, act: CombatantAct): void {
+  const combat = combatCtrl.getActiveCombat();
+  if (!combat) return;
+  const session = remotePlayerClient();
+  if (session) sendPlayerCommand(session, { type: 'combat.act', combatId: combat.id, combatantId, act });
+  else actInCombat(combat.id, combatantId, act);
+}
+
+async function endCombat(): Promise<void> {
+  const combat = combatCtrl.getActiveCombat();
+  if (!combat || !keepsTime()) return;
+  const ok = await confirmDialog({
+    title: t('docs.combat.endTitle'),
+    message: t('docs.combat.endConfirm'),
+    danger: true,
+  });
+  if (!ok || !combatCtrl.deleteCombat(combat.id)) return;
+  if (combat.started) trackEffects(combat);
+  encounterGone();
+  refreshWorkspaceState();
+}
+
+/** Nobody stays a target for the next fight. */
+function encounterGone(): void {
+  engineRef.value?.tokens.clearTargets(viewerUserId.value);
+  syncSelectedTokenHud();
 }
 
 function handleSidebarCombatAction(action: SidebarCombatAction): void {
   if (action.type === 'create') {
-    combatCtrl.createCombat({ sceneId: currentSceneRef.value?.id ?? null, activate: true });
+    combatCtrl.createCombat({ activate: true });
     refreshWorkspaceState();
+    return;
+  }
+  if (action.type === 'settings') {
+    openCombatSettings();
     return;
   }
   if (action.type === 'select') {
@@ -7063,51 +7704,139 @@ function handleSidebarCombatAction(action: SidebarCombatAction): void {
   }
   const active = activeCombat.value;
   if (!active) return;
+  const combatantId = 'id' in action ? action.id : null;
+  const combatant = active.combatants.find((c) => c.id === combatantId);
   switch (action.type) {
-    case 'roll-init':
+    case 'roll': {
+      const { target, secret } = action;
       rollInitiativeOf(
-        typeof action.target === 'string'
-          ? combatCtrl.combatantsWithoutInitiative(active.id, action.target)
-          : active.combatants.filter((c) => c.id === (action.target as { id: string }).id),
+        typeof target === 'string'
+          ? combatCtrl.combatantsWithoutInitiative(active.id, target)
+          : active.combatants.filter((c) => c.id === target.id),
+        secret ? (isGm.value ? 'gmroll' : 'blindroll') : undefined,
       );
       return;
-    case 'reset-init':
-      combatCtrl.resetInitiative(active.id);
-      break;
-    case 'start':
-      advanceCombat('start');
+    }
+    case 'roll-with':
+      if (combatant) askInitiativeStatistic(combatant);
       return;
-    case 'next-turn':
-      advanceCombat('next');
-      return;
-    case 'prev-turn':
-      advanceCombat('previous');
+    case 'turn':
+      moveCombat(action.move);
       return;
     case 'end':
-      combatCtrl.endCombat(active.id);
-      trackEffects(active);
-      break;
-    case 'delay':
-      advanceCombat('delay', action.combatantId);
+      void endCombat();
       return;
-    case 'resume':
-      combatCtrl.resumeDelayedTurn(active.id, action.combatantId);
+    case 'act':
+      requestCombatAct(action.id, action.act);
+      return;
+    case 'hover': {
+      const tokens = engineRef.value?.tokens;
+      const tokenId = combatant?.tokenId;
+      const seen = tokenId && engineRef.value?.isTokenInView(tokenId) && !tokens?.isSelected(tokenId);
+      tokens?.setHoveredToken(seen ? tokenId : null);
+      return;
+    }
+    case 'token':
+    case 'pan':
+    case 'ping':
+    case 'target':
+      if (combatant) pointAtCombatant(combatant, action.type, action.type === 'target' && action.add);
+      return;
+    case 'sheet':
+      if (combatant && mayObserve(combatant)) openCombatantSheet(combatant);
+      return;
+    case 'configure':
+      if (combatant) configureCombatant(active.id, combatant);
+      return;
+    case 'reset':
+      combatCtrl.resetInitiative(active.id);
       break;
-    case 'move':
-      combatCtrl.reorderCombatant(active.id, action.id, action.toIndex);
+    case 'clear-movement':
+      clearMovement(active.combatants.flatMap(({ tokenId }) => tokenId ?? []));
       break;
-    case 'toggle-hidden':
-      combatCtrl.toggleHidden(active.id, action.id);
+    case 'link':
+      combatCtrl.linkToScene(active.id, action.linked ? (currentSceneRef.value?.id ?? null) : null);
       break;
-    case 'toggle-name':
-      toggleCombatantName(action.id);
+    case 'drop':
+      if (combatant?.initiative === null) {
+        notify(t('docs.combat.unrolled', { name: combatant.name }), 'danger');
+        return;
+      }
+      combatCtrl.dropCombatant(active.id, action.id, action.toIndex);
       break;
-    case 'toggle-defeated':
-      combatCtrl.toggleDefeated(active.id, action.id);
+    case 'initiative': {
+      const value = typedInitiative(action.text, combatant?.initiative ?? null);
+      if (value === null) return;
+      combatCtrl.setInitiative(active.id, action.id, value);
+      break;
+    }
+    case 'clear-initiative':
+      combatCtrl.updateCombatant(active.id, action.id, { initiative: null });
+      break;
+    case 'toggle':
+      if (action.what === 'name') toggleCombatantName(action.id);
+      else if (action.what === 'defeated') toggleDefeated(active, action.id);
+      else if (combatant) combatCtrl.updateCombatant(active.id, action.id, { hidden: !combatant.hidden });
       break;
   }
   syncSelectedTokenHud();
   refreshWorkspaceState();
+}
+
+function mayObserve(combatant: CombatantDocument): boolean {
+  const actor = combatantActor(combatant);
+  if (isGm.value || !actor) return isGm.value;
+  const viewer = { id: viewerUserId.value, role: USER_ROLES.PLAYER };
+  return resolveOwnership(actor.ownership, viewer) >= OWNERSHIP_LEVELS.OBSERVER;
+}
+
+function openCombatantSheet({ tokenId, actorId }: CombatantDocument): void {
+  if (tokenId && engineRef.value?.tokens.getToken(tokenId)) openTokenActorSheet(tokenId);
+  else if (actorId) openActorSheet(actorId);
+}
+
+/** Buttons of a combatant that work with its token on the scene. */
+function pointAtCombatant(
+  combatant: CombatantDocument,
+  what: 'token' | 'pan' | 'ping' | 'target',
+  addTarget: boolean,
+): void {
+  const engine = engineRef.value;
+  const token = combatant.tokenId ? engine?.tokens.getToken(combatant.tokenId) : null;
+  if (what === 'token' && !mayObserve(combatant)) return;
+  if (!engine || !token || !engine.isTokenInView(token.id)) {
+    notify(t('docs.combat.notVisible'), 'warning');
+    return;
+  }
+  if (what === 'ping') {
+    pingToken(token);
+    return;
+  }
+  if (what === 'target') {
+    const viewer = viewerUserId.value;
+    const targeted = engine.tokens.getTargetsForUser(viewer).includes(token.id);
+    if (targeted && !addTarget) engine.tokens.clearTargets(viewer);
+    else engine.tokens.toggleTarget(token.id, viewer, viewerColor.value, addTarget);
+    return;
+  }
+  if (what === 'token' && canEditTokenDocument(token)) engine.tokens.selectToken(token.id);
+  engine.flyToToken(token.id);
+}
+
+function configureCombatant(combatId: string, { id, name }: CombatantDocument): void {
+  openCombatantConfigWindow(floatingWindows, {
+    id,
+    title: t('docs.combat.config.title', { name }),
+    getCombatant: () =>
+      combatsList.value.flatMap((combat) => combat.combatants).find((c) => c.id === id) ?? null,
+    update: (patch) => {
+      combatCtrl.updateCombatant(combatId, id, patch);
+      // An own name or picture given up: the ones of the token come back
+      followCombatants();
+      refreshWorkspaceState();
+    },
+    pickImage: (onPick) => openFiles({ accept: 'image', onPick }),
+  });
 }
 
 function handleSidebarDocAction(action: SidebarDocAction): void {
@@ -7916,6 +8645,9 @@ function getSidebarBindingProps(): Record<string, unknown> {
     rollMode: chatRollMode.value,
     combats: combatsList.value,
     activeCombat: activeCombat.value,
+    combatRows: combatRows.value,
+    encounterMetrics: encounterMetrics.value,
+    mayPing: mayPing.value,
     scenes: allScenesList.value,
     activeSceneId: activeSceneId.value,
     actors: actorsList.value,
@@ -8131,6 +8863,7 @@ async function openHostSession(payload: {
         getViewerId: () => viewerUserId.value,
         onTokensChanged: refreshRemoteTokens,
         onTemplatesChanged: () => (editorRevision.value += 1),
+        onSceneFollowed: (before, after) => sceneHistory.absorb(after, before),
       });
     }
     const info = await controller.open();
@@ -8348,6 +9081,15 @@ function makeDocumentSink(): SessionDocumentSink {
         worldUsersList.value = next;
       },
     },
+    combats: {
+      tracker: combatCtrl,
+      onRemote() {
+        const before = activeCombat.value?.id;
+        showEncounters();
+        if (before && !combatCtrl.getCombat(before)) encounterGone();
+        else syncSelectedTokenHud();
+      },
+    },
     settings: {
       worldDocuments: () => worldSettings.worldDocuments(),
       applyRemote: (docs) => worldSettings.applyRemote(docs),
@@ -8368,7 +9110,7 @@ function makeDocumentSink(): SessionDocumentSink {
 function attachClientDocuments(client: ClientSessionController['state']): void {
   const userId = client.getUserId();
   if (userId) viewerUserId.value = userId;
-  chatIsForeign = true;
+  gameIsForeign = true;
   documentBridge?.dispose();
   documentBridge = bindClientDocuments(client, makeDocumentSink());
 }
@@ -8511,10 +9253,7 @@ function syncPluginState(): void {
   hasCharacterBuilder.value = Boolean(pluginManager.registry.getCharacterBuilder());
   systemToolsList.value = pluginManager.registry.getSystemTools();
   conditionVisuals.value = pluginManager.registry.getConditionVisuals();
-  deadOverlayIcon.value = pluginManager.registry.getConditionVisual('dead')?.img ?? '';
-  engineRef.value?.setStatusIconResolver(
-    (slug) => pluginManager.registry.getConditionVisual(slug)?.img ?? null,
-  );
+  applyDeadIcon();
   const labels = new Map<string, { ru: string; en: string }>();
   for (const def of pluginManager.registry.getActorTypes()) {
     labels.set(`Actor:${def.type}`, { ru: def.label, en: def.labelEn ?? def.label });
@@ -8546,6 +9285,7 @@ async function activateWorldGameSystem(): Promise<void> {
       systemId: props.world.system,
       storage: localWorldStorage,
       getWorldActors: () => actorsList.value,
+      getEncounter: encounterNow,
     });
     // The system registers its dictionaries straight into the shared i18n manager:
     // re-render text that was already on screen with the new keys.
@@ -8975,6 +9715,7 @@ async function syncCurrentWorkspaceToStorage(): Promise<void> {
     await localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Playlist', pl);
   }
   await chatLog.flush();
+  await encounterStore.flush();
 }
 
 async function handleExportWorldBackup(): Promise<void> {
@@ -9020,6 +9761,18 @@ async function handleImportWorldBackup(file: File): Promise<void> {
   }
 }
 
+let shownEncounters = -1;
+
+/** Puts the encounters of the viewed scene on the screen. */
+function showEncounters(): void {
+  if (shownEncounters === combatCtrl.version) return;
+  shownEncounters = combatCtrl.version;
+  combatsList.value = combatCtrl.listCombats();
+  activeCombat.value = combatCtrl.getActiveCombat();
+  // Rules count on the round and on the order (`EncounterPF2e#resetActors`), sheets on who has rolled
+  editorRevision.value += 1;
+}
+
 function refreshWorkspaceState(): void {
   const viewer = { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER };
   gamePaused.value = pauseCtrl.isPaused();
@@ -9027,8 +9780,8 @@ function refreshWorkspaceState(): void {
     actorsById: new Map(actorsList.value.map((actor) => [actor.id, actor])),
   });
   chatLog.queue();
-  combatsList.value = combatCtrl.listCombats();
-  activeCombat.value = combatCtrl.getActiveCombat();
+  followCombatants();
+  showEncounters();
   journalsList.value = journalCtrl.listEntries(viewer);
   macrosList.value = macroCtrl.listMacros();
   tablesList.value = tableCtrl.listTables();
@@ -9155,9 +9908,7 @@ async function loadPersistedWorld(): Promise<void> {
     audioCtrl.loadPlaylist(pl);
   }
   await chatLog.load();
-  for (const c of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Combat')) {
-    combatCtrl.loadCombat(c);
-  }
+  await encounterStore.load();
 
   journalCtrl.onShowToPlayers((ev) => {
     handlePopoutJournal(ev.entryId, {
@@ -9230,15 +9981,13 @@ function loadDevDemo(kind: 'tavern' | 'citadel8k'): void {
 // ---------------------------------------------------------------------------
 // Global Keyboard Shortcuts (Ctrl+Z/Y, Alt+1..9, F, Space, Ctrl+K, 1..0)
 // ---------------------------------------------------------------------------
+const isTypingIn = (target: EventTarget | null): boolean =>
+  target instanceof HTMLElement &&
+  (/^(?:INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable);
+
 function onGlobalKeyDown(ev: KeyboardEvent): void {
   if (ev.defaultPrevented) return;
-  const target = ev.target as HTMLElement | null;
-  const isTyping =
-    target !== null &&
-    (target.tagName === 'INPUT' ||
-      target.tagName === 'TEXTAREA' ||
-      target.tagName === 'SELECT' ||
-      target.isContentEditable);
+  const isTyping = isTypingIn(ev.target);
 
   if (ev.key === 'Escape' && dismissCanvasUi()) {
     ev.preventDefault();
@@ -9290,7 +10039,7 @@ function runHotkeyAction(action: string, isTyping: boolean): boolean {
       void nextTick(() => sidebarRef.value?.focusChat());
       return true;
     case 'edit.undo':
-      if (!isGm.value) return false;
+      if (!isGm.value && !remotePlayerClient()) return false;
       handleUndo();
       return true;
     case 'edit.redo':
@@ -9340,7 +10089,7 @@ function runHotkeyAction(action: string, isTyping: boolean): boolean {
     case 'combat.nextTurn':
     case 'combat.prevTurn':
       if (!activeCombat.value || !isGm.value) return false;
-      advanceCombat(action === 'combat.nextTurn' ? 'next' : 'previous');
+      moveCombat(action === 'combat.nextTurn' ? 'nextTurn' : 'previousTurn');
       return true;
     default:
       return false;
@@ -9504,6 +10253,7 @@ async function saveAndClose(): Promise<void> {
   }
   unsubPluginChange();
   chatLog.dispose();
+  encounterStore.dispose();
   document.documentElement.style.removeProperty('--dui-toast-offset');
   window.removeEventListener('keydown', onGlobalKeyDown);
   closeActiveSessions();
@@ -9748,7 +10498,11 @@ onMounted(async () => {
     }),
   );
   engine.setTokenDisplayPolicy(worldSettings.tokenDisplayPolicy(sheetLocale.value));
+  engine.setTurnMarker(parseTurnMarker(worldSettings.get(COMBAT_TURN_MARKER)));
   engineRef.value = engine;
+  engine.tokens.on('tokens:changed', ({ reason }) => refreshCombatRows(reason));
+  // The host writes down the moves of the players
+  engine.tokens.recordsMovement = (id) => keepsTime() && tokensInFight().has(id);
   engine.setTokenReachResolver((id) => {
     const provider = pluginManager.registry.getCombatAutomation();
     const tok = engine.tokens.getToken(id);
@@ -9915,20 +10669,20 @@ onUnmounted(() => {
         :class="{ 'mobile-character-visible': mobileTab === 'character' }"
       />
 
-      <CombatCarousel
+      <CombatPanel
+        v-if="combatPanelShown && activeCombat"
         :combat="activeCombat"
+        :rows="combatRows"
         :is-gm="isGm"
-        @next-turn="advanceCombat('next')"
-        @prev-turn="advanceCombat('previous')"
-        @delay="advanceCombat('delay')"
-        @resume-delayed="
-          (id) => {
-            if (activeCombat) {
-              combatCtrl.resumeDelayedTurn(activeCombat.id, id);
-              refreshWorkspaceState();
-            }
-          }
-        "
+        :may-ping="mayPing"
+        :metrics="encounterMetrics"
+        :collapsed="hudSettings.trackerCollapsed"
+        :scaled="hudSettings.trackerScaling"
+        :alternate="alternateHeld"
+        :defeated-img="deadOverlayIcon ?? ''"
+        @action="handleSidebarCombatAction"
+        @toggle-collapsed="setHudSetting('trackerCollapsed', !hudSettings.trackerCollapsed)"
+        @height="combatPanelHeight = $event"
       />
 
       <div v-if="gamePaused" class="pause-banner" role="status">
@@ -9966,7 +10720,7 @@ onUnmounted(() => {
         :is-gm="isGm"
         :game-paused="gamePaused"
         :conditions="conditionVisuals"
-        :dead-icon-url="deadOverlayIcon"
+        :dead-icon-url="resolveMediaUrl(deadOverlayIcon)"
         :locale="locale === 'en' ? 'en' : 'ru'"
         :viewport-width="canvasViewportSize.width"
         :viewport-height="canvasViewportSize.height"
@@ -10061,6 +10815,8 @@ onUnmounted(() => {
       <!-- PF2e Effects Panel: afflictions, conditions, effects -->
       <EffectsPanel
         v-if="effectsPanelData"
+        :class="{ compact: combatPanelTall }"
+        :style="combatPanelHeight > 0 ? { maxHeight: `calc(100% - ${combatPanelHeight + 80}px)` } : undefined"
         :actor-name="effectsPanelData.name"
         :conditions="effectsPanelData.conditions"
         :effects="effectsPanelData.effects"
@@ -10264,7 +11020,9 @@ onUnmounted(() => {
         :roll-mode="chatRollMode"
         :combats="combatsList"
         :active-combat="activeCombat"
-        :name-visibility="combatantNameVisibility"
+        :combat-rows="combatRows"
+        :encounter-metrics="encounterMetrics"
+        :may-ping="mayPing"
         :scenes="allScenesList"
         :active-scene-id="activeSceneId"
         :actors="actorsList"

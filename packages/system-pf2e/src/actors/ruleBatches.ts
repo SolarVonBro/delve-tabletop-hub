@@ -1,3 +1,4 @@
+import { DYING_LIMITS, type DyingLimits } from '../combat/dying.js';
 import type { ItemDocument } from '@delve/shared';
 import { linkedAmmoRules } from '../inventory/index.js';
 import {
@@ -111,4 +112,14 @@ export function applyActiveEffectLikes(
     }
     applyDotPathChange(system as Record<string, unknown>, path, change.mode, change.value);
   }
+}
+
+/** `attributes.dying` as the rules of the creature leave it. */
+export function dyingLimits(changes: readonly ActiveEffectLikeEntry[]): DyingLimits {
+  const system = { attributes: { dying: { ...DYING_LIMITS } } };
+  applyActiveEffectLikes(
+    system,
+    changes.filter(({ path }) => path.startsWith('system.attributes.dying.')),
+  );
+  return system.attributes.dying;
 }

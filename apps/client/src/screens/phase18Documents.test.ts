@@ -80,6 +80,8 @@ describe('Phase 18 — Right sidebar, directories, ownership, TipTap journal, dr
       rollMode: 'public' as const,
       combats: [],
       activeCombat: null,
+      combatRows: [],
+      mayPing: true,
       scenes: [],
       activeSceneId: '',
       actors: [],

@@ -1,8 +1,8 @@
 import type { SettingDefinition } from '@delve/sdk';
 
 /**
- * `pf2e-hud` settings. All are per device (scope `client`), except the health status table, which the
- * GM edits for the whole world.
+ * `pf2e-hud` settings. All are per device (scope `client`), except the health status table and what the
+ * players see of an encounter, which the GM decides for the whole world.
  */
 export type TokenHudActivation = 'first' | 'second' | 'hover' | 'disabled';
 export type TokenHudMode = 'exploded' | 'left' | 'right';
@@ -30,6 +30,11 @@ export interface HudSettings {
   cleanPortrait: boolean;
   lockOwned: boolean;
   showEffects: boolean;
+  trackerEnabled: boolean;
+  trackerScaling: boolean;
+  trackerCollapsed: boolean;
+  trackerStarted: boolean;
+  trackerPartyObserved: boolean;
 }
 
 function define(
@@ -72,6 +77,11 @@ export const HUD_SETTINGS: readonly SettingDefinition<unknown>[] = [
   define('highestSpeed', 'boolean', false),
   define('alwaysFilter', 'boolean', false),
   define('showEffectPanel', 'boolean', true),
+  define('trackerEnabled', 'boolean', true),
+  define('trackerScaling', 'boolean', true),
+  define('trackerStarted', 'boolean', false, { scope: 'world', combat: true }),
+  define('trackerPartyObserved', 'boolean', false, { scope: 'world', combat: true }),
+  define('trackerCollapsed', 'boolean', false, { hidden: true }),
   define('cleanPortrait', 'boolean', false, { hidden: true }),
   define('lockOwned', 'boolean', false, { hidden: true }),
   define('showEffects', 'boolean', true, { hidden: true }),

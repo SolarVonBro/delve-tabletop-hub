@@ -8,7 +8,6 @@ import {
   normalizeWorldPermissions,
 } from './index.js';
 import { HotkeyManager, normalizeComboString, normalizeKeyCombo } from '../vtt/workspace/index.js';
-import { CombatTrackerEngine } from '../vtt/combat/index.js';
 
 const player = { id: 'p', role: USER_ROLES.PLAYER };
 const trusted = { id: 't', role: USER_ROLES.TRUSTED };
@@ -116,35 +115,5 @@ describe('rebindable hotkeys (phase 20)', () => {
     hk.resetAll();
     expect(hk.exportOverrides()).toEqual({});
     expect(changes).toBe(5);
-  });
-});
-
-describe('combat world settings (phase 20)', () => {
-  it('re-sorts ties without losing the current turn and can stop skipping the defeated', () => {
-    const tracker = new CombatTrackerEngine({ tieBreaker: 'npc-first' });
-    const combat = tracker.createCombat({ sceneId: 's1', activate: true });
-    const hero = tracker.addCombatant(combat.id, { name: 'Hero', isNpc: false, initiative: 15 });
-    const orc = tracker.addCombatant(combat.id, { name: 'Orc', isNpc: true, initiative: 15 });
-    const rat = tracker.addCombatant(combat.id, { name: 'Rat', isNpc: true, initiative: 3 });
-    const order = () => tracker.getCombat(combat.id)!.combatants.map((c) => c.name);
-    expect(order()).toEqual(['Orc', 'Hero', 'Rat']);
-
-    tracker.startCombat(combat.id);
-    tracker.nextTurn(combat.id); // Hero's turn
-    tracker.setTieBreaker('pc-first');
-    expect(order()).toEqual(['Hero', 'Orc', 'Rat']);
-    const current = tracker.getCombat(combat.id)!;
-    expect(current.combatants[current.turn ?? 0]!.id).toBe(hero.id);
-
-    tracker.toggleDefeated(combat.id, orc.id, true);
-    tracker.nextTurn(combat.id);
-    let now = tracker.getCombat(combat.id)!;
-    expect(now.combatants[now.turn ?? 0]!.id).toBe(rat.id);
-
-    tracker.setSkipDefeated(false);
-    tracker.nextTurn(combat.id); // wraps to Hero
-    tracker.nextTurn(combat.id); // the defeated Orc now gets a turn
-    now = tracker.getCombat(combat.id)!;
-    expect(now.combatants[now.turn ?? 0]!.id).toBe(orc.id);
   });
 });

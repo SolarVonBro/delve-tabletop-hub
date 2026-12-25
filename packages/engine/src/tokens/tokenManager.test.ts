@@ -125,6 +125,38 @@ describe('TokenManager (Sizes, Selection, Group Drag, Esc Cancel, Targeting, Twe
     expect(mgr.getVisibleTokensSorted()[0]!.renderY).toBe(300);
   });
 
+  it('writes down movement where it is asked to, and takes back what did not happen', () => {
+    const manager = new TokenManager({ grid: SQUARE_GRID });
+    manager.setTokens([createDocument('Token', { id: 'a' }), createDocument('Token', { id: 'b' })]);
+    manager.recordsMovement = (id) => id === 'a';
+    const path = (id = 'a') => manager.getToken(id)!.movementHistory.map((p) => [p.x, p.y]);
+    const { size } = SQUARE_GRID;
+    manager.moveToken('a', size, 0, { animate: false });
+    manager.moveToken('b', size, 0, { animate: false });
+    expect(path()).toEqual([[0, 0], [size, 0]]);
+    expect(path('b')).toEqual([]);
+    // Moved by another machine: it has been written down there
+    manager.moveToken('a', size, size, { animate: false, remote: true });
+    expect(path()).toHaveLength(2);
+    manager.moveToken('a', size, 0, { animate: false, remote: true });
+
+    // A wall stops the drag halfway
+    manager.beginDrag('a', { x: 0, y: 0 });
+    manager.updateDrag({ x: 0, y: 4 * size });
+    manager.commitDrag(false, {
+      stopAt: () => ({ x: size, y: 2 * size, elevation: 0, waypoints: [] }),
+    });
+    expect(path()).toEqual([[0, 0], [size, 0], [size, 2 * size]]);
+
+    // Esc on the way: the token returns, and so does what it has walked
+    const moved: number[] = [];
+    manager.on('tokens:moved', ({ moves }) => moved.push(moves[0]!.toY));
+    manager.moveToken('a', size, 3 * size);
+    manager.cancelMovement();
+    expect(path()).toHaveLength(3);
+    expect(moved).toEqual([3 * size, 2 * size]);
+  });
+
   it('handles multi-user targeting, display visibility rules, grid/radial status icons, and video eco policy', () => {
     const mgr = new TokenManager({ grid: SQUARE_GRID, profile: 'ultra' });
     const webmToken = createDocument('Token', {

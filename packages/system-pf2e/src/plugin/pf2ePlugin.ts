@@ -5,6 +5,7 @@ import {
 } from '@delve/shared';
 import type {
   DelvePluginManifest,
+  EncounterView,
   GameSystemContext,
   GameSystemPlugin,
   SettingDefinition,
@@ -18,7 +19,7 @@ import {
   PF2E_RULE_PRESET_TEMPLATES,
   validateRuleElementJson,
 } from '../rules/elements/index.js';
-import { initiativeRoll } from '../checks/initiative.js';
+import { excludedFromInitiative, initiativeRoll, initiativeStatistics } from '../checks/initiative.js';
 import {
   PF2E_CORE_COMPENDIUM_ENTRIES,
   Pf2eBilingualCompendium,
@@ -39,6 +40,7 @@ import {
   PF2E_DAMAGE_VOCABULARY,
 } from '../damage/index.js';
 import { PF2E_COMBAT_AUTOMATION } from '../combat/index.js';
+import { analyzeEncounter, describeEncounter } from '../combat/encounterMetrics.js';
 import { PF2E_CONDITION_VISUALS, PF2E_DEAD_OVERLAY_VISUAL, resolvePf2eIcon } from '../icons/index.js';
 import { PF2E_TOKEN_HUD_PROVIDER } from '../hud/pf2eHudProvider.js';
 import { PF2E_TOKEN_SYNC_PROVIDER } from '../tokens/pf2eTokenSync.js';
@@ -292,10 +294,39 @@ export const PF2E_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
     default: false,
   },
   {
+    key: 'statusEffectShowCombatMessage',
+    name: 'pf2e.settings.statusEffectShowCombatMessage.name',
+    hint: 'pf2e.settings.statusEffectShowCombatMessage.hint',
+    scope: 'world',
+    type: 'boolean',
+    default: true,
+    combat: true,
+  },
+  {
+    key: 'turnAutomation',
+    name: 'pf2e.settings.turnAutomation.name',
+    hint: 'pf2e.settings.turnAutomation.hint',
+    scope: 'world',
+    type: 'boolean',
+    default: true,
+    combat: true,
+  },
+  {
+    key: 'deathIcon',
+    name: 'pf2e.settings.deathIcon.name',
+    hint: 'pf2e.settings.deathIcon.hint',
+    scope: 'world',
+    type: 'string',
+    default: '',
+    file: 'image',
+    combat: true,
+  },
+  {
     key: 'actorsDeadAtZero',
     name: 'pf2e.settings.actorsDeadAtZero.name',
     hint: 'pf2e.settings.actorsDeadAtZero.hint',
     scope: 'world',
+    combat: true,
     type: 'select',
     default: 'both',
     choices: {
@@ -338,6 +369,7 @@ export const PF2E_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
 export interface CreatePf2ePluginOptions {
   /** Optional provider for resolving cross-actor references (Familiar -> Master, Party -> Members). */
   getWorldActors?: () => ReadonlyMap<string, ActorDocument> | readonly ActorDocument[];
+  getEncounter?: () => EncounterView | null;
   /** Optional extra PF2e compendium entries (e.g., full compiled Delve Wiki or Foundry JSON pack). */
   extraCompendiumEntries?: readonly Pf2eCompendiumEntry[];
 }
@@ -375,13 +407,14 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
         stamina: Boolean(ctx.getSetting<boolean>('stamina')),
         dualClass: Boolean(ctx.getSetting<boolean>('dualClass')),
         worldActors: options.getWorldActors?.(),
+        encounter: options.getEncounter?.(),
       }));
-      const prepareActor = (actor: ActorDocument): ActorDocument =>
-        preparePf2eActor(actor, livePreparation());
+      const prepareActor = (actor: ActorDocument, tokenId?: string | null): ActorDocument =>
+        preparePf2eActor(actor, { ...livePreparation(), tokenId });
       ctx.registerDataPipeline({
         prepareActorData: prepareActor,
         onActorChanged: (before, after) => {
-          const change = resolveActorChange(before, after, prepareActor);
+          const change = resolveActorChange(before, after, (actor) => prepareActor(actor));
           if (!change) return null;
           const { hp, tempGain } = change;
           return {
@@ -415,7 +448,16 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
       // 7. PF2e Combat Hooks (Perception/Skill initiative, NPC-first tie-breaker)
       ctx.registerCombatHooks({
         initiativeRoll,
+        initiativeStatistics,
+        excludes: excludedFromInitiative,
+        membersOf: ({ type, system }) =>
+          type === 'party' ? ((system.details as { memberIds?: string[] } | undefined)?.memberIds ?? []) : null,
         tieBreaker: 'npc-first',
+        metrics(fighters, party, locale) {
+          const withoutLevel = Boolean(ctx.getSetting<boolean>('proficiencyWithoutLevel'));
+          const analysis = analyzeEncounter(fighters, party, withoutLevel);
+          return analysis && describeEncounter(analysis, locale);
+        },
       });
 
       // 8. PF2e Sheets descriptors for all 7 actor types & items

@@ -153,6 +153,12 @@ describe('world settings and the role permission matrix over the network (phase 
     client.sendEphemeral(ping, true);
     await Promise.resolve();
     expect(seen).toEqual(['ping.map']);
+    const { type: _type, userId: _user, ...place } = ping;
+    const heard: EphemeralWireMessage[] = [];
+    client.onEphemeral((msg) => heard.push(msg));
+    host.pingAsHost({ ...place, style: 'pull' });
+    await Promise.resolve();
+    expect(heard).toMatchObject([{ type: 'ping.map', userId: host.gmUserId, x: 1, style: 'pull' }]);
 
     setPermissions(host, { ...DEFAULT_WORLD_PERMISSIONS, pingMap: [], showCursor: [] });
     client.sendEphemeral(ping, true);
