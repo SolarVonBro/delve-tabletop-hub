@@ -1,6 +1,6 @@
 import type { ClockCombatant, EffectTrackInput, EffectTrackResult, GameClock } from '@delve/sdk';
 import type { ActorDocument, ItemDocument } from '@delve/shared';
-import { removeWithGrants } from './effectInstance.js';
+import { removeWithGrants } from './grants.js';
 
 type Raw = Record<string, unknown>;
 
@@ -82,7 +82,8 @@ function isOver(item: ItemDocument, clock: GameClock, bearer: CreatureRef): bool
   const { expiry, value, unit } = rec(item.system.duration);
   const now = currentOf(clock);
   // Outside of encounters "until the end of the turn" lasts until time moves on
-  if (!now) return left + (value === 0 && unit === 'rounds' && expiry !== 'turn-start' ? 1 : 0) <= 0;
+  if (!now)
+    return left + (value === 0 && unit === 'rounds' && expiry !== 'turn-start' ? 1 : 0) <= 0;
   if (left !== 0) return left < 0;
 
   const began = num(rec(item.system.start).initiative);

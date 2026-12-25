@@ -18,7 +18,10 @@ export function handlePersistentDamage(
   const entry = entries.find(({ id }) => id === found[1]);
   if (!entry) {
     return refuse(
-      ctx.t('Этого продолжительного урона у существа уже нет', 'The creature no longer takes this persistent damage'),
+      ctx.t(
+        'Этого продолжительного урона у существа уже нет',
+        'The creature no longer takes this persistent damage',
+      ),
     );
   }
   const context = {

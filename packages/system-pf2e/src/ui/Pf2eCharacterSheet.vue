@@ -1,57 +1,55 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
-import type { ActorDocument, ItemDocument } from '@delve/shared';
+import { computed, ref, shallowRef } from 'vue';
+import { USER_ROLES, type ActorDocument, type ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
-import { DuiIcon, DuiTabs, confirmDialog, type TabItem, useI18n } from '@delve/ui';
-import type { AttributeSlug } from '../constants/index.js';
-import { restCard, restForTheNight } from '../hud/rest.js';
+import { secretRollMode } from '../hud/stats.js';
 import {
-  actOnSheet,
-  checkOfReport,
-  rollStrikeDamageOnSheet,
-  rollStrikeOnSheet,
-} from './sheetRolls.js';
+  confirmDialog,
+  openMenuAt,
+  useI18n,
+  useWindowControls,
+  type TabItem,
+  type WindowControl,
+} from '@delve/ui';
+import { DELVE_DRAG_MIME, takeDropped, type PendingTransfer } from './sheetDrops.js';
+import { actOnSheet, checkOfReport } from './sheetRolls.js';
 import { resolvePf2eIcon } from '../icons/index.js';
-import {
-  spendHeroPointsToStabilize,
-  type VitalsState,
-} from '../combat/index.js';
+import { spendHeroPointsToStabilize, type VitalsState } from '../combat/index.js';
 import { describeDamage } from '../damage/index.js';
-import { spellBaseRank } from '../magic/index.js';
 import {
-  NO_ENTRY,
   prepareCharacterData,
   type CharacterDerivedData,
-  type PreparedWeaponStrike,
+  type CharacterAttack,
 } from '../actors/index.js';
 import { CharacterSystemSchema, type CharacterSystemData } from '../schemas/index.js';
 import type { RollInspectionReport } from '../rules/modifiers/index.js';
-import {
-  formatSigned,
-  getSaveLabel,
-  reportToSheetModifiers,
-} from './pf2eSheetHelpers.js';
-import type { AttributeBoostMatrix } from './character/characterSheetData.js';
+import { formatSigned, reportToSheetModifiers } from './pf2eSheetHelpers.js';
+import { isSocietyBoon } from './character/characterSheetData.js';
 import Pf2eCharacterHeader from './character/Pf2eCharacterHeader.vue';
 import Pf2eAttributeBuilderModal from './character/Pf2eAttributeBuilderModal.vue';
 import Pf2eCharCharacterTab from './character/Pf2eCharCharacterTab.vue';
 import Pf2eCharActionsTab from './character/Pf2eCharActionsTab.vue';
 import Pf2eCharInventoryTab from './character/Pf2eCharInventoryTab.vue';
+import Pf2eTransferDialog from './character/Pf2eTransferDialog.vue';
 import Pf2eCharSpellcastingTab from './character/Pf2eCharSpellcastingTab.vue';
 import Pf2eCharCraftingTab from './character/Pf2eCharCraftingTab.vue';
 import Pf2eCharProficienciesTab from './character/Pf2eCharProficienciesTab.vue';
 import Pf2eCharFeatsTab from './character/Pf2eCharFeatsTab.vue';
 import Pf2eCharEffectsTab from './character/Pf2eCharEffectsTab.vue';
 import Pf2eCharBiographyTab from './character/Pf2eCharBiographyTab.vue';
-
-const DELVE_DRAG_MIME = 'application/x-delve-drag';
+import Pf2eCharConfig from './character/Pf2eCharConfig.vue';
+import Pf2eCharLimited from './character/Pf2eCharLimited.vue';
+import Pf2eCharNav from './character/Pf2eCharNav.vue';
+import Pf2eCharPfsTab from './character/Pf2eCharPfsTab.vue';
+import Pf2eCharSidebar from './character/Pf2eCharSidebar.vue';
 
 const props = defineProps<{
   ctx: SheetContext<ActorDocument>;
 }>();
 
-const activeTab = ref('actions');
+const chosenTab = ref('character');
 const abcOpen = ref(false);
+const configOpen = ref(false);
 
 const loc = computed(() => props.ctx.locale.value);
 const { t } = useI18n();
@@ -75,15 +73,16 @@ const derived = computed<CharacterDerivedData | null>(
 const extraTabs = computed(() => props.ctx.getExtraTabs());
 
 const tabs = computed<TabItem[]>(() => [
-  { id: 'character', label: t('pf2e.character.tabs.character'), icon: 'user' },
+  { id: 'character', label: t('pf2e.character.tabs.character'), icon: 'id-card' },
   { id: 'actions', label: t('pf2e.character.actions'), icon: 'swords' },
   { id: 'inventory', label: t('pf2e.character.inventory'), icon: 'backpack' },
-  { id: 'spells', label: t('pf2e.common.spells'), icon: 'sparkles' },
+  { id: 'spellcasting', label: t('pf2e.common.spells'), icon: 'sparkles' },
   { id: 'crafting', label: t('pf2e.character.craftingTab'), icon: 'hammer' },
-  { id: 'proficiencies', label: t('pf2e.character.proficienciesTab'), icon: 'compass' },
-  { id: 'feats', label: t('pf2e.common.feats'), icon: 'crown' },
-  { id: 'effects', label: t('pf2e.character.effects'), icon: 'flame' },
+  { id: 'proficiencies', label: t('pf2e.character.proficienciesTab'), icon: 'graduation-cap' },
+  { id: 'feats', label: t('pf2e.common.feats'), icon: 'medal' },
+  { id: 'effects', label: t('pf2e.character.effects'), icon: 'activity' },
   { id: 'biography', label: t('pf2e.character.biography'), icon: 'book-open' },
+  { id: 'pfs', label: t('pf2e.pfs.title'), icon: 'compass' },
   ...extraTabs.value.map((et) => ({
     id: et.id,
     label: et.label,
@@ -91,13 +90,100 @@ const tabs = computed<TabItem[]>(() => [
   })),
 ]);
 
-const spellEntries = computed(() =>
-  (preparedActor.value?.items ?? []).filter((i) => i.type === 'spellcastingEntry'),
-);
+/** The society tab is for those who play in it: it waits in the list of tabs until it is needed. */
+const shownTabs = computed(() => {
+  const actor = preparedActor.value;
+  const choice = (actor?.flags.pf2e?.sheetTabs ?? {}) as Record<string, unknown>;
+  const byDefault = (id: string): boolean =>
+    id !== 'pfs' || (actor?.items.some(isSocietyBoon) ?? false);
+  return new Set(
+    tabs.value
+      .map(({ id }) => id)
+      .filter((id) => (typeof choice[id] === 'boolean' ? choice[id] : byDefault(id))),
+  );
+});
+/** A tab that is hidden while it is open gives way to the first one that is shown. */
+const activeTab = computed({
+  get: () =>
+    shownTabs.value.has(chosenTab.value)
+      ? chosenTab.value
+      : (tabs.value.find(({ id }) => shownTabs.value.has(id))?.id ?? ''),
+  set: (id: string) => {
+    chosenTab.value = id;
+  },
+});
 
-const gradualAbilityBoosts = computed(() =>
-  Boolean(props.ctx.getSystemSetting?.('gradualAbilityBoosts')),
-);
+function showTab(id: string, on: boolean): void {
+  if (!props.ctx.editable) return;
+  const flags = props.ctx.getRawDocument()?.flags ?? {};
+  const sheetTabs = { ...(flags.pf2e?.sheetTabs as Record<string, boolean> | undefined), [id]: on };
+  props.ctx.updateDocument({ flags: { ...flags, pf2e: { ...flags.pf2e, sheetTabs } } });
+}
+
+/** Whose character it is; the choice also gives the player the right to change it. */
+function choosePlayer(button: HTMLElement): void {
+  const players = props.ctx.getWorldUsers().filter((user) => user.role < USER_ROLES.GM);
+  const id = preparedActor.value?.id;
+  openMenuAt(button, [
+    {
+      id: 'nobody',
+      label: t('pf2e.character.unassigned'),
+      checked: !players.some((user) => user.characterId === id),
+      onSelect: () => props.ctx.assignCharacterToUser(null),
+    },
+    ...players.map((user) => ({
+      id: user.id,
+      label: user.name,
+      checked: user.characterId === id,
+      onSelect: () => props.ctx.assignCharacterToUser(user.id),
+    })),
+  ]);
+}
+
+useWindowControls((): WindowControl[] => {
+  const { ctx } = props;
+  if (!ctx.editable) return [];
+  return [
+    {
+      id: 'configure',
+      icon: 'settings',
+      label: t('pf2e.head.configure'),
+      onClick: () => (configOpen.value = true),
+    },
+    {
+      id: 'token',
+      icon: 'circle-dot',
+      label: t('pf2e.common.prototypeToken'),
+      onClick: () => ctx.openPrototypeTokenConfig(),
+    },
+    ...(ctx.isGm
+      ? [
+          ...(ctx.spawnTokenOnScene
+            ? [
+                {
+                  id: 'spawn',
+                  icon: 'map-pin',
+                  label: t('pf2e.character.placeToken'),
+                  onClick: () => ctx.spawnTokenOnScene?.(),
+                },
+              ]
+            : []),
+          {
+            id: 'ownership',
+            icon: 'key-round',
+            label: t('pf2e.common.ownership'),
+            onClick: () => ctx.openOwnership(),
+          },
+          {
+            id: 'player',
+            icon: 'user',
+            label: t('pf2e.character.player'),
+            onClick: choosePlayer,
+          },
+        ]
+      : []),
+  ];
+});
 
 function patchSystem(patch: Record<string, unknown>): void {
   if (!props.ctx.editable || !preparedActor.value) return;
@@ -125,26 +211,6 @@ function patchConditions(patch: Record<string, number | boolean | null>): void {
     }
   }
   patchSystem({ conditions: next });
-}
-
-function applyAbcBuilder(payload: {
-  matrix: AttributeBoostMatrix;
-  abilities: Record<AttributeSlug, number>;
-}): void {
-  if (!props.ctx.editable) return;
-  patchSystem({
-    abilities: payload.abilities,
-    build: { ...rawSys.value.build, attributeBoosts: payload.matrix },
-  });
-}
-
-function toggleRaiseShield(): void {
-  if (!props.ctx.editable || !derived.value?.shield) return;
-  const shield = preparedActor.value?.items.find((i) => i.id === derived.value?.shield?.itemId);
-  if (!shield) return;
-  props.ctx.updateEmbeddedItem(shield.id, {
-    system: { ...shield.system, raised: !derived.value.shield.raised },
-  });
 }
 
 function adjustShieldHp(nextHp: number): void {
@@ -181,6 +247,8 @@ function handleHeroicRecovery(): void {
   if (!res.ok) return;
   const nextConds = { ...rawSys.value.conditions };
   delete nextConds['dying'];
+  // Stable at 0 Hit Points: the character lives, but does not wake up; Wounded stays as it was
+  if (res.vitals.hp <= 0) nextConds['unconscious'] = true;
   patchSystem({
     conditions: nextConds,
     attributes: {
@@ -202,40 +270,7 @@ async function handleRest(): Promise<void> {
     message: t('pf2e.character.restPrompt'),
     confirmLabel: t('pf2e.character.restConfirm'),
   });
-  const raw = props.ctx.getRawDocument();
-  const rest = agreed && raw ? restForTheNight(raw, loc.value) : null;
-  if (!rest) return;
-  props.ctx.updateDocument({ items: rest.items, system: rest.system });
-  props.ctx.postChatCard({
-    ...restCard(preparedActor.value, rest, loc.value),
-    speakerAlias: preparedActor.value.name,
-  });
-}
-
-function sendSummaryToChat(): void {
-  if (!preparedActor.value || !derived.value) return;
-  const d = derived.value;
-  const anc = preparedActor.value.items.find((i) => i.type === 'ancestry')?.name;
-  const cls = preparedActor.value.items.find((i) => i.type === 'class')?.name;
-  const subtitle = [
-    `${t('pf2e.common.lv')} ${d.level}`,
-    anc,
-    cls,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-  const lines = [
-    `${t('pf2e.common.hp')}: ${d.currentHp}/${d.maxHp}${d.tempHp > 0 ? ` (+${d.tempHp})` : ''} · ${t('pf2e.common.ac')}: ${d.ac.dc}`,
-    `${t('pf2e.common.perception')}: ${formatSigned(d.perception.totalModifier)} · ${t('pf2e.character.classDc')}: ${d.classDC.dc}`,
-    `${getSaveLabel('fortitude', loc.value)} ${formatSigned(d.saves.fortitude.totalModifier)} · ${getSaveLabel('reflex', loc.value)} ${formatSigned(d.saves.reflex.totalModifier)} · ${getSaveLabel('will', loc.value)} ${formatSigned(d.saves.will.totalModifier)}`,
-  ];
-  props.ctx.postChatCard({
-    title: preparedActor.value.name,
-    subtitle,
-    content: lines.join('\n'),
-    img: preparedActor.value.img || undefined,
-    speakerAlias: preparedActor.value.name,
-  });
+  if (agreed) actOnSheet(props.ctx, 'rest-for-night:confirmed');
 }
 
 function rollReport(
@@ -243,6 +278,7 @@ function rollReport(
   label: string,
   kind: 'check' | 'save' | 'skill' = 'check',
   ev?: MouseEvent,
+  secret = false,
 ): void {
   if (!preparedActor.value) return;
   props.ctx.roll({
@@ -252,40 +288,18 @@ function rollReport(
     modifiers: reportToSheetModifiers(report, loc.value),
     check: checkOfReport(preparedActor.value, report),
     skipDialog: ev?.shiftKey,
+    rollMode: secret
+      ? secretRollMode({
+          isGm: props.ctx.isGm,
+          getSetting: (key) => props.ctx.getSystemSetting?.(key),
+        })
+      : undefined,
     speakerAlias: preparedActor.value.name,
   });
 }
 
-function rollStrikeAttack(
-  strike: PreparedWeaponStrike,
-  mapIndex: 0 | 1 | 2,
-  ev?: MouseEvent,
-): void {
-  rollStrikeOnSheet(props.ctx, strike.itemId, mapIndex, loc.value, ev, strike.usingThrown);
-}
-
-function rollStrikeDamage(strike: PreparedWeaponStrike, critical: boolean, ev?: MouseEvent): void {
-  rollStrikeDamageOnSheet(props.ctx, strike.itemId, critical, loc.value, ev, strike.usingThrown);
-}
-
-function postStrikeToChat(strike: PreparedWeaponStrike): void {
-  actOnSheet(props.ctx, `strike-to-chat:${strike.itemId}${strike.usingThrown ? ':thrown' : ''}`);
-}
-
 function postItemToChat(item: ItemDocument): void {
   actOnSheet(props.ctx, `item-to-chat:${item.id}`);
-}
-
-function castSpell(
-  spell: ItemDocument,
-  entryIdx: number,
-  requestedRank?: number,
-  ev?: MouseEvent,
-  slotIdx?: number,
-): void {
-  const entryId = spellEntries.value[entryIdx]?.id ?? NO_ENTRY;
-  const slot = slotIdx === undefined ? '' : `:${slotIdx}`;
-  actOnSheet(props.ctx, `cast:${entryId}:${spell.id}:${requestedRank ?? spellBaseRank(spell)}${slot}`, ev);
 }
 
 function writeSheetDrag(ev: DragEvent, payload: Record<string, unknown>): void {
@@ -296,25 +310,35 @@ function writeSheetDrag(ev: DragEvent, payload: Record<string, unknown>): void {
   ev.dataTransfer.effectAllowed = 'copy';
 }
 
-function onDragStrike(ev: DragEvent, strike: PreparedWeaponStrike): void {
+function onDragAttack(ev: DragEvent, { itemId, name, strike }: CharacterAttack): void {
   if (!preparedActor.value) return;
-  const item = preparedActor.value.items.find((i) => i.id === strike.itemId);
+  const item = preparedActor.value.items.find((i) => i.id === itemId);
   writeSheetDrag(ev, {
     kind: 'SystemAction',
-    id: `pf2e-strike-${strike.itemId}`,
-    name: strike.name,
-    img: resolvePf2eIcon(item?.img, 'weapon'),
+    id: `pf2e-strike-${itemId}`,
+    name,
+    img: resolvePf2eIcon(item?.img ?? strike?.img, 'weapon'),
     actorId: preparedActor.value.id,
-    itemId: strike.itemId,
+    itemId,
     actionKind: 'strike',
-    subtitle: `${formatSigned(strike.attackModifier)} · ${describeDamage(strike.damage.typed, loc.value)}`,
+    subtitle: strike
+      ? `${formatSigned(strike.attackModifier)} · ${describeDamage(strike.damage.typed, loc.value)}`
+      : undefined,
   });
+}
+
+/** Toggles and blasts have no item of their own: the slot finds their card in the HUD by its id. */
+function onDragCard(ev: DragEvent, card: { id: string; name: string; img?: string }): void {
+  if (!preparedActor.value) return;
+  const img = resolvePf2eIcon(card.img, 'action');
+  writeSheetDrag(ev, { kind: 'SystemAction', ...card, img, actorId: preparedActor.value.id });
 }
 
 function onDragSheetItem(
   ev: DragEvent,
   item: ItemDocument,
   actionKind: 'spell' | 'item' | 'action',
+  extra: Record<string, unknown> = {},
 ): void {
   if (!preparedActor.value) return;
   writeSheetDrag(ev, {
@@ -326,33 +350,20 @@ function onDragSheetItem(
     itemId: item.id,
     actionKind,
     subtitle: item.type,
+    ...(props.ctx.tokenId ? { tokenId: props.ctx.tokenId } : {}),
+    ...extra,
   });
 }
 
-function onDropSheet(ev: DragEvent): void {
-  if (!props.ctx.editable || !ev.dataTransfer) return;
-  const raw = ev.dataTransfer.getData(DELVE_DRAG_MIME) || ev.dataTransfer.getData('text/plain');
-  if (!raw) return;
-  try {
-    const parsed = JSON.parse(raw) as {
-      kind?: string;
-      id?: string;
-      name?: string;
-      packId?: string;
-      documentType?: string;
-    };
-    if (!parsed.kind || !parsed.id || parsed.kind === 'SystemAction') return;
-    props.ctx.handleDrop({
-      kind: parsed.kind,
-      id: parsed.id,
-      name: parsed.name ?? parsed.id,
-      packId: parsed.packId,
-      documentType: parsed.documentType,
-    });
-  } catch {
-    // ignore malformed drops
-  }
+/** Things of another creature: the window asks how many of them change hands. */
+const transfer = shallowRef<PendingTransfer | null>(null);
+function receive(ev: DragEvent, place?: Parameters<typeof takeDropped>[3]): void {
+  const actor = props.ctx.getRawDocument();
+  if (actor) transfer.value = takeDropped(props.ctx, actor, ev, place);
 }
+const onDropSheet = (ev: DragEvent): void => receive(ev);
+const onDropGear = (ev: DragEvent, containerId: string | null): void =>
+  receive(ev, { containerId, inventory: true });
 </script>
 
 <template>
@@ -362,178 +373,211 @@ function onDropSheet(ev: DragEvent): void {
     @dragover.prevent
     @drop.prevent.stop="onDropSheet"
   >
-    <!-- Fixed Remaster Header -->
-    <Pf2eCharacterHeader
+    <Pf2eCharLimited
+      v-if="ctx.isLimited"
       :ctx="ctx"
       :actor="preparedActor"
       :raw-sys="rawSys"
       :derived="derived"
       :locale="loc"
-      @patch-details="patchDetails"
-      @patch-attributes="patchAttributes"
-      @patch-conditions="patchConditions"
-      @toggle-shield="toggleRaiseShield"
-      @adjust-shield-hp="adjustShieldHp"
-      @rest="handleRest"
-      @roll-report="rollReport"
-      @roll-initiative="actOnSheet(ctx, 'roll-initiative', $event)"
-      @roll-recovery="actOnSheet(ctx, 'dying-recovery')"
-      @heroic-recovery="handleHeroicRecovery"
-      @send-summary="sendSummaryToChat"
     />
 
-    <!-- Limited Access Guard -->
-    <div v-if="ctx.isLimited" class="pf2e-limited">
-      <DuiIcon name="lock" :size="28" />
-      <strong>{{ t('pf2e.character.limitedAccess') }}</strong>
-      <p>{{ t('pf2e.character.limitedNotice') }}</p>
-    </div>
+    <div v-else class="frame">
+      <Pf2eCharSidebar
+        :ctx="ctx"
+        :actor="preparedActor"
+        :raw-sys="rawSys"
+        :derived="derived"
+        :locale="loc"
+        @patch-system="patchSystem"
+        @patch-attributes="patchAttributes"
+        @patch-conditions="patchConditions"
+        @toggle-shield="actOnSheet(ctx, 'toggle-raise-shield')"
+        @shield-hp="adjustShieldHp"
+        @resource="(key, delta) => actOnSheet(ctx, `adjust-resource:${key}:${delta}`)"
+        @rest="handleRest"
+        @roll-report="rollReport"
+        @roll-initiative="actOnSheet(ctx, 'roll-initiative', $event)"
+        @roll-recovery="actOnSheet(ctx, 'dying-recovery')"
+        @heroic-recovery="handleHeroicRecovery"
+      />
 
-    <!-- 9-Tab Body -->
-    <div v-else class="pf2e-body">
-      <DuiTabs v-model="activeTab" :tabs="tabs" :label="preparedActor.name">
-        <!-- 1. Character -->
-        <Pf2eCharCharacterTab
-          v-if="activeTab === 'character'"
-          :ctx="ctx"
-          :raw-sys="rawSys"
-          :derived="derived"
-          :locale="loc"
-          @open-abc="abcOpen = true"
-          @patch-system="patchSystem"
-          @patch-details="patchDetails"
-          @patch-attributes="patchAttributes"
-        />
-
-        <!-- 2. Actions -->
-        <Pf2eCharActionsTab
-          v-else-if="activeTab === 'actions'"
-          :ctx="ctx"
-          :actor="preparedActor"
-          :raw-sys="rawSys"
-          :derived="derived"
-          :locale="loc"
-          @patch-system="patchSystem"
-          @roll-strike="rollStrikeAttack"
-          @roll-strike-damage="rollStrikeDamage"
-          @post-strike="postStrikeToChat"
-          @drag-strike="onDragStrike"
-          @roll-report="rollReport"
-          @post-item="postItemToChat"
-          @drag-item="onDragSheetItem"
-        />
-
-        <!-- 3. Inventory -->
-        <Pf2eCharInventoryTab
-          v-else-if="activeTab === 'inventory'"
-          :ctx="ctx"
-          :actor="preparedActor"
-          :raw-sys="rawSys"
-          :derived="derived"
-          :locale="loc"
-          @patch-system="patchSystem"
-          @post-item="postItemToChat"
-          @drag-item="onDragSheetItem"
-        />
-
-        <!-- 4. Spellcasting -->
-        <Pf2eCharSpellcastingTab
-          v-else-if="activeTab === 'spells'"
-          :ctx="ctx"
-          :actor="preparedActor"
-          :raw-sys="rawSys"
-          :derived="derived"
-          :locale="loc"
-          @patch-attributes="patchAttributes"
-          @roll-report="rollReport"
-          @cast-spell="castSpell"
-          @post-item="postItemToChat"
-          @drag-item="onDragSheetItem"
-        />
-
-        <!-- 5. Crafting -->
-        <Pf2eCharCraftingTab
-          v-else-if="activeTab === 'crafting'"
-          :ctx="ctx"
-          :actor="preparedActor"
-          :raw-sys="rawSys"
-          :derived="derived"
-          :locale="loc"
-          @patch-system="patchSystem"
-          @roll-report="rollReport"
-        />
-
-        <!-- 6. Proficiencies -->
-        <Pf2eCharProficienciesTab
-          v-else-if="activeTab === 'proficiencies'"
-          :ctx="ctx"
-          :actor="preparedActor"
-          :raw-sys="rawSys"
-          :derived="derived"
-          :locale="loc"
-          @patch-system="patchSystem"
-          @roll-report="rollReport"
-        />
-
-        <!-- 7. Feats -->
-        <Pf2eCharFeatsTab
-          v-else-if="activeTab === 'feats'"
-          :ctx="ctx"
-          :actor="preparedActor"
-          :raw-sys="rawSys"
-          :derived="derived"
-          :locale="loc"
-          @post-item="postItemToChat"
-          @drag-item="onDragSheetItem"
-        />
-
-        <!-- 8. Effects -->
-        <Pf2eCharEffectsTab
-          v-else-if="activeTab === 'effects'"
-          :ctx="ctx"
-          :actor="preparedActor"
-          :raw-sys="rawSys"
-          :derived="derived"
-          :locale="loc"
-          @patch-system="patchSystem"
-          @patch-conditions="patchConditions"
-          @post-item="postItemToChat"
-          @roll-affliction-save="(item: ItemDocument) => actOnSheet(ctx, `affliction-save:${item.id}`)"
-        />
-
-        <!-- 9. Biography -->
-        <Pf2eCharBiographyTab
-          v-else-if="activeTab === 'biography'"
+      <div class="main">
+        <Pf2eCharacterHeader
           :ctx="ctx"
           :actor="preparedActor"
           :raw-sys="rawSys"
           :locale="loc"
           @patch-details="patchDetails"
+          @patch-attributes="patchAttributes"
+        />
+        <Pf2eCharNav
+          v-model="activeTab"
+          :tabs="tabs"
+          :shown="shownTabs"
+          :editable="ctx.editable"
+          @show="showTab"
         />
 
-        <!-- Plugin Extra Tabs -->
-        <template v-for="et in extraTabs" :key="et.id">
-          <div v-if="activeTab === et.id" class="pf2e-scroll">
-            <component
-              :is="et.render(preparedActor as unknown as Record<string, unknown>)"
-              v-if="et.render"
-              :ctx="ctx"
-            />
-          </div>
-        </template>
-      </DuiTabs>
+        <div class="pf2e-body" role="tabpanel">
+          <!-- 1. Character -->
+          <Pf2eCharCharacterTab
+            v-if="activeTab === 'character'"
+            :ctx="ctx"
+            :actor="preparedActor"
+            :raw-sys="rawSys"
+            :derived="derived"
+            :locale="loc"
+            @open-abc="abcOpen = true"
+            @patch-system="patchSystem"
+            @patch-details="patchDetails"
+          />
+
+          <!-- 2. Actions -->
+          <Pf2eCharActionsTab
+            v-else-if="activeTab === 'actions'"
+            :ctx="ctx"
+            :actor="preparedActor"
+            :derived="derived"
+            :locale="loc"
+            @drag-attack="onDragAttack"
+            @drag-card="onDragCard"
+            @drag-item="onDragSheetItem"
+          />
+
+          <!-- 3. Inventory -->
+          <Pf2eCharInventoryTab
+            v-else-if="activeTab === 'inventory'"
+            :ctx="ctx"
+            :actor="preparedActor"
+            :derived="derived"
+            :locale="loc"
+            @drag-item="onDragSheetItem"
+            @drop-gear="onDropGear"
+          />
+
+          <!-- 4. Spellcasting -->
+          <Pf2eCharSpellcastingTab
+            v-else-if="activeTab === 'spellcasting'"
+            :ctx="ctx"
+            :actor="preparedActor"
+            :derived="derived"
+            :locale="loc"
+            @roll-report="rollReport"
+            @drag-item="onDragSheetItem"
+            @drag-card="onDragCard"
+          />
+
+          <!-- 5. Crafting -->
+          <Pf2eCharCraftingTab
+            v-else-if="activeTab === 'crafting'"
+            :ctx="ctx"
+            :actor="preparedActor"
+            :raw-sys="rawSys"
+            :locale="loc"
+          />
+
+          <!-- 6. Proficiencies -->
+          <Pf2eCharProficienciesTab
+            v-else-if="activeTab === 'proficiencies'"
+            :ctx="ctx"
+            :actor="preparedActor"
+            :raw-sys="rawSys"
+            :derived="derived"
+            :locale="loc"
+            @patch-system="patchSystem"
+            @roll-report="rollReport"
+          />
+
+          <!-- 7. Feats -->
+          <Pf2eCharFeatsTab
+            v-else-if="activeTab === 'feats'"
+            :ctx="ctx"
+            :actor="preparedActor"
+            :derived="derived"
+            :locale="loc"
+            @post-item="postItemToChat"
+            @drag-item="onDragSheetItem"
+          />
+
+          <!-- 8. Effects -->
+          <Pf2eCharEffectsTab
+            v-else-if="activeTab === 'effects'"
+            :ctx="ctx"
+            :actor="preparedActor"
+            :raw-sys="rawSys"
+            :locale="loc"
+            @patch-conditions="patchConditions"
+            @post-item="postItemToChat"
+          />
+
+          <!-- 9. Biography -->
+          <Pf2eCharBiographyTab
+            v-else-if="activeTab === 'biography'"
+            :ctx="ctx"
+            :actor="preparedActor"
+            :raw-sys="rawSys"
+            @patch-details="patchDetails"
+          />
+
+          <!-- 10. Pathfinder Society -->
+          <Pf2eCharPfsTab
+            v-else-if="activeTab === 'pfs'"
+            :ctx="ctx"
+            :actor="preparedActor"
+            :raw-sys="rawSys"
+            @patch-system="patchSystem"
+            @post-item="postItemToChat"
+          />
+
+          <!-- Plugin Extra Tabs -->
+          <template v-for="et in extraTabs" :key="et.id">
+            <div v-if="activeTab === et.id" class="pf2e-scroll">
+              <component
+                :is="et.render(preparedActor as unknown as Record<string, unknown>)"
+                v-if="et.render"
+                :ctx="ctx"
+              />
+            </div>
+          </template>
+        </div>
+      </div>
     </div>
 
-    <!-- ABC Attribute Builder Modal -->
+    <Pf2eCharConfig v-model:open="configOpen" :ctx="ctx" :actor="preparedActor" />
+
+    <Pf2eTransferDialog
+      :transfer="transfer"
+      :receiver="preparedActor.name"
+      :locale="loc"
+      :image-url="ctx.imageUrl"
+      @close="transfer = null"
+    />
+
+    <!-- Attribute boosts -->
     <Pf2eAttributeBuilderModal
       v-model:open="abcOpen"
-      :level="derived.level"
+      :ctx="ctx"
+      :actor="preparedActor"
+      :raw-sys="rawSys"
+      :derived="derived"
       :locale="loc"
-      :matrix="rawSys.build.attributeBoosts"
-      :current-abilities="rawSys.abilities"
-      :apex-attr="derived.apexApplied"
-      :gradual-ability-boosts="gradualAbilityBoosts"
-      @apply="applyAbcBuilder"
+      @patch-system="patchSystem"
     />
   </div>
 </template>
+
+<style scoped>
+.frame {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+</style>

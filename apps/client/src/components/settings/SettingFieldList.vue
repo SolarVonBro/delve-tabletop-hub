@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import type { SettingDefinition } from '@delve/sdk';
 import {
+  DuiCheckbox,
   DuiField,
   DuiFilePicker,
   DuiIconButton,
@@ -46,7 +47,19 @@ function choices(entry: SettingEntry): SelectOption<string>[] {
   }));
 }
 
+/** Values of a `set`, in the order of its choices. */
+const chosen = (entry: SettingEntry): string[] =>
+  Array.isArray(entry.value) ? (entry.value as string[]) : [];
+
+function choose(entry: SettingEntry, value: string, on: boolean): void {
+  const next = Object.keys(entry.choices ?? {}).filter((key) =>
+    key === value ? on : chosen(entry).includes(key),
+  );
+  set(entry, next);
+}
+
 function isDefault(entry: SettingEntry): boolean {
+  if (entry.type === 'set') return chosen(entry).join() === (entry.default as string[]).join();
   return Object.is(entry.value, entry.default);
 }
 
@@ -81,6 +94,16 @@ function set(entry: SettingEntry, value: unknown): void {
             :disabled="readonly"
             @update:model-value="set(entry, $event)"
           />
+          <div v-else-if="entry.type === 'set'" class="set-wrap">
+            <DuiCheckbox
+              v-for="option in choices(entry)"
+              :key="option.value"
+              :model-value="chosen(entry).includes(option.value)"
+              :label="option.label"
+              :disabled="readonly"
+              @update:model-value="choose(entry, option.value, $event === true)"
+            />
+          </div>
           <div v-else-if="entry.type === 'number'" class="number-wrap">
             <DuiNumberField
               :model-value="Number(entry.value)"
@@ -132,6 +155,12 @@ function set(entry: SettingEntry, value: unknown): void {
   display: flex;
   align-items: flex-start;
   gap: var(--dui-space-2);
+}
+
+.set-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dui-space-2) var(--dui-space-4);
 }
 
 .setting-main {

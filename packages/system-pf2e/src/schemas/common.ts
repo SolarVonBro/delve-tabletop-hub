@@ -160,9 +160,18 @@ export const Pf2ePhysicalItemShape = {
   bulk: Pf2eBulkValueSchema,
   wornBulk: Pf2eBulkValueSchema.nullable().default(null),
   stackSize: s.number({ int: true, min: 1 }).default(1),
+  /** Size of the creature the item is made for; no value = Medium. */
+  size: s.enum(CREATURE_SIZES).optional(),
+  /** How it is worn or held (`worncloak`, `held-in-one-hand`); see `usageOf`. */
+  usage: s.string().optional(),
   price: Pf2ePriceSchema,
   carryType: s.enum(CARRY_TYPES).default('worn'),
+  /** Hands on a held item: 1 or 2. */
+  handsHeld: s.number({ int: true, min: 0, max: 2 }).optional(),
+  /** Made for the day: crafted by an alchemist, summoned; gone after the daily preparations. */
+  temporary: s.boolean().optional(),
   containerId: s.string().nullable().default(null),
+  /** Lies in its slot; for what has no slot see `isEquipped`. */
   equipped: s.boolean().default(false),
   invested: s.boolean().default(false),
   identified: s.boolean().default(true),

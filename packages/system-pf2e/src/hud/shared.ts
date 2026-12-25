@@ -16,7 +16,8 @@ export function rec(value: unknown): Raw {
 }
 
 export function num(value: unknown, fallback = 0): number {
-  const n = typeof value === 'number' ? value : typeof value === 'string' && value ? Number(value) : NaN;
+  const n =
+    typeof value === 'number' ? value : typeof value === 'string' && value ? Number(value) : NaN;
   return Number.isFinite(n) ? n : fallback;
 }
 
@@ -77,6 +78,22 @@ export function replaceItem(
   patch: Raw,
 ): ActorDocument['items'] {
   return actor.items.map((it) => (it.id === itemId ? withItemSystem(it, patch) : it));
+}
+
+/** What an action has changed, as a result of the HUD; `null` = nothing. */
+export function patchOf(
+  before: ActorDocument,
+  after: ActorDocument,
+): TokenHudInteractionResult | null {
+  const items = after.items !== before.items && after.items.some((it, i) => it !== before.items[i]);
+  const fewer = after.items.length !== before.items.length;
+  const system = after.system !== before.system;
+  return items || fewer || system
+    ? {
+        ...(items || fewer ? { actorItemsPatch: after.items } : {}),
+        ...(system ? { actorSystemPatch: after.system } : {}),
+      }
+    : null;
 }
 
 export function parseActionGlyph(raw: unknown): Pf2eActionGlyph {
@@ -185,7 +202,6 @@ export function togglesOf(prepared: ActorDocument): readonly RollOptionToggleEnt
 }
 
 const DEFAULT_WEAPON_MODE = {
-  twoHand: false,
   versatile: null,
   modular: null,
 } as const;

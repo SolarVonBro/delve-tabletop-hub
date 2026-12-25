@@ -24,10 +24,7 @@ import { itemCard } from '../hud/itemCards.js';
 import { PF2E_TOKEN_HUD_PROVIDER } from '../hud/pf2eHudProvider.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import { searchTraitSuggestions } from './sheets/sheetDomainHelpers.js';
-import {
-  formatCoinsLabel,
-  getRarityLabel,
-} from './pf2eSheetHelpers.js';
+import { formatCoinsLabel, getRarityLabel } from './pf2eSheetHelpers.js';
 import Pf2eItemDetailsForm from './item/Pf2eItemDetailsForm.vue';
 import Pf2eItemRulesTab from './item/Pf2eItemRulesTab.vue';
 
@@ -97,8 +94,7 @@ const bulkLabel = computed(() => {
 
 const publication = computed(() => {
   const pub = sys.value['publication'] as
-    | { title?: string; license?: string; remaster?: boolean }
-    | undefined;
+    { title?: string; license?: string; remaster?: boolean } | undefined;
   return {
     title: pub?.title ?? String(sys.value['source'] ?? ''),
     license: pub?.license ?? 'ORC',
@@ -152,10 +148,13 @@ function removeTrait(tr: string): void {
 function sendToChat(): void {
   if (!item.value) return;
   const { parentActorId } = props.ctx;
-  const owner = parentActorId ? props.ctx.getWorldActors().find((a) => a.id === parentActorId) : null;
+  const owner = parentActorId
+    ? props.ctx.getWorldActors().find((a) => a.id === parentActorId)
+    : null;
   // The spell of a creature is cast with its numbers
   const card = owner
-    ? PF2E_TOKEN_HUD_PROVIDER.onHudAction?.(owner, `item-to-chat:${item.value.id}`, loc.value)?.chatCard
+    ? PF2E_TOKEN_HUD_PROVIDER.onHudAction?.(owner, `item-to-chat:${item.value.id}`, loc.value)
+        ?.chatCard
     : itemCard(item.value, loc.value);
   if (card) props.ctx.postChatCard(owner ? { ...card, speakerAlias: owner.name } : card);
 }
@@ -173,11 +172,7 @@ function sendToChat(): void {
           :title="t('pf2e.character.changePortrait')"
           @click="pickIcon"
         >
-          <img
-            :src="resolvePf2eIcon(item.img, item.type)"
-            :alt="item.name"
-            class="pis-head-icon"
-          />
+          <img :src="resolvePf2eIcon(item.img, item.type)" :alt="item.name" class="pis-head-icon" />
         </button>
 
         <div class="pf2e-head-main">
@@ -348,11 +343,7 @@ function sendToChat(): void {
               />
             </template>
             <template v-else>
-              <DuiEnrichedText
-                v-if="item.gmNotes.trim()"
-                :content="item.gmNotes"
-                :is-gm="true"
-              />
+              <DuiEnrichedText v-if="item.gmNotes.trim()" :content="item.gmNotes" :is-gm="true" />
               <p v-else class="pf2e-muted">—</p>
             </template>
           </div>

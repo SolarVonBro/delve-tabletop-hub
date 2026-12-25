@@ -12,8 +12,13 @@ export interface RuleValueContext {
   readonly actorLevel: number;
   readonly itemLevel: number;
   readonly abilities: Readonly<Record<string, number>>;
-  readonly selections: Readonly<Record<string, string | number>>;
+  readonly selections: Readonly<Record<string, unknown>>;
+  /** Names of answers that were typed in. */
+  readonly selectionLabels?: Readonly<Record<string, string>>;
   readonly itemId?: string;
+  readonly itemName?: string;
+  /** Items the item granted, by the flag of the rule. */
+  readonly itemGrants?: Readonly<Record<string, { readonly id: string }>>;
   /** Counter value of the effect the rule belongs to. */
   readonly itemBadge?: number;
   /** `flags.system` of the actor, as the rules processed so far have set them. */
@@ -44,34 +49,56 @@ const COMPARE: Readonly<Record<string, string>> = {
   or: '||',
 };
 
-/** `ternary(gte(a, b), c, d)` in the notation of our dice engine: `((a)>=(b)?(c):(d))`. */
-export function rewriteMathCalls(expr: string): string {
-  const call = /\b(ternary|gte|gt|lte|lt|eq|ne|and|or)\(/.exec(expr);
-  if (!call) return expr;
-  const start = call.index + call[0].length;
+interface MathCall {
+  readonly name: string;
+  readonly start: number;
+  /** Index of the closing bracket. */
+  readonly end: number;
+  readonly args: readonly string[];
+}
+
+function findCall(expr: string, names: RegExp): MathCall | null {
+  const call = names.exec(expr);
+  if (!call) return null;
   const args: string[] = [];
   let depth = 0;
-  let from = start;
-  let end = -1;
-  for (let i = start; i < expr.length; i++) {
+  let from = call.index + call[0].length;
+  for (let i = from; i < expr.length; i++) {
     const ch = expr[i];
     if (ch === '(') depth++;
     else if (ch === ')' && depth > 0) depth--;
     else if (ch === ')') {
-      args.push(expr.slice(from, i));
-      end = i;
-      break;
+      args.push(expr.slice(from, i).trim());
+      return { name: call[1]!, start: call.index, end: i, args };
     } else if (ch === ',' && depth === 0) {
-      args.push(expr.slice(from, i));
+      args.push(expr.slice(from, i).trim());
       from = i + 1;
     }
   }
-  if (end < 0) return expr;
-  const parts = args.map((a) => `(${rewriteMathCalls(a.trim())})`);
-  const name = call[1]!;
-  const body =
-    name === 'ternary' ? `${parts[0]}?${parts[1]}:${parts[2]}` : parts.join(COMPARE[name]!);
-  return `${expr.slice(0, call.index)}(${body})${rewriteMathCalls(expr.slice(end + 1))}`;
+  return null;
+}
+
+/**
+ * `ternary(gte(a, b), c, d)` in the notation of our dice engine: `((a)>=(b)?(c):(d))`. The branches of
+ * `match(when(a, b), when(c, d), e)` are tried one after another.
+ */
+export function rewriteMathCalls(expr: string): string {
+  const call = findCall(expr, /\b(ternary|match|gte|gt|lte|lt|eq|ne|and|or)\(/);
+  if (!call) return expr;
+  const wrap = (arg: string): string => `(${rewriteMathCalls(arg)})`;
+  const { name, args } = call;
+  let body: string;
+  if (name === 'match') {
+    body = args.reduceRight((rest, arg) => {
+      const branch = findCall(arg, /^(when)\(/);
+      return branch
+        ? `(${wrap(branch.args[0]!)}?${wrap(branch.args[1] ?? '0')}:${rest})`
+        : wrap(arg);
+    }, '0');
+  } else if (name === 'ternary') {
+    body = `${wrap(args[0]!)}?${wrap(args[1] ?? '0')}:${wrap(args[2] ?? '0')}`;
+  } else body = args.map(wrap).join(COMPARE[name]!);
+  return `${expr.slice(0, call.start)}(${body})${rewriteMathCalls(expr.slice(call.end + 1))}`;
 }
 
 function readPath(root: unknown, path: string): unknown {
@@ -99,14 +126,18 @@ function resolveFieldPath(path: string, ctx: RuleValueContext): unknown {
   }
   if (root === 'armor') return readPath(ctx.extraData?.actor, `armor.${rest}`);
 
-  const selection = /(?:^|\.)rulesSelections\.(.+)$/.exec(rest)?.[1];
+  const answer = /(?:^|\.)rulesSelectionLabels\.(.+)$/.exec(rest)?.[1];
+  if (answer) return ctx.selectionLabels?.[answer];
+  const selection = /(?:^|\.)rules[Ss]elections\.(.+)$/.exec(rest)?.[1];
   if (selection) return ctx.selections[selection] ?? readPath(ctx.selections, selection);
   const own = rest.replace(/^system\./, '');
   if (root === 'item') {
     if (own === 'level' || own === 'level.value') return ctx.itemLevel;
     if (own === 'id' || own === '_id') return ctx.itemId;
     if (own === 'badge.value') return ctx.itemBadge;
-    return undefined;
+    if (own === 'name') return ctx.itemName;
+    const grant = /^flags\.(?:system|pf2e)\.itemGrants\.(.+)$/.exec(own)?.[1];
+    return grant ? readPath(ctx.itemGrants, grant) : undefined;
   }
   if (own === 'level' || own === 'details.level.value') return ctx.actorLevel;
   const ability = /^abilities\.(\w+)(?:\.mod)?$/.exec(own)?.[1];
@@ -183,6 +214,7 @@ export function resolveRuleNumber(
           ...ctx.extraData,
           armor: (ctx.extraData?.actor as { armor?: unknown } | undefined)?.armor,
           actor: {
+            ...(ctx.extraData?.actor as Record<string, unknown> | undefined),
             level: ctx.actorLevel,
             abilities: ctx.abilities,
             flags: { system: ctx.actorFlags ?? {}, pf2e: ctx.actorFlags ?? {} },

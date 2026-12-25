@@ -47,7 +47,9 @@ import {
   spellVariants,
   type SpellDamagePart,
 } from '../../magic/index.js';
-import type { MeleeSystemData } from '../../schemas/index.js';
+import type { ApexData, AttributeSlot, GivenItem, MeleeSystemData } from '../../schemas/index.js';
+import Pf2eAttributeSlots from './Pf2eAttributeSlots.vue';
+import Pf2eGivenItems from './Pf2eGivenItems.vue';
 import Pf2eDamageParts, { type DamagePartRow } from './Pf2eDamageParts.vue';
 import {
   ARMOR_GROUP_LABELS,
@@ -213,6 +215,19 @@ const attrNullableOptions = computed<SelectOption<string>[]>(() => [
   ...getAttributeOptions(props.locale),
 ]);
 const attrOptions = computed(() => getAttributeOptions(props.locale));
+
+const slotsOf = (key: 'boosts' | 'flaws'): AttributeSlot[] =>
+  (props.sys[key] as AttributeSlot[] | undefined) ?? [];
+
+const apexAttribute = computed(() => (props.sys.apex as ApexData | undefined)?.attribute ?? '');
+/** Weapons and armor may be apex items too; few of them are. */
+const hasApex = computed(
+  () =>
+    apexAttribute.value !== '' ||
+    ((props.sys.traits as { value?: string[] } | undefined)?.value ?? []).includes('apex'),
+);
+const setApex = (attribute: string): void =>
+  emit('patch-system', { apex: attribute ? { attribute, selected: false } : null });
 const profOptions = computed(() => getProficiencyOptions(props.locale));
 const sizeOptions = computed<SelectOption<string>[]>(() =>
   CREATURE_SIZES.map((sz) => ({
@@ -224,10 +239,9 @@ const durationUnitOptions = computed<SelectOption<string>[]>(() =>
   DURATION_UNITS.map((u) => ({ value: u, label: t(`pf2e.character.durationUnits.${u}`) })),
 );
 const expiryOptions: SelectOption<string>[] = EXPIRY_MODES.map((e) => ({ value: e, label: e }));
-const afflictionCatOptions: SelectOption<string>[] = AFFLICTION_CATEGORIES.map((c) => ({
-  value: c,
-  label: c,
-}));
+const afflictionCatOptions = computed<SelectOption<string>[]>(() =>
+  AFFLICTION_CATEGORIES.map((c) => ({ value: c, label: formatTraitLabel(c, props.locale) })),
+);
 const treasureCatOptions: SelectOption<string>[] = TREASURE_CATEGORIES.map((c) => ({
   value: c,
   label: c,
@@ -269,8 +283,29 @@ function arrToCsv(val: unknown): string {
   return Array.isArray(val) ? val.map(String).join(', ') : '';
 }
 
+const csvToLevels = (raw: string): number[] =>
+  [...new Set(csvToArr(raw).map(Number))]
+    .filter((lv) => Number.isInteger(lv) && lv >= 1 && lv <= 20)
+    .sort((a, b) => a - b);
+
+const givenItems = computed(() => (props.sys['items'] as GivenItem[] | undefined) ?? []);
+
+const CLASS_LEVELS = [
+  'classFeatLevels',
+  'ancestryFeatLevels',
+  'skillFeatLevels',
+  'generalFeatLevels',
+  'skillIncreaseLevels',
+] as const;
+const CLASS_RANKS = [
+  { key: 'attacks', labelKey: 'attackRanks', slugs: WEAPON_CATEGORIES, names: 'weaponCats' },
+  { key: 'defenses', labelKey: 'defenseRanks', slugs: ARMOR_CATEGORIES, names: 'armorCats' },
+] as const;
+
 function toggleTradition(tr: (typeof MAGIC_TRADITIONS)[number]): void {
-  const cur = Array.isArray(props.sys['traditions']) ? [...(props.sys['traditions'] as string[])] : [];
+  const cur = Array.isArray(props.sys['traditions'])
+    ? [...(props.sys['traditions'] as string[])]
+    : [];
   const idx = cur.indexOf(tr);
   if (idx >= 0) cur.splice(idx, 1);
   else cur.push(tr);
@@ -302,10 +337,11 @@ function cycleTopRank(key: string): void {
 
 // Kit items editor
 interface KitItemEntry {
+  uuid: string;
   name: string;
-  slug: string;
   quantity: number;
-  inContainer: boolean;
+  /** Index of the container it comes in. */
+  parent: number | null;
 }
 
 const kitItems = computed<KitItemEntry[]>(() =>
@@ -319,10 +355,10 @@ function addKitItem(): void {
     items: [
       ...kitItems.value,
       {
+        uuid: '',
         name,
-        slug: name.toLowerCase().replace(/\s+/g, '-'),
         quantity: Math.max(1, Math.trunc(newKitItemQty.value ?? 1)),
-        inContainer: false,
+        parent: null,
       },
     ],
   });
@@ -331,7 +367,17 @@ function addKitItem(): void {
 
 function removeKitItem(idx: number): void {
   if (!props.ctx.editable) return;
-  emit('patch-system', { items: kitItems.value.filter((_, i) => i !== idx) });
+  const holder = kitItems.value[idx]?.parent ?? null;
+  // What came in a removed container comes in the one around it
+  const parentOf = (parent: number | null): number | null => {
+    const next = parent === idx ? holder : parent;
+    return next !== null && next > idx ? next - 1 : next;
+  };
+  emit('patch-system', {
+    items: kitItems.value
+      .filter((_, i) => i !== idx)
+      .map((it) => ({ ...it, parent: parentOf(it.parent) })),
+  });
 }
 
 // Affliction stages editor
@@ -453,9 +499,13 @@ function removeSpellPart(id: string): void {
 
 /** What the spell deals at each fixed rank and in each variant. */
 const spellLayers = computed(() => [
-  ...Object.entries((obj('heightening')['levels'] as Record<string, unknown> | undefined) ?? {}).map(
-    ([rank]) => ({ key: `rank-${rank}`, label: `${t('pf2e.character.rank')} ${rank}`, rank: Number(rank) }),
-  ),
+  ...Object.entries(
+    (obj('heightening')['levels'] as Record<string, unknown> | undefined) ?? {},
+  ).map(([rank]) => ({
+    key: `rank-${rank}`,
+    label: `${t('pf2e.character.rank')} ${rank}`,
+    rank: Number(rank),
+  })),
   ...spellVariants(props.item).map((variant) => ({
     key: variant.id,
     label: variant.name || props.item.name,
@@ -482,7 +532,12 @@ function patchPersistent(patch: Record<string, unknown>): void {
   emit('patch-nested', 'damage', { persistent: Number(next.number) > 0 ? next : null });
 }
 const persistent = computed(
-  () => (obj('damage')['persistent'] as { number: number; faces: number | null; type: string } | null) ?? null,
+  () =>
+    (obj('damage')['persistent'] as {
+      number: number;
+      faces: number | null;
+      type: string;
+    } | null) ?? null,
 );
 </script>
 
@@ -512,7 +567,9 @@ const persistent = computed(
           "
         />
         <DuiNumberField
-          :model-value="Number(((obj('price')['value'] as Record<string, unknown> | undefined)?.['gp']) ?? 0)"
+          :model-value="
+            Number((obj('price')['value'] as Record<string, unknown> | undefined)?.['gp'] ?? 0)
+          "
           :label="t('pf2e.item.priceGp')"
           :disabled="!ctx.editable"
           :min="0"
@@ -520,12 +577,17 @@ const persistent = computed(
           @update:model-value="
             $event !== null &&
             emit('patch-nested', 'price', {
-              value: { ...((obj('price')['value'] as Record<string, unknown> | undefined) ?? {}), gp: $event },
+              value: {
+                ...((obj('price')['value'] as Record<string, unknown> | undefined) ?? {}),
+                gp: $event,
+              },
             })
           "
         />
         <DuiNumberField
-          :model-value="Number(((obj('price')['value'] as Record<string, unknown> | undefined)?.['sp']) ?? 0)"
+          :model-value="
+            Number((obj('price')['value'] as Record<string, unknown> | undefined)?.['sp'] ?? 0)
+          "
           :label="t('pf2e.character.silverSp')"
           :disabled="!ctx.editable"
           :min="0"
@@ -533,7 +595,10 @@ const persistent = computed(
           @update:model-value="
             $event !== null &&
             emit('patch-nested', 'price', {
-              value: { ...((obj('price')['value'] as Record<string, unknown> | undefined) ?? {}), sp: $event },
+              value: {
+                ...((obj('price')['value'] as Record<string, unknown> | undefined) ?? {}),
+                sp: $event,
+              },
             })
           "
         />
@@ -628,7 +693,9 @@ const persistent = computed(
           @update:model-value="emit('patch-nested', 'damage', { damageType: $event })"
         />
         <DuiNumberField
-          :model-value="sys['range'] !== null && sys['range'] !== undefined ? Number(sys['range']) : null"
+          :model-value="
+            sys['range'] !== null && sys['range'] !== undefined ? Number(sys['range']) : null
+          "
           :label="t('pf2e.character.rangeFt')"
           :disabled="!ctx.editable"
           :min="0"
@@ -643,7 +710,9 @@ const persistent = computed(
           :disabled="!ctx.editable"
           :min="0"
           size="sm"
-          @update:model-value="$event !== null && emit('patch-nested', 'damage', { splash: $event })"
+          @update:model-value="
+            $event !== null && emit('patch-nested', 'damage', { splash: $event })
+          "
         />
         <DuiNumberField
           :model-value="persistent?.number ?? 0"
@@ -660,7 +729,9 @@ const persistent = computed(
             :label="t('pf2e.item.die')"
             :disabled="!ctx.editable"
             size="sm"
-            @update:model-value="patchPersistent({ faces: Number(String($event).slice(1)) || null })"
+            @update:model-value="
+              patchPersistent({ faces: Number(String($event).slice(1)) || null })
+            "
           />
           <DuiSelect
             :model-value="persistent.type"
@@ -694,7 +765,19 @@ const persistent = computed(
           :label="t('pf2e.item.propertyRunes')"
           :disabled="!ctx.editable"
           size="sm"
-          @update:model-value="emit('patch-nested', 'runes', { property: csvToArr($event).slice(0, 4) })"
+          @update:model-value="
+            emit('patch-nested', 'runes', { property: csvToArr($event).slice(0, 4) })
+          "
+        />
+        <DuiSelect
+          v-if="hasApex"
+          :model-value="apexAttribute"
+          :options="attrNullableOptions"
+          :label="t('pf2e.item.apexAttribute')"
+          :disabled="!ctx.editable"
+          size="sm"
+          data-testid="pf2e-item-apex"
+          @update:model-value="setApex"
         />
       </div>
     </div>
@@ -754,7 +837,11 @@ const persistent = computed(
           @update:model-value="$event !== null && emit('patch-system', { speedPenalty: $event })"
         />
         <DuiNumberField
-          :model-value="sys['strength'] !== null && sys['strength'] !== undefined ? Number(sys['strength']) : null"
+          :model-value="
+            sys['strength'] !== null && sys['strength'] !== undefined
+              ? Number(sys['strength'])
+              : null
+          "
           :label="t('pf2e.item.strengthReq')"
           :disabled="!ctx.editable"
           size="sm"
@@ -783,7 +870,19 @@ const persistent = computed(
           :label="t('pf2e.item.propertyRunes')"
           :disabled="!ctx.editable"
           size="sm"
-          @update:model-value="emit('patch-nested', 'runes', { property: csvToArr($event).slice(0, 4) })"
+          @update:model-value="
+            emit('patch-nested', 'runes', { property: csvToArr($event).slice(0, 4) })
+          "
+        />
+        <DuiSelect
+          v-if="hasApex"
+          :model-value="apexAttribute"
+          :options="attrNullableOptions"
+          :label="t('pf2e.item.apexAttribute')"
+          :disabled="!ctx.editable"
+          size="sm"
+          data-testid="pf2e-item-apex"
+          @update:model-value="setApex"
         />
       </div>
     </div>
@@ -850,7 +949,11 @@ const persistent = computed(
     </div>
 
     <!-- 4. EQUIPMENT -->
-    <div v-else-if="item.type === 'equipment'" class="pf2e-card" data-testid="pf2e-item-form-equipment">
+    <div
+      v-else-if="item.type === 'equipment'"
+      class="pf2e-card"
+      data-testid="pf2e-item-form-equipment"
+    >
       <div class="pf2e-card-head">{{ t('pf2e.item.additionalDetails') }}</div>
       <div class="pf2e-grid-2">
         <DuiTextField
@@ -861,18 +964,23 @@ const persistent = computed(
           @update:model-value="emit('patch-system', { usage: $event })"
         />
         <DuiSelect
-          :model-value="String(sys['apexAttribute'] ?? '')"
+          :model-value="apexAttribute"
           :options="attrNullableOptions"
           :label="t('pf2e.item.apexAttribute')"
           :disabled="!ctx.editable"
           size="sm"
-          @update:model-value="emit('patch-system', { apexAttribute: $event || null })"
+          data-testid="pf2e-item-apex"
+          @update:model-value="setApex"
         />
       </div>
     </div>
 
     <!-- 5. CONSUMABLE -->
-    <div v-else-if="item.type === 'consumable'" class="pf2e-card" data-testid="pf2e-item-form-consumable">
+    <div
+      v-else-if="item.type === 'consumable'"
+      class="pf2e-card"
+      data-testid="pf2e-item-form-consumable"
+    >
       <div class="pf2e-card-head">{{ t('pf2e.browser.consumables') }}</div>
       <div class="pf2e-grid-4">
         <DuiSelect
@@ -941,7 +1049,11 @@ const persistent = computed(
     </div>
 
     <!-- 6. BACKPACK -->
-    <div v-else-if="item.type === 'backpack'" class="pf2e-card" data-testid="pf2e-item-form-backpack">
+    <div
+      v-else-if="item.type === 'backpack'"
+      class="pf2e-card"
+      data-testid="pf2e-item-form-backpack"
+    >
       <div class="pf2e-card-head">{{ t('pf2e.item.containerProperties') }}</div>
       <div class="pf2e-grid-4">
         <DuiNumberField
@@ -976,7 +1088,11 @@ const persistent = computed(
     </div>
 
     <!-- 7. TREASURE -->
-    <div v-else-if="item.type === 'treasure'" class="pf2e-card" data-testid="pf2e-item-form-treasure">
+    <div
+      v-else-if="item.type === 'treasure'"
+      class="pf2e-card"
+      data-testid="pf2e-item-form-treasure"
+    >
       <div class="pf2e-card-head">{{ t('pf2e.browser.treasure') }}</div>
       <div class="pf2e-grid-2">
         <DuiSelect
@@ -1002,7 +1118,9 @@ const persistent = computed(
     <div v-else-if="item.type === 'kit'" class="pf2e-card" data-testid="pf2e-item-form-kit">
       <div class="pf2e-card-head">{{ `${t('pf2e.browser.kits')} (${kitItems.length})` }}</div>
       <DuiNumberField
-        :model-value="Number(((obj('price')['value'] as Record<string, unknown> | undefined)?.['gp']) ?? 0)"
+        :model-value="
+          Number((obj('price')['value'] as Record<string, unknown> | undefined)?.['gp'] ?? 0)
+        "
         :label="t('pf2e.item.priceGp')"
         :disabled="!ctx.editable"
         :min="0"
@@ -1010,7 +1128,10 @@ const persistent = computed(
         @update:model-value="
           $event !== null &&
           emit('patch-nested', 'price', {
-            value: { ...((obj('price')['value'] as Record<string, unknown> | undefined) ?? {}), gp: $event },
+            value: {
+              ...((obj('price')['value'] as Record<string, unknown> | undefined) ?? {}),
+              gp: $event,
+            },
           })
         "
       />
@@ -1059,7 +1180,7 @@ const persistent = computed(
           @update:model-value="emit('patch-system', { time: $event })"
         />
         <DuiTextField
-          :model-value="String(sys['range'] ?? '30 ft')"
+          :model-value="String(sys['range'] ?? '')"
           :label="t('pf2e.item.range')"
           :disabled="!ctx.editable"
           size="sm"
@@ -1304,7 +1425,9 @@ const persistent = computed(
           @update:model-value="emit('patch-system', { actionType: $event })"
         />
         <DuiNumberField
-          :model-value="sys['actions'] !== null && sys['actions'] !== undefined ? Number(sys['actions']) : null"
+          :model-value="
+            sys['actions'] !== null && sys['actions'] !== undefined ? Number(sys['actions']) : null
+          "
           :label="t('pf2e.item.actionCount')"
           :disabled="!ctx.editable"
           :min="1"
@@ -1313,7 +1436,11 @@ const persistent = computed(
           @update:model-value="emit('patch-system', { actions: $event })"
         />
         <DuiNumberField
-          :model-value="sys['maxTakable'] !== null && sys['maxTakable'] !== undefined ? Number(sys['maxTakable']) : 1"
+          :model-value="
+            sys['maxTakable'] !== null && sys['maxTakable'] !== undefined
+              ? Number(sys['maxTakable'])
+              : 1
+          "
           :label="t('pf2e.item.maxTakable')"
           :disabled="!ctx.editable"
           :min="1"
@@ -1351,7 +1478,9 @@ const persistent = computed(
           @update:model-value="emit('patch-system', { actionType: $event })"
         />
         <DuiNumberField
-          :model-value="sys['actions'] !== null && sys['actions'] !== undefined ? Number(sys['actions']) : 1"
+          :model-value="
+            sys['actions'] !== null && sys['actions'] !== undefined ? Number(sys['actions']) : 1
+          "
           :label="t('pf2e.item.actionCount')"
           :disabled="!ctx.editable"
           :min="1"
@@ -1441,7 +1570,11 @@ const persistent = computed(
     </div>
 
     <!-- 13. ANCESTRY -->
-    <div v-else-if="item.type === 'ancestry'" class="pf2e-card" data-testid="pf2e-item-form-ancestry">
+    <div
+      v-else-if="item.type === 'ancestry'"
+      class="pf2e-card"
+      data-testid="pf2e-item-form-ancestry"
+    >
       <div class="pf2e-card-head">{{ t('pf2e.builder.ancestry') }}</div>
       <div class="pf2e-grid-4">
         <DuiNumberField
@@ -1487,18 +1620,39 @@ const persistent = computed(
           size="sm"
           @update:model-value="emit('patch-system', { languages: csvToArr($event) })"
         />
-        <DuiTextField
-          :model-value="arrToCsv(sys['flaws'])"
-          :label="t('pf2e.character.abcBuilder.ancestryFlaw')"
-          :disabled="!ctx.editable"
-          size="sm"
-          @update:model-value="emit('patch-system', { flaws: csvToArr($event) })"
+      </div>
+      <div class="slots">
+        <Pf2eAttributeSlots
+          :slots="slotsOf('boosts')"
+          :label="t('pf2e.character.boosts.boostsTitle')"
+          :editable="ctx.editable"
+          :locale="locale"
+          data-testid="pf2e-item-boosts"
+          @change="emit('patch-system', { boosts: $event })"
+        />
+        <Pf2eAttributeSlots
+          :slots="slotsOf('flaws')"
+          :label="t('pf2e.character.boosts.flawsTitle')"
+          :editable="ctx.editable"
+          :locale="locale"
+          data-testid="pf2e-item-flaws"
+          @change="emit('patch-system', { flaws: $event })"
         />
       </div>
+      <Pf2eGivenItems
+        :items="givenItems"
+        :editable="ctx.editable"
+        :locale="locale"
+        @change="emit('patch-system', { items: $event })"
+      />
     </div>
 
     <!-- 14. HERITAGE -->
-    <div v-else-if="item.type === 'heritage'" class="pf2e-card" data-testid="pf2e-item-form-heritage">
+    <div
+      v-else-if="item.type === 'heritage'"
+      class="pf2e-card"
+      data-testid="pf2e-item-form-heritage"
+    >
       <div class="pf2e-card-head">{{ t('pf2e.builder.heritage') }}</div>
       <DuiTextField
         :model-value="String(sys['ancestrySlug'] ?? '')"
@@ -1516,7 +1670,7 @@ const persistent = computed(
       data-testid="pf2e-item-form-background"
     >
       <div class="pf2e-card-head">{{ t('pf2e.builder.background') }}</div>
-      <div class="pf2e-grid-3">
+      <div class="pf2e-grid-2">
         <DuiTextField
           :model-value="arrToCsv(sys['trainedSkills'])"
           :label="t('pf2e.builder.trainedSkills')"
@@ -1525,20 +1679,32 @@ const persistent = computed(
           @update:model-value="emit('patch-system', { trainedSkills: csvToArr($event) })"
         />
         <DuiTextField
-          :model-value="String(sys['trainedLore'] ?? '')"
+          :model-value="arrToCsv(sys['trainedLore'])"
           :label="t('pf2e.item.trainedLore')"
           :disabled="!ctx.editable"
           size="sm"
-          @update:model-value="emit('patch-system', { trainedLore: $event })"
-        />
-        <DuiTextField
-          :model-value="String(sys['grantedFeatSlug'] ?? '')"
-          :label="t('pf2e.item.grantedFeatSlug')"
-          :disabled="!ctx.editable"
-          size="sm"
-          @update:model-value="emit('patch-system', { grantedFeatSlug: $event || null })"
+          @change="
+            emit('patch-system', {
+              trainedLore: csvToArr(($event.target as HTMLInputElement).value),
+              trainedLoreRu: [],
+            })
+          "
         />
       </div>
+      <Pf2eAttributeSlots
+        :slots="slotsOf('boosts')"
+        :label="t('pf2e.character.boosts.boostsTitle')"
+        :editable="ctx.editable"
+        :locale="locale"
+        data-testid="pf2e-item-boosts"
+        @change="emit('patch-system', { boosts: $event })"
+      />
+      <Pf2eGivenItems
+        :items="givenItems"
+        :editable="ctx.editable"
+        :locale="locale"
+        @change="emit('patch-system', { items: $event })"
+      />
     </div>
 
     <!-- 16. CLASS -->
@@ -1593,7 +1759,7 @@ const persistent = computed(
             :disabled="!ctx.editable"
             @click="cycleTopRank('perception')"
           >
-            {{ getProficiencyShort((Number(sys['perception'] ?? 1) as ProficiencyRank), locale) }}
+            {{ getProficiencyShort(Number(sys['perception'] ?? 1) as ProficiencyRank, locale) }}
           </button>
         </div>
         <div class="pf2e-cond-chip">
@@ -1605,7 +1771,7 @@ const persistent = computed(
             :disabled="!ctx.editable"
             @click="cycleTopRank('classDC')"
           >
-            {{ getProficiencyShort((Number(sys['classDC'] ?? 1) as ProficiencyRank), locale) }}
+            {{ getProficiencyShort(Number(sys['classDC'] ?? 1) as ProficiencyRank, locale) }}
           </button>
         </div>
         <div v-for="sv in SAVE_TYPES" :key="sv" class="pf2e-cond-chip">
@@ -1617,10 +1783,69 @@ const persistent = computed(
             :disabled="!ctx.editable"
             @click="cycleNestedRank('savingThrows', sv)"
           >
-            {{ getProficiencyShort((Number(obj('savingThrows')[sv] ?? 1) as ProficiencyRank), locale) }}
+            {{
+              getProficiencyShort(Number(obj('savingThrows')[sv] ?? 1) as ProficiencyRank, locale)
+            }}
+          </button>
+        </div>
+        <div class="pf2e-cond-chip">
+          <span>{{ t('pf2e.item.spellcastingRank') }}</span>
+          <button
+            type="button"
+            class="pf2e-rank-pill"
+            :data-rank="Number(sys['spellcasting'] ?? 0)"
+            :disabled="!ctx.editable"
+            @click="cycleTopRank('spellcasting')"
+          >
+            {{ getProficiencyShort(Number(sys['spellcasting'] ?? 0) as ProficiencyRank, locale) }}
           </button>
         </div>
       </div>
+      <div v-for="block in CLASS_RANKS" :key="block.key" class="pf2e-row">
+        <span class="pf2e-muted">{{ t(`pf2e.item.${block.labelKey}`) }}</span>
+        <div v-for="slug in block.slugs" :key="slug" class="pf2e-cond-chip">
+          <span>{{ t(`pf2e.character.${block.names}.${slug}`) }}</span>
+          <button
+            type="button"
+            class="pf2e-rank-pill"
+            :data-rank="Number(obj(block.key)[slug] ?? 0)"
+            :disabled="!ctx.editable"
+            @click="cycleNestedRank(block.key, slug)"
+          >
+            {{ getProficiencyShort(Number(obj(block.key)[slug] ?? 0) as ProficiencyRank, locale) }}
+          </button>
+        </div>
+      </div>
+      <div class="pf2e-grid-3">
+        <DuiTextField
+          :model-value="arrToCsv(sys['trainedSkills'])"
+          :label="t('pf2e.builder.trainedSkills')"
+          :disabled="!ctx.editable"
+          size="sm"
+          @change="
+            emit('patch-system', {
+              trainedSkills: csvToArr(($event.target as HTMLInputElement).value),
+            })
+          "
+        />
+        <DuiTextField
+          v-for="key in CLASS_LEVELS"
+          :key="key"
+          :model-value="arrToCsv(sys[key])"
+          :label="t(`pf2e.item.${key}`)"
+          :disabled="!ctx.editable"
+          size="sm"
+          @change="
+            emit('patch-system', { [key]: csvToLevels(($event.target as HTMLInputElement).value) })
+          "
+        />
+      </div>
+      <Pf2eGivenItems
+        :items="givenItems"
+        :editable="ctx.editable"
+        :locale="locale"
+        @change="emit('patch-system', { items: $event })"
+      />
     </div>
 
     <!-- 17. DEITY -->
@@ -1875,7 +2100,7 @@ const persistent = computed(
 
     <!-- 21. LORE -->
     <div v-else-if="item.type === 'lore'" class="pf2e-card" data-testid="pf2e-item-form-lore">
-      <div class="pf2e-card-head">{{ t('pf2e.character.loreSkills') }}</div>
+      <div class="pf2e-card-head">{{ t('pf2e.proficiency.lores') }}</div>
       <DuiSelect
         :model-value="Number(sys['proficient'] ?? 1)"
         :options="profOptions"
@@ -1971,7 +2196,9 @@ const persistent = computed(
           @update:model-value="emit('patch-system', { actionType: $event })"
         />
         <DuiNumberField
-          :model-value="sys['actions'] !== null && sys['actions'] !== undefined ? Number(sys['actions']) : null"
+          :model-value="
+            sys['actions'] !== null && sys['actions'] !== undefined ? Number(sys['actions']) : null
+          "
           :label="t('pf2e.item.actionCount')"
           :disabled="!ctx.editable"
           :min="1"

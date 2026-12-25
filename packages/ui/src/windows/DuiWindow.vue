@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount } from 'vue';
+import { computed, onBeforeUnmount, provide } from 'vue';
 import DuiIconButton from '../components/DuiIconButton.vue';
 import DuiIcon from '../icons/DuiIcon.vue';
 import { useI18n } from '../i18n/i18n';
-import type { WindowManager } from './windows';
+import { WINDOW_ID_KEY, type WindowManager } from './windows';
 import { TITLE_BAR_HEIGHT, type WindowState } from './windowStack';
 
 type Edge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
@@ -11,6 +11,13 @@ const EDGES: Edge[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
 
 const props = defineProps<{ win: WindowState; manager: WindowManager }>();
 const { t } = useI18n();
+// A window keeps its id for as long as it is open
+provide(WINDOW_ID_KEY, props.win.id);
+/** Buttons of the content; there are none while the content is not shown. */
+const controls = computed(() => {
+  void props.manager.version.value;
+  return props.win.minimized ? [] : (props.manager.content(props.win.id)?.controls?.() ?? []);
+});
 const titleId = computed(() => `dui-win-${props.win.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`);
 
 let frame = 0;
@@ -120,7 +127,8 @@ onBeforeUnmount(() => {
     :style="{
       transform: `translate(${win.x}px, ${win.y}px)`,
       width: `${win.width}px`,
-      height: win.minimized ? `${TITLE_BAR_HEIGHT}px` : `${win.height}px`,
+      height: win.minimized ? `${TITLE_BAR_HEIGHT}px` : win.autoHeight ? 'auto' : `${win.height}px`,
+      maxHeight: win.autoHeight ? `calc(100vh - ${win.y}px)` : undefined,
       zIndex: win.z,
     }"
     @pointerdown.capture="manager.stack.focus(win.id)"
@@ -130,6 +138,16 @@ onBeforeUnmount(() => {
       <DuiIcon v-if="win.icon" :name="win.icon" :size="16" class="icon" />
       <h2 :id="titleId" class="title">{{ win.title }}</h2>
       <div class="actions" @pointerdown.stop @dblclick.stop>
+        <DuiIconButton
+          v-for="control in controls"
+          :key="control.id"
+          :icon="control.icon"
+          :label="control.label"
+          size="sm"
+          :data-testid="`window-control-${control.id}`"
+          @click="control.onClick($event.currentTarget as HTMLElement)"
+        />
+        <span v-if="controls.length > 0" class="split" aria-hidden="true" />
         <DuiIconButton
           :icon="win.minimized ? 'chevrons-down' : 'chevrons-up'"
           :label="win.minimized ? t('ui.window.expand') : t('ui.window.collapse')"
@@ -263,6 +281,11 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 2px;
   cursor: default;
+}
+.split {
+  width: 1px;
+  margin: 6px 4px;
+  background: var(--dui-divider);
 }
 .body {
   position: relative;

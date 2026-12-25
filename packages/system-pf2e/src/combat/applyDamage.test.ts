@@ -46,7 +46,11 @@ function make(
 const hp = (value: number, max: number, rest: Record<string, unknown> = {}) => ({
   attributes: { hp: { value, max, temp: 0 }, ...rest },
 });
-const side = ({ actor, token }: Made): CheckSide => ({ token, actor: preparePf2eActor(actor), source: actor });
+const side = ({ actor, token }: Made): CheckSide => ({
+  token,
+  actor: preparePf2eActor(actor),
+  source: actor,
+});
 
 function hit(
   who: Made,
@@ -79,7 +83,7 @@ const shield = (raised = true, rest: Record<string, unknown> = {}) =>
   createPf2eItem('shield', 'Стальной щит', {
     hardness: 5,
     hp: { value: 20, max: 20, brokenThreshold: 10 },
-    equipped: true,
+    carryType: 'held',
     raised,
     ...rest,
   });
@@ -138,28 +142,42 @@ describe('damage of one creature', () => {
     expect(lowered.warnings).toEqual(['Рин не поднял свой щит.']);
     const broken = shield(true, { hp: { value: 8, max: 20, brokenThreshold: 10 } });
     expect(
-      hit(make('character', hp(30, 30), [broken]), roll('12[slashing]'), { shieldBlock: true }).warnings[0],
+      hit(make('character', hp(30, 30), [broken]), roll('12[slashing]'), { shieldBlock: true })
+        .warnings[0],
     ).toContain('сломан');
-    expect(hit(make('character', hp(30, 30)), roll('12[slashing]'), { shieldBlock: true }).warnings).toHaveLength(1);
+    expect(
+      hit(make('character', hp(30, 30)), roll('12[slashing]'), { shieldBlock: true }).warnings,
+    ).toHaveLength(1);
   });
 
   it('lists the shields to choose from', () => {
     const { actor } = make('character', hp(30, 30), [shield(), shield()]);
-    expect(blockingShields(preparePf2eActor(actor), 'ru').map(({ hint }) => hint)).toEqual(['Твёрдость: 5', 'Твёрдость: 5']);
+    expect(blockingShields(preparePf2eActor(actor), 'ru').map(({ hint }) => hint)).toEqual([
+      'Твёрдость: 5',
+      'Твёрдость: 5',
+    ]);
   });
 
   it('blocks with the chosen shield when the creature has raised any', () => {
     const spare = shield(false, { hardness: 3 });
     const damage = roll('12[slashing]');
-    const both = hit(make('character', hp(30, 30), [shield(), spare]), damage, { shieldBlock: spare.id });
+    const both = hit(make('character', hp(30, 30), [shield(), spare]), damage, {
+      shieldBlock: spare.id,
+    });
     expect(both).toMatchObject({ applied: 9, warnings: [] });
-    expect(both.actorItemsPatch?.map((it) => (it.system.hp as { value: number }).value)).toEqual([20, 11]);
+    expect(both.actorItemsPatch?.map((it) => (it.system.hp as { value: number }).value)).toEqual([
+      20, 11,
+    ]);
     const none = make('character', hp(30, 30), [shield(false), spare]);
-    expect(hit(none, damage, { shieldBlock: spare.id }).warnings).toEqual(['Рин не поднял свой щит.']);
+    expect(hit(none, damage, { shieldBlock: spare.id }).warnings).toEqual([
+      'Рин не поднял свой щит.',
+    ]);
   });
 
   it('is weakened by the hardness of an object', () => {
-    const trap = make('hazard', { attributes: { hp: { value: 30, max: 30, temp: 0 }, hardness: 8 } });
+    const trap = make('hazard', {
+      attributes: { hp: { value: 30, max: 30, temp: 0 }, hardness: 8 },
+    });
     const result = hit(trap, roll('12[slashing]'));
     expect(result.applied).toBe(4);
     expect(result.details).toEqual(['Уменьшено: твёрдость −8']);
@@ -189,10 +207,14 @@ describe('damage of one creature', () => {
 
   it('starts persistent damage', () => {
     const who = make('character', hp(30, 30));
-    const both = hit(who, roll('{4[slashing],1d6[persistent,fire]}'), { outcome: 'criticalSuccess' });
+    const both = hit(who, roll('{4[slashing],1d6[persistent,fire]}'), {
+      outcome: 'criticalSuccess',
+    });
     expect(both.text).toBe('{actor} получает 4 урона.');
     expect(both.persistent).toEqual(['1d6 продолжительного урона (огонь)']);
-    expect(systemAfter(both).persistentDamage).toMatchObject([{ damageType: 'fire', criticalHit: true }]);
+    expect(systemAfter(both).persistentDamage).toMatchObject([
+      { damageType: 'fire', criticalHit: true },
+    ]);
     const only = hit(who, roll('1d4[bleed]'));
     expect(only.text).toMatch(/^\{actor\} начинает получать 1d4 /);
     expect(only.persistent).toEqual([]);
@@ -202,15 +224,19 @@ describe('damage of one creature', () => {
 });
 
 describe('at zero hit points', () => {
-  const max = (side(make('character', hp(10, 10))).actor!.system.derived as { maxHp: number }).maxHp;
-  const hero = (rest: Record<string, unknown> = {}) => make('character', { ...hp(max, max), ...rest });
+  const max = (side(make('character', hp(10, 10))).actor!.system.derived as { maxHp: number })
+    .maxHp;
+  const hero = (rest: Record<string, unknown> = {}) =>
+    make('character', { ...hp(max, max), ...rest });
 
   it('a character is dying, a common enemy is dead', () => {
     const fallen = hit(hero(), roll(`${max}[slashing]`));
     expect(fallen.hpAfter).toBe(0);
     expect(systemAfter(fallen).conditions).toMatchObject({ dying: 1, unconscious: true });
     expect(
-      systemAfter(hit(hero(), roll(`${max}[slashing]`), { outcome: 'criticalSuccess' })).conditions['dying'],
+      systemAfter(hit(hero(), roll(`${max}[slashing]`), { outcome: 'criticalSuccess' })).conditions[
+        'dying'
+      ],
     ).toBe(2);
     const mercy = systemAfter(hit(hero(), max, { options: ['item:trait:nonlethal'] })).conditions;
     expect(mercy['dying']).toBeUndefined();

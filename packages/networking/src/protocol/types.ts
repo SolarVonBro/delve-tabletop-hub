@@ -80,6 +80,12 @@ export interface TokenTexts {
   entries: TokenTextEntry[];
 }
 
+/** A picture the GM shows to everyone: a portrait, a handout. */
+export interface SharedImage {
+  src: string;
+  title: string;
+}
+
 export interface LobbyPlayerInfo {
   peerId: string;
   userId: string;
@@ -157,6 +163,102 @@ export interface MoveWaypoint {
 }
 
 export type CombatantAct = 'endTurn' | 'previousTurn' | 'delay' | 'join' | 'remove';
+
+/** A creature in a trade: an actor, or the token that was dropped on (an unlinked one has things of its own). */
+export interface TradeParty {
+  actorId?: string;
+  tokenId?: string;
+}
+
+/** What a user does in a trade; the host keeps the trade itself. */
+export type TradeAct =
+  | {
+      kind: 'request';
+      self: TradeParty;
+      trader: TradeParty;
+      /** Offered from the start. */
+      itemId?: string;
+      /** So many pieces of the item are a present: the other side only agrees or refuses. */
+      gift?: number;
+    }
+  | { kind: 'answer'; tradeId: string; accepted: boolean }
+  | {
+      kind: 'update';
+      tradeId: string;
+      /** Pieces of every offered thing; what is not named is not offered. */
+      marked?: Record<string, number>;
+      accepted?: boolean;
+      /** The offer of the other side that was on the screen (`TradeView.trader.revision`). */
+      seen?: number;
+    }
+  | { kind: 'abort'; tradeId: string }
+  /** After a lost connection: is this trade still going on? */
+  | { kind: 'sync'; tradeId: string };
+
+export type TradeNoteKey =
+  | 'aborted'
+  | 'busy'
+  | 'changed'
+  | 'engaged'
+  | 'finished'
+  | 'giftAccepted'
+  | 'giftDeclined'
+  | 'giftReceived'
+  | 'impossible'
+  | 'loggedOut'
+  | 'noItems'
+  | 'notTrading'
+  | 'outOfReach'
+  | 'requestDeclined'
+  | 'requestExpired'
+  | 'requestMissed'
+  | 'unavailable';
+
+/** A line for the user; the words are chosen on their side, in their language. */
+export interface TradeNote {
+  key: TradeNoteKey;
+  params: Record<string, string>;
+}
+
+/** A thing of the other side, as this user may see it. */
+export interface TradeGoodView {
+  id: string;
+  name: { ru: string; en: string };
+  img: string;
+  quantity: number;
+  /** `false`: put away, so only its name is told, and only while it is offered. */
+  shown: boolean;
+}
+
+export interface TradeView {
+  tradeId: string;
+  self: { party: TradeParty; marked: Record<string, number>; accepted: boolean };
+  trader: {
+    actorId: string;
+    name: string;
+    user: string;
+    img: string;
+    marked: Record<string, number>;
+    accepted: boolean;
+    /** Grows with every change of the offer. */
+    revision: number;
+    /** Absent when nothing has changed since the last message. */
+    goods?: TradeGoodView[];
+  };
+}
+
+export type TradeEvent =
+  | {
+      kind: 'ask';
+      tradeId: string;
+      /** Names of the creature that is asked, and of the one that asks with its user. */
+      self: string;
+      trader: string;
+      user: string;
+      gift?: TradeGoodView;
+    }
+  | { kind: 'view'; view: TradeView }
+  | { kind: 'end'; tradeId: string; note: TradeNote | null };
 
 export type ClientCommandAction =
   | {
@@ -329,6 +431,11 @@ export type ClientCommandAction =
       tokenIds: string[];
     }
   | {
+      /** `cmd.ack` carries a `TradeNote` when it is refused; the rest comes as `trade.event`. */
+      type: 'trade.act';
+      act: TradeAct;
+    }
+  | {
       type: 'scene.activate';
       sceneId: string;
     }
@@ -439,6 +546,15 @@ export type StateWireMessage =
       /** Host to clients: shown once over a token the recipient can see. */
       type: 'token.texts';
     } & TokenTexts)
+  | ({
+      /** Host to clients: opens the picture in a window. */
+      type: 'image.show';
+    } & SharedImage)
+  | {
+      /** Host to one user: something has happened in their trade. */
+      type: 'trade.event';
+      event: TradeEvent;
+    }
   | {
       type: 'snapshot';
       seq: number;

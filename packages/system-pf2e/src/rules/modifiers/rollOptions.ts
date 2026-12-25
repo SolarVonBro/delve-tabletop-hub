@@ -1,5 +1,5 @@
 import type { ActorDocument, ItemDocument } from '@delve/shared';
-import { slugifyPf2e } from '../../constants/index.js';
+import { CREATURE_TRAITS, MAGIC_TRADITIONS, slugifyPf2e } from '../../constants/index.js';
 
 /**
  * Automatic RollOptions Builder:
@@ -15,7 +15,11 @@ export interface RollOptionsActorInput {
   readonly conditions?: Readonly<Record<string, number | boolean>>;
   readonly armorCategory?: string;
   /** The shield in use. */
-  readonly shield?: { readonly raised: boolean; readonly broken: boolean; readonly destroyed: boolean } | null;
+  readonly shield?: {
+    readonly raised: boolean;
+    readonly broken: boolean;
+    readonly destroyed: boolean;
+  } | null;
   readonly encumbered?: boolean;
   readonly hp?: { readonly value: number; readonly max: number; readonly temp?: number };
   readonly feats?: readonly string[];
@@ -47,6 +51,9 @@ export interface RollOptionsItemInput {
   readonly isThrown?: boolean;
   readonly baseType?: string;
   readonly tags?: readonly string[];
+  readonly rarity?: string;
+  /** Ancestry of a heritage; versatile heritages have none. */
+  readonly ancestry?: string;
   readonly equipped?: boolean;
   readonly damageType?: string;
   readonly damageDice?: number;
@@ -187,14 +194,21 @@ export function buildOf(
   items: readonly ItemDocument[],
 ): Pick<
   RollOptionsActorInput,
-  'feats' | 'features' | 'ancestrySlug' | 'heritageSlug' | 'backgroundSlug' | 'classSlug'
+  | 'feats'
+  | 'features'
+  | 'ancestrySlug'
+  | 'heritageSlug'
+  | 'backgroundSlug'
+  | 'classSlug'
+  | 'extraOptions'
 > {
   const feats: string[] = [];
   const features: string[] = [];
   const slugs: Partial<Record<string, string>> = {};
   for (const { type, name, system } of items) {
     const slug = typeof system.slug === 'string' && system.slug ? system.slug : slugifyPf2e(name);
-    if (type === 'feat') (FEATURE_CATEGORIES.has(String(system.category)) ? features : feats).push(slug);
+    if (type === 'feat')
+      (FEATURE_CATEGORIES.has(String(system.category)) ? features : feats).push(slug);
     else slugs[type] = slug;
   }
   return {
@@ -204,7 +218,43 @@ export function buildOf(
     heritageSlug: slugs.heritage,
     backgroundSlug: slugs.background,
     classSlug: slugs.class,
+    extraOptions: [
+      ...deityOptions(items.find((it) => it.type === 'deity')),
+      // With the variant rule there are two
+      ...items
+        .filter((it) => it.type === 'class')
+        .map((it) => `class:${String(it.system.slug || slugifyPf2e(it.name))}`),
+    ],
   };
+}
+
+/** `deity:primary:*`: the deity of the character, its sanctification, favored weapons and fonts. */
+function deityOptions(deity: ItemDocument | undefined): string[] {
+  if (!deity) return [];
+  const s = deity.system as {
+    slug?: unknown;
+    sanctification?: unknown;
+    sanctificationModal?: unknown;
+    favoredWeapons?: unknown;
+    font?: unknown;
+  };
+  const slug = typeof s.slug === 'string' && s.slug ? s.slug : slugifyPf2e(deity.name);
+  const listed = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
+  const what =
+    s.sanctification === 'either' ? ['holy', 'unholy'] : [String(s.sanctification ?? 'none')];
+  const modal = s.sanctificationModal === 'must' ? 'must' : 'can';
+  return [
+    'deity',
+    `deity:primary:${slug}`,
+    `self:deity:slug:${slug}`,
+    ...what.map((w) =>
+      w === 'none'
+        ? 'deity:primary:sanctification:none'
+        : `deity:primary:sanctification:${modal}:${w}`,
+    ),
+    ...listed(s.favoredWeapons).map((w) => `deity:primary:favored-weapon:${w}`),
+    ...listed(s.font).map((w) => `deity:primary:font:${w}`),
+  ];
 }
 
 type ModeOfBeing = 'undead' | 'construct' | 'living';
@@ -233,7 +283,8 @@ export function setHitPointOptions(
   set: Set<string>,
   { value, max, temp = 0 }: NonNullable<RollOptionsActorInput['hp']>,
 ): void {
-  for (const option of set) if (/^hp-(?:remaining|percent|temp):\d/.test(option)) set.delete(option);
+  for (const option of set)
+    if (/^hp-(?:remaining|percent|temp):\d/.test(option)) set.delete(option);
   set.add(`hp-remaining:${value}`);
   set.add(`hp-percent:${Math.floor((value / Math.max(1, max)) * 100)}`);
   set.add(`hp-temp:${temp}`);
@@ -313,7 +364,8 @@ function extractItemInput(item: ItemDocument | RollOptionsItemInput): RollOption
     id: item.id,
     granterId: granterOf(item),
     slug,
-    type: item.type,
+    type:
+      item.type === 'feat' && FEATURE_CATEGORIES.has(String(sys.category)) ? 'feature' : item.type,
     category: typeof sys.category === 'string' ? sys.category : undefined,
     group: typeof sys.group === 'string' ? sys.group : undefined,
     level: typeof sys.level === 'number' ? sys.level : undefined,
@@ -332,6 +384,8 @@ function extractItemInput(item: ItemDocument | RollOptionsItemInput): RollOption
     isThrown: item.type === 'weapon' && traits.includes('thrown'),
     baseType: typeof sys.baseItem === 'string' ? sys.baseItem : undefined,
     tags: itemTags(item),
+    rarity: typeof traitsObj.rarity === 'string' ? traitsObj.rarity : undefined,
+    ancestry: typeof sys.ancestrySlug === 'string' ? sys.ancestrySlug : undefined,
     equipped: sys.equipped === true || sys.carryType === 'held',
     ...(item.type === 'weapon' ? weaponInput(sys) : {}),
   };
@@ -375,12 +429,17 @@ const DAMAGE_CATEGORY_OF: Readonly<Record<string, string>> = {
   void: 'energy',
 };
 
+const MAGICAL_TRAITS: ReadonlySet<string> = new Set(['magical', ...MAGIC_TRADITIONS]);
+const ANCESTRY_FEAT_TRAITS: ReadonlySet<string> = new Set(['ancestry', ...CREATURE_TRAITS]);
+
 function addItemOptions(set: Set<string>, item: RollOptionsItemInput): void {
   if (item.id) set.add(`item:id:${item.id}`);
   if (item.granterId) set.add(`item:granter:id:${item.granterId}`);
-  if (item.slug) set.add(`item:slug:${item.slug}`);
+  if (item.slug) set.add(`item:${item.slug}`).add(`item:slug:${item.slug}`);
   if (item.type) set.add(`item:type:${item.type}`);
   if (item.category) set.add(`item:category:${item.category}`);
+  if (item.rarity && item.type !== 'feature') set.add(`item:rarity:${item.rarity}`);
+  if (item.ancestry) set.add(`item:ancestry:${item.ancestry}`);
   if (item.group) set.add(`item:group:${item.group}`);
   if (typeof item.level === 'number') set.add(`item:level:${item.level}`);
   if (item.material) set.add(`item:material:${item.material}`);
@@ -425,6 +484,17 @@ function addItemOptions(set: Set<string>, item: RollOptionsItemInput): void {
   if (item.traits) {
     for (const t of item.traits) {
       if (t) set.add(`item:trait:${t.toLowerCase()}`);
+    }
+    if (item.type === 'spell' || item.traits.some((t) => MAGICAL_TRAITS.has(t))) {
+      set.add('item:magical');
+    }
+    // An ancestry feat without the trait of an ancestry is open to every ancestry
+    if (
+      item.type === 'feat' &&
+      item.category === 'ancestry' &&
+      !item.traits.some((t) => ANCESTRY_FEAT_TRAITS.has(t))
+    ) {
+      set.add('item:tag:universal');
     }
   }
 }

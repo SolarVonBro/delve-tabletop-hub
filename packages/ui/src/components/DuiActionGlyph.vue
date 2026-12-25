@@ -26,7 +26,14 @@ const GLYPHS: Readonly<Record<string, readonly Glyph[]>> = {
 };
 
 /** Anything longer than a turn has no glyph. */
-const glyphs = computed(() => GLYPHS[String(props.cost ?? '').trim().toLowerCase()] ?? []);
+const glyphs = computed(
+  () =>
+    GLYPHS[
+      String(props.cost ?? '')
+        .trim()
+        .toLowerCase()
+    ] ?? [],
+);
 </script>
 
 <template>
@@ -45,7 +52,12 @@ const glyphs = computed(() => GLYPHS[String(props.cost ?? '').trim().toLowerCase
         <polygon points="22.5,1 26.5,6 22.5,11 18.5,6" fill="currentColor" />
       </svg>
       <svg v-else-if="glyph === 'F'" viewBox="0 0 12 12" width="11" height="11">
-        <polygon points="6,1.5 10.5,6 6,10.5 1.5,6" fill="none" stroke="currentColor" stroke-width="1.6" />
+        <polygon
+          points="6,1.5 10.5,6 6,10.5 1.5,6"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.6"
+        />
       </svg>
       <svg v-else-if="glyph === 'R'" viewBox="0 0 14 14" width="12" height="12">
         <path
@@ -66,6 +78,7 @@ const glyphs = computed(() => GLYPHS[String(props.cost ?? '').trim().toLowerCase
   display: inline-flex;
   flex: none;
   align-items: center;
+  vertical-align: middle;
   gap: 2px;
   color: var(--dui-accent);
 }

@@ -1,4 +1,9 @@
-import type { TransportChannel, TransportKind } from '../protocol/index.js';
+import {
+  FrameAssembler,
+  splitFrame,
+  type TransportChannel,
+  type TransportKind,
+} from '../protocol/index.js';
 import type { SignalingClient, SignalingIncoming } from './signalingClient.js';
 import type {
   ConnectionState,
@@ -89,6 +94,7 @@ export class WebRtcPeerLink implements PeerLink {
   private offerAccepted = false;
   private readonly pendingRemoteCandidates: Array<RtcIceCandidateLike | null> = [];
   private readonly pendingStateQueue: Uint8Array[] = [];
+  private readonly assembler = new FrameAssembler();
 
   private bytesSent = 0;
   private bytesReceived = 0;
@@ -211,7 +217,7 @@ export class WebRtcPeerLink implements PeerLink {
     }
 
     try {
-      dc.send(data);
+      for (const part of channel === 'state' ? splitFrame(data) : [data]) dc.send(part);
       this.bytesSent += data.byteLength;
       this.messagesSent += 1;
       return true;
@@ -332,9 +338,11 @@ export class WebRtcPeerLink implements PeerLink {
       const bytes = normalizeIncomingBytes(ev.data);
       if (!bytes) return;
       this.bytesReceived += bytes.byteLength;
+      const frame = kind === 'state' ? this.assembler.push(bytes) : bytes;
+      if (!frame) return;
       this.messagesReceived += 1;
       for (const handler of this.frameHandlers) {
-        handler(kind, bytes);
+        handler(kind, frame);
       }
     };
 

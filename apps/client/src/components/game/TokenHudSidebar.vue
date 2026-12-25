@@ -10,11 +10,10 @@ import type {
   TokenHudItemControl,
   TokenHudItemSelect,
 } from '@delve/sdk';
-import { DuiIcon, useI18n, vTooltip } from '@delve/ui';
+import { DuiActionGlyph, DuiIcon, useI18n, vTooltip } from '@delve/ui';
 import { hudDragPayload, readDragPayload, writeDragPayload } from '../../state/dragDrop';
 import { drawerChipSource, drawerItemSource, isDraggableChip } from '../../state/hudShortcuts';
 import { hudDragActive } from '../../state/hudSidebar';
-import ActionGlyph from '../ActionGlyph.vue';
 
 const props = withDefaults(
   defineProps<{
@@ -77,7 +76,10 @@ function closeFilter(clear: boolean): void {
   filterOpen.value = false;
   filterInput.value?.blur();
 }
-watch(() => props.filterSignal, () => void toggleFilter());
+watch(
+  () => props.filterSignal,
+  () => void toggleFilter(),
+);
 
 /** As in the module, the filter is one setting for every actor, kept on this device. */
 const HIDE_UNTRAINED_KEY = 'delve.hud.hideUntrained';
@@ -178,7 +180,8 @@ const canRoll = (item: TokenHudDrawerItem): boolean =>
   item.kind !== 'macro' &&
   item.proficient !== false &&
   Boolean(item.actionId ?? item.formula) &&
-  (!item.variantChips?.length || !item.chooseVariant && !item.variantChips.some((c) => c.tone === 'attack'));
+  (!item.variantChips?.length ||
+    (!item.chooseVariant && !item.variantChips.some((c) => c.tone === 'attack')));
 
 const columnCount = computed<number>(() => {
   const pref = props.drawer.columns ?? 2;
@@ -200,7 +203,9 @@ const filteredSections = computed<readonly TokenHudDrawerSection[]>(() => {
       return (
         it.label.toLowerCase().includes(q) ||
         (it.subtitle ?? '').toLowerCase().includes(q) ||
-        [...(it.traits ?? []), ...(it.traitLabels ?? [])].some((tr) => tr.toLowerCase().includes(q)) ||
+        [...(it.traits ?? []), ...(it.traitLabels ?? [])].some((tr) =>
+          tr.toLowerCase().includes(q),
+        ) ||
         (it.variantChips ?? []).some((vc) => vc.label.toLowerCase().includes(q))
       );
     });
@@ -239,7 +244,11 @@ function onDropMacro(ev: DragEvent): void {
   if (payload?.kind === 'Macro') emit('hud-action', `pin-macro:${payload.id}`);
 }
 
-function onChipDrag(ev: DragEvent, item: TokenHudDrawerItem, chip: TokenHudDrawerVariantChip): void {
+function onChipDrag(
+  ev: DragEvent,
+  item: TokenHudDrawerItem,
+  chip: TokenHudDrawerVariantChip,
+): void {
   writeDragPayload(ev, hudDragPayload(drawerChipSource(item, chip), props, item));
 }
 
@@ -441,7 +450,9 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
               >
                 <DuiIcon name="chevron-left" :size="11" />
               </button>
-              <span class="cnt-val">{{ `${sec.headerCounter.value}/${sec.headerCounter.max}` }}</span>
+              <span class="cnt-val">{{
+                `${sec.headerCounter.value}/${sec.headerCounter.max}`
+              }}</span>
               <button
                 type="button"
                 class="cnt-btn"
@@ -481,21 +492,27 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
                     :aria-label="t('game.hudShortcuts.toChat')"
                     @click="onIcon(item)"
                   >
-                    <img v-if="item.img" :src="item.img" alt="" class="card-img-sm" draggable="false" />
+                    <img
+                      v-if="item.img"
+                      :src="item.img"
+                      alt=""
+                      class="card-img-sm"
+                      draggable="false"
+                    />
                     <DuiIcon name="message-square" :size="14" class="card-ico-chat" />
                   </button>
-                  <button
-                    type="button"
-                    class="strike-name-btn"
-                    @click="onName(item)"
-                  >
+                  <button type="button" class="strike-name-btn" @click="onName(item)">
                     {{ item.label }}
                   </button>
                   <span v-if="item.subtitle" class="strike-dmg-sub">{{ item.subtitle }}</span>
                 </div>
 
                 <div v-if="item.traits && item.traits.length > 0" class="chip-row traits">
-                  <span v-for="tr in (item.traitLabels ?? item.traits).slice(0, 5)" :key="tr" class="v-chip tone-trait">
+                  <span
+                    v-for="tr in (item.traitLabels ?? item.traits).slice(0, 5)"
+                    :key="tr"
+                    class="v-chip tone-trait"
+                  >
                     {{ tr }}
                   </span>
                 </div>
@@ -565,12 +582,16 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
                   >
                     <span
                       class="card-lbl"
-                      :class="item.rarity && item.rarity !== 'common' ? `rarity-${item.rarity}` : ''"
+                      :class="
+                        item.rarity && item.rarity !== 'common' ? `rarity-${item.rarity}` : ''
+                      "
                     >
                       {{ item.label }}
                     </span>
 
-                    <ActionGlyph :cost="item.actionGlyph" />
+                    <DuiActionGlyph
+                      :cost="(item.kind === 'spell' && item.actionCost) || item.actionGlyph"
+                    />
 
                     <span
                       v-for="b in item.badges ?? []"
@@ -581,7 +602,9 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
                       {{ b }}
                     </span>
 
-                    <span v-if="item.subtitle" class="card-sub">{{ item.subtitle }}</span>
+                    <span v-if="item.subtitle" class="card-sub" :title="item.subtitle">{{
+                      item.subtitle
+                    }}</span>
                   </button>
 
                   <!-- Right controls: Toggle switch, Secondary action (Use/Cast), or quick d20 -->
@@ -607,7 +630,9 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
 
                   <button
                     v-else-if="canRoll(item)"
-                    v-tooltip="item.formula ?? t(`game.hud.sidebar.${item.noRoll ? 'use' : 'roll'}`)"
+                    v-tooltip="
+                      item.formula ?? t(`game.hud.sidebar.${item.noRoll ? 'use' : 'roll'}`)
+                    "
                     type="button"
                     class="card-roll-ico"
                     data-testid="card-roll"
@@ -625,7 +650,9 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
 
                 <!-- Sub-action / MAP Variant Chips (e.g. Grapple +7/+3/-1; Create Diversion: Words/Gesture/Trick) -->
                 <div
-                  v-if="item.proficient !== false && item.variantChips && item.variantChips.length > 0"
+                  v-if="
+                    item.proficient !== false && item.variantChips && item.variantChips.length > 0
+                  "
                   class="chip-row indent"
                 >
                   <button
@@ -1169,7 +1196,9 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
   border-radius: 3px;
   border: 1px solid var(--dui-divider);
   background: var(--dui-bg);
-  transition: border-color 110ms ease, background 110ms ease;
+  transition:
+    border-color 110ms ease,
+    background 110ms ease;
 }
 
 .blk-card:hover {
@@ -1337,6 +1366,9 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
 
 .card-sub {
   flex: none;
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 11.5px;
   color: var(--dui-text-muted);
   font-variant-numeric: tabular-nums;
@@ -1385,7 +1417,9 @@ function onDragStart(ev: DragEvent, item: TokenHudDrawerItem): void {
   height: 9px;
   border-radius: 50%;
   background: var(--dui-text-muted);
-  transition: transform 120ms ease, background 120ms ease;
+  transition:
+    transform 120ms ease,
+    background 120ms ease;
 }
 
 .toggle-sw.on {

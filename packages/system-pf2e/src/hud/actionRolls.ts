@@ -1,9 +1,18 @@
 import type { ActorDocument, ChatCardOutcomeNote, RollCheckRef } from '@delve/shared';
 import type { SheetModifierEntry, SheetRollRequest } from '@delve/sdk';
-import { actionCheckOf, actionTraitsOf, outcomeNotesOf, withResultNames } from '../actions/actionChecks.js';
+import {
+  actionCheckOf,
+  actionTraitsOf,
+  outcomeNotesOf,
+  withResultNames,
+} from '../actions/actionChecks.js';
 import type { CharacterDerivedData } from '../actors/index.js';
 import { modifierTypeOf } from '../checks/stacking.js';
-import { formatCheckFormula, type Pf2eModifierInput, type RollInspectionReport } from '../rules/modifiers/index.js';
+import {
+  formatCheckFormula,
+  type Pf2eModifierInput,
+  type RollInspectionReport,
+} from '../rules/modifiers/index.js';
 import {
   num,
   rec,
@@ -89,7 +98,11 @@ function weaponModifiers({ prepared, t }: BonusContext, trait: string): SheetMod
     prepared.type === 'character'
       ? (prepared.system.derived as CharacterDerivedData).strikes
           .filter((s) => fits(s.traits))
-          .filter((s) => held.has(s.itemId) || !prepared.items.some((it) => it.id === s.itemId && it.type === 'weapon'))
+          .filter(
+            (s) =>
+              held.has(s.itemId) ||
+              !prepared.items.some((it) => it.id === s.itemId && it.type === 'weapon'),
+          )
           .map((s) => ({
             name: s.name,
             traits: s.traits,
@@ -131,14 +144,19 @@ function weaponModifiers({ prepared, t }: BonusContext, trait: string): SheetMod
   return out;
 }
 
-function speedModifiers({ prepared, t }: BonusContext, speed: 'climb' | 'swim'): SheetModifierEntry[] {
+function speedModifiers(
+  { prepared, t }: BonusContext,
+  speed: 'climb' | 'swim',
+): SheetModifierEntry[] {
   const speeds = rec(rec(prepared.system.derived).speeds);
   if (num(speeds[speed]) <= 0) return [];
   return [
     {
       slug: `${speed}-speed`,
       label:
-        speed === 'climb' ? t('Скорость лазания', 'Climb Speed') : t('Скорость плавания', 'Swim Speed'),
+        speed === 'climb'
+          ? t('Скорость лазания', 'Climb Speed')
+          : t('Скорость плавания', 'Swim Speed'),
       type: 'circumstance',
       modifier: 4,
       enabled: true,
@@ -181,7 +199,8 @@ export function actionModifiers(
   spec: Pick<ActionRollSpec, 'action' | 'variant' | 'statistic' | 'map'>,
 ): SheetModifierEntry[] {
   let modifiers = statisticModifiers(spec.statistic, ctx.locale);
-  for (const bonus of bonusesOf(ctx, spec.action, spec.variant)) modifiers = withBonus(modifiers, bonus);
+  for (const bonus of bonusesOf(ctx, spec.action, spec.variant))
+    modifiers = withBonus(modifiers, bonus);
   if (spec.map) {
     modifiers.push(mapModifier(ctx, spec.map));
   }

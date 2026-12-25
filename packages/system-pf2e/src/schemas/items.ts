@@ -66,6 +66,23 @@ export const PF2E_ITEM_TYPES = [
 ] as const;
 export type Pf2eItemType = (typeof PF2E_ITEM_TYPES)[number];
 
+const attribute = () => s.enum(ATTRIBUTE_ABBREVIATIONS);
+
+/** An apex item raises an attribute; `selected`: which of several invested ones does it. */
+const ApexSchema = s
+  .object({ attribute: attribute(), selected: s.boolean().default(false) })
+  .nullable()
+  .default(null);
+export type ApexData = Infer<typeof ApexSchema>;
+
+/** One attribute boost or flaw: the attributes it may go to and the one the player chose. */
+const AttributeSlotSchema = s.object({
+  value: s.array(attribute()).default(() => []),
+  selected: attribute().nullable().default(null),
+});
+const attributeSlots = () => s.array(AttributeSlotSchema).default(() => []);
+export type AttributeSlot = Infer<typeof AttributeSlotSchema>;
+
 // 1. weapon
 export const WeaponSystemSchema = s.object(
   {
@@ -123,6 +140,7 @@ export const WeaponSystemSchema = s.object(
         property: s.array(s.string()).default(() => []),
       })
       .default(() => ({ potency: 0 as const, striking: '' as const, property: [] })),
+    apex: ApexSchema,
   },
   { passthrough: true },
 );
@@ -146,6 +164,7 @@ export const ArmorSystemSchema = s.object(
         property: s.array(s.string()).default(() => []),
       })
       .default(() => ({ potency: 0 as const, resilient: '' as const, property: [] })),
+    apex: ApexSchema,
   },
   { passthrough: true },
 );
@@ -181,7 +200,7 @@ export const EquipmentSystemSchema = s.object(
   {
     ...Pf2ePhysicalItemShape,
     usage: s.string().default('worn'),
-    apexAttribute: s.enum(ATTRIBUTE_ABBREVIATIONS).nullable().default(null),
+    apex: ApexSchema,
   },
   { passthrough: true },
 );
@@ -223,6 +242,8 @@ export const BackpackSystemSchema = s.object(
     bulkCapacity: s.number({ min: 0 }).default(4),
     bulkReduction: s.number({ min: 0 }).default(2),
     extradimensional: s.boolean().default(false),
+    /** The contents are not shown. */
+    collapsed: s.boolean().optional(),
   },
   { passthrough: true },
 );
@@ -251,13 +272,14 @@ export const KitSystemSchema = s.object(
   {
     ...Pf2eBaseItemShape,
     price: Pf2ePriceSchema,
+    /** `parent` = index of the entry of the container the item comes in. */
     items: s
       .array(
         s.object({
+          uuid: s.string().default(''),
           name: s.string({ nonEmpty: true }),
-          slug: s.string().default(''),
           quantity: s.number({ int: true, min: 1 }).default(1),
-          inContainer: s.boolean().default(false),
+          parent: s.number({ int: true, min: 0 }).nullable().default(null),
         }),
       )
       .default(() => []),
@@ -321,7 +343,7 @@ export const SpellSystemSchema = s.object(
     rank: s.number({ int: true, min: 1, max: 10 }).default(1),
     traditions: s.array(s.enum(MAGIC_TRADITIONS)).default(() => []),
     time: s.string().default('2'),
-    range: s.string().default('30 ft'),
+    range: s.string().default(''),
     area: SpellAreaSchema.default(null),
     target: s.string().default(''),
     duration: s.string().default(''),
@@ -366,7 +388,19 @@ export const SpellSystemSchema = s.object(
       })
       .nullable()
       .default(null),
+    /** Spellcasting entry the spell belongs to, or the scroll, the wand or the staff that holds it. */
     entryId: s.string().nullable().default(null),
+    /** Rank an innate or a spontaneous spell is known at when that is higher than its own. */
+    heightenedRank: s.number({ int: true, min: 1, max: 10 }).nullable().default(null),
+    /** Cast at any rank from the slots of a spontaneous caster; picked for the day by a flexible one. */
+    signature: s.boolean().default(false),
+    /** Uses of an innate spell. */
+    uses: s
+      .object({
+        value: s.number({ int: true, min: 0 }).default(1),
+        max: s.number({ int: true, min: 0 }).default(1),
+      })
+      .optional(),
   },
   { passthrough: true },
 );
@@ -378,6 +412,12 @@ export const SpellcastingEntrySystemSchema = s.object(
     ...Pf2eBaseItemShape,
     tradition: s.enum(MAGIC_TRADITIONS).default('arcane'),
     preparedType: s.enum(SPELLCASTING_TYPES).default('prepared'),
+    /** A prepared caster that spends slots like a spontaneous one. */
+    flexible: s.boolean().default(false),
+    /** Ranks without slots and spells are listed as well. */
+    showSlotless: s.boolean().default(true),
+    /** Statistic its DC comes from: `''` = spellcasting, otherwise the class whose DC it uses. */
+    proficiencySlug: s.string().default(''),
     attribute: s.enum(ATTRIBUTE_ABBREVIATIONS).default('int'),
     proficiencyRank: s.enum(PROFICIENCY_RANK_VALUES).default(1),
     /** Numbers of a creature that has several entries; `null` = those of the creature itself. */
@@ -400,17 +440,83 @@ export const SpellcastingEntrySystemSchema = s.object(
 );
 export type SpellcastingEntrySystemData = Infer<typeof SpellcastingEntrySystemSchema>;
 
+/** An item of the compendium that an ancestry, a background or a class gives at a level. */
+const GivenItemSchema = s.object({
+  uuid: s.string({ nonEmpty: true }),
+  name: s.string().default(''),
+  level: s.number({ int: true, min: 0, max: 20 }).default(1),
+});
+const givenItems = () => s.array(GivenItemSchema).default(() => []);
+export type GivenItem = Infer<typeof GivenItemSchema>;
+
+/** What a feat or a feature does to the character besides its rules (`system.subfeatures`). */
+const SubfeaturesSchema = s.object({
+  keyOptions: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
+  languages: s
+    .object({
+      slots: s.number({ int: true, min: 0 }).default(0),
+      granted: s.array(s.string()).default(() => []),
+    })
+    .default(() => ({ slots: 0, granted: [] })),
+  /** By save, weapon or armor category, `perception`, `spellcasting` or a class (its DC). */
+  proficiencies: s
+    .record(
+      s.object({
+        rank: s.enum(PROFICIENCY_RANK_VALUES).default(1),
+        attribute: s.enum(ATTRIBUTE_ABBREVIATIONS).nullable().default(null),
+      }),
+    )
+    .default(() => ({})),
+  senses: s
+    .record(
+      s.object({
+        acuity: s.enum(['precise', 'imprecise', 'vague'] as const).default('precise'),
+        range: s.number({ int: true, min: 0 }).nullable().default(null),
+        /** Darkvision for those who see in dim light: by ancestry, by any source, or the feat taken twice. */
+        special: s
+          .object({
+            ancestry: s.boolean().default(false),
+            llv: s.boolean().default(false),
+            second: s.boolean().default(false),
+          })
+          .nullable()
+          .default(null),
+      }),
+    )
+    .default(() => ({})),
+  /** Slugs of features that do nothing while the character has this one. */
+  suppressedFeatures: s.array(s.string()).default(() => []),
+});
+export type Subfeatures = Infer<typeof SubfeaturesSchema>;
+
+/** How often an action or feat may be used: `per` is a period of the game or an ISO 8601 duration. */
+const FrequencySchema = s
+  .object({
+    value: s.number({ int: true, min: 0 }).default(1),
+    max: s.number({ int: true, min: 1 }).default(1),
+    per: s.string().default('day'),
+  })
+  .nullable()
+  .default(null);
+
 // 11. feat
 export const FeatSystemSchema = s.object(
   {
     ...Pf2eBaseItemShape,
     category: s.enum(FEAT_CATEGORIES).default('class'),
-    level: s.number({ int: true, min: 1, max: 20 }).default(1),
+    // Boons and curses have level 0
+    level: s.number({ int: true, min: 0, max: 20 }).default(1),
     prerequisites: s.array(s.string()).default(() => []),
     actionType: s.enum(ACTION_TYPES).default('passive'),
     actions: s.number({ int: true, min: 1, max: 3 }).nullable().default(null),
     maxTakable: s.number({ int: true, min: 1 }).nullable().default(1),
     onlyLevel1: s.boolean().default(false),
+    frequency: FrequencySchema,
+    /** Where the feat stands: a slot (`class-4`), a group, or the ancestry, background or class that gave it. */
+    location: s.string().nullable().default(null),
+    /** Level at which the character took it. */
+    levelTaken: s.number({ int: true, min: 1, max: 20 }).nullable().default(null),
+    subfeatures: SubfeaturesSchema.default(() => SubfeaturesSchema.parse({})),
   },
   { passthrough: true },
 );
@@ -424,11 +530,22 @@ export const AncestrySystemSchema = s.object(
     size: s.enum(CREATURE_SIZES).default('med'),
     reach: s.number({ int: true, min: 0 }).default(5),
     speed: s.number({ int: true, min: 5 }).default(25),
-    boosts: s.array(s.array(s.enum(ATTRIBUTE_ABBREVIATIONS))).default(() => []),
-    flaws: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
+    boosts: attributeSlots(),
+    flaws: attributeSlots(),
+    /** Two free boosts in place of the boosts and flaws above; `null` = not used. */
+    alternateAncestryBoosts: s.array(attribute()).nullable().default(null),
+    /** Flaws the player takes on; under the legacy rule two of them pay for a boost. */
+    voluntary: s
+      .object({
+        legacy: s.boolean().default(false),
+        boost: attribute().nullable().default(null),
+        flaws: s.array(attribute()).default(() => []),
+      })
+      .default(() => ({ legacy: false, boost: null, flaws: [] })),
     languages: s.array(s.string()).default(() => ['common']),
     additionalLanguagesCount: s.number({ int: true, min: 0 }).default(0),
     senses: s.array(Pf2eSenseEntrySchema).default(() => []),
+    items: givenItems(),
   },
   { passthrough: true },
 );
@@ -448,21 +565,29 @@ export type HeritageSystemData = Infer<typeof HeritageSystemSchema>;
 export const BackgroundSystemSchema = s.object(
   {
     ...Pf2eBaseItemShape,
-    boosts: s.array(s.array(s.enum(ATTRIBUTE_ABBREVIATIONS))).default(() => []),
+    boosts: attributeSlots(),
     trainedSkills: s.array(s.string()).default(() => []),
-    trainedLore: s.string().default(''),
-    grantedFeatSlug: s.string().nullable().default(null),
+    /** English names: the slugs are made of them. */
+    trainedLore: s.array(s.string()).default(() => []),
+    trainedLoreRu: s.array(s.string()).default(() => []),
+    items: givenItems(),
   },
   { passthrough: true },
 );
 export type BackgroundSystemData = Infer<typeof BackgroundSystemSchema>;
+
+const EVEN_LEVELS = [2, 4, 6, 8, 10, 12, 14, 16, 18, 20];
+const levels = (initial: readonly number[]) =>
+  s.array(s.number({ int: true, min: 1, max: 20 })).default(() => [...initial]);
 
 // 15. class
 export const ClassSystemSchema = s.object(
   {
     ...Pf2eBaseItemShape,
     hp: s.number({ int: true, min: 4, max: 16 }).default(8),
-    keyAbilityOptions: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => ['str']),
+    keyAbilityOptions: s.array(attribute()).default(() => ['str']),
+    /** The key attribute the player chose. */
+    keyAbility: attribute().nullable().default(null),
     perception: s.enum(PROFICIENCY_RANK_VALUES).default(1),
     savingThrows: s
       .object({
@@ -498,7 +623,16 @@ export const ClassSystemSchema = s.object(
         heavy: 0 as const,
       })),
     classDC: s.enum(PROFICIENCY_RANK_VALUES).default(1),
+    /** Rank of spell attacks and DCs. */
+    spellcasting: s.enum(PROFICIENCY_RANK_VALUES).default(0),
+    trainedSkills: s.array(s.string()).default(() => []),
     trainedSkillsAdditional: s.number({ int: true, min: 0 }).default(3),
+    items: givenItems(),
+    ancestryFeatLevels: levels([1, 5, 9, 13, 17]),
+    classFeatLevels: levels([1, ...EVEN_LEVELS]),
+    generalFeatLevels: levels([3, 7, 11, 15, 19]),
+    skillFeatLevels: levels(EVEN_LEVELS),
+    skillIncreaseLevels: levels([3, 5, 7, 9, 11, 13, 15, 17, 19]),
   },
   { passthrough: true },
 );
@@ -510,6 +644,8 @@ export const DeitySystemSchema = s.object(
     ...Pf2eBaseItemShape,
     category: s.enum(['deity', 'pantheon', 'philosophy'] as const).default('deity'),
     sanctification: s.enum(['none', 'holy', 'unholy', 'either'] as const).default('none'),
+    /** Whether followers may become holy or unholy, or have to. */
+    sanctificationModal: s.enum(['can', 'must'] as const).default('can'),
     domains: s.array(s.string()).default(() => []),
     alternateDomains: s.array(s.string()).default(() => []),
     font: s.array(s.enum(['heal', 'harm'] as const)).default(() => ['heal']),
@@ -542,14 +678,7 @@ export const ActionSystemSchema = s.object(
       .default(null),
     trigger: s.string().default(''),
     requirements: s.string().default(''),
-    frequency: s
-      .object({
-        value: s.number({ int: true, min: 0 }).default(1),
-        max: s.number({ int: true, min: 1 }).default(1),
-        per: s.string().default('day'),
-      })
-      .nullable()
-      .default(null),
+    frequency: FrequencySchema,
   },
   { passthrough: true },
 );

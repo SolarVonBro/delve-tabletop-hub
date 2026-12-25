@@ -154,7 +154,9 @@ function alterSystem(
       return { ...system, runes: { ...runes, potency: Math.max(0, Math.min(4, potency)) } };
     }
     case 'runes-striking': {
-      const rank = STRIKING_RUNES.indexOf((runes.striking ?? '') as (typeof STRIKING_RUNES)[number]);
+      const rank = STRIKING_RUNES.indexOf(
+        (runes.striking ?? '') as (typeof STRIKING_RUNES)[number],
+      );
       const next = changeNumber(mode, Math.max(0, rank), Number(value) || 0);
       return {
         ...system,
@@ -305,6 +307,7 @@ export function strikeWeapon(
       otherTags: strike.otherTags,
       equipped: true,
       carryType: 'held',
+      handsHeld: strike.handsHeld,
       ...(strike.category === 'unarmed' && unarmedRunes ? { runes: unarmedRunes } : {}),
     },
   } as unknown as ItemDocument);

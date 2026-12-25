@@ -15,7 +15,11 @@ import {
   type SaveType,
   type SkillSlug,
 } from '../constants/index.js';
-import type { RollInspectionReport } from '../rules/modifiers/index.js';
+import {
+  resolveStatisticModifiers,
+  type Pf2eModifierInput,
+  type RollInspectionReport,
+} from '../rules/modifiers/index.js';
 import { num, rec, type HudLocale } from './shared.js';
 
 export interface HudStatistic {
@@ -31,10 +35,14 @@ export interface HudStatistic {
   readonly dcReport?: RollInspectionReport;
 }
 
-export const dcOfStatistic = (stat: Pick<HudStatistic, 'dc' | 'mod'>): number => stat.dc ?? 10 + stat.mod;
+export const dcOfStatistic = (stat: Pick<HudStatistic, 'dc' | 'mod'>): number =>
+  stat.dc ?? 10 + stat.mod;
 
 /** A plain check of a statistic, as a click on it makes. */
-export const statisticCheck = (statistic: string): RollCheckRef => ({ action: 'statistic', statistic });
+export const statisticCheck = (statistic: string): RollCheckRef => ({
+  action: 'statistic',
+  statistic,
+});
 
 const isSave = (slug: string): slug is SaveType => slug in SAVE_LABELS;
 
@@ -76,12 +84,16 @@ function castingStatistic(
   const attack = (entry: Spellcasting): number => entry.spellAttack.totalModifier;
   const ofEntry = (entry: Spellcasting | undefined, label: string): HudStatistic | null =>
     entry
-      ? ofDc(slug, label, entry.spellDC, { mod: entry.spellAttack.totalModifier, report: entry.spellAttack })
+      ? ofDc(slug, label, entry.spellDC, {
+          mod: entry.spellAttack.totalModifier,
+          report: entry.spellAttack,
+        })
       : null;
   const spellLabel = ru ? 'Заклинания' : 'Spell';
   const classLabel = ru ? 'Класс' : 'Class';
   // The spell is on the sheet: the entry it is in
-  const own = item?.type === 'spell' ? entries.find((e) => e.entryId === item.system.entryId) : undefined;
+  const own =
+    item?.type === 'spell' ? entries.find((e) => e.entryId === item.system.entryId) : undefined;
 
   if (SPELL.has(slug)) {
     const by = slug === 'spell-dc' ? (e: Spellcasting) => e.spellDC.totalModifier : attack;
@@ -95,8 +107,16 @@ function castingStatistic(
   }
   if (slug in MAGIC_TRADITION_LABELS) {
     const label = MAGIC_TRADITION_LABELS[slug as keyof typeof MAGIC_TRADITION_LABELS][locale];
-    const known = actor.items.filter((it) => it.type === 'spellcastingEntry' && it.system.tradition === slug);
-    return ofEntry(best(entries.filter((e) => known.some((it) => it.id === e.entryId)), attack), label);
+    const known = actor.items.filter(
+      (it) => it.type === 'spellcastingEntry' && it.system.tradition === slug,
+    );
+    return ofEntry(
+      best(
+        entries.filter((e) => known.some((it) => it.id === e.entryId)),
+        attack,
+      ),
+      label,
+    );
   }
 
   if (actor.type === 'npc') {
@@ -104,21 +124,64 @@ function castingStatistic(
     // The DC of its level; elite and weak creatures have theirs changed as all others
     const { baseLevel, adjustment } = derived as NpcDerivedData;
     const dc =
-      calculateLevelBasedDC(baseLevel) + (adjustment === 'elite' ? 2 : adjustment === 'weak' ? -2 : 0);
+      calculateLevelBasedDC(baseLevel) +
+      (adjustment === 'elite' ? 2 : adjustment === 'weak' ? -2 : 0);
     return { slug, label: classLabel, mod: dc - 10, rank: null, dc };
   }
-  const { classDC, rollOptions } = derived as CharacterDerivedData;
-  const isClass = (name: string): boolean => rollOptions.includes(`class:${name}`);
+  const { classDC, classDCs } = derived as CharacterDerivedData;
   if (slug === 'class-spell') {
     const spell = ofEntry(best(entries, attack), spellLabel);
     const ofClass = ofDc(slug, classLabel, classDC);
     return spell && spell.mod > ofClass.mod ? spell : ofClass;
   }
-  // The impulses of a kineticist go by the class DC
-  if (CLASS_DC.has(slug) || isClass(slug) || (slug === 'impulse' && isClass('kineticist'))) {
-    return ofDc(slug, classLabel, classDC);
+  if (CLASS_DC.has(slug)) {
+    return ofDc(slug, classLabel, classDC, { rank: classDCs.find((dc) => dc.primary)?.rank ?? 0 });
   }
-  return undefined;
+  // By the name of the class or of the archetype
+  const named = classDCs.find((dc) => dc.slug === slug);
+  if (named)
+    return ofDc(slug, ru ? named.labelRu : named.labelEn, named.report, { rank: named.rank });
+  if (slug === 'base-spellcasting') {
+    const { rank, bonus: mod } = (derived as CharacterDerivedData).baseSpellcasting;
+    return { slug, label: spellLabel, mod, rank };
+  }
+  return specialStatistic(actor, slug, locale, item);
+}
+
+/** A statistic that a rule has made (`SpecialStatistic`): impulses, deviant abilities, scrolls of a thaumaturge. */
+function specialStatistic(
+  actor: ActorDocument,
+  slug: string,
+  locale: HudLocale,
+  item: ItemDocument | null,
+): HudStatistic | undefined {
+  const { synthetics, abilities, domainModifiers, rollOptions } = actor.system
+    .derived as CharacterDerivedData;
+  const special = synthetics.specialStatistics.find((it) => it.slug === slug);
+  if (!special) return undefined;
+  const label = locale === 'ru' ? special.labelRu : special.labelEn;
+  // One that names itself would go round in circles
+  const base =
+    special.extends && special.extends !== slug
+      ? getStatistic(actor, special.extends, locale, item)
+      : null;
+  const selector = special.type === 'attack-roll' ? `${slug}-attack-roll` : slug;
+  const extra = (domainModifiers.get(selector) ?? []) as readonly Pf2eModifierInput[];
+  const own = resolveStatisticModifiers(selector, label, extra, new Set(rollOptions), {
+    captureTraces: false,
+  }).totalModifier;
+  const mod =
+    (base?.mod ?? 0) +
+    (special.attribute && !base ? abilities[special.attribute] : 0) +
+    (special.baseModifier ?? 0);
+  return {
+    slug,
+    label,
+    mod: mod + own,
+    rank: base?.rank ?? null,
+    ...(base?.report && own === 0 ? { report: base.report } : {}),
+    ...(base ? { dc: dcOfStatistic(base), dcReport: base.dcReport } : {}),
+  };
 }
 
 /**
@@ -140,7 +203,8 @@ export function getStatistic(
   }
   const casting = castingStatistic(actor, slug, locale, item);
   if (casting !== undefined) return casting;
-  const def = SKILL_DEFINITIONS[slug as SkillSlug] as { ru: string; en: string; attribute: string } | undefined;
+  const def = SKILL_DEFINITIONS[slug as SkillSlug] as
+    { ru: string; en: string; attribute: string } | undefined;
   const label = isSave(slug)
     ? ru
       ? SAVE_LABELS[slug].ru
@@ -157,12 +221,11 @@ export function getStatistic(
 
   if (actor.type === 'character') {
     const d = derived as CharacterDerivedData;
-    const profs = rec(actor.system.proficiencies);
     if (slug === 'perception') {
       return {
         slug,
         mod: d.perception.totalModifier,
-        rank: num(profs.perception, 1),
+        rank: d.ranks.perception,
         label,
         report: d.perception,
       };
@@ -171,7 +234,7 @@ export function getStatistic(
       return {
         slug,
         mod: d.saves[slug].totalModifier,
-        rank: num(rec(profs.saves)[slug], 1),
+        rank: d.ranks[slug],
         label,
         report: d.saves[slug],
       };
@@ -186,12 +249,13 @@ export function getStatistic(
         report: lore.inspector,
       };
     }
-    const skill = d.skills[slug as SkillSlug] as CharacterDerivedData['skills'][SkillSlug] | undefined;
+    const skill = d.skills[slug as SkillSlug] as
+      CharacterDerivedData['skills'][SkillSlug] | undefined;
     if (!skill) return null;
     return {
       slug,
       mod: skill.totalModifier,
-      rank: num(skill.rank, num(rec(profs.skills)[slug])),
+      rank: skill.rank,
       label,
       report: skill.inspector,
     };
@@ -199,7 +263,8 @@ export function getStatistic(
 
   if (actor.type === 'npc') {
     const d = derived as NpcDerivedData;
-    if (slug === 'perception') return { slug, mod: d.perception.totalModifier, rank: null, label, report: d.perception };
+    if (slug === 'perception')
+      return { slug, mod: d.perception.totalModifier, rank: null, label, report: d.perception };
     if (isSave(slug)) {
       return { slug, mod: d.saves[slug].totalModifier, rank: null, label, report: d.saves[slug] };
     }
@@ -247,7 +312,9 @@ export function getStatistic(
 }
 
 /** Who sees a roll with the Secret trait (`check.ts`); the setting makes it an ordinary roll. */
-export const secretRollMode = (viewer: TokenHudViewerContext): 'gmroll' | 'blindroll' | undefined =>
+export const secretRollMode = (
+  viewer: Pick<TokenHudViewerContext, 'isGm' | 'getSetting'>,
+): 'gmroll' | 'blindroll' | undefined =>
   viewer.getSetting?.('metagameSecretChecks') === true
     ? undefined
     : viewer.isGm

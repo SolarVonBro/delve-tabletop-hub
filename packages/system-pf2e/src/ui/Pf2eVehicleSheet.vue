@@ -252,7 +252,9 @@ function sendVehicleToChat(): void {
           <div class="pf2e-stat-box">
             <span class="pf2e-stat-label">{{ t('pf2e.common.hpBt') }}</span>
             <span class="pf2e-stat-val">{{ `${derived.hp} / ${derived.maxHp}` }}</span>
-            <span class="pf2e-stat-sub">{{ `${t('pf2e.common.bt')} ${derived.brokenThreshold}` }}</span>
+            <span class="pf2e-stat-sub">{{
+              `${t('pf2e.common.bt')} ${derived.brokenThreshold}`
+            }}</span>
           </div>
           <button
             type="button"
@@ -280,14 +282,12 @@ function sendVehicleToChat(): void {
             @drop.prevent.stop="onDropRoster($event, 'crewActorIds')"
           >
             <div class="pf2e-card-head">
-              <span>{{ `${t('pf2e.vehicle.crew')} (${crewActors.length}/${rawSys.details.crewCount})` }}</span>
+              <span>{{
+                `${t('pf2e.vehicle.crew')} (${crewActors.length}/${rawSys.details.crewCount})`
+              }}</span>
             </div>
             <div v-for="a in crewActors" :key="a.id" class="pf2e-list-item">
-              <button
-                type="button"
-                class="pf2e-link-btn"
-                @click="ctx.openActorSheet?.(a.id)"
-              >
+              <button type="button" class="pf2e-link-btn" @click="ctx.openActorSheet?.(a.id)">
                 {{ a.name }}
               </button>
               <DuiIconButton
@@ -328,11 +328,7 @@ function sendVehicleToChat(): void {
               }}</span>
             </div>
             <div v-for="a in passengerActors" :key="a.id" class="pf2e-list-item">
-              <button
-                type="button"
-                class="pf2e-link-btn"
-                @click="ctx.openActorSheet?.(a.id)"
-              >
+              <button type="button" class="pf2e-link-btn" @click="ctx.openActorSheet?.(a.id)">
                 {{ a.name }}
               </button>
               <DuiIconButton

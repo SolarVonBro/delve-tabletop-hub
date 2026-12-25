@@ -8,6 +8,10 @@ import type { Pf2eCompendiumEntry } from './types.js';
  * completely out-of-the-box and merges seamlessly with the 8,041+ Delve Wiki & Foundry PF2e datasets!
  */
 
+const ANY = ['str', 'dex', 'con', 'int', 'wis', 'cha'];
+/** Boosts or flaws with nothing chosen yet. */
+const slots = (...lists: string[][]) => lists.map((value) => ({ value, selected: null }));
+
 export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
   // ---- ANCESTRIES ----
   {
@@ -28,10 +32,7 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
       hp: 8,
       size: 'med',
       speed: 25,
-      boosts: [
-        ['str', 'dex', 'con', 'int', 'wis', 'cha'],
-        ['str', 'dex', 'con', 'int', 'wis', 'cha'],
-      ],
+      boosts: slots(ANY, ANY),
       flaws: [],
       languages: ['common'],
       senses: [],
@@ -55,8 +56,8 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
       hp: 6,
       size: 'med',
       speed: 30,
-      boosts: [['dex'], ['int'], ['str', 'dex', 'con', 'int', 'wis', 'cha']],
-      flaws: ['con'],
+      boosts: slots(['dex'], ['int'], ANY),
+      flaws: slots(['con']),
       languages: ['common', 'elven'],
       senses: [{ type: 'low-light-vision', acuity: 'precise', range: null }],
     },
@@ -79,8 +80,8 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
       hp: 10,
       size: 'med',
       speed: 20,
-      boosts: [['con'], ['wis'], ['str', 'dex', 'con', 'int', 'wis', 'cha']],
-      flaws: ['cha'],
+      boosts: slots(['con'], ['wis'], ANY),
+      flaws: slots(['cha']),
       languages: ['common', 'dwarven'],
       senses: [{ type: 'darkvision', acuity: 'precise', range: null }],
     },
@@ -103,8 +104,8 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
       hp: 6,
       size: 'sm',
       speed: 25,
-      boosts: [['dex'], ['cha'], ['str', 'dex', 'con', 'int', 'wis', 'cha']],
-      flaws: ['wis'],
+      boosts: slots(['dex'], ['cha'], ANY),
+      flaws: slots(['wis']),
       languages: ['common', 'goblin'],
       senses: [{ type: 'darkvision', acuity: 'precise', range: null }],
     },
@@ -127,10 +128,7 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
       hp: 10,
       size: 'med',
       speed: 25,
-      boosts: [
-        ['str', 'dex', 'con', 'int', 'wis', 'cha'],
-        ['str', 'dex', 'con', 'int', 'wis', 'cha'],
-      ],
+      boosts: slots(ANY, ANY),
       flaws: [],
       languages: ['common', 'orcish'],
       senses: [{ type: 'darkvision', acuity: 'precise', range: null }],
@@ -188,13 +186,17 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
     source: 'Player Core',
     rules: [],
     system: {
-      boosts: [
-        ['str', 'con'],
-        ['str', 'dex', 'con', 'int', 'wis', 'cha'],
-      ],
+      boosts: slots(['str', 'con'], ANY),
       trainedSkills: ['intimidation'],
-      trainedLore: 'Warfare Lore',
-      grantedFeatSlug: 'intimidating-glare',
+      trainedLore: ['Warfare Lore'],
+      trainedLoreRu: ['Знание (военное дело)'],
+      items: [
+        {
+          uuid: 'Compendium.pf2e.feats-srd.Item.Intimidating Glare',
+          name: 'Intimidating Glare',
+          level: 1,
+        },
+      ],
     },
   },
   {
@@ -212,13 +214,11 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
     source: 'Player Core',
     rules: [],
     system: {
-      boosts: [
-        ['int', 'wis'],
-        ['str', 'dex', 'con', 'int', 'wis', 'cha'],
-      ],
+      boosts: slots(['int', 'wis'], ANY),
       trainedSkills: ['arcana'],
-      trainedLore: 'Academia Lore',
-      grantedFeatSlug: 'assurance',
+      trainedLore: ['Academia Lore'],
+      trainedLoreRu: ['Знание (академия)'],
+      items: [{ uuid: 'Compendium.pf2e.feats-srd.Item.Assurance', name: 'Assurance', level: 1 }],
     },
   },
 
@@ -753,7 +753,7 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
       bulk: 1,
       wornBulk: 1,
       bulkCapacity: 25,
-      bulkReduction: 0,
+      bulkReduction: 25,
       extradimensional: true,
       price: { value: { pp: 0, gp: 75, sp: 0, cp: 0 }, per: 1 },
     },

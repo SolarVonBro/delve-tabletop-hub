@@ -333,7 +333,12 @@ describe('Phase 29: Hazard, Loot/Merchant, Vehicle, Familiar & Party Sheets', ()
       items: [],
       system: {
         details: { level: 1, isComplex: false, disable: 'DC 17 Thievery' },
-        attributes: { ac: 16, hardness: 6, hp: { value: 24, max: 24 }, stealth: { value: 7, dc: 17 } },
+        attributes: {
+          ac: 16,
+          hardness: 6,
+          hp: { value: 24, max: 24 },
+          stealth: { value: 7, dc: 17 },
+        },
       },
     });
     const { ctx, getDoc } = makeCtx(hazard, { documentType: 'Actor' });
@@ -344,9 +349,9 @@ describe('Phase 29: Hazard, Loot/Merchant, Vehicle, Familiar & Party Sheets', ()
     await flushPromises();
     await wrapper.get('[data-testid="pf2e-hazard-add-disable"]').trigger('click');
     await flushPromises();
-    expect(
-      (getDoc().system['details'] as { disableChecks: unknown[] }).disableChecks,
-    ).toHaveLength(1);
+    expect((getDoc().system['details'] as { disableChecks: unknown[] }).disableChecks).toHaveLength(
+      1,
+    );
     wrapper.unmount();
   });
 
@@ -388,7 +393,12 @@ describe('Phase 29: Hazard, Loot/Merchant, Vehicle, Familiar & Party Sheets', ()
       system: {
         lootSheetType: 'Loot',
         coins: { pp: 0, gp: 20, sp: 0, cp: 0 },
-        merchant: { buyMultiplier: 1, sellMultiplier: 0.5, unlimitedStock: false, infiniteFunds: false },
+        merchant: {
+          buyMultiplier: 1,
+          sellMultiplier: 0.5,
+          unlimitedStock: false,
+          infiniteFunds: false,
+        },
       },
     });
 
@@ -433,12 +443,14 @@ describe('Phase 29: Hazard, Loot/Merchant, Vehicle, Familiar & Party Sheets', ()
     const hero = createDocument('Actor', {
       name: 'Ezren',
       type: 'character',
-      items: [],
+      items: [
+        createDocument('Item', { id: 'detect', name: 'Detect Magic', type: 'action', system: {} }),
+      ],
       system: {
         details: { level: 4, xp: { value: 0, max: 1000 }, languages: ['Common', 'Elvish'] },
         abilities: { str: 0, dex: 1, con: 1, int: 4, wis: 2, cha: 0 },
         attributes: { hp: { value: 30, temp: 0, flatBonus: 0 } },
-        exploration: ['detect-magic'],
+        exploration: ['detect'],
         coins: { pp: 0, gp: 50, sp: 0, cp: 0 },
       },
     });

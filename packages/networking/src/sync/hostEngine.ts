@@ -6,6 +6,7 @@ import {
   TOKEN_NAMES_SETTING_KEY,
   filterDocumentForUser,
   tokenPrivacyFromSettings,
+  type ActorViewFilter,
   CORE_PERMISSIONS_SETTING,
   DEFAULT_WORLD_PERMISSIONS,
   hasWorldPermission,
@@ -54,6 +55,7 @@ import {
   CARD_ACTION_PREFIX,
   type ChatCardFollowUp,
   type ChatCardOutcomeNote,
+  type RollCheckRef,
   type RollDamageRef,
   type RollEdits,
   type RerollKeep,
@@ -82,7 +84,11 @@ import {
   type ClientCommandAction,
   type CombatantAct,
   type EphemeralWireMessage,
+  type SharedImage,
   type TokenTexts,
+  type TradeAct,
+  type TradeEvent,
+  type TradeParty,
   type UserTargets,
   type JoinUserOption,
   type LobbyCharacterChoice,
@@ -132,6 +138,8 @@ interface PeerSpeaker {
 }
 
 const MAX_ROLLS_PER_MESSAGE = 20;
+const MAX_TRADE_GOODS = 1000;
+const MAX_TRADE_PIECES = 1_000_000_000;
 
 /** A check of a player as the host is about to roll it. */
 export interface PlayerRoll {
@@ -164,7 +172,11 @@ export interface PlayerRollResolver {
   /** The total of a check becomes the initiative of its creature. */
   setInitiative?(message: ChatMessageDocument, user: UserDocument): unknown;
   /** Hit points typed over a token the player runs. */
-  damageToken?(request: { readonly user: UserDocument; readonly tokenId: string; readonly amount: number }): unknown;
+  damageToken?(request: {
+    readonly user: UserDocument;
+    readonly tokenId: string;
+    readonly amount: number;
+  }): unknown;
   /** A turn, a delay or leaving the encounter, for a combatant the player runs. */
   actInCombat?(request: PlayerCombatAct): unknown;
   addToCombat?(request: {
@@ -172,6 +184,8 @@ export interface PlayerRollResolver {
     readonly combatId: string;
     readonly tokenIds: readonly string[];
   }): unknown;
+  /** A trade between two users; the answer is a `TradeNote` when it cannot be done. */
+  trade?(request: { readonly user: UserDocument; readonly act: TradeAct }): unknown;
 }
 
 export interface PlayerCombatAct {
@@ -193,7 +207,13 @@ export interface PlayerDamage {
 }
 
 const DAMAGE_MULTIPLIERS: readonly number[] = [-1, 0.5, 1, 2, 3];
-const COMBATANT_ACTS: readonly CombatantAct[] = ['endTurn', 'previousTurn', 'delay', 'join', 'remove'];
+const COMBATANT_ACTS: readonly CombatantAct[] = [
+  'endTurn',
+  'previousTurn',
+  'delay',
+  'join',
+  'remove',
+];
 
 export interface PreparedPlayerRoll {
   readonly formula: string;
@@ -225,6 +245,8 @@ export interface HostStateEngineOptions {
   maxPeers?: number;
   tokenMoveValidator?: TokenMoveValidator;
   rollResolver?: PlayerRollResolver;
+  /** What the game system shows of an actor to a player who does not own it. */
+  actorView?: ActorViewFilter;
   diceEngine?: DiceEngine;
   /**
    * Ping every player this often to measure round-trip time and connection quality
@@ -441,9 +463,13 @@ function cleanActions(actions: unknown): ChatCardFollowUp[] {
         ...outcomesOf(entry),
         ...(entry['bySelected'] === true ? { bySelected: true } : {}),
         ...(Number.isFinite(dc) ? { dc: Math.max(0, Math.min(199, Math.trunc(dc))) } : {}),
-        ...(entry['after'] === 'damage' || entry['after'] === 'template' ? { after: entry['after'] } : {}),
+        ...(entry['after'] === 'damage' || entry['after'] === 'template'
+          ? { after: entry['after'] }
+          : {}),
         ...(typeof entry['row'] === 'string' ? { row: entry['row'].slice(0, 20) } : {}),
-        ...(typeof entry['actionCost'] === 'string' ? { actionCost: entry['actionCost'].slice(0, 12) } : {}),
+        ...(typeof entry['actionCost'] === 'string'
+          ? { actionCost: entry['actionCost'].slice(0, 12) }
+          : {}),
         ...(entry['disabled'] === true ? { disabled: true } : {}),
       },
     ];
@@ -475,8 +501,14 @@ const cleanOptions = (options: readonly unknown[]): string[] =>
     .filter(Boolean);
 
 const DAMAGE_SOURCES = ['strike', 'spell', 'blast', 'text'] as const;
-const DAMAGE_USAGES = ['thrown', 'melee', 'ranged'] as const;
+const STRIKE_USAGES = ['thrown', 'melee', 'melee-thrown'] as const;
+const DAMAGE_USAGES = [...STRIKE_USAGES, 'ranged'] as const;
 const DAMAGE_OUTCOMES = ['criticalSuccess', 'success', 'failure'] as const;
+
+const usageOf = (value: unknown): Pick<RollCheckRef, 'usage'> => {
+  const usage = STRIKE_USAGES.find((known) => known === value);
+  return usage ? { usage } : {};
+};
 
 /** Names what deals the damage; the host counts it itself. */
 function cleanDamageRef(value: unknown): RollDamageRef | null {
@@ -487,7 +519,9 @@ function cleanDamageRef(value: unknown): RollDamageRef | null {
   if (!source || !item) return null;
   const usage = DAMAGE_USAGES.find((known) => known === raw['usage']);
   const outcome = DAMAGE_OUTCOMES.find((known) => known === raw['outcome']);
-  const [entry, variant, damageType] = ['entry', 'variant', 'damageType'].map((key) => cleanSlug(raw[key]));
+  const [entry, variant, damageType] = ['entry', 'variant', 'damageType'].map((key) =>
+    cleanSlug(raw[key]),
+  );
   const rank = Math.trunc(Number(raw['rank'] ?? NaN));
   const { map, cost, options } = raw;
   return {
@@ -536,7 +570,9 @@ function cleanNotes(notes: unknown): ChatCardOutcomeNote[] {
 }
 
 function cleanKinds(raw: unknown): { damageKinds?: ('damage' | 'healing')[] } {
-  const kinds = (['damage', 'healing'] as const).filter((kind) => Array.isArray(raw) && raw.includes(kind));
+  const kinds = (['damage', 'healing'] as const).filter(
+    (kind) => Array.isArray(raw) && raw.includes(kind),
+  );
   return kinds.length > 0 ? { damageKinds: kinds } : {};
 }
 
@@ -670,7 +706,7 @@ export function sanitizeRollCard(card: unknown): StructuredRollCard {
         ...(slug('variant') ? { variant: slug('variant') } : {}),
         ...(slug('statistic') ? { statistic: slug('statistic') } : {}),
         ...(slug('item') ? { item: slug('item') } : {}),
-        ...(ref['usage'] === 'thrown' ? { usage: 'thrown' } : {}),
+        ...usageOf(ref['usage']),
         ...(ref['map'] === 1 || ref['map'] === 2 ? { map: ref['map'] } : {}),
         ...(Array.isArray(ref['options']) ? { options: cleanOptions(ref['options']) } : {}),
         ...linkOf(ref['link']),
@@ -742,6 +778,63 @@ function cleanEdits(value: unknown): RollEdits | null {
   };
 }
 
+/** What a player sent about a trade, with nothing in it but what a trade knows. */
+export function sanitizeTradeAct(value: unknown): TradeAct | null {
+  const raw = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
+  const id = (from: unknown): string => clampText(from, 64);
+  const party = (from: unknown): TradeParty => {
+    const { actorId, tokenId } = (from && typeof from === 'object' ? from : {}) as TradeParty;
+    return {
+      ...(id(actorId) ? { actorId: id(actorId) } : {}),
+      ...(id(tokenId) ? { tokenId: id(tokenId) } : {}),
+    };
+  };
+  const pieces = (from: unknown): number =>
+    Math.max(0, Math.min(MAX_TRADE_PIECES, Math.trunc(Number(from)) || 0));
+  if (raw['kind'] === 'request') {
+    const itemId = id(raw['itemId']);
+    const gift = pieces(raw['gift']);
+    if (raw['gift'] !== undefined && (!itemId || gift === 0)) return null;
+    return {
+      kind: 'request',
+      self: party(raw['self']),
+      trader: party(raw['trader']),
+      ...(itemId ? { itemId } : {}),
+      ...(gift > 0 ? { gift } : {}),
+    };
+  }
+  const tradeId = id(raw['tradeId']);
+  if (!tradeId) return null;
+  switch (raw['kind']) {
+    case 'answer':
+      return { kind: 'answer', tradeId, accepted: raw['accepted'] === true };
+    case 'abort':
+    case 'sync':
+      return { kind: raw['kind'], tradeId };
+    case 'update': {
+      const { marked, accepted, seen } = raw;
+      return {
+        kind: 'update',
+        tradeId,
+        ...(marked && typeof marked === 'object'
+          ? {
+              marked: Object.fromEntries(
+                Object.entries(marked)
+                  .slice(0, MAX_TRADE_GOODS)
+                  .map(([goodId, count]) => [id(goodId), pieces(count)] as const)
+                  .filter(([goodId, count]) => goodId && count > 0),
+              ),
+            }
+          : {}),
+        ...(typeof accepted === 'boolean' ? { accepted } : {}),
+        ...(typeof seen === 'number' ? { seen } : {}),
+      };
+    }
+    default:
+      return null;
+  }
+}
+
 function randomSecret(): string {
   const bytes = new Uint8Array(24);
   crypto.getRandomValues(bytes);
@@ -796,6 +889,7 @@ export class HostStateEngine {
   /** Moves of every user since they came to the table. */
   private readonly moves = new Map<string, Map<string, RememberedMove>>();
   private readonly rollResolver?: PlayerRollResolver;
+  private readonly actorView?: ActorViewFilter;
   private readonly delveIdentity: DelveIdentityVerifier | null;
   private readonly diceEngine: DiceEngine;
   private readonly deltaLog: DeltaRingBuffer;
@@ -838,6 +932,7 @@ export class HostStateEngine {
     }
     this.tokenMoveValidator = options.tokenMoveValidator;
     this.rollResolver = options.rollResolver;
+    this.actorView = options.actorView;
     this.delveIdentity = options.delveIdentity ?? null;
     this.diceEngine = options.diceEngine ?? new DiceEngine();
     this.deltaLog = new DeltaRingBuffer(options.maxDeltaHistory ?? 2048);
@@ -1285,7 +1380,9 @@ export class HostStateEngine {
   }
 
   /** A ping of the GM: everybody sees it, whichever scene they look at decides whether it is drawn. */
-  pingAsHost(ping: Omit<Extract<EphemeralWireMessage, { type: 'ping.map' }>, 'type' | 'userId'>): void {
+  pingAsHost(
+    ping: Omit<Extract<EphemeralWireMessage, { type: 'ping.map' }>, 'type' | 'userId'>,
+  ): void {
     const encoded = encodeEphemeralMessage({ type: 'ping.map', userId: this.gmUserId, ...ping });
     for (const peer of this.peers.values()) {
       if (peer.authenticated && peer.user) peer.link.send('ephemeral', encoded);
@@ -1368,6 +1465,22 @@ export class HostStateEngine {
     }
   }
 
+  /** Opens a picture for every player at the table; returns how many there are. */
+  showImage({ src, title }: SharedImage): number {
+    const sessions = [...this.peers.values()].filter((it) => it.authenticated && it.user);
+    const frame = encodeStateMessage({ type: 'image.show', src, title });
+    for (const session of sessions) session.link.send('state', frame);
+    return sessions.length;
+  }
+
+  /** Tells one user about their trade; `false` when they are not at the table. */
+  sendTradeEvent(userId: string, event: TradeEvent): boolean {
+    const session = [...this.peers.values()].find(
+      (it) => it.authenticated && it.user?.id === userId,
+    );
+    return session?.link.send('state', encodeStateMessage({ type: 'trade.event', event })) ?? false;
+  }
+
   /** Pings, targets and rulers are told apart by color: one nobody has yet, the GM included. */
   private freePlayerColor(): string {
     const taken = new Set(this.listDocuments('User').map((user) => user.color.toLowerCase()));
@@ -1446,6 +1559,7 @@ export class HostStateEngine {
       tokenPrivacy: this.tokenPrivacy(),
       users,
       findToken: this.tokenFinder(),
+      actorView: this.actorView,
     };
   }
 
@@ -1490,9 +1604,7 @@ export class HostStateEngine {
     if (!old || (!on(old) && !on(ctx))) return [];
     const ops: WireDeltaOp[] = [];
     for (const raw of this.collections.get('Combat')!.values()) {
-      ops.push(
-        ...computeRefilterOps('Combat', raw as unknown as CombatDocument, user, old, ctx),
-      );
+      ops.push(...computeRefilterOps('Combat', raw as unknown as CombatDocument, user, old, ctx));
     }
     for (const raw of this.collections.get('ChatMessage')!.values()) {
       ops.push(
@@ -2199,10 +2311,17 @@ export class HostStateEngine {
     // do not say how the untouched tokens look now: send those as they are.
     if (
       !isGamemaster(aclUser) &&
-      missed.some((e) => e.collection === 'Actor' || isTokenPrivacySetting(e, this.systemId()) || userRoleChanged(e))
+      missed.some(
+        (e) =>
+          e.collection === 'Actor' ||
+          isTokenPrivacySetting(e, this.systemId()) ||
+          userRoleChanged(e),
+      )
     ) {
       const users = ctx.users ?? [];
-      const changed = missed.some((e) => isTokenPrivacySetting(e, this.systemId()) || userRoleChanged(e))
+      const changed = missed.some(
+        (e) => isTokenPrivacySetting(e, this.systemId()) || userRoleChanged(e),
+      )
         ? null
         : new Set(
             missed
@@ -2291,7 +2410,12 @@ export class HostStateEngine {
     cmdId: string,
     action: Extract<ClientCommandAction, { type: 'chat.roll' }>,
     speaker: ChatMessageDocument['speaker'],
-    { formula, card, speaker: dealer, rollMode: seenBy }: Omit<PreparedPlayerRoll, 'card'> & {
+    {
+      formula,
+      card,
+      speaker: dealer,
+      rollMode: seenBy,
+    }: Omit<PreparedPlayerRoll, 'card'> & {
       readonly card: StructuredRollCard | null;
     },
   ): void {
@@ -2504,7 +2628,8 @@ export class HostStateEngine {
           }
 
           const updatedTokens = [...scene.tokens];
-          const combats = (this.collections.get('Combat')?.values() ?? []) as Iterable<CombatDocument>;
+          const combats = (this.collections.get('Combat')?.values() ??
+            []) as Iterable<CombatDocument>;
           const to = {
             x: nextX,
             y: nextY,
@@ -2657,7 +2782,8 @@ export class HostStateEngine {
         case 'chat.action': {
           const message = this.getDocument('ChatMessage', action.messageId);
           const seen =
-            message && filterDocumentForUser('ChatMessage', message, aclUser, this.buildHostFilterContext());
+            message &&
+            filterDocumentForUser('ChatMessage', message, aclUser, this.buildHostFilterContext());
           if (!message || !seen || (seen as ChatMessageDocument).blindRedacted) {
             this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Message not found.');
             return;
@@ -2670,17 +2796,30 @@ export class HostStateEngine {
           };
           if (action.action === 'setInitiative') {
             if (message.author !== user.id || !mayRun(message.speaker.token)) {
-              this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'This roll belongs to somebody else.');
+              this.rejectCmd(
+                session,
+                cmd.cmdId,
+                'FORBIDDEN',
+                'This roll belongs to somebody else.',
+              );
               return;
             }
             this.answerCmd(session, cmd.cmdId, this.rollResolver?.setInitiative?.(message, user));
             return;
           }
           if (action.action === 'reroll') {
-            const actor = message.speaker.actor ? this.peekDocument('Actor', message.speaker.actor) : null;
-            const owns = actor && resolveOwnership(actor.ownership, aclUser) >= OWNERSHIP_LEVELS.OWNER;
+            const actor = message.speaker.actor
+              ? this.peekDocument('Actor', message.speaker.actor)
+              : null;
+            const owns =
+              actor && resolveOwnership(actor.ownership, aclUser) >= OWNERSHIP_LEVELS.OWNER;
             if ((message.author !== user.id && !gm) || !(owns || mayRun(message.speaker.token))) {
-              this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'This roll belongs to somebody else.');
+              this.rejectCmd(
+                session,
+                cmd.cmdId,
+                'FORBIDDEN',
+                'This roll belongs to somebody else.',
+              );
               return;
             }
             const resource = cleanSlug(action.resource);
@@ -2688,7 +2827,11 @@ export class HostStateEngine {
             this.answerCmd(
               session,
               cmd.cmdId,
-              this.rollResolver?.reroll?.(message, { ...(resource ? { resource } : {}), keep }, user),
+              this.rollResolver?.reroll?.(
+                message,
+                { ...(resource ? { resource } : {}), keep },
+                user,
+              ),
             );
             return;
           }
@@ -2704,11 +2847,21 @@ export class HostStateEngine {
           }
           const tokenIds = [...new Set(Array.isArray(action.tokenIds) ? action.tokenIds : [])];
           if (action.action !== 'applyDamage' || tokenIds.length === 0 || tokenIds.length > 50) {
-            this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'Nobody to deal the damage to.');
+            this.rejectCmd(
+              session,
+              cmd.cmdId,
+              'VALIDATION_FAILED',
+              'Nobody to deal the damage to.',
+            );
             return;
           }
           if (!tokenIds.every(mayRun)) {
-            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'These creatures belong to somebody else.');
+            this.rejectCmd(
+              session,
+              cmd.cmdId,
+              'FORBIDDEN',
+              'These creatures belong to somebody else.',
+            );
             return;
           }
           const { rollIndex = 0, multiplier = 1, shieldBlock } = action;
@@ -2745,7 +2898,11 @@ export class HostStateEngine {
             this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'No such damage.');
             return;
           }
-          this.answerCmd(session, cmd.cmdId, this.rollResolver?.damageToken?.({ user, tokenId, amount }));
+          this.answerCmd(
+            session,
+            cmd.cmdId,
+            this.rollResolver?.damageToken?.({ user, tokenId, amount }),
+          );
           return;
         }
 
@@ -2753,7 +2910,8 @@ export class HostStateEngine {
         case 'combat.add': {
           const combat = this.getDocument('Combat', action.combatId);
           const seen =
-            combat && filterDocumentForUser('Combat', combat, aclUser, this.buildHostFilterContext());
+            combat &&
+            filterDocumentForUser('Combat', combat, aclUser, this.buildHostFilterContext());
           if (!combat || !seen) {
             this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Encounter not found.');
             return;
@@ -2767,7 +2925,12 @@ export class HostStateEngine {
           if (action.type === 'combat.add') {
             const tokenIds = [...new Set(Array.isArray(action.tokenIds) ? action.tokenIds : [])];
             if (tokenIds.length === 0 || tokenIds.length > 50 || !tokenIds.every(mayRun)) {
-              this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'These creatures belong to somebody else.');
+              this.rejectCmd(
+                session,
+                cmd.cmdId,
+                'FORBIDDEN',
+                'These creatures belong to somebody else.',
+              );
               return;
             }
             this.answerCmd(
@@ -2783,7 +2946,8 @@ export class HostStateEngine {
             this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Combatant not found.');
             return;
           }
-          const hasTurn = combat.turn !== null && combat.combatants[combat.turn]?.id === combatantId;
+          const hasTurn =
+            combat.turn !== null && combat.combatants[combat.turn]?.id === combatantId;
           const changesTurn = act === 'endTurn' || act === 'previousTurn';
           if (!mayRun(combatant.tokenId) || (changesTurn && !hasTurn)) {
             this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'It is somebody else who acts.');
@@ -2794,6 +2958,16 @@ export class HostStateEngine {
             cmd.cmdId,
             this.rollResolver?.actInCombat?.({ user, combatId: combat.id, combatantId, act }),
           );
+          return;
+        }
+
+        case 'trade.act': {
+          const act = sanitizeTradeAct(action.act);
+          if (!act) {
+            this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'No such step of a trade.');
+            return;
+          }
+          this.answerCmd(session, cmd.cmdId, this.rollResolver?.trade?.({ user, act }));
           return;
         }
 
@@ -2812,10 +2986,18 @@ export class HostStateEngine {
           const speaker = this.speakerOf(user, aclUser, action.speaker);
           const card = action.card ? sanitizeRollCard(action.card) : null;
           if (!card || !this.rollResolver) {
-            this.rollForPlayer(session, cmd.cmdId, action, speaker, { formula: action.formula, card });
+            this.rollForPlayer(session, cmd.cmdId, action, speaker, {
+              formula: action.formula,
+              card,
+            });
             return;
           }
-          const prepared = this.rollResolver.prepare({ user, formula: action.formula, card, speaker });
+          const prepared = this.rollResolver.prepare({
+            user,
+            formula: action.formula,
+            card,
+            speaker,
+          });
           if (prepared instanceof Promise) {
             prepared.then(
               (roll) => this.rollForPlayer(session, cmd.cmdId, action, speaker, roll),
@@ -3125,7 +3307,8 @@ export class HostStateEngine {
     const aclUser: AclUser = { id: user.id, role: user.role };
     const message = this.getDocument('ChatMessage', action.replaces ?? '');
     const seen =
-      message && filterDocumentForUser('ChatMessage', message, aclUser, this.buildHostFilterContext());
+      message &&
+      filterDocumentForUser('ChatMessage', message, aclUser, this.buildHostFilterContext());
     if (!message || !seen || !card || cardOfMessage(message)?.['cardOnly'] !== true) {
       this.rejectCmd(session, cmdId, 'NOT_FOUND', 'Card not found.');
       return;
@@ -3136,7 +3319,9 @@ export class HostStateEngine {
       this.rejectCmd(session, cmdId, 'FORBIDDEN', 'This card belongs to somebody else.');
       return;
     }
-    const record = buildChatCardRecord(this.rollResolver?.prepareCard?.(card, { user, speaker }) ?? card);
+    const record = buildChatCardRecord(
+      this.rollResolver?.prepareCard?.(card, { user, speaker }) ?? card,
+    );
     this.upsertDocument(
       'ChatMessage',
       {
@@ -3155,7 +3340,12 @@ export class HostStateEngine {
     const answer = (value: unknown): void => {
       session.link.send(
         'state',
-        encodeStateMessage({ type: 'cmd.ack', cmdId, seq: session.deliveredSeq, result: value ?? null }),
+        encodeStateMessage({
+          type: 'cmd.ack',
+          cmdId,
+          seq: session.deliveredSeq,
+          result: value ?? null,
+        }),
       );
     };
     if (result instanceof Promise) void result.then(answer, () => answer(null));
@@ -3170,7 +3360,8 @@ export class HostStateEngine {
     before: TokenDocument,
     after: TokenDocument,
   ): void {
-    if (before.x === after.x && before.y === after.y && before.elevation === after.elevation) return;
+    if (before.x === after.x && before.y === after.y && before.elevation === after.elevation)
+      return;
     const own = this.moves.get(userId) ?? new Map<string, RememberedMove>();
     this.moves.set(userId, own);
     own.set(moveId, { sceneId, before, after });

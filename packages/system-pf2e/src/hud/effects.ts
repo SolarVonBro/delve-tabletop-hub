@@ -42,15 +42,25 @@ function badgeOf(item: ItemDocument): EffectBadgeState | null {
   const labels = Array.isArray(raw.labels) ? raw.labels.map(String) : null;
   const min = num(raw.min, 1);
   const value =
-    type === 'formula' ? text(raw.formula) : typeof raw.value === 'number' ? raw.value : text(raw.value);
+    type === 'formula'
+      ? text(raw.formula)
+      : typeof raw.value === 'number'
+        ? raw.value
+        : text(raw.value);
   return {
     type: type === 'formula' || type === 'value' ? type : 'counter',
     value,
     min,
     max: labels?.length || num(raw.max, Number.POSITIVE_INFINITY),
     loop: raw.loop === true && labels !== null,
-    label: labels && typeof value === 'number' ? (labels[value - 1]?.trim() || null) : null,
+    label: labels && typeof value === 'number' ? labels[value - 1]?.trim() || null : null,
   };
+}
+
+/** Number or its label for effects that count something; `null` = nothing is counted. */
+export function effectCounterOf(item: ItemDocument): string | number | null {
+  const badge = badgeOf(item);
+  return badge?.type === 'counter' ? (badge.label ?? badge.value) : null;
 }
 
 export function isUnidentifiedEffect(item: ItemDocument): boolean {
@@ -202,13 +212,15 @@ export function extractActiveEffects(
   return out;
 }
 
-const EFFECT_ACTION = /^(increase-effect|decrease-effect|effect-to-chat|remove-effect|(?:card:)?affliction-save):(.+)$/;
+const EFFECT_ACTION =
+  /^(increase-effect|decrease-effect|effect-to-chat|remove-effect|toggle-unidentified|(?:card:)?affliction-save):(.+)$/;
 
 /** Handles effect actions. Returns `undefined` when `actionId` is not an effect action. */
 export function handleEffectAction(
   actor: ActorDocument,
   actionId: string,
   locale: HudLocale,
+  isGm = false,
 ): TokenHudInteractionResult | null | undefined {
   const match = EFFECT_ACTION.exec(actionId);
   if (!match) return undefined;
@@ -246,6 +258,16 @@ export function handleEffectAction(
     return item.type === 'affliction' ? { rollRequest: afflictionSaveRoll(item, locale) } : null;
   }
 
+  if (verb === 'toggle-unidentified') {
+    return isGm && item.type === 'effect'
+      ? {
+          actorItemsPatch: replaceItem(actor, itemId, {
+            unidentified: !isUnidentifiedEffect(item),
+          }),
+        }
+      : null;
+  }
+
   if (isLockedEffect(actor, item)) {
     return {
       message: ru
@@ -272,13 +294,12 @@ export function handleEffectAction(
 
   const badge = badgeOf(item);
   const isCounter =
-    badge?.type === 'counter' &&
-    typeof badge.value === 'number' &&
-    sysOf(item).expired !== true;
+    badge?.type === 'counter' && typeof badge.value === 'number' && sysOf(item).expired !== true;
   if (!isCounter) return step > 0 ? null : removed;
   const value = badge.value as number;
   if (step < 0 && value + step < badge.min) return removed;
-  const next = step > 0 && badge.loop && value >= badge.max ? badge.min : Math.min(badge.max, value + step);
+  const next =
+    step > 0 && badge.loop && value >= badge.max ? badge.min : Math.min(badge.max, value + step);
   if (next === value) return null;
   const rules = rulesForBadge(item, next);
   return {

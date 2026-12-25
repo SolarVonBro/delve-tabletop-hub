@@ -319,7 +319,9 @@ function onDropSheet(ev: DragEvent): void {
           <div class="pf2e-stat-box">
             <span class="pf2e-stat-label">{{ t('pf2e.common.hpBt') }}</span>
             <span class="pf2e-stat-val">{{ `${derived.hp} / ${derived.maxHp}` }}</span>
-            <span class="pf2e-stat-sub">{{ `${t('pf2e.common.bt')} ${derived.brokenThreshold}` }}</span>
+            <span class="pf2e-stat-sub">{{
+              `${t('pf2e.common.bt')} ${derived.brokenThreshold}`
+            }}</span>
           </div>
           <button
             v-for="sv in SAVE_TYPES"
@@ -415,7 +417,9 @@ function onDropSheet(ev: DragEvent): void {
                   <button
                     v-for="step in [0, 1, 2] as const"
                     :key="step"
-                    v-tooltip="step === 0 ? formatBreakdownTooltip(strike.inspector, loc) : undefined"
+                    v-tooltip="
+                      step === 0 ? formatBreakdownTooltip(strike.inspector, loc) : undefined
+                    "
                     type="button"
                     class="pf2e-roll-btn"
                     :class="{ primary: step === 0 }"

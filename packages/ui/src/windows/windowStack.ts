@@ -16,6 +16,8 @@ export interface WindowSpec {
   minWidth?: number;
   minHeight?: number;
   resizable?: boolean;
+  /** As high as its content; `height` is only a guess for placing it. Such a window is not resized. */
+  autoHeight?: boolean;
   /**
    * Expensive content (sheets, journals with images): only the `heavyLimit` most recently focused heavy
    * windows keep their content mounted; others show a light placeholder until focused.
@@ -31,6 +33,7 @@ export interface WindowState extends Rect {
   minWidth: number;
   minHeight: number;
   resizable: boolean;
+  autoHeight: boolean;
   heavy: boolean;
   /** Collapsed to its title bar. */
   minimized: boolean;
@@ -230,7 +233,8 @@ export class WindowStack {
       memoryKey,
       minWidth: min.width,
       minHeight: min.height,
-      resizable: spec.resizable ?? true,
+      resizable: !spec.autoHeight && (spec.resizable ?? true),
+      autoHeight: spec.autoHeight ?? false,
       heavy: spec.heavy ?? false,
       minimized: false,
       maximized: false,

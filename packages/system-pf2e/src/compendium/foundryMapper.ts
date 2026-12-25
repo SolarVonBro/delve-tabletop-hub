@@ -5,6 +5,7 @@ import {
   ARMOR_GROUPS,
   ATTRIBUTE_ABBREVIATIONS,
   CONSUMABLE_CATEGORIES,
+  CARRY_TYPES,
   CREATURE_SIZES,
   DAMAGE_CATEGORIES,
   DAMAGE_TYPES,
@@ -56,12 +57,21 @@ export interface FoundryRuOverlay {
   readonly babeleByPackAndName?: ReadonlyMap<string, RuBabeleEntry>;
   /** Babele fallback keyed by `${nameEnLower}` when the same entry appears in another pack. */
   readonly babeleByName?: ReadonlyMap<string, RuBabeleEntry>;
+  /** Russian names of the lore skills that backgrounds give, by English name. */
+  readonly loreNames?: ReadonlyMap<string, string>;
 }
 
 export interface RuText {
   readonly name?: string;
   readonly desc?: string;
 }
+
+/**
+ * The first translation that is not cut short: the glossary of the wiki ends long texts with an ellipsis.
+ * A cut one is still better than none.
+ */
+const wholeText = (...texts: readonly (string | undefined)[]): string | undefined =>
+  texts.find((text) => text && !/…\s*$/.test(text)) ?? texts.find(Boolean);
 
 export interface RuNpcText extends RuText {
   /** English ability / strike name -> Russian name. */
@@ -238,14 +248,42 @@ function bulkOf(v: unknown): '-' | 'L' | number {
   return Math.round(b);
 }
 
+/** `bulk` is what an item weighs put away, `wornBulk` what it weighs in use, when that is different. */
+function weightOf(sys: Raw): Raw {
+  const { value, heldOrStowed } = obj(sys.bulk);
+  const inUse = bulkOf(sys.bulk);
+  if (typeof heldOrStowed !== 'number' || heldOrStowed === value) return { bulk: inUse };
+  return { bulk: bulkOf(heldOrStowed), wornBulk: inUse };
+}
+
+const isOwnSize = (size: unknown): boolean =>
+  size !== 'med' && (CREATURE_SIZES as readonly unknown[]).includes(size);
+
+/** Where a creature of the bestiary or a ready character has the item. */
+function placeOf(sys: Raw): Raw {
+  const { carryType, handsHeld, inSlot, invested } = obj(sys.equipped);
+  const place = oneOfOrNull(carryType, CARRY_TYPES);
+  return {
+    ...(place && place !== 'worn' ? { carryType: place } : {}),
+    ...(place === 'held' ? { handsHeld: int(handsHeld, 1, 1, 2), equipped: true } : {}),
+    ...(place === 'worn' && inSlot === true ? { equipped: true } : {}),
+    ...(invested === true ? { invested: true } : {}),
+    ...(str(sys.containerId) ? { containerId: str(sys.containerId) } : {}),
+  };
+}
+
 function physicalBase(sys: Raw) {
   const material = obj(sys.material);
   const hp = obj(sys.hp);
   return {
     level: int(wrapped(sys.level), 0, 0, 30),
     quantity: int(sys.quantity, 1, 0),
-    bulk: bulkOf(sys.bulk),
+    ...weightOf(sys),
+    ...placeOf(sys),
     price: priceOf(sys),
+    ...(isOwnSize(sys.size) ? { size: sys.size } : {}),
+    ...(str(wrapped(sys.usage)) ? { usage: str(wrapped(sys.usage)) } : {}),
+    ...apexOf(sys),
     material: {
       type: str(material.type) || null,
       grade: oneOfOrNull(material.grade, MATERIAL_GRADES),
@@ -260,10 +298,24 @@ function actionsCount(v: unknown): number | null {
   return n >= 1 && n <= 3 ? Math.trunc(n) : null;
 }
 
-function boostsOf(v: unknown): string[][] {
+/** Boosts or flaws of an ancestry or a background, with the choices of an imported character. */
+function attributeSlotsOf(v: unknown): Raw[] {
   return Object.values(obj(v))
-    .map((b) => strings(obj(b).value).filter((a) => isAttribute(a)))
-    .filter((list) => list.length > 0);
+    .map((raw) => ({
+      value: strings(obj(raw).value).filter(isAttribute),
+      selected: obj(raw).selected,
+    }))
+    .filter(({ value }) => value.length > 0)
+    .map(({ value, selected }) => ({
+      value,
+      selected: value.length > 1 ? (value.find((a) => a === selected) ?? null) : null,
+    }));
+}
+
+/** An apex item: the attribute it raises, and whether it is the one that does. */
+function apexOf(sys: Raw): Raw {
+  const { attribute, selected } = obj(sys.apex);
+  return isAttribute(str(attribute)) ? { apex: { attribute, selected: selected === true } } : {};
 }
 
 function isAttribute(a: string): boolean {
@@ -328,10 +380,47 @@ function handsOf(sys: Raw): '0' | '1' | '1+' | '2' {
   return '1';
 }
 
+/** The melee form of a combination weapon. */
+function meleeUsageOf(sys: Raw): Raw {
+  const usage = obj(sys.meleeUsage);
+  const damage = obj(usage.damage);
+  const die = oneOfOrNull(damage.die, DIE_SIZES);
+  return die
+    ? {
+        meleeUsage: {
+          damage: { die, type: oneOf(damage.type, DAMAGE_TYPES, 'bludgeoning') },
+          group: oneOfOrNull(usage.group, WEAPON_GROUPS),
+          traits: strings(usage.traits),
+        },
+      }
+    : {};
+}
+
+/** Forms of a modular weapon that differ from the usual three damage types. */
+function modularOf(sys: Raw): Raw {
+  const { modular } = obj(obj(sys.traits).config);
+  return Array.isArray(modular)
+    ? {
+        modular: modular.map(obj).map((form) => ({
+          damageType: oneOf(form.damageType, DAMAGE_TYPES, 'bludgeoning'),
+          traits: strings(form.traits),
+        })),
+      }
+    : {};
+}
+
+const weaponRunesOf = (raw: unknown): Raw => {
+  const runes = obj(raw);
+  return {
+    potency: int(runes.potency, 0, 0, 3),
+    striking: STRIKING_RUNES[int(runes.striking, 0, 0, STRIKING_RUNES.length - 1)] ?? '',
+    property: strings(runes.property),
+  };
+};
+
 function weaponSystem(sys: Raw): Raw {
   const damage = obj(sys.damage);
   const persistent = obj(damage.persistent);
-  const runes = obj(sys.runes);
   const range = num(sys.range, 0);
   return {
     ...physicalBase(sys),
@@ -343,13 +432,14 @@ function weaponSystem(sys: Raw): Raw {
       damageType: oneOf(damage.damageType, DAMAGE_TYPES, 'bludgeoning'),
       bonus: int(wrapped(sys.bonusDamage), 0),
       splash: int(wrapped(sys.splashDamage), 0, 0),
-      persistent: num(persistent.number, 0) > 0
-        ? {
-            number: int(persistent.number, 1, 1),
-            faces: num(persistent.faces, 0) > 0 ? int(persistent.faces, 4) : null,
-            type: oneOf(persistent.type, DAMAGE_TYPES, 'untyped'),
-          }
-        : null,
+      persistent:
+        num(persistent.number, 0) > 0
+          ? {
+              number: int(persistent.number, 1, 1),
+              faces: num(persistent.faces, 0) > 0 ? int(persistent.faces, 4) : null,
+              type: oneOf(persistent.type, DAMAGE_TYPES, 'untyped'),
+            }
+          : null,
     },
     range: range > 0 ? Math.trunc(range) : null,
     reload: str(wrapped(sys.reload)) || '-',
@@ -358,16 +448,15 @@ function weaponSystem(sys: Raw): Raw {
       ? {
           baseType: str(obj(sys.ammo).baseType) || null,
           builtIn: obj(sys.ammo).builtIn === true,
-          capacity: typeof obj(sys.ammo).capacity === 'number' ? int(obj(sys.ammo).capacity, 1, 1) : null,
+          capacity:
+            typeof obj(sys.ammo).capacity === 'number' ? int(obj(sys.ammo).capacity, 1, 1) : null,
         }
       : null,
     expend: typeof sys.expend === 'number' ? int(sys.expend, 1, 0) : null,
     hands: handsOf(sys),
-    runes: {
-      potency: int(runes.potency, 0, 0, 3),
-      striking: STRIKING_RUNES[int(runes.striking, 0, 0, STRIKING_RUNES.length - 1)] ?? '',
-      property: strings(runes.property),
-    },
+    ...meleeUsageOf(sys),
+    ...modularOf(sys),
+    runes: weaponRunesOf(sys.runes),
   };
 }
 
@@ -397,8 +486,10 @@ function shieldSystem(sys: Raw): Raw {
   const runes = obj(sys.runes);
   return {
     ...physicalBase(sys),
-    // Creatures carry their shields in the hand
-    equipped: obj(sys.equipped).carryType === 'held',
+    baseItem: str(sys.baseItem) || null,
+    ...(Object.keys(obj(obj(sys.traits).integrated)).length > 0
+      ? { integrated: { runes: weaponRunesOf(obj(obj(sys.traits).integrated).runes) } }
+      : {}),
     acBonus: int(sys.acBonus, 2, 0, 6),
     speedPenalty: int(sys.speedPenalty, 0, -30, 0),
     hardness: int(sys.hardness, 0, 0),
@@ -444,8 +535,9 @@ function backpackSystem(sys: Raw, traits: string[]): Raw {
   const bulk = obj(sys.bulk);
   return {
     ...physicalBase(sys),
-    bulk: bulkOf(bulk.value),
-    wornBulk: '-',
+    wornBulk: null,
+    ...weightOf(sys),
+    usage: str(wrapped(sys.usage)) || 'worn',
     stowing: sys.stowing !== false,
     bulkCapacity: Math.max(0, num(bulk.capacity, 4)),
     bulkReduction: Math.max(0, num(bulk.ignored, 0)),
@@ -476,18 +568,22 @@ function treasureSystem(sys: Raw): Raw {
 }
 
 function kitSystem(sys: Raw): Raw {
-  const out: Array<{ name: string; slug: string; quantity: number; inContainer: boolean }> = [];
-  const walk = (items: unknown, inContainer: boolean) => {
+  const out: Array<{ uuid: string; name: string; quantity: number; parent: number | null }> = [];
+  const walk = (items: unknown, parent: number | null) => {
     for (const raw of Object.values(obj(items))) {
       const it = obj(raw);
       const name = str(it.name);
-      if (name) {
-        out.push({ name, slug: slugifyPf2e(name), quantity: int(it.quantity, 1, 1), inContainer });
-      }
-      if (it.isContainer) walk(it.items, true);
+      if (!name) continue;
+      const index = out.push({
+        uuid: str(it.uuid),
+        name,
+        quantity: int(it.quantity, 1, 1),
+        parent,
+      });
+      if (it.isContainer) walk(it.items, index - 1);
     }
   };
-  walk(sys.items, false);
+  walk(sys.items, null);
   return { price: priceOf(sys), items: out };
 }
 
@@ -545,7 +641,10 @@ function spellHeighteningOf(raw: unknown, kind?: unknown): Raw | null {
   return {
     type,
     levels: Object.fromEntries(
-      Object.entries(obj(heightening.levels)).map(([rank, layer]) => [rank, spellLayerOf(obj(layer))]),
+      Object.entries(obj(heightening.levels)).map(([rank, layer]) => [
+        rank,
+        spellLayerOf(obj(layer)),
+      ]),
     ),
   };
 }
@@ -566,7 +665,9 @@ function spellLayerOf(raw: Raw, heighteningType?: unknown): Raw {
       ? {
           damage: Object.fromEntries(
             Object.entries(obj(raw.damage)).map(([id, part]) =>
-              id.startsWith('-=') ? [id.slice(2), null] : [id, part ? damagePartOf(obj(part)) : null],
+              id.startsWith('-=')
+                ? [id.slice(2), null]
+                : [id, part ? damagePartOf(obj(part)) : null],
             ),
           ),
         }
@@ -598,7 +699,13 @@ function spellSystem(sys: Raw, traits: string[]): Raw {
     damage: Object.fromEntries(
       Object.entries(obj(sys.damage)).map(([id, part]) => [
         id,
-        { formula: '0', type: 'untyped', category: null, materials: [], ...damagePartOf(obj(part)) },
+        {
+          formula: '0',
+          type: 'untyped',
+          category: null,
+          materials: [],
+          ...damagePartOf(obj(part)),
+        },
       ]),
     ),
     heightening: spellHeighteningOf(sys.heightening),
@@ -620,6 +727,19 @@ function spellSystem(sys: Raw, traits: string[]): Raw {
         }
       : null,
     entryId: str(wrapped(sys.location)) || null,
+    ...spellLocationOf(obj(sys.location)),
+  };
+}
+
+/** How the owner of the spell knows it: its rank, signature mark and uses. */
+function spellLocationOf(location: Raw): Raw {
+  const heightened = int(location.heightenedLevel, 0, 0, 10);
+  const uses = obj(location.uses);
+  const max = int(uses.max, 0, 0);
+  return {
+    ...(heightened > 0 ? { heightenedRank: heightened } : {}),
+    ...(location.signature === true ? { signature: true } : {}),
+    ...(max > 0 ? { uses: { value: int(uses.value, max, 0, max), max } } : {}),
   };
 }
 
@@ -630,11 +750,58 @@ function selfEffectOf(sys: Raw): Raw {
   return uuid ? { selfEffect: { uuid, name: str(effect.name) } } : {};
 }
 
+/** `items` of an ancestry, a background or a class, by level. */
+const givenItemsOf = (sys: Raw): Raw[] =>
+  Object.values(obj(sys.items))
+    .map(obj)
+    .filter((it) => str(it.uuid))
+    .map((it) => ({ uuid: str(it.uuid), name: str(it.name), level: int(it.level, 1, 0, 20) }))
+    .sort((a, b) => a.level - b.level);
+
+/** `system.subfeatures`, only the parts that say something. */
+function subfeaturesOf(raw: Raw): Raw {
+  const out: Raw = {};
+  const keyOptions = strings(raw.keyOptions).filter(isAttribute);
+  if (keyOptions.length > 0) out.keyOptions = keyOptions;
+  const languages = obj(raw.languages);
+  const [slots, granted] = [int(languages.slots, 0, 0), strings(languages.granted)];
+  if (slots > 0 || granted.length > 0) out.languages = { slots, granted };
+  const proficiencies = Object.entries(obj(raw.proficiencies)).map(([slug, value]) => {
+    const attribute = str(obj(value).attribute);
+    return [
+      slug,
+      { rank: rankOf(obj(value).rank, 1), attribute: isAttribute(attribute) ? attribute : null },
+    ] as const;
+  });
+  if (proficiencies.length > 0) out.proficiencies = Object.fromEntries(proficiencies);
+  const senses = Object.entries(obj(raw.senses)).map(([type, value]) => {
+    const sense = obj(value);
+    const range = num(sense.range, 0);
+    const special = obj(sense.special);
+    const clauses = ['ancestry', 'llv', 'second'].filter((key) => special[key] === true);
+    return [
+      type,
+      {
+        acuity: oneOf(sense.acuity, SENSE_ACUITIES, 'precise'),
+        range: range > 0 ? Math.trunc(range) : null,
+        special: clauses.length > 0 ? Object.fromEntries(clauses.map((key) => [key, true])) : null,
+      },
+    ] as const;
+  });
+  if (senses.length > 0) out.senses = Object.fromEntries(senses);
+  const suppressed = strings(raw.suppressedFeatures).map((uuid) =>
+    slugifyPf2e(uuid.slice(uuid.lastIndexOf('.') + 1)),
+  );
+  if (suppressed.length > 0) out.suppressedFeatures = suppressed;
+  return out;
+}
+
 function featSystem(sys: Raw): Raw {
   const maxTakable = num(sys.maxTakable, 1);
+  const subfeatures = subfeaturesOf(obj(sys.subfeatures));
   return {
     category: oneOf(sys.category, FEAT_CATEGORIES, 'general'),
-    level: int(wrapped(sys.level), 1, 1, 20),
+    level: int(wrapped(sys.level), 1, 0, 20),
     prerequisites: (Array.isArray(wrapped(sys.prerequisites))
       ? (wrapped(sys.prerequisites) as unknown[])
       : []
@@ -645,11 +812,14 @@ function featSystem(sys: Raw): Raw {
     actions: actionsCount(sys.actions),
     maxTakable: Number.isFinite(maxTakable) && maxTakable >= 1 ? Math.trunc(maxTakable) : null,
     onlyLevel1: Boolean(sys.onlyLevel1),
+    frequency: frequencyOf(sys),
+    ...(Object.keys(subfeatures).length > 0 ? { subfeatures } : {}),
     ...selfEffectOf(sys),
   };
 }
 
 function ancestrySystem(sys: Raw): Raw {
+  const voluntary = obj(sys.voluntary);
   const vision = str(sys.vision);
   const senses =
     vision === 'darkvision' || vision === 'low-light-vision'
@@ -660,24 +830,38 @@ function ancestrySystem(sys: Raw): Raw {
     size: oneOf(sys.size, CREATURE_SIZES, 'med'),
     reach: int(sys.reach, 5, 0),
     speed: int(sys.speed, 25, 5),
-    boosts: boostsOf(sys.boosts),
-    flaws: Object.values(obj(sys.flaws))
-      .flatMap((f) => strings(obj(f).value))
-      .filter(isAttribute),
+    boosts: attributeSlotsOf(sys.boosts),
+    flaws: attributeSlotsOf(sys.flaws),
+    ...(Array.isArray(sys.alternateAncestryBoosts)
+      ? {
+          alternateAncestryBoosts: strings(sys.alternateAncestryBoosts)
+            .filter(isAttribute)
+            .slice(0, 2),
+        }
+      : {}),
+    ...(strings(voluntary.flaws).length > 0 || voluntary.legacy === true
+      ? {
+          voluntary: {
+            legacy: voluntary.legacy === true,
+            boost: isAttribute(str(voluntary.boost)) ? voluntary.boost : null,
+            flaws: strings(voluntary.flaws).filter(isAttribute),
+          },
+        }
+      : {}),
     languages: strings(obj(sys.languages).value),
     additionalLanguagesCount: int(obj(sys.additionalLanguages).count, 0, 0),
     senses,
+    items: givenItemsOf(sys),
   };
 }
 
 function backgroundSystem(sys: Raw): Raw {
   const trained = obj(sys.trainedSkills);
-  const firstFeat = Object.values(obj(sys.items)).map(obj)[0];
   return {
-    boosts: boostsOf(sys.boosts),
+    boosts: attributeSlotsOf(sys.boosts),
     trainedSkills: strings(trained.value),
-    trainedLore: strings(trained.lore)[0] ?? '',
-    grantedFeatSlug: firstFeat && str(firstFeat.name) ? slugifyPf2e(str(firstFeat.name)) : null,
+    trainedLore: strings(trained.lore).filter((name) => name.trim()),
+    items: givenItemsOf(sys),
   };
 }
 
@@ -687,14 +871,22 @@ function rankOf(v: unknown, fallback: (typeof RANKS)[number]) {
   return oneOf(int(v, fallback, 0, 4), RANKS, fallback);
 }
 
+const levelsOf = (raw: unknown): number[] => {
+  const { value } = obj(raw);
+  const list = Array.isArray(value) ? value.map((v) => int(v, 0, 0, 20)).filter((v) => v > 0) : [];
+  return [...new Set(list)].sort((a, b) => a - b);
+};
+
 function classSystem(sys: Raw): Raw {
   const saves = obj(sys.savingThrows);
   const attacks = obj(sys.attacks);
   const defenses = obj(sys.defenses);
   const keys = strings(obj(sys.keyAbility).value).filter(isAttribute);
+  const { selected } = obj(sys.keyAbility);
   return {
     hp: int(sys.hp, 8, 4, 16),
     keyAbilityOptions: keys.length > 0 ? keys : ['str'],
+    ...(isAttribute(str(selected)) ? { keyAbility: selected } : {}),
     perception: rankOf(sys.perception, 1),
     savingThrows: {
       fortitude: rankOf(saves.fortitude, 1),
@@ -714,7 +906,15 @@ function classSystem(sys: Raw): Raw {
       heavy: rankOf(defenses.heavy, 0),
     },
     classDC: 1,
+    spellcasting: rankOf(sys.spellcasting, 0),
+    trainedSkills: strings(obj(sys.trainedSkills).value),
     trainedSkillsAdditional: int(obj(sys.trainedSkills).additional, 3, 0),
+    items: givenItemsOf(sys),
+    ancestryFeatLevels: levelsOf(sys.ancestryFeatLevels),
+    classFeatLevels: levelsOf(sys.classFeatLevels),
+    generalFeatLevels: levelsOf(sys.generalFeatLevels),
+    skillFeatLevels: levelsOf(sys.skillFeatLevels),
+    skillIncreaseLevels: levelsOf(sys.skillIncreaseLevels),
   };
 }
 
@@ -736,6 +936,15 @@ function deitySystem(sys: Raw): Raw {
           : what.includes('unholy')
             ? 'unholy'
             : 'none',
+    ...(what.length > 0
+      ? {
+          sanctificationModal: oneOf(
+            obj(sys.sanctification).modal,
+            ['can', 'must'] as const,
+            'can',
+          ),
+        }
+      : {}),
     domains: strings(domains.primary),
     alternateDomains: strings(domains.alternate),
     font: strings(sys.font).filter((f) => f === 'heal' || f === 'harm'),
@@ -747,16 +956,21 @@ function deitySystem(sys: Raw): Raw {
   };
 }
 
-function actionSystem(sys: Raw): Raw {
+/** How often an action or feat may be used; the uses start full. */
+function frequencyOf(sys: Raw): Raw | null {
   const freq = obj(sys.frequency);
   const max = int(freq.max, 0, 0);
+  return max >= 1 ? { value: max, max, per: str(freq.per) || 'day' } : null;
+}
+
+function actionSystem(sys: Raw): Raw {
   return {
     actionType: oneOf(wrapped(sys.actionType), ACTION_TYPES, 'action'),
     actions: actionsCount(sys.actions),
     category: oneOfOrNull(sys.category, ACTION_CATEGORIES),
     trigger: '',
     requirements: '',
-    frequency: max >= 1 ? { value: max, max, per: str(freq.per) || 'day' } : null,
+    frequency: frequencyOf(sys),
     ...(sys.deathNote === true ? { deathNote: true } : {}),
     ...selfEffectOf(sys),
   };
@@ -841,8 +1055,7 @@ function afflictionSystem(sys: Raw, traits: string[]): Raw {
     const stDur = obj(st.duration);
     const durVal = int(stDur.value, 0, 0);
     const durUnit = str(stDur.unit);
-    const durationText =
-      durVal > 0 && durUnit ? `${durVal} ${durUnit}` : durUnit || '1 round';
+    const durationText = durVal > 0 && durUnit ? `${durVal} ${durUnit}` : durUnit || '1 round';
     const damageParts = Object.values(obj(st.damage))
       .map(obj)
       .map((d) => {
@@ -925,28 +1138,39 @@ function spellcastingEntrySystem(sys: Raw): Raw {
     string,
     { value: number; max: number; preparedIds: string[]; expended?: boolean[] }
   > = {};
+  const type = oneOf(wrapped(sys.prepared), SPELLCASTING_TYPES, 'innate');
+  const flexible = type === 'prepared' && obj(sys.prepared).flexible === true;
+  const proficiencySlug = str(obj(sys.proficiency).slug);
   for (const [key, raw] of Object.entries(obj(sys.slots))) {
     const rank = /^slot(\d+)$/.exec(key)?.[1];
     if (rank === undefined) continue;
     const slot = obj(raw);
     const max = int(slot.max, 0, 0);
-    const prepared = (Array.isArray(slot.prepared) ? slot.prepared : [])
-      .map((p) => ({ id: str(obj(p).id), expended: obj(p).expended === true }))
-      .filter((p) => p.id);
-    const preparedIds = prepared.map((p) => p.id);
+    const listed = (Array.isArray(slot.prepared) ? slot.prepared : []).map((p) => ({
+      id: str(obj(p).id),
+      expended: obj(p).expended === true,
+    }));
+    // An empty slot keeps its place between the prepared ones
+    const prepared = listed.some((p) => p.id) ? listed : [];
     const spent = prepared.filter((p) => p.expended).length;
-    if (max > 0 || preparedIds.length > 0) {
+    if (max > 0 || prepared.length > 0) {
       slots[String(Number(rank))] = {
-        value: Math.max(0, max - spent),
+        value:
+          type === 'spontaneous' || flexible
+            ? int(slot.value, max, 0, max)
+            : Math.max(0, max - spent),
         max,
-        preparedIds,
+        preparedIds: prepared.map((p) => p.id),
         ...(spent > 0 ? { expended: prepared.map((p) => p.expended) } : {}),
       };
     }
   }
   return {
     tradition: oneOf(wrapped(sys.tradition), MAGIC_TRADITIONS, 'arcane'),
-    preparedType: oneOf(wrapped(sys.prepared), SPELLCASTING_TYPES, 'innate'),
+    preparedType: type,
+    ...(flexible ? { flexible } : {}),
+    ...(obj(sys.showSlotlessLevels).value === false ? { showSlotless: false } : {}),
+    ...(proficiencySlug ? { proficiencySlug } : {}),
     attribute: oneOf(wrapped(sys.ability), ATTRIBUTE_ABBREVIATIONS, 'cha'),
     proficiencyRank: 1,
     ...(num(obj(sys.spelldc).dc, 0) > 0
@@ -1089,7 +1313,13 @@ function npcSystem(sys: Raw, items: Raw[]): Raw {
     traits: { value: strings(traits.value), rarity: rarityOf(traits), size: sizeOf(traits) },
     attributes: {
       ac: int(wrapped(attrs.ac), 10, 1),
-      hp: { value: int(hp.value, max, 0), max, temp: 0, details: str(hp.details), negativeHealing: false },
+      hp: {
+        value: int(hp.value, max, 0),
+        max,
+        temp: 0,
+        details: str(hp.details),
+        negativeHealing: false,
+      },
       hardness: int(wrapped(attrs.hardness), 0, 0),
       perception: int(perception.mod, 0),
       saves: {
@@ -1280,8 +1510,13 @@ function embeddedItemsOf(
       glossary?.name ??
       babeleGlobal?.name;
     const descEn = descriptionOf(type, sys);
-    const descRu =
-      itemRu?.desc ?? sourceRu?.desc ?? babeleEmbedded?.desc ?? glossary?.desc ?? babeleGlobal?.desc;
+    const descRu = wholeText(
+      itemRu?.desc,
+      sourceRu?.desc,
+      babeleEmbedded?.desc,
+      glossary?.desc,
+      babeleGlobal?.desc,
+    );
     const traits = traitsOf(sys);
     const img = validPf2eImg(raw.img);
     out.push({
@@ -1328,7 +1563,7 @@ export function mapFoundryDocument(doc: Raw, ctx: FoundryMapContext): Pf2eCompen
   const babeleRu = lookupBabele(overlay, ctx.pack, nameEn);
   const glossary = !isActor ? overlay?.abilityBySlug?.get(slug) : undefined;
   const nameRu = wikiRu?.name || babeleRu?.name || glossary?.name || nameEn;
-  const descRu = wikiRu?.desc || babeleRu?.desc || glossary?.desc || '';
+  const descRu = wholeText(wikiRu?.desc, babeleRu?.desc, glossary?.desc) ?? '';
   const items = Array.isArray(doc.items) ? doc.items.map(obj) : [];
 
   let system: Raw;
@@ -1362,6 +1597,10 @@ export function mapFoundryDocument(doc: Raw, ctx: FoundryMapContext): Pf2eCompen
     if (!mapped) return null;
     system = mapped.system;
     category = categoryOf(rawType, sys, mapped.type);
+    if (rawType === 'background' && overlay?.loreNames) {
+      const names = overlay.loreNames;
+      system.trainedLoreRu = strings(system.trainedLore).map((name) => names.get(name) ?? name);
+    }
   }
 
   const spellRank = rawType === 'spell' ? int(wrapped(sys.level), 1, 1, 10) : undefined;
@@ -1471,7 +1710,8 @@ export function mapFoundryCriticalDeckCard(doc: Raw): Pf2eCriticalDeckCardExtra 
   const firstPage = obj(doc.pages[0]);
   const html = str(obj(firstPage.text).content);
   if (!html) return null;
-  const deck = /fumble/i.test(name) || /fumble-deck/i.test(html) ? 'critical-fumble' : 'critical-hit';
+  const deck =
+    /fumble/i.test(name) || /fumble-deck/i.test(html) ? 'critical-fumble' : 'critical-hit';
   return {
     id: `fvtt-cd-${id}`,
     deck,

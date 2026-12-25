@@ -2,6 +2,7 @@ import type { ChatCardOutcomeNote } from '@delve/shared';
 import type { TokenHudInteractionResult } from '@delve/sdk';
 import { calculateLevelBasedDC } from '../actors/dcMath.js';
 import { SKILL_SLUGS } from '../constants/index.js';
+import { INCOME } from '../crafting/income.js';
 import { copperToCoins, formatCoins } from '../inventory/index.js';
 import { formatCheckFormula } from '../rules/modifiers/index.js';
 import { hasFeat, num, refuse, type HudActionContext } from './shared.js';
@@ -9,33 +10,6 @@ import { loresOf } from './skills.js';
 import { getStatistic, type HudStatistic } from './stats.js';
 
 /** Earn Income of `foundryvtt/pf2e` (`scripts/macros/earn-income.ts`): skill, task level, days. */
-
-/** Income per day in copper: failure, then trained, expert, master, legendary. */
-const INCOME: readonly (readonly [number, number, number, number, number])[] = [
-  [1, 5, 5, 5, 5],
-  [2, 20, 20, 20, 20],
-  [4, 30, 30, 30, 30],
-  [8, 50, 50, 50, 50],
-  [10, 70, 80, 80, 80],
-  [20, 90, 100, 100, 100],
-  [30, 150, 200, 200, 200],
-  [40, 200, 250, 250, 250],
-  [50, 250, 300, 300, 300],
-  [60, 300, 400, 400, 400],
-  [70, 400, 500, 600, 600],
-  [80, 500, 600, 800, 800],
-  [90, 600, 800, 1000, 1000],
-  [100, 700, 1000, 1500, 1500],
-  [150, 800, 1500, 2000, 2000],
-  [200, 1000, 2000, 2800, 2800],
-  [250, 1300, 2500, 3600, 4000],
-  [300, 1500, 3000, 4500, 5500],
-  [400, 2000, 4500, 7000, 9000],
-  [600, 3000, 6000, 10000, 13000],
-  [800, 4000, 7500, 15000, 20000],
-  // Only a critical success at level 20 pays as level 21
-  [0, 5000, 9000, 17500, 30000],
-];
 
 /** The last values are offered again, as the system does. */
 let last = { skill: '', level: 0, days: 1 };
@@ -95,7 +69,10 @@ function openDialog(ctx: HudActionContext): TokenHudInteractionResult {
   };
 }
 
-function rollIncome(ctx: HudActionContext, values: URLSearchParams): TokenHudInteractionResult | null {
+function rollIncome(
+  ctx: HudActionContext,
+  values: URLSearchParams,
+): TokenHudInteractionResult | null {
   const { t, locale, actor, viewer } = ctx;
   const skill = proficientSkills(ctx).find((s) => s.slug === values.get('skill'));
   if (!skill) return null;
@@ -122,7 +99,12 @@ function rollIncome(ctx: HudActionContext, values: URLSearchParams): TokenHudInt
     },
     ...(experienced && isLore
       ? []
-      : [{ outcomes: ['criticalFailure'] as const, text: t('Ничего не заработано', 'Nothing earned') }]),
+      : [
+          {
+            outcomes: ['criticalFailure'] as const,
+            text: t('Ничего не заработано', 'Nothing earned'),
+          },
+        ]),
   ];
   return {
     rollRequest: {

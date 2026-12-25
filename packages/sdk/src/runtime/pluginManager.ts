@@ -553,6 +553,18 @@ export class PluginManager {
         requirePerm('documents', 'registerDelveActorMapper');
         return track(this.registry.registerDelveActorMapper(pluginId, mapper));
       },
+      registerActorView: (filter) => {
+        requirePerm('documents', 'registerActorView');
+        return track(this.registry.registerActorView(pluginId, filter));
+      },
+      registerActorItems: (provider) => {
+        requirePerm('documents', 'registerActorItems');
+        return track(this.registry.registerActorItems(pluginId, provider));
+      },
+      registerActorPanel: (panel) => {
+        requirePerm('ui', 'registerActorPanel');
+        return track(this.registry.registerActorPanel(pluginId, panel));
+      },
       registerConditionVisuals: (specs) => {
         requirePerm('ui', 'registerConditionVisuals');
         return track(this.registry.registerConditionVisuals(pluginId, specs));

@@ -1,8 +1,5 @@
-import {
-  createDocument,
-  type ActorDocument,
-  type ItemDocument,
-} from '@delve/shared';
+import { readFeatSettings } from '../feats/index.js';
+import { createDocument, type ActorDocument, type ItemDocument } from '@delve/shared';
 import type {
   DelvePluginManifest,
   EncounterView,
@@ -10,16 +7,17 @@ import type {
   GameSystemPlugin,
   SettingDefinition,
 } from '@delve/sdk';
-import {
-  PF2E_I18N_EN,
-  PF2E_I18N_RU,
-} from '../constants/index.js';
+import { LANGUAGE_LABELS, PF2E_I18N_EN, PF2E_I18N_RU } from '../constants/index.js';
 import {
   PF2E_RULE_KEY_DESCRIPTORS,
   PF2E_RULE_PRESET_TEMPLATES,
   validateRuleElementJson,
 } from '../rules/elements/index.js';
-import { excludedFromInitiative, initiativeRoll, initiativeStatistics } from '../checks/initiative.js';
+import {
+  excludedFromInitiative,
+  initiativeRoll,
+  initiativeStatistics,
+} from '../checks/initiative.js';
 import {
   PF2E_CORE_COMPENDIUM_ENTRIES,
   Pf2eBilingualCompendium,
@@ -27,6 +25,7 @@ import {
 } from '../compendium/index.js';
 import { PF2E_ACTOR_DEFINITIONS, PF2E_ITEM_DEFINITIONS } from '../schemas/index.js';
 import {
+  pf2eActorView,
   preparePf2eActor,
   preparePf2eItem,
   livePreparation,
@@ -36,12 +35,15 @@ import {
 } from '../actors/index.js';
 
 import { PF2E_DELVE_ACTOR_MAPPER } from '../delve/delveActorMapper.js';
-import {
-  PF2E_DAMAGE_VOCABULARY,
-} from '../damage/index.js';
+import { PF2E_DAMAGE_VOCABULARY } from '../damage/index.js';
 import { PF2E_COMBAT_AUTOMATION } from '../combat/index.js';
+import { createActorItemsProvider } from '../creation/index.js';
 import { analyzeEncounter, describeEncounter } from '../combat/encounterMetrics.js';
-import { PF2E_CONDITION_VISUALS, PF2E_DEAD_OVERLAY_VISUAL, resolvePf2eIcon } from '../icons/index.js';
+import {
+  PF2E_CONDITION_VISUALS,
+  PF2E_DEAD_OVERLAY_VISUAL,
+  resolvePf2eIcon,
+} from '../icons/index.js';
 import { PF2E_TOKEN_HUD_PROVIDER } from '../hud/pf2eHudProvider.js';
 import { PF2E_TOKEN_SYNC_PROVIDER } from '../tokens/pf2eTokenSync.js';
 
@@ -127,25 +129,34 @@ export const PF2E_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
     name: 'pf2e.settings.mythic.name',
     hint: 'pf2e.settings.mythic.hint',
     scope: 'world',
-    type: 'boolean',
-    default: false,
+    type: 'select',
+    default: 'disabled',
+    choices: {
+      disabled: 'pf2e.settings.mythic.choices.disabled',
+      enabled: 'pf2e.settings.mythic.choices.enabled',
+      'variant-tiers': 'pf2e.settings.mythic.choices.variant-tiers',
+    },
   },
   {
-    key: 'relics',
-    name: 'pf2e.settings.relics.name',
-    hint: 'pf2e.settings.relics.hint',
+    key: 'campaignFeats',
+    name: 'pf2e.settings.campaignFeats.name',
+    hint: 'pf2e.settings.campaignFeats.hint',
     scope: 'world',
     type: 'boolean',
     default: false,
   },
   {
-    key: 'defaultHeroPoints',
-    name: 'pf2e.settings.defaultHeroPoints.name',
-    hint: 'pf2e.settings.defaultHeroPoints.hint',
+    key: 'commonLanguage',
+    name: 'pf2e.settings.commonLanguage.name',
+    hint: 'pf2e.settings.commonLanguage.hint',
     scope: 'world',
-    type: 'number',
-    default: 1,
-    range: { min: 0, max: 3, step: 1 },
+    type: 'select',
+    default: 'taldane',
+    choices: Object.fromEntries(
+      ['none', ...Object.keys(LANGUAGE_LABELS)]
+        .filter((slug) => slug !== 'common')
+        .map((slug) => [slug, `pf2e.settings.commonLanguage.choices.${slug}`]),
+    ),
   },
   {
     key: 'metagameShowDcs',
@@ -290,8 +301,13 @@ export const PF2E_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
     name: 'pf2e.settings.reachEnforcement.name',
     hint: 'pf2e.settings.reachEnforcement.hint',
     scope: 'world',
-    type: 'boolean',
-    default: false,
+    type: 'set',
+    default: [],
+    choices: {
+      corpses: 'pf2e.settings.reachEnforcement.choices.corpses',
+      loot: 'pf2e.settings.reachEnforcement.choices.loot',
+      merchants: 'pf2e.settings.reachEnforcement.choices.merchants',
+    },
   },
   {
     key: 'statusEffectShowCombatMessage',
@@ -406,6 +422,7 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
         automaticBonusProgression: Boolean(ctx.getSetting<boolean>('automaticBonusProgression')),
         stamina: Boolean(ctx.getSetting<boolean>('stamina')),
         dualClass: Boolean(ctx.getSetting<boolean>('dualClass')),
+        gradualAbilityBoosts: Boolean(ctx.getSetting<boolean>('gradualAbilityBoosts')),
         worldActors: options.getWorldActors?.(),
         encounter: options.getEncounter?.(),
       }));
@@ -451,7 +468,9 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
         initiativeStatistics,
         excludes: excludedFromInitiative,
         membersOf: ({ type, system }) =>
-          type === 'party' ? ((system.details as { memberIds?: string[] } | undefined)?.memberIds ?? []) : null,
+          type === 'party'
+            ? ((system.details as { memberIds?: string[] } | undefined)?.memberIds ?? [])
+            : null,
         tieBreaker: 'npc-first',
         metrics(fighters, party, locale) {
           const withoutLevel = Boolean(ctx.getSetting<boolean>('proficiencyWithoutLevel'));
@@ -493,6 +512,15 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
 
       // 10. Delve Platform autosync (Phase 13): NPC Studio statblocks and wiki characters → PF2e actors
       ctx.registerDelveActorMapper(PF2E_DELVE_ACTOR_MAPPER);
+      ctx.registerActorView(pf2eActorView);
+      ctx.registerActorItems(
+        createActorItemsProvider({
+          prepare: (actor) => prepareActor(actor),
+          settings: () => readFeatSettings((key) => ctx.getSetting(key)),
+          checksTradeReach: () =>
+            ctx.getSetting<string[]>('reachEnforcement')?.includes('merchants') === true,
+        }),
+      );
 
       // 11. PF2e Visual Rule Element Constructor (all 41 keys + 1-click presets + JSON validator)
       ctx.registerRuleBuilderConfig({

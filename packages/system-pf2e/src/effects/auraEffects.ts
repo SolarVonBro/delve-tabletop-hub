@@ -2,9 +2,15 @@ import type { ActorDocument, ItemDocument, TokenDocument } from '@delve/shared';
 import type { CharacterDerivedData } from '../actors/index.js';
 import { slugifyPf2e } from '../constants/index.js';
 import type { Pf2eAuraDefinition } from '../rules/elements/index.js';
-import { buildRollOptions, evaluatePredicate, type RawPredicate } from '../rules/modifiers/index.js';
-import { buildEffectItems, isMadeFrom, itemSlugOf, removeWithGrants } from './effectInstance.js';
-import { packCategory, parseCompendiumRef, pf2eEffectLibrary } from './effectLibrary.js';
+import {
+  buildRollOptions,
+  evaluatePredicate,
+  type RawPredicate,
+} from '../rules/modifiers/index.js';
+import { itemSlugOf } from './choices.js';
+import { buildEffectItems, isMadeFrom } from './effectInstance.js';
+import { removeWithGrants } from './grants.js';
+import { packCategories, parseCompendiumRef, pf2eEffectLibrary } from './effectLibrary.js';
 import { foldPredicate, injectReferences } from './ruleInjection.js';
 
 /**
@@ -69,7 +75,7 @@ export interface AuraItemInput {
 /** Compendium items other than conditions; conditions are applied through the condition list. */
 export const isItemEffectRef = (slug: string): boolean => {
   const ref = parseCompendiumRef(slug);
-  return ref !== null && packCategory(ref.pack) !== 'condition';
+  return ref !== null && !packCategories(ref.pack).includes('condition');
 };
 
 const derivedAuras = (actor: ActorDocument): readonly Pf2eAuraDefinition[] =>
@@ -104,7 +110,8 @@ export function collectAuraItemEffects(actor: ActorDocument): AuraItemEffect[] {
     for (const rule of rules) {
       if (rule.key !== 'Aura') continue;
       const own = auras.filter((a) => source.test(a.source));
-      const slug = str(rule.slug) || (item ? itemSlugOf(item) : slugifyPf2e(str(rule.label) || 'aura'));
+      const slug =
+        str(rule.slug) || (item ? itemSlugOf(item) : slugifyPf2e(str(rule.label) || 'aura'));
       // Rules that are off (predicate, unequipped or expired item) have no derived aura
       const aura = own.find((a) => a.slug === slug) ?? (own.length === 1 ? own[0] : undefined);
       if (!aura) continue;
@@ -115,7 +122,12 @@ export function collectAuraItemEffects(actor: ActorDocument): AuraItemEffect[] {
           ? rec(
               injectReferences(raw, {
                 actor,
-                item: { id: item.id, name: item.name, slug: itemSlugOf(item), level: aura.level ?? 1 },
+                item: {
+                  id: item.id,
+                  name: item.name,
+                  slug: itemSlugOf(item),
+                  level: aura.level ?? 1,
+                },
                 selections: rec(rec(rec(item.flags).pf2e).rulesSelections),
               }),
             )
@@ -127,7 +139,8 @@ export function collectAuraItemEffects(actor: ActorDocument): AuraItemEffect[] {
         out.push({
           aura: { ...aura, level: aura.level ?? itemLevel },
           uuid,
-          affects: effect.affects === 'allies' || effect.affects === 'enemies' ? effect.affects : 'all',
+          affects:
+            effect.affects === 'allies' || effect.affects === 'enemies' ? effect.affects : 'all',
           includesSelf: typeof effect.includesSelf === 'boolean' ? effect.includesSelf : helpful,
           removeOnExit: effect.removeOnExit !== false,
           events: events.length > 0 ? events : ['enter'],
@@ -173,7 +186,11 @@ export const auraGroupKey = (token: TokenDocument): string =>
   token.actorLink && token.actorId ? `actor:${token.actorId}` : `token:${token.id}`;
 
 /** `isAllyOf` / `isEnemyOf`: neutral creatures belong to no alliance. */
-function auraAffects(effect: AuraItemEffect, source: AuraActorGroup, target: AuraActorGroup): boolean {
+function auraAffects(
+  effect: AuraItemEffect,
+  source: AuraActorGroup,
+  target: AuraActorGroup,
+): boolean {
   if (source.key === target.key) return effect.includesSelf;
   if (effect.affects === 'all') return true;
   const side = (group: AuraActorGroup): string | null => {
@@ -246,7 +263,8 @@ export function evaluateAuraItems(input: AuraItemInput): AuraItemAction[] {
     return (
       source.tokens.find(
         (from) =>
-          !from.hidden && inside.some((to) => to.id === from.id || input.isInside(from.id, to.id, aura)),
+          !from.hidden &&
+          inside.some((to) => to.id === from.id || input.isInside(from.id, to.id, aura)),
       ) ?? null
     );
   };
@@ -295,7 +313,10 @@ export function evaluateAuraItems(input: AuraItemInput): AuraItemAction[] {
         if (!entered && !byTurn) continue;
         const from = covering(source, target, effect.aura, byTurn ? turnToken : undefined);
         if (!from || !passesPredicate(effect, source, target)) continue;
-        const current: AuraActorGroup = { ...target, actor: { ...target.actor, items: [...items] } };
+        const current: AuraActorGroup = {
+          ...target,
+          actor: { ...target.actor, items: [...items] },
+        };
         const addItems = buildAuraItems(source, from, current, effect, effect.uuid, locale, byTurn);
         if (addItems.length === 0) continue;
         items = [...items, ...addItems];
@@ -321,7 +342,8 @@ function passesPredicate(
 ): boolean {
   if (effect.predicate.length === 0) return true;
   const options = new Set([
-    ...((source.actor.system.derived as Partial<CharacterDerivedData> | undefined)?.rollOptions ?? []),
+    ...((source.actor.system.derived as Partial<CharacterDerivedData> | undefined)?.rollOptions ??
+      []),
     ...buildRollOptions({ self: source.actor, target: target.actor }),
     ...effect.parentOptions,
   ]);

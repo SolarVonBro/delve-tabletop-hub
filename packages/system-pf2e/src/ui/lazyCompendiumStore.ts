@@ -7,10 +7,14 @@ import {
   createCompendiumRuntimeClient,
   embeddedRefIds,
   expandEmbeddedRefs,
+  itemQueryRow,
+  matchItemRows,
   matchesEntryQuery,
   sortCompendiumEntries,
   type CompendiumCategory,
   type CompendiumFacetCatalog,
+  type CompendiumItemHit,
+  type CompendiumItemQuery,
   type CompendiumRuntimeApi,
   type CompendiumSearchQuery,
   type Pf2eCompendiumEntry,
@@ -234,7 +238,9 @@ export class LazyPf2eCompendiumStore {
   }
 
   /** Facet options (traits, sources, counts, RU trait labels) for the 6-tab browser. */
-  async getFacetCatalog(categories?: readonly CompendiumCategory[]): Promise<CompendiumFacetCatalog> {
+  async getFacetCatalog(
+    categories?: readonly CompendiumCategory[],
+  ): Promise<CompendiumFacetCatalog> {
     await this.ensureLoaded();
     if (this.full && this.runtime) return this.runtime.getFacetCatalog(categories);
     return this.compendium.getFacetCatalog(categories);
@@ -245,6 +251,13 @@ export class LazyPf2eCompendiumStore {
     await this.ensureLoaded();
     if (this.full && this.runtime) return this.runtime.listCategory(category);
     return this.compendium.getByCategory(category);
+  }
+
+  /** Items that pass the filter of a rule. The search runs in the worker. */
+  async queryItems(query: CompendiumItemQuery): Promise<CompendiumItemHit[]> {
+    await this.ensureLoaded();
+    if (this.full && this.runtime) return this.runtime.queryItems(query);
+    return matchItemRows(this.compendium.getByCategory(query.category).map(itemQueryRow), query);
   }
 
   /** The full entry (texts, rules, data), loading its segment when needed. */

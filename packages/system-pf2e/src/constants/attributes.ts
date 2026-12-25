@@ -120,8 +120,6 @@ export interface CreatureSizeMetadata {
   readonly tokenFootprint: number;
   readonly spaceFt: number;
   readonly defaultReachFt: number;
-  /** Bulk limit multiplier for differently sized creatures (Player Core Table 6-1). */
-  readonly bulkMultiplier: number;
 }
 
 export const CREATURE_SIZE_DATA: Record<CreatureSize, CreatureSizeMetadata> = {
@@ -132,7 +130,6 @@ export const CREATURE_SIZE_DATA: Record<CreatureSize, CreatureSizeMetadata> = {
     tokenFootprint: 0.5,
     spaceFt: 2.5,
     defaultReachFt: 0,
-    bulkMultiplier: 0.5,
   },
   sm: {
     slug: 'sm',
@@ -141,7 +138,6 @@ export const CREATURE_SIZE_DATA: Record<CreatureSize, CreatureSizeMetadata> = {
     tokenFootprint: 1,
     spaceFt: 5,
     defaultReachFt: 5,
-    bulkMultiplier: 1,
   },
   med: {
     slug: 'med',
@@ -150,7 +146,6 @@ export const CREATURE_SIZE_DATA: Record<CreatureSize, CreatureSizeMetadata> = {
     tokenFootprint: 1,
     spaceFt: 5,
     defaultReachFt: 5,
-    bulkMultiplier: 1,
   },
   lg: {
     slug: 'lg',
@@ -159,7 +154,6 @@ export const CREATURE_SIZE_DATA: Record<CreatureSize, CreatureSizeMetadata> = {
     tokenFootprint: 2,
     spaceFt: 10,
     defaultReachFt: 10,
-    bulkMultiplier: 2,
   },
   huge: {
     slug: 'huge',
@@ -168,7 +162,6 @@ export const CREATURE_SIZE_DATA: Record<CreatureSize, CreatureSizeMetadata> = {
     tokenFootprint: 3,
     spaceFt: 15,
     defaultReachFt: 15,
-    bulkMultiplier: 4,
   },
   grg: {
     slug: 'grg',
@@ -177,7 +170,6 @@ export const CREATURE_SIZE_DATA: Record<CreatureSize, CreatureSizeMetadata> = {
     tokenFootprint: 4,
     spaceFt: 20,
     defaultReachFt: 20,
-    bulkMultiplier: 8,
   },
 };
 
@@ -233,6 +225,10 @@ export const SENSE_TYPES = [
   'truesight',
   'bloodsense',
   'heatsense',
+  'magicsense',
+  'spiritsense',
+  'infrared-vision',
+  'electromagnetic-sense',
 ] as const;
 export type SenseType = (typeof SENSE_TYPES)[number];
 
@@ -251,4 +247,8 @@ export const SENSE_LABELS: Record<SenseType, BilingualLabel> = {
   truesight: { ru: 'Истинное зрение', en: 'Truesight' },
   bloodsense: { ru: 'Чувство крови', en: 'Bloodsense' },
   heatsense: { ru: 'Чувство тепла', en: 'Heatsense' },
+  magicsense: { ru: 'Чувство магии', en: 'Magicsense' },
+  spiritsense: { ru: 'Чувство духов', en: 'Spiritsense' },
+  'infrared-vision': { ru: 'Инфракрасное зрение', en: 'Infrared Vision' },
+  'electromagnetic-sense': { ru: 'Электромагнитное чувство', en: 'Electromagnetic Sense' },
 };

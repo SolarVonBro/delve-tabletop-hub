@@ -14,11 +14,15 @@ const run = (query: string, actor = hero) =>
 describe('links to checks in rules texts', () => {
   it('names the statistic in the language of the viewer', () => {
     const gm = { isGm: true };
-    expect(pf2eCheckLink({ value: 'athletics', dc: '15' }, 'ru', gm)?.label).toBe('Атлетика, КС 15');
+    expect(pf2eCheckLink({ value: 'athletics', dc: '15' }, 'ru', gm)?.label).toBe(
+      'Атлетика, КС 15',
+    );
     expect(pf2eCheckLink({ value: 'reflex', basic: 'true', dc: '20' }, 'en', gm)?.label).toBe(
       'DC 20 Basic Reflex',
     );
-    expect(pf2eCheckLink({ value: 'flat', dc: '11' }, 'ru', gm)?.label).toBe('Чистая проверка, КС 11');
+    expect(pf2eCheckLink({ value: 'flat', dc: '11' }, 'ru', gm)?.label).toBe(
+      'Чистая проверка, КС 11',
+    );
     expect(pf2eCheckLink({ value: 'warfare-lore' }, 'en', gm)?.label).toBe('Warfare Lore');
   });
 
@@ -27,7 +31,9 @@ describe('links to checks in rules texts', () => {
       pf2eCheckLink({ value: 'will', dc: '20', ...params }, 'en', { isGm: false, ...viewer });
     expect(link({})).toMatchObject({ label: 'Will', dcHidden: true });
     expect(link({}, { knowsDc: true })?.label).toBe('DC 20 Will');
-    expect(link({}, { getSetting: (key: string) => key === 'metagameShowDcs' })?.label).toBe('DC 20 Will');
+    expect(link({}, { getSetting: (key: string) => key === 'metagameShowDcs' })?.label).toBe(
+      'DC 20 Will',
+    );
     expect(link({ showdc: 'all' })?.label).toBe('DC 20 Will');
     expect(link({ showdc: 'gm' }, { knowsDc: true })?.dcHidden).toBe(true);
   });
@@ -67,10 +73,16 @@ describe('links to checks in rules texts', () => {
 
   it('a secret check is blind for players, unless the world shows such rolls', () => {
     const mode = (viewer: { isGm: boolean; getSetting?: (key: string) => unknown }) =>
-      PF2E_TOKEN_HUD_PROVIDER.onHudAction!(hero, 'check-link:type=athletics&traits=secret', 'en', viewer)?.rollRequest
-        ?.rollMode;
+      PF2E_TOKEN_HUD_PROVIDER.onHudAction!(
+        hero,
+        'check-link:type=athletics&traits=secret',
+        'en',
+        viewer,
+      )?.rollRequest?.rollMode;
     expect(mode({ isGm: false })).toBe('blindroll');
     expect(mode({ isGm: true })).toBe('gmroll');
-    expect(mode({ isGm: false, getSetting: (key) => key === 'metagameSecretChecks' })).toBeUndefined();
+    expect(
+      mode({ isGm: false, getSetting: (key) => key === 'metagameSecretChecks' }),
+    ).toBeUndefined();
   });
 });

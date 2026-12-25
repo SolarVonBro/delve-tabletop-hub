@@ -5,14 +5,14 @@ import { fileURLToPath } from 'node:url';
 import { I18nManager } from '@delve/shared';
 import { mount } from '@vue/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { defineComponent, h, nextTick } from 'vue';
+import { defineComponent, h, nextTick, ref } from 'vue';
 import DuiOverlayRoot from '../overlay/DuiOverlayRoot.vue';
 import { closeMenu, openContextMenu } from '../overlay/menu';
 import { dismissToast, pushToast, toastState } from '../overlay/toasts';
 import { hideTooltip, tooltipState, vTooltip } from '../overlay/tooltip';
 import { createDelveUi } from '../plugin';
 import DuiWindowHost from '../windows/DuiWindowHost.vue';
-import { useWindows } from '../windows/windows';
+import { useWindowControls, useWindows } from '../windows/windows';
 import DuiVirtualList from '../lists/DuiVirtualList.vue';
 import DuiTree from '../lists/DuiTree.vue';
 import DuiButton from './DuiButton.vue';
@@ -256,6 +256,35 @@ describe('windows', () => {
     expect(await ui.windows.close('sheet')).toBe(false);
     allow = true;
     expect(await ui.windows.close('sheet')).toBe(true);
+    w.unmount();
+    ui.windows.dispose();
+  });
+
+  it('shows the buttons that the content puts into the title bar of its own window', async () => {
+    const { ui, w } = mountHost();
+    const editable = ref(true);
+    const pressed: HTMLElement[] = [];
+    const Sheet = defineComponent({
+      setup() {
+        useWindowControls(() =>
+          editable.value
+            ? [{ id: 'token', icon: 'eye', label: 'Token', onClick: (el) => pressed.push(el) }]
+            : [],
+        );
+        return () => h('p', 'sheet');
+      },
+    });
+    ui.windows.open({ id: 'plain', title: 'Plain', component: Content, props: { text: 'x' } });
+    ui.windows.open({ id: 'sheet', title: 'Sheet', component: Sheet });
+    await nextTick();
+    await nextTick();
+    const buttons = w.findAll('[data-testid="window-control-token"]');
+    expect(buttons).toHaveLength(1);
+    await buttons[0]!.trigger('click');
+    expect(pressed[0]?.getAttribute('aria-label')).toBe('Token');
+    editable.value = false;
+    await nextTick();
+    expect(w.find('[data-testid="window-control-token"]').exists()).toBe(false);
     w.unmount();
     ui.windows.dispose();
   });

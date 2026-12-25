@@ -5,7 +5,9 @@ import { changeNumber, resolveRuleNumber, type RuleValueContext } from './valueR
 import type { ModifierAdjustmentEntry, RuleElementSynthetics } from './types.js';
 
 /** What a roll is made with and against: `@weapon`, `@spell`, `@blast` and `@target` of the rules. */
-export type RollResolvables = Readonly<Partial<Record<'weapon' | 'spell' | 'blast' | 'target', unknown>>>;
+export type RollResolvables = Readonly<
+  Partial<Record<'weapon' | 'spell' | 'blast' | 'target', unknown>>
+>;
 
 /** A number of a rule about this very roll (`@weapon.system.damage.dice`, `@spell.rank`). */
 export const resolveForRoll = (value: unknown, context: unknown, roll: RollResolvables): number => {
@@ -23,13 +25,19 @@ export function resolveDeferredValues(
     const { value, min, max, context } = mod.deferred;
     const low = min === undefined ? -Infinity : resolveForRoll(min, context, roll);
     const high = max === undefined ? Infinity : resolveForRoll(max, context, roll);
-    return { ...mod, modifier: Math.max(low, Math.min(high, resolveForRoll(value, context, roll))) };
+    return {
+      ...mod,
+      modifier: Math.max(low, Math.min(high, resolveForRoll(value, context, roll))),
+    };
   });
 }
 
 /** Options that describe a modifier itself (`Modifier#getRollOptions`). */
 export function modifierRollOptions(
-  mod: Pick<Pf2eModifierInput, 'slug' | 'type' | 'modifier' | 'ability' | 'tags' | 'damageType' | 'damageCategory'>,
+  mod: Pick<
+    Pf2eModifierInput,
+    'slug' | 'type' | 'modifier' | 'ability' | 'tags' | 'damageType' | 'damageCategory'
+  >,
   domains: Iterable<string>,
 ): string[] {
   const kind =
@@ -81,7 +89,9 @@ export function applyModifierAdjustments(
   // A rule with several of the domains is still one rule: its entries share the predicate
   const applicable = [
     ...new Map(
-      adjustments.filter((adj) => domains.has(adj.selector)).map((adj) => [adj.predicate, adj] as const),
+      adjustments
+        .filter((adj) => domains.has(adj.selector))
+        .map((adj) => [adj.predicate, adj] as const),
     ).values(),
   ];
   if (applicable.length === 0) return [...modifiers];
@@ -96,7 +106,8 @@ export function applyModifierAdjustments(
     const passing = own.filter(
       (adj) => adj.predicate.length === 0 || evaluatePredicate(adj.predicate, known),
     );
-    if (passing.some((adj) => adj.suppress || adj.mode === 'suppress')) return { ...mod, enabled: false };
+    if (passing.some((adj) => adj.suppress || adj.mode === 'suppress'))
+      return { ...mod, enabled: false };
     let next = mod;
     for (const adj of passing) {
       if (adj.damageType) next = { ...next, damageType: adj.damageType };
@@ -104,12 +115,16 @@ export function applyModifierAdjustments(
       if (adj.value === undefined || times >= (adj.maxApplications ?? Infinity)) continue;
       applied.set(adj, times + 1);
       const value =
-        adj.mode === 'suppress' ? next.modifier : Math.trunc(changeNumber(adj.mode, next.modifier, adj.value));
+        adj.mode === 'suppress'
+          ? next.modifier
+          : Math.trunc(changeNumber(adj.mode, next.modifier, adj.value));
       if (value === next.modifier) continue;
       next = {
         ...next,
         modifier: value,
-        ...(adj.relabel ? { label: adj.relabel.ru, labelRu: adj.relabel.ru, labelEn: adj.relabel.en } : {}),
+        ...(adj.relabel
+          ? { label: adj.relabel.ru, labelRu: adj.relabel.ru, labelEn: adj.relabel.en }
+          : {}),
       };
     }
     return next;

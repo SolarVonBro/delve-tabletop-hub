@@ -47,7 +47,8 @@ function entry(
 const spell = (id: string, system: Record<string, unknown> = {}): ItemDocument =>
   createPf2eItem('spell', id, { rank: 1, time: '2', ...system } as never, { id });
 const slotsOf = (actor: ActorDocument, id: string) =>
-  (actor.items.find((it) => it.id === id)!.system as { slots: Record<string, { value: number }> }).slots;
+  (actor.items.find((it) => it.id === id)!.system as { slots: Record<string, { value: number }> })
+    .slots;
 
 describe('Spells sidebar', () => {
   it('spends and restores exactly the chosen prepared slot', () => {
@@ -113,7 +114,7 @@ describe('Spells sidebar', () => {
 
   it('casts cantrips and rituals without a cost', () => {
     const actor = pc([
-      entry('wiz', 'prepared'),
+      entry('wiz', 'prepared', { '0': { max: 1, preparedIds: ['light'] } }),
       spell('light', { entryId: 'wiz', isCantrip: true }),
       spell('raise', { entryId: 'wiz', isRitual: true, rank: 5 }),
     ]);
@@ -127,22 +128,39 @@ describe('Spells sidebar', () => {
 
   it('gives every entry its own statistics', () => {
     const actor = pc([
-      entry('wiz', 'prepared', {}, { tradition: 'arcane', attribute: 'int' }),
-      entry('sor', 'spontaneous', { '1': { value: 1, max: 1 } }, { tradition: 'occult', attribute: 'cha' }),
+      entry(
+        'wiz',
+        'prepared',
+        { '0': { max: 1, preparedIds: ['light'] } },
+        { tradition: 'arcane', attribute: 'int' },
+      ),
+      entry(
+        'sor',
+        'spontaneous',
+        { '1': { value: 1, max: 1 } },
+        { tradition: 'occult', attribute: 'cha' },
+      ),
       spell('light', { entryId: 'wiz', isCantrip: true }),
       spell('bolt', { entryId: 'sor' }),
     ]);
     const drawer = spells(actor);
     expect(drawer.headerSummary).toContain('wiz');
     expect(drawer.headerSummary).toContain('sor');
-    const dcs = drawer.sections.flatMap((s) => s.items).map((it) => /DC (\d+)/.exec(it.subtitle ?? '')?.[1]);
+    const dcs = drawer.sections
+      .flatMap((s) => s.items)
+      .map((it) => /DC (\d+)/.exec(it.subtitle ?? '')?.[1]);
     expect(new Set(dcs).size).toBe(2);
   });
 
   it('puts the attacks and the saving throw of a spell on its card', () => {
     const actor = pc([
       entry('wiz', 'prepared', {}, { tradition: 'arcane', attribute: 'int' }),
-      spell('spark', { entryId: 'wiz', isCantrip: true, traits: { value: ['attack'] }, damage: { 0: { formula: '2d4', type: 'fire' } } }),
+      spell('spark', {
+        entryId: 'wiz',
+        isCantrip: true,
+        traits: { value: ['attack'] },
+        damage: { 0: { formula: '2d4', type: 'fire' } },
+      }),
       spell('arc', { entryId: 'wiz', isCantrip: true, defenseSave: 'reflex', basicSave: true }),
     ]);
     const attacks = run(actor, 'cast:wiz:spark:0')!.chatCard!.actions!;
@@ -161,12 +179,18 @@ describe('Spells sidebar', () => {
     const ogre = createPf2eActor('npc', 'Ogre', {
       attributes: { saves: { fortitude: 9, reflex: 3, will: 4 } },
     } as never);
-    expect(run(ogre, save!.actionId)!.rollRequest).toMatchObject({ kind: 'save', formula: '1d20 + 3' });
+    expect(run(ogre, save!.actionId)!.rollRequest).toMatchObject({
+      kind: 'save',
+      formula: '1d20 + 3',
+    });
     expect(run(createPf2eActor('loot', 'Chest'), save!.actionId)).toMatchObject({ refused: true });
   });
 
   it('counts the uses of innate spells', () => {
-    let actor = pc([entry('inn', 'innate'), spell('fly', { entryId: 'inn', uses: { value: 1, max: 1 } })]);
+    let actor = pc([
+      entry('inn', 'innate'),
+      spell('fly', { entryId: 'inn', uses: { value: 1, max: 1 } }),
+    ]);
     actor = apply(actor, 'cast:inn:fly:1');
     expectRefused(actor, 'cast:inn:fly:1');
     expect(run(apply(actor, 'adjust-innate:fly:1'), 'cast:inn:fly:1')?.chatCard).toBeDefined();
@@ -180,14 +204,20 @@ describe('Spells sidebar', () => {
         { category, carryType, level: 3, spellId: 'bolt', uses: { value: 1, max: 1 } },
         { id },
       );
-    const actor = pc([spell('bolt'), item('scroll', 'scroll', 'held'), item('wand', 'wand', 'held')]);
+    const actor = pc([
+      spell('bolt'),
+      item('scroll', 'scroll', 'held'),
+      item('wand', 'wand', 'held'),
+    ]);
     const afterScroll = apply(actor, 'cast-item:scroll');
     expect(afterScroll.items.some((it) => it.id === 'scroll')).toBe(false);
     const afterWand = apply(actor, 'cast-item:wand');
     expect(afterWand.items.some((it) => it.id === 'wand')).toBe(true);
     expectRefused(afterWand, 'cast-item:wand');
     expectRefused(pc([spell('bolt'), item('scroll', 'scroll', 'worn')]), 'cast-item:scroll');
-    expect(run(apply(afterWand, 'rest-for-night:confirmed'), 'cast-item:wand')?.chatCard?.title).toBe('bolt');
+    expect(
+      run(apply(afterWand, 'rest-for-night:confirmed'), 'cast-item:wand')?.chatCard?.title,
+    ).toBe('bolt');
   });
 
   it('casts from a staff while it has charges', () => {

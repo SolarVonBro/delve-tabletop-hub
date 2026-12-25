@@ -9,8 +9,10 @@ import type {
 } from '@delve/sdk';
 import { actionTraitsOf } from '../actions/actionChecks.js';
 import { dyingLimitsOf } from '../combat/dying.js';
+import { missingResourceItems, specialResources, withResource } from '../crafting/index.js';
+import { pf2eEffectLibrary } from '../effects/index.js';
 import { recoveryCheckRoll } from '../combat/turnRolls.js';
-import type { CharacterDerivedData, NpcDerivedData } from '../actors/index.js';
+import type { NpcDerivedData } from '../actors/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import { initiativeRoll, initiativeStatistic, initiativeStatistics } from '../checks/initiative.js';
 import { formatCheckFormula, formatSignedModifier } from '../rules/modifiers/index.js';
@@ -21,12 +23,13 @@ import {
   cloneActorSystem,
   foundryActionIcon,
   num,
+  patchOf,
   rec,
   refuse,
   type HudActionContext,
   type HudLocale,
 } from './shared.js';
-import { restCard, restForTheNight, withResourceValue } from './rest.js';
+import { loadForRest, restCard, restForTheNight } from './rest.js';
 import { PF2E_EXTRA_ACTIONS } from './skillActionsCatalog.js';
 import { loresOf } from './skills.js';
 import { getStatistic, secretRollMode, statisticCheck } from './stats.js';
@@ -65,31 +68,10 @@ interface HudResource {
   readonly source: string;
 }
 
-function resourcesOf(prepared: ActorDocument, locale: HudLocale): HudResource[] {
-  const ru = locale === 'ru';
-  const out: HudResource[] = [];
-  const crafting = rec(prepared.system.crafting);
-  for (const [key, label] of [
-    ['versatileVials', ru ? 'Универсальные склянки' : 'Versatile Vials'],
-    ['dailyInfusions', ru ? 'Ежедневные вытяжки' : 'Daily Infusions'],
-  ] as const) {
-    const pool = rec(crafting[key]);
-    if (num(pool.max) > 0) {
-      out.push({ key, label, value: num(pool.value), max: num(pool.max), source: '' });
-    }
-  }
-  const derived = prepared.system.derived as Partial<CharacterDerivedData & NpcDerivedData>;
-  for (const res of derived.synthetics?.specialResources ?? []) {
-    if (res.max <= 0 || out.some((r) => r.key === res.slug)) continue;
-    out.push({
-      key: res.slug,
-      label: res.label || res.slug,
-      value: res.value,
-      max: res.max,
-      source: res.source ?? '',
-    });
-  }
-  return out;
+export function resourcesOf(prepared: ActorDocument, locale: HudLocale): HudResource[] {
+  return specialResources(prepared, locale)
+    .filter(({ max }) => max > 0)
+    .map(({ slug, label, value, max, source }) => ({ key: slug, label, value, max, source }));
 }
 
 function adjustResource(
@@ -97,18 +79,13 @@ function adjustResource(
   key: string,
   delta: number,
 ): TokenHudInteractionResult | null {
-  const res = resourcesOf(ctx.prepared, ctx.locale).find((r) => r.key === key);
+  const res = specialResources(ctx.prepared, ctx.locale).find((r) => r.slug === key);
   if (!res) return null;
   const value = Math.max(0, Math.min(res.max, res.value + delta));
   if (value === res.value) return null;
-  if (key === 'versatileVials' || key === 'dailyInfusions') {
-    const sys = cloneActorSystem(ctx.actor);
-    const crafting = rec(sys.crafting);
-    sys.crafting = { ...crafting, [key]: { ...rec(crafting[key]), value, max: res.max } };
-    return { actorSystemPatch: sys };
-  }
-  const items = ctx.actor.items.map((it) => withResourceValue(it, key, value));
-  return items.some((it, i) => it !== ctx.actor.items[i]) ? { actorItemsPatch: items } : null;
+  const missing = missingResourceItems([res], ctx.actor.items);
+  if (missing.length > 0) return { pending: pf2eEffectLibrary.load(missing) };
+  return patchOf(ctx.actor, withResource(ctx.actor, res, value, ctx.locale));
 }
 
 // ---------------------------------------------------------------------------
@@ -126,7 +103,13 @@ export function buildExtrasDrawer(
   const statChip = (slug: string, action: string): TokenHudDrawerVariantChip[] => {
     const s = stat(slug);
     return s
-      ? [{ id: slug, label: `${s.label} ${formatSignedModifier(s.mod)}`, actionId: `${action}:${slug}` }]
+      ? [
+          {
+            id: slug,
+            label: `${s.label} ${formatSignedModifier(s.mod)}`,
+            actionId: `${action}:${slug}`,
+          },
+        ]
       : [];
   };
 
@@ -275,7 +258,8 @@ export function buildExtrasDrawer(
     label: t('Дополнительно', 'Extras'),
     icon: 'box',
     columns: 1,
-    initiativeBar: (prepared.type !== 'hazard' && initiativeStatistics(prepared, locale)) || undefined,
+    initiativeBar:
+      (prepared.type !== 'hazard' && initiativeStatistics(prepared, locale)) || undefined,
     sections,
   };
 }
@@ -284,7 +268,10 @@ export function buildExtrasDrawer(
 // Rest
 // ---------------------------------------------------------------------------
 /** Frequencies longer than a day are not restored by a night of rest. */
-function restAfterQuestion(ctx: HudActionContext, confirmed: boolean): TokenHudInteractionResult | null {
+function restAfterQuestion(
+  ctx: HudActionContext,
+  confirmed: boolean,
+): TokenHudInteractionResult | null {
   const { actor, locale, t } = ctx;
   if (actor.type !== 'character') return null;
   if (!confirmed) {
@@ -296,6 +283,8 @@ function restAfterQuestion(ctx: HudActionContext, confirmed: boolean): TokenHudI
       },
     };
   }
+  const pending = loadForRest(actor);
+  if (pending) return { pending };
   const rest = restForTheNight(actor, locale);
   return (
     rest && {
@@ -309,7 +298,10 @@ function restAfterQuestion(ctx: HudActionContext, confirmed: boolean): TokenHudI
 // ---------------------------------------------------------------------------
 // Actions
 // ---------------------------------------------------------------------------
-function rollRecallKnowledge(ctx: HudActionContext, slug: string): TokenHudInteractionResult | null {
+function rollRecallKnowledge(
+  ctx: HudActionContext,
+  slug: string,
+): TokenHudInteractionResult | null {
   const { prepared, locale, t } = ctx;
   const label = t('Вспомнить знания', 'Recall Knowledge');
   const action = 'recall-knowledge';
@@ -390,7 +382,8 @@ const CARDS = {
     glyph: '1',
     descRu:
       'Вы указываете союзникам на необнаруженное существо, делая его скрытым вместо необнаруженного.',
-    descEn: 'You indicate a creature that you can see to allies, making it hidden instead of undetected.',
+    descEn:
+      'You indicate a creature that you can see to allies, making it hidden instead of undetected.',
   },
 } as const;
 

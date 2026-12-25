@@ -6,6 +6,7 @@ import {
   type Pf2eItemType,
 } from '../schemas/index.js';
 import { preparePf2eActor, preparePf2eItem } from '../actors/index.js';
+import { entryUuid } from './itemQuery.js';
 import { CompendiumSearchCore } from './searchCore.js';
 import type {
   CompendiumCategory,
@@ -154,6 +155,8 @@ export class Pf2eBilingualCompendium {
       } as Record<string, unknown>,
       { img: entry.img ?? '' },
     );
+    const sourceId = entryUuid(entry);
+    if (sourceId) item.flags = { ...item.flags, core: { sourceId } } as ItemDocument['flags'];
     return preparePf2eItem(item);
   }
 

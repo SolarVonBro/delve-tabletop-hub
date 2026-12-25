@@ -12,25 +12,13 @@ import type {
   HazardDerivedData,
   VehicleDerivedData,
 } from '../actors/index.js';
-import {
-  SAVE_LABELS,
-  SAVE_TYPES,
-  SKILL_DEFINITIONS,
-  type SkillSlug,
-} from '../constants/index.js';
+import { SAVE_LABELS, SAVE_TYPES, SKILL_DEFINITIONS, type SkillSlug } from '../constants/index.js';
 import { buildActionItemSections, buildNpcStrikeSection } from './actions.js';
 import { extractActiveEffects } from './effects.js';
 import { FAMILIAR_ABILITY_LABELS } from './familiarAbilities.js';
 import { buildExtrasDrawer } from './extras.js';
 import { buildItemsDrawer } from './items.js';
-import {
-  critRuleOf,
-  foundryActionIcon,
-  num,
-  rec,
-  text,
-  type HudLocale,
-} from './shared.js';
+import { critRuleOf, foundryActionIcon, num, rec, text, type HudLocale } from './shared.js';
 import { buildSkillsDrawer } from './skills.js';
 import {
   buildInfoBadges,
@@ -61,7 +49,10 @@ const card = (
   ...extra,
 });
 
-function actionsDrawer(sections: readonly TokenHudDrawerSection[], locale: HudLocale): TokenHudDrawerGroup {
+function actionsDrawer(
+  sections: readonly TokenHudDrawerSection[],
+  locale: HudLocale,
+): TokenHudDrawerGroup {
   const filled = sections.filter((sec) => sec.items.length > 0);
   return {
     id: 'actions',
@@ -94,7 +85,8 @@ export function buildHazardHud(
     const checks = (Array.isArray(details.disableChecks) ? details.disableChecks : [])
       .map(rec)
       .map((c) => {
-        const def = SKILL_DEFINITIONS[text(c.skill) as SkillSlug] as { ru: string; en: string } | undefined;
+        const def = SKILL_DEFINITIONS[text(c.skill) as SkillSlug] as
+          { ru: string; en: string } | undefined;
         return `${def ? def[locale] : text(c.skill)} ${t('КС', 'DC')} ${num(c.dc)}`;
       })
       .join(', ');
@@ -177,9 +169,14 @@ export function buildVehicleHud(
           {
             title: t('Управление', 'Piloting'),
             items: [
-              card('vehicle-piloting', t('Проверка управления', 'Piloting Check'), text(details.crew), {
-                subtitle: `${d.pilotingCheck} · ${t('КС', 'DC')} ${d.pilotingDC}`,
-              }),
+              card(
+                'vehicle-piloting',
+                t('Проверка управления', 'Piloting Check'),
+                text(details.crew),
+                {
+                  subtitle: `${d.pilotingCheck} · ${t('КС', 'DC')} ${d.pilotingDC}`,
+                },
+              ),
               card('vehicle-collision', t('Столкновение', 'Collision'), '', {
                 subtitle: `${SAVE_LABELS.reflex[locale]} ${t('КС', 'DC')} ${d.collisionDC}`,
                 chipRows: d.collisionDamage

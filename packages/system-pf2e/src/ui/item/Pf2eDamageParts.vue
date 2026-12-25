@@ -108,7 +108,9 @@ const kindOptions = computed<SelectOption<string>[]>(() =>
           :label="t('pf2e.item.material')"
           :disabled="!editable"
           size="sm"
-          @update:model-value="emit('update', part.id, { materials: $event ? [String($event)] : [] })"
+          @update:model-value="
+            emit('update', part.id, { materials: $event ? [String($event)] : [] })
+          "
         />
         <DuiTextField
           v-if="steps"

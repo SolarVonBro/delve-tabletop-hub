@@ -7,12 +7,6 @@ import type {
   TokenHudItemControl,
   TokenHudItemCounter,
 } from '@delve/sdk';
-import {
-  NO_ENTRY,
-  type CharacterDerivedData,
-  type NpcDerivedData,
-  type NpcSpellcasting,
-} from '../actors/index.js';
 import { SAVE_LABELS, type SaveType } from '../constants/index.js';
 import { describeDamage } from '../damage/describe.js';
 import { resolvePf2eIcon } from '../icons/index.js';
@@ -24,12 +18,33 @@ import {
   spellBaseRank as baseRankOf,
   type LoadedSpell,
 } from '../magic/index.js';
+import { formatCheckFormula, formatSignedModifier } from '../rules/modifiers/index.js';
 import {
-  formatCheckFormula,
-  formatSignedModifier,
-  type RollInspectionReport,
-} from '../rules/modifiers/index.js';
-import { isSpellConsumable, spendConsumable, usesOf } from './items.js';
+  autoRankOf,
+  collectionOf,
+  consumableRank,
+  consumableSpell,
+  focusPoolOf,
+  highestSlotRank,
+  innateUsesOf,
+  isRitualSpell as isRitual,
+  isSignatureSpell as isSignature,
+  isSpellConsumable,
+  isStaff,
+  knownRankOf,
+  levelOf,
+  patchSlot,
+  RITUALS_ID,
+  setSlotExpended,
+  slotOf,
+  spellEntriesOf,
+  staffChargesOf,
+  statisticForItem,
+  type ActiveSpell,
+  type SpellEntryView,
+  type SpellGroup,
+} from '../spells/index.js';
+import { spendConsumable, usesOf } from './items.js';
 import {
   cloneActorSystem,
   descriptionOf,
@@ -61,144 +76,13 @@ import {
 
 /** Spells sidebar, matching `reonZ/pf2e-hud` `src/hud/sidebar/spells/**` and `templates/sidebar/spells.hbs`. */
 
-type EntryKind = 'prepared' | 'spontaneous' | 'focus' | 'innate' | 'ritual' | 'free';
-
-interface EntryView {
-  /** `null` for spells of an actor that has no spellcasting entry at all. */
-  readonly item: ItemDocument | null;
-  readonly id: string;
-  readonly name: string;
-  readonly kind: EntryKind;
-  readonly flexible: boolean;
-  readonly dc: number | null;
-  readonly attack: number | null;
-  readonly attackReport?: RollInspectionReport;
-  readonly counteract?: RollInspectionReport;
-  readonly spells: readonly ItemDocument[];
-}
-
-/** Scrolls, wands and staves are used with the best spellcasting of the creature. */
-const bestEntry = (entries: readonly EntryView[]): EntryView | null =>
-  entries.reduce<EntryView | null>(
-    (acc, e) => (e.dc !== null && (acc === null || (acc.dc ?? 0) < e.dc) ? e : acc),
-    null,
-  );
-
-const castStatistic = (entry: EntryView | null): CastStatistic => ({
+const castStatistic = (entry: SpellEntryView | null): CastStatistic => ({
   entryId: entry?.id ?? '',
   dc: entry?.dc ?? null,
   attack: entry?.attack ?? null,
   attackReport: entry?.attackReport,
   counteract: entry?.counteract,
 });
-
-interface SlotState {
-  readonly key: string;
-  readonly value: number;
-  readonly max: number;
-  readonly preparedIds: readonly string[];
-  readonly expended: readonly boolean[];
-}
-
-
-const isStaff = (item: ItemDocument): boolean =>
-  (item.type === 'weapon' || item.type === 'equipment') && traitsOf(item).includes('staff');
-
-const isRitual = (spell: ItemDocument): boolean => sysOf(spell).isRitual === true;
-const isSignature = (spell: ItemDocument): boolean => sysOf(spell).signature === true;
-
-function levelOf(prepared: ActorDocument): number {
-  const d = rec(prepared.system.derived);
-  return num(d.level, num(d.effectiveLevel, num(rec(prepared.system.details).level, 1)));
-}
-
-/** Slots are keyed `"3"` by the sheet and the importer, and `"slot3"` by the Delve mapper. */
-function slotOf(entry: ItemDocument, rank: number): SlotState | null {
-  const slots = rec(sysOf(entry).slots);
-  const key = [String(rank), `slot${rank}`].find((k) => slots[k] !== undefined);
-  if (!key) return null;
-  const raw = rec(slots[key]);
-  const max = Math.max(0, num(raw.max));
-  const value = Math.max(0, Math.min(max, num(raw.value, max)));
-  const ids = Array.isArray(raw.preparedIds) ? raw.preparedIds.map(String) : [];
-  const stored = Array.isArray(raw.expended) ? raw.expended : null;
-  return {
-    key,
-    value,
-    max,
-    preparedIds: Array.from({ length: max }, (_, i) => ids[i] ?? ''),
-    // Without per-slot marks only the number of spent slots is known: the first ones count as spent
-    expended: Array.from({ length: max }, (_, i) => (stored ? stored[i] === true : i < max - value)),
-  };
-}
-
-function entryKind(entry: ItemDocument): EntryKind {
-  switch (sysOf(entry).preparedType) {
-    case 'spontaneous':
-      return 'spontaneous';
-    case 'focus':
-      return 'focus';
-    case 'innate':
-      return 'innate';
-    case 'ritual':
-      return 'ritual';
-    case 'items':
-      return 'free';
-    default:
-      return 'prepared';
-  }
-}
-
-function entriesOf(prepared: ActorDocument, locale: HudLocale): EntryView[] {
-  const entries = prepared.items.filter((it) => it.type === 'spellcastingEntry');
-  const ids = new Set(prepared.items.filter((it) => it.type !== 'spell').map((it) => it.id));
-  const spells = prepared.items.filter((it) => it.type === 'spell');
-  const derived = prepared.system.derived as Partial<CharacterDerivedData & NpcDerivedData>;
-  const stats: readonly NpcSpellcasting[] = derived.spellcasting ?? [];
-  const npcDc = typeof derived.spellDC === 'number' ? derived.spellDC : null;
-  const npcAttack = typeof derived.spellAttack === 'number' ? derived.spellAttack : null;
-  // A spell without a (living) entry belongs to the first one
-  const ownerOf = (spell: ItemDocument): string => {
-    const id = text(sysOf(spell).entryId);
-    return id && ids.has(id) ? id : (entries[0]?.id ?? NO_ENTRY);
-  };
-
-  if (entries.length === 0) {
-    const own = spells.filter((sp) => ownerOf(sp) === NO_ENTRY);
-    return own.length === 0
-      ? []
-      : [
-          {
-            item: null,
-            id: NO_ENTRY,
-            name: locale === 'ru' ? 'Заклинания' : 'Spells',
-            kind: 'free',
-            flexible: false,
-            dc: npcDc,
-            attack: npcAttack,
-            attackReport: stats.find((x) => x.entryId === NO_ENTRY)?.spellAttack,
-            counteract: stats.find((x) => x.entryId === NO_ENTRY)?.counteract,
-            spells: own,
-          },
-        ];
-  }
-  return entries.map((entry) => {
-    const s = sysOf(entry);
-    const stat = stats.find((x) => x.entryId === entry.id);
-    return {
-      item: entry,
-      id: entry.id,
-      name: entry.name,
-      kind: entryKind(entry),
-      flexible: s.flexible === true || s.preparedType === 'flexible',
-      dc: stat?.spellDC.totalModifier ?? npcDc,
-      attack: stat?.spellAttack.totalModifier ?? npcAttack,
-      attackReport: stat?.spellAttack,
-      counteract: stat?.counteract,
-      spells: spells.filter((sp) => ownerOf(sp) === entry.id),
-    };
-  });
-}
 
 /** The damage button of a spell in the sidebar. */
 function damageOf(
@@ -222,56 +106,15 @@ function defenseText(spell: ItemDocument, dc: number | null, locale: HudLocale):
   return `${locale === 'ru' ? 'КС' : 'DC'} ${dc}${label}`;
 }
 
-const innateUsesOf = (spell: ItemDocument): { value: number; max: number } | null => {
-  const s = sysOf(spell);
-  const u = rec(s.uses ?? rec(s.location).uses);
-  const max = num(u.max);
-  return max > 0 ? { value: Math.max(0, Math.min(max, num(u.value, max))), max } : null;
-};
-
-export const staffChargesOf = (item: ItemDocument): { value: number; max: number } => {
-  const c = rec(sysOf(item).charges);
-  const max = Math.max(0, num(c.max));
-  return { value: Math.max(0, Math.min(max, num(c.value))), max };
-};
-
-const focusOf = (actor: ActorDocument): { value: number; max: number } => {
-  const f = rec(rec(actor.system.attributes).focusPoints);
-  return { value: num(f.value), max: num(f.max) };
-};
-
-/** Rank of the spell in a scroll (level 1, 3, 5...) or in a wand (level 3, 5, 7...). */
-function consumableRank(item: ItemDocument): number {
-  const s = sysOf(item);
-  const explicit = num(rec(s.spell).rank, num(s.spellRank));
-  if (explicit > 0) return Math.min(10, explicit);
-  const level = num(s.level, 1);
-  return Math.max(1, Math.min(10, s.category === 'wand' ? Math.floor((level - 1) / 2) : Math.ceil(level / 2)));
-}
-
-const consumableSpell = (actor: ActorDocument, item: ItemDocument): ItemDocument | null =>
-  actor.items.find(
-    (it) => it.type === 'spell' && (it.id === sysOf(item).spellId || sysOf(it).entryId === item.id),
-  ) ?? null;
-
-function highestSlotRank(actor: ActorDocument): number {
-  let best = 0;
-  for (const entry of actor.items) {
-    if (entry.type !== 'spellcastingEntry') continue;
-    for (let rank = 1; rank <= 10; rank++) {
-      if ((slotOf(entry, rank)?.max ?? 0) > 0) best = Math.max(best, rank);
-    }
-  }
-  return best;
-}
+export { staffChargesOf };
 
 export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): TokenHudDrawerGroup {
   const ru = locale === 'ru';
   const t = (r: string, e: string): string => (ru ? r : e);
   const level = levelOf(prepared);
   const autoRank = calculateAutoHeightenedRank(level);
-  const focus = focusOf(prepared);
-  const entries = entriesOf(prepared, locale);
+  const focus = focusPoolOf(prepared);
+  const entries = spellEntriesOf(prepared, locale);
   const FOCUS_GROUP = 11;
   const RITUAL_GROUP = 12;
   const groups = new Map<number, TokenHudDrawerItem[]>();
@@ -305,9 +148,9 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
       label: spell.name,
       subtitle:
         [
-          input.showEntry ? input.entryName : '',
           defenseText(spell, dc, locale),
           attack !== null && traits.includes('attack') ? formatSignedModifier(attack) : '',
+          input.showEntry ? input.entryName : '',
         ]
           .filter(Boolean)
           .join(' · ') || undefined,
@@ -319,7 +162,8 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
       itemId: spell.id,
       actorId: prepared.id,
       chatActionId: `item-to-chat:${spell.id}:${rank}`,
-      formula: attack !== null && traits.includes('attack') ? formatCheckFormula(attack) : undefined,
+      formula:
+        attack !== null && traits.includes('attack') ? formatCheckFormula(attack) : undefined,
       ...damageOf(spell, h, input.entryId, locale),
       traits,
       description: descriptionOf(spell),
@@ -352,136 +196,100 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
       attack: entry.attack,
       showEntry,
     };
-    const cast = (spell: ItemDocument, rank: number, slot?: number): string =>
+    const cast = (rank: number, { spell }: ActiveSpell, slot?: number): string =>
       `cast:${entry.id}:${spell.id}:${rank}${slot === undefined ? '' : `:${slot}`}`;
-    const slotted: ItemDocument[] = [];
+    const collection = collectionOf(prepared, entry);
+    const slotted = entry.kind === 'prepared' && !entry.flexible;
 
-    for (const spell of entry.spells) {
-      if (entry.kind === 'ritual' || isRitual(spell)) {
-        add(RITUAL_GROUP, card({ ...base, spell, rank: baseRankOf(spell), castId: cast(spell, baseRankOf(spell)) }));
-      } else if (isCantrip(spell)) {
-        const rank = Math.max(baseRankOf(spell), autoRank);
-        add(0, card({ ...base, spell, rank, castId: cast(spell, rank) }));
-      } else if (entry.kind === 'focus' || isFocusSpell(spell)) {
-        const rank = Math.max(baseRankOf(spell), autoRank);
-        add(FOCUS_GROUP, card({ ...base, spell, rank, castId: cast(spell, rank), spent: focus.value <= 0 }));
-      } else if (entry.kind === 'innate' || entry.kind === 'free') {
-        const rank = baseRankOf(spell);
-        const uses = innateUsesOf(spell);
+    const controlsOf = (
+      group: SpellGroup,
+      it: ActiveSpell,
+      index: number,
+    ): TokenHudItemControl[] => {
+      if (group.id === 'cantrips') return [];
+      if (slotted && group.uses?.value === null) {
+        return [
+          {
+            id: 'expend',
+            label: it.expended ? t('Восстановить', 'Restore') : t('Потратить', 'Expend'),
+            icon: it.expended ? 'plus' : 'minus',
+            actionId: `toggle-slot:${entry.id}:${group.rank}:${index}`,
+          },
+        ];
+      }
+      return entry.kind === 'spontaneous'
+        ? [
+            {
+              id: 'signature',
+              label: t('Коронное заклинание', 'Signature spell'),
+              icon: 'sparkles',
+              actionId: `toggle-signature:${it.spell.id}`,
+              active: it.signature,
+            },
+          ]
+        : [];
+    };
+    const countersOf = (group: SpellGroup, { spell, uses }: ActiveSpell): TokenHudItemCounter[] => {
+      if (uses) {
+        return [
+          {
+            id: 'uses',
+            label: t('Использования', 'Uses'),
+            ...uses,
+            decActionId: `adjust-innate:${spell.id}:-1`,
+            incActionId: `adjust-innate:${spell.id}:1`,
+          },
+        ];
+      }
+      const { value = null, max = 0 } = group.uses ?? {};
+      return value !== null && max > 0 && group.id !== 'focus'
+        ? [
+            {
+              id: 'slots',
+              label: t('Ячейки', 'Slots'),
+              value,
+              max,
+              decActionId: `adjust-slot:${entry.id}:${group.rank}:-1`,
+              incActionId: `adjust-slot:${entry.id}:${group.rank}:1`,
+            },
+          ]
+        : [];
+    };
+
+    for (const group of collection.groups) {
+      const { id, rank, uses, active } = group;
+      const section = id === 'focus' ? FOCUS_GROUP : entry.kind === 'ritual' ? RITUAL_GROUP : rank;
+      if (uses && uses.max > 0 && typeof id === 'number') {
+        const left =
+          uses.value ?? active.length - active.filter((it) => it?.expended === true).length;
+        badges.set(rank, [...(badges.get(rank) ?? []), `${left}/${uses.max}`]);
+      }
+      active.forEach((it, index) => {
+        if (!it) return;
+        const inSlot = slotted && uses?.value === null && id !== 'cantrips';
+        const counters = countersOf(group, it);
         add(
-          rank,
+          isRitual(it.spell) ? RITUAL_GROUP : section,
           card({
             ...base,
-            spell,
-            rank,
-            castId: cast(spell, rank),
-            spent: uses?.value === 0,
-            counters: uses
-              ? [
-                  {
-                    id: 'uses',
-                    label: t('Использования', 'Uses'),
-                    ...uses,
-                    decActionId: `adjust-innate:${spell.id}:-1`,
-                    incActionId: `adjust-innate:${spell.id}:1`,
-                  },
-                ]
-              : undefined,
+            spell: it.spell,
+            rank: it.castRank,
+            suffix: inSlot ? `-s${index}` : undefined,
+            castId: cast(
+              id === 'cantrips' || id === 'focus' ? it.castRank : rank,
+              it,
+              inSlot ? index : undefined,
+            ),
+            spent: it.expended,
+            controls: controlsOf(group, it, index),
+            counters: counters.length > 0 ? counters : undefined,
           }),
         );
-      } else {
-        slotted.push(spell);
-      }
-    }
-
-    if (!entry.item || (entry.kind !== 'prepared' && entry.kind !== 'spontaneous')) continue;
-    const slots = Array.from({ length: 10 }, (_, i) => slotOf(entry.item!, i + 1));
-    slots.forEach((slot, i) => {
-      if (!slot || slot.max === 0) return;
-      const list = badges.get(i + 1) ?? [];
-      list.push(`${slot.value}/${slot.max}`);
-      badges.set(i + 1, list);
-    });
-
-    const hasPrepared = slots.some((slot) => slot?.preparedIds.some(Boolean));
-    if (entry.kind === 'prepared' && !entry.flexible && hasPrepared) {
-      slots.forEach((slot, i) => {
-        const rank = i + 1;
-        slot?.preparedIds.forEach((spellId, slotIndex) => {
-          const spell = slotted.find((sp) => sp.id === spellId);
-          if (!spell) return;
-          const spent = slot.expended[slotIndex] === true;
-          add(
-            rank,
-            card({
-              ...base,
-              spell,
-              rank: Math.max(rank, baseRankOf(spell)),
-              suffix: `-s${slotIndex}`,
-              castId: cast(spell, rank, slotIndex),
-              spent,
-              controls: [
-                {
-                  id: 'expend',
-                  label: spent ? t('Восстановить', 'Restore') : t('Потратить', 'Expend'),
-                  icon: spent ? 'plus' : 'minus',
-                  actionId: `toggle-slot:${entry.id}:${rank}:${slotIndex}`,
-                },
-              ],
-            }),
-          );
-        });
       });
-      continue;
-    }
-
-    // Spontaneous, flexible, and prepared casters who track only the number of slots
-    for (const spell of slotted) {
-      const own = baseRankOf(spell);
-      const anyRank = entry.flexible || (entry.kind === 'spontaneous' && isSignature(spell));
-      for (let rank = own; rank <= 10; rank++) {
-        const slot = slots[rank - 1];
-        if (rank > own && (!anyRank || !slot || slot.max === 0)) continue;
-        add(
-          rank,
-          card({
-            ...base,
-            spell,
-            rank,
-            castId: cast(spell, rank),
-            spent: !slot || slot.value <= 0,
-            controls:
-              entry.kind === 'spontaneous'
-                ? [
-                    {
-                      id: 'signature',
-                      label: t('Коронное заклинание', 'Signature spell'),
-                      icon: 'sparkles',
-                      actionId: `toggle-signature:${spell.id}`,
-                      active: isSignature(spell),
-                    },
-                  ]
-                : undefined,
-            counters: slot && slot.max > 0
-              ? [
-                  {
-                    id: 'slots',
-                    label: t('Ячейки', 'Slots'),
-                    value: slot.value,
-                    max: slot.max,
-                    decActionId: `adjust-slot:${entry.id}:${rank}:-1`,
-                    incActionId: `adjust-slot:${entry.id}:${rank}:1`,
-                  },
-                ]
-              : undefined,
-          }),
-        );
-      }
     }
   }
 
   // Staves, scrolls and wands use the statistics of the best spellcasting entry
-  const best = bestEntry(entries);
   const drawControl = (item: ItemDocument): TokenHudItemControl => ({
     id: 'draw',
     label: t('Взять в руки', 'Draw'),
@@ -498,8 +306,9 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
     if (spells.length === 0 || isUnidentifiedItem(staff)) continue;
     const charges = staffChargesOf(staff);
     for (const spell of spells) {
+      const best = statisticForItem(entries, spell);
       const cantrip = isCantrip(spell);
-      const rank = cantrip ? Math.max(baseRankOf(spell), autoRank) : baseRankOf(spell);
+      const rank = knownRankOf(spell, autoRank);
       const mustDraw = needsHand(staff);
       add(
         cantrip ? 0 : rank,
@@ -534,6 +343,7 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
     if (num(sysOf(item).quantity, 1) < 1) continue;
     const rank = consumableRank(item);
     const spell = isUnidentifiedItem(item) ? null : consumableSpell(prepared, item);
+    const best = statisticForItem(entries, spell);
     const mustDraw = needsHand(item);
     const spent = usesOf(item).value < 1;
     const h = spell ? loadSpell(spell, { rank, actorLevel: level }) : null;
@@ -583,7 +393,9 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
     sections.push({
       title: t('Фокусные заклинания', 'Focus Spells'),
       headerCounter:
-        focus.max > 0 ? { ...focus, decActionId: 'dec-focus', incActionId: 'inc-focus' } : undefined,
+        focus.max > 0
+          ? { ...focus, decActionId: 'dec-focus', incActionId: 'inc-focus' }
+          : undefined,
       items: focusItems,
     });
   }
@@ -620,35 +432,9 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
 // ---------------------------------------------------------------------------
 // Actions
 // ---------------------------------------------------------------------------
-function patchSlot(
-  actor: ActorDocument,
-  entry: ItemDocument,
-  slot: SlotState,
-  patch: Raw,
-): ActorDocument['items'] {
-  const slots = rec(sysOf(entry).slots);
-  return replaceItem(actor, entry.id, {
-    slots: { ...slots, [slot.key]: { ...rec(slots[slot.key]), ...patch } },
-  });
-}
-
-function setSlotExpended(
-  actor: ActorDocument,
-  entry: ItemDocument,
-  slot: SlotState,
-  index: number,
-  spent: boolean,
-): ActorDocument['items'] {
-  const expended = slot.expended.map((e, i) => (i === index ? spent : e));
-  return patchSlot(actor, entry, slot, {
-    expended,
-    value: expended.filter((e) => !e).length,
-  });
-}
-
 /** Rank a spell is ready at: the lowest one it is prepared at and not yet cast from. */
-function readyRank(entry: EntryView, spell: ItemDocument): number {
-  const own = baseRankOf(spell);
+function readyRank(entry: SpellEntryView, spell: ItemDocument, level: number): number {
+  const own = knownRankOf(spell, autoRankOf(entry.item, level));
   if (!entry.item || entry.kind !== 'prepared') return own;
   for (let rank = own; rank <= 10; rank++) {
     const slot = slotOf(entry.item, rank);
@@ -659,48 +445,52 @@ function readyRank(entry: EntryView, spell: ItemDocument): number {
 
 function castSpell(
   ctx: HudActionContext,
-  entry: EntryView,
+  entry: SpellEntryView,
   spell: ItemDocument,
   requestedRank: number,
   slotIndex: number | null,
 ): TokenHudInteractionResult {
   const { actor, t } = ctx;
   const own = baseRankOf(spell);
-  const autoRank = calculateAutoHeightenedRank(levelOf(ctx.prepared));
+  const known = knownRankOf(spell, autoRankOf(entry.item, levelOf(ctx.prepared)));
   const source = entry.item ? entry.name : '';
-  const done = (rank: number, patch: Partial<TokenHudInteractionResult> = {}): TokenHudInteractionResult => ({
+  const done = (
+    rank: number,
+    patch: Partial<TokenHudInteractionResult> = {},
+  ): TokenHudInteractionResult => ({
     ...patch,
     chatCard: spellCard(ctx, { spell, rank, stats: castStatistic(entry), source }),
   });
 
   if (entry.kind === 'ritual' || isRitual(spell)) return done(own);
-  if (isCantrip(spell)) return done(Math.max(own, autoRank));
+  if (isCantrip(spell)) return done(known);
 
   if (entry.kind === 'focus' || isFocusSpell(spell)) {
-    const pool = focusOf(actor);
+    const pool = focusPoolOf(ctx.prepared);
     if (pool.value < 1) {
       return refuse(
-        t(`Нет очков фокуса: ${spell.name} не сотворено`, `No Focus Points left: ${spell.name} was not cast`),
+        t(
+          `Нет очков фокуса: ${spell.name} не сотворено`,
+          `No Focus Points left: ${spell.name} was not cast`,
+        ),
       );
     }
     const sys = cloneActorSystem(actor);
     const attrs = rec(sys.attributes);
     sys.attributes = {
       ...attrs,
-      focusPoints: { ...rec(attrs.focusPoints), value: pool.value - 1, max: pool.max },
+      focusPoints: { ...rec(attrs.focusPoints), value: pool.value - 1 },
     };
-    return done(Math.max(own, autoRank), { actorSystemPatch: sys });
+    return done(known, { actorSystemPatch: sys });
   }
 
   if (entry.kind === 'innate' || entry.kind === 'free') {
-    const uses = innateUsesOf(spell);
-    if (!uses) return done(own);
+    const uses = innateUsesOf(actor, spell);
+    if (!uses) return done(known);
     if (uses.value < 1) {
-      return refuse(
-        t(`Использования исчерпаны: ${spell.name}`, `No uses left: ${spell.name}`),
-      );
+      return refuse(t(`Использования исчерпаны: ${spell.name}`, `No uses left: ${spell.name}`));
     }
-    return done(own, {
+    return done(known, {
       actorItemsPatch: replaceItem(actor, spell.id, { uses: { ...uses, value: uses.value - 1 } }),
     });
   }
@@ -715,21 +505,42 @@ function castSpell(
   if (rank < own) return noSlot;
   const entryItem = actor.items.find((it) => it.id === entry.id);
   const slot = entryItem ? slotOf(entryItem, rank) : null;
-  if (!entryItem || !slot || slot.value < 1) return noSlot;
+  if (!entryItem || !slot) return noSlot;
 
+  // A creature may have only the number of its slots: nobody prepared its spells
   const tracksSpells =
     entry.kind === 'prepared' &&
     !entry.flexible &&
-    Array.from({ length: 10 }, (_, i) => slotOf(entryItem, i + 1)).some((x) =>
-      x?.preparedIds.some(Boolean),
-    );
+    (actor.type === 'character' ||
+      Array.from({ length: 10 }, (_, i) => slotOf(entryItem, i + 1)).some((x) =>
+        x?.preparedIds.some(Boolean),
+      ));
   if (tracksSpells) {
+    const holds = (i: number): boolean => slot.preparedIds[i] === spell.id;
     const index =
-      slotIndex ?? slot.preparedIds.findIndex((id, i) => id === spell.id && !slot.expended[i]);
-    if (index < 0 || slot.preparedIds[index] !== spell.id || slot.expended[index]) return noSlot;
+      slotIndex !== null && holds(slotIndex)
+        ? slotIndex
+        : slot.preparedIds.findIndex((_, i) => holds(i) && !slot.expended[i]);
+    if (index < 0 && !slot.preparedIds.includes(spell.id)) {
+      return refuse(
+        t(
+          `${spell.name} не подготовлено в ячейке ${rank} круга`,
+          `${spell.name} is not prepared in a rank ${rank} slot`,
+        ),
+      );
+    }
+    if (index < 0 || slot.expended[index]) {
+      return refuse(
+        t(
+          `Ячейка с заклинанием «${spell.name}» уже потрачена`,
+          `The slot with ${spell.name} is already expended`,
+        ),
+      );
+    }
     return done(rank, { actorItemsPatch: setSlotExpended(actor, entryItem, slot, index, true) });
   }
-  if (rank > own && entry.kind === 'spontaneous' && !entry.flexible && !isSignature(spell)) {
+  if (slot.value < 1) return noSlot;
+  if (rank !== known && entry.kind === 'spontaneous' && !isSignature(spell)) {
     return refuse(
       t(
         `${spell.name} не коронное: усилить его до ${rank} круга нельзя`,
@@ -737,7 +548,9 @@ function castSpell(
       ),
     );
   }
-  return done(rank, { actorItemsPatch: patchSlot(actor, entryItem, slot, { value: slot.value - 1 }) });
+  return done(rank, {
+    actorItemsPatch: patchSlot(actor, entryItem, slot, { value: slot.value - 1 }),
+  });
 }
 
 function castItem(ctx: HudActionContext, itemId: string): TokenHudInteractionResult | null {
@@ -769,9 +582,11 @@ function castItem(ctx: HudActionContext, itemId: string): TokenHudInteractionRes
   }
   const spell = isUnidentifiedItem(item) ? null : consumableSpell(actor, item);
   if (spell) {
-    const best = bestEntry(entriesOf(prepared, locale));
+    const best = statisticForItem(spellEntriesOf(prepared, locale), spell);
+    const isGone = !patch.some((it) => it.id === itemId);
     return {
-      actorItemsPatch: patch,
+      // The spell written on a scroll goes away with it
+      actorItemsPatch: isGone ? patch.filter((it) => sysOf(it).entryId !== itemId) : patch,
       chatCard: spellCard(ctx, {
         spell,
         rank: Math.max(consumableRank(item), baseRankOf(spell)),
@@ -808,9 +623,7 @@ function castFromStaffItem(
     return refuse(t(`Сначала возьмите в руки: ${name}`, `Draw it first: ${name}`));
   }
   const cantrip = isCantrip(spell);
-  const rank = cantrip
-    ? Math.max(baseRankOf(spell), calculateAutoHeightenedRank(levelOf(prepared)))
-    : baseRankOf(spell);
+  const rank = knownRankOf(spell, autoRankOf(null, levelOf(prepared)));
   const charges = staffChargesOf(staff);
   if (!cantrip && charges.value < rank) {
     return refuse(
@@ -820,7 +633,7 @@ function castFromStaffItem(
       ),
     );
   }
-  const best = bestEntry(entriesOf(prepared, locale));
+  const best = statisticForItem(spellEntriesOf(prepared, locale), spell);
   return {
     actorItemsPatch: cantrip
       ? undefined
@@ -830,16 +643,19 @@ function castFromStaffItem(
 }
 
 /** The card of a spell without casting it. A spell of a scroll, wand or staff uses the best spellcasting. */
-export function showSpell(ctx: HudActionContext, spell: ItemDocument, rank?: number): TokenHudInteractionResult {
-  const entries = entriesOf(ctx.prepared, ctx.locale);
+export function showSpell(
+  ctx: HudActionContext,
+  spell: ItemDocument,
+  rank?: number,
+): TokenHudInteractionResult {
+  const entries = spellEntriesOf(ctx.prepared, ctx.locale);
   const own = entries.find((e) => e.spells.some((sp) => sp.id === spell.id));
   const holder = own ? null : ctx.prepared.items.find((it) => it.id === text(sysOf(spell).entryId));
-  const auto = isCantrip(spell) || isFocusSpell(spell);
   return {
     chatCard: spellCard(ctx, {
       spell,
-      rank: rank ?? (auto ? calculateAutoHeightenedRank(levelOf(ctx.prepared)) : baseRankOf(spell)),
-      stats: castStatistic(own ?? bestEntry(entries)),
+      rank: rank ?? knownRankOf(spell, autoRankOf(own?.item ?? null, levelOf(ctx.prepared))),
+      stats: castStatistic(own ?? statisticForItem(entries, spell)),
       source: own ? (own.item?.name ?? '') : holder ? publicNameOf(holder, ctx.locale) : '',
     }),
   };
@@ -859,25 +675,34 @@ export function handleSpellAction(
     case 'card': {
       if (a === 'save') return rollCardSave(ctx, b);
       const statOf = (id: string | undefined): CastStatistic =>
-        castStatistic(entriesOf(prepared, locale).find((entry) => entry.id === id) ?? null);
+        castStatistic(spellEntriesOf(prepared, locale).find((entry) => entry.id === id) ?? null);
       if (a === 'spell-attack') return rollSpellAttack(ctx, statOf(c), num(b), num(d, 1));
       if (a === 'counteract') return rollCounteract(ctx, statOf(b), num(c, 1));
       if (a !== 'spell-variant') return undefined;
-      return changeSpellVariant(ctx, { spellId: b, rank: num(c, 1), stats: statOf(d), variantId: e || null });
+      return changeSpellVariant(ctx, {
+        spellId: b,
+        rank: num(c, 1),
+        stats: statOf(d),
+        variantId: e || null,
+      });
     }
     case 'cast': {
-      const entry = entriesOf(prepared, locale).find((e) => e.id === a);
       const spell = findSpell(b);
+      const id = spell && actor.type === 'character' && isRitual(spell) ? RITUALS_ID : a;
+      const entry = spellEntriesOf(prepared, locale).find((e) => e.id === id);
       if (!entry || !spell || !entry.spells.some((sp) => sp.id === b)) return null;
-      return castSpell(ctx, entry, spell, num(c, readyRank(entry, spell)), d === undefined ? null : num(d));
+      const rank = num(c, readyRank(entry, spell, levelOf(prepared)));
+      return castSpell(ctx, entry, spell, rank, d === undefined ? null : num(d));
     }
     // Ids stored in shortcuts before the sidebar knew spellcasting entries
     case 'cast-focus':
     case 'cast-spell': {
       const spell = findSpell(a);
-      const entry = entriesOf(prepared, locale).find((e) => e.spells.some((sp) => sp.id === a));
+      const entry = spellEntriesOf(prepared, locale).find((e) =>
+        e.spells.some((sp) => sp.id === a),
+      );
       if (!spell || !entry) return null;
-      return castSpell(ctx, entry, spell, num(b, baseRankOf(spell)), null);
+      return castSpell(ctx, entry, spell, num(b, readyRank(entry, spell, levelOf(prepared))), null);
     }
     case 'cast-item':
       return castItem(ctx, a);
@@ -895,7 +720,9 @@ export function handleSpellAction(
       const slot = entry ? slotOf(entry, num(b)) : null;
       if (!entry || !slot) return null;
       const value = Math.max(0, Math.min(slot.max, slot.value + num(c)));
-      return value === slot.value ? null : { actorItemsPatch: patchSlot(actor, entry, slot, { value }) };
+      return value === slot.value
+        ? null
+        : { actorItemsPatch: patchSlot(actor, entry, slot, { value }) };
     }
     case 'toggle-signature': {
       const spell = findSpell(a);
@@ -904,7 +731,7 @@ export function handleSpellAction(
     }
     case 'adjust-innate': {
       const spell = findSpell(a);
-      const uses = spell ? innateUsesOf(spell) : null;
+      const uses = spell ? innateUsesOf(actor, spell) : null;
       if (!uses) return null;
       const value = Math.max(0, Math.min(uses.max, uses.value + num(b)));
       return value === uses.value
@@ -919,7 +746,9 @@ export function handleSpellAction(
       if (verb === 'prepare-staff' || charges.max === 0) {
         const max = highestSlotRank(actor);
         if (max < 1) {
-          return refuse(t('Нет ячеек заклинаний, чтобы зарядить посох', 'No spell slots to charge the staff'));
+          return refuse(
+            t('Нет ячеек заклинаний, чтобы зарядить посох', 'No spell slots to charge the staff'),
+          );
         }
         return { actorItemsPatch: replaceItem(actor, a, { charges: { value: max, max } }) };
       }
@@ -936,6 +765,11 @@ export function handleSpellAction(
 /** Daily preparations: slots, innate uses, wands and staves are full again. */
 export function restoreDailySpells(actor: ActorDocument): ActorDocument['items'] {
   const staffMax = highestSlotRank(actor);
+  const innateEntries = new Set(
+    actor.items
+      .filter((it) => it.type === 'spellcastingEntry' && sysOf(it).preparedType === 'innate')
+      .map((it) => it.id),
+  );
   return actor.items.map((it) => {
     const s = sysOf(it);
     if (it.type === 'spellcastingEntry') {
@@ -950,7 +784,7 @@ export function restoreDailySpells(actor: ActorDocument): ActorDocument['items']
     }
     let patch: Raw | null = null;
     if (it.type === 'spell') {
-      const uses = innateUsesOf(it);
+      const uses = innateEntries.has(text(s.entryId)) ? innateUsesOf(actor, it) : null;
       if (uses) patch = { uses: { value: uses.max, max: uses.max } };
     } else if (it.type === 'consumable' && s.category === 'wand') {
       patch = { uses: { ...rec(s.uses), value: usesOf(it).max } };

@@ -42,6 +42,10 @@ import CombatTrackerConfigWindow, {
   type CombatTrackerConfigHost,
 } from './CombatTrackerConfigWindow.vue';
 import NpcNotesWindow from './NpcNotesWindow.vue';
+import ImageWindow from './ImageWindow.vue';
+import TradeRequestWindow from './TradeRequestWindow.vue';
+import TradeWindow, { type TradeWindowHost } from './TradeWindow.vue';
+import type { TradeRequest } from '../../state/trading';
 import HudShortcutWindow from './HudShortcutWindow.vue';
 import type { HudShortcutSource, HudShortcutView } from '../../state/hudShortcuts';
 import type { HealthStatusData } from '../../state/healthStatus';
@@ -351,7 +355,12 @@ export function openCombatTrackerConfigWindow(
 
 export function openNpcNotesWindow(
   windows: WindowManager,
-  params: { tokenId: string; name: string; notes: NonNullable<TokenHudNpcExtras['notes']>; isGm: boolean },
+  params: {
+    tokenId: string;
+    name: string;
+    notes: NonNullable<TokenHudNpcExtras['notes']>;
+    isGm: boolean;
+  },
 ): void {
   windows.open({
     id: `npc-notes:${params.tokenId}`,
@@ -364,6 +373,83 @@ export function openNpcNotesWindow(
     minHeight: 200,
     component: NpcNotesWindow,
     props: { notes: params.notes, isGm: params.isGm },
+  });
+}
+
+/** `ImagePopout` of Foundry: a picture in its own window, which the GM can show to the players. */
+export const tradeWindowId = (tradeId: string): string => `trade:${tradeId}`;
+export const tradeRequestWindowId = ({ tradeId }: TradeRequest): string =>
+  `trade-request:${tradeId}`;
+
+export function openTradeWindow(
+  windows: WindowManager,
+  host: TradeWindowHost,
+  i18n: Pick<DelveI18n, 't'>,
+): void {
+  const trade = host.trading.trade.value;
+  if (!trade) return;
+  windows.open({
+    id: tradeWindowId(trade.id),
+    memoryKey: 'trade',
+    title: i18n.t('game.trade.title', { trader: trade.trader.name }),
+    icon: 'arrow-left-right',
+    width: 854,
+    height: 520,
+    minWidth: 640,
+    minHeight: 400,
+    component: TradeWindow,
+    props: { host },
+    // Whoever closes the window leaves the trade
+    beforeClose: () => {
+      host.trading.leave();
+      return true;
+    },
+  });
+}
+
+export function openTradeRequestWindow(
+  windows: WindowManager,
+  params: {
+    request: TradeRequest;
+    locale: () => 'ru' | 'en';
+    onAnswer: (accepted: boolean) => void;
+  },
+  i18n: Pick<DelveI18n, 't'>,
+): void {
+  const { trader, gift } = params.request;
+  windows.open({
+    id: tradeRequestWindowId(params.request),
+    memoryKey: 'trade-request',
+    title: gift ? i18n.t('game.trade.ask.giftTitle') : i18n.t('game.trade.ask.title', { trader }),
+    icon: gift ? 'gift' : 'arrow-left-right',
+    width: 440,
+    height: 210,
+    minWidth: 320,
+    minHeight: 180,
+    component: TradeRequestWindow,
+    props: params,
+    beforeClose: () => {
+      params.onAnswer(false);
+      return true;
+    },
+  });
+}
+
+export function openImageWindow(
+  windows: WindowManager,
+  params: { src: string; title: string; onShare?: () => void },
+): void {
+  windows.open({
+    id: `image:${params.title}:${params.src.slice(-80)}`,
+    memoryKey: 'doc:image',
+    title: params.title,
+    icon: 'image',
+    width: 480,
+    height: 560,
+    minWidth: 240,
+    minHeight: 240,
+    component: ImageWindow,
+    props: params,
   });
 }
 
@@ -537,6 +623,43 @@ export function openDocumentSheetWindow(
     props: {
       ctx: params.ctx,
       registry: params.registry,
+    },
+  });
+}
+
+/** Window over a part of an actor; the click that opened it closes it, unless the panel stays open. */
+export function toggleActorPanelWindow(
+  windows: WindowManager,
+  params: {
+    ctx: SheetContext<ActorDocument | ItemDocument>;
+    registry: ExtensionRegistry;
+    actor: ActorDocument;
+    panelId: string;
+    arg: string;
+  },
+): void {
+  const id = `panel:${params.panelId}:${params.actor.id}:${params.arg}`;
+  const panel = params.registry.getActorPanel(params.panelId);
+  if (windows.stack.get(id) && !panel?.staysOpen) {
+    windows.close(id);
+    return;
+  }
+  const title = panel?.title(params.actor, params.arg, params.ctx.locale.value);
+  if (!panel || !title) return;
+  windows.open({
+    id,
+    memoryKey: `panel:${params.panelId}`,
+    title,
+    icon: panel.icon ?? 'swords',
+    width: panel.defaultWidth ?? 520,
+    ...(panel.defaultHeight
+      ? { height: panel.defaultHeight, minWidth: 380, minHeight: 280 }
+      : { height: 180, minHeight: 100, autoHeight: true }),
+    component: DocumentSheetWindow,
+    props: {
+      ctx: params.ctx,
+      registry: params.registry,
+      panel: { component: panel.component, arg: params.arg },
     },
   });
 }

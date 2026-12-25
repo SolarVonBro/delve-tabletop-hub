@@ -1,0 +1,271 @@
+import type { ActorDocument, ItemDocument } from '@delve/shared';
+import { describe, expect, it } from 'vitest';
+import { preparePf2eActor } from '../actors/index.js';
+import { removeWithGrants } from '../effects/index.js';
+import { PF2E_TOKEN_HUD_PROVIDER } from '../hud/pf2eHudProvider.js';
+import { createPf2eActor, createPf2eItem } from '../schemas/index.js';
+import { focusPoolOf, looseSpellsOf, spellCollectionsOf, spellItemsOf } from './index.js';
+
+type Raw = Record<string, unknown>;
+
+const pc = (items: ItemDocument[], system: Raw = {}): ActorDocument =>
+  createPf2eActor('character', 'Mira', { details: { level: 5 }, ...system } as never, items);
+const entry = (id: string, preparedType: string, system: Raw = {}): ItemDocument =>
+  createPf2eItem('spellcastingEntry', id, { preparedType, ...system } as never, { id });
+const spell = (id: string, system: Raw = {}): ItemDocument =>
+  createPf2eItem('spell', id, { rank: 1, time: '2', entryId: 'e', ...system } as never, { id });
+
+const collection = (actor: ActorDocument, id = 'e') =>
+  spellCollectionsOf(preparePf2eActor(actor), 'en').find((it) => it.id === id)!;
+/** `{ cantrips: ['light'], 1: ['heal', null] }` */
+const shape = (actor: ActorDocument, id = 'e') =>
+  Object.fromEntries(
+    collection(actor, id).groups.map((group) => [
+      group.id,
+      group.active.map((it) => (it ? it.spell.id : null)),
+    ]),
+  );
+
+const run = (actor: ActorDocument, action: string) =>
+  PF2E_TOKEN_HUD_PROVIDER.onHudAction!(actor, action, 'en');
+const apply = (actor: ActorDocument, action: string): ActorDocument => {
+  const result = run(actor, action);
+  expect(result?.refused ?? false, `${action}: ${result?.message}`).toBe(false);
+  return {
+    ...actor,
+    items: result?.actorItemsPatch ?? actor.items,
+    system: result?.actorSystemPatch ?? actor.system,
+  } as ActorDocument;
+};
+const refused = (actor: ActorDocument, action: string): void => {
+  const result = run(actor, action);
+  expect(result).toMatchObject({ refused: true });
+  expect(result!.message).toBeTruthy();
+  expect(result!.chatCard).toBeUndefined();
+};
+const slot = (actor: ActorDocument, rank: number) =>
+  (actor.items.find((it) => it.id === 'e')!.system as { slots: Record<string, Raw> }).slots[rank]!;
+
+describe('spells of an entry by rank', () => {
+  it('lists the slots of a prepared caster, empty ones as well', () => {
+    const actor = pc([
+      entry('e', 'prepared', {
+        slots: {
+          '0': { value: 2, max: 2, preparedIds: ['light'] },
+          '2': { value: 2, max: 2, preparedIds: ['', 'heal'], expended: [false, true] },
+        },
+      }),
+      spell('light', { isCantrip: true }),
+      spell('heal'),
+    ]);
+    // Up to half the level of the character, rounded up
+    expect(shape(actor)).toEqual({ cantrips: ['light', null], 1: [], 2: [null, 'heal'], 3: [] });
+    const [cantrips, , second] = collection(actor).groups;
+    expect(cantrips!.active[0]).toMatchObject({ castRank: 3 });
+    expect(second!.active[1]).toMatchObject({ castRank: 2, expended: true });
+    expect(second!.uses).toEqual({ value: null, max: 2 });
+
+    expect(shape(apply(actor, 'toggle-slotless:e'))).toEqual({
+      cantrips: ['light', null],
+      2: [null, 'heal'],
+    });
+  });
+
+  it('shows a signature spell at every rank with slots', () => {
+    const actor = pc([
+      entry('e', 'spontaneous', {
+        slots: { '1': { value: 1, max: 3 }, '3': { value: 0, max: 2 } },
+      }),
+      spell('bolt', { signature: true }),
+      spell('fear'),
+      spell('fly', { heightenedRank: 3 }),
+    ]);
+    expect(shape(actor)).toEqual({ cantrips: [], 1: ['bolt', 'fear'], 2: [], 3: ['fly', 'bolt'] });
+    const third = collection(actor).groups.at(-1)!;
+    expect(third.active).toMatchObject([
+      { expended: true, virtual: false },
+      { expended: true, virtual: true, castRank: 3 },
+    ]);
+    refused(actor, 'cast:e:fly:1');
+    expect(run(apply(actor, 'set-slot:e:3:value:1'), 'cast:e:fly:3')?.chatCard?.subtitle).toContain(
+      'Rank 3',
+    );
+  });
+
+  it('spends the slots of a flexible caster by rank and counts the picked spells', () => {
+    let actor = pc([
+      entry('e', 'prepared', {
+        flexible: true,
+        slots: { '1': { value: 2, max: 2 }, '2': { value: 1, max: 1 } },
+      }),
+      spell('bolt', { signature: true }),
+      spell('fear'),
+    ]);
+    expect(shape(actor)).toMatchObject({ 1: ['bolt'], 2: ['bolt'] });
+    expect(collection(actor).flexibleAvailable).toEqual({ value: 1, max: 3 });
+    actor = apply(actor, 'cast:e:bolt:2');
+    expect(slot(actor, 2).value).toBe(0);
+    refused(actor, 'cast:e:bolt:2');
+    expect(slot(apply(actor, 'reset-slots:e:2'), 2).value).toBe(1);
+  });
+
+  it('gives a character one Focus Point for every focus spell, three at most', () => {
+    const focus = (n: number) => [
+      entry('e', 'focus'),
+      ...Array.from({ length: n }, (_, i) => spell(`f${i}`, { isFocus: true })),
+      spell('hymn', { isFocus: true, isCantrip: true }),
+    ];
+    const pool = (n: number) =>
+      focusPoolOf(
+        preparePf2eActor(pc(focus(n), { attributes: { focusPoints: { value: 3, max: 3 } } })),
+      );
+    expect([0, 1, 5].map((n) => pool(n).max)).toEqual([0, 1, 3]);
+    expect(shape(pc(focus(1)))).toEqual({ cantrips: ['hymn'], focus: ['f0'] });
+  });
+
+  it('keeps rituals apart and leaves out spells without an entry', () => {
+    const actor = pc([
+      entry('e', 'prepared', { slots: { '1': { value: 1, max: 1 } } }),
+      spell('raise', { isRitual: true, rank: 5, entryId: null }),
+      spell('lost', { entryId: null }),
+    ]);
+    expect(shape(actor, 'rituals')).toEqual({ 5: ['raise'] });
+    expect(looseSpellsOf(actor).map((it) => it.id)).toEqual(['lost']);
+    expect(run(actor, 'cast:e:lost:1')).toBeNull();
+    expect(run(actor, 'cast:rituals:raise:5')?.chatCard?.title).toBe('raise');
+  });
+});
+
+describe('changes to an entry', () => {
+  const wizard = () =>
+    pc([
+      entry('e', 'prepared', {
+        slots: { '0': { value: 1, max: 1 }, '1': { value: 2, max: 2 }, '2': { value: 1, max: 1 } },
+      }),
+      spell('light', { isCantrip: true }),
+      spell('heal'),
+      spell('fly', { rank: 2 }),
+    ]);
+
+  it('casts only a spell that is prepared and not expended', () => {
+    let actor = wizard();
+    refused(actor, 'cast:e:heal:1');
+    actor = apply(actor, 'prepare-spell:e:1::heal');
+    expect(slot(actor, 1).preparedIds).toEqual(['heal', '']);
+    refused(actor, 'cast:e:heal:2');
+    actor = apply(actor, 'cast:e:heal:1');
+    expect(slot(actor, 1)).toMatchObject({ value: 1, expended: [true, false] });
+    refused(actor, 'cast:e:heal:1');
+  });
+
+  it('prepares, unprepares and swaps, and refuses what does not fit', () => {
+    let actor = wizard();
+    refused(actor, 'prepare-spell:e:1:0:fly');
+    refused(actor, 'prepare-spell:e:1:0:light');
+    refused(actor, 'prepare-spell:e:0:0:heal');
+    actor = apply(actor, 'prepare-spell:e:0:0:light');
+    refused(actor, 'prepare-spell:e:0::light');
+    actor = apply(actor, 'prepare-spell:e:1:1:heal');
+    actor = apply(actor, 'toggle-slot:e:1:1');
+    actor = apply(actor, 'swap-slots:e:1:1:0');
+    expect(slot(actor, 1)).toMatchObject({ preparedIds: ['heal', ''], expended: [true, false] });
+    expect(slot(apply(actor, 'unprepare-spell:e:1::heal'), 1).preparedIds).toEqual(['', '']);
+  });
+
+  it('changes the number of slots and keeps what is prepared in them', () => {
+    let actor = apply(wizard(), 'prepare-spell:e:1:0:heal');
+    actor = apply(actor, 'toggle-slot:e:1:0');
+    actor = apply(actor, 'set-slot:e:1:max:3');
+    expect(slot(actor, 1)).toMatchObject({ value: 2, max: 3, preparedIds: ['heal', '', ''] });
+    actor = apply(actor, 'set-slot:e:3:max:1');
+    expect(slot(actor, 3)).toMatchObject({ value: 1, max: 1, preparedIds: [''] });
+  });
+
+  it('moves spells between entries and ranks', () => {
+    let actor = pc([
+      entry('e', 'prepared', { slots: { '1': { value: 1, max: 1, preparedIds: ['heal'] } } }),
+      entry('s', 'spontaneous', { slots: { '2': { value: 1, max: 1 } } }),
+      spell('heal'),
+      spell('ward', { isFocus: true, entryId: null }),
+    ]);
+    refused(actor, 'move-spell:ward:e:');
+    actor = apply(actor, 'move-spell:heal:s:2');
+    expect(slot(actor, 1).preparedIds).toEqual(['']);
+    expect(actor.items.find((it) => it.id === 'heal')!.system).toMatchObject({
+      entryId: 's',
+      heightenedRank: 2,
+    });
+    expect(shape(actor, 's')).toMatchObject({ 1: [], 2: ['heal'] });
+  });
+
+  it('keeps the order the player gives to spells and entries', () => {
+    let actor = pc([
+      entry('e', 'innate'),
+      entry('b', 'innate'),
+      spell('x'),
+      spell('y'),
+      spell('z'),
+    ]);
+    actor = apply(actor, 'sort-spell:z:x:0');
+    expect(shape(actor)[1]).toEqual(['z', 'x', 'y']);
+    actor = apply(actor, 'sort-spell:z:y:1');
+    expect(shape(actor)[1]).toEqual(['x', 'y', 'z']);
+    const ids = (it: ActorDocument) =>
+      spellCollectionsOf(preparePf2eActor(it), 'en').map(({ id }) => id);
+    expect(ids(apply(actor, 'sort-entry:b:e'))).toEqual(['b', 'e']);
+  });
+
+  it('counts the uses of an innate spell, one a day by default', () => {
+    let actor = pc([entry('e', 'innate'), spell('fly'), spell('light', { isCantrip: true })]);
+    actor = apply(actor, 'cast:e:fly:1');
+    refused(actor, 'cast:e:fly:1');
+    actor = apply(actor, 'set-innate:fly:max:3');
+    actor = apply(actor, 'reset-innate:fly');
+    expect(actor.items.find((it) => it.id === 'fly')!.system.uses).toEqual({ value: 3, max: 3 });
+    expect(run(actor, 'cast:e:light:3')?.actorItemsPatch).toBeUndefined();
+  });
+
+  it('removes the spells of an entry with it', () => {
+    expect(removeWithGrants(wizard().items, ['e'])).toEqual([]);
+  });
+});
+
+describe('activations', () => {
+  const gear = (id: string, system: Raw = {}) =>
+    createPf2eItem(
+      'consumable',
+      id,
+      {
+        category: 'scroll',
+        level: 3,
+        carryType: 'held',
+        uses: { value: 1, max: 1 },
+        ...system,
+      } as never,
+      { id },
+    );
+  const caster = entry('e', 'prepared', { tradition: 'arcane' });
+  const items = (list: ItemDocument[]) => spellItemsOf(preparePf2eActor(pc(list)), 'en');
+
+  it('lists scrolls and wands with a spell of the tradition', () => {
+    const bolt = spell('bolt', { entryId: 'scroll', traditions: ['arcane'] });
+    const [view] = items([caster, gear('scroll'), bolt]);
+    expect(view).toMatchObject({ kind: 'scroll', mustDraw: false, entry: { id: 'e' } });
+    expect(view!.groups).toMatchObject([{ id: 2, active: [{ castRank: 2, expended: false }] }]);
+    expect(items([caster, gear('scroll', { carryType: 'worn' }), bolt])[0]!.mustDraw).toBe(true);
+    for (const system of [{ carryType: 'stowed' }, { unidentified: true }, { quantity: 0 }]) {
+      expect(items([caster, gear('scroll', system), bolt])).toEqual([]);
+    }
+    expect(
+      items([caster, gear('scroll'), spell('b', { entryId: 'scroll', traditions: ['divine'] })]),
+    ).toEqual([]);
+    expect(items([entry('e', 'focus'), gear('scroll'), bolt])).toEqual([]);
+  });
+
+  it('takes the spell away with the last scroll', () => {
+    const bolt = spell('bolt', { entryId: 'scroll', traditions: ['arcane'] });
+    const actor = apply(pc([caster, gear('scroll', { quantity: 2 }), bolt]), 'cast-item:scroll');
+    expect(actor.items.map((it) => it.id)).toEqual(['e', 'scroll', 'bolt']);
+    expect(apply(actor, 'cast-item:scroll').items.map((it) => it.id)).toEqual(['e']);
+  });
+});

@@ -21,7 +21,10 @@ function skillsOf(ctx: HudActionContext): HudStatistic[] {
   ].flatMap((slug) => getStatistic(prepared, slug, locale) ?? []);
 }
 
-export function openTreatWounds(ctx: HudActionContext, preferred?: string): TokenHudInteractionResult | null {
+export function openTreatWounds(
+  ctx: HudActionContext,
+  preferred?: string,
+): TokenHudInteractionResult | null {
   const { actor, t, locale } = ctx;
   const skills = skillsOf(ctx);
   if (skills.length === 0) return null;
@@ -82,7 +85,10 @@ export function openTreatWounds(ctx: HudActionContext, preferred?: string): Toke
   };
 }
 
-function rollTreatWounds(ctx: HudActionContext, values: URLSearchParams): TokenHudInteractionResult | null {
+function rollTreatWounds(
+  ctx: HudActionContext,
+  values: URLSearchParams,
+): TokenHudInteractionResult | null {
   const { actor, prepared, t } = ctx;
   const skill = skillsOf(ctx).find((s) => s.slug === values.get('skill'));
   if (!skill) return null;

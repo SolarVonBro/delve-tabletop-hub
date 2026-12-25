@@ -46,8 +46,21 @@ import {
 import { heldShield, shieldState } from './defenses.js';
 import { preparePf2eItem } from './prepareItem.js';
 import type { DyingLimits } from '../combat/dying.js';
-import { applyActiveEffectLikes, collectRuleBatches, dyingLimits } from './ruleBatches.js';
-import { npcAttackOf, prepareNpcStrike, type NpcStrikeSetup, type PreparedNpcStrike } from './npcStrikes.js';
+import {
+  addMemoryConditions,
+  applyActiveEffectLikes,
+  collectRuleBatches,
+  conditionValues,
+  dyingLimits,
+  effectOptions,
+  trackedOptions,
+} from './ruleBatches.js';
+import {
+  npcAttackOf,
+  prepareNpcStrike,
+  type NpcStrikeSetup,
+  type PreparedNpcStrike,
+} from './npcStrikes.js';
 import { selectBaseSpeed } from './strikeRules.js';
 
 export type NpcAdjustment = 'normal' | 'weak' | 'elite';
@@ -227,40 +240,50 @@ export function prepareNpcData(
       if (npcImmuneSet.has(cKey.toLowerCase())) delete activeConditions[cKey];
     }
   }
+  const ruleBatches = collectRuleBatches({
+    source: `npc:${actor.name}`,
+    level: effectiveLevel,
+    rules: sys.rules,
+    items: preparedItems,
+  });
+  const optionsNow = (): Set<string> =>
+    buildRollOptions({
+      self: {
+        type: 'npc',
+        level: effectiveLevel,
+        size: sys.traits.size,
+        traits: sys.traits.value,
+        conditions: activeConditions,
+        shield: shieldState(heldShield(preparedItems), []),
+        hp: sys.attributes.hp,
+      },
+      toggles: { ...sys.rollOptionToggles, ...options.toggles },
+      extra: [
+        ...(options.extraRollOptions ?? []),
+        ...trackedOptions(preparedItems),
+        ...effectOptions(preparedItems),
+      ],
+    });
+  const runRules = (rollOptions: ReadonlySet<string>): RuleElementSynthetics =>
+    processRuleElements({
+      actorLevel: effectiveLevel,
+      abilities: sys.abilities,
+      rollOptions,
+      toggles: { ...sys.rollOptionToggles, ...options.toggles },
+      targetTokenId: options.targetTokenId,
+      batches: ruleBatches,
+      actorData: {
+        attributes: { ...sys.attributes, hp: { ...sys.attributes.hp } },
+        conditions: conditionValues(activeConditions),
+      },
+    });
+  addMemoryConditions(ruleBatches, activeConditions, npcImmuneSet, () => runRules(optionsNow()));
   const { drainedValue } = registerConditionModifiers(activeConditions, domainMap);
 
   const drainedHpPenalty = drainedValue > 0 ? Math.max(1, effectiveLevel) * drainedValue : 0;
 
-  const baseRollOptions = buildRollOptions({
-    self: {
-      type: 'npc',
-      level: effectiveLevel,
-      size: sys.traits.size,
-      traits: sys.traits.value,
-      conditions: activeConditions,
-      shield: shieldState(heldShield(preparedItems), []),
-      hp: sys.attributes.hp,
-    },
-    toggles: { ...sys.rollOptionToggles, ...options.toggles },
-    extra: options.extraRollOptions,
-  });
-
-  const synthetics = processRuleElements({
-    actorLevel: effectiveLevel,
-    abilities: sys.abilities,
-    rollOptions: baseRollOptions,
-    toggles: { ...sys.rollOptionToggles, ...options.toggles },
-    targetTokenId: options.targetTokenId,
-    batches: collectRuleBatches({
-      source: `npc:${actor.name}`,
-      level: effectiveLevel,
-      rules: sys.rules,
-      items: preparedItems,
-    }),
-    actorData: {
-      attributes: { ...sys.attributes, hp: { ...sys.attributes.hp } },
-    },
-  });
+  const baseRollOptions = optionsNow();
+  const synthetics = runRules(baseRollOptions);
   const rollOptions = new Set<string>(baseRollOptions);
   for (const opt of synthetics.rollOptions) rollOptions.add(opt);
   for (const trait of synthetics.actorTraits.remove) rollOptions.delete(`self:trait:${trait}`);
@@ -392,7 +415,9 @@ export function prepareNpcData(
     extraModifiers: makeTemplateMod('strike-attack-roll'),
   };
   const strikes: PreparedNpcStrike[] = [
-    ...preparedItems.filter((it) => it.type === 'melee').map((it) => prepareNpcStrike(it, strikeSetup)),
+    ...preparedItems
+      .filter((it) => it.type === 'melee')
+      .map((it) => prepareNpcStrike(it, strikeSetup)),
     // Attacks of `Strike` rules become NPC attacks; the last rule with a slug wins
     ...[...new Map(synthetics.strikes.map((s) => [s.slug, s] as const)).values()]
       .filter((s) => evaluatePredicate(s.predicate, rollOptions))
@@ -424,9 +449,7 @@ export function prepareNpcData(
     if (baseVal <= 0) continue;
     const spMods = adjusted(
       `${st}-speed`,
-      fromLand
-        ? (domainMap.get(`${st}-speed`) ?? [])
-        : collectBySelector(domainMap, `${st}-speed`),
+      fromLand ? (domainMap.get(`${st}-speed`) ?? []) : collectBySelector(domainMap, `${st}-speed`),
     );
     const spDelta =
       spMods.length > 0
@@ -485,10 +508,8 @@ export function prepareNpcData(
       }),
     { entryId: NO_ENTRY, reports: ownReports },
   ].flatMap(({ entryId, reports }) => (reports ? [{ entryId, ...reports }] : []));
-  const spellDC =
-    ownDC !== null ? (ownReports?.spellDC.totalModifier ?? null) : null;
-  const spellAttack =
-    ownAttack !== null ? (ownReports?.spellAttack.totalModifier ?? null) : null;
+  const spellDC = ownDC !== null ? (ownReports?.spellDC.totalModifier ?? null) : null;
+  const spellAttack = ownAttack !== null ? (ownReports?.spellAttack.totalModifier ?? null) : null;
 
   const recallKnowledgeDC = calculateRecallKnowledgeDC(effectiveLevel, sys.traits.rarity, {
     proficiencyWithoutLevel: options.proficiencyWithoutLevel,

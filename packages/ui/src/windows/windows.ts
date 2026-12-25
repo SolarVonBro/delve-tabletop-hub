@@ -1,6 +1,8 @@
 import {
   inject,
   markRaw,
+  onBeforeUnmount,
+  onMounted,
   shallowRef,
   type Component,
   type InjectionKey,
@@ -17,10 +19,20 @@ export interface WindowOpenOptions extends WindowSpec {
   beforeClose?: () => boolean | Promise<boolean>;
 }
 
+/** A button that the content of a window puts into its title bar. */
+export interface WindowControl {
+  id: string;
+  icon: string;
+  label: string;
+  /** Gets the button itself, so that a menu can open under it. */
+  onClick: (button: HTMLElement) => void;
+}
+
 interface Entry {
   component: Component;
   props: Record<string, unknown>;
   beforeClose?: () => boolean | Promise<boolean>;
+  controls?: () => readonly WindowControl[];
 }
 
 export interface WindowManager {
@@ -33,12 +45,16 @@ export interface WindowManager {
   closeTop(): Promise<boolean>;
   /** Lets the content of an open window answer `beforeClose` itself, e.g. to drop a preview. */
   guardClose(id: string, beforeClose: () => boolean | Promise<boolean>): void;
+  /** Buttons that the content adds to the title bar; `null` takes them away. */
+  setControls(id: string, controls: (() => readonly WindowControl[]) | null): void;
   content(id: string): Entry | undefined;
   setWorkArea(area: Rect): void;
   dispose(): void;
 }
 
 export const WINDOWS_KEY: InjectionKey<WindowManager> = Symbol('delve-windows');
+/** Id of the window that a component is shown in. */
+export const WINDOW_ID_KEY: InjectionKey<string> = Symbol('delve-window-id');
 export const WINDOW_MEMORY_KEY = 'delve.ui.windows';
 
 function loadMemory(storage: Pick<Storage, 'getItem'> | null): WindowMemory {
@@ -103,11 +119,13 @@ export function createWindowManager(
     open(opts) {
       const { component, props, beforeClose, ...spec } = opts;
       // Opening a window that is open already keeps the guard its content has set
-      const guard = beforeClose ?? entries.get(spec.id)?.beforeClose;
+      const previous = entries.get(spec.id);
+      const guard = beforeClose ?? previous?.beforeClose;
       entries.set(spec.id, {
         component: markRaw(component),
         props: props ?? {},
         beforeClose: guard,
+        controls: previous?.controls,
       });
       return stack.open(spec);
     },
@@ -125,6 +143,12 @@ export function createWindowManager(
       const entry = entries.get(id);
       if (entry) entries.set(id, { ...entry, beforeClose });
     },
+    setControls(id, controls) {
+      const entry = entries.get(id);
+      if (!entry) return;
+      entries.set(id, { ...entry, controls: controls ?? undefined });
+      version.value++;
+    },
     content: (id) => entries.get(id),
     setWorkArea: (area) => stack.setWorkArea(area),
     dispose() {
@@ -139,4 +163,15 @@ export function useWindows(): WindowManager {
   const m = inject(WINDOWS_KEY, null);
   if (!m) throw new Error('Delve windows are not installed (app.use(createDelveUi()))');
   return m;
+}
+
+/** Puts buttons into the title bar of the window around the component, for as long as it is mounted. */
+export function useWindowControls(controls: () => readonly WindowControl[]): void {
+  const manager = inject(WINDOWS_KEY, null);
+  const id = inject(WINDOW_ID_KEY, null);
+  if (!manager || id === null) return;
+  onMounted(() => manager.setControls(id, controls));
+  onBeforeUnmount(() => {
+    if (manager.content(id)?.controls === controls) manager.setControls(id, null);
+  });
 }

@@ -79,6 +79,12 @@ export const hudMessagesRu = {
       reset: 'Сбросить всё',
       save: 'Сохранить',
     },
+    image: {
+      show: 'Показать игрокам',
+      shown: 'Показано игрокам: {n}',
+      noPlayers: 'Сейчас никто из игроков не подключён.',
+      fromLibrary: 'Картинка ещё загружается от мастера…',
+    },
     healthStatus: {
       title: 'Статусы здоровья',
       open: 'Настроить статусы здоровья',
@@ -310,6 +316,12 @@ export const hudMessagesEn: typeof hudMessagesRu = {
       reset: 'Reset All',
       save: 'Save',
     },
+    image: {
+      show: 'Show Players',
+      shown: 'Shown to players: {n}',
+      noPlayers: 'No player is connected now.',
+      fromLibrary: 'The picture is still on its way from the GM…',
+    },
     healthStatus: {
       title: 'Health Statuses',
       open: 'Configure Health Statuses',
@@ -437,7 +449,10 @@ export const hudMessagesEn: typeof hudMessagesRu = {
         name: 'Effects Panel',
         hint: 'Show actor effects in the top right corner',
       },
-      trackerEnabled: { name: 'Combat Panel', hint: 'Show the turn order in the bottom right corner' },
+      trackerEnabled: {
+        name: 'Combat Panel',
+        hint: 'Show the turn order in the bottom right corner',
+      },
       trackerScaling: {
         name: 'Combat Panel: Texture Scaling',
         hint: 'Show combatants as large as their tokens',

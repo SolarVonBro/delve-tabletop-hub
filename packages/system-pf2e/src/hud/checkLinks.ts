@@ -48,7 +48,8 @@ const isSave = (slug: string): slug is keyof typeof SAVE_LABELS => slug in SAVE_
 
 /** The roller of a save is the target of the effect the text describes. */
 const isRolledByTarget = (params: Params): boolean =>
-  params['rollerrole'] === 'target' || (params['rollerrole'] !== 'origin' && isSave(linkSlug(params)));
+  params['rollerrole'] === 'target' ||
+  (params['rollerrole'] !== 'origin' && isSave(linkSlug(params)));
 
 function statisticName(slug: string, locale: HudLocale): string {
   const known = isSave(slug)
@@ -59,7 +60,10 @@ function statisticName(slug: string, locale: HudLocale): string {
         ? { ru: 'Чистая проверка', en: 'Flat Check' }
         : (SKILL_DEFINITIONS as Record<string, { ru: string; en: string } | undefined>)[slug];
   if (known) return known[locale];
-  return slug.replace(/(^|-)(\p{L})/gu, (_m, dash: string, ch: string) => (dash ? ' ' : '') + ch.toUpperCase());
+  return slug.replace(
+    /(^|-)(\p{L})/gu,
+    (_m, dash: string, ch: string) => (dash ? ' ' : '') + ch.toUpperCase(),
+  );
 }
 
 function labelOf(params: Params, locale: HudLocale): string {
@@ -85,13 +89,20 @@ function resolved(text: string, source: TextSource | undefined): number | null {
   if (!formula || !source || (!source.actor && !source.item)) return null;
   const filled = fillFormulaData(formula, rollDataOf(source.actor, source.item, source.rank));
   const term = parseTextDamage(filled)?.base[0]?.terms;
-  return term?.every(({ dice }) => !dice) ? term.reduce((sum, { modifier }) => sum + modifier, 0) : null;
+  return term?.every(({ dice }) => !dice)
+    ? term.reduce((sum, { modifier }) => sum + modifier, 0)
+    : null;
 }
 
 /** The DC of the text as the creature has it now: elite, weak, frightened (`getCheckDC`). */
 function ownDc(base: number, params: Params, { actor, item }: TextSource): number {
   const derived = actor?.system.derived as
-    | { synthetics?: RuleElementSynthetics; rollOptions?: readonly string[]; adjustment?: string; domainModifiers?: ReadonlyMap<string, readonly Pf2eModifierInput[]> }
+    | {
+        synthetics?: RuleElementSynthetics;
+        rollOptions?: readonly string[];
+        adjustment?: string;
+        domainModifiers?: ReadonlyMap<string, readonly Pf2eModifierInput[]>;
+      }
     | undefined;
   if (!actor || !derived) return base;
   const { synthetics, adjustment } = derived;
@@ -99,7 +110,12 @@ function ownDc(base: number, params: Params, { actor, item }: TextSource): numbe
   const name = params['name'] ?? item?.name ?? linkSlug(params);
   const domains = isFlat
     ? ['inline-flat-check-dc']
-    : ['all', 'inline-dc', ...(item ? [`${item.id}-inline-dc`] : []), `${slugifyPf2e(name)}-inline-dc`];
+    : [
+        'all',
+        'inline-dc',
+        ...(item ? [`${item.id}-inline-dc`] : []),
+        `${slugifyPf2e(name)}-inline-dc`,
+      ];
   const options = new Set([
     ...(derived.rollOptions ?? []),
     ...itemOptions(item),
@@ -118,7 +134,11 @@ function ownDc(base: number, params: Params, { actor, item }: TextSource): numbe
     options,
     domains,
   );
-  return 10 + resolveStatisticModifiers('inline-dc', '', adjusted, options, { captureTraces: false }).totalModifier;
+  return (
+    10 +
+    resolveStatisticModifiers('inline-dc', '', adjusted, options, { captureTraces: false })
+      .totalModifier
+  );
 }
 
 /** What the item of a text tells the predicates of rules. */
@@ -133,9 +153,11 @@ export const itemOptions = (item: ItemDocument | null): string[] => {
 };
 
 const traitsOfItem = (item: ItemDocument | null): string[] => {
-  const { traits } = item?.system as { traits?: unknown } | undefined ?? {};
+  const { traits } = (item?.system as { traits?: unknown } | undefined) ?? {};
   const list = Array.isArray(traits) ? traits : (traits as { value?: unknown } | undefined)?.value;
-  return Array.isArray(list) ? list.filter((trait): trait is string => typeof trait === 'string') : [];
+  return Array.isArray(list)
+    ? list.filter((trait): trait is string => typeof trait === 'string')
+    : [];
 };
 
 export const mergedTraits = (params: Params, item: ItemDocument | null): string[] => {
@@ -155,7 +177,9 @@ function settled(params: Params, viewer: TextLinkViewer): Record<string, string>
   const by = whole(adjustment) ?? 0;
   // What `resolve` gives is final already
   const dc =
-    base === null ? null : (isFixed || whole(text) === null ? base : ownDc(base, params, source)) + by;
+    base === null
+      ? null
+      : (isFixed || whole(text) === null ? base : ownDc(base, params, source)) + by;
   const against = againstOf(params);
   const name = params['name'] ?? source.item?.name;
   const traits = mergedTraits(params, source.item);
@@ -195,7 +219,11 @@ function visibleDc(params: Params, { source }: TextLinkViewer, locale: HudLocale
   return stat ? dcOfStatistic(stat) + (whole(params['adjustment']) ?? 0) : whole(params['shown']);
 }
 
-export function pf2eCheckLink(params: Params, locale: HudLocale, viewer: TextLinkViewer): TextCheckLink | null {
+export function pf2eCheckLink(
+  params: Params,
+  locale: HudLocale,
+  viewer: TextLinkViewer,
+): TextCheckLink | null {
   const slug = linkSlug(params);
   if (!slug) return null;
   const known = settled(params, viewer);
@@ -203,14 +231,18 @@ export function pf2eCheckLink(params: Params, locale: HudLocale, viewer: TextLin
   const link = {
     icon: ICONS[slug] ?? 'dice-d20',
     name: known['name'] ?? statisticName(slug, locale),
-    ...(params['roller'] === 'self' && viewer.source?.actor && !viewer.isGm && !viewer.mayAct ? { plain: true } : {}),
+    ...(params['roller'] === 'self' && viewer.source?.actor && !viewer.isGm && !viewer.mayAct
+      ? { plain: true }
+      : {}),
   };
   const dc = visibleDc(known, viewer, locale);
   const { showdc } = known;
   // The reader's own text hides nothing, unless it says so; for the others the link still carries `gm`
   const sees =
     showdc === 'all' ||
-    (viewer.knowsDc === true && !params['showdc']) || (showdc !== 'none' && viewer.isGm) || (showdc === 'owner' && viewer.mayAct === true);
+    (viewer.knowsDc === true && !params['showdc']) ||
+    (showdc !== 'none' && viewer.isGm) ||
+    (showdc === 'owner' && viewer.mayAct === true);
   if (dc === null) {
     return { ...link, label, params: known, ...(isDcHidden(known) ? { dcHidden: true } : {}) };
   }
@@ -234,7 +266,11 @@ const AREA_LABELS: Readonly<Record<string, readonly [ru: string, en: string, ico
   square: ['квадрат', 'square', 'square'],
 };
 
-export function pf2eAreaLink(params: Params, locale: HudLocale, viewer: TextLinkViewer): TextAreaLink | null {
+export function pf2eAreaLink(
+  params: Params,
+  locale: HudLocale,
+  viewer: TextLinkViewer,
+): TextAreaLink | null {
   const area = AREA_LABELS[linkSlug(params)];
   const text = params['distance'] ?? '';
   const distance = whole(text) ?? resolved(text, viewer.source);
@@ -326,14 +362,18 @@ export function handleCheckLink(
     ...traits.flatMap((trait) => [trait, `item:trait:${trait}`]),
   ]);
   const rollRequest: SheetRollRequest = {
-    label: params['name'] ? `${params['name']} (${statisticName(slug, locale)})` : labelOf(params, locale),
+    label: params['name']
+      ? `${params['name']} (${statisticName(slug, locale)})`
+      : labelOf(params, locale),
     formula: formatCheckFormula(totalOf(modifiers)),
     kind: isSave(slug) ? 'save' : flat || slug === 'perception' ? 'check' : 'skill',
     modifiers,
     // Of a save they say what caused it, not what it is
     ...(isSave(slug) || flat ? {} : { traits }),
     rollMode: options.includes('secret') ? secretRollMode(ctx.viewer) : undefined,
-    ...(dc !== null ? { dc: dc + (whole(params['adjustment']) ?? 0), dcHidden: params['showdc'] !== 'all' } : {}),
+    ...(dc !== null
+      ? { dc: dc + (whole(params['adjustment']) ?? 0), dcHidden: params['showdc'] !== 'all' }
+      : {}),
     check: {
       ...(flat
         ? { action: 'flat-check' }

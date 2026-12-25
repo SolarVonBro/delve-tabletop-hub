@@ -49,7 +49,9 @@ describe('Skills sidebar', () => {
     expect(card(model(pc()), id)?.proficient).toBe(false);
     expect(card(model(pc([feat('Clever Improviser')])), id)?.proficient).toBe(true);
     expect(card(model(pc([feat('Chirurgeon')])), id)?.proficient).toBe(false);
-    expect(card(model(pc([feat('Chirurgeon')])), 'skact-medicine-treat-wounds')?.proficient).toBe(true);
+    expect(card(model(pc([feat('Chirurgeon')])), 'skact-medicine-treat-wounds')?.proficient).toBe(
+      true,
+    );
   });
 
   it('lets a chirurgeon roll Crafting for Medicine', () => {
@@ -76,24 +78,30 @@ describe('Skills sidebar', () => {
 
 describe('Feats sidebar', () => {
   it('nests granted feats, and keeps feats that grant each other', () => {
-    const grantedBy = (item: ItemDocument, id: string): ItemDocument => ({
+    const linked = (item: ItemDocument, by: string | null, gives: string | null): ItemDocument => ({
       ...item,
-      flags: { pf2e: { grantedBy: { id } } },
+      flags: {
+        pf2e: {
+          ...(by ? { grantedBy: { id: by } } : {}),
+          ...(gives ? { itemGrants: { given: { id: gives } } } : {}),
+        },
+      },
     });
     const actor = pc([
-      feat('Parent', { category: 'class' }),
-      grantedBy(feat('Child', { category: 'skill' }), 'Parent'),
-      grantedBy(feat('Grandchild'), 'Child'),
-      grantedBy(feat('LoopA'), 'LoopB'),
-      grantedBy(feat('LoopB'), 'LoopA'),
+      linked(feat('Parent', { category: 'class' }), null, 'Child'),
+      linked(feat('Child', { category: 'skill' }), 'Parent', 'Grandchild'),
+      linked(feat('Grandchild'), 'Child', null),
+      linked(feat('LoopA'), 'LoopB', 'LoopB'),
+      linked(feat('LoopB'), 'LoopA', 'LoopA'),
     ]);
     const drawer = model(actor).drawers!.find((d) => d.id === 'feats')!;
     expect(drawer.sections[0]!.items.map((it) => [it.label, it.depth ?? 0])).toEqual([
       ['Parent', 0],
       ['Child', 1],
       ['Grandchild', 2],
+      ['LoopA', 0],
+      ['LoopB', 0],
     ]);
-    expect(drawer.sections[1]!.items.map((it) => it.label)).toEqual(['LoopA', 'LoopB']);
   });
 });
 
@@ -141,7 +149,7 @@ describe('Extras sidebar', () => {
     ]);
     const modifier = (query: string) =>
       run(actor, `${map!.actionPrefix}${query}`)?.rollRequest?.formula;
-    expect(modifier('statistic=athletics&map=1&agile=true')).toContain("- 3");
+    expect(modifier('statistic=athletics&map=1&agile=true')).toContain('- 3');
     expect(modifier('statistic=athletics&map=2&agile=false')).toContain('- 9');
 
     const escape = run(actor, 'alternates:extra:escape:2')?.dialog?.form;
@@ -161,7 +169,11 @@ describe('Extras sidebar', () => {
     const shown = { getSetting: (key: string) => key === 'metagameSecretChecks' };
     const mode = (viewer?: TokenHudViewerContext) =>
       run(pc(), 'roll-recall-knowledge:arcana', viewer)?.rollRequest?.rollMode;
-    expect([mode({}), mode({ isGm: true }), mode(shown)]).toEqual(['blindroll', 'gmroll', undefined]);
+    expect([mode({}), mode({ isGm: true }), mode(shown)]).toEqual([
+      'blindroll',
+      'gmroll',
+      undefined,
+    ]);
     expect(card(model(pc(), shown), 'skact-stealth-hide')?.rollMode).toBeUndefined();
   });
 
@@ -230,7 +242,8 @@ describe('Extras sidebar', () => {
     expect(actor.system.conditions).toEqual({ drained: 1, wounded: 1 });
     expect(actor.system.attributes).toMatchObject({ hp: { value: 7, temp: 4 } });
     const freq = (id: string) =>
-      (actor.items.find((it) => it.id === id)!.system as { frequency: { value: number } }).frequency.value;
+      (actor.items.find((it) => it.id === id)!.system as { frequency: { value: number } }).frequency
+        .value;
     expect([freq('daily'), freq('weekly')]).toEqual([1, 0]);
   });
 
@@ -246,7 +259,10 @@ describe('Extras sidebar', () => {
       ],
     });
     const potion = createPf2eItem('equipment', 'Infused', { temporary: true }, { id: 'infused' });
-    const actor = pc([fast, potion], { attributes: { hp: { value: 1 } }, conditions: { wounded: 1 } });
+    const actor = pc([fast, potion], {
+      attributes: { hp: { value: 1 } },
+      conditions: { wounded: 1 },
+    });
     expect(run(actor, 'rest-for-night')?.dialog?.options?.[0]?.actionId).toBe(
       'rest-for-night:confirmed',
     );
@@ -271,7 +287,8 @@ describe('Extras sidebar', () => {
       value,
       ...(predicate ? { predicate } : {}),
     });
-    const feat = (id: string, rules: unknown[]) => createPf2eItem('feat', id, { rules, slug: id }, { id });
+    const feat = (id: string, rules: unknown[]) =>
+      createPf2eItem('feat', id, { rules, slug: id }, { id });
     const toughness = feat('toughness', [like('subtract', 'recoveryDC', 1)]);
     const stoutness = feat('mountains-stoutness', [
       like('downgrade', 'recoveryDC', 6, ['feat:toughness']),
@@ -319,7 +336,14 @@ describe('Hazard, vehicle and familiar HUD', () => {
         details: { disable: 'Cut the red wire', disableChecks: [{ skill: 'thievery', dc: 22 }] },
         attributes: { hardness: 9, saves: { fortitude: 8, reflex: 3, will: null } },
       },
-      [createPf2eItem('melee', 'Blade', { bonus: 14, damageRolls: [{ damage: '2d10' }] }, { id: 'b' })],
+      [
+        createPf2eItem(
+          'melee',
+          'Blade',
+          { bonus: 14, damageRolls: [{ damage: '2d10' }] },
+          { id: 'b' },
+        ),
+      ],
     );
     const m = model(hazard);
     expect(m).toMatchObject({ hardness: 9, actorType: 'hazard' });

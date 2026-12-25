@@ -1,6 +1,8 @@
 import {
+  FrameAssembler,
   base64ToBytes,
   bytesToBase64,
+  splitFrame,
   type TransportChannel,
   type TransportKind,
 } from '../protocol/index.js';
@@ -28,6 +30,7 @@ export class RelayFallbackPeerLink implements PeerLink {
   readonly transportKind: TransportKind = 'relay';
 
   private readonly signaling: SignalingClient;
+  private readonly assembler = new FrameAssembler();
   private state: ConnectionState;
   private rttMs = 0;
   private bytesSent = 0;
@@ -81,12 +84,14 @@ export class RelayFallbackPeerLink implements PeerLink {
 
   send(channel: TransportChannel, data: Uint8Array): boolean {
     if (this.state !== 'connected') return false;
-    const ok = this.signaling.send({
-      type: 'relay.frame',
-      targetPeerId: this.peerId,
-      channel,
-      payloadBase64: bytesToBase64(data),
-    });
+    const ok = (channel === 'state' ? splitFrame(data) : [data]).every((part) =>
+      this.signaling.send({
+        type: 'relay.frame',
+        targetPeerId: this.peerId,
+        channel,
+        payloadBase64: bytesToBase64(part),
+      }),
+    );
     if (ok) {
       this.bytesSent += data.byteLength;
       this.messagesSent += 1;
@@ -120,9 +125,11 @@ export class RelayFallbackPeerLink implements PeerLink {
     if (msg.type !== 'relay.frame' || msg.fromPeerId !== this.peerId) return;
     const bytes = base64ToBytes(msg.payloadBase64);
     this.bytesReceived += bytes.byteLength;
+    const frame = msg.channel === 'state' ? this.assembler.push(bytes) : bytes;
+    if (!frame) return;
     this.messagesReceived += 1;
     for (const cb of this.frameHandlers) {
-      cb(msg.channel, bytes);
+      cb(msg.channel, frame);
     }
   }
 

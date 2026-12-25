@@ -37,6 +37,9 @@ import {
   SKILL_DEFINITIONS,
   SKILL_SLUGS,
   SPEED_TYPES,
+  languageLabel,
+  languageSlug,
+  senseLabel,
   type AttributeSlug,
   type CreatureSize,
   type Rarity,
@@ -212,10 +215,15 @@ const transferTargetOptions = computed<SelectOption<string>[]>(() => {
   const selfId = preparedNpc.value?.id;
   const targets = props.ctx
     .getWorldActors()
-    .filter((a) => a.id !== selfId && (a.type === 'loot' || a.type === 'character' || a.type === 'party'));
+    .filter(
+      (a) => a.id !== selfId && (a.type === 'loot' || a.type === 'character' || a.type === 'party'),
+    );
   return [
     { value: '', label: t('pf2e.npc.selectLootTarget') },
-    ...targets.map((a) => ({ value: a.id, label: `${a.name} (${t(`pf2e.actorTypes.${a.type}`)})` })),
+    ...targets.map((a) => ({
+      value: a.id,
+      label: `${a.name} (${t(`pf2e.actorTypes.${a.type}`)})`,
+    })),
   ];
 });
 
@@ -304,7 +312,8 @@ function addCondition(): void {
   const spec = CONDITION_CATALOG[newCondSlug.value];
   const next = { ...rawSys.value.conditions };
   if (spec?.valued) {
-    const prev = typeof next[newCondSlug.value] === 'number' ? (next[newCondSlug.value] as number) : 0;
+    const prev =
+      typeof next[newCondSlug.value] === 'number' ? (next[newCondSlug.value] as number) : 0;
     next[newCondSlug.value] = Math.min(spec.maxValue ?? 4, prev + 1);
   } else {
     next[newCondSlug.value] = true;
@@ -405,9 +414,7 @@ function postNpcStrikeToChat(strike: PreparedNpcStrike): void {
 function rollRecallKnowledge(): void {
   if (!preparedNpc.value || !derived.value) return;
   const rk = recallKnowledge.value;
-  const skillNames = rk.skills
-    .map((s) => (loc.value === 'ru' ? s.labelRu : s.labelEn))
-    .join(', ');
+  const skillNames = rk.skills.map((s) => (loc.value === 'ru' ? s.labelRu : s.labelEn)).join(', ');
   const lines = [
     `${t('pf2e.npc.rkSkills')}: ${skillNames}`,
     `${t('pf2e.npc.rkStandard')}: ${t('pf2e.common.dc')} ${rk.standardDc}`,
@@ -479,8 +486,8 @@ function rollSpellAttack(entryId: string, ev?: MouseEvent): void {
 }
 
 const entryOfSpell = (spell: ItemDocument): string =>
-  (spellEntries.value.find((entry) => entry.id === spell.system.entryId) ?? spellEntries.value[0])?.id ??
-  NO_ENTRY;
+  (spellEntries.value.find((entry) => entry.id === spell.system.entryId) ?? spellEntries.value[0])
+    ?.id ?? NO_ENTRY;
 
 /** A creature casts a prepared spell at the rank it is prepared at: no rank is named here. */
 function castNpcSpell(spell: ItemDocument): void {
@@ -498,7 +505,10 @@ function transferSingleItem(item: ItemDocument): void {
   if (!outcome.ok) return;
   const cleanTargetSys = { ...(outcome.updatedTarget.system ?? {}) };
   delete cleanTargetSys['derived'];
-  props.ctx.updateWorldActor(target.id, { items: outcome.updatedTarget.items, system: cleanTargetSys });
+  props.ctx.updateWorldActor(target.id, {
+    items: outcome.updatedTarget.items,
+    system: cleanTargetSys,
+  });
   props.ctx.updateDocument({ items: outcome.updatedSource.items });
   pushToast({
     tone: 'success',
@@ -753,7 +763,9 @@ function onDropSheet(ev: DragEvent): void {
               @click="rollReport(derived.perception, t('pf2e.common.perception'), 'check', $event)"
             >
               <span class="pf2e-stat-label">{{ t('pf2e.common.perception') }}</span>
-              <span class="pf2e-stat-val">{{ formatSigned(derived.perception.totalModifier) }}</span>
+              <span class="pf2e-stat-val">{{
+                formatSigned(derived.perception.totalModifier)
+              }}</span>
             </button>
 
             <div class="pf2e-stat-box">
@@ -817,7 +829,9 @@ function onDropSheet(ev: DragEvent): void {
                 :value="rawSys.abilities[attr]"
                 @change="setAbility(attr, Number(($event.target as HTMLInputElement).value) || 0)"
               />
-              <strong v-else class="pf2e-stat-val">{{ formatSigned(rawSys.abilities[attr]) }}</strong>
+              <strong v-else class="pf2e-stat-val">{{
+                formatSigned(rawSys.abilities[attr])
+              }}</strong>
             </div>
           </div>
 
@@ -890,18 +904,14 @@ function onDropSheet(ev: DragEvent): void {
                 :options="rarityOptions"
                 :label="t('pf2e.item.rarity')"
                 size="sm"
-                @update:model-value="
-                  patchSystem({ traits: { ...rawSys.traits, rarity: $event } })
-                "
+                @update:model-value="patchSystem({ traits: { ...rawSys.traits, rarity: $event } })"
               />
               <DuiSelect
                 :model-value="rawSys.traits.size"
                 :options="sizeOptions"
                 :label="t('pf2e.browser.size')"
                 size="sm"
-                @update:model-value="
-                  patchSystem({ traits: { ...rawSys.traits, size: $event } })
-                "
+                @update:model-value="patchSystem({ traits: { ...rawSys.traits, size: $event } })"
               />
               <div class="pf2e-row">
                 <DuiTextField
@@ -916,15 +926,12 @@ function onDropSheet(ev: DragEvent): void {
               </div>
             </div>
             <DuiTextField
-              :model-value="rawSys.details.languages.join(', ')"
+              :model-value="rawSys.details.languages.map((x) => languageLabel(x, loc)).join(', ')"
               :label="t('pf2e.character.languages')"
               size="sm"
               @update:model-value="
                 patchDetails({
-                  languages: $event
-                    .split(',')
-                    .map((x) => x.trim())
-                    .filter(Boolean),
+                  languages: $event.split(',').map(languageSlug).filter(Boolean),
                 })
               "
             />
@@ -937,15 +944,11 @@ function onDropSheet(ev: DragEvent): void {
           >
             <span v-if="rawSys.senses.length > 0">
               <strong>{{ `${t('pf2e.character.senses')}: ` }}</strong>
-              {{
-                rawSys.senses
-                  .map((s) => `${formatTraitLabel(s.type, loc)}${s.range ? ` ${s.range}` : ''}`)
-                  .join(', ')
-              }}
+              {{ rawSys.senses.map((s) => senseLabel(s, loc)).join(', ') }}
             </span>
             <span v-if="rawSys.details.languages.length > 0">
               <strong>{{ `${t('pf2e.character.languages')}: ` }}</strong>
-              {{ rawSys.details.languages.join(', ') }}
+              {{ rawSys.details.languages.map((x) => languageLabel(x, loc)).join(', ') }}
             </span>
           </div>
 
@@ -1088,10 +1091,18 @@ function onDropSheet(ev: DragEvent): void {
                   <button type="button" class="pf2e-roll-btn" @click="rollNpcStrike(st, 2, $event)">
                     {{ formatSigned(st.attackModifier + st.map[2]) }}
                   </button>
-                  <button type="button" class="pf2e-roll-btn" @click="rollNpcDamage(st, false, $event)">
+                  <button
+                    type="button"
+                    class="pf2e-roll-btn"
+                    @click="rollNpcDamage(st, false, $event)"
+                  >
                     {{ t('pf2e.npc.damageShort') }}
                   </button>
-                  <button type="button" class="pf2e-roll-btn" @click="rollNpcDamage(st, true, $event)">
+                  <button
+                    type="button"
+                    class="pf2e-roll-btn"
+                    @click="rollNpcDamage(st, true, $event)"
+                  >
                     {{ t('pf2e.common.crit') }}
                   </button>
                   <DuiIconButton
@@ -1204,7 +1215,9 @@ function onDropSheet(ev: DragEvent): void {
                 </div>
               </div>
               <DuiEnrichedText
-                v-if="expandedAbilityId === ab.id && String(ab.system?.['description'] ?? '').trim()"
+                v-if="
+                  expandedAbilityId === ab.id && String(ab.system?.['description'] ?? '').trim()
+                "
                 :content="String(ab.system?.['description'] ?? '')"
                 :is-gm="ctx.isGm"
                 :origin="{ itemId: ab.id }"
@@ -1221,7 +1234,10 @@ function onDropSheet(ev: DragEvent): void {
             <div class="pf2e-card-head">
               <div class="pf2e-row">
                 <span>{{ t('pf2e.common.spells') }}</span>
-                <DuiBadge v-if="spellEntries.length === 0 && derived.spellDC !== null" tone="accent">
+                <DuiBadge
+                  v-if="spellEntries.length === 0 && derived.spellDC !== null"
+                  tone="accent"
+                >
                   {{ `${t('pf2e.character.spellDc')} ${derived.spellDC}` }}
                 </DuiBadge>
                 <button
@@ -1276,13 +1292,17 @@ function onDropSheet(ev: DragEvent): void {
                   :data-testid="`pf2e-npc-entry-${field.key}`"
                   size="sm"
                   @update:model-value="
-                    ctx.updateEmbeddedItem(ent.id, { system: { ...ent.system, [field.key]: $event } })
+                    ctx.updateEmbeddedItem(ent.id, {
+                      system: { ...ent.system, [field.key]: $event },
+                    })
                   "
                 />
               </div>
               <div v-else-if="statsOfEntry(ent.id)" class="pf2e-row">
                 <DuiBadge tone="accent">
-                  {{ `${t('pf2e.character.spellDc')} ${statsOfEntry(ent.id)!.spellDC.totalModifier}` }}
+                  {{
+                    `${t('pf2e.character.spellDc')} ${statsOfEntry(ent.id)!.spellDC.totalModifier}`
+                  }}
                 </DuiBadge>
                 <button
                   type="button"
@@ -1332,11 +1352,7 @@ function onDropSheet(ev: DragEvent): void {
                 </button>
               </div>
               <div class="pf2e-row">
-                <button
-                  type="button"
-                  class="pf2e-roll-btn primary"
-                  @click="castNpcSpell(sp)"
-                >
+                <button type="button" class="pf2e-roll-btn primary" @click="castNpcSpell(sp)">
                   {{ t('pf2e.character.cast') }}
                 </button>
                 <DuiIconButton
@@ -1517,7 +1533,9 @@ function onDropSheet(ev: DragEvent): void {
                 <DuiCheckbox
                   v-if="ef.type === 'effect'"
                   :model-value="
-                    Boolean((ef.system?.['duration'] as { sustained?: boolean } | undefined)?.sustained)
+                    Boolean(
+                      (ef.system?.['duration'] as { sustained?: boolean } | undefined)?.sustained,
+                    )
                   "
                   :disabled="!ctx.editable"
                   :label="t('pf2e.item.sustained')"

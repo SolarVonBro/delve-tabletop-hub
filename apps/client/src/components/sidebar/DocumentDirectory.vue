@@ -35,12 +35,15 @@ const props = withDefaults(
     primaryActionIcon?: string;
     primaryActionLabel?: string;
     acceptDropItem?: boolean;
+    /** Further lines of the menu of an entry. */
+    extraMenu?: (id: string) => readonly MenuEntry[];
   }>(),
   {
     createLabel: undefined,
     primaryActionIcon: undefined,
     primaryActionLabel: undefined,
     acceptDropItem: false,
+    extraMenu: undefined,
   },
 );
 
@@ -55,7 +58,7 @@ const emit = defineEmits<{
   'create-folder': [payload: { name: string; parentId: string | null; color: string }];
   'update-folder': [payload: { id: string; name?: string; color?: string }];
   'delete-folder': [id: string];
-  'drop-item-on-doc': [payload: { targetId: string; drag: DelveDragPayload }];
+  'drop-item-on-doc': [payload: { targetId: string; drag: DelveDragPayload; shift: boolean }];
 }>();
 
 const { t } = useI18n();
@@ -294,6 +297,7 @@ function openItemMenu(ev: MouseEvent, item: DirectoryItem): void {
       },
     );
   }
+  entries.push(...(props.extraMenu?.(item.id) ?? []));
 
   openContextMenu(ev, entries);
 }
@@ -361,8 +365,13 @@ function onItemDrop(ev: DragEvent, target: DirectoryItem): void {
   dragOverDocId.value = null;
   if (!props.acceptDropItem) return;
   const payload = readDragPayload(ev);
-  if (!payload || payload.kind !== 'Item') return;
-  emit('drop-item-on-doc', { targetId: target.id, drag: payload });
+  // A thing from an inventory comes as a card of its owner
+  const isItem =
+    payload?.kind === 'Item' ||
+    payload?.documentType === 'Item' ||
+    (payload?.kind === 'SystemAction' && payload.actionKind === 'item');
+  if (!payload || !isItem) return;
+  emit('drop-item-on-doc', { targetId: target.id, drag: payload, shift: ev.shiftKey });
 }
 </script>
 

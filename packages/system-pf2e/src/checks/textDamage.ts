@@ -41,7 +41,11 @@ export interface TextDamage {
   readonly parts: (given: Iterable<string>, target?: unknown) => DamageParts;
 }
 
-export function textDamage(link: TextLink, actor: ActorDocument | null, locale: Locale): TextDamage | null {
+export function textDamage(
+  link: TextLink,
+  actor: ActorDocument | null,
+  locale: Locale,
+): TextDamage | null {
   const { params, item, rank } = link;
   const formula = params['value'] ?? '';
   const read = parseTextDamage(fillFormulaData(formula, rollDataOf(actor, item, rank)));
@@ -55,7 +59,9 @@ export function textDamage(link: TextLink, actor: ActorDocument | null, locale: 
     : [
         ...kinds,
         ...kinds.map((kind) => `inline-${kind}`),
-        ...(item ? kinds.flatMap((kind) => [`${item.id}-inline-${kind}`, `${slug}-inline-${kind}`]) : []),
+        ...(item
+          ? kinds.flatMap((kind) => [`${item.id}-inline-${kind}`, `${slug}-inline-${kind}`])
+          : []),
         ...wordsOf(params['domains']).filter((domain) => DOMAIN.test(domain)),
       ];
   const about = itemOptions(item);
@@ -63,7 +69,9 @@ export function textDamage(link: TextLink, actor: ActorDocument | null, locale: 
     ...traits,
     ...traits.map((trait) => `item:trait:${trait}`),
     ...wordsOf(params['options']),
-    ...optionsOfLink({ ...link, params: { ...params, rollerrole: 'origin' } }, traits).filter((option) => !option.startsWith('target:')),
+    ...optionsOfLink({ ...link, params: { ...params, rollerrole: 'origin' } }, traits).filter(
+      (option) => !option.startsWith('target:'),
+    ),
   ];
   return {
     name: params['name'] ?? item?.name ?? '',
@@ -77,25 +85,37 @@ export function textDamage(link: TextLink, actor: ActorDocument | null, locale: 
         {}) as Partial<NpcDerivedData>;
       const options = new Set([...given, ...own, ...about]);
       const rules: DamageRules = { synthetics, domains, options, roll: { target }, locale };
-      const change = (options.has('item:frequency:limited') ? 4 : 2) * (adjustment === 'elite' ? 1 : -1);
+      const change =
+        (options.has('item:frequency:limited') ? 4 : 2) * (adjustment === 'elite' ? 1 : -1);
       const isChanged = adjustment === 'elite' || adjustment === 'weak';
       const materials = item?.system.material as { type?: DamageMaterial | null } | undefined;
-      const base = read.base.map(
-        (part, i): BaseDamage =>
-          i > 0
-            ? part
-            : {
-                ...part,
-                terms: isChanged ? [...part.terms, { modifier: change, dice: null }] : part.terms,
-                materials: [...new Set([...(part.materials ?? []), ...(materials?.type ? [materials.type] : [])])],
-              },
+      // The mindshift trait of psychics: the damage may become mental
+      const typed = item?.system.mindshift
+        ? read.base.map((part): BaseDamage => ({ ...part, damageType: 'mental' }))
+        : read.base;
+      const base = typed.map((part, i): BaseDamage =>
+        i > 0
+          ? part
+          : {
+              ...part,
+              terms: isChanged ? [...part.terms, { modifier: change, dice: null }] : part.terms,
+              materials: [
+                ...new Set([
+                  ...(part.materials ?? []),
+                  ...(materials?.type ? [materials.type] : []),
+                ]),
+              ],
+            },
       );
       const bonuses = resolveDeferredValues(
         domains.flatMap((domain) => domainModifiers?.get(domain) ?? []),
         rules.roll,
       );
       const byRules = actor
-        ? applyDamageRules({ base, dice: [], modifiers: [], bonuses: adjustDamage(rules, bonuses) }, rules)
+        ? applyDamageRules(
+            { base, dice: [], modifiers: [], bonuses: adjustDamage(rules, bonuses) },
+            rules,
+          )
         : { dice: [], modifiers: [] };
       return {
         base: actor && item ? alterBase(base, rules) : base,
@@ -139,7 +159,10 @@ export function pf2eDamageLink(
     : altered
       ? `${locale === 'ru' ? 'Базовая' : 'Base'}: ${describeDamage(plain, locale)}`
       : undefined;
-  const short = formula.replace(/^\{|\}$/g, '').replace(/\[[^\]]*\]/g, '').replace(/,/g, ' + ');
+  const short = formula
+    .replace(/^\{|\}$/g, '')
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/,/g, ' + ');
   return {
     label: params['shortlabel'] ? short : (label ?? said),
     icon: faces ? `dice-d${faces}` : 'dices',

@@ -53,10 +53,12 @@ export function getProficiencyOptions(
   }));
 }
 
+export const getProficiencyLabel = (rank: ProficiencyRank, locale: Pf2eLocale): string =>
+  PROFICIENCY_RANK_LABELS[rank][locale];
+
 export function getProficiencyShort(rank: ProficiencyRank, locale: Pf2eLocale): string {
-  const ru = ['Н', 'О', 'Э', 'М', 'Л'] as const;
-  const en = ['U', 'T', 'E', 'M', 'L'] as const;
-  return locale === 'ru' ? ru[rank] : en[rank];
+  const label = PROFICIENCY_RANK_LABELS[rank];
+  return (locale === 'ru' ? label.shortRu : label.shortEn) ?? '';
 }
 
 export function getAttributeOptions(

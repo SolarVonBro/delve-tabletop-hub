@@ -36,6 +36,7 @@ import {
   type GameSystemPlugin,
   type PluginCatalogEntry,
 } from './index.js';
+import { coerceSettingValue } from './runtime/extensionRegistry.js';
 
 // Wall-clock budgets hold on a dev machine; shared CI runners are slower and noisy.
 const PERF_SLACK = process.env.CI ? 4 : 1;
@@ -154,6 +155,15 @@ describe('Phase 8 — PluginManager, No-Restart Toggle, Fault Isolation & GameSy
         });
       },
     };
+
+    const places = {
+      type: 'set',
+      choices: { loot: 'Loot', shop: 'Shop' },
+      default: ['loot'],
+    } as never;
+    expect(coerceSettingValue(places, ['shop', 'moon', 'loot'])).toEqual(['loot', 'shop']);
+    expect(coerceSettingValue(places, [])).toEqual([]);
+    expect(coerceSettingValue(places, true)).toEqual(['loot']);
 
     pm.installPlugin(testPluginV1, 'catalog');
     expect(pm.getPlugin('third-party-mod')?.active).toBe(false);
@@ -399,6 +409,11 @@ describe('Phase 8 — PluginManager, No-Restart Toggle, Fault Isolation & GameSy
           label: 'Лист героя',
           isDefault: true,
         });
+        ctx.registerActorPanel({
+          id: 'hero-attack',
+          component: {},
+          title: (actor, arg) => (arg === 'sword' ? `${actor.name}: меч` : null),
+        });
         ctx.registerHudProvider({
           id: 'hero-hud',
           getActionsForToken: (token) => [
@@ -455,6 +470,8 @@ describe('Phase 8 — PluginManager, No-Restart Toggle, Fault Isolation & GameSy
     expect(pm.registry.getSheets('Actor')).toHaveLength(1);
     expect(pm.registry.getGridRules()?.diagonals).toBe('5-10-5');
     const hero = createDocument('Actor', { name: 'Hero', type: 'hero' });
+    expect(pm.registry.getActorPanel('hero-attack')?.title(hero, 'sword', 'ru')).toBe('Hero: меч');
+    expect(pm.registry.getActorPanel('gone')).toBeNull();
     expect(pm.registry.getCombatHooks()?.initiativeRoll?.(hero, 'en')?.formula).toBe('1d20+4');
     expect(pm.registry.getCompendiumPacks()).toHaveLength(1);
     expect(pm.registry.getSetting<boolean>('mini-d20-system', 'variantRule')).toBe(true);

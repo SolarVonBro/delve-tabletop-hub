@@ -19,19 +19,14 @@ import {
 import { actionModifiers, totalOf } from './actionRolls.js';
 import { infoOf } from './describe.js';
 import { askChoice, splitAnswers } from './effectChoices.js';
-import {
-  foundryActionIcon,
-  hasFeat,
-  type HudActionContext,
-  type HudLocale,
-} from './shared.js';
+import { foundryActionIcon, hasFeat, type HudActionContext, type HudLocale } from './shared.js';
 import { PF2E_SKILL_ACTION_GROUPS, type Pf2eSkillActionDef } from './skillActionsCatalog.js';
 import { getStatistic, secretRollMode, statisticCheck, type HudStatistic } from './stats.js';
 
 /** Skills sidebar, matching `reonZ/pf2e-hud` `src/hud/sidebar/skills/**`. */
 
 const RANK_LABELS = {
-  ru: ['Н', 'О', 'Э', 'М', 'Л'],
+  ru: ['Н', 'Т', 'Э', 'М', 'Л'],
   en: ['U', 'T', 'E', 'M', 'L'],
 } as const;
 const RANK_CODES = ['U', 'T', 'E', 'M', 'L'] as const;
@@ -50,7 +45,11 @@ const rankIndex = (rank: number | null): 0 | 1 | 2 | 3 | 4 | null =>
   rank === null ? null : (Math.max(0, Math.min(4, Math.trunc(rank))) as 0 | 1 | 2 | 3 | 4);
 
 /** Chirurgeons attempt Medicine checks with Crafting when it is better. */
-export function skillStatistic(actor: ActorDocument, slug: string, locale: HudLocale): HudStatistic | null {
+export function skillStatistic(
+  actor: ActorDocument,
+  slug: string,
+  locale: HudLocale,
+): HudStatistic | null {
   const stat = getStatistic(actor, slug, locale);
   if (slug !== 'medicine' || !stat || !hasFeat(actor, ['chirurgeon'])) return stat;
   const crafting = getStatistic(actor, 'crafting', locale);
@@ -138,7 +137,13 @@ export function buildSkillsDrawer(
   viewer: TokenHudViewerContext,
 ): TokenHudDrawerGroup {
   const ru = locale === 'ru';
-  const ctx: HudActionContext = { actor, prepared: actor, locale, viewer, t: (r, e) => (ru ? r : e) };
+  const ctx: HudActionContext = {
+    actor,
+    prepared: actor,
+    locale,
+    viewer,
+    t: (r, e) => (ru ? r : e),
+  };
   const isCharacter = actor.type === 'character';
   const improvises = hasFeat(actor, IMPROVISATION_FEATS);
 

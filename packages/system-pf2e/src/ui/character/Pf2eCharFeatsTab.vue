@@ -1,263 +1,300 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { ActorDocument, ItemDocument } from '@delve/shared';
+import { createDocument, type ActorDocument, type ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
-import { DuiBadge, DuiButton, DuiIconButton, useI18n } from '@delve/ui';
+import { DuiButton, DuiIconButton, DuiNumberField, pushToast, useI18n } from '@delve/ui';
 import type { CharacterDerivedData } from '../../actors/index.js';
-import type { CharacterSystemData } from '../../schemas/index.js';
-import { resolvePf2eIcon } from '../../icons/index.js';
-import { buildFeatSlotGroups, type FeatSlotEntry } from './characterSheetData.js';
-import { formatActionCost, type Pf2eLocale } from '../pf2eSheetHelpers.js';
+import {
+  FEAT_GROUP_LABELS,
+  buildFeatGroups,
+  featTargetText,
+  placeFeat,
+  readFeatSettings,
+  type FeatFilter,
+  type FeatGroup,
+  type FeatRow,
+} from '../../feats/index.js';
+import type { Pf2eLocale } from '../pf2eSheetHelpers.js';
+import Pf2eFeatNode from './Pf2eFeatNode.vue';
 
 const DELVE_DRAG_MIME = 'application/x-delve-drag';
 
+/** Feats by groups and slots (`feats.hbs` of `foundryvtt/pf2e`). */
 const props = defineProps<{
   ctx: SheetContext<ActorDocument>;
   actor: ActorDocument;
-  rawSys: CharacterSystemData;
   derived: CharacterDerivedData;
   locale: Pf2eLocale;
 }>();
-
 const emit = defineEmits<{
   'post-item': [item: ItemDocument, category?: string];
   'drag-item': [ev: DragEvent, item: ItemDocument, actionKind: 'spell' | 'item' | 'action'];
 }>();
-
 const { t } = useI18n();
 
-const allFeats = computed(() =>
-  props.actor.items.filter((i) => i.type === 'feat' || i.type === 'campaignFeature'),
-);
+const settings = computed(() => readFeatSettings((key) => props.ctx.getSystemSetting?.(key)));
+const groups = computed(() => buildFeatGroups(props.actor, settings.value));
 
-const classSlug = computed(() => {
-  const cls = props.actor.items.find((i) => i.type === 'class');
-  return typeof cls?.system?.['slug'] === 'string' ? cls.system['slug'] : null;
-});
+const rowLabel = (row: FeatRow): string =>
+  row.kind ? t(`pf2e.character.feats.slot.${row.kind}`) : (row.label ?? '');
 
-const ancestrySlug = computed(() => {
-  const anc = props.actor.items.find((i) => i.type === 'ancestry');
-  return typeof anc?.system?.['slug'] === 'string' ? anc.system['slug'] : null;
-});
-
-const slotGroups = computed(() =>
-  buildFeatSlotGroups(allFeats.value, {
-    level: props.derived.level,
-    classSlug: classSlug.value,
-    ancestrySlug: ancestrySlug.value,
-    freeArchetype: Boolean(props.ctx.getSystemSetting?.('freeArchetype')),
-    ancestryParagon: Boolean(props.ctx.getSystemSetting?.('ancestryParagon')),
-    dualClass: Boolean(props.ctx.getSystemSetting?.('dualClass')),
-  }),
-);
-
-function prereqsOf(item: ItemDocument): string {
-  const arr = item.system?.['prerequisites'];
-  if (!Array.isArray(arr) || arr.length === 0) return '';
-  return arr.map(String).join(', ');
+function browse(filter: FeatFilter, maxLevel: number): void {
+  props.ctx.openCompendium({
+    tab: 'feats',
+    filters: {
+      featCategories: filter.categories,
+      traits: filter.traits ?? [],
+      omitTraits: filter.omitTraits ?? [],
+      traitMode: filter.conjunction ?? 'or',
+      maxLevel,
+    },
+  });
 }
 
-function isActiveFeat(item: ItemDocument): boolean {
-  const at = String(item.system?.['actionType'] ?? 'passive');
-  return at !== 'passive' && at !== '';
+function setTier(value: number | null): void {
+  if (value === null || !props.ctx.editable) return;
+  const flags = props.ctx.getRawDocument()?.flags ?? {};
+  const featLimits = {
+    ...(flags.pf2e?.featLimits as Record<string, number> | undefined),
+    mythic: value,
+  };
+  props.ctx.updateDocument({ flags: { ...flags, pf2e: { ...flags.pf2e, featLimits } } });
 }
 
-function onDropSlot(ev: DragEvent, slot: FeatSlotEntry): void {
+function createFeat(): void {
+  const feat = createDocument('Item', {
+    name: t('pf2e.character.feats.newFeat'),
+    type: 'feat',
+    system: { category: 'bonus' },
+  });
+  props.ctx.addEmbeddedItem(feat);
+}
+
+/** Moves a feat of the character; the one it pushes out goes to the bonus feats. */
+function moveOwn(featId: string, group: FeatGroup, row: FeatRow | null): void {
+  const raw = props.ctx.getRawDocument();
+  const feat = raw?.items.find((it) => it.id === featId);
+  if (!raw || !feat || !props.ctx.editable) return;
+  const target = { groupId: group.id, slotId: row?.slotId ?? null };
+  const move = placeFeat(props.actor, settings.value, feat, target);
+  if (move.kind === 'refused') {
+    pushToast({
+      tone: 'warning',
+      title: t('pf2e.character.feats.refused', {
+        name: feat.name,
+        group: FEAT_GROUP_LABELS[move.groupId][props.locale],
+      }),
+    });
+    return;
+  }
+  if (move.kind === 'none') {
+    sortOwn(raw.items, featId, group, row);
+    return;
+  }
+  const { location, levelTaken, displaced } = move;
+  props.ctx.updateDocument({
+    items: raw.items.map((item) => {
+      if (item.id === featId) return { ...item, system: { ...item.system, location, levelTaken } };
+      if (!displaced.includes(item.id)) return item;
+      return { ...item, system: { ...item.system, location: null, levelTaken: null } };
+    }),
+  });
+}
+
+/** Where there are no slots the player keeps the feats in the order they like. */
+function sortOwn(
+  items: readonly ItemDocument[],
+  featId: string,
+  group: FeatGroup,
+  row: FeatRow | null,
+): void {
+  const ids = group.rows.flatMap((it) => (it.node ? [it.node.feat.id] : []));
+  const targetId = row?.node?.feat.id;
+  const from = ids.indexOf(featId);
+  const to = ids.indexOf(targetId ?? '');
+  if (group.slotted || from < 0 || to < 0 || from === to) return;
+  ids.splice(to, 0, ...ids.splice(from, 1));
+  const sorts = new Map(ids.map((id, i) => [id, (i + 1) * 100]));
+  props.ctx.updateDocument({
+    items: items.map((item) => ({ ...item, sort: sorts.get(item.id) ?? item.sort })),
+  });
+}
+
+function onDrop(ev: DragEvent, group: FeatGroup, row: FeatRow | null): void {
   if (!props.ctx.editable || !ev.dataTransfer) return;
   const raw = ev.dataTransfer.getData(DELVE_DRAG_MIME) || ev.dataTransfer.getData('text/plain');
-  if (!raw) return;
   try {
-    const parsed = JSON.parse(raw) as {
-      kind?: string;
-      id?: string;
-      name?: string;
-      packId?: string;
-      documentType?: string;
-    };
-    if (!parsed.kind || !parsed.id) return;
+    const { kind, id, name, packId, documentType, actorId, itemId } = JSON.parse(raw) as Record<
+      string,
+      string | undefined
+    >;
+    if (kind === 'SystemAction') {
+      if (itemId && actorId === props.actor.id) moveOwn(itemId, group, row);
+      return;
+    }
+    if (!kind || !id) return;
     props.ctx.handleDrop({
-      kind: parsed.kind,
-      id: parsed.id,
-      name: parsed.name ?? parsed.id,
-      packId: parsed.packId,
-      documentType: parsed.documentType,
-      targetSlot: slot.slotKey,
+      kind,
+      id,
+      name: name ?? id,
+      packId,
+      documentType,
+      targetSlot: featTargetText({ groupId: group.id, slotId: row?.slotId ?? null }),
     });
   } catch {
-    // ignore malformed drops
+    // Something else was dropped: a file, a piece of text
   }
 }
 </script>
 
 <template>
   <div class="pf2e-scroll">
-    <div class="pf2e-row-between">
-      <strong class="pf2e-muted">
-        {{ t('pf2e.character.featsSlotHint') }}
-      </strong>
-      <DuiButton
-        v-if="ctx.editable"
-        variant="secondary"
-        icon="library"
-        size="sm"
-        @click="ctx.openCompendium({ tab: 'feats', filters: { maxLevel: derived.level } })"
-      >
-        {{ t('pf2e.character.addFeat') }}
-      </DuiButton>
-    </div>
-
-    <div
-      v-for="group in slotGroups"
+    <section
+      v-for="group in groups"
       :key="group.id"
       class="pf2e-card"
       :data-testid="`pf2e-feat-group-${group.id}`"
+      @dragover.prevent
+      @drop.prevent.stop="onDrop($event, group, null)"
     >
       <div class="pf2e-card-head">
-        <span>{{ t(group.labelKey) }}</span>
-        <DuiBadge v-if="group.slots.length > 0" tone="neutral">
-          {{ `${group.slots.filter((s) => s.feat !== null).length} / ${group.slots.length}` }}
-        </DuiBadge>
-        <DuiBadge v-else tone="neutral">{{ group.overflowFeats.length }}</DuiBadge>
+        <span class="title">
+          {{ FEAT_GROUP_LABELS[group.id][locale] }}
+          <DuiNumberField
+            v-if="group.customLimit"
+            :model-value="group.customLimit.value"
+            :label="t('pf2e.character.feats.tier')"
+            :min="group.customLimit.min"
+            :max="group.customLimit.max"
+            :disabled="!ctx.editable"
+            inline
+            size="sm"
+            data-testid="pf2e-mythic-tier"
+            @update:model-value="setTier"
+          />
+        </span>
+        <span v-if="ctx.editable" class="pf2e-row">
+          <DuiButton
+            v-if="group.id === 'bonus'"
+            variant="secondary"
+            icon="plus"
+            size="sm"
+            data-testid="pf2e-create-feat"
+            @click="createFeat"
+          >
+            {{ t('pf2e.character.feats.create') }}
+          </DuiButton>
+          <DuiButton
+            variant="secondary"
+            icon="search"
+            size="sm"
+            :data-testid="`pf2e-feat-browse-${group.id}`"
+            @click="browse(group.filter, group.level)"
+          >
+            {{ t('pf2e.character.feats.browse') }}
+          </DuiButton>
+        </span>
       </div>
 
-      <!-- Structured Level Slots -->
       <div
-        v-for="slot in group.slots"
-        :key="slot.slotKey"
-        class="pf2e-list-item pcf-slot-row"
-        :class="{ empty: !slot.feat }"
-        :data-testid="`pf2e-feat-slot-${slot.slotKey}`"
+        v-for="row in group.rows"
+        :key="row.slotId ?? row.node?.feat.id"
+        class="row"
+        :class="{ empty: !row.node }"
+        :data-testid="row.slotId ? `pf2e-feat-slot-${row.slotId}` : 'pf2e-feat-row'"
         @dragover.prevent
-        @drop.prevent.stop="onDropSlot($event, slot)"
+        @drop.prevent.stop="onDrop($event, group, row)"
       >
-        <div class="pf2e-list-main">
-          <DuiBadge tone="accent">{{ `${t('pf2e.common.lv')} ${slot.level}` }}</DuiBadge>
-
-          <template v-if="slot.feat">
-            <img
-              :src="resolvePf2eIcon(slot.feat.img, 'feat')"
-              :alt="slot.feat.name"
-              class="pf2e-entity-icon"
-              loading="lazy"
-            />
-            <div class="pcf-feat-info" draggable="true" @dragstart="emit('drag-item', $event, slot.feat, 'action')">
-              <div class="pf2e-row">
-                <button
-                  type="button"
-                  class="pf2e-link-btn"
-                  @click="ctx.openItemSheet(slot.feat)"
-                >
-                  {{ slot.feat.name }}
-                </button>
-                <DuiBadge v-if="isActiveFeat(slot.feat)" tone="neutral">
-                  {{
-                    formatActionCost(
-                      String(slot.feat.system?.['actions'] ?? slot.feat.system?.['actionType'] ?? '1'),
-                      locale,
-                    )
-                  }}
-                </DuiBadge>
-              </div>
-              <span v-if="prereqsOf(slot.feat)" class="pf2e-muted">
-                {{ `${t('pf2e.browser.prerequisites')}: ${prereqsOf(slot.feat)}` }}
-              </span>
-            </div>
-          </template>
-
-          <span v-else class="pf2e-muted">{{ t('pf2e.character.emptyFeatSlot') }}</span>
-        </div>
-
-        <div class="pf2e-row">
-          <template v-if="slot.feat">
-            <DuiIconButton
-              icon="message-square"
-              size="sm"
-              :label="t('pf2e.common.toChat')"
-              @click="emit('post-item', slot.feat, 'feat')"
-            />
-            <DuiIconButton
-              v-if="ctx.editable"
-              icon="trash-2"
-              size="sm"
-              :label="t('pf2e.common.delete')"
-              @click="ctx.deleteEmbeddedItem(slot.feat.id)"
-            />
-          </template>
+        <span v-if="group.slotted || row.label" class="place" :class="{ wide: row.kind }">
+          <span class="badge">{{ rowLabel(row) }}</span>
+          <small v-if="row.className">{{ row.className }}</small>
+        </span>
+        <Pf2eFeatNode
+          v-if="row.node"
+          :node="row.node"
+          :ctx="ctx"
+          :locale="locale"
+          @post="emit('post-item', $event, 'feat')"
+          @drag="(ev, item) => emit('drag-item', ev, item, 'action')"
+        />
+        <template v-else>
+          <span class="placeholder">{{ t(`pf2e.character.feats.empty.${row.placeholder}`) }}</span>
           <DuiIconButton
-            v-else-if="ctx.editable"
+            v-if="ctx.editable"
             icon="search"
             size="sm"
             :label="t('pf2e.character.browseCompendium')"
-            :data-testid="`pf2e-feat-slot-browse-${slot.slotKey}`"
-            @click="ctx.openCompendium(slot.browseFilter)"
+            :data-testid="`pf2e-feat-slot-browse-${row.slotId}`"
+            @click="browse(row.filter ?? group.filter, row.level ?? derived.level)"
           />
-        </div>
+        </template>
       </div>
-
-      <!-- Overflow / Class & Ancestry Features -->
-      <div
-        v-for="feat in group.overflowFeats"
-        :key="feat.id"
-        class="pf2e-list-item"
-        draggable="true"
-        @dragstart="emit('drag-item', $event, feat, 'action')"
-      >
-        <div class="pf2e-list-main">
-          <img
-            :src="resolvePf2eIcon(feat.img, 'feat')"
-            :alt="feat.name"
-            class="pf2e-entity-icon"
-            loading="lazy"
-          />
-          <DuiBadge tone="neutral">
-            {{ `${t('pf2e.common.lv')} ${Number(feat.system?.['level'] ?? 1)}` }}
-          </DuiBadge>
-          <div class="pcf-feat-info">
-            <button type="button" class="pf2e-link-btn" @click="ctx.openItemSheet(feat)">
-              {{ feat.name }}
-            </button>
-            <span v-if="prereqsOf(feat)" class="pf2e-muted">
-              {{ `${t('pf2e.browser.prerequisites')}: ${prereqsOf(feat)}` }}
-            </span>
-          </div>
-        </div>
-        <div class="pf2e-row">
-          <DuiIconButton
-            icon="message-square"
-            size="sm"
-            :label="t('pf2e.common.toChat')"
-            @click="emit('post-item', feat, 'feat')"
-          />
-          <DuiIconButton
-            v-if="ctx.editable"
-            icon="trash-2"
-            size="sm"
-            :label="t('pf2e.common.delete')"
-            @click="ctx.deleteEmbeddedItem(feat.id)"
-          />
-        </div>
-      </div>
-
-      <p
-        v-if="group.slots.length === 0 && group.overflowFeats.length === 0"
-        class="pf2e-muted"
-      >
-        —
-      </p>
-    </div>
+      <p v-if="group.rows.length === 0" class="pf2e-muted none">—</p>
+    </section>
   </div>
 </template>
 
 <style scoped>
-.pcf-slot-row.empty {
+.title {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 2px 6px;
+  border: 1px solid var(--dui-border);
+  border-radius: var(--dui-radius-sm);
+  background: var(--dui-panel);
+}
+
+.row.empty {
+  align-items: center;
+  min-height: 34px;
   border-style: dashed;
   background: var(--dui-sunken);
 }
 
-.pcf-feat-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
+.place {
+  display: grid;
+  flex: none;
+  align-content: center;
+  justify-items: center;
+  min-width: 28px;
+  min-height: 34px;
+}
+
+.empty .place {
+  min-height: 0;
+}
+
+.badge {
+  color: var(--dui-accent);
+  font-family: var(--dui-font-heading);
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.wide .badge {
+  font-family: var(--dui-font-ui);
+  font-size: 0.72rem;
+}
+
+small {
+  color: var(--dui-text-muted);
+  font-size: 0.68rem;
+}
+
+.placeholder {
+  flex: 1;
+  color: var(--dui-text-muted);
+  font-size: 0.82rem;
+}
+
+.none {
+  margin: 0;
 }
 </style>

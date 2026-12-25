@@ -1,4 +1,16 @@
 .pf2e-sheet {
+  --pf2e-rarity-uncommon: #f4b678;
+  --pf2e-rarity-rare: #a6cbf7;
+  --pf2e-rarity-unique: #e4b5ff;
+}
+
+[data-theme='light'] .pf2e-sheet {
+  --pf2e-rarity-uncommon: #98510a;
+  --pf2e-rarity-rare: #2a5caa;
+  --pf2e-rarity-unique: #7a1fa0;
+}
+
+.pf2e-sheet {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;

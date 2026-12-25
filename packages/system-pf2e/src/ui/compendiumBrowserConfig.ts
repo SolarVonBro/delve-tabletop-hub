@@ -27,13 +27,7 @@ import type {
 } from '../compendium/index.js';
 
 export type BrowserTabId =
-  | 'actions'
-  | 'bestiary'
-  | 'equipment'
-  | 'feats'
-  | 'hazards'
-  | 'spells'
-  | 'other';
+  'actions' | 'bestiary' | 'equipment' | 'feats' | 'hazards' | 'spells' | 'other';
 
 export interface BrowserTabDefinition {
   readonly id: BrowserTabId;
@@ -94,9 +88,11 @@ export const BROWSER_TABS: readonly BrowserTabDefinition[] = [
   },
 ];
 
-export const BROWSER_TAB_MAP: Readonly<Record<BrowserTabId, BrowserTabDefinition>> = Object.fromEntries(
-  BROWSER_TABS.map((t) => [t.id, t]),
-) as Record<BrowserTabId, BrowserTabDefinition>;
+export const BROWSER_TAB_MAP: Readonly<Record<BrowserTabId, BrowserTabDefinition>> =
+  Object.fromEntries(BROWSER_TABS.map((t) => [t.id, t])) as Record<
+    BrowserTabId,
+    BrowserTabDefinition
+  >;
 
 export function tabForCategory(cat: string | undefined): BrowserTabId {
   if (!cat) return 'spells';
@@ -108,25 +104,31 @@ export function tabForCategory(cat: string | undefined): BrowserTabId {
   return 'other';
 }
 
-export const ACTION_COST_OPTIONS: readonly { value: CompendiumActionCost; ru: string; en: string }[] =
-  [
-    { value: '1', ru: '1 действ.', en: '1 Act' },
-    { value: '2', ru: '2 действ.', en: '2 Act' },
-    { value: '3', ru: '3 действ.', en: '3 Act' },
-    { value: 'reaction', ru: 'Реакция', en: 'Reaction' },
-    { value: 'free', ru: 'Свобод.', en: 'Free' },
-    { value: 'passive', ru: 'Пассив.', en: 'Passive' },
-  ];
+export const ACTION_COST_OPTIONS: readonly {
+  value: CompendiumActionCost;
+  ru: string;
+  en: string;
+}[] = [
+  { value: '1', ru: '1 действ.', en: '1 Act' },
+  { value: '2', ru: '2 действ.', en: '2 Act' },
+  { value: '3', ru: '3 действ.', en: '3 Act' },
+  { value: 'reaction', ru: 'Реакция', en: 'Reaction' },
+  { value: 'free', ru: 'Свобод.', en: 'Free' },
+  { value: 'passive', ru: 'Пассив.', en: 'Passive' },
+];
 
-export const SPELL_TIME_OPTIONS: readonly { value: CompendiumActionCost; ru: string; en: string }[] =
-  [
-    { value: '1', ru: '1 действ.', en: '1 Act' },
-    { value: '2', ru: '2 действ.', en: '2 Act' },
-    { value: '3', ru: '3 действ.', en: '3 Act' },
-    { value: 'reaction', ru: 'Реакция', en: 'Reaction' },
-    { value: 'free', ru: 'Свобод.', en: 'Free' },
-    { value: 'exploration', ru: '1+ мин', en: '1+ min' },
-  ];
+export const SPELL_TIME_OPTIONS: readonly {
+  value: CompendiumActionCost;
+  ru: string;
+  en: string;
+}[] = [
+  { value: '1', ru: '1 действ.', en: '1 Act' },
+  { value: '2', ru: '2 действ.', en: '2 Act' },
+  { value: '3', ru: '3 действ.', en: '3 Act' },
+  { value: 'reaction', ru: 'Реакция', en: 'Reaction' },
+  { value: 'free', ru: 'Свобод.', en: 'Free' },
+  { value: 'exploration', ru: '1+ мин', en: '1+ min' },
+];
 
 export const ACTION_CATEGORY_LABELS: Readonly<Record<string, { ru: string; en: string }>> = {
   offensive: { ru: 'Наступательное', en: 'Offensive' },
@@ -210,32 +212,15 @@ export const FEAT_ANCESTRY_TRAITS: readonly string[] = [
   'automaton',
 ];
 
-export const WEAPON_CATEGORY_LABELS: Readonly<Record<WeaponCategory, { ru: string; en: string }>> = {
-  unarmed: { ru: 'Безоружное', en: 'Unarmed' },
-  simple: { ru: 'Простое', en: 'Simple' },
-  martial: { ru: 'Воинское', en: 'Martial' },
-  advanced: { ru: 'Продвинутое', en: 'Advanced' },
-};
+export const WEAPON_CATEGORY_LABELS: Readonly<Record<WeaponCategory, { ru: string; en: string }>> =
+  {
+    unarmed: { ru: 'Безоружное', en: 'Unarmed' },
+    simple: { ru: 'Простое', en: 'Simple' },
+    martial: { ru: 'Воинское', en: 'Martial' },
+    advanced: { ru: 'Продвинутое', en: 'Advanced' },
+  };
 
-export const WEAPON_GROUP_LABELS: Readonly<Record<WeaponGroup, { ru: string; en: string }>> = {
-  axe: { ru: 'Топор', en: 'Axe' },
-  bomb: { ru: 'Бомба', en: 'Bomb' },
-  bow: { ru: 'Лук', en: 'Bow' },
-  brawling: { ru: 'Рукопашное', en: 'Brawling' },
-  club: { ru: 'Дубина', en: 'Club' },
-  crossbow: { ru: 'Арбалет', en: 'Crossbow' },
-  dart: { ru: 'Дротик', en: 'Dart' },
-  firearm: { ru: 'Огнестрельное', en: 'Firearm' },
-  flail: { ru: 'Цеп', en: 'Flail' },
-  hammer: { ru: 'Молот', en: 'Hammer' },
-  knife: { ru: 'Нож', en: 'Knife' },
-  pick: { ru: 'Клевец', en: 'Pick' },
-  polearm: { ru: 'Древковое', en: 'Polearm' },
-  shield: { ru: 'Щит', en: 'Shield' },
-  sling: { ru: 'Праща', en: 'Sling' },
-  spear: { ru: 'Копьё', en: 'Spear' },
-  sword: { ru: 'Меч', en: 'Sword' },
-};
+export { WEAPON_GROUP_LABELS } from '../constants/index.js';
 
 export const ARMOR_CATEGORY_LABELS: Readonly<Record<ArmorCategory, { ru: string; en: string }>> = {
   unarmored: { ru: 'Без доспеха', en: 'Unarmored' },
@@ -288,6 +273,9 @@ export const FEAT_CATEGORY_LABELS: Readonly<Record<FeatCategory, { ru: string; e
   bonus: { ru: 'Бонусная', en: 'Bonus' },
   calling: { ru: 'Призвание', en: 'Calling' },
   cursebound: { ru: 'Проклятие', en: 'Cursebound' },
+  deityboon: { ru: 'Дар божества', en: 'Deity Boon' },
+  curse: { ru: 'Кара божества', en: 'Curse' },
+  pfsboon: { ru: 'Дар искателей', en: 'Society Boon' },
 };
 
 export const SPELL_CATEGORY_LABELS: Readonly<
@@ -319,7 +307,7 @@ export const SPELL_AREA_LABELS: Readonly<Record<CompendiumSpellArea, { ru: strin
 
 export const SKILL_LABELS_SIMPLE: Readonly<Record<SkillSlug, { ru: string; en: string }>> = {
   acrobatics: { ru: 'Акробатика', en: 'Acrobatics' },
-  arcana: { ru: 'Аркана', en: 'Arcana' },
+  arcana: { ru: 'Мистицизм', en: 'Arcana' },
   athletics: { ru: 'Атлетика', en: 'Athletics' },
   crafting: { ru: 'Ремесло', en: 'Crafting' },
   deception: { ru: 'Обман', en: 'Deception' },
@@ -328,7 +316,7 @@ export const SKILL_LABELS_SIMPLE: Readonly<Record<SkillSlug, { ru: string; en: s
   medicine: { ru: 'Медицина', en: 'Medicine' },
   nature: { ru: 'Природа', en: 'Nature' },
   occultism: { ru: 'Оккультизм', en: 'Occultism' },
-  performance: { ru: 'Выступление', en: 'Performance' },
+  performance: { ru: 'Исполнение', en: 'Performance' },
   religion: { ru: 'Религия', en: 'Religion' },
   society: { ru: 'Общество', en: 'Society' },
   stealth: { ru: 'Скрытность', en: 'Stealth' },

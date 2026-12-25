@@ -27,7 +27,9 @@ import {
   type ClientCommand,
   type ClientCommandAction,
   type EphemeralWireMessage,
+  type SharedImage,
   type TokenTexts,
+  type TradeEvent,
   type UserTargets,
   type LobbyCharacterChoice,
   type LobbyPlayerInfo,
@@ -218,6 +220,8 @@ export class ClientStateEngine {
   private readonly rosterHooks = new Set<(players: LobbyPlayerInfo[]) => void>();
   private readonly targetHooks = new Set<(targets: UserTargets) => void>();
   private readonly textHooks = new Set<(texts: TokenTexts) => void>();
+  private readonly imageHooks = new Set<(image: SharedImage) => void>();
+  private readonly tradeHooks = new Set<(event: TradeEvent) => void>();
   /** What the other users at the table target. */
   private readonly targets = new Map<string, UserTargets>();
   private ownTargets: { sceneId: string; tokenIds: string[] } | null = null;
@@ -601,6 +605,16 @@ export class ClientStateEngine {
     return () => this.textHooks.delete(handler);
   }
 
+  onImageShown(handler: (image: SharedImage) => void): () => void {
+    this.imageHooks.add(handler);
+    return () => this.imageHooks.delete(handler);
+  }
+
+  onTradeEvent(handler: (event: TradeEvent) => void): () => void {
+    this.tradeHooks.add(handler);
+    return () => this.tradeHooks.delete(handler);
+  }
+
   onDelta(handler: (ops: WireDeltaOp[], seq: number) => void): () => void {
     this.deltaHooks.add(handler);
     return () => this.deltaHooks.delete(handler);
@@ -789,6 +803,14 @@ export class ClientStateEngine {
         for (const cb of this.textHooks) cb({ sceneId, tokenId, entries });
         return;
       }
+
+      case 'image.show':
+        for (const cb of this.imageHooks) cb({ src: String(msg.src), title: String(msg.title) });
+        return;
+
+      case 'trade.event':
+        for (const cb of this.tradeHooks) cb(msg.event);
+        return;
 
       case 'auth.error':
         if (this.welcomeResolver) {

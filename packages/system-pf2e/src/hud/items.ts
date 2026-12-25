@@ -1,3 +1,4 @@
+import { removeWithGrants } from '../effects/index.js';
 import { generateId, type ActorDocument, type ItemDocument } from '@delve/shared';
 import type {
   TokenHudDrawerGroup,
@@ -11,6 +12,29 @@ import { itemDamageFormula } from '../damage/index.js';
 import type { CharacterDerivedData } from '../actors/index.js';
 import { calculateLevelBasedDC } from '../actors/dcMath.js';
 import { formatCheckFormula } from '../rules/modifiers/index.js';
+import {
+  canBeInvested,
+  changeGear,
+  containerOf,
+  findGear,
+  formatLightUnitsAsBulk,
+  isDamaged,
+  isInsideOf,
+  isInvested,
+  isPhysicalItem as isPhysical,
+  itemQuantity as quantityOf,
+  parseBulkToLightUnits,
+} from '../inventory/index.js';
+import {
+  attachTo,
+  carryOptions,
+  detachFrom,
+  duplicate,
+  setCarry,
+  stackOrSort,
+  toggleInvested,
+} from './carry.js';
+import { totalWealth } from './coins.js';
 import { identifyDialog, postIdentifyChecks } from './identify.js';
 import {
   damageTypeOf,
@@ -23,7 +47,6 @@ import {
   refuse,
   replaceItem,
   sysOf,
-  text,
   traitsOf,
   withItemSystem,
   type HudActionContext,
@@ -41,16 +64,7 @@ const CATEGORIES: ReadonlyArray<{ types: readonly string[]; ru: string; en: stri
   { types: ['equipment', 'backpack'], ru: 'Снаряжение', en: 'Equipment' },
   { types: ['treasure'], ru: 'Сокровища', en: 'Treasure' },
 ];
-const PHYSICAL_TYPES = new Set(CATEGORIES.flatMap((c) => c.types));
-const CARRY_ORDER = ['held', 'worn', 'stowed', 'dropped'] as const;
-const MAX_INVESTED = 10;
-
-export const isPhysical = (item: ItemDocument): boolean => PHYSICAL_TYPES.has(item.type);
-
-const quantityOf = (item: ItemDocument): number =>
-  Math.max(0, Math.trunc(num(sysOf(item).quantity, 1)));
-
-const carryOf = (item: ItemDocument): string => text(sysOf(item).carryType) || 'worn';
+export { isPhysical };
 
 export function usesOf(item: ItemDocument): { value: number; max: number; autoDestroy: boolean } {
   const u = rec(sysOf(item).uses);
@@ -58,37 +72,7 @@ export function usesOf(item: ItemDocument): { value: number; max: number; autoDe
   return { value: Math.max(0, num(u.value, max)), max, autoDestroy: u.autoDestroy !== false };
 }
 
-/** Id of the container that really holds the item, or `null` when it lies loose. */
-function containerOf(actor: ActorDocument, item: ItemDocument): string | null {
-  const id = text(sysOf(item).containerId);
-  return id && id !== item.id && actor.items.some((it) => it.id === id && it.type === 'backpack')
-    ? id
-    : null;
-}
-
-/** True when `containerId` is the item itself or lies somewhere inside it. */
-function isInside(actor: ActorDocument, containerId: string, itemId: string): boolean {
-  let current: string | null = containerId;
-  const seen = new Set<string>();
-  while (current && !seen.has(current)) {
-    if (current === itemId) return true;
-    seen.add(current);
-    const parent = actor.items.find((it) => it.id === current);
-    current = parent ? containerOf(actor, parent) : null;
-  }
-  return false;
-}
-
 export const isAmmoLike = (item: ItemDocument): boolean => sysOf(item).category === 'ammo';
-export const isSpellConsumable = (item: ItemDocument): boolean =>
-  item.type === 'consumable' && ['scroll', 'wand'].includes(text(sysOf(item).category));
-
-const priceInGp = (item: ItemDocument): number => {
-  const price = rec(sysOf(item).price);
-  const v = rec(price.value);
-  const gp = num(v.pp) * 10 + num(v.gp) + num(v.sp) * 0.1 + num(v.cp) * 0.01;
-  return (gp * quantityOf(item)) / Math.max(1, num(price.per, 1));
-};
 
 export function buildItemsDrawer(
   actor: ActorDocument,
@@ -106,7 +90,6 @@ export function buildItemsDrawer(
     const hidden = isUnidentifiedItem(it);
     const isContainer = it.type === 'backpack';
     const qty = quantityOf(it);
-    const carry = carryOf(it);
     const hp = rec(s.hp);
     const uses = it.type === 'consumable' ? usesOf(it) : null;
     const rarity = rec(s.traits).rarity;
@@ -121,13 +104,13 @@ export function buildItemsDrawer(
         disabled: qty < 1 || uses?.value === 0,
       });
     }
-    if (isCreature && traitsOf(it).includes('invested') && carry === 'worn') {
+    if (isCreature && canBeInvested(it)) {
       controls.push({
         id: 'invest',
         label: t('Инвестировать', 'Invest'),
         icon: 'gem',
         actionId: `toggle-invested:${it.id}`,
-        active: s.invested === true,
+        active: isInvested(it) === true,
       });
     }
     if (isContainer) {
@@ -140,7 +123,7 @@ export function buildItemsDrawer(
         active: open,
       });
     }
-    if (num(hp.max) > 0 && num(hp.value) < num(hp.max)) {
+    if (isDamaged(it)) {
       controls.push({
         id: 'repair',
         label: `${t('Починить', 'Repair')} (${num(hp.value)}/${num(hp.max)})`,
@@ -203,10 +186,13 @@ export function buildItemsDrawer(
       });
     }
 
-    const inContainer = containerOf(actor, it);
+    const units =
+      bulkInfo?.itemLightUnits[it.id] ?? parseBulkToLightUnits(s.bulk as string | number) * qty;
+    const inContainer = containerOf(actor.items, it)?.id;
+    const carry = carryOptions(actor.items, it, locale);
     const subtitle = [
       isGm && hidden ? it.name : '',
-      s.invested === true ? t('инвестировано', 'invested') : '',
+      isInvested(it) ? t('инвестировано', 'invested') : '',
     ].filter(Boolean);
     return {
       id: `item-${it.id}`,
@@ -217,7 +203,7 @@ export function buildItemsDrawer(
         !hidden && (rarity === 'uncommon' || rarity === 'rare' || rarity === 'unique')
           ? rarity
           : 'common',
-      bulkText: typeof s.bulk === 'string' || typeof s.bulk === 'number' ? String(s.bulk) : undefined,
+      bulkText: units > 0 ? formatLightUnitsAsBulk(units, locale) : '-',
       kind: 'item',
       itemId: it.id,
       actorId: actor.id,
@@ -233,13 +219,16 @@ export function buildItemsDrawer(
             {
               id: 'carry',
               label: t('Где находится', 'Carry type'),
-              selected: inContainer ? `in=${inContainer}` : carry,
+              selected: inContainer
+                ? `in=${inContainer}`
+                : (carry.find((o) => o.selected)?.value ?? 'worn'),
+              // The list names the containers one by one instead of "stowed"
               options: [
-                { value: 'held', label: t('В руках', 'Held') },
-                { value: 'worn', label: t('Надето', 'Worn') },
-                { value: 'stowed', label: t('Убрано', 'Stowed') },
+                ...carry
+                  .filter((o) => o.value !== 'stowed' && o.value !== 'dropped')
+                  .map(({ value, label }) => ({ value, label })),
                 ...containers
-                  .filter((c) => !isInside(actor, c.id, it.id))
+                  .filter((c) => !isInsideOf(actor.items, c.id, it.id))
                   .map((c) => ({
                     value: `in=${c.id}`,
                     label: `${t('В', 'In')}: ${publicNameOf(c, locale)}`,
@@ -253,14 +242,18 @@ export function buildItemsDrawer(
     };
   };
 
-  const branch = (it: ItemDocument, depth: number, path: ReadonlySet<string>): TokenHudDrawerItem[] => {
+  const branch = (
+    it: ItemDocument,
+    depth: number,
+    path: ReadonlySet<string>,
+  ): TokenHudDrawerItem[] => {
     const own = card(it, depth);
     if (it.type !== 'backpack' || sysOf(it).collapsed === true || path.has(it.id)) return [own];
     const nextPath = new Set([...path, it.id]);
     return [
       own,
       ...actor.items
-        .filter((child) => isPhysical(child) && containerOf(actor, child) === it.id)
+        .filter((child) => isPhysical(child) && containerOf(actor.items, child)?.id === it.id)
         .flatMap((child) => branch(child, depth + 1, nextPath)),
     ];
   };
@@ -268,15 +261,14 @@ export function buildItemsDrawer(
   const sections: TokenHudDrawerSection[] = [];
   for (const cat of CATEGORIES) {
     const items = actor.items
-      .filter((it) => cat.types.includes(it.type) && containerOf(actor, it) === null)
+      .filter((it) => cat.types.includes(it.type) && containerOf(actor.items, it) === null)
       .flatMap((it) => branch(it, 0, new Set()));
     if (items.length > 0) sections.push({ title: ru ? cat.ru : cat.en, items });
   }
 
   const coins = rec(actor.system.coins);
-  const coinsGp =
-    num(coins.pp) * 10 + num(coins.gp) + num(coins.sp) * 0.1 + num(coins.cp) * 0.01;
-  const itemsGp = actor.items.filter(isPhysical).reduce((acc, it) => acc + priceInGp(it), 0);
+  const coinsGp = num(coins.pp) * 10 + num(coins.gp) + num(coins.sp) * 0.1 + num(coins.cp) * 0.01;
+  const wealth = totalWealth(actor, isGm) / 100;
   const gp = (v: number): string => `${Math.round(v * 10) / 10} ${t('зм', 'gp')}`;
 
   return {
@@ -285,13 +277,13 @@ export function buildItemsDrawer(
     icon: 'backpack',
     columns: 2,
     disabled: sections.length === 0,
-    wealth: { coinsGp: gp(coinsGp), totalGp: gp(coinsGp + itemsGp) },
+    wealth: { coinsGp: gp(coinsGp), totalGp: gp(wealth) },
     bulkBar: bulkInfo
       ? {
           carried: ru ? bulkInfo.formattedRu : bulkInfo.formattedEn,
           encumberedAfter: bulkInfo.encumberedAfter,
           max: bulkInfo.maxBulk,
-          pct: Math.min(100, Math.round((bulkInfo.carriedBulk / Math.max(1, bulkInfo.maxBulk)) * 100)),
+          pct: bulkInfo.maxPercentage,
           isEncumbered: bulkInfo.isEncumbered,
           isOverMax: bulkInfo.isOverLimit,
         }
@@ -300,48 +292,19 @@ export function buildItemsDrawer(
   };
 }
 
-/** System patch that moves an item; the same rules as in the character sheet. */
-function carryPatch(item: ItemDocument, carryType: string, containerId: string | null): Raw {
-  const patch: Raw = {
-    carryType,
-    containerId,
-    // A sheathed weapon is not ready to strike; armor and gear work while worn
-    equipped: carryType === 'held' || (carryType === 'worn' && item.type !== 'weapon'),
-  };
-  if (item.type === 'shield' && carryType !== 'held') patch.raised = false;
-  if (carryType !== 'worn' && sysOf(item).invested === true) patch.invested = false;
-  return patch;
-}
-
-function setCarry(
-  ctx: HudActionContext,
-  item: ItemDocument,
-  target: string,
-): TokenHudInteractionResult | null {
-  const { actor, t } = ctx;
-  if (target.startsWith('in=')) {
-    const containerId = target.slice(3);
-    if (!actor.items.some((it) => it.id === containerId && it.type === 'backpack')) return null;
-    if (isInside(actor, containerId, item.id)) {
-      return refuse(
-        t('Контейнер нельзя положить в самого себя', 'A container cannot be placed inside itself'),
-      );
-    }
-    return { actorItemsPatch: replaceItem(actor, item.id, carryPatch(item, 'stowed', containerId)) };
-  }
-  if (!(CARRY_ORDER as readonly string[]).includes(target)) return null;
-  return { actorItemsPatch: replaceItem(actor, item.id, carryPatch(item, target, null)) };
-}
-
 function deleteItem(ctx: HudActionContext, item: ItemDocument): TokenHudInteractionResult {
-  const parentId = containerOf(ctx.actor, item);
+  const { items } = ctx.actor;
+  const left = items.some((it) => it.id === item.id)
+    ? removeWithGrants(items, [item.id])
+    : changeGear(items, item.id, () => null);
+  if (left.some((it) => it.id === item.id)) {
+    const name = publicNameOf(item, ctx.locale);
+    return refuse(
+      ctx.t(`«${name}» держит то, что его выдало`, `${name} is held by what granted it`),
+    );
+  }
   return {
-    // The contents of a deleted container are kept: they move one level up
-    actorItemsPatch: ctx.actor.items
-      .filter((it) => it.id !== item.id)
-      .map((it) =>
-        sysOf(it).containerId === item.id ? withItemSystem(it, { containerId: parentId }) : it,
-      ),
+    actorItemsPatch: left,
     message: ctx.t(
       `Удалено: ${publicNameOf(item, ctx.locale)}`,
       `Deleted: ${publicNameOf(item, ctx.locale)}`,
@@ -349,8 +312,24 @@ function deleteItem(ctx: HudActionContext, item: ItemDocument): TokenHudInteract
   };
 }
 
+/** What can be done to an item while it is attached to another one (`item-line.hbs`). */
+const ATTACHED_VERBS: ReadonlySet<string> = new Set([
+  'card:repair-restore',
+  'card:repair-damage',
+  'card:repair-roll-damage',
+  'repair-item',
+  'toggle-identified',
+  'identify-dcs',
+  'identify-post',
+  'edit-item',
+  'delete-item',
+]);
+
 /** Spends one use of a consumable: uses first, then quantity, then the item itself. */
-export function spendConsumable(actor: ActorDocument, item: ItemDocument): ActorDocument['items'] | null {
+export function spendConsumable(
+  actor: ActorDocument,
+  item: ItemDocument,
+): ActorDocument['items'] | null {
   const qty = quantityOf(item);
   const uses = usesOf(item);
   if (qty < 1 || uses.value < 1) return null;
@@ -360,12 +339,18 @@ export function spendConsumable(actor: ActorDocument, item: ItemDocument): Actor
   }
   if (!uses.autoDestroy) return replaceItem(actor, item.id, { uses: { ...rawUses, value: 0 } });
   if (qty > 1) {
-    return replaceItem(actor, item.id, { quantity: qty - 1, uses: { ...rawUses, value: uses.max } });
+    return replaceItem(actor, item.id, {
+      quantity: qty - 1,
+      uses: { ...rawUses, value: uses.max },
+    });
   }
   return actor.items.filter((it) => it.id !== item.id);
 }
 
-function useConsumable(ctx: HudActionContext, item: ItemDocument): TokenHudInteractionResult | null {
+function useConsumable(
+  ctx: HudActionContext,
+  item: ItemDocument,
+): TokenHudInteractionResult | null {
   const { actor, locale, t } = ctx;
   if (item.type !== 'consumable' || isAmmoLike(item)) return null;
   const patch = spendConsumable(actor, item);
@@ -414,17 +399,24 @@ export function handleItemAction(
   actionId: string,
 ): TokenHudInteractionResult | null | undefined {
   const match =
-    /^(card:repair-restore|card:repair-damage|card:repair-roll-damage|identify-dcs|identify-post|set-carry|cycle-carry|toggle-invested|adjust-quantity|set-quantity|adjust-uses|split-item|toggle-container|repair-item|toggle-identified|edit-item|delete-item|use-consumable):([^:]+)(?::(.*))?$/.exec(
+    /^(card:repair-restore|card:repair-damage|card:repair-roll-damage|card:attach-item|identify-dcs|identify-post|set-carry|toggle-invested|attach-item|detach-item|place-item|duplicate-item|adjust-quantity|set-quantity|adjust-uses|split-item|toggle-container|repair-item|toggle-identified|edit-item|delete-item|use-consumable):([^:]+)(?::(.*))?$/.exec(
       actionId,
     );
   if (!match) return undefined;
-  const [, verb, itemId, arg = ''] = match as unknown as [string, string, string, string | undefined];
+  const [, verb, itemId, arg = ''] = match as unknown as [
+    string,
+    string,
+    string,
+    string | undefined,
+  ];
   const { actor, t, locale } = ctx;
-  const item = actor.items.find((it) => it.id === itemId && isPhysical(it));
-  if (!item) return null;
+  const item = findGear(actor.items, itemId);
+  if (!item || !isPhysical(item)) return null;
+  // What is attached to another item has no place of its own
+  if (!actor.items.includes(item) && !ATTACHED_VERBS.has(verb)) return null;
   const s = sysOf(item);
   const patch = (system: Raw): TokenHudInteractionResult => ({
-    actorItemsPatch: replaceItem(actor, itemId, system),
+    actorItemsPatch: changeGear(actor.items, itemId, (it) => withItemSystem(it, system)),
   });
 
   switch (verb) {
@@ -491,29 +483,25 @@ export function handleItemAction(
       };
     case 'set-carry':
       return setCarry(ctx, item, arg);
-    case 'cycle-carry': {
-      const i = CARRY_ORDER.indexOf(carryOf(item) as (typeof CARRY_ORDER)[number]);
-      return setCarry(ctx, item, CARRY_ORDER[(i + 1) % CARRY_ORDER.length]!);
-    }
-    case 'toggle-invested': {
-      if (!traitsOf(item).includes('invested')) return null;
-      const next = s.invested !== true;
-      if (next && carryOf(item) !== 'worn') {
-        return refuse(t('Инвестировать можно только надетый предмет', 'Only a worn item can be invested'));
-      }
-      const count = actor.items.filter((it) => sysOf(it).invested === true).length + (next ? 1 : 0);
-      return {
-        ...patch({ invested: next }),
-        message:
-          next && count > MAX_INVESTED
-            ? t(`Инвестировано больше ${MAX_INVESTED} предметов`, `More than ${MAX_INVESTED} items invested`)
-            : undefined,
-      };
-    }
+    case 'toggle-invested':
+      return toggleInvested(ctx, item);
+    case 'attach-item':
+      return attachTo(ctx, item, arg);
+    case 'card:attach-item':
+      return attachTo(ctx, item, `target=${arg}`);
+    case 'detach-item':
+      return detachFrom(ctx, item, arg);
+    case 'place-item':
+      return stackOrSort(ctx, item, arg);
+    case 'duplicate-item':
+      return duplicate(ctx, item);
     case 'adjust-quantity':
     case 'set-quantity': {
       const current = quantityOf(item);
-      const next = Math.max(0, Math.trunc(verb === 'set-quantity' ? num(arg, current) : current + num(arg)));
+      const next = Math.max(
+        0,
+        Math.trunc(verb === 'set-quantity' ? num(arg, current) : current + num(arg)),
+      );
       return next === current ? null : patch({ quantity: next });
     }
     case 'adjust-uses': {
@@ -559,8 +547,7 @@ export function handleItemAction(
     case 'toggle-container':
       return item.type === 'backpack' ? patch({ collapsed: s.collapsed !== true }) : null;
     case 'repair-item': {
-      const hp = rec(s.hp);
-      if (num(hp.max) <= 0 || num(hp.value) >= num(hp.max)) {
+      if (!isDamaged(item)) {
         return refuse(t('Предмет не повреждён', 'The item is not damaged'));
       }
       const crafting = getStatistic(ctx.prepared, 'crafting', locale);
@@ -595,7 +582,9 @@ export function handleItemAction(
     }
     case 'toggle-identified': {
       if (ctx.viewer.isGm !== true) {
-        return refuse(t('Опознать предмет может только мастер', 'Only the GM can identify an item'));
+        return refuse(
+          t('Опознать предмет может только мастер', 'Only the GM can identify an item'),
+        );
       }
       if (!isUnidentifiedItem(item)) return patch({ identified: false, unidentified: true });
       if (arg === 'now') return patch({ identified: true, unidentified: false });

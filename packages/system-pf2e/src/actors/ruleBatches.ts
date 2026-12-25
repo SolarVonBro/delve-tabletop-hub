@@ -1,33 +1,36 @@
 import { DYING_LIMITS, type DyingLimits } from '../combat/dying.js';
 import type { ItemDocument } from '@delve/shared';
-import { linkedAmmoRules } from '../inventory/index.js';
+import { CONDITION_CATALOG, normalizeConditionSlug } from '../conditions/index.js';
+import { PHYSICAL_ITEM_TYPES, slugifyPf2e } from '../constants/index.js';
+import { isEquipped, isInvested, linkedAmmoRules } from '../inventory/index.js';
+import { buildRollOptions } from '../rules/modifiers/index.js';
 import {
   applyDotPathChange,
   type ActiveEffectLikeEntry,
+  type GrantedItemSpec,
   type RuleElementSourceBatch,
 } from '../rules/elements/index.js';
 
 type Rules = readonly Record<string, unknown>[];
 
-export const PHYSICAL_ITEM_TYPES: ReadonlySet<string> = new Set([
-  'weapon',
-  'armor',
-  'shield',
-  'equipment',
-  'consumable',
-  'backpack',
-  'treasure',
-]);
-
-/** Whether the rules of the item work now: worn or held gear, effects that have not run out. */
-export function areItemRulesActive(item: ItemDocument): boolean {
+/**
+ * Whether the rules of the item work now: gear in use, and invested when it has to be; effects that have
+ * not run out. A rule may ask for less (`requiresEquipped`, `requiresInvestment`).
+ */
+export function areItemRulesActive(
+  item: ItemDocument,
+  rule: Readonly<Record<string, unknown>> = {},
+): boolean {
   const s = item.system as Record<string, unknown>;
   if (item.type === 'effect') return s.expired !== true;
   if (item.type === 'condition') return s.active !== false;
   if (!PHYSICAL_ITEM_TYPES.has(item.type)) return true;
+  const requiresEquipped = rule.requiresEquipped !== false;
+  const requiresInvestment = Boolean(rule.requiresInvestment ?? requiresEquipped);
   return (
     s.carryType !== 'dropped' &&
-    (s.equipped === true || s.invested === true || item.type === 'backpack')
+    (!requiresEquipped || isEquipped(item)) &&
+    (!requiresInvestment || isInvested(item) !== false)
   );
 }
 
@@ -43,15 +46,17 @@ export function collectRuleBatches(input: {
     batches.push({ source: input.source, itemLevel: input.level, rules: input.rules as Rules });
   }
   for (const item of input.items) {
-    if (!areItemRulesActive(item)) continue;
     const s = item.system as Record<string, unknown>;
     const rules = [
-      ...(Array.isArray(s.rules) ? (s.rules as Rules) : []),
-      ...linkedAmmoRules(item, input.items),
+      ...(Array.isArray(s.rules) ? (s.rules as Rules) : []).filter((rule) =>
+        areItemRulesActive(item, rule ?? {}),
+      ),
+      ...(areItemRulesActive(item) ? linkedAmmoRules(item, input.items) : []),
     ];
     if (rules.length === 0) continue;
     const flags = item.flags?.pf2e as
-      { rulesSelections?: Record<string, string | number> } | undefined;
+      | { rulesSelections?: Record<string, unknown>; itemGrants?: Record<string, { id: string }> }
+      | undefined;
     const badge = (s.badge as { value?: unknown } | null | undefined)?.value;
     batches.push({
       source: `item:${item.name}`,
@@ -62,9 +67,84 @@ export function collectRuleBatches(input: {
       itemBadge: typeof badge === 'number' ? badge : undefined,
       rules,
       selections: flags?.rulesSelections,
+      itemGrants: flags?.itemGrants,
     });
   }
   return batches;
+}
+
+/**
+ * Options of the items that rules keep track of (`GrantItem` with `track`): the predicates of an
+ * inventor ask about their weapon as `weapon-innovation:trait:agile`.
+ */
+export function trackedOptions(items: readonly ItemDocument[]): string[] {
+  return items.flatMap((item) => {
+    const { rules } = item.system as { rules?: unknown };
+    if (!Array.isArray(rules)) return [];
+    return (rules as Rules).flatMap((rule) => {
+      if (rule?.key !== 'GrantItem' || rule.track !== true || typeof rule.flag !== 'string')
+        return [];
+      const flags = item.flags?.pf2e as
+        { itemGrants?: Record<string, { id?: string }> } | undefined;
+      const id = flags?.itemGrants?.[rule.flag]?.id;
+      const tracked = id ? items.find((it) => it.id === id) : undefined;
+      if (!tracked) return [];
+      const prefix = rule.flag.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
+      return [...buildRollOptions({ item: tracked })].map((o) => o.replace(/^item/, prefix));
+    });
+  });
+}
+
+/** `self:effect:rage`, `self:effect:overdrive-success`: predicates ask what is on the creature. */
+export function effectOptions(items: readonly ItemDocument[]): string[] {
+  const badges = new Map<string, number | null>();
+  for (const { type, name, system } of items) {
+    const { slug, expired, badge } = system as {
+      slug?: string;
+      expired?: unknown;
+      badge?: unknown;
+    };
+    if (type !== 'effect' || expired === true) continue;
+    const own = (slug || slugifyPf2e(name)).replace(/^(?:[a-z]+-)?(?:effect|stance)-/, '');
+    const value = Number((badge as { value?: unknown } | null | undefined)?.value ?? Number.NaN);
+    const best = badges.get(own) ?? null;
+    badges.set(own, Number.isFinite(value) ? Math.max(value, best ?? value) : best);
+  }
+  return [...badges].flatMap(([slug, value]) => [
+    `self:effect:${slug}`,
+    ...(value === null ? [] : [`self:effect:${slug}:${value}`]),
+  ]);
+}
+
+/** `@actor.conditions.cursebound.value` in formulas. */
+export const conditionValues = (
+  conditions: Readonly<Record<string, number | boolean>>,
+): Record<string, { readonly value: number }> =>
+  Object.fromEntries(Object.entries(conditions).map(([slug, v]) => [slug, { value: Number(v) }]));
+
+/**
+ * Conditions that rules keep on the creature while they work (`GrantItem` with `inMemoryOnly`): they
+ * are added to `conditions` and never stored. `run` processes the rules with the conditions known so far.
+ */
+export function addMemoryConditions(
+  batches: readonly RuleElementSourceBatch[],
+  conditions: Record<string, number | boolean>,
+  immune: ReadonlySet<string>,
+  run: () => { readonly grantedItems: readonly GrantedItemSpec[] },
+): void {
+  if (!batches.some((b) => b.rules.some((r) => r?.key === 'GrantItem' && r.inMemoryOnly === true)))
+    return;
+  for (const { inMemoryOnly, uuid, badge } of run().grantedItems) {
+    const name = inMemoryOnly
+      ? /\.conditionitems\.(?:Item\.)?(.+)$/.exec(uuid ?? '')?.[1]
+      : undefined;
+    const slug = name ? normalizeConditionSlug(slugifyPf2e(name)) : null;
+    // Persistent damage needs a formula and is dealt from the stored entries
+    if (!slug || slug === 'persistent-damage' || immune.has(slug)) continue;
+    const before = conditions[slug];
+    if (!CONDITION_CATALOG[slug].valued) conditions[slug] = true;
+    else conditions[slug] = Math.max(Number(before) || 0, badge ?? 1);
+  }
 }
 
 function valueAt(root: unknown, path: string): unknown {
@@ -78,15 +158,9 @@ function valueAt(root: unknown, path: string): unknown {
 
 /** Where our data keeps what the rules data names differently. */
 function ownPath(path: string): string {
-  const [, skill] = /^skills\.([a-z-]+)\.rank$/.exec(path) ?? [];
-  if (skill) return `proficiencies.skills.${skill}`;
-  const [, save] = /^saves\.([a-z]+)\.rank$/.exec(path) ?? [];
-  if (save) return `proficiencies.saves.${save}`;
-  const [, block, kind] = /^proficiencies\.(attacks|defenses)\.([a-z]+)\.rank$/.exec(path) ?? [];
-  if (block) return `proficiencies.${block}.${kind}`;
-  if (path === 'perception.rank') return 'proficiencies.perception';
   if (path === 'resources.focus.max') return 'attributes.focusPoints.max';
   if (path === 'attributes.hardness.value') return 'attributes.hardness';
+  if (path === 'resources.crafting.infusedReagents.max') return 'crafting.infusedReagents.max';
   return path;
 }
 
@@ -112,6 +186,30 @@ export function applyActiveEffectLikes(
     }
     applyDotPathChange(system as Record<string, unknown>, path, change.mode, change.value);
   }
+}
+
+export interface CarryLimits {
+  readonly encumberedBonus: number;
+  readonly maxBulkBonus: number;
+  readonly investedMax: number;
+}
+
+/** `inventory.bulk` and `resources.investiture` as feats and belts leave them. */
+export function carryLimits(changes: readonly ActiveEffectLikeEntry[]): CarryLimits {
+  const system = {
+    inventory: { bulk: { encumberedAfterAddend: 0, maxAddend: 0 } },
+    resources: { investiture: { max: 10 } },
+  };
+  applyActiveEffectLikes(
+    system,
+    changes.filter(({ path }) => /^(?:system\.)?(?:inventory|resources\.investiture)\./.test(path)),
+  );
+  const { encumberedAfterAddend, maxAddend } = system.inventory.bulk;
+  return {
+    encumberedBonus: Number(encumberedAfterAddend) || 0,
+    maxBulkBonus: Number(maxAddend) || 0,
+    investedMax: Number(system.resources.investiture.max) || 0,
+  };
 }
 
 /** `attributes.dying` as the rules of the creature leave it. */

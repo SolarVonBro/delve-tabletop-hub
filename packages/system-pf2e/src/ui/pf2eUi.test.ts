@@ -79,18 +79,24 @@ function fighter(): ActorDocument {
         },
       }),
       createDocument('Item', {
+        id: 'arcane',
         name: 'Arcane Spellcasting',
         type: 'spellcastingEntry',
         system: {
           tradition: 'arcane',
           preparedType: 'prepared',
-          slots: { '1': { value: 2, max: 2 } },
+          slots: {
+            '0': { value: 1, max: 1, preparedIds: ['ignition'] },
+            '1': { value: 2, max: 2, preparedIds: ['barrage', 'barrage'] },
+          },
         },
       }),
       createDocument('Item', {
+        id: 'barrage',
         name: 'Force Barrage',
         type: 'spell',
         system: {
+          entryId: 'arcane',
           slug: 'force-barrage',
           rank: 1,
           time: '1',
@@ -98,9 +104,11 @@ function fighter(): ActorDocument {
         },
       }),
       createDocument('Item', {
+        id: 'ignition',
         name: 'Ignition',
         type: 'spell',
         system: {
+          entryId: 'arcane',
           slug: 'ignition',
           rank: 1,
           isCantrip: true,
@@ -176,6 +184,11 @@ function makeCtx<T extends ActorDocument | ItemDocument>(
   return { ctx, rolls, cards, updates };
 }
 
+const openTab = async (wrapper: ReturnType<typeof mount>, id: string): Promise<void> => {
+  await wrapper.get(`[data-tab="${id}"]`).trigger('click');
+  await flushPromises();
+};
+
 describe('PF2e system bundle: sheets, browser and builder through the SDK (phase 19)', () => {
   it('has the same interface keys in Russian and English, and every key used in a sheet exists', () => {
     const ru = flatKeys(pf2eUiMessagesRu);
@@ -192,7 +205,7 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
     expect(missing).toEqual([]);
   });
 
-  it('registers a sheet for all 7 actor types, the item sheet, the compendium browser and the builder', async () => {
+  it('registers a sheet for all 7 actor types, the item sheet, and the compendium browser', async () => {
     const manager = new PluginManager({ coreVersion: '1.5.0' });
     await manager.installPlugin(createSystemPlugin({ systemIdOverride: 'pf2e' }));
     await manager.enablePlugin('pf2e', 'world-1');
@@ -203,7 +216,8 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
     expect(reg.resolveSheet('Item', 'weapon')?.id).toBe('pf2e-ui-item');
     expect(reg.resolveSheet('Item', 'spell')?.id).toBe('pf2e-ui-item');
     expect(reg.getCompendiumBrowser()?.id).toBe('pf2e-remaster-browser');
-    expect(reg.getCharacterBuilder()?.id).toBe('pf2e-character-builder');
+    // Characters are made on the sheet, as in Foundry
+    expect(reg.getCharacterBuilder()).toBeNull();
 
     await manager.disablePlugin('pf2e', 'world-1');
     expect(reg.resolveSheet('Actor', 'character')).toBeNull();
@@ -217,6 +231,7 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
       global: { plugins: [makeUi()] },
     });
     await flushPromises();
+    await openTab(wrapper, 'actions');
 
     const strikeRows = wrapper.findAll('[data-testid="pf2e-strike-row"]');
     expect(strikeRows.length).toBeGreaterThan(0);
@@ -236,10 +251,11 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
     expect(Number(first.formula.replace(/^1d20 ([+-]) (\d+)$/, '$1$2'))).toBe(sum);
 
     // Second attack carries the multiple attack penalty as its own line.
-    const rollButtons = strikeRows[0]!.findAll('.pf2e-strike-btns button');
-    await rollButtons[1]!.trigger('click');
+    await strikeRows[0]!.get('[data-testid="pf2e-strike-roll-2"]').trigger('click');
     const second = rolls.at(-1)!;
-    expect(second.modifiers?.some((m) => m.slug === 'multiple-attack-penalty' && m.modifier === -5)).toBe(true);
+    expect(
+      second.modifiers?.some((m) => m.slug === 'multiple-attack-penalty' && m.modifier === -5),
+    ).toBe(true);
     expect(second.check).toMatchObject({ action: 'strike', item: first.check?.item, map: 1 });
     wrapper.unmount();
   });
@@ -251,10 +267,7 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
       global: { plugins: [makeUi()] },
     });
     await flushPromises();
-    // Spells tab
-    const spellsTab = wrapper.findAll('[role="tab"]').find((b) => b.text().includes('Spells'));
-    await spellsTab!.trigger('click');
-    await flushPromises();
+    await openTab(wrapper, 'spellcasting');
     const rowOf = (name: string) =>
       wrapper
         .findAll('[data-testid="pf2e-spell-row"]')
@@ -295,8 +308,10 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
       global: { plugins: [makeUi()] },
     });
     await flushPromises();
-    for (const input of wrapper.findAll('input')) {
-      await input.setValue('5');
+    expect(wrapper.find('[data-testid="pf2e-manage-tabs"]').exists()).toBe(false);
+    for (const id of wrapper.findAll('[data-tab]').map((tab) => tab.attributes('data-tab')!)) {
+      await openTab(wrapper, id);
+      for (const input of wrapper.findAll('input')) await input.setValue('5');
     }
     expect(updates).toEqual([]);
     wrapper.unmount();
@@ -449,7 +464,15 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
     await flushPromises();
 
     // All 7 tabs render (6 main Foundry tabs + Other)
-    for (const tabId of ['actions', 'bestiary', 'equipment', 'feats', 'hazards', 'spells', 'other']) {
+    for (const tabId of [
+      'actions',
+      'bestiary',
+      'equipment',
+      'feats',
+      'hazards',
+      'spells',
+      'other',
+    ]) {
       expect(wrapper.find(`[data-testid="pf2e-browser-tab-${tabId}"]`).exists()).toBe(true);
     }
 

@@ -49,7 +49,9 @@ describe('cards of the HUD menus in slots', () => {
       use: { type: 'action', actionId: 'use:gesture' },
       alt: { type: 'action', actionId: 'ask:gesture' },
     });
-    expect(view({ ...drawerItemSource(divert), variant: { id: 'gone', label: 'x' } }).use).toBeNull();
+    expect(
+      view({ ...drawerItemSource(divert), variant: { id: 'gone', label: 'x' } }).use,
+    ).toBeNull();
     expect(isDraggableChip(grapple, grapple.variantChips![0]!)).toBe(false);
   });
 
@@ -62,7 +64,10 @@ describe('cards of the HUD menus in slots', () => {
     });
     const attack = view({ ...base, override: { actionId: 'use:grapple?x=1', map: [0, -4, -8] } });
     expect(attack.use?.type === 'radial' && attack.use.sections[0]!.options).toEqual([
-      expect.objectContaining({ label: 'Grapple', run: { type: 'action', actionId: 'use:grapple?x=1&map=0' } }),
+      expect.objectContaining({
+        label: 'Grapple',
+        run: { type: 'action', actionId: 'use:grapple?x=1&map=0' },
+      }),
       expect.objectContaining({ label: '\u22124' }),
       expect.objectContaining({ label: '\u22128' }),
     ]);
@@ -79,6 +84,9 @@ describe('cards of the HUD menus in slots', () => {
     };
     expect(withHudCard(drag, drawers)?.hud?.ref).toBe('strike-1');
     expect(withHudCard({ ...drag, actionKind: 'item' }, drawers)?.hud?.ref).toBe('item-1');
+    // Toggles and blasts have no item of their own: the sheet names their card
+    const blast = { ...drag, id: 'grapple', itemId: undefined, actionKind: undefined };
+    expect(withHudCard(blast, drawers)?.hud?.ref).toBe('grapple');
     const item: DelveDragPayload = { kind: 'Item', id: 'i1', name: 'Sword', actorId: 'a1' };
     expect(withHudCard(item, drawers)?.hud?.ref).toBe('item-1');
     expect(withHudCard({ ...item, id: 'other' }, drawers)?.hud).toBeUndefined();
@@ -88,7 +96,11 @@ describe('cards of the HUD menus in slots', () => {
 
 describe('hotbar', () => {
   it('stores a card with its creature, a condition by slug and an effect by document', () => {
-    const drag = hudDragPayload(drawerItemSource(grapple), { actorId: 'a1', tokenId: 't1' }, grapple);
+    const drag = hudDragPayload(
+      drawerItemSource(grapple),
+      { actorId: 'a1', tokenId: 't1' },
+      grapple,
+    );
     expect(dragPayloadToHotbarBinding(drag)).toEqual({
       kind: 'hud',
       targetId: 'grapple',
@@ -103,7 +115,12 @@ describe('hotbar', () => {
     expect(
       dragPayloadToHotbarBinding({ kind: 'Condition', id: 'x', slug: 'prone', name: 'Prone' }),
     ).toMatchObject({ kind: 'condition', targetId: 'prone' });
-    const entry = { kind: 'CompendiumEntry', id: 'fvtt-1', name: 'Bless', itemType: 'effect' } as const;
+    const entry = {
+      kind: 'CompendiumEntry',
+      id: 'fvtt-1',
+      name: 'Bless',
+      itemType: 'effect',
+    } as const;
     expect(dragPayloadToHotbarBinding(entry)).toMatchObject({ kind: 'effect', targetId: 'fvtt-1' });
     expect(dragPayloadToHotbarBinding({ ...entry, itemType: 'weapon' })?.kind).toBe('item');
   });
@@ -124,7 +141,12 @@ describe('hotbar', () => {
       setItem: (key: string, value: string) => void data.set(key, value),
     };
     const bar = new HotbarManager();
-    bar.bindSlot(3, { kind: 'hud', targetId: 'grapple', label: 'G', hud: drawerItemSource(grapple) });
+    bar.bindSlot(3, {
+      kind: 'hud',
+      targetId: 'grapple',
+      label: 'G',
+      hud: drawerItemSource(grapple),
+    });
     saveHotbar('gm:w1', { page: 2, locked: true, slots: bar.getBindings() }, storage);
     saveHotbar('player:w1', { page: 1, locked: false, slots: [] }, storage);
 
@@ -136,7 +158,8 @@ describe('hotbar', () => {
     expect(loadHotbar('player:w1', storage).slots).toEqual([]);
 
     // The world used last stays, the ones forgotten long ago drop out
-    for (let i = 0; i < WORLDS_KEPT - 1; i++) saveHotbar(`gm:trial-${i}`, { page: 1, locked: false, slots: [] }, storage);
+    for (let i = 0; i < WORLDS_KEPT - 1; i++)
+      saveHotbar(`gm:trial-${i}`, { page: 1, locked: false, slots: [] }, storage);
     expect(loadHotbar('gm:w1', storage).page).toBe(1);
     saveHotbar('gm:w1', { page: 3, locked: false, slots: [] }, storage);
     saveHotbar('gm:trial-new', { page: 1, locked: false, slots: [] }, storage);

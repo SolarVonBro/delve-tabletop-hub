@@ -1,3 +1,4 @@
+export * from './attributeBuild.js';
 import type { ActorDocument } from '@delve/shared';
 import { encounterRollOptions } from './encounterOptions.js';
 import { prepareCharacterData, type Pf2ePrepareOptions } from './prepareCharacter.js';
@@ -15,8 +16,10 @@ export * from './defenses.js';
 export * from './itemEvents.js';
 export * from './prepareItem.js';
 export * from './livePreparation.js';
+export * from './characterBuild.js';
 export * from './prepareCharacter.js';
 export * from './npcStrikes.js';
+export * from './weaponUsages.js';
 export * from './prepareNpc.js';
 export * from './prepareOtherActors.js';
 
@@ -52,3 +55,4 @@ export function preparePf2eActor(
   }
 }
 export * from './attackEffects.js';
+export * from './actorView.js';

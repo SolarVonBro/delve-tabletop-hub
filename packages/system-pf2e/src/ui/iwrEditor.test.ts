@@ -25,7 +25,8 @@ function editor(props: Record<string, unknown> = {}) {
     props: { stored, prepared: stored, editable: true, locale: 'ru', ...props },
     global: { plugins: [ui] },
   });
-  const chip = (text: string) => wrapper.findAll('.pf2e-cond-chip').find((c) => c.text().includes(text))!;
+  const chip = (text: string) =>
+    wrapper.findAll('.pf2e-cond-chip').find((c) => c.text().includes(text))!;
   return { wrapper, chip };
 }
 

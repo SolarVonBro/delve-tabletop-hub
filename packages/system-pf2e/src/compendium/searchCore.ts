@@ -80,6 +80,7 @@ export function matchesCompendiumFacets(
     catFilter: ReadonlySet<string> | null;
     rarityFilter: ReadonlySet<string> | null;
     requiredTraits: readonly string[];
+    omittedTraits: readonly string[];
     sourceFilter: string | null;
     traditionsFilter: readonly string[] | null;
     actionCosts: ReadonlySet<string> | null;
@@ -133,9 +134,7 @@ export function matchesCompendiumFacets(
   }
 
   const sourceFilter =
-    compiled !== undefined
-      ? compiled.sourceFilter
-      : query.source?.trim().toLowerCase() || null;
+    compiled !== undefined ? compiled.sourceFilter : query.source?.trim().toLowerCase() || null;
   if (sourceFilter && !sourceLower.includes(sourceFilter)) return false;
 
   const requiredTraits =
@@ -149,6 +148,12 @@ export function matchesCompendiumFacets(
       return false;
     }
   }
+
+  const omittedTraits =
+    compiled !== undefined
+      ? compiled.omittedTraits
+      : (query.omitTraits ?? []).map((t) => normalizeRuEn(t));
+  if (omittedTraits.some((it) => traitSet.has(it))) return false;
 
   // Action cost (Actions, Feats, Spells)
   const actionCosts =
@@ -166,7 +171,10 @@ export function matchesCompendiumFacets(
       : query.actionCategories?.length
         ? new Set<string>(query.actionCategories)
         : null;
-  if (actionCategories && (!facets.actionCategory || !actionCategories.has(facets.actionCategory))) {
+  if (
+    actionCategories &&
+    (!facets.actionCategory || !actionCategories.has(facets.actionCategory))
+  ) {
     return false;
   }
 
@@ -328,7 +336,9 @@ export function matchesCompendiumFacets(
         : null;
   if (spellRanks) {
     const effectiveRank =
-      facets.spellCategory === 'cantrip' || traitSet.has('cantrip') ? 0 : (entry.rank ?? entry.level);
+      facets.spellCategory === 'cantrip' || traitSet.has('cantrip')
+        ? 0
+        : (entry.rank ?? entry.level);
     if (!spellRanks.has(effectiveRank)) return false;
   }
 
@@ -336,7 +346,10 @@ export function matchesCompendiumFacets(
 }
 
 /** Convenience helper for checking a single entry outside `CompendiumSearchCore` (e.g. FTS5 hits). */
-export function matchesEntryQuery(entry: Pf2eCompendiumEntry, query: CompendiumSearchQuery): boolean {
+export function matchesEntryQuery(
+  entry: Pf2eCompendiumEntry,
+  query: CompendiumSearchQuery,
+): boolean {
   const facets = entry.facets ?? extractEntryFacets(entry);
   const traitSet = new Set(entry.traits.map((t) => normalizeRuEn(t)));
   return matchesCompendiumFacets(
@@ -533,6 +546,7 @@ export class CompendiumSearchCore {
       rarityFilter:
         query.rarities && query.rarities.length > 0 ? new Set<string>(query.rarities) : null,
       requiredTraits: (query.traits ?? []).map((t) => normalizeRuEn(t)),
+      omittedTraits: (query.omitTraits ?? []).map((t) => normalizeRuEn(t)),
       sourceFilter: query.source?.trim().toLowerCase() || null,
       traditionsFilter: query.traditions?.length
         ? query.traditions

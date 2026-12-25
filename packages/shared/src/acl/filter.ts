@@ -37,7 +37,21 @@ export interface HostFilterContext {
   users?: readonly (AclUser & { readonly name?: string })[];
   /** Finds a token on any scene: decides whether players may read its name in the tracker and the chat. */
   findToken?: (tokenId: string) => TokenDocument | undefined;
+  /** What the game system shows of an actor to a player who does not own it. */
+  actorView?: ActorViewFilter;
 }
+
+/** The part of an actor that a viewer without ownership receives instead of the whole system data. */
+export type ActorView = Pick<ActorDocument, 'system' | 'items'>;
+
+/**
+ * Decides what a player who does not own the actor receives. `null` keeps the rule of the core: nothing
+ * but the name and the portrait with limited access, everything with observer access.
+ */
+export type ActorViewFilter = (
+  actor: ActorDocument,
+  access: 'limited' | 'observer',
+) => ActorView | null;
 
 /** PF2e `TokenDocument#playersCanSeeName`: the nameplate is shown to everyone, or a player owns the actor. */
 function isNameHidden(
@@ -136,7 +150,11 @@ export function stripGmFlags(flags: DocumentFlags): DocumentFlags {
   return cleaned;
 }
 
-function filterActorForUser(doc: ActorDocument, user: AclUser): ActorDocument | null {
+function filterActorForUser(
+  doc: ActorDocument,
+  user: AclUser,
+  context?: HostFilterContext,
+): ActorDocument | null {
   if (isGamemaster(user)) return cloneDefault(doc);
   const level = resolveOwnership(doc.ownership, user);
   if (level < OWNERSHIP_LEVELS.LIMITED) return null;
@@ -145,15 +163,17 @@ function filterActorForUser(doc: ActorDocument, user: AclUser): ActorDocument | 
   cloned.gmNotes = '';
   cloned.flags = stripGmFlags(cloned.flags);
 
-  if (level === OWNERSHIP_LEVELS.LIMITED) {
-    cloned.system = {};
-    cloned.items = [];
+  const limited = level === OWNERSHIP_LEVELS.LIMITED;
+  const view =
+    level < OWNERSHIP_LEVELS.OWNER
+      ? (context?.actorView?.(cloned, limited ? 'limited' : 'observer') ?? null)
+      : null;
+  if (limited) {
     cloned.effects = [];
     cloned.prototypeToken.auras = [];
-    return cloned;
   }
-
-  cloned.items = cloned.items.map((item) => ({
+  cloned.system = view?.system ?? (limited ? {} : cloned.system);
+  cloned.items = (view?.items ?? (limited ? [] : cloned.items)).map((item) => ({
     ...item,
     gmNotes: '',
     flags: stripGmFlags(item.flags),
@@ -321,7 +341,8 @@ function filterTokenForUser(
       (aura) => aura.visibility !== 'gm' && (aura.visibility !== 'owner' || isOwner),
     ),
   };
-  if (context?.tokenPrivacy?.namesFollowTokens && isNameHidden(token, actor, context)) clean.name = '';
+  if (context?.tokenPrivacy?.namesFollowTokens && isNameHidden(token, actor, context))
+    clean.name = '';
   if (isOwner) return clean;
 
   // Other forms of the creature (a disguise, a second phase) are for its owner only.
@@ -447,13 +468,12 @@ function filterCombatForUser(
   // Nobody has the turn while a hidden creature acts
   const current = cloned.turn === null ? undefined : cloned.combatants[cloned.turn];
   cloned.turn = current && !current.hidden ? visible.indexOf(current) : null;
-  cloned.combatants = visible
-    .map((c) => ({
-      ...c,
-      ...(isCreatureNameHidden(c.tokenId, c.actorId, context) ? { name: '' } : {}),
-      gmNotes: '',
-      flags: stripGmFlags(c.flags),
-    }));
+  cloned.combatants = visible.map((c) => ({
+    ...c,
+    ...(isCreatureNameHidden(c.tokenId, c.actorId, context) ? { name: '' } : {}),
+    gmNotes: '',
+    flags: stripGmFlags(c.flags),
+  }));
   return cloned;
 }
 
@@ -541,7 +561,11 @@ function hideCreatureData(
         ...(details && report['detailsForAll'] ? { details } : {}),
       };
       if (isHidden) msg.content = '';
-      if (roll['damageUndo'] && creature && resolveOwnership(creature.ownership, user) >= OWNERSHIP_LEVELS.OWNER) {
+      if (
+        roll['damageUndo'] &&
+        creature &&
+        resolveOwnership(creature.ownership, user) >= OWNERSHIP_LEVELS.OWNER
+      ) {
         roll['mayUndo'] = true;
       }
     }
@@ -552,7 +576,14 @@ function hideCreatureData(
 
 /** How the total came about: the modifiers, the dice and whatever repeats them. */
 function hideBreakdown(roll: Record<string, unknown>): void {
-  for (const key of ['modifiers', 'terms', 'breakdown', 'damageBreakdown', 'damageFormula', 'edits']) {
+  for (const key of [
+    'modifiers',
+    'terms',
+    'breakdown',
+    'damageBreakdown',
+    'damageFormula',
+    'edits',
+  ]) {
     delete roll[key];
   }
   const damage = asRecord(roll['damage']);
@@ -562,7 +593,15 @@ function hideBreakdown(roll: Record<string, unknown>): void {
       parts: damage['parts'].map((raw) => {
         const { type, persistent, materials, kinds, total, splash, formula: dice } = asRecord(raw);
         // Persistent damage is its dice until the turn ends
-        return { type, persistent, materials, kinds, total, splash, ...(persistent ? { formula: dice } : {}) };
+        return {
+          type,
+          persistent,
+          materials,
+          kinds,
+          total,
+          splash,
+          ...(persistent ? { formula: dice } : {}),
+        };
       }),
     };
   }
@@ -573,7 +612,8 @@ function hideBreakdown(roll: Record<string, unknown>): void {
     roll['reroll'] = { ...reroll, other };
   }
   const formula = typeof roll['formula'] === 'string' ? roll['formula'] : '';
-  const dice = roll['kind'] === 'damage' ? undefined : /^\s*\d*d20(?:k[hl]\d*)?/i.exec(formula)?.[0];
+  const dice =
+    roll['kind'] === 'damage' ? undefined : /^\s*\d*d20(?:k[hl]\d*)?/i.exec(formula)?.[0];
   roll['formula'] = dice ? `${dice.trim()} + ??` : '???';
 }
 
@@ -738,7 +778,8 @@ export function filterDocumentForUser<K extends CoreDocumentType>(
 ): CoreDocumentTypeMap[K] | null {
   switch (type) {
     case 'Actor':
-      return filterActorForUser(doc as ActorDocument, user) as CoreDocumentTypeMap[K] | null;
+      return filterActorForUser(doc as ActorDocument, user, context) as
+        CoreDocumentTypeMap[K] | null;
     case 'Item':
       return filterItemForUser(doc as ItemDocument, user) as CoreDocumentTypeMap[K] | null;
     case 'JournalEntry':

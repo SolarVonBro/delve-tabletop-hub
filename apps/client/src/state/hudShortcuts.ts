@@ -52,7 +52,8 @@ export interface HudRadialSection {
   readonly options: readonly HudRadialOption[];
 }
 
-export type HudShortcutUse = HudShortcutRun | { readonly type: 'radial'; readonly sections: HudRadialSection[] };
+export type HudShortcutUse =
+  HudShortcutRun | { readonly type: 'radial'; readonly sections: HudRadialSection[] };
 
 export type HudShortcutReason = 'match' | 'macro' | 'uses' | 'expended' | 'available';
 export type HudShortcutAlt = 'attack' | 'variants' | 'options' | 'edit';
@@ -135,7 +136,12 @@ export function swapShortcuts(slots: HudShortcutSlots, from: number, to: number)
 }
 
 /** Slots in two rows. `setting` 0 = as many as fit, otherwise the number the user asked for if it fits. */
-export function hudShortcutCount(setting: number, freeWidth: number, tile: number, reserve: number): number {
+export function hudShortcutCount(
+  setting: number,
+  freeWidth: number,
+  tile: number,
+  reserve: number,
+): number {
   const even = (n: number): number => Math.floor(n / 2) * 2;
   const fits = (width: number): number => Math.max(0, Math.floor(width / tile)) * 2;
   const wanted = setting > 0 ? setting : fits(freeWidth - reserve);
@@ -160,13 +166,14 @@ export const drawerChipSource = (
 });
 
 /** Chips that are actions of their own; the rest changes the weapon or repeats the attack. */
-export const isDraggableChip = (item: TokenHudDrawerItem, chip: TokenHudDrawerVariantChip): boolean =>
+export const isDraggableChip = (
+  item: TokenHudDrawerItem,
+  chip: TokenHudDrawerVariantChip,
+): boolean =>
   item.proficient !== false && Boolean(chip.actionId ?? chip.formula) && !isAttack(chip);
 
 const allItems = (drawers: readonly TokenHudDrawerGroup[], id?: string): TokenHudDrawerItem[] =>
-  drawers
-    .filter((d) => !id || d.id === id)
-    .flatMap((d) => d.sections.flatMap((s) => [...s.items]));
+  drawers.filter((d) => !id || d.id === id).flatMap((d) => d.sections.flatMap((s) => [...s.items]));
 
 /**
  * Card of an item that was dragged out of the sheet: the sheet knows only the item, and a slot has to do
@@ -187,7 +194,10 @@ export function withHudCard<T extends DelveDragPayload | null>(
 ): T {
   if (!payload?.actorId || payload.hud) return payload;
   const itemId = payload.itemId ?? (payload.kind === 'Item' ? payload.id : '');
-  const card = itemId && cardOfItem(drawers, itemId, payload.actionKind === 'strike');
+  // Toggles and blasts have no item that would tell their card
+  const card =
+    allItems(drawers).find((it) => it.id === payload.id) ??
+    (itemId && cardOfItem(drawers, itemId, payload.actionKind === 'strike'));
   return card ? { ...payload, id: card.id, hud: drawerItemSource(card) } : payload;
 }
 
@@ -235,7 +245,10 @@ function chipRun(item: TokenHudDrawerItem, chip: TokenHudDrawerVariantChip): Hud
     : { type: 'roll', payload: { item, formulaOverride: chip.formula, variantLabel: chip.label } };
 }
 
-const chipOption = (item: TokenHudDrawerItem, chip: TokenHudDrawerVariantChip): HudRadialOption => ({
+const chipOption = (
+  item: TokenHudDrawerItem,
+  chip: TokenHudDrawerVariantChip,
+): HudRadialOption => ({
   id: chip.id,
   label: chip.label,
   selected: chip.active,
@@ -258,23 +271,21 @@ function attackUse(item: TokenHudDrawerItem, labels: HudShortcutLabels): HudShor
       ? action(b.actionId)
       : { type: 'roll', payload: { item, formulaOverride: b.formula } },
   }));
-  if (attacks.length > 0) {
-    const reload = usage.filter((c) => c.id === 'reload' && !c.disabled);
-    const thrown = usage.filter((c) => c.id === 'thrown');
-    return radial([
-      {
-        title: item.label,
-        options: [...attacks, ...[...reload, ...thrown].map((c) => chipOption(item, c))],
-      },
-    ]);
-  }
-  const blast = rows
+  // A thrown spear, a rifle with a bayonet; for a blast these are all its attacks
+  const others = rows
     .filter((r) => r.chips.some(isAttack))
     .map((r) => ({
       title: r.label ?? item.label,
       options: r.chips.filter(isAttack).map((c) => chipOption(item, c)),
     }));
-  if (blast.length > 0) return radial(blast);
+  if (attacks.length > 0) {
+    const reload = usage.filter((c) => c.id === 'reload' && !c.disabled);
+    return radial([
+      { title: item.label, options: [...attacks, ...reload.map((c) => chipOption(item, c))] },
+      ...others,
+    ]);
+  }
+  if (others.length > 0) return radial(others);
   const draw = usage.filter((c) => c.id.startsWith('carry-') && c.actionId);
   if (draw.length === 1) return chipRun(item, draw[0]!);
   return radial([{ title: item.label, options: draw.map((c) => chipOption(item, c)) }]);
@@ -383,15 +394,14 @@ function specialUse(
     return { use, alt: null };
   }
   if (!variant) return null;
-  const chip = [...(item.variantChips ?? []), ...(item.chipRows ?? []).flatMap((r) => r.chips)].find(
-    (c) => c.id === variant.id,
-  );
+  const chip = [
+    ...(item.variantChips ?? []),
+    ...(item.chipRows ?? []).flatMap((r) => r.chips),
+  ].find((c) => c.id === variant.id);
   if (!chip) return { use: null, alt: null };
   return {
     use: chip.disabled ? null : chipRun(item, chip),
-    alt: chip.alternateActionId
-      ? { kind: 'variants', use: action(chip.alternateActionId) }
-      : null,
+    alt: chip.alternateActionId ? { kind: 'variants', use: action(chip.alternateActionId) } : null,
     title: chip.label,
   };
 }
@@ -461,7 +471,8 @@ export function resolveShortcut(
   const rank = item.kind === 'spell' && item.rank ? ROMAN[item.rank] : undefined;
   const attack =
     item.kind === 'strike'
-      ? (item.mapButtons?.[0]?.label ?? item.chipRows?.flatMap((r) => r.chips).find(isAttack)?.label)
+      ? (item.mapButtons?.[0]?.label ??
+        item.chipRows?.flatMap((r) => r.chips).find(isAttack)?.label)
       : undefined;
   let reason: HudShortcutReason | null = null;
   if (!use) reason = copies.length > 0 ? 'expended' : uses?.value === 0 ? 'uses' : 'available';
@@ -472,7 +483,11 @@ export function resolveShortcut(
     title: source.custom?.name ?? special?.title ?? (rank ? `${rank} - ${item.label}` : item.label),
     ...(special ? { subtitle: source.override?.note ?? item.label } : {}),
     img: customImg ?? item.img ?? null,
-    corner: attack ? { value: attack, kind: 'attack' } : rank ? { value: rank, kind: 'rank' } : null,
+    corner: attack
+      ? { value: attack, kind: 'attack' }
+      : rank
+        ? { value: rank, kind: 'rank' }
+        : null,
     uses,
     checked: item.kind === 'toggle' ? item.toggleActive === true : null,
     inactive: false,

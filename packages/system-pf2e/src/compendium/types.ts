@@ -10,13 +10,7 @@ import type { Pf2eActorType, Pf2eItemType } from '../schemas/index.js';
 export type CompendiumCategory = Pf2eItemType | 'npc' | 'hazard' | 'vehicle' | 'familiar' | 'rune';
 
 export type CompendiumActionCost =
-  | '1'
-  | '2'
-  | '3'
-  | 'reaction'
-  | 'free'
-  | 'passive'
-  | 'exploration';
+  '1' | '2' | '3' | 'reaction' | 'free' | 'passive' | 'exploration';
 
 export type CompendiumSpellCategory = 'spell' | 'cantrip' | 'focus' | 'ritual';
 export type CompendiumSpellDefense = 'ac' | 'fortitude' | 'reflex' | 'will' | 'none';
@@ -94,13 +88,7 @@ export interface Pf2eEmbeddedItem {
 }
 
 export type CompendiumSortBy =
-  | 'relevance'
-  | 'name-asc'
-  | 'name-desc'
-  | 'level-asc'
-  | 'level-desc'
-  | 'price-asc'
-  | 'price-desc';
+  'relevance' | 'name-asc' | 'name-desc' | 'level-asc' | 'level-desc' | 'price-asc' | 'price-desc';
 
 export interface CompendiumSearchQuery {
   readonly text?: string;
@@ -110,6 +98,8 @@ export interface CompendiumSearchQuery {
   readonly rarities?: readonly Rarity[];
   readonly traits?: readonly string[];
   readonly traitMode?: 'and' | 'or';
+  /** Entries with any of these traits are left out. */
+  readonly omitTraits?: readonly string[];
   /** Single tradition (legacy) or multiple traditions (6-tab browser). */
   readonly tradition?: MagicTradition;
   readonly traditions?: readonly MagicTradition[];

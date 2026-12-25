@@ -74,6 +74,26 @@ export const WEAPON_GROUPS = [
 ] as const;
 export type WeaponGroup = (typeof WEAPON_GROUPS)[number];
 
+export const WEAPON_GROUP_LABELS: Readonly<Record<WeaponGroup, BilingualLabel>> = {
+  axe: { ru: 'Топор', en: 'Axe' },
+  bomb: { ru: 'Бомба', en: 'Bomb' },
+  bow: { ru: 'Лук', en: 'Bow' },
+  brawling: { ru: 'Рукопашное', en: 'Brawling' },
+  club: { ru: 'Дубина', en: 'Club' },
+  crossbow: { ru: 'Арбалет', en: 'Crossbow' },
+  dart: { ru: 'Дротик', en: 'Dart' },
+  firearm: { ru: 'Огнестрельное', en: 'Firearm' },
+  flail: { ru: 'Цеп', en: 'Flail' },
+  hammer: { ru: 'Молот', en: 'Hammer' },
+  knife: { ru: 'Нож', en: 'Knife' },
+  pick: { ru: 'Клевец', en: 'Pick' },
+  polearm: { ru: 'Древковое', en: 'Polearm' },
+  shield: { ru: 'Щит', en: 'Shield' },
+  sling: { ru: 'Праща', en: 'Sling' },
+  spear: { ru: 'Копьё', en: 'Spear' },
+  sword: { ru: 'Меч', en: 'Sword' },
+};
+
 export const ARMOR_CATEGORIES = ['unarmored', 'light', 'medium', 'heavy'] as const;
 export type ArmorCategory = (typeof ARMOR_CATEGORIES)[number];
 
@@ -88,8 +108,18 @@ export const ARMOR_GROUPS = [
 ] as const;
 export type ArmorGroup = (typeof ARMOR_GROUPS)[number];
 
-export const CARRY_TYPES = ['worn', 'held', 'stowed', 'dropped'] as const;
+export const CARRY_TYPES = ['worn', 'held', 'stowed', 'dropped', 'attached', 'implanted'] as const;
 export type CarryType = (typeof CARRY_TYPES)[number];
+
+export const PHYSICAL_ITEM_TYPES: ReadonlySet<string> = new Set([
+  'weapon',
+  'armor',
+  'shield',
+  'equipment',
+  'consumable',
+  'backpack',
+  'treasure',
+]);
 
 export const MAGIC_TRADITIONS = ['arcane', 'divine', 'occult', 'primal'] as const;
 export type MagicTradition = (typeof MAGIC_TRADITIONS)[number];
@@ -126,6 +156,9 @@ export const FEAT_CATEGORIES = [
   'bonus',
   'calling',
   'cursebound',
+  'deityboon',
+  'curse',
+  'pfsboon',
 ] as const;
 export type FeatCategory = (typeof FEAT_CATEGORIES)[number];
 
@@ -152,20 +185,6 @@ export type ConsumableCategory = (typeof CONSUMABLE_CATEGORIES)[number];
 
 export const AFFLICTION_CATEGORIES = ['disease', 'poison', 'curse'] as const;
 export type AfflictionCategory = (typeof AFFLICTION_CATEGORIES)[number];
-
-export const EXPLORATION_ACTIVITIES = [
-  'avoid-notice',
-  'defend',
-  'detect-magic',
-  'follow-the-expert',
-  'hustle',
-  'investigate',
-  'repeat-a-spell',
-  'scout',
-  'search',
-  'track',
-] as const;
-export type ExplorationActivity = (typeof EXPLORATION_ACTIVITIES)[number];
 
 export const DEGREE_OF_SUCCESS = [
   'criticalFailure',

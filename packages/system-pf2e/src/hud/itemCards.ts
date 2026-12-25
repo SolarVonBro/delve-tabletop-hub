@@ -1,11 +1,21 @@
 import type { ItemDocument } from '@delve/shared';
-import type { ChatCardFollowUpAction, SheetChatCardRequest, TokenHudInteractionResult } from '@delve/sdk';
+import type {
+  ChatCardFollowUpAction,
+  SheetChatCardRequest,
+  TokenHudInteractionResult,
+} from '@delve/sdk';
 import { inspection } from '../checks/inspection.js';
 import type { ArmorCategory, WeaponCategory } from '../constants/index.js';
-import { formatCoins, PRECIOUS_MATERIAL_SPECS, type PreciousMaterialType } from '../inventory/index.js';
+import {
+  formatCoins,
+  PRECIOUS_MATERIAL_SPECS,
+  type PreciousMaterialType,
+} from '../inventory/index.js';
 import { formatSignedModifier } from '../rules/modifiers/index.js';
+import { askFormula } from './crafting.js';
 import { makeSelfEffect, splitAnswers } from './effectChoices.js';
-import { handleItemAction, isAmmoLike, isPhysical, isSpellConsumable, usesOf } from './items.js';
+import { handleItemAction, isAmmoLike, isPhysical, usesOf } from './items.js';
+import { isSpellConsumable } from '../spells/index.js';
 import {
   descriptionOf,
   isUnidentifiedItem,
@@ -46,7 +56,14 @@ const GRADE_LABELS: Readonly<Record<string, Labels>> = {
 };
 
 /** What such a consumable is stays a secret until it is identified, so it cannot be used from the card. */
-const REVEALING_CATEGORIES = new Set(['other', 'scroll', 'spell-gem', 'talisman', 'toolkit', 'wand']);
+const REVEALING_CATEGORIES = new Set([
+  'other',
+  'scroll',
+  'spell-gem',
+  'talisman',
+  'toolkit',
+  'wand',
+]);
 const FEATURE_CATEGORIES = new Set(['ancestryfeature', 'classfeature']);
 
 const pick = (labels: Labels | undefined, locale: HudLocale): string =>
@@ -85,7 +102,9 @@ function propertiesOf(item: ItemDocument, locale: HudLocale): string[] {
           : reload && reload !== '-'
             ? t(`Перезарядка ${reload}`, `Reload ${reload}`)
             : '',
-        num(s.range) > 0 ? t(`Шаг дистанции ${num(s.range)} фт.`, `Range Increment ${num(s.range)} ft.`) : '',
+        num(s.range) > 0
+          ? t(`Шаг дистанции ${num(s.range)} фт.`, `Range Increment ${num(s.range)} ft.`)
+          : '',
         expend === 1 ? '' : t(`Расход ${expend}`, `Expend ${expend}`),
       ].filter(Boolean);
     }
@@ -118,7 +137,11 @@ function materialOf(item: ItemDocument, locale: HudLocale): string {
   return quality ? `${spec[locale]} (${quality})` : spec[locale];
 }
 
-function physicalCard(item: ItemDocument, locale: HudLocale, isOwned: boolean): SheetChatCardRequest {
+function physicalCard(
+  item: ItemDocument,
+  locale: HudLocale,
+  isOwned: boolean,
+): SheetChatCardRequest {
   const s = sysOf(item);
   const t = (ru: string, en: string): string => (locale === 'ru' ? ru : en);
   const isHidden = isUnidentifiedItem(item);
@@ -138,7 +161,9 @@ function physicalCard(item: ItemDocument, locale: HudLocale, isOwned: boolean): 
   return {
     title: publicNameOf(item, locale),
     traits:
-      isHidden || item.type === 'treasure' ? [] : [...shownTraits(item), ...(material ? [material] : [])],
+      isHidden || item.type === 'treasure'
+        ? []
+        : [...shownTraits(item), ...(material ? [material] : [])],
     content: isHidden ? '' : descriptionOf(item),
     img: publicImgOf(item),
     footer: isCoins
@@ -154,7 +179,11 @@ function physicalCard(item: ItemDocument, locale: HudLocale, isOwned: boolean): 
 }
 
 /** Card of any item but a spell or a strike. `isOwned` = it lies in the inventory of the speaker. */
-export function itemCard(item: ItemDocument, locale: HudLocale, isOwned = false): SheetChatCardRequest {
+export function itemCard(
+  item: ItemDocument,
+  locale: HudLocale,
+  isOwned = false,
+): SheetChatCardRequest {
   if (isPhysical(item)) return { ...physicalCard(item, locale, isOwned), itemId: item.id };
   const base: SheetChatCardRequest = {
     itemId: item.id,
@@ -178,7 +207,11 @@ export function itemCard(item: ItemDocument, locale: HudLocale, isOwned = false)
  * An action used from the sheet (`createUseActionMessage`). Its own effect waits for the button of the card;
  * the sidebar of `pf2e-hud` applies it at once.
  */
-function useActionCard(item: ItemDocument, locale: HudLocale, applied?: string): SheetChatCardRequest {
+function useActionCard(
+  item: ItemDocument,
+  locale: HudLocale,
+  applied?: string,
+): SheetChatCardRequest {
   const t = (ru: string, en: string): string => (locale === 'ru' ? ru : en);
   const hasEffect = Boolean(text(rec(sysOf(item).selfEffect).uuid));
   return {
@@ -187,9 +220,16 @@ function useActionCard(item: ItemDocument, locale: HudLocale, applied?: string):
     ...(hasEffect ? { inspect: inspection('self-effect', [], []) } : {}),
     actions:
       hasEffect && !applied
-        ? [{ label: t('Применить эффект', 'Apply Effect'), actionId: `card:apply-effect:${item.id}` }]
+        ? [
+            {
+              label: t('Применить эффект', 'Apply Effect'),
+              actionId: `card:apply-effect:${item.id}`,
+            },
+          ]
         : [],
-    ...(applied ? { notes: [{ text: t(`Применён «${applied}».`, `${applied} was applied.`) }] } : {}),
+    ...(applied
+      ? { notes: [{ text: t(`Применён «${applied}».`, `${applied} was applied.`) }] }
+      : {}),
   };
 }
 
@@ -200,9 +240,15 @@ function useOnSheet(ctx: HudActionContext, item: ItemDocument): TokenHudInteract
   if (max > 0 && left <= 0) {
     return refuse(ctx.t(`Использования исчерпаны: ${item.name}`, `No uses left: ${item.name}`));
   }
+  const crafts = askFormula(ctx, item);
+  if (crafts) return crafts;
   return {
     ...(max > 0
-      ? { actorItemsPatch: replaceItem(ctx.actor, item.id, { frequency: { ...frequency, max, value: left - 1 } }) }
+      ? {
+          actorItemsPatch: replaceItem(ctx.actor, item.id, {
+            frequency: { ...frequency, max, value: left - 1 },
+          }),
+        }
       : {}),
     chatCard: useActionCard(item, ctx.locale),
   };

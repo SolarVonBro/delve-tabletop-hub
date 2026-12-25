@@ -100,7 +100,7 @@ describe('PF2e Phase 9 — Coins, Exact Bulk/Containers, Encumbrance, Invested &
         containerId: null,
         isContainer: true,
         bulkCapacity: 25,
-        bulkReduction: 0,
+        bulkReduction: 25,
         extradimensional: true,
       },
       // 18B of heavy treasure inside Spacious Pouch -> adds 0B to actor!
@@ -138,10 +138,10 @@ describe('PF2e Phase 9 — Coins, Exact Bulk/Containers, Encumbrance, Invested &
     expect(res.isEncumbered).toBe(false);
     expect(res.warnings).toHaveLength(0);
 
-    // Now test stowed backpack (NO -2B reduction!) + extradimensional nesting + over-invested (11 items)
+    // A Backpack that is not on the back still takes 2B off; extradimensional nesting; 11 invested items
     const stowedItems: BulkInventoryItem[] = [
-      { ...items[2]!, carryType: 'stowed' }, // Backpack held/stowed -> +1L own, no -2B reduction!
-      items[3]!, // 3B inside stowed backpack -> full 3B!
+      { ...items[2]!, carryType: 'stowed' }, // its own L counts now
+      items[3]!, // 3B - 2B
       items[4]!, // Spacious Pouch 1
       {
         id: 'pouch-2',
@@ -167,9 +167,10 @@ describe('PF2e Phase 9 — Coins, Exact Bulk/Containers, Encumbrance, Invested &
       })),
     ];
 
-    const warnRes = calculateInventoryBulk(stowedItems, {}, -2); // STR -2 -> encumberedAfter = 3
-    // Stowed backpack (1L) + rations (30L) + pouch1 (10L) = 41L -> 4B > 3B -> Encumbered!
-    expect(warnRes.carriedBulk).toBe(4);
+    const warnRes = calculateInventoryBulk(stowedItems, {}, -4); // STR -4 -> encumberedAfter = 1
+    // Backpack (1L) + rations (10L) + pouch1 (10L, its contents weigh nothing) = 21L
+    expect(warnRes.totalLightUnits).toBe(21);
+    expect(warnRes.carriedBulk).toBe(2);
     expect(warnRes.isEncumbered).toBe(true);
     expect(warnRes.investedCount).toBe(11);
     expect(warnRes.isOverInvested).toBe(true);

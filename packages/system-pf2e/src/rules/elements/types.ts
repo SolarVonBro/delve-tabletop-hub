@@ -209,6 +209,8 @@ export interface SyntheticStrikeEntry {
   readonly baseType: string | null;
   readonly otherTags: readonly string[];
   readonly handsHeld: 1 | 2;
+  /** The attack is made with a hand, which must be empty; by default fists and claws. */
+  readonly graspingAppendage?: boolean;
   /** No other attack is available while this one is. */
   readonly replaceAll: boolean;
   readonly replaceBasicUnarmed: boolean;
@@ -219,23 +221,12 @@ export interface SyntheticStrikeEntry {
 }
 
 export type RuleChangeMode =
-  | 'add'
-  | 'subtract'
-  | 'remove'
-  | 'multiply'
-  | 'override'
-  | 'upgrade'
-  | 'downgrade';
+  'add' | 'subtract' | 'remove' | 'multiply' | 'override' | 'upgrade' | 'downgrade';
 
 export interface StrikeAdjustmentEntry {
   readonly mode: RuleChangeMode;
   readonly property:
-    | 'traits'
-    | 'weapon-traits'
-    | 'materials'
-    | 'property-runes'
-    | 'range-increment'
-    | 'damage-die';
+    'traits' | 'weapon-traits' | 'materials' | 'property-runes' | 'range-increment' | 'damage-die';
   readonly value: string | number;
   readonly definition: RawPredicate;
   readonly predicate: RawPredicate;
@@ -418,8 +409,10 @@ export interface GrantedItemSpec {
   readonly slug: string;
   readonly uuid?: string;
   readonly allowDuplicate: boolean;
-  readonly onDeleteActions?: 'cascade' | 'detach' | 'restrict';
-  readonly predicate: RawPredicate;
+  /** A condition that lasts as long as the rule works and is never stored. */
+  readonly inMemoryOnly: boolean;
+  /** Value of that condition. */
+  readonly badge?: number;
   readonly source: string;
 }
 
@@ -427,18 +420,27 @@ export interface RollOptionToggleEntry {
   readonly domain: string;
   readonly option: string;
   readonly label: string;
+  readonly text: RuleText;
   readonly toggleable: boolean;
   readonly value: boolean;
-  readonly suboptions: readonly { readonly label: string; readonly value: string }[];
+  readonly suboptions: readonly { readonly text: RuleText; readonly value: string }[];
   readonly selectedSuboption?: string;
+  /** Tab of the sheet that shows the toggle: the actions or the spells. */
+  readonly placement: string;
+  /** Always on: only the suboption can be chosen. */
+  readonly alwaysActive: boolean;
+  /** `false`: another rule holds the toggle where it is (`disabledIf`). */
+  readonly enabled: boolean;
+  readonly itemId?: string;
   readonly source: string;
 }
 
 export interface ChoiceSetEntry {
   readonly flag: string;
   readonly prompt: string;
-  readonly choices: readonly { readonly label: string; readonly value: string | number }[];
-  readonly selection: string | number | null;
+  readonly choices: readonly { readonly label: string; readonly value: unknown }[];
+  /** `null`: the question is still open, and the other rules of the item wait for the answer. */
+  readonly selection: unknown;
   readonly rollOptionPrefix?: string;
   readonly source: string;
 }
@@ -465,38 +467,86 @@ export interface ItemAlterationEntry {
 export interface MartialProficiencyEntry {
   readonly slug: string;
   readonly label: string;
+  readonly labelRu: string;
+  readonly labelEn: string;
+  readonly kind: 'attack' | 'defense';
   readonly rank: ProficiencyRank;
+  /** Weapons or armor it is about. */
   readonly definition: RawPredicate;
+  /** Category whose rank it follows, up to `maxRank`. */
   readonly sameAs?: string;
+  readonly maxRank?: ProficiencyRank;
+  /** Whether the sheet lists it. */
+  readonly visible: boolean;
   readonly source: string;
 }
 
 export interface SpecialStatisticEntry {
   readonly slug: string;
   readonly label: string;
+  readonly labelRu: string;
+  readonly labelEn: string;
   readonly type: 'check' | 'simple' | 'attack-roll';
-  readonly attribute: AttributeSlug;
-  readonly rank: ProficiencyRank;
+  /** Statistic it is made from: `class-spell`, or a class for its DC. */
+  readonly extends: string | null;
+  readonly attribute: AttributeSlug | null;
   readonly baseModifier?: number;
+  /** Items that cast spells with it: scrolls of a thaumaturge. */
+  readonly itemCasting?: { readonly predicate: RawPredicate; readonly tradition: string | null };
   readonly source: string;
 }
 
 export interface SpecialResourceEntry {
   readonly slug: string;
-  readonly label: string;
-  readonly value: number;
-  readonly max: number;
-  readonly level?: number;
+  readonly labelRu: string;
+  readonly labelEn: string;
+  value: number;
+  max: number;
+  /** Level of the item the resource is counted in. */
+  level: number | null;
+  /** The resource is the number of these items that the creature carries: versatile vials. */
+  readonly itemUUID: string | null;
+  /** Comes back with daily preparations. */
+  readonly renews: boolean;
   readonly source: string;
 }
 
+/** What alchemists had before versatile vials; characters made then still craft with them. */
+export const INFUSED_REAGENTS = 'infused-reagents';
+
+/** What an ability can craft; `batchSize` when these items are made in batches of their own. */
+export interface CraftableItems {
+  readonly predicate: RawPredicate;
+  readonly batchSize?: number;
+}
+
+/** A formula prepared in the slots of an ability, as the rule of its item stores it. */
+export interface PreparedFormulaData {
+  readonly uuid: string;
+  readonly quantity?: number;
+  readonly expended?: boolean;
+  readonly isSignatureItem?: boolean;
+}
+
+/** `CraftingAbilityData` of `foundryvtt/pf2e`: all rules with the same slug make one ability. */
 export interface CraftingAbilityEntry {
   readonly slug: string;
-  readonly label: string;
+  labelRu: string;
+  labelEn: string;
+  /** Special resource that a batch costs. */
+  readonly resource: string | null;
   readonly isAlchemical: boolean;
-  readonly maxSlots: number;
-  readonly maxItemLevel: number;
-  readonly batchSizes: { readonly default: number; readonly other: number };
+  readonly isDailyPrep: boolean;
+  readonly isPrepared: boolean;
+  /** `null` = the ability has no slots. */
+  maxSlots: number | null;
+  maxItemLevel: number;
+  batchSize: number;
+  readonly craftableItems: CraftableItems[];
+  /** Items made in bigger batches; feats set it by path. */
+  fieldDiscovery?: RawPredicate | null;
+  fieldDiscoveryBatchSize?: number;
+  prepared: readonly PreparedFormulaData[];
   readonly source: string;
 }
 
@@ -595,10 +645,14 @@ export interface RuleElementSynthetics {
   readonly grantedItems: GrantedItemSpec[];
   readonly rollOptions: Set<string>;
   /** Effects that end once a roll in the domain had the option (`RollOption` with `removeAfterRoll`). */
-  readonly spentByRoll: { readonly domain: string; readonly option: string; readonly itemId: string }[];
+  readonly spentByRoll: {
+    readonly domain: string;
+    readonly option: string;
+    readonly itemId: string;
+  }[];
   readonly rollOptionToggles: RollOptionToggleEntry[];
   readonly choiceSets: ChoiceSetEntry[];
-  readonly choiceSelections: Record<string, string | number>;
+  readonly choiceSelections: Record<string, unknown>;
   readonly activeEffectLikes: ActiveEffectLikeEntry[];
   readonly itemAlterations: ItemAlterationEntry[];
   readonly martialProficiencies: MartialProficiencyEntry[];

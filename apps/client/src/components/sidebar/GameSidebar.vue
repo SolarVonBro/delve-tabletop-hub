@@ -24,12 +24,17 @@ import type {
   SidebarTabRegistration,
   SystemToolRegistration,
 } from '@delve/sdk';
-import { DuiButton, DuiIcon, DuiIconButton, useI18n, vTooltip } from '@delve/ui';
+import { DuiButton, DuiIcon, DuiIconButton, useI18n, vTooltip, type MenuEntry } from '@delve/ui';
 import type { DelveDragPayload } from '../../state/dragDrop';
 import type { DirectoryItem } from './directoryTypes';
 import DocumentDirectory from './DocumentDirectory.vue';
 import ChatTab from './ChatTab.vue';
-import type { ChatCardAction, ChatCardContext, ChatMessageCommand, DamageOutcome } from './chat/chatContext';
+import type {
+  ChatCardAction,
+  ChatCardContext,
+  ChatMessageCommand,
+  DamageOutcome,
+} from './chat/chatContext';
 import CombatTab from './CombatTab.vue';
 import type { CombatRow } from '../../state/combatRows';
 import type { SidebarCombatAction } from './combatActions';
@@ -127,6 +132,8 @@ const props = defineProps<{
   mayPing: boolean;
   activeCombat: CombatDocument | null;
   // Documents
+  /** Further lines of the menu of an actor. */
+  actorMenu?: (actorId: string) => readonly MenuEntry[];
   scenes: readonly SceneDocument[];
   activeSceneId: string;
   actors: readonly ActorDocument[];
@@ -176,7 +183,7 @@ const emit = defineEmits<{
   // Grouped domain actions
   'combat-action': [action: SidebarCombatAction];
   'doc-action': [action: SidebarDocAction];
-  'drop-item-on-actor': [payload: { targetId: string; drag: DelveDragPayload }];
+  'drop-item-on-actor': [payload: { targetId: string; drag: DelveDragPayload; shift: boolean }];
   'folder-action': [action: SidebarFolderAction];
   // Compendiums
   'open-compendium-pack': [pack: CompendiumPackDocument];
@@ -438,6 +445,7 @@ const macroItems = computed<DirectoryItem[]>(() =>
           primary-action-icon="user-plus"
           :primary-action-label="t('game.tools.tokenPlace')"
           accept-drop-item
+          :extra-menu="actorMenu"
           @open="emit('doc-action', { type: 'open', kind: 'Actor', id: $event })"
           @primary-action="emit('doc-action', { type: 'primary', kind: 'Actor', id: $event })"
           @create="emit('doc-action', { type: 'create', kind: 'Actor', folderId: $event })"

@@ -28,6 +28,8 @@ export {
   filterDocumentForUser,
   stripGmFlags,
   stripSecretHtml,
+  type ActorView,
+  type ActorViewFilter,
   type HostFilterContext,
 } from './filter.js';
 

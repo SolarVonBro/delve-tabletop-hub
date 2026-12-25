@@ -1,0 +1,86 @@
+<script setup lang="ts">
+import { ref } from 'vue';
+import type { ActorDocument } from '@delve/shared';
+import type { SheetContext } from '@delve/sdk';
+import { DuiButton, DuiEnrichedText, DuiIconButton, DuiTextArea, useI18n } from '@delve/ui';
+
+/** Formatted text of a sheet: read as it is, changed in the editor after a press on the pencil. */
+const props = defineProps<{
+  ctx: SheetContext<ActorDocument>;
+  text: string;
+  /** What the text is about: the name of the pencil button. */
+  label: string;
+  name: string;
+}>();
+const emit = defineEmits<{ save: [text: string] }>();
+const { t } = useI18n();
+
+const draft = ref<string | null>(null);
+
+function save(): void {
+  if (draft.value !== null && draft.value !== props.text) emit('save', draft.value);
+  draft.value = null;
+}
+</script>
+
+<template>
+  <div class="rich" :data-testid="`pf2e-rich-${name}`">
+    <template v-if="draft === null">
+      <DuiEnrichedText v-if="text.trim()" class="text" :content="text" :is-gm="ctx.isGm" />
+      <p v-else class="pf2e-muted text">—</p>
+      <DuiIconButton
+        v-if="ctx.editable"
+        class="pencil"
+        icon="pencil"
+        size="sm"
+        :label="t('pf2e.bio.edit', { name: label })"
+        @click="draft = text"
+      />
+    </template>
+    <template v-else>
+      <component
+        :is="ctx.richTextEditor"
+        v-if="ctx.richTextEditor"
+        :model-value="draft"
+        @update:model-value="draft = $event"
+      />
+      <DuiTextArea v-else v-model="draft" :rows="5" />
+      <div class="pf2e-row">
+        <DuiButton
+          variant="primary"
+          size="sm"
+          icon="check"
+          data-testid="pf2e-rich-save"
+          @click="save"
+        >
+          {{ t('pf2e.iwr.save') }}
+        </DuiButton>
+        <DuiButton variant="ghost" size="sm" @click="draft = null">
+          {{ t('pf2e.iwr.cancel') }}
+        </DuiButton>
+      </div>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.rich {
+  position: relative;
+  display: grid;
+  gap: 6px;
+  min-height: 28px;
+}
+
+.text {
+  margin: 0;
+  padding-right: 32px;
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+
+.pencil {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+</style>

@@ -10,6 +10,7 @@ import {
   buildClearConditionsMutation,
   buildConditionSyncMutation,
   buildEmbedItemOnTokenMutation,
+  deltaOfItems,
   resolveEffectiveTokenActor,
 } from './tokenActorSync';
 import CanvasTokenHud from '../components/game/CanvasTokenHud.vue';
@@ -130,9 +131,9 @@ describe('Token & Actor Deep Foundry Parity (Core & UI — system-agnostic)', ()
     if (effMut.target === 'tokenDelta') {
       const gob1Buffed = { ...gob1Fright, delta: effMut.delta };
       const prepBuffed = resolveEffectiveTokenActor(gob1Buffed, goblinBase, mockPrepareActor)!;
-      expect((prepBuffed.system.derived as { ac: { totalModifier: number } }).ac.totalModifier).toBe(
-        16,
-      );
+      expect(
+        (prepBuffed.system.derived as { ac: { totalModifier: number } }).ac.totalModifier,
+      ).toBe(16);
     }
 
     const cleared = buildClearConditionsMutation(gob1Fright, goblinBase);
@@ -345,7 +346,9 @@ describe('Token & Actor Deep Foundry Parity (Core & UI — system-agnostic)', ()
           actionId: 'cycle-hero-point',
         },
       ],
-      toggles: [{ id: 'toggle-raise-shield', label: 'Raise Shield', active: false, icon: 'shield' }],
+      toggles: [
+        { id: 'toggle-raise-shield', label: 'Raise Shield', active: false, icon: 'shield' },
+      ],
       drawers: [
         {
           id: 'actions',
@@ -458,5 +461,28 @@ describe('Token & Actor Deep Foundry Parity (Core & UI — system-agnostic)', ()
     await input.trigger('keydown', { key: 'Enter' });
     expect(tokenHud.emitted('commit-hp')).toEqual([['-5']]);
     tokenHud.unmount();
+  });
+});
+
+describe('items of an unlinked token', () => {
+  const gear = (id: string, name: string) =>
+    createDocument('Item', { id, name, type: 'equipment', system: { quantity: 1 } });
+
+  it('what the token gave away does not come back from its actor', () => {
+    const rope = gear('01HZZZZZZZZZZZZZZZZZZZZZZ1', 'Rope');
+    const torch = gear('01HZZZZZZZZZZZZZZZZZZZZZZ2', 'Torch');
+    const gem = gear('01HZZZZZZZZZZZZZZZZZZZZZZ3', 'Gem');
+    const base = createDocument('Actor', { name: 'Bandit', type: 'npc', items: [rope, torch] });
+    const token = createDocument('Token', { name: 'Bandit', actorId: base.id, actorLink: false });
+
+    const sold = { ...token, delta: { ...deltaOfItems(base, [torch, gem]) } };
+    const names = (tok: typeof token) =>
+      resolveEffectiveTokenActor(tok, base, mockPrepareActor)?.items.map((it) => it.name);
+    expect(names(sold)).toEqual(['Torch', 'Gem']);
+
+    // Undoing the sale gives the rope back
+    const undone = { ...token, delta: { ...deltaOfItems(base, [rope, torch]) } };
+    expect(undone.delta.deletedItemIds).toEqual([]);
+    expect(names(undone)).toEqual(['Rope', 'Torch']);
   });
 });

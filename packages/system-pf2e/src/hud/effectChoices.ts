@@ -15,11 +15,17 @@ import { rec, type HudActionContext } from './shared.js';
  */
 export type EffectAnswers = Readonly<Record<string, unknown>>;
 
-export function splitAnswers(arg: string): { readonly id: string; readonly answers: EffectAnswers } {
+export function splitAnswers(arg: string): {
+  readonly id: string;
+  readonly answers: EffectAnswers;
+} {
   const cut = arg.indexOf('?');
   if (cut < 0) return { id: arg, answers: {} };
   try {
-    return { id: arg.slice(0, cut), answers: rec(JSON.parse(decodeURIComponent(arg.slice(cut + 1)))) };
+    return {
+      id: arg.slice(0, cut),
+      answers: rec(JSON.parse(decodeURIComponent(arg.slice(cut + 1)))),
+    };
   } catch {
     return { id: arg.slice(0, cut), answers: {} };
   }
@@ -39,9 +45,12 @@ export function askChoice(
       title: request.effectName,
       hint: prompt,
       img: request.img,
-      options: request.choices.map((c) => ({
+      options: [
+        ...request.choices,
+        ...(request.noneLabel ? [{ label: request.noneLabel, value: null }] : []),
+      ].map((c) => ({
         label: c.label,
-        img: c.img,
+        img: 'img' in c ? c.img : undefined,
         actionId: withAnswers(action, { ...answers, [request.flag]: c.value }),
       })),
     },
@@ -68,7 +77,10 @@ export function makeSelfEffect(
     return {
       result: {
         refused: true,
-        message: ctx.t(`Загружаются данные эффекта: ${item.name}`, `Loading effect data: ${item.name}`),
+        message: ctx.t(
+          `Загружаются данные эффекта: ${item.name}`,
+          `Loading effect data: ${item.name}`,
+        ),
         pending: preloadSelfEffects([item]),
       },
     };
@@ -84,7 +96,9 @@ export function makeSelfEffect(
     sourceItem: item,
     traits,
   });
-  return built.choice ? { result: askChoice(built.choice, action, answers) } : { items: built.items };
+  return built.choice
+    ? { result: askChoice(built.choice, action, answers) }
+    : { items: built.items };
 }
 
 /** Starts loading the effects behind the cards that are shown; nothing waits for it. */

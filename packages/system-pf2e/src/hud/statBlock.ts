@@ -1,7 +1,7 @@
 import { iwrLabel, type IwrImmunity, type IwrProfile } from '../damage/iwr.js';
 import type { ActorDocument, TokenDocument } from '@delve/shared';
 import type { TokenHudInfoBadge, TokenHudModel, TokenHudStatPill } from '@delve/sdk';
-import { SAVE_TYPES } from '../constants/index.js';
+import { SAVE_TYPES, languageLabel } from '../constants/index.js';
 import { formatCheckFormula, formatSignedModifier } from '../rules/modifiers/index.js';
 import type { HudLocale } from './shared.js';
 import { getStatistic, statisticCheck } from './stats.js';
@@ -69,7 +69,10 @@ export function buildSpeedsList(
   return out;
 }
 
-export function formatIwrList(iwr: Partial<IwrProfile> | undefined, locale: 'ru' | 'en'): TokenHudModel['iwr'] {
+export function formatIwrList(
+  iwr: Partial<IwrProfile> | undefined,
+  locale: 'ru' | 'en',
+): TokenHudModel['iwr'] {
   const names = (entries: readonly IwrImmunity[] | undefined): string[] =>
     (entries ?? []).map((entry) => iwrLabel(entry, locale));
   const immunities = names(iwr?.immunities);
@@ -88,12 +91,12 @@ export function buildInfoBadges(
   const isRu = locale === 'ru';
   const sys = actor.system as Record<string, unknown>;
   const details = (sys.details as Record<string, unknown> | undefined) ?? {};
-  const rawLangs = details.languages;
-  const langs: string[] = Array.isArray(rawLangs)
-    ? rawLangs.map(String)
-    : Array.isArray((rawLangs as { value?: unknown[] } | undefined)?.value)
-      ? ((rawLangs as { value: unknown[] }).value.map(String))
-      : [];
+  const { languages: ofCharacter } = (sys.derived ?? {}) as { languages?: { known?: unknown[] } };
+  const rawLangs = ofCharacter?.known ?? details.languages;
+  const written: unknown[] = Array.isArray(rawLangs)
+    ? rawLangs
+    : ((rawLangs as { value?: unknown[] } | undefined)?.value ?? []);
+  const langs = written.map((language) => languageLabel(String(language), locale));
 
   return [
     {
@@ -101,40 +104,65 @@ export function buildInfoBadges(
       label: isRu ? 'Языки' : 'Languages',
       icon: 'message-square',
       active: langs.length > 0,
-      tooltip: langs.length > 0 ? `${isRu ? 'Языки' : 'Languages'}: ${langs.join(', ')}` : isRu ? 'Языки: —' : 'Languages: —',
+      tooltip:
+        langs.length > 0
+          ? `${isRu ? 'Языки' : 'Languages'}: ${langs.join(', ')}`
+          : isRu
+            ? 'Языки: —'
+            : 'Languages: —',
     },
     {
       id: 'senses',
       label: isRu ? 'Чувства' : 'Senses',
       icon: 'eye',
       active: sensesList.length > 0,
-      tooltip: sensesList.length > 0 ? `${isRu ? 'Чувства' : 'Senses'}: ${sensesList.join(', ')}` : isRu ? 'Чувства: обычные' : 'Senses: normal',
+      tooltip:
+        sensesList.length > 0
+          ? `${isRu ? 'Чувства' : 'Senses'}: ${sensesList.join(', ')}`
+          : isRu
+            ? 'Чувства: обычные'
+            : 'Senses: normal',
     },
     {
       id: 'immunities',
       label: isRu ? 'Иммунитеты' : 'Immunities',
       icon: 'shield-check',
       active: Boolean(iwr?.immunities.length),
-      tooltip: iwr?.immunities.length ? `${isRu ? 'Иммунитеты' : 'Immunities'}: ${iwr.immunities.join(', ')}` : isRu ? 'Иммунитеты: нет' : 'Immunities: none',
+      tooltip: iwr?.immunities.length
+        ? `${isRu ? 'Иммунитеты' : 'Immunities'}: ${iwr.immunities.join(', ')}`
+        : isRu
+          ? 'Иммунитеты: нет'
+          : 'Immunities: none',
     },
     {
       id: 'resistances',
       label: isRu ? 'Сопротивления' : 'Resistances',
       icon: 'shield',
       active: Boolean(iwr?.resistances.length),
-      tooltip: iwr?.resistances.length ? `${isRu ? 'Сопротивления' : 'Resistances'}: ${iwr.resistances.join(', ')}` : isRu ? 'Сопротивления: нет' : 'Resistances: none',
+      tooltip: iwr?.resistances.length
+        ? `${isRu ? 'Сопротивления' : 'Resistances'}: ${iwr.resistances.join(', ')}`
+        : isRu
+          ? 'Сопротивления: нет'
+          : 'Resistances: none',
     },
     {
       id: 'weaknesses',
       label: isRu ? 'Слабости' : 'Weaknesses',
       icon: 'heart-pulse',
       active: Boolean(iwr?.weaknesses.length),
-      tooltip: iwr?.weaknesses.length ? `${isRu ? 'Слабости' : 'Weaknesses'}: ${iwr.weaknesses.join(', ')}` : isRu ? 'Слабости: нет' : 'Weaknesses: none',
+      tooltip: iwr?.weaknesses.length
+        ? `${isRu ? 'Слабости' : 'Weaknesses'}: ${iwr.weaknesses.join(', ')}`
+        : isRu
+          ? 'Слабости: нет'
+          : 'Weaknesses: none',
     },
   ];
 }
 
-const SHORT_LABELS: Record<keyof typeof STAT_VISUALS, { readonly ru: string; readonly en: string }> = {
+const SHORT_LABELS: Record<
+  keyof typeof STAT_VISUALS,
+  { readonly ru: string; readonly en: string }
+> = {
   fortitude: { ru: 'Стойк', en: 'Fort' },
   reflex: { ru: 'Реакц', en: 'Ref' },
   will: { ru: 'Воля', en: 'Will' },

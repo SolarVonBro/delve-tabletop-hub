@@ -1,13 +1,20 @@
 import type { ActorDocument, TokenDocument } from '@delve/shared';
 import { conditionsOf } from '../actions/checkOutcome.js';
-import { preparePf2eActor, type CharacterDerivedData, type NpcDerivedData } from '../actors/index.js';
+import {
+  preparePf2eActor,
+  type CharacterDerivedData,
+  type NpcDerivedData,
+} from '../actors/index.js';
 import type { RuleElementSynthetics } from '../rules/elements/index.js';
 import { dyingLimitsOf, type VitalsState } from './dying.js';
 import { evaluateFlanking, type MapTokenGeometry } from './flankingAndCover.js';
 
 /** What a token on the scene can do in melee: its size, reach and the rules about flanking. */
 
-export function readActorVitals(token: TokenDocument | null, actor: ActorDocument | null): VitalsState {
+export function readActorVitals(
+  token: TokenDocument | null,
+  actor: ActorDocument | null,
+): VitalsState {
   const prepared = actor
     ? actor.system.derived !== undefined
       ? actor
@@ -110,10 +117,14 @@ export function reachOf(base: number, traits: readonly string[]): number {
   return Number(fixed) || base;
 }
 
-/** Reach without a weapon: by size, and what the rules add to it. */
-export function baseReachFt(t: TokenDocument, actor: ActorDocument | null | undefined): number {
+/** Reach without a weapon, or for handing things over: by size, and what the rules add to it. */
+export function baseReachFt(
+  t: TokenDocument,
+  actor: ActorDocument | null | undefined,
+  purpose: 'base' | 'manipulate' = 'base',
+): number {
   const size = t.width >= 4 ? 20 : t.width >= 3 ? 15 : t.width >= 2 ? 10 : t.width < 1 ? 0 : 5;
-  return ruleChanges(actor, 'reach.base').reduce((reach, { mode, value }) => {
+  return ruleChanges(actor, `reach.${purpose}`).reduce((reach, { mode, value }) => {
     const amount = Number(value) || 0;
     if (mode === 'add') return reach + amount;
     if (mode === 'subtract') return reach - amount;
@@ -125,8 +136,7 @@ export function baseReachFt(t: TokenDocument, actor: ActorDocument | null | unde
 
 /** Longest melee reach (`CreaturePF2e#getReach`): `reach` adds 5 feet to the base once, `reach-N` sets N. */
 export function deriveActorReachFt(t: TokenDocument, actor?: ActorDocument | null): number {
-  const prepared =
-    !actor || actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
+  const prepared = !actor || actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
   const base = baseReachFt(t, prepared);
   const melee: Array<readonly string[]> = [];
   if (prepared?.type === 'character') {
@@ -166,8 +176,8 @@ export function tokenToGeometry(t: TokenDocument, actor?: ActorDocument | null):
   const hasSide = t.disposition === 'friendly' || t.disposition === 'hostile';
   const derived = actor?.system.derived as
     { level?: number; iwr?: { immunities?: Array<{ type: string }> } } | undefined;
-  const traits = ((actor?.system.traits as { value?: string[] } | undefined)?.value ?? []).map((v) =>
-    v.toLowerCase(),
+  const traits = ((actor?.system.traits as { value?: string[] } | undefined)?.value ?? []).map(
+    (v) => v.toLowerCase(),
   );
   const immune = (derived?.iwr?.immunities ?? []).some((im) => im.type === 'off-guard');
   const offGuardable = ruleValue(actor, 'flanking.offGuardable');
@@ -198,7 +208,9 @@ export function tokenToGeometry(t: TokenDocument, actor?: ActorDocument | null):
         ? offGuardable
         : true,
     level: derived?.level ?? 0,
-    gangUp: ruleChanges(actor, 'flanking.canGangUp').map((c) => c.value as boolean | number | string),
+    gangUp: ruleChanges(actor, 'flanking.canGangUp').map(
+      (c) => c.value as boolean | number | string,
+    ),
     companion: traits.includes('eidolon')
       ? 'eidolon'
       : traits.includes('minion') && !traits.includes('construct')

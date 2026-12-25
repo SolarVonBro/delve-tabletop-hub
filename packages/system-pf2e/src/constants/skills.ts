@@ -42,7 +42,7 @@ export const SKILL_DEFINITIONS: Record<SkillSlug, SkillDefinition> = {
     slug: 'arcana',
     attribute: 'int',
     armorCheckPenalty: false,
-    ru: 'Аркана',
+    ru: 'Мистицизм',
     en: 'Arcana',
   },
   athletics: {
@@ -105,7 +105,7 @@ export const SKILL_DEFINITIONS: Record<SkillSlug, SkillDefinition> = {
     slug: 'performance',
     attribute: 'cha',
     armorCheckPenalty: false,
-    ru: 'Выступление',
+    ru: 'Исполнение',
     en: 'Performance',
   },
   religion: {

@@ -234,7 +234,9 @@ describe('PF2e ↔ Delve NPC Studio mapper', () => {
       level: 5,
       publicNotes: '<p>Паладин.</p>',
     });
-    expect(PF2E_DELVE_ACTOR_MAPPER.articleHtmlPath!('character')).toBe('system.details.biography');
+    expect(PF2E_DELVE_ACTOR_MAPPER.articleHtmlPath!('character')).toBe(
+      'system.details.biography.backstory',
+    );
 
     const pm = new PluginManager({ coreVersion: SDK_PACKAGE_VERSION, i18n: new I18nManager('ru') });
     pm.installPlugin(createPf2eSystemPlugin(), 'builtin');

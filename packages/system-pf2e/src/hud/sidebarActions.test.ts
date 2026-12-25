@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TokenHudModel, TokenHudViewerContext } from '@delve/sdk';
 import { createDocument, type ActorDocument, type ItemDocument } from '@delve/shared';
+import { preparePf2eActor, type CharacterDerivedData } from '../actors/index.js';
 import { createPf2eActor, createPf2eItem } from '../schemas/index.js';
 import { weaponAmmoState } from '../inventory/index.js';
 import { PF2E_TOKEN_HUD_PROVIDER } from './pf2eHudProvider.js';
@@ -23,7 +24,8 @@ function apply(actor: ActorDocument, id: string, viewer?: TokenHudViewerContext)
 }
 const card = (m: TokenHudModel, id: string) =>
   m.drawers!.flatMap((d) => d.sections.flatMap((s) => s.items)).find((it) => it.id === id);
-const chips = (m: TokenHudModel, id: string) => (card(m, id)?.chipRows ?? []).flatMap((r) => r.chips);
+const chips = (m: TokenHudModel, id: string) =>
+  (card(m, id)?.chipRows ?? []).flatMap((r) => r.chips);
 const pc = (items: ItemDocument[], system: Record<string, unknown> = {}): ActorDocument =>
   createPf2eActor(
     'character',
@@ -69,7 +71,12 @@ describe('Actions sidebar: toggles and stances', () => {
 
   it('keeps one stance at a time and refuses it outside of combat', () => {
     const stance = (id: string, name: string) =>
-      createPf2eItem('feat', name, { traits: { value: ['stance'] }, actionType: 'action', actions: 1 }, { id });
+      createPf2eItem(
+        'feat',
+        name,
+        { traits: { value: ['stance'] }, actionType: 'action', actions: 1 },
+        { id },
+      );
     const actor = pc([stance('crane', 'Crane Stance'), stance('wolf', 'Wolf Stance')]);
     expect(run(actor, 'toggle-stance:crane', { inCombat: false })).toMatchObject({ refused: true });
 
@@ -79,7 +86,9 @@ describe('Actions sidebar: toggles and stances', () => {
     expect(card(model(inWolf), 'stance-crane')?.toggleActive).toBe(false);
     expect(card(model(inWolf), 'stance-wolf')?.toggleActive).toBe(true);
     expect(inWolf.items.filter((it) => it.type === 'effect')).toHaveLength(1);
-    expect(apply(inWolf, 'toggle-stance:wolf').items.some((it) => it.type === 'effect')).toBe(false);
+    expect(apply(inWolf, 'toggle-stance:wolf').items.some((it) => it.type === 'effect')).toBe(
+      false,
+    );
   });
 });
 
@@ -90,6 +99,7 @@ describe('Actions sidebar: strikes', () => {
       'weapon',
       'Double Musket',
       {
+        carryType: 'held',
         equipped: true,
         carryType: 'held',
         category: 'martial',
@@ -110,7 +120,13 @@ describe('Actions sidebar: strikes', () => {
     actor = apply(actor, chip(actor)!.actionId!);
     expect(chip(actor)?.active).toBe(true);
     expect(card(model(actor), 'strike-gun')?.damageFormula).toContain('1d8');
-    expect(weaponAmmoState(actor.items.find((it) => it.id === 'gun')!, actor.items, true)?.expend).toBe(2);
+    expect(
+      weaponAmmoState(
+        actor.items.find((it) => it.id === 'gun')!,
+        actor.items,
+        true,
+      )?.expend,
+    ).toBe(2);
   });
 
   const sword = () =>
@@ -118,6 +134,7 @@ describe('Actions sidebar: strikes', () => {
       'weapon',
       'Bastard Sword',
       {
+        carryType: 'held',
         carryType: 'held',
         equipped: true,
         damage: { dice: 1, die: 'd8', damageType: 'slashing' },
@@ -129,11 +146,13 @@ describe('Actions sidebar: strikes', () => {
   it('changes the grip and the versatile damage type of the derived strike', () => {
     let actor = pc([sword()]);
     expect(card(model(actor), 'strike-sword')?.damageFormula).toContain('d8');
-    actor = apply(actor, 'set-weapon-mode:sword:twoHand:true');
+    actor = apply(actor, 'auxiliary:sword:grip2');
     expect(card(model(actor), 'strike-sword')?.damageFormula).toContain('d12');
     actor = apply(actor, 'set-weapon-mode:sword:versatile:piercing');
     expect(card(model(actor), 'strike-sword')?.damageType).toBe('piercing');
-    expect(chips(model(actor), 'strike-sword').find((c) => c.id === 'type-piercing')?.active).toBe(true);
+    expect(chips(model(actor), 'strike-sword').find((c) => c.id === 'type-piercing')?.active).toBe(
+      true,
+    );
     actor = apply(actor, 'set-weapon-mode:sword:versatile:slashing');
     expect(card(model(actor), 'strike-sword')?.damageType).toBe('slashing');
   });
@@ -241,6 +260,7 @@ describe('Actions sidebar: strikes', () => {
       'Dagger',
       {
         carryType: 'held',
+        carryType: 'held',
         equipped: true,
         damage: { dice: 1, die: 'd4', damageType: 'piercing' },
         traits: { value: ['thrown-10', 'agile'] },
@@ -312,7 +332,9 @@ describe('Actions sidebar: elemental blasts', () => {
   it('lists only the elements of a kineticist', () => {
     expect(card(model(kineticist()), 'blast-air')).toBeDefined();
     expect(card(model(kineticist()), 'blast-fire')).toBeUndefined();
-    const feat = createPf2eItem('feat', 'Aerial Boomerang', { traits: { value: ['impulse', 'air'] } });
+    const feat = createPf2eItem('feat', 'Aerial Boomerang', {
+      traits: { value: ['impulse', 'air'] },
+    });
     expect(card(model(pc([feat])), 'blast-air')).toBeUndefined();
     expect(run(kineticist(), 'blast-attack:fire:melee:0')).toBeNull();
   });
@@ -329,7 +351,8 @@ describe('Actions sidebar: elemental blasts', () => {
       slug: 'effect-weapon-infusion',
     });
     const actor = kineticist({}, [infusion]);
-    const roll = (mode: string, i: number) => run(actor, `blast-attack:air:${mode}:${i}`)!.rollRequest!;
+    const roll = (mode: string, i: number) =>
+      run(actor, `blast-attack:air:${mode}:${i}`)!.rollRequest!;
     const value = (formula: string) => Number(formula.replace(/^1d20/, '').replace(/\s/g, '') || 0);
     // Agile in melee, volley at range by default
     expect(value(roll('melee', 0).formula) - value(roll('melee', 2).formula)).toBe(8);
@@ -385,11 +408,20 @@ describe('Actions sidebar: actions', () => {
   });
 
   it('toggles an exploration activity', () => {
-    const search = createPf2eItem('action', 'Search', { traits: { value: ['exploration'] } }, { id: 's' });
-    let actor = apply(pc([search]), 'toggle-exploration:search');
+    const search = createPf2eItem(
+      'action',
+      'Search',
+      { traits: { value: ['exploration'] } },
+      { id: 's' },
+    );
+    let actor = apply(pc([search], { exploration: ['gone'] }), 'toggle-exploration:s');
+    expect(actor.system.exploration).toEqual(['s']);
     expect(card(model(actor), 'act-item-s')?.toggleActive).toBe(true);
-    actor = apply(actor, 'toggle-exploration:search');
+    actor = apply(actor, 'toggle-exploration:s');
     expect(card(model(actor), 'act-item-s')?.toggleActive).toBe(false);
+    actor = apply(apply(actor, 'toggle-exploration:s'), 'clear-exploration');
+    expect(actor.system.exploration).toEqual([]);
+    expect(run(actor, 'toggle-exploration:search')).toBeNull();
   });
 });
 
@@ -400,12 +432,18 @@ describe('Items sidebar', () => {
     createPf2eItem('backpack', id, system, { id });
   const sys = (actor: ActorDocument, id: string) =>
     actor.items.find((it) => it.id === id)!.system as Record<string, unknown>;
+  const investedCount = (actor: ActorDocument): number =>
+    (preparePf2eActor(actor).system.derived as CharacterDerivedData).bulk.investedCount;
 
   it('nests the contents of open containers and refuses loops', () => {
     let actor = pc([bag('bag'), bag('pouch'), gear('rope')]);
     actor = apply(actor, 'set-carry:pouch:in=bag');
     actor = apply(actor, 'set-carry:rope:in=pouch');
-    expect(sys(actor, 'rope')).toMatchObject({ carryType: 'stowed', containerId: 'pouch', equipped: false });
+    expect(sys(actor, 'rope')).toMatchObject({
+      carryType: 'stowed',
+      containerId: 'pouch',
+      equipped: false,
+    });
     expect(card(model(actor), 'item-rope')?.depth).toBe(2);
     expect(run(actor, 'set-carry:bag:in=pouch')).toMatchObject({ refused: true });
     expect(run(actor, 'set-carry:bag:in=missing')).toBeNull();
@@ -418,12 +456,14 @@ describe('Items sidebar', () => {
     expect(sys(apply(actor, 'set-carry:rope:worn'), 'rope').containerId).toBeNull();
   });
 
-  it('cycles the carry type, and taking an item off ends its investiture', () => {
+  it('counts an invested item only while it is within reach', () => {
     const ring = gear('ring', { carryType: 'worn', traits: { value: ['invested'] } });
-    let actor = apply(pc([ring]), 'toggle-invested:ring');
+    let actor = apply(pc([ring, bag('bag')]), 'toggle-invested:ring');
     expect(sys(actor, 'ring').invested).toBe(true);
-    actor = apply(actor, 'cycle-carry:ring');
-    expect(sys(actor, 'ring')).toMatchObject({ carryType: 'stowed', invested: false });
+    expect(investedCount(actor)).toBe(1);
+    actor = apply(actor, 'set-carry:ring:in=bag');
+    expect(sys(actor, 'ring')).toMatchObject({ carryType: 'stowed', containerId: 'bag' });
+    expect(investedCount(actor)).toBe(0);
     expect(run(actor, 'toggle-invested:ring')).toMatchObject({ refused: true });
     expect(run(pc([gear('rope')]), 'toggle-invested:rope')).toBeNull();
   });
@@ -551,7 +591,8 @@ describe('Items sidebar', () => {
     const hidden = apply(actor, 'toggle-identified:x', { isGm: true });
 
     const forPlayer = JSON.stringify(model(hidden));
-    for (const secret of ['Cursed Elixir', 'It kills you', 'cursed']) expect(forPlayer).not.toContain(secret);
+    for (const secret of ['Cursed Elixir', 'It kills you', 'cursed'])
+      expect(forPlayer).not.toContain(secret);
     expect(JSON.stringify(run(hidden, 'use-consumable:x')?.chatCard)).not.toMatch(/Cursed|kills/);
     expect(run(hidden, 'edit-item:x')).toMatchObject({ refused: true });
     expect(card(model(hidden, { isGm: true }), 'item-x')?.subtitle).toBe('Cursed Elixir');
@@ -566,7 +607,7 @@ describe('Items sidebar', () => {
     expect(actor).toBeDefined();
     const res = run(pc([gear('rope'), gear('torch')]), 'adjust-quantity:rope:1');
     for (const it of res!.actorItemsPatch!) expect(it.system).not.toHaveProperty('derived');
-    const sysPatch = run(pc([]), 'toggle-take-cover')!.actorSystemPatch!;
+    const sysPatch = run(pc([]), 'clear-exploration')!.actorSystemPatch!;
     expect(sysPatch).not.toHaveProperty('derived');
   });
 });

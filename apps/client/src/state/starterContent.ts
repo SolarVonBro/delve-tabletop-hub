@@ -5,6 +5,7 @@ import {
   type ActorDocument,
   type CombatDocument,
   type FolderDocument,
+  type ItemDocument,
   type JournalEntryDocument,
   type PlaylistDocument,
   type SceneDocument,
@@ -22,7 +23,29 @@ export interface StarterWorldBundle {
 export interface StarterContentOptions {
   /** Content hash of the baked procedural map (see `starterMap.ts`); `null` = plain colour. */
   backgroundAssetHash?: string | null;
+  /** Ancestry, background, class and feats of the heroes: `loadStarterHeroes`. */
+  heroes: StarterHeroes;
 }
+
+interface StarterHero {
+  skills: Record<string, number>;
+  languages: string[];
+  /** Free boosts of the 1st level; the others are on the ancestry, the background and the class. */
+  freeBoosts: string[];
+  items: Record<'ru' | 'en', ItemDocument[]>;
+}
+export type StarterHeroes = Record<'ronan' | 'mira' | 'ivva', StarterHero>;
+
+/** Made by `scripts/build-starter-heroes.mjs`; read only when a world is made. */
+export async function loadStarterHeroes(): Promise<StarterHeroes> {
+  const { default: text } = await import('./starterHeroes.json?raw');
+  return JSON.parse(text) as StarterHeroes;
+}
+
+/** Link of a thing to its entry in the catalogue, as if it was dragged from there: it may become a formula. */
+const fromCatalogue = (id: string): ItemDocument['flags'] => ({
+  core: { sourceId: `Compendium.pf2e.equipment-srd.Item.${id}` },
+});
 
 /**
  * Original starter materials for a newly created world (no third-party / Paizo characters):
@@ -32,9 +55,11 @@ export interface StarterContentOptions {
 export function buildStarterContent(
   locale: string,
   worldTitle: string,
-  options: StarterContentOptions = {},
+  options: StarterContentOptions,
 ): StarterWorldBundle {
   const isRu = locale.startsWith('ru');
+  const { ronan, mira, ivva } = options.heroes;
+  const buildOf = (hero: StarterHero): ItemDocument[] => hero.items[isRu ? 'ru' : 'en'];
   const backgroundHash = options.backgroundAssetHash ?? null;
 
   const hero1 = createDocument('Actor', {
@@ -99,9 +124,12 @@ export function buildStarterContent(
     items: [
       createDocument('Item', {
         name: isRu ? 'Длинный меч' : 'Longsword',
+        img: 'systems/pf2e/icons/equipment/weapons/longsword.webp',
         type: 'weapon',
+        flags: fromCatalogue('LJdbVTOZog39EEbi'),
         system: {
           slug: 'longsword',
+          bulk: 1,
           price: { value: { gp: 1 }, per: 1 },
           category: 'martial',
           group: 'sword',
@@ -113,8 +141,10 @@ export function buildStarterContent(
       createDocument('Item', {
         name: isRu ? 'Кольчужная рубаха' : 'Chain Shirt',
         type: 'armor',
+        flags: fromCatalogue('MPcM4Wt6KmWE2kGL'),
         system: {
           slug: 'chain-shirt',
+          bulk: 1,
           price: { value: { gp: 5 }, per: 1 },
           category: 'light',
           carryType: 'worn',
@@ -125,7 +155,9 @@ export function buildStarterContent(
       }),
       createDocument('Item', {
         name: isRu ? 'Стальной щит' : 'Steel Shield',
+        img: 'systems/pf2e/icons/equipment/shields/steel-shield.webp',
         type: 'shield',
+        flags: fromCatalogue('Yr9yCuJiAlFh3QEB'),
         system: {
           slug: 'steel-shield',
           price: { value: { gp: 2 }, per: 1 },
@@ -140,6 +172,7 @@ export function buildStarterContent(
       createDocument('Item', {
         name: isRu ? 'Зелье исцеления (Слабое)' : 'Healing Potion (Minor)',
         type: 'consumable',
+        flags: fromCatalogue('2RuepCemJhrpKKao'),
         system: {
           slug: 'healing-potion-minor',
           level: 1,
@@ -155,59 +188,48 @@ export function buildStarterContent(
           },
         },
       }),
-      createDocument('Item', {
-        name: isRu ? 'Ответный удар' : 'Reactive Strike',
-        type: 'action',
-        system: {
-          slug: 'reactive-strike',
-          actionType: 'reaction',
-          category: 'defensive',
-          description: isRu
-            ? '<p><strong>Условие:</strong> существо рядом с вами двигается, стреляет или совершает действие с воздействием.</p><hr /><p>Вы бьёте открывшегося врага: один Удар ближнего боя без штрафа за множественные атаки.</p>'
-            : '<p><strong>Trigger:</strong> a creature within your reach moves, shoots or uses a manipulate action.</p><hr /><p>You lash out at a foe that leaves an opening: one melee Strike without the multiple attack penalty.</p>',
-        },
-      }),
-      createDocument('Item', {
-        name: isRu ? 'Внезапный натиск' : 'Sudden Charge',
-        type: 'feat',
-        system: {
-          slug: 'sudden-charge',
-          category: 'class',
-          level: 1,
-          actionType: 'action',
-          actions: 2,
-          traits: { value: ['fighter', 'flourish'], rarity: 'common' },
-          description: isRu
-            ? 'Дважды Переместитесь. Если рядом оказался враг, нанесите ему Удар ближнего боя.'
-            : 'Stride twice. If you end within reach of an enemy, make a melee Strike against it.',
-        },
-      }),
+      ...buildOf(ronan),
     ],
     system: {
       summary: isRu ? 'Воин-следопыт · Уровень 1' : 'Wayfarer Fighter · Level 1',
       hp: { value: 20, max: 20 },
-      details: { level: 1, keyAttribute: 'str', ancestryHp: 8, classHp: 10 },
-      abilities: { str: 4, dex: 2, con: 2, int: 0, wis: 1, cha: 0 },
+      details: {
+        level: 1,
+        keyAttribute: 'str',
+        languages: ronan.languages,
+        age: isRu ? '34' : '34',
+        height: isRu ? '185 см' : '6 ft 1 in',
+        biography: {
+          appearance: isRu
+            ? '<p>Широкие плечи, обветренное лицо и старый шрам через левую бровь.</p>'
+            : '<p>Broad shoulders, a weathered face and an old scar across the left brow.</p>',
+          backstory: isRu
+            ? '<p>Десять лет стражи у Серого Брода. После того как мост сгорел, Ронан ищет тех, кто его поджёг.</p>'
+            : '<p>Ten years in the watch of Greyford. Since the bridge burned down, Ronan has been looking for those who set the fire.</p>',
+          birthPlace: isRu ? 'Серый Брод' : 'Greyford',
+          beliefs: isRu ? 'Слово крепче стали.' : 'A promise is stronger than steel.',
+          edicts: isRu ? ['Защищать тех, кто слабее'] : ['Protect those who are weaker'],
+          anathema: isRu ? ['Бросить товарища в беде'] : ['Leave a companion in trouble'],
+          visibility: { appearance: true, backstory: true },
+        },
+      },
       attributes: {
         hp: { value: 20, temp: 0, flatBonus: 0 },
         heroPoints: { value: 1, max: 3 },
       },
-      proficiencies: {
-        perception: 2,
-        saves: { fortitude: 2, reflex: 2, will: 1 },
-        attacks: { unarmed: 2, simple: 2, martial: 2, advanced: 1 },
-        defenses: { unarmored: 1, light: 1, medium: 1, heavy: 1 },
-        skills: { athletics: 1, survival: 1, intimidation: 1 },
-      },
+      build: { attributes: { boosts: { 1: ronan.freeBoosts } } },
+      proficiencies: { skills: ronan.skills },
       coins: { pp: 0, gp: 15, sp: 0, cp: 0 },
     },
   });
 
+  const arcaneId = generateId();
   const forceBarrage = createDocument('Item', {
     name: isRu ? 'Силовая стрела' : 'Force Barrage',
     type: 'spell',
     system: {
       slug: 'force-barrage',
+      entryId: arcaneId,
       rank: 1,
       traditions: ['arcane', 'occult'],
       time: '1 to 3',
@@ -225,6 +247,7 @@ export function buildStarterContent(
     type: 'spell',
     system: {
       slug: 'breathe-fire',
+      entryId: arcaneId,
       rank: 1,
       traditions: ['arcane', 'primal'],
       time: '2',
@@ -237,6 +260,67 @@ export function buildStarterContent(
       description: isRu
         ? 'Пламя вырывается изо рта и обжигает всех в конусе (базовый спасбросок Реакции).'
         : 'Flame gushes from your mouth and burns everyone in the cone (basic Reflex save).',
+    },
+  });
+  const electricArc = createDocument('Item', {
+    name: isRu ? 'Электрическая дуга' : 'Electric Arc',
+    type: 'spell',
+    system: {
+      slug: 'electric-arc',
+      entryId: arcaneId,
+      rank: 1,
+      isCantrip: true,
+      traditions: ['arcane', 'primal'],
+      time: '2',
+      range: '30 ft',
+      target: isRu ? '1 или 2 существа' : '1 or 2 creatures',
+      defenseSave: 'reflex',
+      basicSave: true,
+      damage: { 0: { formula: '2d4', type: 'electricity' } },
+      heightening: { type: 'interval', interval: 1, damage: { 0: '1d4' } },
+      traits: {
+        value: ['cantrip', 'concentrate', 'electricity', 'manipulate'],
+        rarity: 'common',
+      },
+      description: isRu
+        ? 'Молния бьёт до двух существ в пределах 30 футов (базовый спасбросок Реакции).'
+        : 'An arc of lightning leaps between up to two targets within 30 feet (basic Reflex save).',
+    },
+  });
+  const ignition = createDocument('Item', {
+    name: isRu ? 'Возгорание' : 'Ignition',
+    type: 'spell',
+    system: {
+      slug: 'ignition',
+      entryId: arcaneId,
+      rank: 1,
+      isCantrip: true,
+      traditions: ['arcane', 'primal'],
+      time: '2',
+      range: '30 ft',
+      target: isRu ? '1 существо' : '1 creature',
+      damage: { 0: { formula: '2d4', type: 'fire' } },
+      heightening: { type: 'interval', interval: 1, damage: { 0: '1d4' } },
+      variants: [
+        { id: 'ranged', name: '', sort: 1, system: {} },
+        {
+          id: 'melee',
+          name: isRu ? 'Возгорание (ближний бой)' : 'Ignition (Melee)',
+          sort: 2,
+          system: {
+            range: isRu ? 'касание' : 'touch',
+            damage: { 0: { formula: '2d6' } },
+            heightening: { type: 'interval', damage: { 0: '1d6' } },
+          },
+        },
+      ],
+      traits: {
+        value: ['attack', 'cantrip', 'concentrate', 'fire', 'manipulate'],
+        rarity: 'common',
+      },
+      description: isRu
+        ? 'Бросок атаки заклинанием против КБ цели: при попадании 2d4 урона огнём, а вплотную 2d6.'
+        : 'Make a spell attack roll against the target’s AC: 2d4 fire damage on a hit, or 2d6 up close.',
     },
   });
   const dispelScrollId = generateId();
@@ -321,75 +405,20 @@ export function buildStarterContent(
     },
     items: [
       createDocument('Item', {
+        id: arcaneId,
         name: isRu ? 'Арканная магия' : 'Arcane Spellcasting',
         type: 'spellcastingEntry',
         system: {
           tradition: 'arcane',
           preparedType: 'prepared',
           slots: {
+            '0': { value: 5, max: 5, preparedIds: [electricArc.id, ignition.id, '', '', ''] },
             '1': { value: 2, max: 2, preparedIds: [breatheFire.id, forceBarrage.id] },
           },
         },
       }),
-      createDocument('Item', {
-        name: isRu ? 'Электрическая дуга' : 'Electric Arc',
-        type: 'spell',
-        system: {
-          slug: 'electric-arc',
-          rank: 1,
-          isCantrip: true,
-          traditions: ['arcane', 'primal'],
-          time: '2',
-          range: '30 ft',
-          target: isRu ? '1 или 2 существа' : '1 or 2 creatures',
-          defenseSave: 'reflex',
-          basicSave: true,
-          damage: { 0: { formula: '2d4', type: 'electricity' } },
-          heightening: { type: 'interval', interval: 1, damage: { 0: '1d4' } },
-          traits: {
-            value: ['cantrip', 'concentrate', 'electricity', 'manipulate'],
-            rarity: 'common',
-          },
-          description: isRu
-            ? 'Молния бьёт до двух существ в пределах 30 футов (базовый спасбросок Реакции).'
-            : 'An arc of lightning leaps between up to two targets within 30 feet (basic Reflex save).',
-        },
-      }),
-      createDocument('Item', {
-        name: isRu ? 'Возгорание' : 'Ignition',
-        type: 'spell',
-        system: {
-          slug: 'ignition',
-          rank: 1,
-          isCantrip: true,
-          traditions: ['arcane', 'primal'],
-          time: '2',
-          range: '30 ft',
-          target: isRu ? '1 существо' : '1 creature',
-          damage: { 0: { formula: '2d4', type: 'fire' } },
-          heightening: { type: 'interval', interval: 1, damage: { 0: '1d4' } },
-          variants: [
-            { id: 'ranged', name: '', sort: 1, system: {} },
-            {
-              id: 'melee',
-              name: isRu ? 'Возгорание (ближний бой)' : 'Ignition (Melee)',
-              sort: 2,
-              system: {
-                range: isRu ? 'касание' : 'touch',
-                damage: { 0: { formula: '2d6' } },
-                heightening: { type: 'interval', damage: { 0: '1d6' } },
-              },
-            },
-          ],
-          traits: {
-            value: ['attack', 'cantrip', 'concentrate', 'fire', 'manipulate'],
-            rarity: 'common',
-          },
-          description: isRu
-            ? 'Бросок атаки заклинанием против КБ цели: при попадании 2d4 урона огнём, а вплотную 2d6.'
-            : 'Make a spell attack roll against the target’s AC: 2d4 fire damage on a hit, or 2d6 up close.',
-        },
-      }),
+      electricArc,
+      ignition,
       breatheFire,
       forceBarrage,
       dispelMagic,
@@ -397,6 +426,7 @@ export function buildStarterContent(
         id: dispelScrollId,
         name: isRu ? 'Свиток: Рассеять магию' : 'Scroll of Dispel Magic',
         type: 'consumable',
+        flags: fromCatalogue('Y7UD64foDbDMV9sx'),
         system: {
           slug: 'scroll-of-2nd-rank-spell',
           level: 3,
@@ -412,30 +442,45 @@ export function buildStarterContent(
       }),
       createDocument('Item', {
         name: isRu ? 'Посох' : 'Staff',
+        img: 'systems/pf2e/icons/equipment/weapons/staff.webp',
         type: 'weapon',
+        flags: fromCatalogue('FVjTuBCIefAgloUU'),
         system: {
           slug: 'staff',
+          bulk: 1,
           category: 'simple',
           carryType: 'held',
           damage: { dice: 1, die: 'd4', damageType: 'bludgeoning', bonus: 0, splash: 0 },
           traits: { value: ['two-hand-d8'], rarity: 'common' },
         },
       }),
+      ...buildOf(mira),
     ],
     system: {
       summary: isRu ? 'Чародейка · Уровень 1' : 'Arcanist · Level 1',
       hp: { value: 16, max: 16 },
-      details: { level: 1, keyAttribute: 'int', ancestryHp: 8, classHp: 6 },
-      abilities: { str: 0, dex: 2, con: 2, int: 4, wis: 1, cha: 0 },
+      details: {
+        level: 1,
+        keyAttribute: 'int',
+        languages: mira.languages,
+        age: isRu ? '27' : '27',
+        biography: {
+          appearance: isRu
+            ? '<p>Чернила на пальцах, тёмный плащ и сумка, набитая свитками.</p>'
+            : '<p>Ink on the fingers, a dark cloak and a bag full of scrolls.</p>',
+          backstory: isRu
+            ? '<p>Изгнание из академии за чтение запрещённой книги. Последняя её страница так и не нашлась.</p>'
+            : '<p>Expelled from the academy for reading a forbidden book. Its last page has never been found.</p>',
+          likes: isRu ? 'Старые библиотеки и крепкий чай.' : 'Old libraries and strong tea.',
+          visibility: { appearance: true },
+        },
+      },
       attributes: {
         hp: { value: 16, temp: 0, flatBonus: 0 },
         heroPoints: { value: 1, max: 3 },
       },
-      proficiencies: {
-        perception: 1,
-        saves: { fortitude: 1, reflex: 1, will: 2 },
-        skills: { arcana: 1, occultism: 1, society: 1 },
-      },
+      build: { attributes: { boosts: { 1: mira.freeBoosts } } },
+      proficiencies: { skills: mira.skills },
       coins: { pp: 0, gp: 15, sp: 0, cp: 0 },
     },
   });
@@ -598,9 +643,12 @@ export function buildStarterContent(
     items: [
       createDocument('Item', {
         name: isRu ? 'Рапира' : 'Rapier',
+        img: 'systems/pf2e/icons/equipment/weapons/rapier.webp',
         type: 'weapon',
+        flags: fromCatalogue('tH5GirEy7YB3ZgCk'),
         system: {
           slug: 'rapier',
+          bulk: 1,
           price: { value: { gp: 2 }, per: 1 },
           category: 'martial',
           group: 'sword',
@@ -611,13 +659,16 @@ export function buildStarterContent(
       }),
       createDocument('Item', {
         name: isRu ? 'Короткий лук' : 'Shortbow',
+        img: 'systems/pf2e/icons/equipment/weapons/shortbow.webp',
         type: 'weapon',
+        flags: fromCatalogue('hIgqLgH3YcLZBeoT'),
         system: {
           slug: 'shortbow',
+          bulk: 1,
           price: { value: { gp: 3 }, per: 1 },
           category: 'martial',
           group: 'bow',
-          carryType: 'held',
+          carryType: 'worn',
           range: 60,
           reload: '0',
           damage: { dice: 1, die: 'd6', damageType: 'piercing', bonus: 0, splash: 0 },
@@ -626,14 +677,16 @@ export function buildStarterContent(
       }),
       createDocument('Item', {
         name: isRu ? 'Стрелы' : 'Arrows',
+        img: 'systems/pf2e/icons/equipment/weapons/arrows.webp',
         type: 'consumable',
+        flags: fromCatalogue('w2ENw2VMPcsbif8g'),
         system: {
           slug: 'arrows',
           price: { value: { sp: 1 }, per: 10 },
           baseItem: 'arrows',
           level: 0,
           quantity: 20,
-          bulk: 0.1,
+          bulk: 'L',
           category: 'ammo',
           uses: { value: 1, max: 1, autoDestroy: true },
           traits: { value: ['consumable'], rarity: 'common' },
@@ -641,7 +694,9 @@ export function buildStarterContent(
       }),
       createDocument('Item', {
         name: isRu ? 'Алхимический огонь (Малый)' : "Alchemist's Fire (Lesser)",
+        img: 'systems/pf2e/icons/equipment/alchemical-items/alchemical-bombs/alchemists-fire.webp',
         type: 'weapon',
+        flags: fromCatalogue('yd3kEK21YknZLlcT'),
         system: {
           slug: 'alchemists-fire-lesser',
           price: { value: { gp: 3 }, per: 1 },
@@ -651,7 +706,7 @@ export function buildStarterContent(
           category: 'martial',
           group: 'bomb',
           baseItem: 'alchemical-bomb',
-          carryType: 'held',
+          carryType: 'worn',
           range: 20,
           reload: '-',
           expend: 1,
@@ -672,8 +727,10 @@ export function buildStarterContent(
       createDocument('Item', {
         name: isRu ? 'Кожаная броня' : 'Leather Armor',
         type: 'armor',
+        flags: fromCatalogue('4tIVTg9wj56RrveA'),
         system: {
           slug: 'leather-armor',
+          bulk: 1,
           price: { value: { gp: 2 }, per: 1 },
           category: 'light',
           carryType: 'worn',
@@ -682,23 +739,35 @@ export function buildStarterContent(
           dexCap: 4,
         },
       }),
+      ...buildOf(ivva),
     ],
     system: {
       summary: isRu ? 'Плут-разведчица · Уровень 1' : 'Scout Rogue · Level 1',
       hp: { value: 15, max: 15 },
-      details: { level: 1, keyAttribute: 'dex', ancestryHp: 6, classHp: 8 },
-      abilities: { str: 0, dex: 4, con: 1, int: 1, wis: 2, cha: 1 },
+      details: {
+        level: 1,
+        keyAttribute: 'dex',
+        languages: ivva.languages,
+        age: isRu ? '22' : '22',
+        biography: {
+          appearance: isRu
+            ? '<p>Невысокий рост, быстрый взгляд и тростниковая свистулька на шнурке.</p>'
+            : '<p>Short, quick-eyed, with a reed whistle on a string.</p>',
+          backstory: isRu
+            ? '<p>Детство на речных баржах и знание каждой тропы у болот.</p>'
+            : '<p>A childhood on river barges and every path of the marshes known by heart.</p>',
+          catchphrases: isRu
+            ? '«Тише воды — ниже травы».'
+            : '“Quieter than water, lower than grass.”',
+          visibility: { appearance: true, personality: true },
+        },
+      },
       attributes: {
         hp: { value: 15, temp: 0, flatBonus: 0 },
         heroPoints: { value: 1, max: 3 },
       },
-      proficiencies: {
-        perception: 2,
-        saves: { fortitude: 1, reflex: 2, will: 2 },
-        attacks: { unarmed: 1, simple: 1, martial: 1, advanced: 0 },
-        defenses: { unarmored: 1, light: 1, medium: 0, heavy: 0 },
-        skills: { stealth: 1, thievery: 1, acrobatics: 1, deception: 1, survival: 1 },
-      },
+      build: { attributes: { boosts: { 1: ivva.freeBoosts } } },
+      proficiencies: { skills: ivva.skills },
       coins: { pp: 0, gp: 12, sp: 5, cp: 0 },
     },
   });
@@ -742,9 +811,15 @@ export function buildStarterContent(
         senses: ['darkvision'],
         saves: { fortitude: 6, reflex: 7, will: 4, details: '' },
         iwr: {
-          immunities: ['bleed', 'death-effects', 'disease', 'mental', 'paralyzed', 'poison', 'unconscious'].map(
-            (type) => ({ type }),
-          ),
+          immunities: [
+            'bleed',
+            'death-effects',
+            'disease',
+            'mental',
+            'paralyzed',
+            'poison',
+            'unconscious',
+          ].map((type) => ({ type })),
           weaknesses: [{ type: 'fire', value: 3 }],
           resistances: [{ type: 'physical', value: 3, exceptions: ['bludgeoning'] }],
         },

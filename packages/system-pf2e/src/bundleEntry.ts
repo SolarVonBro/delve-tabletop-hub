@@ -1,7 +1,13 @@
 import { defineComponent, h } from 'vue';
 import './ui/pf2eSheet.css';
+import { attackPanelTitle } from './hud/attackPanel.js';
+import { SPELL_PREPARATION_PANEL, spellPreparationTitle } from './spells/index.js';
+import { ATTACK_PANEL } from './hud/blasts.js';
+import { FORMULA_PICKER_PANEL, formulaPickerTitle } from './hud/crafting.js';
+import Pf2eAttackPanel from './ui/character/Pf2eAttackPanel.vue';
+import Pf2eFormulaPicker from './ui/character/Pf2eFormulaPicker.vue';
+import Pf2eSpellPreparation from './ui/character/Pf2eSpellPreparation.vue';
 import type {
-  CharacterBuilderContext,
   CompendiumBrowserContext,
   GameSystemContext,
   GameSystemPlugin,
@@ -21,7 +27,6 @@ import Pf2eFamiliarSheet from './ui/Pf2eFamiliarSheet.vue';
 import Pf2ePartySheet from './ui/Pf2ePartySheet.vue';
 import Pf2eItemSheet from './ui/Pf2eItemSheet.vue';
 import Pf2eCompendiumBrowser from './ui/Pf2eCompendiumBrowser.vue';
-import Pf2eCharacterBuilder from './ui/Pf2eCharacterBuilder.vue';
 import Pf2eEncounterBuilder from './ui/tools/Pf2eEncounterBuilder.vue';
 import Pf2eCheckPrompt from './ui/tools/Pf2eCheckPrompt.vue';
 import Pf2eTreasureGenerator from './ui/tools/Pf2eTreasureGenerator.vue';
@@ -51,8 +56,8 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
   // Self-applied effects and aura effects are taken from the same compendium
   pf2eEffectLibrary.setSource(store);
 
-  // Bind store into Browser & Builder wrapper components cleanly without global state leaks
-  /* eslint-disable vue/one-component-per-file -- two tiny wrappers that hand this world's store to the browser and the builder */
+  // Bind store into browser and tool wrapper components cleanly without global state leaks
+  /* eslint-disable vue/one-component-per-file -- tiny wrappers that hand this world's store to the browser and the tools */
   const BoundBrowser = defineComponent({
     name: 'Pf2eBoundCompendiumBrowser',
     props: {
@@ -60,16 +65,6 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
     },
     setup(props) {
       return () => h(Pf2eCompendiumBrowser, { ctx: props.ctx, store });
-    },
-  });
-
-  const BoundBuilder = defineComponent({
-    name: 'Pf2eBoundCharacterBuilder',
-    props: {
-      ctx: { type: Object as () => CharacterBuilderContext, required: true },
-    },
-    setup(props) {
-      return () => h(Pf2eCharacterBuilder, { ctx: props.ctx, store });
     },
   });
 
@@ -114,11 +109,34 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
       // Register core PF2e data models, Rule Elements, HUD, Delve mapper, Grid/Combat hooks
       basePlugin.activate(ctx);
 
-      // Interface strings of the sheets, compendium browser and builder (`pf2e.*` keys)
+      // Interface strings of the sheets, compendium browser and tools (`pf2e.*` keys)
       ctx.registerI18n('ru', pf2eUiMessagesRu);
       ctx.registerI18n('en', pf2eUiMessagesEn);
 
       // Register all 7 PF2e Actor Sheets (Step 1 + Step 2)
+      ctx.registerActorPanel({
+        id: ATTACK_PANEL,
+        component: Pf2eAttackPanel,
+        defaultWidth: 540,
+        title: attackPanelTitle,
+      });
+      ctx.registerActorPanel({
+        id: SPELL_PREPARATION_PANEL,
+        component: Pf2eSpellPreparation,
+        icon: 'wand-sparkles',
+        defaultWidth: 515,
+        defaultHeight: 600,
+        staysOpen: true,
+        title: spellPreparationTitle,
+      });
+      ctx.registerActorPanel({
+        id: FORMULA_PICKER_PANEL,
+        component: Pf2eFormulaPicker,
+        icon: 'hammer',
+        defaultWidth: 480,
+        defaultHeight: 600,
+        title: formulaPickerTitle,
+      });
       ctx.registerSheet({
         id: 'pf2e-ui-character',
         documentType: 'Actor',
@@ -126,8 +144,8 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
         label: 'Лист персонажа PF2e',
         isDefault: true,
         component: Pf2eCharacterSheet,
-        defaultWidth: 920,
-        defaultHeight: 700,
+        defaultWidth: 750,
+        defaultHeight: 750,
         minWidth: 640,
         minHeight: 480,
       });
@@ -226,17 +244,6 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
           store.instantiateEntry(entryId, locale ?? 'ru'),
       });
 
-      // Register Step-by-step Character Creation & Level-Up Builder (Levels 1–20)
-      ctx.registerCharacterBuilder({
-        id: 'pf2e-character-builder',
-        label: 'Мастер персонажа PF2e',
-        labelEn: 'PF2e Character Builder',
-        component: BoundBuilder,
-        defaultWidth: 840,
-        defaultHeight: 640,
-      });
-
-      // Register PF2e GM & Player Tool Windows (Phase 30)
       ctx.registerSystemTool({
         id: 'pf2e-encounter-builder',
         label: 'Конструктор столкновений',

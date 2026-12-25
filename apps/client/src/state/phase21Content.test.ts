@@ -28,7 +28,7 @@ import {
   sceneBackgroundHash,
   sniffMediaMime,
 } from './sceneAssets';
-import { buildStarterContent } from './starterContent';
+import { buildStarterContent, loadStarterHeroes } from './starterContent';
 import { STARTER_MAP_HEIGHT, STARTER_MAP_WIDTH, createWayhouseMapPlan } from './starterMap';
 import { GAME_TOUR_STEPS, MENU_TOUR_STEPS, tourStepsFor } from './tourSteps';
 import { WorldRepository } from './worldRepository';
@@ -218,7 +218,9 @@ describe('scene assets over a session', () => {
   });
 });
 
-describe('starter world', () => {
+describe('starter world', async () => {
+  const heroes = await loadStarterHeroes();
+
   it('has a textured map plan that matches the scene', () => {
     const plan = createWayhouseMapPlan();
     expect(plan.width).toBe(STARTER_MAP_WIDTH);
@@ -227,19 +229,31 @@ describe('starter world', () => {
     for (const m of ['water', 'wood-floor', 'flagstone', 'wall', 'bridge', 'dirt']) {
       expect(materials.has(m as never)).toBe(true);
     }
-    const bundle = buildStarterContent('ru', 'Мир');
+    const bundle = buildStarterContent('ru', 'Мир', { heroes });
     expect(bundle.scenes[0]!.width).toBe(plan.width);
     expect(bundle.scenes[0]!.height).toBe(plan.height);
   });
 
   it('wires the baked map, heroes, foes, a how-to journal and an example fight', () => {
-    const bundle = buildStarterContent('ru', 'Мир', { backgroundAssetHash: 'a'.repeat(64) });
+    const bundle = buildStarterContent('ru', 'Мир', {
+      backgroundAssetHash: 'a'.repeat(64),
+      heroes,
+    });
     const scene = bundle.scenes[0]!;
     expect(scene.background).toMatchObject({
       src: `asset:${'a'.repeat(64)}`,
       assetHash: 'a'.repeat(64),
     });
-    expect(bundle.actors.filter((a) => a.type === 'character')).toHaveLength(3);
+    const party = bundle.actors.filter((a) => a.type === 'character');
+    expect(party).toHaveLength(3);
+    // Gear linked to the catalogue can become a formula
+    const gear = party.flatMap((a) =>
+      a.items.filter((i) => ['weapon', 'armor', 'shield', 'consumable'].includes(i.type)),
+    );
+    expect(gear.length).toBeGreaterThanOrEqual(11);
+    for (const { flags } of gear) {
+      expect(flags.core?.sourceId).toMatch(/^Compendium\.pf2e\.equipment-srd\.Item\.\w{16}$/);
+    }
     expect(bundle.actors.filter((a) => a.type === 'npc').length).toBeGreaterThanOrEqual(3);
     const howTo = bundle.journals.find((j) => j.name.includes('Как играть'));
     expect(howTo?.pages.length).toBeGreaterThanOrEqual(5);
@@ -253,13 +267,15 @@ describe('starter world', () => {
     }
     expect(scene.walls.filter((w) => w.door === 'door')).toHaveLength(3);
     expect(scene.lights.length).toBeGreaterThanOrEqual(3);
-    const plain = buildStarterContent('en', 'World');
+    const plain = buildStarterContent('en', 'World', { heroes });
     expect(plain.scenes[0]!.background.src).toBe('');
     expect(plain.journals[0]!.name).toBe('How to play Delve Tabletop Hub');
   });
 
   it('uses only original names (no Paizo iconic characters)', () => {
-    const text = JSON.stringify([buildStarterContent('ru', 'W'), buildStarterContent('en', 'W')]);
+    const text = JSON.stringify(
+      ['ru', 'en'].map((locale) => buildStarterContent(locale, 'W', { heroes })),
+    );
     for (const name of [
       'Valeros',
       'Валерос',

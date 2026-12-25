@@ -13,6 +13,7 @@ import {
   formatTraitLabel,
   mapFoundryCriticalDeckCard,
   mapFoundryDocument,
+  mapFoundryItemSystem,
   mapFoundryRollTable,
   toIndexRow,
   translateEffectNames,
@@ -297,6 +298,50 @@ describe('Foundry pf2e -> Delve mapping', () => {
     expect(compendium.instantiateDocument(weapon!, 'en').type).toBe('weapon');
   });
 
+  it('keeps how a spell is known and the places of prepared spells', () => {
+    const system = (type: string, sys: Record<string, unknown>) =>
+      mapFoundryItemSystem(type, sys)!.system;
+    const location = {
+      value: 'e',
+      heightenedLevel: 4,
+      signature: true,
+      uses: { value: 1, max: 3 },
+    };
+    expect(system('spell', { ...SPELL_DOC.system, location })).toMatchObject({
+      entryId: 'e',
+      heightenedRank: 4,
+      signature: true,
+      uses: { value: 1, max: 3 },
+    });
+    const slots = {
+      slot1: {
+        max: 3,
+        value: 0,
+        prepared: [{ id: 'a' }, { id: null }, { id: 'b', expended: true }],
+      },
+    };
+    expect(
+      system('spellcastingEntry', {
+        prepared: { value: 'prepared' },
+        showSlotlessLevels: { value: false },
+        proficiency: { slug: 'monk' },
+        slots,
+      }),
+    ).toMatchObject({
+      showSlotless: false,
+      proficiencySlug: 'monk',
+      slots: {
+        '1': { value: 2, max: 3, preparedIds: ['a', '', 'b'], expended: [false, false, true] },
+      },
+    });
+    expect(
+      system('spellcastingEntry', {
+        prepared: { value: 'spontaneous' },
+        slots: { slot2: { max: 3, value: 1, prepared: [] } },
+      }).slots,
+    ).toEqual({ '2': { value: 1, max: 3, preparedIds: [] } });
+  });
+
   it('skips closed content and unsupported document types', () => {
     const closed = { ...WEAPON_DOC, system: { ...WEAPON_DOC.system, publication: {} } };
     expect(mapFoundryDocument(closed, { pack: 'x' })).toBeNull();
@@ -439,7 +484,12 @@ describe('Segmented compendium runtime and store', () => {
         return samples[3]!;
       };
       expect(
-        medianMs({ categories: ['feat'], featCategories: ['class'], traits: ['fighter'], maxLevel: 4 }),
+        medianMs({
+          categories: ['feat'],
+          featCategories: ['class'],
+          traits: ['fighter'],
+          maxLevel: 4,
+        }),
       ).toBeLessThan(15 * perfSlack);
       expect(
         medianMs({ categories: ['spell'], spellRanks: [0], traditions: ['arcane', 'primal'] }),
@@ -449,6 +499,42 @@ describe('Segmented compendium runtime and store', () => {
 });
 
 describe('Phase 27 — Afflictions, Babele overlay merge, icons, extras and 6-tab facets', () => {
+  it('keeps how often a feat or an action may be used', () => {
+    const limited = (type: string) =>
+      mapFoundryDocument(
+        {
+          _id: 'limitAAAAAAAAAAA',
+          name: 'Halfling Luck',
+          type,
+          system: {
+            publication: { license: 'ORC' },
+            actionType: { value: 'free' },
+            frequency: { max: 1, per: 'day' },
+          },
+        },
+        { pack: 'x' },
+      );
+    expect(limited('feat')?.system).toMatchObject({ frequency: { value: 1, max: 1, per: 'day' } });
+    expect(limited('action')?.system).toMatchObject({
+      frequency: { value: 1, max: 1, per: 'day' },
+    });
+  });
+
+  it('prefers a whole translation to one cut short, and a cut one to none', () => {
+    const doc = { ...WEAPON_DOC, name: 'Dogslicer' };
+    const wiki = new Map([[WEAPON_DOC._id, { name: 'Псорез', desc: 'Короткий изогнутый…' }]]);
+    const whole = { name: 'Собакорез', desc: 'Короткий изогнутый клинок.' };
+    const textOf = (overlay: FoundryRuOverlay): [string, string | undefined] => {
+      const { nameRu, descRu } = mapFoundryDocument(doc, { pack: 'equipment', overlay })!;
+      return [nameRu, descRu];
+    };
+    expect(textOf({ byId: wiki })).toEqual(['Псорез', 'Короткий изогнутый…']);
+    expect(textOf({ byId: wiki, babeleByName: new Map([['dogslicer', whole]]) })).toEqual([
+      'Псорез',
+      whole.desc,
+    ]);
+  });
+
   it('maps standalone Foundry affliction documents and preserves PF2e icons', () => {
     const afflictionDoc = {
       _id: 'afflAAAAAAAAAAAA',
@@ -561,7 +647,12 @@ describe('Phase 27 — Afflictions, Babele overlay merge, icons, extras and 6-ta
       counts: { spell: 1, weapon: 1, npc: 1 },
       sources: ['Pathfinder Player Core', 'Pathfinder Monster Core'],
       imgs,
-      traitLabels: { fire: 'Огонь', electricity: 'Электричество', agile: 'Быстрое', finesse: 'Точное' },
+      traitLabels: {
+        fire: 'Огонь',
+        electricity: 'Электричество',
+        agile: 'Быстрое',
+        finesse: 'Точное',
+      },
       segments: [{ file: 'compendium/all-000.json', category: 'all', count: 3, bytes: 100 }],
       rows: entries.map((e) => toIndexRow(e, 0, e.source.includes('Monster') ? 1 : 0, -1)),
     };
@@ -575,7 +666,9 @@ describe('Phase 27 — Afflictions, Babele overlay merge, icons, extras and 6-ta
     const orRes = runtime.search({ traits: ['agile', 'electricity'], traitMode: 'or' });
     expect(orRes.totalMatches).toBe(2);
     // TraitMode AND requires both traits -> 0
-    expect(runtime.search({ traits: ['agile', 'electricity'], traitMode: 'and' }).totalMatches).toBe(0);
+    expect(
+      runtime.search({ traits: ['agile', 'electricity'], traitMode: 'and' }).totalMatches,
+    ).toBe(0);
     // onlyTranslated filters out untranslated weapon (Dogslicer has no RU name/desc in OVERLAY)
     const ruOnly = runtime.search({ onlyTranslated: true });
     expect(ruOnly.entries.map((e) => e.id).sort()).toEqual([
@@ -611,7 +704,11 @@ describe('Phase 27 — Afflictions, Babele overlay merge, icons, extras and 6-ta
 });
 
 describe('names of effects', () => {
-  const entry = (category: string, nameEn: string, nameRu = nameEn) => ({ category, nameEn, nameRu });
+  const entry = (category: string, nameEn: string, nameRu = nameEn) => ({
+    category,
+    nameEn,
+    nameRu,
+  });
 
   it('take the translation of their source', () => {
     const effects = [

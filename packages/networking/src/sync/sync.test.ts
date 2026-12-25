@@ -363,4 +363,22 @@ describe('@delve/networking — Host-Authoritative Delta Sync, ACL & Reconnect',
     c2.dispose();
     host.dispose();
   });
+
+  it('shows a picture to every player who has joined', async () => {
+    const { host } = await setupWorld();
+    const image = { src: 'asset:portrait', title: 'Ronan' };
+    expect(host.showImage(image)).toBe(0);
+    const pair = createMemoryTransportPair('peer_image');
+    host.attachPeer(pair.hostLink);
+    const client = new ClientStateEngine({
+      auth: { displayName: 'Mira', authMethod: 'guest', password: 'dragon-password' },
+    });
+    await client.connect(pair.clientLink);
+    const shown: unknown[] = [];
+    client.onImageShown((it) => shown.push(it));
+    expect(host.showImage(image)).toBe(1);
+    expect(shown).toEqual([image]);
+    client.dispose();
+    host.dispose();
+  });
 });

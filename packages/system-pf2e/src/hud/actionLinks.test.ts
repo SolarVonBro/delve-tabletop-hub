@@ -43,9 +43,9 @@ describe('links to actions in rules texts', () => {
     expect(run('act-link:recall-knowledge?skill=religion')?.rollRequest?.check?.statistic).toBe(
       'religion',
     );
-    expect(
-      run('act-link:create-a-diversion?variant=gesture')?.rollRequest?.check,
-    ).toMatchObject({ variant: 'gesture' });
+    expect(run('act-link:create-a-diversion?variant=gesture')?.rollRequest?.check).toMatchObject({
+      variant: 'gesture',
+    });
   });
 
   it('turns the link into a button and never into a dice formula', () => {

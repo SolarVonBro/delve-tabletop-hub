@@ -31,7 +31,10 @@ export function handleDescribe(
   const entry = pf2eEffectLibrary.lookup(ref);
   if (entry === undefined) return { pending: pf2eEffectLibrary.load([ref]) };
   if (!entry) {
-    return { refused: true, message: ctx.t('Описания нет в компендиуме', 'No description in the compendium') };
+    return {
+      refused: true,
+      message: ctx.t('Описания нет в компендиуме', 'No description in the compendium'),
+    };
   }
   const ru = ctx.locale === 'ru';
   const card = {

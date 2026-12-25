@@ -2,621 +2,474 @@
 import { computed, ref } from 'vue';
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
-import {
-  DuiBadge,
-  DuiButton,
-  DuiIcon,
-  DuiIconButton,
-  DuiNumberField,
-  DuiProgressBar,
-  DuiSelect,
-  pushToast,
-  type SelectOption,
-  useI18n,
-} from '@delve/ui';
-import { addCoins, coinsToCopper, copperToCoins, subtractCoins } from '../../inventory/index.js';
-import { isSpellConsumable } from '../../hud/items.js';
-import { resolvePf2eIcon } from '../../icons/index.js';
+import { DuiIcon, DuiIconButton, DuiTextField, confirmDialog, vTooltip, useI18n } from '@delve/ui';
 import type { CharacterDerivedData } from '../../actors/index.js';
-import type { CharacterSystemData } from '../../schemas/index.js';
-import { formatTraitLabel } from '../../compendium/index.js';
+import { coinsOf, inGold, isSellable, totalWealth } from '../../hud/coins.js';
+import {
+  coinsToCopper,
+  containerOf,
+  formatCoins,
+  isInsideOf,
+  isPhysicalItem,
+  isStackableWith,
+} from '../../inventory/index.js';
+import { resolvePf2eIcon } from '../../icons/index.js';
 import type { Pf2eLocale } from '../pf2eSheetHelpers.js';
+import { ownDragged, readDrag } from '../sheetDrops.js';
 import { actOnSheet } from '../sheetRolls.js';
+import Pf2eCoinsDialog from './Pf2eCoinsDialog.vue';
+import Pf2eItemRow from './Pf2eItemRow.vue';
+import {
+  browseSection,
+  createInSection,
+  inventoryView,
+  sectionsOf,
+  type InventorySection,
+} from './inventorySheet.js';
 
-const DELVE_DRAG_MIME = 'application/x-delve-drag';
-const PHYSICAL_GROUPS = [
-  'weapon',
-  'armor',
-  'shield',
-  'consumable',
-  'equipment',
-  'treasure',
-] as const;
-
+/** `character/tabs/inventory.hbs` of `foundryvtt/pf2e`. */
 const props = defineProps<{
   ctx: SheetContext<ActorDocument>;
   actor: ActorDocument;
-  rawSys: CharacterSystemData;
   derived: CharacterDerivedData;
   locale: Pf2eLocale;
 }>();
-
 const emit = defineEmits<{
-  'patch-system': [patch: Record<string, unknown>];
-  'post-item': [item: ItemDocument, category?: string];
-  'drag-item': [ev: DragEvent, item: ItemDocument, actionKind: 'spell' | 'item' | 'action'];
+  'drag-item': [ev: DragEvent, item: ItemDocument, actionKind: 'item'];
+  /** Something from outside the sheet, over a container or over the loose things. */
+  'drop-gear': [ev: DragEvent, containerId: string | null];
 }>();
-
 const { t } = useI18n();
-const coinDeltaMode = ref<'none' | 'add' | 'spend'>('none');
-const deltaGp = ref<number | null>(0);
-const deltaSp = ref<number | null>(0);
-const deltaCp = ref<number | null>(0);
-const openContainers = ref<Record<string, boolean>>({});
 
-const containers = computed(() => props.actor.items.filter((i) => i.type === 'backpack'));
-const containerIds = computed(() => new Set(containers.value.map((c) => c.id)));
+const query = ref('');
+const coinsMode = ref<'add' | 'remove' | null>(null);
 
-const looseItemsByGroup = computed(() => {
-  const out: Record<string, ItemDocument[]> = {};
-  for (const g of PHYSICAL_GROUPS) out[g] = [];
-  for (const it of props.actor.items) {
-    if (!(PHYSICAL_GROUPS as readonly string[]).includes(it.type)) continue;
-    const cid = typeof it.system?.['containerId'] === 'string' ? it.system['containerId'] : null;
-    if (cid && containerIds.value.has(cid)) continue;
-    out[it.type]!.push(it);
-  }
-  return out;
-});
+const view = computed(() =>
+  inventoryView(props.actor, props.derived, query.value, props.ctx.isGm, props.locale),
+);
+/** Empty sections have nothing to show while searching. */
+const sections = computed(() =>
+  sectionsOf(view.value).filter((it) => view.value.shown === null || it.items.length > 0),
+);
+const coins = computed(() => coinsOf(props.actor));
+const UNITS = [
+  { id: 'pp', icon: 'platinum' },
+  { id: 'gp', icon: 'gold' },
+  { id: 'sp', icon: 'silver' },
+  { id: 'cp', icon: 'copper' },
+] as const;
+const coinImg = (metal: string): string => {
+  const src = resolvePf2eIcon(
+    `systems/pf2e/icons/equipment/treasure/currency/${metal}-pieces.webp`,
+    'treasure',
+  );
+  return props.ctx.imageUrl?.(src) ?? src;
+};
+const treasure = computed(() => props.actor.items.filter(isSellable));
 
-function itemsInContainer(containerId: string): ItemDocument[] {
-  return props.actor.items.filter((i) => i.system?.['containerId'] === containerId);
+const act = (action: string): void => actOnSheet(props.ctx, action);
+
+const limitText = (base: number, addend: number): string => {
+  const { strengthMod } = props.derived.bulk;
+  const signed = (n: number): string => `${n < 0 ? '-' : '+'} ${Math.abs(n)}`;
+  return [
+    String(base),
+    `${signed(strengthMod)} (${t('pf2e.gear.strength')})`,
+    ...(addend ? [`${signed(addend)} (${t('pf2e.gear.bonus')})`] : []),
+  ].join(' ');
+};
+
+function create({ config }: InventorySection): void {
+  createInSection(props.ctx, config, t(`pf2e.gear.newItem.${config.id}`));
 }
 
-const carryTypeOptions = computed<SelectOption<string>[]>(() => [
-  { value: 'held', label: t('pf2e.character.carry.held') },
-  { value: 'worn', label: t('pf2e.character.carry.worn') },
-  { value: 'stowed', label: t('pf2e.character.carry.stowed') },
-  { value: 'dropped', label: t('pf2e.character.carry.dropped') },
-]);
-
-const containerSelectOptions = computed<SelectOption<string>[]>(() => [
-  { value: '', label: t('pf2e.character.noContainer') },
-  ...containers.value.map((c) => ({ value: c.id, label: c.name })),
-]);
-
-function setCoin(denom: 'pp' | 'gp' | 'sp' | 'cp', val: number | null): void {
-  if (!props.ctx.editable || val === null) return;
-  emit('patch-system', { coins: { ...props.rawSys.coins, [denom]: Math.max(0, Math.trunc(val)) } });
+async function sellAll(ev: MouseEvent): Promise<void> {
+  const sure =
+    ev.shiftKey ||
+    (await confirmDialog({
+      title: t('pf2e.gear.sellAllTitle'),
+      message: t('pf2e.gear.sellAllText'),
+      confirmLabel: t('pf2e.gear.sell'),
+    }));
+  if (sure) act('sell-treasure');
 }
 
-function applyCoinDelta(): void {
+function applyCoins(action: string): void {
+  coinsMode.value = null;
+  act(action);
+}
+
+/** The gear of the character is put in order; everything else comes from outside. */
+function onDrop(ev: DragEvent, beside: ItemDocument | null = null, after = false): void {
   if (!props.ctx.editable) return;
-  const amount = {
-    pp: 0,
-    gp: Math.max(0, Math.trunc(deltaGp.value ?? 0)),
-    sp: Math.max(0, Math.trunc(deltaSp.value ?? 0)),
-    cp: Math.max(0, Math.trunc(deltaCp.value ?? 0)),
-  };
-  if (coinDeltaMode.value === 'add') {
-    emit('patch-system', { coins: addCoins(props.rawSys.coins, amount) });
-    coinDeltaMode.value = 'none';
-  } else if (coinDeltaMode.value === 'spend') {
-    const res = subtractCoins(props.rawSys.coins, amount);
-    if (!res.ok) {
-      pushToast({ tone: 'warning', title: t('pf2e.character.notEnoughCoins') });
-      return;
-    }
-    emit('patch-system', { coins: res.remaining });
-    coinDeltaMode.value = 'none';
-  }
-}
-
-function exchangeCoins(): void {
-  if (!props.ctx.editable) return;
-  const totalCp = coinsToCopper(props.rawSys.coins);
-  emit('patch-system', { coins: copperToCoins(totalCp, { usePlatinum: props.rawSys.coins.pp > 0 }) });
-}
-
-function setCarryType(item: ItemDocument, carryType: string): void {
-  if (!props.ctx.editable) return;
-  const equipped = carryType === 'worn' || carryType === 'held';
-  props.ctx.updateEmbeddedItem(item.id, {
-    system: {
-      ...item.system,
-      carryType,
-      equipped,
-      ...(carryType !== 'stowed' ? { containerId: null } : {}),
-    },
-  });
-}
-
-function setItemContainer(item: ItemDocument, containerId: string): void {
-  if (!props.ctx.editable) return;
-  props.ctx.updateEmbeddedItem(item.id, {
-    system: {
-      ...item.system,
-      containerId: containerId || null,
-      ...(containerId ? { carryType: 'stowed', equipped: false } : {}),
-    },
-  });
-}
-
-function stepQuantity(item: ItemDocument, delta: number): void {
-  if (!props.ctx.editable) return;
-  const cur = Number(item.system?.['quantity'] ?? 1);
-  const next = Math.max(0, cur + delta);
-  if (next === 0) {
-    props.ctx.deleteEmbeddedItem(item.id);
+  const { items } = props.actor;
+  const target = beside?.type === 'backpack' ? beside : beside && containerOf(items, beside);
+  const data = readDrag(ev);
+  const own = data && ownDragged(props.ctx, props.actor, data);
+  if (!own) {
+    emit('drop-gear', ev, target?.id ?? null);
     return;
   }
-  props.ctx.updateEmbeddedItem(item.id, { system: { ...item.system, quantity: next } });
-}
-
-function toggleInvested(item: ItemDocument): void {
-  if (!props.ctx.editable) return;
-  props.ctx.updateEmbeddedItem(item.id, {
-    system: { ...item.system, invested: !item.system?.['invested'] },
-  });
-}
-
-function toggleMystified(item: ItemDocument): void {
-  if (!props.ctx.isGm) return;
-  props.ctx.updateEmbeddedItem(item.id, {
-    system: { ...item.system, unidentified: !item.system?.['unidentified'] },
-  });
-}
-
-function duplicateItem(item: ItemDocument): void {
-  if (!props.ctx.editable) return;
-  props.ctx.addEmbeddedItem(structuredClone(item));
-}
-
-/** The same rules as in the HUD: a potion heals at once, a scroll or wand casts its spell. */
-function useConsumable(item: ItemDocument): void {
-  if (!props.ctx.editable) return;
-  actOnSheet(props.ctx, `${isSpellConsumable(item) ? 'cast-item' : 'use-consumable'}:${item.id}`);
-}
-
-function runeBadges(item: ItemDocument): string[] {
-  const out: string[] = [];
-  const runes = item.system?.['runes'] as
-    | { potency?: number; striking?: string; resilient?: string; reinforcing?: string; property?: string[] }
-    | undefined;
-  if (runes?.potency && runes.potency > 0) out.push(`+${runes.potency}`);
-  if (runes?.striking) out.push(runes.striking);
-  if (runes?.resilient) out.push(runes.resilient);
-  if (runes?.reinforcing) out.push(runes.reinforcing);
-  for (const p of runes?.property ?? []) out.push(p);
-  const mat = item.system?.['material'] as { type?: string | null; grade?: string | null } | undefined;
-  if (mat?.type) out.push(formatTraitLabel(mat.type, props.locale));
-  return out;
-}
-
-function displayItemName(item: ItemDocument): string {
-  if (item.system?.['unidentified'] && !props.ctx.isGm) {
-    return t('pf2e.character.unidentifiedItem');
-  }
-  return item.name;
-}
-
-function displayItemIcon(item: ItemDocument): string {
-  if (item.system?.['unidentified'] && !props.ctx.isGm) {
-    return resolvePf2eIcon('unidentified_item_icons/adventuring_gear.webp', item.type);
-  }
-  return resolvePf2eIcon(item.img, item.type);
-}
-
-function onDropOnInventory(ev: DragEvent, targetContainerId: string | null): void {
-  if (!props.ctx.editable || !ev.dataTransfer) return;
-  const raw = ev.dataTransfer.getData(DELVE_DRAG_MIME) || ev.dataTransfer.getData('text/plain');
-  if (!raw) return;
-  try {
-    const parsed = JSON.parse(raw) as {
-      kind?: string;
-      id?: string;
-      name?: string;
-      packId?: string;
-      documentType?: string;
-      itemId?: string;
-    };
-    // Internal move of an embedded item into/out of a container
-    if (parsed.itemId && props.actor.items.some((i) => i.id === parsed.itemId)) {
-      if (parsed.itemId !== targetContainerId) {
-        setItemContainer(
-          props.actor.items.find((i) => i.id === parsed.itemId)!,
-          targetContainerId ?? '',
-        );
-      }
-      return;
-    }
-    if (!parsed.kind || !parsed.id) return;
-    props.ctx.handleDrop({
-      kind: parsed.kind,
-      id: parsed.id,
-      name: parsed.name ?? parsed.id,
-      packId: parsed.packId,
-      documentType: parsed.documentType,
-      targetContainerId,
-    });
-  } catch {
-    // ignore
+  if (!isPhysicalItem(own) || own.id === beside?.id) return;
+  if (!beside) {
+    if (containerOf(items, own)) act(`set-carry:${own.id}:worn`);
+  } else if (beside.type === 'backpack') {
+    // A container dropped on what is inside it stays where it is
+    if (!isInsideOf(items, beside.id, own.id)) act(`set-carry:${own.id}:in=${beside.id}`);
+  } else {
+    const how = isStackableWith(beside, own) ? 'stack' : after ? 'after' : 'before';
+    act(`place-item:${own.id}:${beside.id}:${how}`);
   }
 }
 </script>
 
 <template>
-  <div class="pf2e-scroll" @dragover.prevent @drop.prevent.stop="onDropOnInventory($event, null)">
-    <!-- Bulk, Invested & Coin Purse -->
-    <div class="pf2e-card">
-      <div class="pf2e-row-between">
-        <div class="pf2e-row">
-          <strong>{{ t('pf2e.character.bulk') }}</strong>
-          <span>
-            {{
-              `${derived.bulk.carriedBulk} / ${derived.bulk.encumberedAfter} (${t('pf2e.character.max')} ${derived.bulk.maxBulk})`
-            }}
-          </span>
-          <DuiBadge v-if="derived.bulk.isEncumbered" tone="warning">
-            {{ t('pf2e.character.encumbered') }}
-          </DuiBadge>
-          <DuiBadge tone="neutral">
-            {{ `${t('pf2e.character.invested')}: ${derived.bulk.investedCount} / 10` }}
-          </DuiBadge>
-        </div>
-        <DuiButton
-          v-if="ctx.editable"
-          variant="secondary"
-          icon="library"
-          size="sm"
-          @click="ctx.openCompendium({ tab: 'equipment', filters: { maxLevel: derived.level } })"
-        >
-          {{ t('pf2e.character.addGear') }}
-        </DuiButton>
-      </div>
-
-      <DuiProgressBar
-        :value="
-          Math.min(
-            100,
-            Math.round((derived.bulk.carriedBulk / Math.max(1, derived.bulk.maxBulk)) * 100),
-          )
-        "
-        :tone="derived.bulk.isEncumbered ? 'warning' : 'accent'"
-      />
-
-      <!-- Coins + Add / Spend / Exchange -->
-      <div class="pf2e-grid-4">
-        <DuiNumberField
-          :model-value="rawSys.coins.pp"
-          :label="t('pf2e.character.platinumPp')"
-          :disabled="!ctx.editable"
-          :min="0"
-          size="sm"
-          @update:model-value="setCoin('pp', $event)"
-        />
-        <DuiNumberField
-          :model-value="rawSys.coins.gp"
-          :label="t('pf2e.character.goldGp')"
-          :disabled="!ctx.editable"
-          :min="0"
-          size="sm"
-          @update:model-value="setCoin('gp', $event)"
-        />
-        <DuiNumberField
-          :model-value="rawSys.coins.sp"
-          :label="t('pf2e.character.silverSp')"
-          :disabled="!ctx.editable"
-          :min="0"
-          size="sm"
-          @update:model-value="setCoin('sp', $event)"
-        />
-        <DuiNumberField
-          :model-value="rawSys.coins.cp"
-          :label="t('pf2e.character.copperCp')"
-          :disabled="!ctx.editable"
-          :min="0"
-          size="sm"
-          @update:model-value="setCoin('cp', $event)"
-        />
-      </div>
-
-      <div v-if="ctx.editable" class="pf2e-row">
-        <DuiButton
-          variant="secondary"
-          icon="plus"
-          size="sm"
-          data-testid="pf2e-coins-add-btn"
-          @click="coinDeltaMode = coinDeltaMode === 'add' ? 'none' : 'add'"
-        >
-          {{ t('pf2e.character.addCoins') }}
-        </DuiButton>
-        <DuiButton
-          variant="secondary"
-          icon="minus"
-          size="sm"
-          data-testid="pf2e-coins-spend-btn"
-          @click="coinDeltaMode = coinDeltaMode === 'spend' ? 'none' : 'spend'"
-        >
-          {{ t('pf2e.character.spendCoins') }}
-        </DuiButton>
-        <DuiButton
-          variant="secondary"
-          icon="refresh-cw"
-          size="sm"
-          data-testid="pf2e-coins-exchange-btn"
-          @click="exchangeCoins"
-        >
-          {{ t('pf2e.character.exchangeCoins') }}
-        </DuiButton>
-      </div>
-
-      <div v-if="coinDeltaMode !== 'none' && ctx.editable" class="pf2e-row pci-delta-bar">
-        <DuiNumberField v-model="deltaGp" :label="t('pf2e.loot.gp')" :min="0" size="sm" />
-        <DuiNumberField v-model="deltaSp" :label="t('pf2e.loot.sp')" :min="0" size="sm" />
-        <DuiNumberField v-model="deltaCp" :label="t('pf2e.loot.cp')" :min="0" size="sm" />
-        <DuiButton
-          variant="primary"
-          size="sm"
-          data-testid="pf2e-coins-apply-btn"
-          @click="applyCoinDelta"
-        >
-          {{ t('pf2e.character.abcBuilder.apply') }}
-        </DuiButton>
-      </div>
-    </div>
-
-    <!-- Containers (Nested Drag & Drop) -->
-    <div v-if="containers.length > 0" class="pf2e-card">
-      <div class="pf2e-card-head">{{ t('pf2e.browser.containers') }} ({{ containers.length }})</div>
-      <div
-        v-for="cont in containers"
-        :key="cont.id"
-        class="pci-container-box"
-        @dragover.prevent.stop
-        @drop.prevent.stop="onDropOnInventory($event, cont.id)"
-      >
-        <div class="pf2e-list-item">
-          <div class="pf2e-list-main">
-            <button
-              type="button"
-              class="pf2e-cond-btn"
-              @click="openContainers = { ...openContainers, [cont.id]: !openContainers[cont.id] }"
-            >
-              <DuiIcon
-                :name="openContainers[cont.id] === false ? 'chevron-right' : 'chevron-down'"
-                :size="14"
-              />
-            </button>
-            <img
-              :src="resolvePf2eIcon(cont.img, 'backpack')"
-              :alt="cont.name"
-              class="pf2e-entity-icon"
-              loading="lazy"
-            />
-            <button type="button" class="pf2e-link-btn" @click="ctx.openItemSheet(cont)">
-              {{ cont.name }}
-            </button>
-            <DuiBadge tone="neutral">{{ itemsInContainer(cont.id).length }}</DuiBadge>
-          </div>
-          <div class="pf2e-row">
-            <DuiIconButton
-              icon="message-square"
-              size="sm"
-              :label="t('pf2e.common.toChat')"
-              @click="emit('post-item', cont, 'backpack')"
-            />
-            <DuiIconButton
-              v-if="ctx.editable"
-              icon="trash-2"
-              size="sm"
-              :label="t('pf2e.common.delete')"
-              @click="ctx.deleteEmbeddedItem(cont.id)"
-            />
-          </div>
-        </div>
-
-        <div v-if="openContainers[cont.id] !== false" class="pci-nested-list">
-          <p v-if="itemsInContainer(cont.id).length === 0" class="pf2e-muted">
-            {{ t('pf2e.character.dropIntoContainer') }}
-          </p>
-          <div
-            v-for="it in itemsInContainer(cont.id)"
-            :key="it.id"
-            class="pf2e-list-item"
-            draggable="true"
-            @dragstart="emit('drag-item', $event, it, 'item')"
+  <div class="inventory" @dragover.prevent @drop.prevent.stop="onDrop($event)">
+    <div class="pf2e-scroll">
+      <div class="pf2e-card purse">
+        <ul class="currency" :aria-label="t('pf2e.gear.currency')">
+          <li
+            v-for="unit in UNITS"
+            :key="unit.id"
+            v-tooltip="t(`pf2e.gear.coins.${unit.id}`)"
+            class="coin"
+            :data-testid="`pf2e-purse-${unit.id}`"
           >
-            <div class="pf2e-list-main">
-              <img
-                :src="displayItemIcon(it)"
-                :alt="displayItemName(it)"
-                class="pf2e-entity-icon"
-                loading="lazy"
-              />
-              <button type="button" class="pf2e-link-btn" @click="ctx.openItemSheet(it)">
-                {{ displayItemName(it) }}
-              </button>
-              <span class="pf2e-muted">{{ `×${Number(it.system?.['quantity'] ?? 1)}` }}</span>
-            </div>
-            <div class="pf2e-row">
-              <DuiButton
-                v-if="ctx.editable && it.type === 'consumable'"
-                variant="primary"
-                size="sm"
-                data-testid="pf2e-use-consumable-btn"
-                @click="useConsumable(it)"
-              >
-                {{ t('pf2e.character.useItem') }}
-              </DuiButton>
-              <DuiButton
-                v-if="ctx.editable"
-                variant="secondary"
-                size="sm"
-                data-testid="pf2e-take-out-btn"
-                @click="setItemContainer(it, '')"
-              >
-                {{ t('pf2e.character.takeOut') }}
-              </DuiButton>
-              <DuiIconButton
-                icon="message-square"
-                size="sm"
-                :label="t('pf2e.common.toChat')"
-                @click="emit('post-item', it, it.type)"
-              />
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Grouped Inventory Categories -->
-    <template v-for="group in PHYSICAL_GROUPS" :key="group">
-      <div v-if="(looseItemsByGroup[group]?.length ?? 0) > 0" class="pf2e-card">
-        <div class="pf2e-card-head">
-          {{ `${t(`pf2e.itemTypes.${group}`)} (${looseItemsByGroup[group]!.length})` }}
-        </div>
-        <div
-          v-for="it in looseItemsByGroup[group]"
-          :key="it.id"
-          class="pf2e-list-item pci-item-row"
-          draggable="true"
-          data-testid="pf2e-inv-item"
-          @dragstart="emit('drag-item', $event, it, 'item')"
-        >
-          <div class="pf2e-list-main">
-            <img
-              :src="displayItemIcon(it)"
-              :alt="displayItemName(it)"
-              class="pf2e-entity-icon"
-              loading="lazy"
+            <img :src="coinImg(unit.icon)" :alt="t(`pf2e.gear.coins.${unit.id}`)" />
+            <span>{{ coins[unit.id] }}</span>
+          </li>
+          <li v-if="ctx.editable" class="purse-buttons">
+            <DuiIconButton
+              icon="plus"
+              size="sm"
+              :label="t('pf2e.gear.addCoins')"
+              data-testid="pf2e-coins-add-btn"
+              @click="coinsMode = 'add'"
             />
-            <div class="pci-item-info">
-              <div class="pf2e-row">
-                <button type="button" class="pf2e-link-btn" @click="ctx.openItemSheet(it)">
-                  {{ displayItemName(it) }}
-                </button>
-                <DuiBadge v-if="it.system?.['unidentified'] && ctx.isGm" tone="warning">
-                  {{ t('pf2e.character.mystifiedBadge') }}
-                </DuiBadge>
-                <DuiBadge v-for="rb in runeBadges(it)" :key="rb" tone="accent">{{ rb }}</DuiBadge>
-              </div>
-              <span class="pf2e-muted">
-                {{ `×${Number(it.system?.['quantity'] ?? 1)} · ${String(it.system?.['bulk'] ?? '-')}` }}
-              </span>
-            </div>
+            <DuiIconButton
+              icon="minus"
+              size="sm"
+              :label="t('pf2e.gear.removeCoins')"
+              data-testid="pf2e-coins-spend-btn"
+              @click="coinsMode = 'remove'"
+            />
+            <DuiIconButton
+              icon="refresh-cw"
+              size="sm"
+              :label="t('pf2e.character.exchangeCoins')"
+              data-testid="pf2e-coins-exchange-btn"
+              @click="act('coins-exchange')"
+            />
+            <DuiIconButton
+              icon="coins"
+              size="sm"
+              :label="t('pf2e.gear.sellAll')"
+              :disabled="treasure.length === 0"
+              data-testid="pf2e-sell-all"
+              @click="sellAll"
+            />
+          </li>
+        </ul>
+        <dl class="wealth">
+          <div>
+            <dt>{{ t('pf2e.gear.totalCurrency') }}</dt>
+            <dd data-testid="pf2e-total-currency">
+              {{ formatCoins(inGold(coinsToCopper(coins)), locale) }}
+            </dd>
           </div>
+          <div>
+            <dt>{{ t('pf2e.gear.totalWealth') }}</dt>
+            <dd data-testid="pf2e-total-wealth">
+              {{ formatCoins(inGold(totalWealth(actor, ctx.isGm)), locale) }}
+            </dd>
+          </div>
+        </dl>
+      </div>
 
-          <div class="pf2e-row">
+      <DuiTextField
+        v-model="query"
+        type="search"
+        size="sm"
+        icon="search"
+        :placeholder="t('pf2e.gear.search')"
+        :aria-label="t('pf2e.gear.search')"
+        data-testid="pf2e-inventory-search"
+      />
+      <p v-if="sections.length === 0" class="pf2e-muted">{{ t('pf2e.gear.nothingFound') }}</p>
+
+      <section
+        v-for="section in sections"
+        :key="section.config.id"
+        class="pf2e-card section"
+        :class="{ priced: section.config.id === 'treasure' }"
+        :data-section="section.config.id"
+      >
+        <header class="head">
+          <h3>{{ t(`pf2e.gear.sections.${section.config.id}`) }}</h3>
+          <span v-if="section.config.id === 'treasure'">{{ t('pf2e.gear.price') }}</span>
+          <span>{{ t('pf2e.gear.quantityShort') }}</span>
+          <span>{{ t('pf2e.gear.bulk') }}</span>
+          <span class="head-buttons">
             <template v-if="ctx.editable">
-              <button type="button" class="pf2e-cond-btn" @click="stepQuantity(it, -1)">-</button>
-              <button type="button" class="pf2e-cond-btn" @click="stepQuantity(it, 1)">+</button>
-              <DuiSelect
-                :model-value="String(it.system?.['carryType'] ?? 'worn')"
-                :options="carryTypeOptions"
-                size="sm"
-                @update:model-value="setCarryType(it, $event)"
-              />
-              <DuiSelect
-                v-if="containers.length > 0"
-                :model-value="String(it.system?.['containerId'] ?? '')"
-                :options="containerSelectOptions"
-                size="sm"
-                @update:model-value="setItemContainer(it, $event)"
-              />
+              <button type="button" data-testid="pf2e-section-create" @click="create(section)">
+                <DuiIcon name="plus" :size="12" />
+                {{ t('pf2e.gear.create') }}
+              </button>
               <button
                 type="button"
-                class="pf2e-roll-btn"
-                :class="{ primary: Boolean(it.system?.['invested']) }"
-                @click="toggleInvested(it)"
+                data-testid="pf2e-section-browse"
+                @click="browseSection(ctx, section.config)"
               >
-                {{ t('pf2e.character.investedShort') }}
+                <DuiIcon name="search" :size="12" />
+                {{ t('pf2e.gear.browse') }}
               </button>
-              <DuiButton
-                v-if="it.type === 'consumable'"
-                variant="primary"
-                size="sm"
-                data-testid="pf2e-use-consumable-btn"
-                @click="useConsumable(it)"
-              >
-                {{ t('pf2e.character.useItem') }}
-              </DuiButton>
             </template>
-            <DuiIconButton
-              v-if="ctx.isGm"
-              :icon="it.system?.['unidentified'] ? 'eye-off' : 'eye'"
-              size="sm"
-              :label="t('pf2e.character.toggleMystify')"
-              @click="toggleMystified(it)"
-            />
-            <DuiIconButton
-              icon="message-square"
-              size="sm"
-              :label="t('pf2e.common.toChat')"
-              @click="emit('post-item', it, it.type)"
-            />
-            <DuiIconButton
-              v-if="ctx.editable"
-              icon="copy"
-              size="sm"
-              :label="t('pf2e.character.duplicate')"
-              @click="duplicateItem(it)"
-            />
-            <DuiIconButton
-              v-if="ctx.editable"
-              icon="trash-2"
-              size="sm"
-              :label="t('pf2e.common.delete')"
-              @click="ctx.deleteEmbeddedItem(it.id)"
-            />
-          </div>
-        </div>
-      </div>
-    </template>
-
-    <div
-      v-if="
-        containers.length === 0 &&
-        PHYSICAL_GROUPS.every((g) => (looseItemsByGroup[g]?.length ?? 0) === 0)
-      "
-      class="pf2e-card"
-    >
-      <p class="pf2e-muted">{{ t('pf2e.character.inventoryIsEmpty') }}</p>
+          </span>
+        </header>
+        <ul v-if="section.items.length > 0" class="list">
+          <Pf2eItemRow
+            v-for="item in section.items"
+            :key="item.id"
+            :ctx="ctx"
+            :view="view"
+            :item="item"
+            :locale="locale"
+            :priced="section.config.id === 'treasure'"
+            @drag="(ev, dragged) => emit('drag-item', ev, dragged, 'item')"
+            @drop-on="onDrop"
+          />
+        </ul>
+      </section>
     </div>
+
+    <footer class="load">
+      <DuiIcon name="backpack" :size="18" />
+      <div
+        class="bar"
+        :class="{ encumbered: derived.bulk.isEncumbered, over: derived.bulk.isOverLimit }"
+        role="meter"
+        :aria-label="t('pf2e.gear.bulk')"
+        :aria-valuenow="derived.bulk.carriedBulk"
+        aria-valuemin="0"
+        :aria-valuemax="derived.bulk.maxBulk"
+        data-testid="pf2e-load"
+      >
+        <span
+          class="fill"
+          :style="{ width: `${derived.bulk.maxPercentage}%` }"
+          data-testid="pf2e-load-fill"
+        />
+        <span class="bar-text">
+          <span>
+            {{ `${t('pf2e.gear.bulk')}: ${derived.bulk.carriedBulk} /` }}
+            <span v-tooltip="limitText(5, derived.bulk.encumberedAddend)" tabindex="0">
+              {{ `${t('pf2e.gear.encumbered')}: ${derived.bulk.encumberedAfter}` }}
+            </span>
+          </span>
+          <span v-tooltip="limitText(10, derived.bulk.maxAddend)" tabindex="0">
+            {{ `${t('pf2e.gear.max')}: ${derived.bulk.maxBulk}` }}
+          </span>
+        </span>
+      </div>
+      <span
+        class="invested"
+        :class="{ over: derived.bulk.isOverInvested }"
+        data-testid="pf2e-invested-total"
+      >
+        <DuiIcon name="gem" :size="14" />
+        {{
+          `${t('pf2e.character.invested')} ${derived.bulk.investedCount} / ${derived.bulk.investedMax}`
+        }}
+      </span>
+    </footer>
+
+    <Pf2eCoinsDialog :mode="coinsMode" @close="coinsMode = null" @apply="applyCoins" />
   </div>
 </template>
 
 <style scoped>
-.pci-delta-bar {
-  padding-top: 6px;
-  border-top: 1px dashed var(--dui-divider);
+.inventory {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
 }
 
-.pci-container-box {
+.inventory > .pf2e-scroll {
+  flex: 1;
+  min-height: 0;
+}
+
+.purse {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px;
-  border-radius: var(--dui-radius-sm);
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 20px;
+}
+
+.currency {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.coin {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+
+.coin img {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+}
+
+.purse-buttons {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.wealth {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 18px;
+  margin: 0;
+  font-size: 0.8rem;
+}
+
+.wealth > div {
+  display: flex;
+  gap: 6px;
+}
+
+.wealth dt {
+  color: var(--dui-text-muted);
+}
+
+.wealth dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.section {
+  --pf2e-item-columns: minmax(0, 1fr) 60px 52px 150px;
+
+  gap: 0;
+}
+
+.section.priced {
+  --pf2e-item-columns: minmax(0, 1fr) 66px 60px 52px 128px;
+}
+
+.head {
+  display: grid;
+  grid-template-columns: var(--pf2e-item-columns);
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  color: var(--dui-text-muted);
+  font-size: 0.72rem;
+  text-align: center;
+}
+
+.head h3 {
+  margin: 0;
+  color: var(--dui-accent);
+  font-family: var(--dui-font-heading);
+  font-size: 1.05rem;
+  text-align: left;
+}
+
+.head-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.head-buttons button {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--dui-text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.head-buttons button:hover {
+  color: var(--dui-accent);
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.load {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--dui-divider);
+  background: var(--dui-panel);
+  color: var(--dui-text-secondary);
+  font-size: 0.8rem;
+}
+
+.bar {
+  position: relative;
+  flex: 1;
+  height: 24px;
+  overflow: hidden;
   border: 1px solid var(--dui-border-brass);
+  border-radius: var(--dui-radius-sm);
   background: var(--dui-sunken);
 }
 
-.pci-nested-list {
-  padding-left: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--dui-accent);
+  opacity: 0.35;
 }
 
-.pci-item-row {
-  flex-wrap: wrap;
+.bar.encumbered .fill {
+  background: var(--dui-warning);
+  opacity: 0.45;
 }
 
-.pci-item-info {
+.bar.over .fill {
+  background: var(--dui-danger);
+}
+
+.bar-text {
+  position: relative;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 8px;
+  color: var(--dui-text);
+  line-height: 22px;
+}
+
+.invested {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.invested.over {
+  color: var(--dui-danger);
 }
 </style>

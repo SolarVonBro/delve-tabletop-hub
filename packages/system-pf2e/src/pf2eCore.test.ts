@@ -102,7 +102,7 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
       acBonus: 2,
       hardness: 5,
       hp: { value: 64, max: 20 },
-      equipped: true,
+      carryType: 'held',
       raised: true,
       bulk: 1,
       runes: { reinforcing: 'minor' },
@@ -114,6 +114,7 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
       group: 'sword',
       damage: { dice: 1, die: 'd8', damageType: 'slashing', bonus: 0, splash: 0 },
       traits: { value: ['versatile-p'], rarity: 'common' },
+      carryType: 'held',
       equipped: true,
       carryType: 'held',
       bulk: 1,
@@ -127,6 +128,7 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
       group: 'knife',
       damage: { dice: 1, die: 'd4', damageType: 'piercing', bonus: 0, splash: 0 },
       traits: { value: ['agile', 'finesse', 'thrown-10'], rarity: 'common' },
+      carryType: 'held',
       equipped: true,
       carryType: 'held',
       bulk: 'L',
@@ -229,8 +231,8 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
     expect(d.loreSkills).toHaveLength(1);
     expect(d.loreSkills[0]?.totalModifier).toBe(8);
 
-    // Strikes: Longsword (+1 Striking Flaming Silver) + Dagger (Agile) + default Unarmed Fist
-    expect(d.strikes).toHaveLength(3);
+    // Strikes: Longsword (+1 Striking Flaming Silver) + Dagger (Agile) + Unarmed Fist + the shield in hand
+    expect(d.strikes).toHaveLength(4);
     const swordStrike = d.strikes.find((s) => s.slug === 'longsword')!;
     // Longsword attack: STR(4) + Master(11) + Potency(+1) - Frightened(-2) = 14
     expect(swordStrike.attackModifier).toBe(14);
@@ -326,7 +328,7 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
     const apexDiadem = createPf2eItem('equipment', 'Диадема интеллекта/мудрости', {
       invested: true,
       equipped: true,
-      apexAttribute: 'wis',
+      apex: { attribute: 'wis' },
       bulk: '-',
     });
 
@@ -350,7 +352,16 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
           biography: '',
           deity: '',
         },
-        abilities: { str: 1, dex: 2, con: 2, int: 3, wis: 2, cha: 0 },
+        // STR 1, DEX 2, CON 2, INT 3, WIS 2
+        build: {
+          attributes: {
+            boosts: {
+              1: ['str', 'dex', 'con', 'int'],
+              5: ['dex', 'con', 'int', 'wis'],
+              10: ['int', 'wis'],
+            },
+          },
+        },
         attributes: {
           hp: { value: 200, temp: 0, flatBonus: 0 },
           sp: { value: 0, max: 0 },
@@ -410,7 +421,7 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
     const d = prep.system.derived as CharacterDerivedData;
 
     // Apex raised WIS from +2 to +4!
-    expect(d.apexApplied).toBe('wis');
+    expect(d.attributes.apex).toBe('wis');
     expect(d.abilities.wis).toBe(4);
 
     // Drained 2 reduces max HP by 2 * 10 = 20: 8 + (8 + 2)*10 - 20 = 88!

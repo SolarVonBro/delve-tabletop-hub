@@ -1,4 +1,10 @@
-import type { ActorDocument, ChatCardOutcomeNote, RollCheckRef, RollDcInfo, SettledRoll } from '@delve/shared';
+import type {
+  ActorDocument,
+  ChatCardOutcomeNote,
+  RollCheckRef,
+  RollDcInfo,
+  SettledRoll,
+} from '@delve/shared';
 import type {
   CheckModifierRow,
   CheckPrepareInput,
@@ -55,7 +61,14 @@ import { findStrike, readyActor } from './strikes.js';
  */
 
 type Locale = 'ru' | 'en';
-type CheckKind = 'initiative' | 'attack-roll' | 'skill-check' | 'saving-throw' | 'perception-check' | 'counteract-check' | 'flat-check';
+type CheckKind =
+  | 'initiative'
+  | 'attack-roll'
+  | 'skill-check'
+  | 'saving-throw'
+  | 'perception-check'
+  | 'counteract-check'
+  | 'flat-check';
 
 const SAVES = ['fortitude', 'reflex', 'will'];
 
@@ -98,8 +111,8 @@ const KEEN: DegreeOfSuccessAdjustmentEntry = {
   source: 'keen',
 };
 
-function strikeSource(actor: ActorDocument, itemId: string, thrown: boolean): RollSource | null {
-  const found = findStrike(actor, itemId, thrown);
+function strikeSource(actor: ActorDocument, itemId: string, usage?: string): RollSource | null {
+  const found = findStrike(actor, itemId, usage);
   if (!found) return null;
   const { strike, isRanged, actionTraits, increment } = found;
   return {
@@ -140,14 +153,22 @@ function blastSource(actor: ActorDocument, check: RollCheckRef, locale: Locale):
 function sourceOf(actor: ActorDocument, check: RollCheckRef, locale: Locale): RollSource | null {
   const plain = { options: [], itemTraits: [], isMelee: false, increment: null, isAttack: false };
   if (check.action === 'flat-check' || check.action === 'persistent-recovery') {
-    return { ...plain, kind: 'flat-check', slug: 'flat-check', modifiers: [], domains: ['flat-check'] };
+    return {
+      ...plain,
+      kind: 'flat-check',
+      slug: 'flat-check',
+      modifiers: [],
+      domains: ['flat-check'],
+    };
   }
   if (check.action === 'strike') {
-    return check.item ? strikeSource(actor, check.item, check.usage === 'thrown') : null;
+    return check.item ? strikeSource(actor, check.item, check.usage) : null;
   }
   if (check.action === ELEMENTAL_BLAST) return blastSource(actor, check, locale);
   if (check.action === 'spell-attack' || check.action === 'counteract') {
-    const { spellcasting = [] } = actor.system.derived as Partial<CharacterDerivedData & NpcDerivedData>;
+    const { spellcasting = [] } = actor.system.derived as Partial<
+      CharacterDerivedData & NpcDerivedData
+    >;
     const entry = spellcasting.find((e) => e.entryId === check.item);
     if (check.action === 'counteract') {
       return entry
@@ -173,7 +194,7 @@ function sourceOf(actor: ActorDocument, check: RollCheckRef, locale: Locale): Ro
   }
   if (!check.statistic) return null;
   if (check.statistic === 'unarmed') {
-    const fist = strikeSource(actor, UNARMED_STRIKE_ID, false);
+    const fist = strikeSource(actor, UNARMED_STRIKE_ID);
     return fist && { ...fist, isMelee: false, itemTraits: [] };
   }
   const stat = getStatistic(actor, check.statistic, locale);
@@ -264,8 +285,10 @@ const DC_LABELS: Readonly<Record<string, readonly [ru: string, en: string]>> = {
   will: ['КС Воли', 'Will DC'],
 };
 
-const labelIn = (locale: Locale, m: { label: string; labelRu?: string; labelEn?: string }): string =>
-  (locale === 'ru' ? m.labelRu : m.labelEn) || m.label;
+const labelIn = (
+  locale: Locale,
+  m: { label: string; labelRu?: string; labelEn?: string },
+): string => (locale === 'ru' ? m.labelRu : m.labelEn) || m.label;
 
 function dcInfoOf(
   slug: string | undefined,
@@ -288,7 +311,11 @@ function dcInfoOf(
     }));
   return circumstances.length === 0
     ? { label }
-    : { label, preadjusted: dc - circumstances.reduce((sum, c) => sum + c.value, 0), circumstances };
+    : {
+        label,
+        preadjusted: dc - circumstances.reduce((sum, c) => sum + c.value, 0),
+        circumstances,
+      };
 }
 
 function armorClass(actor: ActorDocument): { dc: number; report?: RollInspectionReport } | null {
@@ -308,14 +335,25 @@ interface DicePlan {
 
 function planDice(
   rollTwice: PreparedCheck['rollTwice'],
-  used: { readonly label: string; readonly value: number; readonly effect: 'fortune' | 'misfortune' } | null,
+  used: {
+    readonly label: string;
+    readonly value: number;
+    readonly effect: 'fortune' | 'misfortune';
+  } | null,
   locale: Locale,
 ): DicePlan {
   const name = (trait: string): string => formatTraitLabel(trait, locale);
-  const effects = new Set([...(rollTwice === 'normal' ? [] : [rollTwice]), ...(used ? [used.effect] : [])]);
+  const effects = new Set([
+    ...(rollTwice === 'normal' ? [] : [rollTwice]),
+    ...(used ? [used.effect] : []),
+  ]);
   if (effects.size === 2) {
     // They cancel each other
-    return { dice: '1d20', tags: [name('fortune'), name('misfortune')], options: ['fortune', 'misfortune'] };
+    return {
+      dice: '1d20',
+      tags: [name('fortune'), name('misfortune')],
+      options: ['fortune', 'misfortune'],
+    };
   }
   if (used) {
     return {
@@ -354,7 +392,8 @@ export function prepareCheck(input: CheckPrepareInput): PreparedCheck | PendingC
   const { link } = input;
   // A saving throw has an origin only when it answers a card or the text of a creature
   const aimed =
-    check.versus === 'text' || (isSave ? check.card !== undefined : before.isAttack || concernsTarget(check));
+    check.versus === 'text' ||
+    (isSave ? check.card !== undefined : before.isAttack || concernsTarget(check));
   const opposer = aimed && input.target.actor ? readyActor(input.target.actor) : null;
   const isStrike = check.action === 'strike';
   const itemOptions = before.options.filter((o) => o.startsWith('item:'));
@@ -381,7 +420,10 @@ export function prepareCheck(input: CheckPrepareInput): PreparedCheck | PendingC
   ];
 
   const context = buildContext(input, roller, opposer, {
-    role: isSave || (check.versus === 'text' && link?.params['targetowner'] !== 'true') ? 'target' : 'origin',
+    role:
+      isSave || (check.versus === 'text' && link?.params['targetowner'] !== 'true')
+        ? 'target'
+        : 'origin',
     domains: before.domains,
     options: base,
     itemOptions,
@@ -422,7 +464,10 @@ function assemble(
   const against = source.isAttack && !defenseOf(check) ? 'ac' : defenseOf(check);
   const armor = against === 'ac' && context.opposer ? armorClass(context.opposer) : null;
   const target =
-    armor || check.card || check.versus || !(aimed || check.action === 'persistent-recovery' || check.action === AFFLICTION_SAVE)
+    armor ||
+    check.card ||
+    check.versus ||
+    !(aimed || check.action === 'persistent-recovery' || check.action === AFFLICTION_SAVE)
       ? null
       : resolveCheck({
           check,
@@ -434,9 +479,12 @@ function assemble(
           locale,
           getSetting: input.getSetting,
         });
-  const ofLink = input.link ? dcOfLink(input.link, context.self, check.versus ? context.opposer : null, locale) : null;
+  const ofLink = input.link
+    ? dcOfLink(input.link, context.self, check.versus ? context.opposer : null, locale)
+    : null;
   const adjusted = Number(input.link?.params['adjustment']) || 0;
-  const theirs = ofLink ?? armor?.dc ?? (typeof target?.dc === 'number' ? target.dc + adjusted : null);
+  const theirs =
+    ofLink ?? armor?.dc ?? (typeof target?.dc === 'number' ? target.dc + adjusted : null);
   // A reroll goes against the DC of the first roll
   const dc = input.reroll ? (input.dc ?? theirs ?? undefined) : (theirs ?? input.dc);
   const hides = input.link ? input.link.params['showdc'] !== 'all' : input.dcHidden === true;
@@ -489,7 +537,9 @@ function assemble(
   });
 
   // Rolling twice and numbers used instead of the die
-  const twice = (synthetics?.rollTwice ?? []).filter((r) => domains.has(r.selector) && passes(r.predicate));
+  const twice = (synthetics?.rollTwice ?? []).filter(
+    (r) => domains.has(r.selector) && passes(r.predicate),
+  );
   const keeps = new Set(twice.map((r) => r.keep));
   const byRules = keeps.size === 1 ? (keeps.has('higher') ? 'fortune' : 'misfortune') : 'normal';
   const rollTwice = input.reroll ? 'normal' : (edits.rollTwice ?? byRules);
@@ -520,9 +570,12 @@ function assemble(
   for (const option of plan.options) options.add(option);
   if (used && !(plan.options.length === 2)) options.add(`substitute:${used.slug}`);
 
-  const resolved = resolveStatisticModifiers(source.slug, '', named, options, { captureTraces: false });
+  const resolved = resolveStatisticModifiers(source.slug, '', named, options, {
+    captureTraces: false,
+  });
   const rows = resolved.modifiers.map((m): CheckModifierRow => {
-    const ignored = m.suppressionReason === 'disabled' || m.suppressionReason === 'predicate-failed';
+    const ignored =
+      m.suppressionReason === 'disabled' || m.suppressionReason === 'predicate-failed';
     return {
       slug: m.slug,
       label: labelIn(locale, m),
@@ -536,9 +589,12 @@ function assemble(
 
   const spent = (): string[] => {
     if (input.reroll) return [];
-    const effects = new Set(context.self.items.filter((it) => it.type === 'effect').map((it) => it.id));
+    const effects = new Set(
+      context.self.items.filter((it) => it.type === 'effect').map((it) => it.id),
+    );
     const ends = (rule: RemoveAfterRoll | undefined, wasUsed: boolean): boolean =>
-      rule === true || (rule === 'if-enabled' ? wasUsed : rule !== undefined && evaluatePredicate(rule, options));
+      rule === true ||
+      (rule === 'if-enabled' ? wasUsed : rule !== undefined && evaluatePredicate(rule, options));
     const ids = [
       ...resolved.modifiers.flatMap((m) => (ends(m.removeAfterRoll, !m.ignored) ? m.itemId : [])),
       ...possible.flatMap((r) => (ends(r.removeAfterRoll, r === used) ? r.itemId : [])),
@@ -566,7 +622,9 @@ function assemble(
       const adjustments: DegreeAdjustments = {
         ...mergeAdjustments(
           [
-            ...(synthetics?.degreeOfSuccessAdjustments ?? []).filter((r) => domains.has(r.selector)),
+            ...(synthetics?.degreeOfSuccessAdjustments ?? []).filter((r) =>
+              domains.has(r.selector),
+            ),
             ...(source.runes?.includes('keen') ? [KEEN] : []),
           ],
           known,
@@ -582,7 +640,9 @@ function assemble(
         unadjusted: DEGREES[plain],
         ...(label ? { adjustedBy: label } : {}),
       };
-      known.add(`check:outcome:unadjusted:${DEGREES[plain]!.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
+      known.add(
+        `check:outcome:unadjusted:${DEGREES[plain]!.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`,
+      );
     }
     const showsAll = input.getSetting?.('metagameShowResults') === false;
     const fits = (note: Pick<ChatCardOutcomeNote, 'outcomes'>): boolean =>
@@ -611,7 +671,12 @@ function assemble(
       notes,
       spentItems: spent(),
       flatChecks: flatChecks(input, source, context, traits),
-      inspect: inspection(source.kind, source.domains, options, [...known].filter((o) => !options.has(o))),
+      inspect: inspection(
+        source.kind,
+        source.domains,
+        options,
+        [...known].filter((o) => !options.has(o)),
+      ),
     };
   };
 
@@ -633,7 +698,17 @@ function assemble(
     aimed: aimed && !check.card && !check.versus,
     ...(dc === undefined
       ? {}
-      : { dc, dcHidden, dcInfo: dcInfoOf(theirs === null ? undefined : against, dc, dcReport, locale, context.flanking) }),
+      : {
+          dc,
+          dcHidden,
+          dcInfo: dcInfoOf(
+            theirs === null ? undefined : against,
+            dc,
+            dcReport,
+            locale,
+            context.flanking,
+          ),
+        }),
     ...(target?.warning ? { warning: target.warning } : {}),
     settle,
   };
@@ -648,7 +723,8 @@ function incapacitation(
   source: RollSource,
   traits: readonly string[],
 ): DegreeAdjustments {
-  if (![...traits, ...source.itemTraits, ...(input.check.options ?? [])].includes('incapacitation')) return {};
+  if (![...traits, ...source.itemTraits, ...(input.check.options ?? [])].includes('incapacitation'))
+    return {};
   const given = [
     ...(input.check.options ?? []),
     ...(input.link ? optionsOfLink(input.link, traits) : []),
@@ -676,7 +752,8 @@ function flatChecks(
   context: CheckContext,
   traits: readonly string[],
 ): SettledRoll['flatChecks'] {
-  if (!source.isAttack || !context.opposer || input.getSetting?.('automaticFlatChecks') !== true) return undefined;
+  if (!source.isAttack || !context.opposer || input.getSetting?.('automaticFlatChecks') !== true)
+    return undefined;
   const { results } = rollRequiredFlatChecks(
     collectRequiredFlatChecks({
       attackerConditions: conditionsOf(input.self.token, input.self.actor),
@@ -687,6 +764,12 @@ function flatChecks(
     }),
   );
   return results.length > 0
-    ? results.map(({ reasonRu, reason, dc, rolled, passed }) => ({ reasonRu, reasonEn: reason, dc, rolled, passed }))
+    ? results.map(({ reasonRu, reason, dc, rolled, passed }) => ({
+        reasonRu,
+        reasonEn: reason,
+        dc,
+        rolled,
+        passed,
+      }))
     : undefined;
 }

@@ -1,4 +1,4 @@
-import type { StorageAdapter, UserDocument, WorldDocument } from '@delve/shared';
+import type { ActorViewFilter, StorageAdapter, UserDocument, WorldDocument } from '@delve/shared';
 import {
   ClientAssetManager,
   HostAssetServer,
@@ -57,6 +57,8 @@ export interface OpenHostSessionOptions {
   maxPeers?: number;
   tokenMoveValidator?: TokenMoveValidator;
   rollResolver?: PlayerRollResolver;
+  /** What the game system shows of an actor to a player who does not own it. */
+  actorView?: ActorViewFilter;
   webSocketFactory?: WebSocketFactory;
   rtcFactory?: RtcPeerConnectionFactory;
   /** Verifies Delve identities of joining players (host bound to a Delve world); see `HostStateEngineOptions`. */
@@ -124,6 +126,7 @@ export class HostSessionController {
       maxPeers: options.maxPeers,
       tokenMoveValidator: options.tokenMoveValidator,
       rollResolver: options.rollResolver,
+      actorView: options.actorView,
       delveIdentity: options.delveIdentity,
       peerPingIntervalMs: options.peerPingIntervalMs ?? 4_000,
     });

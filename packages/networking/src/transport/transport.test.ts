@@ -101,6 +101,10 @@ function createSimulatedRtcPair(mode: 'p2p' | 'turn' | 'blocked'): {
     send(data: ArrayBuffer | Uint8Array | string): void {
       if (this.readyState !== 'open' || !this.peerDc || this.peerDc.readyState !== 'open') return;
       const payload = data instanceof Uint8Array ? data.slice() : data;
+      // As in Chrome: a larger message is refused.
+      if (payload instanceof Uint8Array && payload.byteLength > 256 * 1024) {
+        throw new TypeError('RTCDataChannel message is too large');
+      }
       queueMicrotask(() => {
         this.peerDc?.onmessage?.({ data: payload });
       });
@@ -286,11 +290,15 @@ describe('@delve/networking — WebRTC, LAN, Relay, Hybrid & Memory transports',
 
       clientLink.send('state', new Uint8Array([1, 2, 3, 4]));
       clientLink.send('ephemeral', new Uint8Array([9, 8]));
+      // A world with a few prepared heroes is larger than one message may be.
+      const world = Uint8Array.from({ length: 700_000 }, (_, i) => i % 251);
+      expect(clientLink.send('state', world)).toBe(true);
       await new Promise((r) => setTimeout(r, 10));
 
-      expect(receivedOnHost).toHaveLength(2);
+      expect(receivedOnHost).toHaveLength(3);
       expect(receivedOnHost[0]?.ch).toBe('state');
       expect(receivedOnHost[1]?.ch).toBe('ephemeral');
+      expect(Buffer.compare(receivedOnHost[2]!.bytes, world)).toBe(0);
       expect(clientLink.transportKind).toBe(mode === 'turn' ? 'webrtc-turn' : 'webrtc-p2p');
 
       clientLink.close();
@@ -371,6 +379,12 @@ describe('@delve/networking — WebRTC, LAN, Relay, Hybrid & Memory transports',
     await new Promise((r) => setTimeout(r, 10));
     expect(hostFrames).toHaveLength(1);
     expect(hostFrames[0]).toEqual(new Uint8Array([0xaa, 0xbb, 0xcc]));
+
+    const world = Uint8Array.from({ length: 700_000 }, (_, i) => i % 251);
+    expect(result.link.send('state', world)).toBe(true);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(hostFrames).toHaveLength(2);
+    expect(Buffer.compare(hostFrames[1]!, world)).toBe(0);
 
     result.link.close();
     hostRelay.close();

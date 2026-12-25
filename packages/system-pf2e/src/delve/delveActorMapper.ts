@@ -398,7 +398,7 @@ export const PF2E_DELVE_ACTOR_MAPPER: DelveActorMapper = {
   npcRecordPatchFromActor: (actor) => pf2eNpcPatchFromActor(actor),
   articleHtmlPath: (type) =>
     type === 'character'
-      ? 'system.details.biography'
+      ? 'system.details.biography.backstory'
       : type === 'npc'
         ? 'system.details.publicNotes'
         : null,

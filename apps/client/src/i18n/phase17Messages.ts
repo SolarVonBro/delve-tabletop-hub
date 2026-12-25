@@ -293,6 +293,11 @@ export const phase17MessagesRu = {
       unconstrainedOn: 'Свободное перемещение (сквозь стены): ВКЛ',
       unconstrainedOff: 'Свободное перемещение (сквозь стены): ВЫКЛ',
       transferredItem: '«{item}» передан: {target}',
+      transferTitle: 'Передать предмет',
+      transferHint: 'Сколько передать? Получатель: {target}.',
+      transferQuantity: 'Количество',
+      transferNewStack: 'Положить отдельной стопкой',
+      transferConfirm: 'Передать',
       droppedItemToast: '«{item}» получает {target}',
       bringToFront: 'На передний план',
       sendToBack: 'На задний план',
@@ -468,7 +473,8 @@ export const phase17MessagesRu = {
         weatherHeading: 'Погода и атмосфера',
         weatherPreset: 'Погодный эффект',
         weatherIntensity: 'Интенсивность погоды',
-        weatherEcoHint: 'Эффект скрывается под крышами и в зонах «Без погоды»; в профиле Эко отключается автоматически.',
+        weatherEcoHint:
+          'Эффект скрывается под крышами и в зонах «Без погоды»; в профиле Эко отключается автоматически.',
         weatherTypes: {
           none: 'Без погоды',
           rain: 'Дождь',
@@ -504,7 +510,8 @@ export const phase17MessagesRu = {
         actor: 'Привязанный актор',
         disposition: 'Отношение',
         secretDisposition: 'Секретное отношение',
-        secretDispositionHint: 'Скрывает рамку, имя и индикаторы токена от игроков. В обычном режиме отношение синхронизируется с альянсом актора.',
+        secretDispositionHint:
+          'Скрывает рамку, имя и индикаторы токена от игроков. В обычном режиме отношение синхронизируется с альянсом актора.',
         appendNumber: 'Добавлять порядковый номер к имени',
         prependAdjective: 'Добавлять случайное прилагательное',
         locked: 'Позиция заблокирована',
@@ -584,7 +591,8 @@ export const phase17MessagesRu = {
           square: 'Квадратный',
         },
         variantsHeading: 'Образы токена (варианты Delve)',
-        variantsHint: 'Добавьте 2 и более образов (доспех, облик, стойка) — при выделении токена появится быстрый переключатель.',
+        variantsHint:
+          'Добавьте 2 и более образов (доспех, облик, стойка) — при выделении токена появится быстрый переключатель.',
         addVariant: 'Добавить образ',
         variantDefaultName: 'Образ',
         variantName: 'Название образа',
@@ -1201,6 +1209,11 @@ export const phase17MessagesEn: typeof phase17MessagesRu = {
       unconstrainedOn: 'Unconstrained Movement (ignore walls): ON',
       unconstrainedOff: 'Unconstrained Movement (ignore walls): OFF',
       transferredItem: 'Transferred "{item}" to {target}',
+      transferTitle: 'Transfer Item',
+      transferHint: 'How many should {target} get?',
+      transferQuantity: 'Quantity',
+      transferNewStack: 'Keep as a separate stack',
+      transferConfirm: 'Transfer',
       droppedItemToast: '{target} receives "{item}"',
       bringToFront: 'Bring to Front',
       sendToBack: 'Send to Back',
@@ -1376,7 +1389,8 @@ export const phase17MessagesEn: typeof phase17MessagesRu = {
         weatherHeading: 'Weather & Atmosphere',
         weatherPreset: 'Weather Effect',
         weatherIntensity: 'Weather Intensity',
-        weatherEcoHint: 'Masked under overhead roofs and Suppress Weather regions; automatically disabled in Eco mode.',
+        weatherEcoHint:
+          'Masked under overhead roofs and Suppress Weather regions; automatically disabled in Eco mode.',
         weatherTypes: {
           none: 'None',
           rain: 'Rain',
@@ -1412,7 +1426,8 @@ export const phase17MessagesEn: typeof phase17MessagesRu = {
         actor: 'Linked Actor',
         disposition: 'Disposition',
         secretDisposition: 'Secret Disposition',
-        secretDispositionHint: 'Hides token border, nameplate and indicators from players. Otherwise disposition syncs with Actor Alliance.',
+        secretDispositionHint:
+          'Hides token border, nameplate and indicators from players. Otherwise disposition syncs with Actor Alliance.',
         appendNumber: 'Append Number to Name',
         prependAdjective: 'Prepend Random Adjective',
         locked: 'Position Locked',
@@ -1492,7 +1507,8 @@ export const phase17MessagesEn: typeof phase17MessagesRu = {
           square: 'Square',
         },
         variantsHeading: 'Token Variants (Delve Appearances)',
-        variantsHint: 'Add 2+ appearances (armor, shapeshift, stance) to enable a quick mini-icon switcher when selected.',
+        variantsHint:
+          'Add 2+ appearances (armor, shapeshift, stance) to enable a quick mini-icon switcher when selected.',
         addVariant: 'Add Variant',
         variantDefaultName: 'Appearance',
         variantName: 'Variant Name',
@@ -1516,7 +1532,8 @@ export const phase17MessagesEn: typeof phase17MessagesRu = {
         sightBrightness: 'Brightness',
         sightSaturation: 'Saturation',
         sightContrast: 'Contrast',
-        rbvManagedNotice: 'Vision and senses are managed automatically by PF2e Rules-Based Vision (RBV).',
+        rbvManagedNotice:
+          'Vision and senses are managed automatically by PF2e Rules-Based Vision (RBV).',
         openAutomationSettings: 'Automation Settings',
         visionMode: 'Vision Mode',
         visionModes: {

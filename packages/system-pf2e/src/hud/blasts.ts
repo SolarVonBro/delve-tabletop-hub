@@ -1,4 +1,4 @@
-import type { ActorDocument } from '@delve/shared';
+import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type {
   TokenHudDrawerChipRow,
   TokenHudDrawerItem,
@@ -14,7 +14,7 @@ import {
   type KineticElement,
 } from '../classes/index.js';
 import { formatTraitLabel } from '../compendium/traitLabels.js';
-import { ATTRIBUTE_LABELS, type DamageType, type ProficiencyRank } from '../constants/index.js';
+import { ATTRIBUTE_LABELS, type DamageType } from '../constants/index.js';
 import {
   adjustDamage,
   alterBase,
@@ -32,6 +32,7 @@ import {
   formatSignedModifier,
   type Pf2eModifierInput,
 } from '../rules/modifiers/index.js';
+import { setSuboption } from './toggles.js';
 import {
   cloneActorSystem,
   damageRoll,
@@ -56,8 +57,16 @@ import {
 /** Elemental Blasts of a kineticist (`actor/character/elemental-blast.ts`). */
 
 const TWO_ACTION_BLAST = 'elemental-blast:two-actions';
+/** Option of the Elemental Blast action that holds the number of actions. */
+const ACTION_COST = 'action-cost';
 export const ELEMENTAL_BLAST = 'elemental-blast';
-const BLAST_SPECS: Record<KineticElement, { readonly range: number; readonly types: readonly DamageType[] }> = {
+export const CHANNEL_ELEMENTS = 'channel-elements';
+/** Window of one attack (`AttackPopout`); its argument is `strike:<item>` or `blast:<element>`. */
+export const ATTACK_PANEL = 'pf2e-attack';
+const BLAST_SPECS: Record<
+  KineticElement,
+  { readonly range: number; readonly types: readonly DamageType[] }
+> = {
   air: { range: 60, types: ['electricity', 'slashing'] },
   earth: { range: 30, types: ['bludgeoning', 'piercing'] },
   fire: { range: 60, types: ['fire'] },
@@ -149,11 +158,8 @@ export function computeBlast(
 ): BlastData {
   const d = prepared.system.derived as CharacterDerivedData;
   const sys = rec(prepared.system);
-  const classItem = prepared.items.find((it) => it.type === 'class');
-  const rank = Math.max(
-    num(rec(sys.proficiencies).classDC, 1),
-    classItem ? num(sysOf(classItem).classDC, 1) : 0,
-  ) as ProficiencyRank;
+  // The impulses go by the DC of the kineticist, whatever the class is
+  const rank = (d.classDCs.find((dc) => dc.slug === 'kineticist') ?? d.classDCs[0])?.rank ?? 1;
   const attenuator = prepared.items
     .filter((it) => sysOf(it).carryType === 'held' || sysOf(it).equipped === true)
     .map(slugOf)
@@ -164,7 +170,7 @@ export function computeBlast(
   const infusion = blastInfusionOf(prepared);
   const infused = infusion ? (isMelee ? infusion.melee : infusion.ranged) : null;
   const increment = infused && !isMelee ? INFUSION_RANGES[infused] : undefined;
-  const cost = choice.cost ?? (rec(sys.rollOptionToggles)[TWO_ACTION_BLAST] === true ? 2 : 1);
+  const cost = choice.cost ?? blastCostOf(prepared);
   const result = computeElementalBlast(
     {
       level: d.level,
@@ -178,9 +184,7 @@ export function computeBlast(
     element,
     { actions: cost, isMelee, traits: infused ? [infused] : [] },
   );
-  const types = [
-    ...new Set([...BLAST_SPECS[element].types, ...(infusion ? PHYSICAL_TYPES : [])]),
-  ];
+  const types = [...new Set([...BLAST_SPECS[element].types, ...(infusion ? PHYSICAL_TYPES : [])])];
   const chosen = (choice.damageType ??
     text(rec(rec(sys.weaponModes)[`blast-${element}`]).versatile)) as DamageType;
   const fallback = types.includes(result.damageType) ? result.damageType : types[0]!;
@@ -258,7 +262,7 @@ export function prepareBlast(
     'con-attack-roll',
   ];
   return {
-    name: `${locale === 'ru' ? 'Стихийный взрыв' : 'Elemental Blast'}: ${ELEMENT_LABELS[element][locale]}`,
+    name: `${locale === 'ru' ? 'Стихийный удар' : 'Elemental Blast'}: ${ELEMENT_LABELS[element][locale]}`,
     data,
     isMelee,
     traits,
@@ -327,7 +331,9 @@ export function blastDamage(
       {
         damageType,
         category: null,
-        terms: [{ modifier: 0, dice: { number: result.diceCount, faces: Number(result.die.slice(1)) } }],
+        terms: [
+          { modifier: 0, dice: { number: result.diceCount, faces: Number(result.die.slice(1)) } },
+        ],
       },
     ],
     rules,
@@ -355,7 +361,11 @@ export function blastDamage(
     own.push(strength('str', abilities.str < 0 ? abilities.str : Math.floor(abilities.str / 2)));
   }
   if (infused === 'forceful') {
-    const later = (slug: string, label: { ru: string; en: string }, modifier: number): Pf2eModifierInput => ({
+    const later = (
+      slug: string,
+      label: { ru: string; en: string },
+      modifier: number,
+    ): Pf2eModifierInput => ({
       ...named(slug, label),
       type: 'circumstance',
       modifier,
@@ -363,7 +373,11 @@ export function blastDamage(
     });
     own.push(
       later('forceful-second', { ru: 'Напористое, 2-я атака', en: 'Forceful 2nd Attack' }, dice),
-      later('forceful-third', { ru: 'Напористое, 3-я и далее', en: 'Forceful 3rd+ Attack' }, 2 * dice),
+      later(
+        'forceful-third',
+        { ru: 'Напористое, 3-я и далее', en: 'Forceful 3rd+ Attack' },
+        2 * dice,
+      ),
     );
   }
   const bonuses = resolveDeferredValues(
@@ -391,6 +405,18 @@ export function blastDamage(
 /** Options of every roll with a blast. */
 export const BLAST_OPTIONS = [`action:${ELEMENTAL_BLAST}`, `self:action:slug:${ELEMENTAL_BLAST}`];
 
+/** The number of actions is chosen by the toggle of the action itself, when the character has it. */
+const costToggleOf = (prepared: ActorDocument) =>
+  togglesOf(prepared).find((e) => e.domain === ELEMENTAL_BLAST && e.option === ACTION_COST);
+
+export function blastCostOf(prepared: ActorDocument): 1 | 2 {
+  const toggle = costToggleOf(prepared);
+  const isTwo = toggle
+    ? toggle.selectedSuboption === '2'
+    : rec(prepared.system.rollOptionToggles)[TWO_ACTION_BLAST] === true;
+  return isTwo ? 2 : 1;
+}
+
 /** Damage without a target, for buttons and plain rolls. */
 const plainDamage = (prepared: ActorDocument, blast: PreparedBlast): DamageSummary =>
   summarizeDamage(
@@ -400,15 +426,115 @@ const plainDamage = (prepared: ActorDocument, blast: PreparedBlast): DamageSumma
     ]),
   );
 
+export interface BlastUsageView {
+  readonly isMelee: boolean;
+  readonly attacks: readonly string[];
+  readonly damage: string;
+  readonly critical: string;
+  readonly rangeLabel: string;
+  readonly infused: string | null;
+}
+
+/** An element on the sheet and in the window of a blast (`ElementalBlast#prepareData`). */
+export interface BlastView {
+  readonly element: string;
+  readonly label: string;
+  readonly img: string;
+  /** Without the kinetic aura there is only Channel Elements. */
+  readonly ready: boolean;
+  readonly cost: 1 | 2;
+  readonly types: readonly DamageType[];
+  readonly damageType: DamageType;
+  readonly usages: readonly BlastUsageView[];
+  /** The Elemental Blast action of the character. */
+  readonly itemId: string | null;
+}
+
+const blastImg = (element: KineticElement): string =>
+  resolvePf2eIcon(
+    `actions/elemental-blast/${BLAST_ICONS.includes(element) ? element : 'weapon-infusion'}.webp`,
+    'action',
+  );
+
+export const elementalBlastItemOf = (actor: ActorDocument): ItemDocument | undefined =>
+  actor.items.find((it) => it.type === 'action' && slugOf(it) === ELEMENTAL_BLAST);
+
+export function blastsOf(prepared: ActorDocument, locale: HudLocale): BlastView[] {
+  const ru = locale === 'ru';
+  const ready = hasEffect(prepared, 'kinetic-aura');
+  const itemId = elementalBlastItemOf(prepared)?.id ?? null;
+  return kineticElementsOf(prepared).map((element): BlastView => {
+    const { types, damageType, cost } = computeBlast(prepared, element, true);
+    return {
+      element,
+      label: `${ru ? 'Стихийный удар' : 'Elemental Blast'} (${ELEMENT_LABELS[element][locale]})`,
+      img: blastImg(element),
+      ready,
+      cost,
+      types,
+      damageType,
+      itemId,
+      usages: ready
+        ? [true, false].map((isMelee) => {
+            const blast = prepareBlast(prepared, element, isMelee, {}, locale)!;
+            const { result, map, range, hasIncrement, infused } = blast.data;
+            const { formula } = plainDamage(prepared, blast);
+            const feet = `${range} ${ru ? 'фт' : 'ft'}`;
+            return {
+              isMelee,
+              attacks: map.map((penalty) => formatSignedModifier(result.attackModifier + penalty)),
+              damage: formula,
+              critical: `2 * (${formula})`,
+              rangeLabel: isMelee
+                ? ru
+                  ? 'Ближний бой'
+                  : 'Melee'
+                : hasIncrement
+                  ? ru
+                    ? `Шаг дистанции ${feet}`
+                    : `Range increment ${feet}`
+                  : ru
+                    ? `Дистанция ${feet}`
+                    : `Range ${feet}`,
+              infused: infused ? formatTraitLabel(infused, locale) : null,
+            };
+          })
+        : [],
+    };
+  });
+}
+
+/** Without the aura the first step is to channel the elements. */
+function channelCard(prepared: ActorDocument, locale: HudLocale): TokenHudDrawerItem | null {
+  const channel = prepared.items.find((it) => slugOf(it) === CHANNEL_ELEMENTS);
+  if (!channel) return null;
+  return {
+    id: `blast-${CHANNEL_ELEMENTS}`,
+    label: locale === 'ru' ? 'Направить стихии' : 'Channel Elements',
+    img: resolvePf2eIcon(channel.img, channel.type),
+    actionGlyph: '1',
+    kind: 'action',
+    actionId: CHANNEL_ELEMENTS,
+    noRoll: true,
+    itemId: channel.id,
+    actorId: prepared.id,
+    proficient: true,
+  };
+}
+
 export function buildBlastSection(
   prepared: ActorDocument,
   locale: HudLocale,
 ): TokenHudDrawerSection | null {
   const ru = locale === 'ru';
-  // Without the kinetic aura there is nothing to blast with
-  const elements = hasEffect(prepared, 'kinetic-aura') ? kineticElementsOf(prepared) : [];
+  const title = ru ? 'Стихийные удары' : 'Elemental Blasts';
+  const elements = kineticElementsOf(prepared);
   if (elements.length === 0) return null;
-  const twoActions = rec(prepared.system.rollOptionToggles)[TWO_ACTION_BLAST] === true;
+  if (!hasEffect(prepared, 'kinetic-aura')) {
+    const channel = channelCard(prepared, locale);
+    return channel && { title, items: [channel] };
+  }
+  const twoActions = blastCostOf(prepared) === 2;
   const costItem: TokenHudDrawerItem = {
     id: 'blast-cost',
     label: ru ? 'Взрыв за два действия' : 'Two-action blast',
@@ -421,7 +547,7 @@ export function buildBlastSection(
     proficient: true,
   };
   return {
-    title: ru ? 'Стихийные взрывы' : 'Elemental Blasts',
+    title,
     items: [
       costItem,
       ...elements.map((el): TokenHudDrawerItem => {
@@ -435,7 +561,11 @@ export function buildBlastSection(
           return {
             id: mode,
             label: [
-              isMelee ? (ru ? 'Ближний' : 'Melee') : `${hasIncrement ? increment : ''}${range} ${feet}`,
+              isMelee
+                ? ru
+                  ? 'Ближний'
+                  : 'Melee'
+                : `${hasIncrement ? increment : ''}${range} ${feet}`,
               infused ? formatTraitLabel(infused, locale) : '',
             ]
               .filter(Boolean)
@@ -467,10 +597,8 @@ export function buildBlastSection(
           id: `blast-${el}`,
           label: ELEMENT_LABELS[el][locale],
           subtitle: damageTypeLabel(damageType, locale),
-          img: resolvePf2eIcon(
-            `actions/elemental-blast/${BLAST_ICONS.includes(el) ? el : 'weapon-infusion'}.webp`,
-            'action',
-          ),
+          img: blastImg(el),
+          panel: { id: ATTACK_PANEL, arg: `blast:${el}` },
           actionGlyph: twoActions ? '2' : '1',
           kind: 'strike',
           actorId: prepared.id,
@@ -500,7 +628,12 @@ export function buildBlastSection(
 }
 
 function rollBlast(ctx: HudActionContext, actionId: string): TokenHudInteractionResult | null {
-  const [verb, element, mode, detail] = actionId.split(':') as [string, KineticElement, string, string];
+  const [verb, element, mode, detail] = actionId.split(':') as [
+    string,
+    KineticElement,
+    string,
+    string,
+  ];
   const isMelee = mode === 'melee';
   const blast = prepareBlast(ctx.prepared, element, isMelee, {}, ctx.locale);
   if (!blast) return null;
@@ -554,13 +687,18 @@ export function handleBlastAction(
   const { actor, prepared } = ctx;
   const [verb, element, type] = actionId.split(':') as [string, KineticElement, DamageType];
   if (verb === 'toggle-blast-cost') {
+    if (costToggleOf(prepared)) {
+      const next = blastCostOf(prepared) === 2 ? 1 : 2;
+      return setSuboption(ctx, `${ACTION_COST}=${next}`);
+    }
     const sys = cloneActorSystem(actor);
     const toggles = rec(sys.rollOptionToggles);
     sys.rollOptionToggles = { ...toggles, [TWO_ACTION_BLAST]: toggles[TWO_ACTION_BLAST] !== true };
     return { actorSystemPatch: sys };
   }
   if (verb === 'set-blast-type') {
-    if (!BLAST_SPECS[element] || !computeBlast(prepared, element, true).types.includes(type)) return null;
+    if (!BLAST_SPECS[element] || !computeBlast(prepared, element, true).types.includes(type))
+      return null;
     return { actorSystemPatch: patchWeaponMode(actor, `blast-${element}`, { versatile: type }) };
   }
   return rollBlast(ctx, actionId);

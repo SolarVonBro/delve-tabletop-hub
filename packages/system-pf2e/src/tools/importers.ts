@@ -1,5 +1,6 @@
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import {
+  ATTRIBUTE_ABBREVIATIONS,
   SKILL_SLUGS,
   isCoreSkillSlug,
   slugifyLoreSkill,
@@ -9,9 +10,11 @@ import {
   type ProficiencyRank,
   type SkillSlug,
 } from '../constants/index.js';
-import type { MeleeSystemData } from '../schemas/index.js';
+import type { CharacterBiography, MeleeSystemData } from '../schemas/index.js';
 import { legacyScoreToModifier, preparePf2eActor } from '../actors/index.js';
+import { mapFoundryItemSystem } from '../compendium/index.js';
 import {
+  CharacterSystemSchema,
   PF2E_ACTOR_TYPES,
   createPf2eActor,
   createPf2eItem,
@@ -243,8 +246,6 @@ export function importPathbuilder2eJson(
         ancestryHp,
         classHp,
         languages,
-        biography:
-          typeof build.class === 'string' ? `Imported from Pathbuilder 2e (${build.class})` : '',
         deity: String(build.deity ?? ''),
       },
       abilities,
@@ -295,6 +296,56 @@ export function importPathbuilder2eJson(
   return { actor: preparePf2eActor(rawActor), warnings };
 }
 
+/** The biography of a Foundry character has the same shape; one that does not is left out. */
+function importBiography(raw: unknown): CharacterBiography {
+  const parsed = CharacterSystemSchema.safeParse({ details: { biography: raw ?? {} } });
+  return parsed.success
+    ? parsed.data.details.biography
+    : CharacterSystemSchema.parse({}).details.biography;
+}
+
+const record = (raw: unknown): Record<string, unknown> =>
+  typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
+
+const strings = (raw: unknown): string[] =>
+  Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
+
+/**
+ * What ties the items of a character together: ids, the entry an item was made from, what granted it,
+ * the slot of a feat. The features of a class are among the items already.
+ */
+function withFoundryLinks(
+  item: ItemDocument,
+  raw: Record<string, unknown>,
+  level: number,
+): ItemDocument {
+  const flags = record(raw.flags);
+  const system = record(raw.system);
+  const own = record(flags.pf2e ?? flags.system);
+  const sourceId = record(raw._stats).compendiumSource ?? record(flags.core).sourceId;
+  const location = typeof system.location === 'string' ? system.location : '';
+  const taken = Number(record(system.level).taken);
+  return {
+    ...item,
+    id: typeof raw._id === 'string' && raw._id ? raw._id : item.id,
+    system: {
+      ...item.system,
+      ...(item.type === 'feat' && location ? { location } : {}),
+      ...(item.type === 'feat' && taken >= 1 && taken <= 20
+        ? { levelTaken: Math.trunc(taken) }
+        : {}),
+    },
+    flags: {
+      ...item.flags,
+      ...(typeof sourceId === 'string' ? { core: { sourceId } } : {}),
+      pf2e: {
+        ...own,
+        ...(item.type === 'class' ? { featuresLevel: Math.max(1, level) } : {}),
+      },
+    },
+  };
+}
+
 /**
  * Imports a Foundry VTT `pf2e` System Actor JSON export (all 7 PF2e actor types),
  * mapping nested Foundry structures (`details.level.value`, `abilities.*.mod`, `saves.*.rank`,
@@ -341,6 +392,13 @@ export function importFoundryPf2eActor(
     if (v && typeof v.mod === 'number') return Math.trunc(v.mod);
     return 0;
   };
+  /** Stored only by a character whose modifiers were typed in; the boosts say the rest. */
+  const isManual = Object.keys(rawAb).length > 0;
+  const boosts = record(record(record(sys.build).attributes).boosts);
+  const attributesOf = (raw: unknown): AttributeSlug[] =>
+    strings(raw).filter((a): a is AttributeSlug =>
+      (ATTRIBUTE_ABBREVIATIONS as readonly string[]).includes(a),
+    );
   const abilities = {
     str: extractAb('str'),
     dex: extractAb('dex'),
@@ -361,7 +419,8 @@ export function importFoundryPf2eActor(
       if (itType === 'melee') {
         const dmgMap =
           (itSys.damageRolls as
-            Record<string, { damage?: string; damageType?: string; category?: string | null }> | undefined) ?? {};
+            | Record<string, { damage?: string; damageType?: string; category?: string | null }>
+            | undefined) ?? {};
         const damageRolls = Object.values(dmgMap)
           .filter((d) => d && typeof d.damage === 'string')
           .map((d) => ({
@@ -387,12 +446,12 @@ export function importFoundryPf2eActor(
         );
       } else {
         try {
-          embeddedItems.push(
-            createPf2eItem(itType, itName, {
-              ...itSys,
-              rules: rules as Record<string, unknown>[],
-            } as Record<string, unknown>),
-          );
+          const mapped = mapFoundryItemSystem(itType, itSys);
+          const item = createPf2eItem(mapped?.type ?? itType, itName, {
+            ...(mapped?.system ?? itSys),
+            rules: rules as Record<string, unknown>[],
+          });
+          embeddedItems.push(withFoundryLinks(item, rawIt, level));
         } catch {
           embeddedItems.push(
             createPf2eItem('equipment', itName, {
@@ -414,10 +473,10 @@ export function importFoundryPf2eActor(
       const r = rawSkills[slug]?.rank ?? 0;
       skills[slug] = Math.max(0, Math.min(4, Math.trunc(r))) as ProficiencyRank;
     }
-    const percRank = Math.max(
-      0,
-      Math.min(4, Math.trunc(Number((sys.perception as { rank?: number } | undefined)?.rank ?? 1))),
-    ) as ProficiencyRank;
+    // The class says the rest; without one the character is at least trained
+    const base = embeddedItems.some((it) => it.type === 'class') ? 0 : 1;
+    const rankOf = (raw: { rank?: number } | undefined): ProficiencyRank =>
+      Math.max(0, Math.min(4, Math.trunc(Number(raw?.rank ?? base)))) as ProficiencyRank;
 
     const actor = createPf2eActor(
       'character',
@@ -431,32 +490,42 @@ export function importFoundryPf2eActor(
           ) as AttributeSlug,
           ancestryHp: 8,
           classHp: 8,
-          languages: ['common'],
-          biography: '',
+          languages: strings(record(details.languages).value),
+          biography: importBiography(details.biography),
           deity: '',
         },
-        abilities,
-        proficiencies: {
-          perception: percRank,
-          classDC: 1,
-          saves: {
-            fortitude: Math.max(
-              0,
-              Math.min(4, Math.trunc(rawSaves.fortitude?.rank ?? 1)),
-            ) as ProficiencyRank,
-            reflex: Math.max(
-              0,
-              Math.min(4, Math.trunc(rawSaves.reflex?.rank ?? 1)),
-            ) as ProficiencyRank,
-            will: Math.max(0, Math.min(4, Math.trunc(rawSaves.will?.rank ?? 1))) as ProficiencyRank,
+        abilities: isManual ? abilities : null,
+        build: {
+          attributes: {
+            boosts: {
+              1: attributesOf(boosts[1]),
+              5: attributesOf(boosts[5]),
+              10: attributesOf(boosts[10]),
+              15: attributesOf(boosts[15]),
+              20: attributesOf(boosts[20]),
+            },
+            apex: attributesOf([record(record(sys.build).attributes).apex])[0] ?? null,
           },
-          attacks: { unarmed: 1, simple: 1, martial: 1, advanced: 0 },
-          defenses: { unarmored: 1, light: 1, medium: 0, heavy: 0 },
+        },
+        proficiencies: {
+          perception: rankOf(sys.perception as { rank?: number } | undefined),
+          classDC: base,
+          saves: {
+            fortitude: rankOf(rawSaves.fortitude),
+            reflex: rankOf(rawSaves.reflex),
+            will: rankOf(rawSaves.will),
+          },
+          attacks: { unarmed: base, simple: base, martial: base, advanced: 0 },
+          defenses: { unarmored: base, light: base, medium: 0, heavy: 0 },
           skills,
         },
       },
       embeddedItems,
     );
+    // The mythic tier the player has set
+    const own = record(record(record(doc.flags).pf2e ?? record(doc.flags).system).featLimits);
+    const tier = Number(own.mythic) || 0;
+    if (tier > 0) actor.flags = { ...actor.flags, pf2e: { featLimits: { mythic: tier } } };
     return { actor: preparePf2eActor(actor), warnings };
   }
 

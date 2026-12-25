@@ -41,6 +41,7 @@ export {
 } from './icons/registry';
 export type { IconNode, IconElement } from './icons/types';
 
+export { default as DuiActionGlyph } from './components/DuiActionGlyph.vue';
 export { default as DuiButton } from './components/DuiButton.vue';
 export { default as DuiIconButton } from './components/DuiIconButton.vue';
 export { default as DuiSegmented } from './components/DuiSegmented.vue';
@@ -105,7 +106,9 @@ export { computePosition, type Placement, type Rect } from './overlay/position';
 export { default as DuiWindowHost } from './windows/DuiWindowHost.vue';
 export {
   useWindows,
+  useWindowControls,
   createWindowManager,
+  type WindowControl,
   type WindowManager,
   type WindowOpenOptions,
 } from './windows/windows';

@@ -9,3 +9,4 @@ apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
 apps/client/public/systems/
 .cache/
+apps/client/src/state/starterHeroes.json

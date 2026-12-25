@@ -10,6 +10,7 @@ import {
 } from '../constants/index.js';
 import {
   addCoins,
+  bulkItemOf,
   calculateInventoryBulk,
   coinsToCopper,
   copperToCoins,
@@ -56,7 +57,7 @@ import {
 } from './prepareCharacter.js';
 import { prepareNpcStrike, type NpcStrikeSetup, type PreparedNpcStrike } from './npcStrikes.js';
 import { preparePf2eItem } from './prepareItem.js';
-import { collectRuleBatches } from './ruleBatches.js';
+import { addMemoryConditions, collectRuleBatches, conditionValues } from './ruleBatches.js';
 import { selectBaseSpeed } from './strikeRules.js';
 
 // ---------------------------------------------------------------------------
@@ -80,7 +81,10 @@ export interface HazardDerivedData {
   readonly rollOptions: readonly string[];
 }
 
-export function prepareHazardData(actor: ActorDocument, options: Pf2ePrepareOptions = {}): ActorDocument {
+export function prepareHazardData(
+  actor: ActorDocument,
+  options: Pf2ePrepareOptions = {},
+): ActorDocument {
   const sys: HazardSystemData = HazardSystemSchema.parse(actor.system ?? {});
   const preparedItems = (actor.items ?? []).map((it) => preparePf2eItem(it, actor));
   const bt = sys.attributes.hp.brokenThreshold ?? Math.floor(sys.attributes.hp.max / 2);
@@ -99,7 +103,12 @@ export function prepareHazardData(actor: ActorDocument, options: Pf2ePrepareOpti
     rollOptions,
     toggles,
     targetTokenId: options.targetTokenId,
-    batches: collectRuleBatches({ source: `hazard:${actor.name}`, level, rules: sys.rules, items: preparedItems }),
+    batches: collectRuleBatches({
+      source: `hazard:${actor.name}`,
+      level,
+      rules: sys.rules,
+      items: preparedItems,
+    }),
     actorData: { attributes: { ...sys.attributes, hp: { ...sys.attributes.hp } } },
   });
   for (const option of synthetics.rollOptions) rollOptions.add(option);
@@ -123,7 +132,9 @@ export function prepareHazardData(actor: ActorDocument, options: Pf2ePrepareOpti
     brokenThreshold: bt,
     isBroken: sys.attributes.hp.max > 0 && sys.attributes.hp.value <= bt,
     isDestroyed: sys.attributes.hp.max > 0 && sys.attributes.hp.value <= 0,
-    strikes: preparedItems.filter((it) => it.type === 'melee').map((it) => prepareNpcStrike(it, setup)),
+    strikes: preparedItems
+      .filter((it) => it.type === 'melee')
+      .map((it) => prepareNpcStrike(it, setup)),
     iwr: mergeIwrWithSynthetics(sys.attributes.iwr, synthetics),
     synthetics,
     rollOptions: [...rollOptions],
@@ -160,27 +171,8 @@ function getItemUnitPriceCp(item: ItemDocument): number {
   return coinsToCopper(price.value) / per;
 }
 
-function extractBulkItems(items: readonly ItemDocument[]): BulkInventoryItem[] {
-  return items.map((item) => {
-    const isys = item.system as Record<string, unknown>;
-    return {
-      id: item.id,
-      name: item.name,
-      type: item.type,
-      bulk: (isys.bulk as '-' | 'L' | number) ?? '-',
-      wornBulk: (isys.wornBulk as '-' | 'L' | number | null | undefined) ?? null,
-      quantity: typeof isys.quantity === 'number' ? isys.quantity : 1,
-      stackSize: typeof isys.stackSize === 'number' ? isys.stackSize : 1,
-      carryType: (isys.carryType as BulkInventoryItem['carryType']) ?? 'stowed',
-      containerId: (isys.containerId as string | null) ?? null,
-      invested: false,
-      isContainer: item.type === 'backpack',
-      bulkCapacity: typeof isys.bulkCapacity === 'number' ? isys.bulkCapacity : undefined,
-      bulkReduction: typeof isys.bulkReduction === 'number' ? isys.bulkReduction : undefined,
-      extradimensional: Boolean(isys.extradimensional),
-    };
-  });
-}
+const extractBulkItems = (items: readonly ItemDocument[]): BulkInventoryItem[] =>
+  items.map((item) => bulkItemOf(item));
 
 export function prepareLootData(actor: ActorDocument): ActorDocument {
   const sys: LootSystemData = LootSystemSchema.parse(actor.system ?? {});
@@ -660,36 +652,45 @@ export function prepareFamiliarData(
     const valObj = item.system.value as { isValued?: boolean; value?: number | null } | undefined;
     if (slug) conditions[slug] = valObj?.isValued ? (valObj.value ?? 1) : true;
   }
+  // Without a master the rules of a familiar do nothing
+  const ruleBatches = preparedMaster
+    ? collectRuleBatches({
+        source: `familiar:${actor.name}`,
+        level,
+        rules: sys.rules,
+        items: preparedItems,
+      })
+    : [];
+  const optionsNow = (): Set<string> =>
+    buildRollOptions({
+      self: {
+        type: 'familiar',
+        level,
+        size: sys.traits.size,
+        traits: sys.traits.value,
+        conditions,
+      },
+      toggles: options.toggles,
+      extra: options.extraRollOptions,
+    });
+  const runRules = (current: ReadonlySet<string>): RuleElementSynthetics =>
+    processRuleElements({
+      actorLevel: level,
+      abilities: masterDerived?.abilities ?? {},
+      rollOptions: current,
+      toggles: options.toggles,
+      batches: ruleBatches,
+      actorData: {
+        attributes: { ...sys.attributes },
+        conditions: conditionValues(conditions),
+      },
+    });
+  addMemoryConditions(ruleBatches, conditions, new Set(), () => runRules(optionsNow()));
+
   const domains = new Map<string, Pf2eModifierInput[]>();
   const { drainedValue } = registerConditionModifiers(conditions, domains);
-
-  const rollOptions = buildRollOptions({
-    self: {
-      type: 'familiar',
-      level,
-      size: sys.traits.size,
-      traits: sys.traits.value,
-      conditions,
-    },
-    toggles: options.toggles,
-    extra: options.extraRollOptions,
-  });
-  // Without a master the rules of a familiar do nothing
-  const synthetics = processRuleElements({
-    actorLevel: level,
-    abilities: masterDerived?.abilities ?? {},
-    rollOptions,
-    toggles: options.toggles,
-    batches: preparedMaster
-      ? collectRuleBatches({
-          source: `familiar:${actor.name}`,
-          level,
-          rules: sys.rules,
-          items: preparedItems,
-        })
-      : [],
-    actorData: { attributes: { ...sys.attributes } },
-  });
+  const rollOptions = optionsNow();
+  const synthetics = runRules(rollOptions);
   for (const opt of synthetics.rollOptions) rollOptions.add(opt);
   for (const trait of synthetics.actorTraits.remove) rollOptions.delete(`self:trait:${trait}`);
   for (const [domain, list] of synthetics.modifiers) {
@@ -822,6 +823,7 @@ export interface PartyMemberSummary {
   readonly isEncumbered: boolean;
   readonly languages: readonly string[];
   readonly senses: readonly string[];
+  /** Names of the exploration activities the character does now. */
   readonly exploration: readonly string[];
 }
 
@@ -863,12 +865,10 @@ export function preparePartyData(
     if (m.type !== 'character') continue;
     const prepared = prepareCharacterData(m, options);
     const d = prepared.system.derived as CharacterDerivedData;
-    const det = prepared.system.details as { languages?: string[] };
-    const exploration = Array.isArray(prepared.system.exploration)
-      ? (prepared.system.exploration as string[])
-      : [];
+    const active = Array.isArray(prepared.system.exploration) ? prepared.system.exploration : [];
+    const exploration = prepared.items.filter((it) => active.includes(it.id)).map((it) => it.name);
 
-    const langs = det.languages ?? [];
+    const langs = [...d.languages.known];
     for (const l of langs) langSet.add(l);
     const senseSlugs = d.senses.map((s) => s.type);
     for (const s of senseSlugs) senseSet.add(s);

@@ -1,4 +1,9 @@
-import { createDocument, type ActorDocument, type ItemDocument, type TokenDocument } from '@delve/shared';
+import {
+  createDocument,
+  type ActorDocument,
+  type ItemDocument,
+  type TokenDocument,
+} from '@delve/shared';
 
 export type ConditionRecord = Record<string, number | boolean>;
 
@@ -56,7 +61,9 @@ export function conditionRecordToStatusEffects(
     if (valObj?.isValued && typeof valObj.value === 'number' && valObj.value > 0) {
       const prev = merged[slug];
       merged[slug] =
-        typeof prev === 'number' ? Math.max(prev, Math.trunc(valObj.value)) : Math.trunc(valObj.value);
+        typeof prev === 'number'
+          ? Math.max(prev, Math.trunc(valObj.value))
+          : Math.trunc(valObj.value);
     } else if (!merged[slug]) {
       merged[slug] = true;
     }
@@ -90,6 +97,21 @@ export function deepMergePlain(
     }
   }
   return out;
+}
+
+/**
+ * A new list of items as the delta of an unlinked token keeps it: what the actor has and the token no
+ * longer has is named, or it would come back.
+ */
+export function deltaOfItems(
+  baseActor: ActorDocument | null | undefined,
+  items: readonly ItemDocument[],
+): { items: ItemDocument[]; deletedItemIds: string[] } {
+  const kept = new Set(items.map((it) => it.id));
+  return {
+    items: [...items],
+    deletedItemIds: (baseActor?.items ?? []).map((it) => it.id).filter((id) => !kept.has(id)),
+  };
 }
 
 /**
@@ -166,7 +188,10 @@ export function resolveEffectiveTokenActor(
 
   const synthetic: ActorDocument = {
     ...baseActor,
-    name: typeof delta.name === 'string' && delta.name.trim() ? delta.name : token.name || baseActor.name,
+    name:
+      typeof delta.name === 'string' && delta.name.trim()
+        ? delta.name
+        : token.name || baseActor.name,
     img: typeof delta.img === 'string' && delta.img.trim() ? delta.img : baseActor.img,
     system: mergedSystem,
     items: mergedItems,
@@ -368,7 +393,7 @@ export function buildEmbedItemOnTokenMutation(
   }
 
   const prevDelta = JSON.parse(JSON.stringify(token.delta ?? {})) as Record<string, unknown>;
-  const deltaItems = Array.isArray(prevDelta.items) ? ([...(prevDelta.items as ItemDocument[])]) : [];
+  const deltaItems = Array.isArray(prevDelta.items) ? [...(prevDelta.items as ItemDocument[])] : [];
   deltaItems.push(cloned);
   prevDelta.items = deltaItems;
   const prevDeltaSys = (prevDelta.system as Record<string, unknown> | undefined) ?? {};

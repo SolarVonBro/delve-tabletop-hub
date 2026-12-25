@@ -1,6 +1,6 @@
 import { createDocument, type ActorDocument, type TokenDocument } from '@delve/shared';
 import { describe, expect, it } from 'vitest';
-import { createPf2eActor } from '../schemas/index.js';
+import { createPf2eActor, createPf2eItem } from '../schemas/index.js';
 import { PF2E_TOKEN_HUD_PROVIDER } from '../hud/pf2eHudProvider.js';
 import { PF2E_TOKEN_SYNC_PROVIDER } from './pf2eTokenSync.js';
 
@@ -14,7 +14,10 @@ const sync = (
 });
 
 /** An actor as prepared by the system, with the given derived state. */
-function npc(derived: Record<string, unknown> = {}, size: 'sm' | 'med' | 'lg' | 'huge' = 'med'): ActorDocument {
+function npc(
+  derived: Record<string, unknown> = {},
+  size: 'sm' | 'med' | 'lg' | 'huge' = 'med',
+): ActorDocument {
   const actor = createPf2eActor('npc', 'Тролль', { traits: { size, value: [] } });
   return {
     ...actor,
@@ -115,7 +118,9 @@ describe('PF2e token sync: vision and loot', () => {
 
   it('is stable: a synced token gets no further patch', () => {
     const synced = sync(createDocument('Token', {}), npc());
-    expect(PF2E_TOKEN_SYNC_PROVIDER.syncTokenFromActor!(synced, npc(), {})?.tokenPatch).toBeUndefined();
+    expect(
+      PF2E_TOKEN_SYNC_PROVIDER.syncTokenFromActor!(synced, npc(), {})?.tokenPatch,
+    ).toBeUndefined();
   });
 
   it('hides empty loot only on request and shows it again once filled', () => {
@@ -126,7 +131,9 @@ describe('PF2e token sync: vision and loot', () => {
     const gold = [createDocument('Item', { name: 'Золото', type: 'treasure' })];
     const token = createDocument('Token', {});
     expect(sync(token, chest({})).hidden).toBe(false);
-    expect(sync(token, chest({ hiddenWhenEmpty: true, lootSheetType: 'Merchant' })).hidden).toBe(false);
+    expect(sync(token, chest({ hiddenWhenEmpty: true, lootSheetType: 'Merchant' })).hidden).toBe(
+      false,
+    );
 
     const emptied = sync(token, chest({ hiddenWhenEmpty: true }));
     expect(emptied.hidden).toBe(true);
@@ -148,14 +155,24 @@ describe('PF2e token bars typed on the canvas', () => {
   });
 
   it('sets focus points within the pool', () => {
-    const base = createPf2eActor('character', 'Мира');
+    // One Focus Point for every focus spell
+    const entry = createPf2eItem(
+      'spellcastingEntry',
+      'Focus',
+      { preparedType: 'focus' },
+      { id: 'foc' },
+    );
+    const spells = ['a', 'b', 'c', 'd'].map((id) =>
+      createPf2eItem('spell', id, { entryId: 'foc', isFocus: true }, { id }),
+    );
+    const base = createPf2eActor('character', 'Мира', {}, [entry, ...spells]);
     const actor = {
       ...base,
       system: {
         ...base.system,
         attributes: {
           ...(base.system.attributes as Record<string, unknown>),
-          focusPoints: { value: 3, max: 3 },
+          focusPoints: { value: 3, max: 0 },
         },
       },
     };

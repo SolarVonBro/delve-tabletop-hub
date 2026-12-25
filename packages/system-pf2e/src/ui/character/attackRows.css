@@ -1,0 +1,168 @@
+.strike,
+.blast {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 2px;
+  border-top: 1px solid var(--dui-divider);
+}
+
+.strike:first-child,
+.blast:first-child {
+  border-top: 0;
+}
+
+.icon {
+  flex: none;
+  padding: 0;
+  border: 1px solid var(--dui-border-brass);
+  border-radius: var(--dui-radius-sm);
+  background: var(--dui-sunken);
+  line-height: 0;
+  cursor: pointer;
+}
+
+.icon:hover:not(:disabled) {
+  border-color: var(--dui-accent);
+}
+
+.icon:disabled {
+  cursor: default;
+}
+
+.icon img {
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+}
+
+.idle .icon img {
+  opacity: 0.55;
+}
+
+.content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.name {
+  min-width: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.usage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.usage-label {
+  min-width: 92px;
+  color: var(--dui-text-secondary);
+  font-size: 0.78rem;
+}
+
+.ammo {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.loaded {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding-left: 6px;
+  border-left: 2px solid var(--dui-border);
+  font-size: 0.82rem;
+}
+
+.loaded.on {
+  border-left-color: var(--dui-accent);
+}
+
+.ammo-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ammo-name:disabled {
+  cursor: default;
+}
+
+.ammo-name img {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+}
+
+.link-ammo {
+  width: 240px;
+  max-width: 100%;
+}
+
+.auxiliary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.aux,
+.modular {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 2px 8px;
+  border: 1px solid var(--dui-border);
+  border-radius: var(--dui-radius-sm);
+  background: transparent;
+  color: var(--dui-text-secondary);
+  font: inherit;
+  font-size: 0.78rem;
+}
+
+.aux {
+  cursor: pointer;
+}
+
+.aux:hover {
+  border-color: var(--dui-accent);
+  color: var(--dui-accent);
+}
+
+.modular {
+  padding: 0 0 0 8px;
+}
+
+.summary {
+  padding: 6px 10px 8px;
+  border-left: 2px solid var(--dui-border-brass);
+  font-family: var(--dui-font-text);
+  font-size: 0.86rem;
+}
+
+.fact {
+  opacity: 0.8;
+}

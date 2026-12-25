@@ -1,6 +1,7 @@
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { Pf2eCompendiumEntry } from '../compendium/index.js';
-import { isMadeFrom, itemSlugOf } from './effectInstance.js';
+import { itemSlugOf } from './choices.js';
+import { isMadeFrom } from './effectInstance.js';
 import { pf2eEffectLibrary, slugRef } from './effectLibrary.js';
 
 /**
@@ -11,7 +12,9 @@ import { pf2eEffectLibrary, slugRef } from './effectLibrary.js';
 const FEAT_EFFECTS = 'Compendium.pf2e.feat-effects.Item.';
 
 /** Feats whose stance effect differs from the one of the stance they build on. */
-const STANCE_REPLACERS: Readonly<Record<string, { readonly replaces: string; readonly effect: string }>> = {
+const STANCE_REPLACERS: Readonly<
+  Record<string, { readonly replaces: string; readonly effect: string }>
+> = {
   'gorilla-pound': { replaces: 'gorilla-stance', effect: `${FEAT_EFFECTS}UZKIKLuwpQu47feK` },
 };
 /** Stances whose data names no effect. */
@@ -119,7 +122,8 @@ export function selfEffectItemsOf(actor: ActorDocument, item: ItemDocument): Ite
   const key = markerKey(itemSlugOf(item));
   return actor.items.filter((it) => {
     if (it.type !== 'effect') return false;
-    if ((it.flags as { pf2e?: { selfEffectOf?: unknown } }).pf2e?.selfEffectOf === item.id) return true;
+    if ((it.flags as { pf2e?: { selfEffectOf?: unknown } }).pf2e?.selfEffectOf === item.id)
+      return true;
     if (found.state === 'ready' && isMadeFrom(it, found.entry)) return true;
     const slug = itemSlugOf(it);
     return isStanceItem(item) && /^(?:effect-)?stance-/.test(slug) && markerKey(slug) === key;

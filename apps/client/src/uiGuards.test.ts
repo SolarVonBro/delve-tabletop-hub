@@ -186,12 +186,16 @@ describe('interface guards', () => {
   });
 
   it('a drop zone keeps the drop to itself', () => {
-    // Zones are nested (slot, tab, sheet, window, canvas): a drop that travels on is handled several times
+    // Zones are nested (slot, tab, sheet, window, canvas): a drop that travels on is handled several times.
+    // A `.capture` listener that only turns a highlight off does not handle the drop; the one of a sheet
+    // stops what it takes: a thing for the owner of the sheet, which takes nothing itself
+    const isHighlightOff = (zone: string): boolean =>
+      /^@drop\.capture="(\w+ = false|onForeignDrop)"$/.test(zone);
     const hits = vueFiles
       .filter((file) => !file.endsWith('GameWorkspace.vue'))
       .flatMap((file) =>
-        [...readFileSync(file, 'utf8').matchAll(/@drop(?![-a-z])[.a-z]*/g)]
-          .filter(([zone]) => !/\.(stop|self)\b/.test(zone))
+        [...readFileSync(file, 'utf8').matchAll(/@drop(?![-a-z])[.a-z]*(="[^"]*")?/g)]
+          .filter(([zone]) => !/^[^=]*\.(stop|self)\b/.test(zone) && !isHighlightOff(zone))
           .map(([zone]) => `${rel(file)}: ${zone}`),
       );
     expect(hits).toEqual([]);

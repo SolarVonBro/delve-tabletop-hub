@@ -3,16 +3,26 @@ import { preparePf2eActor, type CharacterDerivedData } from '../actors/index.js'
 import { applyDotPathChange } from '../rules/elements/index.js';
 import { CONDITION_CATALOG, normalizeConditionSlug } from '../conditions/index.js';
 import {
+  craftingAbilities,
+  missingResourceItems,
+  restoreSlots,
+  specialResources,
+  temporaryItems,
+  withResource,
+  withoutThings,
+} from '../crafting/index.js';
+import {
   cloneActorSystem,
   num,
   rec,
-  slugOf,
   sysOf,
   text,
   withItemSystem,
   type HudLocale,
   type Raw,
 } from './shared.js';
+import { pf2eEffectLibrary } from '../effects/index.js';
+import { focusPoolOf } from '../spells/index.js';
 import { restoreDailySpells } from './spells.js';
 
 export interface RestOutcome {
@@ -25,21 +35,6 @@ export interface RestOutcome {
 }
 
 const isDaily = (per: unknown): boolean => !/week|month|year|^P\d+[WMY]/i.test(text(per));
-
-const isResourceRule = (raw: unknown, slug: string, item: ItemDocument): boolean => {
-  const rule = rec(raw);
-  return rule.key === 'SpecialResource' && (text(rule.slug) || slugOf(item)) === slug;
-};
-
-/** The value of a special resource is stored in the rule of its source item, as in Foundry. */
-export function withResourceValue(item: ItemDocument, slug: string, value: number): ItemDocument {
-  const rules = Array.isArray(sysOf(item).rules) ? (sysOf(item).rules as unknown[]) : [];
-  return rules.some((r) => isResourceRule(r, slug, item))
-    ? withItemSystem(item, {
-        rules: rules.map((r) => (isResourceRule(r, slug, item) ? { ...rec(r), value } : r)),
-      })
-    : item;
-}
 
 /** Slots, uses or charges of a spell source are not full. */
 function isSpent(item: ItemDocument): boolean {
@@ -57,10 +52,22 @@ function isSpent(item: ItemDocument): boolean {
 function recoveryOf(derived: CharacterDerivedData): { multiplier: number; addend: number } {
   const hp = { recoveryMultiplier: 1, recoveryAddend: 0 };
   for (const change of derived.synthetics.activeEffectLikes) {
-    const key = /^system\.attributes\.hp\.(recoveryMultiplier|recoveryAddend)$/.exec(change.path)?.[1];
+    const key = /^system\.attributes\.hp\.(recoveryMultiplier|recoveryAddend)$/.exec(
+      change.path,
+    )?.[1];
     if (key) applyDotPathChange(hp, key, change.mode, change.value);
   }
   return { multiplier: num(hp.recoveryMultiplier, 1), addend: num(hp.recoveryAddend) };
+}
+
+/**
+ * Loads what the night brings back from the compendium (versatile vials); `null` when nothing has to be
+ * loaded. Without it such things do not come back.
+ */
+export function loadForRest(actor: ActorDocument): Promise<void> | null {
+  const prepared = actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
+  const missing = missingResourceItems(specialResources(prepared, 'en'), actor.items);
+  return missing.length > 0 ? pf2eEffectLibrary.load(missing) : null;
 }
 
 /** Rest for the Night (`scripts/macros/rest-for-the-night.ts`) for the HUD and the sheets alike. */
@@ -76,29 +83,18 @@ export function restForTheNight(actor: ActorDocument, locale: HudLocale): RestOu
   const hp = rec(attrs.hp);
   const current = num(hp.value, derived.currentHp);
   const { multiplier, addend } = recoveryOf(derived);
-  const heal = Math.max(1, derived.abilities.con) * Math.max(1, derived.level) * multiplier + addend;
+  const heal =
+    Math.max(1, derived.abilities.con) * Math.max(1, derived.level) * multiplier + addend;
   const hpRestored = Math.max(0, Math.min(derived.maxHp - current, heal));
   if (hpRestored > 0) {
     attrs.hp = { ...hp, value: current + hpRestored };
     statements.push(t(`Восстановлено ОЗ: ${hpRestored}.`, `Hit points restored: ${hpRestored}.`));
   }
 
-  const temporary = new Set(
-    actor.items.filter((it) => sysOf(it).temporary === true).map((it) => it.id),
-  );
+  const resources = specialResources(prepared, locale);
+  const temporary = temporaryItems(actor.items, resources);
   if (temporary.size > 0) {
     statements.push(t('Временные предметы исчезли.', 'Temporary items expired.'));
-  }
-
-  const crafting = rec(sys.crafting);
-  const pools = ['versatileVials', 'dailyInfusions'].filter((k) => {
-    const pool = rec(crafting[k]);
-    return num(pool.max) > num(pool.value);
-  });
-  if (pools.length > 0) {
-    const full = pools.map((k) => [k, { ...rec(crafting[k]), value: num(rec(crafting[k]).max) }]);
-    sys.crafting = { ...crafting, ...(Object.fromEntries(full) as Raw) };
-    statements.push(t('Алхимические запасы восстановлены.', 'Alchemical supplies restored.'));
   }
 
   const { stamina } = derived;
@@ -116,34 +112,45 @@ export function restForTheNight(actor: ActorDocument, locale: HudLocale): RestOu
   let frequencies = false;
   let slots = false;
   let wands = false;
-  let items = restoreDailySpells(actor)
-    .filter((it) => !temporary.has(it.id))
-    .map((it) => {
-      const before = actor.items.find((own) => own.id === it.id);
-      if (before && it !== before && isSpent(before)) {
-        if (it.type === 'consumable') wands = true;
-        else slots = true;
-      }
-      const freq = rec(sysOf(it).frequency);
-      const max = num(freq.max);
-      if (max === 0 || !isDaily(freq.per) || num(freq.value, max) >= max) return it;
-      frequencies = true;
-      return withItemSystem(it, { frequency: { ...freq, value: max } });
-    });
+  const restored = restoreDailySpells(actor).map((it, i) => {
+    const before = actor.items[i]!;
+    if (it !== before && isSpent(before)) {
+      if (it.type === 'consumable') wands = true;
+      else slots = true;
+    }
+    return it;
+  });
+  const kept = withoutThings(restored, temporary).map((it) => {
+    const freq = rec(sysOf(it).frequency);
+    const max = num(freq.max);
+    if (max === 0 || !isDaily(freq.per) || num(freq.value, max) >= max) return it;
+    frequencies = true;
+    return withItemSystem(it, { frequency: { ...freq, value: max } });
+  });
   if (frequencies) {
     statements.push(t('Ежедневные применения восстановлены.', 'Action frequencies refreshed.'));
   }
 
-  const focus = rec(attrs.focusPoints);
-  if (num(focus.max) > num(focus.value)) {
-    attrs.focusPoints = { ...focus, value: num(focus.max) };
+  const focus = focusPoolOf(prepared);
+  if (focus.max > focus.value) {
+    attrs.focusPoints = { ...rec(attrs.focusPoints), value: focus.max };
     statements.push(t('Очки фокусировки восстановлены.', 'Focus points restored.'));
   }
-  for (const res of derived.synthetics.specialResources) {
-    if (res.value >= res.max) continue;
-    items = items.map((it) => withResourceValue(it, res.slug, res.max));
-    const name = /^PF2E\./.test(res.label) ? res.slug : res.label;
-    statements.push(t(`Восстановлено: ${name}.`, `${name} restored.`));
+  const abilities = craftingAbilities(prepared, [], locale);
+  let night = restoreSlots(
+    { ...actor, system: sys as ActorDocument['system'], items: kept },
+    abilities,
+  );
+  if (abilities.some((it) => it.isDailyPrep && it.prepared.some(({ expended }) => expended))) {
+    statements.push(t('Ячейки ремесла восстановлены.', 'Crafting slots restored.'));
+  }
+  for (const res of resources) {
+    if (!res.renews) continue;
+    const before = night;
+    night = withResource(night, res, res.max, locale, { renew: true });
+    if (res.value < res.max && night !== before) {
+      statements.push(t(`Восстановлено: ${res.label}.`, `${res.label} restored.`));
+    }
   }
   if (slots) statements.push(t('Ячейки заклинаний восстановлены.', 'All spell slots restored.'));
   if (wands) statements.push(t('Жезлы перезаряжены.', 'Wands recharged.'));
@@ -167,8 +174,13 @@ export function restForTheNight(actor: ActorDocument, locale: HudLocale): RestOu
   }
 
   return {
-    system: { ...sys, attributes: attrs, conditions },
-    items,
+    system: {
+      ...night.system,
+      attributes: attrs,
+      conditions,
+      crafting: { ...rec(night.system.crafting), dailyComplete: false },
+    },
+    items: night.items,
     hpRestored,
     statements,
   };
@@ -180,9 +192,12 @@ export function restCard(
   rest: RestOutcome,
   locale: HudLocale,
 ): { title: string; content: string } {
-  const lines = rest.statements.map((line) => `<li>${line.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</li>`);
+  const lines = rest.statements.map(
+    (line) => `<li>${line.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</li>`,
+  );
   const name = actor.name.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-  const intro = locale === 'ru' ? `${name} просыпается после отдыха.` : `${name} awakens well-rested.`;
+  const intro =
+    locale === 'ru' ? `${name} просыпается после отдыха.` : `${name} awakens well-rested.`;
   return {
     title: locale === 'ru' ? 'Отдых за ночь' : 'Rest for the Night',
     content: `<p>${intro}</p>${lines.length > 0 ? `<ul>${lines.join('')}</ul>` : ''}`,

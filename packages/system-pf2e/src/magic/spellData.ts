@@ -105,6 +105,21 @@ export const isCantripSpell = (spell: Pick<SpellSource, 'system'>): boolean =>
 export const isFocusSpell = (spell: Pick<SpellSource, 'system'>): boolean =>
   spell.system.isFocus === true || spellTraits(spell).includes('focus');
 
+/**
+ * Focus Points of a character before the rules: one for every focus spell of its own. Spells written on
+ * scrolls, wands and staves do not count.
+ */
+export function countFocusSpells(items: readonly ItemDocument[]): number {
+  const entries = new Set(items.filter((it) => it.type === 'spellcastingEntry').map((it) => it.id));
+  return items.filter(
+    (it) =>
+      it.type === 'spell' &&
+      isFocusSpell(it) &&
+      !isCantripSpell(it) &&
+      entries.has(text(it.system.entryId)),
+  ).length;
+}
+
 export function spellBaseRank(spell: Pick<SpellSource, 'system'>): number {
   const rank = Math.trunc(Number(spell.system.rank ?? 1));
   return Number.isFinite(rank) ? Math.max(1, Math.min(10, rank)) : 1;
@@ -127,7 +142,8 @@ function mergeHeightening(
   change: SpellHeightening | null,
 ): SpellHeightening | null {
   if (!own || !change || own.type !== change.type) return change;
-  if (own.type === 'fixed' || change.type === 'fixed') return { ...own, ...change } as SpellHeightening;
+  if (own.type === 'fixed' || change.type === 'fixed')
+    return { ...own, ...change } as SpellHeightening;
   return { ...own, ...change, damage: { ...own.damage, ...change.damage } };
 }
 
@@ -148,7 +164,9 @@ function applyLayer(spell: Working, layer: SpellLayer): Working {
     ...rest,
     damage,
     heightening:
-      heightening === undefined ? spell.heightening : mergeHeightening(spell.heightening, heightening),
+      heightening === undefined
+        ? spell.heightening
+        : mergeHeightening(spell.heightening, heightening),
   };
 }
 
@@ -164,7 +182,11 @@ function heightenFormula(formula: string, step: string, steps: number): string {
 
 export function loadSpell(
   spell: SpellSource,
-  options: { readonly rank?: number; readonly actorLevel?: number; readonly variantId?: string | null } = {},
+  options: {
+    readonly rank?: number;
+    readonly actorLevel?: number;
+    readonly variantId?: string | null;
+  } = {},
 ): LoadedSpell {
   const { system } = spell;
   const actorLevel = options.actorLevel ?? 1;
@@ -215,7 +237,10 @@ export function loadSpell(
     Object.entries(loaded.damage).map(([id, part]) => {
       const formula = known(part.formula);
       const step = steady?.damage?.[id]?.trim();
-      return [id, { ...part, formula: step ? heightenFormula(formula, known(step), steps) : formula }];
+      return [
+        id,
+        { ...part, formula: step ? heightenFormula(formula, known(step), steps) : formula },
+      ];
     }),
   );
   return {

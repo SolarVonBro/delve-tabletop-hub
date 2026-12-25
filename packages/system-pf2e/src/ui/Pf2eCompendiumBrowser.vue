@@ -17,11 +17,7 @@ import {
   type SelectOption,
   useI18n,
 } from '@delve/ui';
-import {
-  RARITIES,
-  type MagicTradition,
-  type Rarity,
-} from '../constants/index.js';
+import { RARITIES, type MagicTradition, type Rarity } from '../constants/index.js';
 import {
   CORE_TRAIT_LABELS_RU,
   entryHasRussian,
@@ -77,10 +73,7 @@ import {
   tabForCategory,
   type BrowserTabId,
 } from './compendiumBrowserConfig.js';
-import {
-  TRADITION_DISPLAY,
-  getRarityLabel,
-} from './pf2eSheetHelpers.js';
+import { TRADITION_DISPLAY, getRarityLabel } from './pf2eSheetHelpers.js';
 
 const DELVE_DRAG_MIME = 'application/x-delve-drag';
 const SPELL_RANK_NUMBERS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
@@ -111,6 +104,8 @@ const minLevel = ref<number | null>(null);
 const maxLevel = ref<number | null>(null);
 const selectedRarities = ref<Rarity[]>([]);
 const selectedTraits = ref<string[]>([]);
+/** Traits that keep an entry off the list. */
+const omittedTraits = ref<string[]>([]);
 const traitMode = ref<'and' | 'or'>('and');
 const traitSearch = ref('');
 const selectedSource = ref('');
@@ -370,6 +365,7 @@ function resetAllFilters(): void {
   maxLevel.value = null;
   selectedRarities.value = [];
   selectedTraits.value = [];
+  omittedTraits.value = [];
   traitMode.value = 'and';
   traitSearch.value = '';
   selectedSource.value = '';
@@ -412,11 +408,22 @@ function applyDeepLink(req: CompendiumBrowserFilter | null | undefined): void {
         (otherCats as readonly string[]).includes(c),
       );
     }
+  } else if (targetTab === 'feats' && f?.featCategories?.length) {
+    selectedFeatCategories.value = f.featCategories.filter((fc) =>
+      (FEAT_CATEGORY_LIST as readonly string[]).includes(fc),
+    );
   } else if (targetTab === 'feats' && (f?.featCategory || (targetCat && targetCat !== 'feat'))) {
     const fc = f?.featCategory ?? targetCat;
     if (fc && (FEAT_CATEGORY_LIST as readonly string[]).includes(fc)) {
       selectedFeatCategories.value = [fc];
     }
+  }
+
+  if (f?.spellRanks?.length) selectedSpellRanks.value = [...f.spellRanks];
+  if (f?.spellCategories?.length) {
+    selectedSpellCategories.value = f.spellCategories.filter(
+      (it): it is CompendiumSpellCategory => it in SPELL_CATEGORY_LABELS,
+    );
   }
 
   if (typeof f?.minLevel === 'number') minLevel.value = f.minLevel;
@@ -429,6 +436,9 @@ function applyDeepLink(req: CompendiumBrowserFilter | null | undefined): void {
   if (f?.traits?.length) {
     selectedTraits.value = [...new Set(f.traits.map((tr) => tr.toLowerCase()))];
   }
+  if (f?.omitTraits?.length) {
+    omittedTraits.value = [...new Set(f.omitTraits.map((tr) => tr.toLowerCase()))];
+  }
   if (f?.traitMode === 'and' || f?.traitMode === 'or') {
     traitMode.value = f.traitMode;
   }
@@ -436,6 +446,14 @@ function applyDeepLink(req: CompendiumBrowserFilter | null | undefined): void {
     selectedTraditions.value = f.traditions.filter((tr): tr is MagicTradition =>
       (TRADITION_LIST as readonly string[]).includes(tr),
     );
+  }
+  if (f?.actionCosts?.length) {
+    selectedActionCosts.value = ACTION_COST_OPTIONS.map((o) => o.value).filter((cost) =>
+      f.actionCosts!.includes(cost),
+    );
+  }
+  if (Array.isArray(f?.consumableCategories)) {
+    selectedConsumableCategory.value = String(f.consumableCategories[0] ?? '');
   }
   if (typeof f?.source === 'string') selectedSource.value = f.source;
   if (f?.onlyTranslated) translationMode.value = 'ru';
@@ -445,6 +463,7 @@ function selectTab(tabId: BrowserTabId): void {
   if (activeTab.value === tabId) return;
   activeTab.value = tabId;
   selectedTraits.value = [];
+  omittedTraits.value = [];
   selectedSource.value = '';
   minLevel.value = null;
   maxLevel.value = null;
@@ -477,6 +496,7 @@ function buildSearchQuery(): CompendiumSearchQuery {
     rarities: selectedRarities.value.length > 0 ? selectedRarities.value : undefined,
     traits: combinedTraits.length > 0 ? combinedTraits : undefined,
     traitMode: traitMode.value,
+    omitTraits: omittedTraits.value.length > 0 ? omittedTraits.value : undefined,
     source: selectedSource.value || undefined,
     onlyTranslated: translationMode.value === 'ru' ? true : undefined,
     sortBy: sortBy.value,
@@ -615,6 +635,7 @@ watch(
     maxLevel,
     selectedRarities,
     selectedTraits,
+    omittedTraits,
     traitMode,
     selectedSource,
     selectedActionCosts,
@@ -700,8 +721,7 @@ const previewStats = computed<StatChip[]>(() => {
       });
     }
     if (typeof sys.defenseSave === 'string' && sys.defenseSave) {
-      const dLbl =
-        SPELL_DEFENSE_LABELS[sys.defenseSave as Exclude<CompendiumSpellDefense, 'none'>];
+      const dLbl = SPELL_DEFENSE_LABELS[sys.defenseSave as Exclude<CompendiumSpellDefense, 'none'>];
       out.push({
         label: t('pf2e.browser.defense'),
         value: dLbl ? pickBi(dLbl) : sys.defenseSave,
@@ -715,7 +735,8 @@ const previewStats = computed<StatChip[]>(() => {
     const hp = (attrs.hp ?? {}) as Record<string, unknown>;
     const saves = (attrs.saves ?? {}) as Record<string, unknown>;
     const speed = (attrs.speed ?? {}) as Record<string, unknown>;
-    if (typeof attrs.ac === 'number') out.push({ label: t('pf2e.common.ac'), value: `${attrs.ac}` });
+    if (typeof attrs.ac === 'number')
+      out.push({ label: t('pf2e.common.ac'), value: `${attrs.ac}` });
     if (typeof hp.max === 'number') out.push({ label: t('pf2e.common.hp'), value: `${hp.max}` });
     if (typeof attrs.perception === 'number') {
       out.push({
@@ -1115,7 +1136,11 @@ function onDragStart(ev: DragEvent, entry: Pf2eCompendiumEntry): void {
               </button>
             </div>
             <span class="pb-sublabel">{{ t('pf2e.browser.actionCategory') }}</span>
-            <DuiSelect v-model="selectedActionCategory" :options="actionCategoryOptions" size="sm" />
+            <DuiSelect
+              v-model="selectedActionCategory"
+              :options="actionCategoryOptions"
+              size="sm"
+            />
             <span class="pb-sublabel">{{ t('pf2e.browser.groups.skill') }}</span>
             <DuiSelect v-model="selectedSkill" :options="skillOptions" size="sm" />
           </div>
@@ -1190,11 +1215,19 @@ function onDragStart(ev: DragEvent, entry: Pf2eCompendiumEntry): void {
             </button>
             <div v-if="openGroups.weaponArmor" class="pb-group-body pb-stack">
               <span class="pb-sublabel">{{ t('pf2e.browser.weaponCategory') }}</span>
-              <DuiSelect v-model="selectedWeaponCategory" :options="weaponCategoryOptions" size="sm" />
+              <DuiSelect
+                v-model="selectedWeaponCategory"
+                :options="weaponCategoryOptions"
+                size="sm"
+              />
               <span class="pb-sublabel">{{ t('pf2e.browser.weaponGroup') }}</span>
               <DuiSelect v-model="selectedWeaponGroup" :options="weaponGroupOptions" size="sm" />
               <span class="pb-sublabel">{{ t('pf2e.browser.armorCategory') }}</span>
-              <DuiSelect v-model="selectedArmorCategory" :options="armorCategoryOptions" size="sm" />
+              <DuiSelect
+                v-model="selectedArmorCategory"
+                :options="armorCategoryOptions"
+                size="sm"
+              />
               <span class="pb-sublabel">{{ t('pf2e.browser.armorGroup') }}</span>
               <DuiSelect v-model="selectedArmorGroup" :options="armorGroupOptions" size="sm" />
               <span class="pb-sublabel">{{ t('pf2e.browser.consumableCategory') }}</span>
@@ -1395,6 +1428,24 @@ function onDragStart(ev: DragEvent, entry: Pf2eCompendiumEntry): void {
                 <DuiIcon name="x" :size="11" />
               </button>
             </div>
+            <div
+              v-if="omittedTraits.length > 0"
+              class="pb-chip-wrap"
+              data-testid="pf2e-omitted-traits"
+            >
+              <span class="pf2e-muted">{{ t('pf2e.browser.omittedTraits') }}</span>
+              <button
+                v-for="tr in omittedTraits"
+                :key="tr"
+                type="button"
+                class="pb-chip"
+                :title="tr"
+                @click="omittedTraits = omittedTraits.filter((x) => x !== tr)"
+              >
+                <span>{{ traitText(tr) }}</span>
+                <DuiIcon name="x" :size="11" />
+              </button>
+            </div>
             <div class="pb-chip-wrap pb-trait-suggestions">
               <button
                 v-for="tr in filteredTraitSuggestions"
@@ -1439,13 +1490,7 @@ function onDragStart(ev: DragEvent, entry: Pf2eCompendiumEntry): void {
         <p v-else-if="results.length === 0" class="pf2e-muted pb-center">
           {{ t('pf2e.browser.noMatchingEntriesFound') }}
         </p>
-        <DuiVirtualList
-          v-else
-          :items="results"
-          :item-height="56"
-          :overscan="8"
-          class="pb-vlist"
-        >
+        <DuiVirtualList v-else :items="results" :item-height="56" :overscan="8" class="pb-vlist">
           <template #default="{ item: entry }">
             <div
               class="pb-item"
@@ -1532,10 +1577,7 @@ function onDragStart(ev: DragEvent, entry: Pf2eCompendiumEntry): void {
             <div class="pb-preview-titles">
               <div class="pf2e-row">
                 <h3 class="pf2e-name-title">{{ displayName(selectedEntry) }}</h3>
-                <span
-                  class="pb-lang-tag"
-                  :class="{ ru: entryHasRussian(selectedEntry) }"
-                >
+                <span class="pb-lang-tag" :class="{ ru: entryHasRussian(selectedEntry) }">
                   {{
                     entryHasRussian(selectedEntry)
                       ? t('pf2e.browser.langBadgeRu')
@@ -1560,12 +1602,7 @@ function onDragStart(ev: DragEvent, entry: Pf2eCompendiumEntry): void {
             <span class="pf2e-trait" :data-rarity="selectedEntry.rarity">{{
               getRarityLabel(selectedEntry.rarity, loc)
             }}</span>
-            <span
-              v-for="tr in selectedEntry.traits"
-              :key="tr"
-              class="pf2e-trait"
-              :title="tr"
-            >
+            <span v-for="tr in selectedEntry.traits" :key="tr" class="pf2e-trait" :title="tr">
               {{ traitText(tr) }}
             </span>
             <span

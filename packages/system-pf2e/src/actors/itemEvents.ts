@@ -11,7 +11,12 @@ const int = (value: unknown): number =>
 /** The value of the effect is still a formula (`EffectBadgeFormulaSource`). */
 export const isUnsettled = (item: ItemDocument): boolean => {
   const { type, formula, evaluate } = raw(item.system.badge);
-  return item.type === 'effect' && type === 'formula' && typeof formula === 'string' && evaluate !== false;
+  return (
+    item.type === 'effect' &&
+    type === 'formula' &&
+    typeof formula === 'string' &&
+    evaluate !== false
+  );
 };
 
 const HP_ACTOR_TYPES = new Set(['character', 'npc', 'familiar']);
@@ -48,7 +53,9 @@ export const unrecoverableHp = (synthetics: RuleElementSynthetics | undefined): 
 
 const limitsHealing = (item: ItemDocument): boolean =>
   Array.isArray(item.system.rules) &&
-  item.system.rules.some((rule) => raw(rule).key === 'LoseHitPoints' && raw(rule).recoverable === false);
+  item.system.rules.some(
+    (rule) => raw(rule).key === 'LoseHitPoints' && raw(rule).recoverable === false,
+  );
 
 /** The best temporary HP among rules for the event, if better than what the actor has. */
 export function bestTempHp(
@@ -80,11 +87,37 @@ export function tempHpMessage(name: string, gain: TempHpGain, locale: 'ru' | 'en
   return `${name} now has ${gain.value} temporary hit point${gain.value === 1 ? '' : 's'}${was} from ${gain.itemName}.`;
 }
 
+/** The level or the attributes of a character have changed, and the maximum hit points with them. */
+function isRebuilt(before: ActorDocument, after: ActorDocument): boolean {
+  if (after.type !== 'character') return false;
+  const [a, b] = [before, after].map(({ system, items }) =>
+    JSON.stringify([
+      raw(system?.details).level,
+      raw(system?.abilities).con ?? null,
+      raw(raw(system?.build).attributes),
+      // Choices made on the items: an item that comes or goes changes the maximum alone
+      (items ?? [])
+        .filter((it) => ['ancestry', 'background', 'class'].includes(it.type))
+        .filter((it) =>
+          [before, after].every((actor) => actor.items?.some((own) => own.id === it.id)),
+        )
+        .map(({ system: s }) => [
+          s.boosts,
+          s.flaws,
+          s.alternateAncestryBoosts,
+          s.voluntary,
+          s.keyAbility,
+        ]),
+    ]),
+  );
+  return a !== b;
+}
+
 /**
  * What a change of an actor does to its hit points: items that appear may give temporary HP
  * (`TempHP`) or take hit points (`LoseHitPoints`), an item that goes takes its temporary HP along,
- * growing Drained costs hit points, and healing stops at what can be recovered. `null` when nothing
- * changes.
+ * growing Drained costs hit points, healing stops at what can be recovered, and hit points go up and
+ * down together with their maximum when the level changes. `null` when nothing changes.
  *
  * `before` and `after` are source data; `prepare` runs only when rules have to be read.
  */
@@ -112,13 +145,21 @@ export function resolveActorChange(
   if (source !== null) {
     const sourceGone = oldIds.has(source) && !newIds.has(source);
     // A change by hand that zeroes or raises temporary HP makes the recorded source meaningless
-    const orphaned =
-      hpBefore.tempSource === source && (temp === 0 || temp > int(hpBefore.temp));
+    const orphaned = hpBefore.tempSource === source && (temp === 0 || temp > int(hpBefore.temp));
     if (sourceGone && !orphaned && temp !== 0) {
       temp = 0;
       hp.temp = 0;
     }
     if (sourceGone || orphaned) hp.tempSource = null;
+  }
+
+  let current = int(hpAfter.value);
+  if (isRebuilt(before, after)) {
+    const maxOf = (actor: ActorDocument): number => int(raw(prepare(actor).system.derived).maxHp);
+    const [was, now] = [maxOf(before), maxOf(after)];
+    // A lower level alone kills nobody
+    if (was !== now) current = Math.max(Math.min(current, was) + now - was, current === 0 ? 0 : 1);
+    if (current !== int(hpAfter.value)) hp.value = current;
   }
 
   const drainedGrowth = Math.max(0, drainedOf(after) - drainedOf(before));
@@ -148,7 +189,7 @@ export function resolveActorChange(
       .filter(isNew)
       .reduce((sum, e) => sum + e.value, drainedGrowth * level);
     const ceiling = Math.max(0, int(derived.maxHp) - unrecoverableHp(synthetics));
-    const value = Math.max(0, int(hpAfter.value) - lost);
+    const value = Math.max(0, current - lost);
     // Never below what the actor had: only healing is limited
     const limited = heals ? Math.min(value, Math.max(ceiling, int(hpBefore.value) - lost)) : value;
     if (limited !== int(hpAfter.value)) hp.value = limited;

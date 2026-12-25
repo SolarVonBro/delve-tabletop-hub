@@ -1,7 +1,8 @@
 import type { ActorDocument } from '@delve/shared';
 import type { CharacterDerivedData, NpcDerivedData } from '../actors/index.js';
-import { ATTRIBUTE_ABBREVIATIONS } from '../constants/index.js';
+import { ATTRIBUTE_ABBREVIATIONS, CREATURE_TRAITS } from '../constants/index.js';
 import { applyDotPathChange, rewriteMathCalls } from '../rules/elements/index.js';
+import { buildOf } from '../rules/modifiers/index.js';
 
 /**
  * Resolves the references of compendium rules that only make sense at the moment an item is created:
@@ -35,6 +36,28 @@ function readActorFlag(actor: ActorDocument, path: string): unknown {
   return readPath(flags, path) ?? synthetics?.choiceSelections[path];
 }
 
+/** `system.details` of what a character is made of, with the changes the rules make to it. */
+function originDetails(actor: ActorDocument): Raw {
+  const { classSlug, ancestrySlug, heritageSlug } = buildOf(actor.items);
+  const isTrait = (CREATURE_TRAITS as readonly string[]).includes(heritageSlug ?? '');
+  const system: Raw = {
+    details: {
+      class: classSlug ? { trait: classSlug } : null,
+      ancestry: ancestrySlug
+        ? { trait: ancestrySlug, adopted: null, versatile: null, countsAs: [ancestrySlug] }
+        : null,
+      heritage: heritageSlug ? { trait: isTrait ? heritageSlug : null } : null,
+    },
+  };
+  const changes =
+    (actor.system.derived as Derived | undefined)?.synthetics?.activeEffectLikes ?? [];
+  for (const { path, mode, value } of changes) {
+    const own = /^system\.(details\.(ancestry|class|heritage)\..+)$/.exec(path);
+    if (own && (system.details as Raw)[own[2]!]) applyDotPathChange(system, own[1]!, mode, value);
+  }
+  return system;
+}
+
 export function resolveActorPath(actor: ActorDocument, path: string): unknown {
   const flag = /^flags\.(?:system|pf2e)\.(.+)$/.exec(path);
   if (flag) return readActorFlag(actor, flag[1]!);
@@ -42,10 +65,17 @@ export function resolveActorPath(actor: ActorDocument, path: string): unknown {
   const clean = path.replace(/^system\./, '');
   const conditions = isRecord(actor.system.conditions) ? actor.system.conditions : {};
 
+  if (/^details\.(?:ancestry|class|heritage)\./.test(clean))
+    return readPath(originDetails(actor), clean);
+
   const ability = /^abilities\.(\w+)(?:\.mod)?$/.exec(clean);
   if (ability) {
-    const stored = isRecord(actor.system.abilities) ? actor.system.abilities[ability[1]!] : undefined;
-    return (d.abilities as Raw | undefined)?.[ability[1]!] ?? (isRecord(stored) ? stored.mod : stored);
+    const stored = isRecord(actor.system.abilities)
+      ? actor.system.abilities[ability[1]!]
+      : undefined;
+    return (
+      (d.abilities as Raw | undefined)?.[ability[1]!] ?? (isRecord(stored) ? stored.mod : stored)
+    );
   }
   const skillRank = /^skills\.([\w-]+)\.rank$/.exec(clean);
   if (skillRank) return readPath(d.skills, `${skillRank[1]!}.rank`) ?? 0;
@@ -69,7 +99,9 @@ export function resolveActorPath(actor: ActorDocument, path: string): unknown {
     case 'attributes.shield.hardness':
       return d.shield?.hardness ?? 0;
     case 'details.keyability.value':
-      return readPath(actor.system, 'details.keyAttribute');
+      return d.keyAttribute ?? readPath(actor.system, 'details.keyAttribute');
+    case 'class.slug':
+      return buildOf(actor.items).classSlug;
     case 'signature':
     case 'id':
       return actor.id;
@@ -89,13 +121,17 @@ export interface InjectionContext {
     readonly description?: string;
     /** Left out for effects with a counter: their rules are resolved again when it changes. */
     readonly badge?: number;
+    /** Items it granted, by the flag of the rule. */
+    readonly grants?: Readonly<Record<string, { readonly id: string }>>;
   };
   readonly selections: Readonly<Record<string, unknown>>;
 }
 
 function resolveItemPath(ctx: InjectionContext, path: string): unknown {
-  const selection = /^flags\.(?:system|pf2e)\.rulesSelections\.(.+)$/.exec(path);
+  const selection = /^flags\.(?:system|pf2e)\.rules[Ss]elections\.(.+)$/.exec(path);
   if (selection) return readPath(ctx.selections, selection[1]!);
+  const grant = /^flags\.(?:system|pf2e)\.itemGrants\.(.+)$/.exec(path);
+  if (grant) return readPath(ctx.item.grants, grant[1]!);
   const origin = /^origin\.(.+)$/.exec(path);
   if (origin) return resolveActorPath(ctx.origin ?? ctx.actor, origin[1]!);
   switch (path.replace(/^system\./, '')) {
@@ -136,7 +172,10 @@ const AT_PATH = /@(item|actor)\.(\w+(?:\.\w+)*)/g;
 /** Values that stand alone keep their type; inside a longer text they become a part of it. */
 function injectString(source: string, ctx: InjectionContext): unknown {
   // The pipeline knows ability modifiers as plain numbers
-  const text = source.replace(/@actor\.(?:system\.)?abilities\.(\w{3})\.mod\b/g, '@actor.abilities.$1');
+  const text = source.replace(
+    /@actor\.(?:system\.)?abilities\.(\w{3})\.mod\b/g,
+    '@actor.abilities.$1',
+  );
   for (const pattern of [BRACES, AT_PATH]) {
     pattern.lastIndex = 0;
     const only = pattern.exec(text);

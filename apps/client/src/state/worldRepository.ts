@@ -16,7 +16,7 @@ import {
   type ImportWorldBackupResult,
 } from '@delve/sdk';
 import { bakeProceduralMap } from '@delve/engine';
-import { buildStarterContent } from './starterContent';
+import { buildStarterContent, loadStarterHeroes } from './starterContent';
 import { createWayhouseMapPlan } from './starterMap';
 
 /** Bakes the starter scene map; `null` keeps the plain scene colour (no canvas encoder). */
@@ -184,6 +184,7 @@ export class WorldRepository {
     const starter = input.includeStarterContent
       ? buildStarterContent(input.locale, title, {
           backgroundAssetHash: await this.bakeStarterMap(),
+          heroes: await loadStarterHeroes(),
         })
       : null;
 

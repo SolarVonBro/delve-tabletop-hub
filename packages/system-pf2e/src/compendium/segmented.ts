@@ -1,4 +1,11 @@
 import { decodeFacets, encodeFacets, extractEntryFacets } from './facets.js';
+import {
+  itemQueryRow,
+  matchItemRows,
+  type CompendiumItemHit,
+  type CompendiumItemQuery,
+  type CompendiumItemRow,
+} from './itemQuery.js';
 import { CompendiumSearchCore } from './searchCore.js';
 import type {
   CompendiumCategory,
@@ -18,7 +25,7 @@ import type {
  * - `row[14]`: compact encoded tab-specific facets (`encodeFacets`) for instant 6-tab filtering.
  *
  * Schema 1 (one file with full entries) and Schema 2 remain readable without migration.
- * Nothing here imports runtime modules, so it runs unchanged inside the compendium Web Worker.
+ * Nothing here imports Vue or the host, so it runs unchanged inside the compendium Web Worker.
  */
 
 export const COMPENDIUM_FORMAT = 'delve-pf2e-compendium';
@@ -187,6 +194,7 @@ export class SegmentedCompendiumRuntime {
   private readonly inline = new Map<string, Pf2eCompendiumEntry>();
   private readonly segmentOf = new Map<string, number>();
   private readonly segmentCache = new Map<number, Promise<Map<string, Pf2eCompendiumEntry>>>();
+  private readonly itemRows = new Map<CompendiumCategory, Promise<CompendiumItemRow[]>>();
   private readonly maxCachedSegments: number;
 
   constructor(
@@ -213,6 +221,7 @@ export class SegmentedCompendiumRuntime {
     this.inline.clear();
     this.segmentOf.clear();
     this.segmentCache.clear();
+    this.itemRows.clear();
     this.baseUrl = url;
 
     const raw = (data ?? {}) as Partial<SegmentedCompendiumIndex> & { entries?: unknown };
@@ -297,6 +306,18 @@ export class SegmentedCompendiumRuntime {
     return this.getEntries(this.core.getByCategory(category).map((e) => e.id));
   }
 
+  /** Items of a category that pass the filter of a rule. */
+  async queryItems(query: CompendiumItemQuery): Promise<CompendiumItemHit[]> {
+    const { category } = query;
+    let rows = this.itemRows.get(category);
+    if (!rows) {
+      rows = this.categoryEntries(category).then((entries) => entries.map(itemQueryRow));
+      this.itemRows.set(category, rows);
+      rows.catch(() => this.itemRows.delete(category));
+    }
+    return matchItemRows(await rows, query);
+  }
+
   private loadSegment(seg: number): Promise<Map<string, Pf2eCompendiumEntry>> {
     const cached = this.segmentCache.get(seg);
     if (cached) {
@@ -336,11 +357,11 @@ export type CompendiumWorkerRequest =
   | { id: number; op: 'listCategory'; category: CompendiumCategory }
   | { id: number; op: 'categoryEntries'; category: CompendiumCategory }
   | { id: number; op: 'getEntries'; ids: string[] }
+  | { id: number; op: 'queryItems'; query: CompendiumItemQuery }
   | { id: number; op: 'summaries' };
 
 export type CompendiumWorkerResponse =
-  | { id: number; ok: true; result: unknown }
-  | { id: number; ok: false; error: string };
+  { id: number; ok: true; result: unknown } | { id: number; ok: false; error: string };
 
 export async function handleCompendiumRequest(
   runtime: SegmentedCompendiumRuntime,
@@ -359,6 +380,8 @@ export async function handleCompendiumRequest(
       return runtime.categoryEntries(req.category);
     case 'getEntries':
       return runtime.getEntries(req.ids);
+    case 'queryItems':
+      return runtime.queryItems(req.query);
     case 'summaries':
       return runtime.summaries();
   }

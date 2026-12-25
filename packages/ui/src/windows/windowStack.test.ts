@@ -52,6 +52,13 @@ describe('WindowStack', () => {
     expect(restored.open({ id: 'x', memoryKey: 'sheet', title: 'X' }).width).toBe(700);
   });
 
+  it('does not resize a window that is as high as its content', () => {
+    const s = stack();
+    s.open({ id: 'attack', title: 'A', width: 520, height: 180, autoHeight: true });
+    s.resize('attack', { x: 0, y: 0, width: 900, height: 600 });
+    expect(s.get('attack')).toMatchObject({ autoHeight: true, resizable: false, width: 520 });
+  });
+
   it('never lets a window leave the screen: the title bar stays reachable', () => {
     const s = stack();
     s.open({ id: 'a', title: 'A', width: 500, height: 400 });

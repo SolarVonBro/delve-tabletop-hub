@@ -1,4 +1,4 @@
-import type { ActorDocument, ItemDocument } from '@delve/shared';
+import type { ActorDocument, ItemDocument, StrikeUsage } from '@delve/shared';
 import type {
   SheetRollRequest,
   TokenHudDrawerChipRow,
@@ -11,18 +11,20 @@ import type {
 import {
   UNARMED_STRIKE_ID,
   attackEffectName,
+  weaponModeKey,
+  type CharacterAttack,
   type CharacterDerivedData,
   type HazardDerivedData,
   type NpcDerivedData,
   type PreparedNpcStrike,
   type PreparedWeaponStrike,
 } from '../actors/index.js';
-import { findStrike, type FoundStrike } from '../checks/strikes.js';
-import type { DamageType } from '../constants/index.js';
+import { findStrike, strikeUsageOf, type FoundStrike } from '../checks/strikes.js';
 import { describeDamage, strikeFormula, type DamageFormulaOptions } from '../damage/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import {
   consumeWeaponAmmo,
+  findGear,
   linkWeaponAmmo,
   loadWeapon,
   selectLoadedAmmo,
@@ -31,11 +33,19 @@ import {
   weaponAmmoState,
   type WeaponAmmoState,
 } from '../inventory/index.js';
-import { hasStanceEffect, removeWithGrants, selfEffectItemsOf, stanceItemsOf } from '../effects/index.js';
+import {
+  hasStanceEffect,
+  removeWithGrants,
+  selfEffectItemsOf,
+  stanceItemsOf,
+} from '../effects/index.js';
 import { formatCheckFormula, formatSignedModifier } from '../rules/modifiers/index.js';
 import { reportToSheetModifiers } from './actionRolls.js';
-import { handleBlastAction } from './blasts.js';
+import { auxiliaryActions, runAuxiliary } from './auxiliary.js';
+import { askFormula } from './crafting.js';
+import { ATTACK_PANEL, CHANNEL_ELEMENTS, ELEMENTAL_BLAST, handleBlastAction } from './blasts.js';
 import { itemCard } from './itemCards.js';
+import { setSuboption } from './toggles.js';
 import { makeSelfEffect, preloadFor, splitAnswers } from './effectChoices.js';
 import {
   cloneActorSystem,
@@ -50,7 +60,6 @@ import {
   outcomeOf,
   parseActionGlyph,
   patchWeaponMode,
-  PHYSICAL_TYPES,
   publicImgOf,
   publicNameOf,
   rec,
@@ -75,13 +84,16 @@ export function buildRollOptionSection(
   locale: HudLocale,
 ): TokenHudDrawerSection | null {
   const ru = locale === 'ru';
-  const toggles = togglesOf(prepared);
+  // Those of the spells are on their tab of the sheet; here all of them are together
+  const toggles = togglesOf(prepared).filter(({ domain }) => domain !== ELEMENTAL_BLAST);
   if (toggles.length === 0) return null;
   return {
     title: ru ? 'Переключатели' : 'Toggles',
     items: toggles.map((entry) => {
-      const source = prepared.items.find((it) => it.name === entry.source || it.id === entry.source);
-      const label = /^PF2E\./.test(entry.label) ? (source?.name ?? entry.option) : entry.label;
+      const source = prepared.items.find(
+        (it) => it.name === entry.source || it.id === entry.source,
+      );
+      const label = entry.text[locale];
       return {
         id: `roll-option-${entry.option}`,
         label,
@@ -93,6 +105,7 @@ export function buildRollOptionSection(
         actionId: `toggle-roll-option:${entry.option}`,
         toggleActive: entry.value,
         proficient: true,
+        inactive: !entry.enabled || undefined,
         selects:
           entry.suboptions.length > 1
             ? [
@@ -100,7 +113,7 @@ export function buildRollOptionSection(
                   id: 'suboption',
                   label,
                   selected: entry.selectedSuboption ?? entry.suboptions[0]!.value,
-                  options: entry.suboptions,
+                  options: entry.suboptions.map((s) => ({ value: s.value, label: s.text[locale] })),
                   actionPrefix: `set-suboption:${entry.option}=`,
                 },
               ]
@@ -152,7 +165,9 @@ function toggleStance(ctx: HudActionContext, arg: string): TokenHudInteractionRe
   const stance = stances.find((it) => it.id === itemId && hasStanceEffect(it));
   if (!stance) return null;
   if (ctx.viewer.inCombat === false) {
-    return refuse(t('Стойку можно принять только в бою', 'Stances can only be used in an encounter'));
+    return refuse(
+      t('Стойку можно принять только в бою', 'Stances can only be used in an encounter'),
+    );
   }
   const active = selfEffectItemsOf(actor, stance).length > 0;
   // Only one stance at a time: every other stance effect ends, with everything it granted
@@ -201,23 +216,22 @@ function toggleStance(ctx: HudActionContext, arg: string): TokenHudInteractionRe
 // ---------------------------------------------------------------------------
 // Character strikes
 // ---------------------------------------------------------------------------
-function carryChips(item: ItemDocument, locale: HudLocale): TokenHudDrawerVariantChip[] {
-  const ru = locale === 'ru';
-  const carry = sysOf(item).carryType;
-  const chip = (to: string, label: string): TokenHudDrawerVariantChip => ({
-    id: `carry-${to}`,
-    label,
-    actionId: `set-carry:${item.id}:${to}`,
-  });
-  if (carry === 'held') {
-    return [
-      chip('worn', ru ? 'Убрать' : 'Sheathe'),
-      chip('dropped', ru ? 'Бросить' : 'Drop'),
-    ];
-  }
-  if (carry === 'stowed') return [chip('held', ru ? 'Достать' : 'Retrieve')];
-  if (carry === 'dropped') return [chip('held', ru ? 'Подобрать' : 'Pick up')];
-  return [chip('held', ru ? 'Выхватить' : 'Draw')];
+/** Draw, change grip, sheathe, parry: the same buttons as on the sheet, one chip for every form. */
+function auxiliaryChips(
+  prepared: ActorDocument,
+  { itemId, strike }: Pick<CharacterAttack, 'itemId' | 'strike'>,
+  locale: HudLocale,
+): TokenHudDrawerVariantChip[] {
+  return auxiliaryActions(prepared, itemId, strike, locale).flatMap(({ id, label, options }) =>
+    options
+      ? options.map((form) => ({
+          id: `form-${form.value}`,
+          label: form.label,
+          actionId: `auxiliary:${itemId}:${id}:${form.value}`,
+          active: form.selected,
+        }))
+      : [{ id: `carry-${id}`, label, actionId: `auxiliary:${itemId}:${id}` }],
+  );
 }
 
 /** One row per loaded ammunition: choose it, correct the amount, take it out. */
@@ -280,45 +294,56 @@ function reloadChip(
 }
 
 /** Damage of a critical hit without a target, for the hints of the buttons. */
-const criticalText = (
+export const criticalText = (
   prepared: ActorDocument,
   { damage }: Pick<PreparedWeaponStrike | PreparedNpcStrike, 'damage'>,
   locale: HudLocale,
   critRule: DamageFormulaOptions['critRule'],
 ): string => {
   const { synthetics } = prepared.system.derived as CharacterDerivedData;
-  return describeDamage(strikeFormula(damage.source, synthetics, { degree: 'criticalSuccess', critRule }), locale);
+  return describeDamage(
+    strikeFormula(damage.source, synthetics, { degree: 'criticalSuccess', critRule }),
+    locale,
+  );
 };
 
-/** The thrown attack of a melee weapon: its own modifiers, damage and range. */
+export const USAGE_LABELS: Readonly<Record<StrikeUsage, { ru: string; en: string }>> = {
+  thrown: { ru: 'Бросок', en: 'Thrown' },
+  melee: { ru: 'Ближний бой', en: 'Melee' },
+  'melee-thrown': { ru: 'Бросок (ближний бой)', en: 'Thrown (melee)' },
+};
+
+/** Another usage of the weapon: its own modifiers, damage and range. */
 function altUsageRow(
   prepared: ActorDocument,
   alt: PreparedWeaponStrike,
+  usage: StrikeUsage,
   locale: HudLocale,
   critRule: DamageFormulaOptions['critRule'],
 ): TokenHudDrawerChipRow {
   const ru = locale === 'ru';
+  const name = USAGE_LABELS[usage][locale];
   return {
-    id: 'thrown',
-    label: ru ? `Бросок, ${alt.range} фт` : `Thrown, ${alt.range} ft`,
+    id: usage,
+    label: alt.isRanged ? `${name}, ${alt.range} ${ru ? 'фт' : 'ft'}` : name,
     chips: [
       ...alt.map.map((penalty, i): TokenHudDrawerVariantChip => ({
-        id: `thrown-m${i}`,
+        id: `${usage}-m${i}`,
         label: formatSignedModifier(alt.attackModifier + penalty),
-        actionId: `strike-attack:${alt.itemId}:${i}:thrown`,
+        actionId: `strike-attack:${alt.itemId}:${i}:${usage}`,
         tone: 'attack',
       })),
       {
-        id: 'thrown-damage',
+        id: `${usage}-damage`,
         label: alt.damage.formula,
-        actionId: `strike-damage:${alt.itemId}:normal:thrown`,
+        actionId: `strike-damage:${alt.itemId}:normal:${usage}`,
         tone: 'damage',
         tooltip: describeDamage(alt.damage.typed, locale),
       },
       {
-        id: 'thrown-crit',
+        id: `${usage}-crit`,
         label: ru ? 'Крит' : 'Crit',
-        actionId: `strike-damage:${alt.itemId}:crit:thrown`,
+        actionId: `strike-damage:${alt.itemId}:crit:${usage}`,
         tone: 'crit',
         tooltip: criticalText(prepared, alt, locale, critRule),
       },
@@ -330,7 +355,11 @@ const strikeImg = (strike: { readonly img?: string }): string =>
   resolvePf2eIcon(strike.img ?? null, 'weapon');
 
 /** The fist is the one attack without an item or a rule to take the name from. */
-const strikeName = (strike: PreparedWeaponStrike, item: ItemDocument | undefined, locale: HudLocale): string =>
+export const strikeName = (
+  strike: Pick<PreparedWeaponStrike, 'itemId' | 'name'>,
+  item: ItemDocument | undefined,
+  locale: HudLocale,
+): string =>
   item
     ? publicNameOf(item, locale)
     : strike.itemId === UNARMED_STRIKE_ID && locale === 'en'
@@ -365,41 +394,29 @@ function strikeCard(
 ): TokenHudDrawerItem {
   const ru = locale === 'ru';
   const item = prepared.items.find((it) => it.id === strike.itemId);
-  const ammo = item && !strike.usingThrown ? weaponAmmoState(item, prepared.items, strike.usingDoubleBarrel) : null;
+  const ammo =
+    item?.type === 'weapon'
+      ? weaponAmmoState(item, prepared.items, strike.usingDoubleBarrel)
+      : null;
   const usesAmmo = ammo !== null && !ammo.builtIn;
   const rows: TokenHudDrawerChipRow[] = [];
 
   const setMode = (key: string, value: string): string =>
     `set-weapon-mode:${strike.itemId}:${key}:${value}`;
-  const types = strike.isModular
-    ? PHYSICAL_TYPES
-    : item && (strike.versatileTypes ?? []).length > 0
-      ? [
-          rec(sysOf(item).damage).damageType as DamageType,
-          ...(strike.versatileTypes ?? []),
-        ].filter((x, i, all) => all.indexOf(x) === i)
-      : [];
-  if (types.length > 1) {
+  const types = strike.versatileTypes ?? [];
+  if (types.length > 0) {
     rows.push({
       id: 'types',
       chips: types.map((type) => ({
         id: `type-${type}`,
         label: damageTypeLabel(type, locale),
-        actionId: setMode(strike.isModular ? 'modular' : 'versatile', type),
-        active: strike.damage.damageType === type,
+        actionId: setMode('versatile', type),
+        active: strike.activeDamageType === type,
       })),
     });
   }
 
   const usage: TokenHudDrawerVariantChip[] = [];
-  if (strike.twoHandDie) {
-    usage.push({
-      id: 'grip',
-      label: ru ? `Двуручный хват (${strike.twoHandDie})` : `Two hands (${strike.twoHandDie})`,
-      actionId: setMode('twoHand', String(!strike.usingTwoHand)),
-      active: strike.usingTwoHand === true,
-    });
-  }
   if (strike.hasDoubleBarrel) {
     usage.push({
       id: 'double-barrel',
@@ -413,10 +430,14 @@ function strikeCard(
     const reload = reloadChip(item, ammo, locale);
     if (reload) usage.push(reload);
   }
-  if (item) usage.push(...carryChips(item, locale));
+  usage.push(...auxiliaryChips(prepared, { itemId: strike.itemId, strike }, locale));
   if (usage.length > 0) rows.push({ id: 'usage', chips: usage });
 
-  for (const alt of strike.altUsages ?? []) rows.unshift(altUsageRow(prepared, alt, locale, critRule));
+  rows.unshift(
+    ...(strike.altUsages ?? []).flatMap((alt) =>
+      alt.usage ? [altUsageRow(prepared, alt, alt.usage, locale, critRule)] : [],
+    ),
+  );
 
   const formula = formatCheckFormula(strike.attackModifier + strike.map[0]);
   return {
@@ -429,6 +450,7 @@ function strikeCard(
     kind: 'strike',
     itemId: strike.itemId,
     actorId: prepared.id,
+    panel: { id: ATTACK_PANEL, arg: `strike:${strike.itemId}` },
     chatActionId: `strike-to-chat:${strike.itemId}`,
     formula,
     mapButtons: strike.map.map((penalty, i) => ({
@@ -469,26 +491,38 @@ export function buildStrikeSection(
   critRule?: DamageFormulaOptions['critRule'],
 ): TokenHudDrawerSection | null {
   const ru = locale === 'ru';
-  const d = prepared.system.derived as CharacterDerivedData;
-  const ready = new Set(d.strikes.map((s) => s.itemId));
-  const items = [
-    ...d.strikes.map((s) => strikeCard(prepared, s, locale, critRule)),
-    ...prepared.items
-      .filter((it) => it.type === 'weapon' && !ready.has(it.id) && num(sysOf(it).quantity, 1) > 0)
-      .map((it): TokenHudDrawerItem => ({
-        id: `strike-${it.id}`,
-        label: publicNameOf(it, locale),
-        subtitle: ru ? 'не в руках' : 'not in hand',
-        img: publicImgOf(it),
+  const { attacks } = prepared.system.derived as CharacterDerivedData;
+  const items = attacks.flatMap((attack): TokenHudDrawerItem[] => {
+    const { itemId, strike, hidden } = attack;
+    if (hidden) return [];
+    if (strike) return [strikeCard(prepared, strike, locale, critRule)];
+    const it = prepared.items.find((own) => own.id === itemId);
+    if (it && num(sysOf(it).quantity, 1) <= 0) return [];
+    return [
+      {
+        id: `strike-${itemId}`,
+        label: it ? publicNameOf(it, locale) : attack.name,
+        subtitle: !attack.handsAvailable
+          ? ru
+            ? 'руки заняты'
+            : 'hands occupied'
+          : ru
+            ? 'не в руках'
+            : 'not in hand',
+        img: it ? publicImgOf(it) : strikeImg({}),
         kind: 'strike',
-        itemId: it.id,
+        itemId,
         actorId: prepared.id,
-        chatActionId: `item-to-chat:${it.id}`,
+        panel: { id: ATTACK_PANEL, arg: `strike:${itemId}` },
+        ...(it ? { chatActionId: `item-to-chat:${it.id}` } : {}),
         inactive: true,
         proficient: true,
-        chipRows: [{ id: 'usage', chips: carryChips(it, locale) }],
-      })),
-  ];
+        chipRows: attack.handsAvailable
+          ? [{ id: 'usage', chips: auxiliaryChips(prepared, attack, locale) }]
+          : [],
+      },
+    ];
+  });
   return items.length > 0 ? { title: ru ? 'Атаки' : 'Strikes', items } : null;
 }
 
@@ -498,12 +532,19 @@ function strikeRoll(
   strike: PreparedWeaponStrike | PreparedNpcStrike,
   step: number,
   isRanged: boolean,
-  thrown = false,
 ): Pick<
   SheetRollRequest,
-  'formula' | 'kind' | 'modifiers' | 'traits' | 'actionCost' | 'check' | 'damageRef' | 'damageFormula'
+  | 'formula'
+  | 'kind'
+  | 'modifiers'
+  | 'traits'
+  | 'actionCost'
+  | 'check'
+  | 'damageRef'
+  | 'damageFormula'
 > {
   const penalty = strike.map[step as 0 | 1 | 2];
+  const usage = 'usage' in strike && strike.usage ? { usage: strike.usage } : {};
   const modifiers = reportToSheetModifiers(strike.inspector, ctx.locale);
   if (penalty) {
     modifiers.push({
@@ -524,7 +565,7 @@ function strikeRoll(
       action: 'strike',
       variant: isRanged ? 'ranged' : 'melee',
       item: strike.itemId,
-      ...(thrown ? { usage: 'thrown' } : {}),
+      ...usage,
       ...(step === 1 || step === 2 ? { map: step } : {}),
     },
     ...(strike.damage.typed
@@ -533,7 +574,7 @@ function strikeRoll(
           damageRef: {
             source: 'strike',
             item: strike.itemId,
-            ...(thrown ? { usage: 'thrown' } : {}),
+            ...usage,
             ...(step === 1 || step === 2 ? { map: step } : {}),
           },
         }
@@ -546,11 +587,19 @@ const strikeTitle = ({ t }: HudActionContext, isRanged: boolean, name: string): 
     ? t(`Дистанционный удар: ${name}`, `Ranged Strike: ${name}`)
     : t(`Удар в ближнем бою: ${name}`, `Melee Strike: ${name}`);
 
-const nameOfStrike = ({ strike, name }: FoundStrike, item: ItemDocument | undefined, locale: HudLocale) =>
-  'usingThrown' in strike || 'altUsages' in strike ? strikeName(strike as PreparedWeaponStrike, item, locale) : name;
+const nameOfStrike = (
+  { strike, name }: FoundStrike,
+  item: ItemDocument | undefined,
+  locale: HudLocale,
+) =>
+  'attackAttribute' in strike ? strikeName(strike as PreparedWeaponStrike, item, locale) : name;
 
 const imgOfStrike = ({ strike }: FoundStrike, item: ItemDocument | undefined): string =>
-  !item ? strikeImg(strike) : item.type === 'melee' ? resolvePf2eIcon(item.img, 'melee') : publicImgOf(item);
+  !item
+    ? strikeImg(strike)
+    : item.type === 'melee'
+      ? resolvePf2eIcon(item.img, 'melee')
+      : publicImgOf(item);
 
 /** A bomb is gone after the attack, whatever the result. */
 function consumableUse(weapon: ItemDocument | undefined): SheetRollRequest['spend'] {
@@ -567,13 +616,13 @@ function strikeAttack(ctx: HudActionContext, actionId: string): TokenHudInteract
   const [, itemId, mapRaw, usage = ''] = actionId.split(':') as [string, string, string, string?];
   const { actor, locale, t } = ctx;
   const step = Math.max(0, Math.min(2, num(mapRaw)));
-  const item = actor.items.find((it) => it.id === itemId);
-  const found = findStrike(ctx.prepared, itemId, usage === 'thrown');
+  const item = findGear(actor.items, itemId);
+  const found = findStrike(ctx.prepared, itemId, usage);
   if (!found) return null;
   const { isRanged } = found;
   const name = nameOfStrike(found, item, locale);
   const rollRequest: SheetRollRequest = {
-    ...strikeRoll(ctx, found.strike, step, isRanged, usage === 'thrown'),
+    ...strikeRoll(ctx, found.strike, step, isRanged),
     label: strikeTitle(ctx, isRanged, name),
     title: name,
     img: imgOfStrike(found, item),
@@ -581,7 +630,7 @@ function strikeAttack(ctx: HudActionContext, actionId: string): TokenHudInteract
   if (ctx.prepared.type !== 'character') return { rollRequest };
   const strike = found.strike as PreparedWeaponStrike;
   const ammo =
-    strike.usingThrown || !item
+    strike.usage || item?.type !== 'weapon'
       ? null
       : weaponAmmoState(item, actor.items, strike.usingDoubleBarrel);
   if (!ammo || ammo.builtIn) return { rollRequest: { ...rollRequest, spend: consumableUse(item) } };
@@ -605,9 +654,9 @@ function strikeAttack(ctx: HudActionContext, actionId: string): TokenHudInteract
 
 function strikeDamage(ctx: HudActionContext, actionId: string): TokenHudInteractionResult | null {
   const [, itemId, outcome, usage = ''] = actionId.split(':') as [string, string, string, string?];
-  const found = findStrike(ctx.prepared, itemId, usage === 'thrown');
+  const found = findStrike(ctx.prepared, itemId, usage);
   if (!found) return null;
-  const item = ctx.actor.items.find((it) => it.id === itemId);
+  const item = findGear(ctx.actor.items, itemId);
   const { typed } = found.strike.damage;
   return {
     rollRequest: damageRoll(
@@ -615,7 +664,7 @@ function strikeDamage(ctx: HudActionContext, actionId: string): TokenHudInteract
       {
         source: 'strike',
         item: itemId,
-        ...(usage === 'thrown' ? { usage } : {}),
+        ...('usage' in found.strike ? { usage: found.strike.usage } : {}),
         outcome: outcomeOf(outcome),
       },
       { formula: typed, img: imgOfStrike(found, item) },
@@ -627,12 +676,12 @@ function strikeDamage(ctx: HudActionContext, actionId: string): TokenHudInteract
 function strikeToChat(ctx: HudActionContext, actionId: string): TokenHudInteractionResult | null {
   const [, itemId, usage = ''] = actionId.split(':') as [string, string, string?];
   const { t, locale } = ctx;
-  const found = findStrike(ctx.prepared, itemId, usage === 'thrown');
+  const found = findStrike(ctx.prepared, itemId, usage);
   if (!found) return null;
-  const item = ctx.actor.items.find((it) => it.id === itemId);
+  const item = findGear(ctx.actor.items, itemId);
   const { strike } = found;
   const name = nameOfStrike(found, item, locale);
-  const suffix = usage === 'thrown' ? ':thrown' : '';
+  const suffix = strikeUsageOf(usage) ? `:${usage}` : '';
   const isCharacter = ctx.prepared.type === 'character';
   const attack = (step: number): string => `card:strike-attack:${itemId}:${step}${suffix}`;
   const damage = (outcome: string): string => `card:strike-damage:${itemId}:${outcome}${suffix}`;
@@ -647,7 +696,10 @@ function strikeToChat(ctx: HudActionContext, actionId: string): TokenHudInteract
             ...strike.map.map((penalty, step) => {
               const total = formatSignedModifier(strike.attackModifier + penalty);
               return {
-                label: penalty === 0 ? total : t(`${total} (ШМА ${penalty})`, `${total} (MAP ${penalty})`),
+                label:
+                  penalty === 0
+                    ? total
+                    : t(`${total} (ШМА ${penalty})`, `${total} (MAP ${penalty})`),
                 actionId: attack(step),
                 row: 'attack',
               };
@@ -663,21 +715,17 @@ function strikeToChat(ctx: HudActionContext, actionId: string): TokenHudInteract
   };
 }
 
+/** `set-weapon-mode:<item>:versatile|doubleBarrel:<value>[:melee]`. */
 function setWeaponMode(ctx: HudActionContext, actionId: string): TokenHudInteractionResult | null {
-  const [, itemId, key, value] = actionId.split(':') as [string, string, string, string];
+  const [, itemId = '', key, value, usage] = actionId.split(':');
   const { actor } = ctx;
-  const item = actor.items.find((it) => it.id === itemId && it.type === 'weapon');
-  if (!item || value === undefined) return null;
+  if (!actor.items.some((it) => it.id === itemId) || value === undefined) return null;
+  const mode = weaponModeKey(itemId, strikeUsageOf(usage));
   switch (key) {
     case 'versatile':
-    case 'modular': {
-      // The weapon's own damage type clears the mode
-      const own = rec(sysOf(item).damage).damageType;
-      return { actorSystemPatch: patchWeaponMode(actor, itemId, { [key]: value === own ? null : value }) };
-    }
-    case 'twoHand':
+      return { actorSystemPatch: patchWeaponMode(actor, mode, { versatile: value }) };
     case 'doubleBarrel':
-      return { actorSystemPatch: patchWeaponMode(actor, itemId, { [key]: value === 'true' }) };
+      return { actorSystemPatch: patchWeaponMode(actor, mode, { [key]: value === 'true' }) };
     default:
       return null;
   }
@@ -707,7 +755,10 @@ function reloadWeapon(ctx: HudActionContext, payload: string): TokenHudInteracti
           const label = `${publicNameOf(a, locale)} (${num(sysOf(a).quantity, 1)})`;
           const one = { label, img: publicImgOf(a), actionId: `reload-weapon:${itemId}:${a.id}` };
           return several
-            ? [one, { ...one, label: `${label}: ${t('все', 'all')}`, actionId: `${one.actionId}:all` }]
+            ? [
+                one,
+                { ...one, label: `${label}: ${t('все', 'all')}`, actionId: `${one.actionId}:all` },
+              ]
             : [one];
         }),
       },
@@ -788,6 +839,13 @@ export function buildNpcStrikeSection(
 // ---------------------------------------------------------------------------
 // Actions, reactions, free actions, exploration, passives
 // ---------------------------------------------------------------------------
+/** Exploration activities that the character does now: items of its sheet. */
+export function activeExploration(actor: ActorDocument): ItemDocument[] {
+  const { exploration } = actor.system;
+  const ids = Array.isArray(exploration) ? exploration.map(String) : [];
+  return actor.items.filter((it) => ids.includes(it.id));
+}
+
 type ActionBucket = 'action' | 'reaction' | 'free' | 'exploration' | 'passive';
 
 function bucketOf(item: ItemDocument): ActionBucket {
@@ -800,7 +858,9 @@ function bucketOf(item: ItemDocument): ActionBucket {
   return 'passive';
 }
 
-function frequencyOf(item: ItemDocument): { value: number; max: number; per: string } | null {
+export function frequencyOf(
+  item: ItemDocument,
+): { value: number; max: number; per: string } | null {
   const f = rec(sysOf(item).frequency);
   const max = num(f.max);
   if (max <= 0) return null;
@@ -820,9 +880,7 @@ export function buildActionItemSections(
     exploration: [],
     passive: [],
   };
-  const exploration = Array.isArray(actor.system.exploration)
-    ? actor.system.exploration.map(String)
-    : [];
+  const exploration = activeExploration(actor).map((it) => it.id);
 
   preloadFor(
     actor,
@@ -866,8 +924,8 @@ export function buildActionItemSections(
       actionGlyph: glyph,
       actionCost: bucket === 'action' && s.actions ? `${String(s.actions)}A` : undefined,
       kind: isExploration ? 'toggle' : 'action',
-      actionId: isExploration ? `toggle-exploration:${slugOf(it)}` : undefined,
-      toggleActive: isExploration ? exploration.includes(slugOf(it)) : undefined,
+      actionId: isExploration ? `toggle-exploration:${it.id}` : undefined,
+      toggleActive: isExploration ? exploration.includes(it.id) : undefined,
       itemId: it.id,
       actorId: actor.id,
       chatActionId: `item-to-chat:${it.id}`,
@@ -911,6 +969,8 @@ function useAction(ctx: HudActionContext, arg: string): TokenHudInteractionResul
     (it) => it.id === itemId && (it.type === 'action' || it.type === 'feat'),
   );
   if (!item) return null;
+  const crafts = askFormula(ctx, item);
+  if (crafts) return crafts;
   const active = selfEffectItemsOf(actor, item);
   if (active.length > 0) {
     return {
@@ -948,28 +1008,6 @@ function useAction(ctx: HudActionContext, arg: string): TokenHudInteractionResul
   };
 }
 
-function setSuboption(ctx: HudActionContext, payload: string): TokenHudInteractionResult | null {
-  const cut = payload.lastIndexOf('=');
-  const option = payload.slice(0, cut);
-  const value = payload.slice(cut + 1);
-  for (const item of ctx.actor.items) {
-    const rules = Array.isArray(sysOf(item).rules) ? (sysOf(item).rules as unknown[]) : [];
-    const index = rules.findIndex((r) => {
-      const rule = rec(r);
-      return (
-        rule.key === 'RollOption' &&
-        rule.option === option &&
-        Array.isArray(rule.suboptions) &&
-        rule.suboptions.some((so) => String(rec(so).value) === value)
-      );
-    });
-    if (index < 0) continue;
-    const next = rules.map((r, i) => (i === index ? { ...rec(r), selection: value } : r));
-    return { actorItemsPatch: replaceItem(ctx.actor, item.id, { rules: next }) };
-  }
-  return null;
-}
-
 /** Handles the Actions sidebar. Returns `undefined` when `actionId` belongs to another module. */
 export function handleSidebarAction(
   ctx: HudActionContext,
@@ -983,7 +1021,7 @@ export function handleSidebarAction(
   switch (verb) {
     case 'toggle-roll-option': {
       const entry = togglesOf(prepared).find((e) => e.option === arg);
-      if (!entry) return null;
+      if (!entry || !entry.enabled || entry.alwaysActive) return null;
       const sys = cloneActorSystem(actor);
       sys.rollOptionToggles = { ...rec(sys.rollOptionToggles), [arg]: !entry.value };
       return { actorSystemPatch: sys };
@@ -1023,10 +1061,24 @@ export function handleSidebarAction(
     }
     case 'set-weapon-mode':
       return setWeaponMode(ctx, actionId);
+    case 'auxiliary':
+      return runAuxiliary(ctx, arg);
     case 'reload-weapon':
       return reloadWeapon(ctx, arg);
     case 'use-action':
       return useAction(ctx, arg);
+    case CHANNEL_ELEMENTS: {
+      const channel = actor.items.find((it) => slugOf(it) === CHANNEL_ELEMENTS);
+      return channel ? useAction(ctx, channel.id) : null;
+    }
+    case 'toggle-mindshift': {
+      const item = actor.items.find((it) => it.id === arg && traitsOf(it).includes('mindshift'));
+      return item
+        ? {
+            actorItemsPatch: replaceItem(actor, arg, { mindshift: sysOf(item).mindshift !== true }),
+          }
+        : null;
+    }
     case 'adjust-frequency': {
       const [itemId, delta] = arg.split(':') as [string, string];
       const item = actor.items.find((it) => it.id === itemId);
@@ -1041,12 +1093,15 @@ export function handleSidebarAction(
       };
     }
     case 'toggle-exploration': {
-      if (actor.type !== 'character' || !arg) return null;
+      if (actor.type !== 'character' || !actor.items.some((it) => it.id === arg)) return null;
       const sys = cloneActorSystem(actor);
-      const list = Array.isArray(sys.exploration) ? sys.exploration.map(String) : [];
+      // Activities that left the sheet are forgotten here
+      const list = activeExploration(actor).map((it) => it.id);
       sys.exploration = list.includes(arg) ? list.filter((x) => x !== arg) : [...list, arg];
       return { actorSystemPatch: sys };
     }
+    case 'clear-exploration':
+      return { actorSystemPatch: { ...cloneActorSystem(actor), exploration: [] } };
     default:
       return undefined;
   }

@@ -54,6 +54,12 @@ export interface ChatCardFlatCheck {
   passed: boolean;
 }
 
+/**
+ * Another way to attack with the same weapon: a melee weapon that is thrown, a combination weapon in
+ * melee, and that melee form thrown.
+ */
+export type StrikeUsage = 'thrown' | 'melee' | 'melee-thrown';
+
 /** Action a check belongs to: the game system takes its DC from the target and applies its result. */
 export interface RollCheckRef {
   readonly action: string;
@@ -64,8 +70,7 @@ export interface RollCheckRef {
   readonly card?: { readonly messageId: string; readonly actionId: string };
   /** Weapon, attack or spellcasting entry the roll is made with. */
   readonly item?: string;
-  /** A melee weapon that is thrown. */
-  readonly usage?: 'thrown';
+  readonly usage?: StrikeUsage;
   /** Attacks already made this turn: the second and the third one get the multiple attack penalty. */
   readonly map?: 1 | 2;
   /** Roll options the source of the roll adds, e.g. those of a link in a text. */
@@ -84,8 +89,8 @@ export interface RollDamageRef {
   readonly source: 'strike' | 'spell' | 'blast' | 'text';
   /** Weapon, attack or spell; the element of a blast. */
   readonly item: string;
-  /** A melee weapon that is thrown; the kind of a blast. */
-  readonly usage?: 'thrown' | 'melee' | 'ranged';
+  /** Usage of a weapon; the kind of a blast. */
+  readonly usage?: StrikeUsage | 'ranged';
   /** Spellcasting entry and rank a spell is cast with. */
   readonly entry?: string;
   readonly rank?: number;
@@ -557,7 +562,9 @@ export function buildStructuredRollRecord(
   // Notes of one result would give a hidden one away: all of them are shown then
   const notes =
     settled?.notes ??
-    (card.resultHidden ? card.notes : card.notes?.filter((n) => typeof card.dc !== 'number' || applies(n)));
+    (card.resultHidden
+      ? card.notes
+      : card.notes?.filter((n) => typeof card.dc !== 'number' || applies(n)));
   return {
     ...serializeRoll(evaluated),
     kind: card.kind ?? 'check',
@@ -644,14 +651,19 @@ export function buildCardRolls(
     (part) => part.splash > 0,
   );
   // All of it is splash damage already: there is nothing to tell apart
-  if (splash.every((part) => part.splash === part.total) && splash.length === evaluated.damage?.parts.length) {
+  if (
+    splash.every((part) => part.splash === part.total) &&
+    splash.length === evaluated.damage?.parts.length
+  ) {
     return [{ ...first, ...(splash.length > 0 ? { splashOnly: true } : {}) }];
   }
   return [
     first,
     ...splash.map((part) => ({
       ...serializeRoll(
-        engine.roll(`{(${part.splash}[splash])[${[part.type, ...part.materials].join(',')}]}`, { damage: true }),
+        engine.roll(`{(${part.splash}[splash])[${[part.type, ...part.materials].join(',')}]}`, {
+          damage: true,
+        }),
       ),
       kind: 'damage',
       splashOnly: true,
@@ -758,9 +770,7 @@ export function resolveChatVoice(
     if (command.style === 'ooc') return { style: 'ooc', asCreature: false };
     return hasCreature ? { style: command.style, asCreature: true } : null;
   }
-  return hasCreature
-    ? { style: 'ic', asCreature: true }
-    : { style: 'ooc', asCreature: false };
+  return hasCreature ? { style: 'ic', asCreature: true } : { style: 'ooc', asCreature: false };
 }
 
 export function serializeRoll(result: RollResult): Record<string, unknown> {
@@ -974,7 +984,10 @@ export class ChatController {
     messageId: string,
     formula: string,
     card: StructuredRollCard,
-    { keep, ...said }: Pick<RerollRecord, 'text' | 'icon' | 'changed'> & { readonly keep: RerollKeep },
+    {
+      keep,
+      ...said
+    }: Pick<RerollRecord, 'text' | 'icon' | 'changed'> & { readonly keep: RerollKeep },
   ): ChatMessageDocument | null {
     const old = this.messages.find((msg) => msg.id === messageId);
     const before = old && cardOfMessage(old);
@@ -1062,7 +1075,13 @@ export class ChatController {
   /** Words said by a creature appear over its token; cards, whispers and requests (they are HTML) do not. */
   private speakBubble(msg: ChatMessageDocument): void {
     const spoken = msg.style === 'ic' || msg.style === 'emote';
-    if (!spoken || !msg.speaker.token || msg.whisper.length > 0 || msg.flavor || cardOfMessage(msg)) {
+    if (
+      !spoken ||
+      !msg.speaker.token ||
+      msg.whisper.length > 0 ||
+      msg.flavor ||
+      cardOfMessage(msg)
+    ) {
       return;
     }
     if (msg.content.startsWith('<')) {
@@ -1160,7 +1179,9 @@ export class ChatController {
         const text = [m.flavor, plainChatText(m), report && damageReportText(report), rolls]
           .filter(Boolean)
           .join(' — ');
-        return format === 'markdown' ? `- **${time}** _${speaker}_: ${text}` : `[${time}] ${speaker}: ${text}`;
+        return format === 'markdown'
+          ? `- **${time}** _${speaker}_: ${text}`
+          : `[${time}] ${speaker}: ${text}`;
       })
       .join('\n');
   }

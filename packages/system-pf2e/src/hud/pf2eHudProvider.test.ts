@@ -150,7 +150,7 @@ describe('PF2e Token & Actor Parity (Conditions Rules, Synthetic NPCs, PF2e HUD 
           name: 'Steel Shield',
           type: 'shield',
           system: {
-            equipped: true,
+            carryType: 'held',
             acBonus: 2,
             hardness: 5,
             hp: { value: 20, max: 20 },

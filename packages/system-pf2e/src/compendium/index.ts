@@ -5,6 +5,7 @@ export * from './searchIndex.js';
 export * from './ingestors.js';
 export * from './coreDataset.js';
 export * from './searchCore.js';
+export * from './itemQuery.js';
 export * from './segmented.js';
 export * from './effectNames.js';
 export * from './foundryMapper.js';

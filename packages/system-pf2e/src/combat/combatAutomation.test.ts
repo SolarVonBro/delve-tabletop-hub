@@ -75,7 +75,6 @@ describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking,
     expect(reqs.find((r) => r.kind === 'targeting')?.dc).toBe(11); // Hidden 11 beats Concealed 5 & Dazzled 5
     expect(reqs.find((r) => r.kind === 'stupefied')?.dc).toBe(7); // 5 + 2
     expect(reqs.find((r) => r.kind === 'manipulate')?.dc).toBe(5);
-
   });
 
   it('auto-detects Flanking on the map (opposite sides, corners, reach) and evaluates Cover', () => {
@@ -333,7 +332,13 @@ describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking,
         },
         conditions: { fatigued: true, drained: 2, doomed: 1 },
       },
-      [spellEntry],
+      [
+        spellEntry,
+        createPf2eItem('spellcastingEntry', 'Focus', { preparedType: 'focus' }, { id: 'foc' }),
+        ...['Lay on Hands', 'Shields of the Spirit'].map((name) =>
+          createPf2eItem('spell', name, { entryId: 'foc', isFocus: true }),
+        ),
+      ],
     );
     (tiredHero.system.attributes as { hp: { max?: number } }).hp.max = 53;
 
@@ -352,12 +357,12 @@ describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking,
       'No longer Fatigued.',
       'No longer Doomed.',
     ]);
-
   });
 
   it('Domain 1.1B parity: Stupefied on Spell/Class DC, Enfeebled on melee damage, NPC Drained/Encumbered, Blinded/Deafened flat checks, TokenSyncProvider & unlinked NPC persistence', () => {
     // 1. Stupefied 2 penalizes Spell Attack, Spell DC, and INT-based Class DC; Enfeebled 2 penalizes STR weapon damage
     const sword = createPf2eItem('weapon', 'Длинный меч', {
+      carryType: 'held',
       equipped: true,
       category: 'martial',
       group: 'sword',
@@ -461,7 +466,11 @@ describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking,
     expect(syncedGnome.tokenPatch?.detectionModes?.some((m) => m.id === 'darkvision')).toBe(true);
 
     const emptyChest = createPf2eActor('loot', 'Пустой сундук', { hiddenWhenEmpty: true });
-    const chestTok = createDocument('Token', { actorId: emptyChest.id, actorLink: true, hidden: false });
+    const chestTok = createDocument('Token', {
+      actorId: emptyChest.id,
+      actorLink: true,
+      hidden: false,
+    });
     const syncedChest = PF2E_TOKEN_SYNC_PROVIDER.syncTokenFromActor(chestTok, emptyChest, {});
     expect(syncedChest.forceActorLink).toBe(true);
     expect(syncedChest.tokenPatch?.hidden).toBe(true);
@@ -479,10 +488,9 @@ describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking,
     if ('pending' in dmgRes) throw new Error('unexpected');
     expect(dmgRes.hpAfter).toBe(0);
     expect(dmgRes.tokenDeltaPatch).toBeDefined();
-    const deltaConds = (
+    const deltaConds =
       (dmgRes.tokenDeltaPatch as { system?: { conditions?: Record<string, unknown> } })?.system
-        ?.conditions ?? {}
-    );
+        ?.conditions ?? {};
     expect(Object.keys(deltaConds).length).toBeGreaterThan(0);
   });
 });

@@ -1,14 +1,12 @@
 import { prototypeTokenName, type ActorDocument, type TokenDocument } from '@delve/shared';
-import type {
-  TokenSyncContext,
-  TokenSyncPatchResult,
-  TokenSyncProvider,
-} from '@delve/sdk';
+import type { TokenSyncContext, TokenSyncPatchResult, TokenSyncProvider } from '@delve/sdk';
 import {
   preparePf2eActor,
   type CharacterDerivedData,
   type NpcDerivedData,
 } from '../actors/index.js';
+import { specialResources } from '../crafting/resources.js';
+import { focusPoolOf } from '../spells/index.js';
 import { pf2eAuraToTokenAura } from '../combat/auras.js';
 import type { Pf2eAuraDefinition, TokenOverridesState } from '../rules/elements/index.js';
 
@@ -31,10 +29,7 @@ function sizeToDimensions(size: string | undefined, actorType: string): number {
   }
 }
 
-function allianceToDisposition(
-  alliance: unknown,
-  actorType: string,
-): TokenDocument['disposition'] {
+function allianceToDisposition(alliance: unknown, actorType: string): TokenDocument['disposition'] {
   if (alliance === 'party') return 'friendly';
   if (alliance === 'opposition') return 'hostile';
   if (alliance === null || alliance === 'neutral') return 'neutral';
@@ -48,8 +43,7 @@ function allianceToDisposition(
 function extractActorSenses(actor: ActorDocument): Array<{ type: string; range: number | null }> {
   const out: Array<{ type: string; range: number | null }> = [];
   const derived = actor.system.derived as
-    | { senses?: Array<{ type: string; range?: number | null }> }
-    | undefined;
+    { senses?: Array<{ type: string; range?: number | null }> } | undefined;
   if (Array.isArray(derived?.senses)) {
     for (const s of derived.senses) {
       if (s?.type) out.push({ type: s.type.toLowerCase(), range: s.range ?? null });
@@ -155,8 +149,7 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
 
     return {
       name: actor.name,
-      actorLink:
-        type === 'character' || type === 'familiar' || type === 'party' || type === 'loot',
+      actorLink: type === 'character' || type === 'familiar' || type === 'party' || type === 'loot',
       width: dim,
       height: dim,
       depth: dim,
@@ -199,7 +192,8 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
 
     const effectiveSize =
       (derived.effectiveSize as string | undefined) ??
-      ((sys.traits as { size?: string } | undefined)?.size ?? 'med');
+      (sys.traits as { size?: string } | undefined)?.size ??
+      'med';
     const dim = sizeToDimensions(effectiveSize, prepared.type);
 
     // Tokens of linkable actors are linked unless told otherwise. A token without the flag that already has
@@ -245,12 +239,18 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
       const isBlinded = conds.has('blinded');
       const isDeafened = conds.has('deafened');
 
-      const hasGreaterDv = senses.some((s) => s.type === 'greater-darkvision' || s.type === 'greaterdarkvision');
+      const hasGreaterDv = senses.some(
+        (s) => s.type === 'greater-darkvision' || s.type === 'greaterdarkvision',
+      );
       const dvSense = senses.find((s) => s.type === 'darkvision');
-      const hasLlv = senses.some((s) => s.type === 'low-light-vision' || s.type === 'lowlightvision');
+      const hasLlv = senses.some(
+        (s) => s.type === 'low-light-vision' || s.type === 'lowlightvision',
+      );
       const tremorSense = senses.find((s) => s.type === 'tremorsense');
       const scentSense = senses.find((s) => s.type === 'scent');
-      const seeInvSense = senses.find((s) => s.type === 'see-invisibility' || s.type === 'seeinvisibility');
+      const seeInvSense = senses.find(
+        (s) => s.type === 'see-invisibility' || s.type === 'seeinvisibility',
+      );
       const trueSense = senses.find((s) => s.type === 'truesight' || s.type === 'true-seeing');
       const blindSense = senses.find((s) => s.type === 'blindsight' || s.type === 'thoughtsense');
 
@@ -281,8 +281,10 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
         if (hasLlv) detModes.push({ id: 'lowLightVision', enabled: true, range: null });
         if (dvSense) detModes.push({ id: 'darkvision', enabled: true, range: dvSense.range });
         if (hasGreaterDv) detModes.push({ id: 'greaterDarkvision', enabled: true, range: null });
-        if (seeInvSense) detModes.push({ id: 'seeInvisibility', enabled: true, range: seeInvSense.range });
-        if (trueSense) detModes.push({ id: 'truesight', enabled: true, range: trueSense.range ?? 60 });
+        if (seeInvSense)
+          detModes.push({ id: 'seeInvisibility', enabled: true, range: seeInvSense.range });
+        if (trueSense)
+          detModes.push({ id: 'truesight', enabled: true, range: trueSense.range ?? 60 });
       }
       if (!isDeafened) {
         detModes.push({ id: 'hearing', enabled: true, range: null });
@@ -303,7 +305,8 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
     //    Every override is taken back when the rule element is gone.
     const overrides = derived.tokenOverrides as TokenOverridesState | undefined;
     const backups =
-      (pf2eFlags._gmTokenOverrides as TokenOverrideBackups | undefined) ?? ({} as TokenOverrideBackups);
+      (pf2eFlags._gmTokenOverrides as TokenOverrideBackups | undefined) ??
+      ({} as TokenOverrideBackups);
     const nextBackups: TokenOverrideBackups = {};
 
     const wantedName = overrides?.name || undefined;
@@ -397,10 +400,18 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
 
     // 6. Empty loot (`LootPF2e#toggleTokenHiding`): only with "hide when empty" on, never for merchants.
     //    Only tokens hidden for being empty are shown again.
-    if (prepared.type === 'loot' && sys.lootSheetType !== 'Merchant' && sys.hiddenWhenEmpty === true) {
-      const coins = (sys.coins as Record<'pp' | 'gp' | 'sp' | 'cp', number> | undefined) ?? undefined;
+    if (
+      prepared.type === 'loot' &&
+      sys.lootSheetType !== 'Merchant' &&
+      sys.hiddenWhenEmpty === true
+    ) {
+      const coins =
+        (sys.coins as Record<'pp' | 'gp' | 'sp' | 'cp', number> | undefined) ?? undefined;
       const coinTotal = coins
-        ? Number(coins.pp ?? 0) + Number(coins.gp ?? 0) + Number(coins.sp ?? 0) + Number(coins.cp ?? 0)
+        ? Number(coins.pp ?? 0) +
+          Number(coins.gp ?? 0) +
+          Number(coins.sp ?? 0) +
+          Number(coins.cp ?? 0)
         : 0;
       if (prepared.items.length === 0 && coinTotal <= 0) {
         if (!token.hidden) patch.hidden = true;
@@ -440,13 +451,7 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
     ];
     if (actor) {
       const prepared = actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
-      const synRes =
-        (
-          prepared.system.derived as
-            | { synthetics?: { resources?: Record<string, { slug: string; label: string }> } }
-            | undefined
-        )?.synthetics?.resources ?? {};
-      for (const res of Object.values(synRes)) {
+      for (const res of specialResources(prepared, isRu ? 'ru' : 'en')) {
         opts.push({ value: `resources.${res.slug}`, label: res.label });
       }
     }
@@ -468,13 +473,12 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
     const derived = (sys.derived as Record<string, unknown> | undefined) ?? {};
 
     if (attribute === 'attributes.hp') {
-      const hpObj = (attrs.hp ?? sys.hp) as { value?: number; max?: number; temp?: number } | undefined;
+      const hpObj = (attrs.hp ?? sys.hp) as
+        { value?: number; max?: number; temp?: number } | undefined;
       const value =
         typeof derived.currentHp === 'number' ? derived.currentHp : Number(hpObj?.value ?? 0);
-      const max =
-        typeof derived.maxHp === 'number' ? derived.maxHp : Number(hpObj?.max ?? 0);
-      const temp =
-        typeof derived.tempHp === 'number' ? derived.tempHp : Number(hpObj?.temp ?? 0);
+      const max = typeof derived.maxHp === 'number' ? derived.maxHp : Number(hpObj?.max ?? 0);
+      const temp = typeof derived.tempHp === 'number' ? derived.tempHp : Number(hpObj?.temp ?? 0);
       const shield = derived.shield as { hp?: number } | null | undefined;
       if (max <= 0) return null;
       return { value, max, temp, shield: shield?.hp, editable: true };
@@ -505,9 +509,8 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
     }
 
     if (attribute === 'resources.focus') {
-      const fp = (attrs.focusPoints as { value?: number; max?: number } | undefined) ?? null;
-      if (!fp || !fp.max || fp.max <= 0) return null;
-      return { value: Number(fp.value ?? 0), max: Number(fp.max), editable: true };
+      const pool = focusPoolOf(actor);
+      return pool.max > 0 ? { ...pool, editable: true } : null;
     }
 
     if (attribute === 'resources.resolve') {
@@ -519,13 +522,8 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
 
     if (attribute.startsWith('resources.')) {
       const slug = attribute.slice('resources.'.length);
-      const synRes = (
-        derived.synthetics as
-          | { resources?: Record<string, { value: number; max: number }> }
-          | undefined
-      )?.resources?.[slug];
-      if (!synRes || synRes.max <= 0) return null;
-      return { value: synRes.value, max: synRes.max, editable: true };
+      const res = specialResources(actor, 'en').find((it) => it.slug === slug);
+      return res && res.max > 0 ? { value: res.value, max: res.max, editable: true } : null;
     }
 
     return null;
@@ -543,7 +541,8 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
     } else if (prepared.type === 'npc') {
       speeds = (prepared.system.derived as NpcDerivedData).speeds ?? {};
     } else {
-      const raw = (prepared.system.attributes as { speed?: Record<string, number> } | undefined)?.speed;
+      const raw = (prepared.system.attributes as { speed?: Record<string, number> } | undefined)
+        ?.speed;
       if (raw) speeds = raw;
     }
     if (action === 'fly' && speeds.fly && speeds.fly > 0) return speeds.fly;

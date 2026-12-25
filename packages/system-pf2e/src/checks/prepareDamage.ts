@@ -1,4 +1,9 @@
-import type { ActorDocument, ChatCardOutcomeNote, RollDamageRef, RollInspectionPart } from '@delve/shared';
+import type {
+  ActorDocument,
+  ChatCardOutcomeNote,
+  RollDamageRef,
+  RollInspectionPart,
+} from '@delve/shared';
 import type {
   DamageDiceRow,
   DamageModifierRow,
@@ -68,7 +73,7 @@ function sourceOf(
   const { synthetics } = derivedOf(actor);
   switch (ref.source) {
     case 'strike': {
-      const found = findStrike(actor, ref.item, ref.usage === 'thrown');
+      const found = findStrike(actor, ref.item, ref.usage);
       if (!found) return null;
       const { source } = found.strike.damage;
       const feet = found.increment ?? found.maxRange;
@@ -145,7 +150,9 @@ function sourceOf(
 // --- What the dialog shows ------------------------------------------------------------------------------
 
 const diceText = (number: number, locale: Locale): string =>
-  locale === 'ru' ? `${number > 0 ? '+' : ''}${number} к числу костей` : `${number > 0 ? '+' : ''}${number} dice`;
+  locale === 'ru'
+    ? `${number > 0 ? '+' : ''}${number} к числу костей`
+    : `${number > 0 ? '+' : ''}${number} dice`;
 
 const valueText = (die: DamageDie, locale: Locale): string =>
   die.diceNumber && die.dieSize
@@ -187,7 +194,8 @@ function uniqueNames(prefix = ''): (slug: string) => string {
 
 type NamedDie = DamageDie & { readonly key: string };
 
-const isType = (type: string | null | undefined): type is DamageType => !!type && type in DAMAGE_TYPE_LABELS;
+const isType = (type: string | null | undefined): type is DamageType =>
+  !!type && type in DAMAGE_TYPE_LABELS;
 const typeOf = (type: string | null | undefined): DamageType | null => (isType(type) ? type : null);
 const categoryOf = (category: string | null | undefined): DamageCategory | null =>
   category === 'persistent' || category === 'precision' || category === 'splash' ? category : null;
@@ -207,7 +215,11 @@ function editedDice(parts: DamageParts, input: DamagePrepareInput): NamedDie[] {
     })),
   ].map((die) => {
     const key = name(die.slug);
-    return { ...die, key, enabled: on.includes(key) || (!off.includes(key) && die.enabled !== false) };
+    return {
+      ...die,
+      key,
+      enabled: on.includes(key) || (!off.includes(key) && die.enabled !== false),
+    };
   });
 }
 
@@ -234,7 +246,11 @@ function editedModifiers(parts: DamageParts, input: DamagePrepareInput): Pf2eMod
     })),
   ].map((mod) => {
     const slug = name(mod.slug);
-    return { ...mod, slug, enabled: on.includes(slug) ? undefined : off.includes(slug) ? false : mod.enabled };
+    return {
+      ...mod,
+      slug,
+      enabled: on.includes(slug) ? undefined : off.includes(slug) ? false : mod.enabled,
+    };
   });
 }
 
@@ -249,7 +265,9 @@ function dicePart(die: NamedDie, locale: Locale): RollInspectionPart {
     kind: 'dice',
     slug: die.slug,
     label: die.label,
-    value: [die.dieSize && value ? `+${value}` : value, overrideText(die, locale)].filter(Boolean).join(' '),
+    value: [die.dieSize && value ? `+${value}` : value, overrideText(die, locale)]
+      .filter(Boolean)
+      .join(' '),
     enabled: die.enabled !== false,
     ...(die.damageType ? { damageType: die.damageType } : {}),
     ...(die.category ? { category: die.category } : {}),
@@ -316,7 +334,10 @@ export function prepareDamage(input: DamagePrepareInput): PreparedDamage | Pendi
       : { notes: [] };
   if ('missing' in besides) return { pending: pf2eEffectLibrary.load(besides.missing) };
   const { synthetics, rollOptions = [] } = derivedOf(context.self);
-  const parts = source.parts([...rollOptions, ...base, ...context.options], targetData(context.opposer));
+  const parts = source.parts(
+    [...rollOptions, ...base, ...context.options],
+    targetData(context.opposer),
+  );
   if (!parts) return null;
 
   const critical = outcome === 'criticalSuccess';
@@ -336,7 +357,8 @@ export function prepareDamage(input: DamagePrepareInput): PreparedDamage | Pendi
     options,
   );
 
-  const seen = (part: { readonly critical?: boolean | null }): boolean => critical || part.critical !== true;
+  const seen = (part: { readonly critical?: boolean | null }): boolean =>
+    critical || part.critical !== true;
   const rowOf = (die: NamedDie, override: boolean): DamageDiceRow => ({
     slug: die.key,
     label: die.label,
@@ -345,7 +367,9 @@ export function prepareDamage(input: DamagePrepareInput): PreparedDamage | Pendi
     category: die.category ?? null,
     enabled: die.enabled !== false,
     ...(override ? { override } : {}),
-    ...(die.enabled === false && die.hideIfDisabled && !edits.off?.includes(die.key) ? { hidden: true } : {}),
+    ...(die.enabled === false && die.hideIfDisabled && !edits.off?.includes(die.key)
+      ? { hidden: true }
+      : {}),
   });
   const visible = dice.filter(seen);
 
@@ -400,7 +424,9 @@ export function prepareDamage(input: DamagePrepareInput): PreparedDamage | Pendi
       ignored: mod.suppressionReason === 'disabled' || mod.suppressionReason === 'predicate-failed',
       damageType: mod.damageType ?? null,
       category: mod.damageCategory ?? null,
-      ...(mod.ignored && mod.hideIfDisabled && !edits.off?.includes(mod.slug) ? { hidden: true } : {}),
+      ...(mod.ignored && mod.hideIfDisabled && !edits.off?.includes(mod.slug)
+        ? { hidden: true }
+        : {}),
     })),
     traits: source.traits,
     itemTraits: source.itemTraits,
@@ -433,7 +459,10 @@ export function prepareDamage(input: DamagePrepareInput): PreparedDamage | Pendi
     options: about,
     inspect: {
       ...inspection('damage-roll', source.domains, parts.options),
-      parts: [...dice.map((die) => dicePart(die, locale)), ...resolved.map((mod) => modifierPart(mod, locale))],
+      parts: [
+        ...dice.map((die) => dicePart(die, locale)),
+        ...resolved.map((mod) => modifierPart(mod, locale)),
+      ],
     },
     ...(outcome ? { outcome } : {}),
     aimed: source.isAttack,

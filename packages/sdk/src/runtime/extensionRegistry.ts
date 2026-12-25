@@ -2,6 +2,7 @@ import {
   defaultI18n,
   setSystemDamageVocabulary,
   type ActorDocument,
+  type ActorViewFilter,
   type DamageVocabulary,
   type I18nManager,
   type ItemDocument,
@@ -9,6 +10,8 @@ import {
   type TokenDocument,
 } from '@delve/shared';
 import type {
+  ActorItemsProvider,
+  ActorPanelRegistration,
   ActorTypeDefinition,
   CanvasLayerRegistration,
   CharacterBuilderRegistration,
@@ -99,6 +102,9 @@ export class ExtensionRegistry {
   private combatHooks: ScopedEntry<CombatHooksDefinition> | null = null;
   private ruleBuilderConfig: ScopedEntry<RuleBuilderConfig> | null = null;
   private delveActorMapper: ScopedEntry<DelveActorMapper> | null = null;
+  private actorView: ScopedEntry<ActorViewFilter> | null = null;
+  private readonly actorPanels = new Map<string, ScopedEntry<ActorPanelRegistration>>();
+  private actorItems: ScopedEntry<ActorItemsProvider> | null = null;
   private readonly conditionVisuals = new Map<string, ScopedEntry<ConditionVisualSpec>>();
   private iconResolver: ScopedEntry<EntityIconResolver> | null = null;
   private combatAutomation: ScopedEntry<CombatAutomationProvider> | null = null;
@@ -713,6 +719,41 @@ export class ExtensionRegistry {
     return this.delveActorMapper?.item ?? null;
   }
 
+  registerActorView(pluginId: string, filter: ActorViewFilter): Disposable {
+    this.actorView = { pluginId, item: filter };
+    return () => {
+      if (this.actorView?.pluginId === pluginId) this.actorView = null;
+    };
+  }
+
+  /** What the active game system shows of an actor to a player who does not own it. */
+  getActorView(): ActorViewFilter | null {
+    return this.actorView?.item ?? null;
+  }
+
+  registerActorItems(pluginId: string, provider: ActorItemsProvider): Disposable {
+    this.actorItems = { pluginId, item: provider };
+    return () => {
+      if (this.actorItems?.pluginId === pluginId) this.actorItems = null;
+    };
+  }
+
+  /** How the active game system adds and removes items of actors; `null` = as they are. */
+  getActorItems(): ActorItemsProvider | null {
+    return this.actorItems?.item ?? null;
+  }
+
+  registerActorPanel(pluginId: string, panel: ActorPanelRegistration): Disposable {
+    this.actorPanels.set(panel.id, { pluginId, item: panel });
+    return () => {
+      if (this.actorPanels.get(panel.id)?.pluginId === pluginId) this.actorPanels.delete(panel.id);
+    };
+  }
+
+  getActorPanel(id: string): ActorPanelRegistration | null {
+    return this.actorPanels.get(id)?.item ?? null;
+  }
+
   registerConditionVisuals(pluginId: string, specs: readonly ConditionVisualSpec[]): Disposable {
     for (const spec of specs) {
       this.conditionVisuals.set(spec.slug, { pluginId, item: spec });
@@ -813,6 +854,12 @@ export function coerceSettingValue(def: SettingDefinition<unknown>, value: unkno
       return def.choices && Object.prototype.hasOwnProperty.call(def.choices, key)
         ? key
         : def.default;
+    }
+    case 'set': {
+      const chosen: unknown = Array.isArray(value) ? value : def.default;
+      return Object.keys(def.choices ?? {}).filter(
+        (key) => Array.isArray(chosen) && chosen.includes(key),
+      );
     }
     case 'object':
       return value !== null && typeof value === 'object' ? value : def.default;

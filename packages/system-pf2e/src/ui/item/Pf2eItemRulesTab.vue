@@ -170,10 +170,7 @@ function addJsonRule(): void {
 function removeRule(idx: number): void {
   if (!props.ctx.editable) return;
   if (editingIndex.value === idx) editingIndex.value = null;
-  emit(
-    'update-rules',
-    props.rules.filter((_, i) => i !== idx).map(cloneRule),
-  );
+  emit('update-rules', props.rules.filter((_, i) => i !== idx).map(cloneRule));
 }
 </script>
 
@@ -306,14 +303,10 @@ function removeRule(idx: number): void {
             data-testid="pf2e-rule-visual-save"
             @click="submitVisualRule"
           >
-            {{
-              editingIndex !== null
-                ? t('pf2e.item.updateRule')
-                : t('pf2e.item.validateAdd')
-            }}
+            {{ editingIndex !== null ? t('pf2e.item.updateRule') : t('pf2e.item.validateAdd') }}
           </DuiButton>
           <DuiButton v-if="editingIndex !== null" variant="secondary" size="sm" @click="cancelEdit">
-            {{ t('pf2e.character.abcBuilder.cancel') }}
+            {{ t('pf2e.common.cancel') }}
           </DuiButton>
         </div>
       </template>
@@ -334,14 +327,10 @@ function removeRule(idx: number): void {
             data-testid="pf2e-rule-json-save"
             @click="addJsonRule"
           >
-            {{
-              editingIndex !== null
-                ? t('pf2e.item.updateRule')
-                : t('pf2e.item.validateAdd')
-            }}
+            {{ editingIndex !== null ? t('pf2e.item.updateRule') : t('pf2e.item.validateAdd') }}
           </DuiButton>
           <DuiButton v-if="editingIndex !== null" variant="secondary" size="sm" @click="cancelEdit">
-            {{ t('pf2e.character.abcBuilder.cancel') }}
+            {{ t('pf2e.common.cancel') }}
           </DuiButton>
         </div>
       </template>

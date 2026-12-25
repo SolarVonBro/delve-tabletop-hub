@@ -5,6 +5,8 @@
  * - Exact change-making subtraction for Merchant purchases & fair Party coin splitting.
  */
 
+import type { ItemDocument } from '@delve/shared';
+
 export interface Coins {
   readonly pp: number;
   readonly gp: number;
@@ -77,6 +79,22 @@ export function addCoins(a: Partial<Coins>, b: Partial<Coins>): Coins {
   };
 }
 
+/** "Gold Pieces" of the compendium: money that belongs into the purse (`isCoinage`). */
+export const isCoinItem = (item: ItemDocument): boolean =>
+  item.type === 'treasure' &&
+  (item.system.category === 'coin' || item.system.stackGroup === 'coins');
+
+/** Money that a stack of coins is. */
+export function coinsOfItem(item: ItemDocument): Coins {
+  const { price, quantity } = item.system as {
+    price?: { value?: Partial<Coins> };
+    quantity?: unknown;
+  };
+  const count = Math.max(0, Math.trunc(Number(quantity ?? 1)) || 0);
+  const { pp, gp, sp, cp } = normalizeCoins(price?.value);
+  return { pp: pp * count, gp: gp * count, sp: sp * count, cp: cp * count };
+}
+
 export function multiplyCoinsValue(coins: Partial<Coins>, multiplier: number): Coins {
   const cp = Math.round(coinsToCopper(coins) * Math.max(0, multiplier));
   return copperToCoins(cp, { usePlatinum: (coins.pp ?? 0) > 0 && cp >= 1000 });
@@ -99,28 +117,47 @@ export function subtractCoins(purse: Partial<Coins>, cost: Partial<Coins>): Subt
   const purseCp = coinsToCopper(p);
   const costCp = coinsToCopper(c);
 
-  if (purseCp < costCp) {
-    return { ok: false, remaining: p, shortfallCp: costCp - purseCp };
-  }
+  const remaining = removeCoins(p, c);
+  return remaining
+    ? { ok: true, remaining, shortfallCp: 0 }
+    : { ok: false, remaining: p, shortfallCp: costCp - purseCp };
+}
 
-  // Fast path: exact denominations available without making change
-  if (p.pp >= c.pp && p.gp >= c.gp && p.sp >= c.sp && p.cp >= c.cp) {
-    return {
-      ok: true,
-      remaining: {
-        pp: p.pp - c.pp,
-        gp: p.gp - c.gp,
-        sp: p.sp - c.sp,
-        cp: p.cp - c.cp,
-      },
-      shortfallCp: 0,
-    };
+/**
+ * Pays with the coins at hand (`ActorInventory#removeCurrency`): exact coins first, then other ones whole,
+ * then with change. `byValue: false` takes exactly the named coins. `null` = not enough.
+ */
+export function removeCoins(
+  purse: Partial<Coins>,
+  cost: Partial<Coins>,
+  { byValue = true }: { readonly byValue?: boolean } = {},
+): Coins | null {
+  const own = { ...normalizeCoins(purse) };
+  const wanted = normalizeCoins(cost);
+  let left = coinsToCopper(wanted);
+  if (left > coinsToCopper(own)) return null;
+  const keys = ['pp', 'gp', 'sp', 'cp'] as const;
+  for (const key of keys) {
+    const paid = Math.min(wanted[key], own[key]);
+    own[key] -= paid;
+    left -= paid * COIN_VALUE_IN_CP[key];
   }
-
-  // Change-making path: convert remainder preserving platinum only if purse originally held platinum
-  const remainingCp = purseCp - costCp;
-  const remaining = copperToCoins(remainingCp, { usePlatinum: p.pp > 0 });
-  return { ok: true, remaining, shortfallCp: 0 };
+  if (left > 0 && !byValue) return null;
+  // Whole coins of other kinds, the largest first
+  for (const key of keys) {
+    const paid = Math.min(own[key], Math.floor(left / COIN_VALUE_IN_CP[key]));
+    own[key] -= paid;
+    left -= paid * COIN_VALUE_IN_CP[key];
+  }
+  if (left > 0) {
+    // One larger coin covers the rest; the smallest that does
+    const broken = [...keys].reverse().find((key) => own[key] > 0 && COIN_VALUE_IN_CP[key] >= left);
+    if (!broken) return null;
+    own[broken] -= 1;
+    const change = copperToCoins(COIN_VALUE_IN_CP[broken] - left);
+    for (const key of keys) own[key] += change[key];
+  }
+  return own;
 }
 
 export interface SplitCoinsResult {

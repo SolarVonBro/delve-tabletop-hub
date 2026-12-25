@@ -30,11 +30,14 @@ const rec = (value: unknown): Record<string, unknown> =>
   typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
 
 export const isMythic = (actor: ActorDocument, getSetting: Settings): boolean =>
-  getSetting?.('mythic') === true &&
+  ['enabled', 'variant-tiers'].includes(String(getSetting?.('mythic'))) &&
   actor.items.some((item) => item.type === 'feat' && item.system.category === 'calling');
 
 export function pointsOf(actor: ActorDocument, slug: PointSlug, getSetting: Settings): PointPool {
-  const max = actor.type === 'character' && isMythic(actor, getSetting) === (slug === 'mythic-points') ? 3 : 0;
+  const max =
+    actor.type === 'character' && isMythic(actor, getSetting) === (slug === 'mythic-points')
+      ? 3
+      : 0;
   const stored = Number(rec(rec(actor.system.attributes)[FIELDS[slug]]).value ?? INITIAL[slug]);
   return { slug, max, value: Math.max(0, Math.min(max, Math.trunc(stored) || 0)) };
 }
@@ -97,7 +100,10 @@ const TEXTS = {
   },
 } as const;
 
-export const pointTexts = (slug: PointSlug, locale: 'ru' | 'en'): { icon: string; name: string } => ({
+export const pointTexts = (
+  slug: PointSlug,
+  locale: 'ru' | 'en',
+): { icon: string; name: string } => ({
   icon: TEXTS[slug].icon,
   name: TEXTS[slug][locale].name,
 });
@@ -105,14 +111,16 @@ export const pointTexts = (slug: PointSlug, locale: 'ru' | 'en'): { icon: string
 export function rerollResources(input: RerollResourceInput): RerollResource[] {
   const payer = payerOf(input);
   if (payer?.type !== 'character') return [];
-  return (['hero-points', 'mythic-points'] as const)
-    // Mythic Points of the master are of no use to a familiar
-    .filter((slug) => slug === 'hero-points' || payer === input.actor)
-    .filter((slug) => pointsOf(payer, slug, input.getSetting).value > 0)
-    .map((slug) => {
-      const { label, button, spent } = TEXTS[slug][input.locale];
-      return { id: slug, icon: TEXTS[slug].icon, label, button, spent, payerId: payer.id };
-    });
+  return (
+    (['hero-points', 'mythic-points'] as const)
+      // Mythic Points of the master are of no use to a familiar
+      .filter((slug) => slug === 'hero-points' || payer === input.actor)
+      .filter((slug) => pointsOf(payer, slug, input.getSetting).value > 0)
+      .map((slug) => {
+        const { label, button, spent } = TEXTS[slug][input.locale];
+        return { id: slug, icon: TEXTS[slug].icon, label, button, spent, payerId: payer.id };
+      })
+  );
 }
 
 export function payReroll(input: RerollPaymentInput): RerollPayment | null {
@@ -136,7 +144,9 @@ function withMythicProficiency({
   locale,
   getSetting,
 }: RerollPaymentInput): Pick<RerollPayment, 'modifiers' | 'bonus'> | null {
-  const at = modifiers.findIndex((m) => m.type === 'proficiency' && m.enabled !== false && !m.suppressed);
+  const at = modifiers.findIndex(
+    (m) => m.type === 'proficiency' && m.enabled !== false && !m.suppressed,
+  );
   const old = modifiers[at];
   if (!old) return null;
   const value = 10 + (getSetting?.('proficiencyWithoutLevel') === true ? 0 : levelOf(actor));
@@ -147,7 +157,9 @@ function withMythicProficiency({
     modifier: value,
   };
   return {
-    modifiers: modifiers.flatMap((m, i) => (i === at ? [{ ...m, suppressed: true, replaced: true }, mythic] : m)),
+    modifiers: modifiers.flatMap((m, i) =>
+      i === at ? [{ ...m, suppressed: true, replaced: true }, mythic] : m,
+    ),
     bonus: value - old.modifier,
   };
 }

@@ -9,8 +9,7 @@ import {
   type RollDamageRef,
   type RollOutcomeReport,
 } from '@delve/shared';
-import { DuiIcon, useI18n } from '@delve/ui';
-import ActionGlyph from '../../ActionGlyph.vue';
+import { DuiActionGlyph, DuiIcon, useI18n } from '@delve/ui';
 import type { ChatCardAction, ChatCardContext, DamageOutcome } from './chatContext';
 
 /** What can be done with a card, in the order of the cards of `foundryvtt/pf2e`. */
@@ -172,8 +171,7 @@ const followUpButtons = (after: ChatCardFollowUp['after']): CardButton[] =>
       disabled: action.disabled,
       tone: isRolled.value || action.bySelected ? 'primary' : undefined,
       guarded: true,
-      run: () =>
-        emit('chat-action', { action: 'systemAction', systemActionId: action.actionId }),
+      run: () => emit('chat-action', { action: 'systemAction', systemActionId: action.actionId }),
     }));
 
 /** What a check did by the rules: the GM confirms it, chooses, or takes it back. */
@@ -278,8 +276,13 @@ const rows = computed(() => {
       >
         <DuiIcon v-if="button.icon" :name="button.icon" :size="12" />
         <span v-if="button.label" class="label">{{ button.label }}</span>
-        <ActionGlyph v-if="button.cost" :cost="button.cost" />
-        <DuiIcon v-if="button.mark" :name="button.mark.icon" :size="12" :title="button.mark.title" />
+        <DuiActionGlyph v-if="button.cost" :cost="button.cost" />
+        <DuiIcon
+          v-if="button.mark"
+          :name="button.mark.icon"
+          :size="12"
+          :title="button.mark.title"
+        />
       </button>
     </div>
   </div>

@@ -16,7 +16,10 @@ import { readPoolInput } from './poolInput';
 
 const LABELS = { strike: 'Strike', damage: 'Damage', crit: 'Crit' };
 const src = (ref: string): HudShortcutSource => ({ type: 'item', ref, name: ref, img: null });
-const group = (id: TokenHudDrawerGroup['id'], items: TokenHudDrawerItem[]): TokenHudDrawerGroup => ({
+const group = (
+  id: TokenHudDrawerGroup['id'],
+  items: TokenHudDrawerItem[],
+): TokenHudDrawerGroup => ({
   id,
   label: id,
   icon: 'box',
@@ -41,8 +44,12 @@ describe('hudShortcuts slots', () => {
     expect(readHudShortcuts(both, 'u1')).toEqual({ 1: [src('a')] });
     expect(readHudShortcuts(both, 'u2')).toEqual({ 2: [src('b')] });
     expect(both.flags.delve?.hudSpeed).toBe('fly');
-    const broken = { flags: { delve: { hudShortcuts: { u1: { 1: [{ ref: 5 }, src('a')], 2: 'x' } } } } };
-    expect(readHudShortcuts(broken as unknown as ActorDocument, 'u1')).toEqual({ 1: [null, src('a')] });
+    const broken = {
+      flags: { delve: { hudShortcuts: { u1: { 1: [{ ref: 5 }, src('a')], 2: 'x' } } } },
+    };
+    expect(readHudShortcuts(broken as unknown as ActorDocument, 'u1')).toEqual({
+      1: [null, src('a')],
+    });
   });
 
   it('picks the number of slots by width, within 10..36', () => {
@@ -64,15 +71,42 @@ describe('hudShortcuts live view', () => {
       { label: '+7', formula: '1d20+7' },
       { label: '+2', formula: '1d20+2', actionId: 'strike-attack:1:1' },
     ],
-    chipRows: [{ id: 'usage', chips: [{ id: 'reload', label: 'Reload', actionId: 'reload-weapon:1' }] }],
+    chipRows: [
+      { id: 'usage', chips: [{ id: 'reload', label: 'Reload', actionId: 'reload-weapon:1' }] },
+    ],
   };
+
+  it('puts the other usages of the weapon in circles of their own', () => {
+    const attack = {
+      id: 'thrown-m0',
+      label: '+5',
+      actionId: 'strike-attack:1:0:thrown',
+      tone: 'attack',
+    };
+    const hurt = {
+      id: 'thrown-damage',
+      label: '1d6',
+      actionId: 'strike-damage:1:normal:thrown',
+      tone: 'damage',
+    };
+    const chipRows = [{ id: 'thrown', label: 'Thrown, 20 ft', chips: [attack, hurt] }];
+    const { use } = view('strike-1', [{ ...strike, chipRows } as TokenHudDrawerItem]);
+    if (use?.type !== 'radial') throw new Error('radial expected');
+    expect(use.sections.map((s) => [s.title, s.options.map((o) => o.label)])).toEqual([
+      ['Sword', ['Strike +7', '+2']],
+      ['Thrown, 20 ft', ['+5']],
+    ]);
+  });
 
   it('opens the radial menu with the attack penalties and reload', () => {
     const v = view('strike-1', [strike]);
     expect(v.corner).toEqual({ value: '+7', kind: 'attack' });
     if (v.use?.type !== 'radial') throw new Error('radial expected');
     expect(v.use.sections[0]!.options.map((o) => o.label)).toEqual(['Strike +7', '+2', 'Reload']);
-    expect(v.use.sections[0]!.options[1]!.run).toEqual({ type: 'action', actionId: 'strike-attack:1:1' });
+    expect(v.use.sections[0]!.options[1]!.run).toEqual({
+      type: 'action',
+      actionId: 'strike-attack:1:1',
+    });
     expect(v.altKind).toBe('attack');
   });
 
@@ -82,7 +116,12 @@ describe('hudShortcuts live view', () => {
         id: 'strike-1',
         label: 'Sword',
         kind: 'strike',
-        chipRows: [{ id: 'usage', chips: [{ id: 'carry-held', label: 'Draw', actionId: 'set-carry:1:held' }] }],
+        chipRows: [
+          {
+            id: 'usage',
+            chips: [{ id: 'carry-held', label: 'Draw', actionId: 'set-carry:1:held' }],
+          },
+        ],
       },
     ]);
     expect(v.use).toEqual({ type: 'action', actionId: 'set-carry:1:held' });
@@ -95,7 +134,9 @@ describe('hudShortcuts live view', () => {
       kind: 'spell',
       rank: 3,
       inactive: spent,
-      controls: [{ id: 'cast', label: 'Cast', icon: 'play', actionId: `cast:${n}`, disabled: spent }],
+      controls: [
+        { id: 'cast', label: 'Cast', icon: 'play', actionId: `cast:${n}`, disabled: spent },
+      ],
     });
     const v = view('spell-x-e-3-s0', [slot(0, true), slot(1, false)]);
     expect(v.use).toEqual({ type: 'action', actionId: 'cast:1' });
@@ -143,9 +184,16 @@ describe('hudShortcuts live view', () => {
         card('act', { kind: 'action', actionGlyph: '2' }),
         strike,
       ]),
-      group('spells', [card('ritual', { kind: 'spell' }), card('spell', { kind: 'spell', rank: 1 })]),
+      group('spells', [
+        card('ritual', { kind: 'spell' }),
+        card('spell', { kind: 'spell', rank: 1 }),
+      ]),
     ];
-    expect(generateFillShortcuts(drawers, 10).map((s) => s.ref)).toEqual(['strike-1', 'act', 'spell']);
+    expect(generateFillShortcuts(drawers, 10).map((s) => s.ref)).toEqual([
+      'strike-1',
+      'act',
+      'spell',
+    ]);
     expect(generateFillShortcuts(drawers, 1)).toEqual([drawerItemSource(strike)]);
   });
 });

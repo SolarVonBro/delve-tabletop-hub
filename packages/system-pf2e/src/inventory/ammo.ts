@@ -1,4 +1,5 @@
 import { generateId, type ItemDocument } from '@delve/shared';
+import { findStack, stackKey } from './stacking.js';
 
 /**
  * Real ammunition of ranged weapons, matching `foundryvtt/pf2e`:
@@ -180,11 +181,33 @@ export function isAmmoFor(ammo: ItemDocument, weapon: ItemDocument): boolean {
   );
 }
 
-/** Items attached to a weapon, in order. */
-function subitemsOf(weapon: ItemDocument): ItemDocument[] {
+/** `system.stackGroup` of ammunition: how many pieces weigh as one. */
+export function ammoStackOf(item: ItemDocument): { group: string; size: number } | null {
+  const base = isAmmoItem(item) ? ammoBaseItem(item) : null;
+  if (!base) return null;
+  if (/^rounds-(?:dwarven-scattergun|explosive-dogslicer|flingflenser|harmona-gun)$/.test(base)) {
+    return { group: 'rounds-5', size: 5 };
+  }
+  const group = base.startsWith('rounds-') || base === 'cutlery' ? 'rounds' : base;
+  return STACKED_AMMO.has(group) ? { group, size: 10 } : null;
+}
+
+const STACKED_AMMO: ReadonlySet<string> = new Set([
+  'arrows',
+  'blowgun-darts',
+  'bolts',
+  'rounds',
+  'sling-bullets',
+  'wooden-taws',
+]);
+
+/** Items attached to a weapon or a shield, in order. */
+export function subitemsOf(weapon: ItemDocument): ItemDocument[] {
   const raw = sysOf(weapon).subitems;
   return Array.isArray(raw)
-    ? raw.filter((i): i is ItemDocument => typeof rec(i).id === 'string' && rec(i).system !== undefined)
+    ? raw.filter(
+        (i): i is ItemDocument => typeof rec(i).id === 'string' && rec(i).system !== undefined,
+      )
     : [];
 }
 
@@ -255,20 +278,15 @@ export function weaponAmmoState(
 const replaceIn = (items: readonly ItemDocument[], next: ItemDocument): ItemDocument[] =>
   items.map((i) => (i.id === next.id ? next : i));
 
-const stackKey = (item: ItemDocument): string => {
-  const { quantity: _q, equipped: _e, carryType: _c, containerId: _k, ...rest } = sysOf(item);
-  return JSON.stringify([item.type, item.name, rest]);
-};
-
 /** Puts an item back into the inventory, onto an equal stack when there is one. */
 function addToInventory(items: readonly ItemDocument[], item: ItemDocument): ItemDocument[] {
-  const key = stackKey(item);
-  const stack = items.find((i) => stackKey(i) === key);
+  const loose = withSystem(item, { carryType: 'worn', equipped: false, containerId: null });
+  const stack = findStack(items, loose, { anywhere: true });
   if (stack) {
     return replaceIn(items, withSystem(stack, { quantity: quantityOf(stack) + quantityOf(item) }));
   }
   const id = items.some((i) => i.id === item.id) ? generateId() : item.id;
-  return [...items, { ...withSystem(item, { carryType: 'worn', equipped: false }), id }];
+  return [...items, { ...loose, id }];
 }
 
 /** Spends the ammunition of one attack. `null` when there is not enough. */
@@ -315,7 +333,9 @@ export function consumeWeaponAmmo(
     return store(rest, addToInventory(items, spent));
   }
   if (attached && magazine) {
-    return store(replaceIn(host, withSystem(ammo, { quantity: 1, uses: { ...rawUses, value: 0 } })));
+    return store(
+      replaceIn(host, withSystem(ammo, { quantity: 1, uses: { ...rawUses, value: 0 } })),
+    );
   }
   return store(
     replaceIn(host, withSystem(ammo, { quantity: left, uses: { ...rawUses, value: uses.max } })),

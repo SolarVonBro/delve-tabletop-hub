@@ -94,7 +94,7 @@ function readShieldHp(actor: ActorDocument | null): { current: number; max: numb
   const shield = actor.items.find((it) => {
     if (it.type !== 'shield') return false;
     const s = it.system as Record<string, unknown>;
-    return s.equipped === true || s.carryType === 'held' || s.carryType === 'worn';
+    return s.equipped === true || s.carryType === 'held';
   });
   if (!shield) return null;
   const s = shield.system as Record<string, unknown>;
@@ -163,7 +163,10 @@ export function buildTokenResourceBars(
   const out: TokenResourceValue[] = [];
 
   // Bar 1 (Foundry bottom bar — defaults to `attributes.hp`)
-  const attr1 = token.bar1?.attribute !== undefined ? token.bar1.attribute : (bar0?.attribute ?? 'attributes.hp');
+  const attr1 =
+    token.bar1?.attribute !== undefined
+      ? token.bar1.attribute
+      : (bar0?.attribute ?? 'attributes.hp');
   if (attr1) {
     const custom1 = actor && readBarAttribute ? readBarAttribute(actor, attr1) : null;
     if (custom1 && custom1.max > 0) {
@@ -205,7 +208,12 @@ export function buildTokenResourceBars(
         visibility: bar1?.visibility ?? vis,
         showValues: bar1?.showValues ?? 'owner',
       });
-    } else if (attr2 === 'attributes.shield.hp' && hp.shieldMax !== null && hp.shieldMax > 0 && hp.shieldCurrent !== null) {
+    } else if (
+      attr2 === 'attributes.shield.hp' &&
+      hp.shieldMax !== null &&
+      hp.shieldMax > 0 &&
+      hp.shieldCurrent !== null
+    ) {
       out.push({
         attribute: 'attributes.shield.hp',
         value: hp.shieldCurrent,
@@ -215,7 +223,12 @@ export function buildTokenResourceBars(
         showValues: bar1?.showValues ?? 'owner',
       });
     }
-  } else if (explicitBar2 !== '' && hp.shieldMax !== null && hp.shieldMax > 0 && hp.shieldCurrent !== null) {
+  } else if (
+    explicitBar2 !== '' &&
+    hp.shieldMax !== null &&
+    hp.shieldMax > 0 &&
+    hp.shieldCurrent !== null
+  ) {
     out.push({
       attribute: 'attributes.shield.hp',
       value: hp.shieldCurrent,

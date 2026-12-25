@@ -21,6 +21,37 @@ const PLAYER_B: AclUser = { id: 'u-bob', role: USER_ROLES.PLAYER };
 const GUEST: AclUser = { id: 'u-guest', role: USER_ROLES.NONE };
 
 describe('ACL Permissions & Host-Side Secret Filtering', () => {
+  it('sends the part of an actor that the game system shows without ownership', () => {
+    const actor = createDocument('Actor', {
+      name: 'Hero',
+      type: 'character',
+      system: { secret: 'plan', level: 3 },
+      ownership: {
+        default: OWNERSHIP_LEVELS.LIMITED,
+        users: {
+          [PLAYER_A.id]: OWNERSHIP_LEVELS.OWNER,
+          [TRUSTED.id]: OWNERSHIP_LEVELS.OBSERVER,
+        },
+      },
+    });
+    const calls: string[] = [];
+    const context = {
+      actorView: (doc: { system: Record<string, unknown> }, access: 'limited' | 'observer') => {
+        calls.push(access);
+        return { system: { level: doc.system.level }, items: [] };
+      },
+    };
+    const seen = (user: AclUser, ctx = {}) =>
+      filterDocumentForUser('Actor', actor, user, ctx)?.system;
+    expect(seen(PLAYER_B, context)).toEqual({ level: 3 });
+    expect(seen(TRUSTED, context)).toEqual({ level: 3 });
+    expect(calls).toEqual(['limited', 'observer']);
+    // Owners and the GM get everything; without a system a limited player gets nothing
+    expect(seen(PLAYER_A, context)).toEqual(actor.system);
+    expect(seen(GM, context)).toEqual(actor.system);
+    expect(seen(PLAYER_B)).toEqual({});
+  });
+
   it('resolves role hierarchy and ownership inheritance', () => {
     const parentOwnership = {
       default: OWNERSHIP_LEVELS.OBSERVER,
@@ -366,7 +397,10 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
 
   it('keeps the breakdown, the result and the notes of a roll from those who must not know them', () => {
     const lich = createDocument('Actor', { name: 'Lich', ownership: { default: 0, users: {} } });
-    const hero = createDocument('Actor', { name: 'Hero', ownership: { default: 0, users: { [PLAYER_A.id]: 3 } } });
+    const hero = createDocument('Actor', {
+      name: 'Hero',
+      ownership: { default: 0, users: { [PLAYER_A.id]: 3 } },
+    });
     const rollOf = (actor: typeof lich, user: typeof GM, more: Record<string, unknown> = {}) => {
       const msg = createDocument('ChatMessage', {
         author: GM.id,
@@ -387,7 +421,11 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
             dcInfo: { label: 'AC', preadjusted: 40 },
             degreeOfSuccess: 'success',
             outcome: { lines: ['Hit'] },
-            notes: [{ text: 'all' }, { text: 'mine', visibility: 'owner' }, { text: 'gm', visibility: 'gm' }],
+            notes: [
+              { text: 'all' },
+              { text: 'mine', visibility: 'owner' },
+              { text: 'gm', visibility: 'gm' },
+            ],
             source: { notes: [{ text: 'gm' }] },
             spentItems: ['x'],
             ...more,
@@ -395,10 +433,18 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
         ],
       });
       const actorsById = new Map([lich, hero].map((a) => [a.id, a]));
-      return filterDocumentForUser('ChatMessage', msg, user, { actorsById })!.rolls[0] as Record<string, unknown>;
+      return filterDocumentForUser('ChatMessage', msg, user, { actorsById })!.rolls[0] as Record<
+        string,
+        unknown
+      >;
     };
     const seen = rollOf(lich, PLAYER_A);
-    expect(seen).toMatchObject({ formula: '2d20kh1 + ??', total: 40, degreeOfSuccess: 'success', notes: [{ text: 'all' }] });
+    expect(seen).toMatchObject({
+      formula: '2d20kh1 + ??',
+      total: 40,
+      degreeOfSuccess: 'success',
+      notes: [{ text: 'all' }],
+    });
     expect(JSON.stringify(seen)).not.toMatch(/31|Profane|preadjusted|breakdown|source|spent/);
     expect(rollOf(lich, PLAYER_A, { kind: 'damage', formula: '4d6 + 31' })['formula']).toBe('???');
 
@@ -410,8 +456,23 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
       damage: {
         total: 45,
         parts: [
-          { type: 'fire', formula: '4d6 + 31', total: 45, undoubled: 45, precision: 7, kinds: ['damage'], dice: [{ faces: 6 }] },
-          { type: 'bleed', persistent: true, formula: '1d8', total: 0, kinds: ['damage'], dice: [] },
+          {
+            type: 'fire',
+            formula: '4d6 + 31',
+            total: 45,
+            undoubled: 45,
+            precision: 7,
+            kinds: ['damage'],
+            dice: [{ faces: 6 }],
+          },
+          {
+            type: 'bleed',
+            persistent: true,
+            formula: '1d8',
+            total: 0,
+            kinds: ['damage'],
+            dice: [],
+          },
         ],
       },
     };
@@ -427,9 +488,16 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
     expect(rollOf(hero, PLAYER_A, damage)).toMatchObject(damage);
 
     const own = rollOf(hero, PLAYER_A);
-    expect(own).toMatchObject({ formula: '2d20kh1 + 31', modifiers: [{ label: 'Profane', modifier: 31 }] });
+    expect(own).toMatchObject({
+      formula: '2d20kh1 + 31',
+      modifiers: [{ label: 'Profane', modifier: 31 }],
+    });
     expect((own['notes'] as { text: string }[]).map((n) => n.text)).toEqual(['all', 'mine']);
-    expect(rollOf(lich, GM)).toMatchObject({ formula: '2d20kh1 + 31', dc: 38, breakdownHidden: true });
+    expect(rollOf(lich, GM)).toMatchObject({
+      formula: '2d20kh1 + 31',
+      dc: 38,
+      breakdownHidden: true,
+    });
 
     const buttons = {
       footer: ['Item 2'],
@@ -445,7 +513,9 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
     ]);
     expect(rollOf(hero, PLAYER_A, buttons)['actions']).toHaveLength(2);
     expect(rollOf(hero, PLAYER_A, buttons)['footer']).toBeUndefined();
-    expect(rollOf(hero, PLAYER_A, { ...buttons, footerHidden: false })['footer']).toEqual(['Item 2']);
+    expect(rollOf(hero, PLAYER_A, { ...buttons, footerHidden: false })['footer']).toEqual([
+      'Item 2',
+    ]);
     expect(rollOf(lich, GM, buttons)['footer']).toEqual(['Item 2']);
 
     const secret = rollOf(hero, PLAYER_A, { resultHidden: true });
@@ -511,7 +581,8 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
     expect(filterDocumentForUser('Combat', combat, PLAYER_A)!.combatants).toHaveLength(1);
     const [alice, hidden] = combat.combatants;
     const fight = { ...combat, started: true, round: 1, combatants: [hidden!, alice!] };
-    const turnFor = (turn: number) => filterDocumentForUser('Combat', { ...fight, turn }, PLAYER_A)!.turn;
+    const turnFor = (turn: number) =>
+      filterDocumentForUser('Combat', { ...fight, turn }, PLAYER_A)!.turn;
     expect(turnFor(0)).toBeNull();
     expect(turnFor(1)).toBe(0);
 

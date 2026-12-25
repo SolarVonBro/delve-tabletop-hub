@@ -3,3 +3,7 @@ export * from './runes.js';
 export * from './bulk.js';
 export * from './ammo.js';
 export * from './weaponPropertyRunes.js';
+export * from './hands.js';
+export * from './usage.js';
+export * from './stacking.js';
+export * from './gear.js';

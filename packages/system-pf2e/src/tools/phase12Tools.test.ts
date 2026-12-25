@@ -9,7 +9,6 @@ import { createPf2eActor } from '../schemas/index.js';
 import { PF2E_CORE_COMPENDIUM_ENTRIES, Pf2eBilingualCompendium } from '../compendium/index.js';
 import {
   GM_CORE_TREASURE_BY_LEVEL,
-  buildCharacterFromPlan,
   calculateEncounterBudget,
   calculateParticipantXp,
   evaluateEncounter,
@@ -21,144 +20,8 @@ import {
   spawnEncounterGroup,
 } from './index.js';
 
-describe('Phase 12 — PF2e Character Builder, Importers, Encounter Builder & Treasure/Shop Generator', () => {
+describe('Phase 12 — PF2e Importers, Encounter Builder & Treasure/Shop Generator', () => {
   const compendium = new Pf2eBilingualCompendium(PF2E_CORE_COMPENDIUM_ENTRIES);
-
-  describe('Step-by-Step Character Creation & Level-Up Wizard (1–20)', () => {
-    it('builds a valid Level 5 Human Warrior Fighter with feats, Rule Elements, lore, and starting gear', () => {
-      const built = buildCharacterFromPlan(
-        {
-          name: 'Ронан',
-          level: 5,
-          ancestrySlug: 'human',
-          heritageSlug: 'versatile-human',
-          backgroundSlug: 'warrior',
-          classSlug: 'fighter',
-          keyAttribute: 'str',
-          ancestryBoosts: ['str', 'con'],
-          backgroundBoosts: ['str', 'wis'],
-          freeLevel1Boosts: ['str', 'dex', 'con', 'wis'],
-          initialTrainedSkills: ['athletics', 'acrobatics', 'crafting'],
-          level1FeatSlugs: ['toughness', 'hefty-hauler'],
-          levelSteps: [
-            { level: 3, skillIncreases: ['athletics'], featSlugs: ['fleet'] },
-            {
-              level: 5,
-              attributeBoosts: ['str', 'con', 'dex', 'wis'],
-              skillIncreases: ['intimidation'],
-            },
-          ],
-          startingEquipmentSlugs: ['longsword', 'breastplate', 'steel-shield'],
-        },
-        compendium,
-      );
-
-      expect(built.valid).toBe(true);
-      expect(built.issues).toHaveLength(0);
-
-      const d = built.actor.system.derived as CharacterDerivedData;
-      expect(d.level).toBe(5);
-      // Level 1 STR: +1 anc +1 bg +1 key +1 free = +4; Level 5 partial boost -> +4 (4.5 -> +4)
-      expect(d.abilities.str).toBe(4);
-      // CON: +1 anc +1 free +1 lv5 = +3
-      expect(d.abilities.con).toBe(3);
-      // HP = Ancestry(8) + 5*(Class(10) + CON(3)) + Toughness(5) = 8 + 65 + 5 = 78
-      expect(d.maxHp).toBe(78);
-      // Speed = Human(25) + Fleet(+5 status) = 30 (breastplate STR req 3 met by STR +4, so speed penalty reduced to 0!)
-      expect(d.speeds.land).toBe(30);
-      // Bulk encumbered = 5 + STR(4) + Hefty Hauler(2) = 11; max = 10 + 4 + 2 = 16
-      expect(d.bulk.encumberedAfter).toBe(11);
-      expect(d.bulk.maxBulk).toBe(16);
-      // Athletics Expert at level 5: 5 + 4(Expert) + 4(STR) = +13
-      expect(d.skills.athletics.rank).toBe(2);
-      expect(d.skills.athletics.totalModifier).toBe(13);
-      // Warfare Lore granted by Warrior background
-      expect(d.loreSkills.some((l) => l.slug === 'warfare-lore')).toBe(true);
-      // Longsword strike prepared with Fighter Expert Martial proficiency
-      expect(d.strikes.length).toBeGreaterThanOrEqual(1);
-      const sword = d.strikes.find((s) => s.name === 'Длинный меч');
-      expect(sword).toBeDefined();
-      expect(sword?.attackModifier).toBe(13); // 5 + 4(E) + 4(STR)
-    });
-
-    it('supports Variant Rules (Dual Class + Free Archetype + Ancestry Paragon + Stamina) in Character Builder', () => {
-      const built = buildCharacterFromPlan(
-        {
-          name: 'Магический клинок',
-          level: 10,
-          ancestrySlug: 'elf',
-          heritageSlug: 'cavern-elf',
-          backgroundSlug: 'scholar',
-          classSlug: 'fighter',
-          dualClassSlug: 'wizard',
-          keyAttribute: 'str',
-          ancestryBoosts: ['dex', 'int', 'str'],
-          backgroundBoosts: ['int', 'con'],
-          freeLevel1Boosts: ['str', 'con', 'int', 'wis'],
-          initialTrainedSkills: ['athletics', 'stealth'],
-          levelSteps: [
-            { level: 5, attributeBoosts: ['str', 'con', 'int', 'dex'] },
-            { level: 10, attributeBoosts: ['str', 'con', 'int', 'wis'] },
-          ],
-        },
-        compendium,
-        {
-          dualClass: true,
-          freeArchetype: true,
-          ancestryParagon: true,
-          stamina: true,
-        },
-      );
-
-      expect(built.valid).toBe(true);
-      // Free Archetype at levels 2, 4, 6, 8, 10 -> 5 archetype feat slots!
-      expect(built.totalFeatSlotsExpected.archetype).toBe(5);
-      // Ancestry Paragon at level 10 -> extra slots at 1 + odd levels (1,1,3,5,7,9) = 6!
-      expect(built.totalFeatSlotsExpected.ancestry).toBe(6);
-
-      const d = built.actor.system.derived as CharacterDerivedData;
-      // Merged Dual Class (Fighter + Wizard): Expert Fortitude, Reflex, AND Will!
-      expect(d.saves.will.totalModifier).toBeGreaterThanOrEqual(10 + 4);
-      // Stamina variant splits HP and SP cleanly
-      expect(d.stamina).not.toBeNull();
-      expect(d.stamina!.max).toBeGreaterThan(0);
-      expect(d.maxHp).toBeGreaterThan(0);
-    });
-
-    it('rejects invalid feat prerequisites, duplicate boosts, and over-cap skill increases chronologically', () => {
-      const built = buildCharacterFromPlan(
-        {
-          name: 'Нарушитель правил',
-          level: 5,
-          ancestrySlug: 'human',
-          backgroundSlug: 'warrior',
-          classSlug: 'fighter',
-          keyAttribute: 'str',
-          ancestryBoosts: ['str', 'con'],
-          backgroundBoosts: ['str', 'dex'],
-          // Invalid: duplicate 'str' in 4 free boosts
-          freeLevel1Boosts: ['str', 'str', 'con', 'wis'],
-          // Not trained in athletics -> hefty-hauler at lv 1 must fail prereq 'athletics:1'
-          initialTrainedSkills: ['acrobatics'],
-          level1FeatSlugs: ['hefty-hauler'],
-          levelSteps: [
-            // Invalid: trying to raise athletics to Master (rank 3) at level 5 (requires lv 7!)
-            { level: 3, skillIncreases: ['athletics', 'athletics'] },
-            // Invalid: Cloud Jump requires level 15 and Legendary Athletics
-            { level: 5, skillIncreases: ['athletics'], featSlugs: ['cloud-jump'] },
-          ],
-        },
-        compendium,
-      );
-
-      expect(built.valid).toBe(false);
-      expect(built.issues.filter((i) => i.severity === 'error').length).toBeGreaterThanOrEqual(4);
-      expect(built.issues.some((i) => i.messageEn.includes('distinct attributes'))).toBe(true);
-      expect(built.issues.some((i) => i.messageEn.includes('Hefty Hauler'))).toBe(true);
-      expect(built.issues.some((i) => i.messageEn.includes('Cloud Jump'))).toBe(true);
-      expect(built.issues.some((i) => i.messageEn.includes('above rank'))).toBe(true);
-    });
-  });
 
   describe('Pathbuilder 2e & Foundry VTT PF2e Importers', () => {
     it('imports a complete Pathbuilder 2e JSON export with runes, armor, lores, spells, and coins', () => {

@@ -25,10 +25,9 @@ import {
 } from '../actors/index.js';
 import { headerPoints } from '../checks/rerolls.js';
 import { copperToCoins } from '../inventory/index.js';
-import { restCard, restForTheNight } from '../hud/rest.js';
+import { loadForRest, restCard, restForTheNight } from '../hud/rest.js';
 import { PartySystemSchema, type PartySystemData } from '../schemas/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
-import { EXPLORATION_ACTIVITY_SPECS } from './character/characterSheetData.js';
 import { formatCoinsLabel, formatSigned } from './pf2eSheetHelpers.js';
 
 const DELVE_DRAG_MIME = 'application/x-delve-drag';
@@ -102,12 +101,6 @@ function pickPortrait(): void {
   });
 }
 
-function explorationLabel(slug: string): string {
-  const spec = EXPLORATION_ACTIVITY_SPECS.find((e) => e.slug === slug);
-  if (!spec) return slug;
-  return loc.value === 'ru' ? spec.ru : spec.en;
-}
-
 function addMember(): void {
   if (!selectedAddMember.value) return;
   patchSystem({
@@ -143,6 +136,7 @@ async function partyRest(): Promise<void> {
   if (!agreed) return;
   let count = 0;
   for (const pc of memberActors.value) {
+    await loadForRest(pc);
     const rest = restForTheNight(pc, loc.value);
     if (!rest) continue;
     props.ctx.updateWorldActor(pc.id, { items: rest.items, system: rest.system });
@@ -384,11 +378,7 @@ function onDropSheet(ev: DragEvent): void {
             <tbody>
               <tr v-for="m in derived.members" :key="m.id" data-testid="pf2e-party-member-row">
                 <td>
-                  <button
-                    type="button"
-                    class="pf2e-link-btn"
-                    @click="ctx.openActorSheet?.(m.id)"
-                  >
+                  <button type="button" class="pf2e-link-btn" @click="ctx.openActorSheet?.(m.id)">
                     {{ m.name }}
                   </button>
                 </td>
@@ -409,7 +399,7 @@ function onDropSheet(ev: DragEvent): void {
                 <td>
                   <div class="pf2e-row">
                     <DuiBadge v-for="ex in m.exploration" :key="ex" tone="neutral">
-                      {{ explorationLabel(ex) }}
+                      {{ ex }}
                     </DuiBadge>
                     <span v-if="m.exploration.length === 0" class="pf2e-muted">—</span>
                   </div>

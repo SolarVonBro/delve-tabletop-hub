@@ -27,7 +27,12 @@ import {
   transferInventoryItem,
   type LootDerivedData,
 } from '../actors/index.js';
-import { coinsToCopper, copperToCoins, multiplyCoinsValue, type Coins } from '../inventory/index.js';
+import {
+  coinsToCopper,
+  copperToCoins,
+  multiplyCoinsValue,
+  type Coins,
+} from '../inventory/index.js';
 import { LootSystemSchema, type LootSystemData } from '../schemas/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import { formatCoinsLabel } from './pf2eSheetHelpers.js';
@@ -82,7 +87,8 @@ watch(
 );
 
 const selectedCustomer = computed(
-  () => worldPcs.value.find((pc) => pc.id === selectedCustomerId.value) ?? worldPcs.value[0] ?? null,
+  () =>
+    worldPcs.value.find((pc) => pc.id === selectedCustomerId.value) ?? worldPcs.value[0] ?? null,
 );
 
 const customerOptions = computed<SelectOption<string>[]>(() =>

@@ -39,7 +39,6 @@ const SKIPPED_PACKS = new Set([
   'journals',
   'rollable-tables',
   'criticaldeck',
-  'pathfinder-society-boons',
 ]);
 
 const SEGMENT_BYTES = 1_500_000;
@@ -104,13 +103,17 @@ function plainLinks(entries) {
           let out = full;
           if (kind === 'Condition') {
             out = `@UUID[Compendium.pf2e.conditionitems.Item.${conditionName(target)}]${shown}`;
-          } else if (kind === 'SpellLink') out = `@UUID[Compendium.pf2e.spells-srd.Item.${target}]${shown}`;
-          else if (kind === 'ItemLink') out = `@UUID[Compendium.pf2e.equipment-srd.Item.${target}]${shown}`;
+          } else if (kind === 'SpellLink')
+            out = `@UUID[Compendium.pf2e.spells-srd.Item.${target}]${shown}`;
+          else if (kind === 'ItemLink')
+            out = `@UUID[Compendium.pf2e.equipment-srd.Item.${target}]${shown}`;
           else if (kind === 'Unit') out = label ?? full;
           else if (kind === 'Counteract') {
             const mod = /^mod:(\d+)/.exec(target)?.[1];
             const name = label ?? (ru ? 'Нейтрализация' : 'Counteract');
-            out = mod ? `[[/r 1d20+${mod} #${ru ? 'Нейтрализация' : 'Counteract'}]]{${name}}` : name;
+            out = mod
+              ? `[[/r 1d20+${mod} #${ru ? 'Нейтрализация' : 'Counteract'}]]{${name}}`
+              : name;
           } else if (depth < 2) {
             const doc = byDoc.get(target.split(' ')[0].split('.').at(-1));
             const body = doc && ((ru && doc.descRu) || doc.descEn);
@@ -150,7 +153,10 @@ function expandTexts(entries, langs, stats) {
   /** The text is nothing but keys: it exists in Russian as soon as the keys do. */
   const translated = (text) => {
     const keys = [...text.matchAll(LOCALIZED)].map(([, key]) => key.trim());
-    const rest = text.replace(LOCALIZED, '').replace(/<[^>]*>/g, '').trim();
+    const rest = text
+      .replace(LOCALIZED, '')
+      .replace(/<[^>]*>/g, '')
+      .trim();
     return keys.length > 0 && !rest && keys.every((key) => langs.ru(key)) ? expand(text, true) : '';
   };
   const walk = (value, key) => {
@@ -327,7 +333,16 @@ function loadBabeleOverlay(pf2e, babeleDir, foundryEnLangPath) {
           }
           if (items.size === 0) items = undefined;
         }
-        if (!name && !desc && !disable && !routine && !reset && !stealthDetails && !blurb && !items) {
+        if (
+          !name &&
+          !desc &&
+          !disable &&
+          !routine &&
+          !reset &&
+          !stealthDetails &&
+          !blurb &&
+          !items
+        ) {
           continue;
         }
         const entry = {
@@ -358,7 +373,8 @@ function loadBabeleOverlay(pf2e, babeleDir, foundryEnLangPath) {
     const enPf2e = JSON.parse(fs.readFileSync(foundryEnLangPath, 'utf8'))?.PF2E ?? {};
     const ruPf2e = JSON.parse(fs.readFileSync(ruLangPath, 'utf8'))?.PF2E ?? {};
     for (const [k, enVal] of Object.entries(enPf2e)) {
-      if (!k.startsWith('Trait') || k.includes('Description') || typeof enVal !== 'string') continue;
+      if (!k.startsWith('Trait') || k.includes('Description') || typeof enVal !== 'string')
+        continue;
       const ruVal = nonEmpty(ruPf2e[k]);
       if (!ruVal) continue;
       const keySlug = k
@@ -400,24 +416,53 @@ function loadLang(...files) {
   };
 }
 
-const RULE_TEXT_FIELDS = ['label', 'text', 'title', 'relabel', 'prompt', 'details'];
+const RULE_TEXT_FIELDS = ['label', 'text', 'title', 'relabel', 'prompt', 'details', 'adjustName'];
 
 /** Rules name their texts by localization keys: puts the texts next to them, `labelRu` and `labelEn`. */
 function translateRules(rules, langs, stats) {
-  return rules.map((rule) => {
-    const out = { ...rule };
-    for (const field of RULE_TEXT_FIELDS) {
-      const key = rule[field];
-      if (typeof key !== 'string' || !/^(?:PF2E|SF2E)\./.test(key)) continue;
-      const en = langs.en(key);
+  const translate = (source, fields) => {
+    const out = { ...source };
+    for (const field of fields) {
+      const key = source[field];
+      if (typeof key !== 'string') continue;
+      const isKey = /^(?:PF2E|SF2E)\./.test(key);
+      const en = isKey ? langs.en(key) : undefined;
       const ru = langs.ru(key);
       if (en) out[`${field}En`] = en;
       if (ru) out[`${field}Ru`] = ru;
-      stats[en ? (ru ? 'ruleRu' : 'ruleEn') : 'ruleNone']++;
+      if (isKey) stats[en ? (ru ? 'ruleRu' : 'ruleEn') : 'ruleNone']++;
     }
+    return out;
+  };
+  return rules.map((rule) => {
+    const out = translate(rule, RULE_TEXT_FIELDS);
+    if (Array.isArray(rule.suboptions)) {
+      out.suboptions = rule.suboptions.map((s) =>
+        s && typeof s === 'object' ? translate(s, ['label']) : s,
+      );
+    }
+    if (rule.key !== 'ChoiceSet') return out;
+    if (Array.isArray(rule.choices)) {
+      out.choices = rule.choices.map((c) =>
+        c && typeof c === 'object' ? translate(c, ['label']) : c,
+      );
+    }
+    if (rule.allowedDrops) out.allowedDrops = translate(rule.allowedDrops, ['label']);
     return out;
   });
 }
+
+/** Our Russian for the texts of rules that Babele leaves in English. Keys go without `PF2E.`. */
+const RULE_TEXTS_RU = JSON.parse(
+  fs.readFileSync(path.join(ROOT, 'scripts', 'data', 'pf2e-rule-texts-ru.json'), 'utf8'),
+);
+
+/** Russian names of the lore skills of backgrounds: the packs name them in English only. */
+const LORE_NAMES_RU = new Map(
+  Object.entries(
+    JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts', 'data', 'pf2e-lore-ru.json'), 'utf8')),
+  ),
+);
 
 function stableStringify(value) {
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
@@ -510,6 +555,7 @@ async function main() {
     abilityBySlug: wiki.abilityBySlug,
     babeleByPackAndName: babele.babeleByPackAndName,
     babeleByName: babele.babeleByName,
+    loreNames: LORE_NAMES_RU,
   };
 
   // Merge trait RU dictionary: built-in core -> Babele ru.json -> Delve Wiki curated overrides
@@ -538,11 +584,12 @@ async function main() {
     notLocalized: 0,
   };
   const langDir = path.join(foundryRoot, 'static', 'lang');
+  const babeleRu = loadLang(path.join(babeleDir, 'generated', 'lang', 'ru.json'));
   const langs = {
     en: loadLang(
       ...['en.json', 're-en.json', 'action-en.json'].map((name) => path.join(langDir, name)),
     ),
-    ru: loadLang(path.join(babeleDir, 'generated', 'lang', 'ru.json')),
+    ru: (key) => babeleRu(key) ?? RULE_TEXTS_RU[key.replace(/^PF2E\./, '')],
   };
 
   const validate = (entry) => {
@@ -569,7 +616,10 @@ async function main() {
     if (SKIPPED_PACKS.has(pack)) {
       for (const file of walkJson(dir)) {
         const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
-        name(doc, overlay.babeleByPackAndName.get(`${pack}::${doc.name?.toLowerCase()}`)?.name ?? doc.name);
+        name(
+          doc,
+          overlay.babeleByPackAndName.get(`${pack}::${doc.name?.toLowerCase()}`)?.name ?? doc.name,
+        );
       }
       continue;
     }
@@ -582,7 +632,8 @@ async function main() {
         continue;
       }
       name(doc, entry.nameRu || entry.nameEn);
-      if (entry.rules?.length) entry = { ...entry, rules: translateRules(entry.rules, langs, stats) };
+      if (entry.rules?.length)
+        entry = { ...entry, rules: translateRules(entry.rules, langs, stats) };
       if (entry.embeddedItems?.some((ei) => ei.system.rules?.length)) {
         entry = {
           ...entry,
@@ -642,7 +693,9 @@ async function main() {
   console.log(
     `[pf2e-compendium] ${stats.localized} texts of the language file put in place, ${stats.notLocalized} not found`,
   );
-  console.log(`[pf2e-compendium] ${plainLinks(entries)} short links of the translation turned into plain ones`);
+  console.log(
+    `[pf2e-compendium] ${plainLinks(entries)} short links of the translation turned into plain ones`,
+  );
   const namedLinks = nameLinks(entries, docNames, pf2e.canonicalFoundryPack);
   console.log(
     `[pf2e-compendium] texts of rules: ${stats.ruleRu} in both languages, ${stats.ruleEn} in English only, ${stats.ruleNone} not found`,

@@ -5,7 +5,11 @@ import type {
   RollDamageRef,
   RollInspection,
 } from '@delve/shared';
-import type { ChatCardFollowUpAction, SheetChatCardRequest, TokenHudInteractionResult } from '@delve/sdk';
+import type {
+  ChatCardFollowUpAction,
+  SheetChatCardRequest,
+  TokenHudInteractionResult,
+} from '@delve/sdk';
 import { DEGREE_OF_SUCCESS_LABELS, SAVE_LABELS, type SaveType } from '../constants/index.js';
 import type { CharacterDerivedData, NpcDerivedData } from '../actors/index.js';
 import { derivedOf } from '../checks/context.js';
@@ -63,7 +67,10 @@ const penalties = (traits: readonly string[]): readonly [0, number, number] =>
   traits.includes('agile') ? [0, -4, -8] : [0, -5, -10];
 
 /** Area the player puts on the canvas. An aura goes with its caster and has no button. */
-export function spellTemplate(spell: LoadedSpell, locale: HudLocale): ChatCardTemplateMeta | undefined {
+export function spellTemplate(
+  spell: LoadedSpell,
+  locale: HudLocale,
+): ChatCardTemplateMeta | undefined {
   const { area } = spell;
   if (!area || spell.traits.includes('aura')) return undefined;
   const [ru, en] = AREA_SHAPES[area.type];
@@ -81,7 +88,9 @@ export function spellTemplate(spell: LoadedSpell, locale: HudLocale): ChatCardTe
   }
 }
 
-const AREA_SHAPES: Readonly<Record<NonNullable<LoadedSpell['area']>['type'], readonly [string, string]>> = {
+const AREA_SHAPES: Readonly<
+  Record<NonNullable<LoadedSpell['area']>['type'], readonly [string, string]>
+> = {
   burst: ['взрыв', 'burst'],
   cone: ['конус', 'cone'],
   emanation: ['эманация', 'emanation'],
@@ -94,7 +103,9 @@ export function spellDamageButton(
   item: ItemDocument,
   spell: LoadedSpell,
   entryId: string,
-): Pick<SheetChatCardRequest, 'damageFormula' | 'damageType' | 'damageKinds'> & { damageRef?: RollDamageRef } {
+): Pick<SheetChatCardRequest, 'damageFormula' | 'damageType' | 'damageKinds'> & {
+  damageRef?: RollDamageRef;
+} {
   const damageFormula = spellDamageFormula(spell);
   if (!damageFormula) return {};
   const loaded = { ...item.system, damage: spell.damage, traits: { value: spell.traits } };
@@ -140,7 +151,9 @@ export function spellCard(ctx: HudActionContext, input: SpellCardInput): SheetCh
         : isFocusSpell(spell)
           ? t('Фокусное заклинание', 'Focus Spell')
           : t('Заклинание', 'Spell');
-  const tradition = text(sysOf(ctx.prepared.items.find((it) => it.id === stats.entryId) ?? spell).tradition);
+  const tradition = text(
+    sysOf(ctx.prepared.items.find((it) => it.id === stats.entryId) ?? spell).tradition,
+  );
   const card: SheetChatCardRequest = {
     itemId: spell.id,
     title: loaded.name,
@@ -214,7 +227,9 @@ export function spellCard(ctx: HudActionContext, input: SpellCardInput): SheetCh
   const defended = isSaveType(save) || loaded.traits.includes('attack');
   return {
     ...card,
-    ...(defended && stats.dc !== null ? { inspect: castInspection(ctx, spell, stats.entryId, loaded) } : {}),
+    ...(defended && stats.dc !== null
+      ? { inspect: castInspection(ctx, spell, stats.entryId, loaded) }
+      : {}),
     ...spellDamageButton(spell, loaded, stats.entryId),
     actions,
     template: spellTemplate(loaded, locale) ?? null,
@@ -264,7 +279,13 @@ export function rollCounteract(
   if (!card || !stat.counteract) return null;
   const label = t('Проверка нейтрализации', 'Counteract Check');
   const modifiers = statisticModifiers(
-    { slug: 'counteract', mod: stat.counteract.totalModifier, rank: null, label, report: stat.counteract },
+    {
+      slug: 'counteract',
+      mod: stat.counteract.totalModifier,
+      rank: null,
+      label,
+      report: stat.counteract,
+    },
     locale,
   );
   const upTo = (highest: number): string =>
@@ -279,7 +300,10 @@ export function rollCounteract(
       `Эффект нейтрализуется, если его круг нейтрализации ниже ${rank}.`,
       `Counteract the target if its counteract rank is less than ${rank}.`,
     ),
-    criticalFailure: t('Вам не удаётся нейтрализовать эффект.', 'You fail to counteract the target.'),
+    criticalFailure: t(
+      'Вам не удаётся нейтрализовать эффект.',
+      'You fail to counteract the target.',
+    ),
   };
   const notes: ChatCardOutcomeNote[] = [
     {
@@ -360,7 +384,9 @@ export function rollCardSave(ctx: HudActionContext, save: string): TokenHudInter
   const card = ctx.viewer.card;
   const stat = isSaveType(save) ? getStatistic(prepared, save, locale) : null;
   if (!stat) {
-    return refuse(t(`${prepared.name}: нет такого спасброска`, `${prepared.name} has no such save`));
+    return refuse(
+      t(`${prepared.name}: нет такого спасброска`, `${prepared.name} has no such save`),
+    );
   }
   const modifiers = statisticModifiers(stat, locale);
   const label = `${t('Спасбросок', 'Saving Throw')}: ${stat.label}`;

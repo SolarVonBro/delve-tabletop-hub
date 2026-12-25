@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { DELETE_KEY, sha256Hex } from '@delve/shared';
 import {
+  FrameAssembler,
   base64ToBytes,
   bytesToBase64,
   decodeEphemeralMessage,
   decodeStateMessage,
   encodeEphemeralMessage,
   encodeStateMessage,
+  splitFrame,
   type EphemeralWireMessage,
   type StateWireMessage,
 } from './index.js';
@@ -101,5 +103,22 @@ describe('@delve/networking — wire protocol and binary codec', () => {
 
     const b64 = bytesToBase64(dragFrame);
     expect(base64ToBytes(b64)).toEqual(dragFrame);
+  });
+
+  it('splits a large message and drops one that lost a part', () => {
+    const message = Uint8Array.from({ length: 1000 }, (_, i) => i % 256);
+    const parts = splitFrame(message, 109);
+    expect(parts).toHaveLength(10);
+    expect(splitFrame(message)).toEqual([message]);
+
+    const inbox = new FrameAssembler();
+    expect(parts.slice(0, 9).map((part) => inbox.push(part))).toEqual(Array(9).fill(null));
+    expect(inbox.push(parts[9]!)).toEqual(message);
+
+    // The connection dropped in the middle: the next message still comes through whole.
+    inbox.push(parts[0]!);
+    expect(inbox.push(parts[2]!)).toBeNull();
+    expect(inbox.push(new Uint8Array([0xd1, 1]))).toEqual(new Uint8Array([0xd1, 1]));
+    expect(parts.map((part) => inbox.push(part)).at(-1)).toEqual(message);
   });
 });

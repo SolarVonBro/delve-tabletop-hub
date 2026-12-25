@@ -12,6 +12,8 @@ import { phase21MessagesEn, phase21MessagesRu } from './i18n/phase21Messages';
 import { phase22MessagesEn, phase22MessagesRu } from './i18n/phase22Messages';
 import { hudMessagesEn, hudMessagesRu } from './i18n/hudMessages';
 import { hudSidebarMessagesEn, hudSidebarMessagesRu } from './i18n/hudSidebarMessages';
+import { itemMessagesEn, itemMessagesRu } from './i18n/itemMessages';
+import { tradeMessagesEn, tradeMessagesRu } from './i18n/tradeMessages';
 
 async function boot(): Promise<void> {
   const params = new URLSearchParams(window.location.search);
@@ -57,6 +59,10 @@ async function boot(): Promise<void> {
   ui.i18n.registerMessages('en', hudMessagesEn);
   ui.i18n.registerMessages('ru', hudSidebarMessagesRu);
   ui.i18n.registerMessages('en', hudSidebarMessagesEn);
+  ui.i18n.registerMessages('ru', itemMessagesRu);
+  ui.i18n.registerMessages('en', itemMessagesEn);
+  ui.i18n.registerMessages('ru', tradeMessagesRu);
+  ui.i18n.registerMessages('en', tradeMessagesEn);
   createApp(App).use(ui).mount('#app');
 }
 

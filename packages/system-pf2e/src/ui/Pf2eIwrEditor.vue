@@ -9,7 +9,13 @@ import {
   useI18n,
   type SelectOption,
 } from '@delve/ui';
-import { iwrLabel, iwrTypeName, type IwrImmunity, type IwrProfile, type IwrResistance } from '../damage/iwr.js';
+import {
+  iwrLabel,
+  iwrTypeName,
+  type IwrImmunity,
+  type IwrProfile,
+  type IwrResistance,
+} from '../damage/iwr.js';
 import { IWR_TYPES } from '../damage/iwrLabels.js';
 
 /**
@@ -36,6 +42,8 @@ const props = defineProps<{
   prepared: IwrProfile;
   editable: boolean;
   locale: 'ru' | 'en';
+  /** Edits one list of the three. */
+  only?: Kind;
 }>();
 const emit = defineEmits<{ change: [iwr: StoredIwr] }>();
 const { t } = useI18n();
@@ -47,7 +55,7 @@ const SHORT: Record<Kind, string> = {
   resistances: 'pf2e.npc.resShort',
 };
 
-const kind = ref<Kind>('resistances');
+const kind = ref<Kind>(props.only ?? 'resistances');
 const type = ref<string | null>(null);
 const value = ref<number | null>(5);
 const exceptions = ref<string[]>([]);
@@ -59,7 +67,7 @@ const key = (entry: IwrImmunity & Partial<IwrResistance>): string =>
   JSON.stringify([entry.type, entry.exceptions ?? [], entry.doubleVs ?? []]);
 
 const chips = computed(() =>
-  KINDS.flatMap((of) =>
+  KINDS.filter((of) => !props.only || of === props.only).flatMap((of) =>
     props.prepared[of].map((entry, position) => {
       const source = (entry as { source?: string }).source;
       return {
@@ -119,7 +127,10 @@ function setList(name: 'exceptions' | 'doubleVs', next: string[]): void {
 }
 
 function without(of: Kind, index: number): StoredIwr {
-  return { ...props.stored, [of]: (props.stored[of] as StoredEntry[]).filter((_, i) => i !== index) };
+  return {
+    ...props.stored,
+    [of]: (props.stored[of] as StoredEntry[]).filter((_, i) => i !== index),
+  };
 }
 
 function remove(of: Kind, index: number): void {
@@ -184,6 +195,7 @@ function save(): void {
     <form v-if="editable" class="editor" @submit.prevent="save">
       <div class="pf2e-row">
         <DuiSelect
+          v-if="!only"
           :model-value="kind"
           :options="kindOptions"
           size="sm"
@@ -196,7 +208,13 @@ function save(): void {
           :placeholder="t('pf2e.iwr.type')"
           size="sm"
         />
-        <DuiNumberField v-if="kind !== 'immunities'" v-model="value" :min="1" :max="100" size="sm" />
+        <DuiNumberField
+          v-if="kind !== 'immunities'"
+          v-model="value"
+          :min="1"
+          :max="100"
+          size="sm"
+        />
         <DuiButton
           type="submit"
           variant="secondary"
@@ -210,7 +228,12 @@ function save(): void {
           {{ t('pf2e.iwr.cancel') }}
         </DuiButton>
       </div>
-      <div v-for="list in type ? lists : []" :key="list.name" class="pf2e-row" :data-testid="`iwr-${list.name}`">
+      <div
+        v-for="list in type ? lists : []"
+        :key="list.name"
+        class="pf2e-row"
+        :data-testid="`iwr-${list.name}`"
+      >
         <span class="pf2e-muted">{{ list.label }}</span>
         <span v-for="slug in list.values" :key="slug" class="pf2e-cond-chip">
           {{ iwrTypeName(slug, locale) }}
@@ -218,7 +241,12 @@ function save(): void {
             type="button"
             class="pf2e-cond-btn"
             :aria-label="t('pf2e.iwr.remove', { name: iwrTypeName(slug, locale) })"
-            @click="setList(list.name, list.values.filter((other) => other !== slug))"
+            @click="
+              setList(
+                list.name,
+                list.values.filter((other) => other !== slug),
+              )
+            "
           >
             ×
           </button>

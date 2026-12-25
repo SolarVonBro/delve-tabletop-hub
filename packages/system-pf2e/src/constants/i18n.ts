@@ -1,4 +1,13 @@
 import type { MessageDictionary } from '@delve/shared';
+import { LANGUAGE_LABELS } from './languages.js';
+
+/** Languages that may be the common one of a campaign. */
+const commonLanguages = (locale: 'ru' | 'en'): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(LANGUAGE_LABELS)
+      .filter(([slug]) => slug !== 'common')
+      .map(([slug, label]) => [slug, label[locale]]),
+  );
 
 export const PF2E_I18N_RU: MessageDictionary = {
   pf2e: {
@@ -29,19 +38,25 @@ export const PF2E_I18N_RU: MessageDictionary = {
       },
       ancestryParagon: {
         name: 'Образец родословной (Ancestry Paragon)',
-        hint: 'Дополнительные черты родословной.',
+        hint: 'Две черты родословной на 1 уровне и по одной на каждом следующем нечётном: 11 к 20 уровню.',
       },
       mythic: {
         name: 'Мифические правила (Mythic)',
-        hint: 'Мифический ранг и мифические очки.',
+        hint: 'Персонажи получают мифические призвания, черты и предназначения, а мифические очки заменяют очки героизма. При альтернативном развитии мифический ранг растёт отдельно от уровня.',
+        choices: {
+          disabled: 'Выключены',
+          enabled: 'Включены',
+          'variant-tiers': 'Альтернативное мифическое развитие',
+        },
       },
-      relics: {
-        name: 'Реликвии (Relics)',
-        hint: 'Растущие вместе с героями реликвии.',
+      campaignFeats: {
+        name: 'Черты кампании',
+        hint: 'Добавляет на листы персонажей раздел для черт, которые даёт кампания.',
       },
-      defaultHeroPoints: {
-        name: 'Очки героизма в начале сессии',
-        hint: 'Сколько очков героизма получает персонаж в начале игры (0–3).',
+      commonLanguage: {
+        name: 'Общий язык кампании',
+        hint: 'Язык, который в этих краях называют общим. Персонажу, который знает общий, он не считается ещё одним языком.',
+        choices: { none: 'Не задан', ...commonLanguages('ru') },
       },
       metagameShowDcs: {
         name: 'Показывать КС игрокам',
@@ -110,8 +125,9 @@ export const PF2E_I18N_RU: MessageDictionary = {
         hint: 'Атака по скрытой или невидимой цели сначала бросает плоскую проверку: при провале атака промахивается. Когда выключено, плоскую проверку бросают вручную.',
       },
       reachEnforcement: {
-        name: 'Проверка досягаемости для лута/трупов',
-        hint: 'Не даёт игрокам открывать сундуки и трупы вне досягаемости токена.',
+        name: 'Проверка зоны досягаемости',
+        hint: 'Ограничить взаимодействие игроков с объектами на карте их зоной досягаемости.',
+        choices: { corpses: 'Трупы', loot: 'Сокровища', merchants: 'Торговцы и обмен' },
       },
       statusEffectShowCombatMessage: {
         name: 'Показывать состояния в бою',
@@ -258,19 +274,25 @@ export const PF2E_I18N_EN: MessageDictionary = {
       },
       ancestryParagon: {
         name: 'Ancestry Paragon',
-        hint: 'Extra ancestry feats.',
+        hint: 'Two ancestry feats at 1st level and one at every odd level after it: 11 by 20th level.',
       },
       mythic: {
-        name: 'Mythic',
-        hint: 'Mythic rank and Mythic Points.',
+        name: 'Mythic Rules',
+        hint: 'Characters get mythic callings, feats and destinies, and Mythic Points take the place of Hero Points. With the alternate progression the mythic tier grows apart from the level.',
+        choices: {
+          disabled: 'Disabled',
+          enabled: 'Enabled',
+          'variant-tiers': 'Alternate Mythic Progression',
+        },
       },
-      relics: {
-        name: 'Relics',
-        hint: 'Relics that grow with the heroes.',
+      campaignFeats: {
+        name: 'Campaign Feats',
+        hint: 'Adds a section to all character sheets for the feats of the campaign.',
       },
-      defaultHeroPoints: {
-        name: 'Hero Points at session start',
-        hint: 'Hero Points each character gets when play starts (0-3).',
+      commonLanguage: {
+        name: 'Common Language of the Campaign',
+        hint: 'The language that people of the region call Common. For a character who knows Common it does not count as one more language.',
+        choices: { none: 'Not set', ...commonLanguages('en') },
       },
       metagameShowDcs: {
         name: 'Show DCs to players',
@@ -339,8 +361,9 @@ export const PF2E_I18N_EN: MessageDictionary = {
         hint: 'An attack against a concealed or hidden target rolls the flat check first and misses when it fails. When off, the flat check is rolled by hand.',
       },
       reachEnforcement: {
-        name: 'Enforce Reach on Loot / Corpses',
-        hint: 'Prevents players from opening loot/corpses outside token manipulate reach.',
+        name: 'Reach Enforcement',
+        hint: 'Enforce reach when players attempt to interact with certain objects on the canvas.',
+        choices: { corpses: 'Corpses', loot: 'Loot', merchants: 'Traders' },
       },
       statusEffectShowCombatMessage: {
         name: 'Show Conditions during Encounters',

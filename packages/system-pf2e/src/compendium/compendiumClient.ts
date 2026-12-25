@@ -5,6 +5,7 @@ import {
   type CompendiumWorkerRequest,
   type CompendiumWorkerResponse,
 } from './segmented.js';
+import type { CompendiumItemHit, CompendiumItemQuery } from './itemQuery.js';
 import type {
   CompendiumCategory,
   CompendiumFacetCatalog,
@@ -23,6 +24,7 @@ export interface CompendiumRuntimeApi {
   listCategory(category: CompendiumCategory): Promise<Pf2eCompendiumEntry[]>;
   categoryEntries(category: CompendiumCategory): Promise<Pf2eCompendiumEntry[]>;
   getEntries(ids: readonly string[]): Promise<Pf2eCompendiumEntry[]>;
+  queryItems(query: CompendiumItemQuery): Promise<CompendiumItemHit[]>;
   summaries(): Promise<Pf2eCompendiumEntry[]>;
   dispose(): void;
 }
@@ -61,6 +63,7 @@ function clientFrom(
     listCategory: (category) => run({ op: 'listCategory', category }),
     categoryEntries: (category) => run({ op: 'categoryEntries', category }),
     getEntries: (ids) => run({ op: 'getEntries', ids: [...ids] }),
+    queryItems: (query) => run({ op: 'queryItems', query }),
     summaries: () => run({ op: 'summaries' }),
     dispose,
   };

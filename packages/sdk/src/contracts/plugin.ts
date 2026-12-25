@@ -1,5 +1,6 @@
 import type {
   ActorDocument,
+  ActorViewFilter,
   ChatCardActionHandler,
   ChatCardEntry,
   ChatCardOutcomeNote,
@@ -107,9 +108,10 @@ export interface SettingDefinition<T = unknown> {
    * `client`: this computer only; `user`: per user, kept by the GM.
    */
   scope: 'world' | 'client' | 'user';
-  type: 'boolean' | 'number' | 'string' | 'select' | 'object';
+  /** `set`: any of the `choices`, stored as a list of their values. */
+  type: 'boolean' | 'number' | 'string' | 'select' | 'set' | 'object';
   default: T;
-  /** `select`: value -> label (i18n key or text). */
+  /** `select` and `set`: value -> label (i18n key or text). */
   choices?: Record<string, string>;
   /** `number`: allowed range; values outside are clamped. */
   range?: { min: number; max: number; step?: number };
@@ -859,12 +861,22 @@ export interface SheetDropPayload {
   packId?: string;
   documentType?: string;
   rawDocument?: Record<string, unknown>;
+  /** Actor the item was dragged from, when it was another sheet. */
+  actorId?: string;
+  /** Token the item was dragged from: an unlinked one carries things of its own. */
+  tokenId?: string;
+  /** Item of that actor, for cards whose `id` is not the item. */
+  itemId?: string;
+  /** Pieces of a stack that change hands; all of them by default. */
+  quantity?: number;
+  /** Keeps what was given apart from the same things that are there already. */
+  newStack?: boolean;
+  /** Dropped with Shift: a thing for somebody else's character is a present, not an offer to trade. */
+  gift?: boolean;
   /** Optional target container item id when dropping into an inventory container. */
   targetContainerId?: string | null;
-  /** Optional feat slot key when dropping directly onto a character feat slot. */
+  /** Place on the sheet that only the system understands: a feat slot, for one. */
   targetSlot?: string | null;
-  /** Replaces existing embedded item of the same type (e.g. ancestry/heritage/background/class/deity). */
-  replaceSingleton?: boolean;
 }
 
 /**
@@ -890,10 +902,14 @@ export interface SheetContext<
   readonly isLimited: boolean;
   readonly locale: { readonly value: 'ru' | 'en' };
   readonly parentActorId?: string | null;
+  /** Token whose own copy of the actor is open. */
+  readonly tokenId?: string;
   /** Patches top-level or nested `system` fields on the document with ACL validation and live re-prep. */
   updateDocument(patch: Partial<TDoc> & { system?: Record<string, unknown> }): void;
-  /** Embedded Item helpers (applicable to Actor sheets). */
+  /** Embedded Item helpers (applicable to Actor sheets). The item may ask for choices first. */
   addEmbeddedItem(item: ItemDocument): void;
+  /** Puts made or bought things into the inventory one after another: each joins an equal stack. */
+  receiveItems?(items: readonly ReceivedItem[]): Promise<void>;
   updateEmbeddedItem(
     itemId: string,
     patch: Partial<ItemDocument> & { system?: Record<string, unknown> },
@@ -918,10 +934,24 @@ export interface SheetContext<
     accept?: 'image' | 'audio' | 'video' | 'all';
     onPick: (ref: string) => void;
   }): void;
+  /** Address for `<img>` of a stored picture: files of the world library are kept as `asset:<hash>`. */
+  imageUrl?(src: string): string;
+  /** Opens a picture in its own window; the GM can show it to the players from there. */
+  showImage?(image: { src: string; title: string }): void;
+  /** Seconds of the game clock: how long the effects still last. */
+  getWorldTime?(): number;
+  /** Items of the world the viewer may see. */
+  getWorldItems?(): readonly ItemDocument[];
+  /** Opens a sheet to read: `Item.<id>` of the world or the id of a compendium entry. */
+  viewItem?(ref: string): void;
   /** Optional lazy TipTap rich-text editor component provided by the host (zero bundle duplication). */
   readonly richTextEditor?: unknown;
   /** Reads a registered world/system setting value (e.g. PF2e variant rules like `freeArchetype`). */
   getSystemSetting?<T = unknown>(key: string): T | undefined;
+  /** Asks what an action needs to know (`TokenHudInteractionResult.dialog`); the answer runs the next one. */
+  showActionDialog?(dialog: TokenHudDialog, run: (actionId: string) => void): void;
+  /** Opens a window registered with `registerActorPanel` for this actor; when it is open, closes or raises it. */
+  toggleActorPanel?(panelId: string, arg: string): void;
   /** Why the actor cannot roll initiative now; `null` = it can. */
   initiativeBlock?(): 'noEncounter' | 'alreadyRolled' | null;
   /** Starts interactive measured template placement on the active scene canvas. */
@@ -952,8 +982,25 @@ export interface SheetContext<
   assignCharacterToUser(userId: string | null): void;
   /** Handles a drag-and-drop payload from world directories or compendium browser onto the sheet. */
   handleDrop(payload: SheetDropPayload): void;
+  /** Item of another actor behind a dragged card, if the viewer may take it: for a question before the drop. */
+  draggedItem?(payload: SheetDropPayload): ItemDocument | null;
   /** Module-contributed extra tabs for this document type. */
   getExtraTabs(): readonly SheetTabRegistration[];
+}
+
+/** A small window over a part of an actor, `AttackPopout` of PF2e: an attack without the whole sheet. */
+export interface ActorPanelRegistration {
+  readonly id: string;
+  /** Gets the `SheetContext` of the actor as `ctx` and what the window is about as `arg`. */
+  readonly component: unknown;
+  readonly defaultWidth?: number;
+  /** Height of a window that scrolls; without it the window is as high as what it shows. */
+  readonly defaultHeight?: number;
+  readonly icon?: string;
+  /** An open window comes to the front instead of closing at the second click. */
+  readonly staysOpen?: boolean;
+  /** `null` when the actor has nothing of the kind: the window does not open. */
+  title(actor: ActorDocument, arg: string, locale: 'ru' | 'en'): string | null;
 }
 
 export interface SheetRegistration {
@@ -1028,9 +1075,18 @@ export interface CompendiumBrowserFilter {
     rarities?: readonly string[];
     traits?: readonly string[];
     traitMode?: 'and' | 'or';
+    /** Entries with any of these traits are left out. */
+    omitTraits?: readonly string[];
     traditions?: readonly string[];
+    /** Cost of actions: `1`, `2`, `3`, `reaction`, `free`, `passive`. */
+    actionCosts?: readonly string[];
+    /** Ranks of spells; 0 = cantrips. */
+    spellRanks?: readonly number[];
+    /** Kinds of spells: `cantrip`, `focus`, `ritual`, `spell`. */
+    spellCategories?: readonly string[];
     source?: string;
     featCategory?: string;
+    featCategories?: readonly string[];
     onlyTranslated?: boolean;
     [key: string]: unknown;
   }>;
@@ -1428,6 +1484,11 @@ export interface TokenHudDrawerItem {
     readonly width?: number;
     readonly angle?: number;
   } | null;
+  /**
+   * Window of the game system that a click on the hotbar opens and closes instead of the use of the
+   * card (`registerActorPanel`).
+   */
+  readonly panel?: { readonly id: string; readonly arg: string };
   /** Nesting level: contents of a container, feats granted by another feat. */
   readonly depth?: number;
   /** Spent, stowed or otherwise unavailable card, drawn dimmed. */
@@ -1449,7 +1510,12 @@ export interface TokenHudDrawerSection {
   readonly headerRankLabel?: string;
   readonly headerActionId?: string;
   /** Optional counter slider on section header (e.g. Focus Pool `< 1/1 >`). */
-  readonly headerCounter?: { readonly value: number; readonly max: number; readonly decActionId: string; readonly incActionId: string };
+  readonly headerCounter?: {
+    readonly value: number;
+    readonly max: number;
+    readonly decActionId: string;
+    readonly incActionId: string;
+  };
   readonly items: readonly TokenHudDrawerItem[];
 }
 
@@ -1474,7 +1540,11 @@ export interface TokenHudDrawerGroup {
     readonly options: readonly { readonly value: string; readonly label: string }[];
   };
   readonly headerSummary?: string;
-  readonly headerAction?: { readonly label: string; readonly actionId: string; readonly icon?: string };
+  readonly headerAction?: {
+    readonly label: string;
+    readonly actionId: string;
+    readonly icon?: string;
+  };
   readonly sections: readonly TokenHudDrawerSection[];
 }
 
@@ -1534,6 +1604,8 @@ export interface TokenHudViewerContext {
   readonly worldTime?: number;
   /** Reads a world setting of the active game system. */
   readonly getSetting?: (key: string) => unknown;
+  /** Items of the world that the viewer sees. */
+  readonly getWorldItems?: () => readonly ItemDocument[];
   /** Macros pinned to this actor, listed in the Extras sidebar. */
   readonly macros?: readonly {
     readonly id: string;
@@ -1572,7 +1644,11 @@ export interface TokenHudDialog {
   readonly hint?: string;
   readonly img?: string;
   /** Facts shown above the controls, e.g. the DC of every skill that identifies an item. */
-  readonly rows?: readonly { readonly label: string; readonly value: string; readonly hint?: string }[];
+  readonly rows?: readonly {
+    readonly label: string;
+    readonly value: string;
+    readonly hint?: string;
+  }[];
   /** Changing the selection runs `actionPrefix + value` and shows the dialog it returns. */
   readonly select?: TokenHudItemSelect;
   readonly form?: {
@@ -1597,9 +1673,17 @@ export interface TokenHudDialog {
   }[];
 }
 
+/** A thing that comes into the inventory with what belongs to it: a scroll with its spell. */
+export interface ReceivedItem {
+  readonly item: ItemDocument;
+  readonly companions?: readonly ItemDocument[];
+}
+
 export interface TokenHudInteractionResult {
   readonly actorSystemPatch?: Record<string, unknown>;
   readonly actorItemsPatch?: ItemDocument[];
+  /** Things the creature gets after the patches, through the `ActorItemsProvider`: they join equal stacks. */
+  readonly receiveItems?: readonly ReceivedItem[];
   readonly tokenDispositionPatch?: TokenDocument['disposition'];
   readonly rollRequest?: SheetRollRequest;
   readonly chatCard?: SheetChatCardRequest;
@@ -1624,6 +1708,8 @@ export interface TokenHudInteractionResult {
   readonly executeMacroId?: string;
   /** Nothing happened yet: the answer runs the next action. */
   readonly dialog?: TokenHudDialog;
+  /** Opens this window of the actor instead of `dialog`; a token without an actor of its own gets the dialog. */
+  readonly panel?: { readonly id: string; readonly arg: string };
   /**
    * Nothing happened yet: the action needs compendium data that is being loaded. The host waits for
    * the promise (it never rejects) and runs the same action once more.
@@ -1730,7 +1816,9 @@ export interface TokenHudModelProvider {
     viewer: TextLinkViewer,
   ): TextAreaLink | null;
   /** Checks for the panel of dice in the chat; `text` stands on the die. */
-  quickRolls?(locale: 'ru' | 'en'): readonly { readonly text: string; readonly request: SheetRollRequest }[];
+  quickRolls?(
+    locale: 'ru' | 'en',
+  ): readonly { readonly text: string; readonly request: SheetRollRequest }[];
   /** Name of a trait in the viewer's language, for cards and dialogs that carry its slug. */
   traitLabel?(slug: string, locale: 'ru' | 'en'): string;
   buildHudModel(
@@ -1835,10 +1923,7 @@ export interface CombatHooksDefinition {
     statistic?: string,
   ) => SheetRollRequest | null;
   /** What initiative can be rolled with instead of the usual statistic. */
-  initiativeStatistics?: (
-    actor: ActorDocument,
-    locale: 'ru' | 'en',
-  ) => InitiativeStatistics | null;
+  initiativeStatistics?: (actor: ActorDocument, locale: 'ru' | 'en') => InitiativeStatistics | null;
   tieBreaker?: InitiativeTieBreaker;
   /** What kind of creature never rolls initiative of its own (a minion); `null` = it does. */
   excludes?: (actor: ActorDocument, locale: 'ru' | 'en') => string | null;
@@ -1963,7 +2048,7 @@ export interface DelveActorMapper {
     actor: ActorDocument,
     record: Readonly<Record<string, unknown>>,
   ): Record<string, unknown>;
-  /** Dotted path inside the actor where the readable article text is mirrored (e.g. `system.details.biography`). */
+  /** Dotted path inside the actor where the readable article text is mirrored (e.g. `system.details.biography.backstory`). */
   articleHtmlPath?(actorType: string): string | null;
 }
 
@@ -2001,6 +2086,154 @@ export interface PluginContext {
   onSettingChange<T>(key: string, handler: (value: T, previous: T) => void): Disposable;
 }
 
+/** A possible answer to a question that adding an item raises. */
+export interface ActorItemChoice {
+  readonly value: unknown;
+  readonly label: string;
+  readonly img?: string;
+  /** Item behind the answer: the id of a compendium entry, or `Item.<id>` for one of the world. */
+  readonly ref?: string;
+}
+
+/** What an item has to know before it can be added: the skill of a feat, the feat of a feat. */
+export interface ActorItemQuestion {
+  readonly flag: string;
+  /** Item that asks; granted items ask as well. */
+  readonly itemName: string;
+  readonly prompt: string;
+  readonly img: string;
+  readonly choices: readonly ActorItemChoice[];
+  /** The question may be left open; label of that answer. */
+  readonly noneLabel?: string;
+  /** An answer that is not on the list may be typed in. */
+  readonly allowCustom?: boolean;
+  /** An item may be dropped on the question; says which. */
+  readonly dropLabel?: string;
+  /** Why the previous answer was not accepted. */
+  readonly note?: string;
+}
+
+export type ActorItemAnswer =
+  | { readonly kind: 'value'; readonly value: unknown }
+  | { readonly kind: 'custom'; readonly text: string }
+  | { readonly kind: 'drop'; readonly item: ItemDocument }
+  | { readonly kind: 'none' };
+
+/** Difference to the items of an actor: applied to the items as they are when it arrives. */
+export interface ActorItemsChange {
+  /** New items; the added item goes first, what it granted follows. */
+  readonly create: readonly ItemDocument[];
+  readonly update: readonly ItemDocument[];
+  readonly remove: readonly string[];
+  /** Fields of the system data that change as well: coins go into the purse, not among the items. */
+  readonly system?: Readonly<Record<string, unknown>>;
+  readonly notices: readonly { readonly level: 'info' | 'warning'; readonly text: string }[];
+}
+
+interface ActorItemsRequest {
+  /** Stored actor, without derived data. */
+  readonly actor: ActorDocument;
+  readonly locale: 'ru' | 'en';
+}
+
+/**
+ * What the game system does when items get on and off an actor: questions, items that come and go
+ * together, one class in place of another.
+ */
+/** A thing or a kind of coins that a creature can give away in a trade. */
+export interface TradeGood {
+  readonly id: string;
+  /** Name everybody sees: an unidentified thing keeps its secret. */
+  readonly name: { readonly ru: string; readonly en: string };
+  readonly img: string;
+  readonly quantity: number;
+  /** Put away into a bag: the other side does not see it. */
+  readonly stowed: boolean;
+}
+
+/** One side of a trade: stored actor and how many pieces of its goods (`TradeGood.id`) it gives. */
+export interface TradeOffer {
+  readonly actor: ActorDocument;
+  readonly marked: Readonly<Record<string, number>>;
+}
+
+/** Exchange of things between two creatures; the host runs it for both sides. */
+export interface ActorTradeProvider {
+  /** Allies see what the other one carries, neutral ones only what is offered; `null` = no trade. */
+  relation(self: ActorDocument, other: ActorDocument): 'ally' | 'neutral' | null;
+  /** Whether the world lets only those trade who reach each other. */
+  checksReach(): boolean;
+  /** How far the creature hands things over, in units of the scene. */
+  reach(actor: ActorDocument, token: TokenDocument): number;
+  goods(actor: ActorDocument): readonly TradeGood[];
+  /** What changes on each side; `null` = something offered is not there any more. */
+  exchange(
+    sides: readonly [TradeOffer, TradeOffer],
+    locale: 'ru' | 'en',
+  ): Promise<readonly [ActorItemsChange, ActorItemsChange] | null>;
+  /** What the table reads during an encounter. `good` is absent when both sides gave something. */
+  card(
+    exchange: { readonly giver: string; readonly receiver: string; readonly good?: TradeGood },
+    locale: 'ru' | 'en',
+  ): {
+    readonly title: string;
+    readonly content: string;
+    readonly traits: readonly string[];
+    readonly img: string;
+    readonly actionCost: string;
+  };
+}
+
+export interface ActorItemsProvider {
+  readonly trade?: ActorTradeProvider;
+  /** Things in a creature's hands or bags: they change hands, other items are only copied. */
+  isGear?(item: ItemDocument): boolean;
+  /**
+   * Takes pieces of an item off its owner, all by default. `given` is what the other one gets: the item
+   * first, then what goes along with it. `null` = there is nothing to take.
+   */
+  takeItem?(
+    request: ActorItemsRequest & { readonly id: string; readonly quantity?: number },
+  ): { readonly given: readonly ItemDocument[]; readonly left: ActorItemsChange } | null;
+  /** How many pieces can change hands and whether the receiver has such a stack; `null` = all or nothing. */
+  askQuantity?(
+    request: ActorItemsRequest & {
+      readonly item: ItemDocument;
+      readonly containerId?: string | null;
+    },
+  ): { readonly max: number; readonly stackable: boolean } | null;
+  /** An item kept inside another one, such as a weapon attached to a shield. */
+  findNested?(actor: ActorDocument, id: string): ItemDocument | null;
+  /** The items with a new version of an item kept inside another one. */
+  replaceNested?(items: readonly ItemDocument[], item: ItemDocument): ItemDocument[];
+  /** `null` = the user closed a question, and nothing is added. */
+  addItem(
+    request: ActorItemsRequest & {
+      readonly item: ItemDocument;
+      /** Where on the sheet it was dropped (`SheetDropPayload.targetSlot`). */
+      readonly targetSlot?: string | null;
+      /** Container of the actor it goes into (`SheetDropPayload.targetContainerId`). */
+      readonly containerId?: string | null;
+      /** The item comes from another actor, together with these (`takeItem`). */
+      readonly companions?: readonly ItemDocument[];
+      /** An item from another actor stays apart from the same ones. */
+      readonly newStack?: boolean;
+      readonly worldItems?: readonly ItemDocument[];
+      /** `null` = closed without an answer. */
+      readonly choose: (question: ActorItemQuestion) => Promise<ActorItemAnswer | null>;
+    },
+  ): Promise<ActorItemsChange | null>;
+  removeItems(request: ActorItemsRequest & { readonly ids: readonly string[] }): ActorItemsChange;
+  /** Items that follow the state of the actor, such as its level; `null` = nothing to change. */
+  refreshItems?(
+    request: ActorItemsRequest & {
+      readonly worldItems?: readonly ItemDocument[];
+      /** `null` = closed: the item comes without the choice. */
+      readonly choose?: (question: ActorItemQuestion) => Promise<ActorItemAnswer | null>;
+    },
+  ): Promise<ActorItemsChange | null>;
+}
+
 export interface GameSystemContext extends PluginContext {
   defineActorType<TSystem = Record<string, unknown>>(def: ActorTypeDefinition<TSystem>): Disposable;
   defineItemType<TSystem = Record<string, unknown>>(def: ItemTypeDefinition<TSystem>): Disposable;
@@ -2018,6 +2251,10 @@ export interface GameSystemContext extends PluginContext {
   registerWorldSettings(settings: ReadonlyArray<SettingDefinition<unknown>>): Disposable;
   registerRuleBuilderConfig(config: RuleBuilderConfig): Disposable;
   registerDelveActorMapper(mapper: DelveActorMapper): Disposable;
+  /** What a player who does not own an actor receives of it: the host cuts the rest off before sending. */
+  registerActorView(filter: ActorViewFilter): Disposable;
+  registerActorItems(provider: ActorItemsProvider): Disposable;
+  registerActorPanel(panel: ActorPanelRegistration): Disposable;
   registerConditionVisuals(specs: readonly ConditionVisualSpec[]): Disposable;
   registerIconResolver(resolver: EntityIconResolver): Disposable;
   registerCombatAutomation(provider: CombatAutomationProvider): Disposable;

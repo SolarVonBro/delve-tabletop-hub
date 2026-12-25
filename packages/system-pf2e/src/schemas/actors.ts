@@ -8,7 +8,6 @@ import {
 import type { ActorTypeDefinition } from '@delve/sdk';
 import {
   ATTRIBUTE_ABBREVIATIONS,
-  EXPLORATION_ACTIVITIES,
   PROFICIENCY_RANK_VALUES,
   SAVE_TYPES,
   SKILL_SLUGS,
@@ -68,6 +67,83 @@ const CharacterSkillsSchema = s
   })
   .default(createDefaultSkillRanks);
 
+const text = () => s.string().default('');
+
+/** Sections of a biography that its owner may open to the others. */
+export const BIOGRAPHY_SECTIONS = ['appearance', 'backstory', 'personality', 'campaign'] as const;
+export type BiographySection = (typeof BIOGRAPHY_SECTIONS)[number];
+
+const BiographyVisibilitySchema = s
+  .object({
+    appearance: s.boolean().default(false),
+    backstory: s.boolean().default(false),
+    personality: s.boolean().default(false),
+    campaign: s.boolean().default(false),
+  })
+  .default(() => ({ appearance: false, backstory: false, personality: false, campaign: false }));
+
+const BiographyObjectSchema = s.object({
+  appearance: text(),
+  backstory: text(),
+  birthPlace: text(),
+  attitude: text(),
+  beliefs: text(),
+  edicts: s.array(s.string()).default(() => []),
+  anathema: s.array(s.string()).default(() => []),
+  likes: text(),
+  dislikes: text(),
+  catchphrases: text(),
+  campaignNotes: text(),
+  allies: text(),
+  enemies: text(),
+  organizations: text(),
+  visibility: BiographyVisibilitySchema,
+});
+export type CharacterBiography = Infer<typeof BiographyObjectSchema>;
+
+/** A biography that is only a text, as an importer may bring it, is the backstory. */
+const BiographySchema = s
+  .union([BiographyObjectSchema, s.string()])
+  .default(() => BiographyObjectSchema.parse({}))
+  .transform((value): CharacterBiography =>
+    typeof value === 'string' ? BiographyObjectSchema.parse({ backstory: value }) : value,
+  );
+
+export const PFS_FACTIONS = ['EA', 'GA', 'HH', 'RO', 'VS', 'VW'] as const;
+export type PfsFaction = (typeof PFS_FACTIONS)[number];
+
+const reputation = () => s.number({ int: true }).nullable().default(null);
+/** Pathfinder Society (`system.pfs` of `foundryvtt/pf2e`). */
+const PathfinderSocietySchema = s.object({
+  playerNumber: s.number({ int: true, min: 0, max: 99999999 }).nullable().default(null),
+  characterNumber: s.number({ int: true, min: 0, max: 9999 }).nullable().default(null),
+  levelBump: s.boolean().default(false),
+  currentFaction: s.enum(PFS_FACTIONS).nullable().default(null),
+  reputation: s
+    .object({
+      EA: reputation(),
+      GA: reputation(),
+      HH: reputation(),
+      RO: reputation(),
+      VS: reputation(),
+      VW: reputation(),
+    })
+    .default(() => ({ EA: null, GA: null, HH: null, RO: null, VS: null, VW: null })),
+});
+
+/** A half is the first of the two boosts that raise a modifier above +4. */
+const manualModifier = () => s.number({ min: -10, max: 20 }).default(0);
+const ManualAttributesSchema = s.object({
+  str: manualModifier(),
+  dex: manualModifier(),
+  con: manualModifier(),
+  int: manualModifier(),
+  wis: manualModifier(),
+  cha: manualModifier(),
+});
+const freeBoosts = () => s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []);
+const noBoosts = () => ({ 1: [], 5: [], 10: [], 15: [], 20: [] });
+
 // 1. character (PC levels 1..20)
 export const CharacterSystemSchema = s.object(
   {
@@ -84,7 +160,7 @@ export const CharacterSystemSchema = s.object(
         ancestryHp: s.number({ int: true, min: 0 }).default(8),
         classHp: s.number({ int: true, min: 0 }).default(8),
         languages: s.array(s.string()).default(() => ['common']),
-        biography: s.string().default(''),
+        biography: BiographySchema,
         deity: s.string().default(''),
         age: s.string().default(''),
         height: s.string().default(''),
@@ -92,14 +168,10 @@ export const CharacterSystemSchema = s.object(
         gender: s.string().default(''),
         ethnicity: s.string().default(''),
         nationality: s.string().default(''),
-        edicts: s.string().default(''),
-        anathema: s.string().default(''),
-        appearance: s.string().default(''),
-        campaignNotes: s.string().default(''),
-        allies: s.string().default(''),
-        enemies: s.string().default(''),
-        organizations: s.string().default(''),
-        alliance: s.enum(['party', 'opposition'] as const).nullable().default('party'),
+        alliance: s
+          .enum(['party', 'opposition'] as const)
+          .nullable()
+          .default('party'),
       })
       .default(() => ({
         level: 1,
@@ -108,7 +180,7 @@ export const CharacterSystemSchema = s.object(
         ancestryHp: 8,
         classHp: 8,
         languages: ['common'],
-        biography: '',
+        biography: BiographySchema.parse(undefined),
         deity: '',
         age: '',
         height: '',
@@ -116,16 +188,11 @@ export const CharacterSystemSchema = s.object(
         gender: '',
         ethnicity: '',
         nationality: '',
-        edicts: '',
-        anathema: '',
-        appearance: '',
-        campaignNotes: '',
-        allies: '',
-        enemies: '',
-        organizations: '',
         alliance: 'party' as const,
       })),
-    abilities: Pf2eAttributesMapSchema,
+    pfs: PathfinderSocietySchema.default(() => PathfinderSocietySchema.parse({})),
+    /** Attribute modifiers entered by hand; `null` = they come from the boosts. */
+    abilities: ManualAttributesSchema.nullable().default(null),
     traits: Pf2eActorTraitsSchema,
     attributes: s
       .object({
@@ -147,6 +214,10 @@ export const CharacterSystemSchema = s.object(
             max: s.number({ int: true, min: 0 }).default(0),
           })
           .default(() => ({ value: 0, max: 0 })),
+        /** Resolve of the Stamina variant; `null` = the full pool. */
+        resolve: s
+          .object({ value: s.number({ int: true, min: 0 }).nullable().default(null) })
+          .default(() => ({ value: null })),
         heroPoints: s
           .object({
             value: s.number({ int: true, min: 0, max: 3 }).default(1),
@@ -174,6 +245,7 @@ export const CharacterSystemSchema = s.object(
         hp: { value: 16, temp: 0, flatBonus: 0, negativeHealing: false },
         hardness: 0,
         sp: { value: 0, max: 0 },
+        resolve: { value: null },
         heroPoints: { value: 1, max: 3 },
         mythicPoints: { value: 0, max: 0 },
         focusPoints: { value: 0, max: 0 },
@@ -183,66 +255,65 @@ export const CharacterSystemSchema = s.object(
       })),
     proficiencies: s
       .object({
-        perception: s.enum(PROFICIENCY_RANK_VALUES).default(1),
-        classDC: s.enum(PROFICIENCY_RANK_VALUES).default(1),
+        perception: s.enum(PROFICIENCY_RANK_VALUES).default(0),
+        classDC: s.enum(PROFICIENCY_RANK_VALUES).default(0),
         saves: s
           .object({
-            fortitude: s.enum(PROFICIENCY_RANK_VALUES).default(1),
-            reflex: s.enum(PROFICIENCY_RANK_VALUES).default(1),
-            will: s.enum(PROFICIENCY_RANK_VALUES).default(1),
+            fortitude: s.enum(PROFICIENCY_RANK_VALUES).default(0),
+            reflex: s.enum(PROFICIENCY_RANK_VALUES).default(0),
+            will: s.enum(PROFICIENCY_RANK_VALUES).default(0),
           })
-          .default(() => ({ fortitude: 1 as const, reflex: 1 as const, will: 1 as const })),
+          .default(() => ({ fortitude: 0 as const, reflex: 0 as const, will: 0 as const })),
         attacks: s
           .object({
-            unarmed: s.enum(PROFICIENCY_RANK_VALUES).default(1),
-            simple: s.enum(PROFICIENCY_RANK_VALUES).default(1),
-            martial: s.enum(PROFICIENCY_RANK_VALUES).default(1),
+            unarmed: s.enum(PROFICIENCY_RANK_VALUES).default(0),
+            simple: s.enum(PROFICIENCY_RANK_VALUES).default(0),
+            martial: s.enum(PROFICIENCY_RANK_VALUES).default(0),
             advanced: s.enum(PROFICIENCY_RANK_VALUES).default(0),
           })
           .default(() => ({
-            unarmed: 1 as const,
-            simple: 1 as const,
-            martial: 1 as const,
+            unarmed: 0 as const,
+            simple: 0 as const,
+            martial: 0 as const,
             advanced: 0 as const,
           })),
         defenses: s
           .object({
-            unarmored: s.enum(PROFICIENCY_RANK_VALUES).default(1),
-            light: s.enum(PROFICIENCY_RANK_VALUES).default(1),
+            unarmored: s.enum(PROFICIENCY_RANK_VALUES).default(0),
+            light: s.enum(PROFICIENCY_RANK_VALUES).default(0),
             medium: s.enum(PROFICIENCY_RANK_VALUES).default(0),
             heavy: s.enum(PROFICIENCY_RANK_VALUES).default(0),
           })
           .default(() => ({
-            unarmored: 1 as const,
-            light: 1 as const,
+            unarmored: 0 as const,
+            light: 0 as const,
             medium: 0 as const,
             heavy: 0 as const,
           })),
         skills: CharacterSkillsSchema,
+        /** Weapon groups and base weapons the player has added: `weapon-group-sword`, `weapon-base-longsword`. */
         custom: s
           .array(
             s.object({
-              id: s.string({ nonEmpty: true }),
-              label: s.string({ nonEmpty: true }),
-              category: s.enum(['weapon', 'armor', 'other'] as const).default('weapon'),
+              slug: s.string({ nonEmpty: true }),
               rank: Pf2eProficiencyRankSchema,
             }),
           )
           .default(() => []),
       })
       .default(() => ({
-        perception: 1 as const,
-        classDC: 1 as const,
-        saves: { fortitude: 1 as const, reflex: 1 as const, will: 1 as const },
+        perception: 0 as const,
+        classDC: 0 as const,
+        saves: { fortitude: 0 as const, reflex: 0 as const, will: 0 as const },
         attacks: {
-          unarmed: 1 as const,
-          simple: 1 as const,
-          martial: 1 as const,
+          unarmed: 0 as const,
+          simple: 0 as const,
+          martial: 0 as const,
           advanced: 0 as const,
         },
         defenses: {
-          unarmored: 1 as const,
-          light: 1 as const,
+          unarmored: 0 as const,
+          light: 0 as const,
           medium: 0 as const,
           heavy: 0 as const,
         },
@@ -251,88 +322,53 @@ export const CharacterSystemSchema = s.object(
       })),
     build: s
       .object({
-        attributeBoosts: s
+        /** What the player chose beyond the ancestry, the background and the class. */
+        attributes: s
           .object({
-            ancestry: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
-            ancestryFlaws: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
-            background: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
-            class: s.enum(ATTRIBUTE_ABBREVIATIONS).nullable().default(null),
-            free1: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
-            level5: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
-            level10: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
-            level15: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
-            level20: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
-            voluntaryFlaws: s.array(s.enum(ATTRIBUTE_ABBREVIATIONS)).default(() => []),
-            voluntaryBoost: s.enum(ATTRIBUTE_ABBREVIATIONS).nullable().default(null),
-            manualMode: s.boolean().default(false),
+            /** Free boosts by the level that gives them. */
+            boosts: s
+              .object({
+                1: freeBoosts(),
+                5: freeBoosts(),
+                10: freeBoosts(),
+                15: freeBoosts(),
+                20: freeBoosts(),
+              })
+              .default(noBoosts),
+            /** Attribute apex of Automatic Bonus Progression. */
+            apex: s.enum(ATTRIBUTE_ABBREVIATIONS).nullable().default(null),
           })
-          .default(() => ({
-            ancestry: [],
-            ancestryFlaws: [],
-            background: [],
-            class: null,
-            free1: [],
-            level5: [],
-            level10: [],
-            level15: [],
-            level20: [],
-            voluntaryFlaws: [],
-            voluntaryBoost: null,
-            manualMode: false,
-          })),
+          .default(() => ({ boosts: noBoosts(), apex: null })),
       })
-      .default(() => ({
-        attributeBoosts: {
-          ancestry: [],
-          ancestryFlaws: [],
-          background: [],
-          class: null,
-          free1: [],
-          level5: [],
-          level10: [],
-          level15: [],
-          level20: [],
-          voluntaryFlaws: [],
-          voluntaryBoost: null,
-          manualMode: false,
-        },
-      })),
+      .default(() => ({ attributes: { boosts: noBoosts(), apex: null } })),
     crafting: s
       .object({
-        formulas: s
-          .array(
-            s.object({
-              id: s.string({ nonEmpty: true }),
-              name: s.string({ nonEmpty: true }),
-              level: s.number({ int: true, min: 0, max: 30 }).default(1),
-              priceCp: s.number({ int: true, min: 0 }).default(0),
-              slug: s.string().default(''),
-              img: s.string().default(''),
-            }),
-          )
-          .default(() => []),
-        versatileVials: s
+        /** Known formulas in the order of the player: links to items (`Compendium.…`, `Item.<id>`). */
+        formulas: s.array(s.object({ uuid: s.string().default('') })).default(() => []),
+        /** What characters made before versatile vials craft with; rules set the maximum. */
+        infusedReagents: s
           .object({
             value: s.number({ int: true, min: 0 }).default(0),
-            max: s.number({ int: true, min: 0 }).default(0),
+            max: s.number({ min: 0 }).default(0),
           })
           .default(() => ({ value: 0, max: 0 })),
-        dailyInfusions: s
-          .object({
-            value: s.number({ int: true, min: 0 }).default(0),
-            max: s.number({ int: true, min: 0 }).default(0),
-          })
-          .default(() => ({ value: 0, max: 0 })),
+        /** Things are made at once and for nothing. */
+        freeCrafting: s.boolean().default(false),
+        /** Things are made for infused reagents. */
+        quickAlchemy: s.boolean().default(false),
+        /** Everything prepared for the day has been made. */
+        dailyComplete: s.boolean().default(false),
       })
       .default(() => ({
         formulas: [],
-        versatileVials: { value: 0, max: 0 },
-        dailyInfusions: { value: 0, max: 0 },
+        infusedReagents: { value: 0, max: 0 },
+        freeCrafting: false,
+        quickAlchemy: false,
+        dailyComplete: false,
       })),
     weaponModes: s
       .record(
         s.object({
-          twoHand: s.boolean().default(false),
           versatile: s.string().nullable().default(null),
           modular: s.string().nullable().default(null),
           doubleBarrel: s.boolean().optional(),
@@ -344,9 +380,8 @@ export const CharacterSystemSchema = s.object(
       .default(() => ({})),
     senses: s.array(Pf2eSenseEntrySchema).default(() => []),
     coins: Pf2eCoinsSchema,
-    exploration: s
-      .array(s.union([s.enum(EXPLORATION_ACTIVITIES), s.string({ nonEmpty: true })]))
-      .default(() => []),
+    /** Ids of the items with the exploration trait that the character does now. */
+    exploration: s.array(s.string({ nonEmpty: true })).default(() => []),
     conditions: s
       .record(s.union([s.number({ int: true, min: 0 }), s.boolean()]))
       .default(() => ({})),
@@ -370,7 +405,10 @@ export const NpcSystemSchema = s.object(
         languages: s.array(s.string()).default(() => ['common']),
         source: s.string().default(''),
         recallKnowledgeSkills: s.array(s.string()).default(() => []),
-        alliance: s.enum(['party', 'opposition'] as const).nullable().default('opposition'),
+        alliance: s
+          .enum(['party', 'opposition'] as const)
+          .nullable()
+          .default('opposition'),
       })
       .default(() => ({
         level: 1,

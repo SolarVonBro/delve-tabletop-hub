@@ -405,7 +405,7 @@ describe('PF2e Phase 11 — All 16 Remaster Class Subsystems & All 9 Official Va
     const d = prepared.system.derived as CharacterDerivedData;
     // Dual class takes Fighter's 10 HP & Wizard's Expert Will! Stamina splits 10 HP -> 5 HP/lv + 5 SP/lv!
     expect(d.maxHp).toBe(33); // 8 + 5*5
-    expect(d.stamina).toEqual({ value: 40, max: 40, maxResolve: 4 });
+    expect(d.stamina).toEqual({ value: 40, max: 40, resolve: 4, maxResolve: 4 });
     expect(d.saves.will.totalModifier).toBe(10); // WIS 1 + Expert(4+5) from Wizard!
     expect(d.saves.fortitude.totalModifier).toBe(12); // CON 3 + Expert(4+5) from Fighter!
 

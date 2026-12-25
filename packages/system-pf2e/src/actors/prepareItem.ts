@@ -1,11 +1,14 @@
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import {
   applyMaterialBulkReduction,
+  bulkItemOf,
   evaluateArmorRunes,
   evaluateShieldRunes,
   evaluateWeaponRunes,
   formatLightUnitsAsBulk,
   getMaterialSpec,
+  isEquipped,
+  isInvested,
   normalizePreciousMaterial,
   parseBulkToLightUnits,
   type EvaluatedArmorRunes,
@@ -13,6 +16,7 @@ import {
   type EvaluatedWeaponRunes,
   type MaterialGrade,
 } from '../inventory/index.js';
+import { PHYSICAL_ITEM_TYPES } from '../constants/index.js';
 import {
   PF2E_ITEM_SCHEMAS,
   type ArmorSystemData,
@@ -88,12 +92,15 @@ export function preparePf2eItem(
   const normalizedMaterial = normalizePreciousMaterial(rawMaterial.type);
   const matSpec = getMaterialSpec(normalizedMaterial);
 
-  const rawBulk =
-    system.carryType === 'worn' && system.wornBulk !== undefined && system.wornBulk !== null
-      ? (system.wornBulk as '-' | 'L' | number)
-      : (system.bulk as '-' | 'L' | number | undefined);
+  const parsed = { ...item, system };
+  const equipped = isEquipped(parsed);
+  if (PHYSICAL_ITEM_TYPES.has(itemType)) {
+    system.invested = isInvested(parsed) === true;
+    system.equipped = equipped;
+  }
+  const { bulk, wornBulk } = bulkItemOf(parsed);
   const effectiveBulkLightUnits = applyMaterialBulkReduction(
-    parseBulkToLightUnits(rawBulk),
+    parseBulkToLightUnits(equipped ? (wornBulk ?? bulk) : bulk),
     normalizedMaterial,
   );
 

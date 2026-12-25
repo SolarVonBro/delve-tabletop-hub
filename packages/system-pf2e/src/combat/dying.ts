@@ -135,7 +135,7 @@ export function spendHeroPointsToStabilize(current: VitalsState): {
   if (current.heroPoints < 1) {
     return {
       ok: false,
-      error: 'Недостаточно Очков героизма (требуется минимум 1).',
+      error: 'Недостаточно Очков героя (требуется минимум 1).',
       vitals: current,
     };
   }

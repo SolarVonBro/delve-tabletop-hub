@@ -11,6 +11,8 @@ const props = defineProps<{
   ctx: SheetContext<ActorDocument | ItemDocument>;
   registry: ExtensionRegistry;
   windowId: string;
+  /** Shows a panel of the game system in place of the sheet (`registerActorPanel`). */
+  panel?: { component: unknown; arg: string };
 }>();
 
 provideEnricherOrigin(
@@ -31,6 +33,7 @@ const doc = computed(() => {
 });
 
 const resolvedComponent = computed<Component>(() => {
+  if (props.panel) return props.panel.component as Component;
   const current = doc.value;
   const reg = props.registry.resolveSheet(props.ctx.documentType, current?.type);
   if (reg?.component) return reg.component as Component;
@@ -38,7 +41,6 @@ const resolvedComponent = computed<Component>(() => {
 });
 
 function onDrop(ev: DragEvent): void {
-  dragOver.value = false;
   if (!props.ctx.editable) return;
   const payload = readDragPayload(ev);
   if (!payload) return;
@@ -50,6 +52,17 @@ function onDrop(ev: DragEvent): void {
     documentType: payload.documentType,
   });
 }
+/** A thing dropped on somebody else's sheet is an offer to its owner; the sheet itself takes nothing. */
+function onForeignDrop(ev: DragEvent): void {
+  dragOver.value = false;
+  if (props.ctx.editable || props.ctx.documentType !== 'Actor') return;
+  const payload = readDragPayload(ev);
+  if (!payload?.actorId) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  const { kind, id, name, actorId, tokenId, itemId } = payload;
+  props.ctx.handleDrop({ kind, id, name, actorId, tokenId, itemId, gift: ev.shiftKey });
+}
 </script>
 
 <template>
@@ -58,9 +71,10 @@ function onDrop(ev: DragEvent): void {
     :class="{ 'drag-over': dragOver }"
     @dragover.prevent="dragOver = ctx.editable"
     @dragleave="dragOver = false"
+    @drop.capture="onForeignDrop"
     @drop.prevent.stop="onDrop"
   >
-    <component :is="resolvedComponent" :ctx="ctx" />
+    <component :is="resolvedComponent" :ctx="ctx" v-bind="panel ? { arg: panel.arg } : {}" />
   </div>
 </template>
 

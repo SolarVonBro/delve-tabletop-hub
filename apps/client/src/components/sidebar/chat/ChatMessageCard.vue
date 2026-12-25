@@ -12,6 +12,7 @@ import {
   type RollOutcomeReport,
 } from '@delve/shared';
 import {
+  DuiActionGlyph,
   DuiBadge,
   DuiEnrichedText,
   DuiIcon,
@@ -21,8 +22,12 @@ import {
   vTooltip,
   type MenuEntry,
 } from '@delve/ui';
-import type { ChatCardAction, ChatCardContext, ChatMessageCommand, DamageOutcome } from './chatContext';
-import ActionGlyph from '../../ActionGlyph.vue';
+import type {
+  ChatCardAction,
+  ChatCardContext,
+  ChatMessageCommand,
+  DamageOutcome,
+} from './chatContext';
 import ChatCardButtons from './ChatCardButtons.vue';
 import ChatCheckResult from './ChatCheckResult.vue';
 import ChatDamageButtons from './ChatDamageButtons.vue';
@@ -107,7 +112,14 @@ function openMenu(ev: MouseEvent): void {
   const points = props.context.rerollsOf?.(props.msg);
   const more: MenuEntry[] = [
     ...(isGm.value && roll?.['inspect']
-      ? [{ id: 'inspect', label: t('docs.chat.menu.inspect'), icon: 'glasses', onSelect: run('inspect') }]
+      ? [
+          {
+            id: 'inspect',
+            label: t('docs.chat.menu.inspect'),
+            icon: 'glasses',
+            onSelect: run('inspect'),
+          },
+        ]
       : []),
     ...(damage && props.context.hasSelection?.()
       ? APPLY_ITEMS.map(({ id, multiplier, icon }) => ({
@@ -133,12 +145,22 @@ function openMenu(ev: MouseEvent): void {
       : []),
   ];
   openContextMenu(ev, [
-    { id: 'popout', label: t('docs.chat.menu.popout'), icon: 'external-link', onSelect: run('popout') },
+    {
+      id: 'popout',
+      label: t('docs.chat.menu.popout'),
+      icon: 'external-link',
+      onSelect: run('popout'),
+    },
     ...(mayManage.value && !props.msg.blindRedacted
       ? [
           isPrivate.value
             ? { id: 'show', label: t('docs.chat.menu.show'), icon: 'eye', onSelect: run('show') }
-            : { id: 'hide', label: t('docs.chat.menu.hide'), icon: 'eye-off', onSelect: run('hide') },
+            : {
+                id: 'hide',
+                label: t('docs.chat.menu.hide'),
+                icon: 'eye-off',
+                onSelect: run('hide'),
+              },
         ]
       : []),
     ...(mayManage.value
@@ -197,7 +219,9 @@ function rollModifiers(msg: ChatMessageDocument): { text: string; replaced: bool
   const mods = firstRoll(msg)?.['modifiers'];
   if (!Array.isArray(mods)) return [];
   return (mods as Record<string, unknown>[])
-    .filter((m) => m && m['enabled'] !== false && (m['suppressed'] !== true || m['replaced'] === true))
+    .filter(
+      (m) => m && m['enabled'] !== false && (m['suppressed'] !== true || m['replaced'] === true),
+    )
     .map((m) => {
       const value = Number(m['modifier'] ?? 0);
       return {
@@ -256,7 +280,10 @@ const mayUndoDamage = computed(() => {
 
 function isDamageReportCard(msg: ChatMessageDocument): boolean {
   const card = firstRoll(msg);
-  return card?.['isDamageReport'] === true || (damageReport.value !== undefined && !damageReport.value.healing);
+  return (
+    card?.['isDamageReport'] === true ||
+    (damageReport.value !== undefined && !damageReport.value.healing)
+  );
 }
 
 /**
@@ -339,12 +366,7 @@ async function expand(): Promise<void> {
         data-testid="chat-sender"
         @dblclick="context.findSpeaker?.(msg, $event.shiftKey)"
       >
-        <img
-          v-if="portrait"
-          :src="portrait"
-          :alt="speakerName"
-          class="card-icon portrait"
-        />
+        <img v-if="portrait" :src="portrait" :alt="speakerName" class="card-icon portrait" />
         <div class="names">
           <strong class="speaker">{{ speakerName }}</strong>
           <span v-if="author && author.name !== speakerName" class="author">{{ author.name }}</span>
@@ -384,7 +406,7 @@ async function expand(): Promise<void> {
       <img v-if="cardImage(msg)" :src="cardImage(msg)!" alt="" class="card-icon" />
       <p class="card-flavor">
         {{ msg.flavor }}
-        <ActionGlyph :cost="actionCost" class="cost" />
+        <DuiActionGlyph :cost="actionCost" class="cost" />
         <span v-if="damageDegree(msg)" class="degree" data-testid="chat-damage-degree">
           {{ damageDegree(msg) }}
         </span>
@@ -401,13 +423,21 @@ async function expand(): Promise<void> {
       </span>
     </div>
 
-    <ChatCheckResult v-if="firstRoll(msg) && firstRoll(msg)?.['kind'] !== 'damage'" :roll="firstRoll(msg)!" :is-gm="isGm" />
+    <ChatCheckResult
+      v-if="firstRoll(msg) && firstRoll(msg)?.['kind'] !== 'damage'"
+      :roll="firstRoll(msg)!"
+      :is-gm="isGm"
+    />
 
     <div
-      v-if="textsOf(msg, 'traits').length + textsOf(msg, 'itemTraits').length > 0 || isFlankingCard(msg)"
+      v-if="
+        textsOf(msg, 'traits').length + textsOf(msg, 'itemTraits').length > 0 || isFlankingCard(msg)
+      "
       class="card-traits"
     >
-      <DuiBadge v-if="isFlankingCard(msg)" tone="warning">{{ t('docs.chat.flankingTag') }}</DuiBadge>
+      <DuiBadge v-if="isFlankingCard(msg)" tone="warning">{{
+        t('docs.chat.flankingTag')
+      }}</DuiBadge>
       <DuiBadge v-for="trait in textsOf(msg, 'traits')" :key="trait" tone="neutral">
         {{ traitLabel(trait) }}
       </DuiBadge>
@@ -422,7 +452,12 @@ async function expand(): Promise<void> {
     </div>
 
     <div
-      v-if="rollModifiers(msg).length + textsOf(msg, 'tags').length + textsOf(msg, 'damageBreakdown').length > 0"
+      v-if="
+        rollModifiers(msg).length +
+          textsOf(msg, 'tags').length +
+          textsOf(msg, 'damageBreakdown').length >
+        0
+      "
       class="card-modifiers"
       data-testid="chat-modifiers"
     >
@@ -434,7 +469,11 @@ async function expand(): Promise<void> {
       >
         {{ tag.text }}
       </span>
-      <span v-for="(tag, index) in textsOf(msg, 'damageBreakdown')" :key="`d${index}`" class="mod-tag">
+      <span
+        v-for="(tag, index) in textsOf(msg, 'damageBreakdown')"
+        :key="`d${index}`"
+        class="mod-tag"
+      >
         {{ tag }}
       </span>
       <span v-for="tag in textsOf(msg, 'tags')" :key="tag" class="mod-tag">{{ tag }}</span>
@@ -550,7 +589,12 @@ async function expand(): Promise<void> {
           :roll="roll"
           :blocking-shields="context.blockingShields"
           @apply="
-            emit('chat-action', { messageId: msg.id, action: 'applyDamage', rollIndex: index, ...$event })
+            emit('chat-action', {
+              messageId: msg.id,
+              action: 'applyDamage',
+              rollIndex: index,
+              ...$event,
+            })
           "
         />
       </div>
@@ -558,7 +602,11 @@ async function expand(): Promise<void> {
       <ul v-if="outcomeNotes(msg).length" class="roll-notes" data-testid="chat-roll-notes">
         <li v-for="(note, index) in outcomeNotes(msg)" :key="index">
           <strong v-if="note.title">{{ note.title }}</strong>
-          <DuiEnrichedText :content="note.text" :is-gm="isGm" :origin="{ ...originOfMessage(msg) }" />
+          <DuiEnrichedText
+            :content="note.text"
+            :is-gm="isGm"
+            :origin="{ ...originOfMessage(msg) }"
+          />
         </li>
       </ul>
 
@@ -575,7 +623,6 @@ async function expand(): Promise<void> {
           {{ t('docs.chat.outcomeUndone') }}
         </DuiBadge>
       </div>
-
     </div>
 
     <ChatCardButtons
@@ -871,7 +918,6 @@ async function expand(): Promise<void> {
   margin: 0;
   color: var(--dui-text-muted);
 }
-
 
 .roll-outcome {
   display: flex;

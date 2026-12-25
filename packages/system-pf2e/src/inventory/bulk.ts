@@ -1,17 +1,18 @@
-import { CREATURE_SIZE_DATA, type CarryType, type CreatureSize } from '../constants/index.js';
+import type { CarryType, CreatureSize } from '../constants/index.js';
 import { calculateCoinsBulk, type Coins } from './coins.js';
 import { getMaterialSpec } from './runes.js';
 
 /**
- * Exact PF2e Remaster Bulk, Containers, Encumbrance & Invested Engine:
- * - Zero floating-point error: all Bulk is computed in integer **Light Units** (`1B = 10L`, `L = 1`, `— = 0`).
- * - `10L = 1B`; partial Light (`< 10L`) does NOT round up to full Bulk (`floor(totalLight / 10)`).
- * - `1000 coins = 1B` (regardless of denomination).
- * - Regular containers (e.g. Backpack): ignore up to `bulkReduction` (2B) of contents ONLY when worn.
- * - Extradimensional containers (e.g. Spacious Pouch): contents add 0 Bulk to actor (checked against
- *   internal capacity) and trigger a structured `extradimensional-nesting` warning if nested!
- * - Encumbered when carried Bulk > `5 + STR`; max Bulk = `10 + STR` (scaled by creature size & modifiers).
- * - Invested items tracked against limit (default `10`).
+ * Bulk, containers, encumbrance and investiture as in `foundryvtt/pf2e` (`actor/inventory/bulk.ts`,
+ * `item/physical/bulk.ts`, `item/container/document.ts`):
+ * - All Bulk is counted in whole **Light Units** (`1B = 10L`, `L = 1`, `— = 0`), without rounding errors;
+ *   ten Light make 1 Bulk, fewer do not count against the limits.
+ * - Ammunition weighs by the stack (10 arrows = L), and equal stacks are counted together wherever they
+ *   lie loose or in a quiver; 1000 coins = 1 Bulk.
+ * - A container takes the ignored Bulk off its contents, unless it is overfilled or is an extradimensional
+ *   space inside another one.
+ * - Items are weighed for the size of their carrier: a Large sword is heavier for a Medium creature.
+ * - Encumbered above `5 + STR`, the maximum is `10 + STR`; dropped items are not carried.
  */
 
 export type BulkValue = '-' | 'L' | number;
@@ -75,8 +76,15 @@ export interface BulkInventoryItem {
   readonly name: string;
   readonly type: string;
   readonly bulk: BulkValue;
-  /** Optional bulk override when worn (e.g. Backpack is `'-'` when worn, `'L'` when stowed). */
+  /** Bulk while equipped, when it differs (a Backpack is `'-'` on the back and `'L'` otherwise). */
   readonly wornBulk?: BulkValue | null;
+  /** In use now (`isEquipped`); by default, what is worn. */
+  readonly equipped?: boolean;
+  readonly size?: CreatureSize;
+  /** Stacks of one kind are counted together. */
+  readonly stackGroup?: string | null;
+  /** Items attached to this one. */
+  readonly subitems?: readonly BulkInventoryItem[];
   readonly quantity: number;
   /** Number of items per `bulk` unit (default `1`, e.g. `10` for arrows where 10 arrows = L). */
   readonly stackSize?: number;
@@ -89,6 +97,8 @@ export interface BulkInventoryItem {
   readonly bulkCapacity?: number;
   readonly bulkReduction?: number;
   readonly extradimensional?: boolean;
+  /** `false` for a quiver or a bandolier: what lies in it is at hand. */
+  readonly stowing?: boolean;
 }
 
 export type InventoryWarningCode =
@@ -116,6 +126,8 @@ export interface ContainerBulkSummary {
   readonly extradimensional: boolean;
   readonly isOverCapacity: boolean;
   readonly effectiveCarriedLightUnits: number;
+  /** Above 100 = overfilled. */
+  readonly percentFull: number;
 }
 
 export interface InventoryBulkSummary {
@@ -132,7 +144,15 @@ export interface InventoryBulkSummary {
   readonly investedCount: number;
   readonly investedMax: number;
   readonly isOverInvested: boolean;
+  /** What the two limits are made of. */
+  readonly strengthMod: number;
+  readonly encumberedAddend: number;
+  readonly maxAddend: number;
+  /** How far the load is on the way to the maximum, up to 100. */
+  readonly maxPercentage: number;
   readonly containers: readonly ContainerBulkSummary[];
+  /** Light units of every stack; of a container with its contents. */
+  readonly itemLightUnits: Readonly<Record<string, number>>;
   readonly warnings: readonly InventoryWarning[];
   readonly formattedRu: string;
   readonly formattedEn: string;
@@ -146,34 +166,44 @@ export interface BulkCalculationOptions {
   readonly maxBulkBonus?: number;
   /** Extra bonus to Invested item limit (default base `10`). */
   readonly investedMaxBonus?: number;
+  /** The limit itself, when a feat replaces it. */
+  readonly investedMax?: number;
 }
 
-function computeSingleItemLightUnits(item: BulkInventoryItem): number {
-  const qty = Math.max(0, Math.trunc(item.quantity));
-  if (qty === 0) return 0;
+const SIZE_STEPS: readonly CreatureSize[] = ['tiny', 'med', 'lg', 'huge', 'grg'];
+const sizeStep = (size: CreatureSize | undefined): number =>
+  Math.max(0, SIZE_STEPS.indexOf(!size || size === 'sm' ? 'med' : size));
 
-  const rawBulk =
-    item.carryType === 'worn' && item.wornBulk !== undefined && item.wornBulk !== null
-      ? item.wornBulk
-      : item.bulk;
-
-  const perUnitLight = applyMaterialBulkReduction(
-    parseBulkToLightUnits(rawBulk),
-    item.materialType,
-  );
-  if (perUnitLight === 0) return 0;
-
-  const stackSize = Math.max(1, Math.trunc(item.stackSize ?? 1));
-  if (stackSize > 1) {
-    return Math.floor(qty / stackSize) * perUnitLight;
+/** Bulk of an item of one size for a creature of another (`Bulk#convertToSize`). */
+export function convertBulkToSize(
+  lightUnits: number,
+  itemSize: CreatureSize | undefined,
+  carrierSize: CreatureSize | undefined,
+): number {
+  let out = lightUnits;
+  const steps = sizeStep(itemSize) - sizeStep(carrierSize);
+  for (let i = 0; i < steps; i++) out = out === 0 ? 1 : out < 10 ? 10 : out * 2;
+  for (let i = 0; i > steps; i--) {
+    out = out <= 1 ? 0 : out <= 10 ? 1 : Math.floor(out / 20) * LIGHT_UNITS_PER_BULK;
   }
-  return qty * perUnitLight;
+  return out;
 }
 
-/**
- * Computes full PF2e Remaster inventory Bulk, container reductions, extradimensional pouches,
- * coin Bulk, encumbrance thresholds, invested item count, and structural warnings.
- */
+/** Bulk of one unit where it is now, for its carrier. */
+function unitLightUnits(item: BulkInventoryItem, size: CreatureSize | undefined): number {
+  const isEquipped = item.equipped ?? item.carryType === 'worn';
+  const raw = isEquipped && item.wornBulk != null ? item.wornBulk : item.bulk;
+  const own = applyMaterialBulkReduction(parseBulkToLightUnits(raw), item.materialType);
+  return size === undefined ? own : convertBulkToSize(own, item.size, size);
+}
+
+const quantityOf = (item: BulkInventoryItem): number => Math.max(0, Math.trunc(item.quantity));
+const stackSizeOf = (item: BulkInventoryItem): number =>
+  Math.max(1, Math.trunc(item.stackSize ?? 1));
+const isContainer = (item: BulkInventoryItem): boolean =>
+  Boolean(item.isContainer || item.type === 'backpack');
+
+/** The Bulk column, encumbrance and investiture of everything a creature has with it. */
 export function calculateInventoryBulk(
   items: readonly BulkInventoryItem[],
   coins: Partial<Coins>,
@@ -181,38 +211,23 @@ export function calculateInventoryBulk(
   options: BulkCalculationOptions = {},
 ): InventoryBulkSummary {
   const warnings: InventoryWarning[] = [];
-  const byId = new Map<string, BulkInventoryItem>();
+  const byId = new Map(items.map((item) => [item.id, item]));
   const childrenByContainer = new Map<string, BulkInventoryItem[]>();
-
-  for (const item of items) {
-    byId.set(item.id, item);
-  }
-
-  // Detect container cycles and build parent -> children adjacency
   const rootItems: BulkInventoryItem[] = [];
-  const brokenCycleIds = new Set<string>();
 
   for (const item of items) {
-    if (!item.containerId || !byId.has(item.containerId)) {
+    const parent = item.containerId ? byId.get(item.containerId) : undefined;
+    if (!parent) {
       rootItems.push(item);
       continue;
     }
-
-    // Walk up ancestor chain to detect cycles
     const seen = new Set<string>([item.id]);
-    let cur: string | null = item.containerId;
-    let hasCycle = false;
-    while (cur) {
-      if (seen.has(cur)) {
-        hasCycle = true;
-        break;
-      }
+    let cur: string | null = parent.id;
+    while (cur && !seen.has(cur)) {
       seen.add(cur);
       cur = byId.get(cur)?.containerId ?? null;
     }
-
-    if (hasCycle) {
-      brokenCycleIds.add(item.id);
+    if (cur) {
       warnings.push({
         code: 'container-cycle',
         itemId: item.id,
@@ -222,51 +237,70 @@ export function calculateInventoryBulk(
       rootItems.push(item);
       continue;
     }
-
-    let list = childrenByContainer.get(item.containerId);
-    if (!list) {
-      list = [];
-      childrenByContainer.set(item.containerId, list);
-    }
-    list.push(item);
+    childrenByContainer.set(parent.id, [...(childrenByContainer.get(parent.id) ?? []), item]);
   }
+  const cycleIds = new Set(warnings.map((w) => w.itemId));
 
+  const { size } = options;
+  const itemLightUnits: Record<string, number> = {};
   const containerSummaries: ContainerBulkSummary[] = [];
 
-  // Recursive evaluator: returns carried light units contributed to parent (or actor if top-level)
-  const evaluateNode = (
-    item: BulkInventoryItem,
-    insideExtradimensional: boolean,
-    parentDropped: boolean,
-  ): number => {
-    const isDropped = parentDropped || item.carryType === 'dropped';
-    const selfLight = isDropped ? 0 : computeSingleItemLightUnits(item);
+  const ownLight = (item: BulkInventoryItem): number =>
+    Math.floor(quantityOf(item) / stackSizeOf(item)) * unitLightUnits(item, size) +
+    (item.subitems ?? []).reduce((sum, sub) => sum + ownLight(sub), 0);
 
-    const isContainer = Boolean(item.isContainer || item.type === 'backpack');
-    if (!isContainer) {
-      return selfLight;
+  /** The Bulk of things that lie together. */
+  const totalOf = (list: readonly BulkInventoryItem[]): number => {
+    const stacks = new Map<string, { quantity: number; per: number; unit: number }>();
+    let total = 0;
+    const add = (item: BulkInventoryItem): void => {
+      // A quiver is not a place of its own: the arrows count with the others
+      if (isContainer(item) && item.stowing === false) {
+        (childrenByContainer.get(item.id) ?? []).forEach(add);
+        return;
+      }
+      const per = stackSizeOf(item);
+      if (isContainer(item) || per === 1) {
+        total += itemLightUnits[item.id] ?? 0;
+        return;
+      }
+      const unit = unitLightUnits(item, size);
+      const key = `${item.stackGroup ?? ''}-${per}-${unit}`;
+      const quantity = (stacks.get(key)?.quantity ?? 0) + quantityOf(item);
+      stacks.set(key, { quantity, per, unit });
+    };
+    list.forEach(add);
+    for (const { quantity, per, unit } of stacks.values())
+      total += Math.floor(quantity / per) * unit;
+    return total;
+  };
+
+  const evaluate = (item: BulkInventoryItem, insideExtradimensional: boolean): void => {
+    const own = ownLight(item);
+    if (!isContainer(item)) {
+      itemLightUnits[item.id] = own;
+      return;
     }
-
-    const isExtradimensional = Boolean(item.extradimensional);
-    if (isExtradimensional && insideExtradimensional) {
+    const isExtradimensional = item.extradimensional === true;
+    const isParadox = isExtradimensional && insideExtradimensional;
+    if (isParadox) {
       warnings.push({
         code: 'extradimensional-nesting',
         itemId: item.id,
-        messageRu: `Опасность! Экстрамерный контейнер «${item.name}» помещён внутрь другого экстрамерного пространства.`,
-        messageEn: `Warning! Extradimensional container "${item.name}" is nested inside another extradimensional space.`,
+        messageRu: `Экстрамерный контейнер «${item.name}» лежит внутри другого экстрамерного пространства: он не уменьшает вес.`,
+        messageEn: `Extradimensional container "${item.name}" is inside another extradimensional space: it does not reduce Bulk.`,
       });
     }
-
     const children = childrenByContainer.get(item.id) ?? [];
-    let contentsLight = 0;
-    for (const child of children) {
-      contentsLight += evaluateNode(child, insideExtradimensional || isExtradimensional, isDropped);
-    }
+    for (const child of children) evaluate(child, insideExtradimensional || isExtradimensional);
 
-    const capacityBulk = Math.max(0, item.bulkCapacity ?? 4);
+    const contentsLight = totalOf(children);
     const contentsBulk = Math.floor(contentsLight / LIGHT_UNITS_PER_BULK);
-    const isOverCapacity = capacityBulk > 0 && contentsLight > capacityBulk * LIGHT_UNITS_PER_BULK;
-
+    const capacityBulk = Math.max(0, item.bulkCapacity ?? 4);
+    const filled =
+      capacityBulk > 0 ? (contentsLight / (capacityBulk * LIGHT_UNITS_PER_BULK)) * 100 : 0;
+    const percentFull = Math.floor(filled > 100 ? (contentsBulk / capacityBulk) * 100 : filled);
+    const isOverCapacity = percentFull > 100;
     if (isOverCapacity) {
       warnings.push({
         code: 'container-over-capacity',
@@ -275,59 +309,47 @@ export function calculateInventoryBulk(
         messageEn: `Container "${item.name}" exceeds capacity (${formatLightUnitsAsBulk(contentsLight, 'en')} / ${capacityBulk}).`,
       });
     }
-
-    let effectiveContentsLight = contentsLight;
-    let reductionAppliedLight = 0;
-
-    if (isDropped) {
-      effectiveContentsLight = 0;
-    } else if (isExtradimensional) {
-      // Extradimensional container negates all internal weight for the carrier!
-      reductionAppliedLight = contentsLight;
-      effectiveContentsLight = 0;
-    } else if (item.carryType === 'worn' && (item.bulkReduction ?? 0) > 0) {
-      // Regular Backpack reduces up to `bulkReduction` (2B = 20L) ONLY when worn
-      const maxRedLight = Math.round((item.bulkReduction ?? 0) * LIGHT_UNITS_PER_BULK);
-      reductionAppliedLight = Math.min(contentsLight, maxRedLight);
-      effectiveContentsLight = contentsLight - reductionAppliedLight;
-    }
-
-    const effectiveCarriedLight = selfLight + effectiveContentsLight;
-
+    const ignored =
+      isOverCapacity || isParadox
+        ? 0
+        : Math.min(contentsLight, Math.round((item.bulkReduction ?? 0) * LIGHT_UNITS_PER_BULK));
+    const effectiveCarriedLight = own + contentsLight - ignored;
+    itemLightUnits[item.id] = effectiveCarriedLight;
     containerSummaries.push({
       id: item.id,
       name: item.name,
       contentsLightUnits: contentsLight,
       contentsBulk,
       capacityBulk,
-      reductionAppliedLightUnits: reductionAppliedLight,
+      reductionAppliedLightUnits: ignored,
       extradimensional: isExtradimensional,
       isOverCapacity,
       effectiveCarriedLightUnits: effectiveCarriedLight,
+      percentFull,
     });
-
-    return effectiveCarriedLight;
   };
 
-  let totalLightUnits = 0;
+  // Members of a ring of containers are shown loose, without looking into them again
   for (const root of rootItems) {
-    totalLightUnits += evaluateNode(root, false, false);
+    if (cycleIds.has(root.id)) itemLightUnits[root.id] = ownLight(root);
+    else evaluate(root, false);
   }
 
   const coinsBulk = calculateCoinsBulk(coins);
-  totalLightUnits += coinsBulk * LIGHT_UNITS_PER_BULK;
+  const totalLightUnits =
+    totalOf(rootItems.filter((item) => item.carryType !== 'dropped')) +
+    coinsBulk * LIGHT_UNITS_PER_BULK;
 
   const carriedBulk = Math.floor(totalLightUnits / LIGHT_UNITS_PER_BULK);
   const remainderLight = totalLightUnits % LIGHT_UNITS_PER_BULK;
 
-  const sizeMult = CREATURE_SIZE_DATA[options.size ?? 'med'].bulkMultiplier;
-  const encumberedAfter = Math.max(
+  const encumberedAddend = options.encumberedBonus ?? 0;
+  const maxAddend = options.maxBulkBonus ?? 0;
+  const encumberedAfter = Math.floor(5 + strengthMod + encumberedAddend);
+  const maxBulk = Math.floor(10 + strengthMod + maxAddend);
+  const maxPercentage = Math.max(
     0,
-    Math.floor((5 + strengthMod + (options.encumberedBonus ?? 0)) * sizeMult),
-  );
-  const maxBulk = Math.max(
-    1,
-    Math.floor((10 + strengthMod + (options.maxBulkBonus ?? 0)) * sizeMult),
+    Math.min(100, Math.floor((totalLightUnits / Math.max(1, maxBulk * 10 + 10)) * 100)),
   );
 
   const isEncumbered = carriedBulk > encumberedAfter;
@@ -354,7 +376,7 @@ export function calculateInventoryBulk(
       investedCount++;
     }
   }
-  const investedMax = Math.max(0, 10 + (options.investedMaxBonus ?? 0));
+  const investedMax = Math.max(0, (options.investedMax ?? 10) + (options.investedMaxBonus ?? 0));
   const isOverInvested = investedCount > investedMax;
 
   if (isOverInvested) {
@@ -377,7 +399,12 @@ export function calculateInventoryBulk(
     investedCount,
     investedMax,
     isOverInvested,
+    strengthMod,
+    encumberedAddend,
+    maxAddend,
+    maxPercentage,
     containers: containerSummaries,
+    itemLightUnits,
     warnings,
     formattedRu: formatLightUnitsAsBulk(totalLightUnits, 'ru'),
     formattedEn: formatLightUnitsAsBulk(totalLightUnits, 'en'),

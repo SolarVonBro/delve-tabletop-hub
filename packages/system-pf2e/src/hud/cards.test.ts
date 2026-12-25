@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { SheetChatCardRequest, TokenHudInteractionResult, TokenHudViewerContext } from '@delve/sdk';
+import type {
+  SheetChatCardRequest,
+  TokenHudInteractionResult,
+  TokenHudViewerContext,
+} from '@delve/sdk';
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { Pf2eCompendiumEntry } from '../compendium/index.js';
 import { pf2eEffectLibrary } from '../effects/effectLibrary.js';
@@ -52,7 +56,11 @@ describe('card of a spell', () => {
   it('asks for the variant first, puts it into the same card and lets choose again', () => {
     const actor = mage(heal);
     const card = cardOf(actor, 'cast:divine:heal:3');
-    expect(card).toMatchObject({ title: 'heal', subtitle: 'Spell · Rank 3 · divine', actionCost: '1 to 3' });
+    expect(card).toMatchObject({
+      title: 'heal',
+      subtitle: 'Spell · Rank 3 · divine',
+      actionCost: '1 to 3',
+    });
     expect(card.actions).toMatchObject([
       { label: 'Heal (Touch)', actionCost: '1' },
       { label: 'Heal (Emanation)', actionCost: '3' },
@@ -82,12 +90,18 @@ describe('card of a spell', () => {
   });
 
   it('rolls a counteract check without a DC and says what every result is enough for', () => {
-    const actor = mage(item('spell', 'dispel', { rank: 2, entryId: 'divine', counteraction: true }));
+    const actor = mage(
+      item('spell', 'dispel', { rank: 2, entryId: 'divine', counteraction: true }),
+    );
     const [button] = cardOf(actor, 'item-to-chat:dispel:4').actions!;
     expect(button).toMatchObject({ label: 'Counteract', after: 'damage' });
     const viewer = { card: { title: 'dispel', traits: ['concentrate'] } };
     const roll = run(actor, button!.actionId, viewer).rollRequest!;
-    expect(roll).toMatchObject({ kind: 'check', label: 'Counteract Check: dispel', traits: ['concentrate'] });
+    expect(roll).toMatchObject({
+      kind: 'check',
+      label: 'Counteract Check: dispel',
+      traits: ['concentrate'],
+    });
     expect(roll.dc ?? null).toBeNull();
     const notes = Object.fromEntries(
       roll.notes!.filter((n) => n.outcomes).map((n) => [n.outcomes![0], n.text]),
@@ -106,16 +120,26 @@ describe('card of a spell', () => {
   it('is cast by a creature at the rank it is prepared at, with the numbers of its entry', () => {
     const entry = (id: string, more: Record<string, unknown>): ItemDocument =>
       item('spellcastingEntry', id, { preparedType: 'prepared', ...more });
-    const lich = createPf2eActor('npc', 'Lich', { attributes: { spellDC: 20, spellAttack: 10 } } as never, [
-      entry('arcane', {
-        spellDC: 36,
-        spellAttack: 28,
-        slots: { '6': { value: 1, max: 1, preparedIds: ['ball'] } },
-      }),
-      entry('occult', { slots: { '3': { value: 1, max: 1, preparedIds: ['fear'] } } }),
-      item('spell', 'ball', { rank: 3, entryId: 'arcane', defenseSave: 'reflex', basicSave: true }),
-      item('spell', 'fear', { rank: 3, entryId: 'occult', defenseSave: 'will' }),
-    ]);
+    const lich = createPf2eActor(
+      'npc',
+      'Lich',
+      { attributes: { spellDC: 20, spellAttack: 10 } } as never,
+      [
+        entry('arcane', {
+          spellDC: 36,
+          spellAttack: 28,
+          slots: { '6': { value: 1, max: 1, preparedIds: ['ball'] } },
+        }),
+        entry('occult', { slots: { '3': { value: 1, max: 1, preparedIds: ['fear'] } } }),
+        item('spell', 'ball', {
+          rank: 3,
+          entryId: 'arcane',
+          defenseSave: 'reflex',
+          basicSave: true,
+        }),
+        item('spell', 'fear', { rank: 3, entryId: 'occult', defenseSave: 'will' }),
+      ],
+    );
     const cast = run(lich, 'cast:arcane:ball');
     expect(cast.chatCard!.subtitle).toBe('Spell · Rank 6 · arcane');
     expect(cast.chatCard!.actions![0]!.dc).toBe(36);
@@ -126,7 +150,13 @@ describe('card of a spell', () => {
 
 describe('cards of items', () => {
   it('describes a weapon in the footer and hides it for an unidentified one', () => {
-    const bow = { category: 'martial', level: 2, range: 60, reload: '0', price: { value: { gp: 6 } } };
+    const bow = {
+      category: 'martial',
+      level: 2,
+      range: 60,
+      reload: '0',
+      price: { value: { gp: 6 } },
+    };
     expect(cardOf(mage(item('weapon', 'bow', bow)), 'item-to-chat:bow')).toMatchObject({
       footer: ['Item 2', 'Price: 6 gp', 'Martial Weapon', 'Reload 0', 'Range Increment 60 ft.'],
       footerHidden: false,
@@ -179,7 +209,10 @@ describe('cards of items', () => {
       item('feat', 'feature', { level: 3, category: 'classfeature' }),
       item('action', 'react', { actionType: 'reaction' }),
     );
-    expect(cardOf(actor, 'item-to-chat:power')).toMatchObject({ actionCost: '2', footer: ['Feat 1'] });
+    expect(cardOf(actor, 'item-to-chat:power')).toMatchObject({
+      actionCost: '2',
+      footer: ['Feat 1'],
+    });
     expect(cardOf(actor, 'item-to-chat:feature')).toMatchObject({ actionCost: null, footer: [] });
     expect(cardOf(actor, 'item-to-chat:react')).toMatchObject({ actionCost: 'reaction' });
   });
@@ -216,7 +249,10 @@ describe('an action used from the sheet', () => {
         actionType: 'action',
         actions: 1,
         frequency: { value: 1, max: 1, per: 'day' },
-        selfEffect: { uuid: 'Compendium.pf2e.feat-effects.Item.Effect: Rage', name: 'Effect: Rage' },
+        selfEffect: {
+          uuid: 'Compendium.pf2e.feat-effects.Item.Effect: Rage',
+          name: 'Effect: Rage',
+        },
       }),
     );
     const used = run(actor, 'use-on-sheet:rage');
@@ -230,6 +266,9 @@ describe('an action used from the sheet', () => {
     const applied = run(spent, apply);
     expect(applied.replacesCard).toBe(true);
     expect(applied.actorItemsPatch!.map((it) => it.name)).toContain('Effect: Rage');
-    expect(applied.chatCard).toMatchObject({ actions: [], notes: [{ text: 'Effect: Rage was applied.' }] });
+    expect(applied.chatCard).toMatchObject({
+      actions: [],
+      notes: [{ text: 'Effect: Rage was applied.' }],
+    });
   });
 });

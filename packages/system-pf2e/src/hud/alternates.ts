@@ -91,11 +91,18 @@ function specOf(
   };
 }
 
-function openAlternates(ctx: HudActionContext, id: string, spec: AlternateSpec): TokenHudInteractionResult {
+function openAlternates(
+  ctx: HudActionContext,
+  id: string,
+  spec: AlternateSpec,
+): TokenHudInteractionResult {
   const { t, locale, prepared } = ctx;
   const statistics = [
     { value: 'perception', label: t('Внимание', 'Perception') },
-    ...SKILL_SLUGS.map((slug) => ({ value: slug as string, label: SKILL_DEFINITIONS[slug][locale] })),
+    ...SKILL_SLUGS.map((slug) => ({
+      value: slug as string,
+      label: SKILL_DEFINITIONS[slug][locale],
+    })),
     ...loresOf(prepared, locale).map((l) => ({ value: l.slug, label: l.label })),
   ]
     .filter((s) => getStatistic(prepared, s.value, locale))
@@ -183,7 +190,9 @@ export function handleAlternates(
 ): TokenHudInteractionResult | null | undefined {
   // Shortcuts made before the chips of Escape had ids of their own
   if (actionId === 'roll-escape') return handleAlternates(ctx, 'use-alternate:extra:escape');
-  const match = /^(alternates|use-alternate):([^:?]+):([^:?]+)(?::([^:?]+))?(?:\?(.*))?$/.exec(actionId);
+  const match = /^(alternates|use-alternate):([^:?]+):([^:?]+)(?::([^:?]+))?(?:\?(.*))?$/.exec(
+    actionId,
+  );
   if (!match) return undefined;
   const [, verb, statistic, key, variant = '', query = ''] = match as unknown as [
     string,

@@ -1,5 +1,16 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, markRaw, nextTick, onMounted, onUnmounted, ref, shallowRef, watch, watchEffect } from 'vue';
+import {
+  computed,
+  defineAsyncComponent,
+  markRaw,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  ref,
+  shallowRef,
+  watch,
+  watchEffect,
+} from 'vue';
 import {
   prototypeTokenName,
   AudioPlaylistController,
@@ -18,6 +29,7 @@ import {
   MacroController,
   MemoryStorageAdapter,
   OWNERSHIP_LEVELS,
+  type OwnershipLevel,
   RollTableController,
   SceneNavController,
   USER_ROLES,
@@ -79,6 +91,9 @@ import {
 import {
   VttCanvasEngine,
   computeTokenDistanceUnits,
+  measureCuboidDistance,
+  mechanicalTokenBounds,
+  type CuboidBounds,
   createBenchmark8kScene,
   createMultiStoryTavernScene,
   setEngineAssetResolver,
@@ -112,6 +127,7 @@ import {
   type EnricherOrigin,
   type EnricherPost,
   type EnricherReader,
+  type MenuEntry,
   pushToast,
   useI18n,
   useWindows,
@@ -134,6 +150,9 @@ import {
   type LobbyPlayerInfo,
   type PlayerRoll,
   type PlayerRollResolver,
+  type TradeAct,
+  type TradeNote,
+  type TradeParty,
   type TransportKind,
   type TokenTextEntry,
 } from '@delve/networking';
@@ -160,6 +179,7 @@ import {
   type EncounterMetrics,
   type InstalledPluginRecord,
   type PluginErrorRecord,
+  type ReceivedItem,
   type RuleBuilderConfig,
   type SheetChatCardRequest,
   type SheetContext,
@@ -210,6 +230,16 @@ import {
   readDragPayload,
   type DelveDragPayload,
 } from '../../state/dragDrop';
+import {
+  createActorItems,
+  withItemsChange,
+  type AddOptions,
+  type MoveOptions,
+  type ItemHolder,
+  type OpenItemQuestion,
+} from '../../state/actorItems';
+import { partyOf, TradeDesk, type TradeResult, type TradeUser } from '../../state/tradeDesk';
+import { createTrading, TRADE_NOTE_TONES } from '../../state/trading';
 import {
   drawerItemSource,
   hudShortcutFlags,
@@ -289,10 +319,11 @@ import {
   buildConditionSyncMutation,
   buildEmbedItemOnTokenMutation,
   conditionRecordToStatusEffects,
+  deltaOfItems,
   resolveEffectiveTokenActor,
 } from '../../state/tokenActorSync';
 import { ASSET_SRC_PREFIX, computeHealthEstimate, isAssetSrc } from '@delve/engine';
-import { portraitFor } from '../../state/portraits';
+import { displaySrc, portraitFor } from '../../state/portraits';
 import { soundPreview } from '../../state/soundPreview';
 import { tokenFieldsFromPrototype, withSystemPrototype } from '../../state/prototypeTokens';
 import { migrateStoredWorld } from '../../state/worldMigration';
@@ -321,14 +352,20 @@ import {
   openHealthStatusWindow,
   openPrototypeOverridesWindow,
   openHudShortcutWindow,
+  openImageWindow,
   openNpcNotesWindow,
   openSceneFromImageWindow,
   openDocumentSheetWindow,
+  toggleActorPanelWindow,
   openJournalWindow,
   openMacroEditorWindow,
   openObjectConfigWindow,
   openOwnershipWindow,
   openPrototypeTokenWindow,
+  openTradeRequestWindow,
+  openTradeWindow,
+  tradeRequestWindowId,
+  tradeWindowId,
   openSceneConfigWindow,
   openSystemCompendiumBrowserWindow,
   openSystemToolWindow,
@@ -349,10 +386,14 @@ import TokenHoverTooltip, {
   type TooltipTarget,
 } from './TokenHoverTooltip.vue';
 import HudActionDialog from './HudActionDialog.vue';
+import ItemChoiceDialog from './ItemChoiceDialog.vue';
 import HudRadialMenu from './HudRadialMenu.vue';
 import TokenActionHud, { type TokenActionHudData } from './TokenActionHud.vue';
 import EffectsPanel, { type EffectsPanelCondition } from './EffectsPanel.vue';
-import PersistentHudEmpty, { type OwnedActorCard, type PatchAction } from './PersistentHudEmpty.vue';
+import PersistentHudEmpty, {
+  type OwnedActorCard,
+  type PatchAction,
+} from './PersistentHudEmpty.vue';
 import TokenVariantBar from './TokenVariantBar.vue';
 import CombatPanel from './CombatPanel.vue';
 import GameHotbar from './GameHotbar.vue';
@@ -441,7 +482,14 @@ const props = withDefaults(
     showDamageDialogs?: boolean;
     showDicePanel?: boolean;
   }>(),
-  { devDemo: undefined, playerSession: undefined, showActionHud: true, showCheckDialogs: true, showDamageDialogs: true, showDicePanel: true },
+  {
+    devDemo: undefined,
+    playerSession: undefined,
+    showActionHud: true,
+    showCheckDialogs: true,
+    showDamageDialogs: true,
+    showDicePanel: true,
+  },
 );
 
 const emit = defineEmits<{
@@ -618,7 +666,8 @@ const quickInsertTotal = ref(0);
 const combatCtrl = markRaw(
   new CombatTrackerEngine({
     // The skull on the token counts too
-    isDefeated: ({ tokenId }) => tokenId !== null && tokenOnAnyScene(tokenId)?.overlayEffect === 'dead',
+    isDefeated: ({ tokenId }) =>
+      tokenId !== null && tokenOnAnyScene(tokenId)?.overlayEffect === 'dead',
   }),
 );
 const chatCtrl = markRaw(new ChatController());
@@ -747,10 +796,14 @@ const pluginManager = markRaw(props.packageHub.manager);
 
 /** Setting of the world's game system. A system is registered under its package id or `delve.system.<id>`. */
 function getSystemSetting<T = unknown>(key: string): T | undefined {
+  // Open sheets and the HUD follow a setting as it changes
+  void worldSettings.revision.value;
   const systemId = props.world.system;
   if (!systemId) return undefined;
-  return (pluginManager.registry.getSetting<T | undefined>(systemId, key) ??
-    pluginManager.registry.getSetting<T | undefined>(`delve.system.${systemId}`, key));
+  return (
+    pluginManager.registry.getSetting<T | undefined>(systemId, key) ??
+    pluginManager.registry.getSetting<T | undefined>(`delve.system.${systemId}`, key)
+  );
 }
 
 /** World settings (core, system, modules): stored by the GM, synced to players by the host session. */
@@ -802,7 +855,8 @@ function applyWorldSettingEffects(): void {
 }
 /** The mark of the dead: the picture chosen for the world, or the one of the system. */
 function applyDeadIcon(): void {
-  const visual = (slug: string): string => pluginManager.registry.getConditionVisual(slug)?.img ?? '';
+  const visual = (slug: string): string =>
+    pluginManager.registry.getConditionVisual(slug)?.img ?? '';
   deadOverlayIcon.value = getSystemSetting<string>('deathIcon') || visual('dead');
   engineRef.value?.setStatusIconResolver(
     (slug) => (slug === 'dead' ? deadOverlayIcon.value : visual(slug)) || null,
@@ -1061,8 +1115,7 @@ function makeEditorContext(): SceneEditorContext | null {
       if (current) applySceneBackground(current);
     },
     getTokenSyncProvider: () => pluginManager.registry.getTokenSyncProvider(),
-    isRulesBasedVisionEnabled: () =>
-      getSystemSetting('rulesBasedVision') !== false,
+    isRulesBasedVisionEnabled: () => getSystemSetting('rulesBasedVision') !== false,
     openSystemSettings: () => emit('openSettings'),
     getLocale: () => sheetLocale.value,
     setTokenHp: (tokenId, value) => commitHpForToken(tokenId, `=${value}`),
@@ -1236,11 +1289,7 @@ function handleTriggerLayerAction(action: LayerToolAction): void {
       unconstrainedMovement.value = !unconstrainedMovement.value;
       engine.setUnconstrainedMovement(unconstrainedMovement.value);
       notify(
-        t(
-          unconstrainedMovement.value
-            ? 'game.hud.unconstrainedOn'
-            : 'game.hud.unconstrainedOff',
-        ),
+        t(unconstrainedMovement.value ? 'game.hud.unconstrainedOn' : 'game.hud.unconstrainedOff'),
         'info',
       );
       break;
@@ -1623,6 +1672,7 @@ function hudViewer(
     macros,
     card,
     getSetting: (key) => getSystemSetting(key),
+    getWorldItems: () => itemsList.value,
   };
 }
 
@@ -1656,7 +1706,9 @@ function buildHudModel(tok: TokenDocument, actor: ActorDocument | null): TokenHu
     sheetLocale.value,
     hudViewer(actor),
   );
-  return model ? { ...model, speeds: mainSpeedFirst(actor, model.speeds), ...statDisplay(model) } : null;
+  return model
+    ? { ...model, speeds: mainSpeedFirst(actor, model.speeds), ...statDisplay(model) }
+    : null;
 }
 
 /** Statistics as DCs instead of modifiers when the setting asks for it; rolls stay the same. */
@@ -1720,7 +1772,12 @@ function handleHudPickAlliance(id: string, ev: MouseEvent): void {
   const pick = (alliance: string) => () => handleHudActionForToken(id, `set-alliance:${alliance}`);
   openContextMenu({ clientX: ev.clientX, clientY: ev.clientY }, [
     { id: 'party', label: t('game.hud.allianceParty'), icon: 'users', onSelect: pick('party') },
-    { id: 'neutral', label: t('game.hud.allianceNeutral'), icon: 'minus', onSelect: pick('neutral') },
+    {
+      id: 'neutral',
+      label: t('game.hud.allianceNeutral'),
+      icon: 'minus',
+      onSelect: pick('neutral'),
+    },
     {
       id: 'opposition',
       label: t('game.hud.allianceOpposition'),
@@ -1733,7 +1790,8 @@ function handleHudPickAlliance(id: string, ev: MouseEvent): void {
 function handleHudShowNotes(doc: TokenDocument, model: TokenHudModel | null): void {
   const notes = model?.npcExtras?.notes;
   if (!notes) return;
-  openNpcNotesWindow(floatingWindows, { tokenId: doc.id, name: doc.name, notes, isGm: isGm.value });}
+  openNpcNotesWindow(floatingWindows, { tokenId: doc.id, name: doc.name, notes, isGm: isGm.value });
+}
 
 const prepareForToken = (actor: ActorDocument, tokenId?: string): ActorDocument =>
   pluginManager.registry.runPrepareActorData(actor, tokenId);
@@ -1896,8 +1954,7 @@ function syncOwnerTokenIdsToEngine(): void {
   );
   engine.setGamePaused(gamePaused.value);
   const distModeRaw = getSystemSetting('distanceDisplay');
-  const distMode =
-    distModeRaw === 'encounters' || distModeRaw === 'never' ? distModeRaw : 'always';
+  const distMode = distModeRaw === 'encounters' || distModeRaw === 'never' ? distModeRaw : 'always';
   // The HUD tooltip replaces the system's own distance label (`pf2e-hud` switches it off as well).
   const hudDistance = hudSettings.value.tooltipDistance !== 'never';
   engine.setDistanceDisplayOptions({
@@ -1909,6 +1966,501 @@ function syncOwnerTokenIdsToEngine(): void {
       ? (id) => (tooltipTokenId.value === id ? (tooltipDistanceTarget(id)?.tokenId ?? null) : null)
       : null,
   });
+}
+
+// ---------------------------------------------------------------------------
+// Items of actors and tokens
+// ---------------------------------------------------------------------------
+const actorItems = createActorItems({
+  provider: () => pluginManager.registry.getActorItems(),
+  locale: () => sheetLocale.value,
+  worldItems: () => itemsList.value,
+  notify: (text, level) => notify(text, level),
+  onCancelled: (name) => notify(t('game.itemChoice.cancelled', { name }), 'info'),
+});
+const { questions: itemQuestions } = actorItems;
+
+const actorHolder = (actorId: string): ItemHolder => {
+  const read = (): ActorDocument | null => actorsList.value.find((a) => a.id === actorId) ?? null;
+  return {
+    id: actorId,
+    read,
+    apply: (change) => {
+      const actor = read();
+      updateActorDoc(actorId, {
+        items: withItemsChange(actor?.items ?? [], change),
+        ...(change.system ? { system: { ...actor?.system, ...change.system } } : {}),
+      });
+    },
+  };
+};
+
+/** The actor of a linked token, or what an unlinked one has of its own. */
+function tokenHolder(tokenId: string): ItemHolder | null {
+  const token = tokenOnAnyScene(tokenId);
+  if (!token?.actorId) return null;
+  const { actorId } = token;
+  if (token.actorLink) return actorHolder(actorId);
+  const read = (): ActorDocument | null => {
+    const tok = tokenOnAnyScene(tokenId);
+    const base = actorsList.value.find((a) => a.id === actorId) ?? null;
+    return tok ? resolveEffectiveTokenActor(tok, base, (a) => a) : null;
+  };
+  return {
+    id: `token:${tokenId}`,
+    read,
+    apply: ({ create, update, remove, system }) => {
+      changeTokenItems(tokenId, [...update, ...create], remove);
+      const tok = system && tokenOnAnyScene(tokenId);
+      if (tok) {
+        const own = tok.delta?.system as Record<string, unknown> | undefined;
+        const delta = { ...tok.delta, system: { ...own, ...system } };
+        if (engineRef.value?.tokens.getToken(tokenId)) updateTokenDelta(tokenId, { delta });
+        else updateStoredToken(tokenId, { delta });
+      }
+      const actor = read();
+      if (!actor || !engineRef.value?.tokens.getToken(tokenId)) return;
+      updateTokenDelta(tokenId, {
+        statusEffects: conditionRecordToStatusEffects(
+          actor.system.conditions as Record<string, unknown> | undefined,
+          actor.items,
+        ),
+      });
+    },
+  };
+}
+
+/** Actor or unlinked token that a dragged card belongs to. */
+function giverOfPayload(payload: SheetDropPayload): ItemHolder | null {
+  const token = payload.tokenId ? tokenHolder(payload.tokenId) : null;
+  return token ?? (payload.actorId ? actorHolder(payload.actorId) : null);
+}
+
+/** The viewer may take things away from the holder. */
+function mayTakeFrom(holder: ItemHolder): boolean {
+  const actor = holder.read();
+  return actor !== null && ownsActor(actor);
+}
+
+/** The item is taken away from whoever gives it; feats and spells are only copied. */
+const isGear = (item: ItemDocument): boolean =>
+  pluginManager.registry.getActorItems()?.isGear?.(item) ?? true;
+
+/** Asks how many pieces of a stack change hands; `null` = the window was closed. */
+function askQuantity(
+  item: ItemDocument,
+  /** Whose stacks the pieces may join; the giver itself when they are a present. */
+  holder: ItemHolder,
+  receiverName: string,
+  gift = false,
+): Promise<Pick<MoveOptions, 'quantity' | 'newStack'> | null> {
+  const actor = holder.read();
+  const system = pluginManager.registry.getActorItems();
+  const known = actor && system?.askQuantity?.({ actor, item, locale: sheetLocale.value });
+  if (!known) return Promise.resolve({});
+  return new Promise((resolve) => {
+    const actionPrefix = 'transfer?';
+    hudDialog.value = {
+      dialog: {
+        title: gift
+          ? t('game.trade.gift.title', { item: item.name })
+          : `${t('game.hud.transferTitle')}: ${item.name}`,
+        hint: gift
+          ? t('game.trade.gift.prompt', { actor: receiverName })
+          : t('game.hud.transferHint', { target: receiverName }),
+        ...(item.img ? { img: item.img } : {}),
+        form: {
+          actionPrefix,
+          confirmLabel: t(gift ? 'game.trade.gift.confirm' : 'game.hud.transferConfirm'),
+          fields: [
+            {
+              id: 'quantity',
+              type: 'number',
+              label: t('game.hud.transferQuantity'),
+              value: known.max,
+              min: 1,
+              max: known.max,
+              slider: true,
+            },
+            ...(known.stackable && !gift
+              ? ([
+                  {
+                    id: 'newStack',
+                    type: 'checkbox',
+                    label: t('game.hud.transferNewStack'),
+                    value: false,
+                  },
+                ] as const)
+              : []),
+          ],
+        },
+      },
+      actorId: actor.id,
+      tokenId: '',
+      run: (actionId) => {
+        const answer = new URLSearchParams(actionId.slice(actionPrefix.length));
+        const quantity = Math.trunc(Number(answer.get('quantity')));
+        resolve(quantity >= 1 ? { quantity, newStack: answer.get('newStack') === 'true' } : null);
+      },
+      cancel: () => resolve(null),
+    };
+  });
+}
+
+/** Hands an item over; a stack asks how many pieces first (`moveItemBetweenActors`). */
+async function handOver(
+  giver: ItemHolder,
+  item: ItemDocument,
+  receiver: ItemHolder,
+  receiverName: string,
+  options: MoveOptions = {},
+): Promise<ItemDocument | null> {
+  const asks = options.quantity === undefined && isGear(item);
+  const answer = asks ? await askQuantity(item, receiver, receiverName) : {};
+  return answer && actorItems.move(giver, item.id, receiver, { ...options, ...answer });
+}
+
+/** One after another: equal things have to find the stack that the one before has made. */
+async function receiveItems(holder: ItemHolder, items: readonly ReceivedItem[]): Promise<void> {
+  for (const { item, companions = [] } of items) {
+    if (await actorItems.add(holder, item, { companions })) holderChanged(holder);
+  }
+}
+
+/** The scene keeps what belongs to a token of its own. */
+function holderChanged({ id }: ItemHolder): void {
+  if (!id.startsWith('token:')) return;
+  commitSceneMutation(t('game.history.objectEdit'));
+  editorRevision.value += 1;
+  syncSelectedTokenHud();
+}
+
+// ---------------------------------------------------------------------------
+// Trades between users
+// ---------------------------------------------------------------------------
+const tradeProvider = () => pluginManager.registry.getActorItems()?.trade ?? null;
+
+/** The host keeps the trades of the table; `null` for everybody else. */
+let tradeDesk: TradeDesk | null = null;
+
+async function sendTradeAct(act: TradeAct): Promise<TradeNote | null | undefined> {
+  const session = remotePlayerClient();
+  if (session) return askHost<TradeNote>(session, { type: 'trade.act', act });
+  return tradeDesk?.act(viewerUserId.value, act);
+}
+
+const trading = createTrading({
+  send: sendTradeAct,
+  notify: ({ key, params }) => notify(t(`game.trade.note.${key}`, params), TRADE_NOTE_TONES[key]),
+  onRequested: (trader) => notify(t('game.trade.requesting', { trader }), 'info'),
+});
+
+watch(trading.asked, (request, previous) => {
+  if (previous) void floatingWindows.close(tradeRequestWindowId(previous), { force: true });
+  if (!request) return;
+  openTradeRequestWindow(
+    floatingWindows,
+    { request, locale: () => sheetLocale.value, onAnswer: trading.answer },
+    { t },
+  );
+});
+
+watch(
+  () => trading.trade.value?.id,
+  (id, previous) => {
+    if (previous) void floatingWindows.close(tradeWindowId(previous), { force: true });
+    if (!id) return;
+    const own = (): ActorDocument | null => {
+      void editorRevision.value;
+      const party = trading.trade.value?.self;
+      return (party && holderOfParty(party)?.read()) ?? null;
+    };
+    openTradeWindow(
+      floatingWindows,
+      {
+        trading,
+        self: () => own() ?? { id: '', name: '', img: null },
+        goods: () => {
+          const actor = own();
+          return (actor && tradeProvider()?.goods(actor)) ?? [];
+        },
+        locale: () => sheetLocale.value,
+      },
+      { t },
+    );
+  },
+);
+
+watch([lobbyPlayers, actorsList, worldUsersList, editorRevision], () => tradeDesk?.refresh());
+watch(clientLinkState, (state) => {
+  if (state === 'connected') void trading.reconnected();
+});
+
+const holderOfParty = ({ actorId, tokenId }: TradeParty): ItemHolder | null =>
+  tokenId ? tokenHolder(tokenId) : actorId ? actorHolder(actorId) : null;
+
+const tradeUsers = (): TradeUser[] =>
+  lobbyPlayers.value.map(({ userId, name, role, online, characterId }) => ({
+    id: userId,
+    name,
+    isGm: role === USER_ROLES.GM,
+    online,
+    characterId: characterId ?? null,
+  }));
+
+const userOwns = (user: Pick<TradeUser, 'id' | 'isGm'>, actor: ActorDocument): boolean =>
+  user.isGm ||
+  resolveOwnership(actor.ownership, { id: user.id, role: USER_ROLES.PLAYER }) >=
+    OWNERSHIP_LEVELS.OWNER;
+
+function createTradeDesk(host: HostSessionController): TradeDesk {
+  const user = (id: string): TradeUser | undefined => tradeUsers().find((u) => u.id === id);
+  return new TradeDesk({
+    provider: tradeProvider,
+    locale: () => sheetLocale.value,
+    users: tradeUsers,
+    holder: holderOfParty,
+    owns: (userId, actor) => userOwns({ id: userId, isGm: user(userId)?.isGm === true }, actor),
+    nameFor: (userId, holder) => {
+      const actor = holder.read();
+      if (!actor) return '';
+      const viewer = { id: userId, role: USER_ROLES.PLAYER };
+      const knows =
+        user(userId)?.isGm || resolveOwnership(actor.ownership, viewer) >= OWNERSHIP_LEVELS.LIMITED;
+      if (knows) return actor.name;
+      return publicNameOf(holder);
+    },
+    inReach: tradersInReach,
+    send: (userId, event) => {
+      if (userId === viewerUserId.value) trading.receive(event);
+      else host.state.sendTradeEvent(userId, event);
+    },
+    changed: holderChanged,
+    concluded: tellOfTrade,
+  });
+}
+
+/** Both reach the token of the other one on the scene that is played, or on the one of the GM. */
+function tradersInReach(a: ItemHolder, b: ItemHolder): boolean {
+  const provider = tradeProvider();
+  const shown = currentSceneRef.value?.id;
+  return storedScenes().some((scene) => {
+    if (!scene.active && scene.id !== shown) return false;
+    const { grid, tokens } = scene;
+    if (grid.type !== 'square') return true;
+    const spaceOf = (tok: TokenDocument): CuboidBounds => ({
+      ...mechanicalTokenBounds(tok.x, tok.y, tok.width, tok.height, grid),
+      elevation: tok.elevation,
+      depth: tok.depth,
+    });
+    const tokensOf = ({ id }: ItemHolder): TokenDocument[] =>
+      tokens.filter((tok) => (tok.actorLink ? tok.actorId === id : id === `token:${tok.id}`));
+    const reachOf = (holder: ItemHolder, tok: TokenDocument): number => {
+      const actor = holder.read();
+      return (actor && provider?.reach(actor, tok)) ?? 0;
+    };
+    return tokensOf(a).some((mine) =>
+      tokensOf(b).some((theirs) => {
+        const distance = measureCuboidDistance(spaceOf(mine), spaceOf(theirs), grid);
+        return reachOf(a, mine) >= distance && reachOf(b, theirs) >= distance;
+      }),
+    );
+  });
+}
+
+/** Token of a trader on the scene that is played. */
+function playedTokenOf({ id }: ItemHolder): TokenDocument | undefined {
+  const tokens = storedScenes().find((scene) => scene.active)?.tokens ?? [];
+  return tokens.find((tok) => (tok.actorLink ? tok.actorId === id : id === `token:${tok.id}`));
+}
+
+/** What everybody at the table may call the creature: the name of its token. */
+function publicNameOf(holder: ItemHolder): string {
+  const { tokenId } = partyOf(holder);
+  const token = tokenId ? tokenOnAnyScene(tokenId) : playedTokenOf(holder);
+  const actor = holder.read();
+  return token?.name || actor?.prototypeToken.name || actor?.name || '';
+}
+
+/** Handing things over takes actions in an encounter: the table reads about it. */
+function tellOfTrade({ initiator, giver, receiver, good }: TradeResult): void {
+  const { actorId, tokenId } = partyOf(initiator.holder);
+  const isFighting = combatCtrl
+    .listCombats()
+    .some(
+      (combat) =>
+        combat.started &&
+        combat.combatants.some((c) => (tokenId ? c.tokenId === tokenId : c.actorId === actorId)),
+    );
+  if (!isFighting) return;
+  const alias = publicNameOf(giver.holder);
+  const card = tradeProvider()?.card(
+    { giver: alias, receiver: publicNameOf(receiver.holder), ...(good ? { good } : {}) },
+    sheetLocale.value,
+  );
+  if (!card) return;
+  const token = playedTokenOf(giver.holder);
+  const user = tradeUsers().find((u) => u.id === giver.userId);
+  chatCtrl.postCard(card, {
+    author: {
+      id: giver.userId,
+      name: user?.name ?? '',
+      role: user?.isGm ? USER_ROLES.GM : USER_ROLES.PLAYER,
+    },
+    speaker: {
+      scene: token ? (sceneWithToken(token.id)?.id ?? null) : null,
+      actor: giver.holder.read()?.id ?? null,
+      token: token?.id ?? null,
+      alias,
+    },
+  });
+  refreshWorkspaceState();
+}
+
+/** Offers a thing to somebody else's creature: a trade, or a present with Shift. */
+async function offerItem(
+  giver: ItemHolder,
+  item: ItemDocument,
+  trader: { party: TradeParty; actor: ActorDocument | null; name: string },
+  gift: boolean,
+): Promise<void> {
+  const self = giver.read();
+  const provider = tradeProvider();
+  const isPossible =
+    self &&
+    provider &&
+    networkConnected.value &&
+    isGear(item) &&
+    mayTakeFrom(giver) &&
+    // Whoever cannot be seen here is known to the host
+    (!trader.actor || provider.relation(self, trader.actor));
+  if (!isPossible) {
+    notify(t('docs.hotbar.noRights'), 'warning');
+    return;
+  }
+  const answer = gift ? await askQuantity(item, giver, trader.name, true) : {};
+  if (!answer) return;
+  await trading.request(
+    {
+      self: partyOf(giver),
+      trader: trader.party,
+      itemId: item.id,
+      ...(gift ? { gift: answer.quantity ?? 1 } : {}),
+    },
+    trader.name,
+  );
+}
+
+/** Offers a thing dropped on somebody else's token to its owner; `false` when the payload is no thing. */
+function offerToToken(payload: DelveDragPayload, token: TokenDocument, gift: boolean): boolean {
+  const isThing =
+    payload.kind === 'Item' || (payload.kind === 'SystemAction' && payload.actionKind === 'item');
+  const giver = isThing ? giverOfPayload(payload as SheetDropPayload) : null;
+  const item = giver?.read()?.items.find((it) => it.id === (payload.itemId || payload.id));
+  if (!giver || !item || !isGear(item)) return false;
+  const actor = tokenHolder(token.id)?.read() ?? null;
+  void offerItem(giver, item, { party: { tokenId: token.id }, actor, name: token.name }, gift);
+  return true;
+}
+
+/** Whether the viewer's creature can trade with this one, and somebody is there to answer. */
+function canTradeWith(self: ActorDocument, trader: ActorDocument): boolean {
+  return (
+    self.id !== trader.id &&
+    ownsActor(self) &&
+    Boolean(tradeProvider()?.relation(self, trader)) &&
+    tradeUsers().some((u) => u.online && u.id !== viewerUserId.value && userOwns(u, trader))
+  );
+}
+
+/** Menu of an actor in the sidebar: "Request Trade" (`ActorDirectoryPF2e`). */
+function actorMenu(actorId: string): readonly MenuEntry[] {
+  const trader = actorsList.value.find((a) => a.id === actorId);
+  const engine = engineRef.value;
+  if (!trader || !networkConnected.value || trading.isBusy.value) return [];
+  const selected = (engine?.tokens.getSelectedIds() ?? []).flatMap(
+    (id) => engine?.tokens.getToken(id) ?? [],
+  );
+  if (selected.some((tok) => tok.actorId === actorId)) return [];
+  const ownId =
+    selectedCharacterId.value ??
+    worldUsersList.value.find((u) => u.id === viewerUserId.value)?.characterId;
+  // One selected token stands for the user, their own character otherwise
+  const holder =
+    selected.length === 1 ? tokenHolder(selected[0]!.id) : ownId ? actorHolder(ownId) : null;
+  const self = holder?.read() ?? null;
+  const isPossible = self
+    ? canTradeWith(self, trader)
+    : actorsList.value.some((actor) => canTradeWith(actor, trader));
+  if (!isPossible) return [];
+  return [
+    {
+      id: 'trade',
+      label: t('game.trade.menu'),
+      icon: 'arrow-left-right',
+      onSelect: () => {
+        if (holder && self) {
+          void trading.request({ self: partyOf(holder), trader: { actorId } }, trader.name);
+        } else {
+          notify(t('game.trade.selectToken'), 'warning');
+        }
+      },
+    },
+  ];
+}
+
+/** Item behind a dragged card: from the world, an actor, the card itself or the compendium. */
+async function itemOfPayload(payload: DelveDragPayload): Promise<ItemDocument | null> {
+  const holder = giverOfPayload(payload as SheetDropPayload);
+  const own = holder?.read()?.items.find((it) => it.id === (payload.itemId || payload.id));
+  const world = own ?? itemsList.value.find((it) => it.id === payload.id);
+  if (world) return world;
+  if (payload.rawDocument) {
+    return createDocument('Item', payload.rawDocument as Partial<ItemDocument>);
+  }
+  const browser = pluginManager.registry.getCompendiumBrowser();
+  const found = await browser?.instantiateEntry?.(payload.id, sheetLocale.value);
+  return found?.kind === 'Item' ? found.doc : null;
+}
+
+/** The item behind an answer on a sheet that cannot be edited. */
+async function viewItemOfChoice(ref: string): Promise<void> {
+  if (ref.startsWith('Item.')) {
+    openItemSheet(ref.slice('Item.'.length));
+    return;
+  }
+  const browser = pluginManager.registry.getCompendiumBrowser();
+  const found = await browser?.instantiateEntry?.(ref, sheetLocale.value);
+  if (found?.kind !== 'Item') return;
+  const { doc } = found;
+  openDocumentSheetWindow(
+    floatingWindows,
+    {
+      ctx: {
+        ...buildItemSheetContext(doc.id),
+        getDocument: () => pluginManager.registry.runPrepareItemData(doc, null),
+        getRawDocument: () => doc,
+        permission: OWNERSHIP_LEVELS.OBSERVER,
+        editable: false,
+        isLimited: false,
+      } as SheetContext<ActorDocument | ItemDocument>,
+      registry: pluginManager.registry,
+      documentId: `entry:${ref}`,
+      documentName: doc.name,
+      documentType: 'Item',
+      subtype: doc.type,
+    },
+    { t },
+  );
+}
+
+async function dropOnItemQuestion(
+  open: OpenItemQuestion,
+  payload: DelveDragPayload | null,
+): Promise<void> {
+  const item = payload && (await itemOfPayload(payload));
+  if (item) open.answer({ kind: 'drop', item });
+  else notify(t('game.itemChoice.onlyItem'), 'warning');
 }
 
 /** Conditions put on tokens by auras, so leaving an aura never clears the same condition from another source. */
@@ -2038,7 +2590,9 @@ function trackEffects(endedEncounter: CombatDocument | null = null): void {
     ].map((tok) => [tok.id, tok]),
   );
   const linked = new Map(
-    [...tokens.values()].flatMap((tok) => (tok.actorLink && tok.actorId ? [[tok.actorId, tok]] : [])),
+    [...tokens.values()].flatMap((tok) =>
+      tok.actorLink && tok.actorId ? [[tok.actorId, tok]] : [],
+    ),
   );
   for (const { id, items } of actorsList.value) {
     if (!hasEffects(items)) continue;
@@ -2145,7 +2699,11 @@ function showTokenTexts(tokenId: string, entries: readonly TokenTextEntry[]): vo
 }
 
 /** Shows what has changed on a token since the last look, here and to the players who see it. */
-function announceTokenChanges(tok: TokenDocument, actor: ActorDocument | null, hp: TokenHpSnapshot): void {
+function announceTokenChanges(
+  tok: TokenDocument,
+  actor: ActorDocument | null,
+  hp: TokenHpSnapshot,
+): void {
   const scene = currentSceneRef.value;
   // The players are told by the host
   if (!scene || !isGm.value || remotePlayerClient()) return;
@@ -2169,7 +2727,10 @@ function announceTokenChanges(tok: TokenDocument, actor: ActorDocument | null, h
     showEffects: !tok.actorLink || !first || first.id === tok.id,
   });
   if (changes.length === 0) return;
-  showTokenTexts(tok.id, changes.map((change) => change.entry));
+  showTokenTexts(
+    tok.id,
+    changes.map((change) => change.entry),
+  );
   const secret = (key: string): boolean => !playerOwned && getSystemSetting(key) === true;
   const forPlayers = changes.filter(
     ({ entry, unidentified }) =>
@@ -2220,14 +2781,14 @@ function syncTokenResourcesForToken(tokenId: string, flash: 'damage' | 'heal' | 
         slug: key,
         name: it.name,
         // Without a picture of its own an effect gets that of its kind
-        img: (isAssetSrc(it.img) ? resolveMediaUrl(it.img) : resolveEntityIcon(it.img, it.type)) ?? '',
+        img:
+          (isAssetSrc(it.img) ? resolveMediaUrl(it.img) : resolveEntityIcon(it.img, it.type)) ?? '',
         badge: badgeVal,
       });
     }
     const overrides = (
       actor.system.derived as
-        | { tokenOverrides?: { effectIcons?: Array<{ path: string; slug?: string }> } }
-        | undefined
+        { tokenOverrides?: { effectIcons?: Array<{ path: string; slug?: string }> } } | undefined
     )?.tokenOverrides;
     if (Array.isArray(overrides?.effectIcons)) {
       for (let idx = 0; idx < overrides.effectIcons.length; idx++) {
@@ -2297,8 +2858,12 @@ function buildTokenHudSnapshotForId(tokenId: string): TokenHudSnapshot | null {
   return {
     document: tok,
     actorType: actor?.type,
-    bars: resolveTokenHudBars(tok, hp, actor, (a, attribute) =>
-      pluginManager.registry.getTokenSyncProvider()?.readBarAttribute?.(a, attribute) ?? null,
+    bars: resolveTokenHudBars(
+      tok,
+      hp,
+      actor,
+      (a, attribute) =>
+        pluginManager.registry.getTokenSyncProvider()?.readBarAttribute?.(a, attribute) ?? null,
     ),
     hpCurrent: hp.current,
     hpMax: hp.max,
@@ -2366,7 +2931,10 @@ const persistentHudTokenId = computed<string | null>(() => {
   let id: string | null;
   if (persistentSelection === 'combat') {
     const combat = activeCombat.value;
-    id = combat?.started && combat.turn !== null ? (combat.combatants[combat.turn]?.tokenId ?? null) : null;
+    id =
+      combat?.started && combat.turn !== null
+        ? (combat.combatants[combat.turn]?.tokenId ?? null)
+        : null;
   } else if (persistentSelection === 'select') {
     const selected = engine.tokens.getSelectedIds();
     id = selected.length === 1 ? selected[0]! : chosenHudTokenId.value;
@@ -2446,7 +3014,10 @@ function activeTokenIds(actorId: string | null): string[] {
 function isPersistentToken(tok: TokenDocument): boolean {
   const hud = persistentHudSnapshot.value;
   if (!hud) return false;
-  return hud.document.id === tok.id || Boolean(tok.actorLink && hud.document.actorLink && hud.document.actorId === tok.actorId);
+  return (
+    hud.document.id === tok.id ||
+    Boolean(tok.actorLink && hud.document.actorLink && hud.document.actorId === tok.actorId)
+  );
 }
 
 function isTokenSheetOpen(tok: TokenDocument): boolean {
@@ -2523,7 +3094,9 @@ function scheduleTooltip(tokenId: string | null): void {
 }
 
 /** First source with exactly one other token wins (`TARGET_CHECKS`). */
-function tooltipDistanceTarget(hoveredId: string): { target: TooltipTarget; tokenId: string } | null {
+function tooltipDistanceTarget(
+  hoveredId: string,
+): { target: TooltipTarget; tokenId: string } | null {
   const engine = engineRef.value;
   if (!engine) return null;
   const checks: Array<[TooltipTarget, () => string[]]> = [
@@ -2775,7 +3348,8 @@ function chatPortrait(msg: ChatMessageDocument): string | null {
   const tok = msg.speaker.token ? tokenOnAnyScene(msg.speaker.token) : null;
   const actor = actorsList.value.find((a) => a.id === (tok?.actorId ?? msg.speaker.actor));
   const src = tok?.texture.src || actor?.prototypeToken.texture.src || actor?.img;
-  if (src) return resolveEntityIcon(src) ?? (resolveMediaUrl(src) || null);
+  if (src)
+    return (isAssetSrc(src) ? resolveMediaUrl(src) : (resolveEntityIcon(src) ?? src)) || null;
   return actor ? portraitFor(actor.id, actor.name, '') : null;
 }
 
@@ -2839,7 +3413,9 @@ const ownedActorCards = computed<OwnedActorCard[]>(() => {
   const favorites = hudWorld.value.favorites.filter((id) => isHudToken(hudTokenDocument(id)));
   const memberIds = new Set(partyMembers.value.map((a) => a.id));
   const rank = (a: ActorDocument): number =>
-    a.id === selectedCharacterId.value ? 0 : (memberIds.has(a.id) ? 0 : 2) + (a.type === 'npc' ? 2 : 1);
+    a.id === selectedCharacterId.value
+      ? 0
+      : (memberIds.has(a.id) ? 0 : 2) + (a.type === 'npc' ? 2 : 1);
   const owned = (isGm.value ? partyMembers.value : actorsList.value.filter(ownsActor))
     .filter((a) => ['character', 'npc', 'familiar'].includes(a.type))
     .filter((a) => !favorites.includes(`${ACTOR_HUD_PREFIX}${a.id}`));
@@ -2996,7 +3572,9 @@ function handlePatchAction(action: PatchAction, ev: MouseEvent): void {
         role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER,
       };
       const entries = journalsList.value
-        .filter((j) => isGm.value || resolveOwnership(j.ownership, viewer) >= OWNERSHIP_LEVELS.OBSERVER)
+        .filter(
+          (j) => isGm.value || resolveOwnership(j.ownership, viewer) >= OWNERSHIP_LEVELS.OBSERVER,
+        )
         .map((j) => ({
           id: j.id,
           label: j.name,
@@ -3204,23 +3782,26 @@ function commitShieldForToken(tokenId: string, expr: string): void {
     (it) =>
       it.type === 'shield' &&
       ((it.system as Record<string, unknown>).equipped === true ||
-        (it.system as Record<string, unknown>).carryType === 'held' ||
-        (it.system as Record<string, unknown>).carryType === 'worn'),
+        (it.system as Record<string, unknown>).carryType === 'held'),
   );
   if (!shield) return;
-  const sys = shield.system as Record<string, unknown>;
-  const prevHp = (sys.hp as Record<string, unknown> | undefined) ?? {};
-  const nextItems = effectiveActor.items.map((it) =>
-    it.id === shield.id
-      ? { ...it, system: { ...sys, hp: { ...prevHp, value: nextShield, max: hud.shieldMax } } }
-      : it,
-  );
-  if (hud.document.actorLink && hud.document.actorId) {
-    updateActorDoc(hud.document.actorId, { items: nextItems });
+  // The item as it is stored: the effective actor carries what its rules made of it
+  const delta: Record<string, unknown> = { ...hud.document.delta };
+  const own = Array.isArray(delta.items) ? (delta.items as ItemDocument[]) : [];
+  const actor = actorsList.value.find((a) => a.id === hud.document.actorId);
+  const linked = hud.document.actorLink && !!actor;
+  const isShield = (it: ItemDocument): boolean => it.id === shield.id;
+  const stored = (linked ? undefined : own.find(isShield)) ?? actor?.items.find(isShield) ?? shield;
+  const hp = stored.system.hp as Record<string, unknown> | undefined;
+  const next: ItemDocument = {
+    ...stored,
+    system: { ...stored.system, hp: { ...hp, value: nextShield, max: hud.shieldMax } },
+  };
+  if (linked) {
+    updateActorDoc(actor.id, { items: actor.items.map((it) => (isShield(it) ? next : it)) });
   } else if (engine) {
-    const prevDelta = JSON.parse(JSON.stringify(hud.document.delta ?? {})) as Record<string, unknown>;
-    prevDelta.items = nextItems;
-    engine.updateToken(hud.document.id, { delta: prevDelta });
+    const items = own.some(isShield) ? own.map((it) => (isShield(it) ? next : it)) : [...own, next];
+    engine.updateToken(hud.document.id, { delta: { ...delta, items } });
     commitSceneMutation(t('game.hud.hp'), `hud:shield:${hud.document.id}`);
   }
   syncTokenResourcesForToken(hud.document.id);
@@ -3375,7 +3956,9 @@ function handleHudAddPersistentDamage(expr: string): void {
     if (!tok || !canEditTokenDocument(tok)) continue;
     applyConditionMutationToToken(id, 'persistent-damage', true);
     const updatedTok = engine.tokens.getToken(id) ?? tok;
-    const rawActor = tok.actorId ? (actorsList.value.find((a) => a.id === tok.actorId) ?? null) : null;
+    const rawActor = tok.actorId
+      ? (actorsList.value.find((a) => a.id === tok.actorId) ?? null)
+      : null;
     const entry = {
       id: `pd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
       formula,
@@ -3569,7 +4152,9 @@ function handleHudDrawerItemForToken(
         damageType: item.damageType,
         damageRef: damageRef && {
           ...damageRef,
-          ...(damageRef.source === 'spell' ? {} : { outcome: rollCrit ? 'criticalSuccess' : 'success' }),
+          ...(damageRef.source === 'spell'
+            ? {}
+            : { outcome: rollCrit ? 'criticalSuccess' : 'success' }),
         },
         traits: item.traits,
         img: item.img ?? null,
@@ -3639,12 +4224,19 @@ const hudDialog = shallowRef<{
   actorId: string | undefined;
   tokenId: string;
   run: (actionId: string) => void;
+  /** Closed without an answer. */
+  cancel?: () => void;
 } | null>(null);
 
 function answerHudDialog(actionId: string): void {
   const run = hudDialog.value?.run;
   hudDialog.value = null;
   run?.(actionId);
+}
+
+function closeHudDialog(): void {
+  hudDialog.value?.cancel?.();
+  hudDialog.value = null;
 }
 
 /** Card whose button started an action, and the button itself. */
@@ -3676,8 +4268,7 @@ function cardForHud(message: ChatMessageDocument): TokenHudViewerContext['card']
 function activeOwnTokens(): TokenDocument[] {
   const engine = engineRef.value;
   if (!engine) return [];
-  const own = (tok: TokenDocument): boolean =>
-    buildTokenHudSnapshotForId(tok.id)?.canEdit === true;
+  const own = (tok: TokenDocument): boolean => buildTokenHudSnapshotForId(tok.id)?.canEdit === true;
   const all = engine.tokens.getAllTokens();
   const selected = new Set(engine.tokens.getSelectedIds());
   const chosen = all.filter((tok) => selected.has(tok.id) && own(tok));
@@ -3691,7 +4282,10 @@ function activeOwnTokens(): TokenDocument[] {
  * edit it, exactly as in the HUD. Only `card:` actions run: a card may come from another player.
  */
 function handleCardSystemAction(msg: ChatMessageDocument, rawActionId: string): void {
-  if (!rawActionId.startsWith(CARD_ACTION_PREFIX)) return;
+  if (rawActionId.startsWith(CARD_ACTION_PREFIX)) runCardAction(msg, rawActionId);
+}
+
+function runCardAction(msg: ChatMessageDocument, rawActionId: string, retried = false): void {
   const total = Number((msg.rolls[0] as Record<string, unknown> | undefined)?.['total'] ?? 0);
   const actionId = rawActionId.replace('{total}', String(total));
   const context: CardContext = { message: msg, actionId: rawActionId };
@@ -3708,7 +4302,8 @@ function handleCardSystemAction(msg: ChatMessageDocument, rawActionId: string): 
     speakerToken && (!msg.speaker.actor || speakerToken.actorId === msg.speaker.actor)
       ? speakerToken
       : null;
-  const actor = actorsList.value.find((a) => a.id === (token?.actorId ?? msg.speaker.actor)) ?? null;
+  const actor =
+    actorsList.value.find((a) => a.id === (token?.actorId ?? msg.speaker.actor)) ?? null;
   if (token && buildTokenHudSnapshotForId(token.id)?.canEdit) {
     handleHudActionForToken(token.id, actionId, context);
     return;
@@ -3722,12 +4317,27 @@ function handleCardSystemAction(msg: ChatMessageDocument, rawActionId: string): 
   const viewer = hudViewer(actor, cardForHud(msg));
   const res = provider?.onHudAction?.(actor, actionId, sheetLocale.value, viewer);
   if (!res) return;
+  if (res.pending && !retried) {
+    if (res.message) notify(res.message, 'info');
+    void res.pending.then(() => runCardAction(msg, rawActionId, true));
+    return;
+  }
+  if (res.dialog) {
+    hudDialog.value = {
+      dialog: res.dialog,
+      actorId: actor.id,
+      tokenId: '',
+      run: (next) => runCardAction(msg, next),
+    };
+    return;
+  }
   if (res.actorSystemPatch || res.actorItemsPatch) {
     updateActorDoc(actor.id, {
       ...(res.actorSystemPatch ? { system: res.actorSystemPatch } : {}),
       ...(res.actorItemsPatch ? { items: res.actorItemsPatch } : {}),
     });
   }
+  if (res.receiveItems) void receiveItems(actorHolder(actor.id), res.receiveItems);
   if (res.rollRequest) handleSheetRoll({ ...res.rollRequest, speakerAlias: actor.name }, actor.id);
   if (res.chatCard) {
     handleSheetChatCard(
@@ -3752,7 +4362,11 @@ function handleHudActionForToken(
   if (actionId.startsWith('unpin-macro:')) {
     const base = actorsList.value.find((a) => a.id === hud.document.actorId) ?? null;
     const id = actionId.slice('unpin-macro:'.length);
-    if (base) setHudMacroIds(base.id, hudMacroIds(base).filter((m) => m !== id));
+    if (base)
+      setHudMacroIds(
+        base.id,
+        hudMacroIds(base).filter((m) => m !== id),
+      );
     return;
   }
   if (actionId.startsWith('pin-macro:')) {
@@ -3782,6 +4396,10 @@ function handleHudActionForToken(
     if (res.message) notify(res.message, 'warning');
     return;
   }
+  if (res.panel && hud.document.actorLink && hud.document.actorId) {
+    toggleActorPanel(hud.document.actorId, res.panel.id, res.panel.arg);
+    return;
+  }
   if (res.dialog) {
     hudDialog.value = {
       dialog: res.dialog,
@@ -3804,9 +4422,15 @@ function handleHudActionForToken(
         ...(res.actorItemsPatch ? { items: res.actorItemsPatch } : {}),
       });
     } else {
-      const prevDelta = JSON.parse(JSON.stringify(hud.document.delta ?? {})) as Record<string, unknown>;
+      const prevDelta = JSON.parse(JSON.stringify(hud.document.delta ?? {})) as Record<
+        string,
+        unknown
+      >;
       if (res.actorSystemPatch) prevDelta.system = res.actorSystemPatch;
-      if (res.actorItemsPatch) prevDelta.items = res.actorItemsPatch;
+      if (res.actorItemsPatch) {
+        const base = actorsList.value.find((a) => a.id === hud.document.actorId);
+        Object.assign(prevDelta, deltaOfItems(base, res.actorItemsPatch));
+      }
       updateTokenDelta(hud.document.id, { delta: prevDelta });
       syncUnlinkedToken(hud.document.id);
       commitSceneMutation(t('game.hud.actionsTitle'));
@@ -3816,6 +4440,10 @@ function handleHudActionForToken(
     syncSelectedTokenHud();
     // An aura may have been switched on or off
     runAuraAutomation();
+  }
+  if (res.receiveItems) {
+    const holder = tokenHolder(hud.document.id);
+    if (holder) void receiveItems(holder, res.receiveItems);
   }
   if (res.tokenDispositionPatch) {
     engine.updateToken(hud.document.id, { disposition: res.tokenDispositionPatch });
@@ -4066,13 +4694,11 @@ function startSidebarResize(ev: PointerEvent): void {
 /** The dice of the viewer's own rolls fall on the table with the values that were rolled. */
 function showDiceOf(msg: ChatMessageDocument): void {
   if (msg.author !== viewerUserId.value || msg.blindRedacted) return;
-  const specs = diceOfMessage(msg).map(
-    ({ faces, value }): DiceRollSpec => ({
-      type: `d${faces}` as Dice3dType,
-      targetValue: value,
-      theme: diceTheme.value,
-    }),
-  );
+  const specs = diceOfMessage(msg).map(({ faces, value }): DiceRollSpec => ({
+    type: `d${faces}` as Dice3dType,
+    targetValue: value,
+    theme: diceTheme.value,
+  }));
   if (specs.length > 0) dice3dRef.value?.rollDice(specs);
 }
 
@@ -4117,7 +4743,12 @@ function whisperTargets(names: readonly string[]): string[] {
 }
 
 /** Who speaks when the viewer writes: the selected creature, or their own character, as in Foundry. */
-function chatSpeaker(): { scene: string | null; actor: string | null; token: string | null; alias: string } {
+function chatSpeaker(): {
+  scene: string | null;
+  actor: string | null;
+  token: string | null;
+  alias: string;
+} {
   const scene = currentSceneRef.value?.id ?? null;
   const selected = selectedTokenHud.value?.document;
   if (selected && canEditTokenDocument(selected)) {
@@ -4192,7 +4823,8 @@ function handleSendChat(
     if (posted.message) markUserSpeaking(viewerUserId.value);
     local = posted.command;
   }
-  if (local.kind === 'help') pushToast({ title: t('docs.chat.help'), tone: 'info', timeout: 20_000 });
+  if (local.kind === 'help')
+    pushToast({ title: t('docs.chat.help'), tone: 'info', timeout: 20_000 });
   else if (local.kind === 'clear') void handleClearChat();
   else if (local.kind === 'macro') {
     const found = macroCtrl.findByName(local.macroName ?? '');
@@ -4260,7 +4892,9 @@ function inspectRoll(messageId: string): void {
   const message = chatMessages.value.find((m) => m.id === messageId);
   floatingWindows.open({
     id: `chat-inspect:${messageId}`,
-    title: t('docs.chat.inspect.title', { name: message?.flavor || (message?.speaker.alias ?? '') }),
+    title: t('docs.chat.inspect.title', {
+      name: message?.flavor || (message?.speaker.alias ?? ''),
+    }),
     icon: 'glasses',
     width: 650,
     height: 500,
@@ -4318,7 +4952,9 @@ function handleMessageCommand(messageId: string, command: ChatMessageCommand): v
   }
   if (command === 'delete') chatCtrl.removeMessages([messageId]);
   else {
-    const gmIds = worldUsersList.value.filter((u) => u.role >= USER_ROLES.ASSISTANT).map((u) => u.id);
+    const gmIds = worldUsersList.value
+      .filter((u) => u.role >= USER_ROLES.ASSISTANT)
+      .map((u) => u.id);
     const doc = chatCtrl.updateMessage(messageId, chatVisibility(command === 'show', gmIds));
     if (doc) hostSessionRef.value?.state.upsertDocument('ChatMessage', doc);
   }
@@ -4875,7 +5511,15 @@ const checkWorld: CheckWorld = {
 /** Damage changes creatures of any scene; the players see what happened to them. */
 const damageWorld: DamageWorld = {
   ...checkWorld,
-  write(token, { actorSystemPatch: system, actorItemsPatch: items, tokenDeltaPatch: delta, tokenStatusEffects }) {
+  write(
+    token,
+    {
+      actorSystemPatch: system,
+      actorItemsPatch: items,
+      tokenDeltaPatch: delta,
+      tokenStatusEffects,
+    },
+  ) {
     asDamage(() => {
       const actorId = token.actorId;
       if (actorId && (system || items)) {
@@ -4905,7 +5549,9 @@ const damageWorld: DamageWorld = {
     const actor = actorsList.value.find((a) => a.id === token.actorId) ?? null;
     const { max } = resolveTokenHpState(token, getEffectiveActorForToken(token));
     const mut = buildTokenHpMutation(token, actor, value, max);
-    return mut.target === 'actor' ? { actorSystemPatch: mut.systemPatch } : { tokenDeltaPatch: mut.delta };
+    return mut.target === 'actor'
+      ? { actorSystemPatch: mut.systemPatch }
+      : { tokenDeltaPatch: mut.delta };
   },
   report(token, card, userId) {
     // Without a token the numbers of a sheet are only corrected
@@ -4944,9 +5590,13 @@ function dealCardDamage(messageId: string, request: DamageRequest): void {
   const session = remotePlayerClient();
   const message = checkWorld.message(messageId);
   if (session) {
-    void askHost<readonly string[]>(session, { type: 'chat.action', action: 'applyDamage', messageId, ...request, tokenIds: [...request.tokenIds] }).then(
-      (warnings) => warnAll(warnings ?? []),
-    );
+    void askHost<readonly string[]>(session, {
+      type: 'chat.action',
+      action: 'applyDamage',
+      messageId,
+      ...request,
+      tokenIds: [...request.tokenIds],
+    }).then((warnings) => warnAll(warnings ?? []));
   } else if (message) {
     void when(applyCardDamage(damageWorld, message, request, viewerUserId.value), warnAll);
   }
@@ -4968,7 +5618,9 @@ function undoReportedDamage(messageId: string): void {
     if (text) notify(text, 'info');
   };
   if (session) {
-    void askHost<string>(session, { type: 'chat.action', action: 'undoDamage', messageId }).then(done);
+    void askHost<string>(session, { type: 'chat.action', action: 'undoDamage', messageId }).then(
+      done,
+    );
   } else if (message) done(undoCardDamage(damageWorld, message));
 }
 
@@ -5048,12 +5700,17 @@ function linkOfPlayer(link: TextLinkRef, user: PlayerRoll['user']): TextLinkRef 
 }
 
 /** The card of a player with links the host has checked. */
-function cardWithCheckedLinks(card: PlayerRoll['card'], user: PlayerRoll['user']): PlayerRoll['card'] {
+function cardWithCheckedLinks(
+  card: PlayerRoll['card'],
+  user: PlayerRoll['user'],
+): PlayerRoll['card'] {
   const { check, damageRef } = card;
   return {
     ...card,
     ...(check?.link ? { check: { ...check, link: linkOfPlayer(check.link, user) } } : {}),
-    ...(damageRef?.link ? { damageRef: { ...damageRef, link: linkOfPlayer(damageRef.link, user) } } : {}),
+    ...(damageRef?.link
+      ? { damageRef: { ...damageRef, link: linkOfPlayer(damageRef.link, user) } }
+      : {}),
   };
 }
 
@@ -5063,7 +5720,9 @@ function hostedRoll({ user, card, speaker }: Pick<PlayerRoll, 'user' | 'card' | 
   subject: CheckSubject;
   target: TokenDocument | null;
 } {
-  const actor = speaker.actor ? (actorsList.value.find((a) => a.id === speaker.actor) ?? null) : null;
+  const actor = speaker.actor
+    ? (actorsList.value.find((a) => a.id === speaker.actor) ?? null)
+    : null;
   const owns = actor !== null && resolveOwnership(actor.ownership, user) >= OWNERSHIP_LEVELS.OWNER;
   const targets = hostSessionRef.value?.state.getTargetsOf(user.id) ?? [];
   // Damage goes to whom the attack went to, even when the player aims at somebody else by now
@@ -5102,7 +5761,12 @@ const rerollWorld: RerollWorld = {
 function rerollCheck(messageId: string, choice: RerollChoice): void {
   const session = remotePlayerClient();
   const answer = session
-    ? askHost<string | null>(session, { type: 'chat.action', action: 'reroll', messageId, ...choice })
+    ? askHost<string | null>(session, {
+        type: 'chat.action',
+        action: 'reroll',
+        messageId,
+        ...choice,
+      })
     : rerollMessage(rerollWorld, messageId, choice, settleRolled);
   void when(answer, (reason) => {
     if (reason) notify(reason, 'warning');
@@ -5122,7 +5786,9 @@ const playerRollResolver: PlayerRollResolver = {
     return when(planRoll(checkWorld, request, subject, target, card.edits), (plan) => ({
       formula: plan.request.formula,
       card: cardOfRequest(plan.request),
-      ...(plan.request.check?.initiative && isHiddenCombatant(subject.token) ? { rollMode: 'gmroll' } : {}),
+      ...(plan.request.check?.initiative && isHiddenCombatant(subject.token)
+        ? { rollMode: 'gmroll' }
+        : {}),
       ...(dealer?.actor
         ? {
             speaker: {
@@ -5138,13 +5804,15 @@ const playerRollResolver: PlayerRollResolver = {
   preview(roll) {
     const { owns, subject, target } = hostedRoll(roll);
     if (!owns) return null;
-    const refusal = roll.card.check?.initiative && initiativeRefusal(subject.token, roll.speaker.alias);
+    const refusal =
+      roll.card.check?.initiative && initiativeRefusal(subject.token, roll.speaker.alias);
     if (refusal) return refusal;
     const card = cardWithCheckedLinks(roll.card, roll.user);
     return previewForPlayer(checkWorld, requestOfCard(card, '1d20'), subject, target, card.edits);
   },
   rolled: settleRolled,
-  applyDamage: ({ user, message, ...request }) => applyCardDamage(damageWorld, message, request, user.id),
+  applyDamage: ({ user, message, ...request }) =>
+    applyCardDamage(damageWorld, message, request, user.id),
   undoDamage: (message) => undoCardDamage(damageWorld, message),
   setInitiative: (message) => setInitiativeFrom(message),
   actInCombat({ combatId, combatantId, act }) {
@@ -5161,12 +5829,14 @@ const playerRollResolver: PlayerRollResolver = {
       refreshWorkspaceState();
       return reason;
     }),
-  damageToken: ({ user, tokenId, amount }) => applyTypedDamage(damageWorld, tokenId, amount, user.id),
+  damageToken: ({ user, tokenId, amount }) =>
+    applyTypedDamage(damageWorld, tokenId, amount, user.id),
   prepareCard(card, { user, speaker }) {
     const actor = actorsList.value.find((a) => a.id === speaker.actor);
     const owns = actor && resolveOwnership(actor.ownership, user) >= OWNERSHIP_LEVELS.OWNER;
     return { ...card, actions: owns ? cardActions(checkWorld, actor, card.actions) : undefined };
   },
+  trade: ({ user, act }) => tradeDesk?.act(user.id, act),
 };
 
 const linkRules = (): LinkRules => ({
@@ -5179,7 +5849,10 @@ const linkRules = (): LinkRules => ({
 /** Formulas and links that the viewer typed take their numbers from the creature that speaks. */
 function withSpeakerNumbers(input: string, { actor, token }: ChatSpeaker): string {
   if (!/@|\[\[/.test(input)) return input;
-  const source = sourceOfText(checkWorld, { actorId: actor ?? undefined, tokenId: token ?? undefined });
+  const source = sourceOfText(checkWorld, {
+    actorId: actor ?? undefined,
+    tokenId: token ?? undefined,
+  });
   return settleTyped(input, source, linkRules());
 }
 
@@ -5270,7 +5943,11 @@ const SAVES: readonly string[] = ['fortitude', 'reflex', 'will'];
  * stands in, all selected tokens, the character of the player, else the creature of the text (but never for
  * a save).
  */
-function enricherRollers(from: EnricherOrigin, params: LinkParams, save: boolean): EnricherRoller[] {
+function enricherRollers(
+  from: EnricherOrigin,
+  params: LinkParams,
+  save: boolean,
+): EnricherRoller[] {
   const byActor = (actor: ActorDocument | null, tokenId?: string): EnricherRoller[] =>
     actor && isOwnedByViewer(actor)
       ? [{ actor, roll: (req) => handleSheetRoll({ ...req, speakerTokenId: tokenId }, actor.id) }]
@@ -5278,7 +5955,9 @@ function enricherRollers(from: EnricherOrigin, params: LinkParams, save: boolean
   const { actor: owner, token } = sourceOfText(checkWorld, textOriginOf(from));
   if (params['roller'] === 'self') return byActor(owner, token?.id);
   if (params['roller'] === 'party') {
-    return byActor(getPreparedActorById(actorsList.value.find((a) => a.type === 'party')?.id ?? null));
+    return byActor(
+      getPreparedActorById(actorsList.value.find((a) => a.type === 'party')?.id ?? null),
+    );
   }
   const sheet = from['sheet'] as SheetContext | undefined;
   if (sheet?.documentType === 'Actor' && sheet.editable) {
@@ -5295,7 +5974,11 @@ function enricherRollers(from: EnricherOrigin, params: LinkParams, save: boolean
   return own.length > 0 || save ? own : byActor(owner, token?.id);
 }
 
-function handleEnricherCheck(check: ParsedCheckEnricher, ev: MouseEvent, from: EnricherOrigin): void {
+function handleEnricherCheck(
+  check: ParsedCheckEnricher,
+  ev: MouseEvent,
+  from: EnricherOrigin,
+): void {
   const rollers = enricherRollers(from, check.params, SAVES.includes(check.type.toLowerCase()));
   if (rollers.length === 0) {
     notify(t('docs.hotbar.noTokens'), 'warning');
@@ -5330,12 +6013,18 @@ function handleEnricherCheck(check: ParsedCheckEnricher, ev: MouseEvent, from: E
   }
 }
 
-function handleEnricherDamage(damage: ParsedDamageEnricher, ev: MouseEvent, from: EnricherOrigin): void {
+function handleEnricherDamage(
+  damage: ParsedDamageEnricher,
+  ev: MouseEvent,
+  from: EnricherOrigin,
+): void {
   const origin = textOriginOf(from);
   const source = sourceOfText(checkWorld, origin);
   const { actor, token, item } = source;
   const known = checkWorld.automation()?.prepareDamage !== undefined;
-  const owner = origin.messageId ? chatCtrl.getMessage(origin.messageId)?.speaker.actor : origin.actorId;
+  const owner = origin.messageId
+    ? chatCtrl.getMessage(origin.messageId)?.speaker.actor
+    : origin.actorId;
   const mayAct = actor ? isOwnedByViewer(actor) : !owner;
   handleSheetRoll(
     {
@@ -5343,7 +6032,13 @@ function handleEnricherDamage(damage: ParsedDamageEnricher, ev: MouseEvent, from
       label: damage.params['name'] ?? item?.name ?? t('sheets.chat.damage'),
       formula: fillFormula(damage.formula, source, linkRules()),
       ...(known
-        ? { damageRef: { source: 'text', item: item?.id ?? 'text', link: { ...origin, params: damage.params } } }
+        ? {
+            damageRef: {
+              source: 'text',
+              item: item?.id ?? 'text',
+              link: { ...origin, params: damage.params },
+            },
+          }
         : {
             damageType: damage.damageType ?? undefined,
             traits: damage.damageType ? [damage.damageType] : undefined,
@@ -5408,11 +6103,16 @@ function runActionLink(slug: string, query: string, from: EnricherOrigin): void 
   const editable = (id: string | null | undefined): id is string =>
     Boolean(id && buildTokenHudSnapshotForId(id)?.canEdit);
   const { actorId, tokenId } = textOriginOf(from);
-  const own = [hudTokenIdForActor(selectedCharacterId.value ?? ''), tokenId, hudTokenIdForActor(actorId ?? '')];
+  const own = [
+    hudTokenIdForActor(selectedCharacterId.value ?? ''),
+    tokenId,
+    hudTokenIdForActor(actorId ?? ''),
+  ];
   const selected = controlledTokenIds().filter(editable);
   const rollers = selected.length > 0 ? selected : own.filter(editable).slice(0, 1);
   if (rollers.length === 0) notify(t('docs.hotbar.noTokens'), 'warning');
-  for (const id of rollers) handleHudActionForToken(id, `act-link:${slug}${query ? `?${query}` : ''}`);
+  for (const id of rollers)
+    handleHudActionForToken(id, `act-link:${slug}${query ? `?${query}` : ''}`);
 }
 
 provideEnricherHandlers({
@@ -5427,7 +6127,8 @@ provideEnricherHandlers({
   checkLink: (params, reader) =>
     linkRules().provider?.checkLink?.(params, sheetLocale.value, linkViewer(reader)) ?? null,
   damageLink: (params, label, reader) =>
-    linkRules().provider?.damageLink?.(params, sheetLocale.value, linkViewer(reader), label) ?? null,
+    linkRules().provider?.damageLink?.(params, sheetLocale.value, linkViewer(reader), label) ??
+    null,
   areaLink: (params, reader) =>
     pluginManager.registry
       .getTokenHudProvider()
@@ -5695,26 +6396,29 @@ function confirmRoll(roll: OpenRoll, edits: RollEdits | undefined, rollMode: Rol
 // Register live chat card action handlers (IWR damage, Shield Block, Heal, Undo Damage, Hero Point Reroll, Place Template)
 function registerChatCardActionHandlers(): () => void {
   const unsubs = [
-    chatCtrl.registerCardAction('applyDamage', ({ rollIndex = 0, multiplier = 1, adjust, shieldBlock }, msg) => {
-      const { token: speakerId } = msg.speaker;
-      const speaker = speakerId ? tokenOnAnyScene(speakerId) : null;
-      const hitsSpeaker = cardOfMessage(msg)?.['hitsSpeaker'] === true;
-      const tokenIds = !hitsSpeaker
-        ? damagedTokens().map((tok) => tok.id)
-        : speaker && canEditTokenDocument(speaker)
-          ? [speaker.id]
-          : [];
-      if (tokenIds.length === 0) return;
-      const request: DamageRequest = {
-        rollIndex,
-        multiplier,
-        addend: 0,
-        tokenIds,
-        ...(shieldBlock ? { shieldBlock } : {}),
-      };
-      if (adjust) pendingAdjustment.value = { messageId: msg.id, request };
-      else dealCardDamage(msg.id, request);
-    }),
+    chatCtrl.registerCardAction(
+      'applyDamage',
+      ({ rollIndex = 0, multiplier = 1, adjust, shieldBlock }, msg) => {
+        const { token: speakerId } = msg.speaker;
+        const speaker = speakerId ? tokenOnAnyScene(speakerId) : null;
+        const hitsSpeaker = cardOfMessage(msg)?.['hitsSpeaker'] === true;
+        const tokenIds = !hitsSpeaker
+          ? damagedTokens().map((tok) => tok.id)
+          : speaker && canEditTokenDocument(speaker)
+            ? [speaker.id]
+            : [];
+        if (tokenIds.length === 0) return;
+        const request: DamageRequest = {
+          rollIndex,
+          multiplier,
+          addend: 0,
+          tokenIds,
+          ...(shieldBlock ? { shieldBlock } : {}),
+        };
+        if (adjust) pendingAdjustment.value = { messageId: msg.id, request };
+        else dealCardDamage(msg.id, request);
+      },
+    ),
     chatCtrl.registerCardAction('undoDamage', (_payload, msg) => undoReportedDamage(msg.id)),
     chatCtrl.registerCardAction('systemAction', (payload, msg) =>
       handleCardSystemAction(msg, payload.systemActionId ?? ''),
@@ -5804,7 +6508,10 @@ function setInitiativeFrom(msg: ChatMessageDocument): InitiativeAnswer {
 }
 
 /** Why the creature cannot roll initiative now; the encounters are known to the host alone. */
-function initiativeRefusal(token: TokenDocument | null, name?: string | null): InitiativeRefusal | null {
+function initiativeRefusal(
+  token: TokenDocument | null,
+  name?: string | null,
+): InitiativeRefusal | null {
   const combat = encounterOf(token);
   if (combat && token) return null;
   return { error: combat ? 'noToken' : 'noEncounter', name: token?.name ?? name ?? '' };
@@ -5812,7 +6519,8 @@ function initiativeRefusal(token: TokenDocument | null, name?: string | null): I
 
 /** Initiative of a hidden combatant is for the GM. */
 const isHiddenCombatant = (token: TokenDocument | null): boolean =>
-  (encounterOf(token)?.combatants.find((c) => c.tokenId === token?.id)?.hidden ?? token?.hidden) === true;
+  (encounterOf(token)?.combatants.find((c) => c.tokenId === token?.id)?.hidden ?? token?.hidden) ===
+  true;
 
 function tellInitiative(answer: InitiativeAnswer): void {
   const { name } = answer;
@@ -5825,7 +6533,9 @@ function tellInitiative(answer: InitiativeAnswer): void {
 function askInitiativeStatistic({ id, tokenId, actorId }: CombatantDocument): void {
   const token = tokenId ? tokenOnAnyScene(tokenId) : null;
   const actor = token ? getEffectiveActorForToken(token) : getPreparedActorById(actorId);
-  const known = actor && pluginManager.registry.getCombatHooks()?.initiativeStatistics?.(actor, sheetLocale.value);
+  const known =
+    actor &&
+    pluginManager.registry.getCombatHooks()?.initiativeStatistics?.(actor, sheetLocale.value);
   if (!known) return;
   const prefix = 'initiative?';
   hudDialog.value = {
@@ -5884,7 +6594,8 @@ function rollInitiativeOf(
 /** The damage buttons of an attack or spell card: a damage roll by the same speaker against the same target. */
 function handleFollowupDamage(messageId: string, outcome?: DamageOutcome): void {
   const msg = chatCtrl.getAllMessages().find((m) => m.id === messageId);
-  const card = msg && (cardOfMessage(msg) as (StructuredRollCard & Record<string, unknown>) | undefined);
+  const card =
+    msg && (cardOfMessage(msg) as (StructuredRollCard & Record<string, unknown>) | undefined);
   if (!msg || !card?.damageFormula) return;
   const { damageType, damageRef } = card;
   const name = card.title || msg.flavor;
@@ -5986,8 +6697,7 @@ function handleSheetChatCard(req: SheetChatCardRequest, actorId?: string, replac
 }
 
 function tokenSyncOptions(): { rulesBasedVision: boolean; autoscale: boolean } {
-  const setting = (key: string): boolean =>
-    getSystemSetting(key) !== false;
+  const setting = (key: string): boolean => getSystemSetting(key) !== false;
   return { rulesBasedVision: setting('rulesBasedVision'), autoscale: setting('tokensAutoscale') };
 }
 
@@ -6171,7 +6881,10 @@ function updateActorDoc(
   rebuildSearchIndex();
   editorRevision.value += 1;
   syncSelectedTokenHud();
-  if (patch.items || patch.system) queueEffectTracking();
+  if (patch.items || patch.system) {
+    queueEffectTracking();
+    void actorItems.refresh(actorHolder(actorId));
+  }
 }
 
 /**
@@ -6199,6 +6912,7 @@ function openTokenActorSheet(tokenId: string): void {
 
   const syntheticCtx: SheetContext<ActorDocument> = {
     ...baseCtx,
+    tokenId,
     initiativeBlock: () => initiativeBlockOf((c) => c.tokenId === tokenId),
     getDocument: () => {
       const curTok = readToken();
@@ -6230,7 +6944,9 @@ function openTokenActorSheet(tokenId: string): void {
         delete nextSys.derived;
         prevDelta.system = nextSys;
         if (nextSys.conditions !== undefined) {
-          const deltaItems = Array.isArray(prevDelta.items) ? (prevDelta.items as ItemDocument[]) : [];
+          const deltaItems = Array.isArray(prevDelta.items)
+            ? (prevDelta.items as ItemDocument[])
+            : [];
           tokPatch.statusEffects = conditionRecordToStatusEffects(
             nextSys.conditions as Record<string, unknown>,
             deltaItems,
@@ -6238,7 +6954,9 @@ function openTokenActorSheet(tokenId: string): void {
         }
       }
       if (patch.items !== undefined) {
-        prevDelta.items = JSON.parse(JSON.stringify(patch.items)) as ItemDocument[];
+        const items = JSON.parse(JSON.stringify(patch.items)) as ItemDocument[];
+        const base = actorsList.value.find((a) => a.id === baseActor.id);
+        Object.assign(prevDelta, deltaOfItems(base, items));
       }
       tokPatch.delta = prevDelta;
       updateTokenDelta(tokenId, tokPatch);
@@ -6247,39 +6965,16 @@ function openTokenActorSheet(tokenId: string): void {
       commitSceneMutation(t('game.history.objectEdit'));
       editorRevision.value += 1;
       syncSelectedTokenHud();
+      const holder = tokenHolder(tokenId);
+      if (holder && (patch.system || patch.items)) void actorItems.refresh(holder);
     },
-    addEmbeddedItem: (item) => {
-      const curTok = readToken();
-      if (!curTok || !engineRef.value || !canEditTokenDocument(curTok)) return;
-      const curBase = actorsList.value.find((a) => a.id === baseActor.id) ?? null;
-      const mut = buildEmbedItemOnTokenMutation(curTok, curBase, item);
-      if (mut.target === 'tokenDelta') {
-        updateTokenDelta(tokenId, { delta: mut.delta, statusEffects: mut.statusEffects });
-        syncUnlinkedToken(tokenId);
-        syncTokenResourcesForToken(tokenId);
-        commitSceneMutation(t('game.history.objectEdit'));
-        editorRevision.value += 1;
-        syncSelectedTokenHud();
-      }
-    },
-    deleteEmbeddedItem: (itemId) => {
-      const curTok = readToken();
-      if (!curTok || !engineRef.value || !canEditTokenDocument(curTok)) return;
-      const prevDelta = JSON.parse(JSON.stringify(curTok.delta ?? {})) as Record<string, unknown>;
-      const deltaItems = Array.isArray(prevDelta.items) ? (prevDelta.items as ItemDocument[]) : [];
-      prevDelta.items = deltaItems.filter((it) => it.id !== itemId);
-      const deleted = Array.isArray(prevDelta.deletedItemIds)
-        ? ([...(prevDelta.deletedItemIds as string[])])
-        : [];
-      if (!deleted.includes(itemId)) deleted.push(itemId);
-      prevDelta.deletedItemIds = deleted;
-      updateTokenDelta(tokenId, { delta: prevDelta });
-      syncUnlinkedToken(tokenId);
-      syncTokenResourcesForToken(tokenId);
-      commitSceneMutation(t('game.history.objectEdit'));
-      editorRevision.value += 1;
-      syncSelectedTokenHud();
-    },
+    ...embeddedItemActions(
+      () => {
+        const curTok = readToken();
+        return curTok && canEditTokenDocument(curTok) ? tokenHolder(tokenId) : null;
+      },
+      { tokenId },
+    ),
   };
 
   openDocumentSheetWindow(
@@ -6296,6 +6991,106 @@ function openTokenActorSheet(tokenId: string): void {
   );
 }
 
+/** Items on a sheet: `holder` is `null` while the viewer may not change them. */
+function embeddedItemActions(
+  holder: () => ItemHolder | null,
+  /** Whose sheet it is, for an offer to its owner. */
+  party: TradeParty,
+): Pick<
+  SheetContext<ActorDocument>,
+  'addEmbeddedItem' | 'receiveItems' | 'deleteEmbeddedItem' | 'handleDrop' | 'draggedItem'
+> {
+  const add = async (item: ItemDocument, options?: AddOptions): Promise<ItemDocument | null> => {
+    const target = holder();
+    const added = target && (await actorItems.add(target, item, options));
+    if (added) holderChanged(target);
+    return added;
+  };
+  return {
+    addEmbeddedItem: (item) => void add(item),
+    receiveItems: async (items) => {
+      const target = holder();
+      if (target) await receiveItems(target, items);
+    },
+    deleteEmbeddedItem: (itemId) => {
+      const target = holder();
+      if (target && actorItems.remove(target, [itemId])) holderChanged(target);
+    },
+    draggedItem: (payload) => {
+      const giver = giverOfPayload(payload);
+      if (!giver || giver.id === holder()?.id || !mayTakeFrom(giver)) return null;
+      return giver.read()?.items.find((it) => it.id === (payload.itemId || payload.id)) ?? null;
+    },
+    handleDrop: (payload: SheetDropPayload) => {
+      const target = holder();
+      if (!target) {
+        const giver = giverOfPayload(payload);
+        const item = giver?.read()?.items.find((it) => it.id === (payload.itemId || payload.id));
+        const actor = holderOfParty(party)?.read() ?? null;
+        if (!giver || !item || !actor) return;
+        void offerItem(giver, item, { party, actor, name: actor.name }, payload.gift === true);
+        return;
+      }
+      const options: AddOptions = {
+        targetSlot: payload.targetSlot,
+        containerId: payload.targetContainerId,
+        announce: ({ name }) => notify(t('sheets.itemDroppedToast', { name }), 'success'),
+      };
+      const giver = giverOfPayload(payload);
+      if (giver) {
+        const itemId = payload.itemId || payload.id;
+        const item = giver.read()?.items.find((it) => it.id === itemId);
+        if (giver.id === target.id || !item) return;
+        if (isGear(item) && !mayTakeFrom(giver)) {
+          notify(t('docs.hotbar.noRights'), 'warning');
+          return;
+        }
+        const { quantity, newStack } = payload;
+        const name = target.read()?.name ?? '';
+        void handOver(giver, item, target, name, { ...options, quantity, newStack }).then(
+          (added) => {
+            if (!added) return;
+            holderChanged(target);
+            holderChanged(giver);
+          },
+        );
+        return;
+      }
+      if (
+        payload.kind !== 'Item' &&
+        (payload.kind !== 'CompendiumEntry' || payload.documentType !== 'Item')
+      ) {
+        return;
+      }
+      void itemOfPayload(payload as DelveDragPayload).then((item) => item && add(item, options));
+    },
+  };
+}
+
+/** A picture in its own window; the host of the game can show it to the players. */
+function openImage(image: { src: string; title: string }): void {
+  const host = hostSessionRef.value;
+  openImageWindow(floatingWindows, {
+    ...image,
+    onShare: host
+      ? () => {
+          const n = host.state.showImage(image);
+          if (n > 0) notify(t('game.image.shown', { n }), 'success');
+          else notify(t('game.image.noPlayers'), 'info');
+        }
+      : undefined,
+  });
+}
+
+/** What every sheet can do with pictures and with items that are not on it. */
+const sheetViews = {
+  imageUrl: displaySrc,
+  showImage: openImage,
+  getWorldTime: () => worldTimeSec.value,
+  getWorldItems: () => itemsList.value,
+  viewItem: (ref: string) => void viewItemOfChoice(ref),
+};
+
 /** Initiative is rolled once an encounter, and only while there is one. */
 function initiativeBlockOf(
   isOwn: (combatant: CombatantDocument) => boolean,
@@ -6305,14 +7100,23 @@ function initiativeBlockOf(
   return typeof combat.combatants.find(isOwn)?.initiative === 'number' ? 'alreadyRolled' : null;
 }
 
+/** Rights of the viewer as they are now: the GM may change them while the sheet is open. */
+const sheetAccess = (ownership: () => Parameters<typeof resolveOwnership>[0] | undefined) => ({
+  get permission(): OwnershipLevel {
+    const own = ownership();
+    const role = isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER;
+    return own ? resolveOwnership(own, { id: viewerUserId.value, role }) : OWNERSHIP_LEVELS.NONE;
+  },
+  get editable(): boolean {
+    return isGm.value || this.permission >= OWNERSHIP_LEVELS.OWNER;
+  },
+  get isLimited(): boolean {
+    return !isGm.value && this.permission === OWNERSHIP_LEVELS.LIMITED;
+  },
+});
+
 function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
-  const viewer = { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER };
-  const initialActor = actorsList.value.find((a) => a.id === actorId);
-  const perm = initialActor
-    ? resolveOwnership(initialActor.ownership, viewer)
-    : OWNERSHIP_LEVELS.NONE;
-  const editable = isGm.value || perm >= OWNERSHIP_LEVELS.OWNER;
-  const isLimited = !isGm.value && perm === OWNERSHIP_LEVELS.LIMITED;
+  const access = sheetAccess(() => actorsList.value.find((a) => a.id === actorId)?.ownership);
 
   return {
     documentType: 'Actor',
@@ -6324,23 +7128,23 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
     getRawDocument: () => actorsList.value.find((a) => a.id === actorId) ?? null,
     revision: editorRevision,
     isGm: isGm.value,
-    permission: perm,
-    editable,
-    isLimited,
+    ...sheetViews,
+    get permission() {
+      return access.permission;
+    },
+    get editable() {
+      return access.editable;
+    },
+    get isLimited() {
+      return access.isLimited;
+    },
     locale: sheetLocale,
     updateDocument: (patch) => {
-      if (!editable) return;
+      if (!access.editable) return;
       updateActorDoc(actorId, patch);
     },
-    addEmbeddedItem: (item) => {
-      if (!editable) return;
-      const actor = actorsList.value.find((a) => a.id === actorId);
-      if (!actor) return;
-      const copy = createDocument('Item', { ...structuredClone(item), id: undefined });
-      updateActorDoc(actorId, { items: [...actor.items, copy] });
-    },
     updateEmbeddedItem: (itemId, patch) => {
-      if (!editable) return;
+      if (!access.editable) return;
       const actor = actorsList.value.find((a) => a.id === actorId);
       if (!actor) return;
       const nextItems = actor.items.map((it) =>
@@ -6350,12 +7154,7 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
       );
       updateActorDoc(actorId, { items: nextItems });
     },
-    deleteEmbeddedItem: (itemId) => {
-      if (!editable) return;
-      const actor = actorsList.value.find((a) => a.id === actorId);
-      if (!actor) return;
-      updateActorDoc(actorId, { items: actor.items.filter((it) => it.id !== itemId) });
-    },
+    ...embeddedItemActions(() => (access.editable ? actorHolder(actorId) : null), { actorId }),
     roll: (req) => handleSheetRoll(req, actorId),
     postChatCard: (req) => handleSheetChatCard(req, actorId),
     openItemSheet: (item) => openItemSheet(item.id, actorId),
@@ -6373,6 +7172,10 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
       }),
     richTextEditor: LazySheetRichTextEditor,
     getSystemSetting,
+    showActionDialog: (dialog, run) => {
+      hudDialog.value = { dialog, actorId, tokenId: hudTokenIdForActor(actorId), run };
+    },
+    toggleActorPanel: (panelId, arg) => toggleActorPanel(actorId, panelId, arg),
     initiativeBlock: () => initiativeBlockOf((c) => c.actorId === actorId),
     placeTemplate: (tpl) => {
       engineRef.value?.beginTemplatePreview({
@@ -6387,77 +7190,41 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
     openActorSheet: (otherId) => openActorSheet(otherId),
     getWorldActors: () => actorsList.value,
     updateWorldActor: (otherId, patch) => {
-      if (!editable) return;
+      if (!access.editable) return;
       updateActorDoc(otherId, patch);
     },
     getWorldUsers: () => worldUsersList.value,
     assignCharacterToUser: (uid) => assignCharacterToPlayer(actorId, uid),
-    handleDrop: (payload: SheetDropPayload) => {
-      if (!editable) return;
-      const attachDroppedItem = (rawItem: ItemDocument) => {
-        const actor = actorsList.value.find((a) => a.id === actorId);
-        if (!actor) return;
-        const nextSys = { ...(rawItem.system ?? {}) };
-        if (payload.targetContainerId !== undefined) {
-          nextSys['containerId'] = payload.targetContainerId;
-          if (payload.targetContainerId) nextSys['carryType'] = 'stowed';
-        }
-        const nextFlags = { ...(rawItem.flags ?? {}) };
-        if (payload.targetSlot) {
-          nextFlags['pf2e'] = {
-            ...((nextFlags['pf2e'] as Record<string, unknown> | undefined) ?? {}),
-            slotKey: payload.targetSlot,
-          };
-        }
-        const copy = createDocument('Item', {
-          ...structuredClone(rawItem),
-          id: undefined,
-          system: nextSys,
-          flags: nextFlags,
-        });
-        const baseItems = payload.replaceSingleton
-          ? actor.items.filter((it) => it.type !== copy.type)
-          : actor.items;
-        updateActorDoc(actorId, { items: [...baseItems, copy] });
-        notify(t('sheets.itemDroppedToast', { name: copy.name }), 'success');
-      };
-      if (payload.kind === 'Item') {
-        const src = itemsList.value.find((i) => i.id === payload.id);
-        if (!src) return;
-        attachDroppedItem(src);
-      } else if (payload.kind === 'CompendiumEntry' && payload.documentType === 'Item') {
-        const browser = pluginManager.registry.getCompendiumBrowser();
-        if (browser?.instantiateEntry) {
-          void browser.instantiateEntry(payload.id, sheetLocale.value).then((res) => {
-            if (res?.kind === 'Item') attachDroppedItem(res.doc);
-          });
-        }
-      }
-    },
     getExtraTabs: () => pluginManager.registry.getSheetTabs('Actor'),
   };
+}
+
+/** An item of the actor, or one the game system keeps inside another: a weapon attached to a shield. */
+function itemOfActor(actor: ActorDocument | null | undefined, itemId: string): ItemDocument | null {
+  if (!actor) return null;
+  const own = actor.items.find((it) => it.id === itemId);
+  return own ?? pluginManager.registry.getActorItems()?.findNested?.(actor, itemId) ?? null;
 }
 
 function buildItemSheetContext(
   itemId: string,
   parentActorId?: string | null,
 ): SheetContext<ItemDocument> {
-  const viewer = { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER };
-  const parentActor = parentActorId
-    ? (actorsList.value.find((a) => a.id === parentActorId) ?? null)
-    : null;
-  const worldItem = parentActorId ? null : (itemsList.value.find((i) => i.id === itemId) ?? null);
-  const perm = parentActor
-    ? resolveOwnership(parentActor.ownership, viewer)
-    : worldItem
-      ? resolveOwnership(worldItem.ownership, viewer)
-      : OWNERSHIP_LEVELS.NONE;
-  const editable = isGm.value || perm >= OWNERSHIP_LEVELS.OWNER;
+  // An item of an actor belongs to whoever has the actor
+  const access = sheetAccess(
+    () =>
+      (parentActorId
+        ? actorsList.value.find((a) => a.id === parentActorId)
+        : itemsList.value.find((i) => i.id === itemId)
+      )?.ownership,
+  );
 
   const getRawItem = (): ItemDocument | null => {
     if (parentActorId) {
-      const a = actorsList.value.find((x) => x.id === parentActorId);
-      return a?.items.find((it) => it.id === itemId) ?? null;
+      return itemOfActor(
+        actorsList.value.find((x) => x.id === parentActorId),
+        itemId,
+      );
     }
     return itemsList.value.find((i) => i.id === itemId) ?? null;
   };
@@ -6476,21 +7243,32 @@ function buildItemSheetContext(
     getRawDocument: getRawItem,
     revision: editorRevision,
     isGm: isGm.value,
-    permission: perm,
-    editable,
-    isLimited: !isGm.value && perm === OWNERSHIP_LEVELS.LIMITED,
+    get permission() {
+      return access.permission;
+    },
+    get editable() {
+      return access.editable;
+    },
+    get isLimited() {
+      return access.isLimited;
+    },
     locale: sheetLocale,
     updateDocument: (patch) => {
-      if (!editable) return;
+      if (!access.editable) return;
       if (parentActorId) {
         const actor = actorsList.value.find((x) => x.id === parentActorId);
         if (!actor) return;
-        const nextItems = actor.items.map((it) =>
-          it.id === itemId
-            ? { ...it, ...patch, system: patch.system ? { ...patch.system } : it.system }
-            : it,
-        );
-        updateActorDoc(parentActorId, { items: nextItems });
+        const own = itemOfActor(actor, itemId);
+        if (!own) return;
+        const next: ItemDocument = {
+          ...own,
+          ...patch,
+          system: patch.system ? { ...patch.system } : own.system,
+        };
+        const nextItems = actor.items.some((it) => it.id === itemId)
+          ? actor.items.map((it) => (it.id === itemId ? next : it))
+          : pluginManager.registry.getActorItems()?.replaceNested?.(actor.items, next);
+        if (nextItems) updateActorDoc(parentActorId, { items: nextItems });
       } else {
         itemsList.value = itemsList.value.map((i) =>
           i.id === itemId
@@ -6522,6 +7300,7 @@ function buildItemSheetContext(
         accept: opts.accept ?? 'image',
         onPick: (ref) => opts.onPick(ref),
       }),
+    ...sheetViews,
     richTextEditor: LazySheetRichTextEditor,
     getSystemSetting,
     placeTemplate: (tpl) => {
@@ -6539,6 +7318,15 @@ function buildItemSheetContext(
     handleDrop: () => undefined,
     getExtraTabs: () => pluginManager.registry.getSheetTabs('Item'),
   };
+}
+
+function toggleActorPanel(actorId: string, panelId: string, arg: string): void {
+  const actor = getPreparedActorById(actorId);
+  if (!actor) return;
+  const ctx = buildActorSheetContext(actorId) as SheetContext<ActorDocument | ItemDocument>;
+  if (ctx.permission < OWNERSHIP_LEVELS.OBSERVER && !ctx.isGm) return;
+  const { registry } = pluginManager;
+  toggleActorPanelWindow(floatingWindows, { ctx, registry, actor, panelId, arg });
 }
 
 function openActorSheet(actorId: string): void {
@@ -6562,7 +7350,10 @@ function openActorSheet(actorId: string): void {
 
 function openItemSheet(itemId: string, parentActorId?: string | null): void {
   const item = parentActorId
-    ? actorsList.value.find((a) => a.id === parentActorId)?.items.find((i) => i.id === itemId)
+    ? itemOfActor(
+        actorsList.value.find((a) => a.id === parentActorId),
+        itemId,
+      )
     : itemsList.value.find((i) => i.id === itemId);
   if (!item) return;
   const ctx = buildItemSheetContext(itemId, parentActorId);
@@ -6895,13 +7686,46 @@ function spawnActorTokenAt(
   notify(t('docs.directory.droppedTokenToast', { name: tokenName }), 'success');
 }
 
-function handleDropItemOnActor(payload: { targetId: string; drag: DelveDragPayload }): void {
-  const actor = actorsList.value.find((a) => a.id === payload.targetId);
-  const item = itemsList.value.find((i) => i.id === payload.drag.id);
-  if (!actor || !item) return;
-  const embedded = createDocument('Item', { ...structuredClone(item), id: undefined });
-  updateActorDoc(actor.id, { items: [...actor.items, embedded] });
-  notify(t('docs.directory.droppedItemToast', { item: item.name, actor: actor.name }), 'success');
+async function handleDropItemOnActor(payload: {
+  targetId: string;
+  drag: DelveDragPayload;
+  shift: boolean;
+}): Promise<void> {
+  const { targetId, drag, shift } = payload;
+  const actor = actorsList.value.find((a) => a.id === targetId);
+  if (!actor) return;
+  const giver = giverOfPayload(drag as SheetDropPayload);
+  if (!ownsActor(actor)) {
+    const item = giver?.read()?.items.find((it) => it.id === (drag.itemId || drag.id));
+    if (giver && item) {
+      await offerItem(
+        giver,
+        item,
+        { party: { actorId: targetId }, actor, name: actor.name },
+        shift,
+      );
+    } else {
+      notify(t('docs.hotbar.noRights'), 'warning');
+    }
+    return;
+  }
+  const receiver = actorHolder(actor.id);
+  let added: ItemDocument | null;
+  if (giver) {
+    const own = giver.read()?.items.find((it) => it.id === (drag.itemId || drag.id));
+    if (!own || giver.id === receiver.id) return;
+    if (isGear(own) && !mayTakeFrom(giver)) {
+      notify(t('docs.hotbar.noRights'), 'warning');
+      return;
+    }
+    added = await handOver(giver, own, receiver, actor.name);
+    if (added) holderChanged(giver);
+  } else {
+    const item = await itemOfPayload(drag);
+    added = item && (await actorItems.add(receiver, item));
+  }
+  if (!added) return;
+  notify(t('docs.directory.droppedItemToast', { item: added.name, actor: actor.name }), 'success');
 }
 
 function handleCreateItem(folderId: string | null): void {
@@ -7101,7 +7925,11 @@ function actsInSecret(tokenId: string | null | undefined): boolean {
   );
 }
 
-function postEffectRolls(rolls: readonly EffectRoll[], actor: ActorDocument, token: TokenDocument | null): void {
+function postEffectRolls(
+  rolls: readonly EffectRoll[],
+  actor: ActorDocument,
+  token: TokenDocument | null,
+): void {
   for (const { label, img, result } of rolls) {
     chatCtrl.postStructuredRoll(
       {
@@ -7129,7 +7957,11 @@ function postTurnMessages(
         content: detail,
         entries,
         isDamageReport: tone === 'danger',
-        ...(gmOnly || secret ? { whisper: gmUserIds() } : ownersOnly && actor ? { whisper: ownerIdsOf(actor) } : {}),
+        ...(gmOnly || secret
+          ? { whisper: gmUserIds() }
+          : ownersOnly && actor
+            ? { whisper: ownerIdsOf(actor) }
+            : {}),
       },
       voiceOf(name, actor?.id, tokenId),
     );
@@ -7137,7 +7969,10 @@ function postTurnMessages(
 }
 
 /** The creature a combatant stands for, wherever its token is. */
-function fighterOf(combatant: CombatantDocument): { token: TokenDocument | null; actor: ActorDocument | null } {
+function fighterOf(combatant: CombatantDocument): {
+  token: TokenDocument | null;
+  actor: ActorDocument | null;
+} {
   const token = (combatant.tokenId && tokenOnAnyScene(combatant.tokenId)) || null;
   const actorId = token?.actorId ?? combatant.actorId;
   return { token, actor: actorsList.value.find((a) => a.id === actorId) ?? null };
@@ -7158,19 +7993,31 @@ function turnInput(combatant: CombatantDocument, passed = false): CombatTurnTick
 }
 
 /** Familiars and the like, who have no turn of their own, with their tokens on the scene of the fighter. */
-function companionsOf(combatant: CombatantDocument): { token: TokenDocument | null; actor: ActorDocument }[] {
+function companionsOf(
+  combatant: CombatantDocument,
+): { token: TokenDocument | null; actor: ActorDocument }[] {
   const { token, actor } = fighterOf(combatant);
-  const companions = actor && pluginManager.registry.getCombatAutomation()?.companionsOf?.(actor, actorsList.value);
+  const companions =
+    actor && pluginManager.registry.getCombatAutomation()?.companionsOf?.(actor, actorsList.value);
   if (!companions?.length) return [];
   const scene = token && (onCanvas(token.id) ? null : sceneWithToken(token.id));
   const tokens = scene ? scene.tokens : (engineRef.value?.tokens.getAllTokens() ?? []);
-  return companions.map((other) => ({ actor: other, token: tokens.find((tok) => tok.actorId === other.id) ?? null }));
+  return companions.map((other) => ({
+    actor: other,
+    token: tokens.find((tok) => tok.actorId === other.id) ?? null,
+  }));
 }
 
 /** A moment of the encounter changes the items of a creature: uses come back, values are rolled again. */
-function tellItems(token: TokenDocument | null, actor: ActorDocument | null, event: EncounterEventKind): void {
+function tellItems(
+  token: TokenDocument | null,
+  actor: ActorDocument | null,
+  event: EncounterEventKind,
+): void {
   const source = token && !token.actorLink ? checkWorld.sourceOfToken(token) : actor;
-  const result = source && pluginManager.registry.getCombatAutomation()?.onEncounterEvent?.({ actor: source, event });
+  const result =
+    source &&
+    pluginManager.registry.getCombatAutomation()?.onEncounterEvent?.({ actor: source, event });
   if (!result) return;
   changeTokenItems(token?.id ?? `${ACTOR_HUD_PREFIX}${source.id}`, result.items, []);
   if (token && onCanvas(token.id)) commitSceneMutation(token.name, 'sync:effects');
@@ -7210,7 +8057,11 @@ function applyTurnOf(combatant: CombatantDocument, phase: 'start' | 'end', passe
   tellItems(token, actor, event);
   for (const other of companionsOf(combatant)) {
     if (phase === 'end') {
-      applyTurn({ ...turnInput(combatant), ...other, effectiveActor: null }, other.token?.name ?? other.actor.name, 'end');
+      applyTurn(
+        { ...turnInput(combatant), ...other, effectiveActor: null },
+        other.token?.name ?? other.actor.name,
+        'end',
+      );
     }
     tellItems(other.token, other.actor, event);
   }
@@ -7241,7 +8092,10 @@ const mayPing = computed(() => {
 });
 
 /** Hit points for whoever may see them; for the rest how badly it is hurt, if the world lets it. */
-function healthOfCombatant({ tokenId }: CombatantDocument, observed: boolean): CombatRowHealth | null {
+function healthOfCombatant(
+  { tokenId }: CombatantDocument,
+  observed: boolean,
+): CombatRowHealth | null {
   const token = tokenId ? tokenOnAnyScene(tokenId) : null;
   const actor = getEffectiveActorForToken(token);
   const read = pluginManager.registry.getTokenSyncProvider()?.readBarAttribute;
@@ -7286,7 +8140,11 @@ const combatRows = computed<CombatRow[]>(() => {
       // Without a picture: the same coat of arms as on the token
       const { tokenId, actorId, name } = combatant;
       const token = tokenId ? tokenOnAnyScene(tokenId) : null;
-      return portraitFor(token?.actorId || actorId || tokenId || combatant.id, token?.name ?? name, '');
+      return portraitFor(
+        token?.actorId || actorId || tokenId || combatant.id,
+        token?.name ?? name,
+        '',
+      );
     },
     runs: (combatant) => {
       const actor = combatantActor(combatant);
@@ -7379,7 +8237,11 @@ const encounterMetrics = computed<EncounterMetrics | null>(() => {
   for (const { tokenId } of activeCombat.value.combatants) {
     const token = tokenId ? tokenOnAnyScene(tokenId) : null;
     const actor = token && getEffectiveActorForToken(token);
-    if (actor) fighters.set(token.actorLink ? actor.id : token.id, { actor, disposition: token.disposition });
+    if (actor)
+      fighters.set(token.actorLink ? actor.id : token.id, {
+        actor,
+        disposition: token.disposition,
+      });
   }
   const party = partyMembers.value.map((actor) => getPreparedActorById(actor.id) ?? actor);
   return metrics([...fighters.values()], party, sheetLocale.value);
@@ -7437,7 +8299,9 @@ function openCombatSettings(): void {
         return revised(() => worldSettings.get<string>(COMBAT_RESOURCE) ?? '');
       },
       get resources() {
-        const options = registry.getTokenSyncProvider()?.getTrackedAttributeOptions?.(null, sheetLocale.value);
+        const options = registry
+          .getTokenSyncProvider()
+          ?.getTrackedAttributeOptions?.(null, sheetLocale.value);
         return [{ value: '', label: t('game.windows.none') }, ...(options ?? [])];
       },
       get marker() {
@@ -7483,7 +8347,8 @@ const encounterWorld: EncounterWorld = {
     const current = currentSceneRef.value;
     if (live && current) return { token: live, sceneId: current.id };
     const scene = sceneWithToken(tokenId);
-    const stored = scene?.id === current?.id ? null : scene?.tokens.find((tok) => tok.id === tokenId);
+    const stored =
+      scene?.id === current?.id ? null : scene?.tokens.find((tok) => tok.id === tokenId);
     if (scene && stored) return { token: stored, sceneId: scene.id };
     // While the world is being opened nothing is known about its tokens
     return scenesById.size === 0 || !engineRef.value ? undefined : null;
@@ -7491,10 +8356,9 @@ const encounterWorld: EncounterWorld = {
   actorOf: (token) => actorsList.value.find((actor) => actor.id === token.actorId) ?? null,
   hasPlayerOwner: (actor) => checkWorld.hasPlayerOwner(actor),
   excludedAs: (actor) =>
-    pluginManager.registry.getCombatHooks()?.excludes?.(
-      getPreparedActorById(actor.id) ?? actor,
-      sheetLocale.value,
-    ) ?? null,
+    pluginManager.registry
+      .getCombatHooks()
+      ?.excludes?.(getPreparedActorById(actor.id) ?? actor, sheetLocale.value) ?? null,
   membersOf: (actor) => pluginManager.registry.getCombatHooks()?.membersOf?.(actor) ?? null,
   tokenOf(actorId, sceneId) {
     const tokens =
@@ -7551,9 +8415,14 @@ function markCombatantDefeated(tokenId: string, defeated: boolean): void {
   const actor = token && getEffectiveActorForToken(token);
   if (!actor) return;
   const rollMode = checkWorld.hasPlayerOwner(actor) ? 'public' : 'gmroll';
-  const notes = pluginManager.registry.getCombatAutomation()?.deathNotes?.(actor, sheetLocale.value);
+  const notes = pluginManager.registry
+    .getCombatAutomation()
+    ?.deathNotes?.(actor, sheetLocale.value);
   for (const card of notes ?? []) {
-    handleSheetChatCard({ ...card, rollMode, speakerAlias: token.name, speakerTokenId: tokenId }, actor.id);
+    handleSheetChatCard(
+      { ...card, rollMode, speakerAlias: token.name, speakerTokenId: tokenId },
+      actor.id,
+    );
   }
 }
 
@@ -7663,7 +8532,8 @@ function requestCombatAct(combatantId: string, act: CombatantAct): void {
   const combat = combatCtrl.getActiveCombat();
   if (!combat) return;
   const session = remotePlayerClient();
-  if (session) sendPlayerCommand(session, { type: 'combat.act', combatId: combat.id, combatantId, act });
+  if (session)
+    sendPlayerCommand(session, { type: 'combat.act', combatId: combat.id, combatantId, act });
   else actInCombat(combat.id, combatantId, act);
 }
 
@@ -7732,7 +8602,8 @@ function handleSidebarCombatAction(action: SidebarCombatAction): void {
     case 'hover': {
       const tokens = engineRef.value?.tokens;
       const tokenId = combatant?.tokenId;
-      const seen = tokenId && engineRef.value?.isTokenInView(tokenId) && !tokens?.isSelected(tokenId);
+      const seen =
+        tokenId && engineRef.value?.isTokenInView(tokenId) && !tokens?.isSelected(tokenId);
       tokens?.setHoveredToken(seen ? tokenId : null);
       return;
     }
@@ -7740,7 +8611,8 @@ function handleSidebarCombatAction(action: SidebarCombatAction): void {
     case 'pan':
     case 'ping':
     case 'target':
-      if (combatant) pointAtCombatant(combatant, action.type, action.type === 'target' && action.add);
+      if (combatant)
+        pointAtCombatant(combatant, action.type, action.type === 'target' && action.add);
       return;
     case 'sheet':
       if (combatant && mayObserve(combatant)) openCombatantSheet(combatant);
@@ -7776,7 +8648,8 @@ function handleSidebarCombatAction(action: SidebarCombatAction): void {
     case 'toggle':
       if (action.what === 'name') toggleCombatantName(action.id);
       else if (action.what === 'defeated') toggleDefeated(active, action.id);
-      else if (combatant) combatCtrl.updateCombatant(active.id, action.id, { hidden: !combatant.hidden });
+      else if (combatant)
+        combatCtrl.updateCombatant(active.id, action.id, { hidden: !combatant.hidden });
       break;
   }
   syncSelectedTokenHud();
@@ -8067,11 +8940,46 @@ function handleCanvasDragLeave(): void {
   engineRef.value?.setDropTargetToken(null);
 }
 
-function applyDroppedItemDocToToken(
+/** Gives an item to the actor of a token; `false` when it was refused or its question was closed. */
+async function applyDroppedItemDocToToken(
   targetToken: TokenDocument,
   itemDoc: ItemDocument,
-  options: { readonly transferred?: boolean } = {},
-): void {
+  /** Whoever gives it away; keeps it when `copy` is set. */
+  giver: ItemHolder | null = null,
+  copy = false,
+): Promise<boolean> {
+  // Conditions of tokens are kept in the data of the actor, not as items
+  const holder = itemDoc.type === 'condition' ? null : tokenHolder(targetToken.id);
+  let name = itemDoc.name;
+  if (holder) {
+    const added = giver
+      ? await handOver(giver, itemDoc, holder, targetToken.name, copy ? { copy, quantity: 1 } : {})
+      : await actorItems.add(holder, itemDoc);
+    if (!added) return false;
+    name = added.name;
+  } else {
+    embedOnToken(targetToken, itemDoc);
+  }
+  syncTokenResourcesForToken(targetToken.id);
+  commitSceneMutation(t('game.hud.status'));
+  editorRevision.value += 1;
+  syncSelectedTokenHud();
+  const names = { effect: name, item: name, target: targetToken.name };
+  // Only what changes the creature is shown on its token
+  const isEffect =
+    conditionVisuals.value.some((c) => c.slug === itemDoc.system.slug) ||
+    ['effect', 'condition', 'affliction'].includes(itemDoc.type);
+  const message = giver
+    ? 'game.hud.transferredItem'
+    : isEffect
+      ? 'game.hud.droppedEffectToast'
+      : 'game.hud.droppedItemToast';
+  notify(t(message, names), 'success');
+  return true;
+}
+
+/** Puts a condition, or an item for a token without an actor, on the token itself. */
+function embedOnToken(targetToken: TokenDocument, itemDoc: ItemDocument): void {
   const engine = engineRef.value;
   if (!engine) return;
   const baseActor = targetToken.actorId
@@ -8091,20 +8999,6 @@ function applyDroppedItemDocToToken(
       statusEffects: mut.statusEffects,
     });
   }
-  syncTokenResourcesForToken(targetToken.id);
-  commitSceneMutation(t('game.hud.status'));
-  editorRevision.value += 1;
-  syncSelectedTokenHud();
-  const names = { effect: itemDoc.name, item: itemDoc.name, target: targetToken.name };
-  // Only what changes the creature is shown on its token
-  const isEffect = conditionVisuals.value.some((c) => c.slug === itemDoc.system.slug) ||
-    ['effect', 'condition', 'affliction'].includes(itemDoc.type);
-  const message = options.transferred
-    ? 'game.hud.transferredItem'
-    : isEffect
-      ? 'game.hud.droppedEffectToast'
-      : 'game.hud.droppedItemToast';
-  notify(t(message, names), 'success');
 }
 
 /** Gives a dropped condition, effect or item to a token's actor; false when the payload is something else. */
@@ -8157,32 +9051,9 @@ function dropPayloadOnToken(
             }) >= OWNERSHIP_LEVELS.OWNER
           : false);
       if (srcActor && srcItem && canEditSrc) {
-        const hasQuantity = typeof (srcItem.system as { quantity?: unknown }).quantity === 'number';
-        const cloned = createDocument('Item', {
-          ...structuredClone(srcItem),
-          id: undefined,
-          ...(hasQuantity ? { system: { ...structuredClone(srcItem.system), quantity: 1 } } : {}),
-        });
-        applyDroppedItemDocToToken(targetToken, cloned, { transferred: true });
-        // Deduct 1 from source stack (or remove if quantity <= 1) unless Shift held (copy)
-        if (!ev.shiftKey) {
-          const qty = Number((srcItem.system as { quantity?: unknown }).quantity ?? 1);
-          const nextSrcItems =
-            qty > 1
-              ? srcActor.items.map((it) =>
-                  it.id === srcItem.id
-                    ? { ...it, system: { ...it.system, quantity: qty - 1 } }
-                    : it,
-                )
-              : srcActor.items.filter((it) => it.id !== srcItem.id);
-          if (ownDelta) {
-            changeTokenItems(
-              ownDelta.id,
-              nextSrcItems.filter((it) => it.id === srcItem.id),
-              [srcItem.id],
-            );
-          } else updateActorDoc(srcActor.id, { items: nextSrcItems });
-        }
+        const giver = ownDelta ? tokenHolder(ownDelta.id) : actorHolder(srcActor.id);
+        // The giver loses what it hands over unless Shift asked for a copy of one piece
+        void applyDroppedItemDocToToken(targetToken, srcItem, giver, ev.shiftKey);
         return true;
       }
     }
@@ -8191,19 +9062,19 @@ function dropPayloadOnToken(
 
     const worldItem = itemsList.value.find((i) => i.id === payload.id);
     if (worldItem) {
-      applyDroppedItemDocToToken(targetToken, worldItem);
+      void applyDroppedItemDocToToken(targetToken, worldItem);
       return true;
     }
     if (payload.rawDocument && typeof payload.rawDocument === 'object') {
       const doc = createDocument('Item', payload.rawDocument as Partial<ItemDocument>);
-      applyDroppedItemDocToToken(targetToken, doc);
+      void applyDroppedItemDocToToken(targetToken, doc);
       return true;
     }
     const sysBrowser = pluginManager.registry.getCompendiumBrowser();
     if (sysBrowser?.instantiateEntry) {
       void sysBrowser.instantiateEntry(payload.id, sheetLocale.value).then((res) => {
         if (res?.kind === 'Item') {
-          applyDroppedItemDocToToken(targetToken, res.doc);
+          void applyDroppedItemDocToToken(targetToken, res.doc);
           return;
         }
         // Fallback if UUID matched a known condition slug by name/id
@@ -8226,7 +9097,7 @@ function dropPayloadOnToken(
       type: 'effect',
       img: payload.img ?? '',
     });
-    applyDroppedItemDocToToken(targetToken, fallbackItem);
+    void applyDroppedItemDocToToken(targetToken, fallbackItem);
     return true;
   }
   return false;
@@ -8253,7 +9124,12 @@ function handleCanvasDrop(ev: DragEvent): void {
   const targetToken = engine.hitTestTokenAtScreen(localX, localY);
 
   // 1. Drop Condition / Effect / Item directly onto a Token (from chat, compendium, directory, or HUD!)
-  if (targetToken && canEditTokenDocument(targetToken) && dropPayloadOnToken(payload, targetToken, ev)) {
+  if (
+    targetToken &&
+    (canEditTokenDocument(targetToken)
+      ? dropPayloadOnToken(payload, targetToken, ev)
+      : offerToToken(payload, targetToken, ev.shiftKey))
+  ) {
     return;
   }
 
@@ -8426,11 +9302,16 @@ async function toggleHotbarEffect(binding: HotbarSlotBinding): Promise<void> {
       (it) => it.type === found.doc.type && keyOf(it) === keyOf(found.doc),
     );
     if (present?.length) {
-      changeTokenItems(tok.id, [], present.map((it) => it.id));
+      const holder = tokenHolder(tok.id);
+      if (holder)
+        actorItems.remove(
+          holder,
+          present.map((it) => it.id),
+        );
       editorRevision.value += 1;
       syncSelectedTokenHud();
     } else {
-      applyDroppedItemDocToToken(tok, createDocument('Item', { ...found.doc, id: undefined }));
+      await applyDroppedItemDocToToken(tok, found.doc);
     }
   }
 }
@@ -8491,8 +9372,12 @@ function runHotbarHud(run: HudShortcutRun): void {
 function useHotbarCard(binding: HotbarSlotBinding): void {
   const found = hotbarView(binding);
   if (!found) return;
-  const { use } = found.view;
-  if (!use) {
+  const { use, item } = found.view;
+  // The attack of a character opens in a window of its own (`rollActionMacro`)
+  const owner = hudTokenDocument(found.tokenId);
+  if (item?.panel && owner?.actorLink && owner.actorId) {
+    toggleActorPanel(owner.actorId, item.panel.id, item.panel.arg);
+  } else if (!use) {
     notify(t('docs.hotbar.cardUnavailable', { name: binding.label }), 'warning');
   } else if (use.type === 'radial') {
     hotbarRadialToken = found.tokenId;
@@ -8668,6 +9553,7 @@ function getSidebarBindingProps(): Record<string, unknown> {
     hasCharacterBuilder: hasCharacterBuilder.value,
     systemTools: systemToolsList.value,
     documentTypeLabel,
+    actorMenu,
     resolveEntityIcon,
     chatContext: chatContext.value,
     quickRolls: quickRolls.value,
@@ -8708,7 +9594,7 @@ function handlePopoutSidebarTab(payload: {
         'clear-chat': () => void handleClearChat(),
         'combat-action': (action: SidebarCombatAction) => handleSidebarCombatAction(action),
         'doc-action': (action: SidebarDocAction) => handleSidebarDocAction(action),
-        'drop-item-on-actor': (ev: { targetId: string; drag: DelveDragPayload }) =>
+        'drop-item-on-actor': (ev: { targetId: string; drag: DelveDragPayload; shift: boolean }) =>
           handleDropItemOnActor(ev),
         'folder-action': (action: SidebarFolderAction) => handleSidebarFolderAction(action),
         'open-compendium-pack': (pack: CompendiumPackDocument) =>
@@ -8815,8 +9701,10 @@ async function openHostSession(payload: {
 
     const controller = markRaw(
       new HostSessionController({
-      tokenMoveValidator: createWallMoveValidator(),
+        tokenMoveValidator: createWallMoveValidator(),
         rollResolver: playerRollResolver,
+        actorView: (actor, access) =>
+          pluginManager.registry.getActorView()?.(actor, access) ?? null,
         world,
         gmUser,
         storage: localWorldStorage,
@@ -8853,6 +9741,7 @@ async function openHostSession(payload: {
     });
 
     hostSessionRef.value = controller;
+    tradeDesk = createTradeDesk(controller);
     documentBridge?.dispose();
     documentBridge = bindHostDocuments(controller.state, makeDocumentSink());
     if (engineRef.value) {
@@ -9113,6 +10002,8 @@ function attachClientDocuments(client: ClientSessionController['state']): void {
   gameIsForeign = true;
   documentBridge?.dispose();
   documentBridge = bindClientDocuments(client, makeDocumentSink());
+  client.onImageShown((image) => openImageWindow(floatingWindows, image));
+  client.onTradeEvent(trading.receive);
 }
 
 /** The session a player is connected to (not the GM's own hosted one). */
@@ -9147,6 +10038,10 @@ function sendPlayerCommand(
 function closeActiveSessions(): void {
   for (const sim of simulatedPeers) sim.disconnect();
   simulatedPeers.length = 0;
+
+  tradeDesk?.dispose();
+  tradeDesk = null;
+  trading.reset();
 
   canvasBridge?.dispose();
   canvasBridge = null;
@@ -9948,7 +10843,7 @@ async function loadPersistedWorld(): Promise<void> {
     activeBubbles.value = [...activeBubbles.value.filter((item) => item.tokenId !== b.tokenId), b];
     if (worldSettings.get<boolean>('chatBubblesPan') !== false) {
       engine.flyToToken(b.tokenId, Math.max(1, engine.camera.getState().scale));
-    };
+    }
     window.setTimeout(
       () => {
         activeBubbles.value = activeBubbles.value.filter((item) => item !== b);
@@ -10402,13 +11297,18 @@ onMounted(async () => {
           if (tok?.actorId) {
             // PF2e Reach Enforcement on double-click loot/corpse tokens for non-owner players
             const actor = getEffectiveActorForToken(tok);
-            const reachSetting = Boolean(
-              getSystemSetting('reachEnforcement'),
-            );
+            const enforced = getSystemSetting('reachEnforcement');
+            const kept =
+              actor?.type !== 'loot'
+                ? 'corpses'
+                : actor.system.lootSheetType === 'Merchant'
+                  ? 'merchants'
+                  : 'loot';
+            const reachSetting = Array.isArray(enforced) && enforced.includes(kept);
             const isLootOrCorpse = Boolean(
               actor &&
-                (actor.type === 'loot' ||
-                  (actor.type === 'npc' && resolveTokenHpState(tok, actor).current <= 0)),
+              (actor.type === 'loot' ||
+                (actor.type === 'npc' && resolveTokenHpState(tok, actor).current <= 0)),
             );
             if (
               reachSetting &&
@@ -10453,7 +11353,11 @@ onMounted(async () => {
         }
       },
       onObjectDoubleRightClick: (ref) => {
-        if (isGm.value || ref.kind === 'drawing' || (ref.kind === 'token' && engine.tokens.canControlToken(ref.id))) {
+        if (
+          isGm.value ||
+          ref.kind === 'drawing' ||
+          (ref.kind === 'token' && engine.tokens.canControlToken(ref.id))
+        ) {
           openObjectConfig(ref);
         }
       },
@@ -10774,7 +11678,9 @@ onUnmounted(() => {
         :screen-bounds="selectedTokenScreenBounds"
         :viewport-width="canvasViewportSize.width"
         :viewport-height="canvasViewportSize.height"
-        @select="(v) => selectedTokenHud && handleSelectTokenVariant(selectedTokenHud.document.id, v)"
+        @select="
+          (v) => selectedTokenHud && handleSelectTokenVariant(selectedTokenHud.document.id, v)
+        "
       />
 
       <!-- pf2e-hud Tooltip: distance and health status of the hovered token -->
@@ -10801,14 +11707,30 @@ onUnmounted(() => {
         @commit-hp="(expr) => tokenActionHudId && commitHpForToken(tokenActionHudId, expr)"
         @commit-shield="(expr) => tokenActionHudId && commitShieldForToken(tokenActionHudId, expr)"
         @trigger-stat="(pill) => tokenActionHudId && handleHudStatForToken(tokenActionHudId, pill)"
-        @trigger-drawer-item="(ev) => tokenActionHudId && handleHudDrawerItemForToken(tokenActionHudId, ev)"
-        @trigger-section-roll="(p) => tokenActionHudId && handleHudSectionRollForToken(tokenActionHudId, p)"
+        @trigger-drawer-item="
+          (ev) => tokenActionHudId && handleHudDrawerItemForToken(tokenActionHudId, ev)
+        "
+        @trigger-section-roll="
+          (p) => tokenActionHudId && handleHudSectionRollForToken(tokenActionHudId, p)
+        "
         @hud-action="(id) => tokenActionHudId && handleHudActionForToken(tokenActionHudId, id)"
         @open-sheet="tokenActionHudId && openTokenActorSheet(tokenActionHudId)"
-        @next-speed="tokenActionHudData && handleHudNextSpeed(tokenActionHudData.token, tokenActionHudData.model)"
-        @use-resolve="(ev) => tokenActionHudData && handleHudUseResolve(tokenActionHudData.token.id, tokenActionHudData.model, ev)"
-        @pick-alliance="(ev) => tokenActionHudData && handleHudPickAlliance(tokenActionHudData.token.id, ev)"
-        @show-notes="tokenActionHudData && handleHudShowNotes(tokenActionHudData.token, tokenActionHudData.model)"
+        @next-speed="
+          tokenActionHudData &&
+          handleHudNextSpeed(tokenActionHudData.token, tokenActionHudData.model)
+        "
+        @use-resolve="
+          (ev) =>
+            tokenActionHudData &&
+            handleHudUseResolve(tokenActionHudData.token.id, tokenActionHudData.model, ev)
+        "
+        @pick-alliance="
+          (ev) => tokenActionHudData && handleHudPickAlliance(tokenActionHudData.token.id, ev)
+        "
+        @show-notes="
+          tokenActionHudData &&
+          handleHudShowNotes(tokenActionHudData.token, tokenActionHudData.model)
+        "
         @pin-to-persistent="tokenActionHudId && setPersistentToken(tokenActionHudId)"
       />
 
@@ -10816,19 +11738,29 @@ onUnmounted(() => {
       <EffectsPanel
         v-if="effectsPanelData"
         :class="{ compact: combatPanelTall }"
-        :style="combatPanelHeight > 0 ? { maxHeight: `calc(100% - ${combatPanelHeight + 80}px)` } : undefined"
+        :style="
+          combatPanelHeight > 0
+            ? { maxHeight: `calc(100% - ${combatPanelHeight + 80}px)` }
+            : undefined
+        "
         :actor-name="effectsPanelData.name"
         :conditions="effectsPanelData.conditions"
         :effects="effectsPanelData.effects"
         :is-gm="isGm"
         can-edit
         :recovery-dc="persistentDamageOf(effectsPanelData.tokenId)[0]?.dc"
-        @hud-action="(id) => effectsPanelData && handleHudActionForToken(effectsPanelData.tokenId, id)"
+        @hud-action="
+          (id) => effectsPanelData && handleHudActionForToken(effectsPanelData.tokenId, id)
+        "
         @increase-condition="(slug) => handleEffectsPanelCondition(slug, 'increase')"
         @decrease-condition="(slug) => handleEffectsPanelCondition(slug, 'decrease')"
         @condition-to-chat="(slug) => handleEffectsPanelCondition(slug, 'chat')"
-        @roll-persistent="effectsPanelData && runPersistentDamage(effectsPanelData.tokenId, 'damage')"
-        @recover-persistent="effectsPanelData && runPersistentDamage(effectsPanelData.tokenId, 'recovery')"
+        @roll-persistent="
+          effectsPanelData && runPersistentDamage(effectsPanelData.tokenId, 'damage')
+        "
+        @recover-persistent="
+          effectsPanelData && runPersistentDamage(effectsPanelData.tokenId, 'recovery')
+        "
         @edit="effectsPanelData && openTokenActorSheet(effectsPanelData.tokenId)"
       />
 
@@ -10868,12 +11800,32 @@ onUnmounted(() => {
         :shortcuts-locked="hotbarLocked"
         :macros="macrosList"
         @trigger-action="handleActionHudTrigger"
-        @trigger-drawer-item="(ev) => persistentHudSnapshot && handleHudDrawerItemForToken(persistentHudSnapshot.document.id, ev)"
-        @trigger-section-roll="(p) => persistentHudSnapshot && handleHudSectionRollForToken(persistentHudSnapshot.document.id, p)"
-        @trigger-stat="(pill) => persistentHudSnapshot && handleHudStatForToken(persistentHudSnapshot.document.id, pill)"
-        @hud-action="(id) => persistentHudSnapshot && handleHudActionForToken(persistentHudSnapshot.document.id, id)"
-        @commit-hp="(expr) => persistentHudSnapshot && commitHpForToken(persistentHudSnapshot.document.id, expr)"
-        @commit-shield="(expr) => persistentHudSnapshot && commitShieldForToken(persistentHudSnapshot.document.id, expr)"
+        @trigger-drawer-item="
+          (ev) =>
+            persistentHudSnapshot &&
+            handleHudDrawerItemForToken(persistentHudSnapshot.document.id, ev)
+        "
+        @trigger-section-roll="
+          (p) =>
+            persistentHudSnapshot &&
+            handleHudSectionRollForToken(persistentHudSnapshot.document.id, p)
+        "
+        @trigger-stat="
+          (pill) =>
+            persistentHudSnapshot && handleHudStatForToken(persistentHudSnapshot.document.id, pill)
+        "
+        @hud-action="
+          (id) =>
+            persistentHudSnapshot && handleHudActionForToken(persistentHudSnapshot.document.id, id)
+        "
+        @commit-hp="
+          (expr) =>
+            persistentHudSnapshot && commitHpForToken(persistentHudSnapshot.document.id, expr)
+        "
+        @commit-shield="
+          (expr) =>
+            persistentHudSnapshot && commitShieldForToken(persistentHudSnapshot.document.id, expr)
+        "
         @set-actor="handleSetPersistentActor"
         @unset-actor="handleUnsetPersistentActor"
         @edit-avatar="openAvatarEditor(persistentHudSnapshot.document.actorId)"
@@ -10881,21 +11833,33 @@ onUnmounted(() => {
         @toggle-effects="setHudSetting('showEffects', !hudSettings.showEffects)"
         @pan-to-token="handlePingActor(persistentHudSnapshot.document.id)"
         @next-speed="handleHudNextSpeed(persistentHudSnapshot.document, persistentHudModel)"
-        @use-resolve="(ev) => persistentHudSnapshot && handleHudUseResolve(persistentHudSnapshot.document.id, persistentHudModel, ev)"
-        @pick-alliance="(ev) => persistentHudSnapshot && handleHudPickAlliance(persistentHudSnapshot.document.id, ev)"
+        @use-resolve="
+          (ev) =>
+            persistentHudSnapshot &&
+            handleHudUseResolve(persistentHudSnapshot.document.id, persistentHudModel, ev)
+        "
+        @pick-alliance="
+          (ev) =>
+            persistentHudSnapshot && handleHudPickAlliance(persistentHudSnapshot.document.id, ev)
+        "
         @show-notes="handleHudShowNotes(persistentHudSnapshot.document, persistentHudModel)"
         @drop-item="handleHudPortraitDrop"
         @open-sheet="
           persistentHudSnapshot && openTokenActorSheet(persistentHudSnapshot.document.id)
         "
         @select-variant="
-          (v) => persistentHudSnapshot && handleSelectTokenVariant(persistentHudSnapshot.document.id, v)
+          (v) =>
+            persistentHudSnapshot && handleSelectTokenVariant(persistentHudSnapshot.document.id, v)
         "
         @increment-status="
-          (spec) => persistentHudSnapshot && handleHudIncrementStatus(spec, persistentHudSnapshot.document.id)
+          (spec) =>
+            persistentHudSnapshot &&
+            handleHudIncrementStatus(spec, persistentHudSnapshot.document.id)
         "
         @decrement-status="
-          (spec) => persistentHudSnapshot && handleHudDecrementStatus(spec, persistentHudSnapshot.document.id)
+          (spec) =>
+            persistentHudSnapshot &&
+            handleHudDecrementStatus(spec, persistentHudSnapshot.document.id)
         "
         @clear-statuses="
           persistentHudSnapshot && handleHudClearStatuses(persistentHudSnapshot.document.id)
@@ -10909,12 +11873,7 @@ onUnmounted(() => {
         @shortcut-refused="(reason) => notify(t(`game.hudShortcuts.refused.${reason}`), 'warning')"
       >
         <template #hotbar>
-          <GameHotbar
-            v-bind="hotbarProps"
-            has-persistent-hud
-            docked
-            v-on="hotbarEvents"
-          />
+          <GameHotbar v-bind="hotbarProps" has-persistent-hud docked v-on="hotbarEvents" />
         </template>
       </CanvasActionHud>
 
@@ -10939,12 +11898,7 @@ onUnmounted(() => {
         @patch="handlePatchAction"
       >
         <template #hotbar>
-          <GameHotbar
-            v-bind="hotbarProps"
-            has-persistent-hud
-            docked
-            v-on="hotbarEvents"
-          />
+          <GameHotbar v-bind="hotbarProps" has-persistent-hud docked v-on="hotbarEvents" />
         </template>
       </PersistentHudEmpty>
 
@@ -11043,6 +11997,7 @@ onUnmounted(() => {
         :has-character-builder="hasCharacterBuilder"
         :system-tools="systemToolsList"
         :document-type-label="documentTypeLabel"
+        :actor-menu="actorMenu"
         :resolve-entity-icon="resolveEntityIcon"
         :chat-context="chatContext"
         :quick-rolls="quickRolls"
@@ -11233,7 +12188,18 @@ onUnmounted(() => {
       :actor-id="hudDialog?.actorId"
       :token-id="hudDialog?.tokenId"
       @run="answerHudDialog"
-      @close="hudDialog = null"
+      @close="closeHudDialog"
+    />
+    <ItemChoiceDialog
+      v-for="(open, index) in itemQuestions"
+      :key="open.id"
+      :question="open.question"
+      :busy="open.busy"
+      :shift="index"
+      @answer="open.answer($event)"
+      @drop="dropOnItemQuestion(open, $event)"
+      @view="viewItemOfChoice"
+      @close="open.answer(null)"
     />
     <DamageAdjustDialog
       v-if="pendingAdjustment"

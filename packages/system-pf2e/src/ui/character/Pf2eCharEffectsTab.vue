@@ -1,74 +1,101 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import {
   DuiBadge,
   DuiButton,
-  DuiCheckbox,
+  DuiIcon,
   DuiIconButton,
   DuiSelect,
-  DuiSwitch,
-  DuiTextField,
+  confirmDialog,
+  vTooltip,
   type SelectOption,
   useI18n,
 } from '@delve/ui';
 import type { SaveType } from '../../constants/index.js';
+import { formatTraitLabel } from '../../compendium/index.js';
 import { CONDITION_CATALOG, type ConditionSlug } from '../../conditions/index.js';
-import type { CharacterDerivedData } from '../../actors/index.js';
+import { documentOf } from '../../crafting/index.js';
+import { pf2eEffectLibrary, slugRef, timedConditionOf } from '../../effects/index.js';
 import type { CharacterSystemData } from '../../schemas/index.js';
-import { resolvePf2eIcon } from '../../icons/index.js';
+import { featCategoryOf } from '../../feats/index.js';
+import {
+  conditionDurations,
+  effectCounterOf,
+  getRemainingDurationLabel,
+  isLockedEffect,
+  isUnidentifiedEffect,
+} from '../../hud/effects.js';
+import { itemCard } from '../../hud/itemCards.js';
 import {
   getConditionLabel,
   getConditionOptions,
   getSaveLabel,
   type Pf2eLocale,
 } from '../pf2eSheetHelpers.js';
+import { actOnSheet } from '../sheetRolls.js';
+import Pf2eEffectRow from './Pf2eEffectRow.vue';
+import Pf2eFeatNode from './Pf2eFeatNode.vue';
 
+/** `character/tabs/effects.hbs` of `foundryvtt/pf2e`. */
 const props = defineProps<{
   ctx: SheetContext<ActorDocument>;
   actor: ActorDocument;
   rawSys: CharacterSystemData;
-  derived: CharacterDerivedData;
   locale: Pf2eLocale;
 }>();
 
 const emit = defineEmits<{
-  'patch-system': [patch: Record<string, unknown>];
   'patch-conditions': [patch: Record<string, number | boolean | null>];
   'post-item': [item: ItemDocument, category?: string];
-  'roll-affliction-save': [item: ItemDocument];
 }>();
 
 const { t } = useI18n();
+const act = (action: string, ev?: MouseEvent): void => actOnSheet(props.ctx, action, ev);
 
+// ---------------------------------------------------------------------------
+// Conditions
+// ---------------------------------------------------------------------------
 const newCondSlug = ref<ConditionSlug>('frightened');
-const newToggleKey = ref('');
-
 const conditionOptions = computed<SelectOption<ConditionSlug>[]>(() =>
   getConditionOptions(props.locale),
 );
+const worldTime = computed(() => props.ctx.getWorldTime?.());
+const timers = computed(() => conditionDurations(props.actor, props.locale, worldTime.value));
 
-const activeConditions = computed(() =>
-  Object.entries(props.rawSys.conditions ?? {})
-    .filter(([, v]) => v === true || (typeof v === 'number' && v > 0))
-    .map(([slug, val]) => ({
+const active = computed(() =>
+  Object.entries(props.rawSys.conditions ?? {}).filter(
+    ([, v]) => v === true || (typeof v === 'number' && v > 0),
+  ),
+);
+/** The texts of the conditions are in the compendium. */
+const loaded = ref(0);
+watch(
+  () => active.value.map(([slug]) => slugRef('condition', slug)),
+  async (refs) => {
+    if (refs.every((it) => pf2eEffectLibrary.lookup(it) !== undefined)) return;
+    await pf2eEffectLibrary.load(refs);
+    loaded.value++;
+  },
+  { immediate: true },
+);
+const conditions = computed(() => {
+  void loaded.value;
+  return active.value.map(([slug, val]) => {
+    const spec = CONDITION_CATALOG[slug as ConditionSlug];
+    return {
       slug,
       value: typeof val === 'number' ? val : null,
-      valued: Boolean(CONDITION_CATALOG[slug as ConditionSlug]?.valued),
-      maxValue: CONDITION_CATALOG[slug as ConditionSlug]?.maxValue ?? 4,
+      valued: Boolean(spec?.valued),
+      maxValue: spec?.maxValue ?? 4,
       label: getConditionLabel(slug, props.locale),
-      icon: resolvePf2eIcon(`conditions/${slug}.webp`, 'condition'),
-    })),
-);
-
-const effectItems = computed(() =>
-  props.actor.items.filter((i) => i.type === 'effect' || i.type === 'condition'),
-);
-
-const afflictionItems = computed(() => props.actor.items.filter((i) => i.type === 'affliction'));
-
-const rollToggleEntries = computed(() => Object.entries(props.rawSys.rollOptionToggles ?? {}));
+      remaining: timers.value[slug] ?? '',
+      item: documentOf(slugRef('condition', slug), props.locale) ?? null,
+    };
+  });
+});
+type Condition = (typeof conditions.value)[number];
 
 function addCondition(): void {
   if (!props.ctx.editable) return;
@@ -82,131 +109,167 @@ function addCondition(): void {
   }
 }
 
-function stepCondition(slug: string, delta: number, maxVal: number): void {
-  if (!props.ctx.editable) return;
-  const cur = props.rawSys.conditions[slug];
-  if (typeof cur === 'number') {
-    const nv = Math.min(maxVal, cur + delta);
-    emit('patch-conditions', { [slug]: nv <= 0 ? null : nv });
-  } else if (delta < 0) {
-    emit('patch-conditions', { [slug]: null });
-  }
+function stepCondition({ slug, value, maxValue }: Condition, delta: number): void {
+  const next = Math.min(maxValue, (value ?? 0) + delta);
+  emit('patch-conditions', { [slug]: next <= 0 ? null : next });
 }
 
-function effectDurationText(item: ItemDocument): string {
-  if (item.system?.['expired']) return t('pf2e.character.expired');
-  const dur = item.system?.['duration'] as { value?: number; unit?: string } | undefined;
-  if (!dur || !dur.unit || dur.unit === 'unlimited' || (dur.value ?? -1) < 0) {
-    return t('pf2e.character.unlimited');
-  }
-  return `${dur.value} ${t(`pf2e.character.durationUnits.${dur.unit}`)}`;
-}
-
-function canDecrementRounds(item: ItemDocument): boolean {
-  const dur = item.system?.['duration'] as { value?: number; unit?: string } | undefined;
-  return Boolean(dur && dur.unit === 'rounds' && (dur.value ?? 0) > 0);
-}
-
-function decrementRound(item: ItemDocument): void {
-  if (!props.ctx.editable) return;
-  const dur = (item.system?.['duration'] as { value: number; unit: string } | undefined) ?? {
-    value: 1,
-    unit: 'rounds',
-  };
-  const nextVal = Math.max(0, (dur.value ?? 1) - 1);
-  props.ctx.updateEmbeddedItem(item.id, {
-    system: {
-      ...item.system,
-      duration: { ...dur, value: nextVal },
-      expired: nextVal === 0,
-    },
+function postCondition({ item, label, slug }: Condition): void {
+  props.ctx.postChatCard({
+    ...(item ? itemCard(item, props.locale) : { content: '', img: `conditions/${slug}.webp` }),
+    // The catalogue may call it by another Russian name than the sheet does
+    title: label,
+    speakerAlias: props.actor.name,
   });
 }
 
-function toggleSustained(item: ItemDocument, sustained: boolean): void {
-  if (!props.ctx.editable) return;
-  const dur = (item.system?.['duration'] as Record<string, unknown> | undefined) ?? {};
-  props.ctx.updateEmbeddedItem(item.id, {
-    system: { ...item.system, duration: { ...dur, sustained } },
-  });
+// ---------------------------------------------------------------------------
+// Effects
+// ---------------------------------------------------------------------------
+const effects = computed(() =>
+  props.actor.items
+    .filter((it) => it.type === 'effect' && !timedConditionOf(it))
+    // What the GM has hidden is not for the eyes of the players
+    .filter((it) => props.ctx.isGm || !isUnidentifiedEffect(it))
+    .map((item) => ({
+      item,
+      counter: effectCounterOf(item),
+      concealed: isUnidentifiedEffect(item),
+      locked: isLockedEffect(props.actor, item),
+      expired: item.system.expired === true,
+      remaining: getRemainingDurationLabel(item, props.locale, worldTime.value),
+    })),
+);
+
+/** Shift does it without the question. */
+async function remove(ev: MouseEvent, { id, name }: ItemDocument): Promise<void> {
+  const sure =
+    ev.shiftKey ||
+    (await confirmDialog({
+      title: t('pf2e.effects.deleteTitle'),
+      message: t('pf2e.effects.deleteText', { name }),
+      confirmLabel: t('pf2e.common.delete'),
+      danger: true,
+    }));
+  if (sure) act(`remove-effect:${id}`);
 }
 
-function isSustained(item: ItemDocument): boolean {
-  return Boolean((item.system?.['duration'] as { sustained?: boolean } | undefined)?.sustained);
+/** Feats that belong to no group of the feats tab (`divineIntercessions` of `foundryvtt/pf2e`). */
+const intercessions = computed(() =>
+  props.actor.items
+    .filter((i) => i.type === 'feat' && ['deityboon', 'curse'].includes(featCategoryOf(i)))
+    .sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0)),
+);
+
+// ---------------------------------------------------------------------------
+// Afflictions
+// ---------------------------------------------------------------------------
+interface AfflictionStage {
+  readonly stage: number;
+  readonly damage?: string;
+  readonly description?: string;
 }
 
-function badgeValueOf(item: ItemDocument): number | null {
-  const b = item.system?.['badge'] as { value?: number } | null | undefined;
-  return b && typeof b.value === 'number' ? b.value : null;
-}
-
-function stepBadge(item: ItemDocument, delta: number): void {
-  if (!props.ctx.editable) return;
-  const b = item.system?.['badge'] as { type?: string; value?: number } | null | undefined;
-  if (!b) return;
-  props.ctx.updateEmbeddedItem(item.id, {
-    system: {
-      ...item.system,
-      badge: { ...b, value: Math.max(0, (b.value ?? 1) + delta) },
-    },
-  });
-}
-
-interface AfflictionStageView {
-  stage: number;
-  duration?: string;
-  damage?: string;
-  conditions?: string[];
-  description?: string;
-}
-
-function afflictionStages(item: ItemDocument): AfflictionStageView[] {
-  const raw = item.system?.['stages'];
-  return Array.isArray(raw) ? (raw as AfflictionStageView[]) : [];
-}
-
-function activeStageOf(item: ItemDocument): AfflictionStageView | null {
-  const stage = Number(item.system?.['stage'] ?? 1);
-  if (stage <= 0) return null;
-  const stages = afflictionStages(item);
-  return stages.find((s) => s.stage === stage) ?? stages[stage - 1] ?? null;
-}
-
-function stepAfflictionStage(item: ItemDocument, delta: number): void {
-  if (!props.ctx.editable) return;
-  const maxStage = Math.max(1, afflictionStages(item).length);
-  const cur = Number(item.system?.['stage'] ?? 1);
-  const next = Math.max(0, Math.min(maxStage, cur + delta));
-  props.ctx.updateEmbeddedItem(item.id, {
-    system: { ...item.system, stage: next },
-  });
-}
-
-function addRollToggle(): void {
-  const key = newToggleKey.value.trim();
-  if (!key || !props.ctx.editable) return;
-  emit('patch-system', {
-    rollOptionToggles: { ...props.rawSys.rollOptionToggles, [key]: true },
-  });
-  newToggleKey.value = '';
-}
-
-function setRollToggle(key: string, val: boolean): void {
-  if (!props.ctx.editable) return;
-  emit('patch-system', {
-    rollOptionToggles: { ...props.rawSys.rollOptionToggles, [key]: val },
-  });
-}
+const afflictions = computed(() =>
+  props.actor.items
+    .filter((it) => it.type === 'affliction')
+    .map((item) => {
+      const { category, saveDC, saveType, stages: raw } = item.system;
+      const stages = Array.isArray(raw) ? (raw as AfflictionStage[]) : [];
+      const stage = Number(item.system.stage ?? 1);
+      return {
+        item,
+        stage,
+        last: Math.max(1, stages.length),
+        kind: formatTraitLabel(String(category ?? 'poison'), props.locale),
+        save: `${t('pf2e.common.dc')} ${Number(saveDC ?? 15)} (${getSaveLabel((saveType as SaveType) ?? 'fortitude', props.locale)})`,
+        now:
+          stage > 0 ? (stages.find((it) => it.stage === stage) ?? stages[stage - 1] ?? null) : null,
+      };
+    }),
+);
 </script>
 
 <template>
   <div class="pf2e-scroll">
-    <!-- Active Conditions (Color Icons) -->
-    <div class="pf2e-card">
-      <div class="pf2e-card-head">
-        <span>{{ `${t('pf2e.browser.conditions')} (${activeConditions.length})` }}</span>
-        <div v-if="ctx.editable" class="pf2e-row">
-          <DuiSelect v-model="newCondSlug" :options="conditionOptions" size="sm" />
+    <!-- The catalogue has no afflictions of their own, so there is nothing to browse for -->
+    <section v-if="afflictions.length > 0" class="pf2e-card" data-testid="pf2e-afflictions">
+      <header>
+        <h3>{{ t('pf2e.browser.afflictions') }}</h3>
+      </header>
+      <ul>
+        <Pf2eEffectRow
+          v-for="{ item, stage, last, kind, save, now } in afflictions"
+          :key="item.id"
+          :ctx="ctx"
+          :item="item"
+          :name="item.name"
+          :img="item.img ?? ''"
+          :locale="locale"
+          data-testid="pf2e-affliction-row"
+          @post="act(`effect-to-chat:${item.id}`)"
+        >
+          <template #facts>
+            <DuiBadge tone="warning">{{ kind }}</DuiBadge>
+            <DuiBadge tone="danger">
+              {{ `${t('pf2e.character.stage')} ${stage} / ${last}` }}
+            </DuiBadge>
+            <span class="pf2e-muted">{{ save }}</span>
+          </template>
+          <button
+            type="button"
+            class="pf2e-roll-btn primary"
+            data-testid="pf2e-affliction-save-btn"
+            @click="act(`affliction-save:${item.id}`, $event)"
+          >
+            {{ t('pf2e.character.rollAfflictionSave') }}
+          </button>
+          <template v-if="ctx.editable">
+            <DuiIconButton
+              icon="plus"
+              size="sm"
+              :label="t('pf2e.effects.stageUp')"
+              :disabled="stage >= last"
+              data-testid="pf2e-stage-up"
+              @click="act(`increase-effect:${item.id}`)"
+            />
+            <DuiIconButton
+              icon="minus"
+              size="sm"
+              :label="t('pf2e.effects.stageDown')"
+              data-testid="pf2e-stage-down"
+              @click="act(`decrease-effect:${item.id}`)"
+            />
+            <DuiIconButton
+              icon="pencil"
+              size="sm"
+              :label="t('pf2e.character.editItem')"
+              @click="ctx.openItemSheet(item)"
+            />
+            <DuiIconButton
+              icon="trash-2"
+              size="sm"
+              :label="t('pf2e.common.delete')"
+              @click="remove($event, item)"
+            />
+          </template>
+          <template v-if="now?.damage || now?.description" #under>
+            <p class="stage">{{ [now.damage, now.description].filter(Boolean).join(' · ') }}</p>
+          </template>
+        </Pf2eEffectRow>
+      </ul>
+    </section>
+
+    <section class="pf2e-card" data-testid="pf2e-conditions">
+      <header>
+        <h3>{{ t('pf2e.browser.conditions') }}</h3>
+        <span v-if="ctx.editable" class="pf2e-row">
+          <DuiSelect
+            v-model="newCondSlug"
+            :options="conditionOptions"
+            :aria-label="t('pf2e.browser.conditions')"
+            size="sm"
+          />
           <DuiButton
             variant="secondary"
             icon="plus"
@@ -216,274 +279,223 @@ function setRollToggle(key: string, val: boolean): void {
           >
             {{ t('pf2e.common.add') }}
           </DuiButton>
-        </div>
-      </div>
-
-      <p v-if="activeConditions.length === 0" class="pf2e-muted">
+        </span>
+      </header>
+      <p v-if="conditions.length === 0" class="pf2e-muted">
         {{ t('pf2e.character.noActiveConditions') }}
       </p>
-      <div class="pf2e-conditions-row">
-        <div
-          v-for="cond in activeConditions"
+      <ul>
+        <Pf2eEffectRow
+          v-for="cond in conditions"
           :key="cond.slug"
-          class="pf2e-cond-chip pce-cond-pill"
+          :ctx="ctx"
+          :item="cond.item"
+          :name="cond.label"
+          :img="`conditions/${cond.slug}.webp`"
+          :counter="cond.value"
+          :locale="locale"
           :data-testid="`pf2e-cond-${cond.slug}`"
+          @post="postCondition(cond)"
         >
-          <img :src="cond.icon" :alt="cond.label" class="pce-cond-icon" loading="lazy" />
-          <strong>{{ cond.label }}</strong>
-          <DuiBadge v-if="cond.value !== null" tone="danger">{{ cond.value }}</DuiBadge>
-          <template v-if="ctx.editable">
-            <button
-              v-if="cond.valued"
-              type="button"
-              class="pf2e-cond-btn"
-              @click="stepCondition(cond.slug, -1, cond.maxValue)"
-            >
-              -
-            </button>
-            <button
-              v-if="cond.valued"
-              type="button"
-              class="pf2e-cond-btn"
-              @click="stepCondition(cond.slug, 1, cond.maxValue)"
-            >
-              +
-            </button>
-            <button
-              type="button"
-              class="pf2e-cond-btn"
-              @click="emit('patch-conditions', { [cond.slug]: null })"
-            >
-              ×
-            </button>
+          <template v-if="cond.remaining" #facts>
+            <span class="pf2e-muted">{{ cond.remaining }}</span>
           </template>
-        </div>
-      </div>
-    </div>
-
-    <!-- Active Effects (Durations, Sustained, Badges) -->
-    <div class="pf2e-card">
-      <div class="pf2e-card-head">
-        <span>{{ `${t('pf2e.character.effects')} (${effectItems.length})` }}</span>
-        <DuiButton
-          v-if="ctx.editable"
-          variant="secondary"
-          icon="library"
-          size="sm"
-          @click="ctx.openCompendium({ tab: 'other', category: 'effect' })"
-        >
-          {{ t('pf2e.browser.effects') }}
-        </DuiButton>
-      </div>
-
-      <p v-if="effectItems.length === 0" class="pf2e-muted">
-        {{ t('pf2e.character.noActiveEffects') }}
-      </p>
-      <div
-        v-for="ef in effectItems"
-        :key="ef.id"
-        class="pf2e-list-item"
-        data-testid="pf2e-effect-row"
-      >
-        <div class="pf2e-list-main">
-          <img
-            :src="resolvePf2eIcon(ef.img, ef.type)"
-            :alt="ef.name"
-            class="pf2e-entity-icon"
-            loading="lazy"
-          />
-          <button type="button" class="pf2e-link-btn" @click="ctx.openItemSheet(ef)">
-            {{ ef.name }}
-          </button>
-          <DuiBadge :tone="ef.system?.['expired'] ? 'danger' : 'neutral'">
-            {{ effectDurationText(ef) }}
-          </DuiBadge>
-          <span v-if="badgeValueOf(ef) !== null" class="pf2e-cond-chip">
-            <strong>{{ badgeValueOf(ef) }}</strong>
-            <template v-if="ctx.editable">
-              <button type="button" class="pf2e-cond-btn" @click="stepBadge(ef, -1)">-</button>
-              <button type="button" class="pf2e-cond-btn" @click="stepBadge(ef, 1)">+</button>
+          <template v-if="ctx.editable">
+            <template v-if="cond.valued">
+              <DuiIconButton
+                icon="plus"
+                size="sm"
+                :label="t('pf2e.effects.increase')"
+                :disabled="(cond.value ?? 0) >= cond.maxValue"
+                data-testid="pf2e-effect-increase"
+                @click="stepCondition(cond, 1)"
+              />
+              <DuiIconButton
+                icon="minus"
+                size="sm"
+                :label="t('pf2e.effects.decrease')"
+                data-testid="pf2e-effect-decrease"
+                @click="stepCondition(cond, -1)"
+              />
             </template>
-          </span>
-        </div>
-
-        <div class="pf2e-row">
-          <DuiCheckbox
-            :model-value="isSustained(ef)"
-            :disabled="!ctx.editable"
-            :label="t('pf2e.item.sustained')"
-            data-testid="pf2e-effect-sustained"
-            @update:model-value="toggleSustained(ef, $event)"
-          />
-          <DuiButton
-            v-if="ctx.editable && canDecrementRounds(ef)"
-            variant="secondary"
-            size="sm"
-            @click="decrementRound(ef)"
-          >
-            {{ t('pf2e.character.minusOneRound') }}
-          </DuiButton>
-          <DuiIconButton
-            icon="message-square"
-            size="sm"
-            :label="t('pf2e.common.toChat')"
-            @click="emit('post-item', ef, ef.type)"
-          />
-          <DuiIconButton
-            v-if="ctx.editable"
-            icon="trash-2"
-            size="sm"
-            :label="t('pf2e.common.delete')"
-            @click="ctx.deleteEmbeddedItem(ef.id)"
-          />
-        </div>
-      </div>
-    </div>
-
-    <!-- Active Afflictions (Diseases, Poisons, Curses) -->
-    <div class="pf2e-card">
-      <div class="pf2e-card-head">
-        <span>{{ `${t('pf2e.browser.afflictions')} (${afflictionItems.length})` }}</span>
-        <DuiButton
-          v-if="ctx.editable"
-          variant="secondary"
-          icon="library"
-          size="sm"
-          @click="ctx.openCompendium({ tab: 'other', category: 'affliction' })"
-        >
-          {{ t('pf2e.browser.afflictions') }}
-        </DuiButton>
-      </div>
-
-      <p v-if="afflictionItems.length === 0" class="pf2e-muted">
-        {{ t('pf2e.character.noActiveAfflictions') }}
-      </p>
-      <div
-        v-for="aff in afflictionItems"
-        :key="aff.id"
-        class="pce-affliction-card"
-        data-testid="pf2e-affliction-row"
-      >
-        <div class="pf2e-row-between">
-          <div class="pf2e-list-main">
-            <img
-              :src="resolvePf2eIcon(aff.img, 'affliction')"
-              :alt="aff.name"
-              class="pf2e-entity-icon"
-              loading="lazy"
-            />
-            <button type="button" class="pf2e-link-btn" @click="ctx.openItemSheet(aff)">
-              {{ aff.name }}
-            </button>
-            <DuiBadge tone="warning">
-              {{ String(aff.system?.['category'] ?? 'poison') }}
-            </DuiBadge>
-            <DuiBadge tone="danger">
-              {{
-                `${t('pf2e.character.stage')} ${Number(aff.system?.['stage'] ?? 1)} / ${Math.max(1, afflictionStages(aff).length)}`
-              }}
-            </DuiBadge>
-            <span class="pf2e-muted">
-              {{
-                `${t('pf2e.common.dc')} ${Number(aff.system?.['saveDC'] ?? 15)} (${getSaveLabel((aff.system?.['saveType'] as SaveType) ?? 'fortitude', locale)})`
-              }}
-            </span>
-          </div>
-
-          <div class="pf2e-row">
-            <template v-if="ctx.editable">
-              <button
-                type="button"
-                class="pf2e-cond-btn"
-                @click="stepAfflictionStage(aff, -1)"
-              >
-                -
-              </button>
-              <button
-                type="button"
-                class="pf2e-cond-btn"
-                @click="stepAfflictionStage(aff, 1)"
-              >
-                +
-              </button>
-            </template>
-            <button
-              type="button"
-              class="pf2e-roll-btn primary"
-              data-testid="pf2e-affliction-save-btn"
-              @click="emit('roll-affliction-save', aff)"
-            >
-              {{ t('pf2e.character.rollAfflictionSave') }}
-            </button>
             <DuiIconButton
-              v-if="ctx.editable"
               icon="trash-2"
               size="sm"
               :label="t('pf2e.common.delete')"
-              @click="ctx.deleteEmbeddedItem(aff.id)"
+              data-testid="pf2e-effect-delete"
+              @click="emit('patch-conditions', { [cond.slug]: null })"
             />
-          </div>
-        </div>
-        <div v-if="activeStageOf(aff)" class="pf2e-muted">
-          <span v-if="activeStageOf(aff)!.damage">{{ `${activeStageOf(aff)!.damage} · ` }}</span>
-          <span v-if="activeStageOf(aff)!.description">{{ activeStageOf(aff)!.description }}</span>
-        </div>
-      </div>
-    </div>
+          </template>
+        </Pf2eEffectRow>
+      </ul>
+    </section>
 
-    <!-- Active Auras & Custom Roll Options -->
-    <div class="pf2e-card">
-      <div class="pf2e-card-head">{{ t('pf2e.character.aurasAndToggles') }}</div>
-      <div v-for="aura in derived.auras" :key="aura.slug" class="pf2e-list-item">
-        <span>{{
-          `${t('pf2e.character.aura')} ${aura.slug} (${t('pf2e.common.feet', { n: aura.radius })})`
-        }}</span>
-        <DuiBadge tone="accent">{{ aura.effects.join(', ') }}</DuiBadge>
-      </div>
-      <div class="pf2e-row">
-        <DuiSwitch
-          v-for="[k, val] in rollToggleEntries"
-          :key="k"
-          :model-value="Boolean(val)"
-          :label="k"
-          :disabled="!ctx.editable"
-          @update:model-value="setRollToggle(k, $event)"
-        />
-      </div>
-      <div v-if="ctx.editable" class="pf2e-row">
-        <DuiTextField
-          v-model="newToggleKey"
-          :placeholder="t('pf2e.character.newTogglePlaceholder')"
+    <section class="pf2e-card" data-testid="pf2e-effects">
+      <header>
+        <h3>{{ t('pf2e.character.effects') }}</h3>
+        <DuiButton
+          v-if="ctx.editable"
+          variant="secondary"
+          icon="search"
           size="sm"
-          @keyup.enter="addRollToggle"
-        />
-        <DuiButton variant="secondary" icon="plus" size="sm" @click="addRollToggle">
-          {{ t('pf2e.common.add') }}
+          @click="ctx.openCompendium({ tab: 'other', category: 'effect' })"
+        >
+          {{ t('pf2e.gear.browse') }}
         </DuiButton>
-      </div>
-    </div>
+      </header>
+      <p v-if="effects.length === 0" class="pf2e-muted">
+        {{ t('pf2e.character.noActiveEffects') }}
+      </p>
+      <ul>
+        <Pf2eEffectRow
+          v-for="{ item, counter, concealed, locked, expired, remaining } in effects"
+          :key="item.id"
+          :ctx="ctx"
+          :item="item"
+          :name="item.name"
+          :img="item.img ?? ''"
+          :counter="counter"
+          :concealed="concealed"
+          :locale="locale"
+          data-testid="pf2e-effect-row"
+          :data-item-id="item.id"
+          @post="act(`effect-to-chat:${item.id}`)"
+        >
+          <template #facts>
+            <span class="pf2e-muted" :class="{ expired }">{{ remaining }}</span>
+          </template>
+          <span
+            v-if="locked"
+            v-tooltip="t('pf2e.effects.locked')"
+            class="locked"
+            role="img"
+            tabindex="0"
+            :aria-label="t('pf2e.effects.locked')"
+          >
+            <DuiIcon name="info" :size="15" />
+          </span>
+          <template v-else-if="ctx.editable">
+            <template v-if="counter !== null && !expired">
+              <DuiIconButton
+                icon="plus"
+                size="sm"
+                :label="t('pf2e.effects.increase')"
+                data-testid="pf2e-effect-increase"
+                @click="act(`increase-effect:${item.id}`)"
+              />
+              <DuiIconButton
+                icon="minus"
+                size="sm"
+                :label="t('pf2e.effects.decrease')"
+                data-testid="pf2e-effect-decrease"
+                @click="act(`decrease-effect:${item.id}`)"
+              />
+            </template>
+            <DuiIconButton
+              v-if="ctx.isGm"
+              :icon="concealed ? 'eye-off' : 'eye'"
+              size="sm"
+              :label="t(concealed ? 'pf2e.effects.reveal' : 'pf2e.effects.conceal')"
+              data-testid="pf2e-effect-conceal"
+              @click="act(`toggle-unidentified:${item.id}`)"
+            />
+            <DuiIconButton
+              icon="pencil"
+              size="sm"
+              :label="t('pf2e.character.editItem')"
+              data-testid="pf2e-effect-edit"
+              @click="ctx.openItemSheet(item)"
+            />
+            <DuiIconButton
+              icon="trash-2"
+              size="sm"
+              :label="t('pf2e.common.delete')"
+              data-testid="pf2e-effect-delete"
+              @click="remove($event, item)"
+            />
+          </template>
+        </Pf2eEffectRow>
+      </ul>
+    </section>
+
+    <!-- Boons and curses of deities -->
+    <section
+      v-if="intercessions.length > 0 || ctx.editable"
+      class="pf2e-card"
+      data-testid="pf2e-intercessions"
+    >
+      <header>
+        <h3>{{ t('pf2e.character.intercessions') }}</h3>
+        <DuiButton
+          v-if="ctx.editable"
+          variant="secondary"
+          icon="search"
+          size="sm"
+          @click="
+            ctx.openCompendium({
+              tab: 'feats',
+              filters: { featCategories: ['deityboon', 'curse'] },
+            })
+          "
+        >
+          {{ t('pf2e.gear.browse') }}
+        </DuiButton>
+      </header>
+      <Pf2eFeatNode
+        v-for="feat in intercessions"
+        :key="feat.id"
+        :node="{ feat, children: [] }"
+        :ctx="ctx"
+        :locale="locale"
+        nested
+        @post="emit('post-item', $event, 'feat')"
+      />
+      <p v-if="intercessions.length === 0" class="pf2e-muted">
+        {{ t('pf2e.effects.noIntercessions') }}
+      </p>
+    </section>
   </div>
 </template>
 
 <style scoped>
-.pce-cond-pill {
-  padding: 3px 8px;
-}
-
-.pce-cond-icon {
-  width: 18px;
-  height: 18px;
-  border-radius: 3px;
-  object-fit: cover;
-}
-
-.pce-affliction-card {
+header {
   display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 7px 9px;
-  border-radius: var(--dui-radius-sm);
-  border: 1px solid var(--dui-border);
-  background: var(--dui-panel);
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 30px;
+}
+
+h3 {
+  margin: 0;
+  color: var(--dui-accent);
+  font-family: var(--dui-font-heading);
+  font-size: 1.05rem;
+}
+
+ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+p {
+  margin: 0;
+}
+
+.stage {
+  padding: 0 0 6px 36px;
+  color: var(--dui-text-secondary);
+  font-size: 0.82rem;
+}
+
+.expired {
+  color: var(--dui-danger);
+}
+
+.locked {
+  padding: 0 8px;
+  color: var(--dui-text-muted);
+  line-height: 0;
 }
 </style>
