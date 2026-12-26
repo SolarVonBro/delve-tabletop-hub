@@ -6,6 +6,7 @@ import type {
   ChatCardOutcomeNote,
   CombatLifecyclePayload,
   CompendiumPackDocument,
+  DocumentFlags,
   InitiativeTieBreaker,
   ItemDocument,
   MessageDictionary,
@@ -25,6 +26,8 @@ import type {
   SearchableEntry,
   StructuredRollInput,
   TokenDocument,
+  TokenGroupRef,
+  TokenRemains,
   UserDocument,
   DamageVocabulary,
 } from '@delve/shared';
@@ -583,6 +586,8 @@ export interface EncounterEventResult {
 
 export interface ClockCombatant {
   readonly tokenId: string | null;
+  /** All segment token ids represented by this combatant when it is a multi-token group (troop). */
+  readonly tokenIds?: readonly string[];
   readonly actorId: string | null;
   /** Every token of the actor is the same creature. */
   readonly linked: boolean;
@@ -867,10 +872,6 @@ export interface SheetDropPayload {
   tokenId?: string;
   /** Item of that actor, for cards whose `id` is not the item. */
   itemId?: string;
-  /** Pieces of a stack that change hands; all of them by default. */
-  quantity?: number;
-  /** Keeps what was given apart from the same things that are there already. */
-  newStack?: boolean;
   /** Dropped with Shift: a thing for somebody else's character is a present, not an offer to trade. */
   gift?: boolean;
   /** Optional target container item id when dropping into an inventory container. */
@@ -900,10 +901,30 @@ export interface SheetContext<
   readonly editable: boolean;
   /** `true` when non-GM viewer only holds LIMITED visibility (hides full mechanical details). */
   readonly isLimited: boolean;
+  /**
+   * The viewer does not own the actor, but takes things from it and puts things into it: a chest, a shop,
+   * a dead creature (`ActorLootProvider`). They are dropped on the sheet like on any other.
+   */
+  readonly isLootable?: boolean;
+  /** Takes a thing from such an actor for the creature of the viewer; absent when they have none. */
+  readonly takeItem?: (itemId: string) => void;
+  /** Tokens the GM has selected, other than those of this actor. */
+  getSelectedTokens?(): readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly img: string;
+    readonly isPlayerOwned: boolean;
+  }[];
+  /** Everything that these tokens carry goes to this actor; the answer says how many had something. */
+  lootTokens?(tokenIds: readonly string[]): Promise<number>;
+  /** Everything this actor carries goes to another one of the world. */
+  sendEverything?(actorId: string): Promise<boolean>;
   readonly locale: { readonly value: 'ru' | 'en' };
   readonly parentActorId?: string | null;
   /** Token whose own copy of the actor is open. */
   readonly tokenId?: string;
+  /** That token as the viewer knows it: its name is empty while it is hidden from the players. */
+  getToken?(): Pick<TokenDocument, 'name' | 'overlayEffect' | 'flags'> | null;
   /** Patches top-level or nested `system` fields on the document with ACL validation and live re-prep. */
   updateDocument(patch: Partial<TDoc> & { system?: Record<string, unknown> }): void;
   /** Embedded Item helpers (applicable to Actor sheets). The item may ask for choices first. */
@@ -936,8 +957,12 @@ export interface SheetContext<
   }): void;
   /** Address for `<img>` of a stored picture: files of the world library are kept as `asset:<hash>`. */
   imageUrl?(src: string): string;
+  /** Optional initial tab requested when opening the sheet (e.g. from Party links or `showSheet`). */
+  readonly initialTab?: string;
   /** Opens a picture in its own window; the GM can show it to the players from there. */
   showImage?(image: { src: string; title: string }): void;
+  /** Broadcasts this sheet to connected players who have permission to view it (GM only). */
+  showSheetToPlayers?(tab?: string): void;
   /** Seconds of the game clock: how long the effects still last. */
   getWorldTime?(): number;
   /** Items of the world the viewer may see. */
@@ -948,6 +973,8 @@ export interface SheetContext<
   readonly richTextEditor?: unknown;
   /** Reads a registered world/system setting value (e.g. PF2e variant rules like `freeArchetype`). */
   getSystemSetting?<T = unknown>(key: string): T | undefined;
+  /** Updates a registered world/system setting value (GM only, e.g. `showPartyStats`, `activeParty`). */
+  setSystemSetting?(key: string, value: unknown): void;
   /** Asks what an action needs to know (`TokenHudInteractionResult.dialog`); the answer runs the next one. */
   showActionDialog?(dialog: TokenHudDialog, run: (actionId: string) => void): void;
   /** Opens a window registered with `registerActorPanel` for this actor; when it is open, closes or raises it. */
@@ -966,7 +993,11 @@ export interface SheetContext<
   /** Places a token for any world actor on the current scene (GM only; e.g. Party sheet). */
   spawnActorToken?(actorId: string): void;
   /** Opens another world actor's sheet window (e.g. clicking a Party member or Familiar master). */
-  openActorSheet?(actorId: string): void;
+  openActorSheet?(actorId: string, tab?: string): void;
+  /** Rolls a check on behalf of another world actor (GM only, e.g. Party secret Perception). */
+  rollActor?(actorId: string, request: SheetRollRequest): void;
+  /** Delivers a dropped item/coin payload onto another actor (e.g. Party Stash member sidebar). */
+  dropOnActor?(targetActorId: string, payload: SheetDropPayload): void;
   /** Opens a tool window of the system. */
   openSystemTool?(toolId: string): void;
   /** Returns all world actors (for Familiar→Master, Party→Members, Loot→Split coins). */
@@ -982,7 +1013,7 @@ export interface SheetContext<
   assignCharacterToUser(userId: string | null): void;
   /** Handles a drag-and-drop payload from world directories or compendium browser onto the sheet. */
   handleDrop(payload: SheetDropPayload): void;
-  /** Item of another actor behind a dragged card, if the viewer may take it: for a question before the drop. */
+  /** Item of another actor behind a dragged card, if the viewer may take it. */
   draggedItem?(payload: SheetDropPayload): ItemDocument | null;
   /** Module-contributed extra tabs for this document type. */
   getExtraTabs(): readonly SheetTabRegistration[];
@@ -1080,6 +1111,8 @@ export interface CompendiumBrowserFilter {
     traditions?: readonly string[];
     /** Cost of actions: `1`, `2`, `3`, `reaction`, `free`, `passive`. */
     actionCosts?: readonly string[];
+    actionCategory?: string;
+    actionCategories?: readonly string[];
     /** Ranks of spells; 0 = cantrips. */
     spellRanks?: readonly number[];
     /** Kinds of spells: `cantrip`, `focus`, `ritual`, `spell`. */
@@ -1656,6 +1689,10 @@ export interface TokenHudDialog {
     /** Gets the values appended as a query string: `dc=15&agile=true`. */
     readonly actionPrefix: string;
     readonly confirmLabel: string;
+    /** What follows the label and depends on the values: a price. */
+    readonly confirmNote?: (values: Readonly<Record<string, string | number | boolean>>) => string;
+    /** Another button that sends the form, with `id=true` in the answer. */
+    readonly alternative?: { readonly id: string; readonly label: string };
     /** The filled in form can be dragged to a shortcut or to the hotbar as this card. */
     readonly drag?: {
       readonly ref: string;
@@ -1848,6 +1885,20 @@ export interface TokenSyncPatchResult {
   readonly tokenPatch?: Partial<TokenDocument>;
   readonly defaultActorLink?: boolean;
   readonly forceActorLink?: boolean;
+  /** Tokens of this actor are always unlinked (`actorLink: false`), e.g. PF2e troop segments. */
+  readonly forceUnlinked?: boolean;
+}
+
+/** Spawning specification for multi-token creatures (e.g. PF2e troops with up to 4 contiguous 2×2 segments). */
+export interface MultiTokenSpawnSpec {
+  /** Total number of segment tokens to create (1..N, based on current actor state such as HP thresholds). */
+  readonly count: number;
+  /** Footprint multipliers `[dx, dy]` for segments `1..count-1` relative to segment `0`. */
+  readonly offsets: ReadonlyArray<readonly [number, number]>;
+  /** Force every segment token to be unlinked (`actorLink: false`), recording link intent on the group. */
+  readonly forceUnlinked?: boolean;
+  /** Optional system-specific flags merged onto every segment token alongside `flags.core.tokenGroup`. */
+  readonly buildFlags?: (group: TokenGroupRef) => DocumentFlags;
 }
 
 export interface TokenSyncProvider {
@@ -1856,6 +1907,10 @@ export interface TokenSyncProvider {
   readonly usesSecretDispositionOnly?: boolean;
   /** Default prototypeToken overrides applied when creating a new actor of `actor.type`. */
   getDefaultPrototypeToken?(actor: ActorDocument): Partial<ActorDocument['prototypeToken']>;
+  /** Returns multi-token spawn details when dropping this actor spawns grouped segment tokens (e.g. PF2e troops). */
+  getMultiTokenSpawn?(actor: ActorDocument): MultiTokenSpawnSpec | null;
+  /** True when tokens of this actor must stay unlinked (e.g. PF2e troop segments). */
+  isForceUnlinked?(actor: ActorDocument): boolean;
   /** Synchronizes derived actor state (size, autoscale, RBV vision/senses, alliance, auras, tokenOverrides) onto a token. */
   syncTokenFromActor?(
     token: TokenDocument,
@@ -2149,6 +2204,8 @@ export interface TradeGood {
   readonly quantity: number;
   /** Put away into a bag: the other side does not see it. */
   readonly stowed: boolean;
+  /** Name as a link to the thing, for a message. */
+  readonly link?: string;
 }
 
 /** One side of a trade: stored actor and how many pieces of its goods (`TradeGood.id`) it gives. */
@@ -2184,8 +2241,112 @@ export interface ActorTradeProvider {
   };
 }
 
+/** Why a thing stays where it is: it is gone, the bag is not empty, the buyer or the merchant is short of coins. */
+export type LootRefusal = 'gone' | 'container' | 'funds' | 'merchantFunds';
+
+export interface LootTransferRequest {
+  /** Stored actors, without derived data. */
+  readonly from: ActorDocument;
+  readonly to: ActorDocument;
+  /** Id of an item, or of a kind of coins (`TradeGood.id`). */
+  readonly itemId: string;
+  /** All by default. */
+  readonly quantity?: number;
+  readonly containerId?: string | null;
+  readonly newStack?: boolean;
+  /** The merchant among the two is paid, or pays. */
+  readonly isPaid: boolean;
+  readonly locale: 'ru' | 'en';
+}
+
+/** Changes of the giver and of the receiver. */
+export type LootChanges = readonly [ActorItemsChange, ActorItemsChange];
+
+/**
+ * Creatures whose things are open to those who do not own them: a chest, a shop, a dead body. The host
+ * moves the things for the player who asks.
+ */
+export interface ActorLootProvider {
+  /**
+   * Somebody with this access may take things from the actor and put things into it. A token may be
+   * marked as dead on its own.
+   */
+  isOpen(
+    actor: ActorDocument,
+    access: OwnershipLevel,
+    token?: Pick<TokenDocument, 'overlayEffect'> | null,
+  ): boolean;
+  /** The list of actors names it to those with this access; the others find it on the map. */
+  isListed(actor: ActorDocument, access: OwnershipLevel): boolean;
+  /**
+   * What everybody finds on a dead creature, whatever they may know of it otherwise; `null` = it is
+   * alive or not to be looted.
+   */
+  remains(
+    actor: ActorDocument,
+    token?: Pick<TokenDocument, 'overlayEffect'> | null,
+  ): TokenRemains | null;
+  /** Whether the world lets only those take the things who reach the token. */
+  checksReach(actor: ActorDocument): boolean;
+  /** One of the two is a merchant: the thing is bought from it or sold to it. */
+  dealOf(from: ActorDocument, to: ActorDocument): 'purchase' | 'sale' | null;
+  /** The thing behind the id: an item, or coins as goods. */
+  good(actor: ActorDocument, itemId: string): TradeGood | null;
+  /** What to ask before the thing changes hands; `null` = nothing. */
+  ask(
+    request: Omit<LootTransferRequest, 'quantity' | 'newStack' | 'isPaid'> & {
+      /** The viewer may give the thing away for nothing as well. */
+      readonly mayGive: boolean;
+    },
+  ): {
+    readonly quantity: number;
+    readonly max: number;
+    readonly stackable: boolean;
+    /** Price of so many pieces, in a deal with a merchant. */
+    readonly price?: (quantity: number) => string;
+  } | null;
+  transfer(request: LootTransferRequest): Promise<LootChanges | LootRefusal>;
+  /** Everything the giver carries, coins too; `null` = it has nothing. */
+  transferAll(
+    from: ActorDocument,
+    to: ActorDocument,
+    locale: 'ru' | 'en',
+  ): Promise<LootChanges | null>;
+  /** What the table reads about it. The names are those of the tokens. */
+  message(
+    deal: {
+      readonly from: {
+        readonly actor: ActorDocument;
+        readonly name: string;
+        readonly owned: boolean;
+      };
+      readonly to: {
+        readonly actor: ActorDocument;
+        readonly name: string;
+        readonly owned: boolean;
+      };
+      /** Creature of the player who asked, for things that go from one chest to another. */
+      readonly requester: string;
+      /** Absent when the buyer is short of coins. */
+      readonly good?: TradeGood;
+      readonly quantity: number;
+      readonly isPaid: boolean;
+    },
+    locale: 'ru' | 'en',
+  ): {
+    /** Who does it. */
+    readonly speaker: string;
+    readonly title: string;
+    readonly content: string;
+    readonly traits: readonly string[];
+    readonly img: string;
+    readonly actionCost: string;
+  };
+}
+
 export interface ActorItemsProvider {
   readonly trade?: ActorTradeProvider;
+  readonly loot?: ActorLootProvider;
   /** Things in a creature's hands or bags: they change hands, other items are only copied. */
   isGear?(item: ItemDocument): boolean;
   /**

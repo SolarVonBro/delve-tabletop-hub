@@ -31,6 +31,8 @@ export interface AddCombatantInput {
   actorId?: string | null;
   tokenId?: string | null;
   sceneId?: string | null;
+  tokenGroupId?: string | null;
+  tokenGroupLinked?: boolean;
   img?: string;
   initiative?: number | null;
   hidden?: boolean;
@@ -45,8 +47,10 @@ export type CombatantPatch = Partial<
   >
 >;
 
-/** What a combatant takes from its token. */
-export type CombatantLook = Pick<CombatantDocument, 'name' | 'img' | 'isNpc'>;
+/** What a combatant takes from its token (a grouped combatant may also shift to a surviving segment). */
+export type CombatantLook = Pick<CombatantDocument, 'name' | 'img' | 'isNpc'> & {
+  tokenId?: string | null;
+};
 
 export interface InitiativeResult {
   readonly id: string;
@@ -251,6 +255,8 @@ export class CombatTrackerEngine {
         actorId: input.actorId ?? null,
         tokenId: input.tokenId ?? null,
         sceneId: input.sceneId ?? combat.sceneId,
+        tokenGroupId: input.tokenGroupId ?? null,
+        tokenGroupLinked: input.tokenGroupLinked ?? false,
         img: input.img ?? '',
         initiative: input.initiative ?? null,
         hidden: input.hidden ?? false,
@@ -315,11 +321,13 @@ export class CombatTrackerEngine {
           name: combatant.ownName ? combatant.name : now.name,
           img: combatant.ownImg ? combatant.img : now.img,
           isNpc: now.isNpc,
+          ...(now.tokenId !== undefined ? { tokenId: now.tokenId } : {}),
         };
         if (
           next.name === combatant.name &&
           next.img === combatant.img &&
-          next.isNpc === combatant.isNpc
+          next.isNpc === combatant.isNpc &&
+          (next.tokenId === undefined || next.tokenId === combatant.tokenId)
         ) {
           continue;
         }

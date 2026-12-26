@@ -1,4 +1,10 @@
-import type { ActorViewFilter, StorageAdapter, UserDocument, WorldDocument } from '@delve/shared';
+import type {
+  ActorViewFilter,
+  StorageAdapter,
+  TokenRemainsReader,
+  UserDocument,
+  WorldDocument,
+} from '@delve/shared';
 import {
   ClientAssetManager,
   HostAssetServer,
@@ -59,6 +65,8 @@ export interface OpenHostSessionOptions {
   rollResolver?: PlayerRollResolver;
   /** What the game system shows of an actor to a player who does not own it. */
   actorView?: ActorViewFilter;
+  /** What everybody may take from a dead creature. */
+  tokenRemains?: TokenRemainsReader;
   webSocketFactory?: WebSocketFactory;
   rtcFactory?: RtcPeerConnectionFactory;
   /** Verifies Delve identities of joining players (host bound to a Delve world); see `HostStateEngineOptions`. */
@@ -127,6 +135,7 @@ export class HostSessionController {
       tokenMoveValidator: options.tokenMoveValidator,
       rollResolver: options.rollResolver,
       actorView: options.actorView,
+      tokenRemains: options.tokenRemains,
       delveIdentity: options.delveIdentity,
       peerPingIntervalMs: options.peerPingIntervalMs ?? 4_000,
     });

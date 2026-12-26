@@ -408,6 +408,14 @@ function applyDeepLink(req: CompendiumBrowserFilter | null | undefined): void {
         (otherCats as readonly string[]).includes(c),
       );
     }
+  } else if (targetTab === 'actions') {
+    const ac =
+      f?.actionCategory ??
+      f?.actionCategories?.[0] ??
+      (targetCat && targetCat !== 'action' ? targetCat : '');
+    if (ac && ac in ACTION_CATEGORY_LABELS) {
+      selectedActionCategory.value = ac;
+    }
   } else if (targetTab === 'feats' && f?.featCategories?.length) {
     selectedFeatCategories.value = f.featCategories.filter((fc) =>
       (FEAT_CATEGORY_LIST as readonly string[]).includes(fc),

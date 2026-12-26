@@ -63,6 +63,8 @@ export interface CombatRowWorld {
   readonly viewerId: string;
   /** The token, when it stands on the scene the viewer looks at. */
   token(tokenId: string): TokenDocument | null;
+  /** All tokens represented by this combatant on the viewed scene (multi-segment troops). */
+  tokens?(combatant: CombatantDocument): readonly TokenDocument[];
   isHovered(tokenId: string): boolean;
   image(combatant: CombatantDocument): string;
   runs(combatant: CombatantDocument): boolean;
@@ -95,12 +97,20 @@ export function buildCombatRows(combat: CombatDocument | null, world: CombatRowW
   return (combat?.combatants ?? []).flatMap((combatant, index) => {
     if (combatant.hidden && !world.isGm) return [];
     const { id, tokenId, name, initiative, hidden, delayed } = combatant;
-    const token = tokenId ? world.token(tokenId) : null;
-    const aiming = token ? world.targeting(token.id) : [];
+    const groupTokens = world.tokens?.(combatant);
+    const token = (tokenId ? world.token(tokenId) : null) ?? groupTokens?.[0] ?? null;
+    const allTokens = groupTokens && groupTokens.length > 0 ? groupTokens : token ? [token] : [];
+    const aimingMap = new Map<string, { readonly userId: string; readonly name: string; readonly color: string }>();
+    for (const tok of allTokens) {
+      for (const user of world.targeting(tok.id)) {
+        if (!aimingMap.has(user.userId)) aimingMap.set(user.userId, user);
+      }
+    }
+    const aiming = [...aimingMap.values()];
     const observed = world.observes(combatant);
     return {
       id,
-      tokenId,
+      tokenId: token?.id ?? tokenId,
       name,
       img: world.image(combatant),
       initiative,
@@ -109,7 +119,8 @@ export function buildCombatRows(combat: CombatDocument | null, world: CombatRowW
       defeated: world.isDefeated(combatant),
       active: combat!.started && combat!.turn === index,
       color: colorOf(token, world.isParty(combatant)),
-      effects: token ? world.effects(token.id) : [],
+      // Troop effects are per segment (`EncounterTracker#_prepareTurnContext`).
+      effects: combatant.tokenGroupId ? [] : token ? world.effects(token.id) : [],
       resource: world.resource(combatant),
       health: world.health(combatant, observed),
       scale: { x: token?.texture.scaleX ?? 1, y: token?.texture.scaleY ?? 1 },
@@ -117,14 +128,14 @@ export function buildCombatRows(combat: CombatDocument | null, world: CombatRowW
       own: world.runs(combatant),
       observed,
       ofPlayer: world.isOfPlayer(combatant),
-      onScene: token !== null,
+      onScene: allTokens.length > 0,
       targeted: aiming.some((user) => user.userId === world.viewerId),
       targetedBy: aiming.map(({ userId, name: user, color }) => ({
         name: user,
         color,
         self: userId === world.viewerId,
       })),
-      hovered: token !== null && world.isHovered(token.id),
+      hovered: allTokens.some((tok) => world.isHovered(tok.id)),
     };
   });
 }

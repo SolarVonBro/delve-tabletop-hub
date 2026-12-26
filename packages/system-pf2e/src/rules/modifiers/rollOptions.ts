@@ -102,7 +102,6 @@ function extractActorInput(actor: ActorDocument | RollOptionsActorInput): RollOp
   const hpObj = (attributes.hp as Record<string, unknown> | undefined) ?? {};
   const shieldObj = (attributes.shield as Record<string, unknown> | undefined) ?? {};
   const derived = (sys.derived as Record<string, unknown> | undefined) ?? {};
-  const bulkObj = (derived.bulk as Record<string, unknown> | undefined) ?? {};
 
   if (Array.isArray(derived.traits)) traitsObj.value = derived.traits;
 
@@ -170,7 +169,7 @@ function extractActorInput(actor: ActorDocument | RollOptionsActorInput): RollOp
     conditions,
     armorCategory,
     shield,
-    encumbered: Boolean(bulkObj.isEncumbered),
+    encumbered: derived.encumbered === true,
     hp:
       hpVal !== undefined && hpMax !== undefined
         ? { value: hpVal, max: hpMax, temp: Number(hpObj.temp) || 0 }

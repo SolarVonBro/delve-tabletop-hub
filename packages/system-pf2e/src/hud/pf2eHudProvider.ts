@@ -11,6 +11,7 @@ import type {
   TokenHudViewerContext,
 } from '@delve/sdk';
 import {
+  livePreparation,
   preparePf2eActor,
   type CharacterDerivedData,
   type NpcDerivedData,
@@ -50,6 +51,7 @@ import { buildFeatsDrawer } from './feats.js';
 import { handleItemCard } from './itemCards.js';
 import { handlePersistentDamage } from './persistent.js';
 import { handleCoinAction } from './coins.js';
+import { handleNpcAttackAction } from './npcAttacks.js';
 import { handleCrafting } from './crafting.js';
 import { buildItemsDrawer, handleItemAction } from './items.js';
 import { buildFamiliarHud, buildHazardHud, buildVehicleHud } from './otherActors.js';
@@ -481,10 +483,10 @@ function buildNpcHud(
     quickSkills,
     infoBadges: buildInfoBadges(actor, iwrFormatted, sensesList, locale),
     npcExtras: {
-      recallKnowledgeDc: d.recallKnowledgeDC,
+      recallKnowledgeDc: d.knowledge.standard.dc,
       recallKnowledgeTooltip: isRu
-        ? `Вспомнить знания · КС ${d.recallKnowledgeDC} (клик — слепой бросок)`
-        : `Recall Knowledge · DC ${d.recallKnowledgeDC} (click to roll blind)`,
+        ? `Вспомнить знания · КС ${d.knowledge.standard.dc} (клик — слепой бросок)`
+        : `Recall Knowledge · DC ${d.knowledge.standard.dc} (click to roll blind)`,
       traitsTooltip:
         traitNames.length > 0 ? traitNames.join(', ') : isRu ? 'Трейты не указаны' : 'No traits',
       hasNotes: Boolean(details.blurb || details.publicNotes || (viewer.isGm && actor.gmNotes)),
@@ -559,6 +561,14 @@ function handleStatusAction(
       if (next <= 0) delete conditions[key];
       else conditions[key] = Math.min(max, next);
       sys.conditions = conditions;
+      return { actorSystemPatch: sys };
+    }
+    // The pool of a creature is written in its document
+    case 'set-focus-max': {
+      if (actor.type === 'character') return null;
+      const max = Math.max(0, Math.min(3, Math.trunc(num(arg))));
+      const value = Math.min(max, focusPoolOf(prepared).value);
+      sys.attributes = { ...attrs, focusPoints: { ...rec(attrs.focusPoints), value, max } };
       return { actorSystemPatch: sys };
     }
     case 'cycle-focus-point':
@@ -717,6 +727,7 @@ const HANDLERS = [
   handleSidebarAction,
   handleItemAction,
   handleCoinAction,
+  handleNpcAttackAction,
   handleCrafting,
   handleItemCard,
   handlePersistentDamage,
@@ -727,7 +738,7 @@ const HANDLERS = [
 ] as const;
 
 const prepare = (actor: ActorDocument): ActorDocument =>
-  actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
+  actor.system.derived !== undefined ? actor : preparePf2eActor(actor, livePreparation());
 
 /**
  * Full PF2e HUD Model Provider (1-to-1 with Foundry VTT's `reonZ/pf2e-hud`)

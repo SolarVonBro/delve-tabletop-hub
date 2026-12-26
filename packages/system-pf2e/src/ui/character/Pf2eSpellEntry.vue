@@ -4,7 +4,7 @@ import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import { DuiButton, DuiIcon, DuiIconButton, confirmDialog, vTooltip, useI18n } from '@delve/ui';
 import type { CharacterDerivedData } from '../../actors/index.js';
-import { focusPoolOf, type SpellCollection } from '../../spells/index.js';
+import { focusPoolOf, isItemsEntry, type SpellCollection } from '../../spells/index.js';
 import {
   formatBreakdownTooltip,
   formatSigned,
@@ -17,11 +17,12 @@ import Pf2ePips from './Pf2ePips.vue';
 import Pf2eSpellGroup from './Pf2eSpellGroup.vue';
 import { browseSpells, dropOnEntry, openPreparation } from './spellSheet.js';
 
-/** A spellcasting entry of the character (`spellcasting.hbs` of `foundryvtt/pf2e`). */
+/** A spellcasting entry of a creature (`spellcasting.hbs` of `foundryvtt/pf2e`). */
 const props = defineProps<{
   ctx: SheetContext<ActorDocument>;
   actor: ActorDocument;
-  derived: CharacterDerivedData;
+  /** Statistics of a character; a creature shows its numbers in the `stats` slot. */
+  derived?: Pick<CharacterDerivedData, 'spellcasting'>;
   entry: SpellCollection;
   locale: Pf2eLocale;
 }>();
@@ -35,7 +36,7 @@ const { t } = useI18n();
 const item = computed(() => props.entry.item);
 const isFocus = computed(() => props.entry.kind === 'focus');
 const statistic = computed(() =>
-  props.derived.spellcasting.find((it) => it.entryId === props.entry.id),
+  props.derived?.spellcasting.find((it) => it.entryId === props.entry.id),
 );
 const tradition = computed(() =>
   props.locale === 'ru' ? statistic.value?.traditionLabelRu : statistic.value?.traditionLabelEn,
@@ -107,7 +108,7 @@ const drop = (ev: DragEvent): void =>
           @click="browseSpells(ctx, entry, entry.highestRank)"
         />
         <DuiIconButton
-          v-else
+          v-else-if="!isItemsEntry(item)"
           :icon="entry.showSlotless ? 'eye' : 'eye-off'"
           size="sm"
           :label="
@@ -132,6 +133,8 @@ const drop = (ev: DragEvent): void =>
         />
       </span>
     </header>
+    <header v-else class="top name">{{ entry.name }}</header>
+    <slot name="stats" />
     <div v-if="item && statistic" class="stats">
       <span
         v-tooltip="formatBreakdownTooltip(statistic.spellDC, locale)"
@@ -202,7 +205,7 @@ const drop = (ev: DragEvent): void =>
         @drag="(ev, spell, extra) => emit('drag', ev, spell, extra)"
       />
       <p v-if="entry.groups.length === 0" class="pf2e-muted none">
-        {{ t('pf2e.spellbook.dropHere') }}
+        {{ t(item && isItemsEntry(item) ? 'pf2e.spellbook.forItems' : 'pf2e.spellbook.dropHere') }}
       </p>
     </div>
   </section>

@@ -28,6 +28,7 @@ import {
   type ClientCommandAction,
   type EphemeralWireMessage,
   type SharedImage,
+  type SharedSheet,
   type TokenTexts,
   type TradeEvent,
   type UserTargets,
@@ -221,6 +222,7 @@ export class ClientStateEngine {
   private readonly targetHooks = new Set<(targets: UserTargets) => void>();
   private readonly textHooks = new Set<(texts: TokenTexts) => void>();
   private readonly imageHooks = new Set<(image: SharedImage) => void>();
+  private readonly sheetHooks = new Set<(sheet: SharedSheet) => void>();
   private readonly tradeHooks = new Set<(event: TradeEvent) => void>();
   /** What the other users at the table target. */
   private readonly targets = new Map<string, UserTargets>();
@@ -610,6 +612,11 @@ export class ClientStateEngine {
     return () => this.imageHooks.delete(handler);
   }
 
+  onSheetShown(handler: (sheet: SharedSheet) => void): () => void {
+    this.sheetHooks.add(handler);
+    return () => this.sheetHooks.delete(handler);
+  }
+
   onTradeEvent(handler: (event: TradeEvent) => void): () => void {
     this.tradeHooks.add(handler);
     return () => this.tradeHooks.delete(handler);
@@ -806,6 +813,16 @@ export class ClientStateEngine {
 
       case 'image.show':
         for (const cb of this.imageHooks) cb({ src: String(msg.src), title: String(msg.title) });
+        return;
+
+      case 'sheet.show':
+        for (const cb of this.sheetHooks) {
+          cb({
+            documentType: msg.documentType === 'JournalEntry' ? 'JournalEntry' : 'Actor',
+            documentId: String(msg.documentId),
+            ...(typeof msg.tab === 'string' ? { tab: msg.tab } : {}),
+          });
+        }
         return;
 
       case 'trade.event':

@@ -237,6 +237,7 @@ function setUses(field: 'value' | 'max', ev: Event): void {
 .name {
   min-width: 0;
   text-align: left;
+  hyphens: auto;
   overflow-wrap: anywhere;
 }
 

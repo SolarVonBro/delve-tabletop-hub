@@ -1,37 +1,39 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
-import { heraldicPortraitDataUrl, type ActorDocument } from '@delve/shared';
-import type { SheetContext } from '@delve/sdk';
+import { computed, ref, watch } from 'vue';
 import {
-  DuiAvatar,
-  DuiBadge,
-  DuiButton,
-  DuiEnrichedText,
-  DuiIconButton,
-  DuiNumberField,
-  DuiSelect,
-  DuiTextArea,
-  DuiTextField,
-  type SelectOption,
-  useI18n,
-} from '@delve/ui';
+  OWNERSHIP_LEVELS,
+  heraldicPortraitDataUrl,
+  type ActorDocument,
+  type ItemDocument,
+} from '@delve/shared';
+import type { SheetContext } from '@delve/sdk';
+import { DuiEnrichedText, DuiIcon, useI18n } from '@delve/ui';
+import {
+  livePreparation,
+  prepareVehicleData,
+  type VehicleDerivedData,
+} from '../actors/index.js';
 import { formatTraitLabel } from '../compendium/index.js';
-import { prepareVehicleData, type VehicleDerivedData } from '../actors/index.js';
-import { actOnSheet } from './sheetRolls.js';
+import { itemCard } from '../hud/itemCards.js';
 import { VehicleSystemSchema, type VehicleSystemData } from '../schemas/index.js';
-import { formatCheckFormula } from '../rules/modifiers/index.js';
-import { resolvePf2eIcon } from '../icons/index.js';
-import { statisticCheck } from '../hud/stats.js';
-import { formatSigned } from './pf2eSheetHelpers.js';
+import Pf2eCharEffectsTab from './character/Pf2eCharEffectsTab.vue';
+import Pf2eCharInventoryTab from './character/Pf2eCharInventoryTab.vue';
+import Pf2ePublicationCard, { type PublicationInfo } from './Pf2ePublicationCard.vue';
+import Pf2eRichField from './Pf2eRichField.vue';
+import Pf2eVehicleActionsTab from './vehicle/Pf2eVehicleActionsTab.vue';
+import Pf2eVehicleDetailsTab from './vehicle/Pf2eVehicleDetailsTab.vue';
+import Pf2eVehicleHeader from './vehicle/Pf2eVehicleHeader.vue';
+import Pf2eVehicleSidebar from './vehicle/Pf2eVehicleSidebar.vue';
+import { reportToSheetModifiers } from './pf2eSheetHelpers.js';
+import { useSheetDrag } from './sheetDrag.js';
+import { checkOfReport } from './sheetRolls.js';
 
-const DELVE_DRAG_MIME = 'application/x-delve-drag';
-
+/** 5-tab V1 Vehicle sheet matching `actors/vehicle/sheet.hbs` of `foundryvtt/pf2e` (+ Delve piloting/collision rolls). */
 const props = defineProps<{
   ctx: SheetContext<ActorDocument>;
 }>();
 
-const selectedCrewId = ref('');
-const selectedPassengerId = ref('');
+type VehicleTabId = 'details' | 'actions' | 'inventory' | 'description' | 'effects';
 
 const loc = computed(() => props.ctx.locale.value);
 const { t } = useI18n();
@@ -40,7 +42,7 @@ const prepared = computed<ActorDocument | null>(() => {
   void props.ctx.revision.value;
   const doc = props.ctx.getDocument();
   if (!doc) return null;
-  return doc.system?.derived ? doc : prepareVehicleData(doc);
+  return doc.system?.derived ? doc : prepareVehicleData(doc, livePreparation());
 });
 
 const rawSys = computed<VehicleSystemData>(() =>
@@ -50,26 +52,35 @@ const derived = computed<VehicleDerivedData | null>(
   () => (prepared.value?.system?.derived as VehicleDerivedData | undefined) ?? null,
 );
 
-const worldActors = computed(() => {
-  void props.ctx.revision.value;
-  return props.ctx.getWorldActors().filter((a) => a.type === 'character' || a.type === 'npc');
-});
-
-const crewActors = computed(() =>
-  rawSys.value.details.crewActorIds
-    .map((id) => worldActors.value.find((a) => a.id === id))
-    .filter((a): a is ActorDocument => Boolean(a)),
+const isLimited = computed(
+  () => !props.ctx.isGm && props.ctx.permission <= OWNERSHIP_LEVELS.LIMITED,
 );
 
-const passengerActors = computed(() =>
-  rawSys.value.details.passengerActorIds
-    .map((id) => worldActors.value.find((a) => a.id === id))
-    .filter((a): a is ActorDocument => Boolean(a)),
+const activeTab = ref<VehicleTabId>('details');
+
+watch(
+  () => props.ctx.initialTab,
+  (tab) => {
+    if (!tab) return;
+    if (
+      tab === 'details' ||
+      tab === 'actions' ||
+      tab === 'inventory' ||
+      tab === 'description' ||
+      tab === 'effects'
+    ) {
+      activeTab.value = tab;
+    }
+  },
+  { immediate: true },
 );
 
-const availableActorOptions = computed<SelectOption<string>[]>(() => [
-  { value: '', label: t('pf2e.party.selectCharacter') },
-  ...worldActors.value.map((a) => ({ value: a.id, label: a.name })),
+const TABS = computed(() => [
+  { id: 'details' as const, icon: 'compass', label: t('pf2e.vehicle.tabs.details') },
+  { id: 'actions' as const, icon: 'swords', label: t('pf2e.vehicle.tabs.actions') },
+  { id: 'inventory' as const, icon: 'backpack', label: t('pf2e.vehicle.tabs.inventory') },
+  { id: 'description' as const, icon: 'book-open', label: t('pf2e.vehicle.tabs.description') },
+  { id: 'effects' as const, icon: 'sparkles', label: t('pf2e.vehicle.tabs.effects') },
 ]);
 
 function patchSystem(patch: Record<string, unknown>): void {
@@ -79,373 +90,344 @@ function patchSystem(patch: Record<string, unknown>): void {
   props.ctx.updateDocument({ system: { ...base, ...patch } });
 }
 
-function patchDetails(patch: Record<string, unknown>): void {
+const patchDetails = (patch: Record<string, unknown>): void =>
   patchSystem({ details: { ...rawSys.value.details, ...patch } });
-}
 
-function pickPortrait(): void {
-  if (!props.ctx.editable || !props.ctx.openFilePicker) return;
-  props.ctx.openFilePicker({
-    accept: 'image',
-    onPick: (refStr) => props.ctx.updateDocument({ img: refStr }),
-  });
-}
+const patchAttributes = (patch: Record<string, unknown>): void =>
+  patchSystem({ attributes: { ...rawSys.value.attributes, ...patch } });
 
-function addRosterActor(role: 'crewActorIds' | 'passengerActorIds', actorId: string): void {
-  if (!props.ctx.editable || !actorId) return;
-  const cur = rawSys.value.details[role];
-  if (cur.includes(actorId)) return;
-  patchDetails({ [role]: [...cur, actorId] });
-}
+const patchTraits = (patch: Record<string, unknown>): void =>
+  patchSystem({ traits: { ...rawSys.value.traits, ...patch } });
 
-function removeRosterActor(role: 'crewActorIds' | 'passengerActorIds', actorId: string): void {
+function patchConditions(patch: Record<string, number | boolean | null>): void {
   if (!props.ctx.editable) return;
-  patchDetails({ [role]: rawSys.value.details[role].filter((x) => x !== actorId) });
+  const next: Record<string, number | boolean> = { ...rawSys.value.conditions };
+  for (const [slug, val] of Object.entries(patch)) {
+    if (val === null || val === false || val === 0) delete next[slug];
+    else next[slug] = val;
+  }
+  patchSystem({ conditions: next });
 }
 
-function onDropRoster(ev: DragEvent, role: 'crewActorIds' | 'passengerActorIds'): void {
-  if (!props.ctx.editable || !ev.dataTransfer) return;
-  const raw = ev.dataTransfer.getData(DELVE_DRAG_MIME) || ev.dataTransfer.getData('text/plain');
-  if (!raw) return;
-  try {
-    const parsed = JSON.parse(raw) as { kind?: string; id?: string };
-    if (parsed.kind === 'Actor' && parsed.id) {
-      addRosterActor(role, parsed.id);
-    }
-  } catch {
-    // ignore
-  }
+function patchPublication(publication: PublicationInfo): void {
+  patchDetails({ publication });
 }
 
 function rollFortitude(ev?: MouseEvent): void {
   if (!prepared.value || !derived.value) return;
+  const report = derived.value.fortitudeReport;
   props.ctx.roll({
     label: `${prepared.value.name} — ${t('pf2e.vehicle.fortitude')}`,
-    formula: formatCheckFormula(derived.value.fortitude),
+    formula: report.formula,
     kind: 'save',
-    check: statisticCheck('fortitude'),
+    modifiers: reportToSheetModifiers(report, loc.value),
+    check: checkOfReport(prepared.value, report),
     skipDialog: ev?.shiftKey,
     speakerAlias: prepared.value.name,
   });
 }
 
-function rollCollision(ev?: MouseEvent): void {
-  actOnSheet(props.ctx, 'roll-collision-damage', ev);
-}
-
-function postPilotingPrompt(): void {
-  if (!prepared.value || !derived.value) return;
+function postItem(item: ItemDocument): void {
+  if (!prepared.value) return;
   props.ctx.postChatCard({
-    title: `${prepared.value.name} — ${t('pf2e.vehicle.pilotingCheck')}`,
-    subtitle: `${derived.value.pilotingCheck} · ${t('pf2e.common.dc')} ${derived.value.pilotingDC}`,
-    content: `@Check[type:piloting|dc:${derived.value.pilotingDC}]{${derived.value.pilotingCheck}}`,
+    ...itemCard(item, loc.value, props.ctx.editable),
     speakerAlias: prepared.value.name,
   });
 }
 
-function sendVehicleToChat(): void {
-  if (!prepared.value || !derived.value) return;
-  props.ctx.postChatCard({
-    title: prepared.value.name,
-    subtitle: `${t('pf2e.vehicle.vehicle')} ${derived.value.level} · ${t('pf2e.common.ac')} ${derived.value.ac} · ${t('pf2e.common.hp')} ${derived.value.hp}/${derived.value.maxHp}`,
-    content: rawSys.value.details.description || prepared.value.name,
-    img: resolvePf2eIcon(prepared.value.img, 'vehicle'),
-  });
-}
+const limitedPortrait = computed(() => {
+  if (!prepared.value) return '';
+  const { img, id, name } = prepared.value;
+  const own = img && (props.ctx.imageUrl?.(img) ?? img);
+  return own || heraldicPortraitDataUrl({ seed: id, name, size: 256 });
+});
+
+const { dragItem, dropSheet, dropGear } = useSheetDrag(props.ctx, prepared);
 </script>
 
 <template>
-  <div v-if="prepared && derived" class="pf2e-sheet">
-    <header class="pf2e-header">
-      <div class="pf2e-head-top">
-        <button
-          type="button"
-          class="pvs-portrait-btn"
-          :disabled="!ctx.editable || !ctx.openFilePicker"
-          :title="t('pf2e.character.changePortrait')"
-          @click="pickPortrait"
-        >
-          <DuiAvatar
-            :src="
-              prepared.img ||
-              heraldicPortraitDataUrl({ seed: prepared.id, name: prepared.name, size: 128 })
-            "
-            :name="prepared.name"
-            size="lg"
-          />
-        </button>
-        <div class="pf2e-head-main">
-          <div class="pf2e-name-row">
-            <DuiTextField
-              v-if="ctx.editable"
-              :model-value="prepared.name"
-              size="sm"
-              @update:model-value="ctx.updateDocument({ name: $event })"
-            />
-            <h2 v-else class="pf2e-name-title">{{ prepared.name }}</h2>
-            <span class="pf2e-level-pill">
-              {{ `${t('pf2e.vehicle.vehicle')} ${derived.level}` }}
-            </span>
-            <DuiBadge v-if="derived.isDestroyed" tone="danger">
-              {{ t('pf2e.vehicle.destroyed') }}
-            </DuiBadge>
-            <DuiBadge v-else-if="derived.isBroken" tone="warning">
-              {{ t('pf2e.vehicle.broken') }}
-            </DuiBadge>
-            <DuiBadge tone="neutral">
+  <div
+    v-if="prepared && derived"
+    class="pf2e-sheet vehicle-sheet"
+    :class="{ limited: isLimited }"
+    data-testid="pf2e-vehicle-sheet"
+    @dragover.prevent
+    @drop.prevent.stop="dropSheet"
+  >
+    <!-- Limited view: portrait, name, traits/size, space, public description & visible effects -->
+    <template v-if="isLimited">
+      <Pf2eVehicleHeader
+        :ctx="ctx"
+        :actor="prepared"
+        :raw-sys="rawSys"
+        :derived="derived"
+        limited
+        :locale="loc"
+        @patch-details="patchDetails"
+        @patch-traits="patchTraits"
+      />
+      <div class="limited-body" data-testid="pf2e-vehicle-limited">
+        <div class="limited-top">
+          <img :src="limitedPortrait" :alt="prepared.name" class="limited-img" />
+          <div class="limited-meta">
+            <div class="pf2e-traits">
+              <span v-for="tr in derived.traits" :key="tr" class="pf2e-trait">
+                {{ formatTraitLabel(tr, loc) }}
+              </span>
+            </div>
+            <p class="pf2e-muted space-line">
               {{
-                `${rawSys.details.space.long}×${rawSys.details.space.wide}×${rawSys.details.space.high} ${t('pf2e.common.feet', { n: '' }).trim()}`
+                `${t('pf2e.vehicle.space')}: ${rawSys.details.space.long}×${rawSys.details.space.wide}×${rawSys.details.space.high} ${t('pf2e.common.feet', { n: '' }).trim()}`
               }}
-            </DuiBadge>
-          </div>
-          <div v-if="rawSys.traits.value.length > 0" class="pf2e-traits">
-            <span v-for="tr in rawSys.traits.value" :key="tr" class="pf2e-trait">
-              {{ formatTraitLabel(tr, loc) }}
-            </span>
+            </p>
+            <DuiEnrichedText
+              v-if="rawSys.details.description.trim()"
+              :content="rawSys.details.description"
+              :is-gm="ctx.isGm"
+            />
           </div>
         </div>
-        <div class="pf2e-head-actions">
-          <DuiButton variant="secondary" icon="message-square" size="sm" @click="sendVehicleToChat">
-            {{ t('pf2e.common.toChat') }}
-          </DuiButton>
-          <DuiIconButton
-            v-if="ctx.isGm && ctx.spawnTokenOnScene"
-            icon="user-plus"
-            size="sm"
-            :label="t('pf2e.common.spawn')"
-            @click="ctx.spawnTokenOnScene()"
-          />
-          <DuiIconButton
-            v-if="ctx.editable"
-            icon="user"
-            size="sm"
-            :label="t('pf2e.common.prototypeToken')"
-            @click="ctx.openPrototypeTokenConfig()"
-          />
-          <DuiIconButton
-            v-if="ctx.isGm"
-            icon="key-round"
-            size="sm"
-            :label="t('pf2e.common.ownership')"
-            @click="ctx.openOwnership()"
-          />
-        </div>
+        <Pf2eCharEffectsTab
+          :ctx="ctx"
+          :actor="prepared"
+          :raw-sys="rawSys"
+          :locale="loc"
+          inline
+          hide-empty
+          @patch-conditions="patchConditions"
+          @post-item="postItem"
+        />
       </div>
-    </header>
+    </template>
 
-    <div class="pf2e-body">
-      <div class="pf2e-scroll">
-        <!-- Vitals Strip -->
-        <div class="pf2e-vitals-bar">
-          <div class="pf2e-stat-box">
-            <span class="pf2e-stat-label">{{ t('pf2e.common.ac') }}</span>
-            <span class="pf2e-stat-val accent">{{ derived.ac }}</span>
-          </div>
-          <button type="button" class="pf2e-stat-box clickable" @click="rollFortitude($event)">
-            <span class="pf2e-stat-label">{{ t('pf2e.vehicle.fortitude') }}</span>
-            <span class="pf2e-stat-val">{{ formatSigned(derived.fortitude) }}</span>
-          </button>
-          <div class="pf2e-stat-box">
-            <span class="pf2e-stat-label">{{ t('pf2e.common.hardness') }}</span>
-            <span class="pf2e-stat-val">{{ derived.hardness }}</span>
-          </div>
-          <div class="pf2e-stat-box">
-            <span class="pf2e-stat-label">{{ t('pf2e.common.hpBt') }}</span>
-            <span class="pf2e-stat-val">{{ `${derived.hp} / ${derived.maxHp}` }}</span>
-            <span class="pf2e-stat-sub">{{
-              `${t('pf2e.common.bt')} ${derived.brokenThreshold}`
-            }}</span>
-          </div>
-          <button
-            type="button"
-            class="pf2e-stat-box clickable"
-            data-testid="pf2e-vehicle-collision-btn"
-            @click="rollCollision"
-          >
-            <span class="pf2e-stat-label">{{ t('pf2e.vehicle.collision') }}</span>
-            <span class="pf2e-stat-val">{{ derived.collisionDamage }}</span>
-            <span class="pf2e-stat-sub">{{ `${t('pf2e.common.dc')} ${derived.collisionDC}` }}</span>
-          </button>
-          <button type="button" class="pf2e-stat-box clickable" @click="postPilotingPrompt">
-            <span class="pf2e-stat-label">{{ t('pf2e.vehicle.pilotingCheck') }}</span>
-            <span class="pf2e-stat-val">{{ `${t('pf2e.common.dc')} ${derived.pilotingDC}` }}</span>
-            <span class="pf2e-stat-sub">{{ derived.pilotingCheck }}</span>
-          </button>
-        </div>
+    <!-- Full 5-tab V1 Vehicle sheet (`vehicle/sheet.hbs`) -->
+    <template v-else>
+      <div class="vehicle-layout">
+        <Pf2eVehicleSidebar
+          :ctx="ctx"
+          :actor="prepared"
+          :raw-sys="rawSys"
+          :derived="derived"
+          :locale="loc"
+          @patch-system="patchSystem"
+          @patch-attributes="patchAttributes"
+          @roll-fortitude="rollFortitude"
+        />
 
-        <!-- Crew & Passengers Dropzones -->
-        <div class="pf2e-grid-2">
-          <div
-            class="pf2e-card"
-            data-testid="pf2e-vehicle-crew-card"
-            @dragover.prevent
-            @drop.prevent.stop="onDropRoster($event, 'crewActorIds')"
-          >
-            <div class="pf2e-card-head">
-              <span>{{
-                `${t('pf2e.vehicle.crew')} (${crewActors.length}/${rawSys.details.crewCount})`
-              }}</span>
-            </div>
-            <div v-for="a in crewActors" :key="a.id" class="pf2e-list-item">
-              <button type="button" class="pf2e-link-btn" @click="ctx.openActorSheet?.(a.id)">
-                {{ a.name }}
-              </button>
-              <DuiIconButton
-                v-if="ctx.editable"
-                icon="trash-2"
-                size="sm"
-                :label="t('pf2e.party.remove')"
-                @click="removeRosterActor('crewActorIds', a.id)"
+        <div class="vehicle-main">
+          <Pf2eVehicleHeader
+            :ctx="ctx"
+            :actor="prepared"
+            :raw-sys="rawSys"
+            :derived="derived"
+            :locale="loc"
+            @patch-details="patchDetails"
+            @patch-traits="patchTraits"
+          />
+
+          <nav class="v-nav" role="tablist">
+            <button
+              v-for="tab in TABS"
+              :key="tab.id"
+              type="button"
+              role="tab"
+              class="v-tab"
+              :class="{ active: activeTab === tab.id }"
+              :aria-selected="activeTab === tab.id"
+              :data-testid="`pf2e-vehicle-tab-${tab.id}`"
+              @click="activeTab = tab.id"
+            >
+              <DuiIcon :name="tab.icon" :size="14" />
+              <span>{{ tab.label }}</span>
+            </button>
+          </nav>
+
+          <section class="v-content">
+            <div v-if="activeTab === 'details'" class="tab-scroll">
+              <Pf2eVehicleDetailsTab
+                :ctx="ctx"
+                :actor="prepared"
+                :raw-sys="rawSys"
+                :derived="derived"
+                :locale="loc"
+                @patch-details="patchDetails"
+                @patch-traits="patchTraits"
               />
             </div>
-            <div v-if="ctx.editable" class="pf2e-row">
-              <DuiSelect v-model="selectedCrewId" :options="availableActorOptions" size="sm" />
-              <DuiButton
-                variant="secondary"
-                icon="plus"
-                size="sm"
-                :disabled="!selectedCrewId"
-                data-testid="pf2e-vehicle-add-crew"
-                @click="
-                  addRosterActor('crewActorIds', selectedCrewId);
-                  selectedCrewId = '';
-                "
-              >
-                {{ t('pf2e.common.add') }}
-              </DuiButton>
-            </div>
-          </div>
 
-          <div
-            class="pf2e-card"
-            data-testid="pf2e-vehicle-passengers-card"
-            @dragover.prevent
-            @drop.prevent.stop="onDropRoster($event, 'passengerActorIds')"
-          >
-            <div class="pf2e-card-head">
-              <span>{{
-                `${t('pf2e.vehicle.passengers')} (${passengerActors.length}/${rawSys.details.passengers})`
-              }}</span>
-            </div>
-            <div v-for="a in passengerActors" :key="a.id" class="pf2e-list-item">
-              <button type="button" class="pf2e-link-btn" @click="ctx.openActorSheet?.(a.id)">
-                {{ a.name }}
-              </button>
-              <DuiIconButton
-                v-if="ctx.editable"
-                icon="trash-2"
-                size="sm"
-                :label="t('pf2e.party.remove')"
-                @click="removeRosterActor('passengerActorIds', a.id)"
+            <div v-else-if="activeTab === 'actions'" class="tab-scroll">
+              <Pf2eVehicleActionsTab
+                :ctx="ctx"
+                :actor="prepared"
+                :locale="loc"
+                @drag-action="(ev, item) => dragItem(ev, item, 'action')"
               />
             </div>
-            <div v-if="ctx.editable" class="pf2e-row">
-              <DuiSelect v-model="selectedPassengerId" :options="availableActorOptions" size="sm" />
-              <DuiButton
-                variant="secondary"
-                icon="plus"
-                size="sm"
-                :disabled="!selectedPassengerId"
-                @click="
-                  addRosterActor('passengerActorIds', selectedPassengerId);
-                  selectedPassengerId = '';
-                "
-              >
-                {{ t('pf2e.common.add') }}
-              </DuiButton>
-            </div>
-          </div>
-        </div>
 
-        <!-- Parameters & Cargo -->
-        <div class="pf2e-card">
-          <div class="pf2e-card-head">{{ t('pf2e.vehicle.crewPilotingSpeed') }}</div>
-          <div class="pf2e-grid-3">
-            <DuiTextField
-              :model-value="rawSys.details.pilotingCheck"
-              :label="t('pf2e.vehicle.pilotingCheck')"
-              :disabled="!ctx.editable"
-              size="sm"
-              @update:model-value="patchDetails({ pilotingCheck: $event })"
+            <Pf2eCharInventoryTab
+              v-else-if="activeTab === 'inventory'"
+              :ctx="ctx"
+              :actor="prepared"
+              :derived="derived"
+              :locale="loc"
+              @drag-item="dragItem"
+              @drop-gear="dropGear"
             />
-            <DuiNumberField
-              :model-value="rawSys.details.pilotingDC"
-              :label="t('pf2e.vehicle.pilotingDc')"
-              :disabled="!ctx.editable"
-              size="sm"
-              @update:model-value="$event !== null && patchDetails({ pilotingDC: $event })"
-            />
-            <DuiTextField
-              :model-value="rawSys.details.speed"
-              :label="t('pf2e.vehicle.speed')"
-              :disabled="!ctx.editable"
-              size="sm"
-              @update:model-value="patchDetails({ speed: $event })"
-            />
-          </div>
-          <div class="pf2e-grid-3">
-            <DuiNumberField
-              :model-value="rawSys.details.crewCount"
-              :label="t('pf2e.vehicle.crew')"
-              :disabled="!ctx.editable"
-              :min="0"
-              size="sm"
-              @update:model-value="$event !== null && patchDetails({ crewCount: $event })"
-            />
-            <DuiNumberField
-              :model-value="rawSys.details.passengers"
-              :label="t('pf2e.vehicle.passengers')"
-              :disabled="!ctx.editable"
-              :min="0"
-              size="sm"
-              @update:model-value="$event !== null && patchDetails({ passengers: $event })"
-            />
-            <DuiNumberField
-              :model-value="rawSys.attributes.hp.value"
-              :label="t('pf2e.common.currentHp')"
-              :disabled="!ctx.editable"
-              :min="0"
-              size="sm"
-              @update:model-value="
-                $event !== null &&
-                patchSystem({
-                  attributes: {
-                    ...rawSys.attributes,
-                    hp: { ...rawSys.attributes.hp, value: $event },
-                  },
-                })
-              "
-            />
-          </div>
-          <div v-if="rawSys.details.description.trim()">
-            <DuiEnrichedText :content="rawSys.details.description" :is-gm="ctx.isGm" />
-          </div>
-          <DuiTextArea
-            v-if="ctx.editable"
-            :model-value="rawSys.details.description"
-            :label="t('pf2e.vehicle.descriptionCargo')"
-            :rows="4"
-            @update:model-value="patchDetails({ description: $event })"
-          />
+
+            <div v-else-if="activeTab === 'description'" class="tab-scroll desc-tab">
+              <section class="pf2e-card">
+                <div class="pf2e-card-head">{{ t('pf2e.vehicle.tabs.description') }}</div>
+                <Pf2eRichField
+                  :ctx="ctx"
+                  :text="rawSys.details.description"
+                  :label="t('pf2e.vehicle.tabs.description')"
+                  name="vehicle-description"
+                  @save="patchDetails({ description: $event })"
+                />
+              </section>
+              <Pf2ePublicationCard
+                :publication="rawSys.details.publication"
+                :editable="ctx.editable"
+                test-id="pf2e-vehicle-publication"
+                @change="patchPublication"
+              />
+            </div>
+
+            <div v-else-if="activeTab === 'effects'" class="tab-scroll effects-wrap">
+              <Pf2eCharEffectsTab
+                :ctx="ctx"
+                :actor="prepared"
+                :raw-sys="rawSys"
+                :locale="loc"
+                inline
+                @patch-conditions="patchConditions"
+                @post-item="postItem"
+              />
+            </div>
+          </section>
         </div>
       </div>
-    </div>
+    </template>
   </div>
 </template>
 
 <style scoped>
-.pvs-portrait-btn {
-  padding: 0;
-  border: 2px solid var(--dui-border-brass-strong);
-  border-radius: var(--dui-radius-md);
-  background: var(--dui-sunken);
-  cursor: pointer;
-  flex: none;
+.vehicle-sheet {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
   overflow: hidden;
-  line-height: 0;
 }
 
-.pvs-portrait-btn:disabled {
-  cursor: default;
+.vehicle-layout {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.vehicle-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.v-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--dui-border-brass);
+  background: var(--dui-sunken);
+  flex: none;
+  overflow-x: auto;
+}
+
+.v-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 11px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--dui-text-secondary);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.v-tab:hover {
+  color: var(--dui-text);
+  background: var(--dui-hover);
+}
+
+.v-tab.active {
+  border-bottom-color: var(--dui-accent);
+  color: var(--dui-accent);
+}
+
+.v-content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.tab-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.desc-tab,
+.effects-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+}
+
+.limited-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  overflow-y: auto;
+}
+
+.limited-top {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.limited-img {
+  width: 112px;
+  height: 112px;
+  flex: none;
+  border: 2px solid var(--dui-border-brass-strong);
+  border-radius: var(--dui-radius-md);
+  object-fit: cover;
+}
+
+.limited-meta {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.space-line {
+  margin: 0;
+  font-size: 0.82rem;
 }
 </style>

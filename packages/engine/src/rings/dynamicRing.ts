@@ -179,7 +179,7 @@ export function generateRingPreviewSvg(options: {
  */
 export class DynamicRingController {
   private readonly flashes = new Map<string, ActiveRingFlash>();
-  private activeTurnTokenId: string | null = null;
+  private activeTurnTokenIds = new Set<string>();
 
   triggerFlash(
     tokenId: string,
@@ -201,14 +201,28 @@ export class DynamicRingController {
   }
 
   setActiveTurnToken(tokenId: string | null, nowMs = performance.now()): void {
-    this.activeTurnTokenId = tokenId;
-    if (tokenId) {
-      this.triggerFlash(tokenId, 'turn', { durationMs: 650, nowMs });
+    this.setActiveTurnTokens(tokenId ? [tokenId] : [], nowMs);
+  }
+
+  /** Marks one or more tokens as taking the current turn (multi-segment troops share a turn marker). */
+  setActiveTurnTokens(tokenIds: readonly string[], nowMs = performance.now()): void {
+    const prev = this.activeTurnTokenIds;
+    const next = new Set(tokenIds);
+    this.activeTurnTokenIds = next;
+    for (const id of next) {
+      if (!prev.has(id)) {
+        this.triggerFlash(id, 'turn', { durationMs: 650, nowMs });
+      }
     }
   }
 
   getActiveTurnTokenId(): string | null {
-    return this.activeTurnTokenId;
+    for (const id of this.activeTurnTokenIds) return id;
+    return null;
+  }
+
+  getActiveTurnTokenIds(): readonly string[] {
+    return [...this.activeTurnTokenIds];
   }
 
   /**
@@ -238,7 +252,7 @@ export class DynamicRingController {
       ? parseHexColor(token.ring.backgroundColor, 0x242427)
       : 0x242427;
 
-    const isActiveTurn = this.activeTurnTokenId === token.id;
+    const isActiveTurn = this.activeTurnTokenIds.has(token.id);
     const turnPulseAlpha = isActiveTurn
       ? profile === 'eco'
         ? 0.85
@@ -291,6 +305,6 @@ export class DynamicRingController {
 
   clear(): void {
     this.flashes.clear();
-    this.activeTurnTokenId = null;
+    this.activeTurnTokenIds.clear();
   }
 }

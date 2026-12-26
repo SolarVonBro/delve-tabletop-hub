@@ -2,7 +2,6 @@ import type { ActorDocument, ItemDocument } from '@delve/shared';
 import {
   ATTRIBUTE_ABBREVIATIONS,
   SKILL_SLUGS,
-  isCoreSkillSlug,
   slugifyLoreSkill,
   slugifyPf2e,
   type AttributeSlug,
@@ -10,9 +9,15 @@ import {
   type ProficiencyRank,
   type SkillSlug,
 } from '../constants/index.js';
-import type { CharacterBiography, MeleeSystemData } from '../schemas/index.js';
+import type { CharacterBiography } from '../schemas/index.js';
 import { legacyScoreToModifier, preparePf2eActor } from '../actors/index.js';
-import { mapFoundryItemSystem } from '../compendium/index.js';
+import {
+  hazardSystem,
+  mapFoundryActorItem,
+  npcSystem,
+  vehicleSystem,
+  withHeldSpells,
+} from '../compendium/index.js';
 import {
   CharacterSystemSchema,
   PF2E_ACTOR_TYPES,
@@ -330,6 +335,9 @@ function withFoundryLinks(
     id: typeof raw._id === 'string' && raw._id ? raw._id : item.id,
     system: {
       ...item.system,
+      ...(item.type === 'melee' && typeof own.linkedWeapon === 'string'
+        ? { linkedWeapon: own.linkedWeapon }
+        : {}),
       ...(item.type === 'feat' && location ? { location } : {}),
       ...(item.type === 'feat' && taken >= 1 && taken <= 20
         ? { levelTaken: Math.trunc(taken) }
@@ -369,14 +377,12 @@ export function importFoundryPf2eActor(
   const name = String(doc.name ?? 'Foundry PF2e Actor');
   const sys = (doc.system as Record<string, unknown> | undefined) ?? {};
   const details = (sys.details as Record<string, unknown> | undefined) ?? {};
-  const attrs = (sys.attributes as Record<string, unknown> | undefined) ?? {};
   const rawAb = (sys.abilities as Record<string, { mod?: number } | number> | undefined) ?? {};
   const rawSaves =
     (sys.saves as Record<string, { value?: number; rank?: number }> | undefined) ?? {};
   const rawSkills =
     (sys.skills as Record<string, { base?: number; rank?: number; value?: number }> | undefined) ??
     {};
-  const rawTraits = (sys.traits as Record<string, unknown> | undefined) ?? {};
 
   const levelObj = details.level as { value?: number } | number | undefined;
   const level =
@@ -410,59 +416,27 @@ export function importFoundryPf2eActor(
 
   const embeddedItems: ItemDocument[] = [];
   if (Array.isArray(doc.items)) {
-    for (const rawIt of doc.items as Record<string, unknown>[]) {
+    for (const rawIt of withHeldSpells(doc.items as Record<string, unknown>[])) {
       const itType = String(rawIt.type ?? 'equipment') as Pf2eItemType;
       const itName = String(rawIt.name ?? 'Item');
       const itSys = (rawIt.system as Record<string, unknown> | undefined) ?? {};
       const rules = Array.isArray(itSys.rules) ? itSys.rules : [];
 
-      if (itType === 'melee') {
-        const dmgMap =
-          (itSys.damageRolls as
-            | Record<string, { damage?: string; damageType?: string; category?: string | null }>
-            | undefined) ?? {};
-        const damageRolls = Object.values(dmgMap)
-          .filter((d) => d && typeof d.damage === 'string')
-          .map((d) => ({
-            damage: d.damage!,
-            damageType: d.damageType ?? 'bludgeoning',
-            category: d.category ?? null,
-          }));
+      try {
+        const mapped = mapFoundryActorItem(itType, itName, itSys);
+        const item = createPf2eItem(mapped?.type ?? itType, itName, {
+          ...(mapped?.system ?? itSys),
+          rules: rules as Record<string, unknown>[],
+        });
+        embeddedItems.push(withFoundryLinks(item, rawIt, level));
+      } catch {
         embeddedItems.push(
-          createPf2eItem('melee', itName, {
-            weaponType:
-              (itSys.weaponType as { value?: string } | undefined)?.value === 'ranged'
-                ? 'ranged'
-                : 'melee',
-            bonus: Number((itSys.bonus as { value?: number } | undefined)?.value ?? 0),
-            damageRolls: damageRolls as MeleeSystemData['damageRolls'],
-            attackEffects: Array.isArray(
-              (itSys.attackEffects as { value?: string[] } | undefined)?.value,
-            )
-              ? (itSys.attackEffects as { value: string[] }).value
-              : [],
+          createPf2eItem('equipment', itName, {
+            description: String((itSys.description as { value?: string } | undefined)?.value ?? ''),
             rules: rules as Record<string, unknown>[],
           }),
         );
-      } else {
-        try {
-          const mapped = mapFoundryItemSystem(itType, itSys);
-          const item = createPf2eItem(mapped?.type ?? itType, itName, {
-            ...(mapped?.system ?? itSys),
-            rules: rules as Record<string, unknown>[],
-          });
-          embeddedItems.push(withFoundryLinks(item, rawIt, level));
-        } catch {
-          embeddedItems.push(
-            createPf2eItem('equipment', itName, {
-              description: String(
-                (itSys.description as { value?: string } | undefined)?.value ?? '',
-              ),
-              rules: rules as Record<string, unknown>[],
-            }),
-          );
-          warnings.push(`Item "${itName}" (${itType}) normalized as equipment.`);
-        }
+        warnings.push(`Item "${itName}" (${itType}) normalized as equipment.`);
       }
     }
   }
@@ -530,78 +504,135 @@ export function importFoundryPf2eActor(
   }
 
   if (actorType === 'npc') {
-    const npcSkills: Record<string, number> = {};
-    for (const [k, v] of Object.entries(rawSkills)) {
-      const bonus = v.base ?? v.value;
-      if (typeof bonus === 'number' && isCoreSkillSlug(k)) npcSkills[k] = Math.trunc(bonus);
-    }
-    const hpObj = (attrs.hp as { value?: number; max?: number } | undefined) ?? {};
-    const acObj = (attrs.ac as { value?: number } | undefined) ?? {};
-    const percObj = (sys.perception as { mod?: number } | undefined) ?? {};
-
+    const { rules } = sys;
     const actor = createPf2eActor(
       'npc',
       name,
       {
-        details: {
-          level,
-          adjustment: 'normal',
-          blurb: String(details.blurb ?? ''),
-          publicNotes: String(details.publicNotes ?? ''),
-          languages: ['common'],
-          source: 'Foundry PF2e Import',
-          recallKnowledgeSkills: [],
-        },
-        abilities,
-        traits: {
-          value: Array.isArray(rawTraits.value)
-            ? rawTraits.value.filter((t): t is string => typeof t === 'string')
-            : [],
-          rarity: (rawTraits.rarity as 'common' | 'uncommon' | 'rare' | 'unique') ?? 'common',
-          size: ((rawTraits.size as { value?: string } | undefined)?.value as 'med') ?? 'med',
-        },
-        attributes: {
-          ac: Math.max(1, Math.trunc(acObj.value ?? 15)),
-          hp: {
-            value: Math.max(0, Math.trunc(hpObj.value ?? hpObj.max ?? 20)),
-            max: Math.max(1, Math.trunc(hpObj.max ?? 20)),
-            temp: 0,
-            details: '',
-          },
-          perception: Math.trunc(percObj.mod ?? 5),
-          saves: {
-            fortitude: Math.trunc(rawSaves.fortitude?.value ?? 5),
-            reflex: Math.trunc(rawSaves.reflex?.value ?? 5),
-            will: Math.trunc(rawSaves.will?.value ?? 5),
-            details: '',
-          },
-          speed: {
-            land: Math.max(
-              0,
-              Math.trunc(Number((attrs.speed as { value?: number } | undefined)?.value ?? 25)),
-            ),
-            fly: 0,
-            swim: 0,
-            climb: 0,
-            burrow: 0,
-            notes: '',
-          },
-          spellDC: null,
-          spellAttack: null,
-          iwr: {
-            immunities: Array.isArray(attrs.immunities) ? (attrs.immunities as []) : [],
-            weaknesses: Array.isArray(attrs.weaknesses) ? (attrs.weaknesses as []) : [],
-            resistances: Array.isArray(attrs.resistances) ? (attrs.resistances as []) : [],
-          },
-        },
-        skills: npcSkills,
+        ...npcSystem(sys, Array.isArray(doc.items) ? doc.items.map(record) : []),
+        rules: Array.isArray(rules) ? (rules as Record<string, unknown>[]) : [],
+      },
+      embeddedItems,
+      { gmNotes: String(details.privateNotes ?? '') },
+    );
+    const own = record(actor.system.details);
+    delete own.privateNotes;
+    own.publicNotes = String(details.publicNotes ?? '');
+    return { actor: preparePf2eActor(actor), warnings };
+  }
+
+  if (actorType === 'hazard') {
+    const { rules } = sys;
+    const mapped = hazardSystem(sys);
+    const mappedDetails = record(mapped.details);
+    mappedDetails.description = String(details.description ?? '');
+    const actor = createPf2eActor(
+      'hazard',
+      name,
+      {
+        ...mapped,
+        details: mappedDetails,
+        rules: Array.isArray(rules) ? (rules as Record<string, unknown>[]) : [],
       },
       embeddedItems,
     );
     return { actor: preparePf2eActor(actor), warnings };
   }
 
-  // Fallback for hazard / loot / vehicle / familiar / party
+  if (actorType === 'familiar') {
+    const { rules } = sys;
+    const rawMaster = record(sys.master);
+    const rawAbility = typeof rawMaster.ability === 'string' ? rawMaster.ability : null;
+    const ability =
+      rawAbility && (ATTRIBUTE_ABBREVIATIONS as readonly string[]).includes(rawAbility)
+        ? (rawAbility as AttributeSlug)
+        : null;
+    const rawCreature = details.creature;
+    const creature =
+      typeof rawCreature === 'string' ? rawCreature : String(record(rawCreature).value ?? '');
+    const hp = record(record(sys.attributes).hp);
+    const actor = createPf2eActor(
+      'familiar',
+      name,
+      {
+        master: {
+          id: typeof rawMaster.id === 'string' && rawMaster.id ? rawMaster.id : null,
+          ability,
+        },
+        details: { creature },
+        attributes: {
+          hp: {
+            value: Math.max(0, Math.trunc(Number(hp.value ?? 5) || 0)),
+            temp: Math.max(0, Math.trunc(Number(hp.temp ?? 0) || 0)),
+          },
+        },
+        rules: Array.isArray(rules) ? (rules as Record<string, unknown>[]) : [],
+      },
+      embeddedItems,
+    );
+    return { actor: preparePf2eActor(actor), warnings };
+  }
+
+  if (actorType === 'party') {
+    const rawMembers = Array.isArray(details.members)
+      ? (details.members as Record<string, unknown>[])
+          .map((entry) => {
+            const uuid = typeof entry === 'string' ? entry : String(record(entry).uuid ?? '');
+            const id = uuid.includes('.') ? uuid.slice(uuid.lastIndexOf('.') + 1) : uuid;
+            return id.trim();
+          })
+          .filter(Boolean)
+      : Array.isArray(details.memberIds)
+        ? (details.memberIds as unknown[]).map(String).filter(Boolean)
+        : [];
+    const description =
+      typeof details.description === 'string'
+        ? details.description
+        : String(record(details.description).value ?? '');
+    const rawCoins = record(sys.coins);
+    const actor = createPf2eActor(
+      'party',
+      name,
+      {
+        details: {
+          description,
+          campaignName: String(details.campaignName ?? ''),
+          memberIds: rawMembers,
+          active: details.active !== false,
+        },
+        coins: {
+          pp: Math.max(0, Math.trunc(Number(rawCoins.pp ?? 0) || 0)),
+          gp: Math.max(0, Math.trunc(Number(rawCoins.gp ?? 0) || 0)),
+          sp: Math.max(0, Math.trunc(Number(rawCoins.sp ?? 0) || 0)),
+          cp: Math.max(0, Math.trunc(Number(rawCoins.cp ?? 0) || 0)),
+        },
+      },
+      embeddedItems,
+    );
+    return { actor: preparePf2eActor(actor), warnings };
+  }
+
+  if (actorType === 'vehicle') {
+    const { rules } = sys;
+    const mapped = vehicleSystem(sys);
+    const mappedDetails = record(mapped.details);
+    const rawDesc = details.description;
+    mappedDetails.description =
+      typeof rawDesc === 'string' ? rawDesc : String(record(rawDesc).value ?? '');
+    const actor = createPf2eActor(
+      'vehicle',
+      name,
+      {
+        ...mapped,
+        details: mappedDetails,
+        rules: Array.isArray(rules) ? (rules as Record<string, unknown>[]) : [],
+      },
+      embeddedItems,
+    );
+    return { actor: preparePf2eActor(actor), warnings };
+  }
+
+  // Fallback for loot
   const actor = createPf2eActor(actorType, name, sys as Record<string, unknown>, embeddedItems);
   return { actor: preparePf2eActor(actor), warnings };
 }

@@ -274,39 +274,70 @@ export function getStatistic(
         slug,
         mod: skill.totalModifier,
         rank: null,
-        label: def ? label : skill.label || slug,
+        label: def ? label : (ru ? d.skillInfo[slug]?.labelRu : d.skillInfo[slug]?.labelEn) || slug,
         report: skill,
       };
     }
-    // Untrained NPC skills fall back to the bare attribute modifier, as in Foundry
-    return def
-      ? { slug, mod: num(rec(actor.system.abilities)[def.attribute]), rank: null, label }
-      : null;
+    // The creature uses its attribute for a skill the stat block does not name
+    const other = d.otherSkills[slug as SkillSlug];
+    return other ? { slug, mod: other.totalModifier, rank: null, label, report: other } : null;
   }
 
-  // A hazard or a vehicle has only what its entry names
-  if (actor.type === 'hazard' || actor.type === 'vehicle') {
-    const { stealthBonus, fortitude } = derived as Partial<HazardDerivedData & VehicleDerivedData>;
-    const mod =
-      slug === 'stealth'
-        ? stealthBonus
-        : actor.type === 'vehicle' && slug === 'fortitude'
-          ? fortitude
-          : isSave(slug)
-            ? rec(rec(actor.system.attributes).saves)[slug]
-            : undefined;
+  if (actor.type === 'hazard') {
+    const d = derived as HazardDerivedData;
+    if (slug === 'stealth') {
+      return d.stealth
+        ? { slug, mod: d.stealth.totalModifier, rank: null, label, report: d.stealth }
+        : null;
+    }
+    if (isSave(slug)) {
+      const save = d.saves[slug];
+      return save ? { slug, mod: save.totalModifier, rank: null, label, report: save } : null;
+    }
+    return null;
+  }
+
+  // A vehicle has Fortitude with full breakdown (including Broken -2 & Rule Elements)
+  if (actor.type === 'vehicle') {
+    const d = derived as Partial<VehicleDerivedData>;
+    if (slug === 'fortitude') {
+      if (d.fortitudeReport) {
+        return {
+          slug,
+          mod: d.fortitudeReport.totalModifier,
+          rank: null,
+          label,
+          report: d.fortitudeReport,
+        };
+      }
+      if (typeof d.fortitude === 'number') {
+        return { slug, mod: d.fortitude, rank: null, label };
+      }
+    }
+    const mod = isSave(slug) ? rec(rec(actor.system.attributes).saves)[slug] : undefined;
     return typeof mod === 'number' ? { slug, mod, rank: null, label } : null;
   }
 
   if (actor.type === 'familiar') {
     const d = derived as FamiliarDerivedData;
-    if (slug === 'perception') return { slug, mod: d.perception, rank: null, label };
-    if (isSave(slug)) return { slug, mod: d.saves[slug], rank: null, label };
+    if (slug === 'perception') {
+      return { slug, mod: d.perception.totalModifier, rank: null, label, report: d.perception };
+    }
+    if (isSave(slug)) {
+      return { slug, mod: d.saves[slug].totalModifier, rank: null, label, report: d.saves[slug] };
+    }
     if (slug === 'attack-roll') {
-      return { slug, mod: d.attack, rank: null, label: ru ? 'Проверка атаки' : 'Attack Roll' };
+      return {
+        slug,
+        mod: d.attack.totalModifier,
+        rank: null,
+        label: ru ? 'Проверка атаки' : 'Attack Roll',
+        report: d.attack,
+      };
     }
     if (!def) return null;
-    return { slug, mod: d.skills[slug as SkillSlug], rank: null, label };
+    const skill = d.skills[slug as SkillSlug];
+    return { slug, mod: skill.totalModifier, rank: null, label, report: skill };
   }
   return null;
 }

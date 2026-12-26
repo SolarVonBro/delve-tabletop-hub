@@ -52,6 +52,7 @@ import {
   type SceneDocument,
   type SettingDocument,
   type StorageAdapter,
+  type TokenRemainsReader,
   CARD_ACTION_PREFIX,
   type ChatCardFollowUp,
   type ChatCardOutcomeNote,
@@ -85,7 +86,9 @@ import {
   type CombatantAct,
   type EphemeralWireMessage,
   type SharedImage,
+  type SharedSheet,
   type TokenTexts,
+  type ItemTransfer,
   type TradeAct,
   type TradeEvent,
   type TradeParty,
@@ -186,6 +189,8 @@ export interface PlayerRollResolver {
   }): unknown;
   /** A trade between two users; the answer is a `TradeNote` when it cannot be done. */
   trade?(request: { readonly user: UserDocument; readonly act: TradeAct }): unknown;
+  /** Loot: the resolver checks what the player may take; the answer says why it was not possible. */
+  transferItem?(request: { readonly user: UserDocument; readonly transfer: ItemTransfer }): unknown;
 }
 
 export interface PlayerCombatAct {
@@ -247,6 +252,8 @@ export interface HostStateEngineOptions {
   rollResolver?: PlayerRollResolver;
   /** What the game system shows of an actor to a player who does not own it. */
   actorView?: ActorViewFilter;
+  /** What everybody may take from a dead creature. */
+  tokenRemains?: TokenRemainsReader;
   diceEngine?: DiceEngine;
   /**
    * Ping every player this often to measure round-trip time and connection quality
@@ -392,6 +399,13 @@ function isTokenPrivacySetting(entry: LoggedChange, systemId: string): boolean {
     doc.scope === 'world' &&
     TOKEN_PRIVACY_SETTING_KEYS.has(doc.key)
   );
+}
+
+/** The game system may show an actor differently by its own settings. */
+function isSystemSetting(entry: LoggedChange, systemId: string): boolean {
+  if (entry.collection !== 'Setting') return false;
+  const doc = (entry.afterDoc ?? entry.beforeDoc) as SettingDocument | null;
+  return doc?.scope === 'world' && doc.namespace === systemId;
 }
 
 /** Whether the players' view of a token's name was switched on this scene. */
@@ -778,32 +792,65 @@ function cleanEdits(value: unknown): RollEdits | null {
   };
 }
 
+/** A dead creature whose things players see, before or after a change. */
+const leavesRemains = (
+  token: TokenDocument,
+  before: HostFilterContext,
+  after: HostFilterContext,
+): boolean =>
+  [before, after].some((ctx) => {
+    const actor = ctx.actorsById?.get(token.actorId ?? '');
+    return Boolean(actor && ctx.tokenRemains?.(token, actor, ctx));
+  });
+
+const idFrom = (from: unknown): string => clampText(from, 64);
+
+function partyFrom(from: unknown): TradeParty {
+  const { actorId, tokenId } = (from && typeof from === 'object' ? from : {}) as TradeParty;
+  return {
+    ...(idFrom(actorId) ? { actorId: idFrom(actorId) } : {}),
+    ...(idFrom(tokenId) ? { tokenId: idFrom(tokenId) } : {}),
+  };
+}
+
+const piecesFrom = (from: unknown): number =>
+  Math.max(0, Math.min(MAX_TRADE_PIECES, Math.trunc(Number(from)) || 0));
+
+/** What a player asks to take or to put away; `null` = nothing is named. */
+export function sanitizeItemTransfer(value: unknown): ItemTransfer | null {
+  const raw = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
+  const [from, to] = [partyFrom(raw['from']), partyFrom(raw['to'])];
+  const [itemId, containerId] = [idFrom(raw['itemId']), idFrom(raw['containerId'])];
+  const quantity = piecesFrom(raw['quantity']);
+  const isNamed = [from, to].every((side) => side.actorId || side.tokenId);
+  if (!isNamed || !itemId || quantity === 0) return null;
+  return {
+    from,
+    to,
+    itemId,
+    quantity,
+    ...(containerId ? { containerId } : {}),
+    ...(raw['newStack'] === true ? { newStack: true } : {}),
+    ...(raw['isGift'] === true ? { isGift: true } : {}),
+  };
+}
+
 /** What a player sent about a trade, with nothing in it but what a trade knows. */
 export function sanitizeTradeAct(value: unknown): TradeAct | null {
   const raw = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
-  const id = (from: unknown): string => clampText(from, 64);
-  const party = (from: unknown): TradeParty => {
-    const { actorId, tokenId } = (from && typeof from === 'object' ? from : {}) as TradeParty;
-    return {
-      ...(id(actorId) ? { actorId: id(actorId) } : {}),
-      ...(id(tokenId) ? { tokenId: id(tokenId) } : {}),
-    };
-  };
-  const pieces = (from: unknown): number =>
-    Math.max(0, Math.min(MAX_TRADE_PIECES, Math.trunc(Number(from)) || 0));
   if (raw['kind'] === 'request') {
-    const itemId = id(raw['itemId']);
-    const gift = pieces(raw['gift']);
+    const itemId = idFrom(raw['itemId']);
+    const gift = piecesFrom(raw['gift']);
     if (raw['gift'] !== undefined && (!itemId || gift === 0)) return null;
     return {
       kind: 'request',
-      self: party(raw['self']),
-      trader: party(raw['trader']),
+      self: partyFrom(raw['self']),
+      trader: partyFrom(raw['trader']),
       ...(itemId ? { itemId } : {}),
       ...(gift > 0 ? { gift } : {}),
     };
   }
-  const tradeId = id(raw['tradeId']);
+  const tradeId = idFrom(raw['tradeId']);
   if (!tradeId) return null;
   switch (raw['kind']) {
     case 'answer':
@@ -821,7 +868,7 @@ export function sanitizeTradeAct(value: unknown): TradeAct | null {
               marked: Object.fromEntries(
                 Object.entries(marked)
                   .slice(0, MAX_TRADE_GOODS)
-                  .map(([goodId, count]) => [id(goodId), pieces(count)] as const)
+                  .map(([goodId, count]) => [idFrom(goodId), piecesFrom(count)] as const)
                   .filter(([goodId, count]) => goodId && count > 0),
               ),
             }
@@ -890,6 +937,7 @@ export class HostStateEngine {
   private readonly moves = new Map<string, Map<string, RememberedMove>>();
   private readonly rollResolver?: PlayerRollResolver;
   private readonly actorView?: ActorViewFilter;
+  private readonly tokenRemains?: TokenRemainsReader;
   private readonly delveIdentity: DelveIdentityVerifier | null;
   private readonly diceEngine: DiceEngine;
   private readonly deltaLog: DeltaRingBuffer;
@@ -933,6 +981,7 @@ export class HostStateEngine {
     this.tokenMoveValidator = options.tokenMoveValidator;
     this.rollResolver = options.rollResolver;
     this.actorView = options.actorView;
+    this.tokenRemains = options.tokenRemains;
     this.delveIdentity = options.delveIdentity ?? null;
     this.diceEngine = options.diceEngine ?? new DiceEngine();
     this.deltaLog = new DeltaRingBuffer(options.maxDeltaHistory ?? 2048);
@@ -1473,6 +1522,29 @@ export class HostStateEngine {
     return sessions.length;
   }
 
+  /** Opens a document sheet for every connected player who may view it; returns how many received it. */
+  showSheet({ documentType, documentId, tab }: SharedSheet): number {
+    const doc = this.getDocument(documentType, documentId);
+    if (!doc) return 0;
+    const frame = encodeStateMessage({
+      type: 'sheet.show',
+      documentType,
+      documentId,
+      ...(tab ? { tab } : {}),
+    });
+    let sent = 0;
+    for (const session of this.peers.values()) {
+      if (!session.authenticated || !session.user) continue;
+      const user: AclUser = { id: session.user.id, role: session.user.role };
+      if (!isGamemaster(user) && resolveOwnership(doc.ownership, user) < OWNERSHIP_LEVELS.LIMITED) {
+        continue;
+      }
+      session.link.send('state', frame);
+      sent += 1;
+    }
+    return sent;
+  }
+
   /** Tells one user about their trade; `false` when they are not at the table. */
   sendTradeEvent(userId: string, event: TradeEvent): boolean {
     const session = [...this.peers.values()].find(
@@ -1560,7 +1632,31 @@ export class HostStateEngine {
       users,
       findToken: this.tokenFinder(),
       actorView: this.actorView,
+      tokenRemains: this.tokenRemains,
+      systemSetting: this.systemSetting(),
     };
+  }
+
+  /** Reads world settings of the game system. `override` stands in for a stored document. */
+  private systemSetting(override?: {
+    id: string;
+    doc: SettingDocument | null;
+  }): (key: string) => unknown {
+    return (key) => {
+      const id = settingDocumentId(this.systemId(), key);
+      return (override?.id === id ? override.doc : this.peekDocument('Setting', id))?.value;
+    };
+  }
+
+  /** Actors that did not change themselves, but look different to a player by the rules of `after`. */
+  private actorViewOps(
+    user: AclUser,
+    before: HostFilterContext,
+    after: HostFilterContext,
+  ): WireDeltaOp[] {
+    return [...this.collections.get('Actor')!.values()].flatMap((raw) =>
+      computeRefilterOps('Actor', raw as unknown as ActorDocument, user, before, after),
+    );
   }
 
   /** Looks tokens up on every scene; the index is built on first use. `replaced` stands in for a scene. */
@@ -1646,14 +1742,29 @@ export class HostStateEngine {
     if (isTokenPrivacySetting(entry, this.systemId())) {
       const doc = entry.beforeDoc as SettingDocument | null;
       before = { ...ctx, tokenPrivacy: this.tokenPrivacy({ id: entry.id, doc }) };
+    } else if (isSystemSetting(entry, this.systemId())) {
+      const doc = entry.beforeDoc as SettingDocument | null;
+      before = { ...ctx, systemSetting: this.systemSetting({ id: entry.id, doc }) };
+      return [
+        ...this.actorViewOps(user, before, ctx),
+        ...this.tokenOps(user, before, ctx, (token) => leavesRemains(token, before, ctx)),
+      ];
     } else if (entry.collection === 'Actor') {
-      if (!ownershipChanged(entry, user) && !playerOwnerChanged(entry, ctx.users ?? [])) return [];
       const old = entry.beforeDoc as ActorDocument | null;
       const actorsById = new Map(ctx.actorsById);
       if (old) actorsById.set(entry.id, old);
       else actorsById.delete(entry.id);
       before = { ...ctx, actorsById };
-      affected = (token) => token.actorId === entry.id;
+      const isOf = (token: TokenDocument): boolean => token.actorId === entry.id;
+      if (!ownershipChanged(entry, user) && !playerOwnerChanged(entry, ctx.users ?? [])) {
+        return this.tokenOps(
+          user,
+          before,
+          ctx,
+          (token) => isOf(token) && leavesRemains(token, before, ctx),
+        );
+      }
+      affected = isOf;
     } else if (userRoleChanged(entry)) {
       const old = entry.beforeDoc as UserDocument | null;
       const users = (ctx.users ?? []).filter((u) => u.id !== entry.id);
@@ -1663,13 +1774,23 @@ export class HostStateEngine {
     } else {
       return [];
     }
-    const ops: WireDeltaOp[] = [];
-    for (const raw of this.collections.get('Scene')!.values()) {
-      const scene = raw as unknown as SceneDocument;
-      ops.push(...computeTokenVisibilityOps(scene, user, before, ctx, affected));
-    }
+    const ops = this.tokenOps(user, before, ctx, affected);
     ops.push(...this.nameVisibilityOps(entry, user, before, ctx));
+    // Conditions of a creature are on its sheet too
+    if (entry.collection === 'Setting') ops.push(...this.actorViewOps(user, before, ctx));
     return ops;
+  }
+
+  /** Tokens of every scene that look different to a player by the rules of `after`. */
+  private tokenOps(
+    user: AclUser,
+    before: HostFilterContext,
+    after: HostFilterContext,
+    affected?: (token: TokenDocument) => boolean,
+  ): WireDeltaOp[] {
+    return [...this.collections.get('Scene')!.values()].flatMap((raw) =>
+      computeTokenVisibilityOps(raw as unknown as SceneDocument, user, before, after, affected),
+    );
   }
 
   /** One token as this player may see it, as an op that replaces their copy. */
@@ -2315,12 +2436,16 @@ export class HostStateEngine {
         (e) =>
           e.collection === 'Actor' ||
           isTokenPrivacySetting(e, this.systemId()) ||
+          isSystemSetting(e, this.systemId()) ||
           userRoleChanged(e),
       )
     ) {
       const users = ctx.users ?? [];
       const changed = missed.some(
-        (e) => isTokenPrivacySetting(e, this.systemId()) || userRoleChanged(e),
+        (e) =>
+          isTokenPrivacySetting(e, this.systemId()) ||
+          isSystemSetting(e, this.systemId()) ||
+          userRoleChanged(e),
       )
         ? null
         : new Set(
@@ -2328,11 +2453,24 @@ export class HostStateEngine {
               .filter((e) => ownershipChanged(e, aclUser) || playerOwnerChanged(e, users))
               .map((e) => e.id),
           );
+      const edited = new Map(
+        missed.flatMap((e) =>
+          e.collection === 'Actor' ? [[e.id, e.beforeDoc as ActorDocument | null] as const] : [],
+        ),
+      );
+      const looksNew = (token: TokenDocument): boolean => {
+        const { actorId } = token;
+        if (!changed || actorId === null) return !changed;
+        if (changed.has(actorId)) return true;
+        const old = edited.get(actorId);
+        if (old === undefined) return false;
+        const actorsById = new Map(ctx.actorsById);
+        if (old) actorsById.set(actorId, old);
+        return leavesRemains(token, { ...ctx, actorsById }, ctx);
+      };
       for (const raw of this.collections.get('Scene')!.values()) {
         const scene = raw as unknown as SceneDocument;
-        const tokens = changed
-          ? scene.tokens.filter((t) => t.actorId !== null && changed.has(t.actorId))
-          : scene.tokens;
+        const tokens = scene.tokens.filter(looksNew);
         if (tokens.length === 0) continue;
         for (const token of filterTokensForUser(scene, tokens, aclUser, ctx) ?? []) {
           ops.push({
@@ -2347,17 +2485,20 @@ export class HostStateEngine {
       }
     }
 
-    if (
-      !isGamemaster(aclUser) &&
-      missed.some(
+    if (!isGamemaster(aclUser)) {
+      const seenAnew = missed.some(
         (e) =>
           isTokenPrivacySetting(e, this.systemId()) ||
           userRoleChanged(e) ||
           (ctx.tokenPrivacy?.namesFollowTokens &&
             (nameplatesChanged(e) || playerOwnerChanged(e, ctx.users ?? []))),
-      )
-    ) {
-      for (const collection of ['Combat', 'ChatMessage'] as const) {
+      );
+      const actorsAnew = seenAnew || missed.some((e) => isSystemSetting(e, this.systemId()));
+      const changed = [
+        ...(actorsAnew ? (['Actor'] as const) : []),
+        ...(seenAnew ? (['Combat', 'ChatMessage'] as const) : []),
+      ];
+      for (const collection of changed) {
         for (const raw of this.collections.get(collection)!.values()) {
           const visible = filterDocumentForUser(
             collection,
@@ -2949,7 +3090,19 @@ export class HostStateEngine {
           const hasTurn =
             combat.turn !== null && combat.combatants[combat.turn]?.id === combatantId;
           const changesTurn = act === 'endTurn' || act === 'previousTurn';
-          if (!mayRun(combatant.tokenId) || (changesTurn && !hasTurn)) {
+          const canRunCombatant =
+            mayRun(combatant.tokenId) ||
+            (Boolean(combatant.tokenGroupId) &&
+              (() => {
+                const actor = combatant.actorId
+                  ? this.peekDocument('Actor', combatant.actorId)
+                  : null;
+                return Boolean(
+                  actor &&
+                    resolveOwnership(actor.ownership, aclUser) >= OWNERSHIP_LEVELS.OWNER,
+                );
+              })());
+          if (!canRunCombatant || (changesTurn && !hasTurn)) {
             this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'It is somebody else who acts.');
             return;
           }
@@ -2968,6 +3121,16 @@ export class HostStateEngine {
             return;
           }
           this.answerCmd(session, cmd.cmdId, this.rollResolver?.trade?.({ user, act }));
+          return;
+        }
+
+        case 'item.transfer': {
+          const transfer = sanitizeItemTransfer(action.transfer);
+          if (!transfer) {
+            this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'Nothing to hand over.');
+            return;
+          }
+          this.answerCmd(session, cmd.cmdId, this.rollResolver?.transferItem?.({ user, transfer }));
           return;
         }
 

@@ -86,6 +86,13 @@ export interface SharedImage {
   title: string;
 }
 
+/** A document sheet the GM opens on every player's screen (`request: "showSheet"`). */
+export interface SharedSheet {
+  documentType: 'Actor' | 'JournalEntry';
+  documentId: string;
+  tab?: string;
+}
+
 export interface LobbyPlayerInfo {
   peerId: string;
   userId: string;
@@ -168,6 +175,22 @@ export type CombatantAct = 'endTurn' | 'previousTurn' | 'delay' | 'join' | 'remo
 export interface TradeParty {
   actorId?: string;
   tokenId?: string;
+}
+
+/**
+ * A thing that a player takes from a chest, a shop or a dead creature, or puts there. The host moves it:
+ * one of the two is not the player's own.
+ */
+export interface ItemTransfer {
+  from: TradeParty;
+  to: TradeParty;
+  /** An item, or a kind of coins as the game system names it. */
+  itemId: string;
+  quantity: number;
+  containerId?: string;
+  newStack?: boolean;
+  /** Given for nothing to a merchant, who would pay for it otherwise. */
+  isGift?: boolean;
 }
 
 /** What a user does in a trade; the host keeps the trade itself. */
@@ -436,6 +459,11 @@ export type ClientCommandAction =
       act: TradeAct;
     }
   | {
+      /** `cmd.ack` carries the reason when the thing stays where it is. */
+      type: 'item.transfer';
+      transfer: ItemTransfer;
+    }
+  | {
       type: 'scene.activate';
       sceneId: string;
     }
@@ -550,6 +578,10 @@ export type StateWireMessage =
       /** Host to clients: opens the picture in a window. */
       type: 'image.show';
     } & SharedImage)
+  | ({
+      /** Host to clients: opens a document sheet on the player's screen. */
+      type: 'sheet.show';
+    } & SharedSheet)
   | {
       /** Host to one user: something has happened in their trade. */
       type: 'trade.event';

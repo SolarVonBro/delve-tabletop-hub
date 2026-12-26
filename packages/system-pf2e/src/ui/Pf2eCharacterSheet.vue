@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { USER_ROLES, type ActorDocument, type ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import { secretRollMode } from '../hud/stats.js';
@@ -11,7 +11,7 @@ import {
   type TabItem,
   type WindowControl,
 } from '@delve/ui';
-import { DELVE_DRAG_MIME, takeDropped, type PendingTransfer } from './sheetDrops.js';
+import { useSheetDrag } from './sheetDrag.js';
 import { actOnSheet, checkOfReport } from './sheetRolls.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import { spendHeroPointsToStabilize, type VitalsState } from '../combat/index.js';
@@ -23,14 +23,18 @@ import {
 } from '../actors/index.js';
 import { CharacterSystemSchema, type CharacterSystemData } from '../schemas/index.js';
 import type { RollInspectionReport } from '../rules/modifiers/index.js';
-import { formatSigned, reportToSheetModifiers } from './pf2eSheetHelpers.js';
+import {
+  formatSigned,
+  reportToSheetModifiers,
+  withConditions,
+  type ConditionPatch,
+} from './pf2eSheetHelpers.js';
 import { isSocietyBoon } from './character/characterSheetData.js';
 import Pf2eCharacterHeader from './character/Pf2eCharacterHeader.vue';
 import Pf2eAttributeBuilderModal from './character/Pf2eAttributeBuilderModal.vue';
 import Pf2eCharCharacterTab from './character/Pf2eCharCharacterTab.vue';
 import Pf2eCharActionsTab from './character/Pf2eCharActionsTab.vue';
 import Pf2eCharInventoryTab from './character/Pf2eCharInventoryTab.vue';
-import Pf2eTransferDialog from './character/Pf2eTransferDialog.vue';
 import Pf2eCharSpellcastingTab from './character/Pf2eCharSpellcastingTab.vue';
 import Pf2eCharCraftingTab from './character/Pf2eCharCraftingTab.vue';
 import Pf2eCharProficienciesTab from './character/Pf2eCharProficienciesTab.vue';
@@ -48,6 +52,14 @@ const props = defineProps<{
 }>();
 
 const chosenTab = ref('character');
+watch(
+  () => props.ctx.initialTab,
+  (tab) => {
+    if (!tab) return;
+    chosenTab.value = tab === 'exploration' ? 'actions' : tab;
+  },
+  { immediate: true },
+);
 const abcOpen = ref(false);
 const configOpen = ref(false);
 
@@ -200,18 +212,8 @@ function patchAttributes(patch: Record<string, unknown>): void {
   patchSystem({ attributes: { ...rawSys.value.attributes, ...patch } });
 }
 
-function patchConditions(patch: Record<string, number | boolean | null>): void {
-  if (!props.ctx.editable) return;
-  const next = { ...rawSys.value.conditions };
-  for (const [slug, val] of Object.entries(patch)) {
-    if (val === null || val === false || (typeof val === 'number' && val <= 0)) {
-      delete next[slug];
-    } else {
-      next[slug] = val;
-    }
-  }
-  patchSystem({ conditions: next });
-}
+const patchConditions = (patch: ConditionPatch): void =>
+  patchSystem({ conditions: withConditions(rawSys.value.conditions, patch) });
 
 function adjustShieldHp(nextHp: number): void {
   if (!props.ctx.editable || !derived.value?.shield) return;
@@ -302,23 +304,14 @@ function postItemToChat(item: ItemDocument): void {
   actOnSheet(props.ctx, `item-to-chat:${item.id}`);
 }
 
-function writeSheetDrag(ev: DragEvent, payload: Record<string, unknown>): void {
-  if (!ev.dataTransfer) return;
-  const json = JSON.stringify(payload);
-  ev.dataTransfer.setData(DELVE_DRAG_MIME, json);
-  ev.dataTransfer.setData('text/plain', json);
-  ev.dataTransfer.effectAllowed = 'copy';
-}
+const { dragCard, dragItem, dropSheet, dropGear } = useSheetDrag(props.ctx, preparedActor);
 
 function onDragAttack(ev: DragEvent, { itemId, name, strike }: CharacterAttack): void {
-  if (!preparedActor.value) return;
-  const item = preparedActor.value.items.find((i) => i.id === itemId);
-  writeSheetDrag(ev, {
-    kind: 'SystemAction',
+  const item = preparedActor.value?.items.find((i) => i.id === itemId);
+  dragCard(ev, {
     id: `pf2e-strike-${itemId}`,
     name,
     img: resolvePf2eIcon(item?.img ?? strike?.img, 'weapon'),
-    actorId: preparedActor.value.id,
     itemId,
     actionKind: 'strike',
     subtitle: strike
@@ -326,44 +319,6 @@ function onDragAttack(ev: DragEvent, { itemId, name, strike }: CharacterAttack):
       : undefined,
   });
 }
-
-/** Toggles and blasts have no item of their own: the slot finds their card in the HUD by its id. */
-function onDragCard(ev: DragEvent, card: { id: string; name: string; img?: string }): void {
-  if (!preparedActor.value) return;
-  const img = resolvePf2eIcon(card.img, 'action');
-  writeSheetDrag(ev, { kind: 'SystemAction', ...card, img, actorId: preparedActor.value.id });
-}
-
-function onDragSheetItem(
-  ev: DragEvent,
-  item: ItemDocument,
-  actionKind: 'spell' | 'item' | 'action',
-  extra: Record<string, unknown> = {},
-): void {
-  if (!preparedActor.value) return;
-  writeSheetDrag(ev, {
-    kind: 'SystemAction',
-    id: `pf2e-${actionKind}-${item.id}`,
-    name: item.name,
-    img: resolvePf2eIcon(item.img, item.type),
-    actorId: preparedActor.value.id,
-    itemId: item.id,
-    actionKind,
-    subtitle: item.type,
-    ...(props.ctx.tokenId ? { tokenId: props.ctx.tokenId } : {}),
-    ...extra,
-  });
-}
-
-/** Things of another creature: the window asks how many of them change hands. */
-const transfer = shallowRef<PendingTransfer | null>(null);
-function receive(ev: DragEvent, place?: Parameters<typeof takeDropped>[3]): void {
-  const actor = props.ctx.getRawDocument();
-  if (actor) transfer.value = takeDropped(props.ctx, actor, ev, place);
-}
-const onDropSheet = (ev: DragEvent): void => receive(ev);
-const onDropGear = (ev: DragEvent, containerId: string | null): void =>
-  receive(ev, { containerId, inventory: true });
 </script>
 
 <template>
@@ -371,7 +326,7 @@ const onDropGear = (ev: DragEvent, containerId: string | null): void =>
     v-if="preparedActor && derived"
     class="pf2e-sheet"
     @dragover.prevent
-    @drop.prevent.stop="onDropSheet"
+    @drop.prevent.stop="dropSheet"
   >
     <Pf2eCharLimited
       v-if="ctx.isLimited"
@@ -441,8 +396,8 @@ const onDropGear = (ev: DragEvent, containerId: string | null): void =>
             :derived="derived"
             :locale="loc"
             @drag-attack="onDragAttack"
-            @drag-card="onDragCard"
-            @drag-item="onDragSheetItem"
+            @drag-card="dragCard"
+            @drag-item="dragItem"
           />
 
           <!-- 3. Inventory -->
@@ -452,8 +407,8 @@ const onDropGear = (ev: DragEvent, containerId: string | null): void =>
             :actor="preparedActor"
             :derived="derived"
             :locale="loc"
-            @drag-item="onDragSheetItem"
-            @drop-gear="onDropGear"
+            @drag-item="dragItem"
+            @drop-gear="dropGear"
           />
 
           <!-- 4. Spellcasting -->
@@ -464,8 +419,8 @@ const onDropGear = (ev: DragEvent, containerId: string | null): void =>
             :derived="derived"
             :locale="loc"
             @roll-report="rollReport"
-            @drag-item="onDragSheetItem"
-            @drag-card="onDragCard"
+            @drag-item="dragItem"
+            @drag-card="dragCard"
           />
 
           <!-- 5. Crafting -->
@@ -497,7 +452,7 @@ const onDropGear = (ev: DragEvent, containerId: string | null): void =>
             :derived="derived"
             :locale="loc"
             @post-item="postItemToChat"
-            @drag-item="onDragSheetItem"
+            @drag-item="dragItem"
           />
 
           <!-- 8. Effects -->
@@ -545,14 +500,6 @@ const onDropGear = (ev: DragEvent, containerId: string | null): void =>
     </div>
 
     <Pf2eCharConfig v-model:open="configOpen" :ctx="ctx" :actor="preparedActor" />
-
-    <Pf2eTransferDialog
-      :transfer="transfer"
-      :receiver="preparedActor.name"
-      :locale="loc"
-      :image-url="ctx.imageUrl"
-      @close="transfer = null"
-    />
 
     <!-- Attribute boosts -->
     <Pf2eAttributeBuilderModal

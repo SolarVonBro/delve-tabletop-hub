@@ -23,6 +23,8 @@ const props = defineProps<{
   locale: Pf2eLocale;
   /** An activity of exploration: whether the character is doing it now. */
   active?: boolean | null;
+  /** An ability of a creature: tells its traits, its aura and that it acts when the creature dies. */
+  creature?: boolean;
 }>();
 const emit = defineEmits<{ drag: [ev: DragEvent, item: ItemDocument] }>();
 const { t } = useI18n();
@@ -44,6 +46,16 @@ const period = computed(() => {
   const per = frequency.value?.per ?? '';
   return PERIODS.includes(per) ? t(`pf2e.actionsTab.per.${per}`) : per;
 });
+const marks = computed(() =>
+  props.creature
+    ? [
+        ...(traits.value.includes('aura') ? [{ icon: 'circle-dot', text: 'pf2e.npc.aura' }] : []),
+        ...(props.item.system.deathNote === true
+          ? [{ icon: 'skull', text: 'pf2e.npc.deathNote' }]
+          : []),
+      ]
+    : [],
+);
 const act = (action: string, ev?: MouseEvent): void => actOnSheet(props.ctx, action, ev);
 
 function setFrequency(ev: Event): void {
@@ -85,6 +97,22 @@ function setFrequency(ev: Event): void {
         {{ name }}
       </button>
       <DuiActionGlyph v-if="!isUsableAction(item)" :cost="glyph" />
+      <span
+        v-for="mark in marks"
+        :key="mark.icon"
+        v-tooltip="t(mark.text)"
+        class="mark"
+        role="img"
+        :aria-label="t(mark.text)"
+        :data-testid="`pf2e-mark-${mark.icon}`"
+      >
+        <DuiIcon :name="mark.icon" :size="14" />
+      </span>
+      <span v-if="creature && traits.length > 0" class="pf2e-traits">
+        <span v-for="slug in traits" :key="slug" class="pf2e-trait">
+          {{ formatTraitLabel(slug, locale) }}
+        </span>
+      </span>
       <span class="space" />
       <button
         v-if="traits.includes('mindshift')"
@@ -119,7 +147,7 @@ function setFrequency(ev: Event): void {
         :disabled="!ctx.editable || frequency?.value === 0"
         :class="{ blocked: !ctx.editable || frequency?.value === 0 }"
         data-testid="pf2e-use-action"
-        @click="act(`use-action:${item.id}`, $event)"
+        @click="act(`${creature ? 'use-on-sheet' : 'use-action'}:${item.id}`, $event)"
       >
         {{ t('pf2e.character.useItem') }}
         <DuiActionGlyph :cost="glyph" />
@@ -156,7 +184,7 @@ function setFrequency(ev: Event): void {
       </template>
     </div>
     <div v-if="open" class="summary" data-testid="pf2e-action-text">
-      <div v-if="traits.length > 0" class="pf2e-traits">
+      <div v-if="!creature && traits.length > 0" class="pf2e-traits">
         <span v-for="slug in traits" :key="slug" class="pf2e-trait">
           {{ formatTraitLabel(slug, locale) }}
         </span>
@@ -215,6 +243,11 @@ function setFrequency(ev: Event): void {
 
 .space {
   flex: 1;
+}
+
+.mark {
+  color: var(--dui-accent);
+  line-height: 0;
 }
 
 .frequency {

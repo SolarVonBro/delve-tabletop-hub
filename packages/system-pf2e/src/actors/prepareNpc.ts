@@ -1,16 +1,21 @@
-import type { ActorDocument } from '@delve/shared';
+import { OWNERSHIP_LEVELS, type ActorDocument } from '@delve/shared';
 import {
+  ATTRIBUTE_LABELS,
   SAVE_LABELS,
   SAVE_TYPES,
   SPEED_TYPES,
   SKILL_DEFINITIONS,
-  isCoreSkillSlug,
+  SKILL_SLUGS,
+  slugifyLoreSkill,
   slugifyPf2e,
   type CreatureSize,
   type SaveType,
+  type AttributeSlug,
+  type SkillSlug,
   type Rarity,
 } from '../constants/index.js';
 import type { IwrProfile } from '../damage/iwr.js';
+import { rec } from '../hud/shared.js';
 import {
   applyModifierAdjustments,
   mergeIwrWithSynthetics,
@@ -31,11 +36,13 @@ import {
 } from '../rules/modifiers/index.js';
 import {
   NpcSystemSchema,
+  type LoreSystemData,
+  type NpcSkillData,
   type NpcSystemData,
   type SpellcastingEntrySystemData,
   type Pf2eCustomModifierData,
+  type Pf2eSenseEntry,
 } from '../schemas/index.js';
-import { calculateRecallKnowledgeDC } from './dcMath.js';
 import {
   applyActorTraits,
   registerConditionModifiers,
@@ -43,8 +50,17 @@ import {
   type Pf2ePrepareOptions,
   type PreparedShieldSummary,
 } from './prepareCharacter.js';
+import {
+  bulkItemOf,
+  calculateInventoryBulk,
+  isPhysicalItem,
+  type InventoryBulkSummary,
+} from '../inventory/index.js';
 import { heldShield, shieldState } from './defenses.js';
+import { bulkLimits, encumberedIcon, imposeEncumbered, withModifiers } from './encumbrance.js';
 import { preparePf2eItem } from './prepareItem.js';
+import { creatureKnowledge, type CreatureKnowledge } from './recallKnowledge.js';
+import { traitImmunities } from './traitImmunities.js';
 import type { DyingLimits } from '../combat/dying.js';
 import {
   addMemoryConditions,
@@ -85,7 +101,7 @@ export interface NpcAdjustmentDeltas {
  *   - Level: === 1 -> -2 (becomes -1); otherwise -> -1
  *   - AC, Attacks, DCs, Saves, Perception, Skills: -2
  *   - Strike Damage: -2 (-4 for limited-use abilities)
- *   - HP: base level <= 2 -> -10; 3..5 -> -15; 6..20 -> -20; 21+ -> -30
+ *   - HP: base level <= 0 -> 0; 1..2 -> -10; 3..5 -> -15; 6..20 -> -20; 21+ -> -30
  */
 export function calculateNpcAdjustmentDeltas(
   baseLevel: number,
@@ -119,7 +135,7 @@ export function calculateNpcAdjustmentDeltas(
 
   // Weak template
   const levelDelta = lv === 1 ? -2 : -1;
-  const hpDelta = lv <= 2 ? -10 : lv <= 5 ? -15 : lv <= 20 ? -20 : -30;
+  const hpDelta = lv <= 0 ? 0 : lv <= 2 ? -10 : lv <= 5 ? -15 : lv <= 20 ? -20 : -30;
   return {
     adjustment,
     levelDelta,
@@ -127,6 +143,27 @@ export function calculateNpcAdjustmentDeltas(
     damageDelta: -2,
     limitedDamageDelta: -4,
     hpDelta,
+  };
+}
+
+/**
+ * `system` of a creature with another adjustment: its hit points move together with their maximum
+ * (`NPCPF2e#applyAdjustment`).
+ */
+export function withNpcAdjustment(
+  system: Record<string, unknown>,
+  adjustment: NpcAdjustment,
+): Record<string, unknown> {
+  const { details, attributes } = NpcSystemSchema.parse(system);
+  const deltaOf = (it: NpcAdjustment) => calculateNpcAdjustmentDeltas(details.level, it).hpDelta;
+  const value = attributes.hp.value - deltaOf(details.adjustment) + deltaOf(adjustment);
+  return {
+    ...system,
+    details: { ...(system.details as object | undefined), adjustment },
+    attributes: {
+      ...(system.attributes as object | undefined),
+      hp: { ...attributes.hp, value: Math.max(0, value) },
+    },
   };
 }
 
@@ -140,28 +177,86 @@ export interface NpcSpellcasting {
   readonly counteract: RollInspectionReport;
 }
 
+/** What the stat block says about a skill besides its number. */
+export interface NpcSkillInfo {
+  readonly labelRu: string;
+  readonly labelEn: string;
+  /** Item of a lore. */
+  readonly itemId?: string;
+  readonly note: string;
+  /** Modifiers of the special cases: what the skill would be with them now. */
+  readonly special: readonly { readonly label: string; readonly modifier: number }[];
+}
+
+export interface TroopThreshold {
+  readonly hp: number;
+  readonly segments: number;
+}
+
+/**
+ * Matches Foundry `thresholds.findLast((t) => t.hp >= currentHp)`:
+ * returns the active segment bracket for the troop's current hit points.
+ */
+export function troopThresholdForHp(
+  thresholds: readonly TroopThreshold[],
+  currentHp: number,
+): TroopThreshold | null {
+  for (let i = thresholds.length - 1; i >= 0; i--) {
+    if (thresholds[i]!.hp >= currentHp) return thresholds[i]!;
+  }
+  return thresholds[0] ?? null;
+}
+
+/** True when `actor` is an NPC with the `troop` trait and at least 3 max HP (`hp.thresholds !== null`). */
+export function isTroopNpc(actor: ActorDocument | null | undefined): boolean {
+  if (actor?.type !== 'npc') return false;
+  const derived = actor.system.derived as { thresholds?: readonly unknown[] } | undefined;
+  if (Array.isArray(derived?.thresholds)) return derived.thresholds.length > 0;
+  const traits = (actor.system.traits as { value?: unknown } | undefined)?.value;
+  const maxHp = Number(
+    (actor.system.attributes as { hp?: { max?: unknown } } | undefined)?.hp?.max ?? 0,
+  );
+  return Array.isArray(traits) && traits.includes('troop') && maxHp >= 3;
+}
+
 export interface NpcDerivedData {
   readonly baseLevel: number;
   readonly effectiveLevel: number;
   readonly adjustment: NpcAdjustment;
   readonly adjustmentDeltas: NpcAdjustmentDeltas;
   readonly maxHp: number;
+  /** What the maximum consists of. */
+  readonly maxHpReport: RollInspectionReport;
   readonly currentHp: number;
+  /** Hit points at which a troop loses a part of itself. */
+  readonly thresholds: readonly TroopThreshold[];
   readonly ac: RollInspectionReport;
   readonly perception: RollInspectionReport;
   readonly saves: Record<SaveType, RollInspectionReport>;
+  /** Skills and lores the stat block names. */
   readonly skills: Record<string, RollInspectionReport>;
+  readonly skillInfo: Record<string, NpcSkillInfo>;
+  /** The other core skills: the creature uses its attribute. */
+  readonly otherSkills: Partial<Record<SkillSlug, RollInspectionReport>>;
+  /** With those that rules give. */
+  readonly senses: readonly Pf2eSenseEntry[];
   readonly speeds: Record<string, number>;
+  readonly speedReports: Record<string, RollInspectionReport>;
   readonly spellDC: number | null;
   readonly spellAttack: number | null;
   /** Both with the conditions and rules that change them, for every spellcasting entry. */
   readonly spellcasting: readonly NpcSpellcasting[];
-  readonly recallKnowledgeDC: number;
+  readonly knowledge: CreatureKnowledge;
   readonly rarity: Rarity;
   readonly effectiveSize: CreatureSize;
   /** Traits after `ActorTraits` rules. */
   readonly traits: readonly string[];
   readonly strikes: readonly PreparedNpcStrike[];
+  /** Its load; the limits are those of its Strength. */
+  readonly bulk: InventoryBulkSummary;
+  /** The weight of the gear made it encumbered: nobody put the condition on it. */
+  readonly encumbered: boolean;
+  readonly tokenOverrides: RuleElementSynthetics['tokenOverrides'];
   readonly iwr: IwrProfile;
   readonly shield: PreparedShieldSummary | null;
   readonly hardness: number;
@@ -173,6 +268,44 @@ export interface NpcDerivedData {
   readonly rollOptions: readonly string[];
   readonly domainModifiers: DomainModifiers;
 }
+
+interface SkillSource extends NpcSkillData {
+  readonly slug: string;
+  readonly labelRu: string;
+  readonly labelEn: string;
+  readonly itemId?: string;
+}
+
+/** Skills of the stat block and its lores; of two lores with one name the better counts. */
+function skillSources(sys: NpcSystemData, items: ActorDocument['items']): SkillSource[] {
+  const core = SKILL_SLUGS.flatMap((slug) => {
+    const stored = sys.skills[slug];
+    const { ru, en } = SKILL_DEFINITIONS[slug];
+    return stored ? [{ ...stored, slug, labelRu: ru, labelEn: en }] : [];
+  });
+  const lores = new Map<string, SkillSource>();
+  for (const item of items) {
+    if (item.type !== 'lore') continue;
+    const { slug: own, mod } = item.system as unknown as LoreSystemData;
+    const slug = slugifyLoreSkill(own || item.name);
+    if ((lores.get(slug)?.base ?? -Infinity) >= mod) continue;
+    lores.set(slug, {
+      slug,
+      labelRu: item.name,
+      labelEn: item.name,
+      itemId: item.id,
+      base: mod,
+      note: '',
+      special: [],
+    });
+  }
+  return [...core, ...lores.values()];
+}
+
+/** Slugs of the modifiers for special cases of a skill. */
+export const SKILL_VARIANT = 'variant-';
+/** Roll option of a check with a special case: its number in the list follows. */
+export const SKILL_CASE_OPTION = 'skill-variant:';
 
 function toMod(raw: Pf2eCustomModifierData, source: string): Pf2eModifierInput {
   return {
@@ -191,6 +324,12 @@ function toMod(raw: Pf2eCustomModifierData, source: string): Pf2eModifierInput {
   };
 }
 
+/** A creature with no side of its own is with the party when a player owns it (`NPCPF2e#prepareBaseData`). */
+const isOwnedBySomebody = ({ ownership }: ActorDocument): boolean =>
+  [ownership.default, ...Object.values(ownership.users)].some(
+    (level) => (level ?? 0) >= OWNERSHIP_LEVELS.OWNER,
+  );
+
 /**
  * Prepares derived statistics for an NPC / Creature (`npc`) actor,
  * applying Weak (−1) / Elite (+1) templates non-destructively from base stats,
@@ -200,7 +339,11 @@ export function prepareNpcData(
   actor: ActorDocument,
   options: Pf2ePrepareOptions = {},
 ): ActorDocument {
-  const sourceSys: NpcSystemData = NpcSystemSchema.parse(actor.system ?? {});
+  const parsed: NpcSystemData = NpcSystemSchema.parse(actor.system ?? {});
+  const sourceSys: NpcSystemData =
+    rec(actor.system.details).alliance === undefined && isOwnedBySomebody(actor)
+      ? { ...parsed, details: { ...parsed.details, alliance: 'party' } }
+      : parsed;
   let sys = sourceSys;
   const preparedItems = (actor.items ?? []).map((it) => preparePf2eItem(it, actor));
 
@@ -232,9 +375,12 @@ export function prepareNpcData(
         valObj?.isValued && typeof valObj.value === 'number' ? valObj.value : true;
     }
   }
-  const npcImmuneSet = new Set(
-    (sys.attributes.iwr.immunities ?? []).map((im) => im.type.toLowerCase()),
-  );
+  const written = sys.attributes.iwr;
+  const ownIwr: IwrProfile = {
+    ...written,
+    immunities: [...written.immunities, ...traitImmunities(sys.traits.value, written.immunities)],
+  };
+  const npcImmuneSet = new Set(ownIwr.immunities.map((im) => im.type.toLowerCase()));
   if (npcImmuneSet.size > 0) {
     for (const cKey of Object.keys(activeConditions)) {
       if (npcImmuneSet.has(cKey.toLowerCase())) delete activeConditions[cKey];
@@ -278,12 +424,24 @@ export function prepareNpcData(
       },
     });
   addMemoryConditions(ruleBatches, activeConditions, npcImmuneSet, () => runRules(optionsNow()));
+  const carried = preparedItems.filter(isPhysicalItem).map(bulkItemOf);
+  const encumbered = imposeEncumbered(activeConditions, options.encumbrance, npcImmuneSet, () => {
+    const rollOptions = optionsNow();
+    const { modifiers, activeEffectLikes, sizeOverride } = runRules(rollOptions);
+    const own = structuredClone(sys);
+    applyActiveEffectLikes(own, activeEffectLikes);
+    return calculateInventoryBulk(carried, own.coins, own.abilities.str, {
+      size: sizeOverride ?? own.traits.size,
+      ...bulkLimits(withModifiers(domainMap, modifiers), rollOptions, activeEffectLikes),
+    }).isEncumbered;
+  });
   const { drainedValue } = registerConditionModifiers(activeConditions, domainMap);
 
   const drainedHpPenalty = drainedValue > 0 ? Math.max(1, effectiveLevel) * drainedValue : 0;
 
   const baseRollOptions = optionsNow();
   const synthetics = runRules(baseRollOptions);
+  if (encumbered) synthetics.tokenOverrides.effectIcons.push(encumberedIcon());
   const rollOptions = new Set<string>(baseRollOptions);
   for (const opt of synthetics.rollOptions) rollOptions.add(opt);
   for (const trait of synthetics.actorTraits.remove) rollOptions.delete(`self:trait:${trait}`);
@@ -291,37 +449,73 @@ export function prepareNpcData(
     for (const mod of list) addMod({ ...mod, selector: domain });
   }
   const changedSys = structuredClone(sys);
+  // Vitality harms the undead and void heals them; a rule may say so about anybody
+  const vitals = Object.assign(changedSys.attributes.hp, {
+    negativeHealing: sys.traits.value.includes('undead'),
+  });
   applyActiveEffectLikes(changedSys, synthetics.activeEffectLikes);
   changedSys.traits.value = applyActorTraits(changedSys.traits.value, synthetics);
   sys = changedSys;
-  if (sys.attributes.hp.negativeHealing) rollOptions.add('self:negative-healing');
+  const { negativeHealing } = vitals;
+  if (negativeHealing) rollOptions.add('self:negative-healing');
   const shield = shieldState(heldShield(preparedItems), synthetics.activeEffectLikes);
   if (shield) addShieldOptions(rollOptions, shield);
   const effectiveSize = synthetics.sizeOverride ?? sys.traits.size;
-  const mergedIwr = mergeIwrWithSynthetics(sys.attributes.iwr, synthetics);
+  const mergedIwr = mergeIwrWithSynthetics(ownIwr, synthetics);
   const adjusted = (selector: string, mods: readonly Pf2eModifierInput[]): Pf2eModifierInput[] =>
     applyModifierAdjustments(selector, mods, synthetics.modifierAdjustments, rollOptions);
 
-  const hpMods = adjusted('hp', collectBySelector(domainMap, 'hp'));
-  const hpExtra =
-    hpMods.length > 0 ? inspectStatistic('hp', 'ОЗ', hpMods, rollOptions).totalModifier : 0;
-  const maxHp = Math.max(1, sys.attributes.hp.max + deltas.hpDelta + hpExtra - drainedHpPenalty);
-  const currentHp = Math.min(sys.attributes.hp.value, maxHp);
-  setHitPointOptions(rollOptions, { value: currentHp, max: maxHp, temp: sys.attributes.hp.temp });
-
-  const makeTemplateMod = (selector: string): Pf2eModifierInput[] =>
-    deltas.statDelta !== 0
+  const templateLabels =
+    sys.details.adjustment === 'elite'
+      ? { ru: 'Шаблон: Элитный', en: 'Elite Adjustment' }
+      : { ru: 'Шаблон: Слабый', en: 'Weak Adjustment' };
+  const templateMod = (selector: string, modifier: number): Pf2eModifierInput[] =>
+    modifier !== 0
       ? [
           {
             slug: `npc-template-${sys.details.adjustment}`,
-            label: sys.details.adjustment === 'elite' ? 'Шаблон: Элитный' : 'Шаблон: Слабый',
-            labelRu: sys.details.adjustment === 'elite' ? 'Шаблон: Элитный' : 'Шаблон: Слабый',
-            labelEn: sys.details.adjustment === 'elite' ? 'Elite Adjustment' : 'Weak Adjustment',
+            label: templateLabels.ru,
+            labelRu: templateLabels.ru,
+            labelEn: templateLabels.en,
             selector,
             type: 'untyped',
-            modifier: deltas.statDelta,
+            modifier,
             stackable: true,
           },
+        ]
+      : [];
+  const makeTemplateMod = (selector: string): Pf2eModifierInput[] =>
+    templateMod(selector, deltas.statDelta);
+  const flat = (slug: string, ru: string, en: string, modifier: number): Pf2eModifierInput => ({
+    slug,
+    label: ru,
+    labelRu: ru,
+    labelEn: en,
+    type: 'untyped',
+    modifier,
+    stackable: true,
+  });
+
+  const maxHpReport = inspectStatistic(
+    'hp',
+    'ОЗ',
+    [
+      flat('npc-base-hp', 'Базовые ОЗ', 'Base HP', sys.attributes.hp.max),
+      ...templateMod('hp', deltas.hpDelta),
+      ...adjusted('hp', collectBySelector(domainMap, 'hp')),
+      ...(drainedHpPenalty > 0 ? [flat('drained', 'Истощён', 'Drained', -drainedHpPenalty)] : []),
+    ],
+    rollOptions,
+  );
+  const maxHp = Math.max(1, maxHpReport.totalModifier);
+  const currentHp = Math.min(sys.attributes.hp.value, maxHp);
+  setHitPointOptions(rollOptions, { value: currentHp, max: maxHp, temp: sys.attributes.hp.temp });
+  const thresholds: TroopThreshold[] =
+    sys.traits.value.includes('troop') && maxHp >= 3
+      ? [
+          { hp: maxHp, segments: 4 },
+          { hp: Math.floor((maxHp * 2) / 3), segments: 3 },
+          { hp: Math.floor(maxHp / 3), segments: 2 },
         ]
       : [];
 
@@ -386,28 +580,72 @@ export function prepareNpcData(
     );
   }
 
-  const skills: Record<string, RollInspectionReport> = {};
-  for (const [slug, baseBonus] of Object.entries(sys.skills)) {
-    const label = isCoreSkillSlug(slug) ? SKILL_DEFINITIONS[slug].ru : slug;
-    skills[slug] = inspectStatistic(
+  const skillReport = (
+    { slug, labelRu, base, special }: Pick<SkillSource, 'slug' | 'labelRu' | 'base' | 'special'>,
+    attribute: AttributeSlug,
+  ): RollInspectionReport => {
+    const { ru, en } = ATTRIBUTE_LABELS[attribute];
+    const own: Pf2eModifierInput[] =
+      base === null
+        ? [
+            {
+              ...flat(attribute, ru, en, sys.abilities[attribute]),
+              type: 'ability',
+              ability: attribute,
+            },
+          ]
+        : [
+            flat(`npc-base-skill-${slug}`, 'Базовое значение', 'Base Modifier', base),
+            ...makeTemplateMod(slug),
+            ...special.flatMap((it, i): Pf2eModifierInput[] =>
+              it.predicate.length > 0
+                ? [
+                    {
+                      ...flat(`${SKILL_VARIANT}${i}`, it.label, it.label, it.base - base),
+                      predicate: it.predicate as RawPredicate,
+                      hideIfDisabled: true,
+                    },
+                  ]
+                : [],
+            ),
+          ];
+    const selectorOptions = { attribute };
+    return inspectStatistic(
       slug,
-      label,
-      [
-        {
-          slug: `npc-base-skill-${slug}`,
-          label,
-          type: 'untyped',
-          modifier: baseBonus,
-          stackable: true,
-        },
-        ...makeTemplateMod(slug),
-        ...adjusted(slug, collectBySelector(domainMap, slug)),
-      ],
+      labelRu,
+      [...own, ...adjusted(slug, collectBySelector(domainMap, slug, selectorOptions))],
       rollOptions,
+      { selectorOptions },
     );
+  };
+  const skills: Record<string, RollInspectionReport> = {};
+  const skillInfo: Record<string, NpcSkillInfo> = {};
+  for (const source of skillSources(sys, preparedItems)) {
+    const { slug, labelRu, labelEn, itemId, note, special, base } = source;
+    const report = skillReport(source, SKILL_DEFINITIONS[slug as SkillSlug]?.attribute ?? 'int');
+    skills[slug] = report;
+    const active = report.appliedModifiers
+      .filter((m) => m.slug.startsWith(SKILL_VARIANT))
+      .reduce((sum, m) => sum + m.modifier, 0);
+    const other = report.totalModifier - active - (base ?? 0);
+    skillInfo[slug] = {
+      labelRu,
+      labelEn,
+      ...(itemId ? { itemId } : {}),
+      note,
+      special:
+        base === null ? [] : special.map((it) => ({ label: it.label, modifier: it.base + other })),
+    };
+  }
+  const otherSkills: Partial<Record<SkillSlug, RollInspectionReport>> = {};
+  for (const slug of SKILL_SLUGS) {
+    if (skills[slug]) continue;
+    const { ru, attribute } = SKILL_DEFINITIONS[slug];
+    otherSkills[slug] = skillReport({ slug, labelRu: ru, base: null, special: [] }, attribute);
   }
 
   const strikeSetup: NpcStrikeSetup = {
+    items: preparedItems,
     synthetics,
     rollOptions,
     domainMap,
@@ -438,6 +676,7 @@ export function prepareNpcData(
   // Derive NPC speeds respecting `speed` / `<type>-speed` modifiers (e.g. Encumbered -10 ft)
   const rawSpeedObj = (sys.attributes.speed ?? {}) as Record<string, unknown>;
   const speeds: Record<string, number> = {};
+  const speedReports: Record<string, RollInspectionReport> = {};
   for (const st of SPEED_TYPES) {
     const own = Number(rawSpeedObj[st] ?? 0);
     const { value: baseVal, fromLand } = selectBaseSpeed(
@@ -451,11 +690,15 @@ export function prepareNpcData(
       `${st}-speed`,
       fromLand ? (domainMap.get(`${st}-speed`) ?? []) : collectBySelector(domainMap, `${st}-speed`),
     );
-    const spDelta =
-      spMods.length > 0
-        ? inspectStatistic(`${st}-speed`, st, spMods, rollOptions).totalModifier
-        : 0;
-    speeds[st] = Math.max(5, baseVal + spDelta);
+    const report = inspectStatistic(
+      `${st}-speed`,
+      st,
+      [flat('npc-base-speed', 'Базовая скорость', 'Base Speed', baseVal), ...spMods],
+      rollOptions,
+    );
+    speedReports[st] = report;
+    speeds[st] = Math.max(5, report.totalModifier);
+    rollOptions.add(`speed:${st}`);
   }
   if (!speeds.land && typeof rawSpeedObj.land === 'number' && rawSpeedObj.land === 0) {
     speeds.land = 0;
@@ -496,6 +739,13 @@ export function prepareNpcData(
       counteract: spellReport('counteract', attack ?? 0, attackLabel),
     };
   };
+  const senses = new Map<string, Pf2eSenseEntry>(
+    [
+      ...sys.senses,
+      ...synthetics.senses.map(({ selector: type, acuity, range }) => ({ type, acuity, range })),
+      ...(synthetics.battleForm?.senses ?? []),
+    ].map((sense) => [sense.type, sense]),
+  );
   const { spellAttack: ownAttack, spellDC: ownDC } = sys.attributes;
   const ownReports = spellReports(ownAttack, ownDC);
   const spellcasting: NpcSpellcasting[] = [
@@ -511,7 +761,12 @@ export function prepareNpcData(
   const spellDC = ownDC !== null ? (ownReports?.spellDC.totalModifier ?? null) : null;
   const spellAttack = ownAttack !== null ? (ownReports?.spellAttack.totalModifier ?? null) : null;
 
-  const recallKnowledgeDC = calculateRecallKnowledgeDC(effectiveLevel, sys.traits.rarity, {
+  const bulk = calculateInventoryBulk(carried, sys.coins, sys.abilities.str, {
+    size: effectiveSize,
+    ...bulkLimits(domainMap, rollOptions, synthetics.activeEffectLikes),
+  });
+
+  const knowledge = creatureKnowledge(effectiveLevel, sys.traits.rarity, sys.traits.value, {
     proficiencyWithoutLevel: options.proficiencyWithoutLevel,
   });
 
@@ -521,25 +776,34 @@ export function prepareNpcData(
     adjustment: sys.details.adjustment,
     adjustmentDeltas: deltas,
     maxHp,
+    maxHpReport,
     currentHp,
+    thresholds,
     ac: acReport,
     perception: perceptionReport,
     saves,
     skills,
+    skillInfo,
+    otherSkills,
+    senses: [...senses.values()],
     speeds,
+    speedReports,
     spellDC,
     spellAttack,
     spellcasting,
-    recallKnowledgeDC,
+    knowledge,
     rarity: sys.traits.rarity,
     effectiveSize,
     traits: sys.traits.value,
     strikes,
+    bulk,
+    encumbered,
+    tokenOverrides: synthetics.tokenOverrides,
     iwr: mergedIwr,
     shield,
     hardness: sys.attributes.hardness,
     dying: dyingLimits(synthetics.activeEffectLikes),
-    negativeHealing: sys.attributes.hp.negativeHealing,
+    negativeHealing,
     auras: synthetics.auras,
     synthetics,
     rollOptions: Array.from(rollOptions).sort(),

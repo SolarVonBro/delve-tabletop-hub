@@ -39,7 +39,7 @@ export interface SlotState extends ValueAndMax {
 }
 
 export interface SpellEntryView {
-  /** `null` for the rituals of a character and for spells of an actor without any entry. */
+  /** `null` for rituals and for spells of an actor without any entry. */
   readonly item: ItemDocument | null;
   readonly id: string;
   readonly name: string;
@@ -52,7 +52,7 @@ export interface SpellEntryView {
   readonly spells: readonly ItemDocument[];
 }
 
-/** Id of the collection of all rituals of a character: they belong to no entry. */
+/** Id of the collection of all rituals of a creature: they belong to no entry. */
 export const RITUALS_ID = 'rituals';
 export const MAX_RANK = 10;
 
@@ -166,17 +166,23 @@ export const castRankIn = (spell: ItemDocument, rank: number, autoRank: number):
     ? knownRankOf(spell, autoRank)
     : Math.max(spellBaseRank(spell), Math.min(MAX_RANK, rank));
 
+/** Stat blocks say it in the name: "Charm (At Will)", "Truespeech (Constant)". */
+const AT_WILL = /\([^)]*(?:\bat[- ]will\b|\bconstant\b|по желанию|постоянн)[^)]*\)/i;
+
 /**
- * Uses of an innate spell; cantrips and rituals have none. A character casts one once a day unless told
- * otherwise; a creature whose spell has no number casts it at will.
+ * Uses of an innate spell: one a day unless told otherwise. Cantrips, rituals and what a creature casts at
+ * will have none.
  */
-export function innateUsesOf(actor: ActorDocument, spell: ItemDocument): ValueAndMax | null {
-  if (isCantripSpell(spell) || isRitualSpell(spell)) return null;
+export function innateUsesOf(spell: ItemDocument): ValueAndMax | null {
+  if (isCantripSpell(spell) || isRitualSpell(spell) || AT_WILL.test(spell.name)) return null;
   const uses = rec(sysOf(spell).uses);
-  if (uses.max === undefined && actor.type !== 'character') return null;
   const max = Math.max(0, num(uses.max, 1));
   return { value: Math.max(0, Math.min(max, num(uses.value, max))), max };
 }
+
+/** Spells of the entry are cast so many times a day; those of a creature without an entry at will. */
+export const countsUses = ({ kind, item }: Pick<SpellEntryView, 'kind' | 'item'>): boolean =>
+  kind === 'innate' || (kind === 'free' && item !== null);
 
 export const staffChargesOf = (item: ItemDocument): ValueAndMax => {
   const c = rec(sysOf(item).charges);
@@ -259,7 +265,7 @@ export function spellEntriesOf(prepared: ActorDocument, locale: HudLocale): Spel
   // A spell of a creature without a (living) entry belongs to its first one
   const fallback = isCharacter ? '' : (entries[0]?.id ?? NO_ENTRY);
   const ownerOf = (spell: ItemDocument): string => {
-    if (isCharacter && isRitualSpell(spell)) return RITUALS_ID;
+    if (isRitualSpell(spell)) return RITUALS_ID;
     const id = text(sysOf(spell).entryId);
     return id && ids.has(id) ? id : fallback;
   };
@@ -285,21 +291,7 @@ export function spellEntriesOf(prepared: ActorDocument, locale: HudLocale): Spel
     };
   });
 
-  if (isCharacter) {
-    const rituals = spellsOf(RITUALS_ID);
-    if (rituals.length > 0) {
-      views.push({
-        item: null,
-        id: RITUALS_ID,
-        name: locale === 'ru' ? 'Ритуалы' : 'Rituals',
-        kind: 'ritual',
-        flexible: false,
-        dc: null,
-        attack: null,
-        spells: rituals,
-      });
-    }
-  } else if (entries.length === 0) {
+  if (!isCharacter && entries.length === 0) {
     const own = spellsOf(NO_ENTRY);
     const stat = stats.find((x) => x.entryId === NO_ENTRY);
     if (own.length > 0) {
@@ -317,6 +309,19 @@ export function spellEntriesOf(prepared: ActorDocument, locale: HudLocale): Spel
       });
     }
   }
+  const rituals = spellsOf(RITUALS_ID);
+  if (rituals.length > 0) {
+    views.push({
+      item: null,
+      id: RITUALS_ID,
+      name: locale === 'ru' ? 'Ритуалы' : 'Rituals',
+      kind: 'ritual',
+      flexible: false,
+      dc: null,
+      attack: null,
+      spells: rituals,
+    });
+  }
   return views;
 }
 
@@ -328,8 +333,21 @@ const best = (entries: readonly SpellEntryView[]): SpellEntryView | null =>
 
 const slugOf = (spell: ItemDocument): string => text(sysOf(spell).slug) || spell.name;
 
+/** An entry without spells: scrolls and wands are read with it. */
+export const isItemsEntry = (entry: ItemDocument): boolean => sysOf(entry).preparedType === 'items';
+
 /** The spell is on the spell list of the entry, so its scroll can be read (`canCast`). */
-export function canCastFromItem(entry: SpellEntryView, spell: ItemDocument): boolean {
+export function canCastFromItem(
+  entry: SpellEntryView,
+  spell: ItemDocument,
+  origin?: ItemDocument,
+): boolean {
+  if (entry.item && isItemsEntry(entry.item)) {
+    return (
+      origin !== undefined &&
+      (sysOf(entry.item).validItems !== 'scroll' || sysOf(origin).category === 'scroll')
+    );
+  }
   if (!entry.item || (entry.kind !== 'prepared' && entry.kind !== 'spontaneous')) return false;
   const { traditions } = sysOf(spell);
   return (
@@ -342,10 +360,12 @@ export function canCastFromItem(entry: SpellEntryView, spell: ItemDocument): boo
 export const entryForItem = (
   entries: readonly SpellEntryView[],
   spell: ItemDocument,
-): SpellEntryView | null => best(entries.filter((entry) => canCastFromItem(entry, spell)));
+  origin?: ItemDocument,
+): SpellEntryView | null => best(entries.filter((entry) => canCastFromItem(entry, spell, origin)));
 
 /** The same, or simply the best one: the HUD of a creature shows every item with a spell. */
 export const statisticForItem = (
   entries: readonly SpellEntryView[],
   spell: ItemDocument | null,
-): SpellEntryView | null => (spell && entryForItem(entries, spell)) ?? best(entries);
+  origin?: ItemDocument,
+): SpellEntryView | null => (spell && entryForItem(entries, spell, origin)) ?? best(entries);

@@ -311,6 +311,73 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
     expect(sec.delta).toEqual({});
   });
 
+  it('shows what a token changed in its actor the way the game system shows the actor', () => {
+    const actor = createDocument('Actor', {
+      name: 'Troll',
+      type: 'npc',
+      items: [createDocument('Item', { name: 'Bless', type: 'effect' }, { id: 'bless' })],
+      ownership: {
+        default: OWNERSHIP_LEVELS.LIMITED,
+        users: { [TRUSTED.id]: OWNERSHIP_LEVELS.OBSERVER },
+      },
+    });
+    const curse = createDocument('Item', {
+      name: 'Curse',
+      type: 'effect',
+      gmNotes: 'from the hag',
+    });
+    const club = createDocument('Item', { name: 'Club', type: 'weapon' });
+    const token = createDocument('Token', {
+      actorId: actor.id,
+      disposition: 'hostile',
+      delta: {
+        system: { note: 'told', plan: 'secret', attributes: { ac: 30, hp: { value: 4, max: 8 } } },
+        items: [curse, club],
+        deletedItemIds: ['bless', 'knife'],
+      },
+    });
+    const context = {
+      actorsById: new Map([[actor.id, actor]]),
+      actorView: (
+        { system, items }: Pick<typeof actor, 'system' | 'items'>,
+        access: 'limited' | 'observer',
+        options?: { hidesConditions?: boolean },
+      ) => ({
+        system: access === 'limited' ? { note: system.note } : { ...system, plan: undefined },
+        items: options?.hidesConditions ? [] : items.filter((it) => it.type === 'effect'),
+      }),
+    };
+    const scene = createDocument('Scene', { active: true, tokens: [token] });
+    const seen = (user: AclUser, privacy = {}) =>
+      filterDocumentForUser('Scene', scene, user, { ...context, tokenPrivacy: privacy })!.tokens[0]!
+        .delta as Record<string, never>;
+
+    const limited = seen(PLAYER_A, { enemyHealthMode: 'estimate' });
+    expect(limited).toMatchObject({
+      system: { note: 'told', attributes: { hp: { value: 50, max: 100 } } },
+      items: [{ name: 'Curse', gmNotes: '' }],
+      deletedItemIds: ['bless'],
+    });
+    expect(JSON.stringify(limited)).not.toMatch(/secret|Club|knife|"ac"|hag/);
+    expect(seen(PLAYER_A, { enemyConditionsVisibility: 'gm' })).not.toHaveProperty('items');
+
+    // An observer gets everything but what the system keeps from the others
+    const observed = seen(TRUSTED);
+    expect(observed).toMatchObject({ system: { note: 'told', attributes: { ac: 30 } } });
+    expect(observed).toMatchObject({ items: [{ name: 'Curse', gmNotes: '' }] });
+    expect(JSON.stringify(observed)).not.toMatch(/secret|hag|Club/);
+    // A system that leaves the whole actor to its observers leaves the changes of a token too
+    const whole = filterDocumentForUser('Scene', scene, TRUSTED, {
+      ...context,
+      actorView: () => null,
+    })!.tokens[0]!.delta;
+    expect(whole['items']).toHaveLength(2);
+
+    // Without any access nothing but the health is known
+    actor.ownership = { default: OWNERSHIP_LEVELS.NONE, users: {} };
+    expect(Object.keys(seen(PLAYER_A))).toEqual(['system']);
+  });
+
   it('uses the ally settings for friendly tokens and never rounds a wound away', () => {
     const hp = (value: number) => ({
       system: { attributes: { hp: { value, max: 300, temp: 0 } } },

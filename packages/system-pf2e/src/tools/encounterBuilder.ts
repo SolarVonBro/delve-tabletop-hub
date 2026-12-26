@@ -6,6 +6,7 @@ import {
 } from '@delve/shared';
 import {
   calculateNpcAdjustmentDeltas,
+  withNpcAdjustment,
   preparePf2eActor,
   type NpcAdjustment,
 } from '../actors/index.js';
@@ -189,9 +190,7 @@ export function spawnEncounterGroup(
     const adj: NpcAdjustment = p.adjustment ?? 'normal';
     const baseClone = cloneDefault(p.actorTemplate);
     if (baseClone.type === 'npc') {
-      const details = (baseClone.system.details ?? {}) as Record<string, unknown>;
-      details.adjustment = adj;
-      baseClone.system.details = details;
+      baseClone.system = withNpcAdjustment(baseClone.system, adj);
     }
     const preparedActor = preparePf2eActor(baseClone);
     actors.push(preparedActor);

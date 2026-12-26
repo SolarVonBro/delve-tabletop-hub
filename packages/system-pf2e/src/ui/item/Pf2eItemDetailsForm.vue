@@ -120,6 +120,10 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
+/** A lore of a creature is a number, that of a character is a rank. */
+const ownerType = computed(
+  () => props.ctx.getWorldActors().find((it) => it.id === props.ctx.parentActorId)?.type,
+);
 const newKitItemName = ref('');
 const newKitItemQty = ref<number | null>(1);
 
@@ -2101,7 +2105,19 @@ const persistent = computed(
     <!-- 21. LORE -->
     <div v-else-if="item.type === 'lore'" class="pf2e-card" data-testid="pf2e-item-form-lore">
       <div class="pf2e-card-head">{{ t('pf2e.proficiency.lores') }}</div>
+      <DuiNumberField
+        v-if="ownerType === 'npc'"
+        :model-value="Number(sys['mod'] ?? 0)"
+        :label="t('pf2e.npc.skills.modifier')"
+        :disabled="!ctx.editable"
+        :min="-999"
+        :max="999"
+        size="sm"
+        data-testid="pf2e-item-lore-mod"
+        @update:model-value="$event !== null && emit('patch-system', { mod: $event })"
+      />
       <DuiSelect
+        v-else
         :model-value="Number(sys['proficient'] ?? 1)"
         :options="profOptions"
         :label="t('pf2e.character.proficienciesTab')"
@@ -2141,6 +2157,19 @@ const persistent = computed(
           :min="0"
           size="sm"
           @update:model-value="emit('patch-system', { rangeIncrement: $event })"
+        />
+        <DuiNumberField
+          :model-value="
+            sys['rangeMax'] !== null && sys['rangeMax'] !== undefined
+              ? Number(sys['rangeMax'])
+              : null
+          "
+          :label="t('pf2e.npc.rangeMax')"
+          :disabled="!ctx.editable"
+          :min="0"
+          size="sm"
+          data-testid="pf2e-item-range-max"
+          @update:model-value="emit('patch-system', { rangeMax: $event })"
         />
         <DuiTextField
           :model-value="String(sys['reload'] ?? '-')"

@@ -195,6 +195,7 @@ export function resolveEffectiveTokenActor(
     img: typeof delta.img === 'string' && delta.img.trim() ? delta.img : baseActor.img,
     system: mergedSystem,
     items: mergedItems,
+    flags: { ...baseActor.flags, ...(delta.flags as ActorDocument['flags'] | undefined) },
   };
 
   return prepareActor(synthetic, token.id);

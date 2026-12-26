@@ -410,8 +410,11 @@ export type SpellSystemData = Infer<typeof SpellSystemSchema>;
 export const SpellcastingEntrySystemSchema = s.object(
   {
     ...Pf2eBaseItemShape,
-    tradition: s.enum(MAGIC_TRADITIONS).default('arcane'),
+    /** `null`: that of the spell, for an entry that only scrolls and wands are read with. */
+    tradition: s.enum(MAGIC_TRADITIONS).nullable().default('arcane'),
     preparedType: s.enum(SPELLCASTING_TYPES).default('prepared'),
+    /** What such an entry is good for: scrolls alone or everything. */
+    validItems: s.enum(['', 'scroll'] as const).default(''),
     /** A prepared caster that spends slots like a spontaneous one. */
     flexible: s.boolean().default(false),
     /** Ranks without slots and spells are listed as well. */
@@ -792,6 +795,8 @@ export const LoreSystemSchema = s.object(
   {
     ...Pf2eBaseItemShape,
     proficient: s.enum(PROFICIENCY_RANK_VALUES).default(1),
+    /** Modifier in the stat block of a creature; characters have a proficiency instead. */
+    mod: s.number({ int: true }).default(0),
   },
   { passthrough: true },
 );
@@ -814,7 +819,13 @@ export const MeleeSystemSchema = s.object(
       .default(() => []),
     attackEffects: s.array(s.string()).default(() => []),
     rangeIncrement: s.number({ int: true, min: 0 }).nullable().default(null),
+    /** Greatest range of an attack without increments. */
+    rangeMax: s.number({ int: true, min: 0 }).nullable().default(null),
     reload: s.string().default('-'),
+    /** Weapon of the creature that the attack was made from. */
+    linkedWeapon: s.string().optional(),
+    /** `false`: the runes and the material of that weapon are already in the numbers of the attack. */
+    syncWeaponFeatures: s.boolean().optional(),
   },
   { passthrough: true },
 );

@@ -50,7 +50,11 @@ function rollLikeHud(ctx: RollingSheet, action: string, locale: Pf2eLocale, ev?:
   const res = PF2E_TOKEN_HUD_PROVIDER.onHudAction?.(actor, action, locale);
   if (res?.message) pushToast({ tone: res.refused ? 'warning' : 'info', title: res.message });
   if (res?.rollRequest) {
-    ctx.roll({ ...res.rollRequest, skipDialog: ev?.shiftKey, speakerAlias: actor.name });
+    ctx.roll({
+      ...res.rollRequest,
+      skipDialog: res.rollRequest.skipDialog ?? (ev?.shiftKey ? true : undefined),
+      speakerAlias: actor.name,
+    });
   }
 }
 
@@ -91,7 +95,13 @@ export function actOnSheet(
   }
   if (ctx.editable && res.receiveItems) void ctx.receiveItems?.(res.receiveItems);
   const speakerAlias = actor.name;
-  if (res.rollRequest) ctx.roll({ ...res.rollRequest, skipDialog: ev?.shiftKey, speakerAlias });
+  if (res.rollRequest) {
+    ctx.roll({
+      ...res.rollRequest,
+      skipDialog: res.rollRequest.skipDialog ?? (ev?.shiftKey ? true : undefined),
+      speakerAlias,
+    });
+  }
   if (res.chatCard) ctx.postChatCard({ ...res.chatCard, speakerAlias });
 }
 

@@ -84,7 +84,8 @@ function setup(
     getWorldUsers: () => [],
     getExtraTabs: () => [],
     handleDrop,
-    draggedItem: () => options.dragged ?? null,
+    draggedItem: ({ actorId }: SheetDropPayload) =>
+      actorId === 'other' ? (options.dragged ?? null) : null,
   } as unknown as SheetContext<ActorDocument>;
   const ui = createDelveUi();
   ui.i18n.registerMessages('ru', pf2eUiMessagesRu);
@@ -335,24 +336,22 @@ describe('inventory tab', () => {
     expect(t.item('bag').containerId ?? null).toBeNull();
   });
 
-  it('asks how many things another creature gives', async () => {
+  it('hands over to the table what another creature gives', async () => {
     const dragged = make('equipment', 'theirs', { bulk: 'L', quantity: 4 }, 'Rope');
     const t = await open({ dragged });
     const card = { ...t.own('theirs'), actorId: 'other' };
     await t.drop('bag', card);
-    expect(t.handleDrop).not.toHaveBeenCalled();
-    await t.wrapper.get('#pf2e-transfer-form').trigger('submit');
     expect(t.handleDrop).toHaveBeenCalledWith(
       expect.objectContaining({
         actorId: 'other',
         itemId: 'theirs',
-        quantity: 4,
-        newStack: false,
         targetContainerId: 'bag',
       }),
     );
     // A strike of theirs is not a thing
     await t.drop(null, { ...card, actionKind: 'strike' });
+    // Neither are coins of its own purse
+    await t.drop(null, t.own('coins:gp'));
     expect(t.handleDrop).toHaveBeenCalledTimes(1);
   });
 

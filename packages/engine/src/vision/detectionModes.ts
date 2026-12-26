@@ -303,9 +303,12 @@ export function evaluateTokenDetection(
       }
 
       // 3d. Basic Sight / Light Perception: requires lit area (bright or dim light, not darkness)
-      const basicRange = modes.get('basicSight') ?? modes.get('lightPerception');
+      const basicRange = Math.max(
+        modes.get('basicSight') ?? -1,
+        modes.get('lightPerception') ?? -1,
+      );
       if (
-        basicRange !== undefined &&
+        basicRange >= 0 &&
         distPx <= basicRange &&
         !illum.inDarknessSource &&
         illum.lightLevel >= 0.45

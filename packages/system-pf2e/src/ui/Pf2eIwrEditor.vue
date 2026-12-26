@@ -17,6 +17,7 @@ import {
   type IwrResistance,
 } from '../damage/iwr.js';
 import { IWR_TYPES } from '../damage/iwrLabels.js';
+import { iwrSourceLabel } from './pf2eSheetHelpers.js';
 
 /**
  * Immunities, weaknesses and resistances of a creature (`iwr-editor.ts` of `foundryvtt/pf2e`): what
@@ -73,7 +74,7 @@ const chips = computed(() =>
       return {
         id: `${of}-${position}`,
         kind: of,
-        label: `${t(SHORT[of])} ${iwrLabel(entry, props.locale)}`,
+        label: `${props.only ? '' : `${t(SHORT[of])} `}${iwrLabel(entry, props.locale)}`,
         source,
         // Rules add their entries after the written ones
         index: source ? -1 : props.stored[of].findIndex((other) => key(other) === key(entry)),
@@ -167,7 +168,7 @@ function save(): void {
         :key="chip.id"
         class="pf2e-cond-chip"
         :class="{ changing: changing?.kind === chip.kind && changing.index === chip.index }"
-        :title="chip.source"
+        :title="iwrSourceLabel(chip.source, locale)"
       >
         <button
           v-if="editable && chip.index >= 0"

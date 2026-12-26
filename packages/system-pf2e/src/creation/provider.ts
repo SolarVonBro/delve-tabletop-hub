@@ -9,6 +9,7 @@ import {
   transferQuestion,
 } from '../inventory/index.js';
 import { addItem, refreshGrants, removeItems } from './addItem.js';
+import { createActorLootProvider } from './loot.js';
 import { createActorTradeProvider } from './trade.js';
 
 /** Items of an actor for the client: the only way items get on and off an actor. */
@@ -16,12 +17,19 @@ export function createActorItemsProvider(options: {
   readonly prepare: (actor: ActorDocument) => ActorDocument;
   /** World settings that say how many classes and feat slots there are. */
   readonly settings: () => FeatSettings;
-  /** Traders have to be within reach of each other. */
-  readonly checksTradeReach?: () => boolean;
+  /** World setting `reachEnforcement`: whose things only those get who reach them. */
+  readonly checksReach?: (kind: 'corpses' | 'loot' | 'merchants') => boolean;
+  /** World setting `lootableNPCs`. */
+  readonly lootsCreatures?: () => boolean;
 }): ActorItemsProvider {
-  const { prepare, settings, checksTradeReach = () => false } = options;
+  const { prepare, settings, checksReach = () => false, lootsCreatures = () => true } = options;
   return {
-    trade: createActorTradeProvider({ prepare, settings, checksReach: checksTradeReach }),
+    trade: createActorTradeProvider({
+      prepare,
+      settings,
+      checksReach: () => checksReach('merchants'),
+    }),
+    loot: createActorLootProvider({ prepare, settings, checksReach, lootsCreatures }),
     addItem: ({ item, choose, ...request }) =>
       addItem({
         ...request,

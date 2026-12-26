@@ -82,6 +82,14 @@ export const PF2E_I18N_RU: MessageDictionary = {
         name: 'Скрывать изменения состояний',
         hint: 'Сообщения об изменении состояний НИП и других существ, которыми не владеют игроки, видит только мастер.',
       },
+      showPartyStats: {
+        name: 'Показывать статистику отряда игрокам',
+        hint: 'Если включено, игроки видят вкладку «Обзор», а также общую казну, вес и сводки участников отряда.',
+      },
+      activeParty: {
+        name: 'Активный отряд',
+        hint: 'ID активного отряда мира.',
+      },
       automateActionResults: {
         name: 'Применять результаты действий',
         hint: 'Захват, Деморализация, Финт и другие действия сразу накладывают состояния и эффекты на цель. Без настройки мастер применяет их кнопкой в чате.',
@@ -115,6 +123,10 @@ export const PF2E_I18N_RU: MessageDictionary = {
         name: 'Автоопределение фланкирования',
         hint: 'Автоматически определяет фланкирование и штраф −2 к КБ цели.',
       },
+      encumbrance: {
+        name: 'Перегрузка',
+        hint: 'Существо, которое несёт больше своего предела, автоматически получает состояние «Перегружен».',
+      },
       critRule: {
         name: 'Правило критического урона',
         hint: 'Что удваивает критическое попадание.',
@@ -123,6 +135,10 @@ export const PF2E_I18N_RU: MessageDictionary = {
       automaticFlatChecks: {
         name: 'Плоские проверки перед атакой',
         hint: 'Атака по скрытой или невидимой цели сначала бросает плоскую проверку: при провале атака промахивается. Когда выключено, плоскую проверку бросают вручную.',
+      },
+      lootableNPCs: {
+        name: 'Обыск погибших НИП',
+        hint: 'После гибели НИП игроки могут забирать их вещи.',
       },
       reachEnforcement: {
         name: 'Проверка зоны досягаемости',
@@ -318,6 +334,14 @@ export const PF2E_I18N_EN: MessageDictionary = {
         name: 'Hide Condition Update Message',
         hint: 'Only the GM can see the condition update messages for NPCs and other non-player-owned actors.',
       },
+      showPartyStats: {
+        name: 'Show Party Stats to Players',
+        hint: 'When enabled, players can view the Overview tab and member statistics, wealth, and bulk on the party sheet.',
+      },
+      activeParty: {
+        name: 'Active Party',
+        hint: 'ID of the active party in this world.',
+      },
       automateActionResults: {
         name: 'Apply Action Results',
         hint: 'Grapple, Demoralize, Feint and other actions put conditions and effects on the target at once. When off, the GM applies them with a button in the chat.',
@@ -351,6 +375,10 @@ export const PF2E_I18N_EN: MessageDictionary = {
         name: 'Automatic Flanking Detection',
         hint: 'Automatically evaluates flanking geometry and Off-Guard (−2 AC).',
       },
+      encumbrance: {
+        name: 'Encumbrance',
+        hint: 'Automatically apply the Encumbered condition to creatures carrying more than their respective limits.',
+      },
       critRule: {
         name: 'Critical Damage Rule',
         hint: 'What a critical hit doubles.',
@@ -359,6 +387,10 @@ export const PF2E_I18N_EN: MessageDictionary = {
       automaticFlatChecks: {
         name: 'Flat Checks Before an Attack',
         hint: 'An attack against a concealed or hidden target rolls the flat check first and misses when it fails. When off, the flat check is rolled by hand.',
+      },
+      lootableNPCs: {
+        name: 'Lootable NPCs',
+        hint: 'Upon their demise, NPCs become lootable by players.',
       },
       reachEnforcement: {
         name: 'Reach Enforcement',

@@ -1,10 +1,26 @@
-import { prototypeTokenName, type ActorDocument, type TokenDocument } from '@delve/shared';
-import type { TokenSyncContext, TokenSyncPatchResult, TokenSyncProvider } from '@delve/sdk';
 import {
+  prototypeTokenName,
+  withShownIcons,
+  type ActorDocument,
+  type TokenDocument,
+} from '@delve/shared';
+import type {
+  MultiTokenSpawnSpec,
+  TokenSyncContext,
+  TokenSyncPatchResult,
+  TokenSyncProvider,
+} from '@delve/sdk';
+import {
+  isTroopNpc,
+  livePreparation,
   preparePf2eActor,
+  troopThresholdForHp,
   type CharacterDerivedData,
+  type FamiliarDerivedData,
   type NpcDerivedData,
+  type VehicleDerivedData,
 } from '../actors/index.js';
+import { encumberedIcon } from '../actors/encumbrance.js';
 import { specialResources } from '../crafting/resources.js';
 import { focusPoolOf } from '../spells/index.js';
 import { pf2eAuraToTokenAura } from '../combat/auras.js';
@@ -14,7 +30,6 @@ const SIZE_LINKABLE_TYPES = new Set(['character', 'npc', 'familiar', 'vehicle'])
 const FORCE_LINKED_TYPES = new Set(['loot', 'party']);
 
 function sizeToDimensions(size: string | undefined, actorType: string): number {
-  if (actorType === 'familiar') return 0.5;
   switch (size) {
     case 'tiny':
       return 0.5;
@@ -27,6 +42,35 @@ function sizeToDimensions(size: string | undefined, actorType: string): number {
     default:
       return actorType === 'vehicle' ? 2 : 1;
   }
+}
+
+/** `ActorSizePF2e#tokenDimensions`: troops are 2×2 per segment; vehicles use `details.space` / 5. */
+function actorTokenDimensions(
+  actor: ActorDocument,
+  effectiveSize: string | undefined,
+): { width: number; height: number; depth: number } {
+  if (isTroopNpc(actor)) {
+    return { width: 2, height: 2, depth: 2 };
+  }
+  if (actor.type === 'vehicle') {
+    const space = (
+      actor.system.details as
+        | { space?: { wide?: unknown; long?: unknown; high?: unknown } }
+        | undefined
+    )?.space;
+    const wide = Number(space?.wide);
+    const long = Number(space?.long);
+    const high = Number(space?.high);
+    if (Number.isFinite(wide) && wide > 0 && Number.isFinite(long) && long > 0) {
+      return {
+        width: Math.max(0.5, wide / 5),
+        height: Math.max(0.5, long / 5),
+        depth: Number.isFinite(high) && high > 0 ? Math.max(0.5, high / 5) : 1,
+      };
+    }
+  }
+  const dim = sizeToDimensions(effectiveSize, actor.type);
+  return { width: dim, height: dim, depth: dim };
 }
 
 function allianceToDisposition(alliance: unknown, actorType: string): TokenDocument['disposition'] {
@@ -142,18 +186,23 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
   getDefaultPrototypeToken(actor: ActorDocument): Partial<ActorDocument['prototypeToken']> {
     const type = actor.type;
     const size = ((actor.system.traits as { size?: string } | undefined)?.size ?? 'med') as string;
-    const dim = sizeToDimensions(size, type);
+    const dims = actorTokenDimensions(actor, size);
     const scale = size === 'sm' ? 0.8 : 1;
     const linkableSize = SIZE_LINKABLE_TYPES.has(type);
     const alliance = (actor.system.details as { alliance?: unknown } | undefined)?.alliance;
 
     return {
       name: actor.name,
-      actorLink: type === 'character' || type === 'familiar' || type === 'party' || type === 'loot',
-      width: dim,
-      height: dim,
-      depth: dim,
+      actorLink:
+        !isTroopNpc(actor) &&
+        (type === 'character' || type === 'familiar' || type === 'party' || type === 'loot'),
+      width: dims.width,
+      height: dims.height,
+      depth: dims.depth,
       disposition: allianceToDisposition(alliance, type),
+      ...(type === 'party' || type === 'loot'
+        ? { bar1: { attribute: null }, bar2: { attribute: null }, bars: [] }
+        : {}),
       texture: {
         ...actor.prototypeToken.texture,
         src: actor.prototypeToken.texture.src || actor.img || '',
@@ -163,7 +212,7 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
       sight: {
         ...actor.prototypeToken.sight,
         enabled: type === 'character' || type === 'familiar' || type === 'party',
-        range: type === 'party' ? 1 : actor.prototypeToken.sight.range,
+        range: type === 'party' ? 0 : actor.prototypeToken.sight.range,
       },
       flags: {
         ...(actor.prototypeToken.flags ?? {}),
@@ -176,12 +225,38 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
     };
   },
 
+  getMultiTokenSpawn(actor: ActorDocument): MultiTokenSpawnSpec | null {
+    if (actor.type !== 'npc') return null;
+    const prepared =
+      actor.system.derived !== undefined ? actor : preparePf2eActor(actor, livePreparation());
+    const derived = prepared.system.derived as NpcDerivedData | undefined;
+    const thresholds = derived?.thresholds ?? [];
+    if (thresholds.length === 0) return null;
+    const matched = troopThresholdForHp(thresholds, derived?.currentHp ?? 0);
+    const count = Math.max(1, Math.min(4, matched?.segments ?? 1));
+    return {
+      count,
+      offsets: [
+        [1, 0],
+        [0, 1],
+        [1, 1],
+      ],
+      forceUnlinked: true,
+      buildFlags: (group) => ({ pf2e: { troop: { id: group.id, linked: group.linked } } }),
+    };
+  },
+
+  isForceUnlinked(actor: ActorDocument): boolean {
+    return isTroopNpc(actor);
+  },
+
   syncTokenFromActor(
     token: TokenDocument,
     actor: ActorDocument,
     ctx: TokenSyncContext = {},
   ): TokenSyncPatchResult {
-    const prepared = actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
+    const prepared =
+      actor.system.derived !== undefined ? actor : preparePf2eActor(actor, livePreparation());
     const sys = prepared.system as Record<string, unknown>;
     const derived = (sys.derived as Record<string, unknown> | undefined) ?? {};
     const pf2eFlags = (token.flags?.pf2e as Record<string, unknown> | undefined) ?? {};
@@ -194,14 +269,15 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
       (derived.effectiveSize as string | undefined) ??
       (sys.traits as { size?: string } | undefined)?.size ??
       'med';
-    const dim = sizeToDimensions(effectiveSize, prepared.type);
+    const dims = actorTokenDimensions(prepared, effectiveSize);
 
     // Tokens of linkable actors are linked unless told otherwise. A token without the flag that already has
     // a size of its own was resized by the user: it is recorded as not linked instead of being reset.
     let linkToActorSize = Boolean(pf2eFlags.linkToActorSize);
     if (pf2eFlags.linkToActorSize === undefined && SIZE_LINKABLE_TYPES.has(prepared.type)) {
       const untouched =
-        (token.width === 1 && token.height === 1) || (token.width === dim && token.height === dim);
+        (token.width === 1 && token.height === 1) ||
+        (token.width === dims.width && token.height === dims.height);
       linkToActorSize = Boolean(ctx.isCreate) || untouched;
       nextFlags.linkToActorSize = linkToActorSize;
     }
@@ -210,12 +286,19 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
       (pf2eFlags.autoscale !== undefined ? Boolean(pf2eFlags.autoscale) : linkToActorSize);
 
     const patch: Partial<TokenDocument> = {};
+    const troopUnlinked = isTroopNpc(prepared);
+    // Troop tokens are always synthetic (`TokenDocumentPF2e#_preUpdate`).
+    if (troopUnlinked && token.actorLink) {
+      patch.actorLink = false;
+    }
 
     // 1. Link to Actor Size; a size set for the active token image wins
     if (linkToActorSize) {
-      if (token.width !== dim && (variant?.width ?? null) === null) patch.width = dim;
-      if (token.height !== dim && (variant?.height ?? null) === null) patch.height = dim;
-      if (token.depth !== dim) patch.depth = dim;
+      if (token.width !== dims.width && (variant?.width ?? null) === null) patch.width = dims.width;
+      if (token.height !== dims.height && (variant?.height ?? null) === null) {
+        patch.height = dims.height;
+      }
+      if (token.depth !== dims.depth) patch.depth = dims.depth;
     }
 
     // 2. Alliance -> Disposition (preserve explicit `secret` disposition!)
@@ -422,18 +505,23 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
       }
     }
 
-    if (!sameJson(nextFlags, pf2eFlags)) {
-      patch.flags = { ...token.flags, pf2e: nextFlags };
-    }
+    // Players without access to the sheet cannot weigh the gear: the token says it to them
+    const nextTokenFlags = withShownIcons(
+      sameJson(nextFlags, pf2eFlags) ? token.flags : { ...token.flags, pf2e: nextFlags },
+      derived.encumbered === true ? [encumberedIcon()] : [],
+    );
+    if (!sameJson(nextTokenFlags, token.flags)) patch.flags = nextTokenFlags;
 
     return {
       tokenPatch: Object.keys(patch).length > 0 ? patch : undefined,
       defaultActorLink:
-        prepared.type === 'character' ||
-        prepared.type === 'familiar' ||
-        prepared.type === 'party' ||
-        prepared.type === 'loot',
+        !troopUnlinked &&
+        (prepared.type === 'character' ||
+          prepared.type === 'familiar' ||
+          prepared.type === 'party' ||
+          prepared.type === 'loot'),
       forceActorLink: FORCE_LINKED_TYPES.has(prepared.type),
+      forceUnlinked: troopUnlinked,
     };
   },
 
@@ -450,7 +538,8 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
       { value: 'resources.resolve', label: isRu ? 'Решимость (Resolve)' : 'Resolve Points' },
     ];
     if (actor) {
-      const prepared = actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
+      const prepared =
+        actor.system.derived !== undefined ? actor : preparePf2eActor(actor, livePreparation());
       for (const res of specialResources(prepared, isRu ? 'ru' : 'en')) {
         opts.push({ value: `resources.${res.slug}`, label: res.label });
       }
@@ -467,7 +556,8 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
   },
 
   readBarAttribute(actor: ActorDocument, attribute: string) {
-    const prepared = actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
+    const prepared =
+      actor.system.derived !== undefined ? actor : preparePf2eActor(actor, livePreparation());
     const sys = prepared.system as Record<string, unknown>;
     const attrs = (sys.attributes as Record<string, unknown> | undefined) ?? {};
     const derived = (sys.derived as Record<string, unknown> | undefined) ?? {};
@@ -531,7 +621,8 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
 
   getMovementSpeed(actor: ActorDocument, action: TokenDocument['movementAction']): number {
     if (action === 'crawl') return 5;
-    const prepared = actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
+    const prepared =
+      actor.system.derived !== undefined ? actor : preparePf2eActor(actor, livePreparation());
     let speeds: Record<string, number> = {};
     if (prepared.type === 'character') {
       speeds = (prepared.system.derived as CharacterDerivedData).speeds as unknown as Record<
@@ -540,6 +631,16 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
       >;
     } else if (prepared.type === 'npc') {
       speeds = (prepared.system.derived as NpcDerivedData).speeds ?? {};
+    } else if (prepared.type === 'familiar') {
+      speeds = ((prepared.system.derived as FamiliarDerivedData).speeds ?? {}) as Record<
+        string,
+        number
+      >;
+    } else if (prepared.type === 'vehicle') {
+      speeds = ((prepared.system.derived as VehicleDerivedData).speeds ?? {}) as Record<
+        string,
+        number
+      >;
     } else {
       const raw = (prepared.system.attributes as { speed?: Record<string, number> } | undefined)
         ?.speed;

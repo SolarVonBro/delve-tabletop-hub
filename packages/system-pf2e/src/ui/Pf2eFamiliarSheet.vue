@@ -1,42 +1,42 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
-import { heraldicPortraitDataUrl, type ActorDocument } from '@delve/shared';
+import { computed } from 'vue';
+import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
+import { DuiButton, DuiSelect, useI18n, vTooltip, type SelectOption } from '@delve/ui';
 import {
-  DuiAvatar,
-  DuiButton,
-  DuiIconButton,
-  DuiNumberField,
-  DuiSelect,
-  DuiTextArea,
-  DuiTextField,
-  type SelectOption,
-  useI18n,
-} from '@delve/ui';
-import Pf2eMaxHp from './Pf2eMaxHp.vue';
-import { SAVE_TYPES, SKILL_SLUGS, SPEED_TYPES, type AttributeSlug } from '../constants/index.js';
-import { CONDITION_CATALOG, type ConditionSlug } from '../conditions/index.js';
-import { prepareFamiliarData, type FamiliarDerivedData } from '../actors/index.js';
+  SPEED_TYPES,
+  condenseSenses,
+  senseLabel,
+  type AttributeSlug,
+  type SpeedType,
+} from '../constants/index.js';
+import {
+  livePreparation,
+  prepareFamiliarData,
+  type FamiliarDerivedData,
+} from '../actors/index.js';
+import type { RollInspectionReport } from '../rules/modifiers/index.js';
 import { FamiliarSystemSchema, type FamiliarSystemData } from '../schemas/index.js';
-import { getStatistic, statisticCheck, type HudStatistic } from '../hud/stats.js';
-import { formatCheckFormula } from '../rules/modifiers/index.js';
-import { resolvePf2eIcon } from '../icons/index.js';
-import { COMMON_FAMILIAR_ABILITIES } from './sheets/sheetDomainHelpers.js';
+import { togglesOf } from '../hud/shared.js';
+import Pf2eActionRow from './character/Pf2eActionRow.vue';
+import Pf2eCharEffectsTab from './character/Pf2eCharEffectsTab.vue';
+import Pf2eRollToggles from './character/Pf2eRollToggles.vue';
+import Pf2eFamiliarHeader from './familiar/Pf2eFamiliarHeader.vue';
+import Pf2eFamiliarSkills from './familiar/Pf2eFamiliarSkills.vue';
 import {
-  formatSigned,
+  formatBreakdownTooltip,
   getAttributeOptions,
-  getConditionLabel,
-  getSaveLabel,
+  reportToSheetModifiers,
+  withConditions,
+  type ConditionPatch,
 } from './pf2eSheetHelpers.js';
+import { useSheetDrag } from './sheetDrag.js';
+import { actOnSheet, checkOfReport } from './sheetRolls.js';
 
-const DELVE_DRAG_MIME = 'application/x-delve-drag';
-
+/** Familiar sheet matching `actors/familiar/sheet.hbs` of `foundryvtt/pf2e`. */
 const props = defineProps<{
   ctx: SheetContext<ActorDocument>;
 }>();
-
-const newAbility = ref('');
-const quickPickAbility = ref('');
 
 const loc = computed(() => props.ctx.locale.value);
 const { t } = useI18n();
@@ -45,7 +45,10 @@ const prepared = computed<ActorDocument | null>(() => {
   void props.ctx.revision.value;
   const doc = props.ctx.getDocument();
   if (!doc) return null;
-  return prepareFamiliarData(doc, { worldActors: props.ctx.getWorldActors() });
+  return prepareFamiliarData(doc, {
+    ...livePreparation(),
+    worldActors: props.ctx.getWorldActors(),
+  });
 });
 
 const rawSys = computed<FamiliarSystemData>(() =>
@@ -58,7 +61,7 @@ const derived = computed<FamiliarDerivedData | null>(
 const masterOptions = computed<SelectOption<string>[]>(() => {
   void props.ctx.revision.value;
   return [
-    { value: '', label: t('pf2e.familiar.noMaster') },
+    { value: '', label: t('pf2e.familiar.selectMaster') },
     ...props.ctx
       .getWorldActors()
       .filter((a) => a.type === 'character')
@@ -66,27 +69,60 @@ const masterOptions = computed<SelectOption<string>[]>(() => {
   ];
 });
 
-const abilityAttrOptions = computed(() => getAttributeOptions(loc.value));
-
-const quickAbilityOptions = computed<SelectOption<string>[]>(() => [
-  { value: '', label: t('pf2e.familiar.quickPickAbility') },
-  ...COMMON_FAMILIAR_ABILITIES.map((ab) => ({
-    value: loc.value === 'ru' ? ab.ru : ab.en,
-    label: `${loc.value === 'ru' ? ab.ru : ab.en} (${ab.category})`,
-  })),
+const abilityAttrOptions = computed<SelectOption<string>[]>(() => [
+  { value: '', label: t('pf2e.familiar.noAttribute') },
+  ...getAttributeOptions(loc.value),
 ]);
 
-const activeConditions = computed(() =>
-  Object.entries(rawSys.value.conditions ?? {})
-    .filter(([, v]) => v === true || (typeof v === 'number' && v > 0))
-    .map(([slug, val]) => ({
-      slug,
-      value: typeof val === 'number' ? val : null,
-      label: getConditionLabel(slug, loc.value),
-      icon: resolvePf2eIcon(`conditions/${slug}.webp`, 'condition'),
-      valued: Boolean(CONDITION_CATALOG[slug as ConditionSlug]?.valued),
-    })),
+const speedEntries = computed(() => {
+  const d = derived.value;
+  if (!d) return [];
+  return SPEED_TYPES.flatMap((type: SpeedType) => {
+    const value = d.speeds[type];
+    if (!value) return [];
+    const report = d.speedReports[type];
+    return [
+      {
+        type,
+        value,
+        label: t(`pf2e.common.speedTypes.${type}`),
+        tooltip: report ? formatBreakdownTooltip(report, loc.value) : undefined,
+      },
+    ];
+  });
+});
+
+const senseEntries = computed(() => {
+  const d = derived.value;
+  if (!d) return [];
+  return condenseSenses(d.senses).map((sense) => ({
+    slug: sense.type,
+    label: senseLabel(sense, loc.value),
+  }));
+});
+
+/** Embedded action items sorted by name, then sort (`FamiliarSheetPF2e#getData`). */
+const familiarAbilities = computed<ItemDocument[]>(() =>
+  [...(prepared.value?.items ?? [])]
+    .filter((it) => it.type === 'action')
+    .sort((a, b) => a.name.localeCompare(b.name, loc.value) || a.sort - b.sort),
 );
+
+const hasToggles = computed(() =>
+  prepared.value ? togglesOf(prepared.value).some((e) => e.placement === 'actions') : false,
+);
+
+const hasLimitedVisibleEffects = computed(() => {
+  const actor = prepared.value;
+  if (!actor) return false;
+  const hasConds = Object.values(rawSys.value.conditions).some(
+    (v) => v === true || (typeof v === 'number' && v > 0),
+  );
+  const hasEffects = actor.items.some(
+    (it) => ['effect', 'affliction'].includes(it.type) && it.system.unidentified !== true,
+  );
+  return hasConds || hasEffects;
+});
 
 function patchSystem(patch: Record<string, unknown>): void {
   if (!props.ctx.editable) return;
@@ -95,405 +131,380 @@ function patchSystem(patch: Record<string, unknown>): void {
   props.ctx.updateDocument({ system: { ...base, ...patch } });
 }
 
-function pickPortrait(): void {
-  if (!props.ctx.editable || !props.ctx.openFilePicker) return;
-  props.ctx.openFilePicker({
-    accept: 'image',
-    onPick: (refStr) => props.ctx.updateDocument({ img: refStr }),
-  });
+function patchAttributes(patch: Record<string, unknown>): void {
+  patchSystem({ attributes: { ...rawSys.value.attributes, ...patch } });
 }
 
-function addFamiliarAbility(explicitName?: string): void {
-  const clean = (explicitName ?? newAbility.value).trim();
-  if (!props.ctx.editable || !clean) return;
-  if (rawSys.value.details.abilities.includes(clean)) return;
+function patchConditions(patch: ConditionPatch): void {
+  patchSystem({ conditions: withConditions(rawSys.value.conditions, patch) });
+}
+
+function setCreature(ev: Event): void {
+  const value = (ev.target as HTMLInputElement).value.trim();
+  if (value !== rawSys.value.details.creature) {
+    patchSystem({ details: { ...rawSys.value.details, creature: value } });
+  }
+}
+
+function setMasterAbility(val: string): void {
   patchSystem({
-    details: {
-      ...rawSys.value.details,
-      abilities: [...rawSys.value.details.abilities, clean],
-    },
-  });
-  if (!explicitName) newAbility.value = '';
-  quickPickAbility.value = '';
-}
-
-function removeFamiliarAbility(idx: number): void {
-  if (!props.ctx.editable) return;
-  patchSystem({
-    details: {
-      ...rawSys.value.details,
-      abilities: rawSys.value.details.abilities.filter((_, i) => i !== idx),
-    },
+    master: { ...rawSys.value.master, ability: (val || null) as AttributeSlug | null },
   });
 }
 
-function setCurrentHp(val: number): void {
-  if (!props.ctx.editable || !derived.value) return;
-  patchSystem({
-    attributes: {
-      ...rawSys.value.attributes,
-      hp: {
-        ...rawSys.value.attributes.hp,
-        value: Math.max(0, Math.min(derived.value.maxHp, Math.trunc(val))),
-      },
-    },
-  });
-}
-
-/** Every skill by name, then the attack roll (`familiar/sheet.hbs`). */
-const skills = computed<HudStatistic[]>(() => {
-  const actor = prepared.value;
-  if (!actor) return [];
-  const statOf = (slug: string): HudStatistic[] => {
-    const stat = getStatistic(actor, slug, loc.value);
-    return stat ? [stat] : [];
-  };
-  return [
-    ...SKILL_SLUGS.flatMap(statOf).sort((a, b) => a.label.localeCompare(b.label, loc.value)),
-    ...statOf('attack-roll'),
-  ];
-});
-
-function rollStatistic(slug: string, ev?: MouseEvent): void {
-  const stat = prepared.value && getStatistic(prepared.value, slug, loc.value);
-  if (!prepared.value || !stat) return;
-  const isSave = (SAVE_TYPES as readonly string[]).includes(slug);
+function rollReport(
+  report: RollInspectionReport,
+  label: string,
+  kind: 'check' | 'save' | 'skill',
+  ev?: MouseEvent,
+): void {
+  if (!prepared.value) return;
   props.ctx.roll({
-    label: stat.label,
-    formula: formatCheckFormula(stat.mod),
-    kind: isSave ? 'save' : slug === 'perception' || slug === 'attack-roll' ? 'check' : 'skill',
-    check: statisticCheck(slug),
+    label,
+    formula: report.formula,
+    kind,
+    modifiers: reportToSheetModifiers(report, loc.value),
+    check: checkOfReport(prepared.value, report),
     skipDialog: ev?.shiftKey,
     speakerAlias: prepared.value.name,
   });
 }
 
-function onDropSheet(ev: DragEvent): void {
-  if (!props.ctx.editable || !ev.dataTransfer) return;
-  const raw = ev.dataTransfer.getData(DELVE_DRAG_MIME) || ev.dataTransfer.getData('text/plain');
-  if (!raw) return;
-  try {
-    const parsed = JSON.parse(raw) as { name?: string };
-    if (parsed.name) addFamiliarAbility(parsed.name);
-  } catch {
-    // ignore
-  }
+function browseAbilities(): void {
+  props.ctx.openCompendium({
+    tab: 'actions',
+    filters: { actionCategory: 'familiar' },
+  });
 }
+
+const { dragCard, dragItem, dropSheet } = useSheetDrag(props.ctx, prepared);
 </script>
 
 <template>
   <div
     v-if="prepared && derived"
-    class="pf2e-sheet"
+    class="pf2e-sheet familiar-sheet"
+    data-testid="pf2e-familiar-sheet"
     @dragover.prevent
-    @drop.prevent.stop="onDropSheet"
+    @drop.prevent.stop="dropSheet"
   >
-    <header class="pf2e-header">
-      <div class="pf2e-head-top">
-        <button
-          type="button"
-          class="pfs-portrait-btn"
-          :disabled="!ctx.editable || !ctx.openFilePicker"
-          :title="t('pf2e.character.changePortrait')"
-          @click="pickPortrait"
-        >
-          <DuiAvatar
-            :src="
-              prepared.img ||
-              heraldicPortraitDataUrl({ seed: prepared.id, name: prepared.name, size: 128 })
-            "
-            :name="prepared.name"
-            size="lg"
-          />
-        </button>
-        <div class="pf2e-head-main">
-          <div class="pf2e-name-row">
-            <DuiTextField
-              v-if="ctx.editable"
-              :model-value="prepared.name"
-              size="sm"
-              @update:model-value="ctx.updateDocument({ name: $event })"
-            />
-            <h2 v-else class="pf2e-name-title">{{ prepared.name }}</h2>
-            <span class="pf2e-level-pill">
-              {{ `${t('pf2e.familiar.familiarLv')} ${derived.level}` }}
-            </span>
-            <button
-              v-if="derived.masterName && derived.masterId"
-              type="button"
-              class="pf2e-roll-btn primary"
-              data-testid="pf2e-familiar-master-btn"
-              @click="ctx.openActorSheet?.(derived.masterId)"
-            >
-              {{ `${t('pf2e.familiar.master')} ${derived.masterName}` }}
-            </button>
-          </div>
-        </div>
-        <div class="pf2e-head-actions">
-          <DuiIconButton
-            v-if="ctx.isGm && ctx.spawnTokenOnScene"
-            icon="user-plus"
-            size="sm"
-            :label="t('pf2e.common.spawn')"
-            @click="ctx.spawnTokenOnScene()"
-          />
-          <DuiIconButton
-            v-if="ctx.editable"
-            icon="user"
-            size="sm"
-            :label="t('pf2e.common.prototypeToken')"
-            @click="ctx.openPrototypeTokenConfig()"
-          />
-          <DuiIconButton
-            v-if="ctx.isGm"
-            icon="key-round"
-            size="sm"
-            :label="t('pf2e.common.ownership')"
-            @click="ctx.openOwnership()"
-          />
-        </div>
-      </div>
-    </header>
+    <Pf2eFamiliarHeader
+      :ctx="ctx"
+      :actor="prepared"
+      :raw-sys="rawSys"
+      :derived="derived"
+      :master-options="masterOptions"
+      :locale="loc"
+      @patch-system="patchSystem"
+      @patch-attributes="patchAttributes"
+      @patch-conditions="patchConditions"
+      @roll-report="rollReport"
+      @roll-recovery="actOnSheet(ctx, 'dying-recovery')"
+    />
 
-    <div class="pf2e-body">
-      <div class="pf2e-scroll">
-        <!-- Auto-Inherited Vitals -->
-        <div class="pf2e-vitals-bar">
-          <div class="pf2e-stat-box">
-            <span class="pf2e-stat-label">{{ t('pf2e.common.hp') }}</span>
-            <div class="pf2e-hp-inline">
-              <input
-                type="number"
-                class="pf2e-mini-num"
-                :value="derived.currentHp"
-                :disabled="!ctx.editable"
-                @change="setCurrentHp(Number(($event.target as HTMLInputElement).value) || 0)"
-              />
-              <span>/</span>
-              <Pf2eMaxHp :max-hp="derived.maxHp" :synthetics="derived.synthetics" />
+    <div class="main-section">
+      <Pf2eFamiliarSkills
+        v-if="!ctx.isLimited"
+        :ctx="ctx"
+        :raw-sys="rawSys"
+        :derived="derived"
+        :locale="loc"
+        @patch-system="patchSystem"
+        @roll-report="rollReport"
+      />
+
+      <div class="main-container">
+        <template v-if="!ctx.isLimited">
+          <!-- Familiar Details -->
+          <section class="pf2e-card familiar-details" data-testid="pf2e-familiar-details">
+            <div class="pf2e-card-head">
+              <span>{{ t('pf2e.familiar.title') }}</span>
             </div>
-          </div>
-          <div class="pf2e-stat-box">
-            <span class="pf2e-stat-label">{{ t('pf2e.common.ac') }}</span>
-            <span class="pf2e-stat-val accent">{{ derived.ac }}</span>
-          </div>
-          <button
-            type="button"
-            class="pf2e-stat-box clickable"
-            @click="rollStatistic('perception', $event)"
-          >
-            <span class="pf2e-stat-label">{{ t('pf2e.common.perception') }}</span>
-            <span class="pf2e-stat-val">{{ formatSigned(derived.perception) }}</span>
-          </button>
-          <button
-            v-for="save in SAVE_TYPES"
-            :key="save"
-            type="button"
-            class="pf2e-stat-box clickable"
-            @click="rollStatistic(save, $event)"
-          >
-            <span class="pf2e-stat-label">{{ getSaveLabel(save, loc) }}</span>
-            <span class="pf2e-stat-val">{{ formatSigned(derived.saves[save]) }}</span>
-          </button>
-        </div>
 
-        <!-- Skills: a familiar without a master has none -->
-        <div v-if="derived.masterId" class="pf2e-card">
-          <div class="pf2e-card-head">{{ t('pf2e.familiar.skills') }}</div>
-          <div class="pfs-skills">
-            <button
-              v-for="skill in skills"
-              :key="skill.slug"
-              type="button"
-              class="pfs-skill"
-              :data-testid="`pf2e-familiar-${skill.slug}`"
-              @click="rollStatistic(skill.slug, $event)"
-            >
-              <span class="pfs-skill-mod">{{ formatSigned(skill.mod) }}</span>
-              <span>{{ skill.label }}</span>
-            </button>
-          </div>
-        </div>
+            <div class="detail-grid">
+              <label class="detail-field">
+                <span class="detail-lbl">{{ t('pf2e.familiar.creatureType') }}</span>
+                <input
+                  v-if="ctx.editable"
+                  type="text"
+                  class="detail-input"
+                  :value="rawSys.details.creature"
+                  :placeholder="t('pf2e.familiar.creaturePlaceholder')"
+                  data-testid="pf2e-familiar-creature"
+                  @change="setCreature"
+                />
+                <span v-else class="detail-val" data-testid="pf2e-familiar-creature">
+                  {{ rawSys.details.creature || '—' }}
+                </span>
+              </label>
 
-        <!-- Speeds & Conditions -->
-        <div class="pf2e-row pf2e-muted">
-          <span v-for="sp in SPEED_TYPES" v-show="rawSys.attributes.speed[sp] > 0" :key="sp">
-            {{
-              `${t(`pf2e.common.speedTypes.${sp}`)} ${t('pf2e.common.feet', { n: rawSys.attributes.speed[sp] })}`
-            }}
-          </span>
-          <span v-for="c in activeConditions" :key="c.slug" class="pf2e-cond-chip">
-            <img :src="c.icon" :alt="c.label" class="pfs-cond-icon" />
-            <span>{{ c.label }}</span>
-          </span>
-        </div>
+              <div v-if="derived.masterId" class="detail-field">
+                <span class="detail-lbl">{{ t('pf2e.familiar.spellcastingAttribute') }}</span>
+                <DuiSelect
+                  size="sm"
+                  :model-value="rawSys.master.ability ?? ''"
+                  :options="abilityAttrOptions"
+                  :disabled="!ctx.editable"
+                  :aria-label="t('pf2e.familiar.spellcastingAttribute')"
+                  data-testid="pf2e-familiar-ability-attr"
+                  @update:model-value="setMasterAbility($event)"
+                />
+              </div>
+            </div>
 
-        <!-- Master Binding -->
-        <div class="pf2e-card">
-          <div class="pf2e-card-head">{{ t('pf2e.familiar.masterBinding') }}</div>
-          <div class="pf2e-grid-3">
-            <DuiSelect
-              :model-value="rawSys.master.id ?? ''"
-              :options="masterOptions"
-              :label="t('pf2e.familiar.masterLabel')"
-              :disabled="!ctx.editable"
-              size="sm"
-              @update:model-value="
-                patchSystem({ master: { ...rawSys.master, id: $event || null } })
+            <template v-if="derived.masterId">
+              <div class="detail-field">
+                <span class="detail-lbl">{{ t('pf2e.familiar.totalAbilities') }}</span>
+                <div
+                  class="ability-total"
+                  :class="{ over: derived.usedAbilities > derived.abilityLimit }"
+                  data-testid="pf2e-familiar-ability-total"
+                >
+                  <strong>{{ derived.abilityLimit }}</strong>
+                  <span class="used">
+                    {{
+                      t('pf2e.familiar.abilitiesUsed', {
+                        used: derived.usedAbilities,
+                        max: derived.abilityLimit,
+                      })
+                    }}
+                  </span>
+                </div>
+              </div>
+
+              <div class="detail-grid">
+                <div class="detail-field">
+                  <span class="detail-lbl">{{ t('pf2e.character.speeds') }}</span>
+                  <ol class="tag-list" data-testid="pf2e-familiar-speeds">
+                    <li
+                      v-for="sp in speedEntries"
+                      :key="sp.type"
+                      v-tooltip="sp.tooltip"
+                      class="tag-pill"
+                      :data-testid="`pf2e-familiar-speed-${sp.type}`"
+                    >
+                      {{ `${sp.label} (${t('pf2e.common.feet', { n: sp.value })})` }}
+                    </li>
+                  </ol>
+                </div>
+
+                <div class="detail-field">
+                  <span class="detail-lbl">{{ t('pf2e.character.senses') }}</span>
+                  <ol class="tag-list" data-testid="pf2e-familiar-senses">
+                    <li
+                      v-for="sense in senseEntries"
+                      :key="sense.slug"
+                      class="tag-pill"
+                      :data-testid="`pf2e-familiar-sense-${sense.slug}`"
+                    >
+                      {{ sense.label }}
+                    </li>
+                  </ol>
+                </div>
+              </div>
+            </template>
+          </section>
+
+          <!-- Roll Option Toggles (e.g. Luminous) -->
+          <section v-if="hasToggles" class="pf2e-card" data-testid="pf2e-familiar-toggles">
+            <Pf2eRollToggles
+              :ctx="ctx"
+              :actor="prepared"
+              :locale="loc"
+              placement="actions"
+              @drag="
+                (ev, toggle) =>
+                  dragCard(ev, {
+                    id: `pf2e-toggle-${toggle.option}`,
+                    name: toggle.text[loc],
+                    actionId: `toggle-roll-option:${toggle.option}`,
+                    actionKind: 'toggle',
+                  })
               "
             />
-            <DuiSelect
-              :model-value="rawSys.master.ability"
-              :options="abilityAttrOptions"
-              :label="t('pf2e.familiar.spellcastingAttribute')"
-              :disabled="!ctx.editable"
-              size="sm"
-              @update:model-value="
-                patchSystem({ master: { ...rawSys.master, ability: $event as AttributeSlug } })
-              "
-            />
-            <DuiNumberField
-              :model-value="rawSys.details.abilityCount"
-              :label="t('pf2e.familiar.abilitySlots')"
-              :disabled="!ctx.editable"
-              :min="0"
-              :max="12"
-              size="sm"
-              @update:model-value="
-                $event !== null &&
-                patchSystem({ details: { ...rawSys.details, abilityCount: $event } })
-              "
-            />
-          </div>
-        </div>
+          </section>
 
-        <!-- Familiar & Master Abilities Pool -->
-        <div class="pf2e-card">
-          <div class="pf2e-card-head">
-            <span>
-              {{
-                `${t('pf2e.familiar.familiarMasterAbilities')} (${derived.usedAbilities} / ${derived.abilityLimit})`
-              }}
-            </span>
-            <DuiButton
-              v-if="ctx.editable"
-              variant="secondary"
-              icon="library"
-              size="sm"
-              data-testid="pf2e-familiar-browse-btn"
-              @click="ctx.openCompendium({ tab: 'other', category: 'familiar' })"
-            >
-              {{ t('pf2e.character.browseCompendium') }}
-            </DuiButton>
-          </div>
-          <div class="pf2e-row">
-            <span
-              v-for="(ab, idx) in rawSys.details.abilities"
-              :key="idx"
-              class="pf2e-cond-chip"
-              data-testid="pf2e-familiar-ability-chip"
-            >
-              <span>{{ ab }}</span>
-              <button
-                v-if="ctx.editable"
-                type="button"
-                class="pf2e-cond-btn"
-                @click="removeFamiliarAbility(idx)"
-              >
-                ×
-              </button>
-            </span>
-            <span v-if="rawSys.details.abilities.length === 0" class="pf2e-muted">—</span>
-          </div>
-          <div v-if="ctx.editable" class="pf2e-grid-2">
-            <div class="pf2e-row">
-              <DuiSelect v-model="quickPickAbility" :options="quickAbilityOptions" size="sm" />
+          <!-- Familiar & Master Abilities (embedded action items) -->
+          <section class="pf2e-card" data-testid="pf2e-familiar-abilities">
+            <div class="pf2e-card-head">
+              <span>{{ t('pf2e.familiar.familiarMasterAbilities') }}</span>
               <DuiButton
+                v-if="ctx.editable"
                 variant="secondary"
-                icon="plus"
+                icon="search"
                 size="sm"
-                :disabled="!quickPickAbility"
-                data-testid="pf2e-familiar-quick-add"
-                @click="addFamiliarAbility(quickPickAbility)"
+                data-testid="pf2e-familiar-browse-btn"
+                @click="browseAbilities"
               >
-                {{ t('pf2e.common.add') }}
+                {{ t('pf2e.gear.browse') }}
               </DuiButton>
             </div>
-            <div class="pf2e-row">
-              <DuiTextField
-                v-model="newAbility"
-                :placeholder="t('pf2e.familiar.abilitiesPlaceholder')"
-                size="sm"
-                @keyup.enter="addFamiliarAbility()"
+            <ol v-if="familiarAbilities.length > 0" class="ability-list">
+              <Pf2eActionRow
+                v-for="item in familiarAbilities"
+                :key="item.id"
+                :ctx="ctx"
+                :item="item"
+                :locale="loc"
+                :active="null"
+                creature
+                @drag="(ev, it) => dragItem(ev, it, 'action')"
               />
-              <DuiButton variant="secondary" icon="plus" size="sm" @click="addFamiliarAbility()">
-                {{ t('pf2e.common.add') }}
-              </DuiButton>
-            </div>
-          </div>
-        </div>
+            </ol>
+            <p v-else class="pf2e-muted empty-hint">{{ t('pf2e.familiar.noAbilities') }}</p>
+          </section>
+        </template>
 
-        <DuiTextArea
-          v-if="ctx.editable"
-          :model-value="rawSys.details.description"
-          :label="t('pf2e.common.description')"
-          :rows="3"
-          @update:model-value="patchSystem({ details: { ...rawSys.details, description: $event } })"
+        <!-- Conditions & Effects (visible in both full and limited views, matching familiar/sheet.hbs) -->
+        <Pf2eCharEffectsTab
+          inline
+          hide-empty
+          :ctx="ctx"
+          :actor="prepared"
+          :raw-sys="rawSys"
+          :locale="loc"
+          @patch-conditions="patchConditions"
         />
+        <p
+          v-if="ctx.isLimited && !hasLimitedVisibleEffects"
+          class="pf2e-muted empty-hint"
+          data-testid="pf2e-familiar-limited-empty"
+        >
+          {{ t('pf2e.character.noActiveEffects') }}
+        </p>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.pfs-skills {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-  gap: 2px 8px;
-}
-
-.pfs-skill {
+.familiar-sheet {
   display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+
+.main-section {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  border-top: 1px solid var(--dui-border-brass);
+}
+
+.main-container {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 12px;
+  overflow-y: auto;
+}
+
+.familiar-details {
+  display: flex;
+  flex-direction: column;
   gap: 8px;
-  align-items: baseline;
-  padding: 3px 6px;
-  font: inherit;
-  color: var(--dui-text);
-  text-align: left;
-  cursor: pointer;
-  background: none;
-  border: 0;
-  border-radius: 4px;
 }
 
-.pfs-skill:hover {
-  background: var(--dui-hover);
+.detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
 }
 
-.pfs-skill-mod {
-  min-width: 26px;
+.detail-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.detail-lbl {
+  color: var(--dui-accent);
+  font-size: 0.68rem;
   font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.detail-input {
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--dui-border-brass);
+  border-radius: var(--dui-radius-sm);
+  background: var(--dui-sunken);
+  color: var(--dui-text);
+  font: inherit;
+  font-size: 0.86rem;
+}
+
+.detail-input:focus {
+  outline: none;
+  border-color: var(--dui-accent);
+}
+
+.detail-val {
+  padding: 4px 6px;
+  border-radius: var(--dui-radius-sm);
+  background: var(--dui-sunken);
+  color: var(--dui-text);
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.ability-total {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: var(--dui-radius-sm);
+  background: var(--dui-sunken);
+  font-size: 0.92rem;
+}
+
+.ability-total strong {
   color: var(--dui-accent);
 }
 
-.pfs-portrait-btn {
+.ability-total.over strong,
+.ability-total.over .used {
+  color: var(--dui-warning);
+}
+
+.used {
+  color: var(--dui-text-muted);
+  font-size: 0.78rem;
+}
+
+.tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
   padding: 0;
-  border: 2px solid var(--dui-border-brass-strong);
-  border-radius: var(--dui-radius-md);
+  list-style: none;
+}
+
+.tag-pill {
+  padding: 2px 7px;
+  border: 1px solid var(--dui-border-brass);
+  border-radius: var(--dui-radius-sm);
   background: var(--dui-sunken);
-  cursor: pointer;
-  flex: none;
-  overflow: hidden;
-  line-height: 0;
+  color: var(--dui-text-secondary);
+  font-size: 0.78rem;
 }
 
-.pfs-portrait-btn:disabled {
-  cursor: default;
+.ability-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.pfs-cond-icon {
-  width: 16px;
-  height: 16px;
-  border-radius: 3px;
+.empty-hint {
+  margin: 4px 0 0;
+  font-size: 0.84rem;
 }
 </style>

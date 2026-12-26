@@ -17,6 +17,7 @@ export interface RuleValueContext {
   readonly selectionLabels?: Readonly<Record<string, string>>;
   readonly itemId?: string;
   readonly itemName?: string;
+  readonly itemDescription?: string;
   /** Items the item granted, by the flag of the rule. */
   readonly itemGrants?: Readonly<Record<string, { readonly id: string }>>;
   /** Counter value of the effect the rule belongs to. */
@@ -83,7 +84,7 @@ function findCall(expr: string, names: RegExp): MathCall | null {
  * `match(when(a, b), when(c, d), e)` are tried one after another.
  */
 export function rewriteMathCalls(expr: string): string {
-  const call = findCall(expr, /\b(ternary|match|gte|gt|lte|lt|eq|ne|and|or)\(/);
+  const call = findCall(expr, /\b(ternary|match|btwn|gte|gt|lte|lt|eq|ne|and|or)\(/);
   if (!call) return expr;
   const wrap = (arg: string): string => `(${rewriteMathCalls(arg)})`;
   const { name, args } = call;
@@ -97,6 +98,9 @@ export function rewriteMathCalls(expr: string): string {
     }, '0');
   } else if (name === 'ternary') {
     body = `${wrap(args[0]!)}?${wrap(args[1] ?? '0')}:${wrap(args[2] ?? '0')}`;
+  } else if (name === 'btwn') {
+    const val = wrap(args[0]!);
+    body = `${val}>=${wrap(args[1] ?? '0')}&&${val}<=${wrap(args[2] ?? '0')}`;
   } else body = args.map(wrap).join(COMPARE[name]!);
   return `${expr.slice(0, call.start)}(${body})${rewriteMathCalls(expr.slice(call.end + 1))}`;
 }
@@ -136,6 +140,7 @@ function resolveFieldPath(path: string, ctx: RuleValueContext): unknown {
     if (own === 'id' || own === '_id') return ctx.itemId;
     if (own === 'badge.value') return ctx.itemBadge;
     if (own === 'name') return ctx.itemName;
+    if (own === 'description' || own === 'description.value') return ctx.itemDescription;
     const grant = /^flags\.(?:system|pf2e)\.itemGrants\.(.+)$/.exec(own)?.[1];
     return grant ? readPath(ctx.itemGrants, grant) : undefined;
   }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { TokenHudDialog, TokenHudDialogField } from '@delve/sdk';
 import { DuiButton, DuiDialog, useI18n } from '@delve/ui';
 import { hudDragPayload, writeDragPayload } from '../../state/dragDrop';
@@ -30,10 +30,7 @@ function clamp(field: TokenHudDialogField): void {
   if (field.type !== 'number' || raw === '') return;
   const typed = Math.trunc(Number(raw));
   const value = Number.isFinite(typed) ? typed : Number(field.value);
-  values.value[field.id] = Math.max(
-    field.min ?? -Infinity,
-    Math.min(field.max ?? Infinity, value),
-  );
+  values.value[field.id] = Math.max(field.min ?? -Infinity, Math.min(field.max ?? Infinity, value));
 }
 
 type Form = NonNullable<TokenHudDialog['form']>;
@@ -48,10 +45,17 @@ function actionOf(form: Form, skip?: string): string {
   return `${form.actionPrefix}${query}`;
 }
 
-function confirm(): void {
+/** `extra` = the button that was pressed instead of the main one. */
+function confirm(extra?: string): void {
   const form = props.dialog?.form;
-  if (form) emit('run', actionOf(form));
+  if (form) emit('run', `${actionOf(form)}${extra ? `&${extra}=true` : ''}`);
 }
+
+const confirmText = computed(() => {
+  const form = props.dialog?.form;
+  const note = form?.confirmNote?.(values.value);
+  return `${form?.confirmLabel ?? ''}${note ? ` (${note})` : ''}`;
+});
 
 /** Statistic and DC under the name of the slot. */
 function noteOf(form: Form): string {
@@ -125,7 +129,7 @@ function onDrag(ev: DragEvent): void {
           </option>
         </select>
       </label>
-      <form v-if="dialog.form" class="had-form" @submit.prevent="confirm">
+      <form v-if="dialog.form" class="had-form" @submit.prevent="confirm()">
         <template v-for="field in dialog.form.fields" :key="field.id">
           <label class="had-field">
             <span>{{ field.label }}</span>
@@ -168,7 +172,14 @@ function onDrag(ev: DragEvent): void {
           />
         </template>
         <div class="had-submit">
-          <DuiButton type="submit" variant="primary">{{ dialog.form.confirmLabel }}</DuiButton>
+          <DuiButton type="submit" variant="primary">{{ confirmText }}</DuiButton>
+          <DuiButton
+            v-if="dialog.form.alternative"
+            data-testid="hud-dialog-alternative"
+            @click="confirm(dialog.form.alternative.id)"
+          >
+            {{ dialog.form.alternative.label }}
+          </DuiButton>
           <img
             v-if="dialog.form.drag?.img"
             v-tooltip="t('game.hud.sidebar.dragVariant')"

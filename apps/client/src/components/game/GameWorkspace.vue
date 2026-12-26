@@ -13,6 +13,10 @@ import {
 } from 'vue';
 import {
   prototypeTokenName,
+  stripTokenGroupFlags,
+  tokenGroupMembers,
+  tokenGroupOf,
+  tokenGroupSiblings,
   AudioPlaylistController,
   CardsController,
   ChatController,
@@ -37,6 +41,9 @@ import {
   chatVisibility,
   createDocument,
   resolveOwnership,
+  remainsOf,
+  shownIconsOf,
+  TOKEN_NAMES_SETTING_KEY,
   originOfMessage,
   filterDocumentForUser,
   hiddenCheckParams,
@@ -150,6 +157,7 @@ import {
   type LobbyPlayerInfo,
   type PlayerRoll,
   type PlayerRollResolver,
+  type ItemTransfer,
   type TradeAct,
   type TradeNote,
   type TradeParty,
@@ -238,6 +246,7 @@ import {
   type ItemHolder,
   type OpenItemQuestion,
 } from '../../state/actorItems';
+import { LootDesk, type LootAnswer, type LootUser } from '../../state/lootDesk';
 import { partyOf, TradeDesk, type TradeResult, type TradeUser } from '../../state/tradeDesk';
 import { createTrading, TRADE_NOTE_TONES } from '../../state/trading';
 import {
@@ -297,6 +306,10 @@ import {
   type DamageWorld,
 } from '../../state/damageCards';
 import DamageAdjustDialog from './DamageAdjustDialog.vue';
+import {
+  computePartyDepositPositions,
+  findPartyMemberTokens,
+} from '../../state/partyClownCar';
 import { closeHudSidebar, isHudWheelFree, useHudDragFade } from '../../state/hudSidebar';
 import { readPoolInput } from '../../state/poolInput';
 import {
@@ -446,6 +459,14 @@ import {
   type EncounterExclusion,
   type EncounterWorld,
 } from '../../state/encounters';
+import {
+  buildMultiTokenSpawnPlan,
+  combatantMatchesToken,
+  extractSharedGroupSystemPatch,
+  mergeSharedGroupSystemIntoDelta,
+  shouldConfirmCombatantDelete,
+  tokensOfCombatant,
+} from '../../state/tokenGroups';
 import Dice3dOverlay from '../Dice3dOverlay.vue';
 import LobbyModal from '../LobbyModal.vue';
 import DelveSyncModal from '../DelveSyncModal.vue';
@@ -806,6 +827,20 @@ function getSystemSetting<T = unknown>(key: string): T | undefined {
   );
 }
 
+function setSystemSetting(key: string, value: unknown): void {
+  if (!isGm.value || props.mode === 'player') return;
+  const systemId = props.world.system;
+  if (!systemId) return;
+  const candidates = [systemId, `delve.system.${systemId}`];
+  for (const pluginId of candidates) {
+    if (pluginManager.registry.listSettings(pluginId).some((s) => s.key === key)) {
+      pluginManager.registry.setSetting(pluginId, key, value);
+      editorRevision.value += 1;
+      return;
+    }
+  }
+}
+
 /** World settings (core, system, modules): stored by the GM, synced to players by the host session. */
 const worldSettings = markRaw(
   new WorldSettingsService({
@@ -842,7 +877,7 @@ function applyWorldSettingEffects(): void {
   applyDeadIcon();
   // Variant rules (Stamina, ABP, ...) change maximum HP, so the bars are read again
   syncAllTokenResourceBars();
-  const syncKey = JSON.stringify(tokenSyncOptions());
+  const syncKey = JSON.stringify([tokenSyncOptions(), getSystemSetting('encumbrance')]);
   if (isGm.value && engineRef.value && lastTokenSyncKey !== null && lastTokenSyncKey !== syncKey) {
     const ids = new Set(engineRef.value.tokens.getAllTokens().map((tok) => tok.actorId));
     for (const id of ids) if (id) syncTokensOfActor(id);
@@ -876,17 +911,36 @@ watch(
     showEncounters();
   },
 );
+let lastActiveTurnMarkerKey = '';
+function syncActiveTurnMarkers(): void {
+  const engine = engineRef.value;
+  if (!engine) return;
+  const combat = activeCombat.value;
+  const activeTurn =
+    combat && combat.started && combat.turn !== null ? combat.combatants[combat.turn] : null;
+  const tokenIds = activeTurn ? liveTokensOfCombatant(activeTurn).map((tok) => tok.id) : [];
+  const key = [...tokenIds].sort().join(',');
+  if (key === lastActiveTurnMarkerKey) return;
+  lastActiveTurnMarkerKey = key;
+  engine.setActiveTurnTokens(tokenIds);
+}
+
 watch(
   activeCombat,
   (combat, before) => {
     announceTurn(before, combat);
-    const activeTurn =
-      combat && combat.started && combat.turn !== null ? combat.combatants[combat.turn] : null;
-    engineRef.value?.setActiveTurnToken(activeTurn?.tokenId ?? null);
+    syncActiveTurnMarkers();
     engineRef.value?.setDistanceDisplayOptions({ inCombat: Boolean(combat?.started) });
   },
   { deep: true },
 );
+watch([currentSceneRef, editorRevision], () => {
+  if (activeCombat.value?.started) syncActiveTurnMarkers();
+  else if (lastActiveTurnMarkerKey !== '') {
+    lastActiveTurnMarkerKey = '';
+    engineRef.value?.setActiveTurnTokens([]);
+  }
+});
 
 /** Ownership of documents the GM creates, per the world's "player access" setting. */
 function defaultOwnership(): OwnershipConfig {
@@ -1903,7 +1957,7 @@ function canEditTokenDocument(tok: TokenDocument): boolean {
 
 function canViewTokenSheet(tok: TokenDocument): boolean {
   if (!tok.actorId) return false;
-  if (isGm.value) return true;
+  if (isGm.value || bodyOf(tok)) return true;
   const actor = actorsList.value.find((a) => a.id === tok.actorId);
   if (!actor) return false;
   const perm = resolveOwnership(actor.ownership, {
@@ -1999,6 +2053,9 @@ const actorHolder = (actorId: string): ItemHolder => {
 function tokenHolder(tokenId: string): ItemHolder | null {
   const token = tokenOnAnyScene(tokenId);
   if (!token?.actorId) return null;
+  const body = (): ActorDocument | null => bodyOf(tokenOnAnyScene(tokenId));
+  // Only the host changes somebody else's things
+  if (body()) return { id: `token:${tokenId}`, read: body, apply: () => undefined };
   const { actorId } = token;
   if (token.actorLink) return actorHolder(actorId);
   const read = (): ActorDocument | null => {
@@ -2030,16 +2087,50 @@ function tokenHolder(tokenId: string): ItemHolder | null {
   };
 }
 
+/** What a player finds on a dead creature of somebody else: the host sends it with the token. */
+function bodyOf(token: TokenDocument | null | undefined): ActorDocument | null {
+  if (!token?.actorId || isGm.value || canEditTokenDocument(token)) return null;
+  const remains = remainsOf(token);
+  return (
+    remains && createDocument('Actor', { ...remains, name: token.name }, { id: token.actorId })
+  );
+}
+
 /** Actor or unlinked token that a dragged card belongs to. */
 function giverOfPayload(payload: SheetDropPayload): ItemHolder | null {
   const token = payload.tokenId ? tokenHolder(payload.tokenId) : null;
   return token ?? (payload.actorId ? actorHolder(payload.actorId) : null);
 }
 
-/** The viewer may take things away from the holder. */
-function mayTakeFrom(holder: ItemHolder): boolean {
+function ownsHolder(holder: ItemHolder): boolean {
   const actor = holder.read();
   return actor !== null && ownsActor(actor);
+}
+
+/** Things of a chest, a shop or a dead creature are open to the viewer, who does not own it. */
+function isOpenHolder(holder: ItemHolder | null): boolean {
+  const actor = holder?.read();
+  if (!holder || !actor || ownsActor(actor)) return false;
+  const { tokenId } = partyOf(holder);
+  const token = tokenId ? tokenOnAnyScene(tokenId) : null;
+  return Boolean(
+    bodyOf(token) || lootProvider()?.isOpen(actor, accessTo(actor), token ?? undefined),
+  );
+}
+
+/** The viewer may take things away from the holder. */
+const mayTakeFrom = (holder: ItemHolder): boolean => ownsHolder(holder) || isOpenHolder(holder);
+
+/** The thing behind a dragged card. Coins of a purse are not items, so something stands in for them. */
+function thingOf(holder: ItemHolder | null, itemId: string): ItemDocument | null {
+  const actor = holder?.read();
+  if (!actor) return null;
+  const item = actor.items.find((it) => it.id === itemId);
+  const coins = item ? null : lootProvider()?.good(actor, itemId);
+  if (!coins) return item ?? null;
+  const { id, img, quantity } = coins;
+  const name = coins.name[sheetLocale.value];
+  return createDocument('Item', { name, img, type: 'treasure', system: { quantity } }, { id });
 }
 
 /** The item is taken away from whoever gives it; feats and spells are only copied. */
@@ -2052,11 +2143,12 @@ function askQuantity(
   /** Whose stacks the pieces may join; the giver itself when they are a present. */
   holder: ItemHolder,
   receiverName: string,
-  gift = false,
+  { gift = false, containerId }: { gift?: boolean; containerId?: string | null } = {},
 ): Promise<Pick<MoveOptions, 'quantity' | 'newStack'> | null> {
   const actor = holder.read();
   const system = pluginManager.registry.getActorItems();
-  const known = actor && system?.askQuantity?.({ actor, item, locale: sheetLocale.value });
+  const known =
+    actor && system?.askQuantity?.({ actor, item, containerId, locale: sheetLocale.value });
   if (!known) return Promise.resolve({});
   return new Promise((resolve) => {
     const actionPrefix = 'transfer?';
@@ -2107,7 +2199,103 @@ function askQuantity(
   });
 }
 
-/** Hands an item over; a stack asks how many pieces first (`moveItemBetweenActors`). */
+/** Asks how many pieces are bought, sold or taken, with the price; `null` = the window was closed. */
+function askDeal(
+  from: ActorDocument,
+  to: ActorDocument,
+  item: ItemDocument,
+  options: MoveOptions,
+): Promise<Pick<ItemTransfer, 'quantity' | 'newStack' | 'isGift'> | null> {
+  const provider = lootProvider();
+  const rawDeal = provider?.dealOf(from, to) ?? null;
+  const owned = item.system.quantity;
+  const known = provider?.ask({
+    from,
+    to,
+    itemId: item.id,
+    containerId: options.containerId,
+    locale: sheetLocale.value,
+    // The goods of somebody else's shop are never for nothing
+    mayGive: rawDeal === 'sale' || ownsActor(from),
+  });
+  if (!known) return Promise.resolve({ quantity: typeof owned === 'number' ? owned : 1 });
+  // Coins are handed over directly, never bought or sold for another price
+  const deal = known.price ? rawDeal : null;
+  const name = provider?.good(from, item.id)?.name[sheetLocale.value] ?? item.name;
+  const mayGive = deal !== null && (deal === 'sale' || ownsActor(from));
+  const names = { item: name, actor: to.name || t('game.hud.unknownCreature') };
+  return new Promise((resolve) => {
+    const actionPrefix = 'deal?';
+    hudDialog.value = {
+      dialog: {
+        title: deal
+          ? t(`game.loot.${deal}Title`, names)
+          : `${t('game.hud.transferTitle')}: ${name}`,
+        hint: deal
+          ? t(`game.loot.${deal}Prompt`, names)
+          : t('game.hud.transferHint', { target: names.actor }),
+        ...(item.img ? { img: item.img } : {}),
+        form: {
+          actionPrefix,
+          confirmLabel: t(
+            deal
+              ? `game.loot.${deal === 'purchase' ? 'purchase' : 'sell'}`
+              : 'game.hud.transferConfirm',
+          ),
+          ...(known.price
+            ? {
+                confirmNote: ({ quantity }) =>
+                  known.price?.(
+                    Math.max(1, Math.min(known.max, Math.trunc(Number(quantity)) || 1)),
+                  ) ?? '',
+              }
+            : {}),
+          ...(mayGive ? { alternative: { id: 'gift', label: t('game.loot.give') } } : {}),
+          fields: [
+            ...(known.max > 1
+              ? ([
+                  {
+                    id: 'quantity',
+                    type: 'number',
+                    label: t('game.hud.transferQuantity'),
+                    value: known.quantity,
+                    min: 1,
+                    max: known.max,
+                    slider: true,
+                  },
+                ] as const)
+              : []),
+            ...(known.stackable
+              ? ([
+                  {
+                    id: 'newStack',
+                    type: 'checkbox',
+                    label: t('game.hud.transferNewStack'),
+                    value: false,
+                  },
+                ] as const)
+              : []),
+          ],
+        },
+      },
+      actorId: to.id,
+      tokenId: '',
+      run: (actionId) => {
+        const answer = new URLSearchParams(actionId.slice(actionPrefix.length));
+        const quantity = Math.max(1, Math.trunc(Number(answer.get('quantity') ?? 1)) || 1);
+        const isGift = answer.get('gift') === 'true';
+        resolve({ quantity, newStack: answer.get('newStack') === 'true', isGift });
+      },
+      cancel: () => resolve(null),
+    };
+  });
+}
+
+/**
+ * Hands an item over; a stack asks how many pieces first (`moveItemBetweenActors`). Deals with a merchant
+ * and things that are not the viewer's own go through the host, and the chat tells of them: the answer is
+ * `null` then.
+ */
 async function handOver(
   giver: ItemHolder,
   item: ItemDocument,
@@ -2115,9 +2303,27 @@ async function handOver(
   receiverName: string,
   options: MoveOptions = {},
 ): Promise<ItemDocument | null> {
-  const asks = options.quantity === undefined && isGear(item);
-  const answer = asks ? await askQuantity(item, receiver, receiverName) : {};
-  return answer && actorItems.move(giver, item.id, receiver, { ...options, ...answer });
+  const [from, to] = [giver.read(), receiver.read()];
+  if (!from || !to) return null;
+  const isOurs = ownsActor(from) && ownsActor(to);
+  const isStored = from.items.some((it) => it.id === item.id);
+  const isDeal = Boolean(lootProvider()?.dealOf(from, to)) && !options.copy;
+  if (!isGear(item) || (isOurs && isStored && !isDeal)) {
+    const asks = options.quantity === undefined && isGear(item);
+    const answer = asks ? await askQuantity(item, receiver, receiverName, options) : {};
+    return answer && actorItems.move(giver, item.id, receiver, { ...options, ...answer });
+  }
+  const answer = await askDeal(from, to, item, options);
+  if (!answer) return null;
+  const containerId = options.containerId ?? undefined;
+  await transferLoot({
+    from: partyOf(giver),
+    to: partyOf(receiver),
+    itemId: item.id,
+    ...answer,
+    ...(containerId ? { containerId } : {}),
+  });
+  return null;
 }
 
 /** One after another: equal things have to find the stack that the one before has made. */
@@ -2130,10 +2336,126 @@ async function receiveItems(holder: ItemHolder, items: readonly ReceivedItem[]):
 /** The scene keeps what belongs to a token of its own. */
 function holderChanged({ id }: ItemHolder): void {
   if (!id.startsWith('token:')) return;
+  syncUnlinkedToken(id.slice('token:'.length));
   commitSceneMutation(t('game.history.objectEdit'));
   editorRevision.value += 1;
   syncSelectedTokenHud();
 }
+
+// ---------------------------------------------------------------------------
+// Chests, shops and dead creatures
+// ---------------------------------------------------------------------------
+const lootProvider = () => pluginManager.registry.getActorItems()?.loot ?? null;
+
+const lootUser = ({ id, name, characterId }: UserDocument): LootUser => {
+  const holder = characterId ? actorHolder(characterId) : null;
+  return { id, name, character: holder?.read() ? publicNameOf(holder) : null };
+};
+
+/** Things that go from or to somebody who is not the player's own are moved here, on the side of the GM. */
+const lootDesk = new LootDesk({
+  provider: lootProvider,
+  locale: () => sheetLocale.value,
+  holder: (party) => holderOfParty(party),
+  token: tokenOnAnyScene,
+  access: ({ id }, actor) =>
+    id === viewerUserId.value && isGm.value
+      ? OWNERSHIP_LEVELS.OWNER
+      : resolveOwnership(actor.ownership, { id, role: USER_ROLES.PLAYER }),
+  nameOf: (holder) => {
+    const actor = holder.read();
+    if (actor?.type === 'party') return t('game.loot.partyStash');
+    const { tokenId } = partyOf(holder);
+    const token = tokenId ? tokenOnAnyScene(tokenId) : playedTokenOf(holder);
+    const isUnknown = token && actor?.type === 'npc' && isTokenNameSecret(token, actor);
+    return isUnknown ? t('game.loot.unknownCreature') : publicNameOf(holder);
+  },
+  changed: holderChanged,
+  tell: ({ speaker: alias, ...card }, user, speaker) => {
+    const token = speaker && playedTokenOf(speaker);
+    const isMaster = user.id === viewerUserId.value && isGm.value;
+    chatCtrl.postCard(card, {
+      author: { ...user, role: isMaster ? USER_ROLES.GM : USER_ROLES.PLAYER },
+      speaker: {
+        scene: token ? (sceneWithToken(token.id)?.id ?? null) : null,
+        actor: speaker?.read()?.id ?? null,
+        token: token?.id ?? null,
+        alias,
+      },
+    });
+    refreshWorkspaceState();
+  },
+});
+
+/** Players do not know what this creature is called (`playersCanSeeName`). */
+function isTokenNameSecret(token: TokenDocument, actor: ActorDocument): boolean {
+  return (
+    getSystemSetting(TOKEN_NAMES_SETTING_KEY) === true &&
+    token.displayName !== 'always' &&
+    token.displayName !== 'hover' &&
+    !checkWorld.hasPlayerOwner(actor)
+  );
+}
+
+async function transferLoot(transfer: ItemTransfer): Promise<void> {
+  const session = remotePlayerClient();
+  const viewer = worldUsersList.value.find((u) => u.id === viewerUserId.value);
+  const answer = session
+    ? await askHost<LootAnswer>(session, { type: 'item.transfer', transfer })
+    : await lootDesk.transfer(
+        viewer ? lootUser(viewer) : { id: viewerUserId.value, name: '', character: null },
+        transfer,
+      );
+  if (answer) notify(t(`game.loot.refusal.${answer}`), 'warning');
+}
+
+/** The creature that takes things for a player: the one they play. */
+function takerOfViewer(): ItemHolder | null {
+  const known = worldUsersList.value.find((u) => u.id === viewerUserId.value)?.characterId;
+  for (const id of [selectedCharacterId.value, known]) {
+    const holder = id ? actorHolder(id) : null;
+    if (holder && ownsHolder(holder)) return holder;
+  }
+  return null;
+}
+
+function takeForViewer(giver: ItemHolder | null, itemId: string): void {
+  const item = thingOf(giver, itemId);
+  const taker = takerOfViewer();
+  if (!giver || !item) return;
+  if (taker) void handOver(giver, item, taker, taker.read()?.name ?? '');
+  else notify(t('game.loot.noCharacter'), 'warning');
+}
+
+/** What the sheet of a chest does with the tokens on the map and with the stash of the party. */
+const lootActions = (party: TradeParty) => ({
+  getSelectedTokens: () => {
+    const own = holderOfParty(party)?.id;
+    return controlledTokenIds().flatMap((id) => {
+      const token = tokenOnAnyScene(id);
+      const holder = tokenHolder(id);
+      const actor = holder?.read();
+      if (!token || !actor || holder?.id === own) return [];
+      return [
+        {
+          id,
+          name: token.name || actor.name,
+          img: displaySrc(token.texture.src || actor.img || ''),
+          isPlayerOwned: checkWorld.hasPlayerOwner(actor),
+        },
+      ];
+    });
+  },
+  lootTokens: async (tokenIds: readonly string[]) => {
+    let count = 0;
+    for (const tokenId of tokenIds) {
+      if (isGm.value && (await lootDesk.transferAll({ tokenId }, party))) count += 1;
+    }
+    return count;
+  },
+  sendEverything: (actorId: string) =>
+    isGm.value ? lootDesk.transferAll(party, { actorId }) : Promise.resolve(false),
+});
 
 // ---------------------------------------------------------------------------
 // Trades between users
@@ -2331,14 +2653,14 @@ async function offerItem(
     provider &&
     networkConnected.value &&
     isGear(item) &&
-    mayTakeFrom(giver) &&
+    ownsHolder(giver) &&
     // Whoever cannot be seen here is known to the host
     (!trader.actor || provider.relation(self, trader.actor));
   if (!isPossible) {
     notify(t('docs.hotbar.noRights'), 'warning');
     return;
   }
-  const answer = gift ? await askQuantity(item, giver, trader.name, true) : {};
+  const answer = gift ? await askQuantity(item, giver, trader.name, { gift: true }) : {};
   if (!answer) return;
   await trading.request(
     {
@@ -2356,9 +2678,14 @@ function offerToToken(payload: DelveDragPayload, token: TokenDocument, gift: boo
   const isThing =
     payload.kind === 'Item' || (payload.kind === 'SystemAction' && payload.actionKind === 'item');
   const giver = isThing ? giverOfPayload(payload as SheetDropPayload) : null;
-  const item = giver?.read()?.items.find((it) => it.id === (payload.itemId || payload.id));
+  const item = thingOf(giver, payload.itemId || payload.id);
   if (!giver || !item || !isGear(item)) return false;
-  const actor = tokenHolder(token.id)?.read() ?? null;
+  const holder = tokenHolder(token.id);
+  if (holder && isOpenHolder(holder) && mayTakeFrom(giver)) {
+    if (holder.id !== giver.id) void handOver(giver, item, holder, token.name);
+    return true;
+  }
+  const actor = holder?.read() ?? null;
   void offerItem(giver, item, { party: { tokenId: token.id }, actor, name: token.name }, gift);
   return true;
 }
@@ -2373,15 +2700,27 @@ function canTradeWith(self: ActorDocument, trader: ActorDocument): boolean {
   );
 }
 
-/** Menu of an actor in the sidebar: "Request Trade" (`ActorDirectoryPF2e`). */
+/** Menu of an actor in the sidebar: Activate Party (GM) and "Request Trade" (`ActorDirectoryPF2e`). */
 function actorMenu(actorId: string): readonly MenuEntry[] {
+  const entries: MenuEntry[] = [];
   const trader = actorsList.value.find((a) => a.id === actorId);
+  if (!trader) return entries;
+
+  if (isGm.value && trader.type === 'party' && trader.id !== partyActor.value?.id) {
+    entries.push({
+      id: 'activate-party',
+      label: t('docs.directory.activateParty'),
+      icon: 'star',
+      onSelect: () => activateParty(trader.id),
+    });
+  }
+
   const engine = engineRef.value;
-  if (!trader || !networkConnected.value || trading.isBusy.value) return [];
+  if (!networkConnected.value || trading.isBusy.value) return entries;
   const selected = (engine?.tokens.getSelectedIds() ?? []).flatMap(
     (id) => engine?.tokens.getToken(id) ?? [],
   );
-  if (selected.some((tok) => tok.actorId === actorId)) return [];
+  if (selected.some((tok) => tok.actorId === actorId)) return entries;
   const ownId =
     selectedCharacterId.value ??
     worldUsersList.value.find((u) => u.id === viewerUserId.value)?.characterId;
@@ -2392,27 +2731,26 @@ function actorMenu(actorId: string): readonly MenuEntry[] {
   const isPossible = self
     ? canTradeWith(self, trader)
     : actorsList.value.some((actor) => canTradeWith(actor, trader));
-  if (!isPossible) return [];
-  return [
-    {
-      id: 'trade',
-      label: t('game.trade.menu'),
-      icon: 'arrow-left-right',
-      onSelect: () => {
-        if (holder && self) {
-          void trading.request({ self: partyOf(holder), trader: { actorId } }, trader.name);
-        } else {
-          notify(t('game.trade.selectToken'), 'warning');
-        }
-      },
+  if (!isPossible) return entries;
+  entries.push({
+    id: 'trade',
+    label: t('game.trade.menu'),
+    icon: 'arrow-left-right',
+    onSelect: () => {
+      if (holder && self) {
+        void trading.request({ self: partyOf(holder), trader: { actorId } }, trader.name);
+      } else {
+        notify(t('game.trade.selectToken'), 'warning');
+      }
     },
-  ];
+  });
+  return entries;
 }
 
 /** Item behind a dragged card: from the world, an actor, the card itself or the compendium. */
 async function itemOfPayload(payload: DelveDragPayload): Promise<ItemDocument | null> {
   const holder = giverOfPayload(payload as SheetDropPayload);
-  const own = holder?.read()?.items.find((it) => it.id === (payload.itemId || payload.id));
+  const own = thingOf(holder, payload.itemId || payload.id);
   const world = own ?? itemsList.value.find((it) => it.id === payload.id);
   if (world) return world;
   if (payload.rawDocument) {
@@ -2525,13 +2863,17 @@ function viewEncounter(): EncounterView | null {
     turn: combat.turn,
     round: combat.round,
     threat: encounterThreat,
-    combatants: combat.combatants.map((c) => ({
-      tokenId: c.tokenId,
-      actorId: c.actorId,
-      linked: (c.tokenId ? tokenOnAnyScene(c.tokenId)?.actorLink : undefined) ?? true,
-      initiative: c.initiative,
-      statistic: c.initiativeStatistic,
-    })),
+    combatants: combat.combatants.map((c) => {
+      const groupToks = anySceneTokensOfCombatant(c);
+      return {
+        tokenId: c.tokenId,
+        ...(groupToks.length > 1 ? { tokenIds: groupToks.map((t) => t.id) } : {}),
+        actorId: c.actorId,
+        linked: (c.tokenId ? tokenOnAnyScene(c.tokenId)?.actorLink : undefined) ?? true,
+        initiative: c.initiative,
+        statistic: c.initiativeStatistic,
+      };
+    }),
   };
 }
 
@@ -2548,7 +2890,13 @@ function trackEffects(endedEncounter: CombatDocument | null = null): void {
   const automation = pluginManager.registry.getCombatAutomation();
   if (!automation?.trackEffects || !keepsTime()) return;
   const clock = gameClock();
-  const fought = new Set(endedEncounter?.combatants.flatMap((c) => c.tokenId ?? c.actorId ?? []));
+  const fought = new Set(
+    endedEncounter?.combatants.flatMap((c) => [
+      ...anySceneTokensOfCombatant(c).map((t) => t.id),
+      ...(c.tokenId ? [c.tokenId] : []),
+      ...(c.actorId ? [c.actorId] : []),
+    ]),
+  );
   const hasEffects = (items: readonly ItemDocument[]): boolean =>
     items.some((it) => it.type === 'effect');
   let onScene = false;
@@ -2762,6 +3110,7 @@ function syncTokenResourcesForToken(tokenId: string, flash: 'damage' | 'heal' | 
 
   // Sync non-condition active Effects, Afflictions, and Rule Element `TokenEffectIcon` badges onto the token!
   const extraIcons: TokenExtraEffectIcon[] = [];
+  const seesInside = isGm.value || (actor !== null && accessTo(actor) >= OWNERSHIP_LEVELS.OBSERVER);
   if (actor) {
     const seen = new Set<string>();
     for (const it of actor.items) {
@@ -2786,18 +3135,28 @@ function syncTokenResourcesForToken(tokenId: string, flash: 'damage' | 'heal' | 
         badge: badgeVal,
       });
     }
-    const overrides = (
+    const derivedIcons = (
       actor.system.derived as
-        { tokenOverrides?: { effectIcons?: Array<{ path: string; slug?: string }> } } | undefined
-    )?.tokenOverrides;
-    if (Array.isArray(overrides?.effectIcons)) {
-      for (let idx = 0; idx < overrides.effectIcons.length; idx++) {
-        const entry = overrides.effectIcons[idx]!;
+        | { tokenOverrides?: { effectIcons?: { slug?: string; img: string; label?: string }[] } }
+        | undefined
+    )?.tokenOverrides?.effectIcons;
+    if (seesInside && Array.isArray(derivedIcons)) {
+      for (let idx = 0; idx < derivedIcons.length; idx++) {
+        const entry = derivedIcons[idx]!;
         const slug = `re:${entry.slug || idx}`;
         if (seen.has(slug)) continue;
         seen.add(slug);
-        extraIcons.push({ slug, img: resolveMediaUrl(entry.path) });
+        const img = isAssetSrc(entry.img)
+          ? resolveMediaUrl(entry.img)
+          : (resolveEntityIcon(entry.img, 'effect') ?? '');
+        extraIcons.push({ slug, name: entry.label, img });
       }
+    }
+  }
+  if (!seesInside) {
+    // The insides of the actor stay with the host: the token brings the icons that come from them
+    for (const { slug, img, label } of shownIconsOf(tok)) {
+      extraIcons.push({ slug: `re:${slug}`, name: label, img: resolveMediaUrl(img) });
     }
   }
   engine.setTokenExtraEffects(tokenId, extraIcons);
@@ -2849,12 +3208,23 @@ function buildTokenHudSnapshotForId(tokenId: string): TokenHudSnapshot | null {
   if (!tok) return null;
   const actor = getEffectiveActorForToken(tok);
   const hp = resolveTokenHpState(tok, actor);
-  const inCombat = Boolean(activeCombat.value?.combatants.some((c) => c.tokenId === tok.id));
+  const inCombat = Boolean(
+    activeCombat.value?.combatants.some((c) =>
+      combatantMatchesToken(c, tok, currentSceneRef.value?.id),
+    ),
+  );
   const userRole = isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER;
   const canConfigure =
     isGm.value ||
     (canEditTokenDocument(tok) &&
       worldSettings.hasPermission({ id: viewerUserId.value, role: userRole }, 'tokenConfigure'));
+  const partyClownCar: 'deposit' | 'retrieve' | null = (() => {
+    if (actor?.type !== 'party') return null;
+    const details = actor.system.details as { memberIds?: unknown } | undefined;
+    const memberIds = Array.isArray(details?.memberIds) ? (details.memberIds as string[]) : [];
+    const present = findPartyMemberTokens(engine.tokens.getAllTokens(), memberIds);
+    return present.length > 0 ? 'retrieve' : 'deposit';
+  })();
   return {
     document: tok,
     actorType: actor?.type,
@@ -2876,6 +3246,7 @@ function buildTokenHudSnapshotForId(tokenId: string): TokenHudSnapshot | null {
     canConfigure,
     canOpenSheet: canViewTokenSheet(tok),
     selectedCount: Math.max(1, engine.tokens.getSelectedIds().length),
+    partyClownCar,
     screenBounds: engine.getTokenScreenBounds(tok.id),
   };
 }
@@ -3314,7 +3685,50 @@ function handleEffectsPanelCondition(slug: string, action: 'increase' | 'decreas
 }
 
 // --- Owned actors and the patch bar -----------------------------------------------------------------
-const partyActor = computed(() => actorsList.value.find((a) => a.type === 'party') ?? null);
+/** The sidebar of a player is without the chests they only know from the map. */
+const listedActors = computed(() => {
+  const loot = lootProvider();
+  const user = { id: viewerUserId.value, role: USER_ROLES.PLAYER };
+  return isGm.value || !loot
+    ? actorsList.value
+    : actorsList.value.filter((a) => loot.isListed(a, resolveOwnership(a.ownership, user)));
+});
+const partyActor = computed(() => {
+  const parties = actorsList.value.filter((a) => a.type === 'party');
+  if (parties.length === 0) return null;
+  const activeSetting = getSystemSetting<string>('activeParty');
+  if (activeSetting) {
+    const found = parties.find((a) => a.id === activeSetting);
+    if (found) return found;
+  }
+  return (
+    parties.find((a) => (a.system.details as { active?: unknown } | undefined)?.active === true) ??
+    parties[0]!
+  );
+});
+
+function activateParty(partyId: string): void {
+  if (!isGm.value) return;
+  const target = actorsList.value.find((a) => a.id === partyId && a.type === 'party');
+  if (!target) return;
+  setSystemSetting('activeParty', partyId);
+  const now = Date.now();
+  actorsList.value = actorsList.value.map((a) => {
+    if (a.type !== 'party') return a;
+    const details = (a.system.details ?? {}) as Record<string, unknown>;
+    const nextActive = a.id === partyId;
+    if (details.active === nextActive) return a;
+    const updated: ActorDocument = {
+      ...a,
+      updatedAt: now,
+      system: { ...a.system, details: { ...details, active: nextActive } },
+    };
+    hostSessionRef.value?.state.upsertDocument('Actor', updated);
+    void localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Actor', updated);
+    return updated;
+  });
+  editorRevision.value += 1;
+}
 const partyMembers = computed<ActorDocument[]>(() => {
   const details = partyActor.value?.system.details as { memberIds?: unknown } | undefined;
   const ids = Array.isArray(details?.memberIds) ? (details.memberIds as string[]) : [];
@@ -3323,10 +3737,11 @@ const partyMembers = computed<ActorDocument[]>(() => {
   return members.length > 0 ? members : actorsList.value.filter((a) => a.type === 'character');
 });
 
+const accessTo = (actor: ActorDocument): OwnershipLevel =>
+  resolveOwnership(actor.ownership, { id: viewerUserId.value, role: USER_ROLES.PLAYER });
+
 function ownsActor(actor: ActorDocument): boolean {
-  if (isGm.value) return true;
-  const viewer = { id: viewerUserId.value, role: USER_ROLES.PLAYER };
-  return resolveOwnership(actor.ownership, viewer) >= OWNERSHIP_LEVELS.OWNER;
+  return isGm.value || accessTo(actor) >= OWNERSHIP_LEVELS.OWNER;
 }
 
 /** Attack, damage and area of a card belong to the owner of its creature. */
@@ -3705,12 +4120,17 @@ function markDeadAtZero(tokenId: string, hp: number, instantDeath = false): bool
   if (isNpc ? mode === 'neither' : actor.type !== 'character' || mode !== 'both') return false;
   const dead = hp <= 0;
   if (dead && !isNpc && !instantDeath) return false;
-  if (dead === (tok.overlayEffect === 'dead')) return false;
+  const targets = [tok, ...siblingsOfToken(tok)];
   const mark: Partial<TokenDocument> = { overlayEffect: dead ? 'dead' : null };
-  if (onCanvas(tokenId)) engineRef.value?.updateToken(tokenId, mark);
-  else updateStoredToken(tokenId, mark);
-  if (isGm.value) markCombatantDefeated(tokenId, dead);
-  return true;
+  let changed = false;
+  for (const target of targets) {
+    if (dead === (target.overlayEffect === 'dead')) continue;
+    if (onCanvas(target.id)) engineRef.value?.updateToken(target.id, mark);
+    else updateStoredToken(target.id, mark);
+    changed = true;
+  }
+  if (changed && isGm.value) markCombatantDefeated(tokenId, dead);
+  return changed;
 }
 
 /** Hit Points typed over a token are damage or healing (Foundry `modifyTokenAttribute`). */
@@ -3764,7 +4184,7 @@ function changeHpOfToken(tokenId: string, expr: string): void {
   } else {
     updateTokenDelta(mut.tokenId, { delta: mut.delta });
     markDeadAtZero(mut.tokenId, nextHp);
-    syncTokenResourcesForToken(hud.document.id, flash);
+    syncTokenAndGroupResources(hud.document.id, flash);
     commitSceneMutation(t('game.hud.hp'), `hud:hp:${hud.document.id}`);
   }
   syncSelectedTokenHud();
@@ -3937,7 +4357,13 @@ function handleHudToggleOverlay(slug: string, targetTokenId?: string): void {
     if (!tok || !canEditTokenDocument(tok)) continue;
     const nextOverlay = tok.overlayEffect === slug ? null : slug;
     engine.updateToken(id, { overlayEffect: nextOverlay });
-    if (slug === 'dead' && isGm.value) markCombatantDefeated(id, nextOverlay === 'dead');
+    if (slug === 'dead') {
+      for (const sib of siblingsOfToken(tok)) {
+        if (onCanvas(sib.id)) engine.updateToken(sib.id, { overlayEffect: nextOverlay });
+        else updateStoredToken(sib.id, { overlayEffect: nextOverlay });
+      }
+      if (isGm.value) markCombatantDefeated(id, nextOverlay === 'dead');
+    }
   }
   commitSceneMutation(t('game.hud.status'));
   refreshWorkspaceState();
@@ -4061,6 +4487,55 @@ function handleHudToggleCombat(): void {
   if (hud.inCombat) takeOutOfCombat(tokenIds);
   else bringIntoCombat(tokenIds);
   syncSelectedTokenHud();
+}
+
+/** Deposits or retrieves party-member tokens around a Party token (`PartyClownCar`). */
+function handleHudPartyClownCar(): void {
+  const engine = engineRef.value;
+  const hud = openTokenHudSnapshot.value;
+  const scene = engine?.exportSceneDocument() ?? currentSceneRef.value;
+  if (!engine || !hud || !scene || !isGm.value) return;
+  const partyDoc = actorsList.value.find((a) => a.id === hud.document.actorId && a.type === 'party');
+  if (!partyDoc) return;
+  const details = partyDoc.system.details as { memberIds?: unknown } | undefined;
+  const memberIds = Array.isArray(details?.memberIds) ? (details.memberIds as string[]) : [];
+  const present = findPartyMemberTokens(engine.tokens.getAllTokens(), memberIds);
+
+  if (present.length > 0) {
+    let removed = 0;
+    for (const tok of present) {
+      if (engine.deleteToken(tok.id)) removed += 1;
+    }
+    syncOwnerTokenIdsToEngine();
+    commitSceneMutation('party:retrieve');
+    syncSelectedTokenHud();
+    if (removed > 0) notify(t('game.hud.clownCarRetrieved', { count: removed }), 'success');
+    return;
+  }
+
+  const members = memberIds
+    .map((id) => actorsList.value.find((a) => a.id === id))
+    .filter((a): a is ActorDocument => Boolean(a))
+    .map((actor) => {
+      const proto = effectivePrototype(actor);
+      return { actor, width: proto.width || 1, height: proto.height || 1 };
+    });
+  if (members.length === 0) return;
+
+  const placements = computePartyDepositPositions(hud.document, members, scene);
+  for (const p of placements) {
+    spawnActorTokenAt(p.actor.id, p.x, p.y, {
+      exactPos: true,
+      elevation: p.elevation,
+      actorLink: true,
+      select: false,
+      skipCommit: true,
+    });
+  }
+  engine.selectObject({ kind: 'token', id: hud.document.id });
+  commitSceneMutation('party:deposit');
+  syncSelectedTokenHud();
+  notify(t('game.hud.clownCarDeposited', { count: placements.length }), 'success');
 }
 
 function handleHudStatForToken(tokenId: string, pill: TokenHudStatPill): void {
@@ -4396,8 +4871,12 @@ function handleHudActionForToken(
     if (res.message) notify(res.message, 'warning');
     return;
   }
-  if (res.panel && hud.document.actorLink && hud.document.actorId) {
-    toggleActorPanel(hud.document.actorId, res.panel.id, res.panel.arg);
+  if (res.panel && hud.document.actorId) {
+    if (hud.document.actorLink) {
+      toggleActorPanel(hud.document.actorId, res.panel.id, res.panel.arg);
+    } else {
+      buildTokenSheetContext(tokenId)?.toggleActorPanel?.(res.panel.id, res.panel.arg);
+    }
     return;
   }
   if (res.dialog) {
@@ -4411,8 +4890,9 @@ function handleHudActionForToken(
   }
   if (res.executeMacroId) void executeMacroById(res.executeMacroId);
   if (res.openItemSheet) {
-    if (hud.document.actorLink) openItemSheet(res.openItemSheet.itemId, res.openItemSheet.actorId);
-    else openTokenActorSheet(tokenId);
+    const { itemId, actorId } = res.openItemSheet;
+    const tokenSheet = hud.document.actorLink ? null : buildTokenSheetContext(tokenId);
+    openItemSheet(itemId, actorId, tokenSheet ?? undefined);
   }
 
   if (res.actorSystemPatch || res.actorItemsPatch) {
@@ -5229,7 +5709,19 @@ function openSystemTool(toolId: string): void {
             src: proto.texture.src || actor.img || '',
           },
         });
-        spawned.push(token);
+        const prepared = pluginManager.registry.runPrepareActorData(actor);
+        const syncRes = pluginManager.registry.syncTokenFromActor(token, prepared, {
+          ...tokenSyncOptions(),
+          isCreate: true,
+        });
+        if (syncRes?.tokenPatch) engine.updateToken(token.id, syncRes.tokenPatch);
+        const allSegments = expandMultiTokenSpawn(
+          engine.tokens.getToken(token.id) ?? token,
+          prepared,
+          gridSize,
+        );
+        for (const seg of allSegments) syncTokenResourcesForToken(seg.id);
+        spawned.push(...allSegments);
       });
 
       if (spawned.length > 0) {
@@ -5421,7 +5913,125 @@ function updateStoredToken(tokenId: string, patch: Partial<TokenDocument>): void
   if (hostSessionRef.value?.state.getDocument('Scene', next.id)) {
     hostSessionRef.value.state.upsertDocument('Scene', next);
   }
+  if (patch.delta) {
+    const updatedTok = next.tokens.find((tok) => tok.id === tokenId);
+    if (updatedTok) propagateTokenGroupDelta(updatedTok, patch.delta, false);
+  }
   if (patch.delta || patch.statusEffects) queueEffectTracking();
+}
+
+/** All tokens of a multi-token group (troop) across the active scene or stored scenes. */
+function allTokensForGroup(
+  groupId: string,
+  sceneId: string | null,
+  linked: boolean,
+): TokenDocument[] {
+  const engine = engineRef.value;
+  const activeId = currentSceneRef.value?.id ?? null;
+  if (linked) {
+    const out: TokenDocument[] = [];
+    if (engine) out.push(...tokenGroupMembers(groupId, engine.tokens.getAllTokens()));
+    for (const sc of storedScenes()) {
+      if (sc.id === activeId && engine) continue;
+      out.push(...tokenGroupMembers(groupId, sc.tokens));
+    }
+    return out;
+  }
+  if (engine && (!sceneId || sceneId === activeId)) {
+    return tokenGroupMembers(groupId, engine.tokens.getAllTokens());
+  }
+  const target = sceneId ? storedScenes().find((sc) => sc.id === sceneId) : null;
+  return target ? tokenGroupMembers(groupId, target.tokens) : [];
+}
+
+/** Other segments of a grouped token on the same scene (or all scenes if linked). */
+function siblingsOfToken(token: TokenDocument): TokenDocument[] {
+  const group = tokenGroupOf(token);
+  if (!group) return [];
+  const engine = engineRef.value;
+  const onActive = Boolean(engine?.tokens.getToken(token.id));
+  if (group.linked) {
+    return allTokensForGroup(group.id, null, true).filter((t) => t.id !== token.id);
+  }
+  if (onActive && engine) {
+    return tokenGroupSiblings(token, engine.tokens.getAllTokens());
+  }
+  const scene = sceneWithToken(token.id);
+  return scene ? tokenGroupSiblings(token, scene.tokens) : [];
+}
+
+function liveTokensOfCombatant(combatant: CombatantDocument): TokenDocument[] {
+  return tokensOfCombatant(
+    combatant,
+    engineRef.value?.tokens.getAllTokens() ?? [],
+    currentSceneRef.value?.id ?? null,
+  );
+}
+
+function anySceneTokensOfCombatant(combatant: CombatantDocument): TokenDocument[] {
+  if (combatant.tokenGroupId) {
+    const members = allTokensForGroup(
+      combatant.tokenGroupId,
+      combatant.sceneId,
+      combatant.tokenGroupLinked,
+    );
+    if (members.length > 0) return members;
+  }
+  const single = combatant.tokenId ? tokenOnAnyScene(combatant.tokenId) : null;
+  return single ? [single] : [];
+}
+
+/** Refreshes canvas bars/flashes for `tokenId` and every sibling segment in its troop group. */
+function syncTokenAndGroupResources(tokenId: string, flash: 'damage' | 'heal' | null = null): void {
+  syncTokenResourcesForToken(tokenId, flash);
+  const tok = engineRef.value?.tokens.getToken(tokenId);
+  if (!tok) return;
+  for (const sib of siblingsOfToken(tok)) {
+    if (onCanvas(sib.id)) syncTokenResourcesForToken(sib.id, flash);
+  }
+}
+
+let propagatingTokenGroup = false;
+
+/**
+ * Propagates shared troop fields (`attributes.hp`, `hp`, `details.adjustment`) from one segment to all
+ * sibling segments (and to the linked world actor when `group.linked` is true), mirroring `NPCPF2e#_preUpdate`.
+ */
+function propagateTokenGroupDelta(
+  sourceToken: TokenDocument,
+  delta: Record<string, unknown> | undefined,
+  liveCanvas: boolean,
+): void {
+  if (propagatingTokenGroup) return;
+  const group = tokenGroupOf(sourceToken);
+  if (!group) return;
+  const shared = extractSharedGroupSystemPatch(
+    (delta?.system as Record<string, unknown> | undefined) ?? undefined,
+  );
+  if (!shared) return;
+  propagatingTokenGroup = true;
+  try {
+    const engine = engineRef.value;
+    for (const sib of siblingsOfToken(sourceToken)) {
+      const mergedDelta = mergeSharedGroupSystemIntoDelta(sib.delta, shared);
+      if (liveCanvas && engine?.tokens.getToken(sib.id)) {
+        engine.updateToken(sib.id, { delta: mergedDelta });
+        syncTokenResourcesForToken(sib.id);
+      } else {
+        updateStoredToken(sib.id, { delta: mergedDelta });
+      }
+    }
+    if (group.linked && sourceToken.actorId) {
+      const base = actorsList.value.find((a) => a.id === sourceToken.actorId);
+      if (base) {
+        updateActorDoc(base.id, {
+          system: deepMergePlain(structuredClone(base.system) as Record<string, unknown>, shared),
+        });
+      }
+    }
+  } finally {
+    propagatingTokenGroup = false;
+  }
 }
 
 const onCanvas = (tokenId: string): boolean =>
@@ -5539,7 +6149,7 @@ const damageWorld: DamageWorld = {
       const isMarked = markDeadAtZero(token.id, hpAfter, instantDeath);
       if (!engineRef.value?.tokens.getToken(token.id)) return;
       if (isMarked || !token.actorLink) commitSceneMutation(t('game.combatAuto.damageReportTitle'));
-      syncTokenResourcesForToken(token.id, healing ? 'heal' : 'damage');
+      syncTokenAndGroupResources(token.id, healing ? 'heal' : 'damage');
     });
     syncSelectedTokenHud();
     refreshWorkspaceState();
@@ -5837,6 +6447,7 @@ const playerRollResolver: PlayerRollResolver = {
     return { ...card, actions: owns ? cardActions(checkWorld, actor, card.actions) : undefined };
   },
   trade: ({ user, act }) => tradeDesk?.act(user.id, act),
+  transferItem: ({ user, transfer }) => lootDesk.transfer(lootUser(user), transfer),
 };
 
 const linkRules = (): LinkRules => ({
@@ -6066,6 +6677,19 @@ function handleEnricherUuid(uuid: string, label: string): void {
   const lastId = parts[parts.length - 1] ?? uuid;
   const head = parts[0] ?? '';
 
+  // `Actor.<id>.Item.<id>`: a thing somebody has
+  const [, ownerId = '', kind] = parts;
+  if (kind === 'Item' && (head === 'Actor' || head === 'Token')) {
+    const tokenSheet = head === 'Token' ? buildTokenSheetContext(ownerId) : undefined;
+    const owner = tokenSheet ? tokenSheet.getRawDocument() : actorHolder(ownerId)?.read();
+    if (tokenSheet !== null && owner && itemOfActor(owner, lastId)) {
+      const ownerActorId = tokenSheet ? hudTokenDocument(ownerId)?.actorId : ownerId;
+      openItemSheet(lastId, ownerActorId, tokenSheet);
+    } else {
+      notify(t('game.loot.itemGone'), 'info');
+    }
+    return;
+  }
   if (head === 'Actor' || actorsList.value.some((a) => a.id === lastId)) {
     if (actorsList.value.some((a) => a.id === lastId)) {
       openActorSheet(lastId);
@@ -6518,9 +7142,14 @@ function initiativeRefusal(
 }
 
 /** Initiative of a hidden combatant is for the GM. */
-const isHiddenCombatant = (token: TokenDocument | null): boolean =>
-  (encounterOf(token)?.combatants.find((c) => c.tokenId === token?.id)?.hidden ?? token?.hidden) ===
-  true;
+const isHiddenCombatant = (token: TokenDocument | null): boolean => {
+  if (!token) return false;
+  const sceneId = encounterWorld.place(token.id)?.sceneId ?? null;
+  return (
+    (encounterOf(token)?.combatants.find((c) => combatantMatchesToken(c, token, sceneId))?.hidden ??
+      token.hidden) === true
+  );
+};
 
 function tellInitiative(answer: InitiativeAnswer): void {
   const { name } = answer;
@@ -6708,18 +7337,17 @@ function tokenSyncOptions(): { rulesBasedVision: boolean; autoscale: boolean } {
 function syncTokensOfActor(
   actorId: string,
   patch: Partial<ActorDocument> = { system: {}, items: [] },
-): void {
+): boolean {
   const engine = engineRef.value;
   const updated = actorsList.value.find((a) => a.id === actorId);
-  if (!engine || !updated) return;
+  if (!engine || !updated) return false;
   const prepared = pluginManager.registry.runPrepareActorData(updated);
   const options = tokenSyncOptions();
   const statuses = conditionRecordToStatusEffects(
     updated.system.conditions as Record<string, unknown> | undefined,
     updated.items,
   );
-  for (const tok of engine.tokens.getAllTokens()) {
-    if (tok.actorId !== actorId) continue;
+  const tokenPatchFor = (tok: TokenDocument, onActiveScene: boolean): Partial<TokenDocument> => {
     const own: Partial<TokenDocument> = {};
     if (patch.name !== undefined && (tok.actorLink || !tok.delta?.name)) own.name = updated.name;
     // Linked tokens, or unlinked ones still on default art: custom art is never replaced.
@@ -6737,23 +7365,58 @@ function syncTokensOfActor(
     if (tok.actorLink && (patch.system !== undefined || patch.items !== undefined)) {
       own.statusEffects = statuses;
     }
-    const effective = tok.actorLink ? prepared : (getEffectiveActorForToken(tok) ?? prepared);
-    updateTokenIfChanged(tok, {
+    const group = tokenGroupOf(tok);
+    if (!propagatingTokenGroup && group?.linked && patch.system !== undefined) {
+      const shared = extractSharedGroupSystemPatch(updated.system as Record<string, unknown>);
+      if (shared) own.delta = mergeSharedGroupSystemIntoDelta(tok.delta, shared);
+    }
+    const effective = tok.actorLink
+      ? prepared
+      : onActiveScene
+        ? (getEffectiveActorForToken(tok) ?? prepared)
+        : (resolveEffectiveTokenActor(tok, updated, (a) => prepareForToken(a, tok.id)) ??
+          prepared);
+    return {
       ...pluginManager.registry.syncTokenFromActor(tok, effective, options)?.tokenPatch,
       ...own,
-    });
+    };
+  };
+
+  let changed = false;
+  for (const tok of engine.tokens.getAllTokens()) {
+    if (tok.actorId !== actorId) continue;
+    if (updateTokenIfChanged(tok, tokenPatchFor(tok, true))) changed = true;
     syncTokenResourcesForToken(tok.id);
   }
+  if (isGm.value) {
+    for (const scene of scenesById.values()) {
+      if (scene.id === currentSceneRef.value?.id) continue;
+      for (const tok of scene.tokens) {
+        if (tok.actorId !== actorId) continue;
+        const diff = tokenPatchDiff(tok, tokenPatchFor(tok, false));
+        if (diff) updateStoredToken(tok.id, diff);
+      }
+    }
+  }
   syncOwnerTokenIdsToEngine();
+  return changed;
+}
+
+function tokenPatchDiff(
+  tok: TokenDocument,
+  patch: Partial<TokenDocument>,
+): Partial<TokenDocument> | null {
+  const changed = Object.entries(patch).filter(
+    ([key, value]) => JSON.stringify(tok[key as keyof TokenDocument]) !== JSON.stringify(value),
+  );
+  return changed.length > 0 ? (Object.fromEntries(changed) as Partial<TokenDocument>) : null;
 }
 
 /** Applies only the fields that really differ, so a refresh does not cause redraws or network traffic. */
 function updateTokenIfChanged(tok: TokenDocument, patch: Partial<TokenDocument>): boolean {
-  const changed = Object.entries(patch).filter(
-    ([key, value]) => JSON.stringify(tok[key as keyof TokenDocument]) !== JSON.stringify(value),
-  );
-  if (changed.length === 0) return false;
-  engineRef.value?.updateToken(tok.id, Object.fromEntries(changed) as Partial<TokenDocument>);
+  const diff = tokenPatchDiff(tok, patch);
+  if (!diff) return false;
+  engineRef.value?.updateToken(tok.id, diff);
   return true;
 }
 
@@ -6838,21 +7501,35 @@ function updateTokenDelta(tokenId: string, patch: Partial<TokenDocument>): void 
   queueEffectTracking();
   const after = sourceActor();
   const system = before && after ? systemAfterChange(before, after, tokenId) : null;
-  if (!system) return;
-  const delta = engine.tokens.getToken(tokenId)?.delta ?? {};
-  const own = (delta.system as Record<string, unknown> | undefined) ?? {};
-  engine.updateToken(tokenId, {
-    delta: {
-      ...delta,
-      system: deepMergePlain(own, { attributes: system.attributes }),
-    },
-  });
+  if (system) {
+    const delta = engine.tokens.getToken(tokenId)?.delta ?? {};
+    const own = (delta.system as Record<string, unknown> | undefined) ?? {};
+    engine.updateToken(tokenId, {
+      delta: {
+        ...delta,
+        system: deepMergePlain(own, { attributes: system.attributes }),
+      },
+    });
+  }
+  const latest = engine.tokens.getToken(tokenId);
+  if (latest && (patch.delta || system)) {
+    propagateTokenGroupDelta(latest, latest.delta, true);
+  }
 }
 
 function updateActorDoc(
   actorId: string,
   patch: Partial<ActorDocument> & { system?: Record<string, unknown> },
 ): void {
+  if (patch.prototypeToken?.flags) {
+    patch = {
+      ...patch,
+      prototypeToken: {
+        ...patch.prototypeToken,
+        flags: stripTokenGroupFlags(patch.prototypeToken.flags),
+      },
+    };
+  }
   const before = actorsList.value.find((a) => a.id === actorId);
   if (before && (patch.system || patch.items)) {
     const system = systemAfterChange(before, {
@@ -6877,7 +7554,10 @@ function updateActorDoc(
   // A player's edit is applied optimistically and validated by the host (ACL), which echoes it back.
   const session = remotePlayerClient();
   if (session) sendPlayerCommand(session, actorUpdateCommand(actorId, patch));
-  syncTokensOfActor(actorId, patch);
+  const syncedCanvas = syncTokensOfActor(actorId, patch);
+  if (syncedCanvas && isGm.value) {
+    commitSceneMutation(t('game.history.objectEdit'), 'sync:actors');
+  }
   rebuildSearchIndex();
   editorRevision.value += 1;
   syncSelectedTokenHud();
@@ -6894,36 +7574,77 @@ function updateActorDoc(
  *   reading/writing that specific token's `delta` (HP, conditions, effects, name) cleanly!
  */
 function openTokenActorSheet(tokenId: string): void {
-  const engine = engineRef.value;
-  if (!engine) return;
+  if (!engineRef.value) return;
   const tok = hudTokenDocument(tokenId);
   if (!tok?.actorId) return;
   if (clickedHudTokenId.value === tokenId) clickedHudTokenId.value = null;
-  if (tok.actorLink) {
+  const isBody = bodyOf(tok) !== null;
+  if (tok.actorLink && !isBody) {
     openActorSheet(tok.actorId);
     return;
   }
-  const baseActor = actorsList.value.find((a) => a.id === tok.actorId);
-  if (!baseActor) return;
+  const ctx = buildTokenSheetContext(tokenId);
+  const actor = ctx?.getRawDocument();
+  if (!ctx || !actor) return;
+  if (!isGm.value && !isBody && ctx.permission <= OWNERSHIP_LEVELS.NONE) return;
+  openDocumentSheetWindow(
+    floatingWindows,
+    {
+      ctx: ctx as SheetContext<ActorDocument | ItemDocument>,
+      registry: pluginManager.registry,
+      documentId: `token:${tokenId}`,
+      documentName: tok.name || (isGm.value ? actor.name : t('game.hud.unknownCreature')),
+      documentType: 'Actor',
+      subtype: actor.type,
+    },
+    { t },
+  );
+}
+
+/** The actor of an unlinked token: everything done on its sheet stays with this token. */
+function buildTokenSheetContext(tokenId: string): SheetContext<ActorDocument> | null {
+  const shown = hudTokenDocument(tokenId);
+  const baseActor = actorsList.value.find((a) => a.id === shown?.actorId) ?? bodyOf(shown);
+  if (!baseActor) return null;
   const baseCtx = buildActorSheetContext(baseActor.id);
-  if (!isGm.value && baseCtx.permission <= OWNERSHIP_LEVELS.NONE) return;
 
   const readToken = (): TokenDocument | null => engineRef.value?.tokens.getToken(tokenId) ?? null;
+  const readActor = (prepare: typeof prepareForToken): ActorDocument | null => {
+    const curTok = readToken();
+    if (!curTok) return null;
+    const body = bodyOf(curTok);
+    if (body) return prepare(body, tokenId);
+    const curBase = actorsList.value.find((a) => a.id === baseActor.id) ?? null;
+    return resolveEffectiveTokenActor(curTok, curBase, prepare);
+  };
 
   const syntheticCtx: SheetContext<ActorDocument> = {
     ...baseCtx,
     tokenId,
-    initiativeBlock: () => initiativeBlockOf((c) => c.tokenId === tokenId),
-    getDocument: () => {
-      const curTok = readToken();
-      const curBase = actorsList.value.find((a) => a.id === baseActor.id) ?? null;
-      return curTok ? resolveEffectiveTokenActor(curTok, curBase, prepareForToken) : null;
+    getToken: () => hudTokenDocument(tokenId) ?? null,
+    initiativeBlock: () => {
+      const tok = readToken() ?? hudTokenDocument(tokenId);
+      const sceneId = currentSceneRef.value?.id ?? null;
+      return initiativeBlockOf((c) =>
+        tok ? combatantMatchesToken(c, tok, sceneId) : c.tokenId === tokenId,
+      );
     },
-    getRawDocument: () => {
-      const curTok = readToken();
-      const curBase = actorsList.value.find((a) => a.id === baseActor.id) ?? null;
-      return curTok ? resolveEffectiveTokenActor(curTok, curBase, (a) => a) : null;
+    get permission() {
+      return baseCtx.permission;
     },
+    get editable() {
+      return baseCtx.editable;
+    },
+    get isLimited() {
+      return baseCtx.isLimited;
+    },
+    get isLootable() {
+      return isOpenHolder(tokenHolder(tokenId));
+    },
+    takeItem: (itemId) => takeForViewer(tokenHolder(tokenId), itemId),
+    ...lootActions({ tokenId }),
+    getDocument: () => readActor(prepareForToken),
+    getRawDocument: () => readActor((a) => a),
     updateDocument: (patch) => {
       const curTok = readToken();
       if (!curTok || !engineRef.value || !canEditTokenDocument(curTok)) return;
@@ -6953,6 +7674,7 @@ function openTokenActorSheet(tokenId: string): void {
           );
         }
       }
+      if (patch.flags !== undefined) prevDelta.flags = patch.flags;
       if (patch.items !== undefined) {
         const items = JSON.parse(JSON.stringify(patch.items)) as ItemDocument[];
         const base = actorsList.value.find((a) => a.id === baseActor.id);
@@ -6975,20 +7697,23 @@ function openTokenActorSheet(tokenId: string): void {
       },
       { tokenId },
     ),
-  };
-
-  openDocumentSheetWindow(
-    floatingWindows,
-    {
-      ctx: syntheticCtx as SheetContext<ActorDocument | ItemDocument>,
-      registry: pluginManager.registry,
-      documentId: `token:${tokenId}`,
-      documentName: tok.name || baseActor.name,
-      documentType: 'Actor',
-      subtype: baseActor.type,
+    updateEmbeddedItem: (itemId, patch) => {
+      const items = syntheticCtx.getRawDocument()?.items;
+      if (!items) return;
+      syntheticCtx.updateDocument({ items: items.map(withItemPatch(itemId, patch)) });
     },
-    { t },
-  );
+    roll: (req) => handleSheetRoll({ ...req, speakerTokenId: tokenId }, baseActor.id),
+    postChatCard: (req) => handleSheetChatCard({ ...req, speakerTokenId: tokenId }, baseActor.id),
+    openItemSheet: (item) => openItemSheet(item.id, baseActor.id, syntheticCtx),
+    showActionDialog: (dialog, run) => {
+      hudDialog.value = { dialog, actorId: baseActor.id, tokenId, run };
+    },
+    toggleActorPanel: (panelId, arg) => {
+      const actor = syntheticCtx.getDocument();
+      if (actor) toggleSheetPanel(syntheticCtx, actor, panelId, arg);
+    },
+  };
+  return syntheticCtx;
 }
 
 /** Items on a sheet: `holder` is `null` while the viewer may not change them. */
@@ -7018,15 +7743,16 @@ function embeddedItemActions(
     },
     draggedItem: (payload) => {
       const giver = giverOfPayload(payload);
-      if (!giver || giver.id === holder()?.id || !mayTakeFrom(giver)) return null;
-      return giver.read()?.items.find((it) => it.id === (payload.itemId || payload.id)) ?? null;
+      const isForeign = giver !== null && giver.id !== holderOfParty(party)?.id;
+      return isForeign && mayTakeFrom(giver) ? thingOf(giver, payload.itemId || payload.id) : null;
     },
     handleDrop: (payload: SheetDropPayload) => {
-      const target = holder();
+      const other = holder() ? null : holderOfParty(party);
+      const target = holder() ?? (isOpenHolder(other) ? other : null);
+      const giver = giverOfPayload(payload);
+      const item = thingOf(giver, payload.itemId || payload.id);
       if (!target) {
-        const giver = giverOfPayload(payload);
-        const item = giver?.read()?.items.find((it) => it.id === (payload.itemId || payload.id));
-        const actor = holderOfParty(party)?.read() ?? null;
+        const actor = other?.read() ?? null;
         if (!giver || !item || !actor) return;
         void offerItem(giver, item, { party, actor, name: actor.name }, payload.gift === true);
         return;
@@ -7036,24 +7762,22 @@ function embeddedItemActions(
         containerId: payload.targetContainerId,
         announce: ({ name }) => notify(t('sheets.itemDroppedToast', { name }), 'success'),
       };
-      const giver = giverOfPayload(payload);
       if (giver) {
-        const itemId = payload.itemId || payload.id;
-        const item = giver.read()?.items.find((it) => it.id === itemId);
         if (giver.id === target.id || !item) return;
-        if (isGear(item) && !mayTakeFrom(giver)) {
+        // Feats and spells are copied, and only onto a creature of one's own
+        if (isGear(item) ? !mayTakeFrom(giver) : other !== null) {
           notify(t('docs.hotbar.noRights'), 'warning');
           return;
         }
-        const { quantity, newStack } = payload;
-        const name = target.read()?.name ?? '';
-        void handOver(giver, item, target, name, { ...options, quantity, newStack }).then(
-          (added) => {
-            if (!added) return;
-            holderChanged(target);
-            holderChanged(giver);
-          },
-        );
+        void handOver(giver, item, target, target.read()?.name ?? '', options).then((added) => {
+          if (!added) return;
+          holderChanged(target);
+          holderChanged(giver);
+        });
+        return;
+      }
+      if (other) {
+        notify(t('docs.hotbar.noRights'), 'warning');
         return;
       }
       if (
@@ -7115,6 +7839,15 @@ const sheetAccess = (ownership: () => Parameters<typeof resolveOwnership>[0] | u
   },
 });
 
+const withItemPatch =
+  (itemId: string, patch: Partial<ItemDocument>) =>
+  (item: ItemDocument): ItemDocument =>
+    item.id === itemId
+      ? { ...item, ...patch, system: patch.system ? { ...patch.system } : item.system }
+      : item;
+
+const actorSheetTabRequests = new Map<string, string>();
+
 function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
   const access = sheetAccess(() => actorsList.value.find((a) => a.id === actorId)?.ownership);
 
@@ -7129,6 +7862,10 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
     revision: editorRevision,
     isGm: isGm.value,
     ...sheetViews,
+    get initialTab() {
+      void editorRevision.value;
+      return actorSheetTabRequests.get(actorId);
+    },
     get permission() {
       return access.permission;
     },
@@ -7138,6 +7875,11 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
     get isLimited() {
       return access.isLimited;
     },
+    get isLootable() {
+      return isOpenHolder(actorHolder(actorId));
+    },
+    takeItem: (itemId) => takeForViewer(actorHolder(actorId), itemId),
+    ...lootActions({ actorId }),
     locale: sheetLocale,
     updateDocument: (patch) => {
       if (!access.editable) return;
@@ -7147,15 +7889,14 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
       if (!access.editable) return;
       const actor = actorsList.value.find((a) => a.id === actorId);
       if (!actor) return;
-      const nextItems = actor.items.map((it) =>
-        it.id === itemId
-          ? { ...it, ...patch, system: patch.system ? { ...patch.system } : it.system }
-          : it,
-      );
-      updateActorDoc(actorId, { items: nextItems });
+      updateActorDoc(actorId, { items: actor.items.map(withItemPatch(itemId, patch)) });
     },
     ...embeddedItemActions(() => (access.editable ? actorHolder(actorId) : null), { actorId }),
     roll: (req) => handleSheetRoll(req, actorId),
+    rollActor: (otherId, req) => {
+      if (!isGm.value) return;
+      handleSheetRoll(req, otherId);
+    },
     postChatCard: (req) => handleSheetChatCard(req, actorId),
     openItemSheet: (item) => openItemSheet(item.id, actorId),
     openPrototypeTokenConfig: () => openPrototypeTokenForActor(actorId),
@@ -7170,8 +7911,26 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
         accept: opts.accept ?? 'image',
         onPick: (ref) => opts.onPick(ref),
       }),
+    showSheetToPlayers: isGm.value
+      ? (tab?: string) => {
+          const n =
+            hostSessionRef.value?.state.showSheet({
+              documentType: 'Actor',
+              documentId: actorId,
+              tab,
+            }) ?? 0;
+          if (n > 0) notify(t('game.sheet.shown', { n }), 'success');
+          else notify(t('game.sheet.noPlayers'), 'info');
+        }
+      : undefined,
     richTextEditor: LazySheetRichTextEditor,
     getSystemSetting,
+    setSystemSetting: isGm.value
+      ? (key: string, value: unknown) => {
+          if (key === 'activeParty' && typeof value === 'string') activateParty(value);
+          else setSystemSetting(key, value);
+        }
+      : undefined,
     showActionDialog: (dialog, run) => {
       hudDialog.value = { dialog, actorId, tokenId: hudTokenIdForActor(actorId), run };
     },
@@ -7187,10 +7946,18 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
     },
     spawnTokenOnScene: () => spawnActorTokenAt(actorId),
     spawnActorToken: (otherId) => spawnActorTokenAt(otherId),
-    openActorSheet: (otherId) => openActorSheet(otherId),
+    openActorSheet: (otherId, tab) => openActorSheet(otherId, tab),
+    dropOnActor: (targetId, payload) => {
+      void handleDropItemOnActor({
+        targetId,
+        drag: payload as DelveDragPayload,
+        shift: Boolean(payload.gift),
+      });
+    },
     getWorldActors: () => actorsList.value,
     updateWorldActor: (otherId, patch) => {
-      if (!access.editable) return;
+      const target = actorsList.value.find((a) => a.id === otherId);
+      if (!access.editable && !(target && ownsActor(target))) return;
       updateActorDoc(otherId, patch);
     },
     getWorldUsers: () => worldUsersList.value,
@@ -7209,7 +7976,13 @@ function itemOfActor(actor: ActorDocument | null | undefined, itemId: string): I
 function buildItemSheetContext(
   itemId: string,
   parentActorId?: string | null,
+  /** Sheet of the unlinked token that has the item. */
+  tokenSheet?: SheetContext<ActorDocument>,
 ): SheetContext<ItemDocument> {
+  const readParent = (): ActorDocument | null =>
+    tokenSheet
+      ? tokenSheet.getRawDocument()
+      : (actorsList.value.find((x) => x.id === parentActorId) ?? null);
   // An item of an actor belongs to whoever has the actor
   const access = sheetAccess(
     () =>
@@ -7220,12 +7993,7 @@ function buildItemSheetContext(
   );
 
   const getRawItem = (): ItemDocument | null => {
-    if (parentActorId) {
-      return itemOfActor(
-        actorsList.value.find((x) => x.id === parentActorId),
-        itemId,
-      );
-    }
+    if (parentActorId) return itemOfActor(readParent(), itemId);
     return itemsList.value.find((i) => i.id === itemId) ?? null;
   };
 
@@ -7235,10 +8003,7 @@ function buildItemSheetContext(
     getDocument: () => {
       const raw = getRawItem();
       if (!raw) return null;
-      const parent = parentActorId
-        ? (actorsList.value.find((x) => x.id === parentActorId) ?? null)
-        : null;
-      return pluginManager.registry.runPrepareItemData(raw, parent);
+      return pluginManager.registry.runPrepareItemData(raw, parentActorId ? readParent() : null);
     },
     getRawDocument: getRawItem,
     revision: editorRevision,
@@ -7256,7 +8021,7 @@ function buildItemSheetContext(
     updateDocument: (patch) => {
       if (!access.editable) return;
       if (parentActorId) {
-        const actor = actorsList.value.find((x) => x.id === parentActorId);
+        const actor = readParent();
         if (!actor) return;
         const own = itemOfActor(actor, itemId);
         if (!own) return;
@@ -7268,7 +8033,9 @@ function buildItemSheetContext(
         const nextItems = actor.items.some((it) => it.id === itemId)
           ? actor.items.map((it) => (it.id === itemId ? next : it))
           : pluginManager.registry.getActorItems()?.replaceNested?.(actor.items, next);
-        if (nextItems) updateActorDoc(parentActorId, { items: nextItems });
+        if (!nextItems) return;
+        if (tokenSheet) tokenSheet.updateDocument({ items: nextItems });
+        else updateActorDoc(parentActorId, { items: nextItems });
       } else {
         itemsList.value = itemsList.value.map((i) =>
           i.id === itemId
@@ -7287,9 +8054,10 @@ function buildItemSheetContext(
     addEmbeddedItem: () => undefined,
     updateEmbeddedItem: () => undefined,
     deleteEmbeddedItem: () => undefined,
-    roll: (req) => handleSheetRoll(req, parentActorId ?? undefined),
-    postChatCard: (req) => handleSheetChatCard(req, parentActorId ?? undefined),
-    openItemSheet: (it) => openItemSheet(it.id, parentActorId),
+    roll: tokenSheet?.roll ?? ((req) => handleSheetRoll(req, parentActorId ?? undefined)),
+    postChatCard:
+      tokenSheet?.postChatCard ?? ((req) => handleSheetChatCard(req, parentActorId ?? undefined)),
+    openItemSheet: (it) => openItemSheet(it.id, parentActorId, tokenSheet),
     openPrototypeTokenConfig: () => undefined,
     openOwnership: () => {
       if (!parentActorId) openDocumentOwnership('Item', itemId);
@@ -7323,15 +8091,32 @@ function buildItemSheetContext(
 function toggleActorPanel(actorId: string, panelId: string, arg: string): void {
   const actor = getPreparedActorById(actorId);
   if (!actor) return;
-  const ctx = buildActorSheetContext(actorId) as SheetContext<ActorDocument | ItemDocument>;
-  if (ctx.permission < OWNERSHIP_LEVELS.OBSERVER && !ctx.isGm) return;
-  const { registry } = pluginManager;
-  toggleActorPanelWindow(floatingWindows, { ctx, registry, actor, panelId, arg });
+  toggleSheetPanel(buildActorSheetContext(actorId), actor, panelId, arg);
 }
 
-function openActorSheet(actorId: string): void {
+function toggleSheetPanel(
+  ctx: SheetContext<ActorDocument>,
+  actor: ActorDocument,
+  panelId: string,
+  arg: string,
+): void {
+  if (ctx.permission < OWNERSHIP_LEVELS.OBSERVER && !ctx.isGm) return;
+  toggleActorPanelWindow(floatingWindows, {
+    ctx: ctx as SheetContext<ActorDocument | ItemDocument>,
+    registry: pluginManager.registry,
+    actor,
+    panelId,
+    arg,
+  });
+}
+
+function openActorSheet(actorId: string, tab?: string): void {
   const actor = actorsList.value.find((a) => a.id === actorId);
   if (!actor) return;
+  if (tab) {
+    actorSheetTabRequests.set(actorId, tab);
+    editorRevision.value += 1;
+  }
   const ctx = buildActorSheetContext(actorId);
   if (!isGm.value && ctx.permission <= OWNERSHIP_LEVELS.NONE) return;
   openDocumentSheetWindow(
@@ -7348,21 +8133,21 @@ function openActorSheet(actorId: string): void {
   );
 }
 
-function openItemSheet(itemId: string, parentActorId?: string | null): void {
-  const item = parentActorId
-    ? itemOfActor(
-        actorsList.value.find((a) => a.id === parentActorId),
-        itemId,
-      )
-    : itemsList.value.find((i) => i.id === itemId);
+function openItemSheet(
+  itemId: string,
+  parentActorId?: string | null,
+  tokenSheet?: SheetContext<ActorDocument>,
+): void {
+  const ctx = buildItemSheetContext(itemId, parentActorId, tokenSheet);
+  const item = ctx.getRawDocument();
   if (!item) return;
-  const ctx = buildItemSheetContext(itemId, parentActorId);
+  const owner = tokenSheet ? `token:${tokenSheet.tokenId}` : parentActorId;
   openDocumentSheetWindow(
     floatingWindows,
     {
       ctx: ctx as SheetContext<ActorDocument | ItemDocument>,
       registry: pluginManager.registry,
-      documentId: parentActorId ? `${parentActorId}:${item.id}` : item.id,
+      documentId: owner ? `${owner}:${item.id}` : item.id,
       documentName: item.name,
       documentType: 'Item',
       subtype: item.type,
@@ -7438,7 +8223,10 @@ function openDocumentOwnership(
         a.id === docId ? { ...a, ownership: next, updatedAt: Date.now() } : a,
       );
       const updated = actorsList.value.find((a) => a.id === docId);
-      if (updated) hostSessionRef.value?.state.upsertDocument('Actor', updated);
+      if (updated) {
+        hostSessionRef.value?.state.upsertDocument('Actor', updated);
+        void localWorldStorage.putDocument(LOCAL_WORLD_ID, 'Actor', updated);
+      }
     };
   } else if (docType === 'Item') {
     const item = itemsList.value.find((i) => i.id === docId);
@@ -7609,11 +8397,46 @@ function handleMoveActor(payload: { id: string; folderId: string | null }): void
   );
 }
 
+/**
+ * Expands a newly spawned token into a contiguous multi-token group when the active game system
+ * specifies one (e.g. PF2e troops spawning up to 4 contiguous 2×2 segment tokens).
+ */
+function expandMultiTokenSpawn(
+  first: TokenDocument,
+  preparedActor: ActorDocument,
+  gridSize: number,
+): TokenDocument[] {
+  const engine = engineRef.value;
+  if (!engine || tokenGroupOf(first)) return [first];
+  const spec = pluginManager.registry.getTokenSyncProvider()?.getMultiTokenSpawn?.(preparedActor);
+  if (!spec) return [first];
+  const plan = buildMultiTokenSpawnPlan(first, spec, gridSize);
+  engine.updateToken(first.id, plan.firstPatch);
+  const spawned: TokenDocument[] = [engine.tokens.getToken(first.id) ?? first];
+  for (const extra of plan.extraTokens) {
+    const seg = engine.addToken(extra);
+    const segSync = pluginManager.registry.syncTokenFromActor(seg, preparedActor, {
+      ...tokenSyncOptions(),
+      isCreate: true,
+    });
+    if (segSync?.tokenPatch) engine.updateToken(seg.id, segSync.tokenPatch);
+    spawned.push(engine.tokens.getToken(seg.id) ?? seg);
+  }
+  return spawned;
+}
+
 function spawnActorTokenAt(
   actorId: string,
   worldX?: number,
   worldY?: number,
-  opts: { hidden?: boolean } = {},
+  opts: {
+    hidden?: boolean;
+    exactPos?: boolean;
+    elevation?: number;
+    actorLink?: boolean;
+    select?: boolean;
+    skipCommit?: boolean;
+  } = {},
 ): void {
   const actor = actorsList.value.find((a) => a.id === actorId);
   const engine = engineRef.value;
@@ -7625,12 +8448,13 @@ function spawnActorTokenAt(
   const wPx = (proto.width || 1) * gridSize;
   const hPx = (proto.height || 1) * gridSize;
 
-  // Snap centered on drop cursor to grid (Foundry Core 1-в-1)
-  const rawX = (worldX ?? cam.x) - wPx * 0.5;
-  const rawY = (worldY ?? cam.y) - hPx * 0.5;
-  const { x, y } = grid
-    ? snapTokenPosition(rawX, rawY, proto.width || 1, proto.height || 1, grid)
-    : { x: rawX, y: rawY };
+  // Snap centered on drop cursor to grid (Foundry Core 1-в-1), unless exact grid coords were given
+  const rawX = opts.exactPos ? (worldX ?? cam.x) : (worldX ?? cam.x) - wPx * 0.5;
+  const rawY = opts.exactPos ? (worldY ?? cam.y) : (worldY ?? cam.y) - hPx * 0.5;
+  const { x, y } =
+    opts.exactPos || !grid
+      ? { x: rawX, y: rawY }
+      : snapTokenPosition(rawX, rawY, proto.width || 1, proto.height || 1, grid);
 
   // Apply Foundry Prototype `appendNumber`, `prependAdjective`, and `randomImg`
   let tokenName = prototypeTokenName(actor);
@@ -7656,6 +8480,8 @@ function spawnActorTokenAt(
     ...tokenFieldsFromPrototype(proto),
     name: tokenName,
     actorId: actor.id,
+    ...(opts.actorLink !== undefined ? { actorLink: opts.actorLink } : {}),
+    ...(opts.elevation !== undefined ? { elevation: opts.elevation } : {}),
     x,
     y,
     hidden: Boolean(opts.hidden),
@@ -7679,11 +8505,19 @@ function spawnActorTokenAt(
   if (syncRes?.tokenPatch) {
     engine.updateToken(created.id, syncRes.tokenPatch);
   }
-  syncTokenResourcesForToken(created.id);
+  const syncedFirst = engine.tokens.getToken(created.id) ?? created;
+  const allSegments = expandMultiTokenSpawn(syncedFirst, prepared, gridSize);
+  for (const seg of allSegments) {
+    syncTokenResourcesForToken(seg.id);
+  }
   syncOwnerTokenIdsToEngine();
-  engine.selectObject({ kind: 'token', id: created.id });
-  commitSceneMutation('add:token');
-  notify(t('docs.directory.droppedTokenToast', { name: tokenName }), 'success');
+  if (opts.select !== false) {
+    engine.selectObject({ kind: 'token', id: created.id });
+  }
+  if (!opts.skipCommit) {
+    commitSceneMutation('add:token');
+    notify(t('docs.directory.droppedTokenToast', { name: tokenName }), 'success');
+  }
 }
 
 async function handleDropItemOnActor(payload: {
@@ -7695,9 +8529,13 @@ async function handleDropItemOnActor(payload: {
   const actor = actorsList.value.find((a) => a.id === targetId);
   if (!actor) return;
   const giver = giverOfPayload(drag as SheetDropPayload);
+  const thing = thingOf(giver, drag.itemId || drag.id);
   if (!ownsActor(actor)) {
-    const item = giver?.read()?.items.find((it) => it.id === (drag.itemId || drag.id));
-    if (giver && item) {
+    const item = thing;
+    const chest = actorHolder(targetId);
+    if (giver && item && isGear(item) && isOpenHolder(chest) && mayTakeFrom(giver)) {
+      if (giver.id !== chest.id) await handOver(giver, item, chest, actor.name);
+    } else if (giver && item) {
       await offerItem(
         giver,
         item,
@@ -7712,7 +8550,7 @@ async function handleDropItemOnActor(payload: {
   const receiver = actorHolder(actor.id);
   let added: ItemDocument | null;
   if (giver) {
-    const own = giver.read()?.items.find((it) => it.id === (drag.itemId || drag.id));
+    const own = thing;
     if (!own || giver.id === receiver.id) return;
     if (isGear(own) && !mayTakeFrom(giver)) {
       notify(t('docs.hotbar.noRights'), 'warning');
@@ -7918,9 +8756,12 @@ function voiceOf(alias: string, actorId?: string | null, tokenId?: string | null
 /** The players do not see the creature on the map, or not among the combatants: no word of its turn. */
 function actsInSecret(tokenId: string | null | undefined): boolean {
   if (!tokenId) return false;
-  const isIt = (c: CombatantDocument): boolean => c.tokenId === tokenId && c.hidden;
+  const tok = tokenOnAnyScene(tokenId);
+  const sceneId = tok ? (encounterWorld.place(tok.id)?.sceneId ?? null) : null;
+  const isIt = (c: CombatantDocument): boolean =>
+    c.hidden && (tok ? combatantMatchesToken(c, tok, sceneId) : c.tokenId === tokenId);
   return (
-    tokenOnAnyScene(tokenId)?.hidden === true ||
+    tok?.hidden === true ||
     combatCtrl.listAllCombats().some((combat) => combat.combatants.some(isIt))
   );
 }
@@ -8051,10 +8892,31 @@ function applyTurn(input: CombatTurnTickInput, name: string, phase: 'start' | 'e
 }
 
 function applyTurnOf(combatant: CombatantDocument, phase: 'start' | 'end', passed: boolean): void {
-  applyTurn(turnInput(combatant, passed), combatant.name, phase);
   const event = phase === 'start' ? 'turn-start' : 'turn-end';
-  const { token, actor } = fighterOf(combatant);
-  tellItems(token, actor, event);
+  const groupTokens = combatant.tokenGroupId ? anySceneTokensOfCombatant(combatant) : [];
+  if (phase === 'end' && groupTokens.length > 1) {
+    // End-of-turn conditions and effects tick per segment for multi-token troops (`CombatantPF2e#onEndTurn`).
+    for (const seg of groupTokens) {
+      const segActor = actorsList.value.find((a) => a.id === seg.actorId) ?? null;
+      applyTurn(
+        {
+          ...turnInput(combatant, passed),
+          token: seg,
+          actor: segActor,
+          effectiveActor: getEffectiveActorForToken(seg),
+        },
+        seg.name || combatant.name,
+        'end',
+      );
+      tellItems(seg, segActor, event);
+      runAuraAutomation({ type: event, tokenId: seg.id });
+    }
+  } else {
+    applyTurn(turnInput(combatant, passed), combatant.name, phase);
+    const { token, actor } = fighterOf(combatant);
+    tellItems(token, actor, event);
+    if (token) runAuraAutomation({ type: event, tokenId: token.id });
+  }
   for (const other of companionsOf(combatant)) {
     if (phase === 'end') {
       applyTurn(
@@ -8065,7 +8927,6 @@ function applyTurnOf(combatant: CombatantDocument, phase: 'start' | 'end', passe
     }
     tellItems(other.token, other.actor, event);
   }
-  if (token) runAuraAutomation({ type: event, tokenId: token.id });
 }
 
 /** PF2e tracker: whether players can read a combatant's name; `null` while the setting is off. */
@@ -8134,6 +8995,7 @@ const combatRows = computed<CombatRow[]>(() => {
     isGm: isGm.value,
     viewerId: viewerUserId.value,
     token: (id) => engine?.tokens.getToken(id) ?? null,
+    tokens: (combatant) => liveTokensOfCombatant(combatant),
     isHovered: (id) => engine?.tokens.getVisualState(id)?.hovered === true,
     image: (combatant) => {
       if (combatant.img) return resolveMediaUrl(combatant.img);
@@ -8333,9 +9195,12 @@ const NAME_TOGGLES: Readonly<Record<TokenDocument['displayName'], TokenDocument[
 
 function toggleCombatantName(combatantId: string): void {
   const combatant = activeCombat.value?.combatants.find((c) => c.id === combatantId);
-  const tok = combatant?.tokenId ? engineRef.value?.tokens.getToken(combatant.tokenId) : null;
-  if (!tok) return;
-  engineRef.value?.updateToken(tok.id, { displayName: NAME_TOGGLES[tok.displayName] });
+  const toks = combatant ? liveTokensOfCombatant(combatant) : [];
+  if (toks.length === 0) return;
+  const nextDisplay = NAME_TOGGLES[toks[0]!.displayName];
+  for (const tok of toks) {
+    engineRef.value?.updateToken(tok.id, { displayName: nextDisplay });
+  }
   commitSceneMutation(t('docs.combat.toggleName'));
 }
 
@@ -8352,6 +9217,10 @@ const encounterWorld: EncounterWorld = {
     if (scene && stored) return { token: stored, sceneId: scene.id };
     // While the world is being opened nothing is known about its tokens
     return scenesById.size === 0 || !engineRef.value ? undefined : null;
+  },
+  groupTokens(groupId, sceneId, linked) {
+    if (scenesById.size === 0 || !engineRef.value) return undefined;
+    return allTokensForGroup(groupId, sceneId, linked);
   },
   actorOf: (token) => actorsList.value.find((actor) => actor.id === token.actorId) ?? null,
   hasPlayerOwner: (actor) => checkWorld.hasPlayerOwner(actor),
@@ -8399,19 +9268,26 @@ function followCombatants(): boolean {
 
 /** Foundry `Combatant#toggleDefeated` with everything the change sets off. */
 function markCombatantDefeated(tokenId: string, defeated: boolean): void {
+  const tok = tokenOnAnyScene(tokenId);
+  const sceneId = tok ? (encounterWorld.place(tok.id)?.sceneId ?? null) : null;
   let changed = false;
   for (const combat of combatCtrl.listAllCombats()) {
-    const combatant = combat.combatants.find((c) => c.tokenId === tokenId);
+    const combatant = combat.combatants.find((c) =>
+      tok ? combatantMatchesToken(c, tok, sceneId) : c.tokenId === tokenId,
+    );
     if (!combatant || combatant.defeated === defeated) continue;
     combatCtrl.updateCombatant(combat.id, combatant.id, { defeated });
     changed = true;
   }
   if (!changed || !defeated) return;
   const tokens = engineRef.value?.tokens;
-  if (tokens?.getTargetsForUser(viewerUserId.value).includes(tokenId)) {
-    tokens.toggleTarget(tokenId, viewerUserId.value);
+  const targetIds = tok ? [tok.id, ...siblingsOfToken(tok).map((s) => s.id)] : [tokenId];
+  for (const tid of targetIds) {
+    if (tokens?.getTargetsForUser(viewerUserId.value).includes(tid)) {
+      tokens.toggleTarget(tid, viewerUserId.value);
+    }
   }
-  const token = tokenOnAnyScene(tokenId);
+  const token = tok;
   const actor = token && getEffectiveActorForToken(token);
   if (!actor) return;
   const rollMode = checkWorld.hasPlayerOwner(actor) ? 'public' : 'gmroll';
@@ -8426,22 +9302,26 @@ function markCombatantDefeated(tokenId: string, defeated: boolean): void {
   }
 }
 
-/** The skull of the tracker is the one on the token. */
+/** The skull of the tracker is the one on the token (and every segment of a troop). */
 function toggleDefeated(combat: CombatDocument, combatantId: string): void {
   const combatant = combat.combatants.find((c) => c.id === combatantId);
   if (!combatant) return;
   const defeated = !combatCtrl.isDefeated(combatant);
-  const token = combatant.tokenId ? tokenOnAnyScene(combatant.tokenId) : null;
-  if (!token) {
+  const toks = anySceneTokensOfCombatant(combatant);
+  if (toks.length === 0) {
     combatCtrl.updateCombatant(combat.id, combatantId, { defeated });
     return;
   }
   const mark: Partial<TokenDocument> = { overlayEffect: defeated ? 'dead' : null };
-  if (onCanvas(token.id)) {
-    engineRef.value?.updateToken(token.id, mark);
-    commitSceneMutation(t('game.hud.status'));
-  } else updateStoredToken(token.id, mark);
-  markCombatantDefeated(token.id, defeated);
+  let onActive = false;
+  for (const token of toks) {
+    if (onCanvas(token.id)) {
+      engineRef.value?.updateToken(token.id, mark);
+      onActive = true;
+    } else updateStoredToken(token.id, mark);
+  }
+  if (onActive) commitSceneMutation(t('game.hud.status'));
+  markCombatantDefeated(toks[0]!.id, defeated);
 }
 
 function tellExcluded(excluded: readonly EncounterExclusion[] | null | undefined): void {
@@ -8476,8 +9356,15 @@ function takeOutOfCombat(tokenIds: readonly string[]): void {
   if (!combat) return;
   const session = remotePlayerClient();
   if (session) {
-    for (const { id, tokenId } of combat.combatants) {
-      if (tokenId && tokenIds.includes(tokenId)) requestCombatAct(id, 'remove');
+    const sceneId = currentSceneRef.value?.id ?? null;
+    const toks = tokenIds.map((id) => tokenOnAnyScene(id)).filter((t): t is TokenDocument => !!t);
+    for (const c of combat.combatants) {
+      if (
+        (c.tokenId && tokenIds.includes(c.tokenId)) ||
+        toks.some((tok) => combatantMatchesToken(c, tok, sceneId))
+      ) {
+        requestCombatAct(c.id, 'remove');
+      }
     }
     return;
   }
@@ -8489,7 +9376,12 @@ function takeOutOfCombat(tokenIds: readonly string[]): void {
 function settleTurn(change: TurnChange | null): void {
   if (!change) return;
   if (change.noneRemaining) notify(t('docs.combat.noneRemaining'), 'warning');
-  clearMovement(turnTakers(change).flatMap(({ tokenId }) => tokenId ?? []));
+  clearMovement(
+    turnTakers(change).flatMap((c) => {
+      const ids = anySceneTokensOfCombatant(c).map((t) => t.id);
+      return ids.length > 0 ? ids : c.tokenId ? [c.tokenId] : [];
+    }),
+  );
   const roundSeconds = pluginManager.registry.getCombatAutomation()?.roundSeconds ?? 0;
   for (const step of turnSteps(change)) {
     if (step.kind === 'time') {
@@ -8601,10 +9493,12 @@ function handleSidebarCombatAction(action: SidebarCombatAction): void {
       return;
     case 'hover': {
       const tokens = engineRef.value?.tokens;
-      const tokenId = combatant?.tokenId;
-      const seen =
-        tokenId && engineRef.value?.isTokenInView(tokenId) && !tokens?.isSelected(tokenId);
-      tokens?.setHoveredToken(seen ? tokenId : null);
+      const visible = combatant
+        ? liveTokensOfCombatant(combatant).find(
+            (tok) => engineRef.value?.isTokenInView(tok.id) && !tokens?.isSelected(tok.id),
+          )
+        : undefined;
+      tokens?.setHoveredToken(visible ? visible.id : null);
       return;
     }
     case 'token':
@@ -8624,7 +9518,12 @@ function handleSidebarCombatAction(action: SidebarCombatAction): void {
       combatCtrl.resetInitiative(active.id);
       break;
     case 'clear-movement':
-      clearMovement(active.combatants.flatMap(({ tokenId }) => tokenId ?? []));
+      clearMovement(
+        active.combatants.flatMap((c) => {
+          const ids = anySceneTokensOfCombatant(c).map((t) => t.id);
+          return ids.length > 0 ? ids : c.tokenId ? [c.tokenId] : [];
+        }),
+      );
       break;
     case 'link':
       combatCtrl.linkToScene(active.id, action.linked ? (currentSceneRef.value?.id ?? null) : null);
@@ -8668,21 +9567,24 @@ function openCombatantSheet({ tokenId, actorId }: CombatantDocument): void {
   else if (actorId) openActorSheet(actorId);
 }
 
-/** Buttons of a combatant that work with its token on the scene. */
+/** Buttons of a combatant that work with its token(s) on the scene (pings all segments for troops). */
 function pointAtCombatant(
   combatant: CombatantDocument,
   what: 'token' | 'pan' | 'ping' | 'target',
   addTarget: boolean,
 ): void {
   const engine = engineRef.value;
-  const token = combatant.tokenId ? engine?.tokens.getToken(combatant.tokenId) : null;
+  const visibleTokens = engine
+    ? liveTokensOfCombatant(combatant).filter((tok) => engine.isTokenInView(tok.id))
+    : [];
+  const token = visibleTokens[0] ?? null;
   if (what === 'token' && !mayObserve(combatant)) return;
-  if (!engine || !token || !engine.isTokenInView(token.id)) {
+  if (!engine || !token) {
     notify(t('docs.combat.notVisible'), 'warning');
     return;
   }
   if (what === 'ping') {
-    pingToken(token);
+    for (const seg of visibleTokens) pingToken(seg);
     return;
   }
   if (what === 'target') {
@@ -9037,23 +9939,12 @@ function dropPayloadOnToken(
       ? ownDelta.id === targetToken.id
       : payload.actorId === targetToken.actorId && targetToken.actorLink;
     if (payload.actorId && !sameOwner) {
-      const baseActor = actorsList.value.find((a) => a.id === payload.actorId);
-      const srcActor = ownDelta
-        ? resolveEffectiveTokenActor(ownDelta, baseActor ?? null, (a) => a)
-        : baseActor;
-      const srcItem = srcActor?.items.find((it) => it.id === (payload.itemId || payload.id));
-      const canEditSrc =
-        isGm.value ||
-        (srcActor
-          ? resolveOwnership(srcActor.ownership, {
-              id: viewerUserId.value,
-              role: USER_ROLES.PLAYER,
-            }) >= OWNERSHIP_LEVELS.OWNER
-          : false);
-      if (srcActor && srcItem && canEditSrc) {
-        const giver = ownDelta ? tokenHolder(ownDelta.id) : actorHolder(srcActor.id);
+      const giver = giverOfPayload(payload as SheetDropPayload);
+      const srcItem = thingOf(giver, payload.itemId || payload.id);
+      if (giver && srcItem && mayTakeFrom(giver)) {
         // The giver loses what it hands over unless Shift asked for a copy of one piece
-        void applyDroppedItemDocToToken(targetToken, srcItem, giver, ev.shiftKey);
+        const copies = ev.shiftKey && ownsHolder(giver) && giver.read() !== null;
+        void applyDroppedItemDocToToken(targetToken, srcItem, giver, copies);
         return true;
       }
     }
@@ -9535,6 +10426,7 @@ function getSidebarBindingProps(): Record<string, unknown> {
     mayPing: mayPing.value,
     scenes: allScenesList.value,
     activeSceneId: activeSceneId.value,
+    activePartyId: partyActor.value?.id ?? null,
     actors: actorsList.value,
     items: itemsList.value,
     journals: journalsList.value,
@@ -9703,8 +10595,13 @@ async function openHostSession(payload: {
       new HostSessionController({
         tokenMoveValidator: createWallMoveValidator(),
         rollResolver: playerRollResolver,
-        actorView: (actor, access) =>
-          pluginManager.registry.getActorView()?.(actor, access) ?? null,
+        actorView: (...args) => pluginManager.registry.getActorView()?.(...args) ?? null,
+        tokenRemains: (token, actor) => {
+          const provider = lootProvider();
+          if (!provider || actor.type === 'character') return null;
+          const own = token.actorLink ? actor : resolveEffectiveTokenActor(token, actor, (a) => a);
+          return own && provider.remains(own, token);
+        },
         world,
         gmUser,
         storage: localWorldStorage,
@@ -9727,11 +10624,19 @@ async function openHostSession(payload: {
     }
     controller.state.upsertDocument('Scene', { ...scene, active: true }, { broadcast: false });
 
-    const storedActors = await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Actor');
-    for (const actor of storedActors) {
+    const liveActors =
+      actorsList.value.length > 0
+        ? actorsList.value
+        : await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'Actor');
+    for (const actor of liveActors) {
       controller.state.upsertDocument('Actor', actor, { broadcast: false });
     }
-    for (const j of await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'JournalEntry')) {
+    const liveJournals = journalCtrl.listEntries();
+    const journalsToSeed =
+      liveJournals.length > 0
+        ? liveJournals
+        : await localWorldStorage.listDocuments(LOCAL_WORLD_ID, 'JournalEntry');
+    for (const j of journalsToSeed) {
       controller.state.upsertDocument('JournalEntry', j, { broadcast: false });
     }
     await seedDelveIntoHost(controller);
@@ -9938,6 +10843,7 @@ function refreshRemoteTokens(ids: readonly string[]): void {
   for (const id of ids) syncTokenResourcesForToken(id);
   syncOwnerTokenIdsToEngine();
   syncSelectedTokenHud();
+  syncActiveTurnMarkers();
   runAuraAutomation();
   queueEffectTracking();
 }
@@ -10003,6 +10909,10 @@ function attachClientDocuments(client: ClientSessionController['state']): void {
   documentBridge?.dispose();
   documentBridge = bindClientDocuments(client, makeDocumentSink());
   client.onImageShown((image) => openImageWindow(floatingWindows, image));
+  client.onSheetShown((sheet) => {
+    if (sheet.documentType === 'Actor') openActorSheet(sheet.documentId, sheet.tab);
+    else if (sheet.documentType === 'JournalEntry') handlePopoutJournal(sheet.documentId);
+  });
   client.onTradeEvent(trading.receive);
 }
 
@@ -10963,7 +11873,12 @@ function runHotkeyAction(action: string, isTyping: boolean): boolean {
         const selIds = eng.tokens.getSelectedIds();
         const hasCombatant =
           activeCombat.value &&
-          selIds.some((id) => activeCombat.value?.combatants.some((c) => c.tokenId === id));
+          shouldConfirmCombatantDelete(
+            selIds,
+            activeCombat.value.combatants,
+            eng.tokens.getAllTokens(),
+            currentSceneRef.value?.id,
+          );
         if (hasCombatant) {
           void confirmDialog({
             title: t('game.windows.deleteObject'),
@@ -11295,26 +12210,13 @@ onMounted(async () => {
         if (ref.kind === 'token') {
           const tok = engine.tokens.getToken(ref.id);
           if (tok?.actorId) {
-            // PF2e Reach Enforcement on double-click loot/corpse tokens for non-owner players
-            const actor = getEffectiveActorForToken(tok);
-            const enforced = getSystemSetting('reachEnforcement');
-            const kept =
-              actor?.type !== 'loot'
-                ? 'corpses'
-                : actor.system.lootSheetType === 'Merchant'
-                  ? 'merchants'
-                  : 'loot';
-            const reachSetting = Array.isArray(enforced) && enforced.includes(kept);
-            const isLootOrCorpse = Boolean(
-              actor &&
-              (actor.type === 'loot' ||
-                (actor.type === 'npc' && resolveTokenHpState(tok, actor).current <= 0)),
-            );
+            // Players reach for the things of others (`reachEnforcement` of PF2e)
+            const holder = tokenHolder(tok.id);
+            const actor = holder?.read();
             if (
-              reachSetting &&
-              !isGm.value &&
-              !canEditTokenDocument(tok) &&
-              isLootOrCorpse &&
+              actor &&
+              isOpenHolder(holder) &&
+              lootProvider()?.checksReach(actor) &&
               tok.disposition !== 'secret'
             ) {
               const targetVis = engine.tokens.getVisualState(tok.id);
@@ -11336,11 +12238,13 @@ onMounted(async () => {
               const inReach =
                 targetVis &&
                 ownVisuals.some((v) => {
-                  const reachFt = Math.max(5, Math.round(v.document.width) * 5);
-                  return computeTokenDistanceUnits(v, targetVis, gridCfg) <= reachFt;
+                  const own = getEffectiveActorForToken(v.document);
+                  const reach = (own && tradeProvider()?.reach(own, v.document)) ?? 5;
+                  return computeTokenDistanceUnits(v, targetVis, gridCfg) <= reach;
                 });
               if (!inReach) {
-                notify(t('game.hud.outOfReach', { token: tok.name }), 'warning');
+                const token = tok.name || t('game.hud.unknownCreature');
+                notify(t('game.hud.outOfReach', { token }), 'warning');
                 return;
               }
             }
@@ -11640,6 +12544,7 @@ onUnmounted(() => {
         @add-persistent-damage="handleHudAddPersistentDamage"
         @clear-statuses="handleHudClearStatuses"
         @toggle-combat="handleHudToggleCombat"
+        @party-clown-car="handleHudPartyClownCar"
         @toggle-target="
           () => {
             if (openTokenHudSnapshot && engineRef) {
@@ -11979,7 +12884,8 @@ onUnmounted(() => {
         :may-ping="mayPing"
         :scenes="allScenesList"
         :active-scene-id="activeSceneId"
-        :actors="actorsList"
+        :active-party-id="partyActor?.id ?? null"
+        :actors="listedActors"
         :items="itemsList"
         :journals="journalsList"
         :playlists="playlistsList"

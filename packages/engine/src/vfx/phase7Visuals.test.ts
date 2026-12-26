@@ -64,6 +64,16 @@ describe('Phase 7 — Dynamic Token Rings, Visual/Mechanical Auras, 12 VFX + Seq
     expect(rings.hasActiveAnimations(1250, 'eco')).toBe(false);
     expect(rings.hasActiveAnimations(1600, 'balanced')).toBe(false);
 
+    // Multi-segment troop turn marker activates all segment tokens simultaneously
+    const segA = createDocument('Token', { name: 'Troop A' }, { id: 'troop-seg-a' });
+    const segB = createDocument('Token', { name: 'Troop B' }, { id: 'troop-seg-b' });
+    const other = createDocument('Token', { name: 'Other' }, { id: 'other-tok' });
+    rings.setActiveTurnTokens([segA.id, segB.id], 2000);
+    expect(rings.getActiveTurnTokenIds()).toEqual([segA.id, segB.id]);
+    expect(rings.evaluate(segA, 2100, 'balanced', 0xc9b07a).isActiveTurn).toBe(true);
+    expect(rings.evaluate(segB, 2100, 'balanced', 0xc9b07a).isActiveTurn).toBe(true);
+    expect(rings.evaluate(other, 2100, 'balanced', 0xc9b07a).isActiveTurn).toBe(false);
+
     const svgUri = generateRingPreviewSvg({
       style: 'runic',
       ringColor: '#7fb3ff',

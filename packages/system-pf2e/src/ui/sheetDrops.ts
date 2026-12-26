@@ -2,7 +2,6 @@ import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { SheetContext, SheetDropPayload } from '@delve/sdk';
 import { INVENTORY_TARGET, MYSTIFIED_TARGET } from '../creation/spellItems.js';
 import { rec, text } from '../hud/shared.js';
-import { isPhysicalItem, itemQuantity, transferQuestion } from '../inventory/index.js';
 
 /** What is dropped on the sheet: things of the directory, of the compendium and of other creatures. */
 
@@ -22,17 +21,8 @@ export function readDrag(ev: DragEvent): Record<string, unknown> | null {
 
 type DropContext = Pick<
   SheetContext<ActorDocument>,
-  'editable' | 'isGm' | 'handleDrop' | 'draggedItem'
+  'editable' | 'isGm' | 'isLootable' | 'handleDrop' | 'draggedItem'
 >;
-
-/** Things of another creature that wait for the question how many of them change hands. */
-export interface PendingTransfer {
-  readonly item: ItemDocument;
-  readonly max: number;
-  /** The same things are here already: they make one stack unless told otherwise. */
-  readonly stackable: boolean;
-  readonly give: (quantity: number, newStack: boolean) => void;
-}
 
 export const payloadOf = (data: Record<string, unknown>): SheetDropPayload => ({
   kind: text(data.kind),
@@ -55,18 +45,15 @@ export function ownDragged(
   return actor.items.find((it) => it.id === data.itemId) ?? null;
 }
 
-/**
- * Takes in what comes from outside (`ActorSheetPF2e#_handleDroppedItem`). Returns the question of the
- * transfer window when a stack comes from another creature (`moveItemBetweenActors`).
- */
+/** Takes in what comes from outside (`ActorSheetPF2e#_handleDroppedItem`). */
 export function takeDropped(
   ctx: DropContext,
   actor: ActorDocument,
   ev: DragEvent,
   place: { readonly containerId?: string | null; readonly inventory?: boolean } = {},
-): PendingTransfer | null {
-  const data = ctx.editable ? readDrag(ev) : null;
-  if (!data || ownDragged(ctx, actor, data)) return null;
+): void {
+  const data = ctx.editable || ctx.isLootable ? readDrag(ev) : null;
+  if (!data || ownDragged(ctx, actor, data)) return;
   const { containerId = null, inventory = false } = place;
   const payload: SheetDropPayload = {
     ...payloadOf(data),
@@ -75,18 +62,8 @@ export function takeDropped(
     targetSlot: ev.altKey && ctx.isGm ? MYSTIFIED_TARGET : inventory ? INVENTORY_TARGET : undefined,
   };
   // Attacks and spells of others are cards, not things
-  if (payload.kind === 'SystemAction' && data.actionKind !== 'item') return null;
-  const foreign = ctx.draggedItem?.(payload) ?? null;
-  if (!foreign || !isPhysicalItem(foreign)) {
-    if (payload.id) ctx.handleDrop(payload);
-    return null;
-  }
-  const question = transferQuestion(actor.items, foreign, containerId);
-  const give = (quantity: number, newStack: boolean): void =>
-    ctx.handleDrop({ ...payload, quantity, newStack });
-  if (!question) {
-    give(itemQuantity(foreign), false);
-    return null;
-  }
-  return { item: foreign, ...question, give };
+  if (payload.kind === 'SystemAction' && data.actionKind !== 'item') return;
+  // Coins of the actor itself stay where they are
+  if (data.actorId === actor.id && !ctx.draggedItem?.(payload)) return;
+  if (payload.id) ctx.handleDrop(payload);
 }

@@ -7,6 +7,8 @@ defineProps<{
   /** Breakdown of the attack roll. */
   hint?: string;
   damage: string;
+  /** The button tells the damage itself instead of its name: that of a creature has nothing to explain. */
+  formula?: boolean;
   critical: string;
   /** Tells the rows of one weapon apart in tests. */
   testId: string;
@@ -35,13 +37,13 @@ const { t } = useI18n();
       {{ step === 0 ? `${t('pf2e.common.strike')} ${label}` : label }}
     </button>
     <button
-      v-tooltip="damage"
+      v-tooltip="formula ? t('pf2e.common.damage') : damage"
       type="button"
       class="pf2e-roll-btn harm"
       :data-testid="`${testId}-damage`"
       @click="emit('damage', false, $event)"
     >
-      {{ t('pf2e.common.damage') }}
+      {{ formula ? damage : t('pf2e.common.damage') }}
     </button>
     <button
       v-tooltip="critical"

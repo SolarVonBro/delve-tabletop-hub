@@ -602,7 +602,7 @@ export interface TokenOverridesState {
     readonly color?: string | null;
     readonly alpha?: number;
   };
-  readonly effectIcons: readonly {
+  readonly effectIcons: {
     readonly slug: string;
     readonly img: string;
     readonly label: string;

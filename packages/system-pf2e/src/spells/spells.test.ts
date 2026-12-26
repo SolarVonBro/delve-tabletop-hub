@@ -225,6 +225,47 @@ describe('changes to an entry', () => {
     expect(run(actor, 'cast:e:light:3')?.actorItemsPatch).toBeUndefined();
   });
 
+  it('does not count what a creature casts at will, and gives the rest one use a day', () => {
+    const at = (id: string, system: Raw = {}): ItemDocument => spell(id, { rank: 4, ...system });
+    let actor = createPf2eActor('npc', 'Demon', { details: { level: 8 } } as never, [
+      entry('e', 'innate', { spellDC: 26, spellAttack: 18 }),
+      at('Fear'),
+      at('Teleport (At Will)', { uses: { value: 99, max: 99 } }),
+      at('Невидимость (по желанию)'),
+      at('True Seeing (Constant)'),
+      at('Gate', { isRitual: true, entryId: null }),
+    ]);
+    const usesOf = (id: string) =>
+      collection(actor)
+        .groups.flatMap(({ active }) => active)
+        .find((it) => it?.spell.id === id)?.uses;
+    expect(usesOf('Fear')).toEqual({ value: 1, max: 1 });
+    for (const id of ['Teleport (At Will)', 'Невидимость (по желанию)', 'True Seeing (Constant)']) {
+      expect(usesOf(id), id).toBeNull();
+      const cast = run(actor, `cast:e:${id}:4`);
+      expect(cast?.chatCard?.title, id).toBe(id);
+      expect(cast?.actorItemsPatch, id).toBeUndefined();
+    }
+    actor = apply(actor, 'cast:e:Fear:4');
+    refused(actor, 'cast:e:Fear:4');
+    // Rituals of a creature lie apart from its entries, as those of a character do
+    expect(shape(actor, 'rituals')).toEqual({ 4: ['Gate'] });
+    expect(run(actor, 'cast:rituals:Gate:4')?.chatCard?.title).toBe('Gate');
+  });
+
+  it('keeps the focus pool of a creature in its document', () => {
+    let actor = createPf2eActor('npc', 'Priest', {} as never, [
+      entry('e', 'focus'),
+      spell('rebuke'),
+    ]);
+    actor = apply(actor, 'set-focus-max:7');
+    actor = apply(actor, 'set-focus:2');
+    expect(focusPoolOf(preparePf2eActor(actor))).toMatchObject({ value: 2, max: 3 });
+    actor = apply(actor, 'set-focus-max:1');
+    expect(focusPoolOf(preparePf2eActor(actor))).toMatchObject({ value: 1, max: 1 });
+    expect(run(pc([]), 'set-focus-max:2')).toBeNull();
+  });
+
   it('removes the spells of an entry with it', () => {
     expect(removeWithGrants(wizard().items, ['e'])).toEqual([]);
   });
@@ -260,6 +301,29 @@ describe('activations', () => {
       items([caster, gear('scroll'), spell('b', { entryId: 'scroll', traditions: ['divine'] })]),
     ).toEqual([]);
     expect(items([entry('e', 'focus'), gear('scroll'), bolt])).toEqual([]);
+  });
+
+  it('reads scrolls with an entry that is there for them alone', () => {
+    const scroll = (id: string, category: string): ItemDocument =>
+      createPf2eItem('consumable', id, { category, carryType: 'held' } as never, { id });
+    const creature = (validItems: string): ActorDocument =>
+      createPf2eActor('npc', 'Cultist', {} as never, [
+        entry('e', 'items', { tradition: null, validItems, spellDC: 21, spellAttack: 13 }),
+        scroll('scroll', 'scroll'),
+        spell('heal', { entryId: 'scroll', traditions: ['divine'] }),
+        scroll('wand', 'wand'),
+        spell('fear', { entryId: 'wand', traditions: ['occult'] }),
+      ]);
+    const entriesOf = (actor: ActorDocument) =>
+      Object.fromEntries(
+        spellItemsOf(preparePf2eActor(actor), 'en').map(({ item, entry: used }) => [
+          item.id,
+          used?.dc ?? null,
+        ]),
+      );
+    expect(entriesOf(creature(''))).toEqual({ scroll: 21, wand: 21 });
+    expect(entriesOf(creature('scroll'))).toMatchObject({ scroll: 21 });
+    expect(shape(creature(''))).toEqual({});
   });
 
   it('takes the spell away with the last scroll', () => {

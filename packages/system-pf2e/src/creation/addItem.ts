@@ -132,10 +132,10 @@ const maker = new Pf2eBilingualCompendium();
 
 class Cancelled extends Error {}
 
-/** Rules that work only for creatures: gear in a chest or a shop asks nothing and gives nothing. */
-const RULE_ACTORS: ReadonlySet<string> = new Set(['character', 'npc', 'familiar']);
+/** Rules that work on creatures and vehicles: gear in a chest or a shop asks nothing and gives nothing. */
+const RULE_ACTORS: ReadonlySet<string> = new Set(['character', 'npc', 'familiar', 'vehicle']);
 
-const PURSE_ACTORS: ReadonlySet<string> = new Set(['character', 'npc', 'loot', 'party']);
+const PURSE_ACTORS: ReadonlySet<string> = new Set(['character', 'npc', 'loot', 'party', 'vehicle']);
 
 const stamped = (source: ItemDocument): ItemDocument => {
   const copy = structuredClone(source);
@@ -1190,10 +1190,11 @@ export async function addItem(input: AddItemInput): Promise<ActorItemsChange | n
 export async function receiveGear(
   input: CreationInput,
   bundles: readonly (readonly ItemDocument[])[],
+  place: Pick<AddItemInput, 'containerId' | 'newStack'> = {},
 ): Promise<ActorItemsChange> {
   const creation = new Creation(input, null, true);
   for (const [source, ...companions] of bundles) {
-    if (source) await creation.add({ source, companions });
+    if (source) await creation.add({ ...place, source, companions });
   }
   return creation.result();
 }

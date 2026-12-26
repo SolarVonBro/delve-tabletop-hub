@@ -3,9 +3,10 @@ import { computed, ref } from 'vue';
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import { DuiIcon, DuiIconButton, confirmDialog, openMenuAt, vTooltip, useI18n } from '@delve/ui';
+import { attacksMadeFrom } from '../../actors/npcAttacks.js';
 import { carryOptions } from '../../hud/carry.js';
 import { assetCopper, inGold, isSellable } from '../../hud/coins.js';
-import { isUnidentifiedItem, publicImgOf, sysOf } from '../../hud/shared.js';
+import { isUnidentifiedItem, publicImgOf, rec, sysOf } from '../../hud/shared.js';
 import {
   canBeInvested,
   directContents,
@@ -17,6 +18,7 @@ import {
   isInvested,
   itemQuantity,
   parseBulkToLightUnits,
+  priceInCopper,
   subitemsOf,
 } from '../../inventory/index.js';
 import type { Pf2eLocale } from '../pf2eSheetHelpers.js';
@@ -38,7 +40,7 @@ const props = defineProps<{
   view: InventoryView;
   item: ItemDocument;
   locale: Pf2eLocale;
-  /** Treasure that lies loose shows what it is worth. */
+  /** Shows what it is worth: treasure that lies loose, and everything an NPC has. */
   priced?: boolean;
   /** Item this one is attached to. */
   parent?: ItemDocument;
@@ -55,7 +57,11 @@ const over = ref<'before' | 'after' | 'inside' | null>(null);
 
 const system = computed(() => sysOf(props.item));
 const isContainer = computed(() => props.item.type === 'backpack');
-const collapsed = computed(() => system.value.collapsed === true && props.view.shown === null);
+/** Those who cannot change the container open and close it for themselves. */
+const closedHere = ref<boolean | null>(null);
+const collapsed = computed(
+  () => (closedHere.value ?? system.value.collapsed === true) && props.view.shown === null,
+);
 const contents = computed(() => (isContainer.value ? props.view.contents(props.item.id) : []));
 const capacity = computed(() =>
   props.view.derived.bulk.containers.find((it) => it.id === props.item.id),
@@ -68,13 +74,25 @@ const img = computed(() => {
   return props.ctx.imageUrl?.(src) ?? src;
 });
 const size = computed(() => otherSize(props.item, props.view.derived.effectiveSize, props.locale));
+const unitUnits = computed(() => parseBulkToLightUnits(system.value.bulk as string | number));
 const bulk = computed(() =>
   formatLightUnitsAsBulk(
-    props.view.derived.bulk.itemLightUnits[props.item.id] ??
-      parseBulkToLightUnits(system.value.bulk as string | number) * itemQuantity(props.item),
+    props.view.markup !== null
+      ? unitUnits.value
+      : (props.view.derived.bulk.itemLightUnits[props.item.id] ??
+          unitUnits.value * itemQuantity(props.item)),
     props.locale,
   ),
 );
+/** A merchant names the price of what is sold together: "1 / 10" for arrows. */
+const price = computed(() => {
+  if (!known.value) return '';
+  const { markup } = props.view;
+  if (markup === null) return formatCoins(inGold(assetCopper(props.item)), props.locale);
+  const per = Math.max(1, Number(rec(system.value.price).per) || 1);
+  const coins = formatCoins(inGold(priceInCopper(props.item, per * markup)), props.locale);
+  return per > 1 ? `${coins} / ${per}` : coins;
+});
 /** The contents of a container would multiply with it. */
 const canCount = computed(
   () =>
@@ -89,6 +107,11 @@ const hands = computed(() => (system.value.carryType === 'held' ? handsHeld(prop
 const invested = computed(() => isInvested(props.item) === true);
 
 const act = (action: string, ev?: MouseEvent): void => actOnSheet(props.ctx, action, ev);
+
+function toggleContainer(): void {
+  if (props.ctx.editable) act(`toggle-container:${props.item.id}`);
+  else closedHere.value = !collapsed.value;
+}
 
 function step(ev: MouseEvent, sign: 1 | -1): void {
   const amount = ev.ctrlKey || ev.metaKey ? 10 : ev.shiftKey ? 5 : 1;
@@ -131,6 +154,21 @@ async function detach(ev: MouseEvent): Promise<void> {
 async function sell(ev: MouseEvent): Promise<void> {
   if (await ask(ev, 'sell', t('pf2e.gear.sell'))) act(`sell-item:${props.item.id}`);
 }
+/** Attacks of an NPC with this weapon; those it already has are replaced. */
+const makesAttacks = computed(
+  () => props.view.actor.type === 'npc' && props.item.type === 'weapon' && !props.parent,
+);
+async function generateAttack(): Promise<void> {
+  const again = attacksMadeFrom(props.view.actor, props.item.id).length > 0;
+  const sure =
+    !again ||
+    (await confirmDialog({
+      title: t('pf2e.gear.attackTitle'),
+      message: t('pf2e.gear.attackText'),
+      confirmLabel: t('pf2e.gear.attackReplace'),
+    }));
+  if (sure) act(`generate-attack:${props.item.id}`);
+}
 async function remove(ev: MouseEvent): Promise<void> {
   if (await ask(ev, 'delete', t('pf2e.common.delete'), true)) {
     if (props.parent) act(`delete-item:${props.item.id}`);
@@ -139,7 +177,7 @@ async function remove(ev: MouseEvent): Promise<void> {
 }
 
 function onOver(ev: DragEvent): void {
-  if (!props.ctx.editable || props.parent) return;
+  if (!(props.ctx.editable || props.ctx.isLootable) || props.parent) return;
   over.value = isContainer.value ? 'inside' : isLowerHalf(ev) ? 'after' : 'before';
 }
 function onDrop(ev: DragEvent): void {
@@ -179,9 +217,8 @@ function onDrop(ev: DragEvent): void {
           class="mark"
           :aria-expanded="!collapsed"
           :aria-label="`${t(collapsed ? 'pf2e.gear.open' : 'pf2e.gear.close')}: ${name}`"
-          :disabled="!ctx.editable"
           data-testid="pf2e-toggle-container"
-          @click="act(`toggle-container:${item.id}`)"
+          @click="toggleContainer"
         >
           <DuiIcon :name="collapsed ? 'package' : 'package-open'" :size="16" />
         </button>
@@ -212,7 +249,7 @@ function onDrop(ev: DragEvent): void {
       </span>
 
       <span v-if="priced" class="cell" data-testid="pf2e-item-price">
-        {{ known ? formatCoins(inGold(assetCopper(item)), locale) : '' }}
+        {{ price }}
       </span>
       <span class="cell quantity">
         <button
@@ -244,7 +281,7 @@ function onDrop(ev: DragEvent): void {
 
       <span class="controls">
         <button
-          v-if="canBeInvested(item) && !parent"
+          v-if="canBeInvested(item) && !parent && !view.isStore"
           v-tooltip="t(invested ? 'pf2e.gear.isInvested' : 'pf2e.gear.invest')"
           type="button"
           class="mark"
@@ -269,7 +306,7 @@ function onDrop(ev: DragEvent): void {
           <DuiIcon name="unlink" :size="15" />
         </button>
         <button
-          v-else
+          v-else-if="parent || !view.isStore"
           v-tooltip="parent ? t('pf2e.gear.attached') : place?.label"
           type="button"
           class="mark"
@@ -282,7 +319,23 @@ function onDrop(ev: DragEvent): void {
           <DuiIcon :name="placeIcon" :size="15" />
           <sub v-if="hands > 0" class="hands">{{ hands }}</sub>
         </button>
+        <DuiIconButton
+          v-if="ctx.isLootable && ctx.takeItem && !parent && itemQuantity(item) > 0"
+          :icon="view.markup === null ? 'hand' : 'coins'"
+          size="sm"
+          :label="`${t(view.markup === null ? 'pf2e.gear.take' : 'pf2e.gear.buy')}: ${name}`"
+          data-testid="pf2e-item-take"
+          @click="ctx.takeItem(item.id)"
+        />
         <template v-if="ctx.editable">
+          <DuiIconButton
+            v-if="makesAttacks"
+            icon="swords"
+            size="sm"
+            :label="t('pf2e.gear.generateAttack')"
+            data-testid="pf2e-generate-attack"
+            @click="generateAttack"
+          />
           <DuiIconButton
             v-if="isDamaged(item)"
             icon="wrench"
@@ -300,7 +353,7 @@ function onDrop(ev: DragEvent): void {
             @click="act(`toggle-identified:${item.id}`)"
           />
           <DuiIconButton
-            v-if="isSellable(item) && !parent"
+            v-if="isSellable(item) && !parent && !view.isStore"
             icon="coins"
             size="sm"
             :label="t('pf2e.gear.sell')"
@@ -356,6 +409,7 @@ function onDrop(ev: DragEvent): void {
         :view="view"
         :item="sub"
         :locale="locale"
+        :priced="view.priced"
         :parent="item"
         @drop-on="(ev, beside, after) => emit('drop-on', ev, beside, after)"
       />
@@ -368,6 +422,7 @@ function onDrop(ev: DragEvent): void {
         :view="view"
         :item="it"
         :locale="locale"
+        :priced="view.priced"
         @drag="(ev, dragged) => emit('drag', ev, dragged)"
         @drop-on="(ev, beside, after) => emit('drop-on', ev, beside, after)"
       />
@@ -440,6 +495,7 @@ function onDrop(ev: DragEvent): void {
 .name {
   min-width: 0;
   text-align: left;
+  hyphens: auto;
   overflow-wrap: anywhere;
 }
 

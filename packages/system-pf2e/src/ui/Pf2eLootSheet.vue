@@ -1,627 +1,329 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
-import { heraldicPortraitDataUrl, type ActorDocument, type ItemDocument } from '@delve/shared';
+import { computed, ref } from 'vue';
+import type { ActorDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import {
-  DuiAvatar,
-  DuiBadge,
   DuiButton,
-  DuiEnrichedText,
+  DuiIcon,
   DuiIconButton,
-  DuiNumberField,
-  DuiSegmented,
   DuiSelect,
   DuiSwitch,
-  DuiTextArea,
-  DuiTextField,
+  confirmDialog,
   pushToast,
-  type SelectOption,
   useI18n,
+  vTooltip,
 } from '@delve/ui';
-import {
-  buyFromMerchant,
-  collectLootFromDefeated,
-  prepareLootData,
-  sellToMerchant,
-  splitActorCoins,
-  transferInventoryItem,
-  type LootDerivedData,
-} from '../actors/index.js';
-import {
-  coinsToCopper,
-  copperToCoins,
-  multiplyCoinsValue,
-  type Coins,
-} from '../inventory/index.js';
+import { prepareLootData, resolveActiveParty, type LootDerivedData } from '../actors/index.js';
 import { LootSystemSchema, type LootSystemData } from '../schemas/index.js';
-import { resolvePf2eIcon } from '../icons/index.js';
-import { formatCoinsLabel } from './pf2eSheetHelpers.js';
-import { actOnSheet } from './sheetRolls.js';
+import Pf2eRichField from './Pf2eRichField.vue';
+import Pf2eCharInventoryTab from './character/Pf2eCharInventoryTab.vue';
+import Pf2eDistributeCoins from './loot/Pf2eDistributeCoins.vue';
+import Pf2eLootPortrait from './loot/Pf2eLootPortrait.vue';
+import Pf2eLootTokens from './loot/Pf2eLootTokens.vue';
+import Pf2eMerchantTerms from './loot/Pf2eMerchantTerms.vue';
+import { shareTakers } from './loot/lootSheet.js';
+import { useSheetDrag } from './sheetDrag.js';
 
-const DELVE_DRAG_MIME = 'application/x-delve-drag';
-const PHYSICAL_TYPES = new Set([
-  'weapon',
-  'armor',
-  'shield',
-  'equipment',
-  'consumable',
-  'backpack',
-  'treasure',
-]);
-
-const props = defineProps<{
-  ctx: SheetContext<ActorDocument>;
-}>();
-
-const selectedCustomerId = ref('');
-const showSellPanel = ref(false);
-
-const loc = computed(() => props.ctx.locale.value);
+/** Sheet of a chest and of a shop (`actors/loot/sheet.hbs` of `foundryvtt/pf2e`). */
+const props = defineProps<{ ctx: SheetContext<ActorDocument> }>();
 const { t } = useI18n();
 
-const prepared = computed<ActorDocument | null>(() => {
+const locale = computed(() => props.ctx.locale.value);
+const actor = computed<ActorDocument | null>(() => {
   void props.ctx.revision.value;
   const doc = props.ctx.getDocument();
-  if (!doc) return null;
-  return doc.system?.derived ? doc : prepareLootData(doc);
+  return doc && (doc.system.derived ? doc : prepareLootData(doc));
 });
-
-const rawSys = computed<LootSystemData>(() => LootSystemSchema.parse(prepared.value?.system ?? {}));
-const derived = computed<LootDerivedData | null>(
-  () => (prepared.value?.system?.derived as LootDerivedData | undefined) ?? null,
+const system = computed<LootSystemData>(() => LootSystemSchema.parse(actor.value?.system ?? {}));
+const derived = computed(
+  () => (actor.value?.system.derived as LootDerivedData | undefined) ?? null,
 );
+const isMerchant = computed(() => system.value.lootSheetType === 'Merchant');
 
-const worldPcs = computed(() => {
-  void props.ctx.revision.value;
-  return props.ctx.getWorldActors().filter((a) => a.type === 'character');
-});
+const { dragItem, dropSheet, dropGear } = useSheetDrag(props.ctx, actor);
 
-watch(
-  worldPcs,
-  (list) => {
-    if (!selectedCustomerId.value && list[0]) {
-      selectedCustomerId.value = list[0].id;
-    }
-  },
-  { immediate: true },
-);
-
-const selectedCustomer = computed(
-  () =>
-    worldPcs.value.find((pc) => pc.id === selectedCustomerId.value) ?? worldPcs.value[0] ?? null,
-);
-
-const customerOptions = computed<SelectOption<string>[]>(() =>
-  worldPcs.value.map((pc) => ({ value: pc.id, label: pc.name })),
-);
-
-const customerSellableItems = computed(() =>
-  (selectedCustomer.value?.items ?? []).filter((i) => PHYSICAL_TYPES.has(i.type)),
-);
-
-const defeatedNpcs = computed(() => {
-  void props.ctx.revision.value;
-  return props.ctx.getWorldActors().filter((a) => {
-    if (a.type !== 'npc') return false;
-    const hp = (a.system?.['attributes'] as { hp?: { value?: number } } | undefined)?.hp?.value;
-    const hasLoot =
-      a.items.some((i) => PHYSICAL_TYPES.has(i.type)) ||
-      coinsToCopper((a.system?.['coins'] as Partial<Coins> | undefined) ?? {}) > 0;
-    return hp !== undefined && hp <= 0 && hasLoot;
-  });
-});
-
-const modeOptions = computed(() => [
-  { value: 'Loot', label: t('pf2e.loot.lootPile') },
-  { value: 'Merchant', label: t('pf2e.loot.merchant') },
-]);
-
-function patchSystem(patch: Record<string, unknown>): void {
+function patchSystem(patch: Partial<LootSystemData>): void {
   if (!props.ctx.editable) return;
-  const base = { ...(props.ctx.getRawDocument()?.system ?? {}) };
-  delete base['derived'];
-  props.ctx.updateDocument({ system: { ...base, ...patch } });
+  const { derived: _derived, ...own } = props.ctx.getRawDocument()?.system ?? {};
+  props.ctx.updateDocument({ system: { ...own, ...patch } });
 }
 
-function pickPortrait(): void {
-  if (!props.ctx.editable || !props.ctx.openFilePicker) return;
-  props.ctx.openFilePicker({
-    accept: 'image',
-    onPick: (refStr) => props.ctx.updateDocument({ img: refStr }),
-  });
+function rename(ev: Event): void {
+  const field = ev.target as HTMLInputElement;
+  const name = field.value.trim();
+  if (name && name !== actor.value?.name) props.ctx.updateDocument({ name });
+  else field.value = actor.value?.name ?? '';
 }
 
-function setCoin(denom: 'pp' | 'gp' | 'sp' | 'cp', val: number | null): void {
-  if (!props.ctx.editable || val === null) return;
-  patchSystem({ coins: { ...rawSys.value.coins, [denom]: Math.max(0, val) } });
+const types = computed(() => [
+  { value: 'Loot' as const, label: t('pf2e.loot.loot') },
+  { value: 'Merchant' as const, label: t('pf2e.loot.merchant') },
+]);
+const typeHint = computed(() =>
+  [
+    `${t('pf2e.loot.loot')}: ${t('pf2e.loot.lootHint')}`,
+    `${t('pf2e.loot.merchant')}: ${t('pf2e.loot.merchantHint')}`,
+  ].join('\n'),
+);
+
+// Coins, bodies and the party stash
+const sharing = ref(false);
+const looting = ref(false);
+
+function shareCoins(): void {
+  if (shareTakers(props.ctx).length > 0) sharing.value = true;
+  else pushToast({ tone: 'warning', title: t('pf2e.loot.noTakers') });
 }
 
-function adjustedPriceLabel(item: ItemDocument, mult: number): string {
-  const priceObj = item.system?.['price'] as { value?: Partial<Coins>; per?: number } | undefined;
-  if (!priceObj?.value) return '—';
-  const unitCp = Math.round(coinsToCopper(priceObj.value) / Math.max(1, priceObj.per ?? 1));
-  if (unitCp <= 0) return '—';
-  return formatCoinsLabel(multiplyCoinsValue(copperToCoins(unitCp), mult), loc.value);
+function lootTokens(): void {
+  if ((props.ctx.getSelectedTokens?.() ?? []).length > 0) looting.value = true;
+  else pushToast({ tone: 'warning', title: t('pf2e.loot.noTokens') });
 }
 
-function splitCoinsAcrossParty(): void {
-  if (!props.ctx.editable || !props.ctx.updateWorldActor || !prepared.value) return;
-  if (worldPcs.value.length === 0) return;
-  const res = splitActorCoins(prepared.value, worldPcs.value);
-  for (const pc of res.updatedRecipients) {
-    const cleanSys = { ...(pc.system ?? {}) };
-    delete cleanSys['derived'];
-    props.ctx.updateWorldActor(pc.id, { system: cleanSys });
-  }
-  patchSystem({ coins: res.remainder });
-  pushToast({
-    tone: 'success',
-    title: t('pf2e.loot.splitDone', {
-      count: worldPcs.value.length,
-      n: formatCoinsLabel(res.sharePerRecipient, loc.value),
-    }),
-  });
-}
-
-function collectDefeatedLoot(): void {
-  if (!props.ctx.editable || !props.ctx.updateWorldActor || !prepared.value) return;
-  if (defeatedNpcs.value.length === 0) {
-    pushToast({ tone: 'info', title: t('pf2e.loot.noDefeatedLoot') });
-    return;
-  }
-  const res = collectLootFromDefeated(prepared.value, defeatedNpcs.value);
-  for (const def of res.updatedDefeated) {
-    const cleanSys = { ...(def.system ?? {}) };
-    delete cleanSys['derived'];
-    props.ctx.updateWorldActor(def.id, { items: def.items, system: cleanSys });
-  }
-  const cleanLootSys = { ...(res.updatedLoot.system ?? {}) };
-  delete cleanLootSys['derived'];
-  props.ctx.updateDocument({ items: res.updatedLoot.items, system: cleanLootSys });
-  pushToast({
-    tone: 'success',
-    title: t('pf2e.loot.collectedDefeated', { count: defeatedNpcs.value.length }),
-  });
-}
-
-function takeOrBuyItem(item: ItemDocument): void {
-  if (!props.ctx.editable || !props.ctx.updateWorldActor || !prepared.value) return;
-  const pc = selectedCustomer.value;
-  if (!pc) return;
-
-  if (derived.value?.isMerchant) {
-    const res = buyFromMerchant(prepared.value, pc, item.id, 1);
-    if (!res.ok) {
-      pushToast({ tone: 'warning', title: t('pf2e.character.notEnoughCoins') });
-      return;
-    }
-    const cleanBuyerSys = { ...(res.updatedCustomer.system ?? {}) };
-    delete cleanBuyerSys['derived'];
-    props.ctx.updateWorldActor(pc.id, { items: res.updatedCustomer.items, system: cleanBuyerSys });
-    const cleanMerchSys = { ...(res.updatedMerchant.system ?? {}) };
-    delete cleanMerchSys['derived'];
-    props.ctx.updateDocument({ items: res.updatedMerchant.items, system: cleanMerchSys });
-    pushToast({
-      tone: 'success',
-      title: `${item.name} → ${pc.name} (${formatCoinsLabel(res.totalCost, loc.value)})`,
-    });
-  } else {
-    const res = transferInventoryItem(prepared.value, pc, item.id);
-    if (!res.ok) return;
-    const cleanTargetSys = { ...(res.updatedTarget.system ?? {}) };
-    delete cleanTargetSys['derived'];
-    props.ctx.updateWorldActor(pc.id, { items: res.updatedTarget.items, system: cleanTargetSys });
-    props.ctx.updateDocument({ items: res.updatedSource.items });
-    pushToast({
-      tone: 'info',
-      title: t('pf2e.loot.transferDone', { name: item.name, name2: pc.name }),
-    });
-  }
-}
-
-function sellItemFromCustomer(item: ItemDocument): void {
-  if (!props.ctx.editable || !props.ctx.updateWorldActor || !prepared.value) return;
-  const pc = selectedCustomer.value;
-  if (!pc) return;
-  const res = sellToMerchant(prepared.value, pc, item.id, 1);
-  if (!res.ok) {
-    pushToast({ tone: 'warning', title: t('pf2e.character.notEnoughCoins') });
-    return;
-  }
-  const cleanSellerSys = { ...(res.updatedCustomer.system ?? {}) };
-  delete cleanSellerSys['derived'];
-  props.ctx.updateWorldActor(pc.id, { items: res.updatedCustomer.items, system: cleanSellerSys });
-  const cleanMerchSys = { ...(res.updatedMerchant.system ?? {}) };
-  delete cleanMerchSys['derived'];
-  props.ctx.updateDocument({ items: res.updatedMerchant.items, system: cleanMerchSys });
-  pushToast({
-    tone: 'success',
-    title: `${item.name} → ${prepared.value.name} (+${formatCoinsLabel(res.totalCost, loc.value)})`,
-  });
-}
-
-function postItem(item: ItemDocument): void {
-  actOnSheet(props.ctx, `item-to-chat:${item.id}`);
-}
-
-function onDropSheet(ev: DragEvent): void {
-  if (!props.ctx.editable || !ev.dataTransfer) return;
-  const raw = ev.dataTransfer.getData(DELVE_DRAG_MIME) || ev.dataTransfer.getData('text/plain');
-  if (!raw) return;
-  try {
-    const parsed = JSON.parse(raw) as {
-      kind?: string;
-      id?: string;
-      name?: string;
-      packId?: string;
-      documentType?: string;
-    };
-    if (!parsed.kind || !parsed.id || parsed.kind === 'SystemAction') return;
-    props.ctx.handleDrop({
-      kind: parsed.kind,
-      id: parsed.id,
-      name: parsed.name ?? parsed.id,
-      packId: parsed.packId,
-      documentType: parsed.documentType,
-    });
-  } catch {
-    // ignore
-  }
+const party = computed(() => {
+  void props.ctx.revision.value;
+  return resolveActiveParty(
+    props.ctx.getWorldActors(),
+    props.ctx.getSystemSetting?.<string>('activeParty'),
+  );
+});
+async function sendToStash(ev: MouseEvent): Promise<void> {
+  const target = party.value;
+  if (!target || !actor.value) return;
+  const { name } = actor.value;
+  const sure =
+    ev.shiftKey ||
+    (await confirmDialog({
+      title: t('pf2e.loot.toStash'),
+      message: t('pf2e.loot.toStashText', { name, party: target.name }),
+      confirmLabel: t('pf2e.loot.send'),
+    }));
+  if (!sure) return;
+  const sent = await props.ctx.sendEverything?.(target.id);
+  pushToast(
+    sent
+      ? { tone: 'success', title: t('pf2e.loot.toStashDone', { name }) }
+      : { tone: 'info', title: t('pf2e.gear.nothingHere') },
+  );
 }
 </script>
 
 <template>
   <div
-    v-if="prepared && derived"
+    v-if="actor && derived"
     class="pf2e-sheet"
+    data-testid="pf2e-loot-sheet"
     @dragover.prevent
-    @drop.prevent.stop="onDropSheet"
+    @drop.prevent.stop="dropSheet"
   >
-    <header class="pf2e-header">
-      <div class="pf2e-head-top">
-        <button
-          type="button"
-          class="pls-portrait-btn"
-          :disabled="!ctx.editable || !ctx.openFilePicker"
-          :title="t('pf2e.character.changePortrait')"
-          @click="pickPortrait"
+    <div class="columns">
+      <aside class="side" :aria-label="t('pf2e.loot.sidebar')">
+        <Pf2eLootPortrait :ctx="ctx" :actor="actor" :name="actor.name" />
+
+        <div v-if="ctx.isGm && !isMerchant" class="tools">
+          <DuiButton
+            size="sm"
+            variant="secondary"
+            icon="coins"
+            data-testid="pf2e-split-coins"
+            @click="shareCoins"
+          >
+            {{ t('pf2e.loot.share') }}
+          </DuiButton>
+          <DuiButton
+            v-if="ctx.lootTokens"
+            size="sm"
+            variant="secondary"
+            icon="skull"
+            data-testid="pf2e-loot-tokens"
+            @click="lootTokens"
+          >
+            {{ t('pf2e.loot.lootTokens') }}
+          </DuiButton>
+          <DuiButton
+            v-if="ctx.sendEverything"
+            size="sm"
+            variant="secondary"
+            icon="send"
+            :disabled="!party"
+            :title="party ? undefined : t('pf2e.loot.noParty')"
+            data-testid="pf2e-to-stash"
+            @click="sendToStash"
+          >
+            {{ t('pf2e.loot.toStash') }}
+          </DuiButton>
+          <DuiSwitch
+            :model-value="system.hiddenWhenEmpty"
+            :label="t('pf2e.loot.hiddenWhenEmpty')"
+            :description="t('pf2e.loot.hiddenWhenEmptyHint')"
+            data-testid="pf2e-hidden-when-empty"
+            @update:model-value="patchSystem({ hiddenWhenEmpty: $event })"
+          />
+        </div>
+        <Pf2eMerchantTerms
+          v-if="isMerchant && ctx.editable"
+          :terms="system.merchant"
+          @change="patchSystem({ merchant: $event })"
+        />
+
+        <section
+          v-if="ctx.editable || system.description.trim()"
+          data-testid="pf2e-loot-description"
         >
-          <DuiAvatar
-            :src="
-              prepared.img ||
-              heraldicPortraitDataUrl({ seed: prepared.id, name: prepared.name, size: 128 })
-            "
-            :name="prepared.name"
-            size="lg"
+          <h3>{{ t('pf2e.common.description') }}</h3>
+          <Pf2eRichField
+            :ctx="ctx"
+            :text="system.description"
+            :label="t('pf2e.common.description')"
+            name="loot-description"
+            @save="patchSystem({ description: $event })"
           />
-        </button>
-        <div class="pf2e-head-main">
-          <div class="pf2e-name-row">
-            <DuiTextField
+        </section>
+      </aside>
+
+      <div class="main">
+        <header class="pf2e-header">
+          <div class="line">
+            <input
               v-if="ctx.editable"
-              :model-value="prepared.name"
-              size="sm"
-              @update:model-value="ctx.updateDocument({ name: $event })"
+              class="title"
+              type="text"
+              :value="actor.name"
+              :placeholder="t('pf2e.loot.loot')"
+              :aria-label="t('pf2e.loot.name')"
+              data-testid="pf2e-loot-name"
+              @change="rename"
+              @keydown.enter="($event.target as HTMLInputElement).blur()"
             />
-            <h2 v-else class="pf2e-name-title">{{ prepared.name }}</h2>
-            <DuiBadge :tone="derived.isMerchant ? 'accent' : 'neutral'">
-              {{ derived.isMerchant ? t('pf2e.loot.merchant') : t('pf2e.loot.loot') }}
-            </DuiBadge>
-            <DuiBadge tone="neutral">
-              {{ formatCoinsLabel(copperToCoins(derived.totalValueCp), loc) }}
-            </DuiBadge>
-            <DuiButton
+            <h2 v-else class="pf2e-name-title title">{{ actor.name }}</h2>
+            <span v-tooltip="typeHint" class="hint" tabindex="0" :aria-label="typeHint">
+              <DuiIcon name="info" :size="15" />
+            </span>
+            <DuiSelect
               v-if="ctx.editable"
+              class="type"
+              inline
               size="sm"
-              variant="ghost"
-              icon="user"
-              :title="t('pf2e.common.prototypeToken')"
-              @click="ctx.openPrototypeTokenConfig()"
-            >
-              {{ t('pf2e.common.prototypeToken') }}
-            </DuiButton>
-          </div>
-        </div>
-        <div class="pf2e-head-actions">
-          <DuiSegmented
-            v-if="ctx.editable"
-            :model-value="rawSys.lootSheetType"
-            :options="modeOptions"
-            :label="t('pf2e.loot.sheetMode')"
-            size="sm"
-            data-testid="pf2e-loot-mode"
-            @update:model-value="patchSystem({ lootSheetType: $event })"
-          />
-          <DuiIconButton
-            v-if="ctx.isGm && ctx.spawnTokenOnScene"
-            icon="user-plus"
-            size="sm"
-            :label="t('pf2e.common.spawn')"
-            @click="ctx.spawnTokenOnScene()"
-          />
-          <DuiIconButton
-            v-if="ctx.isGm"
-            icon="key-round"
-            size="sm"
-            :label="t('pf2e.common.ownership')"
-            @click="ctx.openOwnership()"
-          />
-        </div>
-      </div>
-    </header>
-
-    <div class="pf2e-body">
-      <div class="pf2e-scroll">
-        <!-- Merchant Settings -->
-        <div v-if="derived.isMerchant" class="pf2e-card">
-          <div class="pf2e-card-head">{{ t('pf2e.loot.merchantPricing') }}</div>
-          <div class="pf2e-grid-2">
-            <DuiNumberField
-              :model-value="Math.round(rawSys.merchant.buyMultiplier * 100)"
-              :label="t('pf2e.loot.buyPrice')"
-              :disabled="!ctx.editable"
-              :min="0"
-              size="sm"
-              @update:model-value="
-                $event !== null &&
-                patchSystem({ merchant: { ...rawSys.merchant, buyMultiplier: $event / 100 } })
-              "
+              :model-value="system.lootSheetType"
+              :options="types"
+              :aria-label="t('pf2e.loot.sheetMode')"
+              data-testid="pf2e-loot-type"
+              @update:model-value="patchSystem({ lootSheetType: $event })"
             />
-            <DuiNumberField
-              :model-value="Math.round(rawSys.merchant.sellMultiplier * 100)"
-              :label="t('pf2e.loot.sellPrice')"
-              :disabled="!ctx.editable"
-              :min="0"
-              size="sm"
-              @update:model-value="
-                $event !== null &&
-                patchSystem({ merchant: { ...rawSys.merchant, sellMultiplier: $event / 100 } })
-              "
-            />
-          </div>
-          <div class="pf2e-row">
-            <DuiSwitch
-              :model-value="rawSys.merchant.unlimitedStock"
-              :label="t('pf2e.loot.unlimitedStock')"
-              :disabled="!ctx.editable"
-              @update:model-value="
-                patchSystem({ merchant: { ...rawSys.merchant, unlimitedStock: $event } })
-              "
-            />
-            <DuiSwitch
-              :model-value="rawSys.merchant.infiniteFunds"
-              :label="t('pf2e.loot.infiniteFunds')"
-              :disabled="!ctx.editable"
-              @update:model-value="
-                patchSystem({ merchant: { ...rawSys.merchant, infiniteFunds: $event } })
-              "
-            />
-          </div>
-        </div>
-
-        <!-- Coins & Loot Actions -->
-        <div class="pf2e-card">
-          <div class="pf2e-card-head">
-            <span>{{ `${t('pf2e.loot.coins')} (${formatCoinsLabel(rawSys.coins, loc)})` }}</span>
-            <div v-if="ctx.editable" class="pf2e-row">
-              <DuiButton
-                v-if="!derived.isMerchant && ctx.isGm"
-                variant="secondary"
-                icon="backpack"
-                size="sm"
-                data-testid="pf2e-collect-defeated-btn"
-                @click="collectDefeatedLoot"
-              >
-                {{ `${t('pf2e.loot.collectDefeated')} (${defeatedNpcs.length})` }}
-              </DuiButton>
-              <DuiButton
-                v-if="!derived.isMerchant"
-                variant="secondary"
-                icon="coins"
-                size="sm"
-                data-testid="pf2e-split-coins-btn"
-                @click="splitCoinsAcrossParty"
-              >
-                {{ t('pf2e.loot.splitAmongParty') }}
-              </DuiButton>
-            </div>
-          </div>
-          <div class="pf2e-grid-4">
-            <DuiNumberField
-              :model-value="rawSys.coins.pp"
-              :label="t('pf2e.loot.pp')"
-              :disabled="!ctx.editable"
-              :min="0"
-              size="sm"
-              @update:model-value="setCoin('pp', $event)"
-            />
-            <DuiNumberField
-              :model-value="rawSys.coins.gp"
-              :label="t('pf2e.loot.gp')"
-              :disabled="!ctx.editable"
-              :min="0"
-              size="sm"
-              @update:model-value="setCoin('gp', $event)"
-            />
-            <DuiNumberField
-              :model-value="rawSys.coins.sp"
-              :label="t('pf2e.loot.sp')"
-              :disabled="!ctx.editable"
-              :min="0"
-              size="sm"
-              @update:model-value="setCoin('sp', $event)"
-            />
-            <DuiNumberField
-              :model-value="rawSys.coins.cp"
-              :label="t('pf2e.loot.cp')"
-              :disabled="!ctx.editable"
-              :min="0"
-              size="sm"
-              @update:model-value="setCoin('cp', $event)"
-            />
-          </div>
-        </div>
-
-        <!-- Customer Selector & Inventory -->
-        <div class="pf2e-card">
-          <div class="pf2e-card-head">
-            <span>{{ `${t('pf2e.loot.inventory')} (${prepared.items.length})` }}</span>
-            <div class="pf2e-row">
-              <DuiSelect
-                v-if="customerOptions.length > 0"
-                v-model="selectedCustomerId"
-                :options="customerOptions"
-                size="sm"
-                data-testid="pf2e-loot-customer"
-              />
-              <DuiButton
-                v-if="derived.isMerchant && ctx.editable && selectedCustomer"
-                variant="secondary"
-                size="sm"
-                data-testid="pf2e-loot-sell-toggle"
-                @click="showSellPanel = !showSellPanel"
-              >
-                {{ t('pf2e.loot.sellFromPc') }}
-              </DuiButton>
-              <DuiButton
-                v-if="ctx.editable"
-                variant="secondary"
-                icon="library"
-                size="sm"
-                @click="ctx.openCompendium({ tab: 'equipment' })"
-              >
-                {{ t('pf2e.loot.addItem') }}
-              </DuiButton>
-            </div>
-          </div>
-
-          <p v-if="prepared.items.length === 0" class="pf2e-muted">
-            {{ t('pf2e.loot.emptyDragItemsHere') }}
-          </p>
-          <div
-            v-for="it in prepared.items"
-            :key="it.id"
-            class="pf2e-list-item"
-            data-testid="pf2e-loot-item-row"
-          >
-            <div class="pf2e-list-main">
-              <img
-                :src="resolvePf2eIcon(it.img, it.type)"
-                :alt="it.name"
-                class="pf2e-entity-icon"
-                loading="lazy"
-              />
-              <button type="button" class="pf2e-link-btn" @click="ctx.openItemSheet(it)">
-                {{ it.name }}
-              </button>
-              <span class="pf2e-muted">{{ `×${Number(it.system?.['quantity'] ?? 1)}` }}</span>
-              <DuiBadge v-if="derived.isMerchant" tone="accent">
-                {{ adjustedPriceLabel(it, rawSys.merchant.buyMultiplier) }}
-              </DuiBadge>
-            </div>
-            <div class="pf2e-row">
-              <DuiButton
-                v-if="ctx.editable && selectedCustomer"
-                variant="primary"
-                size="sm"
-                data-testid="pf2e-loot-transfer-btn"
-                @click="takeOrBuyItem(it)"
-              >
-                {{ derived.isMerchant ? t('pf2e.loot.buy') : t('pf2e.loot.take') }}
-              </DuiButton>
+            <span v-else class="pf2e-trait" data-testid="pf2e-loot-type">
+              {{ t(isMerchant ? 'pf2e.loot.merchant' : 'pf2e.loot.loot') }}
+            </span>
+            <div class="pf2e-head-actions">
               <DuiIconButton
-                icon="message-square"
+                v-if="ctx.isGm && ctx.spawnTokenOnScene"
+                icon="user-plus"
                 size="sm"
-                :label="t('pf2e.common.toChat')"
-                @click="postItem(it)"
+                :label="t('pf2e.common.spawn')"
+                @click="ctx.spawnTokenOnScene()"
               />
               <DuiIconButton
                 v-if="ctx.editable"
-                icon="trash-2"
+                icon="user"
                 size="sm"
-                :label="t('pf2e.common.delete')"
-                @click="ctx.deleteEmbeddedItem(it.id)"
+                :label="t('pf2e.common.prototypeToken')"
+                @click="ctx.openPrototypeTokenConfig()"
+              />
+              <DuiIconButton
+                v-if="ctx.isGm"
+                icon="key-round"
+                size="sm"
+                :label="t('pf2e.common.ownership')"
+                @click="ctx.openOwnership()"
               />
             </div>
           </div>
-
-          <!-- Sell from Selected Character (Merchant mode) -->
-          <div
-            v-if="derived.isMerchant && showSellPanel && selectedCustomer"
-            class="pls-sell-box"
-            data-testid="pf2e-loot-sell-panel"
-          >
-            <strong class="pf2e-muted">
-              {{ `${t('pf2e.loot.sellFromPc')}: ${selectedCustomer.name}` }}
-            </strong>
-            <div
-              v-for="sit in customerSellableItems"
-              :key="`sell-${sit.id}`"
-              class="pf2e-list-item"
-            >
-              <div class="pf2e-list-main">
-                <img
-                  :src="resolvePf2eIcon(sit.img, sit.type)"
-                  :alt="sit.name"
-                  class="pf2e-entity-icon"
-                  loading="lazy"
-                />
-                <span>{{ sit.name }}</span>
-                <DuiBadge tone="neutral">
-                  {{ adjustedPriceLabel(sit, rawSys.merchant.sellMultiplier) }}
-                </DuiBadge>
-              </div>
-              <DuiButton
-                variant="secondary"
-                size="sm"
-                data-testid="pf2e-loot-sell-btn"
-                @click="sellItemFromCustomer(sit)"
-              >
-                {{ t('pf2e.loot.sell') }}
-              </DuiButton>
-            </div>
-            <p v-if="customerSellableItems.length === 0" class="pf2e-muted">—</p>
-          </div>
-        </div>
-
-        <div v-if="rawSys.description.trim()" class="pf2e-card">
-          <DuiEnrichedText :content="rawSys.description" :is-gm="ctx.isGm" />
-        </div>
-        <DuiTextArea
-          v-if="ctx.editable"
-          :model-value="rawSys.description"
-          :label="t('pf2e.common.description')"
-          :rows="3"
-          @update:model-value="patchSystem({ description: $event })"
+        </header>
+        <Pf2eCharInventoryTab
+          :ctx="ctx"
+          :actor="actor"
+          :derived="derived"
+          :locale="locale"
+          @drag-item="dragItem"
+          @drop-gear="dropGear"
         />
       </div>
     </div>
+
+    <Pf2eDistributeCoins v-model:open="sharing" :ctx="ctx" :actor="actor" :locale="locale" />
+    <Pf2eLootTokens v-model:open="looting" :ctx="ctx" :name="actor.name" />
   </div>
 </template>
 
+<style scoped src="./character/sidebar.css"></style>
 <style scoped>
-.pls-portrait-btn {
-  padding: 0;
-  border: 2px solid var(--dui-border-brass-strong);
-  border-radius: var(--dui-radius-md);
-  background: var(--dui-sunken);
-  cursor: pointer;
-  flex: none;
-  overflow: hidden;
+.columns {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.tools :deep(button) {
+  height: auto;
+  min-height: 28px;
+  padding-block: 4px;
+  line-height: 1.25;
+  text-align: center;
+  white-space: normal;
+}
+
+.tools :deep(.dui-switch) {
+  gap: 8px;
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+
+input.title {
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: var(--dui-radius-sm);
+  background: none;
+  color: var(--dui-text);
+  font-family: var(--dui-font-heading);
+  font-size: 1.35rem;
+  font-weight: 700;
+}
+
+input.title:hover,
+input.title:focus {
+  border-color: var(--dui-border);
+  background: var(--dui-raised);
+}
+
+.hint {
+  color: var(--dui-text-muted);
   line-height: 0;
 }
 
-.pls-portrait-btn:disabled {
-  cursor: default;
-}
-
-.pls-sell-box {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border-radius: var(--dui-radius-sm);
-  border: 1px dashed var(--dui-border-brass);
-  background: var(--dui-sunken);
+.type {
+  flex: none;
+  width: 124px;
 }
 </style>

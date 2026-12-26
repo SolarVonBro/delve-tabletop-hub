@@ -207,6 +207,23 @@ export const PF2E_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
     default: false,
   },
   {
+    key: 'showPartyStats',
+    name: 'pf2e.settings.showPartyStats.name',
+    hint: 'pf2e.settings.showPartyStats.hint',
+    scope: 'world',
+    type: 'boolean',
+    default: true,
+  },
+  {
+    key: 'activeParty',
+    name: 'pf2e.settings.activeParty.name',
+    hint: 'pf2e.settings.activeParty.hint',
+    scope: 'world',
+    type: 'string',
+    default: '',
+    hidden: true,
+  },
+  {
     key: 'automateActionResults',
     name: 'pf2e.settings.automateActionResults.name',
     hint: 'pf2e.settings.automateActionResults.hint',
@@ -277,6 +294,14 @@ export const PF2E_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
     default: true,
   },
   {
+    key: 'encumbrance',
+    name: 'pf2e.settings.encumbrance.name',
+    hint: 'pf2e.settings.encumbrance.hint',
+    scope: 'world',
+    type: 'boolean',
+    default: false,
+  },
+  {
     key: 'critRule',
     name: 'pf2e.settings.critRule.name',
     hint: 'pf2e.settings.critRule.hint',
@@ -295,6 +320,14 @@ export const PF2E_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
     scope: 'world',
     type: 'boolean',
     default: false,
+  },
+  {
+    key: 'lootableNPCs',
+    name: 'pf2e.settings.lootableNPCs.name',
+    hint: 'pf2e.settings.lootableNPCs.hint',
+    scope: 'world',
+    type: 'boolean',
+    default: true,
   },
   {
     key: 'reachEnforcement',
@@ -423,6 +456,7 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
         stamina: Boolean(ctx.getSetting<boolean>('stamina')),
         dualClass: Boolean(ctx.getSetting<boolean>('dualClass')),
         gradualAbilityBoosts: Boolean(ctx.getSetting<boolean>('gradualAbilityBoosts')),
+        encumbrance: Boolean(ctx.getSetting<boolean>('encumbrance')),
         worldActors: options.getWorldActors?.(),
         encounter: options.getEncounter?.(),
       }));
@@ -517,8 +551,9 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
         createActorItemsProvider({
           prepare: (actor) => prepareActor(actor),
           settings: () => readFeatSettings((key) => ctx.getSetting(key)),
-          checksTradeReach: () =>
-            ctx.getSetting<string[]>('reachEnforcement')?.includes('merchants') === true,
+          checksReach: (kind) =>
+            ctx.getSetting<string[]>('reachEnforcement')?.includes(kind) === true,
+          lootsCreatures: () => ctx.getSetting<boolean>('lootableNPCs') !== false,
         }),
       );
 

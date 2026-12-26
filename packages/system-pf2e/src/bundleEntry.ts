@@ -181,8 +181,8 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
         label: 'Лист лута / торговца PF2e',
         isDefault: true,
         component: Pf2eLootSheet,
-        defaultWidth: 680,
-        defaultHeight: 560,
+        defaultWidth: 760,
+        defaultHeight: 680,
       });
 
       ctx.registerSheet({
@@ -192,8 +192,10 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
         label: 'Лист транспорта PF2e',
         isDefault: true,
         component: Pf2eVehicleSheet,
-        defaultWidth: 680,
-        defaultHeight: 560,
+        defaultWidth: 740,
+        defaultHeight: 600,
+        minWidth: 640,
+        minHeight: 480,
       });
 
       ctx.registerSheet({
@@ -203,8 +205,10 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
         label: 'Лист фамильяра PF2e',
         isDefault: true,
         component: Pf2eFamiliarSheet,
-        defaultWidth: 660,
-        defaultHeight: 540,
+        defaultWidth: 650,
+        defaultHeight: 680,
+        minWidth: 560,
+        minHeight: 460,
       });
 
       ctx.registerSheet({
@@ -214,8 +218,10 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
         label: 'Лист отряда PF2e',
         isDefault: true,
         component: Pf2ePartySheet,
-        defaultWidth: 780,
-        defaultHeight: 560,
+        defaultWidth: 740,
+        defaultHeight: 720,
+        minWidth: 620,
+        minHeight: 500,
       });
 
       // Register unified 23-type PF2e Item Sheet

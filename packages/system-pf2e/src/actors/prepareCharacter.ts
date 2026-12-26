@@ -107,16 +107,17 @@ import {
 } from './characterBuild.js';
 import { buildAttributes, type AttributeBuild } from './attributeBuild.js';
 import { heldShield, shieldState } from './defenses.js';
+import { bulkLimits, encumberedIcon, imposeEncumbered, withModifiers } from './encumbrance.js';
 import { preparePf2eItem, type PreparedItemDerived } from './prepareItem.js';
 import type { DyingLimits } from '../combat/dying.js';
 import {
   applyActiveEffectLikes,
   addMemoryConditions,
   areItemRulesActive,
-  carryLimits,
   collectRuleBatches,
   conditionValues,
   effectOptions,
+  familiarAbilitiesCount,
   trackedOptions,
   dyingLimits,
 } from './ruleBatches.js';
@@ -150,6 +151,8 @@ export interface Pf2ePrepareOptions {
   readonly dualClass?: boolean;
   /** Variant rule: Gradual Attribute Boosts. */
   readonly gradualAbilityBoosts?: boolean;
+  /** A creature that carries too much is encumbered. */
+  readonly encumbrance?: boolean;
   /** Additional RollOptions injected at preparation time. */
   readonly extraRollOptions?: readonly string[];
   /** The running encounter: rules may count on the round or on the place in the order. */
@@ -323,6 +326,8 @@ export interface CharacterDerivedData {
   readonly speedReports: Partial<Record<SpeedType, StatisticModifierResult>>;
   readonly senses: readonly Pf2eSenseEntry[];
   readonly bulk: InventoryBulkSummary;
+  /** The weight of the gear made it encumbered: nobody put the condition on it. */
+  readonly encumbered: boolean;
   readonly hands: HandsState;
   /** All attacks in the order of the sheet, also those that cannot be used now. */
   readonly attacks: readonly CharacterAttack[];
@@ -338,6 +343,8 @@ export interface CharacterDerivedData {
   /** Traits after `ActorTraits` rules. */
   readonly traits: readonly string[];
   readonly focusMax: number;
+  /** Number of familiar abilities granted by class features and feats (`attributes.familiarAbilities`). */
+  readonly familiarAbilities: number;
   /** What characters made before versatile vials craft with. */
   readonly infusedReagentsMax: number;
   readonly iwr: IwrProfile;
@@ -575,55 +582,8 @@ export function prepareCharacterData(
     .filter((it) => PHYSICAL_ITEM_TYPES.has(it.type))
     .map((it) => bulkItemOf(it));
 
-  // Pre-build initial RollOptions to resolve Bulk/Invested modifiers (e.g. Hefty Hauler)
   const effectiveSize = ancestryItem?.size ?? sys.traits.size;
   const build = buildOf(activeItems);
-  const prelimOptions = buildRollOptions({
-    self: {
-      type: 'character',
-      ...build,
-      level,
-      size: effectiveSize,
-      traits: sys.traits.value,
-      conditions: activeConditions,
-      armorCategory: equippedArmor?.sys.category ?? 'unarmored',
-      shield: shieldState(shieldItem, []),
-      hp: rollHp,
-    },
-    toggles: { ...sys.rollOptionToggles, ...options.toggles },
-    extra: options.extraRollOptions,
-  });
-
-  const encumberedBonus = resolveStatisticModifiers(
-    'bulk-encumbered',
-    'Encumbered Limit',
-    collectBySelector(domainModifiers, 'bulk-encumbered'),
-    prelimOptions,
-  ).totalModifier;
-  const maxBulkBonus = resolveStatisticModifiers(
-    'bulk-max',
-    'Max Bulk Limit',
-    collectBySelector(domainModifiers, 'bulk-max'),
-    prelimOptions,
-  ).totalModifier;
-  const investedMaxBonus = resolveStatisticModifiers(
-    'invested-max',
-    'Max Invested Items',
-    collectBySelector(domainModifiers, 'invested-max'),
-    prelimOptions,
-  ).totalModifier;
-
-  let bulkSummary = calculateInventoryBulk(bulkItems, sys.coins, abilities.str, {
-    size: effectiveSize,
-    encumberedBonus,
-    maxBulkBonus,
-    investedMaxBonus,
-  });
-
-  const baseConditionEncumbered = Boolean(activeConditions['encumbered']);
-  if (bulkSummary.isEncumbered) {
-    activeConditions['encumbered'] = true;
-  }
 
   // 4. Rules of the actor and of all active items
   const ruleBatches = collectRuleBatches({
@@ -659,7 +619,6 @@ export function prepareCharacterData(
         armorCategory: equippedArmor?.sys.category ?? 'unarmored',
         shield: shieldState(shieldItem, []),
         hp: rollHp,
-        encumbered: bulkSummary.isEncumbered,
       },
       toggles: { ...sys.rollOptionToggles, ...options.toggles },
       extra: [
@@ -696,6 +655,14 @@ export function prepareCharacterData(
     });
   };
   addMemoryConditions(ruleBatches, activeConditions, baseImmuneSet, () => runRules(optionsNow()));
+  const encumbered = imposeEncumbered(activeConditions, options.encumbrance, baseImmuneSet, () => {
+    const rollOptions = optionsNow();
+    const { modifiers, activeEffectLikes, battleForm, sizeOverride } = runRules(rollOptions);
+    return calculateInventoryBulk(bulkItems, sys.coins, abilities.str, {
+      size: battleForm?.size ?? sizeOverride ?? effectiveSize,
+      ...bulkLimits(withModifiers(domainModifiers, modifiers), rollOptions, activeEffectLikes),
+    }).isEncumbered;
+  });
 
   // Register condition & armor property rune modifiers
   const { drainedValue } = registerConditionModifiers(activeConditions, domainModifiers);
@@ -707,6 +674,7 @@ export function prepareCharacterData(
 
   const preRuleOptions = optionsNow();
   const synthetics = runRules(preRuleOptions);
+  if (encumbered) synthetics.tokenOverrides.effectIcons.push(encumberedIcon());
 
   // Pathfinder Society: a character played at a table of a higher level
   if (sys.pfs.levelBump) {
@@ -731,6 +699,8 @@ export function prepareCharacterData(
   applyActiveEffectLikes(workingSys, synthetics.activeEffectLikes);
   workingSys.traits.value = applyActorTraits(workingSys.traits.value, synthetics);
   if (workingSys.attributes.hp.negativeHealing) finalRollOptions.add('self:negative-healing');
+  const familiarAbilities = familiarAbilitiesCount(synthetics.activeEffectLikes);
+  if (familiarAbilities > 0) finalRollOptions.add('self:has-familiar');
 
   // `ItemAlteration` rules may change the armor and the shield in use
   if (equippedArmor) {
@@ -762,41 +732,10 @@ export function prepareCharacterData(
     synthetics.battleForm?.size ?? synthetics.sizeOverride ?? effectiveSize;
   const mergedIwr = mergeIwrWithSynthetics(workingSys.attributes.iwr, synthetics);
 
-  // Re-evaluate Bulk thresholds after Rule Elements (e.g. Hefty Hauler, Enlarge, Invested-Max feats)
-  const finalEncumberedBonus = resolveStatisticModifiers(
-    'bulk-encumbered',
-    'Encumbered Bulk Limit',
-    collectBySelector(domainModifiers, 'bulk-encumbered'),
-    finalRollOptions,
-  ).totalModifier;
-  const finalMaxBulkBonus = resolveStatisticModifiers(
-    'bulk-max',
-    'Max Bulk Limit',
-    collectBySelector(domainModifiers, 'bulk-max'),
-    finalRollOptions,
-  ).totalModifier;
-  const finalInvestedMaxBonus = resolveStatisticModifiers(
-    'invested-max',
-    'Max Invested Items',
-    collectBySelector(domainModifiers, 'invested-max'),
-    finalRollOptions,
-  ).totalModifier;
-
-  const limits = carryLimits(synthetics.activeEffectLikes);
-  bulkSummary = calculateInventoryBulk(bulkItems, workingSys.coins, abilities.str, {
+  const bulkSummary = calculateInventoryBulk(bulkItems, workingSys.coins, abilities.str, {
     size: finalEffectiveSize,
-    encumberedBonus: finalEncumberedBonus + limits.encumberedBonus,
-    maxBulkBonus: finalMaxBulkBonus + limits.maxBulkBonus,
-    investedMax: limits.investedMax,
-    investedMaxBonus: finalInvestedMaxBonus,
+    ...bulkLimits(domainModifiers, finalRollOptions, synthetics.activeEffectLikes),
   });
-  if (!baseConditionEncumbered && !bulkSummary.isEncumbered && activeConditions['encumbered']) {
-    delete activeConditions['encumbered'];
-    finalRollOptions.delete('self:condition:encumbered');
-  } else if (bulkSummary.isEncumbered && !activeConditions['encumbered']) {
-    activeConditions['encumbered'] = true;
-    finalRollOptions.add('self:condition:encumbered');
-  }
 
   // 6. Armor & Shield Derived Mechanics
   const armorCategory = equippedArmor?.sys.category ?? 'unarmored';
@@ -1302,6 +1241,7 @@ export function prepareCharacterData(
     );
     speeds[st] = Math.max(5, report.totalModifier);
     speedReports[st] = report;
+    finalRollOptions.add(`speed:${st}`);
   }
 
   // 15. Senses (merged from ancestry + character + Sense Rule Elements + BattleForm)
@@ -1868,7 +1808,7 @@ export function prepareCharacterData(
     return computeSpellcastingStatistics({
       entryId: item.id,
       name: item.name,
-      tradition: scSys.tradition,
+      tradition: scSys.tradition ?? 'arcane',
       preparedType: scSys.preparedType,
       attribute: scSys.attribute,
       attributeMod: abilities[scSys.attribute],
@@ -1998,6 +1938,7 @@ export function prepareCharacterData(
     speedReports,
     senses,
     bulk: bulkSummary,
+    encumbered,
     hands,
     attacks,
     strikes,
@@ -2009,6 +1950,7 @@ export function prepareCharacterData(
     effectiveSize: finalEffectiveSize,
     traits: workingSys.traits.value,
     focusMax: Math.max(0, Math.min(3, workingSys.attributes.focusPoints.max)),
+    familiarAbilities,
     infusedReagentsMax: Math.max(0, Math.floor(workingSys.crafting.infusedReagents.max)),
     iwr: mergedIwr,
     auras: synthetics.auras,

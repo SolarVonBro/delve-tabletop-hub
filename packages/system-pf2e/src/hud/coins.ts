@@ -11,6 +11,7 @@ import {
   isPhysicalItem,
   itemQuantity,
   normalizeCoins,
+  priceInCopper,
   removeCoins,
   type Coins,
 } from '../inventory/index.js';
@@ -20,7 +21,6 @@ import {
   publicNameOf,
   rec,
   refuse,
-  sysOf,
   type HudActionContext,
 } from './shared.js';
 
@@ -30,11 +30,7 @@ export const coinsOf = (actor: ActorDocument): Coins =>
   normalizeCoins(rec(actor.system.coins) as Partial<Coins>);
 
 /** The price of the whole stack in copper (`assetValue`). */
-export function assetCopper(item: ItemDocument): number {
-  const { value, per } = rec(sysOf(item).price);
-  const unit = coinsToCopper(rec(value) as Partial<Coins>);
-  return Math.floor((unit * itemQuantity(item)) / Math.max(1, Number(per) || 1));
-}
+export const assetCopper = (item: ItemDocument): number => priceInCopper(item, itemQuantity(item));
 
 /** Money and the price of everything the viewer knows the price of. */
 export const totalWealth = (actor: ActorDocument, isGm: boolean): number =>
@@ -49,7 +45,8 @@ export const inGold = (copper: number): Coins => copperToCoins(copper);
 export const isSellable = (item: ItemDocument): boolean =>
   item.type === 'treasure' && !isCoinItem(item);
 
-const withCoins = (actor: ActorDocument, coins: Coins): Record<string, unknown> => ({
+/** Data of the creature with other money in its purse. */
+export const systemWithCoins = (actor: ActorDocument, coins: Coins): Record<string, unknown> => ({
   ...cloneActorSystem(actor),
   coins,
 });
@@ -61,7 +58,7 @@ function sell(ctx: HudActionContext, sold: readonly ItemDocument[]): TokenHudInt
   const what = sold.length === 1 ? `: ${publicNameOf(sold[0]!, locale)}` : '';
   return {
     actorItemsPatch: actor.items.filter((it) => !ids.has(it.id)),
-    actorSystemPatch: withCoins(actor, addCoins(coinsOf(actor), gain)),
+    actorSystemPatch: systemWithCoins(actor, addCoins(coinsOf(actor), gain)),
     message: t(
       `Продано${what}. Получено: ${formatCoins(gain, 'ru')}`,
       `Sold${what} for ${formatCoins(gain, 'en')}`,
@@ -99,7 +96,7 @@ export function handleCoinAction(
     }
     case 'coins-add':
       return {
-        actorSystemPatch: withCoins(actor, addCoins(own, amountOf(new URLSearchParams(arg)))),
+        actorSystemPatch: systemWithCoins(actor, addCoins(own, amountOf(new URLSearchParams(arg)))),
       };
     case 'coins-remove': {
       const params = new URLSearchParams(arg);
@@ -107,13 +104,13 @@ export function handleCoinAction(
         byValue: params.get('byValue') === 'true',
       });
       return left
-        ? { actorSystemPatch: withCoins(actor, left) }
+        ? { actorSystemPatch: systemWithCoins(actor, left) }
         : refuse(t('Недостаточно монет', 'Not enough coins'));
     }
     default: {
       const coins = exchange(own);
       if (coinsToCopper(own) === 0 || JSON.stringify(coins) === JSON.stringify(own)) return null;
-      return { actorSystemPatch: withCoins(actor, coins) };
+      return { actorSystemPatch: systemWithCoins(actor, coins) };
     }
   }
 }

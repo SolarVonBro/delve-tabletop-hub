@@ -136,6 +136,7 @@ const props = defineProps<{
   actorMenu?: (actorId: string) => readonly MenuEntry[];
   scenes: readonly SceneDocument[];
   activeSceneId: string;
+  activePartyId?: string | null;
   actors: readonly ActorDocument[];
   items: readonly ItemDocument[];
   journals: readonly JournalEntryDocument[];
@@ -270,6 +271,12 @@ const actorItems = computed<DirectoryItem[]>(() =>
     updatedAt: a.updatedAt,
     img: portraitFor(a.id, a.name, a.img),
     subtitle: props.documentTypeLabel?.('Actor', a.type) ?? a.type,
+    badge:
+      a.type === 'party' && a.id === props.activePartyId
+        ? t('docs.directory.activePartyBadge')
+        : undefined,
+    badgeTone: a.type === 'party' && a.id === props.activePartyId ? 'accent' : 'neutral',
+    active: a.type === 'party' && a.id === props.activePartyId,
     delveSynced: Boolean(a.delveSync && a.delveSync.syncDirection !== 'none'),
     ownership: a.ownership,
     rawDocument: a as unknown as Record<string, unknown>,

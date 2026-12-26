@@ -103,9 +103,14 @@ const ENTRIES: Pf2eCompendiumEntry[] = [
   entry('channel', 'action', 'channel-elements', 'Channel Elements', [], {
     system: { selfEffect: { uuid: `${FEAT}Effect: Kinetic Aura`, name: 'Effect: Kinetic Aura' } },
   }),
-  entry('badge', 'effect', 'effect-focus', 'Effect: Focus', [
-    { key: 'FlatModifier', selector: 'will', type: 'status', value: '@item.badge.value' },
-  ], { system: { badge: { type: 'counter', value: 2, max: 4 } } }),
+  entry(
+    'badge',
+    'effect',
+    'effect-focus',
+    'Effect: Focus',
+    [{ key: 'FlatModifier', selector: 'will', type: 'status', value: '@item.badge.value' }],
+    { system: { badge: { type: 'counter', value: 2, max: 4 } } },
+  ),
   // packs/pf2e/feat-effects/effect-osteo-armaments.json
   entry('osteo', 'effect', 'effect-osteo-armaments', 'Effect: Osteo Armaments', [
     {
@@ -159,7 +164,11 @@ async function use(actor: ActorDocument, id: string): Promise<ActorDocument> {
   }
   expect(res?.refused, res?.message).toBeUndefined();
   expect(res?.dialog).toBeUndefined();
-  return { ...actor, system: res?.actorSystemPatch ?? actor.system, items: res?.actorItemsPatch ?? actor.items };
+  return {
+    ...actor,
+    system: res?.actorSystemPatch ?? actor.system,
+    items: res?.actorItemsPatch ?? actor.items,
+  };
 }
 const pc = (items: ItemDocument[] = [], level = 5): ActorDocument =>
   createPf2eActor(
@@ -170,7 +179,8 @@ const pc = (items: ItemDocument[] = [], level = 5): ActorDocument =>
   );
 const derived = (actor: ActorDocument): CharacterDerivedData =>
   preparePf2eActor(actor).system.derived as unknown as CharacterDerivedData;
-const effects = (actor: ActorDocument): ItemDocument[] => actor.items.filter((it) => it.type === 'effect');
+const effects = (actor: ActorDocument): ItemDocument[] =>
+  actor.items.filter((it) => it.type === 'effect');
 const ability = (
   type: 'feat' | 'action',
   id: string,
@@ -226,7 +236,9 @@ describe('self-applied effects', () => {
   it('does not offer a stance that has no effect in the rules data', async () => {
     const actor = pc([ability('feat', 'x', 'Flair Rider', { traits: { value: ['stance'] } })]);
     const model = (): string =>
-      JSON.stringify(PF2E_TOKEN_HUD_PROVIDER.buildHudModel(createDocument('Token', {}), actor, 'en'));
+      JSON.stringify(
+        PF2E_TOKEN_HUD_PROVIDER.buildHudModel(createDocument('Token', {}), actor, 'en'),
+      );
     await preloadSelfEffects(actor.items);
     expect(model()).not.toContain('stance-x');
     expect(run(actor, 'toggle-stance:x')).toBeNull();
@@ -250,7 +262,8 @@ describe('self-applied effects', () => {
         })),
       ],
     };
-    const attack = (id: string) => derived(held).strikes.find((s) => s.itemId === id)!.attackModifier;
+    const attack = (id: string) =>
+      derived(held).strikes.find((s) => s.itemId === id)!.attackModifier;
     expect(attack(scythe.id)).toBe(attack('own') + 1);
   });
 
@@ -267,7 +280,10 @@ describe('self-applied effects', () => {
   });
 
   it('asks for a choice when there is more than one', async () => {
-    const actor = pc([ability('action', 'ce', 'Channel Elements'), ability('feat', 'as', 'Aura Shaping')]);
+    const actor = pc([
+      ability('action', 'ce', 'Channel Elements'),
+      ability('feat', 'as', 'Aura Shaping'),
+    ]);
     await run(actor, 'use-action:ce')!.pending;
     const options = run(actor, 'use-action:ce')!.dialog!.options!;
     expect(options.map((o) => o.label)).toEqual(['5 feet', '10 feet', '15 feet']);
@@ -331,13 +347,16 @@ describe('Follow the Expert', () => {
   });
 
   it('works for creatures too', async () => {
-    const npc = createPf2eActor('npc', 'Guard', { details: { level: 4 }, skills: { stealth: 5 } });
+    const npc = createPf2eActor('npc', 'Guard', {
+      details: { level: 4 },
+      skills: { stealth: { base: 5 } },
+    });
     const id = `toggle-follow-expert?${encodeURIComponent(
       JSON.stringify({ followTheExpertSkill: 'stealth', followTheExpertProficiency: 2 }),
     )}`;
     const stat = (a: ActorDocument) =>
-      (preparePf2eActor(a).system.derived as { skills: Record<string, { totalModifier: number }> }).skills
-        .stealth!.totalModifier;
+      (preparePf2eActor(a).system.derived as { skills: Record<string, { totalModifier: number }> })
+        .skills.stealth!.totalModifier;
     expect(stat(await use(npc, id))).toBe(stat(npc) + 4 + 2);
   });
 });
@@ -354,7 +373,10 @@ describe('aura automation', () => {
     const actors = new Map<string, ActorDocument>();
     const tokens = Object.entries(sides).map(([id, disposition]) => {
       actors.set(id, { ...pc(id === 'leader' ? [auraItem] : []), id });
-      return { ...createDocument('Token', { name: id, disposition, actorLink: true, actorId: id }), id };
+      return {
+        ...createDocument('Token', { name: id, disposition, actorLink: true, actorId: id }),
+        id,
+      };
     });
     const inside = new Set(Object.keys(sides));
     const sceneId = `scene-${scene++}`;
@@ -384,7 +406,13 @@ describe('aura automation', () => {
       await new Promise((resolve) => setTimeout(resolve));
       expect(ready).toBe(1);
     };
-    return { check, load, inside, names: (id: string) => effects(actors.get(id)!).map((e) => e.name), actors };
+    return {
+      check,
+      load,
+      inside,
+      names: (id: string) => effects(actors.get(id)!).map((e) => e.name),
+      actors,
+    };
   }
 
   it('gives allies the effect with its rules, once, and takes it back on leaving', async () => {
@@ -411,14 +439,21 @@ describe('aura automation', () => {
   });
 
   it('respects affects, includesSelf and removeOnExit', async () => {
-    const b = board(aura({ uuid: `${FEAT}Effect: Sting`, affects: 'enemies', removeOnExit: false }), {
-      leader: 'friendly',
-      ally: 'friendly',
-      foe: 'hostile',
-    });
+    const b = board(
+      aura({ uuid: `${FEAT}Effect: Sting`, affects: 'enemies', removeOnExit: false }),
+      {
+        leader: 'friendly',
+        ally: 'friendly',
+        foe: 'hostile',
+      },
+    );
     await b.load();
     b.check();
-    expect([b.names('leader'), b.names('ally'), b.names('foe')]).toEqual([[], [], ['Effect: Sting']]);
+    expect([b.names('leader'), b.names('ally'), b.names('foe')]).toEqual([
+      [],
+      [],
+      ['Effect: Sting'],
+    ]);
     b.inside.delete('foe');
     b.check();
     expect(b.names('foe')).toEqual(['Effect: Sting']);

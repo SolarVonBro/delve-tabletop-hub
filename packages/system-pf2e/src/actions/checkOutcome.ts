@@ -1,5 +1,11 @@
 import { dyingLimitsOf } from '../combat/dying.js';
-import type { ActorDocument, DegreeOfSuccess, ItemDocument, RollCheckRef, TokenDocument } from '@delve/shared';
+import type {
+  ActorDocument,
+  DegreeOfSuccess,
+  ItemDocument,
+  RollCheckRef,
+  TokenDocument,
+} from '@delve/shared';
 import type {
   CheckOutcomeChange,
   CheckOutcomeInput,
@@ -8,7 +14,7 @@ import type {
   SheetModifierEntry,
   SheetRollRequest,
 } from '@delve/sdk';
-import { preparePf2eActor, type NpcDerivedData } from '../actors/index.js';
+import { livePreparation, preparePf2eActor, type NpcDerivedData } from '../actors/index.js';
 import {
   AFFLICTION_SAVE,
   afflictionDc,
@@ -17,8 +23,12 @@ import {
 } from '../combat/afflictions.js';
 import { readPersistentDamage } from '../combat/persistence.js';
 import { persistentTypeName, RECOVERY_DC } from '../combat/persistentDamage.js';
-import { CONDITION_CATALOG, normalizeConditionSlug, type ConditionMap } from '../conditions/index.js';
-import { RARITY_DC_ADJUSTMENTS, SKILL_SLUGS } from '../constants/index.js';
+import {
+  CONDITION_CATALOG,
+  normalizeConditionSlug,
+  type ConditionMap,
+} from '../conditions/index.js';
+import { SKILL_SLUGS } from '../constants/index.js';
 import {
   buildEffectItems,
   comesFrom,
@@ -56,10 +66,15 @@ type Who = 'self' | 'target';
 const CREATURES = new Set(['character', 'npc', 'familiar']);
 
 const prepared = (actor: ActorDocument | null): ActorDocument | null =>
-  !actor || actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
+  !actor || actor.system.derived !== undefined
+    ? actor
+    : preparePf2eActor(actor, livePreparation());
 
 /** Conditions of a token and its actor by slug. */
-export function conditionsOf(token: TokenDocument | null, actor: ActorDocument | null): ConditionMap {
+export function conditionsOf(
+  token: TokenDocument | null,
+  actor: ActorDocument | null,
+): ConditionMap {
   const map: ConditionMap = {};
   for (const [rawKey, val] of Object.entries(rec(actor?.system?.conditions))) {
     const slug = normalizeConditionSlug(rawKey);
@@ -114,30 +129,6 @@ export function feintEffectsAgainst(
 // ---------------------------------------------------------------------------
 // Before the roll
 // ---------------------------------------------------------------------------
-/** Skills that identify a creature by its traits (`recall-knowledge.ts`). */
-const IDENTIFY_SKILLS: Readonly<Record<string, readonly string[]>> = {
-  aberration: ['occultism'],
-  animal: ['nature'],
-  astral: ['occultism'],
-  beast: ['arcana', 'nature'],
-  celestial: ['religion'],
-  construct: ['arcana', 'crafting'],
-  dragon: ['arcana'],
-  dream: ['occultism'],
-  elemental: ['arcana', 'nature'],
-  ethereal: ['occultism'],
-  fey: ['nature'],
-  fiend: ['religion'],
-  fungus: ['nature'],
-  humanoid: ['society'],
-  monitor: ['religion'],
-  ooze: ['occultism'],
-  shade: ['religion'],
-  plant: ['nature'],
-  spirit: ['occultism'],
-  time: ['occultism'],
-  undead: ['religion'],
-};
 const KNOWLEDGE_SKILLS = [
   'arcana',
   'crafting',
@@ -147,27 +138,15 @@ const KNOWLEDGE_SKILLS = [
   'religion',
   'society',
 ] as const;
-/** DC adjustments from incredibly easy to incredibly hard (`dc.ts`). */
-const DC_SCALE = [-10, -5, -2, 0, 2, 5, 10] as const;
-/** Steps a fitting lore takes off the DC: a general one, then a specific one. */
-const LORE_STEPS = [1, 2] as const;
-
 const isLore = (slug: string): boolean =>
   slug !== 'perception' && !(SKILL_SLUGS as readonly string[]).includes(slug);
 
-/** DCs of the first and every further attempt; `null` = nothing more to learn (`recall-knowledge.ts`). */
-function knowledgeDcs(target: ActorDocument, easier: number, attempts: number): (number | null)[] {
-  const { recallKnowledgeDC, rarity } = target.system.derived as NpcDerivedData;
-  const adjustment = RARITY_DC_ADJUSTMENTS[rarity];
-  const start = Math.max(0, DC_SCALE.indexOf(adjustment as (typeof DC_SCALE)[number]) - easier);
-  return Array.from({ length: attempts }, (_, i) => {
-    const step = DC_SCALE[start + i];
-    return step === undefined ? null : recallKnowledgeDC - adjustment + step;
-  });
-}
+const knowledgeOf = (target: ActorDocument) => (target.system.derived as NpcDerivedData).knowledge;
 
-const knowledgeDc = (target: ActorDocument, statistic: string): number =>
-  knowledgeDcs(target, isLore(statistic) ? LORE_STEPS[0] : 0, 1)[0]!;
+const knowledgeDc = (target: ActorDocument, statistic: string): number => {
+  const { standard, lore } = knowledgeOf(target);
+  return (isLore(statistic) ? lore[0] : standard).dc;
+};
 
 /** Actions without a DC of the target that still do something to it. */
 const TARGETED = new Set([
@@ -197,7 +176,9 @@ export function setsInitiative(check: RollCheckRef, traits: readonly string[]): 
 
 export function concernsTarget(check: RollCheckRef): boolean {
   return (
-    TARGETED.has(check.action) || check.action === 'against-defense' || defenseOf(check) !== undefined
+    TARGETED.has(check.action) ||
+    check.action === 'against-defense' ||
+    defenseOf(check) !== undefined
   );
 }
 
@@ -241,7 +222,8 @@ export function resolveCheck(input: CheckTargetInput): CheckTargetResult | null 
 
   const stat = getStatistic(target, against, ru ? 'ru' : 'en');
   const weakened =
-    check.action === 'disarm' && target.items.some((it) => itemSlugOf(it) === 'effect-disarm-success');
+    check.action === 'disarm' &&
+    target.items.some((it) => itemSlugOf(it) === 'effect-disarm-success');
   return {
     dc: stat ? 10 + stat.mod : null,
     dcHidden,
@@ -283,8 +265,8 @@ function knowledgeReport(
   if (target?.type !== 'npc') {
     return { lines: [...KNOWLEDGE_SKILLS.flatMap(statOf), ...lores].map(line) };
   }
-  const { traits } = target.system.derived as NpcDerivedData;
-  const skills = [...new Set(traits.flatMap((tr) => IDENTIFY_SKILLS[tr] ?? []))].flatMap(statOf);
+  const knowledge = knowledgeOf(target);
+  const skills = knowledge.skills.flatMap(statOf);
   const results = (total: number, dcs: readonly (number | null)[]): string =>
     dcs
       .map((dc) =>
@@ -297,10 +279,10 @@ function knowledgeReport(
       .join(' / ');
   const dcText = (dcs: readonly (number | null)[]): string =>
     `${locale === 'ru' ? 'КС' : 'DC'} ${dcs.map((dc) => dc ?? '-').join(' / ')}`;
-  const standard = knowledgeDcs(target, 0, 4);
-  const [general, specific] = LORE_STEPS.map((step) => knowledgeDcs(target, step, 6)) as [
-    (number | null)[],
-    (number | null)[],
+  const standard = knowledge.standard.attempts.slice(0, 4);
+  const [general, specific] = knowledge.lore.map(({ attempts }) => attempts) as [
+    readonly (number | null)[],
+    readonly (number | null)[],
   ];
   const t = (ru: string, en: string): string => (locale === 'ru' ? ru : en);
   return {
@@ -322,7 +304,9 @@ function knowledgeReport(
 function loreSlugs(actor: ActorDocument): string[] {
   const derived = rec(actor.system.derived);
   if (actor.type === 'character') {
-    return (derived.loreSkills as readonly { slug: string }[] | undefined)?.map((l) => l.slug) ?? [];
+    return (
+      (derived.loreSkills as readonly { slug: string }[] | undefined)?.map((l) => l.slug) ?? []
+    );
   }
   return actor.type === 'npc' ? Object.keys(rec(derived.skills)).filter(isLore) : [];
 }
@@ -353,7 +337,14 @@ function sideOf(token: TokenDocument | null, rawActor: ActorDocument | null): Si
 }
 
 /** Traits that make a whole action useless against a creature immune to them. */
-const IMMUNITY_TRAITS = ['mental', 'emotion', 'fear', 'fear-effects', 'auditory', 'linguistic'] as const;
+const IMMUNITY_TRAITS = [
+  'mental',
+  'emotion',
+  'fear',
+  'fear-effects',
+  'auditory',
+  'linguistic',
+] as const;
 
 /** Flat check against persistent damage (`ConditionPF2e#rollRecovery`). */
 const RECOVERY = 'persistent-recovery';
@@ -468,9 +459,7 @@ export function resolveCheckOutcome(input: CheckOutcomeInput): CheckOutcomeResul
   const setValue = (side: Who, slug: string, value: number | true): void => {
     if (!usable(side)) return;
     if (sides[side].immunities.has(slug)) {
-      lines.push(
-        `${who(side)}: ${t('невосприимчивость', 'immune')} (${conditionName(slug)})`,
-      );
+      lines.push(`${who(side)}: ${t('невосприимчивость', 'immune')} (${conditionName(slug)})`);
       return;
     }
     sides[side].set[slug] = value;
@@ -490,7 +479,13 @@ export function resolveCheckOutcome(input: CheckOutcomeInput): CheckOutcomeResul
   const lasting = (
     name: string,
     { until, by }: { readonly until: Until; readonly by: Who },
-    extra: { slug: string; description: string; icon: string; onToken: boolean; mark: Record<string, unknown> },
+    extra: {
+      slug: string;
+      description: string;
+      icon: string;
+      onToken: boolean;
+      mark: Record<string, unknown>;
+    },
   ): ItemDocument => {
     const item = createPf2eItem(
       'effect',
@@ -697,9 +692,7 @@ function followUpRolls(
   const { bonus: flat, magicHands, risky } = treatWoundsOptions(check.variant);
   const bonus = flat > 0 ? ` + ${flat}` : '';
   const die = magicHands ? 'd10' : 'd8';
-  const rolls = risky
-    ? [roll(t('Рискованная операция', 'Risky Surgery'), '1d8', 'slashing')]
-    : [];
+  const rolls = risky ? [roll(t('Рискованная операция', 'Risky Surgery'), '1d8', 'slashing')] : [];
   if (degree === 'criticalSuccess' || degree === 'success') {
     rolls.push(
       roll(
@@ -713,4 +706,3 @@ function followUpRolls(
   }
   return rolls;
 }
-

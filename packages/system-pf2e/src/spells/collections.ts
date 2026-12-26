@@ -7,9 +7,11 @@ import {
   castRankIn,
   consumableRank,
   consumableSpell,
+  countsUses,
   entryForItem,
   focusPoolOf,
   innateUsesOf,
+  isItemsEntry,
   isSignatureSpell,
   isStaff,
   knownRankOf,
@@ -67,6 +69,7 @@ export function collectionOf(prepared: ActorDocument, entry: SpellEntryView): Sp
   const level = levelOf(prepared);
   const autoRank = autoRankOf(entry.item, level);
   const { item, kind, flexible, spells } = entry;
+  const isEmpty = item !== null && isItemsEntry(item) && spells.length === 0;
   const showSlotless = item !== null && showsSlotless(item);
   const highestRank = Math.min(
     MAX_RANK,
@@ -132,13 +135,13 @@ export function collectionOf(prepared: ActorDocument, entry: SpellEntryView): Sp
       groups.push({ id: 'focus', rank: autoRank, uses: pool, active });
     }
   } else {
-    const innate = kind === 'innate' || kind === 'free';
+    const innate = countsUses(entry);
     for (const rank of ranks) {
       const slot = slotAt(rank);
       const active = spells
         .filter((spell) => rankOf(spell) === rank)
         .map((spell) => {
-          const uses = innate ? innateUsesOf(prepared, spell) : null;
+          const uses = innate ? innateUsesOf(spell) : null;
           return { ...plain(spell), uses, expended: uses?.value === 0 };
         });
       if (active.length === 0 && (kind === 'ritual' || !item)) continue;
@@ -178,7 +181,7 @@ export function collectionOf(prepared: ActorDocument, entry: SpellEntryView): Sp
     showSlotless,
     highestRank,
     groups: groups.filter(
-      ({ uses, active }) => showSlotless || active.length > 0 || (uses?.max ?? 0) > 0,
+      ({ uses, active }) => (showSlotless && !isEmpty) || active.length > 0 || (uses?.max ?? 0) > 0,
     ),
     flexibleAvailable: flexible
       ? {
@@ -269,7 +272,7 @@ export function spellItemsOf(prepared: ActorDocument, locale: HudLocale): SpellI
       }
       if (!isSpellConsumable(item) || num(sysOf(item).quantity, 1) < 1) return [];
       const spell = consumableSpell(prepared, item);
-      const entry = spell && entryForItem(entries, spell);
+      const entry = spell && entryForItem(entries, spell, item);
       if (!spell || !entry) return [];
       const cantrip = isCantripSpell(spell);
       const rank = Math.max(consumableRank(item), spellBaseRank(spell));

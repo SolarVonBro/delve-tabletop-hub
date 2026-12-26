@@ -902,12 +902,18 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
     source: 'GM Core',
     rules: [],
     system: {
-      details: { level: 4, isComplex: true, disable: 'Thievery DC 22 (Expert)' },
+      details: {
+        level: 4,
+        isComplex: true,
+        disable: '@Check[thievery|dc:22] (expert) to disable the blade mechanism.',
+        publication: { title: 'Pathfinder GM Core', authors: '', license: 'ORC', remaster: true },
+      },
       attributes: {
-        stealth: { value: 12, dc: 22, minRank: 2 },
+        stealth: { value: 12, details: '(expert)' },
         ac: 21,
         hardness: 11,
         hp: { value: 44, max: 44, brokenThreshold: 22 },
+        saves: { fortitude: 14, reflex: 8, will: null },
       },
     },
   },
@@ -978,10 +984,12 @@ export const PF2E_CORE_COMPENDIUM_ENTRIES: readonly Pf2eCompendiumEntry[] = [
     system: {
       details: {
         level: 0,
-        crewCount: 1,
-        passengers: 3,
-        pilotingCheck: 'Sailing Lore',
+        crew: '1 pilot',
+        passengers: '3',
+        pilotingCheck: 'Sailing Lore (DC 14)',
         pilotingDC: 14,
+        speed: 'swim 15 feet (rowed)',
+        space: { long: 10, wide: 5, high: 5 },
       },
       attributes: {
         ac: 10,

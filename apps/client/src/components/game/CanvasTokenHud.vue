@@ -21,6 +21,8 @@ export interface TokenHudSnapshot {
   canConfigure?: boolean;
   canOpenSheet: boolean;
   selectedCount?: number;
+  /** Party token action (`PartyClownCar`): deposit members around the token or retrieve them into it. */
+  partyClownCar?: 'deposit' | 'retrieve' | null;
   /** Token bounding rectangle in canvas-container local pixels (null = fallback centered). */
   screenBounds: { x: number; y: number; width: number; height: number } | null;
 }
@@ -57,6 +59,7 @@ const emit = defineEmits<{
   'toggle-combat': [];
   'toggle-target': [];
   'toggle-hidden': [];
+  'party-clown-car': [];
   configure: [];
   close: [];
 }>();
@@ -450,6 +453,28 @@ function toggleMovementPalette(): void {
       </button>
 
       <button
+        v-if="isGm && token.partyClownCar"
+        v-tooltip="
+          token.partyClownCar === 'retrieve'
+            ? t('game.hud.clownCarRetrieve')
+            : t('game.hud.clownCarDeposit')
+        "
+        type="button"
+        class="hud-btn"
+        :class="{ active: token.partyClownCar === 'retrieve' }"
+        :aria-label="
+          token.partyClownCar === 'retrieve'
+            ? t('game.hud.clownCarRetrieve')
+            : t('game.hud.clownCarDeposit')
+        "
+        data-testid="token-hud-clown-car"
+        @click="emit('party-clown-car')"
+      >
+        <DuiIcon :name="token.partyClownCar === 'retrieve' ? 'log-in' : 'log-out'" :size="16" />
+      </button>
+
+      <button
+        v-else
         v-tooltip="t('game.hud.statusEffects')"
         type="button"
         class="hud-btn"

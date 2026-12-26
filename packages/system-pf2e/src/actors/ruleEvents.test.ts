@@ -273,11 +273,222 @@ describe('familiars', () => {
       ]),
     ]);
     // The attribute of the master counts as at least +3
-    expect(base.perception).toBe(8);
-    expect(buffed.ac).toBe(base.ac + 1);
-    expect(buffed.skills.stealth).toBe(base.skills.stealth + 2);
-    expect(buffed.perception).toBe(base.perception);
+    expect(base.perception.totalModifier).toBe(8);
+    expect(buffed.ac.dc).toBe(base.ac.dc + 1);
+    expect(buffed.skills.stealth.totalModifier).toBe(base.skills.stealth.totalModifier + 2);
+    expect(buffed.perception.totalModifier).toBe(base.perception.totalModifier);
     expect(buffed.speeds.fly).toBe(25);
+  });
+
+  it('derives familiarAbilities from master feats/class features and runs familiar ability rules', () => {
+    const enhanced = createPf2eItem('feat', 'Enhanced Familiar', {
+      category: 'class',
+      rules: [
+        {
+          key: 'ActiveEffectLike',
+          mode: 'upgrade',
+          path: 'system.attributes.familiarAbilities.value',
+          priority: 9,
+          value: 4,
+        },
+      ],
+    });
+    const attunement = createPf2eItem('feat', 'Improved Familiar Attunement', {
+      category: 'classfeature',
+      rules: [
+        {
+          key: 'ActiveEffectLike',
+          mode: 'add',
+          path: 'system.attributes.familiarAbilities.value',
+          value:
+            'match(when(lte(@actor.level, 5), 1), when(btwn(@actor.level, 6, 11), 2), when(btwn(@actor.level, 12, 17), 3), when(gte(@actor.level, 18), 4))',
+        },
+      ],
+    });
+    const masterBase = createPf2eActor(
+      'character',
+      'Ezren',
+      {
+        details: { level: 7 },
+        abilities: { str: 0, dex: 2, con: 1, int: 4, wis: 2, cha: 0 },
+      },
+      [enhanced, attunement],
+      { id: 'ezren-7' },
+    );
+    const preparedMaster = preparePf2eActor(masterBase);
+    const masterD = preparedMaster.system.derived as CharacterDerivedData;
+    // priority 9 upgrade to 4 + priority 20 add 2 (level 7 in 6..11) = 6
+    expect(masterD.familiarAbilities).toBe(6);
+    expect(masterD.rollOptions).toContain('self:has-familiar');
+
+    const skilled = createPf2eItem(
+      'action',
+      'Skilled (Arcana)',
+      {
+        category: 'familiar',
+        rules: [
+          { key: 'ChoiceSet', flag: 'skill', selection: 'arcana' },
+          {
+            key: 'FlatModifier',
+            selector: '{item|flags.system.rulesSelections.skill}',
+            value: '@actor.masterAttributeModifier',
+          },
+        ],
+      },
+      { flags: { pf2e: { rulesSelections: { skill: 'arcana' } } } },
+    );
+    const flier = createPf2eItem('action', 'Flier', {
+      category: 'familiar',
+      rules: [{ key: 'BaseSpeed', selector: 'fly', value: 25 }],
+    });
+    const fastFly = createPf2eItem(
+      'action',
+      'Fast Movement (Fly)',
+      {
+        category: 'familiar',
+        rules: [
+          { key: 'ChoiceSet', flag: 'speed', selection: 'fly' },
+          { key: 'BaseSpeed', selector: '{item|flags.system.rulesSelections.speed}', value: 40 },
+        ],
+      },
+      { flags: { pf2e: { rulesSelections: { speed: 'fly' } } } },
+    );
+    const darkvision = createPf2eItem('action', 'Darkvision', {
+      category: 'familiar',
+      rules: [{ key: 'Sense', selector: 'darkvision' }],
+    });
+    const luminous = createPf2eItem('action', 'Luminous', {
+      category: 'familiar',
+      rules: [
+        { key: 'RollOption', option: 'luminous', toggleable: true },
+        { key: 'TokenLight', predicate: ['luminous'], value: { bright: 30, dim: 60 } },
+      ],
+    });
+    const damageAvoidance = createPf2eItem(
+      'action',
+      'Damage Avoidance (Reflex)',
+      {
+        category: 'familiar',
+        description: '<p>Takes no damage on a successful Reflex save.</p>',
+        rules: [
+          { key: 'ChoiceSet', flag: 'save', selection: 'reflex' },
+          {
+            key: 'Note',
+            outcome: ['success', 'criticalSuccess'],
+            selector: '{item|flags.system.rulesSelections.save}',
+            text: '{item|description}',
+            title: '{item|name}',
+          },
+        ],
+      },
+      { flags: { pf2e: { rulesSelections: { save: 'reflex' } } } },
+    );
+    const resistance = createPf2eItem(
+      'action',
+      'Resistance',
+      {
+        category: 'familiar',
+        rules: [
+          { key: 'ChoiceSet', flag: 'resistanceOne', selection: 'fire' },
+          { key: 'ChoiceSet', flag: 'resistanceTwo', selection: 'cold' },
+          {
+            key: 'Resistance',
+            type: '{item|flags.system.rulesSelections.resistanceOne}',
+            value: 'max(1,floor(@actor.level/2))',
+          },
+          {
+            key: 'Resistance',
+            type: '{item|flags.system.rulesSelections.resistanceTwo}',
+            value: 'max(1,floor(@actor.level/2))',
+          },
+          {
+            key: 'ActiveEffectLike',
+            mode: 'override',
+            path: 'flags.system.resistance.resistanceOne',
+            value: '{item|flags.system.rulesSelections.resistanceOne}',
+          },
+          {
+            key: 'ActiveEffectLike',
+            mode: 'override',
+            path: 'flags.system.resistance.resistanceTwo',
+            value: '{item|flags.system.rulesSelections.resistanceTwo}',
+          },
+        ],
+      },
+      { flags: { pf2e: { rulesSelections: { resistanceOne: 'fire', resistanceTwo: 'cold' } } } },
+    );
+    const greaterResistance = createPf2eItem('action', 'Greater Resistance', {
+      category: 'familiar',
+      rules: [
+        {
+          key: 'Resistance',
+          type: '{actor|flags.system.resistance.resistanceOne}',
+          value: '3 + floor(@actor.level/2)',
+        },
+      ],
+    });
+    const construct = createPf2eItem('action', 'Construct', {
+      category: 'familiar',
+      rules: [{ key: 'ActorTraits', add: ['construct'] }],
+    });
+
+    const owl = createPf2eActor(
+      'familiar',
+      'Archimedes',
+      {
+        master: { id: masterBase.id, ability: 'int' },
+        rollOptionToggles: { luminous: true },
+      },
+      [
+        skilled,
+        flier,
+        fastFly,
+        darkvision,
+        luminous,
+        damageAvoidance,
+        resistance,
+        greaterResistance,
+        construct,
+      ],
+    );
+    const d = preparePf2eActor(owl, { worldActors: [masterBase] }).system
+      .derived as FamiliarDerivedData;
+
+    expect(d.abilityLimit).toBe(6);
+    expect(d.usedAbilities).toBe(9);
+    // Skilled (Arcana): level(7) + masterAttributeModifier(4) = 11
+    expect(d.skills.arcana.totalModifier).toBe(11);
+    // Fast Movement overrides Flier to 40 ft and populates speed:fly rollOption
+    expect(d.speeds).toEqual({ land: 25, fly: 40 });
+    expect(d.rollOptions).toContain('speed:land');
+    expect(d.rollOptions).toContain('speed:fly');
+    // Senses include baseline low-light-vision and Darkvision from rule
+    expect(d.senses.map((s) => s.type)).toEqual(
+      expect.arrayContaining(['low-light-vision', 'darkvision']),
+    );
+    // Luminous toggle activates TokenLight override
+    expect(d.tokenOverrides.light).toMatchObject({ bright: 30, dim: 60 });
+    // Damage Avoidance Note resolves {item|description}
+    expect(d.synthetics.rollNotes).toContainEqual(
+      expect.objectContaining({
+        selector: 'reflex',
+        text: expect.objectContaining({ en: '<p>Takes no damage on a successful Reflex save.</p>' }),
+      }),
+    );
+    // Resistance + Greater Resistance via flags.system.resistance.resistanceOne: max(3, 3 + 3 = 6)
+    expect(d.iwr.resistances).toContainEqual(expect.objectContaining({ type: 'fire', value: 6 }));
+    expect(d.iwr.resistances).toContainEqual(expect.objectContaining({ type: 'cold', value: 3 }));
+    // Construct trait grants construct immunities
+    expect(d.traits).toContain('construct');
+    expect(d.iwr.immunities.some((im) => im.type === 'poison')).toBe(true);
+
+    // Without a master: level is 0 and rules do not run
+    const stray = preparePf2eActor({ ...owl, system: { ...owl.system, master: { id: null, ability: null } } })
+      .system.derived as FamiliarDerivedData;
+    expect(stray.level).toBe(0);
+    expect(stray.maxHp).toBe(0);
+    expect(stray.speeds).toEqual({ land: 25 });
+    expect(stray.tokenOverrides.light).toBeUndefined();
   });
 });
 

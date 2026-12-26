@@ -84,6 +84,14 @@ export const isCoinItem = (item: ItemDocument): boolean =>
   item.type === 'treasure' &&
   (item.system.category === 'coin' || item.system.stackGroup === 'coins');
 
+/** What so many pieces cost (`Coins.fromPrice`): a price may be that of several at once. */
+export function priceInCopper(item: ItemDocument, quantity: number): number {
+  const { price } = item.system as { price?: { value?: Partial<Coins>; per?: unknown } };
+  const per = Math.max(1, Number(price?.per) || 1);
+  // 2.8 comes out of the multiplication as 2.7999
+  return Math.floor(Number(((coinsToCopper(price?.value ?? {}) * quantity) / per).toFixed(4)));
+}
+
 /** Money that a stack of coins is. */
 export function coinsOfItem(item: ItemDocument): Coins {
   const { price, quantity } = item.system as {
@@ -158,6 +166,30 @@ export function removeCoins(
     for (const key of keys) own[key] += change[key];
   }
   return own;
+}
+
+/**
+ * An equal share for each (`DistributeCoinsDialog`). Without `exchanges` every kind of coins is divided
+ * on its own, and what cannot be divided stays; with it the whole value is, in the fewest coins.
+ */
+export function shareCoins(
+  purse: Partial<Coins>,
+  count: number,
+  { exchanges = false }: { readonly exchanges?: boolean } = {},
+): { readonly share: Coins; readonly left: Coins } | null {
+  if (count < 1) return null;
+  const own = normalizeCoins(purse);
+  const part = (value: number): number => Math.trunc(value / count);
+  const share = exchanges
+    ? copperToCoins(part(coinsToCopper(own)), { usePlatinum: true })
+    : { pp: part(own.pp), gp: part(own.gp), sp: part(own.sp), cp: part(own.cp) };
+  if (coinsToCopper(share) === 0) return null;
+  const all = copperToCoins(coinsToCopper(share) * count, { usePlatinum: true });
+  const given = exchanges
+    ? all
+    : { pp: share.pp * count, gp: share.gp * count, sp: share.sp * count, cp: share.cp * count };
+  const left = removeCoins(own, given, { byValue: exchanges });
+  return left && { share, left };
 }
 
 export interface SplitCoinsResult {

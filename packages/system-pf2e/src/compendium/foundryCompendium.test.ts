@@ -274,7 +274,11 @@ describe('Foundry pf2e -> Delve mapping', () => {
         spellAttack: 7,
         iwr: { weaknesses: [{ type: 'fire', value: 2 }] },
       },
-      skills: { stealth: 5, 'bridge-lore': 4 },
+      skills: { stealth: { base: 5 } },
+    });
+    expect(npc!.embeddedItems?.find((it) => it.type === 'lore')).toMatchObject({
+      name: 'Bridge Lore',
+      system: { slug: 'bridge-lore', mod: 4 },
     });
 
     const compendium = new Pf2eBilingualCompendium();
@@ -411,7 +415,12 @@ describe('Segmented compendium runtime and store', () => {
     const imported = await store.instantiateEntry('fvtt-npcAAAAAAAAAAAAA', 'ru');
     expect(imported?.kind).toBe('Actor');
     const items = (imported!.doc as { items: { name: string; type: string }[] }).items;
-    expect(items.map((i) => i.type).sort()).toEqual(['melee', 'spell', 'spellcastingEntry']);
+    expect(items.map((i) => i.type).sort()).toEqual([
+      'lore',
+      'melee',
+      'spell',
+      'spellcastingEntry',
+    ]);
     expect(items.find((i) => i.type === 'spell')!.name).toBe('Электрическая дуга');
   });
 
@@ -535,6 +544,30 @@ describe('Phase 27 — Afflictions, Babele overlay merge, icons, extras and 6-ta
     ]);
   });
 
+  it('does not give a creature the text of an action with the same name', () => {
+    const doc = {
+      _id: 'balanceAAAAAAAAA',
+      name: 'Balance',
+      type: 'npc',
+      system: {
+        details: { level: { value: 5 }, publication: { license: 'ORC' } },
+        traits: { value: [], rarity: 'common' },
+      },
+      items: [],
+    };
+    const nameOf = (overlay: FoundryRuOverlay): [string, string | undefined] => {
+      const { nameRu, descRu } = mapFoundryDocument(doc, { pack: 'x-bestiary', overlay })!;
+      return [nameRu, descRu];
+    };
+    const action = new Map([['balance', { name: 'Удержание равновесия', desc: 'Действие.' }]]);
+    const creature = new Map([['balance', { name: 'Равновесие', desc: 'Существо.' }]]);
+    expect(nameOf({ babeleByName: action })).toEqual(['Balance', '']);
+    expect(nameOf({ babeleByName: action, babeleActorByName: creature })).toEqual([
+      'Равновесие',
+      'Существо.',
+    ]);
+  });
+
   it('maps standalone Foundry affliction documents and preserves PF2e icons', () => {
     const afflictionDoc = {
       _id: 'afflAAAAAAAAAAAA',
@@ -633,7 +666,46 @@ describe('Phase 27 — Afflictions, Babele overlay merge, icons, extras and 6-ta
     expect(entry.nameRu).toBe('Клинки-косы');
     expect(entry.descRu).toContain('Лезвия');
     expect((entry.system.details as Record<string, unknown>).disable).toBe('Воровство КС 21');
+    expect((entry.system.details as Record<string, unknown>).publication).toMatchObject({
+      title: 'Pathfinder Player Core',
+      license: 'ORC',
+      remaster: true,
+    });
+    // Zero save (+0) is preserved rather than coerced to null, and stealth has no stored dc
+    expect(
+      (entry.system.attributes as { saves: Record<string, number | null> }).saves,
+    ).toEqual({ fortitude: 14, reflex: 8, will: 0 });
+    expect(
+      (entry.system.attributes as { stealth: Record<string, unknown> }).stealth,
+    ).toEqual({ value: 12, details: '(обучен)' });
     expect(entry.facets).toMatchObject({ isComplex: true, stealthDc: 22, hasRu: true });
+
+    // Hazard with null stealth and hp.details preserves null stealth and maps hp.details + emitsSound
+    const hauntDoc = {
+      ...hazardDoc,
+      _id: 'hauntAAAAAAAAAAA',
+      name: 'Open Pit',
+      system: {
+        ...hazardDoc.system,
+        details: { ...hazardDoc.system.details, isComplex: false },
+        attributes: {
+          ac: { value: 0 },
+          hardness: 0,
+          hp: { value: 10, max: 10, temp: 0, details: 'per 5-foot section' },
+          stealth: { value: null, details: '' },
+          emitsSound: true,
+        },
+        saves: { fortitude: { value: null }, reflex: { value: 0 }, will: { value: null } },
+      },
+    };
+    const haunt = mapFoundryDocument(hauntDoc, { pack: 'hazards' })!;
+    expect(haunt.system.attributes).toMatchObject({
+      hp: { value: 10, max: 10, temp: 0, details: 'per 5-foot section' },
+      stealth: { value: null, details: '' },
+      saves: { fortitude: null, reflex: 0, will: null },
+      emitsSound: 'always',
+    });
+    expect(haunt.facets.stealthDc).toBeUndefined();
   });
 
   it('supports schema-3 index encoding, traitMode AND/OR, onlyTranslated, sorting and Russian trait lookup', () => {

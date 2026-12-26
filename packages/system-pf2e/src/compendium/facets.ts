@@ -162,7 +162,9 @@ export function extractEntryFacets(entry: Pf2eCompendiumEntry): CompendiumEntryF
       const traitsObj = sys.traits as Record<string, unknown> | undefined;
       if (typeof traitsObj?.size === 'string' && traitsObj.size) out.size = traitsObj.size;
       out.isComplex = Boolean(details?.isComplex);
-      if (typeof stealth?.dc === 'number' && Number.isFinite(stealth.dc)) {
+      if (typeof stealth?.value === 'number' && Number.isFinite(stealth.value)) {
+        out.stealthDc = Math.trunc(stealth.value) + 10;
+      } else if (typeof stealth?.dc === 'number' && Number.isFinite(stealth.dc)) {
         out.stealthDc = Math.trunc(stealth.dc);
       }
       break;

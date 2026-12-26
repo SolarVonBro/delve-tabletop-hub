@@ -82,10 +82,19 @@ export interface InventorySection {
 export const nameOf = (item: ItemDocument, locale: Pf2eLocale): string =>
   publicNameOf(item, locale);
 
+/** What the inventory takes from the prepared data: a character and an NPC both have it. */
+export type GearDerived = Pick<CharacterDerivedData, 'bulk' | 'effectiveSize'>;
+
 /** What every row needs to know of the whole. */
 export interface InventoryView {
   readonly actor: ActorDocument;
-  readonly derived: CharacterDerivedData;
+  readonly derived: GearDerived;
+  /** Every section shows prices, not the treasure alone (`showValueAlways`). */
+  readonly priced: boolean;
+  /** A chest, a shop or a dead creature: nothing there is worn, held or invested. */
+  readonly isStore: boolean;
+  /** Prices of a merchant are those of one piece, times this; `null` = the worth of the whole stack. */
+  readonly markup: number | null;
   /** Items the search has left; `null` = there is no search. */
   readonly shown: ReadonlySet<string> | null;
   readonly contents: (containerId: string) => readonly ItemDocument[];
@@ -126,16 +135,29 @@ function searched(
 
 export function inventoryView(
   actor: ActorDocument,
-  derived: CharacterDerivedData,
+  derived: GearDerived,
   query: string,
-  isGm: boolean,
+  { isGm, isLootable }: Pick<SheetContext<ActorDocument>, 'isGm' | 'isLootable'>,
   locale: Pf2eLocale,
 ): InventoryView {
   const shown = searched(actor, query, isGm, locale);
+  const { lootSheetType, merchant } = actor.system;
+  const isMerchant = actor.type === 'loot' && lootSheetType === 'Merchant';
   const isShown = (item: ItemDocument): boolean => shown === null || shown.has(item.id);
   return {
     actor,
     derived,
+    priced:
+      actor.type === 'npc' ||
+      actor.type === 'loot' ||
+      actor.type === 'party' ||
+      actor.type === 'vehicle',
+    isStore:
+      actor.type === 'loot' ||
+      actor.type === 'party' ||
+      actor.type === 'vehicle' ||
+      isLootable === true,
+    markup: isMerchant ? Number(rec(merchant).buyMultiplier ?? 1) : null,
     shown,
     contents: (id) => directContents(actor.items, id).filter(isShown).sort(bySort),
   };

@@ -63,6 +63,7 @@ export function collectRuleBatches(input: {
       itemLevel: typeof s.level === 'number' ? s.level : input.level,
       itemId: item.id,
       itemName: item.name,
+      itemDescription: typeof s.description === 'string' ? s.description : undefined,
       itemImg: item.img,
       itemBadge: typeof badge === 'number' ? badge : undefined,
       rules,
@@ -220,4 +221,14 @@ export function dyingLimits(changes: readonly ActiveEffectLikeEntry[]): DyingLim
     changes.filter(({ path }) => path.startsWith('system.attributes.dying.')),
   );
   return system.attributes.dying;
+}
+
+/** `attributes.familiarAbilities.value` as feats and class features set it (`CharacterPF2e`). */
+export function familiarAbilitiesCount(changes: readonly ActiveEffectLikeEntry[]): number {
+  const system = { attributes: { familiarAbilities: { value: 0 } } };
+  applyActiveEffectLikes(
+    system,
+    changes.filter(({ path }) => path === 'system.attributes.familiarAbilities.value'),
+  );
+  return Math.max(0, Math.floor(Number(system.attributes.familiarAbilities.value) || 0));
 }

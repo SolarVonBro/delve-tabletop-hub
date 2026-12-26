@@ -318,7 +318,9 @@ export function ingestDelveWikiNpcs(rows: readonly DelveWikiNpcRow[]): Pf2eCompe
           },
           speed: { land: row.speed ?? 25, fly: 0, swim: 0, climb: 0, burrow: 0, notes: '' },
         },
-        skills: row.skills ? { ...row.skills } : {},
+        skills: Object.fromEntries(
+          Object.entries(row.skills ?? {}).map(([slug, base]) => [slug, { base }]),
+        ),
       },
       embeddedItems,
     };

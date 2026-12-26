@@ -287,12 +287,33 @@ async function loadWikiOverlay(source) {
   };
 }
 
-function loadBabeleOverlay(pf2e, babeleDir, foundryEnLangPath) {
+/** Packs of items and journals: what they call by the name of a creature is something else. */
+function packsWithoutActors(pf2e, packsDir) {
+  const packs = new Set();
+  for (const pack of fs.readdirSync(packsDir)) {
+    const dir = path.join(packsDir, pack);
+    if (!fs.statSync(dir).isDirectory()) continue;
+    const isActor = (file) =>
+      pf2e.FOUNDRY_ACTOR_TYPES.has(JSON.parse(fs.readFileSync(file, 'utf8')).type);
+    if (!walkJson(dir).some(isActor)) packs.add(pf2e.canonicalFoundryPack(pack));
+  }
+  return packs;
+}
+
+function loadBabeleOverlay(pf2e, babeleDir, foundryEnLangPath, withoutActors) {
   const babeleByPackAndName = new Map();
   const babeleByName = new Map();
+  const babeleActorByName = new Map();
   const traitLabels = new Map();
   if (!babeleDir || !fs.existsSync(babeleDir)) {
-    return { babeleByPackAndName, babeleByName, traitLabels, version: '', packCount: 0 };
+    return {
+      babeleByPackAndName,
+      babeleByName,
+      babeleActorByName,
+      traitLabels,
+      version: '',
+      packCount: 0,
+    };
   }
 
   const packsDir = path.join(babeleDir, 'generated', 'data', 'community', 'pf2e', 'packs');
@@ -358,9 +379,12 @@ function loadBabeleOverlay(pf2e, babeleDir, foundryEnLangPath) {
         if (Object.keys(entry).length === 0) continue;
         babeleByPackAndName.set(`${canonPack}::${lower}`, entry);
         // Prefer richer entry for global name fallback (items/spells/actions/feats over bestiary stubs)
-        const existing = babeleByName.get(lower);
-        if (!existing || (!existing.desc && entry.desc) || (!existing.name && entry.name)) {
-          babeleByName.set(lower, { ...existing, ...entry });
+        const byName = [babeleByName, ...(withoutActors.has(canonPack) ? [] : [babeleActorByName])];
+        for (const known of byName) {
+          const existing = known.get(lower);
+          if (!existing || (!existing.desc && entry.desc) || (!existing.name && entry.name)) {
+            known.set(lower, { ...existing, ...entry });
+          }
         }
       }
     }
@@ -394,6 +418,7 @@ function loadBabeleOverlay(pf2e, babeleDir, foundryEnLangPath) {
   return {
     babeleByPackAndName,
     babeleByName,
+    babeleActorByName,
     traitLabels,
     version: rev !== 'unknown' ? `pf2ru-${rev}` : 'pf2ru',
     packCount,
@@ -457,11 +482,16 @@ const RULE_TEXTS_RU = JSON.parse(
   fs.readFileSync(path.join(ROOT, 'scripts', 'data', 'pf2e-rule-texts-ru.json'), 'utf8'),
 );
 
-/** Russian names of the lore skills of backgrounds: the packs name them in English only. */
+/** Russian names of the lore skills of backgrounds and creatures: the packs name them in English only. */
 const LORE_NAMES_RU = new Map(
   Object.entries(
     JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts', 'data', 'pf2e-lore-ru.json'), 'utf8')),
   ),
+);
+
+/** Actors that no translation knows: Foundry `_id` -> Russian name. */
+const ACTOR_NAMES_RU = Object.entries(
+  JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts/data/pf2e-actor-names-ru.json'), 'utf8')),
 );
 
 function stableStringify(value) {
@@ -548,13 +578,19 @@ async function main() {
     pf2e,
     babeleDir,
     path.join(foundryRoot, 'static', 'lang', 'en.json'),
+    packsWithoutActors(pf2e, packsDir),
   );
+  for (const [id, name] of ACTOR_NAMES_RU) {
+    const known = wiki.npcById.get(id);
+    if (!known?.name) wiki.npcById.set(id, { itemNames: new Map(), ...known, name });
+  }
   const overlay = {
     byId: wiki.byId,
     npcById: wiki.npcById,
     abilityBySlug: wiki.abilityBySlug,
     babeleByPackAndName: babele.babeleByPackAndName,
     babeleByName: babele.babeleByName,
+    babeleActorByName: babele.babeleActorByName,
     loreNames: LORE_NAMES_RU,
   };
 

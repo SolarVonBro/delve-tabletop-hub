@@ -85,6 +85,10 @@ export const hudMessagesRu = {
       noPlayers: 'Сейчас никто из игроков не подключён.',
       fromLibrary: 'Картинка ещё загружается от мастера…',
     },
+    sheet: {
+      shown: 'Лист показан игрокам: {n}',
+      noPlayers: 'Нет подключённых игроков с доступом к этому листу.',
+    },
     healthStatus: {
       title: 'Статусы здоровья',
       open: 'Настроить статусы здоровья',
@@ -321,6 +325,10 @@ export const hudMessagesEn: typeof hudMessagesRu = {
       shown: 'Shown to players: {n}',
       noPlayers: 'No player is connected now.',
       fromLibrary: 'The picture is still on its way from the GM…',
+    },
+    sheet: {
+      shown: 'Sheet shown to players: {n}',
+      noPlayers: 'No connected players have permission to view this sheet.',
     },
     healthStatus: {
       title: 'Health Statuses',

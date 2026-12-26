@@ -175,6 +175,15 @@ function npcItems(record: Readonly<Raw>, recordId: string): ItemDocument[] {
     items.push({ ...item, flags: { ...item.flags, ...delveItemFlags(recordId, 'ability', aid) } });
   }
 
+  for (const raw of arr(record.lores)) {
+    const l = obj(raw);
+    const name = str(l.name);
+    if (!name) continue;
+    const lid = str(l.id) || slugify(name);
+    const item = createPf2eItem('lore', name, { mod: int(l.mod, 0) }, { id: id('l', lid) });
+    items.push({ ...item, flags: { ...item.flags, ...delveItemFlags(recordId, 'lore', lid) } });
+  }
+
   for (const raw of arr(record.spellcasting)) {
     const c = obj(raw);
     const cid = str(c.id) || slugify(str(c.name));
@@ -266,12 +275,9 @@ export function mapPf2eNpcRecord(
   const prevSys = (existing?.system ?? {}) as Raw;
   const prevHp = obj(obj(prevSys.attributes).hp);
 
-  const skills: Record<string, number> = {};
-  for (const [slug, v] of Object.entries(obj(record.skills))) skills[slug] = int(obj(v).base, 0);
-  for (const raw of arr(record.lores)) {
-    const l = obj(raw);
-    const name = str(l.name);
-    if (name) skills[`lore-${slugify(name)}`] = int(l.mod, 0);
+  const skills: Record<string, { base: number; note: string }> = {};
+  for (const [slug, v] of Object.entries(obj(record.skills))) {
+    skills[slug] = { base: int(obj(v).base, 0), note: str(obj(v).note) };
   }
   const speeds: Record<string, number> = { fly: 0, swim: 0, climb: 0, burrow: 0 };
   for (const raw of arr(speed.other)) {
@@ -287,13 +293,14 @@ export function mapPf2eNpcRecord(
       blurb: p.blurb,
       publicNotes: str(record.publicNotes),
       languages: strList(languages.values),
+      languageDetails: str(languages.details),
       source: 'Delve NPC Studio',
-      recallKnowledgeSkills: [],
     },
     abilities: Object.fromEntries(ABILITIES.map((a) => [a, p[`attributes.${a}`]])),
     traits: { value: p.traits, rarity: p.rarity, size: p.size },
     attributes: {
       ac: p['ac.value'],
+      acDetails: details(record.ac),
       hp: {
         max: hpMax,
         value: existing ? Math.min(hpMax, int(prevHp.value, hpMax, 0)) : hpMax,
@@ -301,6 +308,7 @@ export function mapPf2eNpcRecord(
         details: details(record.hp),
       },
       perception: p['perception.mod'],
+      perceptionDetails: str(perception.details),
       saves: {
         fortitude: p['saves.fortitude.value'],
         reflex: p['saves.reflex.value'],
@@ -354,12 +362,6 @@ export function mapPf2eNpcRecord(
         }
       : {}),
   }) as Record<string, unknown>;
-  (sys as Raw).delve = {
-    perceptionDetails: str(perception.details),
-    acDetails: details(record.ac),
-    languagesDetails: str(languages.details),
-  };
-
   const items = [
     ...(existing?.items.filter((i) => !isDelveItem(i)) ?? []),
     ...npcItems(record, recordId),

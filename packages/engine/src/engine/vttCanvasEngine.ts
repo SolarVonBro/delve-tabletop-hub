@@ -1480,7 +1480,9 @@ export class VttCanvasEngine {
       ...partial,
     });
     this.tokens.upsertToken(doc);
+    this.refreshActiveLightSourcesSync();
     this.scheduleVisibilityRecompute();
+    this.syncAnimationLeases();
     this.scheduler.markDirty();
     return structuredClone(doc);
   }
@@ -1516,7 +1518,9 @@ export class VttCanvasEngine {
   deleteToken(tokenId: string): boolean {
     const ok = this.tokens.removeToken(tokenId);
     if (ok) {
+      this.refreshActiveLightSourcesSync();
       this.scheduleVisibilityRecompute();
+      this.syncAnimationLeases();
       this.scheduler.markDirty();
     }
     return ok;
@@ -2292,7 +2296,11 @@ export class VttCanvasEngine {
   }
 
   setActiveTurnToken(tokenId: string | null): void {
-    this.rings.setActiveTurnToken(tokenId);
+    this.setActiveTurnTokens(tokenId ? [tokenId] : []);
+  }
+
+  setActiveTurnTokens(tokenIds: readonly string[]): void {
+    this.rings.setActiveTurnTokens(tokenIds);
     this.syncAnimationLeases();
     this.scheduler.markDirty();
   }
@@ -3410,16 +3418,20 @@ export class VttCanvasEngine {
   }
 
   private isTurnMarkerAnimated(visibleBounds: Bounds): boolean {
-    const tokenId = this.rings.getActiveTurnTokenId();
-    const state = tokenId ? this.tokens.getVisualState(tokenId) : null;
-    if (!state) return false;
-    const marker = resolveTurnMarker(state.document.turnMarker, this.turnMarker);
-    return (
-      marker !== null &&
-      (marker.animation !== 'none' || (marker.src !== null && isVideoTokenSource(marker.src))) &&
-      boundsIntersectsRect(visibleBounds, state.footprint.boundingRect) &&
-      this.isTokenShown(state)
-    );
+    for (const tokenId of this.rings.getActiveTurnTokenIds()) {
+      const state = this.tokens.getVisualState(tokenId);
+      if (!state) continue;
+      const marker = resolveTurnMarker(state.document.turnMarker, this.turnMarker);
+      if (
+        marker !== null &&
+        (marker.animation !== 'none' || (marker.src !== null && isVideoTokenSource(marker.src))) &&
+        boundsIntersectsRect(visibleBounds, state.footprint.boundingRect) &&
+        this.isTokenShown(state)
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private hasPulsingSense(visibleBounds: Bounds): boolean {

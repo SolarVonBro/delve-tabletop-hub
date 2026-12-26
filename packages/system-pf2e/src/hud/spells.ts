@@ -26,6 +26,7 @@ import {
   consumableSpell,
   focusPoolOf,
   highestSlotRank,
+  countsUses,
   innateUsesOf,
   isRitualSpell as isRitual,
   isSignatureSpell as isSignature,
@@ -306,7 +307,7 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
     if (spells.length === 0 || isUnidentifiedItem(staff)) continue;
     const charges = staffChargesOf(staff);
     for (const spell of spells) {
-      const best = statisticForItem(entries, spell);
+      const best = statisticForItem(entries, spell, staff);
       const cantrip = isCantrip(spell);
       const rank = knownRankOf(spell, autoRank);
       const mustDraw = needsHand(staff);
@@ -343,7 +344,7 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
     if (num(sysOf(item).quantity, 1) < 1) continue;
     const rank = consumableRank(item);
     const spell = isUnidentifiedItem(item) ? null : consumableSpell(prepared, item);
-    const best = statisticForItem(entries, spell);
+    const best = statisticForItem(entries, spell, item);
     const mustDraw = needsHand(item);
     const spent = usesOf(item).value < 1;
     const h = spell ? loadSpell(spell, { rank, actorLevel: level }) : null;
@@ -485,7 +486,7 @@ function castSpell(
   }
 
   if (entry.kind === 'innate' || entry.kind === 'free') {
-    const uses = innateUsesOf(actor, spell);
+    const uses = countsUses(entry) ? innateUsesOf(spell) : null;
     if (!uses) return done(known);
     if (uses.value < 1) {
       return refuse(t(`Использования исчерпаны: ${spell.name}`, `No uses left: ${spell.name}`));
@@ -582,7 +583,7 @@ function castItem(ctx: HudActionContext, itemId: string): TokenHudInteractionRes
   }
   const spell = isUnidentifiedItem(item) ? null : consumableSpell(actor, item);
   if (spell) {
-    const best = statisticForItem(spellEntriesOf(prepared, locale), spell);
+    const best = statisticForItem(spellEntriesOf(prepared, locale), spell, item);
     const isGone = !patch.some((it) => it.id === itemId);
     return {
       // The spell written on a scroll goes away with it
@@ -633,7 +634,7 @@ function castFromStaffItem(
       ),
     );
   }
-  const best = statisticForItem(spellEntriesOf(prepared, locale), spell);
+  const best = statisticForItem(spellEntriesOf(prepared, locale), spell, staff);
   return {
     actorItemsPatch: cantrip
       ? undefined
@@ -655,7 +656,7 @@ export function showSpell(
     chatCard: spellCard(ctx, {
       spell,
       rank: rank ?? knownRankOf(spell, autoRankOf(own?.item ?? null, levelOf(ctx.prepared))),
-      stats: castStatistic(own ?? statisticForItem(entries, spell)),
+      stats: castStatistic(own ?? statisticForItem(entries, spell, holder ?? undefined)),
       source: own ? (own.item?.name ?? '') : holder ? publicNameOf(holder, ctx.locale) : '',
     }),
   };
@@ -688,7 +689,7 @@ export function handleSpellAction(
     }
     case 'cast': {
       const spell = findSpell(b);
-      const id = spell && actor.type === 'character' && isRitual(spell) ? RITUALS_ID : a;
+      const id = spell && isRitual(spell) ? RITUALS_ID : a;
       const entry = spellEntriesOf(prepared, locale).find((e) => e.id === id);
       if (!entry || !spell || !entry.spells.some((sp) => sp.id === b)) return null;
       const rank = num(c, readyRank(entry, spell, levelOf(prepared)));
@@ -731,7 +732,7 @@ export function handleSpellAction(
     }
     case 'adjust-innate': {
       const spell = findSpell(a);
-      const uses = spell ? innateUsesOf(actor, spell) : null;
+      const uses = spell ? innateUsesOf(spell) : null;
       if (!uses) return null;
       const value = Math.max(0, Math.min(uses.max, uses.value + num(b)));
       return value === uses.value
@@ -784,7 +785,7 @@ export function restoreDailySpells(actor: ActorDocument): ActorDocument['items']
     }
     let patch: Raw | null = null;
     if (it.type === 'spell') {
-      const uses = innateEntries.has(text(s.entryId)) ? innateUsesOf(actor, it) : null;
+      const uses = innateEntries.has(text(s.entryId)) ? innateUsesOf(it) : null;
       if (uses) patch = { uses: { value: uses.max, max: uses.max } };
     } else if (it.type === 'consumable' && s.category === 'wand') {
       patch = { uses: { ...rec(s.uses), value: usesOf(it).max } };

@@ -638,7 +638,9 @@ export function toggleActorPanelWindow(
     arg: string;
   },
 ): void {
-  const id = `panel:${params.panelId}:${params.actor.id}:${params.arg}`;
+  const { tokenId } = params.ctx as { tokenId?: string };
+  const owner = tokenId ? `token:${tokenId}` : params.actor.id;
+  const id = `panel:${params.panelId}:${owner}:${params.arg}`;
   const panel = params.registry.getActorPanel(params.panelId);
   if (windows.stack.get(id) && !panel?.staysOpen) {
     windows.close(id);

@@ -1,71 +1,48 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
-import { heraldicPortraitDataUrl, type ActorDocument, type ItemDocument } from '@delve/shared';
+import { computed } from 'vue';
+import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
-import {
-  DuiAvatar,
-  DuiBadge,
-  DuiButton,
-  DuiEnrichedText,
-  DuiIconButton,
-  DuiNumberField,
-  DuiSegmented,
-  DuiSelect,
-  DuiSwitch,
-  DuiTextArea,
-  DuiTextField,
-  type SelectOption,
-  useI18n,
-} from '@delve/ui';
-import {
-  SAVE_TYPES,
-  SKILL_DEFINITIONS,
-  SKILL_SLUGS,
-  type SaveType,
-  type SkillSlug,
-} from '../constants/index.js';
-import { formatTraitLabel } from '../compendium/index.js';
+import { DuiButton, useI18n, vTooltip } from '@delve/ui';
 import {
   prepareHazardData,
   type HazardDerivedData,
   type PreparedNpcStrike,
 } from '../actors/index.js';
-import { describeDamage } from '../damage/index.js';
-import { HazardSystemSchema, createPf2eItem, type HazardSystemData } from '../schemas/index.js';
-import { formatCheckFormula } from '../rules/modifiers/index.js';
+import { rec, sysOf } from '../hud/shared.js';
 import { resolvePf2eIcon } from '../icons/index.js';
-import Pf2eIwrEditor from './Pf2eIwrEditor.vue';
-import { statisticCheck } from '../hud/stats.js';
+import type { RollInspectionReport } from '../rules/modifiers/index.js';
 import {
-  extractTemplateFromText,
-  formatBreakdownTooltip,
-  formatSigned,
-  getRarityLabel,
-  getSaveLabel,
-} from './pf2eSheetHelpers.js';
-import { actOnSheet, rollStrikeDamageOnSheet, rollStrikeOnSheet } from './sheetRolls.js';
+  HazardSystemSchema,
+  createPf2eItem,
+  type HazardSystemData,
+  type Pf2eCustomModifierData,
+} from '../schemas/index.js';
+import Pf2eActionRow from './character/Pf2eActionRow.vue';
+import Pf2eRollToggles from './character/Pf2eRollToggles.vue';
+import Pf2eHazardHeader from './hazard/Pf2eHazardHeader.vue';
+import Pf2eHazardSidebar from './hazard/Pf2eHazardSidebar.vue';
+import Pf2eNpcStrikeRow from './npc/Pf2eNpcStrikeRow.vue';
+import Pf2eStatField from './npc/Pf2eStatField.vue';
+import Pf2eModifierList from './Pf2eModifierList.vue';
+import Pf2ePublicationCard from './Pf2ePublicationCard.vue';
+import Pf2eRichField from './Pf2eRichField.vue';
+import { formatBreakdownTooltip, reportToSheetModifiers } from './pf2eSheetHelpers.js';
+import { useSheetDrag } from './sheetDrag.js';
+import { checkOfReport } from './sheetRolls.js';
 
-const DELVE_DRAG_MIME = 'application/x-delve-drag';
-
+/** Simple and complex hazard sheet (`actors/hazard/sheet.hbs` of `foundryvtt/pf2e`). */
 const props = defineProps<{
   ctx: SheetContext<ActorDocument>;
 }>();
-
-const descMode = ref<'read' | 'edit'>('read');
-const newDisableSkill = ref<SkillSlug>('thievery');
-const newDisableDc = ref<number | null>(18);
-const newDisableNotes = ref('');
-
-const loc = computed(() => props.ctx.locale.value);
 const { t } = useI18n();
 
+const loc = computed(() => props.ctx.locale.value);
 const prepared = computed<ActorDocument | null>(() => {
   void props.ctx.revision.value;
   const doc = props.ctx.getDocument();
   if (!doc) return null;
   return doc.system?.derived ? doc : prepareHazardData(doc);
 });
-
 const rawSys = computed<HazardSystemData>(() =>
   HazardSystemSchema.parse(prepared.value?.system ?? {}),
 );
@@ -73,21 +50,28 @@ const derived = computed<HazardDerivedData | null>(
   () => (prepared.value?.system?.derived as HazardDerivedData | undefined) ?? null,
 );
 
-const modeOptions = computed(() => [
-  { value: 'read', label: t('pf2e.character.bioRead') },
-  { value: 'edit', label: t('pf2e.character.bioEdit') },
-]);
-const isEditDesc = computed(() => props.ctx.editable && descMode.value === 'edit');
+/** Lock-gated edit mode (`flags.pf2e.editMode`, `HazardSheetPF2e#editing`). */
+const editing = computed(() => {
+  void props.ctx.revision.value;
+  if (!props.ctx.editable) return false;
+  return rec(rec(props.ctx.getRawDocument()?.flags).pf2e).editMode === true;
+});
 
-const skillOptions = computed<SelectOption<SkillSlug>[]>(() =>
-  SKILL_SLUGS.map((s) => ({
-    value: s,
-    label: loc.value === 'ru' ? SKILL_DEFINITIONS[s].ru : SKILL_DEFINITIONS[s].en,
-  })),
-);
+function toggleEdit(): void {
+  if (!props.ctx.editable) return;
+  const own = props.ctx.getRawDocument();
+  if (!own) return;
+  const pf2e = rec(own.flags.pf2e);
+  props.ctx.updateDocument({
+    flags: { ...own.flags, pf2e: { ...pf2e, editMode: !editing.value } },
+  });
+}
 
-const hazardAttacks = computed(() =>
-  (prepared.value?.items ?? []).filter((i) => i.type === 'melee' || i.type === 'action'),
+/** Child rows and rich fields show edit/delete controls only while the sheet is unlocked. */
+const editCtx = computed<SheetContext<ActorDocument>>(() =>
+  Object.create(props.ctx, {
+    editable: { get: () => editing.value, enumerable: true },
+  }),
 );
 
 function patchSystem(patch: Record<string, unknown>): void {
@@ -97,109 +81,98 @@ function patchSystem(patch: Record<string, unknown>): void {
   props.ctx.updateDocument({ system: { ...base, ...patch } });
 }
 
-function patchDetails(patch: Record<string, unknown>): void {
+const patchDetails = (patch: Record<string, unknown>): void =>
   patchSystem({ details: { ...rawSys.value.details, ...patch } });
-}
 
-function patchAttributes(patch: Record<string, unknown>): void {
+const patchAttributes = (patch: Record<string, unknown>): void =>
   patchSystem({ attributes: { ...rawSys.value.attributes, ...patch } });
-}
 
-function pickPortrait(): void {
-  if (!props.ctx.editable || !props.ctx.openFilePicker) return;
-  props.ctx.openFilePicker({
-    accept: 'image',
-    onPick: (refStr) => props.ctx.updateDocument({ img: refStr }),
+const setModifiers = (customModifiers: Pf2eCustomModifierData[]): void =>
+  patchSystem({ customModifiers });
+
+// Stealth DC input writes `attributes.stealth.value = dc - 10` (or `null` when cleared)
+const baseStealthDc = computed<number | null>(() =>
+  rawSys.value.attributes.stealth.value !== null
+    ? rawSys.value.attributes.stealth.value + 10
+    : null,
+);
+
+function setStealthDc(dc: number | null): void {
+  patchAttributes({
+    stealth: { ...rawSys.value.attributes.stealth, value: dc === null ? null : dc - 10 },
   });
 }
 
-function rollSave(save: SaveType, ev?: MouseEvent): void {
+function rollReport(
+  report: RollInspectionReport,
+  label: string,
+  kind: 'save' | 'skill',
+  ev?: MouseEvent,
+): void {
   if (!prepared.value) return;
-  const val = rawSys.value.attributes.saves[save];
-  if (val === null) return;
   props.ctx.roll({
-    label: `${prepared.value.name} — ${getSaveLabel(save, loc.value)}`,
-    formula: formatCheckFormula(val),
-    kind: 'save',
-    check: statisticCheck(save),
+    label,
+    formula: report.formula,
+    kind,
+    modifiers: reportToSheetModifiers(report, loc.value),
+    check: checkOfReport(prepared.value, report),
     skipDialog: ev?.shiftKey,
     speakerAlias: prepared.value.name,
   });
 }
 
-function addDisableCheck(): void {
-  if (!props.ctx.editable) return;
-  patchDetails({
-    disableChecks: [
-      ...rawSys.value.details.disableChecks,
-      {
-        skill: newDisableSkill.value,
-        dc: Math.max(1, Math.trunc(newDisableDc.value ?? 15)),
-        minRank: 1 as const,
-        notes: newDisableNotes.value.trim(),
-      },
-    ],
+// Actions ordered as `HazardSheetPF2e#prepareActions`: reactions first, then other actions
+const reactions = computed(() =>
+  (prepared.value?.items ?? [])
+    .filter((it) => it.type === 'action' && sysOf(it).actionType === 'reaction')
+    .sort((a, b) => a.sort - b.sort),
+);
+const otherActions = computed(() =>
+  (prepared.value?.items ?? [])
+    .filter((it) => it.type === 'action' && sysOf(it).actionType !== 'reaction')
+    .sort((a, b) => a.sort - b.sort),
+);
+
+function createAction(): void {
+  if (!editing.value) return;
+  const item = createPf2eItem('action', t('pf2e.npc.newItem.action'), {
+    actionType: 'reaction',
+    actions: null,
   });
-  newDisableNotes.value = '';
+  props.ctx.addEmbeddedItem(item as ItemDocument);
 }
 
-function removeDisableCheck(idx: number): void {
-  if (!props.ctx.editable) return;
-  patchDetails({
-    disableChecks: rawSys.value.details.disableChecks.filter((_, i) => i !== idx),
-  });
-}
-
-function addHazardAttack(): void {
-  if (!props.ctx.editable) return;
+function createAttack(weaponType: 'melee' | 'ranged'): void {
+  if (!editing.value) return;
   const lv = derived.value?.level ?? 1;
-  const atk = createPf2eItem('melee', t('pf2e.common.strike'), {
+  const item = createPf2eItem('melee', t('pf2e.npc.newItem.strike'), {
+    weaponType,
     bonus: lv + 8,
     damageRolls: [{ damage: '2d6+4', damageType: 'piercing', category: null }],
   });
-  props.ctx.addEmbeddedItem(atk);
+  props.ctx.addEmbeddedItem(item as ItemDocument);
 }
 
-const strikeOf = (item: ItemDocument): PreparedNpcStrike | undefined =>
-  derived.value?.strikes.find((strike) => strike.itemId === item.id);
+// Visibility flags matching `HazardSheetPF2e#getData`
+const hasStealth = computed(
+  () => derived.value?.stealthDC !== null || rawSys.value.attributes.stealth.details.trim() !== '',
+);
+const hasDescription = computed(() => rawSys.value.details.description.trim() !== '');
+const hasDisable = computed(() => rawSys.value.details.disable.trim() !== '');
+const hasRoutine = computed(() => rawSys.value.details.routine.trim() !== '');
+const hasReset = computed(() => rawSys.value.details.reset.trim() !== '');
+const hasPublication = computed(() => rawSys.value.details.publication.title.trim() !== '');
 
-function sendHazardToChat(): void {
-  if (!prepared.value || !derived.value) return;
-  const desc =
-    rawSys.value.details.description || rawSys.value.details.routine || prepared.value.name;
-  props.ctx.postChatCard({
-    title: prepared.value.name,
-    subtitle: `${t('pf2e.hazard.hazard')} ${derived.value.level} · ${t('pf2e.common.stealth')} ${t('pf2e.common.dc')} ${derived.value.stealthDC}`,
-    traits: [...rawSys.value.traits.value],
-    content: desc,
-    img: resolvePf2eIcon(prepared.value.img, 'hazard'),
-    template: extractTemplateFromText(desc),
+const { dragCard, dragItem, dropSheet } = useSheetDrag(props.ctx, prepared);
+
+function dragStrike(ev: DragEvent, strike: PreparedNpcStrike): void {
+  dragCard(ev, {
+    id: `pf2e-strike-${strike.itemId}`,
+    name: strike.name,
+    img: resolvePf2eIcon(strike.img, 'melee'),
+    itemId: strike.itemId,
+    actionKind: 'strike',
   });
-}
-
-function onDropSheet(ev: DragEvent): void {
-  if (!props.ctx.editable || !ev.dataTransfer) return;
-  const raw = ev.dataTransfer.getData(DELVE_DRAG_MIME) || ev.dataTransfer.getData('text/plain');
-  if (!raw) return;
-  try {
-    const parsed = JSON.parse(raw) as {
-      kind?: string;
-      id?: string;
-      name?: string;
-      packId?: string;
-      documentType?: string;
-    };
-    if (!parsed.kind || !parsed.id || parsed.kind === 'SystemAction') return;
-    props.ctx.handleDrop({
-      kind: parsed.kind,
-      id: parsed.id,
-      name: parsed.name ?? parsed.id,
-      packId: parsed.packId,
-      documentType: parsed.documentType,
-    });
-  } catch {
-    // ignore
-  }
 }
 </script>
 
@@ -207,405 +180,296 @@ function onDropSheet(ev: DragEvent): void {
   <div
     v-if="prepared && derived"
     class="pf2e-sheet"
+    :class="{ editing }"
+    data-testid="pf2e-hazard-sheet"
     @dragover.prevent
-    @drop.prevent.stop="onDropSheet"
+    @drop.prevent.stop="dropSheet"
   >
-    <header class="pf2e-header">
-      <div class="pf2e-head-top">
-        <button
-          type="button"
-          class="phs-portrait-btn"
-          :disabled="!ctx.editable || !ctx.openFilePicker"
-          :title="t('pf2e.character.changePortrait')"
-          @click="pickPortrait"
-        >
-          <DuiAvatar
-            :src="
-              prepared.img ||
-              heraldicPortraitDataUrl({ seed: prepared.id, name: prepared.name, size: 128 })
-            "
-            :name="prepared.name"
-            size="lg"
-          />
-        </button>
+    <Pf2eHazardHeader
+      :ctx="ctx"
+      :actor="prepared"
+      :raw-sys="rawSys"
+      :derived="derived"
+      :editing="editing"
+      :locale="loc"
+      @toggle-edit="toggleEdit"
+      @patch-system="patchSystem"
+      @patch-details="patchDetails"
+    />
 
-        <div class="pf2e-head-main">
-          <div class="pf2e-name-row">
-            <DuiTextField
-              v-if="ctx.editable"
-              :model-value="prepared.name"
-              size="sm"
-              @update:model-value="ctx.updateDocument({ name: $event })"
-            />
-            <h2 v-else class="pf2e-name-title">{{ prepared.name }}</h2>
-            <span class="pf2e-level-pill">{{ `${t('pf2e.hazard.hazard')} ${derived.level}` }}</span>
-            <DuiBadge :tone="derived.isComplex ? 'warning' : 'neutral'">
-              {{ derived.isComplex ? t('pf2e.hazard.complex') : t('pf2e.hazard.simple') }}
-            </DuiBadge>
-            <DuiBadge v-if="derived.isDestroyed" tone="danger">
-              {{ t('pf2e.hazard.destroyed') }}
-            </DuiBadge>
-            <DuiBadge v-else-if="derived.isBroken" tone="warning">
-              {{ t('pf2e.hazard.broken') }}
-            </DuiBadge>
-          </div>
-          <div class="pf2e-traits">
-            <span class="pf2e-trait" :data-rarity="rawSys.traits.rarity">
-              {{ getRarityLabel(rawSys.traits.rarity, loc) }}
-            </span>
-            <span v-for="tr in rawSys.traits.value" :key="tr" class="pf2e-trait">
-              {{ formatTraitLabel(tr, loc) }}
-            </span>
-          </div>
-        </div>
+    <div class="columns">
+      <Pf2eHazardSidebar
+        :ctx="ctx"
+        :actor="prepared"
+        :raw-sys="rawSys"
+        :derived="derived"
+        :editing="editing"
+        :locale="loc"
+        @patch-system="patchSystem"
+        @patch-attributes="patchAttributes"
+        @roll-report="rollReport"
+      />
 
-        <div class="pf2e-head-actions">
-          <DuiButton variant="secondary" icon="message-square" size="sm" @click="sendHazardToChat">
-            {{ t('pf2e.common.toChat') }}
-          </DuiButton>
-          <DuiButton
-            v-if="ctx.isGm && ctx.spawnTokenOnScene"
-            variant="secondary"
-            icon="user-plus"
-            size="sm"
-            @click="ctx.spawnTokenOnScene()"
-          >
-            {{ t('pf2e.common.spawn') }}
-          </DuiButton>
-          <DuiIconButton
-            v-if="ctx.editable"
-            icon="user"
-            size="sm"
-            :label="t('pf2e.common.prototypeToken')"
-            @click="ctx.openPrototypeTokenConfig()"
-          />
-          <DuiIconButton
-            v-if="ctx.isGm"
-            icon="key-round"
-            size="sm"
-            :label="t('pf2e.common.ownership')"
-            @click="ctx.openOwnership()"
-          />
-        </div>
-      </div>
-    </header>
+      <section class="content pf2e-scroll">
+        <Pf2eRollToggles :ctx="ctx" :actor="prepared" :locale="loc" placement="actions" />
 
-    <div class="pf2e-body">
-      <div class="pf2e-scroll">
-        <!-- Vitals & Saves Strip -->
-        <div class="pf2e-vitals-bar">
-          <component
-            :is="derived.isComplex ? 'button' : 'div'"
-            :type="derived.isComplex ? 'button' : undefined"
-            class="pf2e-stat-box"
-            :class="{ clickable: derived.isComplex }"
-            data-testid="pf2e-hazard-stealth"
-            @click="derived.isComplex && actOnSheet(ctx, 'roll-initiative', $event)"
-          >
-            <span class="pf2e-stat-label">
-              {{ t(derived.isComplex ? 'pf2e.hazard.stealthInitiative' : 'pf2e.common.stealth') }}
-            </span>
-            <span class="pf2e-stat-val">{{ formatSigned(derived.stealthBonus) }}</span>
-            <span class="pf2e-stat-sub">{{ `${t('pf2e.common.dc')} ${derived.stealthDC}` }}</span>
-          </component>
-          <div class="pf2e-stat-box">
-            <span class="pf2e-stat-label">{{ t('pf2e.common.ac') }}</span>
-            <span class="pf2e-stat-val accent">{{ derived.ac }}</span>
-          </div>
-          <div class="pf2e-stat-box">
-            <span class="pf2e-stat-label">{{ t('pf2e.common.hardness') }}</span>
-            <span class="pf2e-stat-val">{{ derived.hardness }}</span>
-          </div>
-          <div class="pf2e-stat-box">
-            <span class="pf2e-stat-label">{{ t('pf2e.common.hpBt') }}</span>
-            <span class="pf2e-stat-val">{{ `${derived.hp} / ${derived.maxHp}` }}</span>
-            <span class="pf2e-stat-sub">{{
-              `${t('pf2e.common.bt')} ${derived.brokenThreshold}`
-            }}</span>
-          </div>
-          <button
-            v-for="sv in SAVE_TYPES"
-            v-show="rawSys.attributes.saves[sv] !== null"
-            :key="sv"
-            type="button"
-            class="pf2e-stat-box clickable"
-            @click="rollSave(sv, $event)"
-          >
-            <span class="pf2e-stat-label">{{ getSaveLabel(sv, loc) }}</span>
-            <span class="pf2e-stat-val">{{ formatSigned(rawSys.attributes.saves[sv] ?? 0) }}</span>
-          </button>
-        </div>
-
-        <!-- Disable Checks -->
-        <div class="pf2e-card">
-          <div class="pf2e-card-head">{{ t('pf2e.hazard.disable') }}</div>
-          <DuiTextField
-            :model-value="rawSys.details.disable"
-            :disabled="!ctx.editable"
-            size="sm"
-            @update:model-value="patchDetails({ disable: $event })"
-          />
-          <div
-            v-for="(dcItem, idx) in rawSys.details.disableChecks"
-            :key="`dc-${idx}`"
-            class="pf2e-list-item"
-            data-testid="pf2e-hazard-disable-row"
-          >
-            <div class="pf2e-list-main">
-              <DuiBadge tone="accent">{{ `${t('pf2e.common.dc')} ${dcItem.dc}` }}</DuiBadge>
-              <strong>{{ formatTraitLabel(dcItem.skill, loc) }}</strong>
-              <span v-if="dcItem.notes" class="pf2e-muted">{{ dcItem.notes }}</span>
-            </div>
-            <DuiIconButton
-              v-if="ctx.editable"
-              icon="trash-2"
-              size="sm"
-              :label="t('pf2e.common.delete')"
-              @click="removeDisableCheck(idx)"
-            />
-          </div>
-          <div v-if="ctx.editable" class="pf2e-row">
-            <DuiSelect v-model="newDisableSkill" :options="skillOptions" size="sm" />
-            <DuiNumberField v-model="newDisableDc" :min="1" size="sm" />
-            <DuiTextField
-              v-model="newDisableNotes"
-              :placeholder="t('pf2e.common.description')"
-              size="sm"
-            />
-            <DuiButton
-              variant="secondary"
-              icon="plus"
-              size="sm"
-              data-testid="pf2e-hazard-add-disable"
-              @click="addDisableCheck"
-            >
-              {{ t('pf2e.common.add') }}
-            </DuiButton>
-          </div>
-        </div>
-
-        <!-- Attacks & Triggers -->
-        <div class="pf2e-card">
-          <div class="pf2e-card-head">
-            <span>{{ `${t('pf2e.hazard.attacksTriggers')} (${hazardAttacks.length})` }}</span>
-            <DuiButton
-              v-if="ctx.editable"
-              variant="secondary"
-              icon="plus"
-              size="sm"
-              @click="addHazardAttack"
-            >
-              {{ t('pf2e.npc.addStrike') }}
-            </DuiButton>
-          </div>
-          <div v-for="it in hazardAttacks" :key="it.id" class="pf2e-list-item">
-            <div class="pf2e-list-main">
-              <img
-                :src="resolvePf2eIcon(it.img, it.type)"
-                :alt="it.name"
-                class="pf2e-entity-icon"
-                loading="lazy"
+        <!-- Stealth DC & Details -->
+        <div v-if="editing || hasStealth" class="pf2e-card" data-testid="pf2e-hazard-stealth">
+          <div class="pf2e-card-head stealth-head">
+            <div class="stealth-title">
+              <span
+                v-tooltip="derived.stealth ? formatBreakdownTooltip(derived.stealth, loc) : undefined"
+              >
+                {{ t('pf2e.hazard.stealthDc') }}
+              </span>
+              <Pf2eStatField
+                v-if="editing"
+                class="dc-input"
+                :value="derived.stealthDC"
+                :base="baseStealthDc"
+                :label="t('pf2e.hazard.stealthDc')"
+                :hint="derived.stealth ? formatBreakdownTooltip(derived.stealth, loc) : undefined"
+                nullable
+                placeholder="—"
+                data-testid="pf2e-hazard-stealth-dc-input"
+                @change="setStealthDc"
               />
-              <button type="button" class="pf2e-link-btn" @click="ctx.openItemSheet(it)">
-                {{ it.name }}
-              </button>
+              <strong
+                v-else
+                v-tooltip="derived.stealth ? formatBreakdownTooltip(derived.stealth, loc) : undefined"
+                class="dc-val"
+                data-testid="pf2e-hazard-stealth-dc"
+              >
+                {{ derived.stealthDC ?? '—' }}
+              </strong>
             </div>
-            <div class="pf2e-row">
-              <template v-for="strike in [strikeOf(it)]" :key="strike?.itemId ?? it.id">
-                <template v-if="strike">
-                  <span class="pf2e-muted">{{ describeDamage(strike.damage.typed, loc) }}</span>
-                  <button
-                    v-for="step in [0, 1, 2] as const"
-                    :key="step"
-                    v-tooltip="
-                      step === 0 ? formatBreakdownTooltip(strike.inspector, loc) : undefined
-                    "
-                    type="button"
-                    class="pf2e-roll-btn"
-                    :class="{ primary: step === 0 }"
-                    @click="rollStrikeOnSheet(ctx, it.id, step, loc, $event)"
-                  >
-                    {{ formatSigned(strike.attackModifier + strike.map[step]) }}
-                  </button>
-                  <button
-                    v-for="crit in [false, true]"
-                    :key="String(crit)"
-                    type="button"
-                    class="pf2e-roll-btn"
-                    @click="rollStrikeDamageOnSheet(ctx, it.id, crit, loc, $event)"
-                  >
-                    {{ crit ? t('pf2e.common.crit') : t('pf2e.npc.damageShort') }}
-                  </button>
-                </template>
+            <Pf2eModifierList
+              v-if="derived.stealth"
+              :report="derived.stealth"
+              :title="t('pf2e.common.stealth')"
+              :stored="rawSys.customModifiers"
+              :editable="ctx.editable"
+              :locale="loc"
+              @change="setModifiers"
+            >
+              <template #default="{ toggle }">
+                <button
+                  type="button"
+                  class="more"
+                  data-testid="pf2e-hazard-stealth-modifiers"
+                  @click="toggle"
+                >
+                  {{ t('pf2e.modifiers.title') }}
+                </button>
               </template>
-              <DuiIconButton
-                v-if="ctx.editable"
-                icon="trash-2"
-                size="sm"
-                :label="t('pf2e.common.delete')"
-                @click="ctx.deleteEmbeddedItem(it.id)"
-              />
-            </div>
+            </Pf2eModifierList>
           </div>
-          <p v-if="hazardAttacks.length === 0" class="pf2e-muted">—</p>
-        </div>
-
-        <!-- Configuration, Region Link & IWR -->
-        <div class="pf2e-card">
-          <div class="pf2e-card-head">{{ t('pf2e.hazard.hazardConfiguration') }}</div>
-          <div class="pf2e-grid-4">
-            <DuiNumberField
-              :model-value="rawSys.details.level"
-              :label="t('pf2e.common.level')"
-              :disabled="!ctx.editable"
-              :min="-1"
-              :max="30"
-              size="sm"
-              @update:model-value="$event !== null && patchDetails({ level: $event })"
-            />
-            <DuiNumberField
-              :model-value="rawSys.attributes.ac"
-              :label="t('pf2e.common.ac')"
-              :disabled="!ctx.editable"
-              size="sm"
-              @update:model-value="$event !== null && patchAttributes({ ac: $event })"
-            />
-            <DuiNumberField
-              :model-value="rawSys.attributes.hardness"
-              :label="t('pf2e.common.hardness')"
-              :disabled="!ctx.editable"
-              size="sm"
-              @update:model-value="$event !== null && patchAttributes({ hardness: $event })"
-            />
-            <DuiNumberField
-              :model-value="rawSys.attributes.hp.value"
-              :label="t('pf2e.common.currentHp')"
-              :disabled="!ctx.editable"
-              :min="0"
-              size="sm"
-              @update:model-value="
-                $event !== null &&
-                patchAttributes({ hp: { ...rawSys.attributes.hp, value: $event } })
-              "
-            />
-          </div>
-          <div class="pf2e-grid-4">
-            <DuiNumberField
-              :model-value="rawSys.attributes.stealth.dc"
-              :label="t('pf2e.hazard.stealthDc')"
-              :disabled="!ctx.editable"
-              size="sm"
-              @update:model-value="
-                $event !== null &&
-                patchAttributes({ stealth: { ...rawSys.attributes.stealth, dc: $event } })
-              "
-            />
-            <DuiNumberField
-              :model-value="rawSys.attributes.stealth.value"
-              :label="t('pf2e.hazard.stealthBonus')"
-              :disabled="!ctx.editable"
-              size="sm"
-              @update:model-value="
-                $event !== null &&
-                patchAttributes({ stealth: { ...rawSys.attributes.stealth, value: $event } })
-              "
-            />
-            <DuiTextField
-              :model-value="rawSys.details.regionId ?? ''"
-              :label="t('pf2e.hazard.regionLink')"
-              :disabled="!ctx.editable"
-              size="sm"
-              @update:model-value="patchDetails({ regionId: $event || null })"
-            />
-            <DuiSwitch
-              :model-value="rawSys.details.isComplex"
-              :label="t('pf2e.hazard.complexHazard')"
-              :disabled="!ctx.editable"
-              @update:model-value="patchDetails({ isComplex: $event })"
-            />
-          </div>
-          <Pf2eIwrEditor
-            :stored="rawSys.attributes.iwr"
-            :prepared="derived?.iwr ?? rawSys.attributes.iwr"
-            :editable="ctx.editable"
-            :locale="loc"
-            @change="patchAttributes({ iwr: $event })"
+          <Pf2eRichField
+            v-if="editing || rawSys.attributes.stealth.details.trim()"
+            :ctx="editCtx"
+            :text="rawSys.attributes.stealth.details"
+            :label="t('pf2e.hazard.stealthDetails')"
+            name="hazard-stealth"
+            @save="patchAttributes({ stealth: { ...rawSys.attributes.stealth, details: $event } })"
           />
         </div>
 
-        <!-- Routine, Reset & Description (TipTap + Enrichers) -->
-        <div class="pf2e-card">
-          <div class="pf2e-card-head">
-            <span>{{ t('pf2e.hazard.descriptionReset') }}</span>
-            <DuiSegmented
-              v-if="ctx.editable"
-              v-model="descMode"
-              :options="modeOptions"
-              :label="t('pf2e.hazard.descriptionReset')"
-              size="sm"
-            />
-          </div>
-          <template v-if="isEditDesc">
-            <DuiTextArea
-              v-if="rawSys.details.isComplex"
-              :model-value="rawSys.details.routine"
-              :label="t('pf2e.hazard.routine')"
-              :rows="3"
-              @update:model-value="patchDetails({ routine: $event })"
-            />
-            <DuiTextField
-              :model-value="rawSys.details.reset"
-              :label="t('pf2e.hazard.reset')"
-              size="sm"
-              @update:model-value="patchDetails({ reset: $event })"
-            />
-            <component
-              :is="ctx.richTextEditor"
-              v-if="ctx.richTextEditor"
-              :model-value="rawSys.details.description"
-              @update:model-value="patchDetails({ description: $event })"
-            />
-            <DuiTextArea
-              v-else
-              :model-value="rawSys.details.description"
-              :rows="4"
-              @update:model-value="patchDetails({ description: $event })"
-            />
-          </template>
-          <template v-else>
-            <div v-if="rawSys.details.isComplex && rawSys.details.routine.trim()">
-              <strong>{{ t('pf2e.hazard.routine') }}</strong>
-              <DuiEnrichedText :content="rawSys.details.routine" :is-gm="ctx.isGm" />
-            </div>
-            <div v-if="rawSys.details.reset.trim()" class="pf2e-muted">
-              <strong>{{ `${t('pf2e.hazard.reset')}: ` }}</strong>{{ rawSys.details.reset }}
-            </div>
-            <DuiEnrichedText
-              v-if="rawSys.details.description.trim()"
-              :content="rawSys.details.description"
-              :is-gm="ctx.isGm"
-            />
-            <p v-else class="pf2e-muted">—</p>
-          </template>
+        <!-- Description -->
+        <div
+          v-if="editing || hasDescription"
+          class="pf2e-card"
+          data-testid="pf2e-hazard-description"
+        >
+          <div class="pf2e-card-head">{{ t('pf2e.common.description') }}</div>
+          <Pf2eRichField
+            :ctx="editCtx"
+            :text="rawSys.details.description"
+            :label="t('pf2e.common.description')"
+            name="hazard-description"
+            @save="patchDetails({ description: $event })"
+          />
         </div>
-      </div>
+
+        <!-- Disable -->
+        <div v-if="editing || hasDisable" class="pf2e-card" data-testid="pf2e-hazard-disable">
+          <div class="pf2e-card-head">{{ t('pf2e.hazard.disable') }}</div>
+          <Pf2eRichField
+            :ctx="editCtx"
+            :text="rawSys.details.disable"
+            :label="t('pf2e.hazard.disable')"
+            name="hazard-disable"
+            @save="patchDetails({ disable: $event })"
+          />
+        </div>
+
+        <!-- Routine (shown for both Simple and Complex when populated) -->
+        <div v-if="editing || hasRoutine" class="pf2e-card" data-testid="pf2e-hazard-routine">
+          <div class="pf2e-card-head">{{ t('pf2e.hazard.routine') }}</div>
+          <Pf2eRichField
+            :ctx="editCtx"
+            :text="rawSys.details.routine"
+            :label="t('pf2e.hazard.routine')"
+            name="hazard-routine"
+            @save="patchDetails({ routine: $event })"
+          />
+        </div>
+
+        <!-- Reset -->
+        <div v-if="editing || hasReset" class="pf2e-card" data-testid="pf2e-hazard-reset">
+          <div class="pf2e-card-head">{{ t('pf2e.hazard.reset') }}</div>
+          <Pf2eRichField
+            :ctx="editCtx"
+            :text="rawSys.details.reset"
+            :label="t('pf2e.hazard.reset')"
+            name="hazard-reset"
+            @save="patchDetails({ reset: $event })"
+          />
+        </div>
+
+        <!-- Actions & Attacks -->
+        <div class="pf2e-card" data-testid="pf2e-hazard-actions">
+          <div class="pf2e-card-head">
+            <span>{{ t('pf2e.character.actions') }}</span>
+            <div v-if="editing" class="pf2e-row">
+              <DuiButton
+                variant="secondary"
+                icon="plus"
+                size="sm"
+                data-testid="pf2e-hazard-add-action"
+                @click="createAction"
+              >
+                {{ t('pf2e.hazard.addAction') }}
+              </DuiButton>
+              <DuiButton
+                variant="secondary"
+                icon="plus"
+                size="sm"
+                data-testid="pf2e-hazard-add-melee"
+                @click="createAttack('melee')"
+              >
+                {{ t('pf2e.hazard.addMelee') }}
+              </DuiButton>
+              <DuiButton
+                variant="secondary"
+                icon="plus"
+                size="sm"
+                data-testid="pf2e-hazard-add-ranged"
+                @click="createAttack('ranged')"
+              >
+                {{ t('pf2e.hazard.addRanged') }}
+              </DuiButton>
+            </div>
+          </div>
+
+          <ul v-if="reactions.length > 0" class="list" data-testid="pf2e-hazard-reactions">
+            <Pf2eActionRow
+              v-for="item in reactions"
+              :key="item.id"
+              :ctx="editCtx"
+              :item="item"
+              :locale="loc"
+              :active="null"
+              creature
+              @drag="(ev, it) => dragItem(ev, it, 'action')"
+            />
+          </ul>
+          <ul v-if="otherActions.length > 0" class="list" data-testid="pf2e-hazard-other-actions">
+            <Pf2eActionRow
+              v-for="item in otherActions"
+              :key="item.id"
+              :ctx="editCtx"
+              :item="item"
+              :locale="loc"
+              :active="null"
+              creature
+              @drag="(ev, it) => dragItem(ev, it, 'action')"
+            />
+          </ul>
+          <ul v-if="derived.strikes.length > 0" class="list" data-testid="pf2e-hazard-strikes">
+            <Pf2eNpcStrikeRow
+              v-for="strike in derived.strikes"
+              :key="strike.itemId"
+              :ctx="editCtx"
+              :actor="prepared"
+              :strike="strike"
+              :locale="loc"
+              @drag="dragStrike"
+            />
+          </ul>
+          <p
+            v-if="reactions.length + otherActions.length + derived.strikes.length === 0"
+            class="pf2e-muted empty"
+          >
+            —
+          </p>
+        </div>
+
+        <!-- Publication -->
+        <Pf2ePublicationCard
+          v-if="editing || hasPublication"
+          :publication="rawSys.details.publication"
+          :editable="editing"
+          test-id="pf2e-hazard-publication"
+          @change="patchDetails({ publication: $event })"
+        />
+      </section>
     </div>
   </div>
 </template>
 
 <style scoped>
-.phs-portrait-btn {
-  padding: 0;
-  border: 2px solid var(--dui-border-brass-strong);
-  border-radius: var(--dui-radius-md);
-  background: var(--dui-sunken);
-  cursor: pointer;
-  flex: none;
-  overflow: hidden;
-  line-height: 0;
+.columns {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
-.phs-portrait-btn:disabled {
-  cursor: default;
+.content {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.stealth-head {
+  align-items: center;
+  justify-content: space-between;
+}
+
+.more {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dui-text-muted);
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.more:hover {
+  color: var(--dui-accent);
+}
+
+.stealth-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dc-input {
+  width: 54px;
+  font-weight: 700;
+}
+
+.dc-val {
+  color: var(--dui-accent);
+  font-size: 1rem;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.empty {
+  margin: 0;
 }
 </style>

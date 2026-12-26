@@ -393,6 +393,33 @@ export const CharacterSystemSchema = s.object(
 );
 export type CharacterSystemData = Infer<typeof CharacterSystemSchema>;
 
+/** A skill of a stat block (`NPCSkillData`); without a number the creature uses its attribute. */
+export const NpcSkillSchema = s.object({
+  base: s.number({ int: true }).nullable().default(0),
+  note: s.string().default(''),
+  /** Modifiers for special cases: "+12 to Swim". */
+  special: s
+    .array(
+      s.object({
+        label: s.string().default(''),
+        base: s.number({ int: true }).default(0),
+        predicate: s.array(s.unknown()).default(() => []),
+      }),
+    )
+    .default(() => []),
+});
+export type NpcSkillData = Infer<typeof NpcSkillSchema>;
+
+/** Where a creature was published. */
+const PublicationSchema = s
+  .object({
+    title: s.string().default(''),
+    authors: s.string().default(''),
+    license: s.string().default(''),
+    remaster: s.boolean().default(false),
+  })
+  .default(() => ({ title: '', authors: '', license: '', remaster: false }));
+
 // 2. npc (Creatures & NPCs, levels -1..25+, Weak/Elite templates)
 export const NpcSystemSchema = s.object(
   {
@@ -403,8 +430,10 @@ export const NpcSystemSchema = s.object(
         blurb: s.string().default(''),
         publicNotes: s.string().default(''),
         languages: s.array(s.string()).default(() => ['common']),
+        /** "telepathy 100 feet", "can't speak any language". */
+        languageDetails: s.string().default(''),
         source: s.string().default(''),
-        recallKnowledgeSkills: s.array(s.string()).default(() => []),
+        publication: PublicationSchema,
         alliance: s
           .enum(['party', 'opposition'] as const)
           .nullable()
@@ -416,8 +445,9 @@ export const NpcSystemSchema = s.object(
         blurb: '',
         publicNotes: '',
         languages: ['common'],
+        languageDetails: '',
         source: '',
-        recallKnowledgeSkills: [],
+        publication: { title: '', authors: '', license: '', remaster: false },
         alliance: 'opposition' as const,
       })),
     abilities: Pf2eAttributesMapSchema,
@@ -425,6 +455,7 @@ export const NpcSystemSchema = s.object(
     attributes: s
       .object({
         ac: s.number({ int: true, min: 1 }).default(15),
+        acDetails: s.string().default(''),
         hp: s
           .object({
             value: s.number({ int: true, min: 0 }).default(20),
@@ -433,12 +464,13 @@ export const NpcSystemSchema = s.object(
             /** Item that gave the temporary hit points. */
             tempSource: s.string().nullable().optional(),
             details: s.string().default(''),
-            /** Vitality harms it and void heals it: the undead, dhampirs. */
-            negativeHealing: s.boolean().default(false),
           })
-          .default(() => ({ value: 20, max: 20, temp: 0, details: '', negativeHealing: false })),
+          .default(() => ({ value: 20, max: 20, temp: 0, details: '' })),
         hardness: s.number({ int: true, min: 0 }).default(0),
         perception: s.number({ int: true }).default(5),
+        perceptionDetails: s.string().default(''),
+        /** `false`: the creature has no eyes to see with. */
+        vision: s.boolean().default(true),
         /** What initiative is rolled with; Perception unless said otherwise. */
         initiativeStatistic: s.string().optional(),
         saves: s
@@ -452,20 +484,39 @@ export const NpcSystemSchema = s.object(
         speed: Pf2eSpeedsSchema,
         spellDC: s.number({ int: true }).nullable().default(null),
         spellAttack: s.number({ int: true }).nullable().default(null),
+        /** DC of its rituals; `null` = it knows none. */
+        ritualDC: s.number({ int: true, min: 0 }).nullable().default(null),
+        focusPoints: s
+          .object({
+            value: s.number({ int: true, min: 0 }).default(0),
+            max: s.number({ int: true, min: 0, max: 3 }).default(0),
+          })
+          .default(() => ({ value: 0, max: 0 })),
+        /** Only a creature with the Mythic trait has them. */
+        mythicPoints: s
+          .object({ value: s.number({ int: true, min: 0, max: 3 }).default(3) })
+          .default(() => ({ value: 3 })),
         iwr: Pf2eIwrBlockSchema,
       })
       .default(() => ({
         ac: 15,
-        hp: { value: 20, max: 20, temp: 0, details: '', negativeHealing: false },
+        acDetails: '',
+        hp: { value: 20, max: 20, temp: 0, details: '' },
         hardness: 0,
         perception: 5,
+        perceptionDetails: '',
+        vision: true,
         saves: { fortitude: 5, reflex: 5, will: 5, details: '' },
         speed: { land: 25, fly: 0, swim: 0, climb: 0, burrow: 0, notes: '' },
         spellDC: null,
         spellAttack: null,
+        ritualDC: null,
+        focusPoints: { value: 0, max: 0 },
+        mythicPoints: { value: 3 },
         iwr: { immunities: [], weaknesses: [], resistances: [] },
       })),
-    skills: s.record(s.number({ int: true })).default(() => ({})),
+    /** Core skills only: every lore is an item of the creature. */
+    skills: s.record(NpcSkillSchema).default(() => ({})),
     senses: s.array(Pf2eSenseEntrySchema).default(() => []),
     coins: Pf2eCoinsSchema,
     conditions: s
@@ -487,70 +538,61 @@ export const HazardSystemSchema = s.object(
         level: s.number({ int: true, min: -1, max: 30 }).default(1),
         isComplex: s.boolean().default(false),
         disable: s.string().default(''),
-        disableChecks: s
-          .array(
-            s.object({
-              skill: s.string({ nonEmpty: true }),
-              dc: s.number({ int: true, min: 1 }),
-              minRank: s.enum(PROFICIENCY_RANK_VALUES).default(1),
-              notes: s.string().default(''),
-            }),
-          )
-          .default(() => []),
         routine: s.string().default(''),
         reset: s.string().default(''),
         description: s.string().default(''),
-        regionId: s.string().nullable().default(null),
+        publication: PublicationSchema,
       })
       .default(() => ({
         level: 1,
         isComplex: false,
         disable: '',
-        disableChecks: [],
         routine: '',
         reset: '',
         description: '',
-        regionId: null,
+        publication: { title: '', authors: '', license: '', remaster: false },
       })),
     traits: Pf2eActorTraitsSchema,
     attributes: s
       .object({
         stealth: s
           .object({
-            value: s.number({ int: true }).default(5),
-            dc: s.number({ int: true, min: 1 }).default(15),
-            minRank: s.enum(PROFICIENCY_RANK_VALUES).default(0),
+            value: s.number({ int: true }).nullable().default(null),
             details: s.string().default(''),
           })
-          .default(() => ({ value: 5, dc: 15, minRank: 0 as const, details: '' })),
-        ac: s.number({ int: true, min: 0 }).default(15),
-        hardness: s.number({ int: true, min: 0 }).default(5),
+          .default(() => ({ value: null, details: '' })),
+        ac: s.number({ int: true, min: 0 }).default(0),
+        hardness: s.number({ int: true, min: 0 }).default(0),
         hp: s
           .object({
-            value: s.number({ int: true, min: 0 }).default(20),
-            max: s.number({ int: true, min: 0 }).default(20),
+            value: s.number({ int: true, min: 0 }).default(0),
+            max: s.number({ int: true, min: 0 }).default(0),
+            temp: s.number({ int: true, min: 0 }).default(0),
+            details: s.string().default(''),
             brokenThreshold: s.number({ int: true, min: 0 }).nullable().default(null),
           })
-          .default(() => ({ value: 20, max: 20, brokenThreshold: null })),
+          .default(() => ({ value: 0, max: 0, temp: 0, details: '', brokenThreshold: null })),
         saves: s
           .object({
-            fortitude: s.number({ int: true }).nullable().default(5),
-            reflex: s.number({ int: true }).nullable().default(5),
+            fortitude: s.number({ int: true }).nullable().default(null),
+            reflex: s.number({ int: true }).nullable().default(null),
             will: s.number({ int: true }).nullable().default(null),
           })
-          .default(() => ({ fortitude: 5, reflex: 5, will: null })),
+          .default(() => ({ fortitude: null, reflex: null, will: null })),
         emitsSound: s.enum(['encounter', 'always', 'never'] as const).default('encounter'),
         iwr: Pf2eIwrBlockSchema,
       })
       .default(() => ({
-        stealth: { value: 5, dc: 15, minRank: 0 as const, details: '' },
-        ac: 15,
-        hardness: 5,
-        hp: { value: 20, max: 20, brokenThreshold: null },
-        saves: { fortitude: 5, reflex: 5, will: null },
+        stealth: { value: null, details: '' },
+        ac: 0,
+        hardness: 0,
+        hp: { value: 0, max: 0, temp: 0, details: '', brokenThreshold: null },
+        saves: { fortitude: null, reflex: null, will: null },
         emitsSound: 'encounter' as const,
         iwr: { immunities: [], weaknesses: [], resistances: [] },
       })),
+    rollOptionToggles: s.record(s.boolean()).default(() => ({})),
+    customModifiers: s.array(Pf2eCustomModifierSchema).default(() => []),
     rules: Pf2eRulesArraySchema,
   },
   { passthrough: true },
@@ -589,67 +631,79 @@ export const VehicleSystemSchema = s.object(
   {
     details: s
       .object({
-        level: s.number({ int: true, min: 0, max: 30 }).default(1),
-        crew: s.string().default('1 pilot'),
-        crewCount: s.number({ int: true, min: 0 }).default(1),
-        passengers: s.number({ int: true, min: 0 }).default(2),
-        crewActorIds: s.array(s.string()).default(() => []),
-        passengerActorIds: s.array(s.string()).default(() => []),
-        pilotingCheck: s.string().default('Driving Lore'),
-        pilotingDC: s.number({ int: true, min: 1 }).default(15),
+        level: s.number({ int: true, min: -1, max: 30 }).default(1),
+        crew: s.string().default(''),
+        passengers: s.string().default(''),
+        pilotingCheck: s.string().default(''),
+        pilotingDC: s.number({ int: true, min: 0 }).default(15),
         space: s
           .object({
-            long: s.number({ min: 0 }).default(10),
-            wide: s.number({ min: 0 }).default(5),
-            high: s.number({ min: 0 }).default(5),
+            long: s.number({ int: true, min: 5, max: 300 }).default(10),
+            wide: s.number({ int: true, min: 5, max: 300 }).default(5),
+            high: s.number({ int: true, min: 1, max: 300 }).default(5),
           })
           .default(() => ({ long: 10, wide: 5, high: 5 })),
         speed: s.string().default('25 ft'),
         speeds: Pf2eSpeedsSchema,
-        collisionDC: s.number({ int: true, min: 1 }).default(15),
+        collisionDC: s.number({ int: true }).default(15),
         collisionDamage: s.string().default('2d6'),
-        price: Pf2eCoinsSchema,
+        price: s.number({ int: true, min: 0 }).default(0),
         description: s.string().default(''),
+        publication: PublicationSchema,
       })
       .default(() => ({
         level: 1,
-        crew: '1 pilot',
-        crewCount: 1,
-        passengers: 2,
-        crewActorIds: [],
-        passengerActorIds: [],
-        pilotingCheck: 'Driving Lore',
+        crew: '',
+        passengers: '',
+        pilotingCheck: '',
         pilotingDC: 15,
         space: { long: 10, wide: 5, high: 5 },
         speed: '25 ft',
         speeds: { land: 25, fly: 0, swim: 0, climb: 0, burrow: 0, notes: '' },
         collisionDC: 15,
         collisionDamage: '2d6',
-        price: { pp: 0, gp: 0, sp: 0, cp: 0 },
+        price: 0,
         description: '',
+        publication: { title: '', authors: '', license: '', remaster: false },
       })),
-    traits: Pf2eActorTraitsSchema,
+    traits: s
+      .object({
+        value: s.array(s.string()).default(() => []),
+        rarity: s.enum(['common', 'uncommon', 'rare', 'unique'] as const).default('common'),
+        size: s.enum(['tiny', 'sm', 'med', 'lg', 'huge', 'grg'] as const).default('lg'),
+      })
+      .default(() => ({ value: [], rarity: 'common' as const, size: 'lg' as const })),
     attributes: s
       .object({
-        ac: s.number({ int: true, min: 1 }).default(12),
+        ac: s.number({ int: true }).default(12),
         fortitude: s.number({ int: true }).default(6),
         hardness: s.number({ int: true, min: 0 }).default(5),
         hp: s
           .object({
             value: s.number({ int: true, min: 0 }).default(30),
-            max: s.number({ int: true, min: 1 }).default(30),
+            max: s.number({ int: true, min: 0 }).default(30),
+            temp: s.number({ int: true, min: 0 }).default(0),
+            details: s.string().default(''),
             brokenThreshold: s.number({ int: true, min: 0 }).nullable().default(null),
           })
-          .default(() => ({ value: 30, max: 30, brokenThreshold: null })),
+          .default(() => ({ value: 30, max: 30, temp: 0, details: '', brokenThreshold: null })),
+        emitsSound: s.enum(['encounter', 'always', 'never'] as const).default('encounter'),
         iwr: Pf2eIwrBlockSchema,
       })
       .default(() => ({
         ac: 12,
         fortitude: 6,
         hardness: 5,
-        hp: { value: 30, max: 30, brokenThreshold: null },
+        hp: { value: 30, max: 30, temp: 0, details: '', brokenThreshold: null },
+        emitsSound: 'encounter' as const,
         iwr: { immunities: [], weaknesses: [], resistances: [] },
       })),
+    coins: Pf2eCoinsSchema,
+    conditions: s
+      .record(s.union([s.number({ int: true, min: 0 }), s.boolean()]))
+      .default(() => ({})),
+    rollOptionToggles: s.record(s.boolean()).default(() => ({})),
+    customModifiers: s.array(Pf2eCustomModifierSchema).default(() => []),
     rules: Pf2eRulesArraySchema,
   },
   { passthrough: true },
@@ -662,23 +716,15 @@ export const FamiliarSystemSchema = s.object(
     master: s
       .object({
         id: s.string().nullable().default(null),
-        ability: s.enum(ATTRIBUTE_ABBREVIATIONS).default('int'),
+        ability: s.enum(ATTRIBUTE_ABBREVIATIONS).nullable().default(null),
       })
-      .default(() => ({ id: null, ability: 'int' as const })),
+      .default(() => ({ id: null, ability: null })),
     details: s
       .object({
-        creatureType: s.string().default('animal'),
-        abilityCount: s.number({ int: true, min: 0, max: 12 }).default(2),
-        specificFamiliarSlug: s.string().nullable().default(null),
-        abilities: s.array(s.string()).default(() => []),
-        description: s.string().default(''),
+        creature: s.string().default(''),
       })
       .default(() => ({
-        creatureType: 'animal',
-        abilityCount: 2,
-        specificFamiliarSlug: null,
-        abilities: [],
-        description: '',
+        creature: '',
       })),
     traits: s
       .object({
@@ -697,18 +743,19 @@ export const FamiliarSystemSchema = s.object(
             tempSource: s.string().nullable().optional(),
           })
           .default(() => ({ value: 5, temp: 0 })),
-        speed: Pf2eSpeedsSchema,
         iwr: Pf2eIwrBlockSchema,
       })
       .default(() => ({
         hp: { value: 5, temp: 0 },
-        speed: { land: 25, fly: 0, swim: 0, climb: 0, burrow: 0, notes: '' },
         iwr: { immunities: [], weaknesses: [], resistances: [] },
       })),
     senses: s.array(Pf2eSenseEntrySchema).default(() => []),
     conditions: s
       .record(s.union([s.number({ int: true, min: 0 }), s.boolean()]))
       .default(() => ({})),
+    rollOptionToggles: s.record(s.boolean()).default(() => ({})),
+    suboptionSelections: s.record(s.string()).default(() => ({})),
+    customModifiers: s.array(Pf2eCustomModifierSchema).default(() => []),
     rules: Pf2eRulesArraySchema,
   },
   { passthrough: true },

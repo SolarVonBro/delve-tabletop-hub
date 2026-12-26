@@ -8,17 +8,16 @@ import {
   SKILL_SLUGS,
   applyAttributeBoosts,
   buildPartySceneTransfer,
-  buyFromMerchant,
   calculateLevelBasedDC,
   calculateProficiencyBonus,
   calculateRecallKnowledgeDC,
-  collectLootFromDefeated,
   createPf2eActor,
   createPf2eItem,
   createPf2eSystemPlugin,
   distributePartyXp,
+  hexplorationActivitiesForSpeed,
   preparePf2eActor,
-  sellToMerchant,
+  resolveActiveParty,
   splitActorCoins,
   transferInventoryItem,
   type CharacterDerivedData,
@@ -417,7 +416,10 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
       [dawnsilverPlate, apexDiadem, heavyCrate],
     );
 
-    const prep = preparePf2eActor(scholar, { extraRollOptions: ['origin:trait:undead'] });
+    const prep = preparePf2eActor(scholar, {
+      extraRollOptions: ['origin:trait:undead'],
+      encumbrance: true,
+    });
     const d = prep.system.derived as CharacterDerivedData;
 
     // Apex raised WIS from +2 to +4!
@@ -465,7 +467,6 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
           publicNotes: '',
           languages: ['goblin'],
           source: 'Monster Core',
-          recallKnowledgeSkills: ['society'],
         },
         traits: { value: ['goblin', 'humanoid'], rarity: 'uncommon', size: 'sm' },
         attributes: {
@@ -478,7 +479,7 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
           spellAttack: 9,
           iwr: { immunities: [], weaknesses: [], resistances: [] },
         },
-        skills: { stealth: 7, athletics: 5 },
+        skills: { stealth: { base: 7 }, athletics: { base: 5 } },
       },
       [bite],
     );
@@ -486,7 +487,7 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
     const normalD = preparePf2eActor(baseGoblin).system.derived as NpcDerivedData;
     expect(normalD.effectiveLevel).toBe(1);
     expect(normalD.ac.totalModifier).toBe(16);
-    expect(normalD.recallKnowledgeDC).toBe(17); // Lv 1 (15) + Uncommon (+2)
+    expect(normalD.knowledge.standard.dc).toBe(17); // Lv 1 (15) + Uncommon (+2)
 
     // Elite Lv 1 -> Lv 2, AC +2, HP +10, Attacks +2, Damage +2, Spell DC +2
     const eliteGoblin = {
@@ -504,7 +505,7 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
     expect(eliteD.strikes[0]?.attackModifier).toBe(11);
     expect(eliteD.strikes[0]?.damageRolls[0]?.damage).toBe('1d8 + 5');
     expect(eliteD.spellDC).toBe(19);
-    expect(eliteD.recallKnowledgeDC).toBe(18); // Lv 2 (16) + Uncommon (+2)
+    expect(eliteD.knowledge.standard.dc).toBe(18); // Lv 2 (16) + Uncommon (+2)
 
     // Weak Lv 1 -> Lv -1 (PF2e GM Core rule!), AC -2, HP -10, Attacks -2
     const weakGoblin = {
@@ -522,19 +523,18 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
   });
 
   it('supports Hazard, Vehicle, Loot/Merchant transactions, Familiar master-inheritance, and Party operations', () => {
-    // 1. Hazard (Broken state check)
+    // 1. Hazard (Broken state check, derived RollInspectionReports, auto object-immunities)
     const trap = createPf2eActor('hazard', 'Скрытая коса', {
       details: {
         level: 4,
         isComplex: true,
-        disable: 'Thievery DC 22',
-        disableChecks: [{ skill: 'thievery', dc: 22, minRank: 2, notes: '' }],
+        disable: 'DC 22 Thievery (expert)',
         routine: '2 actions',
         reset: '1 minute',
         description: '',
       },
       attributes: {
-        stealth: { value: 12, dc: 22, minRank: 2, details: '' },
+        stealth: { value: 12, details: '(expert)' },
         ac: 21,
         hardness: 11,
         hp: { value: 20, max: 44, brokenThreshold: 22 },
@@ -547,22 +547,83 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
     expect(trapD.isComplex).toBe(true);
     expect(trapD.isBroken).toBe(true);
     expect(trapD.isDestroyed).toBe(false);
+    expect(trapD.ac?.totalModifier).toBe(21);
+    expect(trapD.stealthBonus).toBe(12);
+    expect(trapD.stealthDC).toBe(22);
+    expect(trapD.saves.fortitude?.totalModifier).toBe(11);
+    expect(trapD.saves.will).toBeUndefined();
+    expect(trapD.iwr.immunities.some((im) => im.type === 'object-immunities')).toBe(true);
 
-    // 2. Vehicle
-    const galleon = createPf2eActor('vehicle', 'Парусник', {
-      attributes: {
-        ac: 14,
-        fortitude: 14,
-        hardness: 10,
-        hp: { value: 120, max: 120, brokenThreshold: null },
-        iwr: { immunities: [], weaknesses: [], resistances: [] },
-      },
+    // 2. Vehicle: object immunities, Rule Elements, Broken -2 penalty, text crew/passengers, speeds & bulk
+    const maneuverable = createPf2eItem('action', 'Maneuverable', {
+      actionType: 'passive',
+      rules: [
+        {
+          key: 'Weakness',
+          predicate: [{ not: 'self:condition:broken' }],
+          type: 'fire',
+          value: 15,
+        },
+      ],
     });
+    const cargoChest = createPf2eItem('equipment', 'Supply Crate', {
+      quantity: 2,
+      bulk: 2,
+      price: { value: { gp: 5 }, per: 1 },
+    });
+    const galleon = createPf2eActor(
+      'vehicle',
+      'Драккар',
+      {
+        details: {
+          level: 8,
+          crew: '1 pilot, 10 rowers',
+          passengers: '4',
+          speed: 'swim 40 feet (rowed, wind)',
+          pilotingCheck: 'Sailing Lore (DC 26), Diplomacy (DC 28), or Intimidation (DC 28)',
+          space: { long: 65, wide: 15, high: 25 },
+          price: 1500,
+        },
+        attributes: {
+          ac: 21,
+          fortitude: 16,
+          hardness: 15,
+          hp: { value: 140, max: 140, brokenThreshold: null },
+          iwr: { immunities: [], weaknesses: [], resistances: [] },
+        },
+      },
+      [maneuverable, cargoChest],
+    );
     const vehD = preparePf2eActor(galleon).system.derived as VehicleDerivedData;
-    expect(vehD.brokenThreshold).toBe(60);
+    expect(vehD.brokenThreshold).toBe(70);
     expect(vehD.isBroken).toBe(false);
+    expect(vehD.ac).toBe(21);
+    expect(vehD.fortitude).toBe(16);
+    expect(vehD.speeds).toEqual({ swim: 40 });
+    expect(vehD.iwr.immunities.some((im) => im.type === 'object-immunities')).toBe(true);
+    expect(vehD.iwr.weaknesses.some((w) => w.type === 'fire' && w.value === 15)).toBe(true);
+    expect(vehD.pilotingOptions).toHaveLength(3);
+    expect(vehD.pilotingOptions[0]).toMatchObject({ label: 'Sailing Lore', dc: 26 });
+    expect(vehD.bulk.carriedBulk).toBe(4);
 
-    // 3. Loot & Merchant transactions
+    // Dropping HP to broken threshold applies -2 to AC & Fortitude and disables `not: self:condition:broken` rules
+    const brokenGalleon = {
+      ...galleon,
+      system: {
+        ...galleon.system,
+        attributes: {
+          ...(galleon.system.attributes as Record<string, unknown>),
+          hp: { value: 70, max: 140, brokenThreshold: null },
+        },
+      },
+    };
+    const brokenD = preparePf2eActor(brokenGalleon).system.derived as VehicleDerivedData;
+    expect(brokenD.isBroken).toBe(true);
+    expect(brokenD.ac).toBe(19);
+    expect(brokenD.fortitude).toBe(14);
+    expect(brokenD.iwr.weaknesses.some((w) => w.type === 'fire')).toBe(false);
+
+    // 3. Loot & Merchant
     const potion = createPf2eItem('consumable', 'Малое зелье лечения', {
       quantity: 3,
       price: { value: { pp: 0, gp: 4, sp: 0, cp: 0 }, per: 1 },
@@ -583,54 +644,27 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
       },
       [potion],
     );
-    const buyer = createPf2eActor('character', 'Покупатель', {
-      coins: { pp: 0, gp: 10, sp: 0, cp: 0 },
-    });
-
     const merchDerived = preparePf2eActor(merchant).system.derived as LootDerivedData;
     expect(merchDerived.isMerchant).toBe(true);
     expect(merchDerived.itemsValueCp).toBe(1200); // 3 * 4 gp
 
-    // Buy 2 potions at 1.1x markup = 8.8 gp = 8 gp 8 sp -> buyer has 1 gp 2 sp left!
-    const bought = buyFromMerchant(merchant, buyer, potion.id, 2);
-    expect(bought.ok).toBe(true);
-    expect(bought.totalCost).toEqual({ pp: 0, gp: 8, sp: 8, cp: 0 });
-    expect(bought.updatedCustomer.system.coins).toEqual({ pp: 0, gp: 1, sp: 2, cp: 0 });
-    expect(bought.updatedCustomer.items).toHaveLength(1);
-    expect(bought.updatedMerchant.items[0]?.system.quantity).toBe(1);
-
-    // Sell 1 potion back at 50% (2 gp)
-    const purchasedId = bought.updatedCustomer.items[0]!.id;
-    const sold = sellToMerchant(bought.updatedMerchant, bought.updatedCustomer, purchasedId, 1);
-    expect(sold.ok).toBe(true);
-    expect(sold.totalCost).toEqual({ pp: 0, gp: 2, sp: 0, cp: 0 });
-    expect(sold.updatedCustomer.system.coins).toEqual({ pp: 0, gp: 3, sp: 2, cp: 0 });
-
-    // Collect loot from defeated NPC + split coins
-    const defeatedNpc = createPf2eActor(
-      'npc',
-      'Разбойник',
-      { coins: { pp: 0, gp: 15, sp: 0, cp: 0 } },
-      [createPf2eItem('weapon', 'Кинжал разбойника', { bulk: 'L' })],
-    );
-    const chest = createPf2eActor('loot', 'Сундук');
-    const collected = collectLootFromDefeated(chest, [defeatedNpc]);
-    expect(collected.updatedLoot.items).toHaveLength(1);
-    expect(collected.updatedLoot.system.coins).toEqual({ pp: 0, gp: 15, sp: 0, cp: 0 });
-
+    // Coins of a chest are split, its things change hands
+    const chest = createPf2eActor('loot', 'Сундук', { coins: { pp: 0, gp: 15, sp: 0, cp: 0 } }, [
+      createPf2eItem('weapon', 'Кинжал разбойника', { bulk: 'L' }),
+    ]);
     const heroA = createPf2eActor('character', 'Герой A', {
       coins: { pp: 0, gp: 0, sp: 0, cp: 0 },
     });
     const heroB = createPf2eActor('character', 'Герой B', {
       coins: { pp: 0, gp: 0, sp: 0, cp: 0 },
     });
-    const split = splitActorCoins(collected.updatedLoot, [heroA, heroB]);
+    const split = splitActorCoins(chest, [heroA, heroB]);
     expect(split.sharePerRecipient).toEqual({ pp: 0, gp: 7, sp: 5, cp: 0 });
 
     const transferred = transferInventoryItem(
-      collected.updatedLoot,
+      chest,
       split.updatedRecipients[0]!,
-      collected.updatedLoot.items[0]!.id,
+      chest.items[0]!.id,
     );
     expect(transferred.ok).toBe(true);
     expect(transferred.updatedTarget.items).toHaveLength(1);
@@ -683,42 +717,99 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
       { id: 'wizard-1' },
     );
 
-    const owl = createPf2eActor('familiar', 'Сова Архимед', {
-      master: { id: 'wizard-1', ability: 'int' },
-      details: {
-        creatureType: 'animal',
-        abilityCount: 2,
-        specificFamiliarSlug: null,
-        abilities: ['flier', 'tough'],
-        description: '',
-      },
+    const enhancedFamiliar = createPf2eItem('feat', 'Enhanced Familiar', {
+      category: 'class',
+      rules: [
+        {
+          key: 'ActiveEffectLike',
+          mode: 'upgrade',
+          path: 'system.attributes.familiarAbilities.value',
+          priority: 9,
+          value: 4,
+        },
+      ],
     });
-    const owlPrepared = preparePf2eActor(owl, { worldActors: [wizard] });
+    const wizardWithFeat = { ...wizard, items: [...wizard.items, enhancedFamiliar] };
+    const flier = createPf2eItem('action', 'Flier', {
+      category: 'familiar',
+      rules: [{ key: 'BaseSpeed', selector: 'fly', value: 25 }],
+    });
+    const tough = createPf2eItem('action', 'Tough', {
+      category: 'familiar',
+      rules: [{ key: 'FlatModifier', selector: 'hp', type: 'untyped', value: '2 * @actor.level' }],
+    });
+
+    const owl = createPf2eActor(
+      'familiar',
+      'Сова Архимед',
+      {
+        master: { id: 'wizard-1', ability: 'int' },
+        details: { creature: 'Owl' },
+      },
+      [flier, tough],
+    );
+    const owlPrepared = preparePf2eActor(owl, { worldActors: [wizardWithFeat] });
     const owlD = owlPrepared.system.derived as FamiliarDerivedData;
     expect(owlD.level).toBe(6);
-    expect(owlD.maxHp).toBe(42); // 6 * 7 (with Tough!)
+    expect(owlD.maxHp).toBe(42); // 6 * 5 + 6 * 2 (Tough rule!)
     // Wizard base AC without status/circumstance: 10 + DEX(2) + Trained(8) = 20
-    expect(owlD.ac).toBe(20);
+    expect(owlD.ac.dc).toBe(20);
     // Wizard base Will without status: WIS(2) + Expert(10) = 12
-    expect(owlD.saves.will).toBe(12);
+    expect(owlD.saves.will.totalModifier).toBe(12);
     // Familiar Perception: level(6) + master INT(4) = 10
-    expect(owlD.perception).toBe(10);
+    expect(owlD.perception.totalModifier).toBe(10);
+    expect(owlD.speeds).toEqual({ land: 25, fly: 25 });
+    expect(owlD.abilityLimit).toBe(4);
+    expect(owlD.usedAbilities).toBe(2);
+    expect(owlD.senses.some((s) => s.type === 'low-light-vision')).toBe(true);
 
-    // 5. Party Aggregation, XP Distribution & Scene Transfer
+    // 5. Party Aggregation (PC + NPC + Familiar), Active Party, Travel/Hexploration & XP Distribution
+    const partyAllyNpc = createPf2eActor('npc', 'Следопыт', {
+      details: { level: 3, blurb: 'Проводник', languages: ['common', 'elven'], alliance: 'party' },
+      attributes: {
+        ac: 18,
+        hp: { value: 35, max: 35, temp: 0, details: '' },
+        perception: 10,
+        speed: { land: 20, fly: 0, swim: 0, climb: 0, burrow: 0, notes: '' },
+      },
+    });
     const party = createPf2eActor('party', 'Отряд Искателей', {
       details: {
         description: '',
         campaignName: 'Age of Ashes',
-        memberIds: [wizard.id, heroA.id],
+        memberIds: [wizard.id, heroA.id, partyAllyNpc.id, owl.id],
         active: true,
       },
       coins: { pp: 0, gp: 100, sp: 0, cp: 0 },
     });
-    const partyPrep = preparePf2eActor(party, { worldActors: [wizard, heroA] });
+    const backupParty = createPf2eActor('party', 'Запасной отряд', {
+      details: { memberIds: [heroA.id], active: false },
+    });
+    expect(resolveActiveParty([backupParty, party])?.id).toBe(party.id);
+    expect(resolveActiveParty([backupParty, party], backupParty.id)?.id).toBe(backupParty.id);
+
+    const partyPrep = preparePf2eActor(party, {
+      worldActors: [wizard, wizardWithFeat, heroA, partyAllyNpc, owl],
+    });
     const partyD = partyPrep.system.derived as PartyDerivedData;
-    expect(partyD.memberCount).toBe(2);
+    expect(partyD.memberCount).toBe(4);
+    expect(partyD.members.map((m) => m.actorType).sort()).toEqual([
+      'character',
+      'character',
+      'familiar',
+      'npc',
+    ]);
+    expect(partyD.allLanguages[0]).toBe('common');
     expect(partyD.allLanguages).toContain('draconic');
+    expect(partyD.allLanguages).toContain('elven');
+    expect(partyD.travelSpeed).toBe(20);
+    expect(partyD.explorationSummary.activities).toBe(1);
+    expect(hexplorationActivitiesForSpeed(10)).toBe(0.5);
+    expect(hexplorationActivitiesForSpeed(40)).toBe(2);
+    expect(hexplorationActivitiesForSpeed(60)).toBe(4);
     expect(partyD.stashCoinsCp).toBe(10000);
+    expect(partyD.skillsSummary.length).toBe(16);
+    expect(partyD.knowledgeRegular.length).toBe(7);
 
     const xpRes = distributePartyXp([wizard, heroA], 80);
     expect(xpRes.readyToLevelUpIds).toEqual([wizard.id]); // 950 + 80 = 1030 >= 1000

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   CombatTrackerEngine,
   createDocument,
+  tokenGroupMembers,
+  withTokenGroup,
   type ActorDocument,
   type TokenDocument,
 } from '@delve/shared';
@@ -28,6 +30,7 @@ function makeWorld() {
       const token = tokens.get(id);
       return token ? { token, sceneId: 's1' } : null;
     },
+    groupTokens: (groupId) => tokenGroupMembers(groupId, [...tokens.values()]),
     actorOf: (token) => actors.get(token.actorId ?? '') ?? null,
     hasPlayerOwner: (actor) => owned.has(actor.id),
     excludedAs: (actor) => (actor.type === 'familiar' ? 'Minion' : null),
@@ -106,5 +109,50 @@ describe('tokens in an encounter', () => {
     world.tracker.addCombatant(id, { name: 'By hand' });
     expect(followWorld(world)).toEqual([]);
     expect(fighters()).toHaveLength(2);
+  });
+
+  it('merges multi-segment troop tokens into one combatant and keeps it until the last segment dies', () => {
+    const { world, id, tokens, put, fighters } = makeWorld();
+    const troopFlags = withTokenGroup({}, { id: 'troop-grp', linked: false });
+    put('Chorus', 'npc', { flags: troopFlags });
+    const baseActorId = tokens.get('Chorus')!.actorId!;
+    for (const segId of ['seg-2', 'seg-3', 'seg-4']) {
+      tokens.set(
+        segId,
+        createDocument('Token', { name: 'Chorus', actorId: baseActorId, flags: troopFlags }, { id: segId }),
+      );
+    }
+
+    // Adding all 4 segments creates ONE combatant
+    addTokensToCombat(world, id, ['Chorus', 'seg-2', 'seg-3', 'seg-4']);
+    expect(fighters()).toHaveLength(1);
+    expect(fighters()[0]).toMatchObject({ tokenId: 'Chorus', tokenGroupId: 'troop-grp' });
+
+    // Rolling initiative from segment 3 reuses the single combatant
+    expect(combatantOfToken(world, id, 'seg-3')?.id).toBe(fighters()[0]!.id);
+    expect(fighters()).toHaveLength(1);
+
+    // Deleting the lead segment ('Chorus') keeps the combatant alive and re-points tokenId to seg-2
+    tokens.delete('Chorus');
+    expect(followWorld(world)).toEqual([]);
+    expect(fighters()).toHaveLength(1);
+    expect(fighters()[0]!.tokenId).toBe('seg-2');
+
+    // Deleting remaining segments finally removes the combatant
+    tokens.delete('seg-2');
+    tokens.delete('seg-3');
+    expect(followWorld(world)).toEqual([]);
+    expect(fighters()).toHaveLength(1);
+    expect(fighters()[0]!.tokenId).toBe('seg-4');
+    tokens.delete('seg-4');
+    followWorld(world);
+    expect(fighters()).toEqual([]);
+
+    // Re-add and verify removing via any segment removes the troop combatant
+    tokens.set('seg-4', createDocument('Token', { name: 'Chorus', actorId: baseActorId, flags: troopFlags }, { id: 'seg-4' }));
+    tokens.set('seg-5', createDocument('Token', { name: 'Chorus', actorId: baseActorId, flags: troopFlags }, { id: 'seg-5' }));
+    addTokensToCombat(world, id, ['seg-4']);
+    removeTokensFromCombat(world, id, ['seg-5']);
+    expect(fighters()).toEqual([]);
   });
 });

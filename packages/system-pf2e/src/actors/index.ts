@@ -21,6 +21,8 @@ export * from './prepareCharacter.js';
 export * from './npcStrikes.js';
 export * from './weaponUsages.js';
 export * from './prepareNpc.js';
+export * from './recallKnowledge.js';
+export * from './traitImmunities.js';
 export * from './prepareOtherActors.js';
 
 /**
@@ -45,7 +47,7 @@ export function preparePf2eActor(
     case 'loot':
       return prepareLootData(actor);
     case 'vehicle':
-      return prepareVehicleData(actor);
+      return prepareVehicleData(actor, options);
     case 'familiar':
       return prepareFamiliarData(actor, options);
     case 'party':

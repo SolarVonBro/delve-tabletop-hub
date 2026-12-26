@@ -31,6 +31,7 @@ import { itemCard } from '../../hud/itemCards.js';
 import {
   getConditionLabel,
   getConditionOptions,
+  isEncumberedByGear,
   getSaveLabel,
   type Pf2eLocale,
 } from '../pf2eSheetHelpers.js';
@@ -38,12 +39,16 @@ import { actOnSheet } from '../sheetRolls.js';
 import Pf2eEffectRow from './Pf2eEffectRow.vue';
 import Pf2eFeatNode from './Pf2eFeatNode.vue';
 
-/** `character/tabs/effects.hbs` of `foundryvtt/pf2e`. */
+/** `character/tabs/effects.hbs` and `npc/tabs/effects.hbs` of `foundryvtt/pf2e`. */
 const props = defineProps<{
   ctx: SheetContext<ActorDocument>;
   actor: ActorDocument;
-  rawSys: CharacterSystemData;
+  rawSys: Pick<CharacterSystemData, 'conditions'>;
   locale: Pf2eLocale;
+  /** Render inside an already scrolling container (e.g. Familiar sheet). */
+  inline?: boolean;
+  /** Hide empty sections for non-editable viewers (`familiar/sheet.hbs`). */
+  hideEmpty?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -69,10 +74,18 @@ const active = computed(() =>
     ([, v]) => v === true || (typeof v === 'number' && v > 0),
   ),
 );
+/** The weight of the gear keeps this one: it goes away with the load, not with a button. */
+const fromBulk = computed(() => {
+  void props.ctx.revision.value;
+  return isEncumberedByGear(props.ctx, props.actor);
+});
+const shown = computed((): [string, unknown][] =>
+  fromBulk.value ? [...active.value, ['encumbered', true]] : active.value,
+);
 /** The texts of the conditions are in the compendium. */
 const loaded = ref(0);
 watch(
-  () => active.value.map(([slug]) => slugRef('condition', slug)),
+  () => shown.value.map(([slug]) => slugRef('condition', slug)),
   async (refs) => {
     if (refs.every((it) => pf2eEffectLibrary.lookup(it) !== undefined)) return;
     await pf2eEffectLibrary.load(refs);
@@ -82,7 +95,7 @@ watch(
 );
 const conditions = computed(() => {
   void loaded.value;
-  return active.value.map(([slug, val]) => {
+  return shown.value.map(([slug, val]) => {
     const spec = CONDITION_CATALOG[slug as ConditionSlug];
     return {
       slug,
@@ -91,6 +104,7 @@ const conditions = computed(() => {
       maxValue: spec?.maxValue ?? 4,
       label: getConditionLabel(slug, props.locale),
       remaining: timers.value[slug] ?? '',
+      kept: fromBulk.value && slug === 'encumbered',
       item: documentOf(slugRef('condition', slug), props.locale) ?? null,
     };
   });
@@ -191,7 +205,7 @@ const afflictions = computed(() =>
 </script>
 
 <template>
-  <div class="pf2e-scroll">
+  <div :class="inline ? 'inline-effects' : 'pf2e-scroll'">
     <!-- The catalogue has no afflictions of their own, so there is nothing to browse for -->
     <section v-if="afflictions.length > 0" class="pf2e-card" data-testid="pf2e-afflictions">
       <header>
@@ -260,7 +274,11 @@ const afflictions = computed(() =>
       </ul>
     </section>
 
-    <section class="pf2e-card" data-testid="pf2e-conditions">
+    <section
+      v-if="!hideEmpty || conditions.length > 0 || ctx.editable"
+      class="pf2e-card"
+      data-testid="pf2e-conditions"
+    >
       <header>
         <h3>{{ t('pf2e.browser.conditions') }}</h3>
         <span v-if="ctx.editable" class="pf2e-row">
@@ -297,10 +315,12 @@ const afflictions = computed(() =>
           :data-testid="`pf2e-cond-${cond.slug}`"
           @post="postCondition(cond)"
         >
-          <template v-if="cond.remaining" #facts>
-            <span class="pf2e-muted">{{ cond.remaining }}</span>
+          <template v-if="cond.kept || cond.remaining" #facts>
+            <span class="pf2e-muted">
+              {{ cond.kept ? t('pf2e.effects.fromBulk') : cond.remaining }}
+            </span>
           </template>
-          <template v-if="ctx.editable">
+          <template v-if="ctx.editable && !cond.kept">
             <template v-if="cond.valued">
               <DuiIconButton
                 icon="plus"
@@ -330,7 +350,11 @@ const afflictions = computed(() =>
       </ul>
     </section>
 
-    <section class="pf2e-card" data-testid="pf2e-effects">
+    <section
+      v-if="!hideEmpty || effects.length > 0 || ctx.editable"
+      class="pf2e-card"
+      data-testid="pf2e-effects"
+    >
       <header>
         <h3>{{ t('pf2e.character.effects') }}</h3>
         <DuiButton
@@ -420,7 +444,7 @@ const afflictions = computed(() =>
 
     <!-- Boons and curses of deities -->
     <section
-      v-if="intercessions.length > 0 || ctx.editable"
+      v-if="actor.type === 'character' && (intercessions.length > 0 || ctx.editable)"
       class="pf2e-card"
       data-testid="pf2e-intercessions"
     >
@@ -497,5 +521,10 @@ p {
   padding: 0 8px;
   color: var(--dui-text-muted);
   line-height: 0;
+}
+
+.inline-effects {
+  display: grid;
+  gap: 10px;
 }
 </style>

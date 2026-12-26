@@ -604,6 +604,9 @@ export const CombatantSchema = s.object({
   actorId: IdSchema.nullable().default(null),
   tokenId: IdSchema.nullable().default(null),
   sceneId: IdSchema.nullable().default(null),
+  /** Shared id of a multi-token group (e.g. a PF2e troop) represented by this single combatant. */
+  tokenGroupId: IdSchema.nullable().default(null),
+  tokenGroupLinked: s.boolean().default(false),
   name: s.string().default('Участник'),
   img: s.string().default(''),
   initiative: s.number().nullable().default(null),

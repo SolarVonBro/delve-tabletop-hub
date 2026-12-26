@@ -1,23 +1,32 @@
 import { cloneDefault, createDocument, type ActorDocument, type ItemDocument } from '@delve/shared';
 import type { IwrProfile } from '../damage/iwr.js';
 import {
+  ATTRIBUTE_LABELS,
+  SAVE_LABELS,
+  SAVE_TYPES,
+  SKILL_DEFINITIONS,
   SKILL_SLUGS,
+  SPEED_LABELS,
   SPEED_TYPES,
+  condenseSenses,
+  languageSlug,
   type CreatureSize,
+  type ProficiencyRank,
   type SaveType,
   type SkillSlug,
   type SpeedType,
 } from '../constants/index.js';
+import type { DyingLimits } from '../combat/dying.js';
 import {
   addCoins,
   bulkItemOf,
   calculateInventoryBulk,
   coinsToCopper,
-  copperToCoins,
-  multiplyCoinsValue,
+  isPhysicalItem,
+  itemQuantity,
   normalizeCoins,
+  priceInCopper,
   splitCoinsEvenly,
-  subtractCoins,
   type BulkInventoryItem,
   type Coins,
   type InventoryBulkSummary,
@@ -31,8 +40,9 @@ import {
   type FamiliarSystemData,
   type HazardSystemData,
   type LootSystemData,
-  type NpcSystemData,
   type PartySystemData,
+  type Pf2eCustomModifierData,
+  type Pf2eSenseEntry,
   type VehicleSystemData,
 } from '../schemas/index.js';
 import {
@@ -41,23 +51,30 @@ import {
   processRuleElements,
   type Pf2eAuraDefinition,
   type RuleElementSynthetics,
+  type TokenOverridesState,
 } from '../rules/elements/index.js';
 import {
   buildRollOptions,
   collectBySelector,
-  resolveStatisticModifiers,
+  inspectStatistic,
+  setHitPointOptions,
   type Pf2eModifierInput,
+  type RawPredicate,
+  type RollInspectionReport,
 } from '../rules/modifiers/index.js';
 import {
   applyActorTraits,
   prepareCharacterData,
   registerConditionModifiers,
   type CharacterDerivedData,
+  type DomainModifiers,
   type Pf2ePrepareOptions,
 } from './prepareCharacter.js';
+import { prepareNpcData, type NpcDerivedData } from './prepareNpc.js';
+import { ACTOR_SOURCE, traitImmunities } from './traitImmunities.js';
 import { prepareNpcStrike, type NpcStrikeSetup, type PreparedNpcStrike } from './npcStrikes.js';
 import { preparePf2eItem } from './prepareItem.js';
-import { addMemoryConditions, collectRuleBatches, conditionValues } from './ruleBatches.js';
+import { addMemoryConditions, collectRuleBatches, conditionValues, dyingLimits } from './ruleBatches.js';
 import { selectBaseSpeed } from './strikeRules.js';
 
 // ---------------------------------------------------------------------------
@@ -66,19 +83,44 @@ import { selectBaseSpeed } from './strikeRules.js';
 export interface HazardDerivedData {
   readonly level: number;
   readonly isComplex: boolean;
-  readonly stealthBonus: number;
-  readonly stealthDC: number;
-  readonly ac: number;
+  readonly hasHealth: boolean;
+  readonly hasDefenses: boolean;
+  /** `null` when the hazard has no stealth statistic. */
+  readonly stealth: RollInspectionReport | null;
+  readonly stealthBonus: number | null;
+  readonly stealthDC: number | null;
+  /** `null` when the hazard has no defenses (`!hasDefenses`). */
+  readonly ac: RollInspectionReport | null;
   readonly hardness: number;
   readonly hp: number;
   readonly maxHp: number;
   readonly brokenThreshold: number;
   readonly isBroken: boolean;
   readonly isDestroyed: boolean;
+  readonly saves: Partial<Record<SaveType, RollInspectionReport>>;
+  readonly traits: readonly string[];
   readonly strikes: readonly PreparedNpcStrike[];
   readonly iwr: IwrProfile;
   readonly synthetics: RuleElementSynthetics;
   readonly rollOptions: readonly string[];
+  readonly domainModifiers: DomainModifiers;
+}
+
+function hazardCustomMod(raw: Pf2eCustomModifierData): Pf2eModifierInput {
+  return {
+    slug: raw.slug,
+    label: raw.label,
+    labelRu: raw.labelRu,
+    labelEn: raw.labelEn,
+    selector: raw.selector,
+    modifier: raw.modifier,
+    type: raw.type,
+    ability: raw.ability ?? null,
+    predicate: (raw.predicate ?? []) as RawPredicate,
+    enabled: raw.enabled,
+    stackable: raw.stackable,
+    source: raw.source ?? 'actor',
+  };
 }
 
 export function prepareHazardData(
@@ -87,16 +129,24 @@ export function prepareHazardData(
 ): ActorDocument {
   const sys: HazardSystemData = HazardSystemSchema.parse(actor.system ?? {});
   const preparedItems = (actor.items ?? []).map((it) => preparePf2eItem(it, actor));
+  const hasHealth = sys.attributes.hp.max > 0;
+  const hasDefenses = hasHealth || sys.attributes.ac > 0;
+  const hardness = Math.abs(sys.attributes.hardness);
   const bt = sys.attributes.hp.brokenThreshold ?? Math.floor(sys.attributes.hp.max / 2);
 
   const { level } = sys.details;
-  const { rollOptionToggles } = sys as Partial<Pick<NpcSystemData, 'rollOptionToggles'>>;
-  const toggles = { ...rollOptionToggles, ...options.toggles };
+  const toggles = { ...sys.rollOptionToggles, ...options.toggles };
   const rollOptions = buildRollOptions({
     self: { type: 'hazard', level, traits: sys.traits.value },
     toggles,
     extra: options.extraRollOptions,
   });
+  setHitPointOptions(rollOptions, {
+    value: sys.attributes.hp.value,
+    max: sys.attributes.hp.max,
+    temp: sys.attributes.hp.temp,
+  });
+
   const synthetics = processRuleElements({
     actorLevel: level,
     abilities: {},
@@ -112,10 +162,136 @@ export function prepareHazardData(
     actorData: { attributes: { ...sys.attributes, hp: { ...sys.attributes.hp } } },
   });
   for (const option of synthetics.rollOptions) rollOptions.add(option);
+  for (const trait of synthetics.actorTraits.remove) rollOptions.delete(`self:trait:${trait}`);
+  const traits = applyActorTraits(sys.traits.value, synthetics);
+
+  const domainMap = new Map<string, Pf2eModifierInput[]>();
+  const addMod = (mod: Pf2eModifierInput): void => {
+    const domain = mod.selector ?? 'all';
+    const list = domainMap.get(domain);
+    if (list) list.push(mod);
+    else domainMap.set(domain, [mod]);
+  };
+  for (const cm of sys.customModifiers) addMod(hazardCustomMod(cm));
+  for (const [domain, list] of synthetics.modifiers.entries()) {
+    for (const mod of list) addMod({ ...mod, selector: domain });
+  }
+  const adjusted = (selector: string, mods: readonly Pf2eModifierInput[]): Pf2eModifierInput[] =>
+    applyModifierAdjustments(selector, mods, synthetics.modifierAdjustments, rollOptions);
+
+  // Stealth (`HazardPF2e#prepareDerivedData`): `null` means no stealth statistic (even for complex hazards).
+  const stealthBase = sys.attributes.stealth.value;
+  const stealth: RollInspectionReport | null =
+    stealthBase !== null
+      ? inspectStatistic(
+          'stealth',
+          'Скрытность',
+          [
+            {
+              slug: 'base',
+              label: 'Модификатор',
+              labelRu: 'Базовое значение',
+              labelEn: 'Base Modifier',
+              type: 'untyped',
+              modifier: stealthBase,
+              stackable: true,
+            },
+            ...adjusted('stealth', collectBySelector(domainMap, 'stealth')),
+          ],
+          rollOptions,
+        )
+      : null;
+
+  // Armor Class (only when the hazard has defenses)
+  const ac: RollInspectionReport | null = hasDefenses
+    ? inspectStatistic(
+        'ac',
+        'Класс Брони',
+        [
+          {
+            slug: 'base',
+            label: 'Базовый КБ',
+            labelRu: 'Базовый КБ',
+            labelEn: 'Base AC',
+            type: 'untyped',
+            modifier: sys.attributes.ac,
+            stackable: true,
+          },
+          ...adjusted('ac', collectBySelector(domainMap, 'ac')),
+        ],
+        rollOptions,
+        { baseValue: 0 },
+      )
+    : null;
+
+  // Saving Throws (`null` = hazard does not have that save; `+0` is preserved)
+  const saves: Partial<Record<SaveType, RollInspectionReport>> = {};
+  for (const sv of SAVE_TYPES) {
+    const base = sys.attributes.saves[sv];
+    if (base === null) continue;
+    saves[sv] = inspectStatistic(
+      sv,
+      SAVE_LABELS[sv].ru,
+      [
+        {
+          slug: 'base',
+          label: 'Модификатор',
+          labelRu: 'Базовое значение',
+          labelEn: 'Base Modifier',
+          type: 'untyped',
+          modifier: base,
+          stackable: true,
+        },
+        ...adjusted(sv, collectBySelector(domainMap, sv)),
+      ],
+      rollOptions,
+    );
+  }
+
+  // Hazards have object immunities by default (`HazardPF2e#prepareBaseData` & `#prepareData`)
+  const hasWrittenObjImm = sys.attributes.iwr.immunities.some(
+    (im) => im.type === 'object-immunities',
+  );
+  const ownIwr = hasWrittenObjImm
+    ? sys.attributes.iwr
+    : {
+        ...sys.attributes.iwr,
+        immunities: [
+          { type: 'object-immunities', exceptions: [], source: `${ACTOR_SOURCE}hazard` },
+          ...sys.attributes.iwr.immunities,
+        ],
+      };
+  const mergedIwr = mergeIwrWithSynthetics(ownIwr, synthetics);
+  const wrTypes = new Set([
+    ...mergedIwr.weaknesses.map((w) => w.type),
+    ...mergedIwr.resistances.map((r) => r.type),
+  ]);
+  const implicitExceptions = (
+    ['bleed', 'mental', 'poison', 'spirit', 'vitality', 'void'] as const
+  ).filter((type) => wrTypes.has(type));
+  const iwr: IwrProfile =
+    implicitExceptions.length === 0
+      ? mergedIwr
+      : {
+          ...mergedIwr,
+          immunities: mergedIwr.immunities.map((im) =>
+            im.type === 'object-immunities'
+              ? {
+                  ...im,
+                  exceptions: [
+                    ...(im.exceptions ?? []),
+                    ...implicitExceptions.filter((ex) => !(im.exceptions ?? []).includes(ex)),
+                  ],
+                }
+              : im,
+          ),
+        };
+
   const setup: NpcStrikeSetup = {
+    items: preparedItems,
     synthetics,
     rollOptions,
-    domainMap: synthetics.modifiers,
+    domainMap,
     damageDelta: 0,
     extraModifiers: [],
   };
@@ -123,21 +299,27 @@ export function prepareHazardData(
   const derived: HazardDerivedData = {
     level,
     isComplex: sys.details.isComplex,
-    stealthBonus: sys.attributes.stealth.value,
-    stealthDC: sys.attributes.stealth.dc,
-    ac: sys.attributes.ac,
-    hardness: sys.attributes.hardness,
+    hasHealth,
+    hasDefenses,
+    stealth,
+    stealthBonus: stealth ? stealth.totalModifier : null,
+    stealthDC: stealth ? stealth.totalModifier + 10 : null,
+    ac,
+    hardness,
     hp: sys.attributes.hp.value,
     maxHp: sys.attributes.hp.max,
     brokenThreshold: bt,
-    isBroken: sys.attributes.hp.max > 0 && sys.attributes.hp.value <= bt,
-    isDestroyed: sys.attributes.hp.max > 0 && sys.attributes.hp.value <= 0,
+    isBroken: hasHealth && sys.attributes.hp.value <= bt,
+    isDestroyed: hasHealth && sys.attributes.hp.value <= 0,
+    saves,
+    traits,
     strikes: preparedItems
       .filter((it) => it.type === 'melee')
       .map((it) => prepareNpcStrike(it, setup)),
-    iwr: mergeIwrWithSynthetics(sys.attributes.iwr, synthetics),
+    iwr,
     synthetics,
     rollOptions: [...rollOptions],
+    domainModifiers: domainMap,
   };
 
   return {
@@ -145,6 +327,7 @@ export function prepareHazardData(
     items: preparedItems,
     system: {
       ...sys,
+      details: { ...sys.details, alliance: null },
       derived,
     },
   };
@@ -162,6 +345,8 @@ export interface LootDerivedData {
   readonly totalValueCp: number;
   readonly isEmpty: boolean;
   readonly bulk: InventoryBulkSummary;
+  /** Bulk of things is reckoned as a Medium creature feels it. */
+  readonly effectiveSize: 'med';
 }
 
 function getItemUnitPriceCp(item: ItemDocument): number {
@@ -195,6 +380,7 @@ export function prepareLootData(actor: ActorDocument): ActorDocument {
     totalValueCp: itemsValueCp + coinsValueCp,
     isEmpty: preparedItems.length === 0 && coinsValueCp === 0,
     bulk,
+    effectiveSize: 'med',
   };
 
   return {
@@ -313,259 +499,422 @@ export function transferInventoryItem(
   };
 }
 
-/** Auto-collects physical items and coins from defeated NPCs into a Loot chest actor. */
-export function collectLootFromDefeated(
-  lootActor: ActorDocument,
-  defeatedActors: readonly ActorDocument[],
-): { updatedLoot: ActorDocument; updatedDefeated: readonly ActorDocument[] } {
-  const chest = cloneDefault(lootActor);
-  let chestCoins = normalizeCoins(chest.system.coins as Partial<Coins> | undefined);
-
-  const PHYSICAL = new Set([
-    'weapon',
-    'armor',
-    'shield',
-    'equipment',
-    'consumable',
-    'backpack',
-    'treasure',
-  ]);
-
-  const updatedDefeated = defeatedActors.map((def) => {
-    const clone = cloneDefault(def);
-    const defCoins = normalizeCoins(clone.system.coins as Partial<Coins> | undefined);
-    chestCoins = addCoins(chestCoins, defCoins);
-    clone.system.coins = { pp: 0, gp: 0, sp: 0, cp: 0 };
-
-    const remaining: ItemDocument[] = [];
-    for (const item of clone.items) {
-      if (PHYSICAL.has(item.type)) {
-        const moved = cloneDefault(item);
-        moved.system.equipped = false;
-        moved.system.invested = false;
-        moved.system.containerId = null;
-        chest.items.push(moved);
-      } else {
-        remaining.push(item);
-      }
-    }
-    clone.items = remaining;
-    return clone;
-  });
-
-  chest.system.coins = chestCoins;
-  return { updatedLoot: chest, updatedDefeated };
-}
-
-export interface MerchantTransactionOutcome {
-  readonly ok: boolean;
-  readonly error?: string;
-  readonly updatedMerchant: ActorDocument;
-  readonly updatedCustomer: ActorDocument;
-  readonly totalCost: Coins;
-  readonly quantity: number;
-}
-
-/**
- * Buys an item from a Merchant (`loot` actor with `lootSheetType: 'Merchant'`)
- * with automatic buyMultiplier markup/discount and coin change-making.
- */
-export function buyFromMerchant(
-  merchantActor: ActorDocument,
-  buyerActor: ActorDocument,
-  itemId: string,
-  quantity = 1,
-): MerchantTransactionOutcome {
-  const merchant = cloneDefault(merchantActor);
-  const buyer = cloneDefault(buyerActor);
-  const mSys = LootSystemSchema.parse(merchant.system ?? {});
-
-  const idx = merchant.items.findIndex((i) => i.id === itemId);
-  if (idx < 0) {
-    return {
-      ok: false,
-      error: 'Item not found in merchant inventory.',
-      updatedMerchant: merchant,
-      updatedCustomer: buyer,
-      totalCost: { pp: 0, gp: 0, sp: 0, cp: 0 },
-      quantity: 0,
-    };
-  }
-
-  const item = merchant.items[idx]!;
-  const availQty = typeof item.system.quantity === 'number' ? item.system.quantity : 1;
-  const buyQty = Math.max(1, Math.trunc(quantity));
-  if (!mSys.merchant.unlimitedStock && buyQty > availQty) {
-    return {
-      ok: false,
-      error: `Merchant only has ${availQty} in stock.`,
-      updatedMerchant: merchant,
-      updatedCustomer: buyer,
-      totalCost: { pp: 0, gp: 0, sp: 0, cp: 0 },
-      quantity: 0,
-    };
-  }
-
-  const unitCp = getItemUnitPriceCp(item);
-  const totalCost = multiplyCoinsValue(
-    copperToCoins(Math.round(unitCp * buyQty)),
-    mSys.merchant.buyMultiplier,
-  );
-  const buyerCoins = normalizeCoins(buyer.system.coins as Partial<Coins> | undefined);
-  const payment = subtractCoins(buyerCoins, totalCost);
-
-  if (!payment.ok) {
-    return {
-      ok: false,
-      error: `Insufficient funds (short by ${payment.shortfallCp} cp).`,
-      updatedMerchant: merchant,
-      updatedCustomer: buyer,
-      totalCost,
-      quantity: 0,
-    };
-  }
-
-  buyer.system.coins = payment.remaining;
-  if (!mSys.merchant.infiniteFunds) {
-    merchant.system.coins = addCoins(mSys.coins, totalCost);
-  }
-
-  if (mSys.merchant.unlimitedStock) {
-    const purchased = createDocument('Item', {
-      name: item.name,
-      type: item.type,
-      img: item.img,
-      system: {
-        ...cloneDefault(item.system),
-        quantity: buyQty,
-        equipped: false,
-        containerId: null,
-      },
-    });
-    buyer.items.push(purchased);
-  } else {
-    const moved = transferInventoryItem(merchant, buyer, itemId, buyQty);
-    return {
-      ok: moved.ok,
-      error: moved.error,
-      updatedMerchant: moved.updatedSource,
-      updatedCustomer: moved.updatedTarget,
-      totalCost,
-      quantity: moved.transferredQuantity,
-    };
-  }
-
-  return {
-    ok: true,
-    updatedMerchant: merchant,
-    updatedCustomer: buyer,
-    totalCost,
-    quantity: buyQty,
-  };
-}
-
-/**
- * Sells an item from a Character to a Merchant at `sellMultiplier` (default 50% PF2e rule),
- * verifying merchant funds unless `infiniteFunds` is enabled.
- */
-export function sellToMerchant(
-  merchantActor: ActorDocument,
-  sellerActor: ActorDocument,
-  itemId: string,
-  quantity = 1,
-): MerchantTransactionOutcome {
-  const merchant = cloneDefault(merchantActor);
-  const seller = cloneDefault(sellerActor);
-  const mSys = LootSystemSchema.parse(merchant.system ?? {});
-
-  const idx = seller.items.findIndex((i) => i.id === itemId);
-  if (idx < 0) {
-    return {
-      ok: false,
-      error: 'Item not found in seller inventory.',
-      updatedMerchant: merchant,
-      updatedCustomer: seller,
-      totalCost: { pp: 0, gp: 0, sp: 0, cp: 0 },
-      quantity: 0,
-    };
-  }
-
-  const item = seller.items[idx]!;
-  const availQty = typeof item.system.quantity === 'number' ? item.system.quantity : 1;
-  const sellQty = Math.min(availQty, Math.max(1, Math.trunc(quantity)));
-  const unitCp = getItemUnitPriceCp(item);
-  const payout = multiplyCoinsValue(
-    copperToCoins(Math.round(unitCp * sellQty)),
-    mSys.merchant.sellMultiplier,
-  );
-
-  if (!mSys.merchant.infiniteFunds) {
-    const payment = subtractCoins(mSys.coins, payout);
-    if (!payment.ok) {
-      return {
-        ok: false,
-        error: `Merchant cannot afford payout (short by ${payment.shortfallCp} cp).`,
-        updatedMerchant: merchant,
-        updatedCustomer: seller,
-        totalCost: payout,
-        quantity: 0,
-      };
-    }
-    merchant.system.coins = payment.remaining;
-  }
-
-  const sellerCoins = normalizeCoins(seller.system.coins as Partial<Coins> | undefined);
-  seller.system.coins = addCoins(sellerCoins, payout);
-
-  const moved = transferInventoryItem(seller, merchant, itemId, sellQty);
-  return {
-    ok: moved.ok,
-    error: moved.error,
-    updatedMerchant: moved.updatedTarget,
-    updatedCustomer: moved.updatedSource,
-    totalCost: payout,
-    quantity: moved.transferredQuantity,
-  };
-}
-
 // ---------------------------------------------------------------------------
 // 3. VEHICLE
 // ---------------------------------------------------------------------------
+export interface ParsedPilotingOption {
+  readonly label: string;
+  readonly checkType: string;
+  readonly dc: number;
+}
+
 export interface VehicleDerivedData {
   readonly level: number;
   readonly ac: number;
+  readonly acReport: RollInspectionReport;
   readonly fortitude: number;
+  readonly fortitudeReport: RollInspectionReport;
+  readonly hitPoints: RollInspectionReport;
   readonly hardness: number;
   readonly hp: number;
+  readonly currentHp: number;
   readonly maxHp: number;
+  readonly tempHp: number;
   readonly brokenThreshold: number;
   readonly isBroken: boolean;
   readonly isDestroyed: boolean;
   readonly pilotingCheck: string;
   readonly pilotingDC: number;
+  readonly pilotingOptions: readonly ParsedPilotingOption[];
   readonly collisionDC: number;
   readonly collisionDamage: string;
+  readonly effectiveSize: CreatureSize;
+  readonly traits: readonly string[];
+  readonly iwr: IwrProfile;
+  readonly bulk: InventoryBulkSummary;
+  readonly speeds: Partial<Record<SpeedType, number>>;
+  readonly driveSpeed: number | null;
+  readonly auras: readonly Pf2eAuraDefinition[];
+  readonly tokenOverrides: TokenOverridesState;
+  readonly synthetics: RuleElementSynthetics;
+  readonly rollOptions: readonly string[];
+  readonly domainModifiers: DomainModifiers;
 }
 
-export function prepareVehicleData(actor: ActorDocument): ActorDocument {
-  const sys: VehicleSystemData = VehicleSystemSchema.parse(actor.system ?? {});
+const SPEED_TEXT_MAP: Readonly<Record<string, SpeedType>> = {
+  land: 'land',
+  fly: 'fly',
+  swim: 'swim',
+  climb: 'climb',
+  burrow: 'burrow',
+  'полёт': 'fly',
+  'полет': 'fly',
+  'плавание': 'swim',
+  'лазание': 'climb',
+  'копание': 'burrow',
+};
+
+/** Extracts movement speeds from free-text vehicle speed strings like `"swim 40 feet (rowed, wind)"`. */
+export function parseVehicleSpeedText(
+  speedText: string,
+  fallback?: Partial<Record<SpeedType, number>>,
+): Partial<Record<SpeedType, number>> {
+  const out: Partial<Record<SpeedType, number>> = {};
+  const trimmed = speedText.trim();
+  if (trimmed) {
+    const typedRe = /\b(land|fly|swim|climb|burrow|пол[её]т|плавание|лазание|копание)\s+(\d+)/gi;
+    let match: RegExpExecArray | null;
+    while ((match = typedRe.exec(trimmed)) !== null) {
+      const kind = SPEED_TEXT_MAP[match[1]!.toLowerCase()];
+      const value = Number.parseInt(match[2]!, 10);
+      if (kind && Number.isFinite(value) && value > 0) {
+        out[kind] = value;
+      }
+    }
+    if (Object.keys(out).length === 0) {
+      const plain = /^(\d+)/.exec(trimmed) ?? /(\d+)\s*(?:ft|feet|фт|фут)/i.exec(trimmed);
+      if (plain?.[1]) {
+        const value = Number.parseInt(plain[1], 10);
+        if (Number.isFinite(value) && value > 0) out.land = value;
+      }
+    }
+  }
+  if (Object.keys(out).length === 0 && fallback) {
+    for (const kind of SPEED_TYPES) {
+      const v = fallback[kind];
+      if (typeof v === 'number' && v > 0) out[kind] = v;
+    }
+  }
+  return out;
+}
+
+const PILOTING_SKILL_ALIASES: ReadonlyArray<readonly [RegExp, string]> = SKILL_SLUGS.map((slug) => [
+  new RegExp(
+    `\\b(?:${SKILL_DEFINITIONS[slug].en}|${SKILL_DEFINITIONS[slug].ru})\\b`,
+    'i',
+  ),
+  slug,
+]);
+
+/** Parses `"Sailing Lore (DC 26), Diplomacy (DC 28), or Intimidation (DC 28)"` into clickable check prompts. */
+export function parsePilotingChecks(text: string, fallbackDc = 15): ParsedPilotingOption[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  const options: ParsedPilotingOption[] = [];
+  const dcRe = /([^,;(]+?)\s*\(\s*(?:DC|КС)\s*(\d+)[^)]*\)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = dcRe.exec(trimmed)) !== null) {
+    const rawLabel = m[1]!.trim().replace(/^(?:and|or|и|или)\s+/i, '').trim();
+    const dc = Number.parseInt(m[2]!, 10);
+    if (!rawLabel || !Number.isFinite(dc)) continue;
+    const matched = PILOTING_SKILL_ALIASES.find(([re]) => re.test(rawLabel));
+    options.push({
+      label: rawLabel,
+      checkType: matched ? matched[1] : 'piloting',
+      dc,
+    });
+  }
+  if (options.length > 0) return options;
+  const matched = PILOTING_SKILL_ALIASES.find(([re]) => re.test(trimmed));
+  const inlineDc = /(?:DC|КС)\s*(\d+)/i.exec(trimmed)?.[1];
+  const dc = inlineDc ? Number.parseInt(inlineDc, 10) : fallbackDc;
+  return [
+    {
+      label: trimmed,
+      checkType: matched ? matched[1] : 'piloting',
+      dc: Number.isFinite(dc) && dc > 0 ? dc : 15,
+    },
+  ];
+}
+
+function normalizeVehicleRawSystem(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object') return {};
+  const details =
+    raw.details && typeof raw.details === 'object'
+      ? { ...(raw.details as Record<string, unknown>) }
+      : undefined;
+  if (details) {
+    if (typeof details.passengers === 'number') {
+      details.passengers = details.passengers > 0 ? String(details.passengers) : '';
+    }
+    if (details.price && typeof details.price === 'object') {
+      const p = details.price as Record<string, unknown>;
+      const gp = Number(p.gp ?? 0) + Number(p.pp ?? 0) * 10;
+      details.price = Number.isFinite(gp) && gp >= 0 ? Math.trunc(gp) : 0;
+    }
+    return { ...raw, details };
+  }
+  return raw;
+}
+
+export function prepareVehicleData(
+  actor: ActorDocument,
+  options: Pf2ePrepareOptions = {},
+): ActorDocument {
+  const sys: VehicleSystemData = VehicleSystemSchema.parse(
+    normalizeVehicleRawSystem(actor.system as Record<string, unknown> | undefined),
+  );
   const preparedItems = (actor.items ?? []).map((it) => preparePf2eItem(it, actor));
-  const bt = sys.attributes.hp.brokenThreshold ?? Math.floor(sys.attributes.hp.max / 2);
+  const { level } = sys.details;
+  const toggles = { ...sys.rollOptionToggles, ...options.toggles };
+
+  const conditions: Record<string, number | boolean> = { ...sys.conditions };
+  for (const item of preparedItems) {
+    if (item.type !== 'condition' || item.system.active === false) continue;
+    const slug = typeof item.system.slug === 'string' ? item.system.slug : '';
+    const valObj = item.system.value as { isValued?: boolean; value?: number | null } | undefined;
+    if (slug) conditions[slug] = valObj?.isValued ? (valObj.value ?? 1) : true;
+  }
+
+  const baseMaxHp = Math.max(0, sys.attributes.hp.max);
+  const baseBt = sys.attributes.hp.brokenThreshold ?? Math.floor(baseMaxHp / 2);
+  const hasExplicitBroken = Boolean(conditions.broken);
+  const prelimBroken = (baseMaxHp > 0 && sys.attributes.hp.value <= baseBt) || hasExplicitBroken;
+  const condsWithBroken: Record<string, number | boolean> = prelimBroken
+    ? { ...conditions, broken: true }
+    : conditions;
+
+  const ruleBatches = collectRuleBatches({
+    source: `vehicle:${actor.name}`,
+    level,
+    rules: sys.rules,
+    items: preparedItems,
+  });
+
+  const optionsNow = (): Set<string> => {
+    const opts = buildRollOptions({
+      self: {
+        type: 'vehicle',
+        level,
+        size: sys.traits.size,
+        traits: sys.traits.value,
+        conditions: condsWithBroken,
+      },
+      toggles,
+      extra: options.extraRollOptions,
+    });
+    setHitPointOptions(opts, {
+      value: sys.attributes.hp.value,
+      max: baseMaxHp,
+      temp: sys.attributes.hp.temp,
+    });
+    return opts;
+  };
+
+  const runRules = (current: ReadonlySet<string>): RuleElementSynthetics =>
+    processRuleElements({
+      actorLevel: level,
+      abilities: {},
+      rollOptions: current,
+      toggles,
+      targetTokenId: options.targetTokenId,
+      batches: ruleBatches,
+      actorData: {
+        attributes: {
+          ...sys.attributes,
+          hp: { ...sys.attributes.hp, brokenThreshold: baseBt },
+        },
+        details: sys.details,
+        conditions: conditionValues(condsWithBroken),
+      },
+    });
+
+  addMemoryConditions(ruleBatches, conditions, new Set(), () => runRules(optionsNow()));
+  if (prelimBroken) condsWithBroken.broken = true;
+
+  const rollOptions = optionsNow();
+  const synthetics = runRules(rollOptions);
+  for (const option of synthetics.rollOptions) rollOptions.add(option);
+  for (const trait of synthetics.actorTraits.remove) rollOptions.delete(`self:trait:${trait}`);
+  const traits = applyActorTraits(sys.traits.value, synthetics);
+  const effectiveSize: CreatureSize = synthetics.sizeOverride ?? sys.traits.size;
+
+  const domainMap = new Map<string, Pf2eModifierInput[]>();
+  const addMod = (mod: Pf2eModifierInput): void => {
+    const domain = mod.selector ?? 'all';
+    const list = domainMap.get(domain);
+    if (list) list.push(mod);
+    else domainMap.set(domain, [mod]);
+  };
+  for (const cm of sys.customModifiers) addMod(hazardCustomMod(cm));
+  for (const [domain, list] of synthetics.modifiers.entries()) {
+    for (const mod of list) addMod({ ...mod, selector: domain });
+  }
+  registerConditionModifiers(conditions, domainMap);
+
+  const adjusted = (selector: string, mods: readonly Pf2eModifierInput[]): Pf2eModifierInput[] =>
+    applyModifierAdjustments(selector, mods, synthetics.modifierAdjustments, rollOptions);
+
+  // Hit Points (`VehiclePF2e#prepareDerivedData` -> `HitPointsStatistic`)
+  const hitPoints = inspectStatistic(
+    'hp',
+    'Очки здоровья',
+    [
+      {
+        slug: 'base',
+        label: 'Базовые ОЗ',
+        labelRu: 'Базовые ОЗ',
+        labelEn: 'Base HP',
+        type: 'untyped',
+        modifier: baseMaxHp,
+        stackable: true,
+      },
+      ...adjusted('hp', collectBySelector(domainMap, 'hp')),
+    ],
+    rollOptions,
+    { baseValue: 0 },
+  );
+  const maxHp = Math.max(0, hitPoints.totalModifier);
+  const brokenThreshold = sys.attributes.hp.brokenThreshold ?? Math.floor(maxHp / 2);
+  const hp = Math.min(sys.attributes.hp.value, maxHp > 0 ? maxHp : sys.attributes.hp.value);
+  const isBroken = (maxHp > 0 && hp <= brokenThreshold) || Boolean(conditions.broken);
+  const isDestroyed = maxHp > 0 && hp <= 0;
+
+  // Canonical `VehiclePF2e#prepareDerivedData`: when broken, inject -2 untyped modifier on AC and saving throws.
+  if (isBroken) {
+    rollOptions.add('self:condition:broken');
+    for (const selector of ['ac', 'saving-throw'] as const) {
+      addMod({
+        slug: 'broken',
+        label: 'Сломан',
+        labelRu: 'Сломан',
+        labelEn: 'Broken',
+        selector,
+        type: 'untyped',
+        modifier: -2,
+        stackable: true,
+        source: 'condition:broken',
+      });
+    }
+  }
+
+  // Armor Class (`VehiclePF2e#prepareDerivedData` -> `ArmorStatistic`)
+  const acReport = inspectStatistic(
+    'ac',
+    'Класс Брони',
+    [
+      {
+        slug: 'base',
+        label: 'Базовый КБ',
+        labelRu: 'Базовый КБ',
+        labelEn: 'Base AC',
+        type: 'untyped',
+        modifier: sys.attributes.ac,
+        stackable: true,
+      },
+      ...adjusted('ac', collectBySelector(domainMap, 'ac')),
+    ],
+    rollOptions,
+    { baseValue: 0 },
+  );
+
+  // Fortitude Save (`VehiclePF2e#prepareSaves`)
+  const fortitudeReport = inspectStatistic(
+    'fortitude',
+    SAVE_LABELS.fortitude.ru,
+    [
+      {
+        slug: 'base',
+        label: 'Модификатор',
+        labelRu: 'Базовое значение',
+        labelEn: 'Base Modifier',
+        type: 'untyped',
+        modifier: sys.attributes.fortitude,
+        stackable: true,
+      },
+      ...adjusted('fortitude', collectBySelector(domainMap, 'fortitude')),
+    ],
+    rollOptions,
+  );
+
+  // Object Immunities (`VehicleSystemData#prepareBaseData`) + implicit exceptions for matching W/R
+  const hasWrittenObjImm = sys.attributes.iwr.immunities.some(
+    (im) => im.type === 'object-immunities',
+  );
+  const ownIwr = hasWrittenObjImm
+    ? sys.attributes.iwr
+    : {
+        ...sys.attributes.iwr,
+        immunities: [
+          { type: 'object-immunities', exceptions: [], source: `${ACTOR_SOURCE}vehicle` },
+          ...sys.attributes.iwr.immunities,
+        ],
+      };
+  const mergedIwr = mergeIwrWithSynthetics(ownIwr, synthetics);
+  const wrTypes = new Set([
+    ...mergedIwr.weaknesses.map((w) => w.type),
+    ...mergedIwr.resistances.map((r) => r.type),
+  ]);
+  const implicitExceptions = (
+    ['bleed', 'mental', 'poison', 'spirit', 'vitality', 'void'] as const
+  ).filter((type) => wrTypes.has(type));
+  const iwr: IwrProfile =
+    implicitExceptions.length === 0
+      ? mergedIwr
+      : {
+          ...mergedIwr,
+          immunities: mergedIwr.immunities.map((im) =>
+            im.type === 'object-immunities'
+              ? {
+                  ...im,
+                  exceptions: [
+                    ...(im.exceptions ?? []),
+                    ...implicitExceptions.filter((ex) => !(im.exceptions ?? []).includes(ex)),
+                  ],
+                }
+              : im,
+          ),
+        };
+
+  // Cargo / Inventory bulk
+  const bulk = calculateInventoryBulk(
+    extractBulkItems(preparedItems.filter(isPhysicalItem)),
+    sys.coins,
+    0,
+  );
+
+  // Drive & parsed movement speeds (`VehicleSystemData#prepareBaseData`)
+  const speeds = parseVehicleSpeedText(sys.details.speed, sys.details.speeds);
+  const parsedDrive = Math.floor(Number.parseInt(sys.details.speed, 10));
+  const driveSpeed =
+    Number.isFinite(parsedDrive) && parsedDrive > 0
+      ? parsedDrive
+      : (Object.values(speeds).find((v) => typeof v === 'number' && v > 0) ?? null);
+
+  const pilotingOptions = parsePilotingChecks(sys.details.pilotingCheck, sys.details.pilotingDC);
+  const effectivePilotingDc = pilotingOptions[0]?.dc ?? sys.details.pilotingDC;
 
   const derived: VehicleDerivedData = {
-    level: sys.details.level,
-    ac: sys.attributes.ac,
-    fortitude: sys.attributes.fortitude,
-    hardness: sys.attributes.hardness,
-    hp: sys.attributes.hp.value,
-    maxHp: sys.attributes.hp.max,
-    brokenThreshold: bt,
-    isBroken: sys.attributes.hp.value <= bt,
-    isDestroyed: sys.attributes.hp.value <= 0,
+    level,
+    ac: acReport.totalModifier,
+    acReport,
+    fortitude: fortitudeReport.totalModifier,
+    fortitudeReport,
+    hitPoints,
+    hardness: Math.max(0, sys.attributes.hardness),
+    hp,
+    currentHp: hp,
+    maxHp,
+    tempHp: sys.attributes.hp.temp,
+    brokenThreshold,
+    isBroken,
+    isDestroyed,
     pilotingCheck: sys.details.pilotingCheck,
-    pilotingDC: sys.details.pilotingDC,
+    pilotingDC: effectivePilotingDc,
+    pilotingOptions,
     collisionDC: sys.details.collisionDC,
     collisionDamage: sys.details.collisionDamage,
+    effectiveSize,
+    traits,
+    iwr,
+    bulk,
+    speeds,
+    driveSpeed,
+    auras: synthetics.auras,
+    tokenOverrides: synthetics.tokenOverrides,
+    synthetics,
+    rollOptions: Array.from(rollOptions).sort(),
+    domainModifiers: domainMap,
   };
 
   return {
@@ -584,22 +933,30 @@ export function prepareVehicleData(actor: ActorDocument): ActorDocument {
 export interface FamiliarDerivedData {
   readonly masterId: string | null;
   readonly masterName: string | null;
+  readonly masterAttributeModifier: number;
   readonly level: number;
   readonly maxHp: number;
   readonly currentHp: number;
-  readonly ac: number;
-  readonly saves: Record<SaveType, number>;
-  readonly perception: number;
+  readonly tempHp: number;
+  readonly hitPoints: RollInspectionReport;
+  readonly dying: DyingLimits;
+  readonly ac: RollInspectionReport;
+  readonly saves: Record<SaveType, RollInspectionReport>;
+  readonly perception: RollInspectionReport;
   /** Level alone (`FamiliarPF2e#attackStatistic`). */
-  readonly attack: number;
-  readonly skills: Record<SkillSlug, number>;
+  readonly attack: RollInspectionReport;
+  readonly skills: Record<SkillSlug, RollInspectionReport>;
   readonly speeds: Partial<Record<SpeedType, number>>;
+  readonly speedReports: Partial<Record<SpeedType, RollInspectionReport>>;
+  readonly senses: readonly Pf2eSenseEntry[];
   readonly effectiveSize: CreatureSize;
   readonly traits: readonly string[];
   readonly iwr: IwrProfile;
   readonly auras: readonly Pf2eAuraDefinition[];
+  readonly tokenOverrides: TokenOverridesState;
   readonly synthetics: RuleElementSynthetics;
   readonly rollOptions: readonly string[];
+  readonly domainModifiers: DomainModifiers;
   readonly abilityLimit: number;
   readonly usedAbilities: number;
 }
@@ -638,13 +995,17 @@ export function prepareFamiliarData(
 
   const rawMaster = explicitMaster ?? resolveActorFromContext(sys.master.id, options.worldActors);
   const preparedMaster =
-    rawMaster && rawMaster.type === 'character'
-      ? prepareCharacterData(rawMaster, options)
-      : rawMaster;
+    rawMaster && rawMaster.type === 'character' ? prepareCharacterData(rawMaster, options) : null;
   const masterDerived =
     (preparedMaster?.system.derived as CharacterDerivedData | undefined) ?? null;
 
-  const level = masterDerived?.level ?? 1;
+  // FamiliarPF2e: level is master.level ?? 0; alliance mirrors master ?? 'party'
+  const level = masterDerived?.level ?? 0;
+  const masterAlliance =
+    (preparedMaster?.system.details as { alliance?: unknown } | undefined)?.alliance ?? 'party';
+  const masterAttributeModifier =
+    sys.master.ability && masterDerived ? (masterDerived.abilities[sys.master.ability] ?? 0) : 0;
+
   const conditions = { ...sys.conditions };
   for (const item of preparedItems) {
     if (item.type !== 'condition' || item.system.active === false) continue;
@@ -652,7 +1013,12 @@ export function prepareFamiliarData(
     const valObj = item.system.value as { isValued?: boolean; value?: number | null } | undefined;
     if (slug) conditions[slug] = valObj?.isValued ? (valObj.value ?? 1) : true;
   }
-  // Without a master the rules of a familiar do nothing
+
+  const baseTraits = [...new Set(['minion', ...sys.traits.value])];
+  const toggles = { ...sys.rollOptionToggles, ...options.toggles };
+  const suboptionSelections = sys.suboptionSelections;
+
+  // Without a master the rules of a familiar do nothing (`FamiliarPF2e#prepareRuleElements`)
   const ruleBatches = preparedMaster
     ? collectRuleBatches({
         source: `familiar:${actor.name}`,
@@ -667,10 +1033,10 @@ export function prepareFamiliarData(
         type: 'familiar',
         level,
         size: sys.traits.size,
-        traits: sys.traits.value,
+        traits: baseTraits,
         conditions,
       },
-      toggles: options.toggles,
+      toggles,
       extra: options.extraRollOptions,
     });
   const runRules = (current: ReadonlySet<string>): RuleElementSynthetics =>
@@ -678,112 +1044,277 @@ export function prepareFamiliarData(
       actorLevel: level,
       abilities: masterDerived?.abilities ?? {},
       rollOptions: current,
-      toggles: options.toggles,
+      toggles,
+      suboptionSelections,
+      targetTokenId: options.targetTokenId,
       batches: ruleBatches,
       actorData: {
-        attributes: { ...sys.attributes },
+        attributes: { ...sys.attributes, hp: { ...sys.attributes.hp } },
         conditions: conditionValues(conditions),
+        masterAttributeModifier,
+        masterAbilityModifier: masterAttributeModifier,
       },
     });
   addMemoryConditions(ruleBatches, conditions, new Set(), () => runRules(optionsNow()));
 
   const domains = new Map<string, Pf2eModifierInput[]>();
+  const addDomainMod = (mod: Pf2eModifierInput): void => {
+    const domain = mod.selector ?? 'all';
+    const list = domains.get(domain);
+    if (list) list.push(mod);
+    else domains.set(domain, [mod]);
+  };
+  for (const cm of sys.customModifiers) addDomainMod(hazardCustomMod(cm));
   const { drainedValue } = registerConditionModifiers(conditions, domains);
+
   const rollOptions = optionsNow();
   const synthetics = runRules(rollOptions);
   for (const opt of synthetics.rollOptions) rollOptions.add(opt);
   for (const trait of synthetics.actorTraits.remove) rollOptions.delete(`self:trait:${trait}`);
   for (const [domain, list] of synthetics.modifiers) {
-    domains.set(domain, [...(domains.get(domain) ?? []), ...list]);
+    for (const mod of list) addDomainMod({ ...mod, selector: domain });
   }
 
-  /** Sum of the modifiers of a statistic; a familiar never benefits from item bonuses. */
-  const bonusTo = (selector: string, own = collectBySelector(domains, selector)): number => {
-    const mods = applyModifierAdjustments(
-      selector,
-      own,
-      synthetics.modifierAdjustments,
-      rollOptions,
-    ).filter((m) => !(m.type === 'item' && m.modifier > 0));
-    return mods.length > 0
-      ? resolveStatisticModifiers(selector, selector, mods, rollOptions).totalModifier
-      : 0;
-  };
+  /** Modifiers of a statistic; a familiar never benefits from item bonuses (`CRB pg 217`). */
+  const domainMods = (
+    selector: string,
+    own: readonly Pf2eModifierInput[] = collectBySelector(domains, selector),
+  ): Pf2eModifierInput[] =>
+    applyModifierAdjustments(selector, own, synthetics.modifierAdjustments, rollOptions).map((m) =>
+      m.type === 'item' && m.modifier > 0 ? { ...m, enabled: false } : m,
+    );
 
-  // The ability is either in the list of the sheet or an item with its own rule
-  const hasTough =
-    sys.details.abilities.some((a) => a.toLowerCase() === 'tough') &&
-    !preparedItems.some((it) => it.system.slug === 'tough');
-  const maxHp = Math.max(
-    1,
-    Math.max(5, level * (hasTough ? 7 : 5)) + bonusTo('hp') - drainedValue * level,
-  );
-  const currentHp = Math.min(sys.attributes.hp.value, maxHp);
+  // Hit Points (`HitPointsStatistic(this, { baseMax: level * 5 })`)
+  const baseMaxHp = level * 5;
+  const hpMods: Pf2eModifierInput[] = [
+    ...(baseMaxHp > 0
+      ? [
+          {
+            slug: 'base',
+            label: 'Базовое',
+            labelRu: 'Базовое',
+            labelEn: 'Base',
+            type: 'untyped' as const,
+            modifier: baseMaxHp,
+            stackable: true,
+          },
+        ]
+      : []),
+    ...(drainedValue > 0 && level > 0
+      ? [
+          {
+            slug: 'drained',
+            label: 'Истощение',
+            labelRu: 'Истощение',
+            labelEn: 'Drained',
+            type: 'untyped' as const,
+            modifier: -drainedValue * level,
+            stackable: true,
+          },
+        ]
+      : []),
+    ...domainMods('hp'),
+  ];
+  const hitPoints = inspectStatistic('hp', 'ОЗ', hpMods, rollOptions);
+  const maxHp =
+    level > 0 ? Math.max(1, hitPoints.totalModifier) : Math.max(0, hitPoints.totalModifier);
+  const currentHp = Math.max(0, Math.min(sys.attributes.hp.value, maxHp));
+  const tempHp = sys.attributes.hp.temp;
+  setHitPointOptions(rollOptions, { value: currentHp, max: maxHp, temp: tempHp });
 
-  // Master AC & Saves without circumstance/status bonuses (exact PF2e Player Core Familiar rule)
-  const ac =
-    (masterDerived
-      ? 10 + stripTransientModTypes(masterDerived.ac.appliedModifiers)
-      : 10 + level + 2) + bonusTo('ac');
+  // Armor Class (`FamiliarPF2e#prepareDerivedData`): master AC without status/circumstance
+  const acMods: Pf2eModifierInput[] = [
+    ...(masterDerived
+      ? [
+          {
+            slug: 'base',
+            label: 'КБ хозяина',
+            labelRu: 'КБ хозяина',
+            labelEn: "Master's Armor Class",
+            type: 'untyped' as const,
+            modifier: stripTransientModTypes(masterDerived.ac.appliedModifiers),
+            stackable: true,
+          },
+        ]
+      : []),
+    ...domainMods('ac'),
+  ];
+  const ac = inspectStatistic('ac', 'Класс Брони', acMods, rollOptions, { baseValue: 10 });
 
-  const saveOf = (save: SaveType): number =>
-    (masterDerived
+  // Saving Throws: master saves without status/circumstance
+  const saves = {} as Record<SaveType, RollInspectionReport>;
+  for (const save of SAVE_TYPES) {
+    const masterMod = masterDerived
       ? stripTransientModTypes(masterDerived.saves[save].appliedModifiers)
-      : level + 2) + bonusTo(save);
-  const saves: Record<SaveType, number> = {
-    fortitude: saveOf('fortitude'),
-    reflex: saveOf('reflex'),
-    will: saveOf('will'),
+      : 0;
+    saves[save] = inspectStatistic(
+      save,
+      SAVE_LABELS[save].ru,
+      [
+        {
+          slug: 'base',
+          label: `Спасбросок хозяина (${SAVE_LABELS[save].ru})`,
+          labelRu: `Спасбросок хозяина (${SAVE_LABELS[save].ru})`,
+          labelEn: `Master's ${SAVE_LABELS[save].en}`,
+          type: 'untyped',
+          modifier: masterMod,
+          stackable: true,
+        },
+        ...domainMods(save),
+      ],
+      rollOptions,
+    );
+  }
+
+  // Master level & attribute modifier (at least +3 for Perception, Acrobatics, Stealth)
+  const masterLevel = options.proficiencyWithoutLevel ? 0 : level;
+  const masterLevelMod: Pf2eModifierInput = {
+    slug: 'master-level',
+    label: 'Уровень хозяина',
+    labelRu: 'Уровень хозяина',
+    labelEn: "Master's Level",
+    type: 'untyped',
+    modifier: masterLevel,
+    stackable: true,
   };
+  const attributeMod: Pf2eModifierInput =
+    masterAttributeModifier > 2 && sys.master.ability
+      ? {
+          slug: 'master-attribute',
+          label: `Характеристика хозяина (${ATTRIBUTE_LABELS[sys.master.ability].ru})`,
+          labelRu: `Характеристика хозяина (${ATTRIBUTE_LABELS[sys.master.ability].ru})`,
+          labelEn: `Master's ${ATTRIBUTE_LABELS[sys.master.ability].en}`,
+          type: 'untyped',
+          modifier: masterAttributeModifier,
+          stackable: true,
+        }
+      : {
+          slug: 'minimum-attribute',
+          label: 'Мин. модификатор',
+          labelRu: 'Мин. модификатор',
+          labelEn: 'Minimum Attribute Modifier',
+          type: 'untyped',
+          modifier: 3,
+          stackable: true,
+        };
 
-  const levelBonus = options.proficiencyWithoutLevel ? 0 : level;
-  // At least +3, whatever the attribute of the master
-  const attributeBonus = Math.max(3, masterDerived?.abilities[sys.master.ability] ?? 3);
-  const skills = Object.fromEntries(
-    SKILL_SLUGS.map((slug) => [
+  const perception = inspectStatistic(
+    'perception',
+    'Внимание',
+    [masterLevelMod, attributeMod, ...domainMods('perception')],
+    rollOptions,
+  );
+  const attack = inspectStatistic(
+    'attack-roll',
+    'Проверка атаки',
+    [masterLevelMod, ...domainMods('attack-roll')],
+    rollOptions,
+  );
+
+  const skills = {} as Record<SkillSlug, RollInspectionReport>;
+  for (const slug of SKILL_SLUGS) {
+    const baseMods =
+      slug === 'acrobatics' || slug === 'stealth'
+        ? [masterLevelMod, attributeMod]
+        : [masterLevelMod];
+    skills[slug] = inspectStatistic(
       slug,
-      levelBonus +
-        (slug === 'acrobatics' || slug === 'stealth' ? attributeBonus : 0) +
-        bonusTo(slug),
-    ]),
-  ) as Record<SkillSlug, number>;
+      SKILL_DEFINITIONS[slug].ru,
+      [...baseMods, ...domainMods(slug)],
+      rollOptions,
+    );
+  }
 
+  // Movement (`CreaturePF2e#prepareMovementData`): base 25 ft land + BaseSpeed rules
   const speeds: Partial<Record<SpeedType, number>> = {};
+  const speedReports: Partial<Record<SpeedType, RollInspectionReport>> = {};
   for (const st of SPEED_TYPES) {
     const { value, fromLand } = selectBaseSpeed(
       st,
-      sys.attributes.speed[st],
+      st === 'land' ? 25 : 0,
       synthetics.baseSpeeds,
       speeds.land ?? 0,
     );
     if (value <= 0) continue;
     const selector = `${st}-speed`;
-    speeds[st] = Math.max(
-      5,
-      value + bonusTo(selector, fromLand ? (domains.get(selector) ?? []) : undefined),
+    const spMods = domainMods(
+      selector,
+      fromLand ? (domains.get(selector) ?? []) : collectBySelector(domains, selector),
     );
+    const report = inspectStatistic(
+      selector,
+      SPEED_LABELS[st].ru,
+      [
+        {
+          slug: 'base',
+          label: 'Базовая скорость',
+          labelRu: 'Базовая скорость',
+          labelEn: 'Base Speed',
+          type: 'untyped',
+          modifier: value,
+          stackable: true,
+        },
+        ...spMods,
+      ],
+      rollOptions,
+    );
+    speedReports[st] = report;
+    speeds[st] = Math.max(5, report.totalModifier);
+    rollOptions.add(`speed:${st}`);
   }
 
+  // Senses (`FamiliarSystemData#prepareBaseData`): low-light vision + Sense rules
+  const senseMap = new Map<string, Pf2eSenseEntry>();
+  for (const entry of [
+    { type: 'low-light-vision', acuity: 'precise' as const, range: null },
+    ...sys.senses,
+    ...synthetics.senses.map((sr) => ({
+      type: sr.selector,
+      acuity: sr.acuity,
+      range: sr.range,
+    })),
+  ]) {
+    senseMap.set(entry.type, entry);
+  }
+  const senses = Array.from(senseMap.values());
+
+  const traits = applyActorTraits(baseTraits, synthetics).sort();
+  const baseIwr: IwrProfile = {
+    ...sys.attributes.iwr,
+    immunities: [
+      ...sys.attributes.iwr.immunities,
+      ...traitImmunities(traits, sys.attributes.iwr.immunities),
+    ],
+  };
+
   const derived: FamiliarDerivedData = {
-    masterId: preparedMaster?.id ?? sys.master.id,
+    masterId: preparedMaster?.id ?? null,
     masterName: preparedMaster?.name ?? null,
+    masterAttributeModifier,
     level,
     maxHp,
     currentHp,
+    tempHp,
+    hitPoints,
+    dying: dyingLimits(synthetics.activeEffectLikes),
     ac,
     saves,
-    perception: levelBonus + attributeBonus + bonusTo('perception'),
-    attack: levelBonus + bonusTo('attack-roll'),
+    perception,
+    attack,
     skills,
     speeds,
-    abilityLimit: sys.details.abilityCount,
-    usedAbilities: sys.details.abilities.length,
+    speedReports,
+    senses,
+    abilityLimit: masterDerived?.familiarAbilities ?? 0,
+    usedAbilities: preparedItems.filter((it) => it.type === 'action').length,
     effectiveSize: synthetics.sizeOverride ?? sys.traits.size,
-    traits: applyActorTraits(sys.traits.value, synthetics),
-    iwr: mergeIwrWithSynthetics(sys.attributes.iwr, synthetics),
+    traits,
+    iwr: mergeIwrWithSynthetics(baseIwr, synthetics),
     auras: synthetics.auras,
+    tokenOverrides: synthetics.tokenOverrides,
     synthetics,
     rollOptions: [...rollOptions].sort(),
+    domainModifiers: domains,
   };
 
   return {
@@ -791,11 +1322,17 @@ export function prepareFamiliarData(
     items: preparedItems,
     system: {
       ...sys,
+      details: {
+        ...sys.details,
+        alliance: masterAlliance,
+        level,
+      },
       attributes: {
         ...sys.attributes,
         hp: {
           ...sys.attributes.hp,
-          value: currentHp,
+          // Keep source hp.value intact while unbound (matching Foundry _source) so binding a master restores initial HP
+          value: preparedMaster ? currentHp : sys.attributes.hp.value,
           max: maxHp,
         },
       },
@@ -805,26 +1342,136 @@ export function prepareFamiliarData(
 }
 
 // ---------------------------------------------------------------------------
-// 5. PARTY (Overview, Shared Stash, XP & Treasure Distribution, Scene Transfer)
+// 5. PARTY (Overview, Exploration, Shared Stash, Active Party, XP Distribution)
 // ---------------------------------------------------------------------------
+const PARTY_CREATURE_TYPES = new Set(['character', 'npc', 'familiar']);
+
+const PARTY_KNOWLEDGE_SKILLS: readonly SkillSlug[] = [
+  'arcana',
+  'crafting',
+  'medicine',
+  'nature',
+  'occultism',
+  'religion',
+  'society',
+];
+
+/** Max speed for daily hexploration activities (`CONFIG.PF2E.hexplorationActivities`). */
+export const HEXPLORATION_ACTIVITIES: readonly {
+  readonly maxSpeed: number;
+  readonly activities: number;
+}[] = [
+  { maxSpeed: 10, activities: 0.5 },
+  { maxSpeed: 25, activities: 1 },
+  { maxSpeed: 40, activities: 2 },
+  { maxSpeed: 55, activities: 3 },
+  { maxSpeed: Infinity, activities: 4 },
+];
+
+export function hexplorationActivitiesForSpeed(speed: number): number {
+  if (!Number.isFinite(speed) || speed <= 0) return 0;
+  return HEXPLORATION_ACTIVITIES.find((entry) => speed <= entry.maxSpeed)?.activities ?? 4;
+}
+
+/** Resolves the active Party actor from world actors (`activeParty` setting -> `details.active` -> first party). */
+export function resolveActiveParty(
+  actors: readonly ActorDocument[],
+  activePartyId?: string | null,
+): ActorDocument | null {
+  const parties = actors.filter((a) => a.type === 'party');
+  if (parties.length === 0) return null;
+  if (activePartyId) {
+    const bySetting = parties.find((a) => a.id === activePartyId);
+    if (bySetting) return bySetting;
+  }
+  return (
+    parties.find((a) => (a.system.details as { active?: unknown } | undefined)?.active === true) ??
+    parties[0]!
+  );
+}
+
+export interface PartyMemberSkillEntry {
+  readonly slug: string;
+  readonly label?: string;
+  readonly mod: number;
+  readonly rank: ProficiencyRank;
+  readonly proficient: boolean;
+}
+
+export interface PartyMemberExplorationActivity {
+  readonly id: string;
+  readonly name: string;
+  readonly img: string;
+  readonly traits: readonly string[];
+  readonly description: string;
+}
+
 export interface PartyMemberSummary {
   readonly id: string;
   readonly name: string;
+  readonly actorType: 'character' | 'npc' | 'familiar';
+  readonly img: string;
   readonly level: number;
+  readonly blurb: string;
+  readonly blurbKind: 'character' | 'familiar' | 'npc' | 'none';
+  readonly ancestryName: string;
+  readonly className: string;
+  readonly masterName: string;
+  readonly genderPronouns: string;
   readonly hp: number;
   readonly maxHp: number;
+  readonly tempHp: number;
   readonly ac: number;
   readonly perception: number;
+  readonly perceptionDc: number;
+  readonly perceptionRank: ProficiencyRank;
+  readonly perceptionReport: RollInspectionReport;
   readonly fortitude: number;
   readonly reflex: number;
   readonly will: number;
   readonly landSpeed: number;
+  readonly travelSpeed: number;
+  readonly speeds: Partial<Record<SpeedType, number>>;
   readonly carriedBulk: number;
+  readonly carriedLightUnits: number;
+  readonly hasBulk: boolean;
   readonly isEncumbered: boolean;
+  readonly coinsCp: number;
+  readonly totalWealthCp: number;
   readonly languages: readonly string[];
+  /** Condensed senses with full acuity & range (`condenseSenses`). */
+  readonly senseEntries: readonly Pf2eSenseEntry[];
+  /** Slugs of condensed senses (kept for backward compatibility). */
   readonly senses: readonly string[];
-  /** Names of the exploration activities the character does now. */
+  /** Top 4 proficient non-lore skills (`overview.hbs`). */
+  readonly bestSkills: readonly PartyMemberSkillEntry[];
+  readonly skills: Record<SkillSlug, PartyMemberSkillEntry>;
+  readonly loreSkills: readonly PartyMemberSkillEntry[];
+  /** Active exploration activities for character members (`exploration.hbs`). */
+  readonly activities: readonly PartyMemberExplorationActivity[];
+  /** Names of active exploration activities (kept for backward compatibility). */
   readonly exploration: readonly string[];
+}
+
+export interface PartySummarySkill {
+  readonly slug: string;
+  readonly label?: string;
+  readonly mod: number;
+  readonly rank: ProficiencyRank;
+  readonly members: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly mod: number;
+    readonly rank: ProficiencyRank;
+  }[];
+}
+
+export interface PartyExplorationSummary {
+  readonly speed: number;
+  readonly feetPerMinute: number;
+  readonly milesPerHour: number;
+  readonly milesPerDay: number;
+  readonly activities: number;
 }
 
 export interface PartyDerivedData {
@@ -833,13 +1480,323 @@ export interface PartyDerivedData {
   readonly averageLevel: number;
   readonly minLevel: number;
   readonly maxLevel: number;
+  readonly travelSpeed: number;
+  readonly explorationSummary: PartyExplorationSummary;
   readonly allLanguages: readonly string[];
+  readonly languageSpeakers: Readonly<Record<string, readonly string[]>>;
   readonly allSenses: readonly string[];
+  readonly skillsSummary: readonly PartySummarySkill[];
+  readonly knowledgeRegular: readonly PartySummarySkill[];
+  readonly knowledgeLore: readonly PartySummarySkill[];
   readonly highestPerception: number | null;
   readonly lowestPerception: number | null;
+  /** Alias for `stashBulk` so `Pf2eCharInventoryTab` (`GearDerived`) works directly. */
+  readonly bulk: InventoryBulkSummary;
+  readonly effectiveSize: CreatureSize;
   readonly stashBulk: InventoryBulkSummary;
   readonly stashCoinsCp: number;
+  readonly stashWealthCp: number;
   readonly totalPartyCoinsCp: number;
+  readonly totalPartyWealthCp: number;
+  readonly totalPartyLightUnits: number;
+  readonly orphaned: readonly ItemDocument[];
+}
+
+function actorWealthCp(actor: ActorDocument): { coinsCp: number; totalWealthCp: number } {
+  const coinsCp = coinsToCopper(
+    normalizeCoins(actor.system.coins as Partial<Coins> | undefined),
+  );
+  const itemsCp = (actor.items ?? [])
+    .filter((it) => isPhysicalItem(it))
+    .reduce((sum, it) => sum + priceInCopper(it, itemQuantity(it)), 0);
+  return { coinsCp, totalWealthCp: coinsCp + itemsCp };
+}
+
+function travelSpeedOf(speeds: Partial<Record<string, number>>): number {
+  const land = Number(speeds.land ?? 0);
+  if (land > 0) return land;
+  const best = Math.max(0, ...Object.values(speeds).map((v) => Number(v ?? 0)));
+  return Number.isFinite(best) ? best : 0;
+}
+
+function normalizeLanguageList(raw: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const entry of raw) {
+    const slug = languageSlug(entry);
+    if (slug) out.add(slug);
+  }
+  return [...out];
+}
+
+function extractItemTraits(item: ItemDocument): string[] {
+  const traits = (item.system.traits as { value?: unknown } | undefined)?.value;
+  return Array.isArray(traits) ? traits.map(String) : [];
+}
+
+function extractItemDescription(item: ItemDocument): string {
+  const desc = item.system.description;
+  if (typeof desc === 'string') return desc;
+  if (desc && typeof desc === 'object' && 'value' in desc) {
+    return String((desc as { value?: unknown }).value ?? '');
+  }
+  return '';
+}
+
+function summarizePartyMember(
+  raw: ActorDocument,
+  options: Pf2ePrepareOptions,
+): PartyMemberSummary | null {
+  if (!PARTY_CREATURE_TYPES.has(raw.type)) return null;
+
+  if (raw.type === 'character') {
+    const prepared = prepareCharacterData(raw, options);
+    const d = prepared.system.derived as CharacterDerivedData;
+    const activeIds = Array.isArray(prepared.system.exploration)
+      ? (prepared.system.exploration as string[])
+      : [];
+    const activities: PartyMemberExplorationActivity[] = activeIds
+      .map((id) => prepared.items.find((it) => it.id === id))
+      .filter((it): it is ItemDocument => Boolean(it))
+      .map((it) => ({
+        id: it.id,
+        name: it.name,
+        img: it.img || '',
+        traits: extractItemTraits(it),
+        description: extractItemDescription(it),
+      }));
+
+    const ancestryName =
+      prepared.items.find((it) => it.type === 'ancestry')?.name ??
+      String((prepared.system.details as { ancestry?: unknown } | undefined)?.ancestry ?? '');
+    const className =
+      prepared.items.find((it) => it.type === 'class')?.name ??
+      String((prepared.system.details as { class?: unknown } | undefined)?.class ?? '');
+    const rawGender = (prepared.system.details as { gender?: unknown } | undefined)?.gender;
+    const genderPronouns =
+      typeof rawGender === 'string'
+        ? rawGender.trim()
+        : String((rawGender as { value?: unknown } | undefined)?.value ?? '').trim();
+
+    const skills = {} as Record<SkillSlug, PartyMemberSkillEntry>;
+    for (const slug of SKILL_SLUGS) {
+      const st = d.skills[slug];
+      skills[slug] = {
+        slug,
+        mod: st.totalModifier,
+        rank: st.rank,
+        proficient: st.rank > 0,
+      };
+    }
+    const bestSkills = Object.values(skills)
+      .filter((s) => s.proficient)
+      .sort((a, b) => b.mod - a.mod || b.rank - a.rank)
+      .slice(0, 4);
+    const loreSkills: PartyMemberSkillEntry[] = d.loreSkills.map((ls) => ({
+      slug: ls.slug,
+      label: ls.labelRu || ls.labelEn || ls.slug,
+      mod: ls.totalModifier,
+      rank: ls.rank,
+      proficient: ls.rank > 0,
+    }));
+
+    const langs = normalizeLanguageList(d.languages.known);
+    const senseEntries = condenseSenses(d.senses);
+    const { coinsCp, totalWealthCp } = actorWealthCp(prepared);
+
+    return {
+      id: prepared.id,
+      name: prepared.name,
+      actorType: 'character',
+      img: prepared.img || '',
+      level: d.level,
+      blurb: [ancestryName, className].filter(Boolean).join(' '),
+      blurbKind: ancestryName || className ? 'character' : 'none',
+      ancestryName,
+      className,
+      masterName: '',
+      genderPronouns,
+      hp: d.currentHp,
+      maxHp: d.maxHp,
+      tempHp: d.tempHp,
+      ac: d.ac.dc,
+      perception: d.perception.totalModifier,
+      perceptionDc: d.perception.dc,
+      perceptionRank: d.ranks.perception,
+      perceptionReport: d.perception,
+      fortitude: d.saves.fortitude.totalModifier,
+      reflex: d.saves.reflex.totalModifier,
+      will: d.saves.will.totalModifier,
+      landSpeed: d.speeds.land,
+      travelSpeed: travelSpeedOf(d.speeds),
+      speeds: d.speeds,
+      carriedBulk: d.bulk.carriedBulk,
+      carriedLightUnits: d.bulk.totalLightUnits,
+      hasBulk: true,
+      isEncumbered: d.bulk.isEncumbered,
+      coinsCp,
+      totalWealthCp,
+      languages: langs,
+      senseEntries,
+      senses: senseEntries.map((s) => s.type),
+      bestSkills,
+      skills,
+      loreSkills,
+      activities,
+      exploration: activities.map((a) => a.name),
+    };
+  }
+
+  if (raw.type === 'npc') {
+    const prepared = prepareNpcData(raw, options);
+    const d = prepared.system.derived as NpcDerivedData;
+    const details = (prepared.system.details ?? {}) as {
+      blurb?: unknown;
+      languages?: unknown;
+    };
+    const blurb = typeof details.blurb === 'string' ? details.blurb.trim() : '';
+    const rawLangs = Array.isArray(details.languages) ? details.languages.map(String) : [];
+    const langs = normalizeLanguageList(rawLangs);
+    const senseEntries = condenseSenses(d.senses);
+    const { coinsCp, totalWealthCp } = actorWealthCp(prepared);
+
+    const skills = {} as Record<SkillSlug, PartyMemberSkillEntry>;
+    const proficientCore: PartyMemberSkillEntry[] = [];
+    for (const slug of SKILL_SLUGS) {
+      const trained = d.skills[slug];
+      const fallback = d.otherSkills[slug];
+      const mod = trained?.totalModifier ?? fallback?.totalModifier ?? 0;
+      const entry: PartyMemberSkillEntry = {
+        slug,
+        mod,
+        rank: trained ? 1 : 0,
+        proficient: Boolean(trained),
+      };
+      skills[slug] = entry;
+      if (trained) proficientCore.push(entry);
+    }
+    const bestSkills = proficientCore.sort((a, b) => b.mod - a.mod).slice(0, 4);
+    const loreSkills: PartyMemberSkillEntry[] = Object.entries(d.skills)
+      .filter(([slug]) => !(SKILL_SLUGS as readonly string[]).includes(slug))
+      .map(([slug, rep]) => ({
+        slug,
+        label: d.skillInfo[slug]?.labelRu || rep.label || slug,
+        mod: rep.totalModifier,
+        rank: 1 as ProficiencyRank,
+        proficient: true,
+      }));
+
+    const tempHp = Number(
+      (prepared.system.attributes as { hp?: { temp?: unknown } } | undefined)?.hp?.temp ?? 0,
+    );
+    const speeds: Partial<Record<SpeedType, number>> = {};
+    for (const st of SPEED_TYPES) {
+      const val = Number(d.speeds[st] ?? 0);
+      if (val > 0) speeds[st] = val;
+    }
+
+    return {
+      id: prepared.id,
+      name: prepared.name,
+      actorType: 'npc',
+      img: prepared.img || '',
+      level: d.effectiveLevel,
+      blurb,
+      blurbKind: blurb ? 'npc' : 'none',
+      ancestryName: '',
+      className: '',
+      masterName: '',
+      genderPronouns: '',
+      hp: d.currentHp,
+      maxHp: d.maxHp,
+      tempHp: Number.isFinite(tempHp) ? Math.max(0, Math.trunc(tempHp)) : 0,
+      ac: d.ac.dc,
+      perception: d.perception.totalModifier,
+      perceptionDc: d.perception.dc,
+      perceptionRank: 0,
+      perceptionReport: d.perception,
+      fortitude: d.saves.fortitude.totalModifier,
+      reflex: d.saves.reflex.totalModifier,
+      will: d.saves.will.totalModifier,
+      landSpeed: speeds.land ?? 0,
+      travelSpeed: travelSpeedOf(speeds),
+      speeds,
+      carriedBulk: d.bulk.carriedBulk,
+      carriedLightUnits: d.bulk.totalLightUnits,
+      hasBulk: true,
+      isEncumbered: d.bulk.isEncumbered,
+      coinsCp,
+      totalWealthCp,
+      languages: langs,
+      senseEntries,
+      senses: senseEntries.map((s) => s.type),
+      bestSkills,
+      skills,
+      loreSkills,
+      activities: [],
+      exploration: [],
+    };
+  }
+
+  // Familiar
+  const prepared = prepareFamiliarData(raw, options);
+  const d = prepared.system.derived as FamiliarDerivedData;
+  const senseEntries = condenseSenses(d.senses);
+  const skills = {} as Record<SkillSlug, PartyMemberSkillEntry>;
+  for (const slug of SKILL_SLUGS) {
+    const rep = d.skills[slug];
+    skills[slug] = {
+      slug,
+      mod: rep.totalModifier,
+      rank: 0,
+      proficient: slug === 'acrobatics' || slug === 'stealth' || rep.appliedModifiers.length > 1,
+    };
+  }
+  const bestSkills = Object.values(skills)
+    .filter((s) => s.proficient)
+    .sort((a, b) => b.mod - a.mod)
+    .slice(0, 4);
+
+  return {
+    id: prepared.id,
+    name: prepared.name,
+    actorType: 'familiar',
+    img: prepared.img || '',
+    level: d.level,
+    blurb: d.masterName ?? '',
+    blurbKind: d.masterName ? 'familiar' : 'none',
+    ancestryName: '',
+    className: '',
+    masterName: d.masterName ?? '',
+    genderPronouns: '',
+    hp: d.currentHp,
+    maxHp: d.maxHp,
+    tempHp: d.tempHp,
+    ac: d.ac.dc,
+    perception: d.perception.totalModifier,
+    perceptionDc: d.perception.dc,
+    perceptionRank: 0,
+    perceptionReport: d.perception,
+    fortitude: d.saves.fortitude.totalModifier,
+    reflex: d.saves.reflex.totalModifier,
+    will: d.saves.will.totalModifier,
+    landSpeed: d.speeds.land ?? 0,
+    travelSpeed: travelSpeedOf(d.speeds),
+    speeds: d.speeds,
+    carriedBulk: 0,
+    carriedLightUnits: 0,
+    hasBulk: false,
+    isEncumbered: false,
+    coinsCp: 0,
+    totalWealthCp: 0,
+    languages: [],
+    senseEntries,
+    senses: senseEntries.map((s) => s.type),
+    bestSkills,
+    skills,
+    loreSkills: [],
+    activities: [],
+    exploration: [],
+  };
 }
 
 export function preparePartyData(
@@ -849,6 +1806,7 @@ export function preparePartyData(
 ): ActorDocument {
   const sys: PartySystemData = PartySystemSchema.parse(actor.system ?? {});
   const preparedItems = (actor.items ?? []).map((it) => preparePf2eItem(it, actor));
+  const orphaned = preparedItems.filter((it) => !isPhysicalItem(it));
 
   const rawMembers: ActorDocument[] = explicitMembers
     ? [...explicitMembers]
@@ -856,53 +1814,107 @@ export function preparePartyData(
         .map((id) => resolveActorFromContext(id, options.worldActors))
         .filter((a): a is ActorDocument => a !== null);
 
+  const seenIds = new Set<string>();
   const members: PartyMemberSummary[] = [];
-  const langSet = new Set<string>();
-  const senseSet = new Set<string>();
-  let totalCoinsCp = coinsToCopper(sys.coins);
-
   for (const m of rawMembers) {
-    if (m.type !== 'character') continue;
-    const prepared = prepareCharacterData(m, options);
-    const d = prepared.system.derived as CharacterDerivedData;
-    const active = Array.isArray(prepared.system.exploration) ? prepared.system.exploration : [];
-    const exploration = prepared.items.filter((it) => active.includes(it.id)).map((it) => it.name);
+    if (seenIds.has(m.id)) continue;
+    seenIds.add(m.id);
+    const summary = summarizePartyMember(m, options);
+    if (summary) members.push(summary);
+  }
+  members.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
 
-    const langs = [...d.languages.known];
-    for (const l of langs) langSet.add(l);
-    const senseSlugs = d.senses.map((s) => s.type);
-    for (const s of senseSlugs) senseSet.add(s);
+  const langSpeakersMap = new Map<string, string[]>();
+  const senseSet = new Set<string>();
+  const { coinsCp: stashCoinsCp, totalWealthCp: stashWealthCp } = actorWealthCp({
+    ...actor,
+    items: preparedItems,
+    system: sys,
+  });
+  let totalCoinsCp = stashCoinsCp;
+  let totalWealthCp = stashWealthCp;
 
-    totalCoinsCp += coinsToCopper(
-      normalizeCoins(prepared.system.coins as Partial<Coins> | undefined),
-    );
+  const stashBulk = calculateInventoryBulk(extractBulkItems(preparedItems), sys.coins, 0);
+  let totalLightUnits = stashBulk.totalLightUnits;
 
-    members.push({
-      id: prepared.id,
-      name: prepared.name,
-      level: d.level,
-      hp: d.currentHp,
-      maxHp: d.maxHp,
-      ac: d.ac.totalModifier,
-      perception: d.perception.totalModifier,
-      fortitude: d.saves.fortitude.totalModifier,
-      reflex: d.saves.reflex.totalModifier,
-      will: d.saves.will.totalModifier,
-      landSpeed: d.speeds.land,
-      carriedBulk: d.bulk.carriedBulk,
-      isEncumbered: d.bulk.isEncumbered,
-      languages: langs,
-      senses: senseSlugs,
-      exploration,
-    });
+  for (const m of members) {
+    for (const lang of m.languages) {
+      const list = langSpeakersMap.get(lang) ?? [];
+      list.push(m.id);
+      langSpeakersMap.set(lang, list);
+    }
+    for (const s of m.senses) senseSet.add(s);
+    totalCoinsCp += m.coinsCp;
+    totalWealthCp += m.totalWealthCp;
+    totalLightUnits += m.carriedLightUnits;
   }
 
-  const levels = members.map((m) => m.level);
+  const allLanguages = [...langSpeakersMap.keys()].sort((a, b) =>
+    a === 'common' ? -1 : b === 'common' ? 1 : a.localeCompare(b),
+  );
+  const languageSpeakers: Record<string, string[]> = {};
+  for (const lang of allLanguages) {
+    languageSpeakers[lang] = langSpeakersMap.get(lang) ?? [];
+  }
+
+  // Best party modifier for each core skill + member breakdown (`PartySheetPF2e##prepareOverviewSummary`)
+  const bestSkillOf = (slug: SkillSlug): PartySummarySkill => {
+    const list = members
+      .map((m) => ({
+        id: m.id,
+        name: m.name,
+        mod: m.skills[slug].mod,
+        rank: m.skills[slug].rank,
+      }))
+      .sort((a, b) => b.mod - a.mod || b.rank - a.rank || a.name.localeCompare(b.name, 'ru'));
+    const top = list[0];
+    return {
+      slug,
+      mod: top?.mod ?? 0,
+      rank: top?.rank ?? 0,
+      members: list,
+    };
+  };
+  const skillsSummary: PartySummarySkill[] = SKILL_SLUGS.map(bestSkillOf);
+  const knowledgeRegular: PartySummarySkill[] = PARTY_KNOWLEDGE_SKILLS.map(bestSkillOf);
+
+  const loreMap = new Map<
+    string,
+    { label: string; members: { id: string; name: string; mod: number; rank: ProficiencyRank }[] }
+  >();
+  for (const m of members) {
+    for (const ls of m.loreSkills) {
+      const bucket = loreMap.get(ls.slug) ?? { label: ls.label ?? ls.slug, members: [] };
+      bucket.members.push({ id: m.id, name: m.name, mod: ls.mod, rank: ls.rank });
+      loreMap.set(ls.slug, bucket);
+    }
+  }
+  const knowledgeLore: PartySummarySkill[] = [...loreMap.entries()]
+    .map(([slug, { label, members: list }]) => {
+      const sorted = [...list].sort(
+        (a, b) => b.mod - a.mod || b.rank - a.rank || a.name.localeCompare(b.name, 'ru'),
+      );
+      const top = sorted[0]!;
+      return { slug, label, mod: top.mod, rank: top.rank, members: sorted };
+    })
+    .sort((a, b) => (a.label ?? a.slug).localeCompare(b.label ?? b.slug, 'ru'));
+
+  // Average level follows PartySystemData: characters only (fallback to all members or 1)
+  const pcLevels = members.filter((m) => m.actorType === 'character').map((m) => m.level);
+  const levels = pcLevels.length > 0 ? pcLevels : members.map((m) => m.level);
   const percs = members.map((m) => m.perception);
   const averageLevel =
     levels.length > 0 ? Math.round(levels.reduce((a, b) => a + b, 0) / levels.length) : 1;
 
-  const stashBulk = calculateInventoryBulk(extractBulkItems(preparedItems), sys.coins, 0);
+  const travelSpeed =
+    members.length === 0 ? 0 : Math.min(...members.map((m) => m.travelSpeed));
+  const explorationSummary: PartyExplorationSummary = {
+    speed: travelSpeed,
+    feetPerMinute: travelSpeed * 10,
+    milesPerHour: Number((travelSpeed / 10).toFixed(2)),
+    milesPerDay: Number((travelSpeed * 0.8).toFixed(1)),
+    activities: hexplorationActivitiesForSpeed(travelSpeed),
+  };
 
   const derived: PartyDerivedData = {
     memberCount: members.length,
@@ -910,13 +1922,25 @@ export function preparePartyData(
     averageLevel,
     minLevel: levels.length > 0 ? Math.min(...levels) : 1,
     maxLevel: levels.length > 0 ? Math.max(...levels) : 1,
-    allLanguages: Array.from(langSet).sort(),
+    travelSpeed,
+    explorationSummary,
+    allLanguages,
+    languageSpeakers,
     allSenses: Array.from(senseSet).sort(),
+    skillsSummary,
+    knowledgeRegular,
+    knowledgeLore,
     highestPerception: percs.length > 0 ? Math.max(...percs) : null,
     lowestPerception: percs.length > 0 ? Math.min(...percs) : null,
+    bulk: stashBulk,
+    effectiveSize: 'med',
     stashBulk,
-    stashCoinsCp: coinsToCopper(sys.coins),
+    stashCoinsCp,
+    stashWealthCp,
     totalPartyCoinsCp: totalCoinsCp,
+    totalPartyWealthCp: totalWealthCp,
+    totalPartyLightUnits: totalLightUnits,
+    orphaned,
   };
 
   return {

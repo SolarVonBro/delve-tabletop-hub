@@ -43,11 +43,27 @@ const bySlot = computed(() => isPrepared.value && props.group.uses?.value === nu
 const rank = computed(() => (props.group.id === 'focus' ? null : props.group.rank));
 const title = computed(() => {
   if (props.group.id === 'cantrips') return t('pf2e.spellbook.cantrips');
-  if (props.group.id === 'focus') return t('pf2e.spellbook.focusSpells');
+  if (props.group.id === 'focus') {
+    return t(
+      props.actor.type === 'character' ? 'pf2e.spellbook.focusSpells' : 'pf2e.spellbook.focusPool',
+    );
+  }
   return t('pf2e.spellbook.rank', { n: props.group.rank });
 });
-/** Focus Points are counted at the head of the entry. */
-const uses = computed(() => (props.group.id === 'focus' ? null : props.group.uses));
+const isPool = computed(() => props.group.id === 'focus');
+/** Focus Points of a character are counted at the head of the entry. */
+const uses = computed(() =>
+  isPool.value && props.actor.type === 'character' ? null : props.group.uses,
+);
+const slotsLabel = computed(() =>
+  t(isPool.value ? 'pf2e.spellbook.focusPoints' : 'pf2e.spellbook.slotsLeft'),
+);
+const slotsMaxLabel = computed(() =>
+  t(isPool.value ? 'pf2e.spellbook.focusMax' : 'pf2e.spellbook.slotsMax'),
+);
+const resetLabel = computed(() =>
+  t(isPool.value ? 'pf2e.spellbook.resetFocus' : 'pf2e.spellbook.resetSlots'),
+);
 
 const castAction = (it: ActiveSpell, index: number): string => {
   const { entry, group } = props;
@@ -59,8 +75,16 @@ const slotAction = (index: number): string | null =>
 
 function setSlots(field: 'value' | 'max', ev: Event): void {
   const next = typedNumber(ev, props.group.uses?.[field] ?? 0);
-  if (next !== null) act(`set-slot:${props.entry.id}:${props.group.rank}:${field}:${next}`);
+  if (next === null) return;
+  if (isPool.value) act(field === 'max' ? `set-focus-max:${next}` : `set-focus:${next}`);
+  else act(`set-slot:${props.entry.id}:${props.group.rank}:${field}:${next}`);
 }
+const reset = (): void =>
+  act(
+    isPool.value
+      ? `set-focus:${props.group.uses?.max ?? 0}`
+      : `reset-slots:${props.entry.id}:${props.group.rank}`,
+  );
 
 const drop = (ev: DragEvent, spot: Partial<SpellDropSpot> = {}): void =>
   dropOnEntry(props.ctx, props.actor, ev, { entry: props.entry, rank: rank.value, ...spot });
@@ -95,31 +119,31 @@ const keyOf = (it: ActiveSpell | null, index: number): string =>
               inputmode="numeric"
               :value="uses.value"
               :disabled="!ctx.editable"
-              :aria-label="t('pf2e.spellbook.slotsLeft')"
+              :aria-label="slotsLabel"
               data-testid="pf2e-slots-value"
               @change="setSlots('value', $event)"
             />
             <span>/</span>
           </template>
           <input
-            v-tooltip="t('pf2e.spellbook.slotsMax')"
+            v-tooltip="slotsMaxLabel"
             class="pf2e-mini-num"
             type="text"
             inputmode="numeric"
             :value="uses.max"
             :disabled="!ctx.editable"
-            :aria-label="t('pf2e.spellbook.slotsMax')"
+            :aria-label="slotsMaxLabel"
             data-testid="pf2e-slots-max"
             @change="setSlots('max', $event)"
           />
           <button
             v-if="ctx.editable && uses.value !== null"
-            v-tooltip="t('pf2e.spellbook.resetSlots')"
+            v-tooltip="resetLabel"
             type="button"
             class="reset"
-            :aria-label="t('pf2e.spellbook.resetSlots')"
+            :aria-label="resetLabel"
             data-testid="pf2e-reset-slots"
-            @click="act(`reset-slots:${entry.id}:${group.rank}`)"
+            @click="reset"
           >
             <DuiIcon name="rotate-cw" :size="13" />
           </button>

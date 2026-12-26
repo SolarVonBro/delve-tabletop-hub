@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createDocument,
+  withTokenGroup,
   type ChatMessageDocument,
   type DamageRoll,
   type StructuredChatCardInput,
@@ -159,5 +160,20 @@ describe('damage of a chat card', () => {
     void applyCardDamage(world, message, { ...request, tokenIds: [heroToken.id] }, 'gm');
     expect(world.write).toHaveBeenCalledWith(heroToken, expect.objectContaining({ hpAfter: 0 }));
     expect(posted[0]!.card.damageUndo).toEqual({ hp: 10 });
+  });
+
+  it('applies area damage only once when multiple segments of the same troop are targeted', () => {
+    const { world, message, posted, applyDamage, ogreToken } = makeWorld();
+    const troopFlags = withTokenGroup({}, { id: 'troop-1', linked: false });
+    const seg1 = createDocument('Token', { name: 'Troop', actorId: ogreToken.actorId, flags: troopFlags }, { id: 'seg1' });
+    const seg2 = createDocument('Token', { name: 'Troop', actorId: ogreToken.actorId, flags: troopFlags }, { id: 'seg2' });
+    const seg3 = createDocument('Token', { name: 'Troop', actorId: ogreToken.actorId, flags: troopFlags }, { id: 'seg3' });
+    const troopWorld = {
+      ...world,
+      token: (id: string) => [seg1, seg2, seg3].find((t) => t.id === id) ?? null,
+    } as unknown as DamageWorld;
+    void applyCardDamage(troopWorld, message, { ...request, tokenIds: ['seg1', 'seg2', 'seg3'] }, 'gm');
+    expect(applyDamage).toHaveBeenCalledTimes(1);
+    expect(posted).toHaveLength(1);
   });
 });

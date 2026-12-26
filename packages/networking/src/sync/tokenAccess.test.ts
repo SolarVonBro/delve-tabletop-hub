@@ -6,6 +6,9 @@ import {
   createDocument,
   isTokenPlayerOwned,
   settingDocumentId,
+  shownIconsOf,
+  withShownIcons,
+  type ActorViewFilter,
   type TokenDocument,
   type WorldPermissionMatrix,
 } from '@delve/shared';
@@ -20,12 +23,12 @@ const VARIANTS = [
   { id: 'variant_wolf', name: 'Wolf', src: 'wolf.webp', width: 2, height: 2 },
 ];
 
-function setSetting(host: HostStateEngine, key: string, value: unknown): void {
+function setSetting(host: HostStateEngine, key: string, value: unknown, namespace = 'core'): void {
   host.upsertDocument(
     'Setting',
     createDocument('Setting', {
-      id: settingDocumentId('core', key),
-      namespace: 'core',
+      id: settingDocumentId(namespace, key),
+      namespace,
       key,
       scope: 'world',
       value,
@@ -37,7 +40,7 @@ function permit(host: HostStateEngine, extra: Partial<WorldPermissionMatrix>): v
   setSetting(host, 'permissions', { ...DEFAULT_WORLD_PERMISSIONS, ...extra });
 }
 
-async function setup() {
+async function setup(actorView?: ActorViewFilter) {
   const hero = createDocument('Actor', {
     name: 'Hero',
     type: 'character',
@@ -81,6 +84,7 @@ async function setup() {
     world: createDocument('World', { title: 'World', system: 'pf2e', activeSceneId: scene.id }),
     gmUser: createDocument('User', { name: 'GM', role: USER_ROLES.GM }),
     batchWindowMs: 0,
+    ...(actorView ? { actorView } : {}),
   });
   for (const actor of [hero, goblin]) host.upsertDocument('Actor', actor, { broadcast: false });
   host.upsertDocument('Scene', scene, { broadcast: false });
@@ -125,6 +129,70 @@ describe('what a player learns about tokens of others', () => {
       statusEffects: ['frightened:2'],
       overlayEffect: 'paralyzed',
     });
+  });
+
+  it('takes the conditions off the sheet of a creature when the world hides them', async () => {
+    const { host, client, goblin } = await setup((_actor, _access, options) => ({
+      system: options?.hidesConditions ? {} : { conditions: { frightened: 1 } },
+      items: [],
+    }));
+    host.upsertDocument('Actor', {
+      ...goblin,
+      ownership: { default: OWNERSHIP_LEVELS.LIMITED, users: {} },
+    });
+    const sheet = () => client.getDocument('Actor', goblin.id)!.system;
+    expect(sheet()).toEqual({ conditions: { frightened: 1 } });
+    setSetting(host, 'tokenEnemyConditionsVisibility', 'gm');
+    expect(sheet()).toEqual({});
+
+    // The same for a player who was away while the rule changed
+    const back = createMemoryTransportPair('again');
+    host.detachPeer('player');
+    setSetting(host, 'tokenEnemyConditionsVisibility', 'all');
+    expect(sheet()).toEqual({});
+    host.attachPeer(back.hostLink);
+    await client.connect(back.clientLink);
+    await tick();
+    expect(client.didResumeLastReconnect()).toBe(true);
+    expect(sheet()).toEqual({ conditions: { frightened: 1 } });
+  });
+
+  it('shows a creature anew when a setting of the game system changes how it is seen', async () => {
+    const { host, client, goblin } = await setup((_actor, _access, options) => ({
+      system: options?.systemSetting?.('encumbrance') === true ? { encumbered: true } : {},
+      items: [],
+    }));
+    host.upsertDocument('Actor', {
+      ...goblin,
+      ownership: { default: OWNERSHIP_LEVELS.LIMITED, users: {} },
+    });
+    const sheet = () => client.getDocument('Actor', goblin.id)!.system;
+    const encumbrance = (value: boolean) => setSetting(host, 'encumbrance', value, 'pf2e');
+    expect(sheet()).toEqual({});
+    encumbrance(true);
+    expect(sheet()).toEqual({ encumbered: true });
+
+    const back = createMemoryTransportPair('again');
+    host.detachPeer('player');
+    encumbrance(false);
+    host.attachPeer(back.hostLink);
+    await client.connect(back.clientLink);
+    await tick();
+    expect(client.didResumeLastReconnect()).toBe(true);
+    expect(sheet()).toEqual({});
+  });
+
+  it('takes the icons of a token away together with the conditions', async () => {
+    const { host, scene, seen, foe } = await setup();
+    const icon = { slug: 'encumbered', img: 'encumbered.webp', label: 'Encumbered' };
+    host.patchTokensAsHost(scene.id, [
+      { id: foe.id, patch: { flags: withShownIcons(foe.flags, [icon]) } },
+    ]);
+    expect(shownIconsOf(seen(foe.id))).toEqual([icon]);
+    setSetting(host, 'tokenEnemyConditionsVisibility', 'gm');
+    expect(shownIconsOf(seen(foe.id))).toEqual([]);
+    setSetting(host, 'tokenEnemyConditionsVisibility', 'all');
+    expect(shownIconsOf(seen(foe.id))).toEqual([icon]);
   });
 
   it('shows that an enemy with private conditions is dead', async () => {
@@ -246,7 +314,9 @@ describe('names players cannot see above the token', () => {
     expect(names()).toEqual(['Hero', '']);
     expect(message().speaker.alias).toBe('GM');
     expect(message().content).toBe('');
-    expect(message().rolls[0]).toMatchObject({ damageReport: { name: '', text: '{actor} takes 5 damage.' } });
+    expect(message().rolls[0]).toMatchObject({
+      damageReport: { name: '', text: '{actor} takes 5 damage.' },
+    });
     expect(JSON.stringify(message())).not.toContain('Goblin');
     expect(stored(foe.id).name).toBe('Goblin');
 
@@ -265,7 +335,8 @@ describe('names players cannot see above the token', () => {
     const { message, host, goblin } = await battle();
     const card = () => message().rolls[0] as Record<string, unknown>;
     expect(card()['damageReport']).not.toHaveProperty('details');
-    for (const key of ['damageUndo', 'damageOptions', 'mayUndo']) expect(card()).not.toHaveProperty(key);
+    for (const key of ['damageUndo', 'damageOptions', 'mayUndo'])
+      expect(card()).not.toHaveProperty(key);
 
     // Whoever runs the creature may undo it, but the host keeps the data
     host.upsertDocument('Actor', {
@@ -286,7 +357,10 @@ describe('names players cannot see above the token', () => {
       ],
       updatedAt: stored.updatedAt + 1,
     });
-    expect(card()).toMatchObject({ mayUndo: true, damageReport: { details: ['Weakness: fire +5'] } });
+    expect(card()).toMatchObject({
+      mayUndo: true,
+      damageReport: { details: ['Weakness: fire +5'] },
+    });
     expect(card()).not.toHaveProperty('damageUndo');
   });
 
@@ -579,7 +653,16 @@ describe('the movement of a turn', () => {
     const start = stored(mine.id);
     const fly = { movementAction: 'fly' } as const;
     const first = await client.moveTokenOptimistic(scene.id, mine.id, 100, 0);
-    const second = await client.moveTokenOptimistic(scene.id, mine.id, 100, 200, 10, undefined, [], fly);
+    const second = await client.moveTokenOptimistic(
+      scene.id,
+      mine.id,
+      100,
+      200,
+      10,
+      undefined,
+      [],
+      fly,
+    );
     const undo = (moveId: string) => client.sendCommand({ type: 'token.undoMove', moveId });
     // Not over the head of a later move
     await expect(undo(first)).rejects.toThrow(/VALIDATION_FAILED/);
@@ -610,9 +693,9 @@ describe('the movement of a turn', () => {
     await tick();
 
     const walked = await move(100);
-    await expect(
-      other.sendCommand({ type: 'token.undoMove', moveId: walked }),
-    ).rejects.toThrow(/NOT_FOUND/);
+    await expect(other.sendCommand({ type: 'token.undoMove', moveId: walked })).rejects.toThrow(
+      /NOT_FOUND/,
+    );
     host.setPausedAsHost(true);
     await expect(undo(walked)).rejects.toThrow(/PAUSED/);
     host.setPausedAsHost(false);

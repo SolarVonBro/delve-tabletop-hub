@@ -172,7 +172,7 @@ export function handleSpellbookAction(
     case 'set-innate':
     case 'reset-innate': {
       const spell = find(a, 'spell');
-      const uses = spell && innateUsesOf(actor, spell);
+      const uses = spell && innateUsesOf(spell);
       if (!uses) return null;
       const max = b === 'max' ? clamp(num(c), MAX_SLOTS) : uses.max;
       const value = verb === 'reset-innate' ? max : b === 'value' ? num(c) : uses.value;

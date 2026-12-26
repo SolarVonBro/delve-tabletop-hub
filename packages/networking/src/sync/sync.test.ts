@@ -381,4 +381,43 @@ describe('@delve/networking — Host-Authoritative Delta Sync, ACL & Reconnect',
     client.dispose();
     host.dispose();
   });
+
+  it('shows a document sheet only to players with at least LIMITED ownership', async () => {
+    const { host } = await setupWorld();
+    const openParty = createDocument('Actor', {
+      name: 'The Party',
+      type: 'party',
+      ownership: { default: OWNERSHIP_LEVELS.OBSERVER, users: {} },
+    });
+    const secretNpc = createDocument('Actor', {
+      name: 'Secret Boss',
+      type: 'npc',
+      ownership: { default: OWNERSHIP_LEVELS.NONE, users: {} },
+    });
+    host.upsertDocument('Actor', openParty, { broadcast: false });
+    host.upsertDocument('Actor', secretNpc, { broadcast: false });
+
+    const pair = createMemoryTransportPair('peer_sheet');
+    host.attachPeer(pair.hostLink);
+    const client = new ClientStateEngine({
+      auth: { displayName: 'Mira', authMethod: 'guest', password: 'dragon-password' },
+    });
+    await client.connect(pair.clientLink);
+
+    const shown: unknown[] = [];
+    client.onSheetShown((it) => shown.push(it));
+
+    expect(
+      host.showSheet({ documentType: 'Actor', documentId: secretNpc.id, tab: 'overview' }),
+    ).toBe(0);
+    expect(
+      host.showSheet({ documentType: 'Actor', documentId: openParty.id, tab: 'exploration' }),
+    ).toBe(1);
+    expect(shown).toEqual([
+      { documentType: 'Actor', documentId: openParty.id, tab: 'exploration' },
+    ]);
+
+    client.dispose();
+    host.dispose();
+  });
 });

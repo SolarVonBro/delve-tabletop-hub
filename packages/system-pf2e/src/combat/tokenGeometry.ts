@@ -1,6 +1,7 @@
 import type { ActorDocument, TokenDocument } from '@delve/shared';
 import { conditionsOf } from '../actions/checkOutcome.js';
 import {
+  livePreparation,
   preparePf2eActor,
   type CharacterDerivedData,
   type NpcDerivedData,
@@ -18,7 +19,7 @@ export function readActorVitals(
   const prepared = actor
     ? actor.system.derived !== undefined
       ? actor
-      : preparePf2eActor(actor)
+      : preparePf2eActor(actor, livePreparation())
     : null;
   const sys = (prepared?.system as Record<string, unknown> | undefined) ?? {};
   const attrs = (sys.attributes as Record<string, unknown> | undefined) ?? {};
@@ -136,7 +137,10 @@ export function baseReachFt(
 
 /** Longest melee reach (`CreaturePF2e#getReach`): `reach` adds 5 feet to the base once, `reach-N` sets N. */
 export function deriveActorReachFt(t: TokenDocument, actor?: ActorDocument | null): number {
-  const prepared = !actor || actor.system.derived !== undefined ? actor : preparePf2eActor(actor);
+  const prepared =
+    !actor || actor.system.derived !== undefined
+      ? actor
+      : preparePf2eActor(actor, livePreparation());
   const base = baseReachFt(t, prepared);
   const melee: Array<readonly string[]> = [];
   if (prepared?.type === 'character') {

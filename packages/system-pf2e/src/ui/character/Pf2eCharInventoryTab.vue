@@ -3,7 +3,6 @@ import { computed, ref } from 'vue';
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import { DuiIcon, DuiIconButton, DuiTextField, confirmDialog, vTooltip, useI18n } from '@delve/ui';
-import type { CharacterDerivedData } from '../../actors/index.js';
 import { coinsOf, inGold, isSellable, totalWealth } from '../../hud/coins.js';
 import {
   coinsToCopper,
@@ -14,6 +13,7 @@ import {
   isStackableWith,
 } from '../../inventory/index.js';
 import { resolvePf2eIcon } from '../../icons/index.js';
+import { createPf2eItem } from '../../schemas/index.js';
 import type { Pf2eLocale } from '../pf2eSheetHelpers.js';
 import { ownDragged, readDrag } from '../sheetDrops.js';
 import { actOnSheet } from '../sheetRolls.js';
@@ -24,14 +24,15 @@ import {
   createInSection,
   inventoryView,
   sectionsOf,
+  type GearDerived,
   type InventorySection,
 } from './inventorySheet.js';
 
-/** `character/tabs/inventory.hbs` of `foundryvtt/pf2e`. */
+/** Inventory of characters, creatures, chests and shops (`actors/partials/inventory.hbs` of `foundryvtt/pf2e`). */
 const props = defineProps<{
   ctx: SheetContext<ActorDocument>;
   actor: ActorDocument;
-  derived: CharacterDerivedData;
+  derived: GearDerived;
   locale: Pf2eLocale;
 }>();
 const emit = defineEmits<{
@@ -41,16 +42,33 @@ const emit = defineEmits<{
 }>();
 const { t } = useI18n();
 
+const isCharacter = computed(() => props.actor.type === 'character');
 const query = ref('');
 const coinsMode = ref<'add' | 'remove' | null>(null);
 
 const view = computed(() =>
-  inventoryView(props.actor, props.derived, query.value, props.ctx.isGm, props.locale),
+  inventoryView(props.actor, props.derived, query.value, props.ctx, props.locale),
 );
-/** Empty sections have nothing to show while searching. */
+const isShop = computed(() => view.value.markup !== null);
+/** How much a merchant has is known to its owner alone. */
+const showsMoney = computed(() => props.ctx.editable || !isShop.value);
+const sellsTreasure = computed(
+  () =>
+    isCharacter.value ||
+    (props.actor.type === 'loot' && !isShop.value) ||
+    props.actor.type === 'party' ||
+    props.actor.type === 'vehicle',
+);
+/** Empty sections have nothing to show while searching, and to those who only look into a chest. */
 const sections = computed(() =>
-  sectionsOf(view.value).filter((it) => view.value.shown === null || it.items.length > 0),
+  sectionsOf(view.value).filter(
+    (it) =>
+      it.items.length > 0 ||
+      (view.value.shown === null && (props.ctx.editable || !view.value.isStore)),
+  ),
 );
+const isPriced = ({ config }: InventorySection): boolean =>
+  view.value.priced || config.id === 'treasure';
 const coins = computed(() => coinsOf(props.actor));
 const UNITS = [
   { id: 'pp', icon: 'platinum' },
@@ -65,6 +83,13 @@ const coinImg = (metal: string): string => {
   );
   return props.ctx.imageUrl?.(src) ?? src;
 };
+/** Coins are dragged like the things around them. */
+function dragCoins(ev: DragEvent, unit: (typeof UNITS)[number]): void {
+  const name = t(`pf2e.gear.coins.${unit.id}`);
+  const img = `systems/pf2e/icons/equipment/treasure/currency/${unit.icon}-pieces.webp`;
+  const stack = createPf2eItem('treasure', name, {}, { id: `coins:${unit.id}`, img });
+  emit('drag-item', ev, stack as ItemDocument, 'item');
+}
 const treasure = computed(() => props.actor.items.filter(isSellable));
 
 const act = (action: string): void => actOnSheet(props.ctx, action);
@@ -101,7 +126,7 @@ function applyCoins(action: string): void {
 
 /** The gear of the character is put in order; everything else comes from outside. */
 function onDrop(ev: DragEvent, beside: ItemDocument | null = null, after = false): void {
-  if (!props.ctx.editable) return;
+  if (!props.ctx.editable && !props.ctx.isLootable) return;
   const { items } = props.actor;
   const target = beside?.type === 'backpack' ? beside : beside && containerOf(items, beside);
   const data = readDrag(ev);
@@ -110,7 +135,7 @@ function onDrop(ev: DragEvent, beside: ItemDocument | null = null, after = false
     emit('drop-gear', ev, target?.id ?? null);
     return;
   }
-  if (!isPhysicalItem(own) || own.id === beside?.id) return;
+  if (!props.ctx.editable || !isPhysicalItem(own) || own.id === beside?.id) return;
   if (!beside) {
     if (containerOf(items, own)) act(`set-carry:${own.id}:worn`);
   } else if (beside.type === 'backpack') {
@@ -126,17 +151,27 @@ function onDrop(ev: DragEvent, beside: ItemDocument | null = null, after = false
 <template>
   <div class="inventory" @dragover.prevent @drop.prevent.stop="onDrop($event)">
     <div class="pf2e-scroll">
-      <div class="pf2e-card purse">
+      <div v-if="showsMoney" class="pf2e-card purse">
         <ul class="currency" :aria-label="t('pf2e.gear.currency')">
           <li
             v-for="unit in UNITS"
             :key="unit.id"
             v-tooltip="t(`pf2e.gear.coins.${unit.id}`)"
             class="coin"
+            :draggable="coins[unit.id] > 0"
             :data-testid="`pf2e-purse-${unit.id}`"
+            @dragstart.stop="dragCoins($event, unit)"
           >
             <img :src="coinImg(unit.icon)" :alt="t(`pf2e.gear.coins.${unit.id}`)" />
             <span>{{ coins[unit.id] }}</span>
+            <DuiIconButton
+              v-if="ctx.isLootable && ctx.takeItem && coins[unit.id] > 0"
+              icon="hand"
+              size="sm"
+              :label="`${t('pf2e.gear.take')}: ${t(`pf2e.gear.coins.${unit.id}`)}`"
+              :data-testid="`pf2e-take-${unit.id}`"
+              @click="ctx.takeItem(`coins:${unit.id}`)"
+            />
           </li>
           <li v-if="ctx.editable" class="purse-buttons">
             <DuiIconButton
@@ -161,6 +196,7 @@ function onDrop(ev: DragEvent, beside: ItemDocument | null = null, after = false
               @click="act('coins-exchange')"
             />
             <DuiIconButton
+              v-if="sellsTreasure"
               icon="coins"
               size="sm"
               :label="t('pf2e.gear.sellAll')"
@@ -186,6 +222,8 @@ function onDrop(ev: DragEvent, beside: ItemDocument | null = null, after = false
         </dl>
       </div>
 
+      <slot />
+
       <DuiTextField
         v-model="query"
         type="search"
@@ -195,20 +233,30 @@ function onDrop(ev: DragEvent, beside: ItemDocument | null = null, after = false
         :aria-label="t('pf2e.gear.search')"
         data-testid="pf2e-inventory-search"
       />
-      <p v-if="sections.length === 0" class="pf2e-muted">{{ t('pf2e.gear.nothingFound') }}</p>
+      <p v-if="sections.length === 0" class="pf2e-muted">
+        {{ t(view.shown === null ? 'pf2e.gear.nothingHere' : 'pf2e.gear.nothingFound') }}
+      </p>
 
       <section
         v-for="section in sections"
         :key="section.config.id"
         class="pf2e-card section"
-        :class="{ priced: section.config.id === 'treasure' }"
+        :class="{ priced: isPriced(section) }"
         :data-section="section.config.id"
       >
         <header class="head">
           <h3>{{ t(`pf2e.gear.sections.${section.config.id}`) }}</h3>
-          <span v-if="section.config.id === 'treasure'">{{ t('pf2e.gear.price') }}</span>
+          <span
+            v-if="isPriced(section)"
+            v-tooltip="isShop ? t('pf2e.gear.unitPrice') : undefined"
+            data-testid="pf2e-price-head"
+          >
+            {{ t('pf2e.gear.price') }}
+          </span>
           <span>{{ t('pf2e.gear.quantityShort') }}</span>
-          <span>{{ t('pf2e.gear.bulk') }}</span>
+          <span v-tooltip="isShop ? t('pf2e.gear.unitBulk') : undefined">
+            {{ t('pf2e.gear.bulk') }}
+          </span>
           <span class="head-buttons">
             <template v-if="ctx.editable">
               <button type="button" data-testid="pf2e-section-create" @click="create(section)">
@@ -234,7 +282,7 @@ function onDrop(ev: DragEvent, beside: ItemDocument | null = null, after = false
             :view="view"
             :item="item"
             :locale="locale"
-            :priced="section.config.id === 'treasure'"
+            :priced="isPriced(section)"
             @drag="(ev, dragged) => emit('drag-item', ev, dragged, 'item')"
             @drop-on="onDrop"
           />
@@ -242,7 +290,15 @@ function onDrop(ev: DragEvent, beside: ItemDocument | null = null, after = false
       </section>
     </div>
 
-    <footer class="load">
+    <footer v-if="view.isStore" class="load">
+      <template v-if="showsMoney">
+        <DuiIcon name="backpack" :size="18" />
+        <span data-testid="pf2e-total-bulk">
+          {{ `${t('pf2e.gear.totalBulk')}: ${derived.bulk.carriedBulk}` }}
+        </span>
+      </template>
+    </footer>
+    <footer v-else class="load">
       <DuiIcon name="backpack" :size="18" />
       <div
         class="bar"
@@ -272,6 +328,7 @@ function onDrop(ev: DragEvent, beside: ItemDocument | null = null, after = false
         </span>
       </div>
       <span
+        v-if="isCharacter"
         class="invested"
         :class="{ over: derived.bulk.isOverInvested }"
         data-testid="pf2e-invested-total"
@@ -331,6 +388,10 @@ function onDrop(ev: DragEvent, beside: ItemDocument | null = null, after = false
   object-fit: contain;
 }
 
+.coin[draggable='true'] {
+  cursor: grab;
+}
+
 .purse-buttons {
   display: inline-flex;
   gap: 2px;
@@ -365,7 +426,7 @@ function onDrop(ev: DragEvent, beside: ItemDocument | null = null, after = false
 }
 
 .section.priced {
-  --pf2e-item-columns: minmax(0, 1fr) 66px 60px 52px 128px;
+  --pf2e-item-columns: minmax(0, 1fr) 66px 60px 52px 150px;
 }
 
 .head {

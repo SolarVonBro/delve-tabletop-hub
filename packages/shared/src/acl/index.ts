@@ -30,10 +30,14 @@ export {
   stripSecretHtml,
   type ActorView,
   type ActorViewFilter,
+  type ActorViewOptions,
   type HostFilterContext,
+  type TokenRemainsReader,
 } from './filter.js';
 
 export { hasPlayerOwner, isTokenPlayerOwned } from './playerOwner.js';
+export { remainsOf, withRemains, type TokenRemains } from './remains.js';
+export { shownIconsOf, withShownIcons, type ShownTokenIcon } from './shownIcons.js';
 
 export {
   TOKEN_PRIVACY_NAMESPACE,

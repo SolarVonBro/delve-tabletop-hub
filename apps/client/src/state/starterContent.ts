@@ -530,6 +530,7 @@ export function buildStarterContent(
         blurb: isRu ? 'Опытный страж Старого моста.' : 'Veteran warden of the Old Bridge.',
         languages: ['common'],
       },
+      abilities: { str: 4, dex: 2, con: 3, int: 0, wis: 2, cha: 2 },
       traits: { value: ['human', 'humanoid'], rarity: 'common' },
       attributes: {
         ac: 18,
@@ -538,7 +539,7 @@ export function buildStarterContent(
         speed: { land: 25 },
         saves: { fortitude: 9, reflex: 7, will: 6, details: '' },
       },
-      skills: { athletics: 9, intimidation: 7 },
+      skills: { athletics: { base: 9 }, intimidation: { base: 7 } },
     },
   });
 
@@ -597,16 +598,17 @@ export function buildStarterContent(
         blurb: isRu ? 'Таится в тенях за северной дверью.' : 'Lurks behind the north door.',
         languages: ['common'],
       },
+      abilities: { str: 1, dex: 4, con: 1, int: 1, wis: 2, cha: 0 },
       traits: { value: ['human', 'humanoid'], rarity: 'common' },
       attributes: {
         ac: 17,
         hp: { value: 16, max: 16, temp: 0, details: '' },
         perception: 7,
         speed: { land: 30 },
-        senses: ['low-light-vision'],
         saves: { fortitude: 5, reflex: 9, will: 6, details: '' },
       },
-      skills: { stealth: 9, acrobatics: 8 },
+      skills: { stealth: { base: 9 }, acrobatics: { base: 8 } },
+      senses: [{ type: 'low-light-vision' }],
     },
   });
 
@@ -802,20 +804,19 @@ export function buildStarterContent(
           : 'Blades glance off its bones, but fire and heavy blows do not.',
         languages: ['common'],
       },
+      abilities: { str: 3, dex: 2, con: 2, int: -5, wis: 1, cha: 0 },
       traits: { value: ['undead', 'skeleton', 'mindless'], rarity: 'common' },
       attributes: {
         ac: 16,
-        hp: { value: 20, max: 20, temp: 0, details: '', negativeHealing: true },
+        hp: { value: 20, max: 20, temp: 0, details: '' },
         perception: 5,
         speed: { land: 25 },
-        senses: ['darkvision'],
         saves: { fortitude: 6, reflex: 7, will: 4, details: '' },
         iwr: {
           immunities: [
             'bleed',
             'death-effects',
             'disease',
-            'mental',
             'paralyzed',
             'poison',
             'unconscious',
@@ -824,7 +825,8 @@ export function buildStarterContent(
           resistances: [{ type: 'physical', value: 3, exceptions: ['bludgeoning'] }],
         },
       },
-      skills: { athletics: 6 },
+      skills: { athletics: { base: 6 } },
+      senses: [{ type: 'darkvision' }],
     },
   });
 
@@ -873,6 +875,7 @@ export function buildStarterContent(
           : 'Demands a "bridge toll" from every traveller.',
         languages: ['common'],
       },
+      abilities: { str: 3, dex: 2, con: 2, int: 0, wis: 0, cha: 0 },
       traits: { value: ['human', 'humanoid'], rarity: 'common' },
       attributes: {
         ac: 15,
@@ -881,7 +884,7 @@ export function buildStarterContent(
         speed: { land: 25 },
         saves: { fortitude: 6, reflex: 7, will: 3, details: '' },
       },
-      skills: { athletics: 6, intimidation: 4 },
+      skills: { athletics: { base: 6 }, intimidation: { base: 4 } },
     },
   });
 
@@ -1233,9 +1236,34 @@ export function buildStarterContent(
     sounds: [],
   });
 
+  const starterParty = createDocument('Actor', {
+    name: isRu ? 'Отряд искателей' : 'The Party',
+    type: 'party',
+    ownership: { default: OWNERSHIP_LEVELS.OBSERVER, users: {} },
+    prototypeToken: {
+      name: isRu ? 'Отряд' : 'Party',
+      actorLink: true,
+      displayName: 'hover',
+      disposition: 'friendly',
+      bar1: { attribute: null },
+      bar2: { attribute: null },
+      bars: [],
+      sight: { enabled: true, range: 0 },
+    },
+    system: {
+      details: {
+        description: '',
+        campaignName: worldTitle,
+        memberIds: [hero1.id, hero2.id, hero3.id],
+        active: true,
+      },
+      coins: { pp: 0, gp: 15, sp: 40, cp: 0 },
+    },
+  });
+
   return {
     scenes: [scene],
-    actors: [hero1, hero2, hero3, npcCaptain, npcScout, npcCutthroat, npcSentry],
+    actors: [starterParty, hero1, hero2, hero3, npcCaptain, npcScout, npcCutthroat, npcSentry],
     journals: [howToJournal, guideJournal],
     folders: [loreFolder],
     combats: [combat],

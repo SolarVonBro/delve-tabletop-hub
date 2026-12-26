@@ -1,5 +1,6 @@
 import { createDocument, type ActorDocument, type TokenDocument } from '@delve/shared';
 import { describe, expect, it } from 'vitest';
+import { preparePf2eActor } from '../actors/index.js';
 import { createPf2eActor, createPf2eItem } from '../schemas/index.js';
 import { PF2E_TOKEN_HUD_PROVIDER } from '../hud/pf2eHudProvider.js';
 import { PF2E_TOKEN_SYNC_PROVIDER } from './pf2eTokenSync.js';
@@ -183,5 +184,114 @@ describe('PF2e token bars typed on the canvas', () => {
     expect(focusAfter('set-focus:1')).toBe(1);
     expect(focusAfter('set-focus:9')).toBe(3);
     expect(focusAfter('set-focus:-4')).toBe(0);
+  });
+
+  it('syncs familiar size, RBV senses, TokenLight and fly movement speed', () => {
+    const master = createPf2eActor('character', 'Mira', { details: { level: 3 } }, [], {
+      id: 'mira-tok',
+    });
+    const flier = createPf2eItem('action', 'Flier', {
+      category: 'familiar',
+      rules: [{ key: 'BaseSpeed', selector: 'fly', value: 25 }],
+    });
+    const darkvision = createPf2eItem('action', 'Darkvision', {
+      category: 'familiar',
+      rules: [{ key: 'Sense', selector: 'darkvision' }],
+    });
+    const luminous = createPf2eItem('action', 'Luminous', {
+      category: 'familiar',
+      rules: [
+        { key: 'RollOption', option: 'luminous', toggleable: true },
+        { key: 'TokenLight', predicate: ['luminous'], value: { bright: 30, dim: 60 } },
+      ],
+    });
+    const corgi = createPf2eItem('action', 'Corgi Mount', {
+      category: 'familiar',
+      rules: [{ key: 'CreatureSize', value: 'sm' }],
+    });
+    const familiar = preparePf2eActor(
+      createPf2eActor(
+        'familiar',
+        'Pip',
+        { master: { id: master.id, ability: 'int' }, rollOptionToggles: { luminous: true } },
+        [flier, darkvision, luminous],
+      ),
+      { worldActors: [master] },
+    );
+    const token = createDocument('Token', {
+      name: 'Pip',
+      sight: { enabled: true, range: 60, angle: 360, visionMode: 'basic' },
+    });
+    const synced = sync(token, familiar, { isCreate: true });
+    expect(synced.width).toBe(0.5);
+    expect(synced.sight.visionMode).toBe('darkvision');
+    expect(synced.light).toMatchObject({ bright: 30, dim: 60 });
+    expect(PF2E_TOKEN_SYNC_PROVIDER.getMovementSpeed!(familiar, 'fly')).toBe(25);
+
+    const smallFamiliar = preparePf2eActor(
+      { ...familiar, items: [...familiar.items, corgi], system: { ...familiar.system, derived: undefined } },
+      { worldActors: [master] },
+    );
+    const syncedSmall = sync(token, smallFamiliar, { isCreate: true });
+    expect(syncedSmall.width).toBe(1);
+    expect(syncedSmall.texture.scaleX).toBe(0.8);
+  });
+
+  it('derives vehicle token width/height/depth from details.space and reads parsed swim speed', () => {
+    const longship = preparePf2eActor(
+      createPf2eActor('vehicle', 'Longship', {
+        details: {
+          space: { long: 65, wide: 15, high: 25 },
+          speed: 'swim 40 feet (rowed, wind)',
+        },
+        traits: { size: 'grg', rarity: 'common', value: [] },
+      }),
+    );
+    const proto = PF2E_TOKEN_SYNC_PROVIDER.getDefaultPrototypeToken!(longship);
+    expect(proto).toMatchObject({ width: 3, height: 13, depth: 5 });
+    const synced = sync(createDocument('Token', { name: 'Longship' }), longship, { isCreate: true });
+    expect(synced).toMatchObject({ width: 3, height: 13, depth: 5 });
+    expect(PF2E_TOKEN_SYNC_PROVIDER.getMovementSpeed!(longship, 'swim')).toBe(40);
+  });
+
+  it('treats troop NPCs as 2×2 unlinked segments and spawns 2..4 segments by HP threshold', () => {
+    const makeChorus = (hp: number, max = 210) =>
+      preparePf2eActor(
+        createPf2eActor('npc', 'Angelic Chorus', {
+          traits: { size: 'grg', rarity: 'uncommon', value: ['angel', 'troop'] },
+          attributes: { hp: { value: hp, max } },
+        }),
+      );
+
+    const full = makeChorus(210);
+    const proto = PF2E_TOKEN_SYNC_PROVIDER.getDefaultPrototypeToken!(full);
+    expect(proto).toMatchObject({ width: 2, height: 2, depth: 2, actorLink: false });
+    expect(PF2E_TOKEN_SYNC_PROVIDER.isForceUnlinked!(full)).toBe(true);
+
+    const token = createDocument('Token', { name: 'Angelic Chorus', actorLink: true });
+    const res = PF2E_TOKEN_SYNC_PROVIDER.syncTokenFromActor!(token, full, { isCreate: true });
+    expect(res?.forceUnlinked).toBe(true);
+    expect(res?.tokenPatch).toMatchObject({ width: 2, height: 2, depth: 2, actorLink: false });
+
+    const spawnFull = PF2E_TOKEN_SYNC_PROVIDER.getMultiTokenSpawn!(full);
+    expect(spawnFull?.count).toBe(4);
+    expect(spawnFull?.offsets).toEqual([
+      [1, 0],
+      [0, 1],
+      [1, 1],
+    ]);
+    expect(spawnFull?.forceUnlinked).toBe(true);
+    expect(spawnFull?.buildFlags?.({ id: 'grp-1', linked: false })).toEqual({
+      pf2e: { troop: { id: 'grp-1', linked: false } },
+    });
+
+    // At 2/3 threshold (140/210 HP) -> 3 segments; at 1/3 threshold (70/210 HP) -> 2 segments
+    expect(PF2E_TOKEN_SYNC_PROVIDER.getMultiTokenSpawn!(makeChorus(140))?.count).toBe(3);
+    expect(PF2E_TOKEN_SYNC_PROVIDER.getMultiTokenSpawn!(makeChorus(70))?.count).toBe(2);
+
+    // Non-troop NPCs and troops with max HP < 3 do not spawn multiple segments
+    const goblin = preparePf2eActor(createPf2eActor('npc', 'Goblin', { attributes: { hp: { value: 6, max: 6 } } }));
+    expect(PF2E_TOKEN_SYNC_PROVIDER.getMultiTokenSpawn!(goblin)).toBeNull();
+    expect(PF2E_TOKEN_SYNC_PROVIDER.getMultiTokenSpawn!(makeChorus(2, 2))).toBeNull();
   });
 });

@@ -20,7 +20,9 @@ export function encounterRollOptions(
     .filter((c) => c.initiative !== null)
     .sort((a, b) => Number(b.initiative) - Number(a.initiative));
   const rank = participants.findIndex(
-    (c) => (tokenId && !master && c.tokenId === tokenId) || (c.linked && c.actorId === id),
+    (c) =>
+      (tokenId && !master && (c.tokenId === tokenId || c.tokenIds?.includes(tokenId))) ||
+      (c.linked && c.actorId === id),
   );
   const own = participants[rank];
   if (!own) return [];

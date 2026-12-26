@@ -326,7 +326,7 @@ function rollRecallKnowledge(
       // Without a skill the id comes from the "Recall Knowledge DC" button of an NPC
       dc:
         !slug && prepared.type === 'npc'
-          ? (prepared.system.derived as NpcDerivedData).recallKnowledgeDC
+          ? (prepared.system.derived as NpcDerivedData).knowledge.standard.dc
           : undefined,
     },
   };

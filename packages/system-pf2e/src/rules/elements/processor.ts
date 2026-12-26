@@ -73,6 +73,7 @@ export interface RuleElementSourceBatch {
   readonly itemLevel?: number;
   readonly itemId?: string;
   readonly itemName?: string;
+  readonly itemDescription?: string;
   readonly itemImg?: string | null;
   /** Counter value of an effect. */
   readonly itemBadge?: number;
@@ -479,6 +480,7 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
       itemId: batch.itemId,
       itemBadge: batch.itemBadge,
       itemName: batch.itemName,
+      itemDescription: batch.itemDescription,
       itemGrants: batch.itemGrants,
       actorFlags,
       extraData: input.actorData ? { actor: input.actorData } : undefined,
@@ -1668,13 +1670,7 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
         // 37. TokenEffectIcon
         case 'TokenEffectIcon': {
           const img = resolveRuleString(raw.value ?? '', ctx);
-          (
-            syn.tokenOverrides.effectIcons as Array<{ slug: string; img: string; label: string }>
-          ).push({
-            slug,
-            img,
-            label,
-          });
+          syn.tokenOverrides.effectIcons.push({ slug, img, label });
           break;
         }
 

@@ -148,7 +148,8 @@ describe('PF2e ↔ Delve NPC Studio mapper', () => {
     expect(sys.attributes.iwr.resistances).toEqual([
       { type: 'fire', value: 2, exceptions: [], doubleVs: [] },
     ]);
-    expect(sys.skills).toMatchObject({ acrobatics: 5, stealth: 5, 'lore-подземелья': 3 });
+    expect(sys.skills).toMatchObject({ acrobatics: { base: 5 }, stealth: { base: 5 } });
+    expect(mapped.items.find((it) => it.type === 'lore')?.system.mod).toBe(3);
     expect(sys.senses).toEqual([{ type: 'darkvision', acuity: 'precise', range: null }]);
 
     const items = mapped.items as ActorDocument['items'];
@@ -156,6 +157,7 @@ describe('PF2e ↔ Delve NPC Studio mapper', () => {
       'action',
       'action',
       'armor',
+      'lore',
       'melee',
       'melee',
       'spellcastingEntry',

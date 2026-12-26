@@ -30,6 +30,8 @@ import {
   TOKEN_TURN_MARKER_MODES,
   createDocument,
   prototypeTokenName,
+  stripTokenGroupFlags,
+  tokenGroupOf,
   type ActorDocument,
   type TokenAura,
   type TokenDocument,
@@ -154,6 +156,12 @@ const usesSecretDispositionOnly = computed(() =>
 const forceActorLink = computed(() => {
   const type = protoActor.value?.type ?? '';
   return type === 'loot' || type === 'party';
+});
+
+const forceUnlinked = computed(() => {
+  if (props.prototypeMode) return false;
+  if (tokenGroupOf(token.value) !== null) return true;
+  return Boolean(protoActor.value && syncProvider.value?.isForceUnlinked?.(protoActor.value));
 });
 
 const sizeLinkable = computed(() => {
@@ -638,7 +646,7 @@ function assignFromSelectedToken(): void {
     bars: structuredClone(selTok.bars),
     occludable: structuredClone(selTok.occludable),
     movementAction: selTok.movementAction,
-    flags: structuredClone(selTok.flags),
+    flags: stripTokenGroupFlags(structuredClone(selTok.flags)),
   });
   pushToast({ tone: 'success', title: t('game.windows.token.assignTokenDone') });
 }
@@ -733,12 +741,15 @@ function cancelAndRevert(): void {
 
         <DuiSwitch
           :model-value="token.actorLink"
-          :disabled="forceActorLink"
+          :disabled="forceActorLink || forceUnlinked"
           :label="t('game.windows.token.actorLink')"
           @update:model-value="patchToken({ actorLink: $event })"
         />
         <p v-if="forceActorLink" class="cfg-hint">
           {{ t('game.windows.token.actorLinkForced', { type: protoActor?.type ?? '' }) }}
+        </p>
+        <p v-else-if="forceUnlinked" class="cfg-hint">
+          {{ t('game.windows.token.actorLinkUnlinkedForced') }}
         </p>
 
         <template v-if="prototypeMode && protoActor">

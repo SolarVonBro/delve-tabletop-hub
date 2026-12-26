@@ -905,7 +905,8 @@
       "rules": [],
       "customModifiers": [],
       "source": "",
-      "proficient": 1
+      "proficient": 1,
+      "mod": 0
      },
      "effects": [],
      "gmNotes": ""
@@ -1801,7 +1802,8 @@
       "rules": [],
       "customModifiers": [],
       "source": "",
-      "proficient": 1
+      "proficient": 1,
+      "mod": 0
      },
      "effects": [],
      "gmNotes": ""
@@ -2232,6 +2234,7 @@
       "customModifiers": [],
       "source": "",
       "proficient": 1,
+      "mod": 0,
       "location": "startermira03"
      },
      "effects": [],
@@ -3433,6 +3436,7 @@
       "customModifiers": [],
       "source": "",
       "proficient": 1,
+      "mod": 0,
       "location": "startermira03"
      },
      "effects": [],
@@ -5429,7 +5433,8 @@
       "rules": [],
       "customModifiers": [],
       "source": "",
-      "proficient": 1
+      "proficient": 1,
+      "mod": 0
      },
      "effects": [],
      "gmNotes": ""
@@ -6607,7 +6612,8 @@
       "rules": [],
       "customModifiers": [],
       "source": "",
-      "proficient": 1
+      "proficient": 1,
+      "mod": 0
      },
      "effects": [],
      "gmNotes": ""

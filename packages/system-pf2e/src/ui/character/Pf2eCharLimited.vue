@@ -69,14 +69,7 @@ const blurb = computed(() => {
           :actor="actor"
           :raw-sys="rawSys"
         />
-        <Pf2eCharEffectsTab
-          v-else
-          :ctx="ctx"
-          :actor="actor"
-          :raw-sys="rawSys"
-          :derived="derived"
-          :locale="locale"
-        />
+        <Pf2eCharEffectsTab v-else :ctx="ctx" :actor="actor" :raw-sys="rawSys" :locale="locale" />
       </div>
     </div>
   </div>

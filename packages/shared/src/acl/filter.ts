@@ -26,6 +26,8 @@ import {
 import { isGmFlagKey } from './gmFlags.js';
 import { isGamemaster, resolveOwnership, type AclUser } from './permissions.js';
 import { hasPlayerOwner, withPlayerOwnedMark } from './playerOwner.js';
+import { withRemains, type TokenRemains } from './remains.js';
+import { withShownIcons } from './shownIcons.js';
 import type { TokenHealthPrivacy, TokenPrivacy } from './tokenPrivacy.js';
 
 export interface HostFilterContext {
@@ -39,7 +41,18 @@ export interface HostFilterContext {
   findToken?: (tokenId: string) => TokenDocument | undefined;
   /** What the game system shows of an actor to a player who does not own it. */
   actorView?: ActorViewFilter;
+  /** What a dead creature leaves to everybody. */
+  tokenRemains?: TokenRemainsReader;
+  /** World settings of the game system. */
+  systemSetting?: (key: string) => unknown;
 }
+
+/** `actor` is the stored one; the token may have changed it. `null` = there is nothing to take. */
+export type TokenRemainsReader = (
+  token: TokenDocument,
+  actor: ActorDocument,
+  options: Pick<ActorViewOptions, 'systemSetting'>,
+) => TokenRemains | null;
 
 /** The part of an actor that a viewer without ownership receives instead of the whole system data. */
 export type ActorView = Pick<ActorDocument, 'system' | 'items'>;
@@ -51,7 +64,34 @@ export type ActorView = Pick<ActorDocument, 'system' | 'items'>;
 export type ActorViewFilter = (
   actor: ActorDocument,
   access: 'limited' | 'observer',
+  options?: ActorViewOptions,
 ) => ActorView | null;
+
+export interface ActorViewOptions {
+  /** The world keeps conditions and effects of such creatures from the players. */
+  readonly hidesConditions?: boolean;
+  /** `actor` holds only what a token changed in its actor: the view adds nothing to it. */
+  readonly isDelta?: boolean;
+  /** The actor that the token has changed, together with `isDelta`. */
+  readonly base?: ActorDocument;
+  /** World settings of the game system. */
+  readonly systemSetting?: (key: string) => unknown;
+}
+
+function hidesConditions(
+  disposition: TokenDocument['disposition'],
+  privacy: TokenPrivacy | undefined,
+): boolean {
+  const ally = disposition === 'friendly' ? privacy?.allyConditionsVisibility : undefined;
+  return (ally ?? privacy?.enemyConditionsVisibility ?? 'all') !== 'all';
+}
+
+/** Nothing of an item that is meant for the GM alone. */
+const withoutGmParts = (item: ItemDocument): ItemDocument => ({
+  ...item,
+  gmNotes: '',
+  flags: stripGmFlags(item.flags),
+});
 
 /** PF2e `TokenDocument#playersCanSeeName`: the nameplate is shown to everyone, or a player owns the actor. */
 function isNameHidden(
@@ -166,18 +206,17 @@ function filterActorForUser(
   const limited = level === OWNERSHIP_LEVELS.LIMITED;
   const view =
     level < OWNERSHIP_LEVELS.OWNER
-      ? (context?.actorView?.(cloned, limited ? 'limited' : 'observer') ?? null)
+      ? (context?.actorView?.(cloned, limited ? 'limited' : 'observer', {
+          hidesConditions: hidesConditions(cloned.prototypeToken.disposition, context.tokenPrivacy),
+          systemSetting: context.systemSetting,
+        }) ?? null)
       : null;
   if (limited) {
     cloned.effects = [];
     cloned.prototypeToken.auras = [];
   }
   cloned.system = view?.system ?? (limited ? {} : cloned.system);
-  cloned.items = (view?.items ?? (limited ? [] : cloned.items)).map((item) => ({
-    ...item,
-    gmNotes: '',
-    flags: stripGmFlags(item.flags),
-  }));
+  cloned.items = (view?.items ?? (limited ? [] : cloned.items)).map(withoutGmParts);
   return cloned;
 }
 
@@ -267,6 +306,38 @@ function maskTokenDelta(
   return { system: { attributes: { hp: { value: percent, max: 100, temp: 0 } } } };
 }
 
+/** What the game system shows of the changes that an unlinked token made to its actor, if it decides that. */
+function viewOfDelta(
+  token: TokenDocument,
+  actor: ActorDocument | undefined,
+  access: 'limited' | 'observer',
+  context: HostFilterContext | undefined,
+): TokenDocument['delta'] | null {
+  const { system, items, deletedItemIds, img } = token.delta;
+  if (!actor || !context?.actorView || token.actorLink) return null;
+  const own = {
+    ...actor,
+    system: cloneDefault((system ?? {}) as ActorDocument['system']),
+    items: cloneDefault(Array.isArray(items) ? (items as ItemDocument[]) : []),
+  };
+  const view = context.actorView(own, access, {
+    hidesConditions: hidesConditions(token.disposition, context.tokenPrivacy),
+    isDelta: true,
+    base: actor,
+  });
+  if (!view) return null;
+  const seen = (context.actorView(actor, access) ?? actor).items;
+  const removed = Array.isArray(deletedItemIds)
+    ? deletedItemIds.filter((id) => seen.some((item) => item.id === id))
+    : [];
+  return {
+    ...(typeof img === 'string' ? { img } : {}),
+    ...(Object.keys(view.system).length > 0 ? { system: view.system } : {}),
+    ...(view.items.length > 0 ? { items: view.items.map(withoutGmParts) } : {}),
+    ...(removed.length > 0 ? { deletedItemIds: removed } : {}),
+  };
+}
+
 /** GM-only parts of an unlinked token's own actor data (the same fields the actor filter strips). */
 function stripGmDelta(delta: TokenDocument['delta']): TokenDocument['delta'] {
   const { gmNotes: _notes, ownership: _ownership, ...rest } = delta;
@@ -345,27 +416,45 @@ function filterTokenForUser(
     clean.name = '';
   if (isOwner) return clean;
 
+  const { systemSetting } = context ?? {};
+  const remains = (actor && context?.tokenRemains?.(token, actor, { systemSetting })) ?? null;
+  clean.flags = withRemains(
+    clean.flags,
+    remains && { ...remains, items: remains.items.map(withoutGmParts) },
+  );
+
   // Other forms of the creature (a disguise, a second phase) are for its owner only.
   clean.variants = [];
   clean.activeVariantId = null;
-  if (level >= OWNERSHIP_LEVELS.OBSERVER) return clean;
+  if (level >= OWNERSHIP_LEVELS.OBSERVER) {
+    const view = viewOfDelta(token, actor, 'observer', context);
+    if (view) {
+      const { items } = clean.delta;
+      clean.delta = { ...clean.delta, ...view, ...(items ? { items: view['items'] ?? [] } : {}) };
+    }
+    return clean;
+  }
 
   // It may have come through places the player does not see
   clean.movementHistory = [];
   const privacy = context?.tokenPrivacy;
   const ally = token.disposition === 'friendly';
-  const conditions =
-    (ally ? privacy?.allyConditionsVisibility : undefined) ??
-    privacy?.enemyConditionsVisibility ??
-    'all';
   const health =
     (ally ? privacy?.allyHealthMode : undefined) ?? privacy?.enemyHealthMode ?? 'numbers';
-  if (conditions !== 'all') {
+  if (hidesConditions(token.disposition, privacy)) {
     clean.statusEffects = [];
+    clean.flags = withShownIcons(clean.flags, []);
     // Everyone sees that a creature is down; any other big icon is a condition too.
     clean.overlayEffect = token.overlayEffect === 'dead' ? 'dead' : null;
   }
-  clean.delta = maskTokenDelta(token.delta, health);
+  const masked = maskTokenDelta(token.delta, health);
+  const shown: TokenDocument['delta'] =
+    (level >= OWNERSHIP_LEVELS.LIMITED && viewOfDelta(token, actor, 'limited', context)) || {};
+  const system = {
+    ...(shown['system'] as object | undefined),
+    ...(masked['system'] as object | undefined),
+  };
+  clean.delta = { ...shown, ...masked, ...(Object.keys(system).length > 0 ? { system } : {}) };
   return clean;
 }
 

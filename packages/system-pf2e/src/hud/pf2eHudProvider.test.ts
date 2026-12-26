@@ -280,7 +280,7 @@ describe('PF2e Token & Actor Parity (Conditions Rules, Synthetic NPCs, PF2e HUD 
           perception: 9,
           saves: { fortitude: 11, reflex: 8, will: 9 },
         },
-        skills: { athletics: 10, intimidation: 9 },
+        skills: { athletics: { base: 10 }, intimidation: { base: 9 } },
       },
     });
     const tok = createDocument('Token', {

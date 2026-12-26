@@ -1,6 +1,6 @@
 import type { ActorDocument } from '@delve/shared';
 import type { InitiativeStatistics, SheetRollRequest } from '@delve/sdk';
-import type { CharacterDerivedData, HazardDerivedData } from '../actors/index.js';
+import type { CharacterDerivedData, HazardDerivedData, NpcDerivedData } from '../actors/index.js';
 import { SKILL_SLUGS } from '../constants/index.js';
 import { formatTraitLabel } from '../compendium/traitLabels.js';
 import { statisticModifiers } from '../hud/actionRolls.js';
@@ -16,9 +16,14 @@ export function initiativeStatistic(actor: ActorDocument): string | null {
     return (actor.system.derived as CharacterDerivedData).initiativeStatistic;
   }
   if (actor.type === 'npc') {
-    return (actor.system.attributes as { initiativeStatistic?: string }).initiativeStatistic || 'perception';
+    return (
+      (actor.system.attributes as { initiativeStatistic?: string }).initiativeStatistic ||
+      'perception'
+    );
   }
-  return actor.type === 'hazard' && (actor.system.derived as HazardDerivedData).isComplex ? 'stealth' : null;
+  return actor.type === 'hazard' && (actor.system.derived as HazardDerivedData).isComplex
+    ? 'stealth'
+    : null;
 }
 
 /** Loot, minions and eidolons act with somebody else or not at all: they never enter an encounter. */
@@ -43,7 +48,14 @@ export function initiativeStatistics(
   const prepared = readyActor(actor);
   const selected = initiativeStatistic(prepared);
   if (!selected) return null;
-  const options = ['perception', ...SKILL_SLUGS].flatMap((value) => {
+  const derived = prepared.system.derived as Partial<CharacterDerivedData & NpcDerivedData>;
+  const lores = [
+    ...(derived.loreSkills ?? []).map((lore) => lore.slug),
+    ...Object.entries(derived.skillInfo ?? {}).flatMap(([slug, { itemId }]) =>
+      itemId ? [slug] : [],
+    ),
+  ];
+  const options = ['perception', ...SKILL_SLUGS, ...lores].flatMap((value) => {
     const stat = getStatistic(prepared, value, locale);
     return stat ? [{ value, label: stat.label }] : [];
   });

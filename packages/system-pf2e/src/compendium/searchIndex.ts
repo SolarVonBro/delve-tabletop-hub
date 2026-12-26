@@ -8,6 +8,7 @@ import {
 import { preparePf2eActor, preparePf2eItem } from '../actors/index.js';
 import { entryUuid } from './itemQuery.js';
 import { CompendiumSearchCore } from './searchCore.js';
+import { creatureNotes, spellNameRu, translateStatBlock } from './statBlockTexts.js';
 import type {
   CompendiumCategory,
   CompendiumFacetCatalog,
@@ -118,7 +119,9 @@ export class Pf2eBilingualCompendium {
             itemSystem.descriptionEn = itemSystem.description ?? '';
             itemSystem.description = descRu;
           }
-          const name = locale === 'ru' && ei.nameRu ? ei.nameRu : ei.name;
+          const nameRu =
+            ei.nameRu && ei.type === 'spell' ? spellNameRu(ei.nameRu, ei.name) : ei.nameRu;
+          const name = locale === 'ru' && nameRu ? nameRu : ei.name;
           return createPf2eItem(ei.type, name, itemSystem, {
             ...(ei.id ? { id: ei.id } : {}),
             ...(ei.img ? { img: ei.img } : {}),
@@ -126,15 +129,22 @@ export class Pf2eBilingualCompendium {
         });
 
       const system: Record<string, unknown> = { ...entry.system, rules: [...entry.rules] };
-      if (desc) {
+      const notes =
+        actorType === 'npc' && locale === 'ru' ? creatureNotes(entry.descRu, entry.descEn) : null;
+      const shown = notes ? notes.publicNotes : desc;
+      if (shown) {
         // Compendium actors carry their notes as the entry description (one copy, two languages).
         const details = { ...((system.details as Record<string, unknown> | undefined) ?? {}) };
         const key = actorType === 'npc' ? 'publicNotes' : 'description';
-        if (!details[key]) details[key] = desc;
+        if (!details[key]) details[key] = shown;
         system.details = details;
       }
+      const { privateNotes, ...details } = (system.details ?? {}) as Record<string, unknown>;
+      system.details = details;
+      if (locale === 'ru' && actorType === 'npc') translateStatBlock(system);
       const actor = createPf2eActor(actorType, displayName, system, embedded, {
         img: entry.img ?? '',
+        gmNotes: [privateNotes, notes?.gmNotes].filter(Boolean).join('<hr>'),
       });
       return preparePf2eActor(actor);
     }

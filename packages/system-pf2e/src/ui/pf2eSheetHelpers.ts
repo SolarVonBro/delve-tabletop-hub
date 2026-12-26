@@ -1,4 +1,10 @@
-import { parseTemplateEnricher, type ChatCardTemplateMeta } from '@delve/shared';
+import {
+  parseTemplateEnricher,
+  shownIconsOf,
+  type ActorDocument,
+  type ChatCardTemplateMeta,
+} from '@delve/shared';
+import type { SheetContext } from '@delve/sdk';
 import {
   ATTRIBUTE_ABBREVIATIONS,
   ATTRIBUTE_LABELS,
@@ -12,6 +18,8 @@ import {
   type Rarity,
   type SaveType,
 } from '../constants/index.js';
+import { ACTOR_SOURCE, TRAIT_SOURCE } from '../actors/traitImmunities.js';
+import { formatTraitLabel } from '../compendium/traitLabels.js';
 import { CONDITION_CATALOG, CONDITION_SLUGS, type ConditionSlug } from '../conditions/index.js';
 import { formatCoins, type Coins } from '../inventory/index.js';
 import { formatSignedModifier, type RollInspectionReport } from '../rules/modifiers/index.js';
@@ -20,6 +28,19 @@ export type Pf2eLocale = 'ru' | 'en';
 
 export function pickText(locale: Pf2eLocale, ru: string, en: string): string {
   return locale === 'ru' ? ru : en;
+}
+
+/** Whether the weight of the gear encumbers the creature; with limited access the host tells it. */
+export function isEncumberedByGear(
+  ctx: SheetContext<ActorDocument>,
+  actor: ActorDocument,
+): boolean {
+  if (!ctx.isLimited) {
+    return (actor.system.derived as { encumbered?: boolean } | undefined)?.encumbered === true;
+  }
+  const token = ctx.getToken?.();
+  if (token) return shownIconsOf(token).some((icon) => icon.slug === 'encumbered');
+  return ctx.getRawDocument()?.system.encumbered === true;
 }
 
 export function formatBreakdownTooltip(report: RollInspectionReport, locale: Pf2eLocale): string {
@@ -125,6 +146,16 @@ export function formatCoinsLabel(coins: Partial<Coins> | undefined, locale: Pf2e
   return formatCoins(coins ?? {}, locale);
 }
 
+/** What gives an immunity, a weakness or a resistance: a trait, an actor type or a rule. */
+export function iwrSourceLabel(source: string | undefined, locale: Pf2eLocale): string | undefined {
+  if (!source) return undefined;
+  if (source === `${ACTOR_SOURCE}hazard`) return locale === 'ru' ? 'Опасность' : 'Hazard';
+  if (source === `${ACTOR_SOURCE}vehicle`) return locale === 'ru' ? 'Транспорт' : 'Vehicle';
+  if (!source.startsWith(TRAIT_SOURCE)) return source;
+  const trait = formatTraitLabel(source.slice(TRAIT_SOURCE.length), locale);
+  return `${locale === 'ru' ? 'Трейт' : 'Trait'}: ${trait}`;
+}
+
 export function formatSigned(val: number): string {
   return formatSignedModifier(val);
 }
@@ -155,4 +186,20 @@ export function extractTemplateFromText(
     width: parsed.width,
     angle: parsed.angle,
   };
+}
+
+/** New values of conditions; `null` takes one away. */
+export type ConditionPatch = Readonly<Record<string, number | boolean | null>>;
+
+export function withConditions(
+  current: Readonly<Record<string, number | boolean>>,
+  patch: ConditionPatch,
+): Record<string, number | boolean> {
+  const gone = (value: number | boolean | null): boolean =>
+    value === null || value === false || (typeof value === 'number' && value <= 0);
+  return Object.fromEntries(
+    Object.entries({ ...current, ...patch }).filter(
+      (entry): entry is [string, number | boolean] => !gone(entry[1]),
+    ),
+  );
 }

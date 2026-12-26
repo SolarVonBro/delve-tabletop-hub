@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buyFromMerchant,
+  preparePf2eActor,
   type CharacterDerivedData,
   type NpcDerivedData,
 } from '../actors/index.js';
+import { createActorLootProvider } from '../creation/loot.js';
+import { NO_FEAT_SETTINGS } from '../feats/index.js';
 import { coinsToCopper, type Coins } from '../inventory/index.js';
 import { createPf2eActor } from '../schemas/index.js';
 import { PF2E_CORE_COMPENDIUM_ENTRIES, Pf2eBilingualCompendium } from '../compendium/index.js';
@@ -206,6 +208,43 @@ describe('Phase 12 — PF2e Importers, Encounter Builder & Treasure/Shop Generat
       expect(pd.skills.medicine.rank).toBe(2);
       // Level 3 + Expert(4) + WIS(4) = +11 Medicine
       expect(pd.skills.medicine.totalModifier).toBe(11);
+
+      const fvttFamiliar = {
+        name: 'Foundry Pip',
+        type: 'familiar',
+        system: {
+          master: { id: pcRes.actor.id, ability: 'wis' },
+          details: { creature: { value: 'Raven' } },
+          attributes: { hp: { value: 12, temp: 3 } },
+        },
+        items: [
+          {
+            name: 'Flier',
+            type: 'action',
+            system: {
+              category: 'familiar',
+              actionType: { value: 'passive' },
+              rules: [{ key: 'BaseSpeed', selector: 'fly', value: 25 }],
+            },
+          },
+        ],
+      };
+      const famRes = importFoundryPf2eActor(fvttFamiliar);
+      expect(famRes.actor.type).toBe('familiar');
+      expect(famRes.actor.system.details).toMatchObject({ creature: 'Raven' });
+      expect(famRes.actor.system.master).toEqual({ id: pcRes.actor.id, ability: 'wis' });
+      expect(famRes.actor.items).toHaveLength(1);
+      const preparedFam = preparePf2eActor(famRes.actor, { worldActors: [pcRes.actor] });
+      const fd = preparedFam.system.derived as {
+        level: number;
+        maxHp: number;
+        tempHp: number;
+        speeds: Record<string, number>;
+      };
+      expect(fd.level).toBe(3);
+      expect(fd.maxHp).toBe(15);
+      expect(fd.tempHp).toBe(3);
+      expect(fd.speeds).toEqual({ land: 25, fly: 25 });
     });
   });
 
@@ -327,7 +366,7 @@ describe('Phase 12 — PF2e Importers, Encounter Builder & Treasure/Shop Generat
       expect(hoard.lootActor.system.lootSheetType).toBe('Loot');
     });
 
-    it('generates stocked Merchant shops compatible with PF2e buyFromMerchant transactions', () => {
+    it('generates stocked Merchant shops that players buy from', async () => {
       const blacksmith = generateMerchantShop(4, 'blacksmith', compendium, {
         stockSize: 4,
         seed: 'anvil-1',
@@ -336,15 +375,28 @@ describe('Phase 12 — PF2e Importers, Encounter Builder & Treasure/Shop Generat
       expect(blacksmith.system.lootSheetType).toBe('Merchant');
       expect(blacksmith.items.length).toBeGreaterThanOrEqual(3);
 
-      // Buy an item from the generated blacksmith directly via Phase 9 merchant economy!
       const buyer = createPf2eActor('character', 'Покупатель', {
         coins: { pp: 0, gp: 200, sp: 0, cp: 0 },
       });
       const sword = blacksmith.items.find((i) => i.name === 'Длинный меч') ?? blacksmith.items[0]!;
-      const tx = buyFromMerchant(blacksmith, buyer, sword.id, 1);
-      expect(tx.ok).toBe(true);
-      expect(coinsToCopper(tx.updatedCustomer.system.coins as Coins)).toBeLessThan(20000);
-      expect(tx.updatedCustomer.items.some((i) => i.name === sword.name)).toBe(true);
+      const loot = createActorLootProvider({
+        prepare: (actor) => preparePf2eActor(actor),
+        settings: () => NO_FEAT_SETTINGS,
+        lootsCreatures: () => true,
+        checksReach: () => false,
+      });
+      const changes = await loot.transfer({
+        from: blacksmith,
+        to: buyer,
+        itemId: sword.id,
+        quantity: 1,
+        isPaid: true,
+        locale: 'ru',
+      });
+      if (typeof changes === 'string') throw new Error(changes);
+      const [, bought] = changes;
+      expect(coinsToCopper(bought.system?.coins as Coins)).toBeLessThan(20000);
+      expect(bought.create.some((i) => i.name === sword.name)).toBe(true);
     });
   });
 });

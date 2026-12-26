@@ -1,5 +1,6 @@
 import type { ActorDocument, StrikeUsage } from '@delve/shared';
 import {
+  livePreparation,
   preparePf2eActor,
   type CharacterDerivedData,
   type HazardDerivedData,
@@ -9,7 +10,7 @@ import {
 } from '../actors/index.js';
 
 export const readyActor = (actor: ActorDocument): ActorDocument =>
-  actor.system.derived === undefined ? preparePf2eActor(actor) : actor;
+  actor.system.derived === undefined ? preparePf2eActor(actor, livePreparation()) : actor;
 
 export interface FoundStrike {
   readonly name: string;
@@ -21,11 +22,6 @@ export interface FoundStrike {
   readonly increment: number | null;
   readonly maxRange: number | null;
 }
-
-const feetOf = (traits: readonly string[], trait: RegExp): number | null => {
-  const found = traits.map((slug) => trait.exec(slug)?.[1]).find(Boolean);
-  return found ? Number(found) : null;
-};
 
 const USAGES: readonly string[] = ['thrown', 'melee', 'melee-thrown'] satisfies StrikeUsage[];
 /** The usage named in an action id or a roll; anything else is the ordinary attack. */
@@ -64,8 +60,8 @@ export function findStrike(
         strike,
         isRanged: strike.weaponType === 'ranged',
         actionTraits: [],
-        increment: feetOf(strike.traits, /^(?:range-increment|thrown)-(\d+)$/),
-        maxRange: feetOf(strike.traits, /^range-(\d+)$/),
+        increment: strike.rangeIncrement,
+        maxRange: strike.rangeMax,
       }
     : null;
 }

@@ -12,7 +12,7 @@ import {
   type SpellGroupId,
 } from '../../spells/index.js';
 import { getSaveLabel, type Pf2eLocale } from '../pf2eSheetHelpers.js';
-import { readDrag } from '../sheetDrops.js';
+import { ownDragged, readDrag } from '../sheetDrops.js';
 import { actOnSheet } from '../sheetRolls.js';
 
 /** What the spellcasting tab and the preparation window have in common. */
@@ -113,6 +113,27 @@ export interface SpellDropSpot {
   readonly neighbour?: { readonly id: string; readonly after: boolean } | null;
 }
 
+/** Rituals of the creature, or the place for them while there are none. */
+export const ritualsOf = (
+  collections: readonly SpellCollection[],
+  level: number,
+  name: string,
+): SpellCollection =>
+  collections.find((it) => it.id === RITUALS_ID) ?? {
+    item: null,
+    id: RITUALS_ID,
+    name,
+    kind: 'ritual',
+    flexible: false,
+    dc: null,
+    attack: null,
+    spells: [],
+    showSlotless: false,
+    highestRank: Math.max(1, Math.ceil(level / 2)),
+    groups: [],
+    flexibleAvailable: null,
+  };
+
 /** Marks a dragged spell with the slot it lies in. */
 export const slotTag = (entryId: string, rank: number, slot: number): string =>
   `${entryId}:${rank}:${slot}`;
@@ -129,8 +150,14 @@ export function dropOnEntry(
 ): void {
   const data = ctx.editable ? readDrag(ev) : null;
   if (!data) return;
-  const [kind, id, itemId, actorId] = [data.kind, data.id, data.itemId, data.actorId].map(text);
-  const own = actorId === actor.id ? actor.items.find((it) => it.id === itemId) : undefined;
+  const [kind, id, itemId, actorId, tokenId] = [
+    data.kind,
+    data.id,
+    data.itemId,
+    data.actorId,
+    data.tokenId,
+  ].map(text);
+  const own = ownDragged(ctx, actor, data);
   if (own?.type === 'spellcastingEntry') {
     if (own.id !== entry.id) actOnSheet(ctx, `sort-entry:${own.id}:${entry.id}`);
     return;
@@ -147,7 +174,7 @@ export function dropOnEntry(
     name: text(data.name),
     packId: text(data.packId) || undefined,
     documentType: text(data.documentType) || undefined,
-    ...(foreign ? { actorId } : {}),
+    ...(foreign ? { actorId, ...(tokenId ? { tokenId } : {}) } : {}),
     targetSlot: entry.id === RITUALS_ID ? null : spellTargetText({ entryId: entry.id, rank, slot }),
   });
   // A spell on the list of a prepared caster has to be prepared next

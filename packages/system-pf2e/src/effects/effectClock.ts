@@ -42,7 +42,8 @@ export function remainingSeconds(item: ItemDocument, worldTime?: number): number
 
 /** Copies of one unlinked actor are different creatures. */
 const isSame = (combatant: ClockCombatant, who: CreatureRef): boolean =>
-  (who.token !== null && combatant.tokenId === who.token) ||
+  (who.token !== null &&
+    (combatant.tokenId === who.token || combatant.tokenIds?.includes(who.token) === true)) ||
   (who.actor !== null &&
     combatant.actorId === who.actor &&
     (who.token === null || combatant.linked));

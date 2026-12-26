@@ -11,6 +11,7 @@ import {
 } from '@delve/shared';
 import { prepared, sideOf, when, type Eventually } from './checkRolls';
 import { speakerSubject, type CheckWorld } from './checkOutcomes';
+import { dedupeTokenIdsByGroup } from './tokenGroups';
 
 /**
  * Buttons of a damage roll in the chat (`applyDamageFromMessage` of `foundryvtt/pf2e`). Everything runs
@@ -188,7 +189,8 @@ export function applyCardDamage(
   request: DamageRequest,
   userId: string,
 ): Eventually<readonly string[]> {
-  return request.tokenIds.reduce<Eventually<readonly string[]>>(
+  const uniqueIds = dedupeTokenIdsByGroup(request.tokenIds, (id) => world.token(id));
+  return uniqueIds.reduce<Eventually<readonly string[]>>(
     (done, tokenId) =>
       when(done, (warnings) =>
         when(applyToToken(world, message, request, tokenId, userId), (more) => [...warnings, ...more]),

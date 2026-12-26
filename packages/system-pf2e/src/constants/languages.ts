@@ -191,6 +191,9 @@ const UNLIMITED: ReadonlySet<string> = new Set<SenseType>([
   'see-invisibility',
 ]);
 
+export const hasFixedAcuity = (type: string): boolean => ACUITY_IS_KNOWN.has(type);
+export const hasRange = (type: string): boolean => !UNLIMITED.has(type);
+
 export function senseName(type: string, locale: 'ru' | 'en'): string {
   return SENSE_LABELS[type as SenseType]?.[locale] ?? type;
 }

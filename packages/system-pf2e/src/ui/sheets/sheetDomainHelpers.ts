@@ -1,104 +1,14 @@
-import {
-  SKILL_DEFINITIONS,
-  type Rarity,
-  type SkillSlug,
-} from '../../constants/index.js';
-import { calculateRecallKnowledgeDC } from '../../actors/dcMath.js';
 import { CORE_TRAIT_LABELS_RU } from '../../compendium/traitLabels.js';
 import type { Pf2eRuleKeyDescriptor } from '../../rules/elements/index.js';
 
 /**
  * Pure domain helpers for Phase 29 sheets:
- * - NPC Recall Knowledge skill detection & Standard / Unspecific Lore / Specific Lore DCs
  * - Trait tag autocomplete catalog (RU + EN)
  * - Bidirectional Visual Rule Element Builder <-> Foundry JSON helpers
- * - Common Familiar & Master abilities catalog (PF2e Remaster Player Core)
  */
 
 // ---------------------------------------------------------------------------
-// 1. NPC Recall Knowledge Calculator (PF2e Remaster GM Core)
-// ---------------------------------------------------------------------------
-const TRAIT_TO_RK_SKILLS: Readonly<Record<string, readonly SkillSlug[]>> = {
-  aberration: ['occultism'],
-  animal: ['nature'],
-  astral: ['occultism'],
-  beast: ['arcana', 'nature'],
-  celestial: ['religion'],
-  clockwork: ['crafting', 'arcana'],
-  construct: ['arcana', 'crafting'],
-  dragon: ['arcana'],
-  dream: ['occultism'],
-  elemental: ['arcana', 'nature'],
-  ethereal: ['occultism'],
-  fey: ['nature'],
-  fiend: ['religion'],
-  fungus: ['nature'],
-  giant: ['society'],
-  humanoid: ['society'],
-  leshy: ['nature'],
-  monitor: ['religion'],
-  ooze: ['occultism'],
-  petitioner: ['religion'],
-  plant: ['nature'],
-  shade: ['religion'],
-  spirit: ['occultism'],
-  time: ['occultism'],
-  undead: ['religion'],
-};
-
-export interface NpcRecallKnowledgeSummary {
-  readonly skills: ReadonlyArray<{
-    readonly slug: SkillSlug;
-    readonly labelRu: string;
-    readonly labelEn: string;
-  }>;
-  readonly standardDc: number;
-  readonly unspecificLoreDc: number;
-  readonly specificLoreDc: number;
-}
-
-export function computeNpcRecallKnowledge(input: {
-  level: number;
-  rarity: Rarity;
-  traits: readonly string[];
-  explicitSkills?: readonly string[];
-  proficiencyWithoutLevel?: boolean;
-}): NpcRecallKnowledgeSummary {
-  const standardDc = calculateRecallKnowledgeDC(input.level, input.rarity, {
-    proficiencyWithoutLevel: input.proficiencyWithoutLevel,
-  });
-
-  const skillSet = new Set<SkillSlug>();
-  for (const raw of input.explicitSkills ?? []) {
-    const clean = raw.trim().toLowerCase() as SkillSlug;
-    if (clean in SKILL_DEFINITIONS) skillSet.add(clean);
-  }
-  for (const tr of input.traits) {
-    const mapped = TRAIT_TO_RK_SKILLS[tr.trim().toLowerCase()];
-    if (mapped) {
-      for (const s of mapped) skillSet.add(s);
-    }
-  }
-  if (skillSet.size === 0) {
-    skillSet.add('society');
-  }
-
-  const skills = [...skillSet].map((slug) => ({
-    slug,
-    labelRu: SKILL_DEFINITIONS[slug].ru,
-    labelEn: SKILL_DEFINITIONS[slug].en,
-  }));
-
-  return {
-    skills,
-    standardDc,
-    unspecificLoreDc: Math.max(5, standardDc - 2),
-    specificLoreDc: Math.max(5, standardDc - 5),
-  };
-}
-
-// ---------------------------------------------------------------------------
-// 2. Trait Tag Autocomplete Suggestions (RU + EN)
+// 1. Trait Tag Autocomplete Suggestions (RU + EN)
 // ---------------------------------------------------------------------------
 export interface TraitSuggestion {
   readonly slug: string;
@@ -146,9 +56,7 @@ export function buildDefaultVisualRuleForm(
   const form: Record<string, unknown> = {};
   for (const field of descriptor.fields) {
     if (field.type === 'string-list') {
-      form[field.name] = Array.isArray(field.default)
-        ? (field.default as string[]).join(', ')
-        : '';
+      form[field.name] = Array.isArray(field.default) ? (field.default as string[]).join(', ') : '';
     } else if (field.type === 'json') {
       form[field.name] =
         field.default !== undefined ? JSON.stringify(field.default, null, 2) : '{}';
@@ -219,36 +127,3 @@ export function ruleJsonToVisualForm(
   }
   return form;
 }
-
-// ---------------------------------------------------------------------------
-// 4. Common PF2e Remaster Familiar & Master Abilities Catalog
-// ---------------------------------------------------------------------------
-export interface FamiliarAbilitySpec {
-  readonly slug: string;
-  readonly category: 'familiar' | 'master';
-  readonly ru: string;
-  readonly en: string;
-}
-
-export const COMMON_FAMILIAR_ABILITIES: readonly FamiliarAbilitySpec[] = [
-  { slug: 'amphibious', category: 'familiar', ru: 'Амфибия', en: 'Amphibious' },
-  { slug: 'burrower', category: 'familiar', ru: 'Копатель', en: 'Burrower' },
-  { slug: 'climber', category: 'familiar', ru: 'Скалолаз', en: 'Climber' },
-  { slug: 'darkvision', category: 'familiar', ru: 'Тёмное зрение', en: 'Darkvision' },
-  { slug: 'fast-movement', category: 'familiar', ru: 'Быстрое передвижение', en: 'Fast Movement' },
-  { slug: 'flier', category: 'familiar', ru: 'Летун', en: 'Flier' },
-  { slug: 'independent', category: 'familiar', ru: 'Независимый', en: 'Independent' },
-  { slug: 'manual-dexterity', category: 'familiar', ru: 'Ловкие лапки', en: 'Manual Dexterity' },
-  { slug: 'scent', category: 'familiar', ru: 'Нюх', en: 'Scent' },
-  { slug: 'skilled', category: 'familiar', ru: 'Обученный', en: 'Skilled' },
-  { slug: 'speech', category: 'familiar', ru: 'Речь', en: 'Speech' },
-  { slug: 'tough', category: 'familiar', ru: 'Живучий (+2 ОЗ/ур.)', en: 'Tough (+2 HP/lv)' },
-  { slug: 'valet', category: 'familiar', ru: 'Камердинер', en: 'Valet' },
-  { slug: 'cantrip-connection', category: 'master', ru: 'Связь заговоров', en: 'Cantrip Connection' },
-  { slug: 'familiar-focus', category: 'master', ru: 'Фокус фамильяра', en: 'Familiar Focus' },
-  { slug: 'lab-assistant', category: 'master', ru: 'Лабораторный помощник', en: 'Lab Assistant' },
-  { slug: 'restorative-familiar', category: 'master', ru: 'Целительный фамильяр', en: 'Restorative Familiar' },
-  { slug: 'share-senses', category: 'master', ru: 'Общие чувства', en: 'Share Senses' },
-  { slug: 'spell-battery', category: 'master', ru: 'Накопитель заклинаний', en: 'Spell Battery' },
-  { slug: 'spell-delivery', category: 'master', ru: 'Доставка заклинания', en: 'Spell Delivery' },
-];

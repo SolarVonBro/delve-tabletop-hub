@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TokenHudModel, TokenHudViewerContext } from '@delve/sdk';
 import { createDocument, type ActorDocument, type ItemDocument } from '@delve/shared';
 import { createPf2eActor, createPf2eItem } from '../schemas/index.js';
-import { COMMON_FAMILIAR_ABILITIES } from '../ui/sheets/sheetDomainHelpers.js';
-import { FAMILIAR_ABILITY_LABELS } from './familiarAbilities.js';
+import { preparePf2eActor } from '../actors/index.js';
 import { PF2E_TOKEN_HUD_PROVIDER } from './pf2eHudProvider.js';
 
 const token = createDocument('Token', { name: 'T' });
@@ -333,8 +332,12 @@ describe('Hazard, vehicle and familiar HUD', () => {
       'hazard',
       'Trap',
       {
-        details: { disable: 'Cut the red wire', disableChecks: [{ skill: 'thievery', dc: 22 }] },
-        attributes: { hardness: 9, saves: { fortitude: 8, reflex: 3, will: null } },
+        details: { disable: 'Cut the red wire (DC 22 Thievery)' },
+        attributes: {
+          hardness: 9,
+          stealth: { value: null, details: '' },
+          saves: { fortitude: 8, reflex: 0, will: null },
+        },
       },
       [
         createPf2eItem(
@@ -347,10 +350,13 @@ describe('Hazard, vehicle and familiar HUD', () => {
     );
     const m = model(hazard);
     expect(m).toMatchObject({ hardness: 9, actorType: 'hazard' });
-    expect(m.saves?.map((s) => s.value)).toEqual(['+8', '+3']);
+    expect(m.saves?.map((s) => s.value)).toEqual(['+8', '+0']);
+    expect(m.quickSkills).toEqual([]);
     expect(card(m, 'npc-strike-b')?.mapButtons?.map((b) => b.label)).toEqual(['+14', '+9', '+4']);
     expect(JSON.stringify(m)).not.toContain('red wire');
-    expect(card(model(hazard, { isGm: true }), 'hazard-disable')?.subtitle).toBe('Thievery DC 22');
+    expect(card(model(hazard, { isGm: true }), 'hazard-disable')?.description).toBe(
+      'Cut the red wire (DC 22 Thievery)',
+    );
   });
 
   it('shows a vehicle and rolls its collision', () => {
@@ -359,17 +365,42 @@ describe('Hazard, vehicle and familiar HUD', () => {
     expect(run(cart, 'roll-collision-damage')?.rollRequest?.formula).toBe('{(3d8)[bludgeoning]}');
   });
 
-  it('shows the saves, speed, skills and abilities of a familiar', () => {
-    const m = model(createPf2eActor('familiar', 'Owl', { details: { abilities: ['flier'] } }));
-    expect(m.saves).toHaveLength(3);
-    expect(m.speeds?.[0]?.value).toBe(25);
-    expect(m.drawers?.map((d) => d.id)).toContain('skills');
-    expect(card(m, 'familiar-flier')?.label).toBe('Flier');
-  });
-
-  it('knows every ability of the familiar sheet', () => {
-    expect(FAMILIAR_ABILITY_LABELS).toEqual(
-      Object.fromEntries(COMMON_FAMILIAR_ABILITIES.map((a) => [a.slug, { ru: a.ru, en: a.en }])),
+  it('shows the saves, speed, skills, toggles and action abilities of a familiar', () => {
+    const master = createPf2eActor(
+      'character',
+      'Mira',
+      { details: { level: 3 }, abilities: { str: 0, dex: 2, con: 1, int: 4, wis: 1, cha: 0 } },
+      [],
+      { id: 'mira-1' },
     );
+    const flier = createPf2eItem('action', 'Flier', {
+      category: 'familiar',
+      rules: [{ key: 'BaseSpeed', selector: 'fly', value: 25 }],
+    });
+    const darkvision = createPf2eItem('action', 'Darkvision', {
+      category: 'familiar',
+      rules: [{ key: 'Sense', selector: 'darkvision' }],
+    });
+    const luminous = createPf2eItem('action', 'Luminous', {
+      category: 'familiar',
+      rules: [{ key: 'RollOption', option: 'luminous', toggleable: true }],
+    });
+    const owl = preparePf2eActor(
+      createPf2eActor(
+        'familiar',
+        'Owl',
+        { master: { id: master.id, ability: 'int' }, conditions: { dying: 1 } },
+        [flier, darkvision, luminous],
+      ),
+      { worldActors: [master] },
+    );
+    const m = model(owl);
+    expect(m.saves).toHaveLength(3);
+    expect(m.speeds?.map((s) => `${s.label}:${s.value}`)).toEqual(['Land:25', 'Fly:25']);
+    expect(m.dying).toMatchObject({ value: 1, max: 4 });
+    expect(m.drawers?.map((d) => d.id)).toContain('skills');
+    expect(card(m, `act-item-${flier.id}`)?.label).toBe('Flier');
+    expect(card(m, 'roll-option-luminous')?.toggleActive).toBe(false);
+    expect(m.infoBadges?.some((b) => /darkvision/i.test(b.tooltip ?? ''))).toBe(true);
   });
 });

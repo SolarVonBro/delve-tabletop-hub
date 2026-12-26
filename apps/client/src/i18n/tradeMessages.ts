@@ -1,8 +1,31 @@
 import type { MessageDictionary } from '@delve/shared';
 
-/** Trades between users: the request, the window and what is said about them (`PF2E.TradeDialog`). */
+/**
+ * Things that change hands: trades between users (`PF2E.TradeDialog`), purchases and what is taken from
+ * chests and dead creatures (`PF2E.ItemTransferDialog`, `PF2E.loot`).
+ */
 export const tradeMessagesRu: MessageDictionary = {
   game: {
+    loot: {
+      purchaseTitle: 'Купить: {item}',
+      purchasePrompt: 'Кто покупает: {actor}',
+      purchase: 'Купить',
+      saleTitle: 'Продать: {item}',
+      salePrompt: 'Кому: {actor}',
+      sell: 'Продать',
+      give: 'Отдать',
+      partyStash: 'запас отряда',
+      unknownCreature: 'неопознанное существо',
+      noCharacter: 'Нет персонажа, который возьмёт предмет.',
+      itemGone: 'Этого предмета там уже нет, или он вам недоступен.',
+      refusal: {
+        gone: 'Этого предмета здесь больше нет.',
+        container: 'Нельзя купить контейнер, в котором что-то лежит.',
+        funds: 'Не хватает монет на покупку.',
+        merchantFunds: 'У торговца не хватает монет.',
+        noRights: 'Этот предмет нельзя взять или положить сюда.',
+      },
+    },
     trade: {
       title: 'Обмен: {trader}',
       you: 'Вы',
@@ -65,6 +88,26 @@ export const tradeMessagesRu: MessageDictionary = {
 
 export const tradeMessagesEn: MessageDictionary = {
   game: {
+    loot: {
+      purchaseTitle: 'Purchase {item}',
+      purchasePrompt: 'Does {actor} wish to purchase this item?',
+      purchase: 'Purchase',
+      saleTitle: 'Sell {item}',
+      salePrompt: 'Sell this item to {actor}?',
+      sell: 'Sell',
+      give: 'Give',
+      partyStash: 'the party stash',
+      unknownCreature: 'an unidentified creature',
+      noCharacter: 'There is no character to take the item.',
+      itemGone: 'This item is no longer there, or you cannot see it.',
+      refusal: {
+        gone: 'This item is not here any more.',
+        container: 'A container that holds items cannot be purchased.',
+        funds: 'Not enough coins for the purchase.',
+        merchantFunds: 'The merchant is short of coins.',
+        noRights: 'This item cannot be taken or put here.',
+      },
+    },
     trade: {
       title: 'Trading With {trader}',
       you: 'You',

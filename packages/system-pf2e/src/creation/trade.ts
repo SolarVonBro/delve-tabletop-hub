@@ -44,13 +44,13 @@ type Coin = keyof typeof COINS;
 const COIN_KEYS = Object.keys(COINS) as Coin[];
 const COIN_PREFIX = 'coins:';
 
-const coinOf = (goodId: string): Coin | undefined =>
+export const coinOf = (goodId: string): Coin | undefined =>
   COIN_KEYS.find((key) => goodId === `${COIN_PREFIX}${key}`);
 
-const purseOf = (actor: ActorDocument): Coins =>
+export const purseOf = (actor: ActorDocument): Coins =>
   normalizeCoins(rec(actor.system.coins) as Partial<Coins>);
 
-function goodsOf(actor: ActorDocument): TradeGood[] {
+export function goodsOf(actor: ActorDocument): TradeGood[] {
   const purse = purseOf(actor);
   return [
     ...COIN_KEYS.filter((key) => purse[key] > 0).map((key) => {

@@ -64,6 +64,39 @@ describe('rows of the combat tracker', () => {
     expect(rows[1]).toMatchObject({ targeted: true, nameShown: null });
     expect(buildCombatRows(null, world())).toEqual([]);
   });
+
+  it('hides per-segment effects on troop rows and aggregates hover/targeting across segments', () => {
+    const seg1 = token('seg1');
+    const seg2 = token('seg2');
+    const troopCombat = createDocument('Combat', {
+      started: true,
+      round: 1,
+      turn: 0,
+      combatants: [
+        createDocument(
+          'Combatant',
+          { name: 'Troop', tokenId: 'seg1', tokenGroupId: 'grp-1' },
+          { id: 'c-troop' },
+        ),
+      ],
+    }) as CombatDocument;
+    const rows = buildCombatRows(
+      troopCombat,
+      world({
+        viewerId: 'ann',
+        token: (id) => (id === 'seg1' ? seg1 : id === 'seg2' ? seg2 : null),
+        tokens: () => [seg1, seg2],
+        isHovered: (id) => id === 'seg2',
+        targeting: (id) => (id === 'seg2' ? [{ userId: 'ann', name: 'Ann', color: '#f00' }] : []),
+      }),
+    );
+    expect(rows[0]).toMatchObject({
+      effects: [],
+      onScene: true,
+      hovered: true,
+      targeted: true,
+    });
+  });
 });
 
 describe('combat panel', () => {

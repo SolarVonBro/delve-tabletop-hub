@@ -16,7 +16,13 @@ import type {
   ShieldOption,
 } from '@delve/sdk';
 import { conditionsOf } from '../actions/checkOutcome.js';
-import { preparePf2eActor, readyShields, shieldState, type PreparedShieldSummary } from '../actors/index.js';
+import {
+  livePreparation,
+  preparePf2eActor,
+  readyShields,
+  shieldState,
+  type PreparedShieldSummary,
+} from '../actors/index.js';
 import { contextOfDamage, derivedOf } from '../checks/context.js';
 import { inspection } from '../checks/inspection.js';
 import type { ConditionMap } from '../conditions/index.js';
@@ -64,10 +70,20 @@ const rec = (value: unknown): Record<string, unknown> =>
 
 export const readIwr = (actor: ActorDocument | null): IwrProfile => defensesOf(actor).iwr ?? NO_IWR;
 
-/** Vitality damage harms only those that heal from void, and void damage only the others. */
+/** Vitality damage harms only those that heal from void, and void damage only the others (`HazardPF2e#isAffectedBy`). */
 export const affectsActor =
   (actor: ActorDocument | null) =>
   (type: string): boolean => {
+    if (actor?.type === 'hazard' || actor?.type === 'vehicle') {
+      if ((defensesOf(actor).maxHp ?? 0) <= 0) return false;
+      if (type === 'vitality' || type === 'void') {
+        const { weaknesses, resistances } = readIwr(actor);
+        return (
+          weaknesses.some((w) => w.type === type) || resistances.some((r) => r.type === type)
+        );
+      }
+      return true;
+    }
     const { negativeHealing = false } = defensesOf(actor);
     return type === 'vitality' ? negativeHealing : type === 'void' ? !negativeHealing : true;
   };
@@ -256,7 +272,11 @@ export function applyDamage(input: CombatDamageApplyInput): CombatDamageApplyRes
   if ('missing' in context) return { pending: pf2eEffectLibrary.load(context.missing) };
 
   const { options } = context;
-  const actor = context.actor && (context.actor.system.derived ? context.actor : preparePf2eActor(context.actor));
+  const actor =
+    context.actor &&
+    (context.actor.system.derived
+      ? context.actor
+      : preparePf2eActor(context.actor, livePreparation()));
   const defenses = defensesOf(actor);
   const roll = typeof damage === 'number' ? null : damage;
   const conditions = conditionsOf(token, target.source ?? target.actor);

@@ -17,6 +17,8 @@ import {
   UNARMED_STRIKE_ID,
   type CharacterDerivedData,
   type NpcDerivedData,
+  SKILL_CASE_OPTION,
+  SKILL_VARIANT,
 } from '../actors/index.js';
 import { AFFLICTION_SAVE } from '../combat/afflictions.js';
 import { collectRequiredFlatChecks, rollRequiredFlatChecks } from '../combat/flatChecks.js';
@@ -150,6 +152,33 @@ function blastSource(actor: ActorDocument, check: RollCheckRef, locale: Locale):
   };
 }
 
+/** A special case of a skill picked on the sheet takes the place of those that come by themselves. */
+function skillCase(
+  actor: ActorDocument,
+  slug: string,
+  check: RollCheckRef,
+  modifiers: Pf2eModifierInput[],
+): Pf2eModifierInput[] {
+  const picked = check.options?.find((o) => o.startsWith(SKILL_CASE_OPTION));
+  if (!picked) return modifiers;
+  const { skills, skillInfo } = actor.system.derived as Partial<NpcDerivedData>;
+  const special = skillInfo?.[slug]?.special[Number(picked.slice(SKILL_CASE_OPTION.length))];
+  if (!special) return modifiers;
+  const isCase = (m: { readonly slug: string }): boolean => m.slug.startsWith(SKILL_VARIANT);
+  const plain = skills!
+    [slug]!.appliedModifiers.filter((m) => !isCase(m))
+    .reduce((sum, m) => sum + m.modifier, 0);
+  return [
+    ...modifiers.filter((m) => !isCase(m)),
+    {
+      slug: `${SKILL_VARIANT}picked`,
+      label: special.label,
+      type: 'untyped',
+      modifier: special.modifier - plain,
+    },
+  ];
+}
+
 function sourceOf(actor: ActorDocument, check: RollCheckRef, locale: Locale): RollSource | null {
   const plain = { options: [], itemTraits: [], isMelee: false, increment: null, isAttack: false };
   if (check.action === 'flat-check' || check.action === 'persistent-recovery') {
@@ -201,7 +230,7 @@ function sourceOf(actor: ActorDocument, check: RollCheckRef, locale: Locale): Ro
   if (!stat) return null;
   const { slug, report } = stat;
   const modifiers = report
-    ? inputsOf(report)
+    ? skillCase(actor, slug, check, inputsOf(report))
     : stat.mod === 0
       ? []
       : [{ slug, label: stat.label, type: 'untyped' as const, modifier: stat.mod }];

@@ -2,16 +2,9 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import type { ActorDocument } from '@delve/shared';
 import type { SystemToolContext, SystemToolSpawnTokenInput } from '@delve/sdk';
-import {
-  DuiBadge,
-  DuiButton,
-  DuiIcon,
-  DuiNumberField,
-  DuiTextField,
-  useI18n,
-} from '@delve/ui';
+import { DuiBadge, DuiButton, DuiIcon, DuiNumberField, DuiTextField, useI18n } from '@delve/ui';
 import type { NpcAdjustment } from '../../actors/index.js';
-import { preparePf2eActor } from '../../actors/index.js';
+import { preparePf2eActor, withNpcAdjustment } from '../../actors/index.js';
 import type { Pf2eCompendiumEntry } from '../../compendium/index.js';
 import { resolvePf2eIcon } from '../../icons/index.js';
 import {
@@ -108,7 +101,10 @@ const evaluation = computed(() =>
 );
 
 const severityTone = computed<'neutral' | 'info' | 'success' | 'warning' | 'danger'>(() => {
-  const map: Record<EncounterThreatSeverity, 'neutral' | 'info' | 'success' | 'warning' | 'danger'> = {
+  const map: Record<
+    EncounterThreatSeverity,
+    'neutral' | 'info' | 'success' | 'warning' | 'danger'
+  > = {
     trivial: 'neutral',
     low: 'info',
     moderate: 'success',
@@ -152,14 +148,9 @@ async function runSearch(): Promise<void> {
 
 function addEntry(entry: Pf2eCompendiumEntry): void {
   const isComplex =
-    entry.category === 'hazard' &&
-    entry.traits.some((tr) => tr.toLowerCase().includes('complex'));
+    entry.category === 'hazard' && entry.traits.some((tr) => tr.toLowerCase().includes('complex'));
   const kind: EncounterParticipantInput['kind'] =
-    entry.category === 'hazard'
-      ? isComplex
-        ? 'complex-hazard'
-        : 'simple-hazard'
-      : 'creature';
+    entry.category === 'hazard' ? (isComplex ? 'complex-hazard' : 'simple-hazard') : 'creature';
   const existing = roster.value.find(
     (r) => r.entryId === entry.id && r.adjustment === 'normal' && r.kind === kind,
   );
@@ -223,10 +214,6 @@ async function spawnEncounter(addToCombat: boolean): Promise<void> {
       if (!instantiated || instantiated.kind !== 'Actor') continue;
       let actorDoc: ActorDocument = JSON.parse(JSON.stringify(instantiated.doc)) as ActorDocument;
       if (actorDoc.type === 'npc' && row.adjustment !== 'normal') {
-        const details = {
-          ...((actorDoc.system.details as Record<string, unknown> | undefined) ?? {}),
-          adjustment: row.adjustment,
-        };
         const suffix =
           row.adjustment === 'elite'
             ? t('pf2e.tools.encounter.eliteSuffix')
@@ -235,10 +222,7 @@ async function spawnEncounter(addToCombat: boolean): Promise<void> {
           ...actorDoc,
           id: `${actorDoc.id}-${row.adjustment}-${Date.now().toString(36)}`,
           name: `${actorDoc.name} ${suffix}`,
-          system: {
-            ...actorDoc.system,
-            details,
-          },
+          system: withNpcAdjustment(actorDoc.system, row.adjustment),
         });
       }
       for (let i = 0; i < row.count; i++) {
@@ -445,8 +429,8 @@ onMounted(() => {
           <div class="enc-roster-info">
             <span class="enc-pick-name">{{ row.name }}</span>
             <span class="enc-pick-sub">
-              {{ t('pf2e.common.lv') }} {{ summaryFor(row.key)?.effectiveLevel ?? row.baseLevel }}
-              · {{ summaryFor(row.key)?.xpTotal ?? 0 }} {{ t('pf2e.tools.encounter.xpUnit') }}
+              {{ t('pf2e.common.lv') }} {{ summaryFor(row.key)?.effectiveLevel ?? row.baseLevel }} ·
+              {{ summaryFor(row.key)?.xpTotal ?? 0 }} {{ t('pf2e.tools.encounter.xpUnit') }}
             </span>
           </div>
 
@@ -480,12 +464,7 @@ onMounted(() => {
             </button>
           </div>
           <!-- Simple / Complex toggle for hazards -->
-          <DuiButton
-            v-else
-            size="sm"
-            variant="secondary"
-            @click="toggleHazardComplexity(row.key)"
-          >
+          <DuiButton v-else size="sm" variant="secondary" @click="toggleHazardComplexity(row.key)">
             {{
               row.kind === 'complex-hazard'
                 ? t('pf2e.tools.encounter.complexHazard')

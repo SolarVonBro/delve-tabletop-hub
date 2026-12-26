@@ -27,8 +27,8 @@ import {
   type Pf2eModifierInput,
   type RollInspectionReport,
 } from '../rules/modifiers/index.js';
-import type { MeleeSystemData } from '../schemas/index.js';
-import { preparePf2eItem } from './prepareItem.js';
+import type { MeleeSystemData, WeaponSystemData } from '../schemas/index.js';
+import { preparePf2eItem, type PreparedItemDerived } from './prepareItem.js';
 import { alterItem } from './strikeRules.js';
 
 /** Attacks of NPCs and hazards: `melee` items and `Strike` rules (`strikeFromMeleeItem`). */
@@ -40,6 +40,9 @@ export interface PreparedNpcStrike {
   /** Icon of an attack that a rule gives; it is not an item of the actor. */
   readonly img?: string;
   readonly weaponType: 'melee' | 'ranged';
+  /** Feet of a range increment, or the greatest range of an attack without increments. */
+  readonly rangeIncrement: number | null;
+  readonly rangeMax: number | null;
   readonly attackModifier: number;
   readonly map: readonly [number, number, number];
   /** The damage as the stat block tells it, with everything that changes it. */
@@ -65,7 +68,10 @@ const NO_DAMAGE: StrikeDamagePart = {
 };
 
 /** `2d8+7` of an attack; a stat block has one kind of dice and one number (`npcDamageToWeaponDamage`). */
-function npcDamagePart(roll: MeleeSystemData['damageRolls'][number], delta: number): StrikeDamagePart {
+function npcDamagePart(
+  roll: MeleeSystemData['damageRolls'][number],
+  delta: number,
+): StrikeDamagePart {
   const terms = combineTerms([
     ...(parseDamageTerms(roll.damage) ?? []),
     { modifier: delta, dice: null },
@@ -86,9 +92,13 @@ const partFormula = ({ dice, die, modifier }: StrikeDamagePart): string =>
     { modifier, dice: null },
   ]);
 
+const feetOf = (traits: readonly string[], trait: RegExp): number | null =>
+  Number(traits.map((slug) => trait.exec(slug)?.[1]).find(Boolean)) || null;
+
 const isRangedNpcAttack = (item: ItemDocument): boolean => {
   const { weaponType, traits } = item.system as unknown as MeleeSystemData;
-  return weaponType === 'ranged' || traits.value.some((t) => t.toLowerCase().startsWith('range-'));
+  // A thrown weapon has a range increment of its own, so its attack is a ranged one
+  return weaponType === 'ranged' || traits.value.some((t) => /^(?:range|thrown)-/i.test(t));
 };
 
 /** `item:*` options an NPC attack has besides the common ones (`melee/document.ts`). */
@@ -104,7 +114,7 @@ function npcItemOptions(item: ItemDocument): string[] {
   ];
 }
 
-const REACH_OF_SIZE: Readonly<Record<CreatureSize, number>> = {
+export const REACH_OF_SIZE: Readonly<Record<CreatureSize, number>> = {
   tiny: 0,
   sm: 5,
   med: 5,
@@ -113,7 +123,7 @@ const REACH_OF_SIZE: Readonly<Record<CreatureSize, number>> = {
   grg: 15,
 };
 /** Reach of an attack with the `reach` trait. */
-const LONG_REACH_OF_SIZE: Readonly<Record<CreatureSize, number | null>> = {
+export const LONG_REACH_OF_SIZE: Readonly<Record<CreatureSize, number | null>> = {
   tiny: null,
   sm: 10,
   med: 10,
@@ -122,22 +132,24 @@ const LONG_REACH_OF_SIZE: Readonly<Record<CreatureSize, number | null>> = {
   grg: 25,
 };
 
+export interface NpcAttacker {
+  readonly abilities: Readonly<Record<string, number>>;
+  readonly level: number;
+  readonly baseLevel: number;
+  readonly size: CreatureSize;
+}
+
+/** Weapon dice of a dangerous creature of this level. */
+export const npcAttackDice = (baseLevel: number): number =>
+  Math.max(1, Math.min(4, Math.round((baseLevel + 2) / 4)));
+export const npcAttackBonus = (level: number): number => Math.round(1.5 * level + 7);
+
 /** An attack of a `Strike` rule as an NPC attack (`WeaponPF2e#toNPCAttacks`). */
-export function npcAttackOf(
-  strike: SyntheticStrikeEntry,
-  npc: {
-    readonly abilities: Readonly<Record<string, number>>;
-    readonly level: number;
-    readonly baseLevel: number;
-    readonly size: CreatureSize;
-  },
-): ItemDocument {
+export function npcAttackOf(strike: SyntheticStrikeEntry, npc: NpcAttacker): ItemDocument {
   const fixed = strike.attackModifierOverride;
   const isRanged = strike.range !== null;
   // Without a fixed modifier the numbers are those of a dangerous creature of this level
-  const dice = fixed
-    ? strike.damage.dice
-    : Math.max(1, Math.min(4, Math.round((npc.baseLevel + 2) / 4)));
+  const dice = fixed ? strike.damage.dice : npcAttackDice(npc.baseLevel);
   const ability = npc.abilities[isRanged && !strike.traits.includes('thrown') ? 'dex' : 'str'] ?? 0;
   const flat = fixed ? (strike.damage.modifier ?? 0) : ability + (npc.level > 1 ? dice : 0);
   const reach = REACH_OF_SIZE[npc.size];
@@ -168,7 +180,7 @@ export function npcAttackOf(
     system: {
       slug: strike.slug,
       weaponType: isRanged ? 'ranged' : 'melee',
-      bonus: fixed || Math.round(1.5 * npc.level + 7),
+      bonus: fixed || npcAttackBonus(npc.level),
       damageRolls: [
         {
           damage: `${dice}${strike.damage.die}${flat === 0 ? '' : flat > 0 ? ` + ${flat}` : ` - ${-flat}`}`,
@@ -185,7 +197,28 @@ export function npcAttackOf(
   } as unknown as ItemDocument);
 }
 
+/** What an attack takes from the weapon it was made from (`MeleePF2e#syncWeaponFeatures`). */
+function featuresOf(weapon: ItemDocument | undefined, synced: boolean) {
+  if (!weapon) return null;
+  const { category, group, baseItem, derived } = weapon.system as unknown as WeaponSystemData & {
+    baseItem?: string | null;
+    derived?: PreparedItemDerived;
+  };
+  const runes = synced ? derived?.weapon?.runes : undefined;
+  return {
+    category,
+    group: group ?? undefined,
+    baseItem,
+    runes: runes?.activePropertyRunes ?? [],
+    materials: runes?.materials ?? [],
+  };
+}
+
+const NATURAL_WEAPONS: ReadonlySet<string> = new Set(['claw', 'fist', 'jaws']);
+
 export interface NpcStrikeSetup {
+  /** Items of the creature: an attack may be made from one of its weapons. */
+  readonly items: readonly ItemDocument[];
   readonly synthetics: RuleElementSynthetics;
   readonly rollOptions: ReadonlySet<string>;
   readonly domainMap: ReadonlyMap<string, readonly Pf2eModifierInput[]>;
@@ -196,7 +229,7 @@ export interface NpcStrikeSetup {
 
 export function prepareNpcStrike(
   source: ItemDocument,
-  { synthetics, rollOptions, domainMap, damageDelta, extraModifiers }: NpcStrikeSetup,
+  { items, synthetics, rollOptions, domainMap, damageDelta, extraModifiers }: NpcStrikeSetup,
   rule?: SyntheticStrikeEntry,
 ): PreparedNpcStrike {
   const aliases = rule?.itemId ? [rule.itemId] : [];
@@ -218,19 +251,27 @@ export function prepareNpcStrike(
   const traits = ms.traits.value.map((t) => t.toLowerCase());
   const isRanged = isRangedNpcAttack(altered.item);
   const attackAttr = isRanged || traits.includes('finesse') ? 'dex' : 'str';
+  const isUnarmed = traits.includes('unarmed');
+  const weapon = featuresOf(
+    items.find((it) => it.id === ms.linkedWeapon && it.type === 'weapon'),
+    ms.syncWeaponFeatures !== false,
+  );
+  const runes = weapon?.runes ?? [];
+  const materials = [...new Set([...(weapon?.materials ?? []), ...altered.materials])];
   const itemOpts = new Set([
     ...rollOptions,
     ...buildRollOptions({ item: altered.item }),
     ...npcItemOptions(altered.item),
     ...aliases.map((id) => `item:id:${id}`),
+    ...runes.map((rune) => `item:rune:property:${slugifyPf2e(rune)}`),
     'action:strike',
     'self:action:slug:strike',
     ...traits,
   ]);
   const info = {
-    category: category ?? (traits.includes('unarmed') ? 'unarmed' : null),
-    group,
-    baseType: baseItem,
+    category: category ?? (isUnarmed ? 'unarmed' : (weapon?.category ?? null)),
+    group: group ?? (isUnarmed ? 'brawling' : weapon?.group),
+    baseType: baseItem ?? (NATURAL_WEAPONS.has(slug) ? slug : weapon?.baseItem),
     tags: itemTags(altered.item),
     isRanged,
     aliases,
@@ -243,7 +284,7 @@ export function prepareNpcStrike(
     system: {
       level: { value: 0 },
       damage: { dice: base.dice, die: base.die, damageType: base.damageType },
-      runes: { potency: 0, striking: 0, property: [] },
+      runes: { potency: 0, striking: 0, property: runes },
       splashDamage: { value: 0 },
     },
     flags: { system: { attackItemBonus: 0 }, pf2e: { attackItemBonus: 0 } },
@@ -286,7 +327,7 @@ export function prepareNpcStrike(
       isNpc: true,
       isRanged,
       traits,
-      group: group ?? null,
+      group: info.group ?? null,
       base,
       persistent: null,
       secondary: parts.filter((part) => part !== base),
@@ -294,8 +335,8 @@ export function prepareNpcStrike(
       ownDice: base.dice,
       strikingDice: 0,
       potency: 0,
-      runes: [],
-      materials: altered.materials,
+      runes,
+      materials,
       attribute: null,
       bonuses: damageDomains.flatMap((domain) => domainMap.get(domain) ?? []),
       domains: damageDomains,
@@ -313,6 +354,9 @@ export function prepareNpcStrike(
     name: source.name,
     img: rule ? (source.img ?? undefined) : undefined,
     weaponType: isRanged ? 'ranged' : 'melee',
+    rangeIncrement:
+      feetOf(traits, /^(?:range-increment|thrown)-(\d+)$/) ?? (ms.rangeIncrement || null),
+    rangeMax: feetOf(traits, /^range-(\d+)$/) ?? (ms.rangeMax || null),
     attackModifier: report.totalModifier,
     map: traits.includes('agile') ? [0, -4, -8] : [0, -5, -10],
     damageRolls: parts.map((part) => ({
@@ -322,7 +366,7 @@ export function prepareNpcStrike(
     })),
     damage,
     attackEffects: ms.attackEffects,
-    materials: altered.materials,
+    materials,
     traits,
     inspector: report,
   };
