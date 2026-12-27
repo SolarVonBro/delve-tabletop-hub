@@ -2,8 +2,10 @@
 import { computed, defineAsyncComponent, ref, watch } from 'vue';
 import type { ShallowRef } from 'vue';
 import {
+  OWNERSHIP_LEVELS,
   USER_ROLES,
   buildJournalToc,
+  resolveOwnership,
   type JournalController,
   type JournalEntryDocument,
   type JournalPageDocument,
@@ -97,6 +99,15 @@ watch(
 const activePage = computed<JournalPageDocument | null>(() => {
   if (!entry.value || !activePageId.value) return null;
   return entry.value.pages.find((p) => p.id === activePageId.value) ?? null;
+});
+
+const viewerIsOwner = computed(() => {
+  const current = entry.value;
+  const page = activePage.value;
+  if (!current || !page) return false;
+  return (
+    resolveOwnership(page.ownership, viewer.value, current.ownership) >= OWNERSHIP_LEVELS.OWNER
+  );
 });
 
 const modeOptions = computed(() => [
@@ -432,6 +443,7 @@ function onFallbackUuid(uuid: string): void {
             v-if="activePage.type === 'text'"
             :content="sanitizedPageHtml"
             :is-gm="host.isGm"
+            :viewer-is-owner="viewerIsOwner"
             class="journal-article"
             @inline-roll="onFallbackInlineRoll"
             @check="onFallbackCheck"

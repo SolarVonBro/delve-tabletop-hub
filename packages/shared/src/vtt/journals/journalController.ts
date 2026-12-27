@@ -3,6 +3,7 @@ import {
   isGamemaster,
   stripSecretHtml,
   type AclUser,
+  type VisibilityViewer,
 } from '../../acl/index.js';
 import {
   createDocument,
@@ -102,6 +103,16 @@ const UUID_TAG = /@UUID\[([^\]]+)\](?:\{([^}]+)\})?/g;
 const TEMPLATE_TAG = /@Template\[((?:[^[\]]|\[[^\]]*\])+)\](?:\{([^}]+)\})?/g;
 const LOCALIZE_TAG = /@Localize\[([^\]]+)\]/g;
 const DELVE_MENTION_TAG = /(^|[\s(>])@([\p{L}\p{N}_-]{2,40})/gu;
+
+/** Removes every serialized hint of a hidden DC (real value or link index). */
+function withoutHiddenCheckDc(params: LinkParams): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(params)) {
+    if (key === 'dc' || key === 'shown') continue;
+    out[key] = value;
+  }
+  return out;
+}
 
 /** Also hides `@` and `[`: what is written once must not be taken for another link. */
 function escapeAttr(val: string): string {
@@ -272,6 +283,12 @@ export function enrichJournalHtml(
   options?: {
     viewer?: AclUser;
     isGm?: boolean;
+    /** The viewer owns the source document: `data-visibility="owner"` blocks stay visible. */
+    viewerIsOwner?: boolean;
+    /** The viewer's own text: fallback DC visibility follows `pf2eCheckLink`. */
+    knowsDc?: boolean;
+    /** Read-only preview: hidden DCs are removed from every serialized parameter. */
+    passive?: boolean;
     localize?: (key: string) => string;
     damageTypeLabel?: (slug: string) => string;
     /** What the game system makes of `@Check[…]`: its name, with the DC when the reader may know it. */
@@ -300,7 +317,19 @@ export function enrichJournalHtml(
   },
 ): EnrichHtmlResult {
   const isGm = options?.isGm ?? (options?.viewer ? isGamemaster(options.viewer) : false);
-  let html = sanitizeEnrichedHtml(isGm ? rawHtml : stripSecretHtml(rawHtml));
+  const viewer: VisibilityViewer = {
+    isGm,
+    viewerIsOwner: options?.viewerIsOwner === true,
+  };
+  const fallbackCheckVisible = (params: LinkParams): boolean => {
+    const visibility = (params['showdc'] ?? '').trim().toLowerCase();
+    if (visibility === 'all') return true;
+    if (!params['showdc'] && options?.knowsDc === true) return true;
+    if (visibility !== 'none' && isGm) return true;
+    if (visibility === 'owner' && viewer.viewerIsOwner === true) return true;
+    return false;
+  };
+  let html = sanitizeEnrichedHtml(stripSecretHtml(rawHtml, viewer));
   const tokens: EnrichedTokenMatch[] = [];
 
   html = html.replace(LOCALIZE_TAG, (full, key: string) => {
@@ -376,15 +405,21 @@ export function enrichJournalHtml(
     const links = splitCheckParams(parseLinkParams(allParams)).map((params) => {
       const link = options?.checkLink?.(params, label);
       const known = link?.params ?? params;
-      const hidden = link?.dcHidden === true || isDcHidden(known);
+      const hidden = link
+        ? link.dcHidden === true || isDcHidden(known)
+        : isDcHidden(params) || !fallbackCheckVisible(params);
+      // A passive preview has no resolver, so a hidden DC must not leave the serialized parameters.
+      // Active texts keep their existing playable parameters (chat uses host `#index` + hiddenCheckParams).
+      const serialized =
+        hidden && options?.passive === true ? withoutHiddenCheckDc(known) : known;
       const dc = !hidden && known['dc'] ? ` КС ${known['dc']}` : '';
       const display = (
         label ??
         link?.label ??
         `${params['basic'] === 'true' ? 'Баз. ' : ''}${params['type']}${dc}`
       ).trim();
-      tokens.push({ kind: 'check', raw: full, label: display, payload: { ...known } });
-      const raw = formatLinkParams(known);
+      tokens.push({ kind: 'check', raw: full, label: display, payload: { ...serialized } });
+      const raw = formatLinkParams(serialized);
       return { link, raw, hidden, display, text: `@Check[${raw}]${label ? `{${label}}` : ''}` };
     });
     const buttons = links.map(({ link, raw, hidden, display, text }) =>

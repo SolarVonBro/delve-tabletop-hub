@@ -2764,6 +2764,7 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
             v-else
             :content="displayDescHtml(selectedEntry)"
             :is-gm="ctx.isGm"
+            :preview="true"
             class="pb-desc"
           />
 

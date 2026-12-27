@@ -12,6 +12,8 @@ export interface ChatCardContext {
   ) => string | null;
   readonly traitLabel?: (slug: string) => string;
   readonly damageKinds?: DamageKinds;
+  /** The viewer owns the document of the message: `data-visibility="owner"` stays visible. */
+  readonly viewerIsOwnerOf?: (msg: ChatMessageDocument) => boolean;
   /** The viewer may go on with the card: roll its attack and damage, place its area. */
   readonly canUseCard?: (msg: ChatMessageDocument) => boolean;
   /** Points that buy another roll of the check; `null` = it cannot be rolled again. */

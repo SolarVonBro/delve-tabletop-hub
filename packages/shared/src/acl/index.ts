@@ -26,6 +26,7 @@ export {
 export {
   filterCollectionForUser,
   filterDocumentForUser,
+  mayRenderVisibility,
   stripGmFlags,
   stripSecretHtml,
   type ActorView,
@@ -33,6 +34,7 @@ export {
   type ActorViewOptions,
   type HostFilterContext,
   type TokenRemainsReader,
+  type VisibilityViewer,
 } from './filter.js';
 
 export { hasPlayerOwner, isTokenPlayerOwned } from './playerOwner.js';

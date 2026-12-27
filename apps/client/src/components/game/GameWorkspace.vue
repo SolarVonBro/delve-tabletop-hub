@@ -1938,7 +1938,13 @@ function handleHudPickAlliance(id: string, ev: MouseEvent): void {
 function handleHudShowNotes(doc: TokenDocument, model: TokenHudModel | null): void {
   const notes = model?.npcExtras?.notes;
   if (!notes) return;
-  openNpcNotesWindow(floatingWindows, { tokenId: doc.id, name: doc.name, notes, isGm: isGm.value });
+  openNpcNotesWindow(floatingWindows, {
+    tokenId: doc.id,
+    name: doc.name,
+    notes,
+    isGm: isGm.value,
+    viewerIsOwner: viewerOwnsToken(doc.id),
+  });
 }
 
 const prepareForToken = (actor: ActorDocument, tokenId?: string): ActorDocument =>
@@ -3927,6 +3933,11 @@ const chatContext = computed<ChatCardContext>(() => {
     resolveEntityIcon,
     traitLabel,
     damageKinds: damageKinds.value,
+    viewerIsOwnerOf: (msg) => {
+      const source = sourceOfText(checkWorld, originOfMessage(msg));
+      const owner = source.actor ?? source.item;
+      return owner !== null && isOwnedByViewer(owner);
+    },
     canUseCard,
     rerollsOf,
     hasSelection: () => (engineRef.value?.tokens.getSelectedIds().length ?? 0) > 0,
@@ -4735,6 +4746,7 @@ function showHudCard(tokenId: string, item: TokenHudDrawerItem, show: 'window' |
       view: { source: drawerItemSource(item), item, img: item.img ?? null, title: item.label },
       isGm: isGm.value,
       tokenId,
+      viewerIsOwner: viewerOwnsToken(tokenId),
       onChat: () => showHudCard(tokenId, item, 'chat'),
     });
   }
@@ -5124,6 +5136,7 @@ function handleHudActionForToken(
       view: { source: drawerItemSource(item), item, img: img ?? null, title },
       isGm: isGm.value,
       tokenId,
+      viewerIsOwner: viewerOwnsToken(tokenId),
       onChat: () => showHudCard(tokenId, item, 'chat'),
     });
   }
@@ -5214,6 +5227,7 @@ function handleOpenHudShortcut(view: HudShortcutView, tab: number, slots: HudSho
     view,
     isGm: isGm.value,
     tokenId,
+    viewerIsOwner: viewerOwnsToken(tokenId),
     pickImage: isGm.value ? (onPick) => openFiles({ accept: 'image', onPick }) : undefined,
     onChat: item
       ? () => handleHudDrawerItemForToken(tokenId, { item: { ...item, formula: undefined } })
@@ -6637,6 +6651,12 @@ function textOriginOf(origin: EnricherOrigin): TextOrigin {
 
 const isOwnedByViewer = (doc: Pick<ActorDocument, 'ownership'>): boolean =>
   isGm.value || resolveOwnership(doc.ownership, viewerAcl()) >= OWNERSHIP_LEVELS.OWNER;
+
+function viewerOwnsToken(tokenId: string): boolean {
+  const token = hudTokenDocument(tokenId);
+  const actor = token ? getEffectiveActorForToken(token) : null;
+  return actor !== null && isOwnedByViewer(actor);
+}
 
 const viewerAcl = (): { id: string; role: UserRole } =>
   worldUsersList.value.find((u) => u.id === viewerUserId.value) ?? {

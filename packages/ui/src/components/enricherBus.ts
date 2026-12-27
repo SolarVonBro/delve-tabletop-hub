@@ -16,6 +16,8 @@ export interface EnricherReader {
   readonly isGm: boolean;
   /** The text belongs to the reader: the DCs in it are no secret. */
   readonly knowsDc: boolean;
+  /** The viewer owns the source document: `data-visibility="owner"` stays visible. */
+  readonly viewerIsOwner?: boolean;
   readonly origin: EnricherOrigin;
 }
 
@@ -69,6 +71,7 @@ interface ProvidedOrigin {
   readonly origin: () => EnricherOrigin;
   readonly knowsDc: () => boolean;
   readonly isPreview?: () => boolean;
+  readonly viewerIsOwner?: () => boolean;
 }
 
 const ENRICHER_ORIGIN_KEY: InjectionKey<ProvidedOrigin> = Symbol('delve.enricherOrigin');
@@ -94,8 +97,9 @@ export function provideEnricherOrigin(
   origin: () => EnricherOrigin,
   knowsDc: () => boolean,
   isPreview?: () => boolean,
+  viewerIsOwner?: () => boolean,
 ): void {
-  provide(ENRICHER_ORIGIN_KEY, { origin, knowsDc, isPreview });
+  provide(ENRICHER_ORIGIN_KEY, { origin, knowsDc, isPreview, viewerIsOwner });
 }
 
 export const useEnricherOrigin = (): ProvidedOrigin | null => inject(ENRICHER_ORIGIN_KEY, null);

@@ -44,6 +44,8 @@ describe('DuiEnrichedText in a read-only preview', () => {
       },
     });
     const wrapper = mount(Host);
+    expect(wrapper.get('.dui-enriched').classes()).toContain('is-passive');
+    expect(wrapper.get('.dui-enriched').attributes('data-passive')).toBe('true');
     for (const selector of [
       '.delve-check-btn',
       '.delve-damage-btn',
@@ -62,7 +64,7 @@ describe('DuiEnrichedText in a read-only preview', () => {
     expect(calls.onInlineRoll).not.toHaveBeenCalled();
     expect(calls.onRepost).not.toHaveBeenCalled();
 
-    // UUID links stay available for the next integration step.
+    // UUID links stay available and draggable in the passive preview.
     expect(wrapper.get('.delve-uuid-link').text()).toBe('Fireball');
     await wrapper.get('.delve-uuid-link').trigger('click');
     expect(calls.onUuid).toHaveBeenCalledWith(
@@ -70,7 +72,115 @@ describe('DuiEnrichedText in a read-only preview', () => {
       'Fireball',
       expect.anything(),
     );
+    const data = new Map<string, string>();
+    await wrapper.get('.delve-uuid-link').trigger('dragstart', {
+      dataTransfer: {
+        setData: (type: string, value: string) => data.set(type, value),
+        effectAllowed: '',
+      },
+    });
+    expect(JSON.parse(data.get('application/x-delve-drag') ?? '{}')).toMatchObject({
+      kind: 'CompendiumUuid',
+      uuid: 'Compendium.pf2e.spells-srd.Item.Fireball',
+    });
     wrapper.unmount();
+  });
+
+  it('removes a hidden DC from serialized preview attributes while keeping preview passive', async () => {
+    const calls = spies();
+    const Host = defineComponent({
+      setup() {
+        provideEnricherHandlers(
+          handlers({
+            ...calls,
+            checkLink: (params) => ({
+              label: 'Will',
+              params: { ...params, dc: '43', immutable: 'true', showdc: 'gm' },
+              dcHidden: true,
+            }),
+          }),
+        );
+        return () =>
+          h(DuiEnrichedText, {
+            content: '@Check[type:will|dc:43|showdc:gm]{Will}',
+            isGm: false,
+            preview: true,
+          });
+      },
+    });
+    const wrapper = mount(Host);
+    const html = wrapper.html();
+    expect(html).not.toContain('43');
+    expect(wrapper.get('.delve-check-btn').attributes('data-dc-hidden')).toBe('true');
+    await wrapper.get('.delve-check-btn').trigger('click');
+    expect(calls.onCheck).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it('keeps all ordinary sheet handlers active and reads owner visibility from the window origin', async () => {
+    const activeCalls = spies();
+    const Active = defineComponent({
+      setup() {
+        provideEnricherHandlers(handlers(activeCalls));
+        return () => h(DuiEnrichedText, { content: CONTENT });
+      },
+    });
+    const active = mount(Active);
+    for (const selector of [
+      '.delve-check-btn',
+      '.delve-damage-btn',
+      '.delve-template-btn',
+      '.delve-action-btn',
+      '.delve-inline-roll',
+      '.delve-repost',
+    ]) {
+      await active.get(selector).trigger('click');
+    }
+    expect(activeCalls.onCheck).toHaveBeenCalledTimes(1);
+    expect(activeCalls.onDamage).toHaveBeenCalledTimes(1);
+    expect(activeCalls.onTemplate).toHaveBeenCalledTimes(1);
+    expect(activeCalls.onAction).toHaveBeenCalledTimes(1);
+    expect(activeCalls.onInlineRoll).toHaveBeenCalledTimes(1);
+    expect(activeCalls.onRepost).toHaveBeenCalledTimes(1);
+    active.unmount();
+
+    const OwnerOrigin = defineComponent({
+      setup() {
+        provideEnricherOrigin(
+          () => ({}),
+          () => false,
+          () => false,
+          () => true,
+        );
+        return () => h(DuiEnrichedText, { content: '<p data-visibility="owner">Owner note</p>' });
+      },
+    });
+    const owner = mount(OwnerOrigin);
+    expect(owner.text()).toContain('Owner note');
+    owner.unmount();
+  });
+
+  it('shows owner fragments only to the confirmed owner and keeps public text for players', () => {
+    const content =
+      '<p>Public</p><p data-visibility="gm">GM secret</p>' +
+      '<p data-visibility="owner">Owner note</p><p data-visibility="none">None</p>';
+    const mountFor = (props: { isGm?: boolean; viewerIsOwner?: boolean }) =>
+      mount(DuiEnrichedText, { props: { content, ...props } });
+    const owner = mountFor({ isGm: false, viewerIsOwner: true });
+    expect(owner.text()).toContain('Public');
+    expect(owner.text()).toContain('Owner note');
+    expect(owner.text()).not.toContain('GM secret');
+    expect(owner.text()).not.toContain('None');
+    owner.unmount();
+    const player = mountFor({ isGm: false });
+    expect(player.text()).toContain('Public');
+    expect(player.text()).not.toContain('Owner note');
+    expect(player.text()).not.toContain('GM secret');
+    const gm = mountFor({ isGm: true });
+    expect(gm.text()).toContain('GM secret');
+    expect(gm.text()).toContain('Owner note');
+    expect(gm.text()).not.toContain('None');
+    gm.unmount();
   });
 
   it('inherits preview from the window origin and leaves ordinary texts untouched', async () => {

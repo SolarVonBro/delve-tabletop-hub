@@ -120,60 +120,370 @@ export function isCreatureNameHidden(
   return shown ? isNameHidden(shown, actor, context) : false;
 }
 
-const SECRET_TAG_NAMES = new Set(['section', 'div', 'aside', 'blockquote', 'span', 'p']);
-const SECRET_ATTR_REGEX =
-  /(?:\bdata-(?:delve-)?secret\b(?:\s*=\s*(?:"(?:true|1|gm|)"|'(?:true|1|gm|)'|true|1))?|\bclass\s*=\s*(?:"[^"]*\b(?:secret|gm-only|delve-secret)\b[^"]*"|'[^']*\b(?:secret|gm-only|delve-secret)\b[^']*'))/i;
+export interface VisibilityViewer {
+  readonly isGm: boolean;
+  /** The viewer owns the source document; `OBSERVER` and previews never count as ownership. */
+  readonly viewerIsOwner?: boolean;
+}
+
+/** Foundry/PF2e `UserVisibilityPF2e`: `gm`, `owner`, `none`, `all`; unknown values are never shown. */
+export function mayRenderVisibility(visibility: string, viewer: VisibilityViewer): boolean {
+  switch (visibility.trim().toLowerCase()) {
+    case 'gm':
+      return viewer.isGm;
+    case 'owner':
+      return viewer.isGm || viewer.viewerIsOwner === true;
+    case 'none':
+      return false;
+    case 'all':
+      return true;
+    default:
+      return false;
+  }
+}
+
+const SECRET_CLASS_TOKENS = new Set(['secret', 'gm-only', 'delve-secret']);
+const SECRET_ATTR_NAMES = ['data-secret', 'data-delve-secret'] as const;
+const VOID_TAG_NAMES = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'command',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'keygen',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
+]);
+/** Elements whose contents the HTML parser reads as text: markup inside them is not a tag. */
+const RAW_TEXT_TAG_NAMES = new Set([
+  'script',
+  'style',
+  'xmp',
+  'iframe',
+  'noembed',
+  'noframes',
+  'plaintext',
+  'textarea',
+  'title',
+]);
+const RESTRICTED_HTML_HINT = /data-visibility|data-(?:delve-)?secret|class\s*=/i;
+const ASCII_WHITESPACE_SPLIT = /[ \t\n\f\r]+/;
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: '\u00a0',
+};
+
+const isHtmlSpace = (code: number): boolean =>
+  code === 32 || code === 9 || code === 10 || code === 12 || code === 13;
+const isAsciiAlpha = (code: number): boolean =>
+  (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+const isTagNameChar = (code: number): boolean =>
+  isAsciiAlpha(code) || (code >= 48 && code <= 57) || code === 58 || code === 45;
+
+/** Decodes character references the way an HTML parser does in attribute values. */
+function decodeHtmlEntities(value: string): string {
+  if (!value.includes('&')) return value;
+  return value.replace(
+    /&(?:#(?:x([0-9a-f]+)|([0-9]+));?|([a-z][a-z0-9]*);)/gi,
+    (full, hex: string | undefined, dec: string | undefined, name: string | undefined) => {
+      if (name !== undefined) return NAMED_ENTITIES[name.toLowerCase()] ?? full;
+      const code =
+        hex !== undefined ? Number.parseInt(hex, 16) : Number.parseInt(dec ?? '', 10);
+      if (!Number.isInteger(code) || code <= 0 || code > 0x10ffff) return full;
+      if (code >= 0xd800 && code <= 0xdfff) return full;
+      return String.fromCodePoint(code);
+    },
+  );
+}
+
+interface ScannedTag {
+  /** Lower-case tag name; empty for comments and declarations. */
+  readonly name: string;
+  readonly closing: boolean;
+  readonly selfClosing: boolean;
+  /** Lower-case attribute name to decoded value; the first occurrence wins (HTML parsing rules). */
+  readonly attrs: ReadonlyMap<string, string> | null;
+  /** Index right after the tag (or the end of input for an unterminated tag). */
+  readonly end: number;
+}
 
 /**
- * Strips GM-only secret HTML blocks (Foundry `<section class="secret">`, Delve `<div data-secret="true">`,
- * `<div data-delve-secret>`, `.gm-only`) safely even when blocks contain nested elements of the same tag.
+ * Reads one tag at `start` (`html[start] === '<'`). Attribute values follow HTML tokenizer rules:
+ * double/single quoted, unquoted or absent; duplicate names keep the first value; character references
+ * are decoded. Returns `null` when `<` does not start a tag (plain text).
  */
-export function stripSecretHtml(html: string): string {
-  if (!html) return html;
-  const tagRegex = /<\/?([a-zA-Z][a-zA-Z0-9-]*)(\s[^<>]*)?\/?>/g;
+function scanTag(html: string, start: number): ScannedTag | null {
+  const len = html.length;
+  let i = start + 1;
+  if (i >= len) return null;
+
+  const first = html.charCodeAt(i);
+  if (first === 33) {
+    // `<!-- comment -->` or `<!DOCTYPE …>`
+    if (html.startsWith('!--', i)) {
+      const close = html.indexOf('-->', i + 3);
+      return {
+        name: '',
+        closing: false,
+        selfClosing: false,
+        attrs: null,
+        end: close < 0 ? len : close + 3,
+      };
+    }
+    const close = html.indexOf('>', i + 1);
+    return {
+      name: '',
+      closing: false,
+      selfClosing: false,
+      attrs: null,
+      end: close < 0 ? len : close + 1,
+    };
+  }
+  if (first === 63) {
+    const close = html.indexOf('>', i + 1);
+    return {
+      name: '',
+      closing: false,
+      selfClosing: false,
+      attrs: null,
+      end: close < 0 ? len : close + 1,
+    };
+  }
+
+  const closing = first === 47;
+  if (closing) i += 1;
+  if (i >= len || !isAsciiAlpha(html.charCodeAt(i))) return null;
+
+  const nameStart = i;
+  while (i < len && isTagNameChar(html.charCodeAt(i))) i += 1;
+  const name = html.slice(nameStart, i).toLowerCase();
+
+  if (closing) {
+    const close = html.indexOf('>', i);
+    return {
+      name,
+      closing: true,
+      selfClosing: false,
+      attrs: null,
+      end: close < 0 ? len : close + 1,
+    };
+  }
+
+  let selfClosing = false;
+  let attrs: Map<string, string> | null = null;
+  while (i < len) {
+    while (i < len && isHtmlSpace(html.charCodeAt(i))) i += 1;
+    if (i >= len) break;
+    const ch = html.charCodeAt(i);
+    if (ch === 62) {
+      i += 1;
+      break;
+    }
+    if (ch === 47) {
+      if (html.charCodeAt(i + 1) === 62) {
+        selfClosing = true;
+        i += 2;
+        break;
+      }
+      i += 1;
+      continue;
+    }
+    const attrStart = i;
+    while (i < len) {
+      const code = html.charCodeAt(i);
+      if (isHtmlSpace(code) || code === 61 || code === 62 || code === 47) break;
+      i += 1;
+    }
+    if (i === attrStart) {
+      i += 1;
+      continue;
+    }
+    const attrName = html.slice(attrStart, i).toLowerCase();
+    while (i < len && isHtmlSpace(html.charCodeAt(i))) i += 1;
+    let value = '';
+    if (html.charCodeAt(i) === 61) {
+      i += 1;
+      while (i < len && isHtmlSpace(html.charCodeAt(i))) i += 1;
+      if (i < len) {
+        const quote = html.charCodeAt(i);
+        if (quote === 34 || quote === 39) {
+          const quoteChar = quote === 34 ? '"' : "'";
+          i += 1;
+          const valueStart = i;
+          const close = html.indexOf(quoteChar, i);
+          if (close < 0) {
+            value = html.slice(valueStart);
+            i = len;
+          } else {
+            value = html.slice(valueStart, close);
+            i = close + 1;
+          }
+        } else {
+          const valueStart = i;
+          while (i < len) {
+            const code = html.charCodeAt(i);
+            if (isHtmlSpace(code) || code === 62) break;
+            i += 1;
+          }
+          value = html.slice(valueStart, i);
+        }
+      }
+    }
+    attrs ??= new Map();
+    // HTML ignores later duplicate attributes; the first value is the one the browser sees.
+    if (!attrs.has(attrName)) attrs.set(attrName, decodeHtmlEntities(value));
+  }
+  return { name, closing: false, selfClosing, attrs, end: i };
+}
+
+/** Position of the closing tag that ends a raw-text element (`<script>`, `<style>`, …). */
+function findRawTextEnd(html: string, from: number, tagName: string): number {
+  if (tagName === 'plaintext') return html.length;
+  const re = new RegExp(`</${tagName}(?=[\\s/>])`, 'gi');
+  re.lastIndex = from;
+  const match = re.exec(html);
+  return match ? match.index : html.length;
+}
+
+const tagHasHiddenAttributes = (
+  attrs: ReadonlyMap<string, string> | null,
+  viewer: VisibilityViewer,
+): boolean => {
+  if (!attrs) return false;
+  if (!viewer.isGm) {
+    if (SECRET_ATTR_NAMES.some((name) => attrs.has(name))) return true;
+    const classes = attrs.get('class');
+    if (classes !== undefined) {
+      for (const token of classes.split(ASCII_WHITESPACE_SPLIT)) {
+        if (SECRET_CLASS_TOKENS.has(token.toLowerCase())) return true;
+      }
+    }
+  }
+  if (attrs.has('data-visibility')) {
+    return !mayRenderVisibility(attrs.get('data-visibility') ?? '', viewer);
+  }
+  return false;
+};
+
+const htmlNeedsFiltering = (value: string): boolean =>
+  value.includes('<') && RESTRICTED_HTML_HINT.test(value);
+
+/**
+ * Strips GM-only/restricted HTML blocks safely even when blocks contain nested elements:
+ * - `.secret`, `data-secret`, `data-delve-secret`, `.gm-only` for non-GM viewers;
+ * - `data-visibility="gm|owner|none|all"` for every viewer (unknown values are hidden).
+ *
+ * Open content is returned byte-for-byte: no whitespace, newlines or `pre`/`code` text is trimmed.
+ * Shared code stays DOM-free for Node and Worker environments.
+ */
+export function stripSecretHtml(html: string, viewer?: VisibilityViewer): string {
+  if (!html || !htmlNeedsFiltering(html)) return html;
+  const effective: VisibilityViewer = {
+    isGm: viewer?.isGm === true,
+    viewerIsOwner: viewer?.viewerIsOwner === true,
+  };
+  const len = html.length;
   let result = '';
   let lastIndex = 0;
   let skipTagName: string | null = null;
   let skipDepth = 0;
+  let i = 0;
 
-  let match: RegExpExecArray | null;
-  while ((match = tagRegex.exec(html)) !== null) {
-    const fullTag = match[0];
-    const tagName = match[1]!.toLowerCase();
-    const attrs = match[2] ?? '';
-    const isClosing = fullTag.startsWith('</');
-    const isSelfClosing = fullTag.endsWith('/>');
+  while (i < len) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) break;
+    const tag = scanTag(html, lt);
+    if (!tag) {
+      i = lt + 1;
+      continue;
+    }
+    i = tag.end;
+    const tagName = tag.name;
+    const isClosing = tag.closing;
+    const isVoid = VOID_TAG_NAMES.has(tagName);
 
     if (skipTagName !== null) {
-      if (tagName === skipTagName && !isSelfClosing) {
-        if (isClosing) {
-          skipDepth -= 1;
-          if (skipDepth === 0) {
-            skipTagName = null;
-            lastIndex = tagRegex.lastIndex;
-          }
-        } else {
-          skipDepth += 1;
+      if (!isClosing) {
+        if (RAW_TEXT_TAG_NAMES.has(tagName)) {
+          // Raw-text content cannot close the skipped element (e.g. `</div>` inside a script).
+          i = findRawTextEnd(html, i, tagName);
+          continue;
+        }
+        // In HTML a slash on a non-void element does not close it.
+        if (tagName === skipTagName && !isVoid) skipDepth += 1;
+      } else if (tagName === skipTagName && !isVoid) {
+        skipDepth -= 1;
+        if (skipDepth === 0) {
+          skipTagName = null;
+          lastIndex = tag.end;
         }
       }
       continue;
     }
 
-    if (!isClosing && SECRET_TAG_NAMES.has(tagName) && SECRET_ATTR_REGEX.test(attrs)) {
-      result += html.slice(lastIndex, match.index);
-      if (isSelfClosing) {
-        lastIndex = tagRegex.lastIndex;
-      } else {
-        skipTagName = tagName;
-        skipDepth = 1;
-      }
+    if (!tagName || isClosing) continue;
+
+    if (!tagHasHiddenAttributes(tag.attrs, effective)) {
+      if (RAW_TEXT_TAG_NAMES.has(tagName)) i = findRawTextEnd(html, i, tagName);
+      continue;
+    }
+
+    result += html.slice(lastIndex, lt);
+    if (isVoid) {
+      lastIndex = tag.end;
+    } else {
+      skipTagName = tagName;
+      skipDepth = 1;
+      if (RAW_TEXT_TAG_NAMES.has(tagName)) i = findRawTextEnd(html, i, tagName);
     }
   }
 
   if (skipTagName === null) {
     result += html.slice(lastIndex);
   }
-  return result.trim();
+  return result;
+}
+
+/** Removes restricted HTML from every string field of a document system (works on a private clone). */
+function stripHtmlFieldsForViewer(
+  value: unknown,
+  viewer: VisibilityViewer,
+  seen = new WeakSet<object>(),
+): void {
+  if (!value || typeof value !== 'object') return;
+  if (seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) {
+      const item = value[index];
+      if (typeof item === 'string') {
+        if (htmlNeedsFiltering(item)) value[index] = stripSecretHtml(item, viewer);
+      } else {
+        stripHtmlFieldsForViewer(item, viewer, seen);
+      }
+    }
+    return;
+  }
+  const record = value as Record<string, unknown>;
+  for (const [key, field] of Object.entries(record)) {
+    if (typeof field === 'string') {
+      if (htmlNeedsFiltering(field)) record[key] = stripSecretHtml(field, viewer);
+    } else if (field && typeof field === 'object') {
+      stripHtmlFieldsForViewer(field, viewer, seen);
+    }
+  }
 }
 
 export function stripGmFlags(flags: DocumentFlags): DocumentFlags {
@@ -217,6 +527,12 @@ function filterActorForUser(
   }
   cloned.system = view?.system ?? (limited ? {} : cloned.system);
   cloned.items = (view?.items ?? (limited ? [] : cloned.items)).map(withoutGmParts);
+  const visibilityViewer: VisibilityViewer = {
+    isGm: false,
+    viewerIsOwner: level >= OWNERSHIP_LEVELS.OWNER,
+  };
+  stripHtmlFieldsForViewer(cloned.system, visibilityViewer);
+  for (const item of cloned.items) stripHtmlFieldsForViewer(item.system, visibilityViewer);
   return cloned;
 }
 
@@ -232,6 +548,11 @@ function filterItemForUser(doc: ItemDocument, user: AclUser): ItemDocument | nul
   if (level === OWNERSHIP_LEVELS.LIMITED) {
     cloned.system = {};
     cloned.effects = [];
+  } else {
+    stripHtmlFieldsForViewer(cloned.system, {
+      isGm: false,
+      viewerIsOwner: level >= OWNERSHIP_LEVELS.OWNER,
+    });
   }
   return cloned;
 }
@@ -248,7 +569,10 @@ function filterJournalPageForUser(
   cloned.gmNotes = '';
   cloned.flags = stripGmFlags(cloned.flags);
   if (cloned.type === 'text') {
-    cloned.content = stripSecretHtml(cloned.content);
+    cloned.content = stripSecretHtml(cloned.content, {
+      isGm: false,
+      viewerIsOwner: level >= OWNERSHIP_LEVELS.OWNER,
+    });
     cloned.secretHtml = '';
   }
   return cloned;
@@ -706,6 +1030,31 @@ function hideBreakdown(roll: Record<string, unknown>): void {
   roll['formula'] = dice ? `${dice.trim()} + ??` : '???';
 }
 
+/**
+ * Hides restricted HTML and hidden check DCs in a chat message clone. `hideCheckDcs` runs before removing
+ * nodes so `#index` numbers agree with the original host copy (`hiddenCheckParams`).
+ */
+function stripChatHtmlForViewer(
+  msg: ChatMessageDocument,
+  viewer: VisibilityViewer,
+  owner: boolean,
+): void {
+  const withHiddenDc = hideCheckDcs(msg.content, (visibility) =>
+    visibility === 'owner' ? owner : visibility === 'all',
+  );
+  msg.content = stripSecretHtml(withHiddenDc, viewer);
+  for (const roll of msg.rolls) {
+    const record = asRecord(roll);
+    if (!Array.isArray(record['notes'])) continue;
+    record['notes'] = record['notes'].map((note) => {
+      const entry = asRecord(note);
+      return typeof entry['text'] === 'string'
+        ? { ...entry, text: stripSecretHtml(entry['text'], viewer) }
+        : note;
+    });
+  }
+}
+
 function filterChatMessageForUser(
   doc: ChatMessageDocument,
   user: AclUser,
@@ -721,6 +1070,8 @@ function filterChatMessageForUser(
     if (!gm) {
       cloned.gmNotes = '';
       cloned.flags = stripGmFlags(cloned.flags);
+      const owner = ownsSpeaker(cloned, user, context);
+      stripChatHtmlForViewer(cloned, { isGm: false, viewerIsOwner: owner }, owner);
     }
     return cloned;
   }
@@ -761,11 +1112,8 @@ function filterChatMessageForUser(
   if (!gm) {
     cloned.gmNotes = '';
     cloned.flags = stripGmFlags(cloned.flags);
-    if (!isAuthor) {
-      cloned.content = hideCheckDcs(stripSecretHtml(cloned.content), (visibility) =>
-        visibility === 'owner' ? ownsSpeaker(cloned, user, context) : visibility === 'all',
-      );
-    }
+    const owner = ownsSpeaker(cloned, user, context);
+    stripChatHtmlForViewer(cloned, { isGm: false, viewerIsOwner: owner }, owner);
     hideCreatureData(cloned, user, context);
   }
   return cloned;

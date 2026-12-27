@@ -22,6 +22,8 @@ const props = withDefaults(
     isGm?: boolean;
     /** The text is the viewer's own: the DCs in it are no secret. */
     knowsDc?: boolean;
+    /** The viewer owns the source document: `data-visibility="owner"` blocks stay visible. */
+    viewerIsOwner?: boolean;
     /** Whose text it is, when the window that holds it does not know: an item on a sheet, a message. */
     origin?: EnricherOrigin;
     /** Rolls made when the text was posted; it refers to them with `[[#0]]`. */
@@ -34,6 +36,7 @@ const props = withDefaults(
   {
     isGm: false,
     knowsDc: false,
+    viewerIsOwner: false,
     origin: undefined,
     inlineRolls: undefined,
     inline: false,
@@ -71,13 +74,18 @@ const withIcons = (html: string): string =>
 const enrichedHtml = computed(() => {
   const src = props.content ?? '';
   if (!src) return '';
+  const viewerIsOwner = props.viewerIsOwner || holder?.viewerIsOwner?.() === true;
   const reader = {
     isGm: props.isGm,
     knowsDc: props.knowsDc || holder?.knowsDc() === true,
+    viewerIsOwner,
     origin: origin.value,
   };
   const { html } = enrichJournalHtml(src, {
     isGm: props.isGm,
+    viewerIsOwner,
+    knowsDc: reader.knowsDc,
+    passive: passive.value,
     inlineRolls: props.inlineRolls,
     localize: bus?.localize,
     damageTypeLabel: bus?.damageTypeLabel,
@@ -252,6 +260,8 @@ function onDragStart(ev: DragEvent): void {
   <span
     v-if="inline"
     class="dui-enriched"
+    :class="{ 'is-passive': passive }"
+    :data-passive="passive ? 'true' : undefined"
     @click="onClick"
     @dragstart="onDragStart"
     v-html="enrichedHtml"
@@ -259,6 +269,8 @@ function onDragStart(ev: DragEvent): void {
   <div
     v-else
     class="dui-enriched"
+    :class="{ 'is-passive': passive }"
+    :data-passive="passive ? 'true' : undefined"
     @click="onClick"
     @dragstart="onDragStart"
     v-html="enrichedHtml"
@@ -447,6 +459,28 @@ function onDragStart(ev: DragEvent): void {
 .dui-enriched :deep(.delve-inline-ref) {
   font-weight: 600;
   color: var(--dui-accent);
+}
+
+.dui-enriched.is-passive :deep(.delve-check-btn),
+.dui-enriched.is-passive :deep(.delve-action-btn),
+.dui-enriched.is-passive :deep(.delve-damage-btn),
+.dui-enriched.is-passive :deep(.delve-template-btn),
+.dui-enriched.is-passive :deep(.delve-inline-roll),
+.dui-enriched.is-passive :deep(.delve-repost) {
+  opacity: 0.6;
+  filter: saturate(0.55);
+  cursor: default;
+}
+
+.dui-enriched.is-passive :deep(.delve-check-btn:hover),
+.dui-enriched.is-passive :deep(.delve-action-btn:hover),
+.dui-enriched.is-passive :deep(.delve-damage-btn:hover),
+.dui-enriched.is-passive :deep(.delve-template-btn:hover),
+.dui-enriched.is-passive :deep(.delve-inline-roll:hover),
+.dui-enriched.is-passive :deep(.delve-repost:hover) {
+  border-color: inherit;
+  background: inherit;
+  color: inherit;
 }
 
 .dui-enriched :deep(section.secret) {

@@ -7,6 +7,7 @@ defineProps<{
   windowId: string;
   notes: NonNullable<TokenHudNpcExtras['notes']>;
   isGm: boolean;
+  viewerIsOwner?: boolean;
 }>();
 
 const { t } = useI18n();
@@ -20,11 +21,19 @@ const { t } = useI18n();
     <p v-if="notes.blurb" class="blurb">{{ notes.blurb }}</p>
     <template v-if="notes.publicNotes">
       <h3>{{ t('game.hud.publicNotes') }}</h3>
-      <DuiEnrichedText :content="notes.publicNotes" :is-gm="isGm" />
+      <DuiEnrichedText
+        :content="notes.publicNotes"
+        :is-gm="isGm"
+        :viewer-is-owner="viewerIsOwner === true"
+      />
     </template>
     <template v-if="notes.privateNotes">
       <h3>{{ t('game.hud.privateNotes') }}</h3>
-      <DuiEnrichedText :content="notes.privateNotes" :is-gm="isGm" />
+      <DuiEnrichedText
+        :content="notes.privateNotes"
+        :is-gm="isGm"
+        :viewer-is-owner="viewerIsOwner === true"
+      />
     </template>
   </div>
 </template>

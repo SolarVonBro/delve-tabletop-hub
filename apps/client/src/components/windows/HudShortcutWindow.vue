@@ -12,6 +12,7 @@ const props = defineProps<{
   img: string | null;
   isGm: boolean;
   tokenId: string;
+  viewerIsOwner?: boolean;
   pickImage?: (onPick: (src: string) => void) => void;
   onChat?: () => void;
   onSave?: (custom: HudShortcutSource['custom']) => void;
@@ -81,6 +82,7 @@ function save(): void {
       v-if="item?.description"
       :content="item.description"
       :is-gm="isGm"
+      :viewer-is-owner="viewerIsOwner === true"
       :origin="{ tokenId, itemId: item.itemId }"
       knows-dc
     />

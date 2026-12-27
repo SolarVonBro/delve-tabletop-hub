@@ -1,7 +1,14 @@
-import { enrichJournalHtml } from '@delve/shared';
+import {
+  enrichJournalHtml,
+  hiddenCheckParams,
+  hideCheckDcs,
+  parseLinkParams,
+  splitCheckParams,
+} from '@delve/shared';
 import { describe, expect, it } from 'vitest';
 import { concernsTarget, resolveCheck } from '../actions/index.js';
 import { preparePf2eActor } from '../actors/index.js';
+import { plainDegree } from '../checks/degree.js';
 import { createPf2eActor } from '../index.js';
 import { pf2eCheckLink } from './checkLinks.js';
 import { PF2E_TOKEN_HUD_PROVIDER } from './pf2eHudProvider.js';
@@ -69,6 +76,82 @@ describe('links to checks in rules texts', () => {
     expect(html.match(/delve-check-btn/g)).toHaveLength(2);
     expect(html).toContain('>Religion</button>');
     expect(html).toContain('data-dc-hidden="true"');
+  });
+
+  it('never serializes a hidden DC into a passive preview DOM or its attributes', () => {
+    const player = { isGm: false, mayAct: false };
+    const hidden = enrichJournalHtml('@Check[type:will|dc:43|showdc:gm]{Will}', {
+      isGm: false,
+      passive: true,
+      repostLabel: 'Repost',
+      checkLink: (params) => pf2eCheckLink(params, 'en', player),
+    });
+    expect(hidden.html).not.toContain('43');
+    expect(hidden.html).not.toMatch(/(?:^|[|"])dc:/);
+    expect(hidden.html).toContain('data-dc-hidden="true"');
+    expect(hidden.html).toContain('delve-repost');
+    expect(hidden.tokens[0]?.payload).toEqual(
+      expect.not.objectContaining({ dc: expect.anything() }),
+    );
+    for (const attr of ['data-check', 'data-label', 'data-text', 'title', 'aria-label']) {
+      expect(hidden.html, attr).not.toMatch(new RegExp(`${attr}="[^"]*43`));
+    }
+
+    const defaultHidden = enrichJournalHtml('@Check[type:reflex|dc:37]', {
+      isGm: false,
+      passive: true,
+      checkLink: (params) => pf2eCheckLink(params, 'en', player),
+    });
+    expect(defaultHidden.html).not.toContain('37');
+    expect(defaultHidden.html).not.toMatch(/(?:^|[|"])dc:/);
+  });
+
+  it('shows the DC to the GM, the owner and public showdc:all checks', () => {
+    const asOwner = enrichJournalHtml('@Check[type:will|dc:43|showdc:owner]', {
+      isGm: false,
+      passive: true,
+      checkLink: (params) => pf2eCheckLink(params, 'en', { isGm: false, mayAct: true }),
+    });
+    expect(asOwner.html).toContain('dc:43');
+    expect(asOwner.html).toContain('DC 43 Will');
+
+    const ownerViewer = { isGm: false, knowsDc: true, mayAct: false };
+    expect(
+      pf2eCheckLink({ type: 'will', dc: '43', showdc: 'owner' }, 'en', ownerViewer),
+    ).toMatchObject({ dcHidden: true, label: 'Will' });
+
+    const gm = enrichJournalHtml('@Check[type:will|dc:43|showdc:gm]', {
+      isGm: true,
+      passive: true,
+      checkLink: (params) => pf2eCheckLink(params, 'en', { isGm: true }),
+    });
+    expect(gm.html).toContain('dc:43');
+    expect(gm.html).toContain('DC 43 Will');
+
+    const publicDc = enrichJournalHtml('@Check[type:will|dc:43|showdc:all]', {
+      isGm: false,
+      passive: true,
+      checkLink: (params) => pf2eCheckLink(params, 'en', { isGm: false }),
+    });
+    expect(publicDc.html).toContain('dc:43');
+    expect(publicDc.html).toContain('DC 43 Will');
+  });
+
+  it('resolves an active hidden check against its real DC with unchanged math', () => {
+    const roll = run('value=will&dc=43&adjustment=-2&showdc=gm&dc-hidden=true')?.rollRequest;
+    expect(roll).toMatchObject({ kind: 'save', dc: 41, dcHidden: true });
+    expect(plainDegree(45, roll!.dc!, undefined)).toBe(2);
+    expect(plainDegree(33, roll!.dc!, undefined)).toBe(1);
+
+    const original = '@Check[type:will|dc:43|showdc:gm]';
+    const sent = hideCheckDcs(original, () => false);
+    expect(sent).not.toContain('43');
+    const params = splitCheckParams(parseLinkParams(/@Check\[([^\]]+)\]/.exec(sent)![1]!))[0]!;
+    expect(params['dc']).toBe('#0');
+    const resolved = hiddenCheckParams(original, params);
+    expect(resolved).toMatchObject({ type: 'will', dc: '43' });
+    const active = run(new URLSearchParams({ ...params, ...resolved }).toString())?.rollRequest;
+    expect(active).toMatchObject({ dc: 43, dcHidden: true });
   });
 
   it('a secret check is blind for players, unless the world shows such rolls', () => {

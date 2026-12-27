@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, type Component } from 'vue';
-import type { ActorDocument, ItemDocument } from '@delve/shared';
+import { OWNERSHIP_LEVELS, type ActorDocument, type ItemDocument } from '@delve/shared';
 import type { ExtensionRegistry, SheetContext } from '@delve/sdk';
 import { provideEnricherOrigin } from '@delve/ui';
 import { readDragPayload } from '../../state/dragDrop';
@@ -24,6 +24,9 @@ provideEnricherOrigin(
   },
   () => props.ctx.editable,
   () => props.ctx.isCompendiumPreview === true,
+  () =>
+    props.ctx.isCompendiumPreview !== true &&
+    props.ctx.permission >= OWNERSHIP_LEVELS.OWNER,
 );
 
 const dragOver = ref(false);
