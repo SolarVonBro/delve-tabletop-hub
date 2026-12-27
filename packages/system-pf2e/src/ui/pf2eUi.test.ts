@@ -403,8 +403,8 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
     expect(first.backend).toBe('sqlite-fts5');
     expect(first.count).toBeGreaterThan(0);
     await store.ensureLoaded();
-    // The stamp names the content too: the full books reseed FTS even on the same app version.
-    expect(seeded).toEqual(['1.5.0+core']);
+    // The stamp names the content and search schema too: full books or record changes reseed FTS.
+    expect(seeded).toEqual(['1.5.0+core+search-v2']);
 
     const anyName = (stored[0] as { altName: string }).altName.split(' ')[0]!;
     const res = await store.searchEntries({ text: anyName, limit: 10 });

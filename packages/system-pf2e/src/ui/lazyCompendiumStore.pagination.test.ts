@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  PF2E_CORE_COMPENDIUM_ENTRIES,
   Pf2eBilingualCompendium,
   SegmentedCompendiumRuntime,
   createCompendiumRuntimeClient,
@@ -115,8 +116,16 @@ describe('LazyPf2eCompendiumStore SQLite pagination and correctness', () => {
       nameEn: `Goblin ${index}`,
       traits: index === 1100 ? ['target', 'fire'] : ['fire'],
     }));
-    const backend = createTestSqliteBackend(entries, { seededVersion: '1.7.0+core' });
-    const store = new LazyPf2eCompendiumStore({ backend, versionStamp: '1.7.0' });
+    const fixture = buildSegmentedCompendiumFixture(entries);
+    const backend = createTestSqliteBackend(entries, {
+      seededVersion: '1.7.0+fixture-1+search-v2',
+    });
+    const store = new LazyPf2eCompendiumStore({
+      backend,
+      compendiumUrl: fixture.indexUrl,
+      fetchImpl: fixture.fetchImpl,
+      versionStamp: '1.7.0',
+    });
     const result = await store.searchEntries({
       text: 'goblin',
       traits: ['target'],
@@ -147,24 +156,25 @@ describe('LazyPf2eCompendiumStore SQLite pagination and correctness', () => {
 
   it('falls back once to the shared runtime when FTS pagination cannot advance', async () => {
     const entries = [
+      ...makeCompendiumEntries(600, (index) => ({ id: `stuck-${index}` })),
       makeCompendiumEntry(0, {
         id: 'fallback-0',
         nameRu: 'Уникальный Фолбэк',
         nameEn: 'Zqxfallback Unique',
       }),
     ];
-    const backend = createTestSqliteBackend(
-      makeCompendiumEntries(600, (index) => ({ id: `stuck-${index}` })),
-      { seededVersion: '1.7.0+core' },
-    );
+    const fixture = buildSegmentedCompendiumFixture(entries);
+    const backend = createTestSqliteBackend(entries, {
+      seededVersion: '1.7.0+fixture-1+search-v2',
+    });
     backend.search = async (_packKey, query) => {
       backend.searchCalls.push({ ...query });
       return backend.records.slice(0, 500);
     };
     const store = new LazyPf2eCompendiumStore({
       backend,
-      compendiumUrl: 'https://fixture.test/systems/pf2e/compendium.json',
-      fetchImpl: schema1Fetch(entries),
+      compendiumUrl: fixture.indexUrl,
+      fetchImpl: fixture.fetchImpl,
       versionStamp: '1.7.0',
     });
     const result = await store.searchEntries({ text: 'zqxfallback' });
@@ -199,6 +209,183 @@ describe('LazyPf2eCompendiumStore SQLite pagination and correctness', () => {
     expect(result.backend).toBe('memory');
     expect(attempts).toBe(1);
     store.dispose();
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe('LazyPf2eCompendiumStore SQLite index versioning and readiness', () => {
+  const CORE_STAMP = '1.7.0+core+search-v2';
+  const coreEntries = [...PF2E_CORE_COMPENDIUM_ENTRIES];
+  const sampleText = coreEntries[0]!.nameEn;
+
+  it('reseeds the SQLite index when the stored search schema stamp is old', async () => {
+    const backend = createTestSqliteBackend(coreEntries, { seededVersion: '1.7.0+core' });
+    const seedSpy = vi.spyOn(backend, 'seedPack');
+    const store = new LazyPf2eCompendiumStore({ backend, versionStamp: '1.7.0' });
+
+    await store.ensureLoaded();
+    expect(seedSpy).toHaveBeenCalledTimes(1);
+    expect(seedSpy.mock.calls[0]?.[1]).toBe(CORE_STAMP);
+    expect(backend.records).toHaveLength(coreEntries.length);
+    expect((await store.searchEntries({ text: sampleText })).backend).toBe('sqlite-fts5');
+    store.dispose();
+  });
+
+  it('does not reseed when the stamp is current and the stored count is complete', async () => {
+    const backend = createTestSqliteBackend(coreEntries, { seededVersion: CORE_STAMP });
+    const seedSpy = vi.spyOn(backend, 'seedPack');
+    const countSpy = vi.spyOn(backend, 'count');
+    const store = new LazyPf2eCompendiumStore({ backend, versionStamp: '1.7.0' });
+
+    await store.ensureLoaded();
+    expect(seedSpy).not.toHaveBeenCalled();
+    expect(countSpy).toHaveBeenCalled();
+    expect((await store.searchEntries({ text: sampleText })).backend).toBe('sqlite-fts5');
+    store.dispose();
+  });
+
+  it('reseeds an empty index even when the stamp is current', async () => {
+    const backend = createTestSqliteBackend([], { seededVersion: CORE_STAMP });
+    const seedSpy = vi.spyOn(backend, 'seedPack');
+    const store = new LazyPf2eCompendiumStore({ backend, versionStamp: '1.7.0' });
+
+    await store.ensureLoaded();
+    expect(seedSpy).toHaveBeenCalledTimes(1);
+    expect(backend.records).toHaveLength(coreEntries.length);
+    expect((await store.searchEntries({ text: sampleText })).backend).toBe('sqlite-fts5');
+    store.dispose();
+  });
+
+  it('reseeds when the stored count does not match the expected entry set', async () => {
+    const backend = createTestSqliteBackend(coreEntries.slice(0, 1), {
+      seededVersion: CORE_STAMP,
+    });
+    const seedSpy = vi.spyOn(backend, 'seedPack');
+    const store = new LazyPf2eCompendiumStore({ backend, versionStamp: '1.7.0' });
+
+    await store.ensureLoaded();
+    expect(seedSpy).toHaveBeenCalledTimes(1);
+    expect(backend.records).toHaveLength(coreEntries.length);
+    expect((await store.searchEntries({ text: sampleText })).backend).toBe('sqlite-fts5');
+    store.dispose();
+  });
+
+  it('rejects an index whose post-seed version or count was not confirmed', async () => {
+    const backend = createTestSqliteBackend(coreEntries, { seededVersion: null });
+    vi.spyOn(backend, 'seedPack').mockResolvedValue();
+    const searchSpy = vi.spyOn(backend, 'search');
+    const store = new LazyPf2eCompendiumStore({ backend, versionStamp: '1.7.0' });
+
+    const result = await store.searchEntries({ text: sampleText });
+    expect(result.backend).toBe('memory');
+    expect(result.entries.length).toBeGreaterThan(0);
+    expect(searchSpy).not.toHaveBeenCalled();
+    store.dispose();
+  });
+
+  it('falls back to the runtime when seeding fails', async () => {
+    const backend = createTestSqliteBackend(coreEntries, { seededVersion: '1.7.0+core' });
+    vi.spyOn(backend, 'seedPack').mockRejectedValue(new Error('seed failed'));
+    const searchSpy = vi.spyOn(backend, 'search');
+    const store = new LazyPf2eCompendiumStore({ backend, versionStamp: '1.7.0' });
+
+    const state = await store.ensureLoaded();
+    expect(state.content).toBe('core');
+    const result = await store.searchEntries({ text: sampleText });
+    expect(result.backend).toBe('memory');
+    expect(result.entries.length).toBeGreaterThan(0);
+    expect(searchSpy).not.toHaveBeenCalled();
+    store.dispose();
+  });
+
+  it('falls back to the runtime when getSeededVersion fails', async () => {
+    const backend = createTestSqliteBackend(coreEntries, { seededVersion: CORE_STAMP });
+    vi.spyOn(backend, 'getSeededVersion').mockRejectedValue(new Error('version failed'));
+    const searchSpy = vi.spyOn(backend, 'search');
+    const store = new LazyPf2eCompendiumStore({ backend, versionStamp: '1.7.0' });
+
+    const result = await store.searchEntries({ text: sampleText });
+    expect(result.backend).toBe('memory');
+    expect(searchSpy).not.toHaveBeenCalled();
+    store.dispose();
+  });
+
+  it('falls back to the runtime when count fails', async () => {
+    const backend = createTestSqliteBackend(coreEntries, { seededVersion: CORE_STAMP });
+    vi.spyOn(backend, 'count').mockRejectedValue(new Error('count failed'));
+    const searchSpy = vi.spyOn(backend, 'search');
+    const store = new LazyPf2eCompendiumStore({ backend, versionStamp: '1.7.0' });
+
+    const result = await store.searchEntries({ text: sampleText });
+    expect(result.backend).toBe('memory');
+    expect(searchSpy).not.toHaveBeenCalled();
+    store.dispose();
+  });
+
+  it('does not reuse or report the SQLite cache after a failed preparation', async () => {
+    const backend = createTestSqliteBackend(coreEntries, { seededVersion: '1.7.0+core' });
+    vi.spyOn(backend, 'seedPack').mockRejectedValue(new Error('seed failed'));
+    const searchSpy = vi.spyOn(backend, 'search');
+    const store = new LazyPf2eCompendiumStore({ backend, versionStamp: '1.7.0' });
+
+    const first = await store.searchEntries({ text: sampleText });
+    const second = await store.searchEntries({ text: sampleText });
+    expect(first.backend).toBe('memory');
+    expect(second.backend).toBe('memory');
+    expect(second.entries.map((entry) => entry.id)).toEqual(
+      first.entries.map((entry) => entry.id),
+    );
+    expect(searchSpy).not.toHaveBeenCalled();
+    store.dispose();
+  });
+
+  it('invalidates sqliteReady and the cache on dispose, even during a pending seed', async () => {
+    const backend = createTestSqliteBackend(coreEntries, { seededVersion: null });
+    const originalSeed = backend.seedPack.bind(backend);
+    const started = deferred<void>();
+    const gate = deferred<void>();
+    vi.spyOn(backend, 'seedPack').mockImplementation(async (packKey, version, records) => {
+      started.resolve();
+      await gate.promise;
+      await originalSeed(packKey, version, records);
+    });
+    const store = new LazyPf2eCompendiumStore({ backend, versionStamp: '1.7.0' });
+
+    const loading = store.ensureLoaded();
+    await started.promise;
+    store.dispose();
+    gate.resolve();
+    await loading;
+
+    const searchSpy = vi.spyOn(backend, 'search');
+    const result = await store.searchEntries({ text: sampleText });
+    expect(result.backend).toBe('memory');
+    expect(searchSpy).not.toHaveBeenCalled();
+  });
+
+  it('drops a previously populated SQLite cache on dispose', async () => {
+    const backend = createTestSqliteBackend(coreEntries, { seededVersion: CORE_STAMP });
+    const searchSpy = vi.spyOn(backend, 'search');
+    const store = new LazyPf2eCompendiumStore({ backend, versionStamp: '1.7.0' });
+
+    const first = await store.searchEntries({ text: sampleText });
+    expect(first.backend).toBe('sqlite-fts5');
+    const callsAfterFirst = searchSpy.mock.calls.length;
+    store.dispose();
+
+    const second = await store.searchEntries({ text: sampleText });
+    expect(second.backend).toBe('memory');
+    expect(second.entries.length).toBeGreaterThan(0);
+    expect(searchSpy.mock.calls.length).toBe(callsAfterFirst);
   });
 });
 
@@ -262,8 +449,13 @@ describe('Equivalent queries across memory, inline runtime, Worker and SQLite fi
     const worker = await workerClient.search(query);
     workerClient.dispose();
 
+    const sqliteFixture = buildSegmentedCompendiumFixture(parityEntries);
     const sqliteStore = new LazyPf2eCompendiumStore({
-      backend: createTestSqliteBackend(parityEntries, { seededVersion: '1.7.0+core' }),
+      backend: createTestSqliteBackend(parityEntries, {
+        seededVersion: '1.7.0+fixture-1+search-v2',
+      }),
+      compendiumUrl: sqliteFixture.indexUrl,
+      fetchImpl: sqliteFixture.fetchImpl,
       versionStamp: '1.7.0',
     });
     const sqlite = await sqliteStore.searchEntries(query);
@@ -282,6 +474,181 @@ describe('Equivalent queries across memory, inline runtime, Worker and SQLite fi
     expect(inline.totalMatches).toBe(memory.totalMatches);
     expect(worker.totalMatches).toBe(memory.totalMatches);
     expect(sqlite.totalMatches).toBe(memory.totalMatches);
+  });
+});
+
+describe('Multi-source filtering across memory, inline runtime, Worker and SQLite fixture', () => {
+  const sourceEntries = parityEntries.map((entry, index) => ({
+    ...entry,
+    source: index < 2 ? 'Player Core' : index < 4 ? 'Player Core 2' : 'Other Book',
+  }));
+
+  const cases = [
+    {
+      label: 'single exact source excludes neighboring book',
+      query: {
+        text: 'zqxparity',
+        sources: ['Player Core'],
+        sortBy: 'name-asc' as const,
+        sortLocale: 'en' as const,
+        limit: 10,
+      },
+      expectedIds: ['parity-0', 'parity-1'],
+      expectedTotal: 2,
+    },
+    {
+      label: 'two sources OR with case, spaces, duplicates and reordered input',
+      query: {
+        text: 'zqxparity',
+        sources: [' player core 2 ', 'PLAYER CORE', 'Player Core 2'],
+        sortBy: 'name-asc' as const,
+        sortLocale: 'en' as const,
+        limit: 10,
+      },
+      expectedIds: ['parity-0', 'parity-1', 'parity-3', 'parity-2'],
+      expectedTotal: 4,
+    },
+    {
+      label: 'paged source filter',
+      query: {
+        text: 'zqxparity',
+        sources: ['Player Core', 'Player Core 2'],
+        sortBy: 'name-asc' as const,
+        sortLocale: 'en' as const,
+        offset: 2,
+        limit: 1,
+      },
+      expectedIds: ['parity-3'],
+      expectedTotal: 4,
+    },
+  ];
+
+  it.each(cases)(
+    'matches composition for $label',
+    async ({ query, expectedIds, expectedTotal }) => {
+      const memory = new Pf2eBilingualCompendium(sourceEntries).search(query);
+      expect(memory.entries.map((entry) => entry.id)).toEqual(expectedIds);
+      expect(memory.totalMatches).toBe(expectedTotal);
+
+      const inlineFixture = buildSegmentedCompendiumFixture(sourceEntries);
+      const inlineRuntime = new SegmentedCompendiumRuntime(inlineFixture.fetchImpl);
+      await inlineRuntime.load(inlineFixture.indexUrl);
+      const inline = inlineRuntime.search(query);
+
+      const workerFixture = buildSegmentedCompendiumFixture(sourceEntries);
+      const workerClient = createCompendiumRuntimeClient({
+        fetchImpl: workerFixture.fetchImpl,
+        workerFactory: () => new InProcessWorker(workerFixture.fetchImpl) as unknown as Worker,
+      });
+      await workerClient.load(workerFixture.indexUrl);
+      const worker = await workerClient.search(query);
+      workerClient.dispose();
+
+      const sqliteFixture = buildSegmentedCompendiumFixture(sourceEntries);
+      const sqliteStore = new LazyPf2eCompendiumStore({
+        backend: createTestSqliteBackend(sourceEntries, {
+          seededVersion: '1.7.0+fixture-1+search-v2',
+        }),
+        compendiumUrl: sqliteFixture.indexUrl,
+        fetchImpl: sqliteFixture.fetchImpl,
+        versionStamp: '1.7.0',
+      });
+      const sqlite = await sqliteStore.searchEntries(query);
+      sqliteStore.dispose();
+
+      expect(sqlite.backend).toBe('sqlite-fts5');
+      expect(inline.entries.map((entry) => entry.id)).toEqual(expectedIds);
+      expect(worker.entries.map((entry) => entry.id)).toEqual(expectedIds);
+      expect(sqlite.entries.map((entry) => entry.id)).toEqual(expectedIds);
+      expect(inline.totalMatches).toBe(expectedTotal);
+      expect(worker.totalMatches).toBe(expectedTotal);
+      expect(sqlite.totalMatches).toBe(expectedTotal);
+      for (const fixture of [inlineFixture, workerFixture, sqliteFixture]) {
+        expect(fixture.urls.some((url) => url.endsWith('segments-000.json'))).toBe(false);
+      }
+    },
+  );
+});
+
+describe('Lazy compendium source cache and core fallback', () => {
+  it('invalidates the SQLite cache between source sets and reuses reordered equivalents', async () => {
+    const entries = parityEntries.map((entry, index) => ({
+      ...entry,
+      source: index < 2 ? 'Player Core' : index < 4 ? 'Player Core 2' : 'Other Book',
+    }));
+    const fixture = buildSegmentedCompendiumFixture(entries);
+    const backend = createTestSqliteBackend(entries, {
+      seededVersion: '1.7.0+fixture-1+search-v2',
+    });
+    const store = new LazyPf2eCompendiumStore({
+      backend,
+      compendiumUrl: fixture.indexUrl,
+      fetchImpl: fixture.fetchImpl,
+      versionStamp: '1.7.0',
+    });
+
+    const first = await store.searchEntries({
+      text: 'zqxparity',
+      sources: ['Player Core', 'Player Core 2'],
+      sortBy: 'name-asc',
+      sortLocale: 'en',
+      limit: 10,
+    });
+    expect(first.backend).toBe('sqlite-fts5');
+    expect(first.entries.map((entry) => entry.id)).toEqual([
+      'parity-0',
+      'parity-1',
+      'parity-3',
+      'parity-2',
+    ]);
+    const callsAfterFirst = backend.searchCalls.length;
+
+    const reordered = await store.searchEntries({
+      text: 'zqxparity',
+      sources: [' player core 2 ', 'PLAYER CORE', 'Player Core 2'],
+      sortBy: 'name-asc',
+      sortLocale: 'en',
+      limit: 10,
+    });
+    expect(reordered.entries.map((entry) => entry.id)).toEqual(
+      first.entries.map((entry) => entry.id),
+    );
+    expect(backend.searchCalls.length).toBe(callsAfterFirst);
+
+    const other = await store.searchEntries({
+      text: 'zqxparity',
+      sources: ['Other Book'],
+      sortBy: 'name-asc',
+      sortLocale: 'en',
+      limit: 10,
+    });
+    expect(other.entries.map((entry) => entry.id)).toEqual(['parity-4', 'parity-5']);
+    expect(backend.searchCalls.length).toBeGreaterThan(callsAfterFirst);
+    expect(fixture.urls.some((url) => url.endsWith('segments-000.json'))).toBe(false);
+    store.dispose();
+  });
+
+  it('applies source filters in the built-in core fallback store', async () => {
+    const coreEntries = [...PF2E_CORE_COMPENDIUM_ENTRIES];
+    const expectedIds = coreEntries
+      .filter((entry) => entry.source === 'Player Core')
+      .map((entry) => entry.id);
+    const store = new LazyPf2eCompendiumStore();
+
+    const result = await store.searchEntries({
+      sources: ['PLAYER CORE'],
+      limit: 1000,
+    });
+    expect(result.backend).toBe('memory');
+    expect(result.totalMatches).toBe(expectedIds.length);
+    expect(result.entries.map((entry) => entry.id).sort()).toEqual([...expectedIds].sort());
+
+    const legacy = await store.searchEntries({
+      source: 'Player Core',
+      limit: 1000,
+    });
+    expect(legacy.entries.map((entry) => entry.id).sort()).toEqual([...expectedIds].sort());
+    store.dispose();
   });
 });
 

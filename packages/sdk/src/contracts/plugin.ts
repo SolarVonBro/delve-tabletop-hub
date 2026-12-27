@@ -1130,6 +1130,8 @@ export interface CompendiumBrowserFilter {
     /** Kinds of spells: `cantrip`, `focus`, `ritual`, `spell`. */
     spellCategories?: readonly string[];
     source?: string;
+    sources?: readonly string[];
+    skills?: readonly string[];
     featCategory?: string;
     featCategories?: readonly string[];
     onlyTranslated?: boolean;

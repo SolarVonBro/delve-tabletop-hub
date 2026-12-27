@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import type { ItemDocument } from '@delve/shared';
 import type { CompendiumBrowserContext, CompendiumBrowserFilter } from '@delve/sdk';
 import {
   DuiBadge,
   DuiButton,
+  DuiCheckbox,
   DuiEnrichedText,
   DuiIcon,
   DuiIconButton,
@@ -111,12 +112,13 @@ const selectedTraits = ref<string[]>([]);
 const omittedTraits = ref<string[]>([]);
 const traitMode = ref<'and' | 'or'>('and');
 const traitSearch = ref('');
-const selectedSource = ref('');
+const selectedSources = ref<string[]>([]);
+const sourceSearch = ref('');
 
 // Tab-specific filters
 const selectedActionCosts = ref<CompendiumActionCost[]>([]);
-const selectedActionCategory = ref('');
-const selectedSkill = ref('');
+const selectedActionCategories = ref<string[]>([]);
+const selectedSkills = ref<string[]>([]);
 const selectedSizes = ref<string[]>([]);
 const selectedEquipmentCats = ref<CompendiumCategory[]>([]);
 const selectedWeaponCategory = ref('');
@@ -168,6 +170,7 @@ function toggleGroup(id: string): void {
 let disposed = false;
 const loading = ref(true);
 const loadingMore = ref(false);
+const nextPageError = ref(false);
 const catalogLoading = ref(false);
 const backendKind = ref<'sqlite-fts5' | 'memory'>(props.store.backendKind);
 const runtimeMode = ref<'worker' | 'inline'>(props.store.runtimeMode);
@@ -300,19 +303,6 @@ const hazardComplexityOptions = computed<SelectOption<'all' | 'simple' | 'comple
   { value: 'complex', label: t('pf2e.browser.hazardComplex') },
 ]);
 
-const actionCategoryOptions = computed<SelectOption<string>[]>(() => [
-  { value: '', label: t('pf2e.browser.anyValue') },
-  ...Object.entries(ACTION_CATEGORY_LABELS).map(([value, lbl]) => ({
-    value,
-    label: pickBi(lbl),
-  })),
-]);
-
-const skillOptions = computed<SelectOption<string>[]>(() => [
-  { value: '', label: t('pf2e.browser.anyValue') },
-  ...SKILL_LIST.map((value) => ({ value, label: pickBi(SKILL_LABELS_SIMPLE[value]) })),
-]);
-
 const weaponCategoryOptions = computed<SelectOption<string>[]>(() => [
   { value: '', label: t('pf2e.browser.anyValue') },
   ...WEAPON_CATEGORY_LIST.map((value) => ({ value, label: pickBi(WEAPON_CATEGORY_LABELS[value]) })),
@@ -353,10 +343,31 @@ const featOriginOptions = computed<SelectOption<string>[]>(() => [
   })),
 ]);
 
-const sourceOptions = computed<SelectOption<string>[]>(() => [
-  { value: '', label: t('pf2e.browser.sourceAny') },
-  ...tabCatalog.value.sources.map((src) => ({ value: src, label: src })),
-]);
+const filteredSources = computed<string[]>(() => {
+  const q = normalizeRuEn(sourceSearch.value.trim());
+  if (!q) return [...tabCatalog.value.sources];
+  return tabCatalog.value.sources.filter((src) => normalizeRuEn(src).includes(q));
+});
+
+function normalizeSourceKey(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+function isSourceSelected(source: string): boolean {
+  const key = normalizeSourceKey(source);
+  return selectedSources.value.some((value) => normalizeSourceKey(value) === key);
+}
+
+function toggleSource(source: string): void {
+  const key = normalizeSourceKey(source);
+  selectedSources.value = isSourceSelected(source)
+    ? selectedSources.value.filter((value) => normalizeSourceKey(value) !== key)
+    : [...selectedSources.value, source];
+}
+
+function clearSelectedSources(): void {
+  selectedSources.value = [];
+}
 
 const filteredTraitSuggestions = computed<string[]>(() => {
   const all = tabCatalog.value.traits;
@@ -376,8 +387,8 @@ const filteredTraitSuggestions = computed<string[]>(() => {
 
 function clearTabSpecificFilters(): void {
   selectedActionCosts.value = [];
-  selectedActionCategory.value = '';
-  selectedSkill.value = '';
+  selectedActionCategories.value = [];
+  selectedSkills.value = [];
   selectedSizes.value = [];
   selectedEquipmentCats.value = [];
   selectedWeaponCategory.value = '';
@@ -410,7 +421,8 @@ function resetAllFilters(): void {
   omittedTraits.value = [];
   traitMode.value = 'and';
   traitSearch.value = '';
-  selectedSource.value = '';
+  selectedSources.value = [];
+  sourceSearch.value = '';
   translationMode.value = 'all';
   sortBy.value = 'relevance';
   clearTabSpecificFilters();
@@ -451,13 +463,23 @@ function applyDeepLink(req: CompendiumBrowserFilter | null | undefined): void {
       );
     }
   } else if (targetTab === 'actions') {
-    const ac =
-      f?.actionCategory ??
-      f?.actionCategories?.[0] ??
-      (targetCat && targetCat !== 'action' ? targetCat : '');
-    if (ac && ac in ACTION_CATEGORY_LABELS) {
-      selectedActionCategory.value = ac;
+    const rawCategories: string[] = [];
+    if (typeof f?.actionCategory === 'string') rawCategories.push(f.actionCategory);
+    if (Array.isArray(f?.actionCategories)) {
+      rawCategories.push(...f.actionCategories.filter((item): item is string => typeof item === 'string'));
     }
+    if (rawCategories.length === 0 && targetCat && targetCat !== 'action') {
+      rawCategories.push(targetCat);
+    }
+    selectedActionCategories.value = [
+      ...new Set(
+        rawCategories.filter(
+          (category) =>
+            category.trim() !== '' &&
+            Object.prototype.hasOwnProperty.call(ACTION_CATEGORY_LABELS, category),
+        ),
+      ),
+    ];
   } else if (targetTab === 'feats' && f?.featCategories?.length) {
     selectedFeatCategories.value = f.featCategories.filter((fc) =>
       (FEAT_CATEGORY_LIST as readonly string[]).includes(fc),
@@ -512,7 +534,36 @@ function applyDeepLink(req: CompendiumBrowserFilter | null | undefined): void {
   if (Array.isArray(f?.consumableCategories)) {
     selectedConsumableCategory.value = String(f.consumableCategories[0] ?? '');
   }
-  if (typeof f?.source === 'string') selectedSource.value = f.source;
+  const rawSources =
+    f?.sources !== undefined
+      ? Array.isArray(f.sources)
+        ? f.sources
+        : []
+      : typeof f?.source === 'string'
+        ? [f.source]
+        : [];
+  const nextSources: string[] = [];
+  const seenSources = new Set<string>();
+  for (const rawSource of rawSources) {
+    if (typeof rawSource !== 'string') continue;
+    const trimmed = rawSource.trim();
+    if (!trimmed) continue;
+    const key = normalizeSourceKey(trimmed);
+    if (seenSources.has(key)) continue;
+    seenSources.add(key);
+    nextSources.push(trimmed);
+  }
+  selectedSources.value = nextSources;
+  if (Array.isArray(f?.skills)) {
+    selectedSkills.value = [
+      ...new Set(
+        f.skills.filter(
+          (skill): skill is string =>
+            typeof skill === 'string' && (SKILL_LIST as readonly string[]).includes(skill),
+        ),
+      ),
+    ];
+  }
   if (f?.onlyTranslated) translationMode.value = 'ru';
 }
 
@@ -521,7 +572,8 @@ function selectTab(tabId: BrowserTabId): void {
   activeTab.value = tabId;
   selectedTraits.value = [];
   omittedTraits.value = [];
-  selectedSource.value = '';
+  selectedSources.value = [];
+  sourceSearch.value = '';
   minLevel.value = null;
   maxLevel.value = null;
   clearTabSpecificFilters();
@@ -554,14 +606,15 @@ function buildSearchQuery(offset = 0, limit = PAGE_SIZE): CompendiumSearchQuery 
     traits: combinedTraits.length > 0 ? combinedTraits : undefined,
     traitMode: traitMode.value,
     omitTraits: omittedTraits.value.length > 0 ? omittedTraits.value : undefined,
-    source: selectedSource.value || undefined,
+    sources: selectedSources.value.length > 0 ? selectedSources.value : undefined,
     onlyTranslated: translationMode.value === 'ru' ? true : undefined,
     sortBy: sortBy.value,
     sortLocale: contentLocale.value,
     // Tab-specific
     actionCosts: selectedActionCosts.value.length > 0 ? selectedActionCosts.value : undefined,
-    actionCategories: selectedActionCategory.value ? [selectedActionCategory.value] : undefined,
-    skills: selectedSkill.value ? [selectedSkill.value] : undefined,
+    actionCategories:
+      selectedActionCategories.value.length > 0 ? selectedActionCategories.value : undefined,
+    skills: selectedSkills.value.length > 0 ? selectedSkills.value : undefined,
     sizes: selectedSizes.value.length > 0 ? selectedSizes.value : undefined,
     weaponCategories: selectedWeaponCategory.value ? [selectedWeaponCategory.value] : undefined,
     weaponGroups: selectedWeaponGroup.value ? [selectedWeaponGroup.value] : undefined,
@@ -596,6 +649,7 @@ async function runSearch(): Promise<void> {
   const token = ++searchToken;
   loading.value = true;
   loadingMore.value = false;
+  nextPageError.value = false;
   pendingPages.clear();
   results.value = [];
   totalMatches.value = 0;
@@ -623,7 +677,7 @@ async function runSearch(): Promise<void> {
 }
 
 function loadNextPage(): Promise<void> {
-  if (disposed || loading.value) return Promise.resolve();
+  if (disposed || loading.value || nextPageError.value) return Promise.resolve();
   if (results.value.length >= totalMatches.value) return Promise.resolve();
   const token = searchToken;
   const offset = results.value.length;
@@ -639,20 +693,25 @@ function loadNextPage(): Promise<void> {
       const current = results.value;
       if (current.length !== offset) return;
       const known = new Set(current.map((entry) => entry.id));
-      const next = res.entries.filter((entry) => !known.has(entry.id));
+      const next = res.entries.filter((entry) => {
+        if (known.has(entry.id)) return false;
+        known.add(entry.id);
+        return true;
+      });
+      if (next.length === 0 && current.length < res.totalMatches) {
+        nextPageError.value = true;
+        return;
+      }
+      nextPageError.value = false;
       results.value = [...current, ...next];
       totalMatches.value = res.totalMatches;
       backendKind.value = res.backend;
       runtimeMode.value = props.store.runtimeMode;
       elapsedMs.value = Math.round(res.elapsedMs * 10) / 10;
-      // Avoid an endless retry cycle when a backend returns only already-loaded entries.
-      if (res.entries.length > 0 && next.length === 0) {
-        totalMatches.value = Math.min(totalMatches.value, results.value.length);
-      }
     } catch {
-      // Keep already loaded rows; the next filter change starts a fresh generation.
+      // Keep already loaded rows, selection and the known total; allow an explicit retry.
       if (!disposed && token === searchToken) {
-        totalMatches.value = results.value.length;
+        nextPageError.value = true;
       }
     } finally {
       pendingPages.delete(key);
@@ -661,6 +720,18 @@ function loadNextPage(): Promise<void> {
   })();
   pendingPages.set(key, promise);
   return promise;
+}
+
+function retryNextPage(): void {
+  if (
+    disposed ||
+    loading.value ||
+    loadingMore.value ||
+    !nextPageError.value
+  ) return;
+
+  nextPageError.value = false;
+  void loadNextPage();
 }
 
 function onVisibleRange(range: { start: number; end: number; total: number }): void {
@@ -739,30 +810,54 @@ watch(
   { immediate: true },
 );
 
-onMounted(async () => {
-  applyDeepLink({
-    tab: props.ctx.initialTab,
-    category: props.ctx.initialCategory,
-    text: props.ctx.initialQuery,
-    filters: props.ctx.initialFilters,
-  });
+let deepLinkSeq = 0;
+let suppressWatchers = 0;
+
+async function applyDeepLinkAndSearch(
+  req: CompendiumBrowserFilter | null | undefined,
+  initial = false,
+): Promise<void> {
+  const seq = ++deepLinkSeq;
+  suppressWatchers++;
   try {
-    await props.store.ensureLoaded();
-    if (disposed) return;
-    const global = await props.store.getFacetCatalog();
-    if (disposed) return;
-    globalCatalog.value = global;
-  } catch {
-    if (disposed) return;
+    applyDeepLink(req);
+    await nextTick();
+  } finally {
+    suppressWatchers--;
   }
-  if (disposed) return;
+  if (disposed || seq !== deepLinkSeq) return;
+  if (initial) {
+    try {
+      await props.store.ensureLoaded();
+      if (disposed || seq !== deepLinkSeq) return;
+      const global = await props.store.getFacetCatalog();
+      if (disposed || seq !== deepLinkSeq) return;
+      globalCatalog.value = global;
+    } catch {
+      if (disposed || seq !== deepLinkSeq) return;
+    }
+  }
+  if (disposed || seq !== deepLinkSeq) return;
   await refreshTabCatalog();
-  if (disposed) return;
+  if (disposed || seq !== deepLinkSeq) return;
   await runSearch();
+}
+
+onMounted(async () => {
+  await applyDeepLinkAndSearch(
+    {
+      tab: props.ctx.initialTab,
+      category: props.ctx.initialCategory,
+      text: props.ctx.initialQuery,
+      filters: props.ctx.initialFilters,
+    },
+    true,
+  );
 });
 
 onBeforeUnmount(() => {
   disposed = true;
+  deepLinkSeq++;
   searchToken++;
   detailsToken++;
   catalogToken++;
@@ -770,6 +865,7 @@ onBeforeUnmount(() => {
 });
 
 watch(activeTab, () => {
+  if (suppressWatchers > 0) return;
   void refreshTabCatalog();
 });
 
@@ -777,7 +873,7 @@ watch(
   () => props.ctx.filterRequest?.value ?? null,
   (req) => {
     if (!req) return;
-    applyDeepLink(req);
+    void applyDeepLinkAndSearch(req, false);
   },
 );
 
@@ -794,10 +890,10 @@ watch(
     selectedTraits,
     omittedTraits,
     traitMode,
-    selectedSource,
+    selectedSources,
     selectedActionCosts,
-    selectedActionCategory,
-    selectedSkill,
+    selectedActionCategories,
+    selectedSkills,
     selectedSizes,
     selectedEquipmentCats,
     selectedWeaponCategory,
@@ -821,6 +917,7 @@ watch(
     selectedOtherCats,
   ],
   () => {
+    if (suppressWatchers > 0) return;
     void runSearch();
   },
 );
@@ -1297,19 +1394,43 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
                 type="button"
                 class="pb-chip"
                 :class="{ active: selectedActionCosts.includes(opt.value) }"
+                :aria-pressed="selectedActionCosts.includes(opt.value)"
+                :data-testid="`pf2e-action-cost-${opt.value}`"
                 @click="selectedActionCosts = toggleIn(selectedActionCosts, opt.value)"
               >
                 {{ pickBi(opt) }}
               </button>
             </div>
             <span class="pb-sublabel">{{ t('pf2e.browser.actionCategory') }}</span>
-            <DuiSelect
-              v-model="selectedActionCategory"
-              :options="actionCategoryOptions"
-              size="sm"
-            />
+            <div class="pb-chip-wrap">
+              <button
+                v-for="(lbl, key) in ACTION_CATEGORY_LABELS"
+                :key="key"
+                type="button"
+                class="pb-chip"
+                :class="{ active: selectedActionCategories.includes(key) }"
+                :aria-pressed="selectedActionCategories.includes(key)"
+                :data-testid="`pf2e-action-category-${key}`"
+                @click="selectedActionCategories = toggleIn(selectedActionCategories, key)"
+              >
+                {{ pickBi(lbl) }}
+              </button>
+            </div>
             <span class="pb-sublabel">{{ t('pf2e.browser.groups.skill') }}</span>
-            <DuiSelect v-model="selectedSkill" :options="skillOptions" size="sm" />
+            <div class="pb-chip-wrap pb-skill-list">
+              <button
+                v-for="sk in SKILL_LIST"
+                :key="sk"
+                type="button"
+                class="pb-chip"
+                :class="{ active: selectedSkills.includes(sk) }"
+                :aria-pressed="selectedSkills.includes(sk)"
+                :data-testid="`pf2e-skill-${sk}`"
+                @click="selectedSkills = toggleIn(selectedSkills, sk)"
+              >
+                {{ pickBi(SKILL_LABELS_SIMPLE[sk]) }}
+              </button>
+            </div>
           </div>
         </section>
 
@@ -1504,7 +1625,20 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
             <span class="pb-sublabel">{{ t('pf2e.browser.classOrAncestry') }}</span>
             <DuiSelect v-model="selectedFeatOriginTrait" :options="featOriginOptions" size="sm" />
             <span class="pb-sublabel">{{ t('pf2e.browser.groups.skill') }}</span>
-            <DuiSelect v-model="selectedSkill" :options="skillOptions" size="sm" />
+            <div class="pb-chip-wrap pb-skill-list">
+              <button
+                v-for="sk in SKILL_LIST"
+                :key="sk"
+                type="button"
+                class="pb-chip"
+                :class="{ active: selectedSkills.includes(sk) }"
+                :aria-pressed="selectedSkills.includes(sk)"
+                :data-testid="`pf2e-skill-${sk}`"
+                @click="selectedSkills = toggleIn(selectedSkills, sk)"
+              >
+                {{ pickBi(SKILL_LABELS_SIMPLE[sk]) }}
+              </button>
+            </div>
             <span class="pb-sublabel">{{ t('pf2e.browser.groups.actionCost') }}</span>
             <div class="pb-chip-wrap">
               <button
@@ -1513,6 +1647,8 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
                 type="button"
                 class="pb-chip"
                 :class="{ active: selectedActionCosts.includes(opt.value) }"
+                :aria-pressed="selectedActionCosts.includes(opt.value)"
+                :data-testid="`pf2e-action-cost-${opt.value}`"
                 @click="selectedActionCosts = toggleIn(selectedActionCosts, opt.value)"
               >
                 {{ pickBi(opt) }}
@@ -1729,12 +1865,60 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
 
         <!-- Source Publication (All Tabs) -->
         <section class="pb-group">
-          <button type="button" class="pb-group-head" @click="toggleGroup('source')">
-            <span>{{ t('pf2e.browser.groups.source') }}</span>
+          <button
+            type="button"
+            class="pb-group-head"
+            data-testid="pf2e-group-source"
+            @click="toggleGroup('source')"
+          >
+            <span>{{ t('pf2e.browser.groups.sources') }}</span>
             <DuiIcon :name="openGroups.source ? 'chevron-down' : 'chevron-right'" :size="13" />
           </button>
-          <div v-if="openGroups.source" class="pb-group-body">
-            <DuiSelect v-model="selectedSource" :options="sourceOptions" size="sm" />
+          <div v-if="openGroups.source" class="pb-group-body pb-stack">
+            <DuiTextField
+              v-model="sourceSearch"
+              :placeholder="t('pf2e.browser.sourceSearch')"
+              icon="search"
+              size="sm"
+              data-testid="pf2e-source-search"
+            />
+            <div class="pb-source-meta">
+              <span class="pb-sublabel" data-testid="pf2e-source-selected-count">
+                {{ t('pf2e.browser.sourceSelected', { count: selectedSources.length }) }}
+              </span>
+              <button
+                v-if="selectedSources.length > 0"
+                type="button"
+                class="pb-link-btn"
+                data-testid="pf2e-source-clear"
+                @click="clearSelectedSources"
+              >
+                {{ t('pf2e.browser.sourceClear') }}
+              </button>
+            </div>
+            <div class="pb-source-list" data-testid="pf2e-source-list">
+              <div
+                v-for="src in filteredSources"
+                :key="src"
+                class="pb-source-row"
+                :class="{ active: isSourceSelected(src) }"
+                :data-source="src"
+                data-testid="pf2e-source-option"
+              >
+                <DuiCheckbox
+                  :model-value="isSourceSelected(src)"
+                  :label="src"
+                  @update:model-value="toggleSource(src)"
+                />
+              </div>
+              <span
+                v-if="filteredSources.length === 0"
+                class="pb-sublabel"
+                data-testid="pf2e-source-no-matches"
+              >
+                {{ t('pf2e.browser.sourceNoMatches') }}
+              </span>
+            </div>
           </div>
         </section>
 
@@ -1856,6 +2040,23 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
           role="status"
         >
           <DuiSpinner :size="16" />
+        </div>
+        <div
+          v-if="nextPageError"
+          class="pb-next-page-error"
+          data-testid="pf2e-browser-next-page-error"
+          role="alert"
+        >
+          <span>{{ t('pf2e.browser.loadMoreError') }}</span>
+          <DuiButton
+            variant="secondary"
+            size="sm"
+            icon="refresh-cw"
+            data-testid="pf2e-browser-retry-next-page"
+            @click="retryNextPage"
+          >
+            {{ t('pf2e.browser.retryLoadMore') }}
+          </DuiButton>
         </div>
       </section>
 
@@ -2156,6 +2357,77 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
   overflow-y: auto;
 }
 
+.pb-skill-list {
+  max-height: 156px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.pb-source-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pb-link-btn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--dui-accent);
+  font-size: 0.69rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pb-link-btn:hover {
+  text-decoration: underline;
+}
+
+.pb-link-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--dui-focus-ring);
+  border-radius: var(--dui-radius-sm);
+}
+
+.pb-source-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 176px;
+  overflow-y: auto;
+  padding: 2px;
+  border: 1px solid var(--dui-border);
+  border-radius: var(--dui-radius-sm);
+  background: var(--dui-sunken);
+}
+
+.pb-source-row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-height: 24px;
+  padding: 3px 4px;
+  border-radius: var(--dui-radius-sm);
+  font-size: 0.72rem;
+  line-height: 1.25;
+}
+
+.pb-source-row.active {
+  background: var(--dui-accent-soft);
+  color: var(--dui-accent);
+}
+
+.pb-source-row :deep(.dui-check) {
+  align-items: center;
+  min-height: 0;
+  width: 100%;
+}
+
+.pb-source-row :deep(.box) {
+  margin-top: 0;
+}
+
 .pb-chip {
   display: inline-flex;
   align-items: center;
@@ -2282,6 +2554,19 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
   border: 1px solid var(--dui-border-brass);
   background: var(--dui-panel);
   pointer-events: none;
+}
+
+.pb-next-page-error {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--dui-border);
+  background: var(--dui-raised);
+  color: var(--dui-text-muted);
+  font-size: 0.74rem;
 }
 
 .pb-vlist {

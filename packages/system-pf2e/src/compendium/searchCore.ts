@@ -71,6 +71,27 @@ export function normalizeSearchPagination(
   };
 }
 
+function normalizeSourceValue(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+/** Normalized exact source filter; `sources` takes priority over legacy `source`. */
+export function normalizeSourceSelection(
+  query: Pick<CompendiumSearchQuery, 'source' | 'sources'>,
+): ReadonlySet<string> | null {
+  const values =
+    query.sources !== undefined ? query.sources : query.source ? [query.source] : [];
+
+  const normalized = values.map((value) => normalizeSourceValue(value)).filter(Boolean);
+
+  return normalized.length > 0 ? new Set(normalized) : null;
+}
+
+function normalizedSourceCacheKey(query: Pick<CompendiumSearchQuery, 'source' | 'sources'>) {
+  const selection = normalizeSourceSelection(query);
+  return selection ? [...selection].sort() : null;
+}
+
 const SEARCH_CACHE_KEY_FIELDS: readonly (keyof CompendiumSearchQuery)[] = [
   'text',
   'categories',
@@ -82,7 +103,7 @@ const SEARCH_CACHE_KEY_FIELDS: readonly (keyof CompendiumSearchQuery)[] = [
   'omitTraits',
   'tradition',
   'traditions',
-  'source',
+  'sources',
   'onlyTranslated',
   'sortBy',
   'sortLocale',
@@ -112,7 +133,7 @@ const SEARCH_CACHE_KEY_FIELDS: readonly (keyof CompendiumSearchQuery)[] = [
 export function compendiumSearchCacheKey(query: CompendiumSearchQuery): string {
   const parts: unknown[] = [];
   for (const field of SEARCH_CACHE_KEY_FIELDS) {
-    const value = query[field];
+    const value = field === 'sources' ? normalizedSourceCacheKey(query) : query[field];
     parts.push(value === undefined ? null : value);
   }
   return JSON.stringify(parts);
@@ -148,7 +169,7 @@ export function matchesCompendiumFacets(
     rarityFilter: ReadonlySet<string> | null;
     requiredTraits: readonly string[];
     omittedTraits: readonly string[];
-    sourceFilter: string | null;
+    sourceFilters: ReadonlySet<string> | null;
     traditionsFilter: readonly string[] | null;
     actionCosts: ReadonlySet<string> | null;
     actionCategories: ReadonlySet<string> | null;
@@ -200,9 +221,9 @@ export function matchesCompendiumFacets(
     if (!traditionsFilter.some((tr) => entry.traditions!.includes(tr as never))) return false;
   }
 
-  const sourceFilter =
-    compiled !== undefined ? compiled.sourceFilter : query.source?.trim().toLowerCase() || null;
-  if (sourceFilter && !sourceLower.includes(sourceFilter)) return false;
+  const sourceFilters =
+    compiled !== undefined ? compiled.sourceFilters : normalizeSourceSelection(query);
+  if (sourceFilters && !sourceFilters.has(sourceLower)) return false;
 
   const requiredTraits =
     compiled !== undefined
@@ -423,7 +444,7 @@ export function matchesEntryQuery(
     entry,
     facets,
     traitSet,
-    entry.source.toLowerCase(),
+    normalizeSourceValue(entry.source),
     entryHasRussian(entry),
     query,
   );
@@ -528,7 +549,7 @@ export class CompendiumSearchCore {
       searchBlob: `${nameRuLower} ${nameEnLower} ${entry.slug.toLowerCase()} ${traitsLower.join(' ')} ${traitsRuLower.join(' ')}`,
       nameRuLower,
       nameEnLower,
-      sourceLower: entry.source.toLowerCase(),
+      sourceLower: normalizeSourceValue(entry.source),
       traitSet: new Set(traitsLower),
       hasRu,
     };
@@ -678,7 +699,7 @@ export class CompendiumSearchCore {
           query.rarities && query.rarities.length > 0 ? new Set<string>(query.rarities) : null,
         requiredTraits: (query.traits ?? []).map((t) => normalizeRuEn(t)),
         omittedTraits: (query.omitTraits ?? []).map((t) => normalizeRuEn(t)),
-        sourceFilter: query.source?.trim().toLowerCase() || null,
+        sourceFilters: normalizeSourceSelection(query),
         traditionsFilter: query.traditions?.length
           ? query.traditions
           : query.tradition

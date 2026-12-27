@@ -104,6 +104,8 @@ export interface CompendiumSearchQuery {
   readonly tradition?: MagicTradition;
   readonly traditions?: readonly MagicTradition[];
   readonly source?: string;
+  /** Exact normalized source selection; takes priority over legacy `source`. */
+  readonly sources?: readonly string[];
   /** When `true`, only entries with Russian translation (name or description) are returned. */
   readonly onlyTranslated?: boolean;
   readonly sortBy?: CompendiumSortBy;

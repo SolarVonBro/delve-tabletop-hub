@@ -121,16 +121,19 @@ export function createTestSqliteBackend(
     description: `${entry.slug} ${entry.traits.join(' ')} ${entry.descRu} ${entry.descEn}`,
     payload: entry as unknown as Record<string, unknown>,
   }));
+  let seededVersion: string | null =
+    options.seededVersion === undefined ? '1.7.0+core' : options.seededVersion;
   const searchCalls: CompendiumBackendSearchOptions[] = [];
   const backend: TestSqliteBackend = {
     backend: 'sqlite-fts5',
     records,
     searchCalls,
     async getSeededVersion() {
-      return options.seededVersion === undefined ? '1.7.0+core' : options.seededVersion;
+      return seededVersion;
     },
-    async seedPack(_packKey, _version, nextRecords) {
+    async seedPack(_packKey, version, nextRecords) {
       records = [...nextRecords];
+      seededVersion = version;
       (backend.records as CompendiumBackendRecord[]).splice(
         0,
         backend.records.length,

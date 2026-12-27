@@ -42,6 +42,8 @@ const HYDRATED_LIMIT = 400;
 const SQLITE_DEFAULT_LIMIT = 60;
 /** Internal batch size for exhausting the FTS candidate list; not a result cap. */
 const SQLITE_FETCH_PAGE_SIZE = 500;
+/** Bump when the seeded SQLite record shape changes (e.g. searchable description fields). */
+const SQLITE_SEARCH_SCHEMA_VERSION = 2;
 
 export interface CompendiumLoadState {
   count: number;
@@ -77,6 +79,7 @@ export class LazyPf2eCompendiumStore {
   private readonly hydrated = new Map<string, Pf2eCompendiumEntry>();
   /** Single-entry cache of the fully filtered and sorted FTS5 result set. */
   private sqliteSearchCache: { key: string; ordered: Pf2eCompendiumEntry[] } | null = null;
+  private sqliteReady = false;
   private loadPromise: Promise<CompendiumLoadState> | null = null;
   private loaded = false;
   private loadFailed = false;
@@ -121,6 +124,7 @@ export class LazyPf2eCompendiumStore {
 
   dispose(): void {
     this.disposed = true;
+    this.sqliteReady = false;
     this.sqliteSearchCache = null;
     this.runtime?.dispose();
     this.runtime = null;
@@ -128,6 +132,7 @@ export class LazyPf2eCompendiumStore {
 
   private async doLoad(): Promise<CompendiumLoadState> {
     this.loadFailed = false;
+    this.sqliteReady = false;
     this.sqliteSearchCache = null;
     if (this.compendiumUrl && this.fetchImpl) {
       try {
@@ -157,13 +162,16 @@ export class LazyPf2eCompendiumStore {
     }
 
     if (this.backend) {
+      const contentStamp = this.full ? this.contentVersion : 'core';
+      const stamp =
+        `${this.versionStamp}+${contentStamp}` +
+        `+search-v${SQLITE_SEARCH_SCHEMA_VERSION}`;
       try {
-        const stamp = this.full
-          ? `${this.versionStamp}+${this.contentVersion}`
-          : `${this.versionStamp}+core`;
+        const expectedCount = this.full ? this.fullCount : this.compendium.size;
         const seededVersion = await this.backend.getSeededVersion(PACK_KEY);
-        const existingCount = seededVersion === stamp ? await this.backend.count(PACK_KEY) : 0;
-        if (seededVersion !== stamp || existingCount === 0) {
+        const existingCount =
+          seededVersion === stamp ? await this.backend.count(PACK_KEY) : 0;
+        if (seededVersion !== stamp || existingCount !== expectedCount) {
           const entries =
             this.full && this.runtime
               ? await this.runtime.summaries()
@@ -182,9 +190,17 @@ export class LazyPf2eCompendiumStore {
             };
           });
           await this.backend.seedPack(PACK_KEY, stamp, records);
+          const storedVersion = await this.backend.getSeededVersion(PACK_KEY);
+          const storedCount = await this.backend.count(PACK_KEY);
+          if (storedVersion !== stamp || storedCount !== records.length) {
+            throw new Error('Compendium SQLite index verification failed');
+          }
         }
+        this.sqliteReady = !this.disposed;
       } catch {
-        // FTS5 unavailable: search falls back to the index.
+        // FTS5 unavailable or index incomplete: search falls back to the runtime index.
+        this.sqliteReady = false;
+        this.sqliteSearchCache = null;
       }
     }
 
@@ -270,7 +286,11 @@ export class LazyPf2eCompendiumStore {
     await this.ensureLoaded();
     const t0 = performance.now();
 
-    if (this.backend && this.backend.backend === 'sqlite-fts5' && query.text?.trim()) {
+    if (
+      this.sqliteReady &&
+      this.backend?.backend === 'sqlite-fts5' &&
+      query.text?.trim()
+    ) {
       try {
         const ordered = await this.searchSqliteFull(query);
         const { offset, limit } = normalizeSearchPagination(query, SQLITE_DEFAULT_LIMIT);
@@ -290,9 +310,7 @@ export class LazyPf2eCompendiumStore {
     return {
       entries: [...res.entries],
       totalMatches: res.totalMatches,
-      backend: this.backend && this.backend.backend === 'sqlite-fts5' && query.text?.trim()
-        ? 'memory'
-        : this.backendKind,
+      backend: 'memory',
       elapsedMs: res.durationMs,
     };
   }

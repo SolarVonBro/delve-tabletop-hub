@@ -160,6 +160,283 @@ describe('PF2e Compendium Browser incremental result pages', () => {
   });
 });
 
+describe('PF2e Compendium Browser next-page errors and retry', () => {
+  it('keeps loaded rows, total, selection and scroll on error, then retries the same offset', async () => {
+    const entries = makeCompendiumEntries(500);
+    let failPage = true;
+    const { wrapper, searchCalls, store } = await mountCompendiumBrowser({
+      store: {
+        entries,
+        searchEntries: (query) => {
+          if (query.offset === 250) {
+            if (failPage) {
+              failPage = false;
+              return Promise.reject(new Error('second page failed'));
+            }
+            return Promise.resolve(resultOf(entries.slice(250, 500), 500));
+          }
+          const offset = query.offset ?? 0;
+          return Promise.resolve(resultOf(entries.slice(offset, offset + 250), 500));
+        },
+      },
+    });
+    const rows = wrapper.findAll('[data-testid="pf2e-compendium-entry"]');
+    await rows[1]!.trigger('click');
+    await settle();
+    const listEl = wrapper.findComponent(DuiVirtualList).element as HTMLElement;
+    listEl.scrollTop = 777;
+
+    wrapper.findComponent(DuiVirtualList).vm.$emit('visible-range', {
+      start: 240,
+      end: 249,
+      total: 250,
+    });
+    await settle();
+
+    expect(wrapper.find('[data-testid="pf2e-browser-next-page-error"]').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="pf2e-browser-next-page-error"]').text()).toContain(
+      'Не удалось загрузить следующие записи.',
+    );
+    expect(wrapper.get('[data-testid="pf2e-browser-retry-next-page"]').text()).toContain(
+      'Повторить',
+    );
+    expect(itemsOf(wrapper)).toHaveLength(250);
+    expect(wrapper.get('.pb-toolbar .dui-badge').text()).toContain('500');
+    expect(wrapper.get('.pb-preview .pf2e-name-title').text()).toContain('Запись 1');
+    expect((wrapper.findComponent(DuiVirtualList).element as HTMLElement).scrollTop).toBe(777);
+    expect(searchCalls.filter((call) => call.offset === 250)).toHaveLength(1);
+
+    await wrapper.get('[data-testid="pf2e-browser-retry-next-page"]').trigger('click');
+    await settle();
+
+    expect(wrapper.find('[data-testid="pf2e-browser-next-page-error"]').exists()).toBe(false);
+    expect(itemsOf(wrapper)).toHaveLength(500);
+    expect(new Set(itemsOf(wrapper).map((entry) => entry.id)).size).toBe(500);
+    expect(wrapper.get('.pb-toolbar .dui-badge').text()).toContain('500');
+    expect(wrapper.get('.pb-preview .pf2e-name-title').text()).toContain('Запись 1');
+    expect((wrapper.findComponent(DuiVirtualList).element as HTMLElement).scrollTop).toBe(777);
+    expect(searchCalls.filter((call) => call.offset === 250)).toHaveLength(2);
+    expect(searchCalls.filter((call) => call.offset === 250)[1]).toMatchObject({
+      offset: 250,
+      limit: 250,
+    });
+    wrapper.unmount();
+    store.ensureLoaded.mockClear();
+  });
+
+  it('does not duplicate requests on repeated retry clicks', async () => {
+    const entries = makeCompendiumEntries(500);
+    const retryPage = deferred<ReturnType<typeof resultOf>>();
+    let attempts = 0;
+    const { wrapper, searchCalls, store } = await mountCompendiumBrowser({
+      store: {
+        entries,
+        searchEntries: (query) => {
+          if (query.offset === 250) {
+            attempts++;
+            if (attempts === 1) return Promise.reject(new Error('second page failed'));
+            return retryPage.promise;
+          }
+          const offset = query.offset ?? 0;
+          return Promise.resolve(resultOf(entries.slice(offset, offset + 250), 500));
+        },
+      },
+    });
+    wrapper.findComponent(DuiVirtualList).vm.$emit('visible-range', {
+      start: 240,
+      end: 249,
+      total: 250,
+    });
+    await settle();
+    expect(wrapper.find('[data-testid="pf2e-browser-next-page-error"]').exists()).toBe(true);
+
+    const retryButton = wrapper.get('[data-testid="pf2e-browser-retry-next-page"]')
+      .element as HTMLButtonElement;
+    retryButton.click();
+    retryButton.click();
+    wrapper
+      .findComponent(DuiVirtualList)
+      .vm.$emit('visible-range', { start: 240, end: 249, total: 250 });
+    await settle();
+
+    expect(searchCalls.filter((call) => call.offset === 250)).toHaveLength(2);
+    expect(wrapper.find('[data-testid="pf2e-browser-next-page-error"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="pf2e-browser-loading-more"]').exists()).toBe(true);
+
+    retryPage.resolve(resultOf(entries.slice(250, 500), 500));
+    await settle();
+    expect(itemsOf(wrapper)).toHaveLength(500);
+    expect(wrapper.find('[data-testid="pf2e-browser-next-page-error"]').exists()).toBe(false);
+    wrapper.unmount();
+    store.ensureLoaded.mockClear();
+  });
+
+  it('stops auto-loading when a page returns only already-loaded entries', async () => {
+    const entries = makeCompendiumEntries(500);
+    const { wrapper, searchCalls, store } = await mountCompendiumBrowser({
+      store: {
+        entries,
+        searchEntries: (query) => {
+          if (query.offset === 250) return Promise.resolve(resultOf(entries.slice(0, 250), 500));
+          const offset = query.offset ?? 0;
+          return Promise.resolve(resultOf(entries.slice(offset, offset + 250), 500));
+        },
+      },
+    });
+    const vlist = wrapper.findComponent(DuiVirtualList);
+    vlist.vm.$emit('visible-range', { start: 240, end: 249, total: 250 });
+    await settle();
+
+    expect(wrapper.find('[data-testid="pf2e-browser-next-page-error"]').exists()).toBe(true);
+    expect(itemsOf(wrapper)).toHaveLength(250);
+    expect(wrapper.get('.pb-toolbar .dui-badge').text()).toContain('500');
+    expect(searchCalls.filter((call) => call.offset === 250)).toHaveLength(1);
+
+    for (let i = 0; i < 3; i++) {
+      vlist.vm.$emit('visible-range', { start: 240, end: 249, total: 250 });
+      await settle();
+    }
+    expect(searchCalls.filter((call) => call.offset === 250)).toHaveLength(1);
+    expect(itemsOf(wrapper)).toHaveLength(250);
+    wrapper.unmount();
+    store.ensureLoaded.mockClear();
+  });
+
+  it('stops auto-loading when an empty page claims remaining results', async () => {
+    const entries = makeCompendiumEntries(500);
+    const { wrapper, searchCalls, store } = await mountCompendiumBrowser({
+      store: {
+        entries,
+        searchEntries: (query) => {
+          if (query.offset === 250) return Promise.resolve(resultOf([], 500));
+          const offset = query.offset ?? 0;
+          return Promise.resolve(resultOf(entries.slice(offset, offset + 250), 500));
+        },
+      },
+    });
+    const vlist = wrapper.findComponent(DuiVirtualList);
+    vlist.vm.$emit('visible-range', { start: 240, end: 249, total: 250 });
+    await settle();
+
+    expect(wrapper.find('[data-testid="pf2e-browser-next-page-error"]').exists()).toBe(true);
+    expect(wrapper.get('.pb-toolbar .dui-badge').text()).toContain('500');
+    expect(searchCalls.filter((call) => call.offset === 250)).toHaveLength(1);
+
+    for (let i = 0; i < 3; i++) {
+      vlist.vm.$emit('visible-range', { start: 240, end: 249, total: 250 });
+      await settle();
+    }
+    expect(searchCalls.filter((call) => call.offset === 250)).toHaveLength(1);
+    expect(itemsOf(wrapper)).toHaveLength(250);
+    wrapper.unmount();
+    store.ensureLoaded.mockClear();
+  });
+
+  it('deduplicates ids within a new page and advances offset without skipping entries', async () => {
+    const entries = makeCompendiumEntries(500);
+    const { wrapper, searchCalls, store } = await mountCompendiumBrowser({
+      store: {
+        entries,
+        searchEntries: (query) => {
+          const offset = query.offset ?? 0;
+          if (offset === 250) {
+            return Promise.resolve(
+              resultOf([entries[250]!, ...entries.slice(250, 499)], 500),
+            );
+          }
+          return Promise.resolve(resultOf(entries.slice(offset, offset + 250), 500));
+        },
+      },
+    });
+    const vlist = wrapper.findComponent(DuiVirtualList);
+    vlist.vm.$emit('visible-range', { start: 240, end: 249, total: 250 });
+    await settle();
+
+    expect(itemsOf(wrapper)).toHaveLength(499);
+    expect(new Set(itemsOf(wrapper).map((entry) => entry.id)).size).toBe(499);
+    expect(itemsOf(wrapper).at(-1)?.id).toBe('test-00498');
+
+    vlist.vm.$emit('visible-range', { start: 490, end: 498, total: 499 });
+    await settle();
+
+    expect(itemsOf(wrapper)).toHaveLength(500);
+    expect(new Set(itemsOf(wrapper).map((entry) => entry.id)).size).toBe(500);
+    expect(itemsOf(wrapper).at(-1)?.id).toBe('test-00499');
+    expect(searchCalls.filter((call) => (call.offset ?? 0) > 0).map((call) => call.offset)).toEqual([
+      250, 499,
+    ]);
+    wrapper.unmount();
+    store.ensureLoaded.mockClear();
+  });
+
+  it('clears a previous page error when filters change', async () => {
+    const entries = makeCompendiumEntries(500);
+    const fresh = makeCompendiumEntry(9000, { id: 'fresh-entry', nameRu: 'Свежий результат' });
+    const { wrapper, store } = await mountCompendiumBrowser({
+      store: {
+        entries,
+        searchEntries: (query) => {
+          if (query.text === 'fresh') return Promise.resolve(resultOf([fresh]));
+          if (query.offset === 250) return Promise.reject(new Error('second page failed'));
+          const offset = query.offset ?? 0;
+          return Promise.resolve(resultOf(entries.slice(offset, offset + 250), 500));
+        },
+      },
+    });
+    wrapper.findComponent(DuiVirtualList).vm.$emit('visible-range', {
+      start: 240,
+      end: 249,
+      total: 250,
+    });
+    await settle();
+    expect(wrapper.find('[data-testid="pf2e-browser-next-page-error"]').exists()).toBe(true);
+
+    const input = wrapper.get('[data-testid="pf2e-browser-search"] input');
+    await input.setValue('fresh');
+    await settle();
+
+    expect(wrapper.find('[data-testid="pf2e-browser-next-page-error"]').exists()).toBe(false);
+    expect(itemsOf(wrapper).map((entry) => entry.id)).toEqual(['fresh-entry']);
+    wrapper.unmount();
+    store.ensureLoaded.mockClear();
+  });
+
+  it('ignores a stale rejected page when a new search has started', async () => {
+    const entries = makeCompendiumEntries(500);
+    const fresh = makeCompendiumEntry(9000, { id: 'fresh-entry', nameRu: 'Свежий результат' });
+    const stalePage = deferred<ReturnType<typeof resultOf>>();
+    const { wrapper, store } = await mountCompendiumBrowser({
+      store: {
+        entries,
+        searchEntries: (query) => {
+          if (query.text === 'fresh') return Promise.resolve(resultOf([fresh]));
+          if (query.offset === 250) return stalePage.promise;
+          const offset = query.offset ?? 0;
+          return Promise.resolve(resultOf(entries.slice(offset, offset + 250), 500));
+        },
+      },
+    });
+    wrapper.findComponent(DuiVirtualList).vm.$emit('visible-range', {
+      start: 240,
+      end: 249,
+      total: 250,
+    });
+    await settle();
+
+    const input = wrapper.get('[data-testid="pf2e-browser-search"] input');
+    await input.setValue('fresh');
+    await settle();
+    expect(itemsOf(wrapper).map((entry) => entry.id)).toEqual(['fresh-entry']);
+
+    stalePage.reject(new Error('stale page failed'));
+    await settle();
+    expect(wrapper.find('[data-testid="pf2e-browser-next-page-error"]').exists()).toBe(false);
+    expect(itemsOf(wrapper).map((entry) => entry.id)).toEqual(['fresh-entry']);
+    wrapper.unmount();
+    store.ensureLoaded.mockClear();
+  });
+});
+
 describe('PF2e Compendium Browser async catalog and detail guards', () => {
   it('keeps the latest facet catalog when tabs are switched rapidly', async () => {
     const featCatalog = deferred<CompendiumFacetCatalog>();
