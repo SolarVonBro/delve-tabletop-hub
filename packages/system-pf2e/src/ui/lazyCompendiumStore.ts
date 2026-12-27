@@ -8,12 +8,16 @@ import {
   CORE_TRAIT_LABELS_RU,
   PF2E_CORE_COMPENDIUM_ENTRIES,
   Pf2eBilingualCompendium,
+  compendiumSearchCacheKey,
   createCompendiumRuntimeClient,
   embeddedRefIds,
   expandEmbeddedRefs,
+  formatTraitLabel,
   itemQueryRow,
   matchItemRows,
   matchesEntryQuery,
+  matchesEntryText,
+  normalizeSearchPagination,
   sortCompendiumEntries,
   type CompendiumCategory,
   type CompendiumFacetCatalog,
@@ -35,6 +39,9 @@ export interface LazyPf2eCompendiumOptions {
 
 const PACK_KEY = 'pf2e-remaster';
 const HYDRATED_LIMIT = 400;
+const SQLITE_DEFAULT_LIMIT = 60;
+/** Internal batch size for exhausting the FTS candidate list; not a result cap. */
+const SQLITE_FETCH_PAGE_SIZE = 500;
 
 export interface CompendiumLoadState {
   count: number;
@@ -68,6 +75,8 @@ export class LazyPf2eCompendiumStore {
   private fullCount = 0;
   private traitLabels: Readonly<Record<string, string>> = CORE_TRAIT_LABELS_RU;
   private readonly hydrated = new Map<string, Pf2eCompendiumEntry>();
+  /** Single-entry cache of the fully filtered and sorted FTS5 result set. */
+  private sqliteSearchCache: { key: string; ordered: Pf2eCompendiumEntry[] } | null = null;
   private loadPromise: Promise<CompendiumLoadState> | null = null;
   private loaded = false;
   private loadFailed = false;
@@ -112,12 +121,14 @@ export class LazyPf2eCompendiumStore {
 
   dispose(): void {
     this.disposed = true;
+    this.sqliteSearchCache = null;
     this.runtime?.dispose();
     this.runtime = null;
   }
 
   private async doLoad(): Promise<CompendiumLoadState> {
     this.loadFailed = false;
+    this.sqliteSearchCache = null;
     if (this.compendiumUrl && this.fetchImpl) {
       try {
         const runtime = createCompendiumRuntimeClient({
@@ -157,14 +168,19 @@ export class LazyPf2eCompendiumStore {
             this.full && this.runtime
               ? await this.runtime.summaries()
               : this.compendium.search({ limit: 50_000 }).entries;
-          const records: CompendiumBackendRecord[] = entries.map((entry) => ({
-            id: entry.id,
-            name: entry.nameRu || entry.nameEn,
-            altName: entry.nameEn || entry.nameRu,
-            type: entry.category,
-            description: `${entry.traits.join(' ')} ${entry.descRu} ${entry.descEn}`,
-            payload: entry as unknown as Record<string, unknown>,
-          }));
+          const records: CompendiumBackendRecord[] = entries.map((entry) => {
+            const traitsRu = entry.traits.map((tr) =>
+              formatTraitLabel(tr, 'ru', this.traitLabels),
+            );
+            return {
+              id: entry.id,
+              name: entry.nameRu || entry.nameEn,
+              altName: entry.nameEn || entry.nameRu,
+              type: entry.category,
+              description: `${entry.slug} ${entry.traits.join(' ')} ${traitsRu.join(' ')} ${entry.descRu} ${entry.descEn}`,
+              payload: entry as unknown as Record<string, unknown>,
+            };
+          });
           await this.backend.seedPack(PACK_KEY, stamp, records);
         }
       } catch {
@@ -196,6 +212,55 @@ export class LazyPf2eCompendiumStore {
     }
   }
 
+  /**
+   * Fetches every FTS5 candidate by paging until exhausted, filters it with the same shared
+   * matcher as `CompendiumSearchCore`, sorts the complete set, and caches it once per query.
+   */
+  private async searchSqliteFull(query: CompendiumSearchQuery): Promise<Pf2eCompendiumEntry[]> {
+    const backend = this.backend;
+    if (!backend) throw new Error('SQLite compendium backend is unavailable');
+    const cacheKey = compendiumSearchCacheKey(query);
+    if (this.sqliteSearchCache?.key === cacheKey) return this.sqliteSearchCache.ordered;
+
+    const singleCategory =
+      query.categories && query.categories.length === 1 ? query.categories[0] : undefined;
+    const text = query.text?.trim() ?? '';
+    const seen = new Set<string>();
+    const filtered: Pf2eCompendiumEntry[] = [];
+    let fetchOffset = 0;
+
+    for (;;) {
+      const page = await backend.search(PACK_KEY, {
+        text,
+        type: singleCategory,
+        limit: SQLITE_FETCH_PAGE_SIZE,
+        offset: fetchOffset,
+      });
+      if (page.length === 0) break;
+      let added = 0;
+      for (const hit of page) {
+        const entry = hit.payload as unknown as Pf2eCompendiumEntry;
+        if (!entry || typeof entry.id !== 'string' || seen.has(entry.id)) continue;
+        seen.add(entry.id);
+        added++;
+        if (!matchesEntryQuery(entry, query)) continue;
+        if (!matchesEntryText(entry, query.text, this.traitLabels)) continue;
+        filtered.push(entry);
+      }
+      // A backend that ignores offset must not loop forever; use the normal search fallback.
+      if (added === 0) throw new Error('Compendium FTS pagination did not advance');
+      fetchOffset += page.length;
+      if (page.length < SQLITE_FETCH_PAGE_SIZE) break;
+    }
+
+    const ordered =
+      query.sortBy && query.sortBy !== 'relevance'
+        ? sortCompendiumEntries(filtered, query.sortBy, query.sortLocale ?? 'ru')
+        : filtered;
+    this.sqliteSearchCache = { key: cacheKey, ordered };
+    return ordered;
+  }
+
   async searchEntries(query: CompendiumSearchQuery): Promise<{
     entries: Pf2eCompendiumEntry[];
     totalMatches: number;
@@ -206,34 +271,18 @@ export class LazyPf2eCompendiumStore {
     const t0 = performance.now();
 
     if (this.backend && this.backend.backend === 'sqlite-fts5' && query.text?.trim()) {
-      const singleCategory =
-        query.categories && query.categories.length === 1 ? query.categories[0] : undefined;
-      const ftsHits = await this.backend.search(PACK_KEY, {
-        text: query.text.trim(),
-        type: singleCategory,
-        limit: Math.max(400, (query.limit ?? 120) * 4),
-      });
-
-      const filtered: Pf2eCompendiumEntry[] = [];
-      for (const hit of ftsHits) {
-        const e = hit.payload as unknown as Pf2eCompendiumEntry;
-        if (!e || typeof e.id !== 'string') continue;
-        if (!matchesEntryQuery(e, query)) continue;
-        filtered.push(e);
+      try {
+        const ordered = await this.searchSqliteFull(query);
+        const { offset, limit } = normalizeSearchPagination(query, SQLITE_DEFAULT_LIMIT);
+        return {
+          entries: ordered.slice(offset, offset + limit),
+          totalMatches: ordered.length,
+          backend: 'sqlite-fts5',
+          elapsedMs: Number((performance.now() - t0).toFixed(2)),
+        };
+      } catch {
+        // FTS5 failed or could not paginate: fall through once to the shared runtime search.
       }
-
-      const ordered =
-        query.sortBy && query.sortBy !== 'relevance'
-          ? sortCompendiumEntries(filtered, query.sortBy, query.sortLocale ?? 'ru')
-          : filtered;
-
-      const limit = query.limit ?? 60;
-      return {
-        entries: ordered.slice(0, limit),
-        totalMatches: ordered.length,
-        backend: 'sqlite-fts5',
-        elapsedMs: Number((performance.now() - t0).toFixed(2)),
-      };
     }
 
     const res =
@@ -241,7 +290,9 @@ export class LazyPf2eCompendiumStore {
     return {
       entries: [...res.entries],
       totalMatches: res.totalMatches,
-      backend: this.backendKind,
+      backend: this.backend && this.backend.backend === 'sqlite-fts5' && query.text?.trim()
+        ? 'memory'
+        : this.backendKind,
       elapsedMs: res.durationMs,
     };
   }

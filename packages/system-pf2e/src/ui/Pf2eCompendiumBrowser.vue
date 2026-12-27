@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import type { ItemDocument } from '@delve/shared';
 import type { CompendiumBrowserContext, CompendiumBrowserFilter } from '@delve/sdk';
 import {
@@ -77,6 +77,9 @@ import { TRADITION_DISPLAY, getRarityLabel } from './pf2eSheetHelpers.js';
 
 const DELVE_DRAG_MIME = 'application/x-delve-drag';
 const SPELL_RANK_NUMBERS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
+const PAGE_SIZE = 250;
+const LOAD_MORE_THRESHOLD = 30;
+type TraitFilterState = 'neutral' | 'include' | 'exclude';
 
 const props = defineProps<{
   ctx: CompendiumBrowserContext;
@@ -162,7 +165,10 @@ function toggleGroup(id: string): void {
 }
 
 // Runtime state & results
+let disposed = false;
 const loading = ref(true);
+const loadingMore = ref(false);
+const catalogLoading = ref(false);
 const backendKind = ref<'sqlite-fts5' | 'memory'>(props.store.backendKind);
 const runtimeMode = ref<'worker' | 'inline'>(props.store.runtimeMode);
 const elapsedMs = ref(0);
@@ -193,6 +199,15 @@ function tabCount(tabId: BrowserTabId): number {
   return BROWSER_TAB_MAP[tabId].categories.reduce((sum, c) => sum + (counts[c] ?? 0), 0);
 }
 
+/** Hide the known-empty affliction filter while keeping it data-driven and deep-linkable. */
+const visibleOtherCategories = computed<readonly CompendiumCategory[]>(() =>
+  BROWSER_TAB_MAP.other.categories.filter((cat) => {
+    if (cat !== 'affliction') return true;
+    if (selectedOtherCats.value.includes(cat)) return true;
+    return (globalCatalog.value.categoryCounts[cat] ?? 0) > 0;
+  }),
+);
+
 function categoryLabel(cat: string): string {
   if (cat === 'rune') return t('pf2e.browser.runes');
   if (has(`pf2e.itemTypes.${cat}`)) return t(`pf2e.itemTypes.${cat}`);
@@ -217,6 +232,33 @@ function parseNullableNum(ev: Event): number | null {
 
 function toggleIn<T>(list: T[], val: T): T[] {
   return list.includes(val) ? list.filter((x) => x !== val) : [...list, val];
+}
+
+function setTraitFilter(slug: string, state: TraitFilterState): void {
+  const included = selectedTraits.value.filter((value) => value !== slug);
+  const excluded = omittedTraits.value.filter((value) => value !== slug);
+  if (state === 'include') included.push(slug);
+  if (state === 'exclude') excluded.push(slug);
+  selectedTraits.value = included;
+  omittedTraits.value = excluded;
+}
+
+function traitFilterState(slug: string): TraitFilterState {
+  if (selectedTraits.value.includes(slug)) return 'include';
+  if (omittedTraits.value.includes(slug)) return 'exclude';
+  return 'neutral';
+}
+
+function onTraitClick(slug: string): void {
+  setTraitFilter(slug, traitFilterState(slug) === 'include' ? 'neutral' : 'include');
+}
+
+function onTraitContextMenu(slug: string): void {
+  setTraitFilter(slug, traitFilterState(slug) === 'exclude' ? 'neutral' : 'exclude');
+}
+
+function toggleTraitExclude(slug: string): void {
+  setTraitFilter(slug, traitFilterState(slug) === 'exclude' ? 'neutral' : 'exclude');
 }
 
 // Toolbar options
@@ -321,7 +363,7 @@ const filteredTraitSuggestions = computed<string[]>(() => {
   const q = normalizeRuEn(traitSearch.value.trim());
   const out: string[] = [];
   for (const slug of all) {
-    if (selectedTraits.value.includes(slug)) continue;
+    if (selectedTraits.value.includes(slug) || omittedTraits.value.includes(slug)) continue;
     if (q) {
       const ru = normalizeRuEn(formatTraitLabel(slug, 'ru', traitLabels.value));
       if (!slug.includes(q) && !ru.includes(q)) continue;
@@ -441,11 +483,18 @@ function applyDeepLink(req: CompendiumBrowserFilter | null | undefined): void {
       (RARITIES as readonly string[]).includes(r),
     );
   }
+  const omitted = new Set(
+    f?.omitTraits?.length ? f.omitTraits.map((tr) => tr.toLowerCase()) : [],
+  );
   if (f?.traits?.length) {
-    selectedTraits.value = [...new Set(f.traits.map((tr) => tr.toLowerCase()))];
+    selectedTraits.value = [
+      ...new Set(
+        f.traits.map((tr) => tr.toLowerCase()).filter((tr) => !omitted.has(tr)),
+      ),
+    ];
   }
-  if (f?.omitTraits?.length) {
-    omittedTraits.value = [...new Set(f.omitTraits.map((tr) => tr.toLowerCase()))];
+  if (omitted.size > 0) {
+    omittedTraits.value = [...omitted];
   }
   if (f?.traitMode === 'and' || f?.traitMode === 'or') {
     traitMode.value = f.traitMode;
@@ -478,7 +527,7 @@ function selectTab(tabId: BrowserTabId): void {
   clearTabSpecificFilters();
 }
 
-function buildSearchQuery(): CompendiumSearchQuery {
+function buildSearchQuery(offset = 0, limit = PAGE_SIZE): CompendiumSearchQuery {
   const tab = BROWSER_TAB_MAP[activeTab.value];
   let categories: readonly CompendiumCategory[] = tab.categories;
   if (activeTab.value === 'equipment' && selectedEquipmentCats.value.length > 0) {
@@ -535,18 +584,25 @@ function buildSearchQuery(): CompendiumSearchQuery {
       selectedSpellCategories.value.length > 0 ? selectedSpellCategories.value : undefined,
     spellDefenses: selectedSpellDefenses.value.length > 0 ? selectedSpellDefenses.value : undefined,
     spellAreas: selectedSpellAreas.value.length > 0 ? selectedSpellAreas.value : undefined,
-    limit: 5000,
+    offset,
+    limit,
   };
 }
 
 let searchToken = 0;
+const pendingPages = new Map<string, Promise<void>>();
+
 async function runSearch(): Promise<void> {
   const token = ++searchToken;
   loading.value = true;
+  loadingMore.value = false;
+  pendingPages.clear();
+  results.value = [];
+  totalMatches.value = 0;
   try {
-    const res = await props.store.searchEntries(buildSearchQuery());
-    if (token !== searchToken) return;
-    results.value = res.entries;
+    const res = await props.store.searchEntries(buildSearchQuery(0, PAGE_SIZE));
+    if (disposed || token !== searchToken) return;
+    results.value = [...res.entries];
     totalMatches.value = res.totalMatches;
     backendKind.value = res.backend;
     runtimeMode.value = props.store.runtimeMode;
@@ -556,14 +612,87 @@ async function runSearch(): Promise<void> {
     } else if (res.entries.length === 0) {
       selectedId.value = null;
     }
+  } catch {
+    if (disposed || token !== searchToken) return;
+    results.value = [];
+    totalMatches.value = 0;
+    selectedId.value = null;
   } finally {
     if (token === searchToken) loading.value = false;
   }
 }
 
+function loadNextPage(): Promise<void> {
+  if (disposed || loading.value) return Promise.resolve();
+  if (results.value.length >= totalMatches.value) return Promise.resolve();
+  const token = searchToken;
+  const offset = results.value.length;
+  const key = `${token}:${offset}`;
+  const existing = pendingPages.get(key);
+  if (existing) return existing;
+
+  loadingMore.value = true;
+  const promise = (async () => {
+    try {
+      const res = await props.store.searchEntries(buildSearchQuery(offset, PAGE_SIZE));
+      if (disposed || token !== searchToken) return;
+      const current = results.value;
+      if (current.length !== offset) return;
+      const known = new Set(current.map((entry) => entry.id));
+      const next = res.entries.filter((entry) => !known.has(entry.id));
+      results.value = [...current, ...next];
+      totalMatches.value = res.totalMatches;
+      backendKind.value = res.backend;
+      runtimeMode.value = props.store.runtimeMode;
+      elapsedMs.value = Math.round(res.elapsedMs * 10) / 10;
+      // Avoid an endless retry cycle when a backend returns only already-loaded entries.
+      if (res.entries.length > 0 && next.length === 0) {
+        totalMatches.value = Math.min(totalMatches.value, results.value.length);
+      }
+    } catch {
+      // Keep already loaded rows; the next filter change starts a fresh generation.
+      if (!disposed && token === searchToken) {
+        totalMatches.value = results.value.length;
+      }
+    } finally {
+      pendingPages.delete(key);
+      if (token === searchToken && !disposed) loadingMore.value = false;
+    }
+  })();
+  pendingPages.set(key, promise);
+  return promise;
+}
+
+function onVisibleRange(range: { start: number; end: number; total: number }): void {
+  if (results.value.length >= totalMatches.value) return;
+  if (range.end >= results.value.length - LOAD_MORE_THRESHOLD) {
+    void loadNextPage();
+  }
+}
+
+let catalogToken = 0;
 async function refreshTabCatalog(): Promise<void> {
-  const tab = BROWSER_TAB_MAP[activeTab.value];
-  tabCatalog.value = await props.store.getFacetCatalog(tab.categories);
+  const token = ++catalogToken;
+  const tabId = activeTab.value;
+  const tab = BROWSER_TAB_MAP[tabId];
+  catalogLoading.value = true;
+  try {
+    const catalog = await props.store.getFacetCatalog(tab.categories);
+    if (disposed || token !== catalogToken || activeTab.value !== tabId) return;
+    tabCatalog.value = catalog;
+  } catch {
+    if (disposed || token !== catalogToken || activeTab.value !== tabId) return;
+    tabCatalog.value = {
+      totalCount: 0,
+      translatedCount: 0,
+      categoryCounts: {},
+      sources: [],
+      traits: [],
+      traitLabels: tabCatalog.value.traitLabels ?? CORE_TRAIT_LABELS_RU,
+    };
+  } finally {
+    if (!disposed && token === catalogToken) catalogLoading.value = false;
+  }
 }
 
 // Selected entry & lazy full hydration
@@ -588,20 +717,23 @@ watch(
     const summary = selectedSummary.value;
     if (!id || !summary) {
       selectedFull.value = null;
+      detailsLoading.value = false;
       return;
     }
     if (!summary.partial) {
       selectedFull.value = summary;
+      detailsLoading.value = false;
       return;
     }
+    selectedFull.value = null;
     detailsLoading.value = true;
     try {
       const full = await props.store.getEntry(id);
-      if (token === detailsToken) selectedFull.value = full;
+      if (!disposed && token === detailsToken) selectedFull.value = full;
     } catch {
       // keep summary
     } finally {
-      if (token === detailsToken) detailsLoading.value = false;
+      if (!disposed && token === detailsToken) detailsLoading.value = false;
     }
   },
   { immediate: true },
@@ -614,10 +746,27 @@ onMounted(async () => {
     text: props.ctx.initialQuery,
     filters: props.ctx.initialFilters,
   });
-  await props.store.ensureLoaded();
-  globalCatalog.value = await props.store.getFacetCatalog();
+  try {
+    await props.store.ensureLoaded();
+    if (disposed) return;
+    const global = await props.store.getFacetCatalog();
+    if (disposed) return;
+    globalCatalog.value = global;
+  } catch {
+    if (disposed) return;
+  }
+  if (disposed) return;
   await refreshTabCatalog();
+  if (disposed) return;
   await runSearch();
+});
+
+onBeforeUnmount(() => {
+  disposed = true;
+  searchToken++;
+  detailsToken++;
+  catalogToken++;
+  pendingPages.clear();
 });
 
 watch(activeTab, () => {
@@ -987,7 +1136,7 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
     <!-- 3-Column Foundry Split: Left Filters | Center Virtualized List | Right Preview -->
     <div class="pb-workspace">
       <!-- LEFT: Collapsible Faceted Filters -->
-      <aside class="pb-filters-col">
+      <aside class="pb-filters-col" :aria-busy="catalogLoading">
         <!-- Spells: Rank chips 0..10 -->
         <section v-if="activeTab === 'spells'" class="pb-group">
           <button type="button" class="pb-group-head" @click="toggleGroup('rank')">
@@ -1184,16 +1333,54 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
               </button>
             </div>
             <div class="pb-chip-wrap">
-              <button
+              <div
                 v-for="tr in BESTIARY_QUICK_TRAITS"
                 :key="tr"
-                type="button"
-                class="pb-chip"
-                :class="{ active: selectedTraits.includes(tr) }"
-                @click="selectedTraits = toggleIn(selectedTraits, tr)"
+                class="pb-trait-item"
+                :class="{
+                  active: traitFilterState(tr) === 'include',
+                  excluded: traitFilterState(tr) === 'exclude',
+                }"
+                data-testid="pf2e-quick-trait"
+                :data-trait="tr"
+                :data-state="traitFilterState(tr)"
               >
-                {{ traitText(tr) }}
-              </button>
+                <button
+                  type="button"
+                  class="pb-trait-main"
+                  :title="t('pf2e.browser.traitFilterHint')"
+                  @click="onTraitClick(tr)"
+                  @contextmenu.prevent="onTraitContextMenu(tr)"
+                >
+                  <DuiIcon
+                    v-if="traitFilterState(tr) === 'exclude'"
+                    name="circle-x"
+                    :size="11"
+                  />
+                  <DuiIcon v-else-if="traitFilterState(tr) === 'include'" name="check" :size="11" />
+                  <span>{{ traitText(tr) }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="pb-trait-toggle"
+                  :class="{ excluded: traitFilterState(tr) === 'exclude' }"
+                  :aria-pressed="traitFilterState(tr) === 'exclude'"
+                  :aria-label="
+                    traitFilterState(tr) === 'exclude'
+                      ? t('pf2e.browser.traitUnexcludeAction', { name: traitText(tr) })
+                      : t('pf2e.browser.traitExcludeAction', { name: traitText(tr) })
+                  "
+                  :title="
+                    traitFilterState(tr) === 'exclude'
+                      ? t('pf2e.browser.traitUnexcludeAction', { name: traitText(tr) })
+                      : t('pf2e.browser.traitExcludeAction', { name: traitText(tr) })
+                  "
+                  data-testid="pf2e-quick-trait-toggle"
+                  @click.stop="toggleTraitExclude(tr)"
+                >
+                  <DuiIcon name="circle-minus" :size="11" />
+                </button>
+              </div>
             </div>
           </div>
         </section>
@@ -1380,7 +1567,7 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
           </button>
           <div v-if="openGroups.otherCategory" class="pb-group-body pb-chip-wrap">
             <button
-              v-for="cat in BROWSER_TAB_MAP.other.categories"
+              v-for="cat in visibleOtherCategories"
               :key="cat"
               type="button"
               class="pb-chip"
@@ -1433,48 +1620,109 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
               size="sm"
               data-testid="pf2e-trait-search"
             />
-            <div v-if="selectedTraits.length > 0" class="pb-chip-wrap">
-              <button
-                v-for="tr in selectedTraits"
-                :key="tr"
-                type="button"
-                class="pb-chip active"
-                :title="tr"
-                @click="selectedTraits = selectedTraits.filter((x) => x !== tr)"
-              >
-                <span>{{ traitText(tr) }}</span>
-                <DuiIcon name="x" :size="11" />
-              </button>
+            <div v-if="selectedTraits.length > 0" class="pb-subgroup">
+              <span class="pb-sublabel">{{ t('pf2e.browser.includedTraits') }}</span>
+              <div class="pb-chip-wrap">
+                <div
+                  v-for="tr in selectedTraits"
+                  :key="tr"
+                  class="pb-trait-item active"
+                  data-testid="pf2e-trait-included"
+                  :data-trait="tr"
+                  data-state="include"
+                >
+                  <button
+                    type="button"
+                    class="pb-trait-main"
+                    :title="t('pf2e.browser.traitFilterHint')"
+                    @click="onTraitClick(tr)"
+                    @contextmenu.prevent="onTraitContextMenu(tr)"
+                  >
+                    <DuiIcon name="check" :size="11" />
+                    <span>{{ traitText(tr) }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="pb-trait-toggle"
+                    :aria-pressed="false"
+                    :aria-label="t('pf2e.browser.traitExcludeAction', { name: traitText(tr) })"
+                    :title="t('pf2e.browser.traitExcludeAction', { name: traitText(tr) })"
+                    data-testid="pf2e-trait-toggle"
+                    @click.stop="setTraitFilter(tr, 'exclude')"
+                  >
+                    <DuiIcon name="circle-minus" :size="11" />
+                  </button>
+                </div>
+              </div>
             </div>
             <div
               v-if="omittedTraits.length > 0"
-              class="pb-chip-wrap"
+              class="pb-subgroup"
               data-testid="pf2e-omitted-traits"
             >
-              <span class="pf2e-muted">{{ t('pf2e.browser.omittedTraits') }}</span>
-              <button
-                v-for="tr in omittedTraits"
-                :key="tr"
-                type="button"
-                class="pb-chip"
-                :title="tr"
-                @click="omittedTraits = omittedTraits.filter((x) => x !== tr)"
-              >
-                <span>{{ traitText(tr) }}</span>
-                <DuiIcon name="x" :size="11" />
-              </button>
+              <span class="pb-sublabel">{{ t('pf2e.browser.excludedTraits') }}</span>
+              <div class="pb-chip-wrap">
+                <div
+                  v-for="tr in omittedTraits"
+                  :key="tr"
+                  class="pb-trait-item excluded"
+                  data-testid="pf2e-trait-excluded"
+                  :data-trait="tr"
+                  data-state="exclude"
+                >
+                  <button
+                    type="button"
+                    class="pb-trait-main"
+                    :title="t('pf2e.browser.traitFilterHint')"
+                    @click="onTraitClick(tr)"
+                    @contextmenu.prevent="onTraitContextMenu(tr)"
+                  >
+                    <DuiIcon name="circle-x" :size="11" />
+                    <span>{{ traitText(tr) }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="pb-trait-toggle excluded"
+                    :aria-pressed="true"
+                    :aria-label="t('pf2e.browser.traitUnexcludeAction', { name: traitText(tr) })"
+                    :title="t('pf2e.browser.traitUnexcludeAction', { name: traitText(tr) })"
+                    @click.stop="toggleTraitExclude(tr)"
+                  >
+                    <DuiIcon name="x" :size="11" />
+                  </button>
+                </div>
+              </div>
             </div>
             <div class="pb-chip-wrap pb-trait-suggestions">
-              <button
+              <div
                 v-for="tr in filteredTraitSuggestions"
                 :key="tr"
-                type="button"
-                class="pb-chip"
-                :title="tr"
-                @click="selectedTraits = [...selectedTraits, tr]"
+                class="pb-trait-item"
+                data-testid="pf2e-trait-suggestion"
+                :data-trait="tr"
+                data-state="neutral"
               >
-                {{ traitText(tr) }}
-              </button>
+                <button
+                  type="button"
+                  class="pb-trait-main"
+                  :title="t('pf2e.browser.traitFilterHint')"
+                  @click="setTraitFilter(tr, 'include')"
+                  @contextmenu.prevent="setTraitFilter(tr, 'exclude')"
+                >
+                  <span>{{ traitText(tr) }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="pb-trait-toggle"
+                  :aria-pressed="false"
+                  :aria-label="t('pf2e.browser.traitExcludeAction', { name: traitText(tr) })"
+                  :title="t('pf2e.browser.traitExcludeAction', { name: traitText(tr) })"
+                  data-testid="pf2e-trait-toggle"
+                  @click.stop="toggleTraitExclude(tr)"
+                >
+                  <DuiIcon name="circle-minus" :size="11" />
+                </button>
+              </div>
             </div>
           </div>
         </section>
@@ -1508,7 +1756,14 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
         <p v-else-if="results.length === 0" class="pf2e-muted pb-center">
           {{ t('pf2e.browser.noMatchingEntriesFound') }}
         </p>
-        <DuiVirtualList v-else :items="results" :item-height="56" :overscan="8" class="pb-vlist">
+        <DuiVirtualList
+          v-else
+          :items="results"
+          :item-height="56"
+          :overscan="8"
+          class="pb-vlist"
+          @visible-range="onVisibleRange"
+        >
           <template #default="{ item: entry }">
             <div
               class="pb-item"
@@ -1594,6 +1849,14 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
             </div>
           </template>
         </DuiVirtualList>
+        <div
+          v-if="loadingMore"
+          class="pb-load-more"
+          data-testid="pf2e-browser-loading-more"
+          role="status"
+        >
+          <DuiSpinner :size="16" />
+        </div>
       </section>
 
       <!-- RIGHT: Rich Entry Preview -->
@@ -1919,6 +2182,76 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
   color: var(--dui-accent);
 }
 
+.pb-subgroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pb-trait-item {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--dui-border);
+  border-radius: var(--dui-radius-sm);
+  background: var(--dui-raised);
+  overflow: hidden;
+}
+
+.pb-trait-item.active {
+  border-color: var(--dui-accent);
+  background: var(--dui-accent-soft);
+}
+
+.pb-trait-item.excluded {
+  border-color: var(--dui-danger);
+  background: var(--dui-danger-soft);
+}
+
+.pb-trait-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border: none;
+  background: transparent;
+  color: var(--dui-text-muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pb-trait-item.active .pb-trait-main {
+  color: var(--dui-accent);
+}
+
+.pb-trait-item.excluded .pb-trait-main {
+  color: var(--dui-danger);
+}
+
+.pb-trait-toggle {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  min-height: 20px;
+  padding: 0 4px;
+  border: none;
+  border-left: 1px solid var(--dui-border);
+  background: transparent;
+  color: var(--dui-text-muted);
+  cursor: pointer;
+}
+
+.pb-trait-toggle:hover,
+.pb-trait-toggle.excluded {
+  color: var(--dui-danger);
+}
+
+.pb-trait-main:focus-visible,
+.pb-trait-toggle:focus-visible {
+  outline: none;
+  box-shadow: var(--dui-focus-ring);
+}
+
 .pb-filter-foot {
   margin-top: auto;
   padding: 6px 4px 2px;
@@ -1928,11 +2261,27 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
 }
 
 .pb-list-col {
+  position: relative;
   border-right: 1px solid var(--dui-border);
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.pb-load-more {
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--dui-border-brass);
+  background: var(--dui-panel);
+  pointer-events: none;
 }
 
 .pb-vlist {

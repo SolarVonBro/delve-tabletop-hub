@@ -130,6 +130,8 @@ export interface CompendiumSearchQuery {
   readonly spellAreas?: readonly CompendiumSpellArea[];
   /** Spell ranks: `0` matches cantrips, `1..10` match leveled spells of that rank. */
   readonly spellRanks?: readonly number[];
+  /** Zero-based offset into the ordered result set. Defaults to `0`. */
+  readonly offset?: number;
   readonly limit?: number;
 }
 

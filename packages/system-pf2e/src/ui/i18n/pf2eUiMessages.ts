@@ -49,6 +49,11 @@ export const pf2eUiMessagesRu: MessageDictionary = {
     },
     browser: {
       omittedTraits: 'Кроме трейтов',
+      includedTraits: 'Включённые трейты',
+      excludedTraits: 'Исключённые трейты',
+      traitFilterHint: 'ЛКМ — включить, ПКМ — исключить',
+      traitExcludeAction: 'Исключить трейт: {name}',
+      traitUnexcludeAction: 'Снять исключение: {name}',
       allCategories: 'Все категории',
       bestiaryNpc: 'Бестиарий (NPC)',
       hazards: 'Опасности и ловушки',
@@ -1512,6 +1517,11 @@ export const pf2eUiMessagesEn: MessageDictionary = {
     },
     browser: {
       omittedTraits: 'Without traits',
+      includedTraits: 'Included traits',
+      excludedTraits: 'Excluded traits',
+      traitFilterHint: 'Left click to include, right click to exclude',
+      traitExcludeAction: 'Exclude trait: {name}',
+      traitUnexcludeAction: 'Clear exclusion: {name}',
       allCategories: 'All Categories',
       bestiaryNpc: 'Bestiary (NPC)',
       hazards: 'Hazards',

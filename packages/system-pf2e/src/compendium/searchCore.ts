@@ -49,8 +49,73 @@ const MAGICAL_TRAITS: ReadonlySet<string> = new Set([
   'grimoire',
 ]);
 
+export const DEFAULT_COMPENDIUM_SEARCH_LIMIT = 50;
+
 export function normalizeRuEn(raw: string): string {
   return raw.toLowerCase().replace(/ё/g, 'е');
+}
+
+function normalizeNonNegativeInt(value: unknown, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.trunc(value));
+}
+
+/** Normalizes user/runtime `offset` and `limit` (NaN, Infinity and negatives included). */
+export function normalizeSearchPagination(
+  query: Pick<CompendiumSearchQuery, 'offset' | 'limit'>,
+  defaultLimit = DEFAULT_COMPENDIUM_SEARCH_LIMIT,
+): { offset: number; limit: number } {
+  return {
+    offset: normalizeNonNegativeInt(query.offset, 0),
+    limit: normalizeNonNegativeInt(query.limit, defaultLimit),
+  };
+}
+
+const SEARCH_CACHE_KEY_FIELDS: readonly (keyof CompendiumSearchQuery)[] = [
+  'text',
+  'categories',
+  'minLevel',
+  'maxLevel',
+  'rarities',
+  'traits',
+  'traitMode',
+  'omitTraits',
+  'tradition',
+  'traditions',
+  'source',
+  'onlyTranslated',
+  'sortBy',
+  'sortLocale',
+  'actionCosts',
+  'actionCategories',
+  'skills',
+  'sizes',
+  'weaponCategories',
+  'weaponGroups',
+  'armorCategories',
+  'armorGroups',
+  'consumableCategories',
+  'equipmentMagic',
+  'minPriceGp',
+  'maxPriceGp',
+  'featCategories',
+  'hazardComplexity',
+  'minStealthDc',
+  'maxStealthDc',
+  'spellCategories',
+  'spellDefenses',
+  'spellAreas',
+  'spellRanks',
+];
+
+/** Cache key for the full ordered result set: every query field except pagination. */
+export function compendiumSearchCacheKey(query: CompendiumSearchQuery): string {
+  const parts: unknown[] = [];
+  for (const field of SEARCH_CACHE_KEY_FIELDS) {
+    const value = query[field];
+    parts.push(value === undefined ? null : value);
+  }
+  return JSON.stringify(parts);
 }
 
 export function tokenizeQuery(raw: string): string[] {
@@ -364,6 +429,30 @@ export function matchesEntryQuery(
   );
 }
 
+/** Same bilingual text blob `CompendiumSearchCore` indexes (names, slug and traits). */
+export function compendiumSearchBlob(
+  entry: Pf2eCompendiumEntry,
+  traitLabels: Readonly<Record<string, string>> = CORE_TRAIT_LABELS_RU,
+): string {
+  const traitsLower = entry.traits.map((t) => normalizeRuEn(t));
+  const traitsRuLower = entry.traits
+    .map((t) => normalizeRuEn(formatTraitLabel(t, 'ru', traitLabels)))
+    .filter((ru, idx) => ru && ru !== traitsLower[idx]);
+  return `${normalizeRuEn(entry.nameRu)} ${normalizeRuEn(entry.nameEn)} ${entry.slug.toLowerCase()} ${traitsLower.join(' ')} ${traitsRuLower.join(' ')}`;
+}
+
+/** Checks query text tokens against the same blob `CompendiumSearchCore` uses. */
+export function matchesEntryText(
+  entry: Pf2eCompendiumEntry,
+  text: string | undefined,
+  traitLabels: Readonly<Record<string, string>> = CORE_TRAIT_LABELS_RU,
+): boolean {
+  const tokens = text ? tokenizeQuery(text) : [];
+  if (tokens.length === 0) return true;
+  const blob = compendiumSearchBlob(entry, traitLabels);
+  return tokens.every((tok) => blob.includes(tok));
+}
+
 export function sortCompendiumEntries(
   entries: Pf2eCompendiumEntry[],
   sortBy: CompendiumSearchQuery['sortBy'],
@@ -373,20 +462,22 @@ export function sortCompendiumEntries(
   const pickName = (e: Pf2eCompendiumEntry) =>
     locale === 'ru' ? e.nameRu || e.nameEn : e.nameEn || e.nameRu;
   const cmp = (a: string, b: string) => a.localeCompare(b, locale);
+  const byId = (a: Pf2eCompendiumEntry, b: Pf2eCompendiumEntry) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   return entries.sort((a, b) => {
     switch (sortBy) {
       case 'name-asc':
-        return cmp(pickName(a), pickName(b)) || a.level - b.level;
+        return cmp(pickName(a), pickName(b)) || a.level - b.level || byId(a, b);
       case 'name-desc':
-        return cmp(pickName(b), pickName(a)) || a.level - b.level;
+        return cmp(pickName(b), pickName(a)) || a.level - b.level || byId(a, b);
       case 'level-asc':
-        return a.level - b.level || cmp(pickName(a), pickName(b));
+        return a.level - b.level || cmp(pickName(a), pickName(b)) || byId(a, b);
       case 'level-desc':
-        return b.level - a.level || cmp(pickName(a), pickName(b));
+        return b.level - a.level || cmp(pickName(a), pickName(b)) || byId(a, b);
       case 'price-asc':
-        return (a.priceCp ?? 0) - (b.priceCp ?? 0) || cmp(pickName(a), pickName(b));
+        return (a.priceCp ?? 0) - (b.priceCp ?? 0) || cmp(pickName(a), pickName(b)) || byId(a, b);
       case 'price-desc':
-        return (b.priceCp ?? 0) - (a.priceCp ?? 0) || cmp(pickName(a), pickName(b));
+        return (b.priceCp ?? 0) - (a.priceCp ?? 0) || cmp(pickName(a), pickName(b)) || byId(a, b);
       default:
         return 0;
     }
@@ -401,6 +492,9 @@ export class CompendiumSearchCore {
   private traitLabels: Record<string, string> = { ...CORE_TRAIT_LABELS_RU };
   private uuidIndex: CompendiumUuidIndex | null = null;
   private uuidIndexBuilds = 0;
+  /** Bounded single-entry cache of the last fully filtered and sorted result set. */
+  private searchCache: { key: string; ordered: Pf2eCompendiumEntry[] } | null = null;
+  private searchBuilds = 0;
 
   constructor(initialEntries: readonly Pf2eCompendiumEntry[] = []) {
     if (initialEntries.length > 0) this.addEntries(initialEntries);
@@ -412,6 +506,7 @@ export class CompendiumSearchCore {
 
   setTraitLabels(labels: Readonly<Record<string, string>>): void {
     this.traitLabels = { ...CORE_TRAIT_LABELS_RU, ...labels };
+    this.searchCache = null;
   }
 
   getTraitLabels(): Readonly<Record<string, string>> {
@@ -440,7 +535,10 @@ export class CompendiumSearchCore {
   }
 
   addEntries(entries: readonly Pf2eCompendiumEntry[]): void {
-    if (entries.length > 0) this.uuidIndex = null;
+    if (entries.length > 0) {
+      this.uuidIndex = null;
+      this.searchCache = null;
+    }
     for (const entry of entries) {
       if (this.byId.has(entry.id)) continue;
       const rec = this.buildRecord(entry);
@@ -464,6 +562,7 @@ export class CompendiumSearchCore {
   /** Replaces an indexed entry by a richer copy with the same id (a hydrated summary). */
   replaceEntry(entry: Pf2eCompendiumEntry): void {
     this.uuidIndex = null;
+    this.searchCache = null;
     if (!this.byId.has(entry.id)) {
       this.addEntries([entry]);
       return;
@@ -491,6 +590,11 @@ export class CompendiumSearchCore {
   /** Number of times the lazy UUID resolution index has been built (diagnostics/tests). */
   get uuidResolutionIndexBuilds(): number {
     return this.uuidIndexBuilds;
+  }
+
+  /** Number of full filtered/sorted result sets built (cache misses, diagnostics/tests). */
+  get searchResultBuilds(): number {
+    return this.searchBuilds;
   }
 
   /** Resolves a compendium UUID reference against the summaries already in the index. */
@@ -557,112 +661,130 @@ export class CompendiumSearchCore {
   /** Dual-language search with 6-tab faceted filters, sorting, and relevance scoring. */
   search(query: CompendiumSearchQuery = {}): CompendiumSearchResult {
     const t0 = performance.now();
-    const tokens = query.text ? tokenizeQuery(query.text) : [];
-    const catFilter =
-      query.categories && query.categories.length > 0 ? new Set<string>(query.categories) : null;
-
-    const compiled = {
-      catFilter,
-      rarityFilter:
-        query.rarities && query.rarities.length > 0 ? new Set<string>(query.rarities) : null,
-      requiredTraits: (query.traits ?? []).map((t) => normalizeRuEn(t)),
-      omittedTraits: (query.omitTraits ?? []).map((t) => normalizeRuEn(t)),
-      sourceFilter: query.source?.trim().toLowerCase() || null,
-      traditionsFilter: query.traditions?.length
-        ? query.traditions
-        : query.tradition
-          ? [query.tradition]
-          : null,
-      actionCosts: query.actionCosts?.length ? new Set<string>(query.actionCosts) : null,
-      actionCategories: query.actionCategories?.length
-        ? new Set<string>(query.actionCategories)
-        : null,
-      skills: query.skills?.length ? new Set<string>(query.skills) : null,
-      sizes: query.sizes?.length ? new Set<string>(query.sizes) : null,
-      weaponCategories: query.weaponCategories?.length
-        ? new Set<string>(query.weaponCategories)
-        : null,
-      weaponGroups: query.weaponGroups?.length ? new Set<string>(query.weaponGroups) : null,
-      armorCategories: query.armorCategories?.length
-        ? new Set<string>(query.armorCategories)
-        : null,
-      armorGroups: query.armorGroups?.length ? new Set<string>(query.armorGroups) : null,
-      consumableCategories: query.consumableCategories?.length
-        ? new Set<string>(query.consumableCategories)
-        : null,
-      featCategories: query.featCategories?.length ? new Set<string>(query.featCategories) : null,
-      spellCategories: query.spellCategories?.length
-        ? new Set<string>(query.spellCategories)
-        : null,
-      spellDefenses: query.spellDefenses?.length ? new Set<string>(query.spellDefenses) : null,
-      spellAreas: query.spellAreas?.length ? new Set<string>(query.spellAreas) : null,
-      spellRanks: query.spellRanks?.length ? new Set<number>(query.spellRanks) : null,
-    };
-
-    const limit = query.limit ?? 50;
-    const pool: readonly IndexedRecord[] =
-      catFilter && catFilter.size === 1
-        ? (this.byCategory.get(Array.from(catFilter)[0] as CompendiumCategory) ?? [])
-        : this.records;
-
-    const scored: Array<{ entry: Pf2eCompendiumEntry; score: number }> = [];
-    const fullLower = normalizeRuEn(query.text?.trim() ?? '');
-
-    for (let i = 0; i < pool.length; i++) {
-      const rec = pool[i]!;
-      const e = rec.entry;
-      if (
-        !matchesCompendiumFacets(
-          e,
-          rec.facets,
-          rec.traitSet,
-          rec.sourceLower,
-          rec.hasRu,
-          query,
-          compiled,
-        )
-      ) {
-        continue;
-      }
-
-      let score = 1;
-      if (tokens.length > 0) {
-        if (!tokens.every((tok) => rec.searchBlob.includes(tok))) continue;
-        if (
-          rec.nameRuLower === fullLower ||
-          rec.nameEnLower === fullLower ||
-          e.slug === fullLower
-        ) {
-          score = 100;
-        } else if (rec.nameRuLower.startsWith(fullLower) || rec.nameEnLower.startsWith(fullLower)) {
-          score = 50;
-        } else if (rec.nameRuLower.includes(fullLower) || rec.nameEnLower.includes(fullLower)) {
-          score = 20;
-        } else {
-          score = 5;
-        }
-      }
-      scored.push({ entry: e, score });
-    }
-
-    const sortBy = query.sortBy ?? 'relevance';
-    const sortLocale = query.sortLocale ?? 'ru';
+    const { offset, limit } = normalizeSearchPagination(query);
+    const cacheKey = compendiumSearchCacheKey(query);
     let ordered: Pf2eCompendiumEntry[];
-    if (sortBy === 'relevance') {
-      if (tokens.length > 0) {
-        scored.sort((a, b) => b.score - a.score || a.entry.level - b.entry.level);
-      }
-      ordered = scored.map((s) => s.entry);
+
+    if (this.searchCache?.key === cacheKey) {
+      ordered = this.searchCache.ordered;
     } else {
-      ordered = sortCompendiumEntries(
-        scored.map((s) => s.entry),
-        sortBy,
-        sortLocale,
-      );
+      const tokens = query.text ? tokenizeQuery(query.text) : [];
+      const catFilter =
+        query.categories && query.categories.length > 0 ? new Set<string>(query.categories) : null;
+
+      const compiled = {
+        catFilter,
+        rarityFilter:
+          query.rarities && query.rarities.length > 0 ? new Set<string>(query.rarities) : null,
+        requiredTraits: (query.traits ?? []).map((t) => normalizeRuEn(t)),
+        omittedTraits: (query.omitTraits ?? []).map((t) => normalizeRuEn(t)),
+        sourceFilter: query.source?.trim().toLowerCase() || null,
+        traditionsFilter: query.traditions?.length
+          ? query.traditions
+          : query.tradition
+            ? [query.tradition]
+            : null,
+        actionCosts: query.actionCosts?.length ? new Set<string>(query.actionCosts) : null,
+        actionCategories: query.actionCategories?.length
+          ? new Set<string>(query.actionCategories)
+          : null,
+        skills: query.skills?.length ? new Set<string>(query.skills) : null,
+        sizes: query.sizes?.length ? new Set<string>(query.sizes) : null,
+        weaponCategories: query.weaponCategories?.length
+          ? new Set<string>(query.weaponCategories)
+          : null,
+        weaponGroups: query.weaponGroups?.length ? new Set<string>(query.weaponGroups) : null,
+        armorCategories: query.armorCategories?.length
+          ? new Set<string>(query.armorCategories)
+          : null,
+        armorGroups: query.armorGroups?.length ? new Set<string>(query.armorGroups) : null,
+        consumableCategories: query.consumableCategories?.length
+          ? new Set<string>(query.consumableCategories)
+          : null,
+        featCategories: query.featCategories?.length
+          ? new Set<string>(query.featCategories)
+          : null,
+        spellCategories: query.spellCategories?.length
+          ? new Set<string>(query.spellCategories)
+          : null,
+        spellDefenses: query.spellDefenses?.length ? new Set<string>(query.spellDefenses) : null,
+        spellAreas: query.spellAreas?.length ? new Set<string>(query.spellAreas) : null,
+        spellRanks: query.spellRanks?.length ? new Set<number>(query.spellRanks) : null,
+      };
+
+      const pool: readonly IndexedRecord[] =
+        catFilter && catFilter.size === 1
+          ? (this.byCategory.get(Array.from(catFilter)[0] as CompendiumCategory) ?? [])
+          : this.records;
+
+      const scored: Array<{ entry: Pf2eCompendiumEntry; score: number }> = [];
+      const fullLower = normalizeRuEn(query.text?.trim() ?? '');
+
+      for (let i = 0; i < pool.length; i++) {
+        const rec = pool[i]!;
+        const e = rec.entry;
+        if (
+          !matchesCompendiumFacets(
+            e,
+            rec.facets,
+            rec.traitSet,
+            rec.sourceLower,
+            rec.hasRu,
+            query,
+            compiled,
+          )
+        ) {
+          continue;
+        }
+
+        let score = 1;
+        if (tokens.length > 0) {
+          if (!tokens.every((tok) => rec.searchBlob.includes(tok))) continue;
+          if (
+            rec.nameRuLower === fullLower ||
+            rec.nameEnLower === fullLower ||
+            e.slug === fullLower
+          ) {
+            score = 100;
+          } else if (
+            rec.nameRuLower.startsWith(fullLower) ||
+            rec.nameEnLower.startsWith(fullLower)
+          ) {
+            score = 50;
+          } else if (rec.nameRuLower.includes(fullLower) || rec.nameEnLower.includes(fullLower)) {
+            score = 20;
+          } else {
+            score = 5;
+          }
+        }
+        scored.push({ entry: e, score });
+      }
+
+      const sortBy = query.sortBy ?? 'relevance';
+      const sortLocale = query.sortLocale ?? 'ru';
+      if (sortBy === 'relevance') {
+        if (tokens.length > 0) {
+          scored.sort(
+            (a, b) =>
+              b.score - a.score ||
+              a.entry.level - b.entry.level ||
+              (a.entry.id < b.entry.id ? -1 : a.entry.id > b.entry.id ? 1 : 0),
+          );
+        }
+        ordered = scored.map((s) => s.entry);
+      } else {
+        ordered = sortCompendiumEntries(
+          scored.map((s) => s.entry),
+          sortBy,
+          sortLocale,
+        );
+      }
+      this.searchCache = { key: cacheKey, ordered };
+      this.searchBuilds++;
     }
 
     return {
-      entries: ordered.slice(0, limit),
+      entries: ordered.slice(offset, offset + limit),
       totalMatches: ordered.length,
       durationMs: Number((performance.now() - t0).toFixed(2)),
     };
