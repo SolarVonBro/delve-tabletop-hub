@@ -1123,6 +1123,8 @@ export interface CompendiumBrowserFilter {
     traditions?: readonly string[];
     /** Cost of actions: `1`, `2`, `3`, `reaction`, `free`, `passive`. */
     actionCosts?: readonly string[];
+    /** Exact normalized spell casting times (`1-to-3`, `10-minutes`, `reaction`, …). */
+    castingTimes?: readonly string[];
     actionCategory?: string;
     actionCategories?: readonly string[];
     /** Ranks of spells; 0 = cantrips. */

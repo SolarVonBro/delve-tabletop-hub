@@ -501,7 +501,8 @@ describe('PF2e compendium UUID resolver', () => {
     const runtime = new SegmentedCompendiumRuntime(fetchImpl);
     await runtime.load('https://x.test/systems/pf2e/compendium.json');
     expect(runtime.uuidResolutionIndexBuilds).toBe(0);
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toBe('https://x.test/systems/pf2e/casting-times.json');
 
     const first = runtime.resolveUuid(uuid('conditionitems', 'Item', 'Prone'));
     const second = runtime.resolveUuid(uuid('feats-srd', 'Item', 'Shield Block'));
@@ -510,7 +511,7 @@ describe('PF2e compendium UUID resolver', () => {
     expect(second.status).toBe('ambiguous');
     expect(runtime.uuidResolutionIndexBuilds).toBe(1);
     expect(calls.filter((url) => url.includes('/compendium/'))).toEqual([]);
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
 
     const direct = new Pf2eBilingualCompendium(entries);
     direct.resolveUuid(uuid('conditionitems', 'Item', 'Prone'));
@@ -605,7 +606,8 @@ describe('PF2e compendium UUID resolver', () => {
       packVerified: true,
     });
     expect(calls.filter((url) => url.includes('/compendium/'))).toEqual([]);
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toBe('https://x.test/systems/pf2e/casting-times.json');
 
     // Synchronous entry lookup and instantiateEntry keep their original behavior.
     const stored = await store.getEntry(`fvtt-${fid('prone')}`);

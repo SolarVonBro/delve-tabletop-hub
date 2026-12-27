@@ -1,4 +1,10 @@
 import type { CompendiumUuidResolution } from '@delve/sdk';
+import {
+  castingTimesDataId,
+  compendiumIndexFingerprint,
+  decodeCastingTimesIndex,
+  normalizeCastingTime,
+} from './castingTime.js';
 import { decodeFacets, encodeFacets, extractEntryFacets } from './facets.js';
 import {
   itemQueryRow,
@@ -10,6 +16,7 @@ import {
 import { CompendiumSearchCore } from './searchCore.js';
 import type {
   CompendiumCategory,
+  CompendiumEntryFacets,
   CompendiumFacetCatalog,
   CompendiumSearchQuery,
   CompendiumSearchResult,
@@ -115,11 +122,21 @@ export function toIndexRow(
   return base;
 }
 
+function withoutCastingTime(
+  facets: CompendiumEntryFacets | undefined,
+): CompendiumEntryFacets | undefined {
+  if (!facets?.castingTime) return facets;
+  const { castingTime: _castingTime, ...rest } = facets;
+  return Object.keys(rest).length > 0 ? (rest as CompendiumEntryFacets) : undefined;
+}
+
 /** A summary entry: enough to list, filter on all 6 tabs, and render icons without loading segments. */
 export function fromIndexRow(
   row: CompendiumIndexRow,
   sources: readonly string[],
   imgs: readonly string[] = [],
+  castingTimesByEntryId?: ReadonlyMap<string, string>,
+  ignoreInlineCastingTime = false,
 ): Pf2eCompendiumEntry {
   const [
     id,
@@ -141,7 +158,19 @@ export function fromIndexRow(
   const isActor = ACTOR_CATEGORIES.has(category);
   const img =
     typeof imgIdx === 'number' && imgIdx >= 0 && imgIdx < imgs.length ? imgs[imgIdx] : undefined;
-  const facets = decodeFacets(facetCode);
+  let facets = decodeFacets(facetCode);
+  if (category !== 'spell') facets = withoutCastingTime(facets);
+  if (castingTimesByEntryId) {
+    if (category === 'spell') {
+      const base = withoutCastingTime(facets);
+      const sidecarCastingTime = castingTimesByEntryId.get(id);
+      facets = sidecarCastingTime
+        ? { ...(base ?? {}), castingTime: sidecarCastingTime }
+        : base;
+    }
+  } else if (ignoreInlineCastingTime) {
+    facets = withoutCastingTime(facets);
+  }
   return {
     id,
     slug,
@@ -173,6 +202,66 @@ export interface CompendiumRuntimeInfo {
   readonly version: string;
   readonly count: number;
   readonly segments: number;
+  /** Where exact casting times came from (`none` keeps the legacy action-cost filter). */
+  readonly castingTimeSource?: 'index' | 'sidecar' | 'none';
+  /** Stable identity of the exact casting-time data actually applied to summaries. */
+  readonly castingTimeDataId?: string;
+}
+
+interface InlineCastingTimesInspection {
+  readonly spellIds: string[];
+  readonly complete: boolean;
+  readonly duplicateIds: boolean;
+}
+
+function readInlineCastingTime(facetCode: string | undefined): string | undefined {
+  const value = decodeFacets(facetCode)?.castingTime;
+  if (typeof value !== 'string' || !value) return undefined;
+  return normalizeCastingTime(value) === value ? value : undefined;
+}
+
+/**
+ * Inline `ct=` data is trusted only when every spell row has a valid value and row ids are
+ * unique. A partially populated facet must not silently hide spells behind an exact filter.
+ */
+function inspectInlineCastingTimes(
+  rows: readonly CompendiumIndexRow[],
+): InlineCastingTimesInspection {
+  const ids = new Set<string>();
+  const spellIds: string[] = [];
+  let duplicateIds = false;
+  let complete = true;
+  for (const row of rows) {
+    const id = Array.isArray(row) ? row[0] : undefined;
+    if (typeof id === 'string' && id) {
+      if (ids.has(id)) duplicateIds = true;
+      else ids.add(id);
+    }
+    if (!Array.isArray(row) || row[2] !== 'spell') continue;
+    if (typeof id !== 'string' || !id) {
+      complete = false;
+      continue;
+    }
+    spellIds.push(id);
+    if (!readInlineCastingTime(row[14])) complete = false;
+  }
+  if (duplicateIds || spellIds.length === 0) complete = false;
+  return { spellIds, complete, duplicateIds };
+}
+
+async function readJsonWithText(response: Response): Promise<{ data: unknown; text: string }> {
+  if (typeof response.text === 'function') {
+    const text = await response.text();
+    return { data: JSON.parse(text) as unknown, text };
+  }
+  const data = (await response.json()) as unknown;
+  return { data, text: JSON.stringify(data) };
+}
+
+async function readJsonResponse(response: Response): Promise<unknown> {
+  if (typeof response.json === 'function') return response.json();
+  const text = await response.text();
+  return JSON.parse(text) as unknown;
 }
 
 function resolveRelative(file: string, base: string): string {
@@ -221,11 +310,59 @@ export class SegmentedCompendiumRuntime {
   async load(url: string): Promise<CompendiumRuntimeInfo> {
     const res = await this.fetchImpl(url);
     if (!res.ok) throw new Error(`Compendium index HTTP ${res.status}`);
-    return this.loadData((await res.json()) as unknown, url);
+    const { data, text } = await readJsonWithText(res);
+    const raw = (data ?? {}) as Partial<SegmentedCompendiumIndex>;
+    let castingTimesByEntryId: ReadonlyMap<string, string> | null = null;
+    if (
+      (raw.schemaVersion === 2 || raw.schemaVersion === 3) &&
+      Array.isArray(raw.rows) &&
+      typeof raw.version === 'string'
+    ) {
+      const inline = inspectInlineCastingTimes(raw.rows);
+      if (!inline.complete && !inline.duplicateIds && inline.spellIds.length > 0) {
+        castingTimesByEntryId = await this.loadCastingTimesSidecar(data, url, text, inline.spellIds);
+      }
+    }
+    return this.loadData(data, url, castingTimesByEntryId ?? undefined);
+  }
+
+  private async loadCastingTimesSidecar(
+    data: unknown,
+    url: string,
+    rawIndexText: string,
+    spellIds: readonly string[],
+  ): Promise<ReadonlyMap<string, string> | null> {
+    const raw = (data ?? {}) as Partial<SegmentedCompendiumIndex>;
+    if (
+      (raw.schemaVersion !== 2 && raw.schemaVersion !== 3) ||
+      !Array.isArray(raw.rows) ||
+      typeof raw.version !== 'string'
+    ) {
+      return null;
+    }
+    try {
+      const sidecarUrl = resolveRelative('casting-times.json', url);
+      const res = await this.fetchImpl(sidecarUrl);
+      if (!res.ok) return null;
+      const parsed = await readJsonResponse(res);
+      const decoded = decodeCastingTimesIndex(parsed, {
+        version: raw.version,
+        fingerprint: compendiumIndexFingerprint(rawIndexText),
+        entryCount: raw.rows.length,
+        spellIds,
+      });
+      return decoded && decoded.size > 0 ? decoded : null;
+    } catch {
+      return null;
+    }
   }
 
   /** Accepts a parsed index (schema 2 or 3) or a full-entry file (schema 1). */
-  loadData(data: unknown, url: string): CompendiumRuntimeInfo {
+  loadData(
+    data: unknown,
+    url: string,
+    castingTimesByEntryId?: ReadonlyMap<string, string>,
+  ): CompendiumRuntimeInfo {
     this.core = new CompendiumSearchCore();
     this.index = null;
     this.inline.clear();
@@ -241,19 +378,42 @@ export class SegmentedCompendiumRuntime {
       if (index.traitLabels) {
         this.core.setTraitLabels(index.traitLabels);
       }
+      const inline = inspectInlineCastingTimes(index.rows);
+      const castingTimeSource: 'index' | 'sidecar' | 'none' =
+        castingTimesByEntryId && castingTimesByEntryId.size > 0
+          ? 'sidecar'
+          : inline.complete && !inline.duplicateIds
+            ? 'index'
+            : 'none';
+      const sidecarMap =
+        castingTimeSource === 'sidecar' ? castingTimesByEntryId : undefined;
       const imgs = index.imgs ?? [];
       const summaries: Pf2eCompendiumEntry[] = new Array(index.rows.length);
       for (let i = 0; i < index.rows.length; i++) {
         const row = index.rows[i]!;
-        summaries[i] = fromIndexRow(row, index.sources, imgs);
+        summaries[i] = fromIndexRow(
+          row,
+          index.sources,
+          imgs,
+          sidecarMap,
+          castingTimeSource === 'none',
+        );
         this.segmentOf.set(row[0], row[9]);
       }
       this.core.addEntries(summaries);
+      const usedCastingTimes = new Map<string, string>();
+      for (const summary of summaries) {
+        if (summary.facets?.castingTime) {
+          usedCastingTimes.set(summary.id, summary.facets.castingTime);
+        }
+      }
       return {
         schemaVersion: index.schemaVersion,
         version: index.version,
         count: this.core.size,
         segments: index.segments.length,
+        castingTimeSource,
+        castingTimeDataId: castingTimesDataId(castingTimeSource, usedCastingTimes),
       };
     }
 
@@ -264,7 +424,14 @@ export class SegmentedCompendiumRuntime {
         : [];
     for (const e of entries) this.inline.set(e.id, e);
     this.core.addEntries(entries);
-    return { schemaVersion: 1, version: '', count: this.core.size, segments: 0 };
+    return {
+      schemaVersion: 1,
+      version: '',
+      count: this.core.size,
+      segments: 0,
+      castingTimeSource: 'none',
+      castingTimeDataId: 'ct:none',
+    };
   }
 
   search(query: CompendiumSearchQuery): CompendiumSearchResult {

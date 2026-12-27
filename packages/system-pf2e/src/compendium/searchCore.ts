@@ -1,4 +1,5 @@
 import type { CompendiumUuidResolution } from '@delve/sdk';
+import { normalizeCastingTimeSelection, sortCastingTimes } from './castingTime.js';
 import { extractEntryFacets } from './facets.js';
 import { CORE_TRAIT_LABELS_RU, formatTraitLabel } from './traitLabels.js';
 import { CompendiumUuidIndex } from './uuidResolver.js';
@@ -92,6 +93,11 @@ function normalizedSourceCacheKey(query: Pick<CompendiumSearchQuery, 'source' | 
   return selection ? [...selection].sort() : null;
 }
 
+function normalizedCastingTimesCacheKey(query: Pick<CompendiumSearchQuery, 'castingTimes'>) {
+  const selection = normalizeCastingTimeSelection(query.castingTimes);
+  return selection.length > 0 ? selection : null;
+}
+
 const SEARCH_CACHE_KEY_FIELDS: readonly (keyof CompendiumSearchQuery)[] = [
   'text',
   'categories',
@@ -108,6 +114,7 @@ const SEARCH_CACHE_KEY_FIELDS: readonly (keyof CompendiumSearchQuery)[] = [
   'sortBy',
   'sortLocale',
   'actionCosts',
+  'castingTimes',
   'actionCategories',
   'skills',
   'sizes',
@@ -133,7 +140,12 @@ const SEARCH_CACHE_KEY_FIELDS: readonly (keyof CompendiumSearchQuery)[] = [
 export function compendiumSearchCacheKey(query: CompendiumSearchQuery): string {
   const parts: unknown[] = [];
   for (const field of SEARCH_CACHE_KEY_FIELDS) {
-    const value = field === 'sources' ? normalizedSourceCacheKey(query) : query[field];
+    const value =
+      field === 'sources'
+        ? normalizedSourceCacheKey(query)
+        : field === 'castingTimes'
+          ? normalizedCastingTimesCacheKey(query)
+          : query[field];
     parts.push(value === undefined ? null : value);
   }
   return JSON.stringify(parts);
@@ -172,6 +184,7 @@ export function matchesCompendiumFacets(
     sourceFilters: ReadonlySet<string> | null;
     traditionsFilter: readonly string[] | null;
     actionCosts: ReadonlySet<string> | null;
+    castingTimes: ReadonlySet<string> | null;
     actionCategories: ReadonlySet<string> | null;
     skills: ReadonlySet<string> | null;
     sizes: ReadonlySet<string> | null;
@@ -251,6 +264,18 @@ export function matchesCompendiumFacets(
         ? new Set<string>(query.actionCosts)
         : null;
   if (actionCosts && (!facets.actionCost || !actionCosts.has(facets.actionCost))) return false;
+
+  // Exact spell casting time (distinct from the legacy actionCost bucket)
+  const castingTimes =
+    compiled !== undefined
+      ? compiled.castingTimes
+      : (() => {
+          const selected = normalizeCastingTimeSelection(query.castingTimes);
+          return selected.length > 0 ? new Set<string>(selected) : null;
+        })();
+  if (castingTimes && (!facets.castingTime || !castingTimes.has(facets.castingTime))) {
+    return false;
+  }
 
   // Action category
   const actionCategories =
@@ -649,6 +674,7 @@ export class CompendiumSearchCore {
     for (const [cat, list] of this.byCategory) categoryCounts[cat] = list.length;
 
     const sources = new Set<string>();
+    const castingTimes = new Set<string>();
     const traitCounts = new Map<string, number>();
     let totalCount = 0;
     let translatedCount = 0;
@@ -658,6 +684,7 @@ export class CompendiumSearchCore {
       totalCount++;
       if (rec.hasRu) translatedCount++;
       if (rec.entry.source) sources.add(rec.entry.source);
+      if (rec.facets.castingTime) castingTimes.add(rec.facets.castingTime);
       for (const tr of rec.entry.traits) {
         const key = tr.toLowerCase();
         traitCounts.set(key, (traitCounts.get(key) ?? 0) + 1);
@@ -674,6 +701,7 @@ export class CompendiumSearchCore {
       categoryCounts,
       sources: [...sources].sort((a, b) => a.localeCompare(b)),
       traits: sortedTraits,
+      castingTimes: sortCastingTimes(castingTimes),
       // The names that sheets and chat cards use win, so that a trait has one name everywhere
       traitLabels: { ...this.traitLabels, ...CORE_TRAIT_LABELS_RU },
     };
@@ -706,6 +734,10 @@ export class CompendiumSearchCore {
             ? [query.tradition]
             : null,
         actionCosts: query.actionCosts?.length ? new Set<string>(query.actionCosts) : null,
+        castingTimes: (() => {
+          const selected = normalizeCastingTimeSelection(query.castingTimes);
+          return selected.length > 0 ? new Set<string>(selected) : null;
+        })(),
         actionCategories: query.actionCategories?.length
           ? new Set<string>(query.actionCategories)
           : null,

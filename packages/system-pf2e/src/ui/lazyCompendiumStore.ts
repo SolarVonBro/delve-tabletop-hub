@@ -8,10 +8,12 @@ import {
   CORE_TRAIT_LABELS_RU,
   PF2E_CORE_COMPENDIUM_ENTRIES,
   Pf2eBilingualCompendium,
+  castingTimesDataId,
   compendiumSearchCacheKey,
   createCompendiumRuntimeClient,
   embeddedRefIds,
   expandEmbeddedRefs,
+  extractEntryFacets,
   formatTraitLabel,
   itemQueryRow,
   matchItemRows,
@@ -43,7 +45,7 @@ const SQLITE_DEFAULT_LIMIT = 60;
 /** Internal batch size for exhausting the FTS candidate list; not a result cap. */
 const SQLITE_FETCH_PAGE_SIZE = 500;
 /** Bump when the seeded SQLite record shape changes (e.g. searchable description fields). */
-const SQLITE_SEARCH_SCHEMA_VERSION = 2;
+const SQLITE_SEARCH_SCHEMA_VERSION = 3;
 
 export interface CompendiumLoadState {
   count: number;
@@ -77,6 +79,7 @@ export class LazyPf2eCompendiumStore {
   private fullCount = 0;
   private traitLabels: Readonly<Record<string, string>> = CORE_TRAIT_LABELS_RU;
   private readonly hydrated = new Map<string, Pf2eCompendiumEntry>();
+  private castingTimeDataId = 'ct:none';
   /** Single-entry cache of the fully filtered and sorted FTS5 result set. */
   private sqliteSearchCache: { key: string; ordered: Pf2eCompendiumEntry[] } | null = null;
   private sqliteReady = false;
@@ -134,6 +137,7 @@ export class LazyPf2eCompendiumStore {
     this.loadFailed = false;
     this.sqliteReady = false;
     this.sqliteSearchCache = null;
+    this.castingTimeDataId = 'ct:none';
     if (this.compendiumUrl && this.fetchImpl) {
       try {
         const runtime = createCompendiumRuntimeClient({
@@ -146,6 +150,7 @@ export class LazyPf2eCompendiumStore {
           this.full = true;
           this.contentVersion = info.version;
           this.fullCount = info.count;
+          this.castingTimeDataId = info.castingTimeDataId ?? 'ct:none';
           const catalog = await runtime.getFacetCatalog();
           this.traitLabels = catalog.traitLabels;
           this.compendium.setTraitLabels(catalog.traitLabels);
@@ -163,9 +168,22 @@ export class LazyPf2eCompendiumStore {
 
     if (this.backend) {
       const contentStamp = this.full ? this.contentVersion : 'core';
+      const coreEntries = this.full ? null : this.compendium.search({ limit: 50_000 }).entries;
+      let castingTimeStamp = this.full ? this.castingTimeDataId : 'ct:none';
+      if (!this.full && coreEntries) {
+        const used = new Map<string, string>();
+        for (const entry of coreEntries) {
+          if (entry.category !== 'spell') continue;
+          const castingTime =
+            entry.facets?.castingTime ?? extractEntryFacets(entry).castingTime;
+          if (castingTime) used.set(entry.id, castingTime);
+        }
+        castingTimeStamp = castingTimesDataId(used.size > 0 ? 'index' : 'none', used);
+      }
       const stamp =
         `${this.versionStamp}+${contentStamp}` +
-        `+search-v${SQLITE_SEARCH_SCHEMA_VERSION}`;
+        `+search-v${SQLITE_SEARCH_SCHEMA_VERSION}` +
+        `+${castingTimeStamp}`;
       try {
         const expectedCount = this.full ? this.fullCount : this.compendium.size;
         const seededVersion = await this.backend.getSeededVersion(PACK_KEY);
@@ -175,7 +193,7 @@ export class LazyPf2eCompendiumStore {
           const entries =
             this.full && this.runtime
               ? await this.runtime.summaries()
-              : this.compendium.search({ limit: 50_000 }).entries;
+              : (coreEntries ?? []);
           const records: CompendiumBackendRecord[] = entries.map((entry) => {
             const traitsRu = entry.traits.map((tr) =>
               formatTraitLabel(tr, 'ru', this.traitLabels),

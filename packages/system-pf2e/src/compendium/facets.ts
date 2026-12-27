@@ -1,3 +1,4 @@
+import { normalizeCastingTime } from './castingTime.js';
 import type {
   CompendiumActionCost,
   CompendiumEntryFacets,
@@ -97,6 +98,7 @@ export function extractEntryFacets(entry: Pf2eCompendiumEntry): CompendiumEntryF
   );
   const out: {
     actionCost?: CompendiumActionCost;
+    castingTime?: string;
     actionCategory?: string;
     featCategory?: string;
     weaponCategory?: string;
@@ -182,6 +184,8 @@ export function extractEntryFacets(entry: Pf2eCompendiumEntry): CompendiumEntryF
             : 'spell';
       const cost = normalizeActionCost(undefined, undefined, sys.time);
       if (cost) out.actionCost = cost;
+      const castingTime = normalizeCastingTime(sys.time);
+      if (castingTime) out.castingTime = castingTime;
       const save = sys.defenseSave;
       if (save === 'fortitude' || save === 'reflex' || save === 'will') {
         out.spellDefense = save;
@@ -217,6 +221,7 @@ export function encodeFacets(f: CompendiumEntryFacets | undefined): string {
   const parts: string[] = [];
   if (f.hasRu) parts.push('ru=1');
   if (f.actionCost) parts.push(`a=${f.actionCost}`);
+  if (f.castingTime) parts.push(`ct=${f.castingTime}`);
   if (f.actionCategory) parts.push(`ac=${f.actionCategory}`);
   if (f.featCategory) parts.push(`fc=${f.featCategory}`);
   if (f.weaponCategory) parts.push(`wc=${f.weaponCategory}`);
@@ -249,6 +254,9 @@ export function decodeFacets(raw: string | undefined): CompendiumEntryFacets | u
         break;
       case 'a':
         out.actionCost = v;
+        break;
+      case 'ct':
+        out.castingTime = v;
         break;
       case 'ac':
         out.actionCategory = v;

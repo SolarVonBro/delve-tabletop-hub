@@ -3,7 +3,9 @@ import {
   PF2E_CORE_COMPENDIUM_ENTRIES,
   Pf2eBilingualCompendium,
   SegmentedCompendiumRuntime,
+  castingTimesDataId,
   createCompendiumRuntimeClient,
+  extractEntryFacets,
   handleCompendiumRequest,
   type CompendiumWorkerRequest,
   type CompendiumWorkerResponse,
@@ -223,8 +225,16 @@ function deferred<T>() {
 }
 
 describe('LazyPf2eCompendiumStore SQLite index versioning and readiness', () => {
-  const CORE_STAMP = '1.7.0+core+search-v2';
   const coreEntries = [...PF2E_CORE_COMPENDIUM_ENTRIES];
+  const coreCastingTimes = new Map<string, string>();
+  for (const entry of coreEntries) {
+    if (entry.category !== 'spell') continue;
+    const castingTime = entry.facets?.castingTime ?? extractEntryFacets(entry).castingTime;
+    if (castingTime) coreCastingTimes.set(entry.id, castingTime);
+  }
+  const CORE_STAMP =
+    `1.7.0+core+search-v3+` +
+    castingTimesDataId(coreCastingTimes.size > 0 ? 'index' : 'none', coreCastingTimes);
   const sampleText = coreEntries[0]!.nameEn;
 
   it('reseeds the SQLite index when the stored search schema stamp is old', async () => {

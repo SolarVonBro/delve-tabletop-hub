@@ -23,7 +23,9 @@ import {
   CORE_TRAIT_LABELS_RU,
   entryHasRussian,
   formatTraitLabel,
+  normalizeCastingTimeSelection,
   normalizeRuEn,
+  parseCastingTimeKey,
   type CompendiumActionCost,
   type CompendiumCategory,
   type CompendiumFacetCatalog,
@@ -117,6 +119,7 @@ const sourceSearch = ref('');
 
 // Tab-specific filters
 const selectedActionCosts = ref<CompendiumActionCost[]>([]);
+const selectedCastingTimes = ref<string[]>([]);
 const selectedActionCategories = ref<string[]>([]);
 const selectedSkills = ref<string[]>([]);
 const selectedSizes = ref<string[]>([]);
@@ -224,6 +227,67 @@ function traitText(slug: string): string {
 
 function pickBi(pair: { ru: string; en: string }): string {
   return loc.value === 'ru' ? pair.ru : pair.en;
+}
+
+function pluralForm(count: number): 'one' | 'few' | 'many' {
+  if (loc.value !== 'ru') return count === 1 ? 'one' : 'many';
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  if (mod10 === 1 && mod100 !== 11) return 'one';
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 'few';
+  return 'many';
+}
+
+function castingTimeLabel(key: string): string {
+  const parsed = parseCastingTimeKey(key);
+  if (parsed.kind === 'special') {
+    return t(`pf2e.browser.castingTime.${parsed.special}`);
+  }
+  if (parsed.kind === 'duration') {
+    const unit = t(
+      `pf2e.browser.castingTime.units.${parsed.unit}.${pluralForm(parsed.to)}`,
+    );
+    if (parsed.connector === 'to') {
+      return t('pf2e.browser.castingTime.rangeTo', {
+        from: parsed.from,
+        to: parsed.to,
+        unit,
+      });
+    }
+    if (parsed.connector === 'or') {
+      return t('pf2e.browser.castingTime.rangeOr', {
+        from: parsed.from,
+        to: parsed.to,
+        unit,
+      });
+    }
+    return t('pf2e.browser.castingTime.value', { n: parsed.from, unit });
+  }
+  return key.replace(/-/g, ' ');
+}
+
+const availableCastingTimes = computed<string[]>(() =>
+  normalizeCastingTimeSelection(tabCatalog.value.castingTimes),
+);
+const hasExactCastingTimes = computed(() => availableCastingTimes.value.length > 0);
+const castingTimeOptions = computed(() =>
+  availableCastingTimes.value.map((value) => ({ value, label: castingTimeLabel(value) })),
+);
+
+function toggleCastingTime(key: string): void {
+  // Ordinary exact-time selection never keeps the legacy action-cost filter active alongside it.
+  selectedActionCosts.value = [];
+  selectedCastingTimes.value = toggleIn(selectedCastingTimes.value, key);
+}
+
+function toggleLegacySpellTime(cost: CompendiumActionCost): void {
+  selectedCastingTimes.value = [];
+  selectedActionCosts.value = toggleIn(selectedActionCosts.value, cost);
+}
+
+function clearCastingTimeFilter(): void {
+  selectedCastingTimes.value = [];
+  selectedActionCosts.value = [];
 }
 
 function parseNullableNum(ev: Event): number | null {
@@ -387,6 +451,7 @@ const filteredTraitSuggestions = computed<string[]>(() => {
 
 function clearTabSpecificFilters(): void {
   selectedActionCosts.value = [];
+  selectedCastingTimes.value = [];
   selectedActionCategories.value = [];
   selectedSkills.value = [];
   selectedSizes.value = [];
@@ -531,6 +596,11 @@ function applyDeepLink(req: CompendiumBrowserFilter | null | undefined): void {
       f.actionCosts!.includes(cost),
     );
   }
+  if (Array.isArray(f?.castingTimes)) {
+    selectedCastingTimes.value = normalizeCastingTimeSelection(
+      f.castingTimes.filter((value): value is string => typeof value === 'string'),
+    );
+  }
   if (Array.isArray(f?.consumableCategories)) {
     selectedConsumableCategory.value = String(f.consumableCategories[0] ?? '');
   }
@@ -612,6 +682,10 @@ function buildSearchQuery(offset = 0, limit = PAGE_SIZE): CompendiumSearchQuery 
     sortLocale: contentLocale.value,
     // Tab-specific
     actionCosts: selectedActionCosts.value.length > 0 ? selectedActionCosts.value : undefined,
+    castingTimes:
+      activeTab.value === 'spells' && selectedCastingTimes.value.length > 0
+        ? selectedCastingTimes.value
+        : undefined,
     actionCategories:
       selectedActionCategories.value.length > 0 ? selectedActionCategories.value : undefined,
     skills: selectedSkills.value.length > 0 ? selectedSkills.value : undefined,
@@ -643,6 +717,7 @@ function buildSearchQuery(offset = 0, limit = PAGE_SIZE): CompendiumSearchQuery 
 }
 
 let searchToken = 0;
+let firstSearchCompleted = false;
 const pendingPages = new Map<string, Promise<void>>();
 
 async function runSearch(): Promise<void> {
@@ -662,7 +737,15 @@ async function runSearch(): Promise<void> {
     runtimeMode.value = props.store.runtimeMode;
     elapsedMs.value = Math.round(res.elapsedMs * 10) / 10;
     if (res.entries.length > 0 && !res.entries.some((e) => e.id === selectedId.value)) {
-      selectedId.value = res.entries[0]!.id;
+      const nextId = res.entries[0]!.id;
+      if (!firstSearchCompleted) {
+        firstSearchCompleted = true;
+        skipNextAutoHydrationId = null;
+      } else {
+        // Filtering/searching reads only summaries; a segment is loaded on explicit row click.
+        skipNextAutoHydrationId = nextId;
+      }
+      selectedId.value = nextId;
     } else if (res.entries.length === 0) {
       selectedId.value = null;
     }
@@ -781,34 +864,62 @@ const selectedEntry = computed<Pf2eCompendiumEntry | null>(() => {
 });
 
 let detailsToken = 0;
+let skipNextAutoHydrationId: string | null = null;
+
+async function hydrateSelectedEntry(): Promise<void> {
+  const token = ++detailsToken;
+  const summary = selectedSummary.value;
+  if (!summary) {
+    selectedFull.value = null;
+    detailsLoading.value = false;
+    return;
+  }
+  if (!summary.partial) {
+    selectedFull.value = summary;
+    detailsLoading.value = false;
+    return;
+  }
+  if (skipNextAutoHydrationId === summary.id) {
+    skipNextAutoHydrationId = null;
+    selectedFull.value = null;
+    detailsLoading.value = false;
+    return;
+  }
+  selectedFull.value = null;
+  detailsLoading.value = true;
+  try {
+    const full = await props.store.getEntry(summary.id);
+    if (!disposed && token === detailsToken) selectedFull.value = full;
+  } catch {
+    // keep summary
+  } finally {
+    if (!disposed && token === detailsToken) detailsLoading.value = false;
+  }
+}
+
 watch(
   () => selectedSummary.value?.id ?? null,
-  async (id) => {
-    const token = ++detailsToken;
-    const summary = selectedSummary.value;
-    if (!id || !summary) {
-      selectedFull.value = null;
-      detailsLoading.value = false;
-      return;
-    }
-    if (!summary.partial) {
-      selectedFull.value = summary;
-      detailsLoading.value = false;
-      return;
-    }
-    selectedFull.value = null;
-    detailsLoading.value = true;
-    try {
-      const full = await props.store.getEntry(id);
-      if (!disposed && token === detailsToken) selectedFull.value = full;
-    } catch {
-      // keep summary
-    } finally {
-      if (!disposed && token === detailsToken) detailsLoading.value = false;
-    }
+  () => {
+    void hydrateSelectedEntry();
   },
   { immediate: true },
 );
+
+function selectEntry(entry: Pf2eCompendiumEntry): void {
+  if (selectedId.value === entry.id) {
+    if (
+      selectedSummary.value?.partial &&
+      selectedFull.value?.id !== entry.id &&
+      !detailsLoading.value
+    ) {
+      skipNextAutoHydrationId = null;
+      void hydrateSelectedEntry();
+    }
+    return;
+  }
+  skipNextAutoHydrationId = null;
+  selectedId.value = entry.id;
+}
 
 let deepLinkSeq = 0;
 let suppressWatchers = 0;
@@ -840,6 +951,21 @@ async function applyDeepLinkAndSearch(
   if (disposed || seq !== deepLinkSeq) return;
   await refreshTabCatalog();
   if (disposed || seq !== deepLinkSeq) return;
+  if (activeTab.value === 'spells') {
+    const exact = availableCastingTimes.value;
+    const exactSet = new Set(exact);
+    const next =
+      exact.length > 0
+        ? selectedCastingTimes.value.filter((key) => exactSet.has(key))
+        : [];
+    if (next.length !== selectedCastingTimes.value.length) {
+      suppressWatchers++;
+      selectedCastingTimes.value = next;
+      await nextTick();
+      suppressWatchers--;
+      if (disposed || seq !== deepLinkSeq) return;
+    }
+  }
   await runSearch();
 }
 
@@ -892,6 +1018,7 @@ watch(
     traitMode,
     selectedSources,
     selectedActionCosts,
+    selectedCastingTimes,
     selectedActionCategories,
     selectedSkills,
     selectedSizes,
@@ -1330,17 +1457,45 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
             </div>
             <span class="pb-sublabel">{{ t('pf2e.browser.castTime') }}</span>
             <div class="pb-chip-wrap">
-              <button
-                v-for="opt in SPELL_TIME_OPTIONS"
-                :key="opt.value"
-                type="button"
-                class="pb-chip"
-                :class="{ active: selectedActionCosts.includes(opt.value) }"
-                @click="selectedActionCosts = toggleIn(selectedActionCosts, opt.value)"
-              >
-                {{ pickBi(opt) }}
-              </button>
+              <template v-if="hasExactCastingTimes">
+                <button
+                  v-for="opt in castingTimeOptions"
+                  :key="opt.value"
+                  type="button"
+                  class="pb-chip"
+                  :class="{ active: selectedCastingTimes.includes(opt.value) }"
+                  :aria-pressed="selectedCastingTimes.includes(opt.value)"
+                  :data-testid="`pf2e-casting-time-${opt.value}`"
+                  :data-casting-time="opt.value"
+                  @click="toggleCastingTime(opt.value)"
+                >
+                  {{ opt.label }}
+                </button>
+              </template>
+              <template v-else>
+                <button
+                  v-for="opt in SPELL_TIME_OPTIONS"
+                  :key="opt.value"
+                  type="button"
+                  class="pb-chip"
+                  :class="{ active: selectedActionCosts.includes(opt.value) }"
+                  :aria-pressed="selectedActionCosts.includes(opt.value)"
+                  :data-testid="`pf2e-spell-time-${opt.value}`"
+                  @click="toggleLegacySpellTime(opt.value)"
+                >
+                  {{ pickBi(opt) }}
+                </button>
+              </template>
             </div>
+            <button
+              v-if="selectedCastingTimes.length > 0 || selectedActionCosts.length > 0"
+              type="button"
+              class="pb-link-btn"
+              data-testid="pf2e-casting-time-clear"
+              @click="clearCastingTimeFilter"
+            >
+              {{ t('pf2e.browser.castingTimeClear') }}
+            </button>
           </div>
         </section>
 
@@ -1955,7 +2110,7 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
               :data-rarity="entry.rarity"
               draggable="true"
               data-testid="pf2e-compendium-entry"
-              @click="selectedId = entry.id"
+              @click="selectEntry(entry)"
               @dblclick="onRowDblClick($event, entry)"
               @dragstart="onDragStart($event, entry)"
             >

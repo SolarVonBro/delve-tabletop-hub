@@ -1,4 +1,5 @@
 export * from './types.js';
+export * from './castingTime.js';
 export * from './facets.js';
 export * from './traitLabels.js';
 export * from './searchIndex.js';

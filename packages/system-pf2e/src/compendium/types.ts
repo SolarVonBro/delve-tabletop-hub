@@ -22,6 +22,8 @@ export type CompendiumSpellArea = 'burst' | 'cone' | 'emanation' | 'line' | 'squ
  */
 export interface CompendiumEntryFacets {
   readonly actionCost?: CompendiumActionCost;
+  /** Exact normalized spell casting time (e.g. `1-to-3`, `10-minutes`, `reaction`). */
+  readonly castingTime?: string;
   readonly actionCategory?: string;
   readonly featCategory?: string;
   readonly weaponCategory?: string;
@@ -112,6 +114,8 @@ export interface CompendiumSearchQuery {
   readonly sortLocale?: 'ru' | 'en';
   // Tab-specific facets
   readonly actionCosts?: readonly CompendiumActionCost[];
+  /** Exact normalized spell casting times; OR between values, AND with other filters. */
+  readonly castingTimes?: readonly string[];
   readonly actionCategories?: readonly string[];
   readonly skills?: readonly string[];
   readonly sizes?: readonly string[];
@@ -150,4 +154,6 @@ export interface CompendiumFacetCatalog {
   readonly sources: readonly string[];
   readonly traits: readonly string[];
   readonly traitLabels: Readonly<Record<string, string>>;
+  /** Exact casting-time values actually present in the loaded spell catalog. */
+  readonly castingTimes?: readonly string[];
 }
