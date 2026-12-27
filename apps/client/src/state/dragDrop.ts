@@ -7,6 +7,7 @@ export type DragDocumentKind =
   | 'Scene'
   | 'Actor'
   | 'Item'
+  | 'EmbeddedItem'
   | 'Condition'
   | 'Effect'
   | 'SystemAction'
@@ -15,7 +16,9 @@ export type DragDocumentKind =
   | 'Macro'
   | 'RollTable'
   | 'Cards'
-  | 'CompendiumEntry';
+  | 'CompendiumEntry'
+  /** A `@UUID[...]` compendium link that has not been resolved to a Delve entry id yet. */
+  | 'CompendiumUuid';
 
 export interface DelveDragPayload {
   kind: DragDocumentKind;
@@ -41,6 +44,8 @@ export interface DelveDragPayload {
   hud?: HudShortcutSource;
   /** Token whose HUD the drag started in. */
   tokenId?: string;
+  /** Internal marker of a payload built after resolving a compendium UUID; never read from the DOM. */
+  fromCompendium?: boolean;
 }
 
 const CARD_KINDS = ['strike', 'spell', 'skill', 'save', 'item'] as const;
@@ -106,13 +111,19 @@ export function readDragPayload(ev: DragEvent): DelveDragPayload | null {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as Partial<DelveDragPayload>;
-    if (!parsed || typeof parsed.kind !== 'string' || typeof parsed.id !== 'string') {
-      return null;
-    }
+    if (!parsed || typeof parsed.kind !== 'string') return null;
+    const uuid = typeof parsed.uuid === 'string' && parsed.uuid ? parsed.uuid : null;
+    const id =
+      typeof parsed.id === 'string' && parsed.id
+        ? parsed.id
+        : parsed.kind === 'CompendiumUuid'
+          ? (uuid ?? '')
+          : '';
+    if (!id) return null;
     const result: DelveDragPayload = {
       kind: parsed.kind as DragDocumentKind,
-      id: parsed.id,
-      name: typeof parsed.name === 'string' ? parsed.name : parsed.id,
+      id,
+      name: typeof parsed.name === 'string' ? parsed.name : id,
       img: parsed.img ?? null,
     };
     if (parsed.packId !== undefined) result.packId = parsed.packId;
@@ -169,6 +180,7 @@ export function dragPayloadToHotbarBinding(
     Macro: 'macro',
     RollTable: 'rollTable',
     Item: 'item',
+    EmbeddedItem: null,
     Condition: null,
     Effect: null,
     SystemAction: 'action',
@@ -178,6 +190,7 @@ export function dragPayloadToHotbarBinding(
     Playlist: 'playlist',
     Cards: null,
     CompendiumEntry: payload.documentType === 'Actor' ? 'actor' : 'item',
+    CompendiumUuid: null,
   };
   const mapped = kindMap[payload.kind];
   if (!mapped) return null;

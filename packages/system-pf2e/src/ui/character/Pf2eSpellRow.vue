@@ -189,6 +189,14 @@ function setUses(field: 'value' | 'max', ev: Event): void {
             />
           </template>
         </template>
+        <DuiIconButton
+          v-else-if="ctx.isCompendiumPreview && !inItem && !active.virtual"
+          icon="book-open"
+          size="sm"
+          :label="t('pf2e.common.openSheet')"
+          data-testid="pf2e-spell-open-sheet"
+          @click="ctx.openItemSheet(spell)"
+        />
       </span>
     </div>
     <Pf2eSpellSummary v-if="open" :ctx="ctx" :spell="spell" :loaded="loaded" :locale="locale" />

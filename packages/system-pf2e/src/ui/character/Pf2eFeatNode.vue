@@ -78,6 +78,14 @@ const prerequisites = computed(() => {
           @click="ctx.deleteEmbeddedItem(feat.id)"
         />
       </template>
+      <DuiIconButton
+        v-else-if="ctx.isCompendiumPreview"
+        icon="book-open"
+        size="sm"
+        :label="t('pf2e.common.openSheet')"
+        data-testid="pf2e-feat-open-sheet"
+        @click="ctx.openItemSheet(feat)"
+      />
     </div>
     <div v-if="open" class="text" data-testid="pf2e-feat-text">
       <p v-if="prerequisites" class="pf2e-muted">

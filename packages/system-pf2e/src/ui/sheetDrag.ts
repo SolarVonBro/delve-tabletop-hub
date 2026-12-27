@@ -31,7 +31,7 @@ export function useSheetDrag(
     ev: DragEvent,
     card: { id: string; name: string; img?: string } & Payload,
   ): void {
-    if (!actor.value || !ev.dataTransfer) return;
+    if (!actor.value || !ev.dataTransfer || ctx.isCompendiumPreview) return;
     const json = JSON.stringify({
       kind: 'SystemAction',
       ...card,
@@ -56,6 +56,7 @@ export function useSheetDrag(
     });
 
   function receive(ev: DragEvent, place?: Parameters<typeof takeDropped>[3]): void {
+    if (ctx.isCompendiumPreview) return;
     const raw = ctx.getRawDocument();
     if (raw) takeDropped(ctx, raw, ev, place);
   }

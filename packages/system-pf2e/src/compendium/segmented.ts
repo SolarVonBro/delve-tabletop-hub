@@ -1,3 +1,4 @@
+import type { CompendiumUuidResolution } from '@delve/sdk';
 import { decodeFacets, encodeFacets, extractEntryFacets } from './facets.js';
 import {
   itemQueryRow,
@@ -208,6 +209,15 @@ export class SegmentedCompendiumRuntime {
     return this.core.size;
   }
 
+  get uuidResolutionIndexBuilds(): number {
+    return this.core.uuidResolutionIndexBuilds;
+  }
+
+  /** Resolves a compendium UUID reference against the loaded summary index (no segment fetch). */
+  resolveUuid(uuid: string): CompendiumUuidResolution {
+    return this.core.resolveUuid(uuid);
+  }
+
   async load(url: string): Promise<CompendiumRuntimeInfo> {
     const res = await this.fetchImpl(url);
     if (!res.ok) throw new Error(`Compendium index HTTP ${res.status}`);
@@ -358,6 +368,7 @@ export type CompendiumWorkerRequest =
   | { id: number; op: 'categoryEntries'; category: CompendiumCategory }
   | { id: number; op: 'getEntries'; ids: string[] }
   | { id: number; op: 'queryItems'; query: CompendiumItemQuery }
+  | { id: number; op: 'resolveUuid'; uuid: string }
   | { id: number; op: 'summaries' };
 
 export type CompendiumWorkerResponse =
@@ -382,6 +393,8 @@ export async function handleCompendiumRequest(
       return runtime.getEntries(req.ids);
     case 'queryItems':
       return runtime.queryItems(req.query);
+    case 'resolveUuid':
+      return runtime.resolveUuid(req.uuid);
     case 'summaries':
       return runtime.summaries();
   }

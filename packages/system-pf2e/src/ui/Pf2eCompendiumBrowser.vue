@@ -906,6 +906,16 @@ function onDragStart(ev: DragEvent, entry: Pf2eCompendiumEntry): void {
   ev.dataTransfer.setData('text/plain', payload);
   ev.dataTransfer.effectAllowed = 'copy';
 }
+
+function openEntryPreview(entry: Pf2eCompendiumEntry): void {
+  props.ctx.openEntryPreview?.(entry.id);
+}
+
+function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
+  const target = ev.target as HTMLElement | null;
+  if (target?.closest('button, a, input, textarea, select')) return;
+  openEntryPreview(entry);
+}
 </script>
 
 <template>
@@ -1507,6 +1517,7 @@ function onDragStart(ev: DragEvent, entry: Pf2eCompendiumEntry): void {
               draggable="true"
               data-testid="pf2e-compendium-entry"
               @click="selectedId = entry.id"
+              @dblclick="onRowDblClick($event, entry)"
               @dragstart="onDragStart($event, entry)"
             >
               <img
@@ -1547,17 +1558,28 @@ function onDragStart(ev: DragEvent, entry: Pf2eCompendiumEntry): void {
                 <span class="pb-lv-badge">{{ levelBadge(entry) }}</span>
                 <div class="pb-row-actions">
                   <DuiIconButton
+                    v-if="ctx.openEntryPreview"
+                    icon="book-open"
+                    size="sm"
+                    :label="t('pf2e.browser.openSheetHint')"
+                    data-testid="pf2e-compendium-open-sheet"
+                    @click.stop="openEntryPreview(entry)"
+                    @dblclick.stop
+                  />
+                  <DuiIconButton
                     v-if="ctx.postChatCard"
                     icon="message-square"
                     size="sm"
                     :label="t('pf2e.browser.sendToChat')"
                     @click.stop="sendEntryToChat(entry)"
+                    @dblclick.stop
                   />
                   <DuiIconButton
                     icon="download"
                     size="sm"
                     :label="t('pf2e.browser.importToWorld')"
                     @click.stop="importEntry(entry, false)"
+                    @dblclick.stop
                   />
                   <DuiIconButton
                     v-if="entry.documentType === 'Actor' && ctx.isGm"
@@ -1565,6 +1587,7 @@ function onDragStart(ev: DragEvent, entry: Pf2eCompendiumEntry): void {
                     size="sm"
                     :label="t('pf2e.browser.importSpawnToken')"
                     @click.stop="importEntry(entry, true)"
+                    @dblclick.stop
                   />
                 </div>
               </div>

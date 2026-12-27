@@ -5,6 +5,7 @@ import {
   type CompendiumWorkerRequest,
   type CompendiumWorkerResponse,
 } from './segmented.js';
+import type { CompendiumUuidResolution } from '@delve/sdk';
 import type { CompendiumItemHit, CompendiumItemQuery } from './itemQuery.js';
 import type {
   CompendiumCategory,
@@ -25,6 +26,7 @@ export interface CompendiumRuntimeApi {
   categoryEntries(category: CompendiumCategory): Promise<Pf2eCompendiumEntry[]>;
   getEntries(ids: readonly string[]): Promise<Pf2eCompendiumEntry[]>;
   queryItems(query: CompendiumItemQuery): Promise<CompendiumItemHit[]>;
+  resolveUuid(uuid: string): Promise<CompendiumUuidResolution>;
   summaries(): Promise<Pf2eCompendiumEntry[]>;
   dispose(): void;
 }
@@ -64,6 +66,7 @@ function clientFrom(
     categoryEntries: (category) => run({ op: 'categoryEntries', category }),
     getEntries: (ids) => run({ op: 'getEntries', ids: [...ids] }),
     queryItems: (query) => run({ op: 'queryItems', query }),
+    resolveUuid: (uuid) => run({ op: 'resolveUuid', uuid }),
     summaries: () => run({ op: 'summaries' }),
     dispose,
   };

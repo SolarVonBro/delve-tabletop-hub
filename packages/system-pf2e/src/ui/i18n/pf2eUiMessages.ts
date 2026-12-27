@@ -44,6 +44,7 @@ export const pf2eUiMessagesRu: MessageDictionary = {
       currentHp: 'Текущие ОЗ',
       description: 'Описание',
       add: 'Добавить',
+      openSheet: 'Открыть лист',
       perceptionShort: 'Вним.',
     },
     browser: {
@@ -87,6 +88,7 @@ export const pf2eUiMessagesRu: MessageDictionary = {
       builtInRules: 'Встроенные Rule Elements:',
       importToWorld: 'Импортировать в мир',
       importSpawnToken: 'На карту',
+      openSheetHint: 'Открыть полный лист документа (только просмотр)',
       sendToChat: 'В чат',
       resetFilters: 'Сбросить фильтры',
       onlyTranslated: 'Только RU',
@@ -1505,6 +1507,7 @@ export const pf2eUiMessagesEn: MessageDictionary = {
       currentHp: 'Current HP',
       description: 'Description',
       add: 'Add',
+      openSheet: 'Open Sheet',
       perceptionShort: 'Perc',
     },
     browser: {
@@ -1548,6 +1551,7 @@ export const pf2eUiMessagesEn: MessageDictionary = {
       builtInRules: 'Built-in Rule Elements:',
       importToWorld: 'Import to World',
       importSpawnToken: 'To Map',
+      openSheetHint: 'Open the full document sheet (read-only)',
       sendToChat: 'To Chat',
       resetFilters: 'Reset Filters',
       onlyTranslated: 'RU Only',

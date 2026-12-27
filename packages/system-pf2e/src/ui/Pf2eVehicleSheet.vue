@@ -114,7 +114,7 @@ function patchPublication(publication: PublicationInfo): void {
 }
 
 function rollFortitude(ev?: MouseEvent): void {
-  if (!prepared.value || !derived.value) return;
+  if (!prepared.value || !derived.value || props.ctx.isCompendiumPreview) return;
   const report = derived.value.fortitudeReport;
   props.ctx.roll({
     label: `${prepared.value.name} — ${t('pf2e.vehicle.fortitude')}`,
@@ -128,7 +128,7 @@ function rollFortitude(ev?: MouseEvent): void {
 }
 
 function postItem(item: ItemDocument): void {
-  if (!prepared.value) return;
+  if (!prepared.value || props.ctx.isCompendiumPreview) return;
   props.ctx.postChatCard({
     ...itemCard(item, loc.value, props.ctx.editable),
     speakerAlias: prepared.value.name,

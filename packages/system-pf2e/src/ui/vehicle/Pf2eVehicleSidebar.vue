@@ -253,6 +253,7 @@ const iwr = computed(() =>
           v-tooltip="hintOf(derived.fortitudeReport)"
           type="button"
           class="pf2e-link-btn save-roll"
+          :disabled="ctx.isCompendiumPreview"
           data-testid="pf2e-vehicle-fortitude-roll"
           @click="emit('roll-fortitude', $event)"
         >

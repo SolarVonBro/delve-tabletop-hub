@@ -68,6 +68,7 @@ export const ENRICHER_HANDLERS_KEY: InjectionKey<EnricherActionHandlers> =
 interface ProvidedOrigin {
   readonly origin: () => EnricherOrigin;
   readonly knowsDc: () => boolean;
+  readonly isPreview?: () => boolean;
 }
 
 const ENRICHER_ORIGIN_KEY: InjectionKey<ProvidedOrigin> = Symbol('delve.enricherOrigin');
@@ -87,9 +88,14 @@ export function provideEnricherHandlers(handlers: EnricherActionHandlers): void 
 /**
  * The texts inside the calling window tell what document it shows.
  * `knowsDc`: the document belongs to the viewer, its DCs are no secret.
+ * `isPreview`: the window shows a read-only compendium preview; active enrichers stay passive.
  */
-export function provideEnricherOrigin(origin: () => EnricherOrigin, knowsDc: () => boolean): void {
-  provide(ENRICHER_ORIGIN_KEY, { origin, knowsDc });
+export function provideEnricherOrigin(
+  origin: () => EnricherOrigin,
+  knowsDc: () => boolean,
+  isPreview?: () => boolean,
+): void {
+  provide(ENRICHER_ORIGIN_KEY, { origin, knowsDc, isPreview });
 }
 
 export const useEnricherOrigin = (): ProvidedOrigin | null => inject(ENRICHER_ORIGIN_KEY, null);

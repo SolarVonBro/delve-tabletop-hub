@@ -171,7 +171,7 @@ const hintOf = (report: RollInspectionReport): string =>
             @click="ctx.openPrototypeTokenConfig()"
           />
           <DuiIconButton
-            v-if="ctx.isGm"
+            v-if="ctx.isGm && !ctx.isCompendiumPreview"
             icon="key-round"
             size="sm"
             :label="t('pf2e.common.ownership')"
@@ -285,7 +285,7 @@ const hintOf = (report: RollInspectionReport): string =>
               v-if="dying > 0"
               icon="dice-d20"
               size="sm"
-              :disabled="!ctx.editable"
+              :disabled="!ctx.editable || ctx.isCompendiumPreview"
               :label="t('pf2e.character.recoveryCheck', { dc: derived.dying.recoveryDC + dying })"
               data-testid="pf2e-familiar-recovery-btn"
               @click="emit('roll-recovery')"
@@ -336,6 +336,7 @@ const hintOf = (report: RollInspectionReport): string =>
               v-tooltip="hintOf(derived.saves[save])"
               type="button"
               class="def-box"
+              :disabled="ctx.isCompendiumPreview"
               :data-testid="`pf2e-familiar-save-${save}`"
               @click="emit('roll-report', derived.saves[save], getSaveLabel(save, locale), 'save', $event)"
             >

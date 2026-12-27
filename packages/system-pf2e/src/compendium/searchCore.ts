@@ -1,5 +1,7 @@
+import type { CompendiumUuidResolution } from '@delve/sdk';
 import { extractEntryFacets } from './facets.js';
 import { CORE_TRAIT_LABELS_RU, formatTraitLabel } from './traitLabels.js';
+import { CompendiumUuidIndex } from './uuidResolver.js';
 import type {
   CompendiumCategory,
   CompendiumEntryFacets,
@@ -397,6 +399,8 @@ export class CompendiumSearchCore {
   private readonly bySlug = new Map<string, Pf2eCompendiumEntry[]>();
   private readonly byCategory = new Map<CompendiumCategory, IndexedRecord[]>();
   private traitLabels: Record<string, string> = { ...CORE_TRAIT_LABELS_RU };
+  private uuidIndex: CompendiumUuidIndex | null = null;
+  private uuidIndexBuilds = 0;
 
   constructor(initialEntries: readonly Pf2eCompendiumEntry[] = []) {
     if (initialEntries.length > 0) this.addEntries(initialEntries);
@@ -436,6 +440,7 @@ export class CompendiumSearchCore {
   }
 
   addEntries(entries: readonly Pf2eCompendiumEntry[]): void {
+    if (entries.length > 0) this.uuidIndex = null;
     for (const entry of entries) {
       if (this.byId.has(entry.id)) continue;
       const rec = this.buildRecord(entry);
@@ -458,6 +463,7 @@ export class CompendiumSearchCore {
 
   /** Replaces an indexed entry by a richer copy with the same id (a hydrated summary). */
   replaceEntry(entry: Pf2eCompendiumEntry): void {
+    this.uuidIndex = null;
     if (!this.byId.has(entry.id)) {
       this.addEntries([entry]);
       return;
@@ -480,6 +486,20 @@ export class CompendiumSearchCore {
 
   getById(id: string): Pf2eCompendiumEntry | null {
     return this.byId.get(id) ?? null;
+  }
+
+  /** Number of times the lazy UUID resolution index has been built (diagnostics/tests). */
+  get uuidResolutionIndexBuilds(): number {
+    return this.uuidIndexBuilds;
+  }
+
+  /** Resolves a compendium UUID reference against the summaries already in the index. */
+  resolveUuid(uuid: string): CompendiumUuidResolution {
+    if (!this.uuidIndex) {
+      this.uuidIndex = new CompendiumUuidIndex(this.records.map((record) => record.entry));
+      this.uuidIndexBuilds++;
+    }
+    return this.uuidIndex.resolve(uuid);
   }
 
   getBySlug(slug: string, category?: CompendiumCategory): Pf2eCompendiumEntry | null {

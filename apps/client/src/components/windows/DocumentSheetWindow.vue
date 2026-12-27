@@ -23,6 +23,7 @@ provideEnricherOrigin(
       : { sheet: props.ctx, actorId: props.ctx.parentActorId ?? undefined, itemId: id };
   },
   () => props.ctx.editable,
+  () => props.ctx.isCompendiumPreview === true,
 );
 
 const dragOver = ref(false);
@@ -41,7 +42,7 @@ const resolvedComponent = computed<Component>(() => {
 });
 
 function onDrop(ev: DragEvent): void {
-  if (!props.ctx.editable) return;
+  if (!props.ctx.editable || props.ctx.isCompendiumPreview) return;
   const payload = readDragPayload(ev);
   if (!payload) return;
   props.ctx.handleDrop({
@@ -50,14 +51,19 @@ function onDrop(ev: DragEvent): void {
     name: payload.name,
     packId: payload.packId,
     documentType: payload.documentType,
+    ...(payload.uuid ? { uuid: payload.uuid } : {}),
+    ...(payload.slug ? { slug: payload.slug } : {}),
+    ...(payload.itemType ? { itemType: payload.itemType } : {}),
+    ...(payload.conditionValue !== undefined ? { conditionValue: payload.conditionValue } : {}),
   });
 }
 /** A thing dropped on somebody else's sheet is an offer to its owner; the sheet itself takes nothing. */
 function onForeignDrop(ev: DragEvent): void {
   dragOver.value = false;
-  if (props.ctx.editable || props.ctx.documentType !== 'Actor') return;
+  if (props.ctx.editable || props.ctx.isCompendiumPreview || props.ctx.documentType !== 'Actor')
+    return;
   const payload = readDragPayload(ev);
-  if (!payload?.actorId) return;
+  if (!payload?.actorId || payload.kind === 'CompendiumUuid') return;
   ev.preventDefault();
   ev.stopPropagation();
   const { kind, id, name, actorId, tokenId, itemId } = payload;

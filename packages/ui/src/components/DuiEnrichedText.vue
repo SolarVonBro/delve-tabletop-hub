@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import {
+  classifyUuidReference,
   enrichJournalHtml,
   parseCheckEnricher,
   parseDamageEnricher,
@@ -27,8 +28,17 @@ const props = withDefaults(
     inlineRolls?: readonly Readonly<Record<string, unknown>>[];
     /** Renders inline `<span>` instead of block `<div>`. */
     inline?: boolean;
+    /** Read-only compendium preview: check, damage, template, action, inline-roll and repost links stay passive. */
+    preview?: boolean;
   }>(),
-  { isGm: false, knowsDc: false, origin: undefined, inlineRolls: undefined, inline: false },
+  {
+    isGm: false,
+    knowsDc: false,
+    origin: undefined,
+    inlineRolls: undefined,
+    inline: false,
+    preview: false,
+  },
 );
 
 const emit = defineEmits<{
@@ -43,6 +53,7 @@ const bus = useEnricherHandlers();
 const holder = useEnricherOrigin();
 
 const origin = computed((): EnricherOrigin => ({ ...holder?.origin(), ...props.origin }));
+const passive = computed(() => props.preview || holder?.isPreview?.() === true);
 
 /** The icons of the links; the text itself cannot bring any drawing. */
 const withIcons = (html: string): string =>
@@ -90,6 +101,7 @@ function onClick(ev: MouseEvent): void {
   ev.stopPropagation();
 
   if (target.classList.contains('delve-repost')) {
+    if (passive.value) return;
     const group = target.closest('.delve-check-group')?.querySelectorAll<HTMLElement>('.delve-repost');
     const posts = [...(group ?? [target])].map(({ dataset }): EnricherPost => ({
       text: dataset['text'] ?? '',
@@ -98,6 +110,7 @@ function onClick(ev: MouseEvent): void {
     }));
     bus?.onRepost?.(posts, origin.value);
   } else if (target.classList.contains('delve-check-btn')) {
+    if (passive.value) return;
     const raw = target.dataset.check ?? '';
     const label = target.dataset.label || target.textContent || '';
     const parsed = parseCheckEnricher(raw, label);
@@ -105,20 +118,24 @@ function onClick(ev: MouseEvent): void {
     emit('check', parsed, ev);
     bus?.onCheck?.(parsed, ev, origin.value);
   } else if (target.classList.contains('delve-damage-btn')) {
+    if (passive.value) return;
     const raw = target.dataset.damage ?? '';
     const label = target.dataset.label || target.textContent || '';
     const parsed = parseDamageEnricher(raw, label);
     emit('damage', parsed, ev);
     bus?.onDamage?.(parsed, ev, origin.value);
   } else if (target.classList.contains('delve-template-btn')) {
+    if (passive.value) return;
     const raw = target.dataset.template ?? '';
     const label = target.dataset.label || target.textContent || '';
     const parsed = parseTemplateEnricher(raw, label);
     emit('template', parsed, ev);
     bus?.onTemplate?.(parsed, ev, origin.value);
   } else if (target.classList.contains('delve-action-btn')) {
+    if (passive.value) return;
     bus?.onAction?.(target.dataset.action ?? '', target.dataset.params ?? '', ev, origin.value);
   } else if (target.classList.contains('delve-inline-roll')) {
+    if (passive.value) return;
     const formula = target.dataset.formula ?? '';
     const mode = target.dataset.mode ?? '/r';
     if (!formula) return;
@@ -128,8 +145,9 @@ function onClick(ev: MouseEvent): void {
     const uuid = target.dataset.uuid ?? '';
     const label = target.dataset.label || target.textContent || uuid;
     if (!uuid) return;
-    emit('uuid', uuid, label, ev);
-    bus?.onUuid?.(uuid, label, ev);
+    // One click of one link resolves one UUID: the screen bus wins over a component listener.
+    if (bus?.onUuid) bus.onUuid(uuid, label, ev);
+    else emit('uuid', uuid, label, ev);
   }
 }
 
@@ -169,29 +187,62 @@ function onDragStart(ev: DragEvent): void {
   const link = (ev.target as HTMLElement | null)?.closest<HTMLElement>('a.delve-uuid-link');
   if (!link) return;
   const uuid = link.dataset.uuid ?? '';
-  const label = link.dataset.label || link.textContent || uuid;
+  const label = (link.dataset.label || link.textContent || uuid).trim();
   if (!uuid) return;
-  const parts = uuid.split('.');
-  const isCompendium = parts[0] === 'Compendium';
-  const id = parts[parts.length - 1] ?? uuid;
-  const lowerUuid = uuid.toLowerCase();
-  const isCondition = lowerUuid.includes('conditionitems') || parts[0] === 'Condition';
-  const docKind = isCondition ? 'Condition' : isCompendium ? 'CompendiumEntry' : parts[0] || 'Item';
-  const slug = id
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, '-');
-  const payload = JSON.stringify({
-    kind: docKind,
-    id,
-    uuid,
-    slug,
-    name: label.trim(),
-    conditionValue: isCondition ? parseTrailingNumber(label) : null,
-    documentType: isCondition ? 'Condition' : isCompendium ? (parts[3] ?? 'Item') : docKind,
-  });
-  ev.dataTransfer.setData('application/x-delve-drag', payload);
-  ev.dataTransfer.setData('text/plain', payload);
+
+  // The payload is written synchronously from the untouched full UUID: resolution happens on drop.
+  const ref = classifyUuidReference(uuid);
+  const conditionValue = parseTrailingNumber(label);
+  let payload: Record<string, unknown>;
+  if (ref.kind === 'compendium') {
+    payload = {
+      kind: 'CompendiumUuid',
+      uuid,
+      name: label,
+      ...(conditionValue !== null ? { conditionValue } : {}),
+    };
+  } else if (ref.kind === 'actor' || ref.kind === 'item' || ref.kind === 'journal' || ref.kind === 'scene' || ref.kind === 'macro') {
+    const docKind =
+      ref.kind === 'actor'
+        ? 'Actor'
+        : ref.kind === 'item'
+          ? 'Item'
+          : ref.kind === 'journal'
+            ? 'JournalEntry'
+            : ref.kind === 'scene'
+              ? 'Scene'
+              : 'Macro';
+    payload = {
+      kind: docKind,
+      id: ref.id,
+      uuid,
+      name: label,
+      documentType: docKind,
+    };
+  } else if (ref.kind === 'embedded-item') {
+    payload = {
+      kind: 'EmbeddedItem',
+      id: ref.itemId,
+      uuid,
+      name: label,
+      documentType: 'Item',
+    };
+  } else {
+    const parts = uuid.split('.');
+    const fallbackKind = parts[0] || 'Item';
+    const fallbackId = parts[parts.length - 1] ?? uuid;
+    payload = {
+      kind: fallbackKind,
+      id: fallbackId,
+      uuid,
+      slug: fallbackId.trim().toLowerCase().replace(/\s+/g, '-'),
+      name: label,
+      documentType: fallbackKind,
+    };
+  }
+  const serialized = JSON.stringify(payload);
+  ev.dataTransfer.setData('application/x-delve-drag', serialized);
+  ev.dataTransfer.setData('text/plain', serialized);
   ev.dataTransfer.effectAllowed = 'copy';
 }
 </script>

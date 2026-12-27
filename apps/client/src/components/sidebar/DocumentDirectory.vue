@@ -368,6 +368,7 @@ function onItemDrop(ev: DragEvent, target: DirectoryItem): void {
   // A thing from an inventory comes as a card of its owner
   const isItem =
     payload?.kind === 'Item' ||
+    payload?.kind === 'CompendiumUuid' ||
     payload?.documentType === 'Item' ||
     (payload?.kind === 'SystemAction' && payload.actionKind === 'item');
   if (!payload || !isItem) return;

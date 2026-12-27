@@ -246,6 +246,7 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
         defaultWidth: 1020,
         defaultHeight: 660,
         ensureLoaded: () => store.ensureLoaded(),
+        resolveUuid: (uuid: string) => store.resolveUuid(uuid),
         instantiateEntry: (entryId: string, locale?: 'ru' | 'en') =>
           store.instantiateEntry(entryId, locale ?? 'ru'),
       });

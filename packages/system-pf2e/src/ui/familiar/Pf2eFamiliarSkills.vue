@@ -62,6 +62,7 @@ const setModifiers = (customModifiers: Pf2eCustomModifierData[]): void =>
           v-tooltip="hintOf(derived.perception)"
           type="button"
           class="stat-btn"
+          :disabled="ctx.isCompendiumPreview"
           data-testid="pf2e-familiar-perception"
           @click="emit('roll-report', derived.perception, t('pf2e.common.perception'), 'check', $event)"
         >
@@ -96,6 +97,7 @@ const setModifiers = (customModifiers: Pf2eCustomModifierData[]): void =>
           v-tooltip="hintOf(skill.report)"
           type="button"
           class="stat-btn"
+          :disabled="ctx.isCompendiumPreview"
           :data-testid="`pf2e-familiar-${skill.slug}`"
           @click="emit('roll-report', skill.report, skill.label, 'skill', $event)"
         >
@@ -130,6 +132,7 @@ const setModifiers = (customModifiers: Pf2eCustomModifierData[]): void =>
           v-tooltip="hintOf(derived.attack)"
           type="button"
           class="stat-btn attack-btn"
+          :disabled="ctx.isCompendiumPreview"
           data-testid="pf2e-familiar-attack-roll"
           @click="emit('roll-report', derived.attack, t('pf2e.familiar.attackRoll'), 'check', $event)"
         >

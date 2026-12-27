@@ -40,6 +40,8 @@ const { t } = useI18n();
       v-tooltip="formula ? t('pf2e.common.damage') : damage"
       type="button"
       class="pf2e-roll-btn harm"
+      :class="{ blocked: disabled }"
+      :disabled="disabled"
       :data-testid="`${testId}-damage`"
       @click="emit('damage', false, $event)"
     >
@@ -49,6 +51,8 @@ const { t } = useI18n();
       v-tooltip="critical"
       type="button"
       class="pf2e-roll-btn harm"
+      :class="{ blocked: disabled }"
+      :disabled="disabled"
       :data-testid="`${testId}-critical`"
       @click="emit('damage', true, $event)"
     >

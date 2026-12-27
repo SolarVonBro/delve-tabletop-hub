@@ -158,7 +158,7 @@ function rollReport(
   kind: 'check' | 'save' | 'skill',
   ev?: MouseEvent,
 ): void {
-  if (!prepared.value) return;
+  if (!prepared.value || props.ctx.isCompendiumPreview) return;
   props.ctx.roll({
     label,
     formula: report.formula,

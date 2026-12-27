@@ -146,7 +146,7 @@ function removeTrait(tr: string): void {
 }
 
 function sendToChat(): void {
-  if (!item.value) return;
+  if (!item.value || props.ctx.isCompendiumPreview) return;
   const { parentActorId } = props.ctx;
   const owner = parentActorId
     ? props.ctx.getWorldActors().find((a) => a.id === parentActorId)
@@ -209,6 +209,7 @@ function sendToChat(): void {
 
         <div class="pf2e-head-actions">
           <DuiButton
+            v-if="!ctx.isCompendiumPreview"
             variant="secondary"
             icon="message-square"
             size="sm"
@@ -218,7 +219,7 @@ function sendToChat(): void {
             {{ t('pf2e.common.toChat') }}
           </DuiButton>
           <DuiIconButton
-            v-if="ctx.isGm && !ctx.parentActorId"
+            v-if="ctx.isGm && !ctx.parentActorId && !ctx.isCompendiumPreview"
             icon="key-round"
             size="sm"
             :label="t('pf2e.common.ownership')"

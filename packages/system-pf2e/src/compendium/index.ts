@@ -10,4 +10,5 @@ export * from './segmented.js';
 export * from './effectNames.js';
 export * from './foundryMapper.js';
 export * from './compendiumClient.js';
+export * from './uuidResolver.js';
 export * from './text.js';

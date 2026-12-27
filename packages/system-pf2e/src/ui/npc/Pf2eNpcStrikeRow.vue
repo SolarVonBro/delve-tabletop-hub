@@ -74,6 +74,7 @@ const useEffect = (effect: string, ev: MouseEvent): void =>
       class="icon"
       :aria-label="`${t('pf2e.common.toChat')}: ${strike.name}`"
       :title="t('pf2e.common.toChat')"
+      :disabled="ctx.isCompendiumPreview"
       @click="actOnSheet(ctx, `strike-to-chat:${strike.itemId}`)"
     >
       <img :src="img" alt="" loading="lazy" />
@@ -102,21 +103,31 @@ const useEffect = (effect: string, ev: MouseEvent): void =>
             <span v-for="fact in facts" :key="fact" class="pf2e-trait fact">{{ fact }}</span>
           </span>
         </div>
-        <div v-if="ctx.editable && item" class="controls">
+        <div v-if="(ctx.editable || ctx.isCompendiumPreview) && item" class="controls">
           <DuiIconButton
-            icon="pencil"
+            v-if="ctx.isCompendiumPreview"
+            icon="book-open"
             size="sm"
-            :label="t('pf2e.character.editItem')"
-            data-testid="pf2e-npc-strike-edit"
+            :label="t('pf2e.common.openSheet')"
+            data-testid="pf2e-npc-strike-open"
             @click="ctx.openItemSheet(item)"
           />
-          <DuiIconButton
-            icon="trash-2"
-            size="sm"
-            :label="t('pf2e.common.delete')"
-            data-testid="pf2e-npc-strike-delete"
-            @click="ctx.deleteEmbeddedItem(item.id)"
-          />
+          <template v-if="ctx.editable">
+            <DuiIconButton
+              icon="pencil"
+              size="sm"
+              :label="t('pf2e.character.editItem')"
+              data-testid="pf2e-npc-strike-edit"
+              @click="ctx.openItemSheet(item)"
+            />
+            <DuiIconButton
+              icon="trash-2"
+              size="sm"
+              :label="t('pf2e.common.delete')"
+              data-testid="pf2e-npc-strike-delete"
+              @click="ctx.deleteEmbeddedItem(item.id)"
+            />
+          </template>
         </div>
       </div>
       <Pf2eAttackButtons
@@ -125,6 +136,7 @@ const useEffect = (effect: string, ev: MouseEvent): void =>
         :damage="damage"
         formula
         :critical="critical"
+        :disabled="ctx.isCompendiumPreview"
         test-id="pf2e-npc-strike"
         @attack="attack"
         @damage="harm"

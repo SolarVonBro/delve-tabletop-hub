@@ -1,5 +1,9 @@
 import type { ActorDocument, ItemDocument } from '@delve/shared';
-import type { CompendiumBackendRecord, CompendiumSearchBackend } from '@delve/sdk';
+import type {
+  CompendiumBackendRecord,
+  CompendiumSearchBackend,
+  CompendiumUuidResolution,
+} from '@delve/sdk';
 import {
   CORE_TRAIT_LABELS_RU,
   PF2E_CORE_COMPENDIUM_ENTRIES,
@@ -66,6 +70,8 @@ export class LazyPf2eCompendiumStore {
   private readonly hydrated = new Map<string, Pf2eCompendiumEntry>();
   private loadPromise: Promise<CompendiumLoadState> | null = null;
   private loaded = false;
+  private loadFailed = false;
+  private disposed = false;
 
   constructor(options: LazyPf2eCompendiumOptions = {}) {
     this.compendium = new Pf2eBilingualCompendium(PF2E_CORE_COMPENDIUM_ENTRIES);
@@ -105,11 +111,13 @@ export class LazyPf2eCompendiumStore {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.runtime?.dispose();
     this.runtime = null;
   }
 
   private async doLoad(): Promise<CompendiumLoadState> {
+    this.loadFailed = false;
     if (this.compendiumUrl && this.fetchImpl) {
       try {
         const runtime = createCompendiumRuntimeClient({
@@ -133,6 +141,7 @@ export class LazyPf2eCompendiumStore {
         }
       } catch {
         // Offline / no built compendium: the built-in set is already loaded.
+        this.loadFailed = true;
       }
     }
 
@@ -258,6 +267,30 @@ export class LazyPf2eCompendiumStore {
     await this.ensureLoaded();
     if (this.full && this.runtime) return this.runtime.queryItems(query);
     return matchItemRows(this.compendium.getByCategory(query.category).map(itemQueryRow), query);
+  }
+
+  /**
+   * Resolves a compendium UUID reference to an entry id without opening segment files or
+   * instantiating documents. Works before the compendium browser is opened for the first time.
+   */
+  async resolveUuid(uuid: string): Promise<CompendiumUuidResolution> {
+    try {
+      await this.ensureLoaded();
+    } catch {
+      return { status: 'unavailable' };
+    }
+    if (this.disposed) return { status: 'unavailable' };
+    if (this.full && this.runtime) {
+      try {
+        return await this.runtime.resolveUuid(uuid);
+      } catch {
+        return { status: 'unavailable' };
+      }
+    }
+    const result = this.compendium.resolveUuid(uuid);
+    // A configured full compendium that failed to load is unavailable, not an absent document.
+    if (result.status === 'missing' && this.loadFailed) return { status: 'unavailable' };
+    return result;
   }
 
   /** The full entry (texts, rules, data), loading its segment when needed. */

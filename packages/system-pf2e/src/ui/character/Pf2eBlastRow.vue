@@ -42,7 +42,7 @@ const mode = (isMelee: boolean): string => (isMelee ? 'melee' : 'ranged');
       type="button"
       class="icon"
       :draggable="true"
-      :disabled="!item"
+      :disabled="!item || ctx.isCompendiumPreview"
       :aria-label="`${t('pf2e.common.toChat')}: ${blast.label}`"
       :title="t('pf2e.common.toChat')"
       @dragstart="emit('drag', $event, blast)"
@@ -61,10 +61,11 @@ const mode = (isMelee: boolean): string => (isMelee ? 'melee' : 'ranged');
           {{ blast.label }}
         </button>
         <DuiIconButton
-          v-if="editable && item && ctx.editable"
-          icon="pencil"
+          v-if="(editable && item && ctx.editable) || (ctx.isCompendiumPreview && item)"
+          :icon="ctx.isCompendiumPreview ? 'book-open' : 'pencil'"
           size="sm"
-          :label="t('pf2e.character.editItem')"
+          :label="t(ctx.isCompendiumPreview ? 'pf2e.common.openSheet' : 'pf2e.character.editItem')"
+          data-testid="pf2e-blast-open-sheet"
           @click="ctx.openItemSheet(item)"
         />
       </div>

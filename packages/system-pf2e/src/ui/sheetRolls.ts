@@ -24,7 +24,7 @@ export function checkOfReport(
   return getStatistic(actor, report.selector, 'en') ? statisticCheck(report.selector) : undefined;
 }
 
-type RollingSheet = Pick<SheetContext, 'getRawDocument' | 'roll'>;
+type RollingSheet = Pick<SheetContext, 'getRawDocument' | 'roll' | 'isCompendiumPreview'>;
 type ActingSheet = RollingSheet &
   Pick<
     SheetContext,
@@ -45,6 +45,7 @@ const actorOf = (ctx: Pick<SheetContext, 'getRawDocument'>): ActorDocument | nul
   ctx.getRawDocument() as ActorDocument | null;
 
 function rollLikeHud(ctx: RollingSheet, action: string, locale: Pf2eLocale, ev?: MouseEvent): void {
+  if (ctx.isCompendiumPreview) return;
   const actor = actorOf(ctx);
   if (!actor) return;
   const res = PF2E_TOKEN_HUD_PROVIDER.onHudAction?.(actor, action, locale);
@@ -65,6 +66,7 @@ export function actOnSheet(
   ev?: MouseEvent,
   retried = false,
 ): void {
+  if (ctx.isCompendiumPreview) return;
   const actor = actorOf(ctx);
   if (!actor) return;
   const res = PF2E_TOKEN_HUD_PROVIDER.onHudAction?.(actor, action, ctx.locale.value, {

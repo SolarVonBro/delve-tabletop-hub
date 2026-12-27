@@ -15,6 +15,11 @@ export const itemMessagesRu: MessageDictionary = {
       onlyItem: 'Сюда можно перетащить только предмет.',
       cancelled: '«{name}»: выбор не сделан, предмет не добавлен.',
     },
+    compendiumPreview: {
+      unavailable: 'Не удалось открыть документ компендиума',
+      missing: 'Документ не найден в компендиуме',
+      loadError: 'Ошибка загрузки документа компендиума',
+    },
   },
 };
 
@@ -31,6 +36,11 @@ export const itemMessagesEn: MessageDictionary = {
       drop: 'Drop another item here: {label}',
       onlyItem: 'Only an item can be dropped here.',
       cancelled: '{name}: no choice was made, the item was not added.',
+    },
+    compendiumPreview: {
+      unavailable: 'Could not open the compendium document',
+      missing: 'Document not found in the compendium',
+      loadError: 'Failed to load the compendium document',
     },
   },
 };

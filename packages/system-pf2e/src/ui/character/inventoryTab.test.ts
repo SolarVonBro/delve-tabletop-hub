@@ -371,6 +371,21 @@ describe('inventory tab', () => {
     expect(gm.part('secret', 'pf2e-identify').exists()).toBe(true);
   });
 
+  it('forwards a compendium UUID dropped on the inventory with the inventory target', async () => {
+    const t = await open();
+    const uuid = 'Compendium.pf2e.equipment-srd.Item.Longsword';
+    await t.drop(null, { kind: 'CompendiumUuid', uuid, name: 'Длинный меч' });
+    expect(t.handleDrop).toHaveBeenCalledTimes(1);
+    expect(t.handleDrop).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'CompendiumUuid',
+        uuid,
+        name: 'Длинный меч',
+        targetSlot: 'inventory',
+      }),
+    );
+  });
+
   it('only shows things to those who may not change them', async () => {
     const t = await open({ editable: false });
     for (const id of [

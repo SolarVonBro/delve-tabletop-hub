@@ -317,6 +317,25 @@ describe('window of spell preparation', () => {
     expect(names()).toEqual(['fear']);
   });
 
+  it('forwards a compendium UUID dropped on a spell group once with its target slot', async () => {
+    const { wrapper: w, log } = await openSpells(wizard());
+    const uuid = 'Compendium.pf2e.spells-srd.Item.Fireball';
+    await w
+      .get('[data-testid="pf2e-spell-group-1"]')
+      .trigger('drop', drag({ kind: 'CompendiumUuid', uuid, name: 'Огненный шар' }));
+    await flushPromises();
+    expect(log.drops).toHaveLength(1);
+    expect(log.drops[0]).toEqual(
+      expect.objectContaining({
+        kind: 'CompendiumUuid',
+        uuid,
+        name: 'Огненный шар',
+        targetSlot: expect.stringContaining('e'),
+      }),
+    );
+    expect(log.updates).toBe(0);
+  });
+
   it('lets a flexible caster pick no more spells than there are slots', async () => {
     const { item } = setup(
       pc([
