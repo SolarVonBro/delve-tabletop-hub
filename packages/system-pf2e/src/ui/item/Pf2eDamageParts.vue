@@ -13,6 +13,7 @@ import { formatTraitLabel } from '../../compendium/index.js';
 import { DAMAGE_CATEGORIES, DAMAGE_TYPES } from '../../constants/index.js';
 import { DAMAGE_MATERIALS } from '../../damage/index.js';
 import type { Pf2eLocale } from '../pf2eSheetHelpers.js';
+import Pf2eTagField from './Pf2eTagField.vue';
 
 export interface DamagePartRow {
   readonly id: string;
@@ -52,10 +53,9 @@ const categoryOptions = computed<SelectOption<string>[]>(() => [
   { value: '', label: '—' },
   ...DAMAGE_CATEGORIES.map((c) => ({ value: c, label: t(`pf2e.item.damageCategories.${c}`) })),
 ]);
-const materialOptions = computed<SelectOption<string>[]>(() => [
-  { value: '', label: '—' },
-  ...DAMAGE_MATERIALS.map((m) => ({ value: m, label: formatTraitLabel(m, props.locale) })),
-]);
+const materialOptions = computed<SelectOption<string>[]>(() =>
+  DAMAGE_MATERIALS.map((m) => ({ value: m, label: formatTraitLabel(m, props.locale) })),
+);
 const kindOptions = computed<SelectOption<string>[]>(() =>
   ['damage', 'healing', 'damage,healing'].map((kinds) => ({
     value: kinds,
@@ -102,16 +102,6 @@ const kindOptions = computed<SelectOption<string>[]>(() =>
           size="sm"
           @update:model-value="emit('update', part.id, { kinds: String($event).split(',') })"
         />
-        <DuiSelect
-          :model-value="part.materials?.[0] ?? ''"
-          :options="materialOptions"
-          :label="t('pf2e.item.material')"
-          :disabled="!editable"
-          size="sm"
-          @update:model-value="
-            emit('update', part.id, { materials: $event ? [String($event)] : [] })
-          "
-        />
         <DuiTextField
           v-if="steps"
           :model-value="part.step ?? ''"
@@ -126,6 +116,18 @@ const kindOptions = computed<SelectOption<string>[]>(() =>
           :disabled="!editable"
           @update:model-value="emit('update', part.id, { applyMod: Boolean($event) })"
         />
+        <div class="materials">
+          <span class="pf2e-muted">{{ t('pf2e.item.material') }}</span>
+          <Pf2eTagField
+            :values="part.materials ?? []"
+            :options="materialOptions"
+            :placeholder="t('pf2e.itemSheet.addMaterial')"
+            :editable="editable"
+            :locale="locale"
+            test-id="pf2e-damage-materials"
+            @change="emit('update', part.id, { materials: $event })"
+          />
+        </div>
       </template>
       <DuiIconButton
         v-if="editable"
@@ -157,6 +159,11 @@ const kindOptions = computed<SelectOption<string>[]>(() =>
   padding: 8px;
   border: 1px solid var(--dui-border);
   border-radius: var(--dui-radius-sm);
+}
+.materials {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: 4px;
 }
 .remove {
   justify-self: end;

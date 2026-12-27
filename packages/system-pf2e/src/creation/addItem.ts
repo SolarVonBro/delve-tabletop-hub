@@ -46,6 +46,7 @@ import { resolvePf2eIcon } from '../icons/index.js';
 import { evaluatePredicate, type RawPredicate } from '../rules/modifiers/index.js';
 import {
   addCoins,
+  ammoKindsOf,
   bySort,
   carryPatch,
   coinsOfItem,
@@ -54,6 +55,7 @@ import {
   isPhysicalItem,
   itemQuantity,
   normalizeCoins,
+  storedItem,
   stowsItems,
   type Coins,
 } from '../inventory/index.js';
@@ -126,11 +128,19 @@ export interface AddItemInput extends CreationInput {
 }
 
 const MAX_DEPTH = 8;
+/** Answer in place of a spellcasting entry. */
+const MAKE_ITEM = 'spell-item';
 
 /** Turns entries into items the same way as the compendium browser. */
 const maker = new Pf2eBilingualCompendium();
 
 class Cancelled extends Error {}
+
+const AMMO_GROUP_NAMES = {
+  ownWeapons: { ru: 'Собственное оружие', en: 'Own Weapons' },
+  general: { ru: 'Общие', en: 'General' },
+  weaponSpecific: { ru: 'Для конкретного оружия', en: 'Weapon Specific' },
+} as const;
 
 /** Rules that work on creatures and vehicles: gear in a chest or a shop asks nothing and gives nothing. */
 const RULE_ACTORS: ReadonlySet<string> = new Set(['character', 'npc', 'familiar', 'vehicle']);
@@ -138,8 +148,8 @@ const RULE_ACTORS: ReadonlySet<string> = new Set(['character', 'npc', 'familiar'
 const PURSE_ACTORS: ReadonlySet<string> = new Set(['character', 'npc', 'loot', 'party', 'vehicle']);
 
 const stamped = (source: ItemDocument): ItemDocument => {
-  const copy = structuredClone(source);
-  const { derived: _, ...system } = rec(copy.system);
+  const copy = structuredClone(storedItem(source));
+  const system = rec(copy.system);
   const { grantedBy: __, itemGrants: ___, ...own } = pf2eFlags(copy);
   const now = Date.now();
   return {
@@ -260,6 +270,14 @@ class Creation {
     newStack,
   }: Omit<AddItemInput, keyof CreationInput | 'choose'>): Promise<void> {
     const { actor, locale } = this.input;
+    if (source.type === 'spell' && !isRitualSpell(source) && canHoldItem(actor.type, 'consumable')) {
+      const intoGear = targetSlot === INVENTORY_TARGET || targetSlot === MYSTIFIED_TARGET;
+      // Whoever holds things but casts nothing has only one place for a spell
+      if (intoGear || !canHoldItem(actor.type, 'spell')) {
+        await this.addSpellItem(stamped(source), targetSlot === MYSTIFIED_TARGET);
+        return;
+      }
+    }
     if (!canHoldItem(actor.type, source.type)) {
       const type = ITEM_TYPE_NAMES[source.type]?.[locale] ?? source.type;
       this.say(
@@ -303,8 +321,10 @@ class Creation {
       return;
     }
     if (isPhysicalItem(source)) {
-      const item = this.putAway(this.fitted(stamped(source)), container);
+      const chosen = await this.ofKind(source);
+      const item = this.putAway(this.fitted(stamped(chosen)), container);
       const hidden = targetSlot === MYSTIFIED_TARGET;
+      if (chosen !== source && !hidden && this.joinStack(item, container)) return;
       const made = await this.create(
         hidden ? withSystem(item, { identified: false, unidentified: true }) : item,
         0,
@@ -361,13 +381,39 @@ class Creation {
     newStack: boolean,
   ): Promise<void> {
     const placed = this.putAway(item, container);
-    const stack = newStack ? null : findStack(this.items, placed, { containerId: container?.id });
-    if (stack) {
-      this.put(withSystem(stack, { quantity: itemQuantity(stack) + itemQuantity(placed) }));
-      return;
-    }
+    if (!newStack && this.joinStack(placed, container)) return;
     await this.create(placed, 0);
     for (const it of companions) this.put(it);
+  }
+
+  private joinStack(item: ItemDocument, container: ItemDocument | null): boolean {
+    const stack = findStack(this.items, item, { containerId: container?.id });
+    if (!stack) return false;
+    this.put(withSystem(stack, { quantity: itemQuantity(stack) + itemQuantity(item) }));
+    return true;
+  }
+
+  /** Special ammunition is arrows for one and rounds for another (`AmmoPF2e#_preCreate`). */
+  private async ofKind(item: ItemDocument): Promise<ItemDocument> {
+    const kinds = this.choose ? ammoKindsOf(item, this.items) : null;
+    if (!kinds || kinds.length === 0) return item;
+    const { locale } = this.input;
+    const answer = await this.ask({
+      flag: 'ammoKind',
+      effectName: item.name,
+      prompt:
+        locale === 'ru'
+          ? 'Выберите тип боеприпасов для этого предмета'
+          : 'Select an ammo type for this item',
+      img: resolvePf2eIcon(item.img, 'ammo'),
+      noneLabel: NONE_LABEL[locale],
+      choices: kinds.map((kind) => ({
+        value: kind.slug,
+        label: kind[locale],
+        group: AMMO_GROUP_NAMES[kind.group][locale],
+      })),
+    });
+    return answer.kind === 'value' ? withSystem(item, { baseItem: String(answer.value) }) : item;
   }
 
   /** The things of a kit instead of the kit (`KitPF2e#createGrantedItems`). */
@@ -394,7 +440,7 @@ class Creation {
       if (source?.type === 'kit' && depth < MAX_DEPTH) {
         await this.unpack(source, holder, depth + 1);
       } else if (source && isPhysicalItem(source)) {
-        const item = withSystem(this.fitted(stamped(source)), { quantity });
+        const item = withSystem(this.fitted(stamped(await this.ofKind(source))), { quantity });
         if (this.intoPurse(item)) continue;
         made.set(index, await this.create(this.putAway(item, holder), 0));
       } else {
@@ -436,14 +482,9 @@ class Creation {
       await this.create(this.last(spell), 0);
       return;
     }
-    const target =
-      readSpellTarget(targetSlot) ??
-      (await this.askSpellTarget(
-        spell,
-        targetSlot === INVENTORY_TARGET || targetSlot === MYSTIFIED_TARGET,
-      ));
-    if ('kind' in target) {
-      await this.addSpellItem(spell, target.kind);
+    const target = readSpellTarget(targetSlot) ?? (await this.askSpellTarget(spell));
+    if (!target) {
+      await this.addSpellItem(spell, false);
       return;
     }
     const entry = this.find(target.entryId);
@@ -471,27 +512,21 @@ class Creation {
     this.put(items.find((it) => it.id === entry.id)!);
   }
 
-  private async askSpellTarget(
-    spell: ItemDocument,
-    onlyItems: boolean,
-  ): Promise<SpellTarget | { readonly kind: SpellItemKind }> {
+  /** `null`: not among the spells, a scroll or a wand is made of it. */
+  private async askSpellTarget(spell: ItemDocument): Promise<SpellTarget | null> {
     const { locale } = this.input;
     const t = (ru: string, en: string): string => (locale === 'ru' ? ru : en);
-    const entries = onlyItems
-      ? []
-      : this.items.filter(
-          (it) =>
-            it.type === 'spellcastingEntry' &&
-            entryKind(it) !== 'free' &&
-            !('refusal' in spellPlacement({ prepared: this.actor, t }, spell, it, null)),
-        );
-    const kinds = spellItemOptions(spell).map(({ kind }) => kind);
+    const entries = this.items.filter(
+      (it) =>
+        it.type === 'spellcastingEntry' &&
+        entryKind(it) !== 'free' &&
+        !('refusal' in spellPlacement({ prepared: this.actor, t }, spell, it, null)),
+    );
+    if (entries.length === 0) return null;
     const answer = await this.ask({
       flag: 'spellTarget',
       effectName: spell.name,
-      prompt: onlyItems
-        ? t('Какой предмет создать из заклинания?', 'Which item should hold the spell?')
-        : t('Куда добавить заклинание?', 'Where should the spell go?'),
+      prompt: t('Куда добавить заклинание?', 'Where should the spell go?'),
       img: resolvePf2eIcon(spell.img, 'spell'),
       choices: [
         ...entries.map((it) => ({
@@ -499,31 +534,81 @@ class Creation {
           label: it.name,
           img: resolvePf2eIcon(it.img, 'spellcastingEntry'),
         })),
-        ...kinds.map((kind) => ({ value: `item:${kind}`, label: SPELL_ITEM_NAMES[kind][locale] })),
+        { value: MAKE_ITEM, label: t('Создать магический предмет…', 'Create a spellcasting item…') },
       ],
     });
-    const value = answer.kind === 'value' ? String(answer.value) : '';
-    const kind = kinds.find((it) => value === `item:${it}`);
-    return kind ? { kind } : { entryId: value, rank: null, slot: null };
+    const value = answer.kind === 'value' ? String(answer.value) : MAKE_ITEM;
+    return value === MAKE_ITEM ? null : { entryId: value, rank: null, slot: null };
   }
 
-  private async addSpellItem(spell: ItemDocument, kind: SpellItemKind): Promise<void> {
+  /** The window that makes a scroll or a wand of a spell (`SpellcastingItemCreator`). */
+  private async askSpellItem(
+    spell: ItemDocument,
+    mystified: boolean,
+  ): Promise<{ readonly kind: SpellItemKind; readonly rank: number; readonly mystified: boolean }> {
     const { locale } = this.input;
-    const ranks = spellItemOptions(spell).find((it) => it.kind === kind)?.ranks ?? [];
-    let rank = ranks[0] ?? 1;
-    if (ranks.length > 1) {
-      const answer = await this.ask({
-        flag: 'spellRank',
-        effectName: spell.name,
-        prompt: locale === 'ru' ? 'Какого круга?' : 'Of which rank?',
-        img: resolvePf2eIcon(spell.img, 'spell'),
-        choices: ranks.map((value) => ({
-          value,
-          label: locale === 'ru' ? `${value} круг` : `Rank ${value}`,
-        })),
-      });
-      if (answer.kind === 'value') rank = Number(answer.value);
-    }
+    const t = (ru: string, en: string): string => (locale === 'ru' ? ru : en);
+    const kinds = spellItemOptions(spell);
+    const isCantrip = isCantripSpell(spell);
+    const [first] = kinds;
+    const answer = await this.ask({
+      flag: 'spellItem',
+      effectName: t('Создание магического предмета', 'Creating Spellcasting Item'),
+      prompt: t(`Создать предмет из заклинания «${spell.name}»`, `Create an item from ${spell.name}`),
+      img: resolvePf2eIcon(spell.img, 'spell'),
+      choices: [],
+      form: {
+        submitLabel: t('Создать предмет', 'Create Item'),
+        fields: [
+          {
+            name: 'kind',
+            kind: 'select',
+            label: t('Тип предмета', 'Item type'),
+            options: kinds.map(({ kind }) => ({
+              value: kind,
+              label: SPELL_ITEM_NAMES[kind][locale],
+              ...(isCantrip ? { ref: blankOf(kind, 1) } : {}),
+            })),
+          },
+          ...(isCantrip
+            ? []
+            : [
+                {
+                  name: 'rank',
+                  kind: 'select' as const,
+                  label: t('Круг', 'Rank'),
+                  options: kinds.flatMap(({ kind, ranks }) =>
+                    ranks.map((rank) => ({
+                      value: String(rank),
+                      label: t(`${rank} круг`, `Rank ${rank}`),
+                      ref: blankOf(kind, rank),
+                      when: { kind },
+                    })),
+                  ),
+                },
+              ]),
+          {
+            name: 'mystified',
+            kind: 'checkbox',
+            label: t('Неопознанный', 'Mystify'),
+            initial: mystified,
+          },
+        ],
+      },
+    });
+    const given = answer.kind === 'value' ? rec(answer.value) : {};
+    const chosen = kinds.find(({ kind }) => kind === given.kind) ?? first!;
+    const rank = Number(given.rank);
+    return {
+      kind: chosen.kind,
+      rank: chosen.ranks.includes(rank) ? rank : chosen.ranks[0]!,
+      mystified: given.mystified === undefined ? mystified : given.mystified === true,
+    };
+  }
+
+  private async addSpellItem(spell: ItemDocument, hidden: boolean): Promise<void> {
+    const { locale } = this.input;
+    const { kind, rank, mystified } = await this.askSpellItem(spell, hidden);
     const blank = await this.resolve(blankOf(kind, rank) ?? '');
     if (!blank) {
       this.say(
@@ -534,19 +619,12 @@ class Creation {
       return;
     }
     const made = this.fitted(stamped(itemFromSpell(blank, spell, kind, rank, locale)));
-    const item = this.putAway(made, null);
-    const same = kind === 'scroll' && findStack(this.items, item, { anywhere: true });
-    if (same) {
-      this.put(withSystem(same, { quantity: itemQuantity(same) + 1 }));
-      return;
-    }
-    if (isCantripSpell(spell)) {
-      this.put(item);
-      return;
-    }
-    const held = withSystem(spell, { entryId: item.id, heightenedRank: null, signature: false });
-    this.put(withSystem(item, { spellId: held.id }));
-    this.put(held);
+    const item = this.putAway(
+      mystified ? withSystem(made, { identified: false, unidentified: true }) : made,
+      null,
+    );
+    const same = findStack(this.items, item, { anywhere: true });
+    this.put(same ? withSystem(same, { quantity: itemQuantity(same) + 1 }) : item);
   }
 
   /** A feat goes into its slot and remembers the level it was taken at (`FeatGroup#insertFeat`). */

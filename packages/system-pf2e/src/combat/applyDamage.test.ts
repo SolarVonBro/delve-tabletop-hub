@@ -9,6 +9,7 @@ import {
 } from '@delve/shared';
 import type { CheckSide, CombatDamageApplyInput, CombatDamageApplyResult } from '@delve/sdk';
 import { PF2E_DAMAGE_VOCABULARY } from '../damage/index.js';
+import { raisedShieldEffect } from '../effects/index.js';
 import { createPf2eActor, createPf2eItem } from '../schemas/index.js';
 import { preparePf2eActor } from '../actors/index.js';
 import { applyDamage, blockingShields, undoDamage } from './applyDamage.js';
@@ -79,12 +80,11 @@ const after = (who: Made, result: CombatDamageApplyResult): Made => ({
   },
 });
 
-const shield = (raised = true, rest: Record<string, unknown> = {}) =>
+const shield = (rest: Record<string, unknown> = {}) =>
   createPf2eItem('shield', 'Стальной щит', {
     hardness: 5,
-    hp: { value: 20, max: 20, brokenThreshold: 10 },
+    hp: { value: 20, max: 20 },
     carryType: 'held',
-    raised,
     ...rest,
   });
 
@@ -120,7 +120,7 @@ describe('damage of one creature', () => {
 
   it('shares the blow with a raised shield', () => {
     const item = shield();
-    const who = make('character', hp(30, 30), [item]);
+    const who = make('character', hp(30, 30), [item, raisedShieldEffect()]);
     const result = hit(who, roll('12[slashing]'), { shieldBlock: true });
     expect(result.applied).toBe(7);
     expect(result.text).toBe(
@@ -135,15 +135,16 @@ describe('damage of one creature', () => {
   });
 
   it('warns when the shield cannot block, and hurts in full', () => {
-    const lowered = hit(make('character', hp(30, 30), [shield(false)]), roll('12[slashing]'), {
+    const lowered = hit(make('character', hp(30, 30), [shield()]), roll('12[slashing]'), {
       shieldBlock: true,
     });
     expect(lowered.applied).toBe(12);
     expect(lowered.warnings).toEqual(['Рин не поднял свой щит.']);
-    const broken = shield(true, { hp: { value: 8, max: 20, brokenThreshold: 10 } });
+    const broken = shield({ hp: { value: 8, max: 20 } });
     expect(
-      hit(make('character', hp(30, 30), [broken]), roll('12[slashing]'), { shieldBlock: true })
-        .warnings[0],
+      hit(make('character', hp(30, 30), [broken, raisedShieldEffect()]), roll('12[slashing]'), {
+        shieldBlock: true,
+      }).warnings[0],
     ).toContain('сломан');
     expect(
       hit(make('character', hp(30, 30)), roll('12[slashing]'), { shieldBlock: true }).warnings,
@@ -159,16 +160,19 @@ describe('damage of one creature', () => {
   });
 
   it('blocks with the chosen shield when the creature has raised any', () => {
-    const spare = shield(false, { hardness: 3 });
+    const spare = shield({ hardness: 3 });
     const damage = roll('12[slashing]');
-    const both = hit(make('character', hp(30, 30), [shield(), spare]), damage, {
-      shieldBlock: spare.id,
-    });
+    const both = hit(
+      make('character', hp(30, 30), [shield(), spare, raisedShieldEffect()]),
+      damage,
+      {
+        shieldBlock: spare.id,
+      },
+    );
     expect(both).toMatchObject({ applied: 9, warnings: [] });
-    expect(both.actorItemsPatch?.map((it) => (it.system.hp as { value: number }).value)).toEqual([
-      20, 11,
-    ]);
-    const none = make('character', hp(30, 30), [shield(false), spare]);
+    const shields = both.actorItemsPatch?.filter((it) => it.type === 'shield');
+    expect(shields?.map((it) => (it.system.hp as { value: number }).value)).toEqual([20, 11]);
+    const none = make('character', hp(30, 30), [shield(), spare]);
     expect(hit(none, damage, { shieldBlock: spare.id }).warnings).toEqual([
       'Рин не поднял свой щит.',
     ]);
@@ -292,7 +296,10 @@ describe('at zero hit points', () => {
 describe('undo', () => {
   it('gives back the difference and keeps what happened since', () => {
     const item = shield();
-    const who = make('character', { attributes: { hp: { value: 30, max: 30, temp: 3 } } }, [item]);
+    const who = make('character', { attributes: { hp: { value: 30, max: 30, temp: 3 } } }, [
+      item,
+      raisedShieldEffect(),
+    ]);
     const result = hit(who, roll('{12[slashing],1d6[persistent,fire]}'), { shieldBlock: true });
     const hurt = after(who, result);
     // Healed by two in the meantime

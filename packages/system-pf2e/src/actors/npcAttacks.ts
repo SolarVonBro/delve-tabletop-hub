@@ -90,8 +90,10 @@ function attackOf(
   npc: NpcAttacker,
 ): ItemDocument {
   const { weapon, range, isThrown } = usage;
-  const { damage, slug, rules, reload } = weapon.system as unknown as WeaponSystemData;
-  const { die, damageType, splash, persistent } = damage;
+  const { damage, slug, rules, reload, splashDamage } =
+    weapon.system as unknown as WeaponSystemData;
+  const { die, damageType, persistent } = damage;
+  const splash = splashDamage.value;
   const dice = npcAttackDice(npc.baseLevel);
   const flat =
     (npc.abilities[range && !isThrown ? 'dex' : 'str'] ?? 0) + (npc.level > 1 ? dice : 0);

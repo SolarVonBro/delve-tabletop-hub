@@ -22,8 +22,7 @@ const make = (type: string, id: string, system: Raw = {}, name = id): ItemDocume
   createPf2eItem(type as never, name, system as never, { id }) as ItemDocument;
 const goods = (): ItemDocument[] => [
   make('weapon', 'sword', { bulk: 1, price: { value: { gp: 1 }, per: 1 } }, 'Longsword'),
-  make('consumable', 'arrows', {
-    category: 'ammo',
+  make('ammo', 'arrows', {
     quantity: 20,
     bulk: 'L',
     price: { value: { sp: 1 }, per: 10 },

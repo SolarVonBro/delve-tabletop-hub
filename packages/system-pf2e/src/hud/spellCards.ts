@@ -16,6 +16,7 @@ import { derivedOf } from '../checks/context.js';
 import { inspection } from '../checks/inspection.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import {
+  findSpell,
   isCantripSpell,
   isFocusSpell,
   loadSpell,
@@ -48,6 +49,8 @@ import { getStatistic } from './stats.js';
 export interface CastStatistic {
   /** Spellcasting entry the spell is cast with; empty = the creature has none. */
   readonly entryId: string;
+  /** `null`: that of the entry, or none. */
+  readonly tradition?: string | null;
   readonly dc: number | null;
   readonly attack: number | null;
   readonly attackReport?: RollInspectionReport;
@@ -151,11 +154,13 @@ export function spellCard(ctx: HudActionContext, input: SpellCardInput): SheetCh
         : isFocusSpell(spell)
           ? t('Фокусное заклинание', 'Focus Spell')
           : t('Заклинание', 'Spell');
-  const tradition = text(
-    sysOf(ctx.prepared.items.find((it) => it.id === stats.entryId) ?? spell).tradition,
-  );
+  const tradition =
+    stats.tradition ||
+    text(sysOf(ctx.prepared.items.find((it) => it.id === stats.entryId) ?? spell).tradition);
   const card: SheetChatCardRequest = {
     itemId: spell.id,
+    // A scroll is gone with its spell, but the buttons of the card still need it
+    ...(ctx.actor.items.some((it) => it.id === spell.id) ? {} : { item: spell }),
     title: loaded.name,
     subtitle:
       input.subtitle ??
@@ -243,12 +248,16 @@ function castInspection(
   entryId: string,
   { castRank: rank, variantId }: LoadedSpell,
 ): RollInspection {
-  const cast = spellCast(prepared, {
-    item: spell.id,
-    entry: entryId,
-    rank,
-    ...(variantId ? { variant: variantId } : {}),
-  });
+  const cast = spellCast(
+    prepared,
+    {
+      item: spell.id,
+      entry: entryId,
+      rank,
+      ...(variantId ? { variant: variantId } : {}),
+    },
+    spell,
+  );
   const tradition = cast?.tradition ? [`${cast.tradition}-spell-dc`] : [];
   return inspection(
     'spell-cast',
@@ -262,8 +271,8 @@ export function changeSpellVariant(
   ctx: HudActionContext,
   input: Pick<SpellCardInput, 'rank' | 'stats' | 'variantId'> & { readonly spellId: string },
 ): TokenHudInteractionResult {
-  const spell = ctx.prepared.items.find((it) => it.type === 'spell' && it.id === input.spellId);
-  if (!spell) return refuse(ctx.t('Этого заклинания больше нет', 'This spell is gone'));
+  const spell = findSpell(ctx.prepared.items, input.spellId) ?? ctx.viewer.card?.item;
+  if (spell?.type !== 'spell') return refuse(ctx.t('Этого заклинания больше нет', 'This spell is gone'));
   const subtitle = ctx.viewer.card?.subtitle;
   return { chatCard: spellCard(ctx, { ...input, spell, subtitle }), replacesCard: true };
 }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { ActorItemsProvider } from '@delve/sdk';
+import type { ActorItemAnswer, ActorItemQuestion, ActorItemsProvider } from '@delve/sdk';
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import { preparePf2eActor } from '../actors/index.js';
 import type { Pf2eCompendiumEntry } from '../compendium/index.js';
@@ -158,6 +158,35 @@ describe('things put on the sheet', () => {
   });
 });
 
+describe('special ammunition', () => {
+  const special = () => make('ammo', 'silver', { baseItem: null, craftableAs: [], quantity: 5 });
+  const asked: string[] = [];
+  const choose =
+    (value: string | null) =>
+    async ({ prompt, choices }: ActorItemQuestion): Promise<ActorItemAnswer> => {
+      asked.push(prompt, ...choices.map((it) => `${it.group}: ${it.label}`));
+      return value ? { kind: 'value', value } : { kind: 'none' };
+    };
+
+  it('asks what it is made as and joins the same', async () => {
+    const first = await add(who(), special(), { choose: choose('bolts') });
+    expect(asked).toEqual(expect.arrayContaining(['General: Bolts', 'General: Arrows']));
+    expect(first.create[0]!.system).toMatchObject({ baseItem: 'bolts', quantity: 5 });
+
+    const more = await add(who([...first.create]), special(), { choose: choose('bolts') });
+    expect(more.create).toEqual([]);
+    expect(more.update[0]!.system.quantity).toBe(10);
+  });
+
+  it('may be left for later, a closed question adds nothing', async () => {
+    const open = await add(who(), special(), { choose: choose(null) });
+    expect(open.create[0]!.system.baseItem).toBeNull();
+    expect(await add(who(), special())).toBeNull();
+    const plain = make('ammo', 'arrows', { baseItem: 'arrows' });
+    expect((await add(who(), plain)).create).toHaveLength(1);
+  });
+});
+
 describe('things from another creature', () => {
   const take = (items: ItemDocument[], id: string, quantity?: number) =>
     provider.takeItem!({ actor: who(items), locale: 'en', id, quantity })!;
@@ -175,21 +204,21 @@ describe('things from another creature', () => {
     expect(apart.create.map((it) => it.system.quantity)).toEqual([2]);
   });
 
-  it('bring what is in them and their spells', async () => {
+  it('bring what is in them, a staff its spells as well', async () => {
     const { given, left } = take(
       [
         make('backpack', 'bag'),
-        make('consumable', 'wand', { containerId: 'bag', carryType: 'stowed', spellId: 'spell' }),
-        make('spell', 'spell', { entryId: 'wand' }),
+        make('weapon', 'staff', { containerId: 'bag', carryType: 'stowed' }),
+        make('spell', 'spell', { entryId: 'staff' }),
       ],
       'bag',
     );
-    expect(left.remove).toEqual(['bag', 'wand', 'spell']);
+    expect(left.remove).toEqual(['bag', 'staff', 'spell']);
     const [item, ...companions] = given;
     const { create } = await add(who(), item!, { companions });
-    const [bag, wand, spell] = create;
+    const [bag, staff, spell] = create;
     expect(create).toHaveLength(3);
-    expect(wand!.system).toMatchObject({ containerId: bag!.id, spellId: spell!.id });
-    expect(spell!.system.entryId).toBe(wand!.id);
+    expect(staff!.system).toMatchObject({ containerId: bag!.id });
+    expect(spell!.system.entryId).toBe(staff!.id);
   });
 });

@@ -522,6 +522,23 @@ export const ACTION_CHECKS: Readonly<Record<string, ActionCheckDef>> = {
       ],
     },
   },
+  'trick-magic-item': {
+    traits: ['manipulate'],
+    notes: {
+      success: [
+        'До конца этого хода вы можете активировать предмет так, как если бы умели им пользоваться.',
+        'For the rest of the current turn, you can spend actions to activate the item as if you could normally use it.',
+      ],
+      failure: [
+        'Вы не можете применить предмет и пытаться обмануть его снова в этом ходу.',
+        "You can't use the item or try to trick it again this turn.",
+      ],
+      criticalFailure: [
+        'Вы не можете применить предмет и пытаться обмануть его снова до следующих ежедневных приготовлений.',
+        "You can't use the item, and you can't try to trick it again until your next daily preparations.",
+      ],
+    },
+  },
   'identify-alchemy': {
     traits: ['concentrate', 'exploration', 'secret'],
     notes: {

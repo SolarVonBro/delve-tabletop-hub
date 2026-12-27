@@ -1,12 +1,16 @@
 import type { ActorDocument, ItemDocument } from '@delve/shared';
-import { isUnidentifiedItem, num, rec, sysOf, text, type HudLocale } from '../hud/shared.js';
+import { isUnidentifiedItem, num, rec, sysOf, type HudLocale } from '../hud/shared.js';
 import { containerOf, stowsItems } from '../inventory/index.js';
-import { isCantripSpell, spellBaseRank } from '../magic/index.js';
+import {
+  embeddedSpell,
+  isCantripSpell,
+  isSpellConsumable,
+  spellBaseRank,
+} from '../magic/index.js';
 import {
   autoRankOf,
   castRankIn,
   consumableRank,
-  consumableSpell,
   countsUses,
   entryForItem,
   focusPoolOf,
@@ -211,9 +215,6 @@ export interface SpellItemView {
   readonly groups: readonly SpellGroup[];
 }
 
-export const isSpellConsumable = (item: ItemDocument): boolean =>
-  item.type === 'consumable' && ['scroll', 'wand'].includes(text(sysOf(item).category));
-
 /** What lies in a bandolier or a sheath stays at hand. */
 const isStowed = (actor: ActorDocument, item: ItemDocument): boolean => {
   const container = containerOf(actor.items, item);
@@ -250,7 +251,7 @@ export function spellItemsOf(prepared: ActorDocument, locale: HudLocale): SpellI
           {
             item,
             kind: 'staff',
-            entry: statisticForItem(entries, spells[0]!),
+            entry: statisticForItem(prepared, entries, spells[0]!, item),
             mustDraw,
             charges,
             groups: ranks.map((rank) => ({
@@ -271,11 +272,11 @@ export function spellItemsOf(prepared: ActorDocument, locale: HudLocale): SpellI
         ];
       }
       if (!isSpellConsumable(item) || num(sysOf(item).quantity, 1) < 1) return [];
-      const spell = consumableSpell(prepared, item);
-      const entry = spell && entryForItem(entries, spell, item);
+      const spell = embeddedSpell(item);
+      const entry = spell && entryForItem(prepared, entries, spell, item);
       if (!spell || !entry) return [];
       const cantrip = isCantripSpell(spell);
-      const rank = Math.max(consumableRank(item), spellBaseRank(spell));
+      const rank = consumableRank(item);
       const uses = rec(sysOf(item).uses);
       const max = Math.max(1, num(uses.max, 1));
       const left = Math.max(0, num(uses.value, max));

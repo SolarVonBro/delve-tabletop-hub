@@ -10,11 +10,12 @@ import type {
   SheetModifierEntry,
   SheetRollRequest,
 } from '@delve/sdk';
-import type {
-  ActorDocument,
-  RollEdits,
-  StructuredRollCard,
-  TokenDocument,
+import {
+  itemOfMessage,
+  type ActorDocument,
+  type RollEdits,
+  type StructuredRollCard,
+  type TokenDocument,
 } from '@delve/shared';
 import {
   addToFormula,
@@ -147,8 +148,16 @@ function prepareKnownDamage(
   const automation = world.automation();
   if (request.kind !== 'damage' || !damage || !automation?.prepareDamage) return null;
   const against = opposerOf(world, request, target);
+  const message = damage.message ? world.message(damage.message) : null;
+  // The card of somebody else says nothing about this creature
+  const item = message?.speaker.actor === subject.actor?.id ? itemOfMessage(message) : null;
   return prepared(() =>
-    automation.prepareDamage!({ ...situation(world, request, subject, against), damage, edits }),
+    automation.prepareDamage!({
+      ...situation(world, request, subject, against),
+      damage,
+      item,
+      edits,
+    }),
   );
 }
 

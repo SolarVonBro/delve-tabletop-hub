@@ -98,7 +98,13 @@ export function applyModifierAdjustments(
 
   const applied = new Map<ModifierAdjustmentEntry, number>();
   const adjust = (mod: Pf2eModifierInput): Pf2eModifierInput => {
-    const own = applicable.filter((adj) => !adj.targetSlug || adj.targetSlug === mod.slug);
+    const own = applicable.filter(
+      (adj) =>
+        !adj.targetSlug ||
+        adj.targetSlug === mod.slug ||
+        // The modifier of an attribute is known by the attribute alone: `dex`
+        (mod.type === 'ability' && adj.targetSlug === mod.ability),
+    );
     if (own.length === 0) return mod;
     const known = own.some((adj) => adj.predicate.length > 0)
       ? new Set([...rollOptions, ...modifierRollOptions(mod, domains)])

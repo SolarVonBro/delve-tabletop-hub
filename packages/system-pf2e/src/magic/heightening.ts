@@ -42,20 +42,28 @@ export function computeSpellcastingStatistics(input: {
   proficiencyRank: ProficiencyRank;
   actorLevel: number;
   proficiencyWithoutLevel?: boolean;
+  /** Who has no proficiency still adds the level (Trick Magic Item). */
+  untrainedAddsLevel?: boolean;
   extraAttackModifiers?: readonly Pf2eModifierInput[];
   extraDcModifiers?: readonly Pf2eModifierInput[];
   extraCounteractModifiers?: readonly Pf2eModifierInput[];
   rollOptions?: ReadonlySet<string>;
 }): SpellcastingStatistics {
+  const addsLevel =
+    input.untrainedAddsLevel === true &&
+    input.proficiencyRank === 0 &&
+    !input.proficiencyWithoutLevel;
   const proficiency = (rank: ProficiencyRank): Pf2eModifierInput => ({
     slug: `proficiency-spellcasting-${input.tradition}`,
     label: PROFICIENCY_RANK_LABELS[rank].ru,
     labelRu: PROFICIENCY_RANK_LABELS[rank].ru,
     labelEn: PROFICIENCY_RANK_LABELS[rank].en,
     type: 'proficiency',
-    modifier: calculateProficiencyBonus(input.actorLevel, rank, {
-      proficiencyWithoutLevel: input.proficiencyWithoutLevel,
-    }),
+    modifier: addsLevel
+      ? input.actorLevel
+      : calculateProficiencyBonus(input.actorLevel, rank, {
+          proficiencyWithoutLevel: input.proficiencyWithoutLevel,
+        }),
   });
   const opts = input.rollOptions ?? new Set<string>();
 
@@ -88,7 +96,7 @@ export function computeSpellcastingStatistics(input: {
     `Нейтрализация (${input.name})`,
     [
       attribute,
-      proficiency(input.proficiencyRank || 1),
+      proficiency(addsLevel ? 0 : input.proficiencyRank || 1),
       ...(input.extraCounteractModifiers ?? []),
     ],
     opts,

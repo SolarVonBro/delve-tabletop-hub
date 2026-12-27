@@ -216,14 +216,11 @@ const patchConditions = (patch: ConditionPatch): void =>
   patchSystem({ conditions: withConditions(rawSys.value.conditions, patch) });
 
 function adjustShieldHp(nextHp: number): void {
-  if (!props.ctx.editable || !derived.value?.shield) return;
-  const shield = preparedActor.value?.items.find((i) => i.id === derived.value?.shield?.itemId);
-  if (!shield) return;
-  const hpObj = (shield.system?.['hp'] as { value: number; max: number } | undefined) ?? {
-    value: derived.value.shield.hp,
-    max: derived.value.shield.maxHp,
-  };
-  const clamped = Math.max(0, Math.min(hpObj.max, Math.trunc(nextHp)));
+  const inUse = derived.value?.shield;
+  const shield = props.ctx.getRawDocument()?.items.find((i) => i.id === inUse?.itemId);
+  if (!props.ctx.editable || !inUse || !shield) return;
+  const hpObj = shield.system['hp'] as { value: number; max: number } | undefined;
+  const clamped = Math.max(0, Math.min(inUse.maxHp, Math.trunc(nextHp)));
   props.ctx.updateEmbeddedItem(shield.id, {
     system: { ...shield.system, hp: { ...hpObj, value: clamped } },
   });

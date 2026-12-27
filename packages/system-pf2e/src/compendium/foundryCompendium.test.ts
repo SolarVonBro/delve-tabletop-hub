@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import type { ActorDocument, ItemDocument } from '@delve/shared';
+import { embeddedSpell } from '../magic/index.js';
 import { LazyPf2eCompendiumStore } from '../ui/lazyCompendiumStore.js';
 import {
   Pf2eBilingualCompendium,
@@ -300,6 +302,100 @@ describe('Foundry pf2e -> Delve mapping', () => {
     const entryItem = actor.items.find((i) => i.type === 'spellcastingEntry')!;
     expect(entryItem.system.slots).toMatchObject({ '0': { preparedIds: ['npcSpellAAAAAAAA'] } });
     expect(compendium.instantiateDocument(weapon!, 'en').type).toBe('weapon');
+  });
+
+  it('keeps what makes gear special', () => {
+    const dart = mapFoundryItemSystem('weapon', {
+      usage: { value: 'held-in-one-hand', canBeAmmo: true },
+      bonus: { value: 2 },
+      specific: { material: { type: null, grade: null }, runes: { potency: 1 } },
+    })!.system;
+    expect(dart).toMatchObject({ usage: 'held-in-one-hand', canBeAmmo: true, bonus: { value: 2 } });
+    expect(dart.specific).toBeTruthy();
+    const barding = { category: 'light-barding', baseItem: 'leather-barding' };
+    expect(mapFoundryItemSystem('armor', barding)!.system).toMatchObject(barding);
+  });
+
+  it('knows ammunition, books and the material of a bullet', () => {
+    const system = (type: string, sys: Record<string, unknown>) =>
+      mapFoundryItemSystem(type, sys)!.system;
+    expect(
+      system('ammo', { baseItem: 'magazine-repeating-crossbow', uses: { value: 5, max: 5 } }),
+    ).toMatchObject({
+      baseItem: 'repeating-crossbow-magazine',
+      craftableAs: null,
+      uses: { value: 5, max: 5, autoDestroy: true },
+    });
+    expect(system('ammo', { baseItem: null, craftableAs: ['rounds'] })).toMatchObject({
+      baseItem: null,
+      craftableAs: ['rounds'],
+    });
+    expect(system('book', { category: 'spell', capacity: 100, contents: ['a'] })).toMatchObject({
+      category: 'spell',
+      capacity: 100,
+      contents: ['a'],
+    });
+    const material = { type: null, grade: null, effects: ['silver'] };
+    expect(system('consumable', { category: 'other', material }).material).toEqual(material);
+  });
+
+  it('keeps the spell of a scroll with its translation', () => {
+    const doc = {
+      _id: 'scrollAAAAAAAAAA',
+      name: 'Scroll of Fear',
+      type: 'consumable',
+      system: {
+        category: 'scroll',
+        level: { value: 5 },
+        publication: ORC,
+        traits: { rarity: 'common', value: ['consumable', 'magical', 'scroll'] },
+        spell: {
+          _id: 'x',
+          _stats: { compendiumSource: 'Compendium.pf2e.spells-srd.Item.fearAAAAAAAAAAAA' },
+          name: 'Fear',
+          type: 'spell',
+          system: {
+            description: { value: '<p>You plant fear.</p>' },
+            level: { value: 1 },
+            location: { value: null, heightenedLevel: 3 },
+            traits: { rarity: 'common', traditions: ['arcane'], value: ['fear'] },
+          },
+        },
+      },
+    };
+    const overlay: FoundryRuOverlay = {
+      byId: new Map([['fearAAAAAAAAAAAA', { name: 'Страх', desc: '<p>Вы сеете страх.</p>' }]]),
+    };
+    const entry = mapFoundryDocument(doc, { pack: 'equipment', overlay } as never)!;
+    const compendium = new Pf2eBilingualCompendium();
+    const written = (locale: 'ru' | 'en') =>
+      embeddedSpell(compendium.instantiateDocument(entry, locale) as ItemDocument)!;
+    expect(written('ru')).toMatchObject({
+      name: 'Страх',
+      flags: { core: { sourceId: 'Compendium.pf2e.spells-srd.Item.fearAAAAAAAAAAAA' } },
+      system: { rank: 1, heightenedRank: 3, traditions: ['arcane'] },
+    });
+    expect(written('ru').system.description).toContain('сеете');
+    expect(written('en').name).toBe('Fear');
+    expect(written('en').system.description).toContain('plant');
+    expect(written('en').system).not.toHaveProperty('descriptionRu');
+  });
+
+  it('gives a creature its scrolls with the spells inside', () => {
+    const scroll = {
+      _id: 'scrollAAAAAAAAAA',
+      name: 'Scroll of Electric Arc',
+      type: 'consumable',
+      system: { category: 'scroll', spell: { ...SPELL_DOC, _id: 'x' } },
+    };
+    const npc = mapFoundryDocument({ ...NPC_DOC, items: [...NPC_DOC.items, scroll] }, {
+      pack: 'pathfinder-monster-core',
+      overlay: {},
+    } as never)!;
+    const actor = new Pf2eBilingualCompendium().instantiateDocument(npc, 'en') as ActorDocument;
+    expect(actor.items.filter((it) => it.name === 'Electric Arc')).toHaveLength(1);
+    const own = actor.items.find((it) => it.type === 'consumable')!;
+    expect(embeddedSpell(own)).toMatchObject({ name: 'Electric Arc', id: `${own.id}-spell` });
   });
 
   it('keeps how a spell is known and the places of prepared spells', () => {
@@ -672,12 +768,15 @@ describe('Phase 27 — Afflictions, Babele overlay merge, icons, extras and 6-ta
       remaster: true,
     });
     // Zero save (+0) is preserved rather than coerced to null, and stealth has no stored dc
-    expect(
-      (entry.system.attributes as { saves: Record<string, number | null> }).saves,
-    ).toEqual({ fortitude: 14, reflex: 8, will: 0 });
-    expect(
-      (entry.system.attributes as { stealth: Record<string, unknown> }).stealth,
-    ).toEqual({ value: 12, details: '(обучен)' });
+    expect((entry.system.attributes as { saves: Record<string, number | null> }).saves).toEqual({
+      fortitude: 14,
+      reflex: 8,
+      will: 0,
+    });
+    expect((entry.system.attributes as { stealth: Record<string, unknown> }).stealth).toEqual({
+      value: 12,
+      details: '(обучен)',
+    });
     expect(entry.facets).toMatchObject({ isComplex: true, stealthDc: 22, hasRu: true });
 
     // Hazard with null stealth and hp.details preserves null stealth and maps hp.details + emitsSound

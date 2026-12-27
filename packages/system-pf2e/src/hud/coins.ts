@@ -9,9 +9,8 @@ import {
   formatCoins,
   isCoinItem,
   isPhysicalItem,
-  itemQuantity,
   normalizeCoins,
-  priceInCopper,
+  assetValue,
   removeCoins,
   type Coins,
 } from '../inventory/index.js';
@@ -30,7 +29,7 @@ export const coinsOf = (actor: ActorDocument): Coins =>
   normalizeCoins(rec(actor.system.coins) as Partial<Coins>);
 
 /** The price of the whole stack in copper (`assetValue`). */
-export const assetCopper = (item: ItemDocument): number => priceInCopper(item, itemQuantity(item));
+export const assetCopper = (item: ItemDocument): number => assetValue(item);
 
 /** Money and the price of everything the viewer knows the price of. */
 export const totalWealth = (actor: ActorDocument, isGm: boolean): number =>

@@ -248,7 +248,7 @@ describe('starter world', async () => {
     expect(party).toHaveLength(3);
     // Gear linked to the catalogue can become a formula
     const gear = party.flatMap((a) =>
-      a.items.filter((i) => ['weapon', 'armor', 'shield', 'consumable'].includes(i.type)),
+      a.items.filter((i) => ['weapon', 'armor', 'shield', 'consumable', 'ammo'].includes(i.type)),
     );
     expect(gear.length).toBeGreaterThanOrEqual(11);
     for (const { flags } of gear) {

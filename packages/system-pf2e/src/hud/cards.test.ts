@@ -7,6 +7,7 @@ import type {
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { Pf2eCompendiumEntry } from '../compendium/index.js';
 import { pf2eEffectLibrary } from '../effects/effectLibrary.js';
+import { spellSource } from '../magic/index.js';
 import { createPf2eActor, createPf2eItem } from '../schemas/index.js';
 import { PF2E_TOKEN_HUD_PROVIDER } from './pf2eHudProvider.js';
 
@@ -195,9 +196,15 @@ describe('cards of items', () => {
       level: 5,
       quantity: 1,
       carryType: 'held',
-      spellId: 'fear',
+      spell: spellSource(
+        item('spell', 'fear', { rank: 1, defenseSave: 'will', traditions: ['arcane'] }),
+        3,
+      ),
     });
-    const actor = mage(scroll, item('spell', 'fear', { rank: 1, defenseSave: 'will' }));
+    const actor = mage(
+      scroll,
+      item('spellcastingEntry', 'arcane', { tradition: 'arcane', preparedType: 'prepared' }),
+    );
     const cast = run(actor, cardOf(actor, 'item-to-chat:scroll').actions![0]!.actionId);
     expect(cast.chatCard).toMatchObject({ title: 'fear', subtitle: 'Spell · Rank 3 · scroll' });
     expect(cast.actorItemsPatch!.some((it) => it.id === 'scroll')).toBe(false);

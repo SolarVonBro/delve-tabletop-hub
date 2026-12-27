@@ -74,7 +74,7 @@ function fighter(): ActorDocument {
           category: 'martial',
           group: 'sword',
           carryType: 'held',
-          damage: { dice: 1, die: 'd8', damageType: 'slashing', bonus: 0, splash: 0 },
+          damage: { dice: 1, die: 'd8', damageType: 'slashing' },
           traits: { value: ['versatile-p'], rarity: 'common' },
         },
       }),
@@ -363,7 +363,7 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
       type: 'weapon',
       system: {
         category: 'martial',
-        damage: { dice: 1, die: 'd8', damageType: 'slashing', bonus: 0, splash: 0 },
+        damage: { dice: 1, die: 'd8', damageType: 'slashing' },
       },
     });
     const { ctx, updates } = makeCtx(sword, { documentType: 'Item' });

@@ -1,21 +1,23 @@
 <script setup lang="ts">
-import { ref } from 'vue';
-import type { ActorDocument } from '@delve/shared';
+import { ref, watch } from 'vue';
 import type { SheetContext } from '@delve/sdk';
 import { DuiButton, DuiEnrichedText, DuiIconButton, DuiTextArea, useI18n } from '@delve/ui';
 
 /** Formatted text of a sheet: read as it is, changed in the editor after a press on the pencil. */
 const props = defineProps<{
-  ctx: SheetContext<ActorDocument>;
+  ctx: Pick<SheetContext, 'editable' | 'isGm' | 'richTextEditor'>;
   text: string;
   /** What the text is about: the name of the pencil button. */
   label: string;
   name: string;
 }>();
-const emit = defineEmits<{ save: [text: string] }>();
+const emit = defineEmits<{ save: [text: string]; editing: [open: boolean] }>();
 const { t } = useI18n();
 
 const draft = ref<string | null>(null);
+watch(draft, (now, before) => {
+  if ((now === null) !== (before === null)) emit('editing', now !== null);
+});
 
 function save(): void {
   if (draft.value !== null && draft.value !== props.text) emit('save', draft.value);

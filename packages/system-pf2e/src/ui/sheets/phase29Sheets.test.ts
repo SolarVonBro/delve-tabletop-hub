@@ -253,9 +253,14 @@ describe('Phase 29: Remaster NPC Sheet & All 23 Item Types', () => {
     expect(wrapper.find('[data-testid="pf2e-item-gm-notes"]').exists()).toBe(true);
 
     // Add trait via autocomplete suggestion
-    await wrapper.get('[data-testid="pf2e-item-trait-input"] input').setValue('fire');
+    const traitInput = wrapper.get('[data-testid="pf2e-item-trait-input"] input');
+    await traitInput.trigger('focus');
+    await traitInput.setValue('fire');
     await flushPromises();
-    await wrapper.get('[data-testid="pf2e-trait-suggestion"]').trigger('click');
+    await wrapper
+      .findAll('.dui-option')
+      .find((it) => it.text() === 'Fire')!
+      .trigger('click');
     await flushPromises();
     expect((getDoc().system['traits'] as { value: string[] }).value).toContain('fire');
 
@@ -375,15 +380,20 @@ describe('Phase 29: Hazard, Vehicle, Familiar & Party Sheets', () => {
     await flushPromises();
     // Broken at 20/40 HP -> Broken badge + AC 14 (-2) + Fortitude +8 (-2)
     expect(vWrap.find('[data-testid="pf2e-vehicle-broken"]').exists()).toBe(true);
-    expect(
-      (vWrap.get('[data-testid="pf2e-vehicle-ac"]').element as HTMLInputElement).value,
-    ).toBe('14');
+    expect((vWrap.get('[data-testid="pf2e-vehicle-ac"]').element as HTMLInputElement).value).toBe(
+      '14',
+    );
     expect(
       (vWrap.get('[data-testid="pf2e-vehicle-fortitude"]').element as HTMLInputElement).value,
     ).toBe('+8');
     // Text crew & passengers preserved (А15, Г3) and NO whole-sheet To Chat button (Г3)
-    expect((vWrap.get('[data-testid="pf2e-vehicle-crew"] input').element as HTMLInputElement).value).toBe('1 pilot, 2 gunners');
-    expect((vWrap.get('[data-testid="pf2e-vehicle-passengers"] input').element as HTMLInputElement).value).toBe('6 soldiers');
+    expect(
+      (vWrap.get('[data-testid="pf2e-vehicle-crew"] input').element as HTMLInputElement).value,
+    ).toBe('1 pilot, 2 gunners');
+    expect(
+      (vWrap.get('[data-testid="pf2e-vehicle-passengers"] input').element as HTMLInputElement)
+        .value,
+    ).toBe('6 soldiers');
     expect(vWrap.text()).not.toContain('To Chat');
     // Collision & Piloting buttons work (Г2)
     await vWrap.get('[data-testid="pf2e-vehicle-collision-btn"]').trigger('click');

@@ -37,9 +37,10 @@ import {
   pf2eEffectLibrary,
   slugRef,
 } from '../effects/index.js';
-import { num, rec, text } from '../hud/shared.js';
+import { num, publicImgOf, publicNameOf, rec, text } from '../hud/shared.js';
 import { getStatistic } from '../hud/stats.js';
 import { resolvePf2eIcon } from '../icons/index.js';
+import { TRICK_MAGIC_ITEM } from '../magic/index.js';
 import { calculateDegreeOfSuccess } from '../rules/modifiers/index.js';
 import { createPf2eItem } from '../schemas/index.js';
 import { actionCheckOf, type OutcomeSink, type Until } from './actionChecks.js';
@@ -408,6 +409,84 @@ function afflictionOutcome(
   };
 }
 
+interface LastingEffect {
+  readonly slug: string;
+  readonly description: string;
+  readonly icon: string;
+  readonly onToken: boolean;
+  /** What our rules read from it. */
+  readonly mark: Record<string, unknown>;
+}
+
+/** An effect of ours that lasts by the turns of the creature it comes from. */
+function lastingEffect(
+  name: string,
+  until: Until,
+  from: { readonly actor: ActorDocument | null; readonly token: TokenDocument | null },
+  extra: LastingEffect,
+): ItemDocument {
+  const item = createPf2eItem(
+    'effect',
+    name,
+    {
+      slug: extra.slug,
+      description: extra.description,
+      duration: {
+        value: until === 'turn-end' ? 0 : 1,
+        unit: 'rounds',
+        expiry: until === 'next-turn-start' ? 'turn-start' : 'turn-end',
+        sustained: false,
+      },
+      tokenIconShow: extra.onToken,
+    },
+    { img: extra.icon },
+  );
+  const origin = { actor: from.actor?.id ?? null, token: from.token?.id ?? null, item: null };
+  return {
+    ...item,
+    system: { ...item.system, context: { origin } },
+    flags: { ...item.flags, pf2e: { ...extra.mark, untilNextTurn: until !== 'turn-end' } },
+  };
+}
+
+/** A tricked scroll or wand can be used until the end of the turn without another check. */
+function trickOutcome(
+  { actor, token, check, degree }: CheckOutcomeInput,
+  t: (ru: string, en: string) => string,
+  locale: Locale,
+): CheckOutcomeResult | null {
+  const item = actor?.items.find((it) => it.id === check.item);
+  if (!actor || !item || (degree !== 'success' && degree !== 'criticalSuccess')) return null;
+  const isSame = (it: ItemDocument): boolean =>
+    rec(rec(rec(it.flags).pf2e).trickedItem).item === item.id;
+  const name = publicNameOf(item, locale);
+  const effect = lastingEffect(
+    `${TRICK_MAGIC_ITEM[locale]}: ${name}`,
+    'turn-end',
+    { actor, token },
+    {
+      slug: 'effect-trick-magic-item',
+      description: t(
+        `До конца хода можно применять предмет «${name}» без новой проверки.`,
+        `${name} can be used without another check until the end of the turn.`,
+      ),
+      icon: publicImgOf(item),
+      onToken: false,
+      mark: { trickedItem: { item: item.id, skill: check.statistic } },
+    },
+  );
+  return {
+    changes: [
+      {
+        who: 'self',
+        addItems: [effect],
+        removeItemIds: actor.items.filter(isSame).map((it) => it.id),
+      },
+    ],
+    lines: [t(`Предмет подчинился до конца хода: ${name}`, `Usable until the end of the turn: ${name}`)],
+  };
+}
+
 export function resolveCheckOutcome(input: CheckOutcomeInput): CheckOutcomeResult | null {
   const { check, degree } = input;
   const locale: Locale = input.locale ?? 'ru';
@@ -415,6 +494,7 @@ export function resolveCheckOutcome(input: CheckOutcomeInput): CheckOutcomeResul
 
   if (check.action === RECOVERY) return recoveryOutcome(input, t, locale);
   if (check.action === AFFLICTION_SAVE) return afflictionOutcome(input, t, locale);
+  if (check.action === TRICK_MAGIC_ITEM.slug) return trickOutcome(input, t, locale);
 
   if (check.action === 'recall-knowledge' && !check.statistic) {
     return { changes: [], ...knowledgeReport(input, locale) };
@@ -479,41 +559,8 @@ export function resolveCheckOutcome(input: CheckOutcomeInput): CheckOutcomeResul
   const lasting = (
     name: string,
     { until, by }: { readonly until: Until; readonly by: Who },
-    extra: {
-      slug: string;
-      description: string;
-      icon: string;
-      onToken: boolean;
-      mark: Record<string, unknown>;
-    },
-  ): ItemDocument => {
-    const item = createPf2eItem(
-      'effect',
-      name,
-      {
-        slug: extra.slug,
-        description: extra.description,
-        duration: {
-          value: until === 'turn-end' ? 0 : 1,
-          unit: 'rounds',
-          expiry: until === 'next-turn-start' ? 'turn-start' : 'turn-end',
-          sustained: false,
-        },
-        tokenIconShow: extra.onToken,
-      },
-      { img: resolvePf2eIcon(extra.icon, 'condition') },
-    );
-    const origin = {
-      actor: sides[by].actor?.id ?? null,
-      token: sides[by].token?.id ?? null,
-      item: null,
-    };
-    return {
-      ...item,
-      system: { ...item.system, context: { origin } },
-      flags: { ...item.flags, pf2e: { ...extra.mark, untilNextTurn: until !== 'turn-end' } },
-    };
-  };
+    extra: LastingEffect,
+  ): ItemDocument => lastingEffect(name, until, sides[by], extra);
 
   const sink: OutcomeSink = {
     holds: ['grabbed', 'restrained'].some(
@@ -534,7 +581,7 @@ export function resolveCheckOutcome(input: CheckOutcomeInput): CheckOutcomeResul
         lasting(conditionName(slug), lasts, {
           slug: `effect-${check.action}-${slug}`,
           description: '',
-          icon: `icons/conditions/${slug}.webp`,
+          icon: resolvePf2eIcon(`icons/conditions/${slug}.webp`, 'condition'),
           onToken: false,
           mark: { timedCondition: slug },
         }),
@@ -608,7 +655,7 @@ export function resolveCheckOutcome(input: CheckOutcomeInput): CheckOutcomeResul
                 'Застигнут врасплох против атак ближнего боя второго участника Финта.',
                 'Off-guard against melee attacks of the other creature in the Feint.',
               ),
-          icon: 'icons/conditions/off-guard.webp',
+          icon: resolvePf2eIcon('icons/conditions/off-guard.webp', 'condition'),
           onToken: true,
           mark: {
             offGuardAgainst: {

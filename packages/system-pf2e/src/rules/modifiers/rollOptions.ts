@@ -144,9 +144,15 @@ function extractActorInput(actor: ActorDocument | RollOptionsActorInput): RollOp
     if (item.type === 'armor' && isys.equipped === true && typeof isys.category === 'string') {
       armorCategory = isys.category;
     } else if (item.type === 'shield' && isys.equipped === true && !shield?.raised) {
-      const own = Number((isys.hp as { value?: unknown } | undefined)?.value ?? 1);
-      const broken = own <= (Number(isys.brokenThreshold) || 0);
-      shield = { raised: isys.raised === true && !broken, broken, destroyed: own <= 0 };
+      const hp = isys.hp as { value?: unknown; max?: unknown } | undefined;
+      const state = (isys.derived as { shield?: { isBroken: boolean; isDestroyed: boolean } })
+        ?.shield;
+      const own = Number(hp?.value ?? 1);
+      shield = {
+        raised: false,
+        broken: state?.isBroken ?? own <= Math.floor((Number(hp?.max) || 0) / 2),
+        destroyed: state?.isDestroyed ?? own <= 0,
+      };
     } else if (item.type === 'condition') {
       const condSlug = typeof isys.slug === 'string' && isys.slug ? isys.slug : slug;
       const valObj = isys.value as Record<string, unknown> | undefined;

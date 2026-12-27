@@ -20,11 +20,10 @@ export const readyShields = (items: readonly ItemDocument[]): ItemDocument[] =>
     return shield !== undefined && !shield.isBroken && !shield.isDestroyed;
   });
 
-/** The shield a creature uses: a raised one before the others, a broken one last (`Creature#heldShield`). */
+/** The shield a creature uses, a broken one last (`Creature#heldShield`). */
 export function heldShield(items: readonly ItemDocument[]): ItemDocument | null {
   const ready = readyShields(items);
   return (
-    ready.find((item) => item.system.raised === true) ??
     ready[0] ??
     items.find((item) => item.type === 'shield' && item.system.equipped === true) ??
     null
@@ -49,7 +48,8 @@ export function shieldState(
         hardness: own.effectiveHardness,
         hp: { value: Number(rec(item.system.hp).value) || 0, max: own.effectiveMaxHp },
         brokenThreshold: own.effectiveBrokenThreshold,
-        raised: item.system.raised === true,
+        // The effect Raise a Shield does it
+        raised: false,
         broken: own.isBroken,
         destroyed: own.isDestroyed,
       },

@@ -22,10 +22,9 @@ import {
   bulkItemOf,
   calculateInventoryBulk,
   coinsToCopper,
+  assetValue,
   isPhysicalItem,
-  itemQuantity,
   normalizeCoins,
-  priceInCopper,
   splitCoinsEvenly,
   type BulkInventoryItem,
   type Coins,
@@ -1508,7 +1507,7 @@ function actorWealthCp(actor: ActorDocument): { coinsCp: number; totalWealthCp: 
   );
   const itemsCp = (actor.items ?? [])
     .filter((it) => isPhysicalItem(it))
-    .reduce((sum, it) => sum + priceInCopper(it, itemQuantity(it)), 0);
+    .reduce((sum, it) => sum + assetValue(it), 0);
   return { coinsCp, totalWealthCp: coinsCp + itemsCp };
 }
 

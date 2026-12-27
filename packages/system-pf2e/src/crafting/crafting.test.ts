@@ -227,6 +227,17 @@ describe('craft check', () => {
       check: { action: 'craft', statistic: 'crafting' },
       traits: ['downtime', 'manipulate'],
     });
+    expect(res.rollRequest!.content).toContain(`4 × @UUID[${uuid('elixir')}]{elixir}`);
+    // The text of every result, and what a day of work saves after a success
+    const notes = (degree: string) =>
+      res.rollRequest!.notes!.filter((it) => it.outcomes!.includes(degree as never));
+    expect(notes('success').map((it) => it.title)).toEqual([
+      'Success',
+      'Discount per Day',
+      'Days until no Additional Cost',
+    ]);
+    expect(notes('failure')).toHaveLength(1);
+    expect(notes('criticalFailure')).toHaveLength(1);
     const buttons = res.rollRequest!.actions!;
     expect(buttons.map((it) => [it.label, it.outcomes])).toEqual([
       ['Pay 6 gp Material Costs and Craft', ['criticalSuccess', 'success']],
@@ -280,6 +291,22 @@ describe('craft check', () => {
     expect(check.rollRequest).toBeDefined();
   });
 
+  it('takes any item with the action Craft', () => {
+    const asked = run(who([uuid('sword')]), 'use-alternate:crafting:craft')!;
+    expect(asked.panel).toEqual({ id: 'pf2e-craft-any', arg: 'any?' });
+    expect(asked.rollRequest).toBeUndefined();
+    const other = run(who([]), 'use-alternate:crafting:craft?statistic=society&dc=30')!;
+    expect(other.panel!.arg).toBe('any?skill=society&dc=30');
+    // Too high for the sheet, but the action only knows the DC of the level
+    const { rollRequest } = run(who([]), q('craft-any', { uuid: uuid('rareblade') }))!;
+    expect(rollRequest!.dc).toBeLessThan(formula('rareblade').dc);
+    expect(rollRequest!.actions!.length).toBeGreaterThan(0);
+    expect(run(who([]), q('craft-any', { uuid: uuid('sword'), dc: 30 }))!.rollRequest!.dc).toBe(30);
+    // A creature makes the check and pays nothing
+    const npc = run(createPf2eActor('npc', 'Smith'), q('craft-any', { uuid: uuid('sword') }))!;
+    expect(npc.rollRequest).toMatchObject({ check: { action: 'craft' }, actions: [] });
+  });
+
   it('asks which spell goes on a blank scroll', () => {
     const spells = [
       make('spellcastingEntry', 'e', { tradition: 'arcane' }),
@@ -298,8 +325,8 @@ describe('craft check', () => {
     const res = run(who([], spells), asked.dialog!.options![0]!.actionId)!;
     const [{ item, companions }] = res.receiveItems as [(typeof res.receiveItems & {})[0]];
     expect(item.name).toContain('fear');
-    expect(item.system.spellId).toBe(companions![0]!.id);
-    expect(companions![0]!.system.entryId).toBe(item.id);
+    expect(companions).toBeUndefined();
+    expect(item.system.spell).toMatchObject({ type: 'spell', name: 'fear' });
     expect(run(who([]), pay)).toMatchObject({ refused: true });
   });
 });

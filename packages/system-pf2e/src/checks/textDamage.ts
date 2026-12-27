@@ -1,7 +1,13 @@
 import type { TextDamageLink, TextLink, TextLinkViewer, TextSource } from '@delve/sdk';
-import { createDocument, fillFormulaData, type ActorDocument } from '@delve/shared';
+import {
+  createDocument,
+  fillFormulaData,
+  type ActorDocument,
+  type ItemDocument,
+} from '@delve/shared';
 import type { NpcDerivedData } from '../actors/index.js';
 import {
+  DAMAGE_MATERIALS,
   adjustDamage,
   alterBase,
   applyDamageRules,
@@ -15,6 +21,7 @@ import {
   type DamageRules,
 } from '../damage/index.js';
 import { itemOptions, mergedTraits, optionsOfLink } from '../hud/checkLinks.js';
+import { normalizePreciousMaterial } from '../inventory/index.js';
 import { resolveDeferredValues } from '../rules/elements/index.js';
 import { derivedOf } from './context.js';
 import { rollDataOf, slugOfItem } from './rollData.js';
@@ -28,6 +35,16 @@ export const NO_CREATURE: ActorDocument = createDocument('Actor', { name: 'text'
 
 const wordsOf = (text: string | undefined): string[] =>
   (text ?? '').split(',').flatMap((word) => word.trim() || []);
+
+/** Materials the damage of an item counts as: that of a weapon, or those a consumable lists. */
+function materialEffectsOf(item: ItemDocument | null | undefined): DamageMaterial[] {
+  const { type, effects } = (item?.system.material ?? {}) as { type?: unknown; effects?: unknown };
+  const listed = [
+    ...(Array.isArray(effects) ? effects : []),
+    normalizePreciousMaterial(type as string),
+  ];
+  return DAMAGE_MATERIALS.filter((slug) => listed.includes(slug));
+}
 
 const DOMAIN = /^[a-z][-a-z0-9]+-damage$/;
 
@@ -88,7 +105,7 @@ export function textDamage(
       const change =
         (options.has('item:frequency:limited') ? 4 : 2) * (adjustment === 'elite' ? 1 : -1);
       const isChanged = adjustment === 'elite' || adjustment === 'weak';
-      const materials = item?.system.material as { type?: DamageMaterial | null } | undefined;
+      const materials = materialEffectsOf(item);
       // The mindshift trait of psychics: the damage may become mental
       const typed = item?.system.mindshift
         ? read.base.map((part): BaseDamage => ({ ...part, damageType: 'mental' }))
@@ -99,12 +116,7 @@ export function textDamage(
           : {
               ...part,
               terms: isChanged ? [...part.terms, { modifier: change, dice: null }] : part.terms,
-              materials: [
-                ...new Set([
-                  ...(part.materials ?? []),
-                  ...(materials?.type ? [materials.type] : []),
-                ]),
-              ],
+              materials: [...new Set([...(part.materials ?? []), ...materials])],
             },
       );
       const bonuses = resolveDeferredValues(

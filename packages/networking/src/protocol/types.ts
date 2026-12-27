@@ -1,5 +1,6 @@
 import type {
   CoreDocumentType,
+  ItemDocument,
   RerollKeep,
   RollMode,
   StructuredChatCardInput,
@@ -374,6 +375,8 @@ export type ClientCommandAction =
       card?: Omit<StructuredChatCardInput, 'content'>;
       /** Item of the speaker that the text belongs to. */
       itemId?: string;
+      /** The same item when the speaker does not have it any more: the spell of a used scroll. */
+      item?: ItemDocument;
       /** The card goes into this message instead of a new one: another variant of the spell. */
       replaces?: string;
       rollMode?: RollMode;

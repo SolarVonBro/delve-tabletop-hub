@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { preparePf2eActor } from '../actors/index.js';
 import { removeWithGrants } from '../effects/index.js';
 import { PF2E_TOKEN_HUD_PROVIDER } from '../hud/pf2eHudProvider.js';
+import { spellSource } from '../magic/index.js';
 import { createPf2eActor, createPf2eItem } from '../schemas/index.js';
 import { focusPoolOf, looseSpellsOf, spellCollectionsOf, spellItemsOf } from './index.js';
 
@@ -288,31 +289,33 @@ describe('activations', () => {
   const caster = entry('e', 'prepared', { tradition: 'arcane' });
   const items = (list: ItemDocument[]) => spellItemsOf(preparePf2eActor(pc(list)), 'en');
 
+  const written = (id: string, traditions: string[], rank: number | null = null) => ({
+    spell: spellSource(spell(id, { traditions }), rank),
+  });
+
   it('lists scrolls and wands with a spell of the tradition', () => {
-    const bolt = spell('bolt', { entryId: 'scroll', traditions: ['arcane'] });
-    const [view] = items([caster, gear('scroll'), bolt]);
+    const bolt = written('bolt', ['arcane'], 2);
+    const [view] = items([caster, gear('scroll', bolt)]);
     expect(view).toMatchObject({ kind: 'scroll', mustDraw: false, entry: { id: 'e' } });
-    expect(view!.groups).toMatchObject([{ id: 2, active: [{ castRank: 2, expended: false }] }]);
-    expect(items([caster, gear('scroll', { carryType: 'worn' }), bolt])[0]!.mustDraw).toBe(true);
+    expect(view!.groups).toMatchObject([
+      { id: 2, active: [{ castRank: 2, expended: false, spell: { id: 'scroll-spell' } }] },
+    ]);
+    expect(items([caster, gear('scroll', { ...bolt, carryType: 'worn' })])[0]!.mustDraw).toBe(true);
     for (const system of [{ carryType: 'stowed' }, { unidentified: true }, { quantity: 0 }]) {
-      expect(items([caster, gear('scroll', system), bolt])).toEqual([]);
+      expect(items([caster, gear('scroll', { ...bolt, ...system })])).toEqual([]);
     }
-    expect(
-      items([caster, gear('scroll'), spell('b', { entryId: 'scroll', traditions: ['divine'] })]),
-    ).toEqual([]);
-    expect(items([entry('e', 'focus'), gear('scroll'), bolt])).toEqual([]);
+    expect(items([caster, gear('scroll', written('b', ['divine']))])).toEqual([]);
+    expect(items([entry('e', 'focus'), gear('scroll', bolt)])).toEqual([]);
+    // Nothing is written in it
+    expect(items([caster, gear('scroll')])).toEqual([]);
   });
 
   it('reads scrolls with an entry that is there for them alone', () => {
-    const scroll = (id: string, category: string): ItemDocument =>
-      createPf2eItem('consumable', id, { category, carryType: 'held' } as never, { id });
     const creature = (validItems: string): ActorDocument =>
       createPf2eActor('npc', 'Cultist', {} as never, [
         entry('e', 'items', { tradition: null, validItems, spellDC: 21, spellAttack: 13 }),
-        scroll('scroll', 'scroll'),
-        spell('heal', { entryId: 'scroll', traditions: ['divine'] }),
-        scroll('wand', 'wand'),
-        spell('fear', { entryId: 'wand', traditions: ['occult'] }),
+        gear('scroll', written('heal', ['divine'])),
+        gear('wand', { ...written('fear', ['occult']), category: 'wand' }),
       ]);
     const entriesOf = (actor: ActorDocument) =>
       Object.fromEntries(
@@ -322,14 +325,16 @@ describe('activations', () => {
         ]),
       );
     expect(entriesOf(creature(''))).toEqual({ scroll: 21, wand: 21 });
-    expect(entriesOf(creature('scroll'))).toMatchObject({ scroll: 21 });
+    expect(entriesOf(creature('scroll'))).toEqual({ scroll: 21 });
     expect(shape(creature(''))).toEqual({});
   });
 
-  it('takes the spell away with the last scroll', () => {
-    const bolt = spell('bolt', { entryId: 'scroll', traditions: ['arcane'] });
-    const actor = apply(pc([caster, gear('scroll', { quantity: 2 }), bolt]), 'cast-item:scroll');
-    expect(actor.items.map((it) => it.id)).toEqual(['e', 'scroll', 'bolt']);
+  it('takes the last scroll away, and the card keeps its spell', () => {
+    const scroll = gear('scroll', { ...written('bolt', ['arcane']), quantity: 2 });
+    const once = run(pc([caster, scroll]), 'cast-item:scroll')!;
+    expect(once.actorItemsPatch!.map((it) => it.id)).toEqual(['e', 'scroll']);
+    expect(once.chatCard).toMatchObject({ itemId: 'scroll-spell', item: { name: 'bolt' } });
+    const actor = apply(pc([caster, scroll]), 'cast-item:scroll');
     expect(apply(actor, 'cast-item:scroll').items.map((it) => it.id)).toEqual(['e']);
   });
 });

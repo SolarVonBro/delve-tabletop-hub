@@ -2,6 +2,7 @@ import type { TextLink, TextSource, TokenHudModelProvider } from '@delve/sdk';
 import {
   fillFormulaData,
   hiddenCheckParams,
+  itemOfMessage,
   mapTextLinks,
   originOfMessage,
   splitFlavor,
@@ -16,7 +17,7 @@ import type { CheckSubject, CheckWorld } from './checkOutcomes';
 
 export type LinkWorld = Pick<
   CheckWorld,
-  'message' | 'token' | 'actorOfToken' | 'actor' | 'hasPlayerOwner' | 'item'
+  'message' | 'token' | 'actorOfToken' | 'actor' | 'hasPlayerOwner' | 'item' | 'nestedItem'
 >;
 
 /** The creature and the item a text belongs to. */
@@ -26,7 +27,11 @@ export function sourceOfText(world: LinkWorld, origin: TextOrigin): TextSource {
   const token = tokenId ? world.token(tokenId) : null;
   const actor = token ? world.actorOfToken(token) : actorId ? world.actor(actorId) : null;
   const item: ItemDocument | null = itemId
-    ? (actor?.items.find((it) => it.id === itemId) ?? world.item?.(itemId) ?? null)
+    ? (itemOfMessage(message) ??
+      actor?.items.find((it) => it.id === itemId) ??
+      (actor && world.nestedItem?.(actor, itemId)) ??
+      world.item?.(itemId) ??
+      null)
     : null;
   return {
     actor,

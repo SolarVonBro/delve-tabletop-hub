@@ -219,6 +219,20 @@ describe('damage the system knows', () => {
     expect(now(planRoll(away.world, request, away.hero, away.ogreToken)).request.targetTokenId).toBeUndefined();
   });
 
+  it('takes the item from the card when the speaker has used it up, but never from the card of another', () => {
+    const { world, hero, ogre, prepareDamage, card } = makeWorld(() => null, {}, () => damage());
+    const spell = createDocument('Item', { name: 'Fear', type: 'spell' }, { id: 'scroll-spell' });
+    card.flags = { delve: { itemId: spell.id, item: spell } };
+    const cast = {
+      ...request,
+      damageRef: { source: 'spell' as const, item: spell.id, message: card.id },
+    };
+    now(planRoll(world, cast, ogre, null));
+    expect(prepareDamage.mock.calls[0]![0].item).toEqual(spell);
+    now(planRoll(world, cast, hero, null));
+    expect(prepareDamage.mock.calls[1]![0].item).toBeNull();
+  });
+
   it('shows the player the dialog without what only the host knows', () => {
     const { world, hero, ogreToken } = makeWorld(() => null, {}, () => damage());
     const preview = now(previewForPlayer(world, request, hero, ogreToken, undefined));

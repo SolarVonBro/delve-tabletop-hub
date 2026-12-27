@@ -44,6 +44,7 @@ import {
   remainsOf,
   shownIconsOf,
   TOKEN_NAMES_SETTING_KEY,
+  itemOfMessage,
   originOfMessage,
   filterDocumentForUser,
   hiddenCheckParams,
@@ -306,10 +307,7 @@ import {
   type DamageWorld,
 } from '../../state/damageCards';
 import DamageAdjustDialog from './DamageAdjustDialog.vue';
-import {
-  computePartyDepositPositions,
-  findPartyMemberTokens,
-} from '../../state/partyClownCar';
+import { computePartyDepositPositions, findPartyMemberTokens } from '../../state/partyClownCar';
 import { closeHudSidebar, isHudWheelFree, useHudDragFade } from '../../state/hudSidebar';
 import { readPoolInput } from '../../state/poolInput';
 import {
@@ -4495,7 +4493,9 @@ function handleHudPartyClownCar(): void {
   const hud = openTokenHudSnapshot.value;
   const scene = engine?.exportSceneDocument() ?? currentSceneRef.value;
   if (!engine || !hud || !scene || !isGm.value) return;
-  const partyDoc = actorsList.value.find((a) => a.id === hud.document.actorId && a.type === 'party');
+  const partyDoc = actorsList.value.find(
+    (a) => a.id === hud.document.actorId && a.type === 'party',
+  );
   if (!partyDoc) return;
   const details = partyDoc.system.details as { memberIds?: unknown } | undefined;
   const memberIds = Array.isArray(details?.memberIds) ? (details.memberIds as string[]) : [];
@@ -4725,13 +4725,17 @@ function cardForHud(message: ChatMessageDocument): TokenHudViewerContext['card']
   const text = (key: string): string | undefined =>
     typeof roll[key] === 'string' ? roll[key] : undefined;
   const title = text('title') ?? message.flavor;
+  const item = itemOfMessage(message) ?? undefined;
+  const damageRef = roll['damageRef'] as RollDamageRef | undefined;
   return {
     title,
+    item,
     traits: Array.isArray(roll['traits']) ? (roll['traits'] as string[]) : [],
     img: text('img'),
     damageFormula: text('damageFormula'),
     damageType: text('damageType'),
-    damageRef: roll['damageRef'] as RollDamageRef | undefined,
+    // The next roll finds the item in this message
+    damageRef: damageRef && item ? { ...damageRef, message: message.id } : damageRef,
     damageKinds: roll['damageKinds'] as StructuredRollCard['damageKinds'],
     subtitle: message.flavor.startsWith(`${title} — `)
       ? message.flavor.slice(title.length + 3)
@@ -4806,6 +4810,10 @@ function runCardAction(msg: ChatMessageDocument, rawActionId: string, retried = 
     };
     return;
   }
+  if (res.refused) {
+    if (res.message) notify(res.message, 'warning');
+    return;
+  }
   if (res.actorSystemPatch || res.actorItemsPatch) {
     updateActorDoc(actor.id, {
       ...(res.actorSystemPatch ? { system: res.actorSystemPatch } : {}),
@@ -4821,7 +4829,7 @@ function runCardAction(msg: ChatMessageDocument, rawActionId: string, retried = 
       res.replacesCard ? msg.id : undefined,
     );
   }
-  if (res.message) notify(res.message, res.refused ? 'warning' : 'info');
+  if (res.message) notify(res.message, 'info');
 }
 
 function handleHudActionForToken(
@@ -6062,6 +6070,7 @@ const checkWorld: CheckWorld = {
   source: (id) => actorsList.value.find((a) => a.id === id) ?? null,
   message: (id) => chatCtrl.getMessage(id),
   item: (id) => itemsList.value.find((it) => it.id === id) ?? null,
+  nestedItem: itemOfActor,
   hasPlayerOwner(actor) {
     const players = worldUsersList.value.filter((u) => u.role < USER_ROLES.GM);
     return players.some((u) => resolveOwnership(actor.ownership, u) >= OWNERSHIP_LEVELS.OWNER);
@@ -6112,9 +6121,11 @@ const checkWorld: CheckWorld = {
     editorRevision.value += 1;
     syncSelectedTokenHud();
   },
-  removeItems(actorId, ids) {
+  changeActorItems(actorId, add, removeIds) {
     const actor = actorsList.value.find((a) => a.id === actorId);
-    if (actor) updateActorDoc(actorId, { items: actor.items.filter((it) => !ids.includes(it.id)) });
+    if (!actor) return;
+    const items = actor.items.filter((it) => !removeIds.includes(it.id));
+    updateActorDoc(actorId, { items: [...items, ...add] });
   },
 };
 
@@ -6824,6 +6835,10 @@ function executeResolvedRoll(req: SheetRollRequest, actorId?: string): void {
     void settleOutcome(message);
   }
   if (req.spend) spendForRoll(req.spend, tokenId, actorId);
+  if (req.spentText) {
+    const { spentText, speakerAlias } = req;
+    handleSheetChatCard({ title: spentText, content: '', speakerAlias }, actorId);
+  }
 }
 
 /** Ammunition and thrown consumables go with the roll, not with the click that opened its dialog. */
@@ -7240,7 +7255,11 @@ function handleFollowupDamage(messageId: string, outcome?: DamageOutcome): void 
         : t('sheets.chat.rollDamage'),
       formula: card.damageFormula,
       damageType,
-      damageRef: damageRef && { ...damageRef, ...(outcome ? { outcome } : {}) },
+      damageRef: damageRef && {
+        ...damageRef,
+        ...(itemOfMessage(msg) ? { message: msg.id } : {}),
+        ...(outcome ? { outcome } : {}),
+      },
       targetTokenId: card.targetTokenId ?? undefined,
       traits: traits.length > 0 ? traits : undefined,
       img: card.img,
@@ -7253,11 +7272,12 @@ function handleFollowupDamage(messageId: string, outcome?: DamageOutcome): void 
 
 /** `replaces`: the card of the chat that this one takes the place of. */
 function handleSheetChatCard(req: SheetChatCardRequest, actorId?: string, replaces?: string): void {
-  const { title, subtitle, itemId } = req;
+  const { title, subtitle, itemId, item } = req;
   const rollMode = req.rollMode ?? chatRollMode.value;
   const token = actorId ? speakingToken(actorId, req.speakerTokenId) : null;
   const rank = req.damageRef?.rank;
-  const source = sourceOfText(checkWorld, { actorId, tokenId: token?.id, itemId, rank });
+  const known = sourceOfText(checkWorld, { actorId, tokenId: token?.id, itemId, rank });
+  const source = item ? { ...known, item } : known;
   const content = settleLinks(req.content, source, linkRules());
   const look = {
     title,
@@ -7282,6 +7302,7 @@ function handleSheetChatCard(req: SheetChatCardRequest, actorId?: string, replac
       content,
       flavor: subtitle ? `${title} — ${subtitle}` : title,
       itemId,
+      item,
       card: look,
       rollMode,
       replaces,
@@ -7299,6 +7320,7 @@ function handleSheetChatCard(req: SheetChatCardRequest, actorId?: string, replac
     subtitle,
     content,
     itemId,
+    item,
     formula: req.formula,
     actions: cardActions(checkWorld, actorId ? getPreparedActorById(actorId) : null, req.actions),
     rollMode,
@@ -7374,8 +7396,7 @@ function syncTokensOfActor(
       ? prepared
       : onActiveScene
         ? (getEffectiveActorForToken(tok) ?? prepared)
-        : (resolveEffectiveTokenActor(tok, updated, (a) => prepareForToken(a, tok.id)) ??
-          prepared);
+        : (resolveEffectiveTokenActor(tok, updated, (a) => prepareForToken(a, tok.id)) ?? prepared);
     return {
       ...pluginManager.registry.syncTokenFromActor(tok, effective, options)?.tokenPatch,
       ...own,
@@ -7813,6 +7834,7 @@ const sheetViews = {
   getWorldTime: () => worldTimeSec.value,
   getWorldItems: () => itemsList.value,
   viewItem: (ref: string) => void viewItemOfChoice(ref),
+  droppedItem: (payload: SheetDropPayload) => itemOfPayload(payload as DelveDragPayload),
 };
 
 /** Initiative is rolled once an encounter, and only while there is one. */
@@ -8058,6 +8080,9 @@ function buildItemSheetContext(
     postChatCard:
       tokenSheet?.postChatCard ?? ((req) => handleSheetChatCard(req, parentActorId ?? undefined)),
     openItemSheet: (it) => openItemSheet(it.id, parentActorId, tokenSheet),
+    ...(parentActorId
+      ? { ownerSheet: () => tokenSheet ?? buildActorSheetContext(parentActorId) }
+      : {}),
     openPrototypeTokenConfig: () => undefined,
     openOwnership: () => {
       if (!parentActorId) openDocumentOwnership('Item', itemId);
@@ -8083,6 +8108,7 @@ function buildItemSheetContext(
     getWorldActors: () => actorsList.value,
     getWorldUsers: () => worldUsersList.value,
     assignCharacterToUser: () => undefined,
+    // What an item takes and where is up to the system: its sheet has places of its own (`droppedItem`)
     handleDrop: () => undefined,
     getExtraTabs: () => pluginManager.registry.getSheetTabs('Item'),
   };
@@ -8141,6 +8167,13 @@ function openItemSheet(
   const ctx = buildItemSheetContext(itemId, parentActorId, tokenSheet);
   const item = ctx.getRawDocument();
   if (!item) return;
+  const refusal = isGm.value
+    ? null
+    : pluginManager.registry.getActorItems()?.sheetRefusal?.(item, sheetLocale.value);
+  if (refusal) {
+    notify(refusal, 'warning');
+    return;
+  }
   const owner = tokenSheet ? `token:${tokenSheet.tokenId}` : parentActorId;
   openDocumentSheetWindow(
     floatingWindows,

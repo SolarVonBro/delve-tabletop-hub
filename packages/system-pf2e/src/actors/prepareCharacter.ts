@@ -108,6 +108,15 @@ import {
 import { buildAttributes, type AttributeBuild } from './attributeBuild.js';
 import { heldShield, shieldState } from './defenses.js';
 import { bulkLimits, encumberedIcon, imposeEncumbered, withModifiers } from './encumbrance.js';
+import {
+  BULWARK_ADJUSTMENT,
+  BULWARK_MODIFIER,
+  STRENGTH_MET,
+  armorCheckModifier,
+  gearSpeedModifiers,
+  meetsStrength,
+  wornArmorOptions,
+} from './armorRules.js';
 import { preparePf2eItem, type PreparedItemDerived } from './prepareItem.js';
 import type { DyingLimits } from '../combat/dying.js';
 import {
@@ -430,6 +439,15 @@ export function registerConditionModifiers(
   return { drainedValue: expanded.drainedValue };
 }
 
+const shoddyPenalty = (): Pf2eModifierInput => ({
+  slug: 'shoddy',
+  label: 'Никудышное',
+  labelRu: 'Никудышное',
+  labelEn: 'Shoddy',
+  type: 'item',
+  modifier: -2,
+});
+
 const levelBump = (modifier: number): Pf2eModifierInput => ({
   slug: 'level-bump',
   label: 'Повышение уровня',
@@ -476,10 +494,13 @@ export function prepareCharacterData(
 ): ActorDocument {
   const stored: CharacterSystemData = CharacterSystemSchema.parse(actor.system ?? {});
   const sys: CharacterSystemData = { ...stored, traits: { ...stored.traits } };
-  const preparedItems = (actor.items ?? []).map((it) => preparePf2eItem(it, actor));
   const level = sys.details.level;
   const pwl = options.proficiencyWithoutLevel ?? false;
   const abp = options.automaticBonusProgression ? calculateAbpBonuses(level) : null;
+  const itemOptions = {
+    automaticPotency: abp && { attack: abp.attackPotency, defense: abp.defensePotency },
+  };
+  const preparedItems = (actor.items ?? []).map((it) => preparePf2eItem(it, actor, itemOptions));
 
   // 1. Extract structural items (Ancestry, Class[es], Armor, Shield, Apex, Feats, Lore, Spellcasting, Conditions)
   let ancestryItem: AncestrySystemData | null = null;
@@ -626,6 +647,7 @@ export function prepareCharacterData(
         ...trackedOptions(preparedItems),
         ...effectOptions(preparedItems),
         ...handsOptions(hands),
+        ...(equippedArmor ? wornArmorOptions(equippedArmor.item) : []),
       ],
     });
   let liveRanks = characterBuild.start(level, pwl);
@@ -709,6 +731,8 @@ export function prepareCharacterData(
       synthetics,
       rollOptions: finalRollOptions,
     });
+    for (const option of wornArmorOptions(equippedArmor.item)) finalRollOptions.delete(option);
+    for (const option of wornArmorOptions(item)) finalRollOptions.add(option);
     equippedArmor = {
       item,
       sys: item.system as unknown as ArmorSystemData,
@@ -747,17 +771,20 @@ export function prepareCharacterData(
         ? synthetics.dexterityModifierCap
         : Math.min(armorDexCap, synthetics.dexterityModifierCap);
   }
-  const meetsArmorStr =
-    !equippedArmor ||
-    armorDerived?.adjustedStrengthReq === null ||
-    armorDerived?.adjustedStrengthReq === undefined ||
-    abilities.str >= armorDerived.adjustedStrengthReq;
+  const meetsArmorStr = equippedArmor !== null && meetsStrength(equippedArmor.sys, abilities.str);
+  // A rule may say that the strength of the wearer is not enough all the same
+  const isStrengthDenied = synthetics.rollOptionToggles.some(
+    ({ option, toggleable, value }) => option === STRENGTH_MET && !toggleable && !value,
+  );
+  if (meetsArmorStr && !isStrengthDenied) finalRollOptions.add(STRENGTH_MET);
 
   const armorCheckPenalty =
-    equippedArmor && armorDerived && !meetsArmorStr ? armorDerived.adjustedCheckPenalty : 0;
+    equippedArmor && typeof equippedArmor.sys.strength === 'number' && !meetsArmorStr
+      ? Math.min(0, equippedArmor.sys.checkPenalty)
+      : 0;
 
   // PF2e rule: meeting armor Strength requirement reduces its Speed penalty by 5 ft (toward 0)
-  const rawArmorSpeedPenalty = armorDerived ? armorDerived.adjustedSpeedPenalty : 0;
+  const rawArmorSpeedPenalty = equippedArmor?.sys.speedPenalty ?? 0;
   const armorSpeedPenalty =
     rawArmorSpeedPenalty < 0 && meetsArmorStr
       ? Math.min(0, rawArmorSpeedPenalty + 5)
@@ -812,6 +839,7 @@ export function prepareCharacterData(
         source: `item:${equippedArmor.item.id}`,
       });
     }
+    if (itemTags(equippedArmor.item).includes('shoddy')) acMods.push(shoddyPenalty());
   } else if (abp && abp.defensePotency > 0) {
     acMods.push({
       slug: 'abp-defense-potency',
@@ -871,6 +899,9 @@ export function prepareCharacterData(
   // 8. Saving Throws (Fortitude / Reflex / Will)
   const resilientBonus = abp ? abp.savingThrows : (armorDerived?.resilientSaveBonus ?? 0);
 
+  const hasBulwark = equippedArmor?.sys.traits.value.includes('bulwark') === true;
+  if (hasBulwark) synthetics.modifierAdjustments.push(BULWARK_ADJUSTMENT);
+
   const saves = {} as Record<SaveType, RollInspectionReport>;
   for (const save of SAVE_TYPES) {
     const attr = SAVE_ATTRIBUTE_MAP[save];
@@ -904,6 +935,7 @@ export function prepareCharacterData(
         modifier: resilientBonus,
       });
     }
+    if (hasBulwark && save === 'reflex') mods.push(BULWARK_MODIFIER);
     mods.push(...collectBySelector(domainModifiers, save));
     saves[save] = inspectStatistic(
       save,
@@ -1033,16 +1065,9 @@ export function prepareCharacterData(
         }),
       },
     ];
-    if (def.armorCheckPenalty && armorCheckPenalty < 0) {
-      mods.push({
-        slug: 'armor-check-penalty',
-        label: 'Штраф проверки брони',
-        labelRu: 'Штраф проверки брони',
-        labelEn: 'Armor Check Penalty',
-        type: 'untyped',
-        modifier: armorCheckPenalty,
-      });
-    }
+    const checkPenalty =
+      def.armorCheckPenalty && equippedArmor ? armorCheckModifier(equippedArmor.sys, slug) : null;
+    if (checkPenalty) mods.push(checkPenalty);
     mods.push(...collectBySelector(domainModifiers, slug));
     const report = inspectStatistic(
       slug,
@@ -1192,25 +1217,14 @@ export function prepareCharacterData(
       continue;
     }
     const speedMods: Pf2eModifierInput[] = [];
-    if (armorSpeedPenalty < 0 && !fromLand) {
-      speedMods.push({
-        slug: 'armor-speed-penalty',
-        label: 'Штраф скорости брони',
-        labelRu: 'Штраф скорости брони',
-        labelEn: 'Armor Speed Penalty',
-        type: 'untyped',
-        modifier: armorSpeedPenalty,
-      });
-    }
-    if (equippedShield && equippedShield.sys.speedPenalty < 0 && !fromLand) {
-      speedMods.push({
-        slug: 'shield-speed-penalty',
-        label: 'Штраф скорости щита',
-        labelRu: 'Штраф скорости щита',
-        labelEn: 'Shield Speed Penalty',
-        type: 'untyped',
-        modifier: equippedShield.sys.speedPenalty,
-      });
+    if (!fromLand) {
+      speedMods.push(
+        ...gearSpeedModifiers(
+          equippedArmor?.sys ?? null,
+          armorSpeedPenalty,
+          equippedShield?.sys ?? null,
+        ),
+      );
     }
     // A Speed computed from the land Speed already contains the modifiers for all Speeds
     speedMods.push(
@@ -1271,7 +1285,7 @@ export function prepareCharacterData(
       return it.type === 'weapon' && !isHandwraps(it) ? it : [];
     }),
     // A bayonet or a shield boss strikes with the item it is on
-    ...attachedWeapons(preparedItems).map((it) => preparePf2eItem(it, actor)),
+    ...attachedWeapons(preparedItems).map((it) => preparePf2eItem(it, actor, itemOptions)),
   ];
   // Handwraps lend their runes to every unarmed attack
   const handwraps = preparedItems.find(
@@ -1427,7 +1441,7 @@ export function prepareCharacterData(
         level: { value: (ws as { level?: number }).level ?? 0 },
         damage: { dice: diceCount, die: effectiveDie, damageType: effectiveDamageType },
         runes: { ...ws.runes, striking: Math.max(0, STRIKING_RUNES.indexOf(ws.runes.striking)) },
-        splashDamage: { value: ws.damage.splash },
+        splashDamage: { value: ws.splashDamage.value },
       },
       flags: {
         system: { attackItemBonus: potencyBonus },
@@ -1461,14 +1475,26 @@ export function prepareCharacterData(
       },
     ];
 
-    if (potencyBonus > 0) {
+    const fromRune = abp ? abp.attackPotency : wd.runes.potency;
+    if (!abp && ws.group === 'bomb' && ws.bonus.value !== 0) {
+      ownMods.push({
+        slug: 'item-bonus',
+        label: 'Бонус предмета',
+        labelRu: 'Бонус предмета',
+        labelEn: 'Item Bonus',
+        type: 'item',
+        modifier: ws.bonus.value,
+      });
+    }
+    if (itemTags(wItem).includes('shoddy')) ownMods.push(shoddyPenalty());
+    if (fromRune > 0) {
       ownMods.push({
         slug: abp ? 'abp-attack-potency' : 'weapon-potency',
-        label: abp ? 'Потенция атаки (ABP)' : `Руна потенции +${potencyBonus}`,
-        labelRu: abp ? 'Потенция атаки (ABP)' : `Руна потенции +${potencyBonus}`,
-        labelEn: abp ? 'Attack Potency (ABP)' : `+${potencyBonus} Weapon Potency`,
+        label: abp ? 'Потенция атаки (ABP)' : `Руна потенции +${fromRune}`,
+        labelRu: abp ? 'Потенция атаки (ABP)' : `Руна потенции +${fromRune}`,
+        labelEn: abp ? 'Attack Potency (ABP)' : `+${fromRune} Weapon Potency`,
         type: 'item',
-        modifier: potencyBonus,
+        modifier: fromRune,
       });
     }
 
@@ -1523,13 +1549,13 @@ export function prepareCharacterData(
       base: {
         dice: effectiveDie ? diceCount : 0,
         die: effectiveDie,
-        modifier: effectiveDie ? ws.damage.bonus : ws.damage.bonus || diceCount,
+        modifier: effectiveDie ? ws.bonusDamage.value : ws.bonusDamage.value || diceCount,
         damageType: effectiveDamageType,
         category: null,
       },
       persistent: ws.damage.persistent,
       secondary: [],
-      splash: ws.damage.splash,
+      splash: ws.splashDamage.value,
       ownDice: ws.damage.dice,
       strikingDice: Math.max(0, diceCount - ws.damage.dice),
       potency: potencyBonus,
@@ -1854,7 +1880,7 @@ export function prepareCharacterData(
   const initSpecificMods = [
     ...(domainModifiers.get('initiative') ?? []),
     ...(equippedArmor?.sys.traits.value.includes('ponderous')
-      ? [ponderousPenalty(meetsArmorStr ? 0 : armorCheckPenalty)]
+      ? [ponderousPenalty(armorCheckPenalty)]
       : []),
   ];
   const initCombinedMods: Pf2eModifierInput[] = [

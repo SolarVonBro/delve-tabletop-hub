@@ -366,7 +366,7 @@ describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking,
       equipped: true,
       category: 'martial',
       group: 'sword',
-      damage: { dice: 1, die: 'd8', damageType: 'slashing', bonus: 0 },
+      damage: { dice: 1, die: 'd8', damageType: 'slashing' },
       traits: { value: [], rarity: 'common' },
     });
     const arcaneEntry = createPf2eItem('spellcastingEntry', 'Аркана', {

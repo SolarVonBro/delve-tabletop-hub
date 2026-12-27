@@ -5,7 +5,8 @@ import {
   type Pf2eActorType,
   type Pf2eItemType,
 } from '../schemas/index.js';
-import { preparePf2eActor, preparePf2eItem } from '../actors/index.js';
+import { preparePf2eActor } from '../actors/index.js';
+import { withEmbeddedSpells } from '../magic/embeddedSpell.js';
 import { entryUuid } from './itemQuery.js';
 import { CompendiumSearchCore } from './searchCore.js';
 import { creatureNotes, spellNameRu, translateStatBlock } from './statBlockTexts.js';
@@ -16,6 +17,37 @@ import type {
   CompendiumSearchResult,
   Pf2eCompendiumEntry,
 } from './types.js';
+
+type Raw = Record<string, unknown>;
+
+/** Data of an item that carries its Russian text along. */
+function systemInLocale(source: Readonly<Raw>, locale: 'ru' | 'en'): Raw {
+  const { descriptionRu, ...system } = source;
+  return locale === 'ru' && typeof descriptionRu === 'string' && descriptionRu
+    ? { ...system, descriptionEn: system.description ?? '', description: descriptionRu }
+    : system;
+}
+
+function nameInLocale(
+  { name, nameRu, type }: { name: string; nameRu?: string; type: string },
+  locale: 'ru' | 'en',
+): string {
+  if (locale === 'en' || !nameRu) return name;
+  return type === 'spell' ? spellNameRu(nameRu, name) : nameRu;
+}
+
+/** The spell written in a scroll or a wand. */
+function spellInLocale(source: unknown, locale: 'ru' | 'en'): Raw {
+  if (typeof source !== 'object' || source === null) return {};
+  const { nameRu, ...spell } = source as Raw & { name: string; nameRu?: string; type: string };
+  return {
+    spell: {
+      ...spell,
+      name: nameInLocale({ ...spell, nameRu }, locale),
+      system: systemInLocale(spell['system'] as Raw, locale),
+    },
+  };
+}
 
 /**
  * Bilingual PF2e compendium on the main thread: search is delegated to `CompendiumSearchCore`
@@ -108,25 +140,21 @@ export class Pf2eBilingualCompendium {
           ? entry.category
           : 'npc');
 
-      const embedded = (entry.embeddedItems ?? [])
-        .filter((ei) => !ei.compact)
-        .map((ei) => {
-          const itemSystem = { ...ei.system } as Record<string, unknown>;
-          const descRu =
-            typeof itemSystem.descriptionRu === 'string' ? itemSystem.descriptionRu : '';
-          delete itemSystem.descriptionRu;
-          if (locale === 'ru' && descRu) {
-            itemSystem.descriptionEn = itemSystem.description ?? '';
-            itemSystem.description = descRu;
-          }
-          const nameRu =
-            ei.nameRu && ei.type === 'spell' ? spellNameRu(ei.nameRu, ei.name) : ei.nameRu;
-          const name = locale === 'ru' && nameRu ? nameRu : ei.name;
-          return createPf2eItem(ei.type, name, itemSystem, {
-            ...(ei.id ? { id: ei.id } : {}),
-            ...(ei.img ? { img: ei.img } : {}),
-          });
-        });
+      const embedded = withEmbeddedSpells(
+        (entry.embeddedItems ?? [])
+          .filter((ei) => !ei.compact)
+          .map((ei) =>
+            createPf2eItem(
+              ei.type,
+              nameInLocale(ei, locale),
+              systemInLocale(ei.system, locale),
+              {
+                ...(ei.id ? { id: ei.id } : {}),
+                ...(ei.img ? { img: ei.img } : {}),
+              },
+              ),
+          ),
+      );
 
       const system: Record<string, unknown> = { ...entry.system, rules: [...entry.rules] };
       const notes =
@@ -151,6 +179,9 @@ export class Pf2eBilingualCompendium {
 
     const itemType: Pf2eItemType =
       entry.category === 'rune' ? 'equipment' : (entry.category as Pf2eItemType);
+    const otherTags = Array.isArray(entry.system['otherTags'])
+      ? (entry.system['otherTags'] as string[])
+      : undefined;
     const item = createPf2eItem(
       itemType,
       displayName,
@@ -158,16 +189,27 @@ export class Pf2eBilingualCompendium {
         slug: entry.slug,
         description: desc,
         descriptionEn: entry.descEn,
-        traits: { value: [...entry.traits], rarity: entry.rarity },
+        traits: {
+          value: [...entry.traits],
+          rarity: entry.rarity,
+          ...(otherTags && otherTags.length > 0 ? { otherTags: [...otherTags] } : {}),
+        },
         rules: [...entry.rules],
         source: entry.source,
+        publication: {
+          title: entry.source,
+          authors: '',
+          license: 'ORC',
+          remaster: true,
+        },
         ...entry.system,
+        ...spellInLocale(entry.system['spell'], locale),
       } as Record<string, unknown>,
       { img: entry.img ?? '' },
     );
     const sourceId = entryUuid(entry);
     if (sourceId) item.flags = { ...item.flags, core: { sourceId } } as ItemDocument['flags'];
-    return preparePf2eItem(item);
+    return item;
   }
 
   /**

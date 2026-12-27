@@ -765,6 +765,12 @@ function filterChatMessageForUser(
       cloned.content = hideCheckDcs(stripSecretHtml(cloned.content), (visibility) =>
         visibility === 'owner' ? ownsSpeaker(cloned, user, context) : visibility === 'all',
       );
+      // Only who presses the buttons of the card needs what it was made of
+      const own = cloned.flags['delve'];
+      if (own?.['item'] && !ownsSpeaker(cloned, user, context)) {
+        const { item: _, ...rest } = own;
+        cloned.flags = { ...cloned.flags, delve: rest };
+      }
     }
     hideCreatureData(cloned, user, context);
   }

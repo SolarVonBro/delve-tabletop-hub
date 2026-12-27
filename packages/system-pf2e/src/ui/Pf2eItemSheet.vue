@@ -3,147 +3,118 @@ import { computed, ref } from 'vue';
 import type { ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import {
-  DuiBadge,
+  DuiActionGlyph,
   DuiButton,
-  DuiEnrichedText,
+  DuiIcon,
   DuiIconButton,
   DuiNumberField,
-  DuiSegmented,
-  DuiSelect,
-  DuiSwitch,
   DuiTabs,
-  DuiTextArea,
   DuiTextField,
-  type SelectOption,
   type TabItem,
   useI18n,
+  vTooltip,
 } from '@delve/ui';
-import { RARITIES, type Rarity } from '../constants/index.js';
+import { PHYSICAL_ITEM_TYPES, RARITIES, type Rarity } from '../constants/index.js';
 import { formatTraitLabel } from '../compendium/index.js';
 import { itemCard } from '../hud/itemCards.js';
 import { PF2E_TOKEN_HUD_PROVIDER } from '../hud/pf2eHudProvider.js';
-import { resolvePf2eIcon } from '../icons/index.js';
-import { searchTraitSuggestions } from './sheets/sheetDomainHelpers.js';
-import { formatCoinsLabel, getRarityLabel } from './pf2eSheetHelpers.js';
+import { rec, text } from '../hud/shared.js';
+import { getRarityLabel } from './pf2eSheetHelpers.js';
+import Pf2eRichField from './Pf2eRichField.vue';
 import Pf2eItemDetailsForm from './item/Pf2eItemDetailsForm.vue';
 import Pf2eItemRulesTab from './item/Pf2eItemRulesTab.vue';
+import Pf2eItemSidebar from './item/Pf2eItemSidebar.vue';
+import Pf2eMystifyPanel from './item/Pf2eMystifyPanel.vue';
+import Pf2eTagField from './item/Pf2eTagField.vue';
+import {
+  hasRarity,
+  hasSidebar,
+  headerCostOf,
+  isAttached,
+  itemImageUrl,
+  itemSource,
+  levelFieldOf,
+  traitOptions,
+  validTraitsOf,
+} from './item/itemSheet.js';
 
+/** Sheet of an item of any type (`templates/items/sheet.hbs` of `foundryvtt/pf2e`). */
 const props = defineProps<{
   ctx: SheetContext<ItemDocument>;
 }>();
-
-const activeTab = ref('description');
-const descMode = ref<'read' | 'edit'>('read');
-const traitInput = ref('');
-
-const loc = computed(() => props.ctx.locale.value);
 const { t } = useI18n();
+const loc = computed(() => props.ctx.locale.value);
 
-const item = computed(() => {
+/** The item as it is stored: the sheet edits this and never what is derived from it. */
+const raw = computed(() => {
+  void props.ctx.revision.value;
+  return props.ctx.getRawDocument();
+});
+const prepared = computed(() => {
   void props.ctx.revision.value;
   return props.ctx.getDocument();
 });
-
-const sys = computed<Record<string, unknown>>(
-  () => (item.value?.system ?? {}) as Record<string, unknown>,
+const item = computed<ItemDocument | null>(
+  () => raw.value && { ...raw.value, system: itemSource(raw.value) },
 );
+const sys = computed(() => rec(item.value?.system));
 
+const isPhysical = computed(() => PHYSICAL_ITEM_TYPES.has(item.value?.type ?? ''));
+
+const activeTab = ref('description');
 const tabs = computed<TabItem[]>(() => [
-  { id: 'description', label: t('pf2e.common.description'), icon: 'file-text' },
-  { id: 'details', label: t('pf2e.item.details'), icon: 'sliders-horizontal' },
-  { id: 'rules', label: t('pf2e.item.rules'), icon: 'code' },
+  { id: 'description', label: t('pf2e.common.description') },
+  { id: 'details', label: t('pf2e.item.details') },
+  ...(isPhysical.value && props.ctx.isGm && item.value && !isAttached(props.ctx, item.value.id)
+    ? [{ id: 'mystification', label: t('pf2e.itemSheet.mystification') }]
+    : []),
+  { id: 'rules', label: t('pf2e.item.rules') },
 ]);
-
-const descModeOptions = computed(() => [
-  { value: 'read', label: t('pf2e.character.bioRead') },
-  { value: 'edit', label: t('pf2e.character.bioEdit') },
-]);
-
-const isEditDesc = computed(() => props.ctx.editable && descMode.value === 'edit');
-
-const traits = computed<string[]>(() => {
-  const tr = sys.value['traits'] as { value?: string[] } | undefined;
-  return Array.isArray(tr?.value) ? tr.value : [];
-});
-
-const rarity = computed<Rarity>(() => {
-  const tr = sys.value['traits'] as { rarity?: Rarity } | undefined;
-  return tr?.rarity ?? 'common';
-});
-
-const level = computed<number>(() => {
-  const lv = sys.value['level'];
-  return typeof lv === 'number' ? lv : 0;
-});
-
-const rules = computed<Record<string, unknown>[]>(() =>
-  Array.isArray(sys.value['rules']) ? (sys.value['rules'] as Record<string, unknown>[]) : [],
-);
-
-const priceLabel = computed(() => {
-  const priceObj = sys.value['price'] as { value?: Record<string, number> } | undefined;
-  if (!priceObj?.value) return '';
-  return formatCoinsLabel(priceObj.value, loc.value);
-});
-
-const bulkLabel = computed(() => {
-  const b = sys.value['bulk'];
-  if (b === undefined || b === null || b === '-') return '';
-  return `${t('pf2e.browser.bulk')}: ${String(b)}`;
-});
-
-const publication = computed(() => {
-  const pub = sys.value['publication'] as
-    { title?: string; license?: string; remaster?: boolean } | undefined;
-  return {
-    title: pub?.title ?? String(sys.value['source'] ?? ''),
-    license: pub?.license ?? 'ORC',
-    remaster: pub?.remaster !== false,
-  };
-});
-
-const rarityOptions = computed<SelectOption<Rarity>[]>(() =>
-  RARITIES.map((r) => ({ value: r, label: getRarityLabel(r, loc.value) })),
-);
-
-const traitSuggestions = computed(() =>
-  traitInput.value.trim() ? searchTraitSuggestions(traitInput.value, traits.value, 8) : [],
-);
 
 function patchSystem(patch: Record<string, unknown>): void {
-  if (!props.ctx.editable || !item.value) return;
-  props.ctx.updateDocument({
-    system: {
-      ...sys.value,
-      ...patch,
-    },
-  });
+  if (!props.ctx.editable || !raw.value) return;
+  props.ctx.updateDocument({ system: { ...rec(raw.value.system), ...patch } });
 }
-
 function patchNested(key: string, patch: Record<string, unknown>): void {
-  const cur = (sys.value[key] as Record<string, unknown> | undefined) ?? {};
-  patchSystem({ [key]: { ...cur, ...patch } });
+  patchSystem({ [key]: { ...rec(sys.value[key]), ...rec(rec(raw.value?.system)[key]), ...patch } });
 }
 
-function pickIcon(): void {
-  if (!props.ctx.editable || !props.ctx.openFilePicker) return;
-  props.ctx.openFilePicker({
+// Header
+const cost = computed(() => item.value && headerCostOf(item.value));
+const levelField = computed(() => item.value && levelFieldOf(item.value.type, sys.value));
+const levelLabel = computed(() => {
+  const label = levelField.value?.label ?? '';
+  return ['curse', 'disease', 'poison'].includes(label)
+    ? formatTraitLabel(label, loc.value)
+    : t(`pf2e.itemSheet.levels.${label}`);
+});
+const level = computed(() => Number(sys.value[levelField.value?.key ?? 'level'] ?? 0));
+const adjustedLevel = computed(() => {
+  const now = Number(rec(prepared.value?.system)[levelField.value?.key ?? 'level'] ?? level.value);
+  return isPhysical.value && now !== level.value
+    ? t('pf2e.itemSheet.adjusted', { property: t('pf2e.itemSheet.adjustedLevel'), value: now })
+    : '';
+});
+
+const traits = computed<string[]>(() => {
+  const { value } = rec(sys.value.traits);
+  return Array.isArray(value) ? value.map(String) : [];
+});
+const rarity = computed(() => (text(rec(sys.value.traits).rarity) || 'common') as Rarity);
+const showsTraits = computed(() => validTraitsOf(item.value?.type ?? '').length > 0);
+const options = computed(() => traitOptions(item.value?.type ?? '', loc.value));
+
+const pickIcon = (): void =>
+  props.ctx.openFilePicker?.({
     accept: 'image',
-    onPick: (refStr) => props.ctx.updateDocument({ img: refStr }),
+    onPick: (img) => props.ctx.updateDocument({ img }),
   });
-}
 
-function addTrait(slug?: string): void {
-  const clean = (slug ?? traitInput.value).trim().toLowerCase();
-  if (!clean || !props.ctx.editable) return;
-  patchNested('traits', { value: [...new Set([...traits.value, clean])] });
-  traitInput.value = '';
-}
-
-function removeTrait(tr: string): void {
-  if (!props.ctx.editable) return;
-  patchNested('traits', { value: traits.value.filter((x) => x !== tr) });
-}
+// Body
+const editing = ref<'description' | 'gmNotes' | null>(null);
+const rules = computed(() =>
+  Array.isArray(sys.value.rules) ? (sys.value.rules as Record<string, unknown>[]) : [],
+);
 
 function sendToChat(): void {
   if (!item.value) return;
@@ -155,59 +126,53 @@ function sendToChat(): void {
   const card = owner
     ? PF2E_TOKEN_HUD_PROVIDER.onHudAction?.(owner, `item-to-chat:${item.value.id}`, loc.value)
         ?.chatCard
-    : itemCard(item.value, loc.value);
+    : itemCard(prepared.value ?? item.value, loc.value);
   if (card) props.ctx.postChatCard(owner ? { ...card, speakerAlias: owner.name } : card);
 }
 </script>
 
 <template>
   <div v-if="item" class="pf2e-sheet">
-    <!-- Header with Color PF2e Icon Picker, Name, Level, Price, Bulk & To Chat -->
-    <header class="pf2e-header">
-      <div class="pf2e-head-top">
-        <button
-          type="button"
-          class="pis-icon-btn"
-          :disabled="!ctx.editable || !ctx.openFilePicker"
-          :title="t('pf2e.character.changePortrait')"
-          @click="pickIcon"
-        >
-          <img :src="resolvePf2eIcon(item.img, item.type)" :alt="item.name" class="pis-head-icon" />
-        </button>
+    <header class="pf2e-header head">
+      <button
+        type="button"
+        class="icon"
+        :disabled="!ctx.editable || !ctx.openFilePicker"
+        :title="t('pf2e.itemSheet.changeImage')"
+        @click="pickIcon"
+      >
+        <img :src="itemImageUrl(ctx, item.img, item.type)" :alt="item.name" />
+      </button>
 
-        <div class="pf2e-head-main">
-          <div class="pf2e-name-row">
-            <DuiTextField
+      <div class="facts">
+        <div class="line">
+          <DuiTextField
+            v-if="ctx.editable"
+            class="title"
+            :model-value="item.name"
+            :placeholder="t('pf2e.itemSheet.namePlaceholder')"
+            size="sm"
+            @update:model-value="ctx.updateDocument({ name: $event })"
+          />
+          <h2 v-else class="pf2e-name-title title">{{ item.name }}</h2>
+          <DuiActionGlyph v-if="cost" :cost="cost" />
+          <div v-if="levelField" class="level" data-testid="pf2e-item-level">
+            <span v-if="adjustedLevel" v-tooltip="adjustedLevel" class="adjusted">
+              <DuiIcon name="info" :size="14" />
+            </span>
+            <span>{{ levelLabel }}</span>
+            <DuiNumberField
               v-if="ctx.editable"
-              :model-value="item.name"
+              class="number"
+              :model-value="level"
+              :aria-label="t('pf2e.itemSheet.level')"
+              :min="levelField.min"
+              :max="levelField.max"
               size="sm"
-              @update:model-value="ctx.updateDocument({ name: $event })"
+              @update:model-value="$event !== null && patchSystem({ [levelField.key]: $event })"
             />
-            <h2 v-else class="pf2e-name-title">{{ item.name }}</h2>
-            <span class="pf2e-level-pill">{{ `${t('pf2e.common.lv')} ${level}` }}</span>
-            <DuiBadge tone="neutral">{{ t(`pf2e.itemTypes.${item.type}`) }}</DuiBadge>
-            <DuiBadge v-if="priceLabel" tone="accent">{{ priceLabel }}</DuiBadge>
-            <DuiBadge v-if="bulkLabel" tone="neutral">{{ bulkLabel }}</DuiBadge>
+            <strong v-else>{{ level }}</strong>
           </div>
-          <div class="pf2e-traits">
-            <span class="pf2e-trait" :data-rarity="rarity">
-              {{ getRarityLabel(rarity, loc) }}
-            </span>
-            <span v-for="tr in traits" :key="tr" class="pf2e-trait">
-              {{ formatTraitLabel(tr, loc) }}
-              <button
-                v-if="ctx.editable"
-                type="button"
-                class="pf2e-cond-btn"
-                @click="removeTrait(tr)"
-              >
-                ×
-              </button>
-            </span>
-          </div>
-        </div>
-
-        <div class="pf2e-head-actions">
           <DuiButton
             variant="secondary"
             icon="message-square"
@@ -225,228 +190,230 @@ function sendToChat(): void {
             @click="ctx.openOwnership()"
           />
         </div>
+        <Pf2eTagField
+          v-if="showsTraits || hasRarity(item.type)"
+          :values="showsTraits ? traits : []"
+          :options="options"
+          :placeholder="t('pf2e.itemSheet.addTrait')"
+          :editable="ctx.editable"
+          :locale="loc"
+          test-id="pf2e-item-trait"
+          @change="patchNested('traits', { value: $event })"
+        >
+          <select
+            v-if="hasRarity(item.type) && ctx.editable"
+            class="pf2e-trait rarity"
+            :data-rarity="rarity"
+            :value="rarity"
+            :aria-label="t('pf2e.item.rarity')"
+            data-testid="pf2e-item-rarity"
+            @change="patchNested('traits', { rarity: ($event.target as HTMLSelectElement).value })"
+          >
+            <option v-for="it in RARITIES" :key="it" :value="it">
+              {{ getRarityLabel(it, loc) }}
+            </option>
+          </select>
+          <span v-else-if="hasRarity(item.type)" class="pf2e-trait" :data-rarity="rarity">
+            {{ getRarityLabel(rarity, loc) }}
+          </span>
+        </Pf2eTagField>
       </div>
     </header>
 
-    <div class="pf2e-body">
-      <DuiTabs v-model="activeTab" :tabs="tabs" :label="item.name">
-        <!-- TAB 1: DESCRIPTION, TRAIT TAGS, PUBLICATION & GM SECRETS -->
-        <div v-if="activeTab === 'description'" class="pf2e-scroll">
-          <div class="pf2e-card">
-            <div class="pf2e-grid-3">
-              <DuiNumberField
-                :model-value="level"
-                :label="t('pf2e.common.level')"
-                :disabled="!ctx.editable"
-                :min="0"
-                :max="30"
-                size="sm"
-                @update:model-value="$event !== null && patchSystem({ level: $event })"
-              />
-              <DuiSelect
-                :model-value="rarity"
-                :options="rarityOptions"
-                :label="t('pf2e.item.rarity')"
-                :disabled="!ctx.editable"
-                size="sm"
-                @update:model-value="patchNested('traits', { rarity: $event })"
-              />
-              <div v-if="ctx.editable" class="pis-trait-picker">
-                <div class="pf2e-row">
-                  <DuiTextField
-                    v-model="traitInput"
-                    :label="t('pf2e.browser.groups.traits')"
-                    :placeholder="t('pf2e.browser.traitSearchPlaceholder')"
-                    size="sm"
-                    data-testid="pf2e-item-trait-input"
-                    @keyup.enter="addTrait()"
-                  />
-                  <DuiButton
-                    variant="secondary"
-                    icon="plus"
-                    size="sm"
-                    data-testid="pf2e-item-trait-add"
-                    @click="addTrait()"
-                  >
-                    {{ t('pf2e.common.add') }}
-                  </DuiButton>
-                </div>
-                <div v-if="traitSuggestions.length > 0" class="pis-suggest-row">
-                  <button
-                    v-for="sg in traitSuggestions"
-                    :key="sg.slug"
-                    type="button"
-                    class="pf2e-roll-btn"
-                    data-testid="pf2e-trait-suggestion"
-                    @click="addTrait(sg.slug)"
-                  >
-                    {{ loc === 'ru' ? `${sg.labelRu} (${sg.slug})` : sg.labelEn }}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Rich-Text Description -->
-          <div class="pf2e-card">
-            <div class="pf2e-card-head">
-              <span>{{ t('pf2e.common.description') }}</span>
-              <DuiSegmented
-                v-if="ctx.editable"
-                v-model="descMode"
-                :options="descModeOptions"
-                :label="t('pf2e.common.description')"
-                size="sm"
-                data-testid="pf2e-item-desc-mode"
-              />
-            </div>
-
-            <template v-if="isEditDesc">
-              <component
-                :is="ctx.richTextEditor"
-                v-if="ctx.richTextEditor"
-                :model-value="String(sys['description'] ?? '')"
-                @update:model-value="patchSystem({ description: $event })"
-              />
-              <DuiTextArea
-                v-else
-                :model-value="String(sys['description'] ?? '')"
-                :rows="7"
-                @update:model-value="patchSystem({ description: $event })"
-              />
-            </template>
-            <template v-else>
-              <DuiEnrichedText
-                v-if="String(sys['description'] ?? '').trim()"
-                :content="String(sys['description'] ?? '')"
-                :is-gm="ctx.isGm"
-              />
-              <p v-else class="pf2e-muted">—</p>
-            </template>
-          </div>
-
-          <!-- GM Secret Notes -->
-          <div v-if="ctx.isGm" class="pf2e-card" data-testid="pf2e-item-gm-notes">
-            <div class="pf2e-card-head">{{ t('pf2e.character.gmNotes') }}</div>
-            <template v-if="isEditDesc">
-              <component
-                :is="ctx.richTextEditor"
-                v-if="ctx.richTextEditor"
-                :model-value="item.gmNotes"
-                @update:model-value="ctx.updateDocument({ gmNotes: $event })"
-              />
-              <DuiTextArea
-                v-else
-                :model-value="item.gmNotes"
-                :rows="4"
-                @update:model-value="ctx.updateDocument({ gmNotes: $event })"
-              />
-            </template>
-            <template v-else>
-              <DuiEnrichedText v-if="item.gmNotes.trim()" :content="item.gmNotes" :is-gm="true" />
-              <p v-else class="pf2e-muted">—</p>
-            </template>
-          </div>
-
-          <!-- Publication Metadata -->
-          <div class="pf2e-card">
-            <div class="pf2e-card-head">{{ t('pf2e.browser.groups.source') }}</div>
-            <div class="pf2e-grid-3">
-              <DuiTextField
-                :model-value="publication.title"
-                :label="t('pf2e.browser.groups.source')"
-                :disabled="!ctx.editable"
-                size="sm"
-                @update:model-value="
-                  patchNested('publication', {
-                    ...publication,
-                    title: $event,
-                  })
-                "
-              />
-              <DuiTextField
-                :model-value="publication.license"
-                :label="t('pf2e.item.license')"
-                :disabled="!ctx.editable"
-                size="sm"
-                @update:model-value="
-                  patchNested('publication', {
-                    ...publication,
-                    license: $event,
-                  })
-                "
-              />
-              <DuiSwitch
-                :model-value="publication.remaster"
-                :label="t('pf2e.item.remaster')"
-                :disabled="!ctx.editable"
-                @update:model-value="
-                  patchNested('publication', {
-                    ...publication,
-                    remaster: $event,
-                  })
-                "
-              />
-            </div>
-          </div>
-        </div>
-
-        <!-- TAB 2: DETAILS (ALL 23 ITEM TYPES) -->
-        <Pf2eItemDetailsForm
-          v-else-if="activeTab === 'details'"
+    <div class="body" :class="{ split: hasSidebar(item.type) }">
+      <section v-if="hasSidebar(item.type)" class="side">
+        <h3 class="summary">
+          {{ t('pf2e.itemSheet.summary', { type: t(`pf2e.itemTypes.${item.type}`) }) }}
+        </h3>
+        <Pf2eItemSidebar
           :ctx="ctx"
           :item="item"
-          :sys="sys"
+          :prepared="prepared ?? item"
           :locale="loc"
           @patch-system="patchSystem"
           @patch-nested="patchNested"
         />
+      </section>
 
-        <!-- TAB 3: VISUAL + JSON RULE ELEMENTS -->
-        <Pf2eItemRulesTab
-          v-else
-          :ctx="ctx"
-          :rules="rules"
-          :locale="loc"
-          @update-rules="patchSystem({ rules: $event })"
-        />
-      </DuiTabs>
+      <div class="pf2e-body main">
+        <DuiTabs v-model="activeTab" :tabs="tabs" :label="item.name">
+          <div v-if="activeTab === 'description'" class="pf2e-scroll">
+            <div
+              v-if="ctx.isGm"
+              v-show="editing !== 'description'"
+              class="pf2e-card"
+              data-testid="pf2e-item-gm-notes"
+            >
+              <div class="pf2e-card-head">{{ t('pf2e.character.gmNotes') }}</div>
+              <Pf2eRichField
+                :ctx="ctx"
+                :text="item.gmNotes"
+                :label="t('pf2e.character.gmNotes')"
+                name="gm-notes"
+                @editing="editing = $event ? 'gmNotes' : null"
+                @save="ctx.updateDocument({ gmNotes: $event })"
+              />
+            </div>
+            <div v-show="editing !== 'gmNotes'">
+              <Pf2eRichField
+                :ctx="ctx"
+                :text="text(sys.description)"
+                :label="t('pf2e.common.description')"
+                name="description"
+                @editing="editing = $event ? 'description' : null"
+                @save="patchSystem({ description: $event })"
+              />
+            </div>
+          </div>
+
+          <Pf2eItemDetailsForm
+            v-else-if="activeTab === 'details'"
+            :ctx="ctx"
+            :item="item"
+            :prepared="prepared ?? item"
+            :sys="sys"
+            :locale="loc"
+            @patch-system="patchSystem"
+            @patch-nested="patchNested"
+          />
+
+          <Pf2eMystifyPanel
+            v-else-if="activeTab === 'mystification'"
+            :ctx="ctx"
+            :item="item"
+            :locale="loc"
+            @patch="patchSystem"
+          />
+
+          <Pf2eItemRulesTab
+            v-else
+            :ctx="ctx"
+            :rules="rules"
+            :locale="loc"
+            @update-rules="patchSystem({ rules: $event })"
+          />
+        </DuiTabs>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.pis-icon-btn {
+.pf2e-sheet {
+  container-type: inline-size;
+}
+
+.pf2e-header.head {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.icon {
+  flex: none;
   padding: 0;
+  overflow: hidden;
+  line-height: 0;
+  cursor: pointer;
   border: 2px solid var(--dui-border-brass-strong);
   border-radius: var(--dui-radius-md);
   background: var(--dui-sunken);
-  cursor: pointer;
-  flex: none;
-  overflow: hidden;
-  line-height: 0;
 }
 
-.pis-icon-btn:disabled {
+.icon:disabled {
   cursor: default;
 }
 
-.pis-head-icon {
-  width: 44px;
-  height: 44px;
+.icon img {
+  width: 56px;
+  height: 56px;
   object-fit: cover;
-  display: block;
 }
 
-.pis-trait-picker {
+.facts {
+  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
+  min-width: 0;
 }
 
-.pis-suggest-row {
+.line,
+.level {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+}
+
+.level {
   gap: 4px;
+  white-space: nowrap;
+}
+
+.number {
+  width: 96px;
+}
+
+.adjusted {
+  display: inline-flex;
+  color: var(--dui-accent);
+}
+
+.rarity {
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--dui-text-xs);
+}
+
+.rarity option {
+  color: var(--dui-text);
+  background: var(--dui-panel);
+}
+
+.body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.side {
+  flex: 0 0 220px;
+  overflow-y: auto;
+  padding: 10px;
+  border-right: 1px solid var(--dui-border);
+}
+
+.summary {
+  margin: 0 0 8px;
+  font-size: var(--dui-text-sm);
+  color: var(--dui-accent);
+}
+
+.main {
+  flex: 1;
+  min-width: 0;
+}
+
+@container (max-width: 540px) {
+  .body.split {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .side {
+    flex: none;
+    overflow: visible;
+    border-right: 0;
+    border-bottom: 1px solid var(--dui-border);
+  }
+
+  .body.split > .main {
+    flex: none;
+  }
 }
 </style>

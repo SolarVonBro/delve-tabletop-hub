@@ -359,7 +359,7 @@ export function createActorLootProvider(options: {
       const max = seller?.unlimitedStock ? ENDLESS_STOCK : itemQuantity(item);
       if (max < 2 && !(deal && mayGive)) return null;
       const multiplier = seller?.buyMultiplier ?? merchantOf(to)?.sellMultiplier ?? 0;
-      const isAmmo = rec(item.system).category === 'ammo';
+      const isAmmo = item.type === 'ammo';
       return {
         quantity: deal === 'purchase' ? Math.min(max, isAmmo ? AMMO_BUNDLE : 1) : max,
         max,

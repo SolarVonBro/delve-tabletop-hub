@@ -229,6 +229,8 @@ describe('Scrolls of a creature', () => {
       ['scroll-spell', 'Fear'],
       ['potion', 'Potion'],
     ]);
+    // The copy next to the scroll is the only one
+    expect(withHeldSpells([scroll])[0]!.system).toEqual({ spell: null });
     expect(withHeldSpells([scroll])[1]!.system).toEqual({
       location: { heightenedLevel: 3, value: 'scroll' },
     });

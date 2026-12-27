@@ -180,7 +180,7 @@ describe('known formulas', () => {
   it('are rolled, posted and deleted from the row', async () => {
     const { log, all, doc } = await open(who(['sword', 'elixir']));
     await all('pf2e-craft-formula')[0]!.trigger('click');
-    expect(log.rolls[0]).toMatchObject({ label: 'Craft: elixir', dc: 15 });
+    expect(log.rolls[0]).toMatchObject({ label: 'Craft: elixir (Crafting)', dc: 15 });
     await all('pf2e-formula-chat')[0]!.trigger('click');
     expect(log.cards[0]!.title).toBe('elixir');
     await all('pf2e-delete-formula')[0]!.trigger('click', { shiftKey: true });
@@ -268,6 +268,33 @@ describe('abilities', () => {
     await byId('pf2e-daily-reset').trigger('click');
     await flushPromises();
     expect(doc().items.some((it) => it.name === 'elixir')).toBe(false);
+  });
+});
+
+describe('the action Craft', () => {
+  const card = { kind: 'CompendiumEntry', documentType: 'Item', id: ENTRIES[2]!.id };
+
+  it('rolls for any item that is dropped into its window', async () => {
+    const { log, byId } = await open(who([]), { panel: 'any?dc=30' });
+    expect(byId('pf2e-formula-picker').text()).toContain('No formulas are known yet');
+    await byId('pf2e-craft-drop').trigger('drop', drag(card));
+    await flushPromises();
+    await byId('pf2e-craft-thing').trigger('click');
+    expect(log.rolls[0]).toMatchObject({ dc: 30, check: { action: 'craft' } });
+    expect(log.panels).toEqual(['pf2e-craft-any:any?dc=30']);
+  });
+
+  it('serves a creature, and refuses what is not a thing', async () => {
+    const npc = createPf2eActor('npc', 'Smith');
+    const { log, byId } = await open(npc, { panel: 'any?' });
+    expect(byId('pf2e-formula-picker').text()).not.toContain('Crafting tab');
+    await byId('pf2e-craft-drop').trigger('drop', drag({ ...card, documentType: 'Actor' }));
+    await flushPromises();
+    expect(() => byId('pf2e-craft-thing')).toThrow();
+    await byId('pf2e-craft-drop').trigger('drop', drag(card));
+    await flushPromises();
+    await byId('pf2e-craft-thing').trigger('click');
+    expect(log.rolls[0]).toMatchObject({ check: { action: 'craft' }, actions: [] });
   });
 });
 

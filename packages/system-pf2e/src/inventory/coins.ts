@@ -84,14 +84,6 @@ export const isCoinItem = (item: ItemDocument): boolean =>
   item.type === 'treasure' &&
   (item.system.category === 'coin' || item.system.stackGroup === 'coins');
 
-/** What so many pieces cost (`Coins.fromPrice`): a price may be that of several at once. */
-export function priceInCopper(item: ItemDocument, quantity: number): number {
-  const { price } = item.system as { price?: { value?: Partial<Coins>; per?: unknown } };
-  const per = Math.max(1, Number(price?.per) || 1);
-  // 2.8 comes out of the multiplication as 2.7999
-  return Math.floor(Number(((coinsToCopper(price?.value ?? {}) * quantity) / per).toFixed(4)));
-}
-
 /** Money that a stack of coins is. */
 export function coinsOfItem(item: ItemDocument): Coins {
   const { price, quantity } = item.system as {
@@ -218,17 +210,60 @@ export function splitCoinsEvenly(coins: Partial<Coins>, recipientCount: number):
   };
 }
 
+const RU_UNITS = { pp: 'пм', gp: 'зм', sp: 'см', cp: 'мм' } as const;
+/** Abbreviation of a coin: "gp". */
+export const coinUnit = (coin: keyof Coins, locale: 'ru' | 'en'): string =>
+  locale === 'ru' ? RU_UNITS[coin] : coin;
+
 export function formatCoins(coins: Partial<Coins>, locale: 'ru' | 'en' = 'ru'): string {
   const c = normalizeCoins(coins);
-  const units =
-    locale === 'ru'
-      ? { pp: 'пм', gp: 'зм', sp: 'см', cp: 'мм' }
-      : { pp: 'pp', gp: 'gp', sp: 'sp', cp: 'cp' };
   const parts: string[] = [];
-  if (c.pp > 0) parts.push(`${c.pp} ${units.pp}`);
+  if (c.pp > 0) parts.push(`${c.pp} ${coinUnit('pp', locale)}`);
   // Nothing at all is "0 gp"
-  if (c.gp > 0 || c.pp + c.sp + c.cp === 0) parts.push(`${c.gp} ${units.gp}`);
-  if (c.sp > 0) parts.push(`${c.sp} ${units.sp}`);
-  if (c.cp > 0) parts.push(`${c.cp} ${units.cp}`);
+  if (c.gp > 0 || c.pp + c.sp + c.cp === 0) parts.push(`${c.gp} ${coinUnit('gp', locale)}`);
+  if (c.sp > 0) parts.push(`${c.sp} ${coinUnit('sp', locale)}`);
+  if (c.cp > 0) parts.push(`${c.cp} ${coinUnit('cp', locale)}`);
   return parts.join(', ');
+}
+
+const COIN_UNIT_MAP: Readonly<Record<string, keyof Coins>> = {
+  pp: 'pp',
+  gp: 'gp',
+  sp: 'sp',
+  cp: 'cp',
+  пм: 'pp',
+  зм: 'gp',
+  см: 'sp',
+  мм: 'cp',
+};
+
+/**
+ * Parses a price string like `"15 gp, 5 sp"`, `"15 зм 5 см"`, `"1.5 gp"`, or `"20"` into Coins
+ * (1-to-1 with Foundry `Coins.fromString`). Bare numbers default to gold pieces.
+ */
+export function parseCoinsString(raw: string): Coins {
+  const text = raw.trim().toLowerCase();
+  if (!text) return { ...EMPTY_COINS };
+  const result = { pp: 0, gp: 0, sp: 0, cp: 0 };
+  const re = /(\d+(?:[.,]\d+)?)\s*(pp|gp|sp|cp|пм|зм|см|мм)?/g;
+  let matched = false;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const amount = Number(m[1]!.replace(',', '.'));
+    if (!Number.isFinite(amount) || amount < 0) continue;
+    const unit = (m[2] ? COIN_UNIT_MAP[m[2]] : 'gp') ?? 'gp';
+    matched = true;
+    const whole = Math.floor(amount);
+    result[unit] += whole;
+    const frac = amount - whole;
+    if (frac > 1e-6) {
+      const extraCp = Math.round(frac * COIN_VALUE_IN_CP[unit]);
+      const extra = copperToCoins(extraCp);
+      result.pp += extra.pp;
+      result.gp += extra.gp;
+      result.sp += extra.sp;
+      result.cp += extra.cp;
+    }
+  }
+  return matched ? normalizeCoins(result) : { ...EMPTY_COINS };
 }

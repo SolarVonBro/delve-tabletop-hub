@@ -44,7 +44,6 @@ export interface DelveWikiItemRow {
   readonly bulk?: number | string | null;
   readonly capacity?: number;
   readonly ignored?: number;
-  readonly extradimensional?: boolean;
   readonly category?: string;
   readonly group?: string;
   readonly die?: string;
@@ -74,6 +73,8 @@ export function ingestDelveWikiItems(
     'shield',
     'equipment',
     'consumable',
+    'ammo',
+    'book',
     'backpack',
     'treasure',
     'kit',
@@ -101,8 +102,6 @@ export function ingestDelveWikiItems(
         dice: Math.max(1, row.diceNum ?? 1),
         die: row.die || 'd6',
         damageType: row.dmgType || 'bludgeoning',
-        bonus: 0,
-        splash: 0,
       };
       system.range = row.wRange ?? null;
       system.reload = row.reload || '-';
@@ -121,7 +120,6 @@ export function ingestDelveWikiItems(
     } else if (category === 'backpack') {
       system.bulkCapacity = row.capacity ?? 4;
       system.bulkReduction = row.ignored ?? 0;
-      system.extradimensional = Boolean(row.extradimensional);
     }
 
     return {

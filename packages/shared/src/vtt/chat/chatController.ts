@@ -4,6 +4,7 @@ import {
   USER_ROLES,
   createDocument,
   type ChatMessageDocument,
+  type ItemDocument,
   type RollMode,
   type UserDocument,
 } from '../../documents/index.js';
@@ -103,6 +104,8 @@ export interface RollDamageRef {
   readonly map?: 1 | 2;
   readonly options?: readonly string[];
   readonly link?: TextLinkRef;
+  /** Message that keeps the item: a scroll is used up before its spell deals damage. */
+  readonly message?: string;
 }
 
 /** Dice added in the dialog of a damage roll. */
@@ -421,6 +424,8 @@ export interface StructuredChatCardInput {
   whisper?: readonly string[];
   /** Item of the speaker that the text belongs to: the links in it take their numbers from there. */
   itemId?: string;
+  /** The same item when the speaker does not have it any more. */
+  item?: ItemDocument;
   actions?: readonly ChatCardFollowUp[];
 }
 
@@ -491,9 +496,27 @@ export function cardContent(
   };
 }
 
-/** Flags of a message whose text belongs to an item; a spell may have been cast at a higher rank. */
-export const textOriginFlags = ({ itemId, rank }: TextOrigin): ChatMessageDocument['flags'] =>
-  itemId ? { delve: { itemId, ...(rank ? { rank } : {}) } } : {};
+/**
+ * Flags of a message whose text belongs to an item; a spell may have been cast at a higher rank. `item`: the
+ * message keeps the item itself, because the speaker does not have it any more.
+ */
+export const textOriginFlags = (
+  { itemId, rank }: TextOrigin,
+  item?: ItemDocument | null,
+): ChatMessageDocument['flags'] =>
+  itemId
+    ? {
+        delve: { itemId, ...(rank ? { rank } : {}), ...(item ? { item: cloneDefault(item) } : {}) },
+      }
+    : {};
+
+/** The item the message keeps. */
+export function itemOfMessage(
+  message: Pick<ChatMessageDocument, 'flags'> | null | undefined,
+): ItemDocument | null {
+  const item = message?.flags['delve']?.['item'];
+  return typeof item === 'object' && item !== null ? (item as ItemDocument) : null;
+}
 
 /** Whose text the message carries. */
 export function originOfMessage({ id, speaker, flags }: ChatMessageDocument): TextOrigin {
@@ -1022,7 +1045,10 @@ export class ChatController {
         rollMode,
         whisper: [...(input.whisper ?? [])],
         ...cardContent(input),
-        flags: textOriginFlags({ itemId: input.itemId, rank: input.damageRef?.rank }),
+        flags: textOriginFlags(
+          { itemId: input.itemId, rank: input.damageRef?.rank },
+          input.item,
+        ),
         speaker: {
           scene: ctx.speaker?.scene ?? null,
           actor: ctx.speaker?.actor ?? null,

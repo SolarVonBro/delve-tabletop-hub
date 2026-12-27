@@ -80,6 +80,8 @@ export const phase18MessagesRu = {
         armor: 'Броня',
         equipment: 'Снаряжение',
         consumable: 'Расходник',
+        ammo: 'Боеприпасы',
+        book: 'Книга',
         spell: 'Заклинание',
         feat: 'Черта',
       },
@@ -270,7 +272,8 @@ export const phase18MessagesRu = {
         modifiers: 'Модификаторы',
         flatCheck: 'К чистым проверкам не применяются ни модификаторы, ни бонусы, ни штрафы.',
         none: 'Нет',
-        partHint: 'По этим параметрам правила изменения урона (DamageAlteration) выбирают кости и модификаторы:',
+        partHint:
+          'По этим параметрам правила изменения урона (DamageAlteration) выбирают кости и модификаторы:',
         critical: { true: 'Только при крит. попадании', false: 'Не удваивается при крите' },
       },
       error: {
@@ -556,6 +559,8 @@ export const phase18MessagesEn: typeof phase18MessagesRu = {
         armor: 'Armor',
         equipment: 'Equipment',
         consumable: 'Consumable',
+        ammo: 'Ammunition',
+        book: 'Book',
         spell: 'Spell',
         feat: 'Feat',
       },
@@ -746,7 +751,8 @@ export const phase18MessagesEn: typeof phase18MessagesRu = {
         modifiers: 'Modifiers',
         flatCheck: 'Flat checks never include any modifiers, bonuses, or penalties.',
         none: 'None',
-        partHint: 'Dice and modifier roll options are used when predicating DamageAlteration rule elements:',
+        partHint:
+          'Dice and modifier roll options are used when predicating DamageAlteration rule elements:',
         critical: { true: 'Critical Damage Only', false: '1x Damage on Crit' },
       },
       error: {

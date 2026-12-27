@@ -1,6 +1,5 @@
 import type { CarryType, CreatureSize } from '../constants/index.js';
 import { calculateCoinsBulk, type Coins } from './coins.js';
-import { getMaterialSpec } from './runes.js';
 
 /**
  * Bulk, containers, encumbrance and investiture as in `foundryvtt/pf2e` (`actor/inventory/bulk.ts`,
@@ -39,27 +38,6 @@ export function parseBulkToLightUnits(raw: BulkValue | string | null | undefined
   return 0;
 }
 
-/**
- * Applies PF2e precious-material Bulk reduction (Dawnsilver / Duskwood / Noqual):
- * - >= 2B -> reduced by 1B
- * - 1B -> reduced to L (1 light unit)
- * - L or negligible -> unchanged
- */
-export function applyMaterialBulkReduction(
-  lightUnits: number,
-  materialType?: string | null,
-): number {
-  const mat = getMaterialSpec(materialType);
-  if (!mat?.reducesBulk) return lightUnits;
-  if (lightUnits >= 2 * LIGHT_UNITS_PER_BULK) {
-    return lightUnits - LIGHT_UNITS_PER_BULK;
-  }
-  if (lightUnits >= LIGHT_UNITS_PER_BULK) {
-    return 1; // 1B -> L
-  }
-  return lightUnits;
-}
-
 export function formatLightUnitsAsBulk(lightUnits: number, locale: 'ru' | 'en' = 'ru'): string {
   const safe = Math.max(0, Math.trunc(lightUnits));
   if (safe === 0) return '—';
@@ -91,7 +69,6 @@ export interface BulkInventoryItem {
   readonly carryType: CarryType;
   readonly containerId: string | null;
   readonly invested?: boolean;
-  readonly materialType?: string | null;
   // Container-only fields (for `backpack`)
   readonly isContainer?: boolean;
   readonly bulkCapacity?: number;
@@ -193,7 +170,7 @@ export function convertBulkToSize(
 function unitLightUnits(item: BulkInventoryItem, size: CreatureSize | undefined): number {
   const isEquipped = item.equipped ?? item.carryType === 'worn';
   const raw = isEquipped && item.wornBulk != null ? item.wornBulk : item.bulk;
-  const own = applyMaterialBulkReduction(parseBulkToLightUnits(raw), item.materialType);
+  const own = parseBulkToLightUnits(raw);
   return size === undefined ? own : convertBulkToSize(own, item.size, size);
 }
 

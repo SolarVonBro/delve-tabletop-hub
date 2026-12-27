@@ -77,7 +77,7 @@ function fullHeroActor(): ActorDocument {
           category: 'martial',
           group: 'sword',
           carryType: 'held',
-          damage: { dice: 1, die: 'd8', damageType: 'slashing', bonus: 0, splash: 0 },
+          damage: { dice: 1, die: 'd8', damageType: 'slashing' },
           traits: { value: ['two-hand-d12', 'versatile-p'], rarity: 'common' },
         },
       }),
@@ -91,8 +91,6 @@ function fullHeroActor(): ActorDocument {
           acBonus: 2,
           hardness: 5,
           hp: { value: 20, max: 20 },
-          brokenThreshold: 10,
-          raised: false,
         },
       }),
       backpack,
@@ -288,7 +286,7 @@ describe('Phase 28: PF2e Character Sheet Domain Helpers', () => {
         category: 'simple',
         group: 'knife',
         carryType: 'held',
-        damage: { dice: 1, die: 'd4', damageType: 'piercing', bonus: 0, splash: 0 },
+        damage: { dice: 1, die: 'd4', damageType: 'piercing' },
         traits: { value: ['agile', 'finesse', 'thrown-10'], rarity: 'common' },
       },
     });
@@ -360,7 +358,7 @@ describe('PF2e character sheet', () => {
     const shield = () => getDoc().items.find((i) => i.type === 'shield')!.system;
     expect(shield()['hp']).toMatchObject({ value: 15 });
     await wrapper.get('[data-testid="pf2e-shield-toggle"]').trigger('click');
-    expect(shield()['raised']).toBe(true);
+    expect(getDoc().items.map((i) => i.system['slug'])).toContain('effect-raise-a-shield');
 
     // A left click adds a point, a right click takes one away
     await wrapper.get('[data-testid="pf2e-points"]').trigger('contextmenu');

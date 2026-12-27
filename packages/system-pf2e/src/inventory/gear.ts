@@ -1,10 +1,13 @@
 import { generateId, type ItemDocument } from '@delve/shared';
 import { PHYSICAL_ITEM_TYPES } from '../constants/index.js';
-import { ammoStackOf, subitemsOf } from './ammo.js';
+import { ammoStackOf, isAmmoFor, isAmmoItem, subitemsOf } from './ammo.js';
 import type { BulkInventoryItem, BulkValue } from './bulk.js';
 import { carryPatch } from './hands.js';
+import type { MaterialGrade } from './materials.js';
+import { evaluateShieldRunes, type ReinforcingRune } from './runes.js';
 import { findStack, isStackableWith } from './stacking.js';
 import { isEquipped, isInvested } from './usage.js';
+import { storedItem } from './valuation.js';
 
 /**
  * The gear of a creature as a whole: what lies in what, what goes along with what, and how it is moved,
@@ -72,7 +75,7 @@ export function deepContents(items: Items, containerId: string): ItemDocument[] 
   return [...out.values()];
 }
 
-/** The item, what lies in it, and the spells of its scrolls, wands and staves. */
+/** The item, what lies in it, and the spells of its staves. */
 export function withCompanions(items: Items, item: ItemDocument): ItemDocument[] {
   const gear = [item, ...(item.type === 'backpack' ? deepContents(items, item.id) : [])];
   const ids = new Set(gear.map((it) => it.id));
@@ -152,16 +155,15 @@ export function copyBundle(bundle: Items): ItemDocument[] {
   const ids = new Map(bundle.map((it) => [it.id, generateId()]));
   const now = Date.now();
   return bundle.map((source, index) => {
-    const item = withoutGrants(structuredClone(source) as ItemDocument);
-    const { derived: _, ...system } = sysOf(item);
-    for (const key of ['containerId', 'entryId', 'spellId', 'selectedAmmoId']) {
+    const item = withoutGrants(structuredClone(storedItem(source)) as ItemDocument);
+    const system = sysOf(item);
+    for (const key of ['containerId', 'entryId', 'selectedAmmoId']) {
       const known = ids.get(String(system[key]));
       if (known) system[key] = known;
       else if (key === 'selectedAmmoId' && system[key]) system[key] = null;
     }
     if (index === 0 && isPhysicalItem(item)) Object.assign(system, PUT_DOWN);
     else if (system.invested === true) system.invested = false;
-    if (item.type === 'shield') system.raised = false;
     const attached = subitemsOf(item);
     if (attached.length > 0) system.subitems = attached.map((it) => ({ ...it, id: generateId() }));
     return { ...item, id: ids.get(source.id)!, system, createdAt: now, updatedAt: now };
@@ -323,7 +325,10 @@ export function attachItem(items: Items, itemId: string, targetId: string): Item
   });
 }
 
-/** Takes an item off another one and puts it next to that one (`detach`). */
+/**
+ * Takes an item off another one and puts it next to that one (`detach`). Ammunition and consumables join
+ * an equal stack.
+ */
 export function detachItem(
   items: Items,
   parentId: string,
@@ -340,8 +345,28 @@ export function detachItem(
       : it,
   );
   const id = next.some((it) => it.id === loose.id) ? generateId() : loose.id;
+  const isLoaded = isAmmoItem(subitem) || isAmmoFor(subitem, parent);
+  const stack =
+    isLoaded || subitem.type === 'consumable' ? findStack(next, loose, { anywhere: true }) : null;
+  if (stack) {
+    const quantity = itemQuantity(stack) + itemQuantity(loose);
+    return next.map((it) => (it.id === stack.id ? withSystem(it, { quantity }) : it));
+  }
   const added = [...next, { ...loose, id }];
   return holder ? stowItem(added, id, holder) : added;
+}
+
+/**
+ * What is attached to the items, in the place of the item it is on. Loaded ammunition is left out: its
+ * rules work only for the shots made with it.
+ */
+export function attachedItems(items: Items): ItemDocument[] {
+  return items.flatMap((parent) => {
+    const { carryType, handsHeld } = sysOf(parent);
+    return subitemsOf(parent)
+      .filter((it) => !isAmmoItem(it) && !isAmmoFor(it, parent))
+      .map((it) => withSystem(it, { carryType, handsHeld, equipped: false, invested: false }));
+  });
 }
 
 /** Weapons on items, as weapons that are held the way their carriers are. */
@@ -349,9 +374,14 @@ export function attachedWeapons(items: Items): ItemDocument[] {
   return items.flatMap((parent) => {
     if ((parent.type !== 'weapon' && parent.type !== 'shield') || !isEquipped(parent)) return [];
     const { carryType, handsHeld } = sysOf(parent);
-    return subitemsOf(parent)
-      .filter((it) => it.type === 'weapon')
-      .map((it) => withSystem(it, { carryType, handsHeld, equipped: true, attachedTo: parent.id }));
+    return (
+      subitemsOf(parent)
+        // A dart in a launcher is what is shot, not a weapon in the hand
+        .filter((it) => it.type === 'weapon' && !isAmmoFor(it, parent))
+        .map((it) =>
+          withSystem(it, { carryType, handsHeld, equipped: true, attachedTo: parent.id }),
+        )
+    );
   });
 }
 
@@ -384,24 +414,54 @@ export function bulkItemOf(item: ItemDocument): BulkInventoryItem {
     carryType: (s.carryType as BulkInventoryItem['carryType'] | undefined) ?? 'worn',
     containerId: typeof s.containerId === 'string' ? s.containerId : null,
     invested: isInvested(item) === true,
-    materialType: (rec(s.material).type as string | null | undefined) ?? null,
     subitems: subitemsOf(item).map(bulkItemOf),
     ...(item.type === 'backpack'
       ? {
           isContainer: true,
           bulkCapacity: Number(s.bulkCapacity ?? 4) || 0,
           bulkReduction: Number(s.bulkReduction ?? 0) || 0,
-          extradimensional: s.extradimensional === true,
+          extradimensional: traitsOf(item).includes('extradimensional'),
           stowing: stowsItems(item),
         }
       : {}),
   };
 }
 
+export interface ObjectState {
+  readonly hardness: number;
+  readonly hp: number;
+  readonly maxHp: number;
+}
+
+/** Hardness and Hit Points of a thing; the material and the rune of a shield change them. */
+export function objectState(item: ItemDocument): ObjectState {
+  const { hp, hardness, baseItem, runes, material, traits, specific } = sysOf(storedItem(item));
+  const { value, max } = rec(hp);
+  const base = { hardness: Number(hardness) || 0, maxHp: Number(max) || 0 };
+  const state =
+    item.type === 'shield'
+      ? evaluateShieldRunes({
+          baseHardness: base.hardness,
+          baseMaxHp: base.maxHp,
+          reinforcing: (rec(runes).reinforcing ?? '') as ReinforcingRune,
+          traits: rec(traits).value as string[] | undefined,
+          baseItem: baseItem as string | null,
+          materialType: rec(material).type as string | null,
+          materialGrade: rec(material).grade as MaterialGrade | null,
+          specific: specific === true,
+        })
+      : base;
+  return {
+    hardness: Math.max(0, state.hardness),
+    maxHp: state.maxHp,
+    hp: Math.min(state.maxHp, Math.max(0, Number(value) || 0)),
+  };
+}
+
 /** Damaged and not yet destroyed: it can be repaired (`isDamaged`). */
 export const isDamaged = (item: ItemDocument): boolean => {
-  const { value, max } = rec(sysOf(item).hp);
-  return Number(max) > 0 && Number(value) > 0 && Number(value) < Number(max);
+  const { hp, maxHp } = objectState(item);
+  return hp > 0 && hp < maxHp;
 };
 
 /** An item of the creature, or one attached to an item of it. */

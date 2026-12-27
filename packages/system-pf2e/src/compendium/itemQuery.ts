@@ -49,6 +49,8 @@ const PACK_OF: Readonly<Partial<Record<string, string>>> = {
   shield: 'equipment-srd',
   equipment: 'equipment-srd',
   consumable: 'equipment-srd',
+  ammo: 'equipment-srd',
+  book: 'equipment-srd',
   backpack: 'equipment-srd',
   treasure: 'equipment-srd',
   kit: 'equipment-srd',

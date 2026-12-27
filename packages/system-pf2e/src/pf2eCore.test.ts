@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { I18nManager } from '@delve/shared';
 import { PluginManager, SDK_PACKAGE_VERSION } from '@delve/sdk';
+import { raisedShieldEffect } from './effects/index.js';
 import {
   PF2E_ACTOR_TYPES,
   PF2E_ITEM_TYPES,
@@ -29,10 +30,10 @@ import {
   type VehicleDerivedData,
 } from './index.js';
 
-describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics', () => {
-  it('validates and instantiates all 7 actor types and all 23 item types cleanly', () => {
+describe('PF2e Phase 9 — All 7 Actor Types, 25 Item Types & Core Mathematics', () => {
+  it('validates and instantiates all 7 actor types and all 25 item types cleanly', () => {
     expect(PF2E_ACTOR_TYPES).toHaveLength(7);
-    expect(PF2E_ITEM_TYPES).toHaveLength(23);
+    expect(PF2E_ITEM_TYPES).toHaveLength(25);
     expect(SKILL_SLUGS).toHaveLength(16);
 
     for (const actorType of PF2E_ACTOR_TYPES) {
@@ -94,6 +95,7 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
       strength: 3,
       bulk: 2,
       equipped: true,
+      invested: true,
       runes: { potency: 1, resilient: 'resilient', property: ['shadow'] },
     });
 
@@ -102,7 +104,6 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
       hardness: 5,
       hp: { value: 64, max: 20 },
       carryType: 'held',
-      raised: true,
       bulk: 1,
       runes: { reinforcing: 'minor' },
     });
@@ -111,7 +112,7 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
       slug: 'longsword',
       category: 'martial',
       group: 'sword',
-      damage: { dice: 1, die: 'd8', damageType: 'slashing', bonus: 0, splash: 0 },
+      damage: { dice: 1, die: 'd8', damageType: 'slashing' },
       traits: { value: ['versatile-p'], rarity: 'common' },
       carryType: 'held',
       equipped: true,
@@ -125,7 +126,7 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
       slug: 'dagger',
       category: 'simple',
       group: 'knife',
-      damage: { dice: 1, die: 'd4', damageType: 'piercing', bonus: 0, splash: 0 },
+      damage: { dice: 1, die: 'd4', damageType: 'piercing' },
       traits: { value: ['agile', 'finesse', 'thrown-10'], rarity: 'common' },
       carryType: 'held',
       equipped: true,
@@ -191,7 +192,7 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
         exploration: ['defend'],
         conditions: { frightened: 2, sickened: 1, 'off-guard': true },
       },
-      [breastplate, steelShield, longsword, dagger, warfareLore],
+      [breastplate, steelShield, raisedShieldEffect(), longsword, dagger, warfareLore],
     );
 
     const prepared = preparePf2eActor(hero);
@@ -308,8 +309,8 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
     expect(abpD.perception.totalModifier).toBe(18);
   });
 
-  it('applies Drained HP loss, auto-Encumbered penalties, Apex items, Dawnsilver armor relief & predicate custom modifiers', () => {
-    // 1. Dawnsilver Full Plate (base STR req 4, check -3, speed -10, bulk 4 -> Dawnsilver: STR req 2, check -2, speed -10, bulk 3)
+  it('applies Drained HP loss, auto-Encumbered penalties, Apex items, Dawnsilver armor & predicate custom modifiers', () => {
+    // 1. Dawnsilver Full Plate: a material changes the price and the level, not Bulk or penalties
     const dawnsilverPlate = createPf2eItem('armor', 'Латы из рассветного серебра', {
       category: 'heavy',
       group: 'plate',
@@ -433,12 +434,12 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
     // Will gets Apex WIS(+4) + Expert(14) + custom predicate bonus(+2 vs undead) = 20 (NOT penalized by Drained!)
     expect(d.saves.will.totalModifier).toBe(20);
 
-    // Bulk: Dawnsilver Plate (4B -> 3B) + Heavy Crate (4B) = 7B > encumberedAfter (5 + STR 1 = 6B) -> Encumbered!
-    expect(d.bulk.carriedBulk).toBe(7);
+    // Bulk: Dawnsilver Plate (4B) + Heavy Crate (4B) = 8B > encumberedAfter (5 + STR 1 = 6B) -> Encumbered!
+    expect(d.bulk.carriedBulk).toBe(8);
     expect(d.bulk.isEncumbered).toBe(true);
 
-    // Dawnsilver Plate adjusted STR req = 2; character STR 1 < 2 -> adjustedCheckPenalty = -2, speed penalty = -10
-    expect(d.armorCheckPenalty).toBe(-2);
+    // Character STR 1 < 4 -> check penalty = -3, speed penalty = -10
+    expect(d.armorCheckPenalty).toBe(-3);
     expect(d.armorSpeedPenalty).toBe(-10);
     // Speed: 25 - 10 (armor) - 10 (encumbered) = 5 ft (minimum 5 ft!)
     expect(d.speeds.land).toBe(5);
@@ -446,8 +447,8 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
     // Encumbered auto-applies Clumsy 1 (-1 status to DEX-based Reflex & AC):
     // Reflex: DEX(2) + Trained(12) - Clumsy(1) = 13
     expect(d.saves.reflex.totalModifier).toBe(13);
-    // Stealth: DEX(2) + Trained(12) - ArmorCheck(-2) - Clumsy(1) = 11
-    expect(d.skills.stealth.totalModifier).toBe(11);
+    // Stealth: DEX(2) + Trained(12) - ArmorCheck(-3) - Clumsy(1) = 10
+    expect(d.skills.stealth.totalModifier).toBe(10);
   });
 
   it('scales NPCs accurately with PF2e Remaster Weak (−1) and Elite (+1) templates', () => {
@@ -840,7 +841,7 @@ describe('PF2e Phase 9 — All 7 Actor Types, 23 Item Types & Core Mathematics',
 
     // Verify full SDK registrations
     expect(pm.registry.getActorTypes()).toHaveLength(7);
-    expect(pm.registry.getItemTypes()).toHaveLength(23);
+    expect(pm.registry.getItemTypes()).toHaveLength(25);
     expect(pm.registry.getGridRules()?.gridDistanceRule).toBe('5-10-5');
     expect(pm.registry.getCombatHooks()?.tieBreaker).toBe('npc-first');
     expect(pm.registry.getSheets('Actor')).toHaveLength(7);

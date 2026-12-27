@@ -269,6 +269,13 @@ export class WindowStack {
     if (!wasTop || wasSuspended) this.emit();
   }
 
+  setTitle(id: string, title: string): void {
+    const win = this.windows.get(id);
+    if (!win || win.title === title) return;
+    win.title = title;
+    this.emit();
+  }
+
   /** Moves the top-left corner. Snapping is skipped with `snap: false` (Alt while dragging). */
   move(id: string, x: number, y: number, options: { snap?: boolean } = {}): void {
     const win = this.windows.get(id);

@@ -2,7 +2,8 @@ import { DYING_LIMITS, type DyingLimits } from '../combat/dying.js';
 import type { ItemDocument } from '@delve/shared';
 import { CONDITION_CATALOG, normalizeConditionSlug } from '../conditions/index.js';
 import { PHYSICAL_ITEM_TYPES, slugifyPf2e } from '../constants/index.js';
-import { isEquipped, isInvested, linkedAmmoRules } from '../inventory/index.js';
+import { attachedItems, isEquipped, isInvested, linkedAmmoRules } from '../inventory/index.js';
+import { preparePf2eItem } from './prepareItem.js';
 import { buildRollOptions } from '../rules/modifiers/index.js';
 import {
   applyDotPathChange,
@@ -45,7 +46,8 @@ export function collectRuleBatches(input: {
   if (Array.isArray(input.rules) && input.rules.length > 0) {
     batches.push({ source: input.source, itemLevel: input.level, rules: input.rules as Rules });
   }
-  for (const item of input.items) {
+  const attached = attachedItems(input.items).map((item) => preparePf2eItem(item));
+  for (const item of [...input.items, ...attached]) {
     const s = item.system as Record<string, unknown>;
     const rules = [
       ...(Array.isArray(s.rules) ? (s.rules as Rules) : []).filter((rule) =>

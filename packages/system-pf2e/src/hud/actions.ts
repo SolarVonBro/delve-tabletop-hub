@@ -45,6 +45,7 @@ import { auxiliaryActions, runAuxiliary } from './auxiliary.js';
 import { askFormula } from './crafting.js';
 import { ATTACK_PANEL, CHANNEL_ELEMENTS, ELEMENTAL_BLAST, handleBlastAction } from './blasts.js';
 import { itemCard } from './itemCards.js';
+import { usedUpText, usesOf } from './items.js';
 import { setSuboption } from './toggles.js';
 import { makeSelfEffect, preloadFor, splitAnswers } from './effectChoices.js';
 import {
@@ -612,6 +613,15 @@ function consumableUse(weapon: ItemDocument | undefined): SheetRollRequest['spen
     );
 }
 
+/** Only special ammunition is announced (`AmmoPF2e#consume`). */
+function spentAmmoText(
+  { locale, t }: HudActionContext,
+  { selected, expend }: WeaponAmmoState,
+): string | undefined {
+  if (!selected || !Array.isArray(sysOf(selected).craftableAs)) return undefined;
+  return usedUpText(publicNameOf(selected, locale), usesOf(selected), expend, t);
+}
+
 function strikeAttack(ctx: HudActionContext, actionId: string): TokenHudInteractionResult | null {
   const [, itemId, mapRaw, usage = ''] = actionId.split(':') as [string, string, string, string?];
   const { actor, locale, t } = ctx;
@@ -648,6 +658,7 @@ function strikeAttack(ctx: HudActionContext, actionId: string): TokenHudInteract
     rollRequest: {
       ...rollRequest,
       spend: (items) => consumeWeaponAmmo(items, itemId, strike.usingDoubleBarrel),
+      spentText: spentAmmoText(ctx, ammo),
     },
   };
 }

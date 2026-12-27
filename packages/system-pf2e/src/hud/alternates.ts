@@ -6,6 +6,7 @@ import { num, type HudActionContext, type Pf2eActionGlyph } from './shared.js';
 import { loresOf, skillStatistic } from './skills.js';
 import { PF2E_EXTRA_ACTIONS, PF2E_SKILL_ACTION_GROUPS } from './skillActionsCatalog.js';
 import { getStatistic } from './stats.js';
+import { askThingToCraft } from './crafting.js';
 import { openTreatWounds } from './treatWounds.js';
 
 /**
@@ -205,6 +206,9 @@ export function handleAlternates(
   const spec = specOf(ctx, statistic, key, variant);
   if (!spec) return null;
   if (key === 'treat-wounds') return openTreatWounds(ctx, statistic);
+  if (key === 'craft' && verb === 'use-alternate') {
+    return askThingToCraft(ctx, new URLSearchParams(query));
+  }
   const id = [statistic, key, variant].filter(Boolean).join(':');
   return verb === 'alternates'
     ? openAlternates(ctx, id, spec)

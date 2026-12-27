@@ -3,6 +3,13 @@
  * `foundryvtt/pf2e`, as `StompingRhino/pf2ru-translation` calls them.
  */
 export const MORE_TRAIT_LABELS_RU: Readonly<Record<string, string>> = {
+  // Tags that are no traits (`otherWeaponTags` and the like)
+  'alchemical-food': 'Алхимическая еда',
+  'alchemical-tool': 'Алхимический инструмент',
+  'handwraps-of-mighty-blows': 'Повязки могучих ударов',
+  herbal: 'Травяной',
+  improvised: 'Импровизированное',
+  shoddy: 'Никудышное',
   aberration: 'Аберрация',
   additive: 'Добавка',
   adjusted: 'Приспособленный',

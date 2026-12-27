@@ -20,6 +20,8 @@ const props = withDefaults(
     limit?: number;
     /** Enter also takes what is not in the list. */
     custom?: boolean;
+    /** Empties itself after a choice: it adds to a list instead of holding a value. */
+    adding?: boolean;
   }>(),
   {
     label: undefined,
@@ -29,6 +31,7 @@ const props = withDefaults(
     disabled: false,
     limit: 100,
     custom: false,
+    adding: false,
   },
 );
 const emit = defineEmits<{ 'update:modelValue': [value: V]; custom: [text: string] }>();
@@ -73,7 +76,7 @@ function choose(i: number): void {
   if (!opt || opt.disabled) return;
   emit('update:modelValue', opt.value);
   open.value = false;
-  query.value = opt.label;
+  query.value = props.adding ? '' : opt.label;
 }
 
 watch(query, () => {

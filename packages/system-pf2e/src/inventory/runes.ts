@@ -1,23 +1,33 @@
-import type { BilingualLabel } from '../constants/index.js';
+import type { BilingualLabel, Rarity } from '../constants/index.js';
 import type { Pf2eModifierInput } from '../rules/modifiers/index.js';
+import { ARMOR_PROPERTY_RUNES } from './armorPropertyRunes.js';
+import { getMaterialSpec, materialValuation, type MaterialGrade } from './materials.js';
+import { WEAPON_PROPERTY_RUNES } from './weaponPropertyRunes.js';
 
 /**
- * PF2e Remaster Runes & Precious Materials Engine:
- * - Weapon Potency (+1..+3), Striking / Greater / Major Striking (2/3/4 dice)
- * - Armor Potency (+1..+3), Resilient / Greater / Major Resilient (+1..+3 saves)
- * - Shield Reinforcing Runes (Minor..Supreme with exact GM Core Remaster caps!)
- * - Weapon & Armor Property Runes with slot-limit validation
- * - Precious Materials (Remaster names + legacy aliases: Dawnsilver/Mithral, Duskwood/Darkwood,
- *   Silver, Cold Iron, Adamantine, Orichalcum, etc.) with grade, Bulk & armor adjustments.
+ * Runes of weapons, armor and shields (`item/physical/runes.ts`, `item/weapon/document.ts`,
+ * `item/armor/document.ts` and `item/shield/document.ts` of `foundryvtt/pf2e`).
  */
 
-export const POTENCY_RANKS = [0, 1, 2, 3] as const;
+export const POTENCY_RANKS = [0, 1, 2, 3, 4] as const;
 export type PotencyRank = (typeof POTENCY_RANKS)[number];
 
-export const STRIKING_RUNES = ['', 'striking', 'greaterStriking', 'majorStriking'] as const;
+export const STRIKING_RUNES = [
+  '',
+  'striking',
+  'greaterStriking',
+  'majorStriking',
+  'mythicStriking',
+] as const;
 export type StrikingRune = (typeof STRIKING_RUNES)[number];
 
-export const RESILIENT_RUNES = ['', 'resilient', 'greaterResilient', 'majorResilient'] as const;
+export const RESILIENT_RUNES = [
+  '',
+  'resilient',
+  'greaterResilient',
+  'majorResilient',
+  'mythicResilient',
+] as const;
 export type ResilientRune = (typeof RESILIENT_RUNES)[number];
 
 export const REINFORCING_RUNES = [
@@ -31,477 +41,137 @@ export const REINFORCING_RUNES = [
 ] as const;
 export type ReinforcingRune = (typeof REINFORCING_RUNES)[number];
 
-export const MATERIAL_GRADES = ['low', 'standard', 'high'] as const;
-export type MaterialGrade = (typeof MATERIAL_GRADES)[number];
-
-export const PRECIOUS_MATERIALS = [
-  'silver',
-  'cold-iron',
-  'adamantine',
-  'dawnsilver',
-  'duskwood',
-  'orichalcum',
-  'abysium',
-  'djezet',
-  'inubrix',
-  'noqual',
-  'peachwood',
-  'siccatite',
-  'sovereign-steel',
-  'sisterstone-dusk',
-  'sisterstone-scarlet',
-  'keep-stone',
-  'warpglass',
-] as const;
-export type PreciousMaterialType = (typeof PRECIOUS_MATERIALS)[number];
-
-export interface PreciousMaterialSpec extends BilingualLabel {
-  readonly slug: PreciousMaterialType;
-  readonly aliases?: readonly string[];
-  /** Reduces item Bulk by 1 (minimum Light). True for Dawnsilver & Duskwood. */
-  readonly reducesBulk: boolean;
-  /** Reduces armor Strength requirement by this amount (Dawnsilver: 2). */
-  readonly armorStrengthReduction: number;
-  /** Reduces armor check penalty magnitude by this amount (Dawnsilver/Duskwood: 1). */
-  readonly armorCheckPenaltyReduction: number;
-  /** Reduces armor speed penalty magnitude in feet (Duskwood: 5). */
-  readonly armorSpeedPenaltyReductionFt: number;
-  /** Material traits imparted to attacks (e.g. `silver`, `cold-iron`, `adamantine`). */
-  readonly attackTraits: readonly string[];
-  /** High-grade Orichalcum grants 1 extra property rune slot. */
-  readonly extraPropertySlotAtHighGrade?: boolean;
-}
-
-export const PRECIOUS_MATERIAL_SPECS: Record<PreciousMaterialType, PreciousMaterialSpec> = {
-  silver: {
-    slug: 'silver',
-    ru: 'Серебро',
-    en: 'Silver',
-    reducesBulk: false,
-    armorStrengthReduction: 0,
-    armorCheckPenaltyReduction: 0,
-    armorSpeedPenaltyReductionFt: 0,
-    attackTraits: ['silver'],
-  },
-  'cold-iron': {
-    slug: 'cold-iron',
-    ru: 'Холодное железо',
-    en: 'Cold Iron',
-    reducesBulk: false,
-    armorStrengthReduction: 0,
-    armorCheckPenaltyReduction: 0,
-    armorSpeedPenaltyReductionFt: 0,
-    attackTraits: ['cold-iron'],
-  },
-  adamantine: {
-    slug: 'adamantine',
-    ru: 'Адамантин',
-    en: 'Adamantine',
-    reducesBulk: false,
-    armorStrengthReduction: 0,
-    armorCheckPenaltyReduction: 0,
-    armorSpeedPenaltyReductionFt: 0,
-    attackTraits: ['adamantine'],
-  },
-  dawnsilver: {
-    slug: 'dawnsilver',
-    aliases: ['mithral'],
-    ru: 'Рассветное серебро (Мифрил)',
-    en: 'Dawnsilver',
-    reducesBulk: true,
-    armorStrengthReduction: 2,
-    armorCheckPenaltyReduction: 1,
-    armorSpeedPenaltyReductionFt: 0,
-    attackTraits: ['silver', 'dawnsilver'],
-  },
-  duskwood: {
-    slug: 'duskwood',
-    aliases: ['darkwood'],
-    ru: 'Сумеречное дерево',
-    en: 'Duskwood',
-    reducesBulk: true,
-    armorStrengthReduction: 0,
-    armorCheckPenaltyReduction: 1,
-    armorSpeedPenaltyReductionFt: 5,
-    attackTraits: ['duskwood'],
-  },
-  orichalcum: {
-    slug: 'orichalcum',
-    ru: 'Орихалк',
-    en: 'Orichalcum',
-    reducesBulk: false,
-    armorStrengthReduction: 0,
-    armorCheckPenaltyReduction: 0,
-    armorSpeedPenaltyReductionFt: 0,
-    attackTraits: ['orichalcum'],
-    extraPropertySlotAtHighGrade: true,
-  },
-  abysium: {
-    slug: 'abysium',
-    ru: 'Абизий',
-    en: 'Abysium',
-    reducesBulk: false,
-    armorStrengthReduction: 0,
-    armorCheckPenaltyReduction: 0,
-    armorSpeedPenaltyReductionFt: 0,
-    attackTraits: ['abysium'],
-  },
-  djezet: {
-    slug: 'djezet',
-    ru: 'Джезет',
-    en: 'Djezet',
-    reducesBulk: false,
-    armorStrengthReduction: 0,
-    armorCheckPenaltyReduction: 0,
-    armorSpeedPenaltyReductionFt: 0,
-    attackTraits: ['djezet'],
-  },
-  inubrix: {
-    slug: 'inubrix',
-    ru: 'Инубрикс',
-    en: 'Inubrix',
-    reducesBulk: false,
-    armorStrengthReduction: 0,
-    armorCheckPenaltyReduction: 0,
-    armorSpeedPenaltyReductionFt: 0,
-    attackTraits: ['inubrix'],
-  },
-  noqual: {
-    slug: 'noqual',
-    ru: 'Ноквал',
-    en: 'Noqual',
-    reducesBulk: true,
-    armorStrengthReduction: 0,
-    armorCheckPenaltyReduction: 0,
-    armorSpeedPenaltyReductionFt: 0,
-    attackTraits: ['noqual'],
-  },
-  peachwood: {
-    slug: 'peachwood',
-    ru: 'Персиковое дерево',
-    en: 'Peachwood',
-    reducesBulk: false,
-    armorStrengthReduction: 0,
-    armorCheckPenaltyReduction: 0,
-    armorSpeedPenaltyReductionFt: 0,
-    attackTraits: ['peachwood'],
-  },
-  siccatite: {
-    slug: 'siccatite',
-    ru: 'Сиккатит',
-    en: 'Siccatite',
-    reducesBulk: false,
-    armorStrengthReduction: 0,
-    armorCheckPenaltyReduction: 0,
-    armorSpeedPenaltyReductionFt: 0,
-    attackTraits: ['siccatite'],
-  },
-  'sovereign-steel': {
-    slug: 'sovereign-steel',
-    ru: 'Владычная сталь',
-    en: 'Sovereign Steel',
-    reducesBulk: false,
-    armorStrengthReduction: 0,
-    armorCheckPenaltyReduction: 0,
-    armorSpeedPenaltyReductionFt: 0,
-    attackTraits: ['sovereign-steel'],
-  },
-  'sisterstone-dusk': {
-    slug: 'sisterstone-dusk',
-    ru: 'Сестринский камень (Сумерки)',
-    en: 'Sisterstone (Dusk)',
-    reducesBulk: false,
-    armorStrengthReduction: 0,
-    armorCheckPenaltyReduction: 0,
-    armorSpeedPenaltyReductionFt: 0,
-    attackTraits: ['sisterstone-dusk'],
-  },
-  'sisterstone-scarlet': {
-    slug: 'sisterstone-scarlet',
-    ru: 'Сестринский камень (Алый)',
-    en: 'Sisterstone (Scarlet)',
-    reducesBulk: false,
-    armorStrengthReduction: 0,
-    armorCheckPenaltyReduction: 0,
-    armorSpeedPenaltyReductionFt: 0,
-    attackTraits: ['sisterstone-scarlet'],
-  },
-  'keep-stone': {
-    slug: 'keep-stone',
-    ru: 'Твердынный камень',
-    en: 'Keep Stone',
-    reducesBulk: false,
-    armorStrengthReduction: 0,
-    armorCheckPenaltyReduction: 0,
-    armorSpeedPenaltyReductionFt: 0,
-    attackTraits: ['keep-stone'],
-  },
-  warpglass: {
-    slug: 'warpglass',
-    ru: 'Искажённое стекло',
-    en: 'Warpglass',
-    reducesBulk: false,
-    armorStrengthReduction: 0,
-    armorCheckPenaltyReduction: 0,
-    armorSpeedPenaltyReductionFt: 0,
-    attackTraits: ['warpglass'],
-  },
-};
-
-const MATERIAL_ALIAS_MAP: Record<string, PreciousMaterialType> = {
-  mithral: 'dawnsilver',
-  darkwood: 'duskwood',
-  djeset: 'djezet',
-};
-
-export function normalizePreciousMaterial(
-  raw: string | null | undefined,
-): PreciousMaterialType | null {
-  if (!raw) return null;
-  const key = raw.trim().toLowerCase();
-  if (key in MATERIAL_ALIAS_MAP) return MATERIAL_ALIAS_MAP[key]!;
-  if (key in PRECIOUS_MATERIAL_SPECS) return key as PreciousMaterialType;
-  return null;
-}
-
-export function getMaterialSpec(raw: string | null | undefined): PreciousMaterialSpec | null {
-  const norm = normalizePreciousMaterial(raw);
-  return norm ? PRECIOUS_MATERIAL_SPECS[norm] : null;
-}
-
-// ---------------------------------------------------------------------------
-// Armor Property Runes Catalog
-// ---------------------------------------------------------------------------
-export interface ArmorPropertyRuneSpec extends BilingualLabel {
-  readonly slug: string;
+/** What a rune adds to the level, the price (in gold pieces) and the rarity of its item. */
+export interface RuneValuation {
   readonly level: number;
-  readonly traits: readonly string[];
-  readonly modifiers?: readonly Pf2eModifierInput[];
+  readonly price: number;
+  readonly rarity: Rarity;
 }
+export interface FundamentalRuneSpec extends BilingualLabel, RuneValuation {}
 
-export const ARMOR_PROPERTY_RUNES: Record<string, ArmorPropertyRuneSpec> = {
-  shadow: {
-    slug: 'shadow',
-    ru: 'Тени',
-    en: 'Shadow',
-    level: 5,
-    traits: ['magical'],
-    modifiers: [
-      {
-        slug: 'rune-shadow',
-        label: 'Руна тени',
-        labelRu: 'Руна тени',
-        labelEn: 'Shadow Rune',
-        selector: 'stealth',
-        type: 'item',
-        modifier: 1,
-      },
-    ],
-  },
-  greaterShadow: {
-    slug: 'greaterShadow',
-    ru: 'Великая тени',
-    en: 'Greater Shadow',
-    level: 9,
-    traits: ['magical'],
-    modifiers: [
-      {
-        slug: 'rune-greater-shadow',
-        label: 'Великая руна тени',
-        labelRu: 'Великая руна тени',
-        labelEn: 'Greater Shadow Rune',
-        selector: 'stealth',
-        type: 'item',
-        modifier: 2,
-      },
-    ],
-  },
-  majorShadow: {
-    slug: 'majorShadow',
-    ru: 'Высшая тени',
-    en: 'Major Shadow',
-    level: 17,
-    traits: ['magical'],
-    modifiers: [
-      {
-        slug: 'rune-major-shadow',
-        label: 'Высшая руна тени',
-        labelRu: 'Высшая руна тени',
-        labelEn: 'Major Shadow Rune',
-        selector: 'stealth',
-        type: 'item',
-        modifier: 3,
-      },
-    ],
-  },
-  slick: {
-    slug: 'slick',
-    ru: 'Скользкая',
-    en: 'Slick',
-    level: 5,
-    traits: ['magical'],
-    modifiers: [
-      {
-        slug: 'rune-slick',
-        label: 'Скользкая руна',
-        labelRu: 'Скользкая руна',
-        labelEn: 'Slick Rune',
-        selector: 'acrobatics',
-        type: 'item',
-        modifier: 1,
-        predicate: [{ or: ['action:escape', 'action:squeeze'] }],
-      },
-    ],
-  },
-  greaterSlick: {
-    slug: 'greaterSlick',
-    ru: 'Великая скользкая',
-    en: 'Greater Slick',
-    level: 8,
-    traits: ['magical'],
-    modifiers: [
-      {
-        slug: 'rune-greater-slick',
-        label: 'Великая скользкая руна',
-        labelRu: 'Великая скользкая руна',
-        labelEn: 'Greater Slick Rune',
-        selector: 'acrobatics',
-        type: 'item',
-        modifier: 2,
-        predicate: [{ or: ['action:escape', 'action:squeeze'] }],
-      },
-    ],
-  },
-  invisibility: {
-    slug: 'invisibility',
-    ru: 'Невидимости',
-    en: 'Invisibility',
-    level: 8,
-    traits: ['illusion', 'magical'],
-  },
-  fortification: {
-    slug: 'fortification',
-    ru: 'Укрепления',
-    en: 'Fortification',
-    level: 12,
-    traits: ['magical'],
-  },
-  glamered: {
-    slug: 'glamered',
-    ru: 'Иллюзорного облика',
-    en: 'Glamered',
-    level: 5,
-    traits: ['illusion', 'magical'],
-  },
-  ready: {
-    slug: 'ready',
-    ru: 'Готовности',
-    en: 'Ready',
-    level: 6,
-    traits: ['magical'],
-  },
-  winged: {
-    slug: 'winged',
-    ru: 'Крылатая',
-    en: 'Winged',
-    level: 13,
-    traits: ['magical'],
-  },
+const rune = (
+  en: string,
+  ru: string,
+  level: number,
+  price: number,
+  rarity: Rarity = 'common',
+): FundamentalRuneSpec => ({ en, ru, level, price, rarity });
+
+/** By rank; there is no rune of the rank 0. */
+export const WEAPON_POTENCY_RUNES: readonly (FundamentalRuneSpec | null)[] = [
+  null,
+  rune('Weapon Potency (+1)', 'Усиления оружия (+1)', 2, 35),
+  rune('Weapon Potency (+2)', 'Усиления оружия (+2)', 10, 935),
+  rune('Weapon Potency (+3)', 'Усиления оружия (+3)', 16, 8935),
+  rune('Weapon Potency (+4)', 'Усиления оружия (+4)', 20, 70000, 'rare'),
+];
+
+export const ARMOR_POTENCY_RUNES: readonly (FundamentalRuneSpec | null)[] = [
+  null,
+  rune('Armor Potency (+1)', 'Усиления брони (+1)', 5, 160),
+  rune('Armor Potency (+2)', 'Усиления брони (+2)', 11, 1060),
+  rune('Armor Potency (+3)', 'Усиления брони (+3)', 18, 20560),
+  rune('Armor Potency (+4)', 'Усиления брони (+4)', 20, 70000, 'rare'),
+];
+
+export const STRIKING_RUNE_SPECS: Readonly<Record<Exclude<StrikingRune, ''>, FundamentalRuneSpec>> =
+  {
+    striking: rune('Striking', 'Разящая', 4, 65),
+    greaterStriking: rune('Greater Striking', 'Улучшенная разящая', 12, 1065),
+    majorStriking: rune('Major Striking', 'Высшая разящая', 19, 31065),
+    mythicStriking: rune('Mythic Striking', 'Мифическая разящая', 20, 70000, 'rare'),
+  };
+
+export const RESILIENT_RUNE_SPECS: Readonly<
+  Record<Exclude<ResilientRune, ''>, FundamentalRuneSpec>
+> = {
+  resilient: rune('Resilient', 'Укреплённая', 8, 340),
+  greaterResilient: rune('Greater Resilient', 'Улучшенная укреплённая', 14, 3440),
+  majorResilient: rune('Major Resilient', 'Высшая укреплённая', 20, 49440),
+  mythicResilient: rune('Mythic Resilient', 'Мифическая укреплённая', 20, 70000, 'rare'),
 };
 
-// ---------------------------------------------------------------------------
-// Fundamental Rune Calculations
-// ---------------------------------------------------------------------------
-export const STRIKING_DICE_MAP: Record<StrikingRune, number> = {
-  '': 1,
-  striking: 2,
-  greaterStriking: 3,
-  majorStriking: 4,
-};
-
-export const RESILIENT_BONUS_MAP: Record<ResilientRune, number> = {
-  '': 0,
-  resilient: 1,
-  greaterResilient: 2,
-  majorResilient: 3,
-};
-
-export interface ReinforcingRuneSpec {
-  readonly slug: Exclude<ReinforcingRune, ''>;
-  readonly level: number;
+export interface ReinforcingRuneSpec extends FundamentalRuneSpec {
   readonly hardnessBonus: number;
   readonly maxHardness: number;
   readonly hpBonus: number;
   readonly maxHp: number;
-  readonly btBonus: number;
-  readonly maxBt: number;
 }
 
-/** Exact PF2e Remaster GM Core Reinforcing Runes Table. */
-export const REINFORCING_RUNE_TABLE: Record<Exclude<ReinforcingRune, ''>, ReinforcingRuneSpec> = {
+export const REINFORCING_RUNE_TABLE: Readonly<
+  Record<Exclude<ReinforcingRune, ''>, ReinforcingRuneSpec>
+> = {
   minor: {
-    slug: 'minor',
-    level: 4,
+    ...rune('Minor Reinforcing', 'Низшая армированная', 4, 75),
     hardnessBonus: 3,
-    maxHardness: 10,
+    maxHardness: 8,
     hpBonus: 44,
-    maxHp: 84,
-    btBonus: 22,
-    maxBt: 42,
+    maxHp: 64,
   },
   lesser: {
-    slug: 'lesser',
-    level: 7,
+    ...rune('Lesser Reinforcing', 'Малая армированная', 7, 300),
     hardnessBonus: 3,
-    maxHardness: 13,
+    maxHardness: 10,
     hpBonus: 52,
-    maxHp: 104,
-    btBonus: 26,
-    maxBt: 52,
+    maxHp: 80,
   },
   moderate: {
-    slug: 'moderate',
-    level: 10,
+    ...rune('Moderate Reinforcing', 'Средняя армированная', 10, 900),
     hardnessBonus: 3,
-    maxHardness: 15,
+    maxHardness: 13,
     hpBonus: 64,
-    maxHp: 120,
-    btBonus: 32,
-    maxBt: 60,
+    maxHp: 104,
   },
   greater: {
-    slug: 'greater',
-    level: 13,
+    ...rune('Greater Reinforcing', 'Улучшенная армированная', 13, 2500),
     hardnessBonus: 5,
-    maxHardness: 17,
+    maxHardness: 15,
     hpBonus: 80,
-    maxHp: 136,
-    btBonus: 40,
-    maxBt: 68,
+    maxHp: 120,
   },
   major: {
-    slug: 'major',
-    level: 16,
+    ...rune('Major Reinforcing', 'Высшая армированная', 16, 8000),
     hardnessBonus: 5,
-    maxHardness: 20,
+    maxHardness: 17,
     hpBonus: 84,
-    maxHp: 160,
-    btBonus: 42,
-    maxBt: 80,
+    maxHp: 136,
   },
   supreme: {
-    slug: 'supreme',
-    level: 19,
+    ...rune('Supreme Reinforcing', 'Превосходная армированная', 19, 32000),
     hardnessBonus: 7,
-    maxHardness: 22,
+    maxHardness: 20,
     hpBonus: 108,
-    maxHp: 176,
-    btBonus: 54,
-    maxBt: 88,
+    maxHp: 160,
   },
 };
 
+const TRADITIONS: ReadonlySet<string> = new Set(['arcane', 'divine', 'occult', 'primal']);
+
+/** Traits that runes give; an item of a magical tradition is not merely "magical". */
+const magicalTraits = (own: readonly string[], hasRunes: boolean): readonly string[] =>
+  hasRunes && !own.some((trait) => TRADITIONS.has(trait)) ? ['magical'] : [];
+
+/** Places for property runes: one for each point of potency, one more in orichalcum. */
+export function propertyRuneSlots(potency: number, material?: string | null): number {
+  return potency + (getMaterialSpec(material)?.slug === 'orichalcum' ? 1 : 0);
+}
+
+const capital = (slug: string): string => slug.charAt(0).toUpperCase() + slug.slice(1);
+
+/** Leaves out runes named twice and those with a better version of the same rune next to them. */
+export function prunePropertyRunes(runes: readonly string[]): string[] {
+  const all = new Set(runes);
+  return [...all].filter(
+    (slug) =>
+      !all.has(`greater${capital(slug)}`) &&
+      !all.has(`major${capital(slug.replace(/^greater/, ''))}`) &&
+      !all.has(`true${capital(slug.replace(/^(?:greater|major)/, ''))}`),
+  );
+}
+
 export interface EvaluatedWeaponRunes {
+  /** Potency that works: consumables have none, automatic bonuses take its place. */
+  readonly potency: PotencyRank;
   readonly attackItemBonus: number;
   readonly weaponDice: number;
   readonly maxPropertySlots: number;
@@ -521,44 +191,54 @@ export function evaluateWeaponRunes(input: {
   property: readonly string[];
   /** Runes given by an effect, beyond the places of the weapon. */
   granted?: readonly string[];
-  baseDice?: number;
+  /** Item bonus to attack rolls of the weapon itself: alchemical bombs. */
+  bonus?: number;
+  traits?: readonly string[];
+  /** Dice of the weapon itself; `null` when its damage is a number. */
+  baseDice?: number | null;
   materialType?: string | null;
-  materialGrade?: MaterialGrade | null;
+  /** Automatic Bonus Progression: potency of the wielder, instead of the fundamental runes. */
+  automaticPotency?: number | null;
 }): EvaluatedWeaponRunes {
-  const matSpec = getMaterialSpec(input.materialType);
-  const extraSlot = matSpec?.extraPropertySlotAtHighGrade && input.materialGrade === 'high' ? 1 : 0;
-  const maxPropertySlots = input.potency + extraSlot;
-  const propertyOverflow = input.property.length > maxPropertySlots;
-  const activePropertyRunes = [
-    ...new Set([...input.property.slice(0, maxPropertySlots), ...(input.granted ?? [])]),
-  ];
+  const own = input.traits ?? [];
+  const automatic = input.automaticPotency ?? null;
+  const hasFundamental = automatic === null && !own.includes('consumable');
+  const potency = hasFundamental ? input.potency : 0;
+  const striking = hasFundamental ? input.striking : '';
+  const maxPropertySlots = propertyRuneSlots(automatic ?? potency, input.materialType);
+  const placed = input.property.slice(0, maxPropertySlots);
+  const granted = input.granted ?? [];
+  const activePropertyRunes =
+    granted.length > 0 ? prunePropertyRunes([...placed, ...granted]) : [...new Set(placed)];
 
-  const strikingDice = STRIKING_DICE_MAP[input.striking];
-  const baseDice = Math.max(1, input.baseDice ?? 1);
+  const baseDice = input.baseDice === undefined ? 1 : input.baseDice;
   // "increasing the weapon damage dice it deals to two instead of one": other weapons stay as they are
-  const weaponDice = baseDice === 1 ? strikingDice : baseDice;
+  const weaponDice = baseDice === 1 ? 1 + STRIKING_RUNES.indexOf(striking) : (baseDice ?? 0);
 
-  const traits = new Set<string>();
-
-  const isMagical = input.potency > 0 || input.striking !== '' || activePropertyRunes.length > 0;
-  if (isMagical) traits.add('magical');
+  const isMagical = potency > 0 || striking !== '' || activePropertyRunes.length > 0;
+  const traits = new Set(magicalTraits(own, isMagical));
   if (activePropertyRunes.includes('hooked')) traits.add('trip');
   if (activePropertyRunes.includes('merciful')) traits.add('nonlethal');
+  const material = getMaterialSpec(input.materialType)?.slug;
 
   return {
-    attackItemBonus: input.potency,
+    potency,
+    attackItemBonus: Math.max(potency, input.bonus ?? 0, 0),
     weaponDice,
     maxPropertySlots,
     activePropertyRunes,
-    addedTraits: Array.from(traits),
-    actionTraits: activePropertyRunes.filter((rune) => rune === 'holy' || rune === 'unholy'),
-    materials: matSpec?.attackTraits ?? [],
+    addedTraits: [...traits],
+    actionTraits: activePropertyRunes.filter((slug) => slug === 'holy' || slug === 'unholy'),
+    // Dawnsilver is treated as silver
+    materials: !material ? [] : material === 'dawnsilver' ? ['silver', material] : [material],
     isMagical,
-    propertyOverflow,
+    propertyOverflow: input.property.length > maxPropertySlots,
   };
 }
 
 export interface EvaluatedArmorRunes {
+  readonly potency: PotencyRank;
+  /** What the potency adds to AC now: nothing until the armor is invested. */
   readonly acBonusAddition: number;
   readonly resilientSaveBonus: number;
   readonly maxPropertySlots: number;
@@ -573,21 +253,22 @@ export function evaluateArmorRunes(input: {
   potency: PotencyRank;
   resilient: ResilientRune;
   property: readonly string[];
+  /** Armor with fundamental runes works only for the one who invested it. */
+  invested: boolean;
+  traits?: readonly string[];
   materialType?: string | null;
-  materialGrade?: MaterialGrade | null;
+  automaticPotency?: number | null;
 }): EvaluatedArmorRunes {
-  const matSpec = getMaterialSpec(input.materialType);
-  const extraSlot = matSpec?.extraPropertySlotAtHighGrade && input.materialGrade === 'high' ? 1 : 0;
-  const maxPropertySlots = input.potency + extraSlot;
-  const propertyOverflow = input.property.length > maxPropertySlots;
-  const activePropertyRunes = input.property.slice(0, maxPropertySlots);
+  const automatic = input.automaticPotency ?? null;
+  const potency = automatic === null ? input.potency : 0;
+  const resilient = automatic === null ? input.resilient : '';
+  const maxPropertySlots = propertyRuneSlots(automatic ?? potency, input.materialType);
+  const activePropertyRunes = [...new Set(input.property.slice(0, maxPropertySlots))];
+  const isRunic =
+    potency > 0 || resilient !== '' || (automatic !== null && activePropertyRunes.length > 0);
 
-  const traits = new Set<string>();
   const extraModifiers: Pf2eModifierInput[] = [];
-  const isMagical = input.potency > 0 || input.resilient !== '' || activePropertyRunes.length > 0;
-  if (isMagical) traits.add('magical');
-
-  if (matSpec?.slug === 'orichalcum') {
+  if (getMaterialSpec(input.materialType)?.slug === 'orichalcum') {
     extraModifiers.push({
       slug: 'material-orichalcum-initiative',
       label: 'Орихалковая броня',
@@ -598,23 +279,22 @@ export function evaluateArmorRunes(input: {
       modifier: 1,
     });
   }
-
-  for (const runeSlug of activePropertyRunes) {
-    const spec = ARMOR_PROPERTY_RUNES[runeSlug];
-    if (!spec) continue;
-    for (const t of spec.traits) traits.add(t);
-    if (spec.modifiers) extraModifiers.push(...spec.modifiers);
+  if (input.invested) {
+    for (const slug of activePropertyRunes) {
+      extraModifiers.push(...(ARMOR_PROPERTY_RUNES[slug]?.modifiers ?? []));
+    }
   }
 
   return {
-    acBonusAddition: input.potency,
-    resilientSaveBonus: RESILIENT_BONUS_MAP[input.resilient],
+    potency,
+    acBonusAddition: input.invested ? potency : 0,
+    resilientSaveBonus: input.invested ? RESILIENT_RUNES.indexOf(resilient) : 0,
     maxPropertySlots,
     activePropertyRunes,
     extraModifiers,
-    addedTraits: Array.from(traits),
-    isMagical,
-    propertyOverflow,
+    addedTraits: isRunic ? ['invested', ...magicalTraits(input.traits ?? [], true)] : [],
+    isMagical: isRunic,
+    propertyOverflow: input.property.length > maxPropertySlots,
   };
 }
 
@@ -622,41 +302,82 @@ export interface EvaluatedShieldRunes {
   readonly hardness: number;
   readonly maxHp: number;
   readonly brokenThreshold: number;
+  readonly addedTraits: readonly string[];
   readonly isMagical: boolean;
 }
 
 /**
- * Computes effective shield Hardness, Max HP, and Broken Threshold after applying a Reinforcing rune.
- * Never reduces stats below the shield's base values if the shield already exceeds the rune's cap.
+ * Hardness and Hit Points of a shield: those of its precious material, then what the reinforcing rune
+ * adds, up to the most the rune can give. A shield that is better than that already loses nothing.
  */
 export function evaluateShieldRunes(input: {
   baseHardness: number;
   baseMaxHp: number;
-  baseBrokenThreshold?: number;
   reinforcing: ReinforcingRune;
+  traits?: readonly string[];
+  baseItem?: string | null;
+  materialType?: string | null;
+  materialGrade?: MaterialGrade | null;
+  /** A specific magic shield keeps its own numbers when they are better. */
+  specific?: boolean;
 }): EvaluatedShieldRunes {
-  const baseBt = input.baseBrokenThreshold ?? Math.floor(input.baseMaxHp / 2);
-  if (!input.reinforcing) {
-    return {
-      hardness: input.baseHardness,
-      maxHp: input.baseMaxHp,
-      brokenThreshold: baseBt,
-      isMagical: false,
-    };
-  }
-
-  const spec = REINFORCING_RUNE_TABLE[input.reinforcing];
-  const hardness = Math.max(
-    input.baseHardness,
-    Math.min(input.baseHardness + spec.hardnessBonus, spec.maxHardness),
+  const material = materialValuation(
+    'shield',
+    input.baseItem,
+    input.materialType,
+    input.materialGrade,
   );
-  const maxHp = Math.max(input.baseMaxHp, Math.min(input.baseMaxHp + spec.hpBonus, spec.maxHp));
-  const brokenThreshold = Math.max(baseBt, Math.min(baseBt + spec.btBonus, spec.maxBt));
-
+  const madeOf = (own: number, given: number | undefined): number =>
+    given === undefined ? own : input.specific ? Math.max(own, given) : given;
+  const hardness = madeOf(input.baseHardness, material?.hardness);
+  const maxHp = madeOf(input.baseMaxHp, material?.maxHp);
+  const spec = input.reinforcing ? REINFORCING_RUNE_TABLE[input.reinforcing] : null;
+  const reinforced = (own: number, bonus: number, most: number): number =>
+    Math.min(own + bonus, Math.max(own, most));
+  const total = spec ? reinforced(maxHp, spec.hpBonus, spec.maxHp) : maxHp;
   return {
-    hardness,
-    maxHp,
-    brokenThreshold,
-    isMagical: true,
+    hardness: spec ? reinforced(hardness, spec.hardnessBonus, spec.maxHardness) : hardness,
+    maxHp: total,
+    brokenThreshold: Math.floor(total / 2),
+    addedTraits: magicalTraits(input.traits ?? [], spec !== null),
+    isMagical: spec !== null,
   };
+}
+
+type Raw = Record<string, unknown>;
+const rec = (value: unknown): Raw =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Raw) : {};
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+
+const weaponRuneValues = (runes: Raw): (RuneValuation | null | undefined)[] => [
+  WEAPON_POTENCY_RUNES[Number(runes.potency) || 0],
+  STRIKING_RUNE_SPECS[runes.striking as Exclude<StrikingRune, ''>],
+  ...strings(runes.property).map((slug) => WEAPON_PROPERTY_RUNES[slug]),
+];
+
+/** Runes of an item that count for its level, price and rarity (`getRuneValuationData`). */
+export function runeValuations(type: string, system: Raw): RuneValuation[] {
+  const runes = rec(system.runes);
+  const slots = propertyRuneSlots(
+    Number(runes.potency) || 0,
+    rec(system.material).type as string | null | undefined,
+  );
+  const placed = { ...runes, property: strings(runes.property).slice(0, slots) };
+  const found =
+    type === 'weapon'
+      ? weaponRuneValues(placed)
+      : type === 'armor'
+        ? [
+            ARMOR_POTENCY_RUNES[Number(runes.potency) || 0],
+            RESILIENT_RUNE_SPECS[runes.resilient as Exclude<ResilientRune, ''>],
+            ...placed.property.map((slug) => ARMOR_PROPERTY_RUNES[slug]),
+          ]
+        : type === 'shield'
+          ? [
+              REINFORCING_RUNE_TABLE[runes.reinforcing as Exclude<ReinforcingRune, ''>],
+              ...weaponRuneValues(rec(rec(system.integrated).runes)),
+            ]
+          : [];
+  return found.filter((value): value is RuneValuation => Boolean(value));
 }

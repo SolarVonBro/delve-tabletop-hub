@@ -6,16 +6,12 @@ import type {
 } from '@delve/sdk';
 import { inspection } from '../checks/inspection.js';
 import type { ArmorCategory, WeaponCategory } from '../constants/index.js';
-import {
-  formatCoins,
-  PRECIOUS_MATERIAL_SPECS,
-  type PreciousMaterialType,
-} from '../inventory/index.js';
+import { formatCoins, getMaterialSpec } from '../inventory/index.js';
 import { formatSignedModifier } from '../rules/modifiers/index.js';
 import { askFormula } from './crafting.js';
 import { makeSelfEffect, splitAnswers } from './effectChoices.js';
-import { handleItemAction, isAmmoLike, isPhysical, usesOf } from './items.js';
-import { isSpellConsumable } from '../spells/index.js';
+import { handleItemAction, isPhysical, usesOf } from './items.js';
+import { findSpell, isSpellConsumable } from '../magic/index.js';
 import {
   descriptionOf,
   isUnidentifiedItem,
@@ -131,7 +127,7 @@ function propertiesOf(item: ItemDocument, locale: HudLocale): string[] {
 
 function materialOf(item: ItemDocument, locale: HudLocale): string {
   const { type, grade } = rec(sysOf(item).material);
-  const spec = PRECIOUS_MATERIAL_SPECS[text(type) as PreciousMaterialType];
+  const spec = getMaterialSpec(text(type));
   if (!spec) return '';
   const quality = pick(GRADE_LABELS[text(grade)], locale);
   return quality ? `${spec[locale]} (${quality})` : spec[locale];
@@ -150,7 +146,6 @@ function physicalCard(
   const usable =
     item.type === 'consumable' &&
     isOwned &&
-    !isAmmoLike(item) &&
     !(isHidden && REVEALING_CATEGORIES.has(text(s.category)));
   const canUse = usesOf(item).value > 0;
   const use: ChatCardFollowUpAction = {
@@ -287,7 +282,7 @@ export function handleItemCard(
   const { id: target, answers } = splitAnswers(match[2]!);
   // A spell is shown at the rank it stands at
   const [id = '', rank] = target.split(':');
-  const item = ctx.actor.items.find((it) => it.id === id);
+  const item = ctx.actor.items.find((it) => it.id === id) ?? findSpell(ctx.actor.items, id);
   if (!item) return refuse(ctx.t('Этого предмета больше нет', 'This item is gone'));
   const usesAction = item.type === 'action' || item.type === 'feat';
   switch (match[1]) {

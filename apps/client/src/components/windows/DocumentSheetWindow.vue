@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, type Component } from 'vue';
+import { computed, ref, watch, type Component } from 'vue';
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { ExtensionRegistry, SheetContext } from '@delve/sdk';
-import { provideEnricherOrigin } from '@delve/ui';
+import { provideEnricherOrigin, pushToast, useI18n, useWindows } from '@delve/ui';
 import { readDragPayload } from '../../state/dragDrop';
 import GenericActorSheet from './GenericActorSheet.vue';
 import GenericItemSheet from './GenericItemSheet.vue';
@@ -31,6 +31,33 @@ const doc = computed(() => {
   void props.ctx.revision.value;
   return props.ctx.getDocument();
 });
+
+const windows = useWindows();
+const { t } = useI18n();
+const stored = computed(() => {
+  void props.ctx.revision.value;
+  return props.ctx.getRawDocument();
+});
+watch(
+  () => stored.value?.name,
+  (name) => {
+    if (name && !props.panel) windows.stack.setTitle(props.windowId, t('sheets.title', { name }));
+  },
+);
+// The item has become a secret while a player was looking at it
+watch(
+  () =>
+    props.ctx.documentType === 'Item' && !props.ctx.isGm && stored.value
+      ? props.registry
+          .getActorItems()
+          ?.sheetRefusal?.(stored.value as ItemDocument, props.ctx.locale.value)
+      : null,
+  (refusal) => {
+    if (!refusal) return;
+    void windows.close(props.windowId, { force: true });
+    pushToast({ title: refusal, tone: 'warning' });
+  },
+);
 
 const resolvedComponent = computed<Component>(() => {
   if (props.panel) return props.panel.component as Component;
@@ -69,7 +96,7 @@ function onForeignDrop(ev: DragEvent): void {
   <div
     class="sheet-host"
     :class="{ 'drag-over': dragOver }"
-    @dragover.prevent="dragOver = ctx.editable"
+    @dragover.prevent="dragOver = ctx.editable && ctx.documentType === 'Actor'"
     @dragleave="dragOver = false"
     @drop.capture="onForeignDrop"
     @drop.prevent.stop="onDrop"

@@ -69,7 +69,7 @@ const apply = (actor: ActorDocument, action: string): ActorDocument => {
   };
 };
 
-// Without the compendium the shield is raised by its own mark
+// Without the compendium the shield is raised by a short copy of the effect
 beforeEach(() => void vi.spyOn(pf2eEffectLibrary, 'lookup').mockReturnValue(null));
 afterEach(() => vi.restoreAllMocks());
 
@@ -121,7 +121,8 @@ describe('hands and weapons', () => {
     expect(derivedOf(actor).shield?.raised).toBe(true);
     expect(actionsOf(actor, 'shield')).toEqual(['grip2', 'sheathe', 'drop']);
     actor = apply(actor, 'auxiliary:shield:sheathe');
-    expect(actor.items[0]!.system).toMatchObject({ carryType: 'worn', raised: false });
+    expect(actor.items[0]!.system).toMatchObject({ carryType: 'worn' });
+    expect(derivedOf(actor).shield?.raised ?? false).toBe(false);
   });
 
   it('parries with a weapon in the hand: +1 to AC, once', () => {

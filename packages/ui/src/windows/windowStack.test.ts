@@ -26,6 +26,9 @@ describe('WindowStack', () => {
     s.open({ id: 'a', title: 'A again' });
     expect(s.top()?.id).toBe('a');
     expect(s.get('a')?.title).toBe('A again');
+    s.setTitle('b', 'B renamed');
+    expect(s.get('b')?.title).toBe('B renamed');
+    expect(s.top()?.id).toBe('a');
     expect(s.list().map((w) => w.id)).toEqual(['b', 'a']);
   });
 

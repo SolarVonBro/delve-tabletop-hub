@@ -101,7 +101,7 @@ const browse = (level?: number): void =>
   props.ctx.openCompendium({
     tab: 'equipment',
     filters: {
-      categories: ['weapon', 'armor', 'shield', 'equipment', 'consumable', 'backpack'],
+      categories: ['weapon', 'armor', 'shield', 'equipment', 'consumable', 'ammo', 'backpack'],
       ...(level === undefined ? {} : { minLevel: level, maxLevel: level }),
     },
   });

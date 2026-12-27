@@ -173,7 +173,8 @@ function specialStatistic(
   const mod =
     (base?.mod ?? 0) +
     (special.attribute && !base ? abilities[special.attribute] : 0) +
-    (special.baseModifier ?? 0);
+    (special.baseModifier?.mod ?? 0) +
+    (special.baseModifier?.check ?? 0);
   return {
     slug,
     label,

@@ -437,6 +437,7 @@ describe('spells', () => {
       caster('foc', 'focus'),
       caster('sor', 'spontaneous'),
     ]);
+  const noQuestion = () => Promise.reject(new Error('no question expected'));
   const drop = async (item: ItemDocument, targetSlot: string) => {
     const actor = mage();
     const change = await provider.addItem({
@@ -444,7 +445,7 @@ describe('spells', () => {
       item,
       targetSlot,
       locale: 'en',
-      choose: () => Promise.reject(new Error('no question expected')),
+      choose: noQuestion,
     });
     return { ...applied(actor, change), notices: change!.notices.map((n) => n.text) };
   };
@@ -473,7 +474,7 @@ describe('spells', () => {
 
   it('without a place ask for an entry that can hold them', async () => {
     const actor = await add(mage(), spell('Ward', { isFocus: true }), 'foc');
-    expect(asked[0]!.choices.map((c) => c.label)).toEqual(['foc', 'Scroll', 'Wand']);
+    expect(asked[0]!.choices.map((c) => c.label)).toEqual(['foc', 'Create a spellcasting item…']);
     expect(last(actor).system.entryId).toBe('foc');
   });
 
@@ -492,14 +493,93 @@ describe('spells', () => {
     ]);
   });
 
-  it('become a scroll that is counted when it is made twice', async () => {
-    const scroll = await add(mage(), spell('Bolt', { rank: 2 }), 'Scroll', 'Rank 2');
-    expect(asked[1]!.choices[0]!.label).toBe('Rank 2');
-    const [item, held] = scroll.items.slice(3);
-    expect(item).toMatchObject({ name: 'Scroll of Bolt (Rank 2)', system: { spellId: held!.id } });
-    expect(held!.system.entryId).toBe(item!.id);
-    const twice = await add(scroll, spell('Bolt', { rank: 2 }), 'Scroll', 'Rank 2');
-    expect(twice.items).toHaveLength(5);
-    expect(twice.items[3]!.system.quantity).toBe(2);
+  /** Answers the window that makes an item of a spell. */
+  const make = async (
+    actor: ActorDocument,
+    item: ItemDocument,
+    value: Rule,
+    targetSlot: string | null = 'inventory',
+  ) => {
+    const forms: NonNullable<ActorItemQuestion['form']>[] = [];
+    const change = await provider.addItem({
+      actor,
+      item,
+      targetSlot,
+      locale: 'en',
+      choose: ({ form }) => {
+        forms.push(form!);
+        return Promise.resolve({ kind: 'value', value });
+      },
+    });
+    return { ...applied(actor, change), forms, notices: change!.notices.map((n) => n.text) };
+  };
+
+  it('become a scroll that holds them and is counted when it is made twice', async () => {
+    const bolt = spell('Bolt', { rank: 2 });
+    const scroll = await make(mage(), bolt, { kind: 'scroll', rank: '2', mystified: false });
+    const [kind, rank, mystified] = scroll.forms[0]!.fields;
+    expect(kind).toMatchObject({ options: [{ value: 'scroll' }, { value: 'wand' }] });
+    expect(mystified).toMatchObject({ kind: 'checkbox', initial: false });
+    // There is no wand of the tenth rank
+    const ranks = rank!.kind === 'select' ? rank!.options : [];
+    const of = (value: string) =>
+      ranks.filter((it) => it.when!.kind === value).map((it) => Number(it.value));
+    expect(of('scroll')).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(of('wand')).toEqual([2, 3, 4, 5, 6, 7, 8, 9]);
+    const [item] = scroll.items.slice(3);
+    expect(scroll.items).toHaveLength(4);
+    expect(item).toMatchObject({
+      name: 'Scroll of Bolt (Rank 2)',
+      system: { spell: { name: 'Bolt', type: 'spell', system: { rank: 2 } } },
+    });
+    const twice = await make(scroll, bolt, { kind: 'scroll', rank: '2', mystified: false });
+    expect(twice.items).toHaveLength(4);
+    expect(last(twice).system.quantity).toBe(2);
+    // What nobody has identified lies apart
+    const hidden = await make(twice, bolt, { kind: 'scroll', rank: '2', mystified: true });
+    expect(hidden.items).toHaveLength(5);
+    expect(last(hidden).system).toMatchObject({ identified: false });
+  });
+
+  it('become things of whoever holds things', async () => {
+    const bolt = spell('Bolt', { rank: 2 });
+    const answer = { kind: 'scroll', rank: '2', mystified: true };
+    const chest = await make(createPf2eActor('loot', 'Chest'), bolt, answer, 'mystified');
+    expect(chest.forms[0]!.fields.at(-1)).toMatchObject({ initial: true });
+    expect(last(chest)).toMatchObject({ type: 'consumable', system: { identified: false } });
+    // A chest has no other place for a spell, a creature has its spells
+    expect(last(await make(createPf2eActor('loot', 'Chest'), bolt, answer, null)).type).toBe(
+      'consumable',
+    );
+    for (const type of ['party', 'vehicle'] as const) {
+      const holder = await make(createPf2eActor(type, 'Holder'), bolt, answer);
+      expect(last(holder)).toMatchObject({
+        type: 'consumable',
+        system: { spell: { name: 'Bolt' } },
+      });
+    }
+    const guard = createPf2eActor('npc', 'Guard');
+    expect(last(await make(guard, bolt, answer)).type).toBe('consumable');
+    const learned = applied(
+      guard,
+      await provider.addItem({ actor: guard, item: bolt, locale: 'en', choose: noQuestion }),
+    );
+    expect(last(learned).type).toBe('spell');
+  });
+
+  it('open and change inside of the scroll that holds them', async () => {
+    const answer = { kind: 'scroll', rank: '2', mystified: false };
+    const actor = await make(mage(), spell('Bolt', { rank: 1 }), answer);
+    const holder = last(actor);
+    const inside = provider.findNested!(actor, `${holder.id}-spell`)!;
+    expect(inside).toMatchObject({ name: 'Bolt', type: 'spell' });
+    const items = provider.replaceNested!(actor.items, { ...inside, name: 'Big Bolt' });
+    expect(items).toHaveLength(actor.items.length);
+    expect(items.at(-1)).toMatchObject({
+      id: holder.id,
+      name: holder.name,
+      system: { spell: { name: 'Big Bolt', system: { rank: 1, heightenedRank: 2 } } },
+    });
+    expect(provider.findNested!(actor, 'nobody-spell')).toBeNull();
   });
 });

@@ -67,7 +67,7 @@ const slugOf = (outcome: string): string => outcome.replace(/[A-Z]/g, (c) => `-$
 function sourceOf(
   actor: ActorDocument,
   ref: RollDamageRef,
-  link: DamagePrepareInput['link'],
+  { link, item: held }: Pick<DamagePrepareInput, 'link' | 'item'>,
   locale: Locale,
 ): DamageSource | null {
   const { synthetics } = derivedOf(actor);
@@ -93,7 +93,7 @@ function sourceOf(
       };
     }
     case 'spell': {
-      const cast = spellCast(actor, ref);
+      const cast = spellCast(actor, ref, held);
       return (
         cast && {
           name: cast.spell.name,
@@ -301,7 +301,7 @@ export function prepareDamage(input: DamagePrepareInput): PreparedDamage | Pendi
   const owner = input.self.actor;
   if (!owner && ref.source !== 'text') return null;
   const roller = owner ? readyActor(owner) : NO_CREATURE;
-  const before = sourceOf(roller, ref, input.link, locale);
+  const before = sourceOf(roller, ref, input, locale);
   if (!before) return null;
 
   const { outcome } = before;
@@ -327,7 +327,7 @@ export function prepareDamage(input: DamagePrepareInput): PreparedDamage | Pendi
   );
   if ('missing' in context) return { pending: pf2eEffectLibrary.load(context.missing) };
 
-  const source = sourceOf(owner ? context.self : roller, ref, input.link, locale) ?? before;
+  const source = sourceOf(owner ? context.self : roller, ref, input, locale) ?? before;
   const besides =
     ref.source === 'strike' && context.self.type === 'npc'
       ? attackEffectNotes(context.self, ref.item, locale)

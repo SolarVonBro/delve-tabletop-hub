@@ -3,7 +3,7 @@ import './ui/pf2eSheet.css';
 import { attackPanelTitle } from './hud/attackPanel.js';
 import { SPELL_PREPARATION_PANEL, spellPreparationTitle } from './spells/index.js';
 import { ATTACK_PANEL } from './hud/blasts.js';
-import { FORMULA_PICKER_PANEL, formulaPickerTitle } from './hud/crafting.js';
+import { CRAFT_ANY_PANEL, FORMULA_PICKER_PANEL, formulaPickerTitle } from './hud/crafting.js';
 import Pf2eAttackPanel from './ui/character/Pf2eAttackPanel.vue';
 import Pf2eFormulaPicker from './ui/character/Pf2eFormulaPicker.vue';
 import Pf2eSpellPreparation from './ui/character/Pf2eSpellPreparation.vue';
@@ -137,6 +137,14 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
         defaultHeight: 600,
         title: formulaPickerTitle,
       });
+      ctx.registerActorPanel({
+        id: CRAFT_ANY_PANEL,
+        component: Pf2eFormulaPicker,
+        icon: 'hammer',
+        defaultWidth: 480,
+        defaultHeight: 320,
+        title: formulaPickerTitle,
+      });
       ctx.registerSheet({
         id: 'pf2e-ui-character',
         documentType: 'Actor',
@@ -231,8 +239,8 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
         label: 'Лист предмета PF2e',
         isDefault: true,
         component: Pf2eItemSheet,
-        defaultWidth: 640,
-        defaultHeight: 540,
+        defaultWidth: 720,
+        defaultHeight: 560,
         minWidth: 480,
         minHeight: 400,
       });

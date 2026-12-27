@@ -93,9 +93,16 @@ export function usageDetails(usage: string): UsageDetails {
 const DEFAULT_USAGE: Readonly<Record<string, string>> = {
   armor: 'wornarmor',
   shield: 'held-in-one-hand',
+  ammo: 'held-in-one-hand',
   consumable: 'held-in-one-hand',
   treasure: 'carried',
 };
+
+/** What the field "usage" of a sheet shows: an item without one is used like its type. */
+export function usageSlugOf(item: ItemDocument): string {
+  const { usage } = sysOf(item);
+  return (typeof usage === 'string' && usage) || DEFAULT_USAGE[item.type] || 'worn';
+}
 
 /** `system.usage` of an item; the hands of a weapon are a field of their own on its sheet. */
 export function usageOf(item: ItemDocument): UsageDetails {
@@ -136,12 +143,17 @@ export function isEquipped(item: ItemDocument): boolean {
   return usage.type !== 'held' || held >= (usage.hands ?? 1);
 }
 
-const isUnidentified = ({ identified, unidentified }: Raw): boolean =>
-  unidentified === true || identified === false;
+const isUnidentified = ({ identified, unidentified, identification }: Raw): boolean =>
+  unidentified === true || identified === false || rec(identification).status === 'unidentified';
 
 export const hasInvestedTrait = (item: ItemDocument): boolean => {
-  const { value } = rec(sysOf(item).traits);
-  return Array.isArray(value) && value.includes('invested');
+  const { traits, runes, derived } = sysOf(item);
+  const { value } = rec(traits);
+  if (Array.isArray(value) && value.includes('invested')) return true;
+  // Fundamental runes make an armor magical gear; a prepared one carries the trait already
+  if (item.type !== 'armor' || derived !== undefined) return false;
+  const { potency, resilient } = rec(runes);
+  return Number(potency) > 0 || Boolean(resilient);
 };
 
 /** `null` = the item needs no investment. */

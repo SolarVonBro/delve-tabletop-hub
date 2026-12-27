@@ -4,10 +4,13 @@ import type { FeatSettings } from '../feats/index.js';
 import {
   changeGear,
   findGear,
+  isItemUnidentified,
   isPhysicalItem,
+  mystifiedText,
   takeItem,
   transferQuestion,
 } from '../inventory/index.js';
+import { findSpell, holderOfSpell, spellSource } from '../magic/index.js';
 import { addItem, refreshGrants, removeItems } from './addItem.js';
 import { createActorLootProvider } from './loot.js';
 import { createActorTradeProvider } from './trade.js';
@@ -40,8 +43,14 @@ export function createActorItemsProvider(options: {
       }),
     isGear: isPhysicalItem,
     askQuantity: ({ actor, item, containerId }) => transferQuestion(actor.items, item, containerId),
-    findNested: (actor, id) => findGear(actor.items, id) ?? null,
-    replaceNested: (items, item) => changeGear(items, item.id, () => item),
+    sheetRefusal: (item, locale) => (isItemUnidentified(item) ? mystifiedText(item, locale) : null),
+    findNested: (actor, id) => findGear(actor.items, id) ?? findSpell(actor.items, id),
+    replaceNested: (items, item) => {
+      const holder = holderOfSpell(items, item.id);
+      if (!holder) return changeGear(items, item.id, () => item);
+      const spell = spellSource(item, Number(item.system.heightenedRank) || null);
+      return changeGear(items, holder.id, (it) => ({ ...it, system: { ...it.system, spell } }));
+    },
     takeItem: ({ actor, id, quantity }) => {
       const taken = takeItem(actor.items, id, quantity);
       return (

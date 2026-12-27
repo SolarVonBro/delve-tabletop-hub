@@ -1,6 +1,7 @@
 import type { ItemDocument } from '@delve/shared';
 import { coinsToCopper, type Coins } from './coins.js';
 import { isEquipped } from './usage.js';
+import { storedItem } from './valuation.js';
 
 /** Equal items lie in one stack (`PhysicalItemPF2e#isStackableWith` of `foundryvtt/pf2e`). */
 
@@ -18,14 +19,11 @@ const PLACE_FIELDS: ReadonlySet<string> = new Set([
   'handsHeld',
   'containerId',
   'invested',
-  'raised',
   'identification',
   'sort',
   'source',
   'publication',
   'derived',
-  // The spell of a scroll or a wand is an item of its own; its name and rank are in the name
-  'spellId',
 ]);
 
 /** Fields left out by one of two equal items are as good as empty. */
@@ -47,7 +45,8 @@ function canonical(value: unknown): unknown {
   );
 }
 
-export function stackKey(item: ItemDocument): string {
+export function stackKey(anyItem: ItemDocument): string {
+  const item = storedItem(anyItem);
   const { price, ...system } = sysOf(item);
   const { value, per } = rec(price);
   const own = Object.fromEntries(Object.entries(system).filter(([key]) => !PLACE_FIELDS.has(key)));
@@ -64,12 +63,14 @@ const isHeld = (item: ItemDocument): boolean => sysOf(item).carryType === 'held'
 
 const isPartlyUsed = (item: ItemDocument): boolean => {
   const uses = rec(sysOf(item).uses);
-  return item.type === 'consumable' && Number(uses.value ?? 1) < Number(uses.max ?? 1);
+  return (
+    ['consumable', 'ammo'].includes(item.type) && Number(uses.value ?? 1) < Number(uses.max ?? 1)
+  );
 };
 
 /** `item` may join `stack`. */
 export function isStackableWith(stack: ItemDocument, item: ItemDocument): boolean {
-  if (stack.type !== item.type || stack.name !== item.name) return false;
+  if (stack.type !== item.type || storedItem(stack).name !== storedItem(item).name) return false;
   // The contents of containers would get mixed up
   if (item.type === 'backpack' || isPartlyUsed(item)) return false;
   const system = sysOf(stack);

@@ -27,6 +27,7 @@ import { runesOf } from '../damage/strikeDamage.js';
 import { pf2eEffectLibrary } from '../effects/index.js';
 import { actionBonuses } from '../hud/actionRolls.js';
 import { ELEMENTAL_BLAST, prepareBlast } from '../hud/blasts.js';
+import { itemCastingById } from '../magic/index.js';
 import { dcOfLink, optionsOfLink } from '../hud/checkLinks.js';
 import { getStatistic } from '../hud/stats.js';
 import { WEAPON_PROPERTY_RUNES } from '../inventory/index.js';
@@ -39,6 +40,7 @@ import {
 import {
   evaluatePredicate,
   expandSelector,
+  modifierInputsOf,
   resolveStatisticModifiers,
   type Pf2eModifierInput,
   type RollInspectionReport,
@@ -94,13 +96,6 @@ interface RollSource {
   readonly isAttack: boolean;
 }
 
-const inputsOf = (report: RollInspectionReport): Pf2eModifierInput[] =>
-  [...report.appliedModifiers, ...report.suppressedModifiers].map((m) => ({
-    ...m,
-    ability: m.ability ?? undefined,
-    enabled: m.suppressionReason === 'disabled' ? false : undefined,
-  }));
-
 /** The Keen rune: a natural 19 that hits is a critical hit. */
 const KEEN: DegreeOfSuccessAdjustmentEntry = {
   selector: 'strike-attack-roll',
@@ -120,7 +115,7 @@ function strikeSource(actor: ActorDocument, itemId: string, usage?: string): Rol
   return {
     kind: 'attack-roll',
     slug: 'strike-attack-roll',
-    modifiers: inputsOf(strike.inspector),
+    modifiers: modifierInputsOf(strike.inspector),
     domains: strike.inspector.expandedDomains,
     options: strike.inspector.activeRollOptions,
     itemTraits: strike.traits,
@@ -198,14 +193,15 @@ function sourceOf(actor: ActorDocument, check: RollCheckRef, locale: Locale): Ro
     const { spellcasting = [] } = actor.system.derived as Partial<
       CharacterDerivedData & NpcDerivedData
     >;
-    const entry = spellcasting.find((e) => e.entryId === check.item);
+    const entry =
+      spellcasting.find((e) => e.entryId === check.item) ?? itemCastingById(actor, check.item);
     if (check.action === 'counteract') {
       return entry
         ? {
             ...plain,
             kind: 'counteract-check',
             slug: 'counteract',
-            modifiers: inputsOf(entry.counteract),
+            modifiers: modifierInputsOf(entry.counteract),
             domains: ['counteract-check', ...entry.counteract.expandedDomains],
           }
         : null;
@@ -215,7 +211,7 @@ function sourceOf(actor: ActorDocument, check: RollCheckRef, locale: Locale): Ro
           ...plain,
           kind: 'attack-roll',
           slug: 'spell-attack-roll',
-          modifiers: inputsOf(entry.spellAttack),
+          modifiers: modifierInputsOf(entry.spellAttack),
           domains: entry.spellAttack.expandedDomains,
           isAttack: true,
         }
@@ -230,7 +226,7 @@ function sourceOf(actor: ActorDocument, check: RollCheckRef, locale: Locale): Ro
   if (!stat) return null;
   const { slug, report } = stat;
   const modifiers = report
-    ? skillCase(actor, slug, check, inputsOf(report))
+    ? skillCase(actor, slug, check, modifierInputsOf(report))
     : stat.mod === 0
       ? []
       : [{ slug, label: stat.label, type: 'untyped' as const, modifier: stat.mod }];

@@ -5,6 +5,7 @@ import {
   buildEffectItems,
   isMadeFrom,
   pf2eEffectLibrary,
+  raisedShieldEffect,
   removeWithGrants,
 } from '../effects/index.js';
 import {
@@ -203,7 +204,7 @@ const withoutEffect = (items: ActorDocument['items'], slugs: readonly string[]) 
     items.filter((it) => slugs.some((slug) => isOn(it, slug))).map((it) => it.id),
   );
 
-/** The shield goes up until the start of the next turn; without the compendium it stays up. */
+/** The shield goes up until the start of the next turn. */
 export function raiseShield(
   ctx: HudActionContext,
   action: string,
@@ -217,9 +218,10 @@ export function raiseShield(
   const made = makeEffect(ctx, RAISE_A_SHIELD, action);
   if (made && 'result' in made) return made.result;
   return {
-    actorItemsPatch: made
-      ? [...actor.items, ...made.items]
-      : replaceItem(actor, shield.itemId, { raised: true }),
+    actorItemsPatch: [
+      ...actor.items,
+      ...(made?.items ?? [raisedShieldEffect(t('Эффект: Поднятый щит', 'Effect: Raise a Shield'))]),
+    ],
   };
 }
 
@@ -232,8 +234,6 @@ export function lowerShield(items: ActorDocument['items']): ActorDocument['items
   return removeWithGrants(
     withoutEffect(items, ['raise-a-shield']),
     cover.map((it) => it.id),
-  ).map((it) =>
-    it.type === 'shield' && sysOf(it).raised === true ? withItemSystem(it, { raised: false }) : it,
   );
 }
 

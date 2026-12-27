@@ -75,13 +75,10 @@ const isHard = computed(
   () => props.derived.traits.includes('construct') || props.derived.hardness > 0,
 );
 function setShieldHp(value: number): void {
-  const item = props.actor.items.find((it) => it.id === props.derived.shield?.itemId);
+  const id = props.derived.shield?.itemId;
+  const item = props.ctx.getRawDocument()?.items.find((it) => it.id === id);
   if (!item) return;
-  const { hp, maxHp: max } = props.derived.shield!;
-  const stored = (item.system.hp as { value: number; max: number } | undefined) ?? {
-    value: hp,
-    max,
-  };
+  const stored = item.system.hp as { value: number; max: number } | undefined;
   props.ctx.updateEmbeddedItem(item.id, {
     system: { ...item.system, hp: { ...stored, value } },
   });

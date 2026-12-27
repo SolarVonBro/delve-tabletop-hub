@@ -229,7 +229,7 @@ function buildCharacterHud(
             max,
             acBonus: Number(s.acBonus ?? 2),
             hardness: Number(s.hardness ?? 5),
-            raised: Boolean(s.raised),
+            raised: false,
             broken: cur <= Math.floor(max / 2),
           };
         })()

@@ -43,7 +43,7 @@ export const craftingDc = (item: ItemDocument, proficiencyWithoutLevel = false):
   RARITY_DC_ADJUSTMENTS[rarityOfItem(item)];
 
 const isConsumable = (item: ItemDocument): boolean =>
-  item.type === 'consumable' || traitsOf(item).includes('consumable');
+  ['consumable', 'ammo'].includes(item.type) || traitsOf(item).includes('consumable');
 
 export function formulaOf(uuid: string, item: ItemDocument, context: FormulaContext): Formula {
   const per = Math.max(1, num(rec(sysOf(item).price).per, 1));

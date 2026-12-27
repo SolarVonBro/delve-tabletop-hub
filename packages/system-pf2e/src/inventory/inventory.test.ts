@@ -208,7 +208,7 @@ describe('PF2e Phase 9 — Coins, Exact Bulk/Containers, Encumbrance, Invested &
     expect(cycleRes.warnings.some((w) => w.code === 'container-cycle')).toBe(true);
   });
 
-  it('evaluates Weapon/Armor/Shield Runes and Precious Materials (including Remaster aliases & Reinforcing caps)', () => {
+  it('evaluates runes and precious materials of weapons, armor and shields', () => {
     expect(normalizePreciousMaterial('mithral')).toBe('dawnsilver');
     expect(normalizePreciousMaterial('darkwood')).toBe('duskwood');
 
@@ -218,7 +218,6 @@ describe('PF2e Phase 9 — Coins, Exact Bulk/Containers, Encumbrance, Invested &
       striking: 'greaterStriking',
       property: ['flaming', 'holy', 'ghostTouch'], // 3 runes > 2 slots -> overflow!
       materialType: 'mithral',
-      materialGrade: 'standard',
     });
     expect(wRunes.attackItemBonus).toBe(2);
     expect(wRunes.weaponDice).toBe(3);
@@ -235,41 +234,35 @@ describe('PF2e Phase 9 — Coins, Exact Bulk/Containers, Encumbrance, Invested &
       striking: 'majorStriking',
       property: ['flaming', 'frost', 'shock', 'holy'],
       materialType: 'orichalcum',
-      materialGrade: 'high',
     });
     expect(oriRunes.maxPropertySlots).toBe(4);
     expect(oriRunes.propertyOverflow).toBe(false);
     expect(oriRunes.weaponDice).toBe(4);
 
-    // Armor Potency +2 Greater Resilient Shadow + Orichalcum
-    const aRunes = evaluateArmorRunes({
+    // Armor: potency, resilient and property runes work while it is invested
+    const suit = {
       potency: 2,
       resilient: 'greaterResilient',
       property: ['greaterShadow'],
       materialType: 'orichalcum',
-      materialGrade: 'high',
-    });
-    expect(aRunes.acBonusAddition).toBe(2);
-    expect(aRunes.resilientSaveBonus).toBe(2);
-    expect(aRunes.extraModifiers.some((m) => m.selector === 'stealth' && m.modifier === 2)).toBe(
-      true,
+    } as const;
+    const worn = evaluateArmorRunes({ ...suit, invested: true });
+    expect(worn).toMatchObject({ acBonusAddition: 2, resilientSaveBonus: 2 });
+    expect(worn.addedTraits).toEqual(['invested', 'magical']);
+    expect(worn.extraModifiers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ selector: 'stealth', modifier: 2 }),
+        expect.objectContaining({ selector: 'initiative', modifier: 1 }),
+      ]),
     );
-    expect(aRunes.extraModifiers.some((m) => m.selector === 'initiative' && m.modifier === 1)).toBe(
-      true,
-    );
+    const idle = evaluateArmorRunes({ ...suit, invested: false });
+    expect(idle).toMatchObject({ acBonusAddition: 0, resilientSaveBonus: 0 });
+    expect(idle.addedTraits).toEqual(['invested', 'magical']);
 
-    // Shield Reinforcing (GM Core Remaster): Steel Shield (H5 / HP20 / BT10) + Minor Reinforcing -> H8 / HP64 / BT32
-    const steelMinor = evaluateShieldRunes({
-      baseHardness: 5,
-      baseMaxHp: 20,
-      reinforcing: 'minor',
-    });
-    expect(steelMinor).toEqual({
-      hardness: 8,
-      maxHp: 64,
-      brokenThreshold: 32,
-      isMagical: true,
-    });
+    // Steel Shield (Hardness 5, HP 20) with a minor reinforcing rune
+    expect(
+      evaluateShieldRunes({ baseHardness: 5, baseMaxHp: 20, reinforcing: 'minor' }),
+    ).toMatchObject({ hardness: 8, maxHp: 64, brokenThreshold: 32, addedTraits: ['magical'] });
 
     // High-base shield already above Minor cap (H12 / HP96 / BT48) must NOT be downgraded!
     const sturdyShield = evaluateShieldRunes({

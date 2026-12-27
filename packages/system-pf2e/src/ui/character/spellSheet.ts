@@ -125,6 +125,7 @@ export const ritualsOf = (
     name,
     kind: 'ritual',
     flexible: false,
+    tradition: null,
     dc: null,
     attack: null,
     spells: [],

@@ -12,6 +12,7 @@ import {
   type CharacterBiography,
 } from '../schemas/actors.js';
 import { isUnidentifiedItem, publicImgOf, publicNameOf } from '../hud/shared.js';
+import { readIdentification } from '../inventory/identification.js';
 import { preparePf2eActor } from './index.js';
 import { livePreparation } from './livePreparation.js';
 
@@ -117,11 +118,18 @@ const UNKNOWN_ITEM_KEYS = [
 export function openItem(item: ItemDocument): ItemDocument {
   if (!isUnidentifiedItem(item)) return item;
   const known = UNKNOWN_ITEM_KEYS.filter((key) => item.system[key] !== undefined);
+  const ident = readIdentification(item);
   return {
     ...item,
     name: publicNameOf(item, 'en'),
     img: publicImgOf(item),
-    system: Object.fromEntries(known.map((key) => [key, item.system[key]])),
+    system: {
+      ...Object.fromEntries(known.map((key) => [key, item.system[key]])),
+      identification: {
+        status: 'unidentified',
+        unidentified: ident.unidentified,
+      },
+    },
     effects: [],
     flags: {},
   };
@@ -258,7 +266,9 @@ export function pf2eActorView(
   if (access === 'observer') {
     return {
       system: { ...actor.system, details: { ...details, ...looks, biography } },
-      items: actor.items,
+      items: actor.items
+        .filter((it) => !VISIBLE_EFFECTS.has(it.type) || !isUnidentified(it))
+        .map(openItem),
     };
   }
   return {

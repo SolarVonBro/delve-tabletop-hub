@@ -1433,8 +1433,15 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
         case 'SpecialStatistic': {
           const statType = raw.type === 'simple' || raw.type === 'attack-roll' ? raw.type : 'check';
           const attribute = ATTRIBUTE_ABBREVIATIONS.find((a) => a === raw.attribute) ?? null;
-          const baseModifier =
-            raw.baseModifier !== undefined ? resolveRuleNumber(raw.baseModifier, ctx) : undefined;
+          const base =
+            typeof raw.baseModifier === 'object' && raw.baseModifier !== null
+              ? Object.entries(raw.baseModifier)
+              : [['mod', raw.baseModifier] as const];
+          const baseModifier = Object.fromEntries(
+            base
+              .filter(([, value]) => value !== undefined && value !== null)
+              .map(([key, value]) => [key, resolveRuleNumber(value, ctx)]),
+          ) as RuleElementSynthetics['specialStatistics'][number]['baseModifier'];
           const casting = raw.itemCasting as
             { predicate?: unknown; tradition?: unknown } | undefined;
           syn.specialStatistics.push({

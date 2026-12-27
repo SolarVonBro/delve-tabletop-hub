@@ -44,6 +44,8 @@ export interface CheckWorld {
   message(id: string): ChatMessageDocument | null;
   /** An item that belongs to nobody. */
   item?(id: string): ItemDocument | null;
+  /** An item inside of another one of the actor: the spell of a scroll. */
+  nestedItem?(actor: ActorDocument, id: string): ItemDocument | null;
   hasPlayerOwner(actor: ActorDocument): boolean;
   setting(key: string): unknown;
   locale(): 'ru' | 'en';
@@ -51,8 +53,8 @@ export interface CheckWorld {
   /** Gives fields of the system data new values. */
   setSystem(token: TokenDocument, system: Readonly<Record<string, unknown>>): void;
   changeItems(token: TokenDocument, add: readonly ItemDocument[], removeIds: readonly string[]): void;
-  /** Items of an actor that has no token. */
-  removeItems(actorId: string, ids: readonly string[]): void;
+  /** The same for an actor that has no token. */
+  changeActorItems(actorId: string, add: readonly ItemDocument[], removeIds: readonly string[]): void;
 }
 
 export interface CheckSubject {
@@ -119,7 +121,9 @@ export function addToFormula(formula: string, amount: number): string {
 
 /** What takes the changes of one creature back. */
 export interface OutcomeUndoEntry {
+  /** Empty for an actor without a token. */
   readonly tokenId: string;
+  readonly actorId?: string;
   readonly conditions: Readonly<Record<string, number | boolean | null>>;
   readonly removeItemIds: readonly string[];
   readonly restoreItems: readonly ItemDocument[];
@@ -148,7 +152,7 @@ export function endSpentEffects(world: CheckWorld, message: ChatMessageDocument)
   if (!Array.isArray(ids) || ids.length === 0) return;
   const { token, actor } = speakerSubject(world, message);
   if (token) world.changeItems(token, [], ids as string[]);
-  else if (actor) world.removeItems(actor.id, ids as string[]);
+  else if (actor) world.changeActorItems(actor.id, [], ids as string[]);
 }
 
 /** The check of a message, with the creatures it was about; `null` = nothing follows from the roll. */
@@ -221,7 +225,9 @@ export async function applyOutcome(
   const undo: OutcomeUndoEntry[] = [];
   for (const change of waits ? [] : result.changes) {
     const token = change.who === 'self' ? about.subject.token : about.target;
+    const { actor } = about.subject;
     if (token) undo.push(applyChange(world, token, change));
+    else if (change.who === 'self' && actor) undo.push(...applyToActor(world, actor.id, change));
   }
   // A choice continues the result it belongs to
   const roll = record(message.rolls[0]);
@@ -238,6 +244,26 @@ export async function applyOutcome(
         }
       : null;
   return { report, undo, rolls: waits ? [] : (result.rolls ?? []) };
+}
+
+/** Conditions belong to tokens; an actor without one still gets the items: a scroll it has tricked. */
+function applyToActor(
+  world: CheckWorld,
+  actorId: string,
+  { addItems: add = [], removeItemIds = [] }: CheckOutcomeChange,
+): OutcomeUndoEntry[] {
+  if (add.length + removeItemIds.length === 0) return [];
+  const before = world.source(actorId)?.items ?? [];
+  world.changeActorItems(actorId, add, removeItemIds);
+  return [
+    {
+      tokenId: '',
+      actorId,
+      conditions: {},
+      removeItemIds: add.map((it) => it.id),
+      restoreItems: before.filter((it) => removeItemIds.includes(it.id)),
+    },
+  ];
 }
 
 function applyChange(
@@ -293,6 +319,10 @@ export function undoOutcome(world: CheckWorld, message: ChatMessageDocument): bo
   const entries = roll['outcomeUndo'];
   if (!Array.isArray(entries) || record(roll['outcome'])['undone'] === true) return false;
   for (const entry of [...(entries as OutcomeUndoEntry[])].reverse()) {
+    if (entry.actorId) {
+      world.changeActorItems(entry.actorId, entry.restoreItems, entry.removeItemIds);
+      continue;
+    }
     const token = world.token(entry.tokenId);
     if (!token) continue;
     if (entry.system) {

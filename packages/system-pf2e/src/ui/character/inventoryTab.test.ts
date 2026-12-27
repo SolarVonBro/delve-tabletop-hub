@@ -32,7 +32,7 @@ const gear = (): ItemDocument[] => [
   ),
   make('backpack', 'bag', { bulkCapacity: 4, bulk: 'L' }, 'Sack'),
   make('consumable', 'potion', { containerId: 'bag', carryType: 'stowed', bulk: 'L' }, 'Potion'),
-  make('consumable', 'arrows', { category: 'ammo', quantity: 20, bulk: 'L' }, 'Arrows'),
+  make('ammo', 'arrows', { quantity: 20, bulk: 'L' }, 'Arrows'),
   make('treasure', 'gem', { price: { value: { gp: 10 }, per: 1 }, quantity: 2 }, 'Ruby'),
 ];
 
@@ -305,9 +305,8 @@ describe('inventory tab', () => {
       t.wrapper.get(`[data-section="${id}"] [data-testid="${testid}"]`);
     await inSection('ammo', 'pf2e-section-create').trigger('click');
     expect(t.items().at(-1)).toMatchObject({
-      type: 'consumable',
+      type: 'ammo',
       name: 'New Ammunition',
-      system: { category: 'ammo' },
     });
     await inSection('weapons', 'pf2e-section-browse').trigger('click');
     expect(t.openCompendium).toHaveBeenCalledWith({

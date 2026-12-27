@@ -473,6 +473,8 @@ export interface PreparedDamage extends DamagePreview {
 
 export type DamagePrepareInput = Omit<CheckPrepareInput, 'check' | 'reroll' | 'dc' | 'dcHidden'> & {
   readonly damage: RollDamageRef;
+  /** What deals the damage, when only the message still has it (`RollDamageRef.message`). */
+  readonly item?: ItemDocument | null;
 };
 
 /** A check with everything the rules add to it, ready to be rolled. */
@@ -816,6 +818,8 @@ export interface SheetRollRequest {
   resultHidden?: boolean;
   /** What the roll uses up: gives the items of the roller after it, `null` = nothing changes. */
   spend?: (items: readonly ItemDocument[]) => readonly ItemDocument[] | null;
+  /** Says in the chat what was used up. */
+  spentText?: string;
   inspect?: StructuredRollInput['inspect'];
   actions?: readonly ChatCardFollowUpAction[];
   notes?: readonly ChatCardOutcomeNote[];
@@ -837,6 +841,8 @@ export interface SheetChatCardRequest {
   speakerAlias?: string;
   /** The item the text belongs to: its links take their numbers from there. */
   itemId?: string;
+  /** The same item when the actor has it no more or never had it: the message keeps it for the buttons. */
+  item?: ItemDocument;
   img?: string | null;
   actionCost?: string | number | null;
   /** Small print: level, price, "heightened +2". */
@@ -1015,6 +1021,10 @@ export interface SheetContext<
   handleDrop(payload: SheetDropPayload): void;
   /** Item of another actor behind a dragged card, if the viewer may take it. */
   draggedItem?(payload: SheetDropPayload): ItemDocument | null;
+  /** Any item behind a dragged card, for an item sheet that keeps a reference to it. */
+  droppedItem?(payload: SheetDropPayload): Promise<ItemDocument | null>;
+  /** Sheet of the actor that has this item: what happens to things on the item goes through it. */
+  ownerSheet?(): SheetContext<ActorDocument>;
   /** Module-contributed extra tabs for this document type. */
   getExtraTabs(): readonly SheetTabRegistration[];
 }
@@ -1655,6 +1665,8 @@ export interface TokenHudViewerContext {
     readonly damageType?: string;
     readonly damageRef?: RollDamageRef;
     readonly damageKinds?: StructuredRollInput['damageKinds'];
+    /** Item the message keeps (`SheetChatCardRequest.item`). */
+    readonly item?: ItemDocument;
   };
 }
 
@@ -2148,7 +2160,29 @@ export interface ActorItemChoice {
   readonly img?: string;
   /** Item behind the answer: the id of a compendium entry, or `Item.<id>` for one of the world. */
   readonly ref?: string;
+  /** Answers of one kind stand together under this name. */
+  readonly group?: string;
 }
+
+/** A field of a question with several of them: what kind of item to make, of which rank. */
+export type ActorItemField = {
+  readonly name: string;
+  readonly label: string;
+} & (
+  | { readonly kind: 'checkbox'; readonly initial: boolean }
+  | {
+      readonly kind: 'select';
+      /** The first of the options that fit is chosen to begin with. */
+      readonly options: readonly {
+        readonly value: string;
+        readonly label: string;
+        /** Item behind the option, as in `ActorItemChoice`. */
+        readonly ref?: string;
+        /** Offered only while the other selects have these values. */
+        readonly when?: Readonly<Record<string, string>>;
+      }[];
+    }
+);
 
 /** What an item has to know before it can be added: the skill of a feat, the feat of a feat. */
 export interface ActorItemQuestion {
@@ -2166,6 +2200,8 @@ export interface ActorItemQuestion {
   readonly dropLabel?: string;
   /** Why the previous answer was not accepted. */
   readonly note?: string;
+  /** Fields in place of the choices; the answer is a record of their values. */
+  readonly form?: { readonly fields: readonly ActorItemField[]; readonly submitLabel: string };
 }
 
 export type ActorItemAnswer =
@@ -2363,6 +2399,8 @@ export interface ActorItemsProvider {
       readonly containerId?: string | null;
     },
   ): { readonly max: number; readonly stackable: boolean } | null;
+  /** What a player reads in place of the sheet of an item that is still a secret; `null` = it opens. */
+  sheetRefusal?(item: ItemDocument, locale: 'ru' | 'en'): string | null;
   /** An item kept inside another one, such as a weapon attached to a shield. */
   findNested?(actor: ActorDocument, id: string): ItemDocument | null;
   /** The items with a new version of an item kept inside another one. */

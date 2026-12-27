@@ -1,6 +1,7 @@
 export * from './effectLibrary.js';
 export * from './choices.js';
 export * from './grants.js';
+export * from './raisedShield.js';
 export * from './effectInstance.js';
 export * from './ruleInjection.js';
 export * from './selfEffects.js';

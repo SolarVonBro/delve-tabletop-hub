@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TokenHudModel } from '@delve/sdk';
 import { createDocument, type ActorDocument, type ItemDocument } from '@delve/shared';
+import { spellSource } from '../magic/index.js';
 import { createPf2eActor, createPf2eItem } from '../schemas/index.js';
 import { PF2E_TOKEN_HUD_PROVIDER } from './pf2eHudProvider.js';
 
@@ -201,11 +202,23 @@ describe('Spells sidebar', () => {
       createPf2eItem(
         'consumable',
         id,
-        { category, carryType, level: 3, spellId: 'bolt', uses: { value: 1, max: 1 } },
+        {
+          category,
+          carryType,
+          level: 3,
+          spell: spellSource(spell('bolt', { traditions: ['arcane'] }), null),
+          uses: { value: 1, max: 1 },
+        },
         { id },
       );
+    const caster = createPf2eItem(
+      'spellcastingEntry',
+      'wizard',
+      { preparedType: 'prepared', tradition: 'arcane' },
+      { id: 'wizard' },
+    );
     const actor = pc([
-      spell('bolt'),
+      caster,
       item('scroll', 'scroll', 'held'),
       item('wand', 'wand', 'held'),
     ]);
@@ -214,7 +227,7 @@ describe('Spells sidebar', () => {
     const afterWand = apply(actor, 'cast-item:wand');
     expect(afterWand.items.some((it) => it.id === 'wand')).toBe(true);
     expectRefused(afterWand, 'cast-item:wand');
-    expectRefused(pc([spell('bolt'), item('scroll', 'scroll', 'worn')]), 'cast-item:scroll');
+    expectRefused(pc([caster, item('scroll', 'scroll', 'worn')]), 'cast-item:scroll');
     expect(
       run(apply(afterWand, 'rest-for-night:confirmed'), 'cast-item:wand')?.chatCard?.title,
     ).toBe('bolt');

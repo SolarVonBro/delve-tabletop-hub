@@ -10,9 +10,10 @@ import {
   formatCoins,
   itemQuantity,
   normalizeCoins,
+  objectState,
   type Coins,
 } from '../../inventory/index.js';
-import { isSpellConsumable } from '../../spells/index.js';
+import { isSpellConsumable } from '../../magic/index.js';
 import type { Pf2eLocale } from '../pf2eSheetHelpers.js';
 import { actOnSheet } from '../sheetRolls.js';
 import { isKnown, runeMarks } from './inventorySheet.js';
@@ -32,10 +33,10 @@ const traits = computed(() => (known.value ? traitsOf(props.item) : []));
 const marks = computed(() => (known.value ? runeMarks(props.item, props.locale) : []));
 const facts = computed(() => {
   if (!known.value) return [];
-  const { price, level, hp, hardness } = sysOf(props.item);
+  const { price, level } = sysOf(props.item);
+  const { hardness, hp, maxHp } = objectState(props.item);
   const { value, per } = rec(price);
   const coins = normalizeCoins(rec(value) as Partial<Coins>);
-  const { value: left, max } = rec(hp);
   const pieces = Number(per) > 1 ? ` / ${Number(per)}` : '';
   return [
     [t('pf2e.gear.level'), Number(level) > 0 ? String(Number(level)) : ''],
@@ -43,14 +44,12 @@ const facts = computed(() => {
       t('pf2e.gear.price'),
       coinsToCopper(coins) > 0 ? `${formatCoins(coins, props.locale)}${pieces}` : '',
     ],
-    [t('pf2e.gear.hardness'), Number(hardness) > 0 ? String(Number(hardness)) : ''],
-    [t('pf2e.gear.hitPoints'), Number(max) > 0 ? `${Number(left)} / ${Number(max)}` : ''],
+    [t('pf2e.gear.hardness'), hardness > 0 ? String(hardness) : ''],
+    [t('pf2e.gear.hitPoints'), maxHp > 0 ? `${hp} / ${maxHp}` : ''],
   ].filter(([, text]) => text);
 });
 /** What such a consumable is stays a secret until it is identified. */
-const usable = computed(
-  () => props.item.type === 'consumable' && sysOf(props.item).category !== 'ammo' && known.value,
-);
+const usable = computed(() => props.item.type === 'consumable' && known.value);
 const act = (action: string, ev?: MouseEvent): void => actOnSheet(props.ctx, action, ev);
 const use = (ev: MouseEvent): void =>
   act(`${isSpellConsumable(props.item) ? 'cast-item' : 'use-consumable'}:${props.item.id}`, ev);

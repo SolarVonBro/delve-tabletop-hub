@@ -490,7 +490,12 @@ export interface SpecialStatisticEntry {
   /** Statistic it is made from: `class-spell`, or a class for its DC. */
   readonly extends: string | null;
   readonly attribute: AttributeSlug | null;
-  readonly baseModifier?: number;
+  /** Numbers of a creature: `check` and `dc` are added to `mod`. */
+  readonly baseModifier?: {
+    readonly mod?: number;
+    readonly check?: number;
+    readonly dc?: number;
+  };
   /** Items that cast spells with it: scrolls of a thaumaturge. */
   readonly itemCasting?: { readonly predicate: RawPredicate; readonly tradition: string | null };
   readonly source: string;

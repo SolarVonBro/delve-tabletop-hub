@@ -48,6 +48,7 @@ export const BROWSER_TABS: readonly BrowserTabDefinition[] = [
       'armor',
       'shield',
       'consumable',
+      'ammo',
       'equipment',
       'backpack',
       'treasure',
@@ -235,6 +236,7 @@ export const ARMOR_GROUP_LABELS: Readonly<Record<ArmorGroup, { ru: string; en: s
   composite: { ru: 'Композитная', en: 'Composite' },
   leather: { ru: 'Кожаная', en: 'Leather' },
   plate: { ru: 'Латная', en: 'Plate' },
+  ceramic: { ru: 'Керамика', en: 'Ceramic' },
   skeletal: { ru: 'Костяная', en: 'Skeletal' },
   wood: { ru: 'Деревянная', en: 'Wood' },
 };
@@ -242,8 +244,6 @@ export const ARMOR_GROUP_LABELS: Readonly<Record<ArmorGroup, { ru: string; en: s
 export const CONSUMABLE_CATEGORY_LABELS: Readonly<
   Record<ConsumableCategory, { ru: string; en: string }>
 > = {
-  ammo: { ru: 'Боеприпасы', en: 'Ammunition' },
-  bomb: { ru: 'Бомба', en: 'Bomb' },
   catalyst: { ru: 'Катализатор', en: 'Catalyst' },
   drug: { ru: 'Снадобье', en: 'Drug' },
   elixir: { ru: 'Эликсир', en: 'Elixir' },

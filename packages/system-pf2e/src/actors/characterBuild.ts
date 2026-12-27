@@ -218,8 +218,11 @@ export function suppressedItems(items: readonly ItemDocument[]): ReadonlySet<str
   };
   for (const item of items) {
     if (item.type !== 'feat') continue;
-    const slugs = systemOf<FeatSystemData>(item)?.subfeatures?.suppressedFeatures ?? [];
-    if (slugs.length === 0 || !isSubclass(item, byId)) continue;
+    const rawRefs = systemOf<FeatSystemData>(item)?.subfeatures?.suppressedFeatures ?? [];
+    if (rawRefs.length === 0 || !isSubclass(item, byId)) continue;
+    const slugs = rawRefs.map((ref) =>
+      slugifyPf2e(ref.includes('.') ? ref.slice(ref.lastIndexOf('.') + 1) : ref),
+    );
     for (const it of items) if (it.type === 'feat' && slugs.includes(slugOf(it))) suppress(it);
   }
   return out;
@@ -472,7 +475,9 @@ export class CharacterBuild {
   /** `details.deities.primary` for the rules. */
   get deity(): { readonly skill: string | null; readonly weapons: readonly string[] } | null {
     const deity = systemOf<DeitySystemData>(this.byType.get('deity'));
-    return deity ? { skill: deity.skill, weapons: deity.favoredWeapons } : null;
+    if (!deity) return null;
+    const skill = deity.skills?.[0] ?? deity.skill ?? null;
+    return { skill, weapons: deity.favoredWeapons };
   }
 }
 

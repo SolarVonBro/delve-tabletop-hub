@@ -408,6 +408,26 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
     expect(tokens[0]!.statusEffects).toEqual([]);
   });
 
+  it('gives the item inside of a card only to those who press its buttons', () => {
+    const hero = createDocument('Actor', {
+      name: 'Hero',
+      type: 'character',
+      ownership: { default: OWNERSHIP_LEVELS.OBSERVER, users: { [PLAYER_A.id]: 3 } },
+    });
+    const msg = createDocument('ChatMessage', {
+      author: GM.id,
+      speaker: { scene: null, actor: hero.id, token: null, alias: hero.name },
+      flags: { delve: { itemId: 's-spell', item: { id: 's-spell', name: 'Fear' } } },
+    });
+    const seen = (user: typeof GM) =>
+      filterDocumentForUser('ChatMessage', msg, user, { actorsById: new Map([[hero.id, hero]]) })!
+        .flags['delve'];
+    expect(seen(PLAYER_A)).toHaveProperty('item');
+    expect(seen(GM)).toHaveProperty('item');
+    expect(seen(PLAYER_B)).toEqual({ itemId: 's-spell' });
+    expect(msg.flags['delve']).toHaveProperty('item');
+  });
+
   it('enforces ChatMessage privacy for public, gmroll, blindroll, selfroll, and whispers', () => {
     const blindMsg = createDocument('ChatMessage', {
       author: PLAYER_A.id,

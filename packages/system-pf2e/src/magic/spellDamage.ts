@@ -12,6 +12,8 @@ import { combineTerms, parseDamageTerms, type BaseDamage } from '../damage/formu
 import { damageTypeGroup } from '../damage/values.js';
 import { resolveDeferredValues } from '../rules/elements/index.js';
 import type { Pf2eModifierInput } from '../rules/modifiers/index.js';
+import { findSpell } from './embeddedSpell.js';
+import { itemCastingById } from './itemCasting.js';
 import { isCantripSpell, loadSpell, spellDamageKinds, type LoadedSpell } from './spellData.js';
 
 /** Damage of a cast spell (`SpellPF2e#getDamage`). */
@@ -41,17 +43,18 @@ const levelOf = (actor: ActorDocument): number => {
   return level ?? effectiveLevel ?? 1;
 };
 
-/** Null for a spell the creature does not have. */
+/** Null for a spell the creature does not have. `held`: the spell of a scroll that is used up. */
 export function spellCast(
   actor: ActorDocument,
   ref: { readonly item: string; readonly entry?: string; readonly rank?: number; readonly variant?: string },
+  held?: ItemDocument | null,
 ): SpellCast | null {
-  const item = actor.items.find((it) => it.type === 'spell' && it.id === ref.item);
+  const item = held?.type === 'spell' ? held : findSpell(actor.items, ref.item);
   if (!item) return null;
   const entry = actor.items.find(
     (it) => it.type === 'spellcastingEntry' && it.id === (ref.entry || item.system.entryId),
   );
-  const { system } = entry ?? { system: {} as Record<string, unknown> };
+  const { system } = entry ?? { system: { ...itemCastingById(actor, ref.entry) } as Record<string, unknown> };
   const tradition = text(system.tradition) || null;
   const spell = loadSpell(item, {
     rank: ref.rank,

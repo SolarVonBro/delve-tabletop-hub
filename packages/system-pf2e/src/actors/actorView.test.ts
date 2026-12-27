@@ -48,8 +48,9 @@ describe('What the others receive of a character', () => {
   it('observers: everything but the closed sections; creatures of the GM stay as they were', () => {
     const view = pf2eActorView(hero(), 'observer')!;
     expect(view.system).toMatchObject({ coins: { gp: 500 } });
-    expect(view.items).toHaveLength(4);
-    expect(JSON.stringify(view)).not.toContain('the queen');
+    // An unidentified effect is known to the GM alone
+    expect(view.items.map((item) => item.name)).toEqual(['Elf', 'Secret letter', 'Bless']);
+    expect(JSON.stringify(view)).not.toMatch(/the queen|Hex/);
   });
 
   it('a creature with limited access: the line about it, the notes for the players, the effects', () => {
@@ -133,7 +134,7 @@ describe('What the others receive of a chest or a shop', () => {
   it('goods and coins of a chest with limited access, no secrets of unknown things', () => {
     const view = pf2eActorView(loot({ lootSheetType: 'Loot' }), 'limited')!;
     expect(view.system).toMatchObject({ lootSheetType: 'Loot', coins: { gp: 7 } });
-    expect(view.items.map((it) => it.name)).toEqual(['Sword', 'Unidentified item']);
+    expect(view.items.map((it) => it.name)).toEqual(['Sword', 'Unusual Item']);
     expect(JSON.stringify(view)).not.toMatch(/Doom|cursed|"rules"/);
   });
 
@@ -173,7 +174,9 @@ describe('What the others receive of a familiar', () => {
       details: { creature: 'Owl' },
       traits: { value: ['minion'], rarity: 'common', size: 'tiny' },
       conditions: { frightened: 1 },
-      customModifiers: [{ slug: 'x', label: 'Secret Mod', selector: 'ac', modifier: 2, type: 'status' }],
+      customModifiers: [
+        { slug: 'x', label: 'Secret Mod', selector: 'ac', modifier: 2, type: 'status' },
+      ],
     },
   });
 
@@ -238,7 +241,11 @@ describe('pf2eActorView of a party', () => {
 });
 
 describe('pf2eActorView of a vehicle', () => {
-  const shieldBuff = createDocument('Item', { name: 'Reinforced Hull', type: 'effect', system: {} });
+  const shieldBuff = createDocument('Item', {
+    name: 'Reinforced Hull',
+    type: 'effect',
+    system: {},
+  });
   const secretHex = createDocument('Item', {
     name: 'Hidden Sabotage',
     type: 'effect',

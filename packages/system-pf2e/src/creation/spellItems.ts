@@ -1,6 +1,6 @@
 import type { ItemDocument } from '@delve/shared';
 import { sourceIdOf } from '../effects/index.js';
-import { isCantripSpell, spellBaseRank } from '../magic/index.js';
+import { isCantripSpell, spellBaseRank, spellSource } from '../magic/index.js';
 import { rec, str, withSystem, type Locale } from './itemRules.js';
 
 /** Where on the sheet a spell was dropped, and scrolls and wands made of a spell. */
@@ -128,7 +128,7 @@ export function itemFromSpell(
         rarity: str(rec(rec(spell.system).traits).rarity) || 'common',
       },
       description: `${link}<hr />${str(rec(blank.system).description)}`,
-      ...(kind === 'cantripDeck5' ? {} : { spellRank: rank }),
+      ...(kind === 'cantripDeck5' ? {} : { spell: spellSource(spell, rank) }),
     }),
     name:
       kind === 'cantripDeck5'

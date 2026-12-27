@@ -143,7 +143,7 @@ describe('PF2e Token & Actor Parity (Conditions Rules, Synthetic NPCs, PF2e HUD 
           system: {
             category: 'martial',
             carryType: 'held',
-            damage: { dice: 1, die: 'd8', damageType: 'slashing', bonus: 0, splash: 0 },
+            damage: { dice: 1, die: 'd8', damageType: 'slashing' },
           },
         }),
         createDocument('Item', {
@@ -154,7 +154,6 @@ describe('PF2e Token & Actor Parity (Conditions Rules, Synthetic NPCs, PF2e HUD 
             acBonus: 2,
             hardness: 5,
             hp: { value: 20, max: 20 },
-            raised: false,
           },
         }),
       ],
