@@ -1,5 +1,5 @@
 import type { ActorItemsProvider } from '@delve/sdk';
-import type { ActorDocument } from '@delve/shared';
+import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { FeatSettings } from '../feats/index.js';
 import {
   changeGear,
@@ -10,10 +10,39 @@ import {
   takeItem,
   transferQuestion,
 } from '../inventory/index.js';
-import { findSpell, holderOfSpell, spellSource } from '../magic/index.js';
+import {
+  findSpell,
+  holderOfSpell,
+  spellSource,
+  splitVariantId,
+  variantItem,
+  withVariantItem,
+} from '../magic/index.js';
 import { addItem, refreshGrants, removeItems } from './addItem.js';
 import { createActorLootProvider } from './loot.js';
 import { createActorTradeProvider } from './trade.js';
+
+/** Something kept inside another item: attached gear, the spell of a scroll, a variant of a spell. */
+function findNested(items: readonly ItemDocument[], id: string): ItemDocument | null {
+  const variant = splitVariantId(id);
+  if (!variant) return findGear(items, id) ?? findSpell(items, id);
+  const spell = findSpell(items, variant.spellId);
+  return spell && variantItem(spell, variant.variantId);
+}
+
+function replaceNested(items: readonly ItemDocument[], item: ItemDocument): ItemDocument[] {
+  const variant = splitVariantId(item.id);
+  if (variant) {
+    const spell = findSpell(items, variant.spellId);
+    return spell
+      ? replaceNested(items, withVariantItem(spell, variant.variantId, item))
+      : [...items];
+  }
+  const holder = holderOfSpell(items, item.id);
+  if (!holder) return changeGear(items, item.id, () => item);
+  const spell = spellSource(item, Number(item.system.heightenedRank) || null);
+  return changeGear(items, holder.id, (it) => ({ ...it, system: { ...it.system, spell } }));
+}
 
 /** Items of an actor for the client: the only way items get on and off an actor. */
 export function createActorItemsProvider(options: {
@@ -44,13 +73,8 @@ export function createActorItemsProvider(options: {
     isGear: isPhysicalItem,
     askQuantity: ({ actor, item, containerId }) => transferQuestion(actor.items, item, containerId),
     sheetRefusal: (item, locale) => (isItemUnidentified(item) ? mystifiedText(item, locale) : null),
-    findNested: (actor, id) => findGear(actor.items, id) ?? findSpell(actor.items, id),
-    replaceNested: (items, item) => {
-      const holder = holderOfSpell(items, item.id);
-      if (!holder) return changeGear(items, item.id, () => item);
-      const spell = spellSource(item, Number(item.system.heightenedRank) || null);
-      return changeGear(items, holder.id, (it) => ({ ...it, system: { ...it.system, spell } }));
-    },
+    findNested,
+    replaceNested,
     takeItem: ({ actor, id, quantity }) => {
       const taken = takeItem(actor.items, id, quantity);
       return (

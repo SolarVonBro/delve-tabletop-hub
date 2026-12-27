@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { GlobalSearchIndex } from '@delve/shared';
+import { GlobalSearchIndex, type ActorDocument } from '@delve/shared';
 import { PluginManager } from '@delve/sdk';
 import {
   PF2E_CORE_COMPENDIUM_ENTRIES,
@@ -13,7 +13,12 @@ import {
   type DelveWikiNpcRow,
   type DelveWikiSpellRow,
 } from './index.js';
-import type { HazardDerivedData, NpcDerivedData, VehicleDerivedData } from '../actors/index.js';
+import {
+  preparePf2eActor,
+  type HazardDerivedData,
+  type NpcDerivedData,
+  type VehicleDerivedData,
+} from '../actors/index.js';
 import { createPf2eSystemPlugin } from '../plugin/index.js';
 
 // Wall-clock budgets hold on a dev machine; shared CI runners are slower and noisy.
@@ -76,7 +81,7 @@ describe('Phase 12 — Bilingual PF2e Remaster Compendium (RU + EN)', () => {
     ]);
   });
 
-  it('instantiates Items (with rules[] & runes) and Actors (NPC, Hazard, Vehicle) into prepared documents', () => {
+  it('instantiates Items (with rules[] & runes) and Actors (NPC, Hazard, Vehicle) as they are stored', () => {
     const comp = new Pf2eBilingualCompendium(PF2E_CORE_COMPENDIUM_ENTRIES);
 
     // Item instantiation in RU and EN
@@ -88,23 +93,30 @@ describe('Phase 12 — Bilingual PF2e Remaster Compendium (RU + EN)', () => {
     const itemEn = comp.instantiateDocument(toughness, 'en');
     expect(itemEn.name).toBe('Toughness');
 
-    // NPC Actor instantiation -> prepared NpcDerivedData with embedded melee strike
     const owlbearEntry = comp.getBySlug('owlbear', 'npc')!;
-    const owlbearDoc = comp.instantiateDocument(owlbearEntry, 'ru');
+    const owlbearDoc = comp.instantiateDocument(owlbearEntry, 'ru') as ActorDocument;
     expect(owlbearDoc.type).toBe('npc');
-    const npcDerived = owlbearDoc.system.derived as NpcDerivedData;
+    const npcDerived = preparePf2eActor(owlbearDoc).system.derived as NpcDerivedData;
     expect(npcDerived.ac.totalModifier).toBe(21);
     expect(npcDerived.maxHp).toBe(70);
     expect(npcDerived.strikes.length).toBe(1);
     expect(npcDerived.strikes[0]?.attackModifier).toBe(14);
 
-    // Hazard & Vehicle instantiation
-    const hazardDoc = comp.instantiateDocument(comp.getBySlug('scythe-blades', 'hazard')!, 'ru');
-    expect((hazardDoc.system.derived as HazardDerivedData).isComplex).toBe(true);
-    expect((hazardDoc.system.derived as HazardDerivedData).hardness).toBe(11);
+    // Nothing derived is stored: it would stand above what the GM changes later
+    expect([owlbearDoc, ...owlbearDoc.items].some((doc) => 'derived' in doc.system)).toBe(false);
+    const items = owlbearDoc.items.map((it) => ({ ...it, name: `My ${it.name}` }));
+    expect(preparePf2eActor({ ...owlbearDoc, items }).items.map((it) => it.name)).toEqual(
+      items.map((it) => it.name),
+    );
 
-    const boatDoc = comp.instantiateDocument(comp.getBySlug('rowboat', 'vehicle')!, 'ru');
-    expect((boatDoc.system.derived as VehicleDerivedData).brokenThreshold).toBe(12);
+    // Hazard & Vehicle instantiation
+    const derived = (slug: string, category: 'hazard' | 'vehicle'): unknown =>
+      preparePf2eActor(
+        comp.instantiateDocument(comp.getBySlug(slug, category)!, 'ru') as ActorDocument,
+      ).system.derived;
+    const hazard = derived('scythe-blades', 'hazard') as HazardDerivedData;
+    expect(hazard).toMatchObject({ isComplex: true, hardness: 11 });
+    expect((derived('rowboat', 'vehicle') as VehicleDerivedData).brokenThreshold).toBe(12);
   });
 
   it('ingests raw Foundry VTT PF2e packs while preserving rules[] and applying optional RU translations', () => {

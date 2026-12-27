@@ -10,6 +10,10 @@ const props = defineProps<{
   /** What the text is about: the name of the pencil button. */
   label: string;
   name: string;
+  /** Written by the sheet and read together with the text, but not edited. */
+  before?: string;
+  /** The text belongs to something else and is only read here. */
+  fixed?: boolean;
 }>();
 const emit = defineEmits<{ save: [text: string]; editing: [open: boolean] }>();
 const { t } = useI18n();
@@ -28,10 +32,15 @@ function save(): void {
 <template>
   <div class="rich" :data-testid="`pf2e-rich-${name}`">
     <template v-if="draft === null">
-      <DuiEnrichedText v-if="text.trim()" class="text" :content="text" :is-gm="ctx.isGm" />
+      <DuiEnrichedText
+        v-if="text.trim() || before"
+        class="text"
+        :content="(before ?? '') + text"
+        :is-gm="ctx.isGm"
+      />
       <p v-else class="pf2e-muted text">—</p>
       <DuiIconButton
-        v-if="ctx.editable"
+        v-if="ctx.editable && !fixed"
         class="pencil"
         icon="pencil"
         size="sm"

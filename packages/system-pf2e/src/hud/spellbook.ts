@@ -6,7 +6,8 @@ import {
   emptySlot,
   entryKind,
   innateUsesOf,
-  isFlexibleEntry,
+  MAX_SLOTS,
+  resizedSlot,
   isRitualSpell,
   knownRankOf,
   levelOf,
@@ -32,7 +33,6 @@ import {
  * the handlers of `actor/creature/sheet.ts` in `foundryvtt/pf2e`).
  */
 
-const MAX_SLOTS = 99;
 const clamp = (value: number, max: number): number => Math.max(0, Math.min(max, Math.trunc(value)));
 
 const rankName = ({ t }: Pick<HudActionContext, 't'>, rank: number): string =>
@@ -147,16 +147,9 @@ export function handleSpellbookAction(
       const entry = find(a, 'spellcastingEntry');
       const rank = num(b, -1);
       if (!entry || rank < 0 || rank > MAX_RANK) return null;
-      const slot = slotOf(entry, rank) ?? emptySlot(rank);
-      if (c === 'value')
-        return items(patchSlot(actor, entry, slot, { value: clamp(num(d), slot.max) }));
-      if (c !== 'max') return null;
-      const max = clamp(num(d), MAX_SLOTS);
-      const preparedIds = Array.from({ length: max }, (_, i) => slot.preparedIds[i] ?? '');
-      const expended = Array.from({ length: max }, (_, i) => slot.expended[i] === true);
-      const byMarks = entryKind(entry) === 'prepared' && !isFlexibleEntry(entry);
-      const value = byMarks ? expended.filter((it) => !it).length : Math.min(slot.value, max);
-      return items(patchSlot(actor, entry, slot, { max, value, preparedIds, expended }));
+      if (c !== 'value' && c !== 'max') return null;
+      const { key: _key, ...slot } = resizedSlot(entry, rank, { [c]: num(d) });
+      return items(patchSlot(actor, entry, slotOf(entry, rank) ?? emptySlot(rank), slot));
     }
     case 'reset-slots': {
       const entry = find(a, 'spellcastingEntry');

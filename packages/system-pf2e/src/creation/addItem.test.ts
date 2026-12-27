@@ -558,20 +558,29 @@ describe('spells', () => {
         system: { spell: { name: 'Bolt' } },
       });
     }
+    // A creature without magic of its own has no other place for it, either
     const guard = createPf2eActor('npc', 'Guard');
     expect(last(await make(guard, bolt, answer)).type).toBe('consumable');
+    expect(last(await make(guard, bolt, answer, null)).type).toBe('consumable');
+    const entry = createPf2eItem('spellcastingEntry', 'Arcane', { preparedType: 'spontaneous' });
+    const adept = { ...guard, items: [entry] };
     const learned = applied(
-      guard,
-      await provider.addItem({ actor: guard, item: bolt, locale: 'en', choose: noQuestion }),
+      adept,
+      await provider.addItem({
+        actor: adept,
+        item: bolt,
+        locale: 'en',
+        choose: async () => ({ kind: 'value', value: entry.id }),
+      }),
     );
-    expect(last(learned).type).toBe('spell');
+    expect(last(learned)).toMatchObject({ type: 'spell', system: { entryId: entry.id } });
   });
 
   it('open and change inside of the scroll that holds them', async () => {
     const answer = { kind: 'scroll', rank: '2', mystified: false };
     const actor = await make(mage(), spell('Bolt', { rank: 1 }), answer);
     const holder = last(actor);
-    const inside = provider.findNested!(actor, `${holder.id}-spell`)!;
+    const inside = provider.findNested!(actor.items, `${holder.id}-spell`)!;
     expect(inside).toMatchObject({ name: 'Bolt', type: 'spell' });
     const items = provider.replaceNested!(actor.items, { ...inside, name: 'Big Bolt' });
     expect(items).toHaveLength(actor.items.length);
@@ -580,6 +589,6 @@ describe('spells', () => {
       name: holder.name,
       system: { spell: { name: 'Big Bolt', system: { rank: 1, heightenedRank: 2 } } },
     });
-    expect(provider.findNested!(actor, 'nobody-spell')).toBeNull();
+    expect(provider.findNested!(actor.items, 'nobody-spell')).toBeNull();
   });
 });

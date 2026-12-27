@@ -1,51 +1,54 @@
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import { spellTargetText } from '../../creation/spellItems.js';
-import { sysOf, text } from '../../hud/shared.js';
-import type { LoadedSpell } from '../../magic/index.js';
+import type { AttributeSlug, MagicTradition, SpellcastingType } from '../../constants/index.js';
+import { num, sysOf, text } from '../../hud/shared.js';
 import { createPf2eItem } from '../../schemas/index.js';
 import {
+  entryKind,
+  isFlexibleEntry,
+  isItemsEntry,
   isRitualSpell,
   RITUALS_ID,
   SPELL_PREPARATION_PANEL,
   type SpellCollection,
   type SpellGroupId,
 } from '../../spells/index.js';
-import { getSaveLabel, type Pf2eLocale } from '../pf2eSheetHelpers.js';
 import { ownDragged, readDrag } from '../sheetDrops.js';
 import { actOnSheet } from '../sheetRolls.js';
 
 /** What the spellcasting tab and the preparation window have in common. */
 
-export const rankOfGroup = (id: SpellGroupId): number | null =>
-  id === 'cantrips' ? 0 : id === 'focus' ? null : id;
-
-/** Save or defense the spell is checked against (`SpellPF2e#defense`). */
-export function spellDefense(spell: LoadedSpell, locale: Pf2eLocale): string {
-  const ru = locale === 'ru';
-  const passive = spell.defensePassive;
-  if (passive) {
-    if (passive === 'ac') return ru ? 'КБ' : 'AC';
-    const save = getSaveLabel(passive.replace(/-dc$/, '') as 'fortitude', locale);
-    return ru ? `КС: ${save}` : `${save} DC`;
-  }
-  if (!spell.defenseSave) return '';
-  const save = getSaveLabel(spell.defenseSave, locale);
-  return spell.basicSave ? (ru ? `${save} (базовый)` : `Basic ${save}`) : save;
+/** What the owner of an entry chooses in it, by the fields of its document. */
+export interface EntrySettings {
+  readonly preparedType: SpellcastingType;
+  readonly flexible: boolean;
+  readonly validItems: '' | 'scroll';
+  /** `null`: that of the spell. */
+  readonly tradition: MagicTradition | null;
+  readonly attribute: AttributeSlug;
+  readonly proficiencySlug: string;
+  readonly autoHeightenRank: number | null;
 }
 
-const RU_RANGES: readonly (readonly [RegExp, string])[] = [
-  [/\btouch\b/gi, 'касание'],
-  [/\b(?:feet|foot|ft)\b\.?/gi, 'фт'],
-  [/\bmiles?\b/gi, 'мили'],
-  [/\bplanetary\b/gi, 'планета'],
-  [/\bunlimited\b/gi, 'без предела'],
-  [/\bvaries\b/gi, 'разная'],
-  [/\bor\b/gi, 'или'],
-];
+/** `null` = an entry that is still to be made. */
+export function entrySettings(entry: ItemDocument | null): EntrySettings {
+  const stored = entry ? sysOf(entry) : {};
+  const kind = entry ? (isItemsEntry(entry) ? 'items' : entryKind(entry)) : 'innate';
+  return {
+    preparedType: kind as SpellcastingType,
+    flexible: entry !== null && isFlexibleEntry(entry),
+    validItems: stored.validItems === 'scroll' ? 'scroll' : '',
+    tradition:
+      stored.tradition === null ? null : ((text(stored.tradition) || 'arcane') as MagicTradition),
+    attribute: (text(stored.attribute) || 'cha') as AttributeSlug,
+    proficiencySlug: text(stored.proficiencySlug),
+    autoHeightenRank: num(stored.autoHeightenRank) || null,
+  };
+}
 
-export const spellRange = (range: string, locale: Pf2eLocale): string =>
-  locale === 'ru' ? RU_RANGES.reduce((out, [from, to]) => out.replace(from, to), range) : range;
+export const rankOfGroup = (id: SpellGroupId): number | null =>
+  id === 'cantrips' ? 0 : id === 'focus' ? null : id;
 
 /** Reads `+2`, `-1` and plain numbers typed into a counter. */
 export function typedNumber(ev: Event, current: number): number | null {

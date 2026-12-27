@@ -20,6 +20,7 @@ import {
   embeddedSpell,
   isCantripSpell,
   isFocusSpell,
+  isRitual,
   itemCastingById,
   ruleCastingsFor,
   spellBaseRank,
@@ -61,7 +62,7 @@ export interface SpellEntryView {
 export const RITUALS_ID = 'rituals';
 export const MAX_RANK = 10;
 
-export const isRitualSpell = (spell: ItemDocument): boolean => sysOf(spell).isRitual === true;
+export const isRitualSpell = (spell: ItemDocument): boolean => isRitual(spell);
 export const isSignatureSpell = (spell: ItemDocument): boolean => sysOf(spell).signature === true;
 /** Its rank grows with the level of the one who casts it. */
 export const isAutoHeightened = (spell: ItemDocument): boolean =>
@@ -104,6 +105,27 @@ export const emptySlot = (rank: number): SlotState => ({
   preparedIds: [],
   expended: [],
 });
+
+/** Most slots of one rank an entry can have. */
+export const MAX_SLOTS = 99;
+
+/** A slot with another number of places, or of those that are left. */
+export function resizedSlot(
+  entry: ItemDocument,
+  rank: number,
+  change: { readonly value?: number; readonly max?: number },
+): SlotState {
+  const slot = slotOf(entry, rank) ?? emptySlot(rank);
+  const clamp = (n: number, most: number): number => Math.max(0, Math.min(most, Math.trunc(n)));
+  if (change.max === undefined)
+    return { ...slot, value: clamp(change.value ?? slot.value, slot.max) };
+  const max = clamp(change.max, MAX_SLOTS);
+  const preparedIds = Array.from({ length: max }, (_, i) => slot.preparedIds[i] ?? '');
+  const expended = Array.from({ length: max }, (_, i) => slot.expended[i] === true);
+  const byMarks = entryKind(entry) === 'prepared' && !isFlexibleEntry(entry);
+  const value = byMarks ? expended.filter((it) => !it).length : Math.min(slot.value, max);
+  return { ...slot, max, value, preparedIds, expended };
+}
 
 /** Items of the actor with one slot of an entry changed. */
 export function patchSlot(

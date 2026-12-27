@@ -13,6 +13,7 @@ import {
   EQUIPMENT_TRAITS,
   FEAT_TRAITS,
   KINGMAKER_TRAITS,
+  MAGIC_TRADITIONS,
   PHYSICAL_ITEM_TYPES,
   SHIELD_TRAITS,
   SPELL_TRAITS,
@@ -22,6 +23,7 @@ import { sourceIdOf } from '../../effects/index.js';
 import { actionCostOf } from '../../hud/itemCards.js';
 import { rec, text } from '../../hud/shared.js';
 import { resolvePf2eIcon } from '../../icons/index.js';
+import { isCantripSpell, isFocusSpell, isRitual } from '../../magic/index.js';
 import { PF2E_ITEM_SCHEMAS, type Pf2eItemType } from '../../schemas/index.js';
 import type { Pf2eLocale } from '../pf2eSheetHelpers.js';
 import { payloadOf, readDrag } from '../sheetDrops.js';
@@ -66,6 +68,8 @@ const NOT_OF_ACTIONS: ReadonlySet<string> = new Set([
   'summoned',
 ]);
 
+const TRADITIONS: ReadonlySet<string> = new Set(MAGIC_TRADITIONS);
+
 const VALID_TRAITS: Readonly<Record<string, readonly string[]>> = {
   ammo: CONSUMABLE_TRAITS,
   action: ACTION_TRAITS.filter((slug) => !NOT_OF_ACTIONS.has(slug)),
@@ -82,7 +86,8 @@ const VALID_TRAITS: Readonly<Record<string, readonly string[]>> = {
   kit: CLASS_TRAITS,
   melee: ATTACK_TRAITS,
   shield: SHIELD_TRAITS,
-  spell: SPELL_TRAITS,
+  // Traditions of a spell have a field of their own
+  spell: SPELL_TRAITS.filter((slug) => !TRADITIONS.has(slug)),
   weapon: ATTACK_TRAITS,
 };
 export const validTraitsOf = (type: string): readonly string[] => VALID_TRAITS[type] ?? [];
@@ -135,11 +140,11 @@ export function levelFieldOf(type: string, system: Raw): LevelField | null {
       return field(FEATURES.has(category) ? 'level' : 'feat', 20);
     case 'spell':
       return field(
-        system.isCantrip
+        isCantripSpell({ system })
           ? 'cantrip'
-          : system.isFocus
+          : isFocusSpell({ system })
             ? 'focus'
-            : system.isRitual
+            : isRitual({ system })
               ? 'ritual'
               : 'spell',
         10,

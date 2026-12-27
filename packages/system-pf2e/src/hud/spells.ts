@@ -15,6 +15,7 @@ import {
   isCantripSpell as isCantrip,
   isFocusSpell,
   loadSpell,
+  spellPreamble,
   findSpell,
   holderOfSpell,
   spellBaseRank as baseRankOf,
@@ -161,7 +162,7 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
         attack !== null && traits.includes('attack') ? formatCheckFormula(attack) : undefined,
       ...damageOf(spell, h, input.entryId, locale),
       traits,
-      description: descriptionOf(spell),
+      description: spellPreamble(h, locale) + descriptionOf(spell),
       template: spellTemplate(h, locale),
       inactive: spent || undefined,
       controls: [
@@ -354,7 +355,7 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
       chatActionId: `item-to-chat:${item.id}`,
       ...damageOf(spell, h, entry?.id ?? '', locale),
       traits: traitsOf(spell),
-      description: descriptionOf(spell),
+      description: spellPreamble(h, locale) + descriptionOf(spell),
       template: spellTemplate(h, locale),
       inactive: expended || undefined,
       badges: quantity > 1 ? [`x${quantity}`] : undefined,
@@ -386,10 +387,7 @@ export function buildSpellsDrawer(prepared: ActorDocument, locale: HudLocale): T
   if (focusItems.length > 0 || focus.max > 0) {
     sections.push({
       title: t('Фокусные заклинания', 'Focus Spells'),
-      headerCounter:
-        focus.max > 0
-          ? { ...focus, decActionId: 'dec-focus', incActionId: 'inc-focus' }
-          : undefined,
+      headerCounter: { ...focus, decActionId: 'dec-focus', incActionId: 'inc-focus' },
       items: focusItems,
     });
   }
@@ -501,15 +499,7 @@ function castSpell(
   const slot = entryItem ? slotOf(entryItem, rank) : null;
   if (!entryItem || !slot) return noSlot;
 
-  // A creature may have only the number of its slots: nobody prepared its spells
-  const tracksSpells =
-    entry.kind === 'prepared' &&
-    !entry.flexible &&
-    (actor.type === 'character' ||
-      Array.from({ length: 10 }, (_, i) => slotOf(entryItem, i + 1)).some((x) =>
-        x?.preparedIds.some(Boolean),
-      ));
-  if (tracksSpells) {
+  if (entry.kind === 'prepared' && !entry.flexible) {
     const holds = (i: number): boolean => slot.preparedIds[i] === spell.id;
     const index =
       slotIndex !== null && holds(slotIndex)

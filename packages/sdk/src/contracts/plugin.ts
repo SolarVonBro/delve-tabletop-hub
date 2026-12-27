@@ -2401,8 +2401,8 @@ export interface ActorItemsProvider {
   ): { readonly max: number; readonly stackable: boolean } | null;
   /** What a player reads in place of the sheet of an item that is still a secret; `null` = it opens. */
   sheetRefusal?(item: ItemDocument, locale: 'ru' | 'en'): string | null;
-  /** An item kept inside another one, such as a weapon attached to a shield. */
-  findNested?(actor: ActorDocument, id: string): ItemDocument | null;
+  /** An item kept inside one of these, such as a weapon attached to a shield. */
+  findNested?(items: readonly ItemDocument[], id: string): ItemDocument | null;
   /** The items with a new version of an item kept inside another one. */
   replaceNested?(items: readonly ItemDocument[], item: ItemDocument): ItemDocument[];
   /** `null` = the user closed a question, and nothing is added. */

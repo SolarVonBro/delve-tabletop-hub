@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { SheetContext, SheetDropPayload } from '@delve/sdk';
 import { createDelveUi, pushToast } from '@delve/ui';
+import { variantItem } from '../../magic/index.js';
 import { createPf2eItem } from '../../schemas/index.js';
 import { preparePf2eItem } from '../../actors/prepareItem.js';
 import { DELVE_DRAG_MIME } from '../sheetDrops.js';
@@ -66,7 +67,9 @@ function open(
     getWorldItems: () => worldItems,
     viewItem: (uuid: string) => views.push(uuid),
     droppedItem: async (payload: SheetDropPayload) => dropped[payload.id] ?? null,
-    ...(owner ? { ownerSheet: () => ({ getRawDocument: () => owner }) } : {}),
+    ...(owner
+      ? { ownerSheet: () => ({ getRawDocument: () => owner, getDocument: () => owner }) }
+      : {}),
   } as unknown as SheetContext<ItemDocument>;
   const ui = createDelveUi();
   ui.i18n.registerMessages('ru', pf2eUiMessagesRu);
@@ -448,5 +451,126 @@ describe('details of things', () => {
     await tags.get('[data-tag="silver"] button').trigger('click');
     expect((bench.system().damage as Record<string, Raw>)['0']!.materials).toEqual(['cold-iron']);
     bench.wrapper.unmount();
+  });
+});
+
+describe('details of a spell', () => {
+  const part = (formula: string, type = 'fire') => ({
+    formula,
+    type,
+    category: null,
+    materials: [],
+    kinds: ['damage'],
+    applyMod: false,
+  });
+  const fireball = (extra: Raw = {}): ItemDocument =>
+    createPf2eItem('spell', 'Fireball', {
+      rank: 3,
+      traditions: ['arcane'],
+      range: '500 feet',
+      area: { value: 20, type: 'burst' },
+      defenseSave: 'reflex',
+      basicSave: true,
+      damage: { '0': part('6d6') },
+      ...extra,
+    } as never);
+  const details = async (item: ItemDocument, options = {}): Promise<Bench> => {
+    const bench = open(item, options);
+    await openTab(bench, 'Details');
+    return bench;
+  };
+  const at = (id: string): string => `[data-testid="${id}"]`;
+  const press = async ({ wrapper }: Bench, id: string): Promise<void> => {
+    await wrapper.get(at(id)).trigger('click');
+    await flushPromises();
+  };
+
+  it('grows with every rank, and loses that together with a part of the damage', async () => {
+    const bench = await details(fireball());
+    await press(bench, 'pf2e-heighten-interval');
+    expect(bench.system().heightening).toEqual({
+      type: 'interval',
+      interval: 1,
+      area: 0,
+      damage: { '0': '0' },
+    });
+    // Either every few ranks or at fixed ones
+    expect(bench.wrapper.find(at('pf2e-heighten-fixed')).exists()).toBe(false);
+    await bench.wrapper.get(`${at('pf2e-spell-damage')} .remove`).trigger('click');
+    expect(bench.system()).toMatchObject({ damage: {}, heightening: { damage: {} } });
+  });
+
+  it('changes at fixed ranks only in what is named there', async () => {
+    const bench = await details(fireball());
+    await press(bench, 'pf2e-heighten-fixed');
+    await press(bench, 'pf2e-heighten-fixed');
+    await press(bench, 'pf2e-heighten-add-area');
+    expect(bench.system().heightening).toEqual({
+      type: 'fixed',
+      levels: { '4': { area: { value: 20, type: 'burst' } }, '5': {} },
+    });
+    const rank = bench.wrapper.get(at('pf2e-heighten-rank-5'));
+    expect(rank.find(at('pf2e-heighten-add-area')).exists()).toBe(true);
+    await rank.get('button[aria-label="Remove heightening at rank 5"]').trigger('click');
+    await bench.wrapper.get('button[aria-label="Remove heightening at rank 4"]').trigger('click');
+    expect(bench.system().heightening).toBeNull();
+  });
+
+  it('becomes a ritual with checks instead of damage and variants', async () => {
+    const bench = await details(fireball());
+    await bench.wrapper.get(`${at('pf2e-spell-is-ritual')} input`).setValue(true);
+    expect(bench.system()).toMatchObject({
+      isRitual: true,
+      ritual: { primary: '', secondary: '', casters: 0 },
+    });
+    const shown = ['ritual', 'damage', 'variants', 'traditions'].filter((id) =>
+      bench.wrapper.find(at(`pf2e-spell-${id}`)).exists(),
+    );
+    expect(shown).toEqual(['ritual']);
+  });
+
+  it('keeps variants with sheets of their own', async () => {
+    const bench = await details(fireball());
+    await press(bench, 'pf2e-variant-add');
+    const [variant] = bench.system().variants as { id: string }[];
+    expect(variant).toMatchObject({ name: '', sort: 1, system: {} });
+    await press(bench, 'pf2e-variant-open');
+    const { openItemSheet } = (bench.wrapper.props() as { ctx: SheetContext<ItemDocument> }).ctx;
+    expect(vi.mocked(openItemSheet).mock.calls[0]![0].id).toBe(`${bench.doc().id}~${variant!.id}`);
+  });
+
+  it('has neither a rank nor rules of its own as a variant', async () => {
+    const spell = fireball({ variants: [{ id: 'cold', name: 'Iceball', sort: 1, system: {} }] });
+    const bench = await details(variantItem(spell, 'cold')!, { worldItems: [spell] });
+    expect(tabs(bench.wrapper)).toEqual(['Description', 'Details']);
+    expect(bench.wrapper.get(at('pf2e-variant-of')).text()).toBe('Variant of Fireball');
+    expect(bench.wrapper.find(at('pf2e-item-to-chat')).exists()).toBe(false);
+    expect(bench.wrapper.find(at('pf2e-spell-variants')).exists()).toBe(false);
+  });
+
+  it('shows its range and defense before the text', () => {
+    const { wrapper } = open(fireball({ description: '<p>Boom.</p>' }), { locale: 'ru' });
+    const text = wrapper.get(at('pf2e-rich-description')).text();
+    expect(text).toContain('Традиции арканная');
+    expect(text).toContain('Дистанция 500 фт; Область Взрыв, 20 фт.');
+    expect(text).toContain('Защита Реакция (базовый)');
+    expect(text).toContain('Boom.');
+  });
+});
+
+describe('details of a spellcasting entry', () => {
+  it('sets the slots and the numbers of a creature', async () => {
+    const entry = createPf2eItem('spellcastingEntry', 'Arcane', { preparedType: 'spontaneous' });
+    const owner = { id: 'npc', type: 'npc', items: [entry] } as unknown as ActorDocument;
+    const bench = open(entry, { owner });
+    await openTab(bench, 'Details');
+    const fill = async (id: string, value: string): Promise<void> => {
+      const input = bench.wrapper.get(`[data-testid="${id}"] input`);
+      await input.setValue(value);
+      await input.trigger('blur');
+    };
+    await fill('pf2e-entry-slot-max-2', '3');
+    await fill('pf2e-entry-dc', '24');
+    expect(bench.system()).toMatchObject({ spellDC: 24, slots: { '2': { max: 3 } } });
   });
 });

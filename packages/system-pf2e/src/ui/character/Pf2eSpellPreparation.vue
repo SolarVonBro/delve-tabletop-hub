@@ -14,7 +14,7 @@ import {
 } from '@delve/ui';
 import { formatTraitLabel } from '../../compendium/index.js';
 import { resolvePf2eIcon } from '../../icons/index.js';
-import { loadSpell, spellTraits } from '../../magic/index.js';
+import { loadSpell, spellDefense, spellTerms, spellTraits } from '../../magic/index.js';
 import {
   autoRankOf,
   castRankIn,
@@ -25,14 +25,7 @@ import {
 } from '../../spells/index.js';
 import { actOnSheet } from '../sheetRolls.js';
 import Pf2eSpellSummary from './Pf2eSpellSummary.vue';
-import {
-  browseSpells,
-  createSpell,
-  dropOnEntry,
-  isLowerHalf,
-  spellDefense,
-  spellRange,
-} from './spellSheet.js';
+import { browseSpells, createSpell, dropOnEntry, isLowerHalf } from './spellSheet.js';
 
 /** Window where a prepared caster picks spells for the day (`SpellPreparationApp` of `foundryvtt/pf2e`). */
 const props = defineProps<{ ctx: SheetContext<ActorDocument>; arg: string }>();
@@ -66,7 +59,7 @@ const described = (row: PreparationRow) => {
     loaded,
     img: props.ctx.imageUrl?.(src) ?? src,
     defense: spellDefense(loaded, locale.value),
-    range: spellRange(loaded.range, locale.value),
+    range: spellTerms(loaded.range, locale.value),
   };
 };
 type Row = ReturnType<typeof described>;

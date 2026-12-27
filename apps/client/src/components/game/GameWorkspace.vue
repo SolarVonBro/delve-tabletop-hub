@@ -7990,9 +7990,17 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
 
 /** An item of the actor, or one the game system keeps inside another: a weapon attached to a shield. */
 function itemOfActor(actor: ActorDocument | null | undefined, itemId: string): ItemDocument | null {
-  if (!actor) return null;
-  const own = actor.items.find((it) => it.id === itemId);
-  return own ?? pluginManager.registry.getActorItems()?.findNested?.(actor, itemId) ?? null;
+  return actor ? itemAmong(actor.items, itemId) : null;
+}
+function itemAmong(items: readonly ItemDocument[], itemId: string): ItemDocument | null {
+  const own = items.find((it) => it.id === itemId);
+  return own ?? pluginManager.registry.getActorItems()?.findNested?.(items, itemId) ?? null;
+}
+/** The items after one of them was edited, or one kept inside another. */
+function withEditedItem(items: readonly ItemDocument[], next: ItemDocument): ItemDocument[] | null {
+  return items.some((it) => it.id === next.id)
+    ? items.map((it) => (it.id === next.id ? next : it))
+    : (pluginManager.registry.getActorItems()?.replaceNested?.(items, next) ?? null);
 }
 
 function buildItemSheetContext(
@@ -8016,7 +8024,7 @@ function buildItemSheetContext(
 
   const getRawItem = (): ItemDocument | null => {
     if (parentActorId) return itemOfActor(readParent(), itemId);
-    return itemsList.value.find((i) => i.id === itemId) ?? null;
+    return itemAmong(itemsList.value, itemId);
   };
 
   return {
@@ -8042,33 +8050,22 @@ function buildItemSheetContext(
     locale: sheetLocale,
     updateDocument: (patch) => {
       if (!access.editable) return;
+      const own = getRawItem();
+      if (!own) return;
+      const next: ItemDocument = {
+        ...own,
+        ...patch,
+        system: patch.system ? { ...patch.system } : own.system,
+      };
       if (parentActorId) {
-        const actor = readParent();
-        if (!actor) return;
-        const own = itemOfActor(actor, itemId);
-        if (!own) return;
-        const next: ItemDocument = {
-          ...own,
-          ...patch,
-          system: patch.system ? { ...patch.system } : own.system,
-        };
-        const nextItems = actor.items.some((it) => it.id === itemId)
-          ? actor.items.map((it) => (it.id === itemId ? next : it))
-          : pluginManager.registry.getActorItems()?.replaceNested?.(actor.items, next);
+        const nextItems = withEditedItem(readParent()?.items ?? [], next);
         if (!nextItems) return;
         if (tokenSheet) tokenSheet.updateDocument({ items: nextItems });
         else updateActorDoc(parentActorId, { items: nextItems });
       } else {
-        itemsList.value = itemsList.value.map((i) =>
-          i.id === itemId
-            ? {
-                ...i,
-                ...patch,
-                system: patch.system ? { ...patch.system } : i.system,
-                updatedAt: Date.now(),
-              }
-            : i,
-        );
+        const nextItems = withEditedItem(itemsList.value, { ...next, updatedAt: Date.now() });
+        if (!nextItems) return;
+        itemsList.value = nextItems;
         rebuildSearchIndex();
         editorRevision.value += 1;
       }

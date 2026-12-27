@@ -19,6 +19,14 @@ import { formatTraitLabel } from '../compendium/index.js';
 import { itemCard } from '../hud/itemCards.js';
 import { PF2E_TOKEN_HUD_PROVIDER } from '../hud/pf2eHudProvider.js';
 import { rec, text } from '../hud/shared.js';
+import {
+  findSpell,
+  kindOfTraits,
+  loadSpell,
+  spellBaseRank,
+  spellPreamble,
+  splitVariantId,
+} from '../magic/index.js';
 import { getRarityLabel } from './pf2eSheetHelpers.js';
 import Pf2eRichField from './Pf2eRichField.vue';
 import Pf2eItemDetailsForm from './item/Pf2eItemDetailsForm.vue';
@@ -59,6 +67,15 @@ const item = computed<ItemDocument | null>(
 );
 const sys = computed(() => rec(item.value?.system));
 
+/** A variant of a spell lives in it: it has no rank, text, rarity and rules of its own. */
+const variantOf = computed(() => {
+  void props.ctx.revision.value;
+  const ids = item.value && splitVariantId(item.value.id);
+  if (!ids) return null;
+  const items = props.ctx.ownerSheet?.().getRawDocument()?.items ?? props.ctx.getWorldItems?.();
+  return findSpell(items ?? [], ids.spellId)?.name ?? '';
+});
+
 const isPhysical = computed(() => PHYSICAL_ITEM_TYPES.has(item.value?.type ?? ''));
 
 const activeTab = ref('description');
@@ -68,7 +85,7 @@ const tabs = computed<TabItem[]>(() => [
   ...(isPhysical.value && props.ctx.isGm && item.value && !isAttached(props.ctx, item.value.id)
     ? [{ id: 'mystification', label: t('pf2e.itemSheet.mystification') }]
     : []),
-  { id: 'rules', label: t('pf2e.item.rules') },
+  ...(variantOf.value ? [] : [{ id: 'rules', label: t('pf2e.item.rules') }]),
 ]);
 
 function patchSystem(patch: Record<string, unknown>): void {
@@ -77,6 +94,11 @@ function patchSystem(patch: Record<string, unknown>): void {
 }
 function patchNested(key: string, patch: Record<string, unknown>): void {
   patchSystem({ [key]: { ...rec(sys.value[key]), ...rec(rec(raw.value?.system)[key]), ...patch } });
+}
+
+function setTraits(value: string[]): void {
+  const traits = { ...rec(sys.value.traits), ...rec(rec(raw.value?.system).traits), value };
+  patchSystem({ traits, ...(item.value?.type === 'spell' ? kindOfTraits(value) : {}) });
 }
 
 // Header
@@ -111,6 +133,16 @@ const pickIcon = (): void =>
   });
 
 // Body
+/** What stands before the text of a spell: its range, defense and the like. */
+const preamble = computed(() =>
+  item.value?.type === 'spell'
+    ? spellPreamble(
+        loadSpell(prepared.value ?? item.value, { rank: spellBaseRank(item.value) }),
+        loc.value,
+        { traditions: !props.ctx.parentActorId },
+      )
+    : '',
+);
 const editing = ref<'description' | 'gmNotes' | null>(null);
 const rules = computed(() =>
   Array.isArray(sys.value.rules) ? (sys.value.rules as Record<string, unknown>[]) : [],
@@ -162,7 +194,7 @@ function sendToChat(): void {
             </span>
             <span>{{ levelLabel }}</span>
             <DuiNumberField
-              v-if="ctx.editable"
+              v-if="ctx.editable && variantOf === null"
               class="number"
               :model-value="level"
               :aria-label="t('pf2e.itemSheet.level')"
@@ -174,6 +206,7 @@ function sendToChat(): void {
             <strong v-else>{{ level }}</strong>
           </div>
           <DuiButton
+            v-if="variantOf === null"
             variant="secondary"
             icon="message-square"
             size="sm"
@@ -183,13 +216,16 @@ function sendToChat(): void {
             {{ t('pf2e.common.toChat') }}
           </DuiButton>
           <DuiIconButton
-            v-if="ctx.isGm && !ctx.parentActorId"
+            v-if="ctx.isGm && !ctx.parentActorId && variantOf === null"
             icon="key-round"
             size="sm"
             :label="t('pf2e.common.ownership')"
             @click="ctx.openOwnership()"
           />
         </div>
+        <p v-if="variantOf !== null" class="pf2e-muted variant" data-testid="pf2e-variant-of">
+          {{ t('pf2e.itemSheet.spell.variantOf', { name: variantOf }) }}
+        </p>
         <Pf2eTagField
           v-if="showsTraits || hasRarity(item.type)"
           :values="showsTraits ? traits : []"
@@ -198,10 +234,10 @@ function sendToChat(): void {
           :editable="ctx.editable"
           :locale="loc"
           test-id="pf2e-item-trait"
-          @change="patchNested('traits', { value: $event })"
+          @change="setTraits"
         >
           <select
-            v-if="hasRarity(item.type) && ctx.editable"
+            v-if="hasRarity(item.type) && ctx.editable && variantOf === null"
             class="pf2e-trait rarity"
             :data-rarity="rarity"
             :value="rarity"
@@ -239,7 +275,7 @@ function sendToChat(): void {
         <DuiTabs v-model="activeTab" :tabs="tabs" :label="item.name">
           <div v-if="activeTab === 'description'" class="pf2e-scroll">
             <div
-              v-if="ctx.isGm"
+              v-if="ctx.isGm && variantOf === null"
               v-show="editing !== 'description'"
               class="pf2e-card"
               data-testid="pf2e-item-gm-notes"
@@ -258,6 +294,8 @@ function sendToChat(): void {
               <Pf2eRichField
                 :ctx="ctx"
                 :text="text(sys.description)"
+                :before="preamble"
+                :fixed="variantOf !== null"
                 :label="t('pf2e.common.description')"
                 name="description"
                 @editing="editing = $event ? 'description' : null"
@@ -362,6 +400,10 @@ function sendToChat(): void {
 .adjusted {
   display: inline-flex;
   color: var(--dui-accent);
+}
+
+.variant {
+  margin: 0;
 }
 
 .rarity {

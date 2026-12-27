@@ -270,7 +270,11 @@ class Creation {
     newStack,
   }: Omit<AddItemInput, keyof CreationInput | 'choose'>): Promise<void> {
     const { actor, locale } = this.input;
-    if (source.type === 'spell' && !isRitualSpell(source) && canHoldItem(actor.type, 'consumable')) {
+    if (
+      source.type === 'spell' &&
+      !isRitualSpell(source) &&
+      canHoldItem(actor.type, 'consumable')
+    ) {
       const intoGear = targetSlot === INVENTORY_TARGET || targetSlot === MYSTIFIED_TARGET;
       // Whoever holds things but casts nothing has only one place for a spell
       if (intoGear || !canHoldItem(actor.type, 'spell')) {
@@ -299,7 +303,7 @@ class Creation {
       await this.addFeat(stamped(source), readFeatTarget(targetSlot));
       return;
     }
-    if (source.type === 'spell' && actor.type === 'character' && !isRitualSpell(source)) {
+    if (source.type === 'spell' && !isRitualSpell(source)) {
       await this.addSpell(stamped(source), targetSlot);
       return;
     }
@@ -534,7 +538,10 @@ class Creation {
           label: it.name,
           img: resolvePf2eIcon(it.img, 'spellcastingEntry'),
         })),
-        { value: MAKE_ITEM, label: t('Создать магический предмет…', 'Create a spellcasting item…') },
+        {
+          value: MAKE_ITEM,
+          label: t('Создать магический предмет…', 'Create a spellcasting item…'),
+        },
       ],
     });
     const value = answer.kind === 'value' ? String(answer.value) : MAKE_ITEM;
@@ -554,7 +561,10 @@ class Creation {
     const answer = await this.ask({
       flag: 'spellItem',
       effectName: t('Создание магического предмета', 'Creating Spellcasting Item'),
-      prompt: t(`Создать предмет из заклинания «${spell.name}»`, `Create an item from ${spell.name}`),
+      prompt: t(
+        `Создать предмет из заклинания «${spell.name}»`,
+        `Create an item from ${spell.name}`,
+      ),
       img: resolvePf2eIcon(spell.img, 'spell'),
       choices: [],
       form: {

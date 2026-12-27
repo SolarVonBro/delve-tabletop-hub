@@ -5,7 +5,7 @@ import {
   type Pf2eActorType,
   type Pf2eItemType,
 } from '../schemas/index.js';
-import { preparePf2eActor } from '../actors/index.js';
+
 import { withEmbeddedSpells } from '../magic/embeddedSpell.js';
 import { entryUuid } from './itemQuery.js';
 import { CompendiumSearchCore } from './searchCore.js';
@@ -122,7 +122,7 @@ export class Pf2eBilingualCompendium {
   }
 
   /**
-   * Instantiates a compendium entry directly into a prepared Delve PF2e `ItemDocument` or `ActorDocument`.
+   * Makes an `ItemDocument` or an `ActorDocument` of a compendium entry, as it is stored in a world.
    */
   instantiateDocument(
     entry: Pf2eCompendiumEntry,
@@ -144,15 +144,10 @@ export class Pf2eBilingualCompendium {
         (entry.embeddedItems ?? [])
           .filter((ei) => !ei.compact)
           .map((ei) =>
-            createPf2eItem(
-              ei.type,
-              nameInLocale(ei, locale),
-              systemInLocale(ei.system, locale),
-              {
-                ...(ei.id ? { id: ei.id } : {}),
-                ...(ei.img ? { img: ei.img } : {}),
-              },
-              ),
+            createPf2eItem(ei.type, nameInLocale(ei, locale), systemInLocale(ei.system, locale), {
+              ...(ei.id ? { id: ei.id } : {}),
+              ...(ei.img ? { img: ei.img } : {}),
+            }),
           ),
       );
 
@@ -170,11 +165,11 @@ export class Pf2eBilingualCompendium {
       const { privateNotes, ...details } = (system.details ?? {}) as Record<string, unknown>;
       system.details = details;
       if (locale === 'ru' && actorType === 'npc') translateStatBlock(system);
-      const actor = createPf2eActor(actorType, displayName, system, embedded, {
+      // Not prepared: what is derived would be kept with the document and stand above later changes
+      return createPf2eActor(actorType, displayName, system, embedded, {
         img: entry.img ?? '',
         gmNotes: [privateNotes, notes?.gmNotes].filter(Boolean).join('<hr>'),
       });
-      return preparePf2eActor(actor);
     }
 
     const itemType: Pf2eItemType =

@@ -14,6 +14,7 @@ import { DAMAGE_CATEGORIES, DAMAGE_TYPES } from '../../constants/index.js';
 import { DAMAGE_MATERIALS } from '../../damage/index.js';
 import type { Pf2eLocale } from '../pf2eSheetHelpers.js';
 import Pf2eTagField from './Pf2eTagField.vue';
+import { canBeHealing } from './spell/spellForm.js';
 
 export interface DamagePartRow {
   readonly id: string;
@@ -23,8 +24,6 @@ export interface DamagePartRow {
   readonly kinds?: readonly string[];
   readonly materials?: readonly string[];
   readonly applyMod?: boolean;
-  /** Added with every step of heightening. */
-  readonly step?: string;
 }
 
 /** Damage of a spell or of a creature's attack: one row per part. */
@@ -34,8 +33,8 @@ const props = defineProps<{
   editable: boolean;
   /** A spell also has healing, materials and the attribute modifier. */
   spell?: boolean;
-  /** Shows what every part gains with a step of heightening. */
-  steps?: boolean;
+  /** The parts of a higher rank: damage stays damage and healing stays healing. */
+  layer?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -56,15 +55,15 @@ const categoryOptions = computed<SelectOption<string>[]>(() => [
 const materialOptions = computed<SelectOption<string>[]>(() =>
   DAMAGE_MATERIALS.map((m) => ({ value: m, label: formatTraitLabel(m, props.locale) })),
 );
-const kindOptions = computed<SelectOption<string>[]>(() =>
+const kindOptions = (part: DamagePartRow): SelectOption<string>[] =>
   ['damage', 'healing', 'damage,healing'].map((kinds) => ({
     value: kinds,
     label: kinds
       .split(',')
       .map((kind) => t(`pf2e.item.damageKinds.${kind}`))
       .join(' + '),
-  })),
-);
+    disabled: kinds !== 'damage' && !canBeHealing(part),
+  }));
 </script>
 
 <template>
@@ -95,20 +94,13 @@ const kindOptions = computed<SelectOption<string>[]>(() =>
       />
       <template v-if="spell">
         <DuiSelect
+          v-if="!layer"
           :model-value="(part.kinds ?? ['damage']).join(',')"
-          :options="kindOptions"
+          :options="kindOptions(part)"
           :label="t('pf2e.item.damageKind')"
           :disabled="!editable"
           size="sm"
           @update:model-value="emit('update', part.id, { kinds: String($event).split(',') })"
-        />
-        <DuiTextField
-          v-if="steps"
-          :model-value="part.step ?? ''"
-          :label="t('pf2e.item.heightenDamageDelta')"
-          :disabled="!editable"
-          size="sm"
-          @update:model-value="emit('update', part.id, { step: $event })"
         />
         <DuiCheckbox
           :model-value="part.applyMod === true"

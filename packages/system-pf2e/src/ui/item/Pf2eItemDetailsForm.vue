@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { plainFormula, type ItemDocument } from '@delve/shared';
+import type { ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import {
   DuiBadge,
@@ -18,23 +18,13 @@ import {
   AFFLICTION_CATEGORIES,
   ARMOR_CATEGORIES,
   ATTRIBUTE_ABBREVIATIONS,
-  type MAGIC_TRADITIONS,
   PHYSICAL_ITEM_TYPES,
   SAVE_TYPES,
-  SPELLCASTING_TYPES,
-  SPELL_PASSIVE_DEFENSES,
   WEAPON_CATEGORIES,
   type AttributeSlug,
   type ProficiencyRank,
 } from '../../constants/index.js';
 import { formatTraitLabel } from '../../compendium/index.js';
-import {
-  loadSpell,
-  spellBaseRank,
-  spellDamageFormula,
-  spellVariants,
-  type SpellDamagePart,
-} from '../../magic/index.js';
 import type {
   AttributeSlot,
   GivenItem,
@@ -48,19 +38,17 @@ import Pf2eKitItems from './Pf2eKitItems.vue';
 import Pf2ePriceField from './Pf2ePriceField.vue';
 import Pf2eTagField from './Pf2eTagField.vue';
 import Pf2ePhysicalForm from './physical/Pf2ePhysicalForm.vue';
+import Pf2eSpellcastingForm from './spell/Pf2eSpellcastingForm.vue';
+import Pf2eSpellForm from './spell/Pf2eSpellForm.vue';
 import Pf2eDamageParts, { type DamagePartRow } from './Pf2eDamageParts.vue';
-import { SPELL_AREA_LABELS } from '../compendiumBrowserConfig.js';
 import {
-  getAttributeOptions,
   getAttributeShort,
   getProficiencyOptions,
   getProficiencyShort,
   getSaveLabel,
-  getTraditionOptions,
   type Pf2eLocale,
 } from '../pf2eSheetHelpers.js';
 
-const AREA_TYPES = ['', 'burst', 'cone', 'emanation', 'line', 'square'] as const;
 const DEITY_CATEGORIES = ['deity', 'pantheon', 'covenant', 'philosophy'] as const;
 const PERIODS = ['turn', 'round', 'PT1M', 'PT10M', 'PT1H', 'PT24H', 'day', 'P1W', 'P1M', 'P1Y'];
 const HAS_OTHER_TAGS = new Set(['action', 'deity', 'feat']);
@@ -90,26 +78,10 @@ const ownerType = computed(
 
 const isPhysical = computed(() => PHYSICAL_ITEM_TYPES.has(props.item.type));
 
-const defenseOptions = computed<SelectOption<string>[]>(() => [
-  { value: '', label: '—' },
-  ...SPELL_PASSIVE_DEFENSES.map((d) => ({ value: d, label: t(`pf2e.item.passiveDefenses.${d}`) })),
-]);
 /** Choices named in the texts of the sheet; an empty one is a dash. */
 const named = (values: readonly string[], group: string): SelectOption<string>[] =>
   values.map((value) => ({ value, label: value ? t(`pf2e.itemSheet.${group}.${value}`) : '—' }));
 const actionTypeOptions = computed(() => named(ACTION_TYPES, 'actionTypes'));
-const spellcastingTypeOptions = computed<SelectOption<string>[]>(() =>
-  SPELLCASTING_TYPES.map((c) => ({ value: c, label: t(`pf2e.character.castingTypes.${c}`) })),
-);
-const traditionOptions = computed(() => getTraditionOptions(props.locale));
-const saveSelectOptions = computed<SelectOption<string>[]>(() => [
-  { value: '', label: '—' },
-  ...SAVE_TYPES.map((s) => ({ value: s, label: getSaveLabel(s, props.locale) })),
-]);
-const areaTypeOptions = computed<SelectOption<string>[]>(() =>
-  AREA_TYPES.map((a) => ({ value: a, label: a ? SPELL_AREA_LABELS[a][props.locale] : '—' })),
-);
-const attrOptions = computed(() => getAttributeOptions(props.locale));
 
 const slotsOf = (key: 'boosts' | 'flaws'): AttributeSlot[] =>
   (props.sys[key] as AttributeSlot[] | undefined) ?? [];
@@ -131,12 +103,6 @@ const meleeTypeOptions = computed<SelectOption<string>[]>(() => [
   { value: 'melee', label: t('pf2e.npc.meleeBadge') },
   { value: 'ranged', label: t('pf2e.npc.rangedBadge') },
 ]);
-const heightenTypeOptions = computed<SelectOption<string>[]>(() => [
-  { value: '', label: '—' },
-  { value: 'interval', label: t('pf2e.item.heightenInterval') },
-  { value: 'fixed', label: t('pf2e.item.heightenFixed') },
-]);
-
 function obj(key: string): Record<string, unknown> {
   return (props.sys[key] as Record<string, unknown> | undefined) ?? {};
 }
@@ -188,16 +154,6 @@ const CLASS_RANKS = [
   { key: 'attacks', labelKey: 'attackRanks', slugs: WEAPON_CATEGORIES, names: 'weaponCats' },
   { key: 'defenses', labelKey: 'defenseRanks', slugs: ARMOR_CATEGORIES, names: 'armorCats' },
 ] as const;
-
-function toggleTradition(tr: (typeof MAGIC_TRADITIONS)[number]): void {
-  const cur = Array.isArray(props.sys['traditions'])
-    ? [...(props.sys['traditions'] as string[])]
-    : [];
-  const idx = cur.indexOf(tr);
-  if (idx >= 0) cur.splice(idx, 1);
-  else cur.push(tr);
-  emit('patch-system', { traditions: cur });
-}
 
 function toggleKeyAbility(attr: AttributeSlug): void {
   const cur = Array.isArray(props.sys['keyAbilityOptions'])
@@ -296,74 +252,6 @@ function updateMeleePart(id: string, patch: Partial<DamagePartRow>): void {
     ),
   );
 }
-
-const spellSteps = computed(() => {
-  const heightening = obj('heightening');
-  return heightening['type'] === 'interval'
-    ? ((heightening['damage'] as Record<string, string> | undefined) ?? {})
-    : null;
-});
-const spellParts = computed<DamagePartRow[]>(() =>
-  Object.entries(obj('damage')).map(([id, part]) => ({
-    ...(part as SpellDamagePart),
-    id,
-    step: spellSteps.value?.[id],
-  })),
-);
-
-function addSpellPart(): void {
-  let id = 0;
-  while (String(id) in obj('damage')) id += 1;
-  emit('patch-nested', 'damage', {
-    [id]: {
-      formula: '1d6',
-      type: 'untyped',
-      category: null,
-      materials: [],
-      kinds: ['damage'],
-      applyMod: false,
-    },
-  });
-}
-
-function updateSpellPart(id: string, patch: Partial<DamagePartRow>): void {
-  const { step, ...rest } = patch;
-  if (step !== undefined) {
-    emit('patch-nested', 'heightening', { damage: { ...spellSteps.value, [id]: step } });
-    return;
-  }
-  if (rest.formula !== undefined && !rest.formula.trim()) return;
-  emit('patch-nested', 'damage', { [id]: { ...(obj('damage')[id] as object), ...rest } });
-}
-
-function removeSpellPart(id: string): void {
-  const { [id]: _removed, ...damage } = obj('damage');
-  emit('patch-system', { damage });
-}
-
-/** What the spell deals at each fixed rank and in each variant. */
-const spellLayers = computed(() => [
-  ...Object.entries(
-    (obj('heightening')['levels'] as Record<string, unknown> | undefined) ?? {},
-  ).map(([rank]) => ({
-    key: `rank-${rank}`,
-    label: `${t('pf2e.character.rank')} ${rank}`,
-    rank: Number(rank),
-  })),
-  ...spellVariants(props.item).map((variant) => ({
-    key: variant.id,
-    label: variant.name || props.item.name,
-    variantId: variant.id,
-  })),
-]);
-
-const layerText = (layer: { rank?: number; variantId?: string }): string => {
-  const loaded = loadSpell(props.item, {
-    rank: layer.rank ?? spellBaseRank(props.item),
-    variantId: layer.variantId,
-  });
-  return [plainFormula(spellDamageFormula(loaded)), loaded.target].filter(Boolean).join(' · ');
-};
 </script>
 
 <template>
@@ -396,250 +284,25 @@ const layerText = (layer: { rank?: number; variantId?: string }): string => {
       />
     </div>
 
-    <!-- 9. SPELL -->
-    <div v-else-if="item.type === 'spell'" class="pf2e-card" data-testid="pf2e-item-form-spell">
-      <div class="pf2e-card-head">{{ t('pf2e.item.spellDetails') }}</div>
-      <div class="pf2e-grid-4">
-        <DuiNumberField
-          :model-value="Number(sys['rank'] ?? 1)"
-          :label="t('pf2e.item.rankRange')"
-          :disabled="!ctx.editable"
-          :min="1"
-          :max="10"
-          size="sm"
-          @update:model-value="$event !== null && emit('patch-system', { rank: $event })"
-        />
-        <DuiTextField
-          :model-value="String(sys['time'] ?? '2')"
-          :label="t('pf2e.item.castTime')"
-          :disabled="!ctx.editable"
-          size="sm"
-          @update:model-value="emit('patch-system', { time: $event })"
-        />
-        <DuiTextField
-          :model-value="String(sys['range'] ?? '')"
-          :label="t('pf2e.item.range')"
-          :disabled="!ctx.editable"
-          size="sm"
-          @update:model-value="emit('patch-system', { range: $event })"
-        />
-        <DuiTextField
-          :model-value="String(sys['target'] ?? '')"
-          :label="t('pf2e.item.targets')"
-          :disabled="!ctx.editable"
-          size="sm"
-          @update:model-value="emit('patch-system', { target: $event })"
-        />
-      </div>
-      <div class="pf2e-grid-4">
-        <DuiSelect
-          :model-value="String(obj('area')['type'] ?? '')"
-          :options="areaTypeOptions"
-          :label="t('pf2e.browser.area')"
-          :disabled="!ctx.editable"
-          size="sm"
-          @update:model-value="
-            emit('patch-system', {
-              area: $event ? { type: $event, value: Number(obj('area')['value'] ?? 15) } : null,
-            })
-          "
-        />
-        <DuiNumberField
-          :model-value="obj('area')['value'] !== undefined ? Number(obj('area')['value']) : null"
-          :label="t('pf2e.item.areaSizeFt')"
-          :disabled="!ctx.editable || !obj('area')['type']"
-          :min="5"
-          :step="5"
-          size="sm"
-          @update:model-value="
-            $event !== null &&
-            obj('area')['type'] &&
-            emit('patch-system', { area: { type: obj('area')['type'], value: $event } })
-          "
-        />
-        <DuiSelect
-          :model-value="String(sys['defenseSave'] ?? '')"
-          :options="saveSelectOptions"
-          :label="t('pf2e.item.defenseSave')"
-          :disabled="!ctx.editable"
-          size="sm"
-          @update:model-value="emit('patch-system', { defenseSave: $event || null })"
-        />
-        <DuiTextField
-          :model-value="String(sys['duration'] ?? '')"
-          :label="t('pf2e.item.duration')"
-          :disabled="!ctx.editable"
-          size="sm"
-          @update:model-value="emit('patch-system', { duration: $event })"
-        />
-      </div>
-      <div class="pf2e-grid-3">
-        <DuiSelect
-          :model-value="String(sys['defensePassive'] ?? '')"
-          :options="defenseOptions"
-          :label="t('pf2e.item.defensePassive')"
-          :disabled="!ctx.editable"
-          size="sm"
-          @update:model-value="emit('patch-system', { defensePassive: $event || null })"
-        />
-        <DuiSwitch
-          :model-value="Boolean(sys['counteraction'])"
-          :label="t('pf2e.item.counteraction')"
-          :disabled="!ctx.editable"
-          @update:model-value="emit('patch-system', { counteraction: $event })"
-        />
-        <DuiSwitch
-          :model-value="Boolean(sys['basicSave'])"
-          :label="t('pf2e.item.basicSave')"
-          :disabled="!ctx.editable"
-          @update:model-value="emit('patch-system', { basicSave: $event })"
-        />
-      </div>
-      <div class="pf2e-grid-3">
-        <DuiSelect
-          :model-value="String(obj('heightening')['type'] ?? '')"
-          :options="heightenTypeOptions"
-          :label="t('pf2e.item.heightening')"
-          :disabled="!ctx.editable"
-          size="sm"
-          @update:model-value="
-            emit('patch-system', {
-              heightening:
-                $event === 'interval'
-                  ? { type: 'interval', interval: 1, damage: {} }
-                  : $event
-                    ? { type: 'fixed', levels: {} }
-                    : null,
-            })
-          "
-        />
-        <DuiNumberField
-          v-if="obj('heightening')['type'] === 'interval'"
-          :model-value="Number(obj('heightening')['interval'] ?? 1)"
-          :label="t('pf2e.item.heightenStep')"
-          :disabled="!ctx.editable"
-          :min="1"
-          :max="4"
-          size="sm"
-          @update:model-value="
-            $event !== null && emit('patch-nested', 'heightening', { interval: $event })
-          "
-        />
-        <DuiNumberField
-          v-if="obj('heightening')['type'] === 'interval' && obj('area')['type']"
-          :model-value="Number(obj('heightening')['area'] ?? 0)"
-          :label="t('pf2e.item.heightenArea')"
-          :disabled="!ctx.editable"
-          :min="0"
-          :step="5"
-          size="sm"
-          @update:model-value="
-            $event !== null && emit('patch-nested', 'heightening', { area: $event })
-          "
-        />
-      </div>
-      <Pf2eDamageParts
-        :parts="spellParts"
-        :locale="locale"
-        :editable="ctx.editable"
-        :steps="spellSteps !== null"
-        spell
-        @add="addSpellPart"
-        @update="updateSpellPart"
-        @remove="removeSpellPart"
-      />
-      <div v-for="layer in spellLayers" :key="layer.key" class="pf2e-list-item">
-        <span>{{ layer.label }}</span>
-        <span class="pf2e-muted">{{ layerText(layer) }}</span>
-      </div>
-      <div class="pf2e-row">
-        <DuiSwitch
-          :model-value="Boolean(sys['isCantrip'])"
-          :label="t('pf2e.common.cantrip')"
-          :disabled="!ctx.editable"
-          @update:model-value="emit('patch-system', { isCantrip: $event })"
-        />
-        <DuiSwitch
-          :model-value="Boolean(sys['isFocus'])"
-          :label="t('pf2e.item.focus')"
-          :disabled="!ctx.editable"
-          @update:model-value="emit('patch-system', { isFocus: $event })"
-        />
-        <DuiSwitch
-          :model-value="Boolean(sys['isRitual'])"
-          :label="t('pf2e.character.castingTypes.ritual')"
-          :disabled="!ctx.editable"
-          @update:model-value="emit('patch-system', { isRitual: $event })"
-        />
-        <DuiSwitch
-          :model-value="Boolean(sys['sustained'])"
-          :label="t('pf2e.item.sustained')"
-          :disabled="!ctx.editable"
-          @update:model-value="emit('patch-system', { sustained: $event })"
-        />
-      </div>
-      <div class="pf2e-row">
-        <span class="pf2e-muted">{{ t('pf2e.item.traditions') }}</span>
-        <button
-          v-for="tr in traditionOptions"
-          :key="tr.value"
-          type="button"
-          class="pf2e-roll-btn"
-          :class="{
-            primary:
-              Array.isArray(sys['traditions']) &&
-              (sys['traditions'] as string[]).includes(tr.value),
-          }"
-          :disabled="!ctx.editable"
-          @click="toggleTradition(tr.value)"
-        >
-          {{ tr.label }}
-        </button>
-      </div>
-    </div>
+    <Pf2eSpellForm
+      v-else-if="item.type === 'spell'"
+      :ctx="ctx"
+      :item="item"
+      :prepared="prepared"
+      :sys="sys"
+      :locale="locale"
+      @patch-system="emit('patch-system', $event)"
+      @patch-nested="(key, patch) => emit('patch-nested', key, patch)"
+    />
 
-    <!-- 10. SPELLCASTING ENTRY -->
-    <div
+    <Pf2eSpellcastingForm
       v-else-if="item.type === 'spellcastingEntry'"
-      class="pf2e-card"
-      data-testid="pf2e-item-form-spellcastingEntry"
-    >
-      <div class="pf2e-card-head">{{ t('pf2e.item.spellcastingEntry') }}</div>
-      <div class="pf2e-grid-4">
-        <DuiSelect
-          :model-value="String(sys['tradition'] ?? 'arcane')"
-          :options="traditionOptions"
-          :label="t('pf2e.item.tradition')"
-          :disabled="!ctx.editable"
-          size="sm"
-          @update:model-value="emit('patch-system', { tradition: $event })"
-        />
-        <DuiSelect
-          :model-value="String(sys['preparedType'] ?? 'prepared')"
-          :options="spellcastingTypeOptions"
-          :label="t('pf2e.item.castingType')"
-          :disabled="!ctx.editable"
-          size="sm"
-          @update:model-value="emit('patch-system', { preparedType: $event })"
-        />
-        <DuiSelect
-          :model-value="String(sys['attribute'] ?? 'int')"
-          :options="attrOptions"
-          :label="t('pf2e.familiar.spellcastingAttribute')"
-          :disabled="!ctx.editable"
-          size="sm"
-          @update:model-value="emit('patch-system', { attribute: $event })"
-        />
-        <DuiSelect
-          :model-value="Number(sys['proficiencyRank'] ?? 1)"
-          :options="profOptions"
-          :label="t('pf2e.character.proficienciesTab')"
-          :disabled="!ctx.editable"
-          size="sm"
-          @update:model-value="emit('patch-system', { proficiencyRank: $event })"
-        />
-      </div>
-    </div>
+      :ctx="ctx"
+      :item="item"
+      :sys="sys"
+      :locale="locale"
+      @patch-system="emit('patch-system', $event)"
+    />
 
     <!-- 11. FEAT -->
     <div v-else-if="item.type === 'feat'" class="pf2e-card" data-testid="pf2e-item-form-feat">

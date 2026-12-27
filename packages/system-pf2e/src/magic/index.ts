@@ -1,4 +1,6 @@
 export * from './spellData.js';
+export * from './spellOverlays.js';
+export * from './spellText.js';
 export * from './embeddedSpell.js';
 export * from './heightening.js';
 export * from './itemCasting.js';

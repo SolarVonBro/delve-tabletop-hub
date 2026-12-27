@@ -1,12 +1,7 @@
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import { isUnidentifiedItem, num, rec, sysOf, type HudLocale } from '../hud/shared.js';
 import { containerOf, stowsItems } from '../inventory/index.js';
-import {
-  embeddedSpell,
-  isCantripSpell,
-  isSpellConsumable,
-  spellBaseRank,
-} from '../magic/index.js';
+import { embeddedSpell, isCantripSpell, isSpellConsumable, spellBaseRank } from '../magic/index.js';
 import {
   autoRankOf,
   castRankIn,
@@ -94,13 +89,7 @@ export function collectionOf(prepared: ActorDocument, entry: SpellEntryView): Sp
   const idOf = (rank: number): SpellGroupId => (rank === 0 ? 'cantrips' : rank);
   const groups: (Omit<SpellGroup, 'active'> & { active: (Draft | null)[] })[] = [];
 
-  // The spells of a creature nobody prepared: only the number of its slots counts
-  const countsSlots =
-    kind === 'prepared' &&
-    prepared.type !== 'character' &&
-    !RANKS.some((rank) => rank > 0 && slotAt(rank)?.preparedIds.some(Boolean));
-
-  if (kind === 'prepared' && !countsSlots) {
+  if (kind === 'prepared') {
     const byId = new Map(spells.map((spell) => [spell.id, spell]));
     for (const rank of ranks) {
       const slot = slotAt(rank);
@@ -114,12 +103,6 @@ export function collectionOf(prepared: ActorDocument, entry: SpellEntryView): Sp
             }
           : null;
       });
-      if (rank === 0 && max === 0 && prepared.type !== 'character') {
-        // Same: the cantrips of a creature are always ready
-        const cantrips = spells.filter(isCantripSpell).map((spell) => plain(spell));
-        groups.push({ id: 'cantrips', rank, uses: null, active: cantrips });
-        continue;
-      }
       groups.push({
         id: idOf(rank),
         rank,
@@ -133,7 +116,8 @@ export function collectionOf(prepared: ActorDocument, entry: SpellEntryView): Sp
     if (cantrips.length > 0) {
       groups.push({ id: 'cantrips', rank: 0, uses: null, active: cantrips.map((sp) => plain(sp)) });
     }
-    if (others.length > 0) {
+    // The pool of a creature is written here, so it is shown before there is a spell to spend it on
+    if (others.length > 0 || prepared.type !== 'character') {
       const pool = focusPoolOf(prepared);
       const active = others.map((spell) => ({ ...plain(spell), expended: pool.value < 1 }));
       groups.push({ id: 'focus', rank: autoRank, uses: pool, active });
@@ -149,7 +133,7 @@ export function collectionOf(prepared: ActorDocument, entry: SpellEntryView): Sp
           return { ...plain(spell), uses, expended: uses?.value === 0 };
         });
       if (active.length === 0 && (kind === 'ritual' || !item)) continue;
-      const counted = (kind === 'spontaneous' || countsSlots) && rank > 0;
+      const counted = kind === 'spontaneous' && rank > 0;
       groups.push({
         id: idOf(rank),
         rank,

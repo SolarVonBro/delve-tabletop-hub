@@ -4,7 +4,7 @@ import type { ActorDocument } from '@delve/shared';
 import type { SystemToolContext, SystemToolSpawnTokenInput } from '@delve/sdk';
 import { DuiBadge, DuiButton, DuiIcon, DuiNumberField, DuiTextField, useI18n } from '@delve/ui';
 import type { NpcAdjustment } from '../../actors/index.js';
-import { preparePf2eActor, withNpcAdjustment } from '../../actors/index.js';
+import { withNpcAdjustment } from '../../actors/index.js';
 import type { Pf2eCompendiumEntry } from '../../compendium/index.js';
 import { resolvePf2eIcon } from '../../icons/index.js';
 import {
@@ -218,12 +218,12 @@ async function spawnEncounter(addToCombat: boolean): Promise<void> {
           row.adjustment === 'elite'
             ? t('pf2e.tools.encounter.eliteSuffix')
             : t('pf2e.tools.encounter.weakSuffix');
-        actorDoc = preparePf2eActor({
+        actorDoc = {
           ...actorDoc,
           id: `${actorDoc.id}-${row.adjustment}-${Date.now().toString(36)}`,
           name: `${actorDoc.name} ${suffix}`,
           system: withNpcAdjustment(actorDoc.system, row.adjustment),
-        });
+        };
       }
       for (let i = 0; i < row.count; i++) {
         const tokenName = row.count > 1 ? `${actorDoc.name} #${i + 1}` : actorDoc.name;

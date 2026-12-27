@@ -16,12 +16,15 @@ import { derivedOf } from '../checks/context.js';
 import { inspection } from '../checks/inspection.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import {
+  areaLabel,
   findSpell,
   isCantripSpell,
   isFocusSpell,
+  isRitual,
   loadSpell,
   spellDamageFormula,
   spellDamageKinds,
+  spellPreamble,
   spellVariants,
   type LoadedSpell,
 } from '../magic/index.js';
@@ -76,8 +79,7 @@ export function spellTemplate(
 ): ChatCardTemplateMeta | undefined {
   const { area } = spell;
   if (!area || spell.traits.includes('aura')) return undefined;
-  const [ru, en] = AREA_SHAPES[area.type];
-  const label = locale === 'ru' ? `${ru}, ${area.value} фт.` : `${area.value}-foot ${en}`;
+  const label = areaLabel(area, locale);
   const distance = area.value;
   switch (area.type) {
     case 'cone':
@@ -90,16 +92,6 @@ export function spellTemplate(
       return { t: 'circle', distance, label };
   }
 }
-
-const AREA_SHAPES: Readonly<
-  Record<NonNullable<LoadedSpell['area']>['type'], readonly [string, string]>
-> = {
-  burst: ['взрыв', 'burst'],
-  cone: ['конус', 'cone'],
-  emanation: ['эманация', 'emanation'],
-  line: ['линия', 'line'],
-  square: ['квадрат', 'square'],
-};
 
 /** The damage button of a spell cast at this rank and in this variant. */
 export function spellDamageButton(
@@ -146,14 +138,13 @@ export function spellCard(ctx: HudActionContext, input: SpellCardInput): SheetCh
     variantId: input.variantId ?? null,
   });
   const { castRank: rank, baseRank, variantId } = loaded;
-  const kind =
-    sysOf(spell).isRitual === true
-      ? t('Ритуал', 'Ritual')
-      : isCantripSpell(spell)
-        ? t('Заговор', 'Cantrip')
-        : isFocusSpell(spell)
-          ? t('Фокусное заклинание', 'Focus Spell')
-          : t('Заклинание', 'Spell');
+  const kind = isRitual(spell)
+    ? t('Ритуал', 'Ritual')
+    : isCantripSpell(spell)
+      ? t('Заговор', 'Cantrip')
+      : isFocusSpell(spell)
+        ? t('Фокусное заклинание', 'Focus Spell')
+        : t('Заклинание', 'Spell');
   const tradition =
     stats.tradition ||
     text(sysOf(ctx.prepared.items.find((it) => it.id === stats.entryId) ?? spell).tradition);
@@ -166,7 +157,7 @@ export function spellCard(ctx: HudActionContext, input: SpellCardInput): SheetCh
       input.subtitle ??
       [kind, `${t('Круг', 'Rank')} ${rank}`, input.source].filter(Boolean).join(' · '),
     traits: [...new Set([...loaded.traits, ...(tradition ? [tradition] : [])])],
-    content: descriptionOf(spell),
+    content: spellPreamble(loaded, locale) + descriptionOf(spell),
     img: resolvePf2eIcon(spell.img, 'spell'),
     actionCost: loaded.time,
     footer:
@@ -272,7 +263,8 @@ export function changeSpellVariant(
   input: Pick<SpellCardInput, 'rank' | 'stats' | 'variantId'> & { readonly spellId: string },
 ): TokenHudInteractionResult {
   const spell = findSpell(ctx.prepared.items, input.spellId) ?? ctx.viewer.card?.item;
-  if (spell?.type !== 'spell') return refuse(ctx.t('Этого заклинания больше нет', 'This spell is gone'));
+  if (spell?.type !== 'spell')
+    return refuse(ctx.t('Этого заклинания больше нет', 'This spell is gone'));
   const subtitle = ctx.viewer.card?.subtitle;
   return { chatCard: spellCard(ctx, { ...input, spell, subtitle }), replacesCard: true };
 }

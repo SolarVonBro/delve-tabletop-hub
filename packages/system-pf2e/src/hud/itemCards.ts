@@ -11,7 +11,14 @@ import { formatSignedModifier } from '../rules/modifiers/index.js';
 import { askFormula } from './crafting.js';
 import { makeSelfEffect, splitAnswers } from './effectChoices.js';
 import { handleItemAction, isPhysical, usesOf } from './items.js';
-import { findSpell, isSpellConsumable } from '../magic/index.js';
+import {
+  findSpell,
+  isCastInActions,
+  isSpellConsumable,
+  loadSpell,
+  spellBaseRank,
+  spellPreamble,
+} from '../magic/index.js';
 import {
   descriptionOf,
   isUnidentifiedItem,
@@ -27,6 +34,7 @@ import {
   type HudActionContext,
   type HudLocale,
 } from './shared.js';
+import { spellTemplate } from './spellCards.js';
 import { handleSpellAction, showSpell } from './spells.js';
 
 /** Chat cards of items (`Item#toMessage`: `templates/chat/*-card.hbs` and `getChatData` of every type). */
@@ -190,6 +198,17 @@ export function itemCard(
   const s = sysOf(item);
   const level = num(s.level);
   const isFeat = item.type === 'feat' && !FEATURE_CATEGORIES.has(text(s.category));
+  if (item.type === 'spell') {
+    // Nobody casts it here, so there is nothing to roll
+    const loaded = loadSpell(item, { rank: spellBaseRank(item) });
+    return {
+      ...base,
+      content: spellPreamble(loaded, locale, { traditions: !isOwned }) + descriptionOf(item),
+      traits: loaded.traits,
+      actionCost: isCastInActions(loaded.time) ? loaded.time : null,
+      template: spellTemplate(loaded, locale) ?? null,
+    };
+  }
   return {
     ...base,
     traits: shownTraits(item),

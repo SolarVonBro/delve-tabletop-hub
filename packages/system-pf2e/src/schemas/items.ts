@@ -334,10 +334,13 @@ const SpellLayerSchema = s.object(
     target: s.string().optional(),
     range: s.string().optional(),
     time: s.string().optional(),
+    cost: s.string().optional(),
+    requirements: s.string().optional(),
     duration: s.string().optional(),
     sustained: s.boolean().optional(),
     area: SpellAreaSchema.optional(),
     traits: s.array(s.string()).optional(),
+    traditions: s.array(s.enum(MAGIC_TRADITIONS)).optional(),
     defenseSave: s.enum(SAVE_TYPES).nullable().optional(),
     basicSave: s.boolean().optional(),
     defensePassive: s.enum(SPELL_PASSIVE_DEFENSES).nullable().optional(),
@@ -393,7 +396,8 @@ export const SpellSystemSchema = s.object(
     damage: s
       .record(
         s.object({
-          formula: s.string({ nonEmpty: true }),
+          /** Empty until somebody writes the dice of a new part. */
+          formula: s.string().default(''),
           type: s.enum(DAMAGE_TYPES).default('untyped'),
           category: s.enum(DAMAGE_CATEGORIES).nullable().default(null),
           materials: s.array(s.enum(DAMAGE_MATERIALS)).default(() => []),
