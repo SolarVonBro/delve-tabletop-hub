@@ -124,10 +124,13 @@ const selectedActionCategories = ref<string[]>([]);
 const selectedSkills = ref<string[]>([]);
 const selectedSizes = ref<string[]>([]);
 const selectedEquipmentCats = ref<CompendiumCategory[]>([]);
-const selectedWeaponCategory = ref('');
-const selectedWeaponGroup = ref('');
-const selectedArmorCategory = ref('');
-const selectedArmorGroup = ref('');
+const selectedWeaponCategories = ref<string[]>([]);
+const selectedWeaponGroups = ref<string[]>([]);
+const selectedArmorCategories = ref<string[]>([]);
+const selectedArmorGroups = ref<string[]>([]);
+const weaponGroupSearch = ref('');
+const armorGroupSearch = ref('');
+const weaponArmorFilterMode = ref<'legacy' | 'foundry'>('foundry');
 const selectedConsumableCategory = ref('');
 const equipmentMagic = ref<'all' | 'magical' | 'alchemical' | 'mundane'>('all');
 const minPriceGp = ref<number | null>(null);
@@ -367,25 +370,227 @@ const hazardComplexityOptions = computed<SelectOption<'all' | 'simple' | 'comple
   { value: 'complex', label: t('pf2e.browser.hazardComplex') },
 ]);
 
-const weaponCategoryOptions = computed<SelectOption<string>[]>(() => [
-  { value: '', label: t('pf2e.browser.anyValue') },
-  ...WEAPON_CATEGORY_LIST.map((value) => ({ value, label: pickBi(WEAPON_CATEGORY_LABELS[value]) })),
-]);
+interface EquipmentFilterOption {
+  readonly value: string;
+  readonly label: string;
+  readonly searchText: string;
+}
 
-const weaponGroupOptions = computed<SelectOption<string>[]>(() => [
-  { value: '', label: t('pf2e.browser.anyValue') },
-  ...WEAPON_GROUP_LIST.map((value) => ({ value, label: pickBi(WEAPON_GROUP_LABELS[value]) })),
-]);
+function buildCatalogOptions(
+  order: readonly string[],
+  present: readonly string[] | undefined,
+  labels: Readonly<Record<string, { ru: string; en: string }>>,
+): EquipmentFilterOption[] {
+  if (!present) return [];
+  const presentSet = new Set(present);
+  const ordered = [
+    ...order.filter((value) => presentSet.has(value)),
+    ...[...presentSet].filter((value) => !order.includes(value)).sort((a, b) => a.localeCompare(b)),
+  ];
+  return ordered.map((value) => {
+    const pair = labels[value];
+    const label = pair ? pickBi(pair) : value;
+    return {
+      value,
+      label,
+      searchText: normalizeRuEn(`${value} ${pair?.ru ?? ''} ${pair?.en ?? ''}`),
+    };
+  });
+}
 
-const armorCategoryOptions = computed<SelectOption<string>[]>(() => [
-  { value: '', label: t('pf2e.browser.anyValue') },
-  ...ARMOR_CATEGORY_LIST.map((value) => ({ value, label: pickBi(ARMOR_CATEGORY_LABELS[value]) })),
-]);
+function filterGroupOptions(
+  options: readonly EquipmentFilterOption[],
+  search: string,
+): EquipmentFilterOption[] {
+  const q = normalizeRuEn(search.trim());
+  if (!q) return [...options];
+  return options.filter((option) => option.searchText.includes(q));
+}
 
-const armorGroupOptions = computed<SelectOption<string>[]>(() => [
-  { value: '', label: t('pf2e.browser.anyValue') },
-  ...ARMOR_GROUP_LIST.map((value) => ({ value, label: pickBi(ARMOR_GROUP_LABELS[value]) })),
-]);
+function equipmentFilterLabel(
+  value: string,
+  labels: Readonly<Record<string, { ru: string; en: string }>>,
+): string {
+  const pair = labels[value];
+  return pair ? pickBi(pair) : value;
+}
+
+const weaponCategoryOptions = computed<EquipmentFilterOption[]>(() =>
+  buildCatalogOptions(
+    WEAPON_CATEGORY_LIST,
+    tabCatalog.value.weaponCategories,
+    WEAPON_CATEGORY_LABELS,
+  ),
+);
+
+const weaponGroupOptions = computed<EquipmentFilterOption[]>(() =>
+  buildCatalogOptions(WEAPON_GROUP_LIST, tabCatalog.value.weaponGroups, WEAPON_GROUP_LABELS),
+);
+
+const armorCategoryOptions = computed<EquipmentFilterOption[]>(() =>
+  buildCatalogOptions(
+    ARMOR_CATEGORY_LIST,
+    tabCatalog.value.armorCategories,
+    ARMOR_CATEGORY_LABELS,
+  ),
+);
+
+const armorGroupOptions = computed<EquipmentFilterOption[]>(() =>
+  buildCatalogOptions(ARMOR_GROUP_LIST, tabCatalog.value.armorGroups, ARMOR_GROUP_LABELS),
+);
+
+const filteredWeaponGroupOptions = computed(() =>
+  filterGroupOptions(weaponGroupOptions.value, weaponGroupSearch.value),
+);
+const filteredArmorGroupOptions = computed(() =>
+  filterGroupOptions(armorGroupOptions.value, armorGroupSearch.value),
+);
+
+const weaponSelectedCount = computed(
+  () => selectedWeaponCategories.value.length + selectedWeaponGroups.value.length,
+);
+const armorSelectedCount = computed(
+  () => selectedArmorCategories.value.length + selectedArmorGroups.value.length,
+);
+
+type EquipmentFilterKind =
+  | 'weaponCategory'
+  | 'weaponGroup'
+  | 'armorCategory'
+  | 'armorGroup';
+
+interface ActiveEquipmentFilterChip {
+  readonly key: string;
+  readonly kind: EquipmentFilterKind;
+  readonly value: string;
+  readonly label: string;
+  readonly title: string;
+}
+
+const activeEquipmentFilterChips = computed<ActiveEquipmentFilterChip[]>(() => {
+  const chips: ActiveEquipmentFilterChip[] = [];
+  for (const value of selectedWeaponCategories.value) {
+    const label = equipmentFilterLabel(value, WEAPON_CATEGORY_LABELS);
+    chips.push({
+      key: `weaponCategory:${value}`,
+      kind: 'weaponCategory',
+      value,
+      label,
+      title: `${t('pf2e.browser.weaponCategory')}: ${label}`,
+    });
+  }
+  for (const value of selectedWeaponGroups.value) {
+    const label = equipmentFilterLabel(value, WEAPON_GROUP_LABELS);
+    chips.push({
+      key: `weaponGroup:${value}`,
+      kind: 'weaponGroup',
+      value,
+      label,
+      title: `${t('pf2e.browser.weaponGroup')}: ${label}`,
+    });
+  }
+  for (const value of selectedArmorCategories.value) {
+    const label = equipmentFilterLabel(value, ARMOR_CATEGORY_LABELS);
+    chips.push({
+      key: `armorCategory:${value}`,
+      kind: 'armorCategory',
+      value,
+      label,
+      title: `${t('pf2e.browser.armorCategory')}: ${label}`,
+    });
+  }
+  for (const value of selectedArmorGroups.value) {
+    const label = equipmentFilterLabel(value, ARMOR_GROUP_LABELS);
+    chips.push({
+      key: `armorGroup:${value}`,
+      kind: 'armorGroup',
+      value,
+      label,
+      title: `${t('pf2e.browser.armorGroup')}: ${label}`,
+    });
+  }
+  return chips;
+});
+
+function ensureEquipmentTypeSelected(type: 'weapon' | 'armor'): void {
+  if (
+    selectedEquipmentCats.value.length > 0 &&
+    !selectedEquipmentCats.value.includes(type)
+  ) {
+    selectedEquipmentCats.value = [...selectedEquipmentCats.value, type];
+  }
+}
+
+/** Keeps inaccessible weapon/armor selections out of hidden contradictory item-type filters. */
+function pruneEquipmentSelectionsForTypes(categories: readonly string[]): void {
+  if (categories.length === 0) return;
+  if (!categories.includes('weapon')) {
+    selectedWeaponCategories.value = [];
+    selectedWeaponGroups.value = [];
+  }
+  if (!categories.includes('armor')) {
+    selectedArmorCategories.value = [];
+    selectedArmorGroups.value = [];
+  }
+}
+
+function toggleEquipmentCategory(cat: CompendiumCategory): void {
+  selectedEquipmentCats.value = toggleIn(selectedEquipmentCats.value, cat);
+  pruneEquipmentSelectionsForTypes(selectedEquipmentCats.value);
+}
+
+function toggleWeaponCategory(value: string): void {
+  // A weapon filter and an armor filter are mutually exclusive (they AND to empty in Foundry).
+  selectedArmorCategories.value = [];
+  selectedArmorGroups.value = [];
+  ensureEquipmentTypeSelected('weapon');
+  selectedWeaponCategories.value = toggleIn(selectedWeaponCategories.value, value);
+}
+
+function toggleWeaponGroup(value: string): void {
+  selectedArmorCategories.value = [];
+  selectedArmorGroups.value = [];
+  ensureEquipmentTypeSelected('weapon');
+  selectedWeaponGroups.value = toggleIn(selectedWeaponGroups.value, value);
+}
+
+function toggleArmorCategory(value: string): void {
+  selectedWeaponCategories.value = [];
+  selectedWeaponGroups.value = [];
+  ensureEquipmentTypeSelected('armor');
+  selectedArmorCategories.value = toggleIn(selectedArmorCategories.value, value);
+}
+
+function toggleArmorGroup(value: string): void {
+  selectedWeaponCategories.value = [];
+  selectedWeaponGroups.value = [];
+  ensureEquipmentTypeSelected('armor');
+  selectedArmorGroups.value = toggleIn(selectedArmorGroups.value, value);
+}
+
+function clearWeaponFilters(): void {
+  selectedWeaponCategories.value = [];
+  selectedWeaponGroups.value = [];
+  weaponGroupSearch.value = '';
+}
+
+function clearArmorFilters(): void {
+  selectedArmorCategories.value = [];
+  selectedArmorGroups.value = [];
+  armorGroupSearch.value = '';
+}
+
+function removeEquipmentFilter(kind: EquipmentFilterKind, value: string): void {
+  if (kind === 'weaponCategory') {
+    selectedWeaponCategories.value = selectedWeaponCategories.value.filter((v) => v !== value);
+  } else if (kind === 'weaponGroup') {
+    selectedWeaponGroups.value = selectedWeaponGroups.value.filter((v) => v !== value);
+  } else if (kind === 'armorCategory') {
+    selectedArmorCategories.value = selectedArmorCategories.value.filter((v) => v !== value);
+  } else {
+    selectedArmorGroups.value = selectedArmorGroups.value.filter((v) => v !== value);
+  }
+}
 
 const consumableCategoryOptions = computed<SelectOption<string>[]>(() => [
   { value: '', label: t('pf2e.browser.anyValue') },
@@ -456,10 +661,13 @@ function clearTabSpecificFilters(): void {
   selectedSkills.value = [];
   selectedSizes.value = [];
   selectedEquipmentCats.value = [];
-  selectedWeaponCategory.value = '';
-  selectedWeaponGroup.value = '';
-  selectedArmorCategory.value = '';
-  selectedArmorGroup.value = '';
+  selectedWeaponCategories.value = [];
+  selectedWeaponGroups.value = [];
+  selectedArmorCategories.value = [];
+  selectedArmorGroups.value = [];
+  weaponGroupSearch.value = '';
+  armorGroupSearch.value = '';
+  weaponArmorFilterMode.value = 'foundry';
   selectedConsumableCategory.value = '';
   equipmentMagic.value = 'all';
   minPriceGp.value = null;
@@ -491,6 +699,29 @@ function resetAllFilters(): void {
   translationMode.value = 'all';
   sortBy.value = 'relevance';
   clearTabSpecificFilters();
+}
+
+function readEquipmentDeepLinkList(
+  plural: unknown,
+  singular: unknown,
+  allowed: readonly string[],
+): string[] {
+  const raw: string[] = [];
+  if (typeof singular === 'string') raw.push(singular);
+  if (Array.isArray(plural)) {
+    for (const item of plural) {
+      if (typeof item === 'string') raw.push(item);
+    }
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const value = item.trim();
+    if (!value || seen.has(value) || !allowed.includes(value)) continue;
+    seen.add(value);
+    out.push(value);
+  }
+  return out;
 }
 
 function applyDeepLink(req: CompendiumBrowserFilter | null | undefined): void {
@@ -604,6 +835,30 @@ function applyDeepLink(req: CompendiumBrowserFilter | null | undefined): void {
   if (Array.isArray(f?.consumableCategories)) {
     selectedConsumableCategory.value = String(f.consumableCategories[0] ?? '');
   }
+  selectedWeaponCategories.value = readEquipmentDeepLinkList(
+    f?.weaponCategories,
+    f?.weaponCategory,
+    WEAPON_CATEGORY_LIST,
+  );
+  selectedWeaponGroups.value = readEquipmentDeepLinkList(
+    f?.weaponGroups,
+    f?.weaponGroup,
+    WEAPON_GROUP_LIST,
+  );
+  selectedArmorCategories.value = readEquipmentDeepLinkList(
+    f?.armorCategories,
+    f?.armorCategory,
+    ARMOR_CATEGORY_LIST,
+  );
+  selectedArmorGroups.value = readEquipmentDeepLinkList(
+    f?.armorGroups,
+    f?.armorGroup,
+    ARMOR_GROUP_LIST,
+  );
+  if (f?.weaponArmorFilterMode === 'legacy' || f?.weaponArmorFilterMode === 'foundry') {
+    weaponArmorFilterMode.value = f.weaponArmorFilterMode;
+  }
+  pruneEquipmentSelectionsForTypes(selectedEquipmentCats.value);
   const rawSources =
     f?.sources !== undefined
       ? Array.isArray(f.sources)
@@ -658,6 +913,16 @@ function buildSearchQuery(offset = 0, limit = PAGE_SIZE): CompendiumSearchQuery 
     categories = selectedOtherCats.value;
   }
 
+  const equipmentTab = activeTab.value === 'equipment';
+  const equipmentAllowsWeapon =
+    equipmentTab &&
+    (selectedEquipmentCats.value.length === 0 ||
+      selectedEquipmentCats.value.includes('weapon'));
+  const equipmentAllowsArmor =
+    equipmentTab &&
+    (selectedEquipmentCats.value.length === 0 ||
+      selectedEquipmentCats.value.includes('armor'));
+
   const combinedTraits = [...selectedTraits.value];
   if (
     activeTab.value === 'feats' &&
@@ -690,10 +955,23 @@ function buildSearchQuery(offset = 0, limit = PAGE_SIZE): CompendiumSearchQuery 
       selectedActionCategories.value.length > 0 ? selectedActionCategories.value : undefined,
     skills: selectedSkills.value.length > 0 ? selectedSkills.value : undefined,
     sizes: selectedSizes.value.length > 0 ? selectedSizes.value : undefined,
-    weaponCategories: selectedWeaponCategory.value ? [selectedWeaponCategory.value] : undefined,
-    weaponGroups: selectedWeaponGroup.value ? [selectedWeaponGroup.value] : undefined,
-    armorCategories: selectedArmorCategory.value ? [selectedArmorCategory.value] : undefined,
-    armorGroups: selectedArmorGroup.value ? [selectedArmorGroup.value] : undefined,
+    weaponCategories:
+      equipmentAllowsWeapon && selectedWeaponCategories.value.length > 0
+        ? selectedWeaponCategories.value
+        : undefined,
+    weaponGroups:
+      equipmentAllowsWeapon && selectedWeaponGroups.value.length > 0
+        ? selectedWeaponGroups.value
+        : undefined,
+    armorCategories:
+      equipmentAllowsArmor && selectedArmorCategories.value.length > 0
+        ? selectedArmorCategories.value
+        : undefined,
+    armorGroups:
+      equipmentAllowsArmor && selectedArmorGroups.value.length > 0
+        ? selectedArmorGroups.value
+        : undefined,
+    weaponArmorFilterMode: equipmentTab ? weaponArmorFilterMode.value : undefined,
     consumableCategories: selectedConsumableCategory.value
       ? [selectedConsumableCategory.value]
       : undefined,
@@ -966,6 +1244,47 @@ async function applyDeepLinkAndSearch(
       if (disposed || seq !== deepLinkSeq) return;
     }
   }
+  if (activeTab.value === 'equipment') {
+    const pruneToCatalog = (
+      selected: readonly string[],
+      available: readonly string[] | undefined,
+    ): readonly string[] => {
+      if (!available) return selected;
+      const set = new Set(available);
+      return selected.filter((value) => set.has(value));
+    };
+    const nextWeaponCategories = pruneToCatalog(
+      selectedWeaponCategories.value,
+      tabCatalog.value.weaponCategories,
+    );
+    const nextWeaponGroups = pruneToCatalog(
+      selectedWeaponGroups.value,
+      tabCatalog.value.weaponGroups,
+    );
+    const nextArmorCategories = pruneToCatalog(
+      selectedArmorCategories.value,
+      tabCatalog.value.armorCategories,
+    );
+    const nextArmorGroups = pruneToCatalog(
+      selectedArmorGroups.value,
+      tabCatalog.value.armorGroups,
+    );
+    if (
+      nextWeaponCategories.length !== selectedWeaponCategories.value.length ||
+      nextWeaponGroups.length !== selectedWeaponGroups.value.length ||
+      nextArmorCategories.length !== selectedArmorCategories.value.length ||
+      nextArmorGroups.length !== selectedArmorGroups.value.length
+    ) {
+      suppressWatchers++;
+      selectedWeaponCategories.value = [...nextWeaponCategories];
+      selectedWeaponGroups.value = [...nextWeaponGroups];
+      selectedArmorCategories.value = [...nextArmorCategories];
+      selectedArmorGroups.value = [...nextArmorGroups];
+      await nextTick();
+      suppressWatchers--;
+      if (disposed || seq !== deepLinkSeq) return;
+    }
+  }
   await runSearch();
 }
 
@@ -1023,10 +1342,11 @@ watch(
     selectedSkills,
     selectedSizes,
     selectedEquipmentCats,
-    selectedWeaponCategory,
-    selectedWeaponGroup,
-    selectedArmorCategory,
-    selectedArmorGroup,
+    selectedWeaponCategories,
+    selectedWeaponGroups,
+    selectedArmorCategories,
+    selectedArmorGroups,
+    weaponArmorFilterMode,
     selectedConsumableCategory,
     equipmentMagic,
     minPriceGp,
@@ -1361,6 +1681,33 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
     <div class="pb-workspace">
       <!-- LEFT: Collapsible Faceted Filters -->
       <aside class="pb-filters-col" :aria-busy="catalogLoading">
+        <!-- Equipment: Active filter chips stay visible even when sections are collapsed -->
+        <section
+          v-if="activeTab === 'equipment' && activeEquipmentFilterChips.length > 0"
+          class="pb-group pb-active-filters"
+          data-testid="pf2e-active-filters"
+        >
+          <div class="pb-active-head">
+            <span>{{ t('pf2e.browser.activeFilters') }}</span>
+            <DuiIcon name="filter" :size="12" />
+          </div>
+          <div class="pb-group-body pb-chip-wrap">
+            <button
+              v-for="chip in activeEquipmentFilterChips"
+              :key="chip.key"
+              type="button"
+              class="pb-chip active pb-active-chip"
+              :title="chip.title"
+              :aria-label="t('pf2e.browser.removeFilter', { name: chip.title })"
+              :data-testid="`pf2e-active-${chip.kind}-${chip.value}`"
+              @click="removeEquipmentFilter(chip.kind, chip.value)"
+            >
+              <span>{{ chip.label }}</span>
+              <DuiIcon name="x" :size="10" />
+            </button>
+          </div>
+        </section>
+
         <!-- Spells: Rank chips 0..10 -->
         <section v-if="activeTab === 'spells'" class="pb-group">
           <button type="button" class="pb-group-head" @click="toggleGroup('rank')">
@@ -1664,7 +2011,12 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
         <!-- Equipment: Item Types, Weapon/Armor/Consumable, Price & Magic -->
         <template v-if="activeTab === 'equipment'">
           <section class="pb-group">
-            <button type="button" class="pb-group-head" @click="toggleGroup('equipmentType')">
+            <button
+              type="button"
+              class="pb-group-head"
+              data-testid="pf2e-group-equipmentType"
+              @click="toggleGroup('equipmentType')"
+            >
               <span>{{ t('pf2e.browser.groups.equipmentType') }}</span>
               <DuiIcon
                 :name="openGroups.equipmentType ? 'chevron-down' : 'chevron-right'"
@@ -1678,8 +2030,9 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
                 type="button"
                 class="pb-chip"
                 :class="{ active: selectedEquipmentCats.includes(cat) }"
+                :aria-pressed="selectedEquipmentCats.includes(cat)"
                 :data-testid="`pf2e-eq-type-${cat}`"
-                @click="selectedEquipmentCats = toggleIn(selectedEquipmentCats, cat)"
+                @click="toggleEquipmentCategory(cat)"
               >
                 {{ categoryLabel(cat) }}
               </button>
@@ -1687,7 +2040,13 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
           </section>
 
           <section class="pb-group">
-            <button type="button" class="pb-group-head" @click="toggleGroup('weaponArmor')">
+            <button
+              type="button"
+              class="pb-group-head"
+              data-testid="pf2e-group-weaponArmor"
+              :aria-expanded="Boolean(openGroups.weaponArmor)"
+              @click="toggleGroup('weaponArmor')"
+            >
               <span>{{ t('pf2e.browser.groups.weaponArmor') }}</span>
               <DuiIcon
                 :name="openGroups.weaponArmor ? 'chevron-down' : 'chevron-right'"
@@ -1695,22 +2054,144 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
               />
             </button>
             <div v-if="openGroups.weaponArmor" class="pb-group-body pb-stack">
-              <span class="pb-sublabel">{{ t('pf2e.browser.weaponCategory') }}</span>
-              <DuiSelect
-                v-model="selectedWeaponCategory"
-                :options="weaponCategoryOptions"
-                size="sm"
-              />
-              <span class="pb-sublabel">{{ t('pf2e.browser.weaponGroup') }}</span>
-              <DuiSelect v-model="selectedWeaponGroup" :options="weaponGroupOptions" size="sm" />
-              <span class="pb-sublabel">{{ t('pf2e.browser.armorCategory') }}</span>
-              <DuiSelect
-                v-model="selectedArmorCategory"
-                :options="armorCategoryOptions"
-                size="sm"
-              />
-              <span class="pb-sublabel">{{ t('pf2e.browser.armorGroup') }}</span>
-              <DuiSelect v-model="selectedArmorGroup" :options="armorGroupOptions" size="sm" />
+              <div class="pb-subgroup" data-testid="pf2e-weapon-filters">
+                <div class="pb-filter-section-head">
+                  <span class="pb-sublabel">{{ t('pf2e.browser.weaponFilters') }}</span>
+                  <span
+                    class="pb-filter-count"
+                    data-testid="pf2e-weapon-selected-count"
+                  >
+                    {{ t('pf2e.browser.sourceSelected', { count: weaponSelectedCount }) }}
+                  </span>
+                  <button
+                    v-if="weaponSelectedCount > 0"
+                    type="button"
+                    class="pb-link-btn"
+                    :aria-label="t('pf2e.browser.weaponClear')"
+                    data-testid="pf2e-weapon-clear"
+                    @click="clearWeaponFilters"
+                  >
+                    {{ t('pf2e.browser.sourceClear') }}
+                  </button>
+                </div>
+                <span class="pb-sublabel">{{ t('pf2e.browser.weaponCategory') }}</span>
+                <div class="pb-chip-wrap" data-testid="pf2e-weapon-category-list">
+                  <button
+                    v-for="opt in weaponCategoryOptions"
+                    :key="opt.value"
+                    type="button"
+                    class="pb-chip"
+                    :class="{ active: selectedWeaponCategories.includes(opt.value) }"
+                    :aria-pressed="selectedWeaponCategories.includes(opt.value)"
+                    :data-testid="`pf2e-weapon-category-${opt.value}`"
+                    @click="toggleWeaponCategory(opt.value)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                </div>
+                <span class="pb-sublabel">{{ t('pf2e.browser.weaponGroup') }}</span>
+                <DuiTextField
+                  v-model="weaponGroupSearch"
+                  :placeholder="t('pf2e.browser.weaponGroupSearch')"
+                  icon="search"
+                  size="sm"
+                  data-testid="pf2e-weapon-group-search"
+                />
+                <div
+                  class="pb-chip-wrap pb-group-chip-list"
+                  data-testid="pf2e-weapon-group-list"
+                >
+                  <button
+                    v-for="opt in filteredWeaponGroupOptions"
+                    :key="opt.value"
+                    type="button"
+                    class="pb-chip"
+                    :class="{ active: selectedWeaponGroups.includes(opt.value) }"
+                    :aria-pressed="selectedWeaponGroups.includes(opt.value)"
+                    :data-testid="`pf2e-weapon-group-${opt.value}`"
+                    @click="toggleWeaponGroup(opt.value)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                </div>
+                <span
+                  v-if="filteredWeaponGroupOptions.length === 0"
+                  class="pb-sublabel"
+                  data-testid="pf2e-weapon-group-no-matches"
+                >
+                  {{ t('pf2e.browser.groupNoMatches') }}
+                </span>
+              </div>
+
+              <div class="pb-subgroup" data-testid="pf2e-armor-filters">
+                <div class="pb-filter-section-head">
+                  <span class="pb-sublabel">{{ t('pf2e.browser.armorFilters') }}</span>
+                  <span
+                    class="pb-filter-count"
+                    data-testid="pf2e-armor-selected-count"
+                  >
+                    {{ t('pf2e.browser.sourceSelected', { count: armorSelectedCount }) }}
+                  </span>
+                  <button
+                    v-if="armorSelectedCount > 0"
+                    type="button"
+                    class="pb-link-btn"
+                    :aria-label="t('pf2e.browser.armorClear')"
+                    data-testid="pf2e-armor-clear"
+                    @click="clearArmorFilters"
+                  >
+                    {{ t('pf2e.browser.sourceClear') }}
+                  </button>
+                </div>
+                <span class="pb-sublabel">{{ t('pf2e.browser.armorCategory') }}</span>
+                <div class="pb-chip-wrap" data-testid="pf2e-armor-category-list">
+                  <button
+                    v-for="opt in armorCategoryOptions"
+                    :key="opt.value"
+                    type="button"
+                    class="pb-chip"
+                    :class="{ active: selectedArmorCategories.includes(opt.value) }"
+                    :aria-pressed="selectedArmorCategories.includes(opt.value)"
+                    :data-testid="`pf2e-armor-category-${opt.value}`"
+                    @click="toggleArmorCategory(opt.value)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                </div>
+                <span class="pb-sublabel">{{ t('pf2e.browser.armorGroup') }}</span>
+                <DuiTextField
+                  v-model="armorGroupSearch"
+                  :placeholder="t('pf2e.browser.armorGroupSearch')"
+                  icon="search"
+                  size="sm"
+                  data-testid="pf2e-armor-group-search"
+                />
+                <div
+                  class="pb-chip-wrap pb-group-chip-list"
+                  data-testid="pf2e-armor-group-list"
+                >
+                  <button
+                    v-for="opt in filteredArmorGroupOptions"
+                    :key="opt.value"
+                    type="button"
+                    class="pb-chip"
+                    :class="{ active: selectedArmorGroups.includes(opt.value) }"
+                    :aria-pressed="selectedArmorGroups.includes(opt.value)"
+                    :data-testid="`pf2e-armor-group-${opt.value}`"
+                    @click="toggleArmorGroup(opt.value)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                </div>
+                <span
+                  v-if="filteredArmorGroupOptions.length === 0"
+                  class="pb-sublabel"
+                  data-testid="pf2e-armor-group-no-matches"
+                >
+                  {{ t('pf2e.browser.groupNoMatches') }}
+                </span>
+              </div>
+
               <span class="pb-sublabel">{{ t('pf2e.browser.consumableCategory') }}</span>
               <DuiSelect
                 v-model="selectedConsumableCategory"
@@ -1721,7 +2202,12 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
           </section>
 
           <section class="pb-group">
-            <button type="button" class="pb-group-head" @click="toggleGroup('priceMagic')">
+            <button
+              type="button"
+              class="pb-group-head"
+              data-testid="pf2e-group-priceMagic"
+              @click="toggleGroup('priceMagic')"
+            >
               <span>{{ t('pf2e.browser.groups.priceMagic') }}</span>
               <DuiIcon
                 :name="openGroups.priceMagic ? 'chevron-down' : 'chevron-right'"
@@ -2525,6 +3011,45 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
   gap: 6px;
 }
 
+.pb-active-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--dui-border);
+  background: var(--dui-raised);
+  color: var(--dui-accent);
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.pb-active-chip {
+  gap: 4px;
+}
+
+.pb-filter-section-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pb-filter-count {
+  font-size: 0.68rem;
+  color: var(--dui-text-muted);
+  font-variant-numeric: tabular-nums;
+  margin-left: auto;
+}
+
+.pb-group-chip-list {
+  max-height: 156px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
 .pb-link-btn {
   padding: 0;
   border: none;
@@ -2607,6 +3132,11 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
   border-color: var(--dui-accent);
   background: var(--dui-accent-soft);
   color: var(--dui-accent);
+}
+
+.pb-chip:focus-visible {
+  outline: none;
+  box-shadow: var(--dui-focus-ring);
 }
 
 .pb-subgroup {

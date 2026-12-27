@@ -1134,6 +1134,16 @@ export interface CompendiumBrowserFilter {
     source?: string;
     sources?: readonly string[];
     skills?: readonly string[];
+    weaponCategory?: string;
+    weaponCategories?: readonly string[];
+    weaponGroup?: string;
+    weaponGroups?: readonly string[];
+    armorCategory?: string;
+    armorCategories?: readonly string[];
+    armorGroup?: string;
+    armorGroups?: readonly string[];
+    /** `foundry` applies OR across weapon/armor categories+groups; legacy keeps AND. */
+    weaponArmorFilterMode?: 'legacy' | 'foundry';
     featCategory?: string;
     featCategories?: readonly string[];
     onlyTranslated?: boolean;

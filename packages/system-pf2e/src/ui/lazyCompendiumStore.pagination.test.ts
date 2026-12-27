@@ -662,6 +662,303 @@ describe('Lazy compendium source cache and core fallback', () => {
   });
 });
 
+describe('Weapon/armor multi-filters across memory, inline runtime, Worker and SQLite', () => {
+  const equipmentEntries: Pf2eCompendiumEntry[] = [
+    makeCompendiumEntry(0, {
+      id: 'eq-w-martial-sword',
+      nameRu: 'Воинский меч Zqxeq',
+      nameEn: 'Martial Sword Zqxeq',
+      category: 'weapon',
+      level: 1,
+      rarity: 'common',
+      traits: ['fire'],
+      source: 'Book A',
+      priceCp: 100,
+      facets: { hasRu: true, weaponCategory: 'martial', weaponGroup: 'sword' },
+    }),
+    makeCompendiumEntry(1, {
+      id: 'eq-w-martial-axe',
+      nameRu: 'Воинский топор Zqxeq',
+      nameEn: 'Martial Axe Zqxeq',
+      category: 'weapon',
+      level: 2,
+      rarity: 'uncommon',
+      traits: ['fire', 'magical'],
+      source: 'Book B',
+      priceCp: 200,
+      facets: { hasRu: true, weaponCategory: 'martial', weaponGroup: 'axe' },
+    }),
+    makeCompendiumEntry(2, {
+      id: 'eq-w-simple-sword',
+      nameRu: 'Простой меч Zqxeq',
+      nameEn: 'Simple Sword Zqxeq',
+      category: 'weapon',
+      level: 0,
+      rarity: 'common',
+      traits: ['fire'],
+      source: 'Book A',
+      priceCp: 50,
+      facets: { hasRu: true, weaponCategory: 'simple', weaponGroup: 'sword' },
+    }),
+    makeCompendiumEntry(3, {
+      id: 'eq-a-light-leather',
+      nameRu: 'Кожаный доспех Zqxeq',
+      nameEn: 'Leather Armor Zqxeq',
+      category: 'armor',
+      level: 1,
+      rarity: 'common',
+      traits: ['fire'],
+      source: 'Book A',
+      priceCp: 200,
+      facets: { hasRu: true, armorCategory: 'light', armorGroup: 'leather' },
+    }),
+    makeCompendiumEntry(4, {
+      id: 'eq-a-heavy-plate',
+      nameRu: 'Латный доспех Zqxeq',
+      nameEn: 'Plate Armor Zqxeq',
+      category: 'armor',
+      level: 2,
+      rarity: 'uncommon',
+      traits: ['fire', 'magical'],
+      source: 'Book B',
+      priceCp: 300,
+      facets: { hasRu: true, armorCategory: 'heavy', armorGroup: 'plate' },
+    }),
+    makeCompendiumEntry(5, {
+      id: 'eq-a-light-cloth',
+      nameRu: 'Одежда Zqxeq',
+      nameEn: 'Cloth Armor Zqxeq',
+      category: 'armor',
+      level: 0,
+      rarity: 'common',
+      traits: ['cold'],
+      source: 'Book A',
+      priceCp: 10,
+      facets: { hasRu: true, armorCategory: 'light', armorGroup: 'cloth' },
+    }),
+  ];
+
+  const cases = [
+    {
+      label: 'multiple weapon categories + group in foundry mode (OR panel, paged)',
+      query: {
+        text: 'zqxeq',
+        categories: ['weapon' as const, 'armor' as const],
+        weaponCategories: ['martial', 'simple'],
+        weaponGroups: ['sword'],
+        weaponArmorFilterMode: 'foundry' as const,
+        sortBy: 'name-asc' as const,
+        sortLocale: 'en' as const,
+        offset: 1,
+        limit: 2,
+      },
+      expectedIds: ['eq-w-martial-sword', 'eq-w-simple-sword'],
+      expectedTotal: 3,
+    },
+    {
+      label: 'multiple armor categories + group in foundry mode',
+      query: {
+        text: 'zqxeq',
+        categories: ['armor' as const],
+        armorCategories: ['light'],
+        armorGroups: ['plate'],
+        weaponArmorFilterMode: 'foundry' as const,
+        sortBy: 'name-asc' as const,
+        sortLocale: 'en' as const,
+        limit: 10,
+      },
+      expectedIds: ['eq-a-light-cloth', 'eq-a-light-leather', 'eq-a-heavy-plate'],
+      expectedTotal: 3,
+    },
+    {
+      label: 'weapon filters combined with level, price, rarity, sources, traits and text',
+      query: {
+        text: 'zqxeq',
+        categories: ['weapon' as const],
+        weaponCategories: ['martial'],
+        weaponGroups: ['sword', 'axe'],
+        weaponArmorFilterMode: 'foundry' as const,
+        minLevel: 1,
+        maxLevel: 2,
+        minPriceGp: 1,
+        maxPriceGp: 2,
+        rarities: ['common' as const, 'uncommon' as const],
+        sources: ['Book A', 'Book B'],
+        traits: ['fire'],
+        omitTraits: ['cold'],
+        sortBy: 'name-asc' as const,
+        sortLocale: 'en' as const,
+        limit: 10,
+      },
+      expectedIds: ['eq-w-martial-axe', 'eq-w-martial-sword'],
+      expectedTotal: 2,
+    },
+    {
+      label: 'weapon and armor panels AND to empty in foundry mode',
+      query: {
+        text: 'zqxeq',
+        categories: ['weapon' as const, 'armor' as const],
+        weaponCategories: ['martial'],
+        armorCategories: ['light'],
+        weaponArmorFilterMode: 'foundry' as const,
+        limit: 10,
+      },
+      expectedIds: [],
+      expectedTotal: 0,
+    },
+    {
+      label: 'legacy category + group stays AND (unchanged consumer contract)',
+      query: {
+        text: 'zqxeq',
+        categories: ['weapon' as const],
+        weaponCategories: ['martial'],
+        weaponGroups: ['axe'],
+        sortBy: 'name-asc' as const,
+        sortLocale: 'en' as const,
+        limit: 10,
+      },
+      expectedIds: ['eq-w-martial-axe'],
+      expectedTotal: 1,
+    },
+  ];
+
+  it.each(cases)(
+    'matches composition for $label without loading segments',
+    async ({ query, expectedIds, expectedTotal }) => {
+      const memory = new Pf2eBilingualCompendium(equipmentEntries).search(query);
+      expect(memory.entries.map((entry) => entry.id)).toEqual(expectedIds);
+      expect(memory.totalMatches).toBe(expectedTotal);
+
+      const inlineFixture = buildSegmentedCompendiumFixture(equipmentEntries);
+      const inlineRuntime = new SegmentedCompendiumRuntime(inlineFixture.fetchImpl);
+      await inlineRuntime.load(inlineFixture.indexUrl);
+      const inline = inlineRuntime.search(query);
+
+      const workerFixture = buildSegmentedCompendiumFixture(equipmentEntries);
+      const workerClient = createCompendiumRuntimeClient({
+        fetchImpl: workerFixture.fetchImpl,
+        workerFactory: () => new InProcessWorker(workerFixture.fetchImpl) as unknown as Worker,
+      });
+      await workerClient.load(workerFixture.indexUrl);
+      const worker = await workerClient.search(query);
+      workerClient.dispose();
+
+      const sqliteFixture = buildSegmentedCompendiumFixture(equipmentEntries);
+      const sqliteStore = new LazyPf2eCompendiumStore({
+        backend: createTestSqliteBackend(equipmentEntries, {
+          seededVersion: '1.7.0+fixture-1+search-v2',
+        }),
+        compendiumUrl: sqliteFixture.indexUrl,
+        fetchImpl: sqliteFixture.fetchImpl,
+        versionStamp: '1.7.0',
+      });
+      const sqlite = await sqliteStore.searchEntries(query);
+      sqliteStore.dispose();
+
+      expect(sqlite.backend).toBe('sqlite-fts5');
+      expect(inline.entries.map((entry) => entry.id)).toEqual(expectedIds);
+      expect(worker.entries.map((entry) => entry.id)).toEqual(expectedIds);
+      expect(sqlite.entries.map((entry) => entry.id)).toEqual(expectedIds);
+      expect(inline.totalMatches).toBe(expectedTotal);
+      expect(worker.totalMatches).toBe(expectedTotal);
+      expect(sqlite.totalMatches).toBe(expectedTotal);
+      for (const fixture of [inlineFixture, workerFixture, sqliteFixture]) {
+        expect(fixture.urls.some((url) => url.endsWith('segments-000.json'))).toBe(false);
+      }
+    },
+  );
+
+  it('normalizes SQLite cache keys for order/duplicates and invalidates on mode/filter changes', async () => {
+    const fixture = buildSegmentedCompendiumFixture(equipmentEntries);
+    const backend = createTestSqliteBackend(equipmentEntries, {
+      seededVersion: '1.7.0+fixture-1+search-v2',
+    });
+    const store = new LazyPf2eCompendiumStore({
+      backend,
+      compendiumUrl: fixture.indexUrl,
+      fetchImpl: fixture.fetchImpl,
+      versionStamp: '1.7.0',
+    });
+    const query = {
+      text: 'zqxeq',
+      categories: ['weapon'] as const,
+      weaponCategories: ['martial'],
+      weaponGroups: ['axe'],
+      weaponArmorFilterMode: 'foundry' as const,
+      sortBy: 'name-asc' as const,
+      sortLocale: 'en' as const,
+      limit: 10,
+    };
+    const foundry = await store.searchEntries(query);
+    expect(foundry.entries.map((entry) => entry.id)).toEqual([
+      'eq-w-martial-axe',
+      'eq-w-martial-sword',
+    ]);
+    const callsAfterFoundry = backend.searchCalls.length;
+
+    const reordered = await store.searchEntries({
+      ...query,
+      weaponCategories: ['martial', 'martial'],
+      weaponGroups: ['axe', 'axe'],
+    });
+    expect(reordered.entries.map((entry) => entry.id)).toEqual(
+      foundry.entries.map((entry) => entry.id),
+    );
+    expect(backend.searchCalls.length).toBe(callsAfterFoundry);
+
+    const legacy = await store.searchEntries({ ...query, weaponArmorFilterMode: 'legacy' });
+    expect(legacy.entries.map((entry) => entry.id)).toEqual(['eq-w-martial-axe']);
+    expect(backend.searchCalls.length).toBeGreaterThan(callsAfterFoundry);
+
+    const otherFilter = await store.searchEntries({
+      ...query,
+      weaponCategories: ['simple'],
+    });
+    expect(otherFilter.entries.map((entry) => entry.id)).toEqual([
+      'eq-w-martial-axe',
+      'eq-w-simple-sword',
+    ]);
+    expect(fixture.urls.some((url) => url.endsWith('segments-000.json'))).toBe(false);
+    store.dispose();
+  });
+
+  it('applies foundry weapon/armor filters in the built-in core fallback and exposes catalog options', async () => {
+    const store = new LazyPf2eCompendiumStore();
+    const weaponResult = await store.searchEntries({
+      categories: ['weapon'],
+      weaponCategories: ['martial'],
+      weaponGroups: ['sword'],
+      weaponArmorFilterMode: 'foundry',
+      limit: 1000,
+    });
+    expect(weaponResult.backend).toBe('memory');
+    expect(weaponResult.totalMatches).toBeGreaterThan(0);
+    expect(weaponResult.entries.every((entry) => entry.category === 'weapon')).toBe(true);
+    expect(
+      weaponResult.entries.every((entry) => {
+        const facets = entry.facets ?? extractEntryFacets(entry);
+        return facets.weaponCategory === 'martial' || facets.weaponGroup === 'sword';
+      }),
+    ).toBe(true);
+
+    const armorResult = await store.searchEntries({
+      categories: ['armor'],
+      armorCategories: ['medium'],
+      weaponArmorFilterMode: 'foundry',
+      limit: 1000,
+    });
+    expect(armorResult.totalMatches).toBeGreaterThan(0);
+    expect(armorResult.entries.every((entry) => entry.category === 'armor')).toBe(true);
+
+    const catalog = await store.getFacetCatalog(['weapon', 'armor']);
+    expect(catalog.weaponCategories).toEqual(['martial']);
+    expect(catalog.weaponGroups).toEqual(['sword']);
+    expect(catalog.armorCategories).toEqual(['medium']);
+    expect(catalog.armorGroups).toEqual(['plate']);
+    store.dispose();
+  });
+});
+
 describe('Lazy segmented compendium filtering without segment downloads', () => {
   it('filters and paginates summaries without fetching full segments', async () => {
     const entries = makeCompendiumEntries(600, (index) => {

@@ -98,6 +98,20 @@ function normalizedCastingTimesCacheKey(query: Pick<CompendiumSearchQuery, 'cast
   return selection.length > 0 ? selection : null;
 }
 
+function normalizedStringSelectionCacheKey(
+  values: readonly string[] | undefined,
+): string[] | null {
+  if (!values || values.length === 0) return null;
+  const unique = [...new Set(values)].sort();
+  return unique.length > 0 ? unique : null;
+}
+
+function normalizedWeaponArmorModeCacheKey(
+  mode: CompendiumSearchQuery['weaponArmorFilterMode'],
+): 'foundry' | null {
+  return mode === 'foundry' ? 'foundry' : null;
+}
+
 const SEARCH_CACHE_KEY_FIELDS: readonly (keyof CompendiumSearchQuery)[] = [
   'text',
   'categories',
@@ -122,6 +136,7 @@ const SEARCH_CACHE_KEY_FIELDS: readonly (keyof CompendiumSearchQuery)[] = [
   'weaponGroups',
   'armorCategories',
   'armorGroups',
+  'weaponArmorFilterMode',
   'consumableCategories',
   'equipmentMagic',
   'minPriceGp',
@@ -140,12 +155,20 @@ const SEARCH_CACHE_KEY_FIELDS: readonly (keyof CompendiumSearchQuery)[] = [
 export function compendiumSearchCacheKey(query: CompendiumSearchQuery): string {
   const parts: unknown[] = [];
   for (const field of SEARCH_CACHE_KEY_FIELDS) {
-    const value =
-      field === 'sources'
-        ? normalizedSourceCacheKey(query)
-        : field === 'castingTimes'
-          ? normalizedCastingTimesCacheKey(query)
-          : query[field];
+    let value: unknown;
+    if (field === 'sources') value = normalizedSourceCacheKey(query);
+    else if (field === 'castingTimes') value = normalizedCastingTimesCacheKey(query);
+    else if (field === 'weaponCategories') {
+      value = normalizedStringSelectionCacheKey(query.weaponCategories);
+    } else if (field === 'weaponGroups') {
+      value = normalizedStringSelectionCacheKey(query.weaponGroups);
+    } else if (field === 'armorCategories') {
+      value = normalizedStringSelectionCacheKey(query.armorCategories);
+    } else if (field === 'armorGroups') {
+      value = normalizedStringSelectionCacheKey(query.armorGroups);
+    } else if (field === 'weaponArmorFilterMode') {
+      value = normalizedWeaponArmorModeCacheKey(query.weaponArmorFilterMode);
+    } else value = query[field];
     parts.push(value === undefined ? null : value);
   }
   return JSON.stringify(parts);
@@ -192,6 +215,7 @@ export function matchesCompendiumFacets(
     weaponGroups: ReadonlySet<string> | null;
     armorCategories: ReadonlySet<string> | null;
     armorGroups: ReadonlySet<string> | null;
+    weaponArmorFilterMode: 'legacy' | 'foundry';
     consumableCategories: ReadonlySet<string> | null;
     featCategories: ReadonlySet<string> | null;
     spellCategories: ReadonlySet<string> | null;
@@ -319,38 +343,71 @@ export function matchesCompendiumFacets(
       : query.weaponCategories?.length
         ? new Set<string>(query.weaponCategories)
         : null;
-  if (
-    weaponCategories &&
-    (!facets.weaponCategory || !weaponCategories.has(facets.weaponCategory))
-  ) {
-    return false;
-  }
-
   const weaponGroups =
     compiled !== undefined
       ? compiled.weaponGroups
       : query.weaponGroups?.length
         ? new Set<string>(query.weaponGroups)
         : null;
-  if (weaponGroups && (!facets.weaponGroup || !weaponGroups.has(facets.weaponGroup))) return false;
-
   const armorCategories =
     compiled !== undefined
       ? compiled.armorCategories
       : query.armorCategories?.length
         ? new Set<string>(query.armorCategories)
         : null;
-  if (armorCategories && (!facets.armorCategory || !armorCategories.has(facets.armorCategory))) {
-    return false;
-  }
-
   const armorGroups =
     compiled !== undefined
       ? compiled.armorGroups
       : query.armorGroups?.length
         ? new Set<string>(query.armorGroups)
         : null;
-  if (armorGroups && (!facets.armorGroup || !armorGroups.has(facets.armorGroup))) return false;
+  const weaponArmorFilterMode: 'legacy' | 'foundry' =
+    compiled !== undefined
+      ? compiled.weaponArmorFilterMode
+      : query.weaponArmorFilterMode === 'foundry'
+        ? 'foundry'
+        : 'legacy';
+
+  if (weaponArmorFilterMode === 'foundry') {
+    // PF2e equipment tab: all selected categories and groups of one panel are OR-ed together.
+    const hasWeaponCategories = Boolean(weaponCategories && weaponCategories.size > 0);
+    const hasWeaponGroups = Boolean(weaponGroups && weaponGroups.size > 0);
+    if (hasWeaponCategories || hasWeaponGroups) {
+      const matchesCategory = Boolean(
+        facets.weaponCategory && weaponCategories?.has(facets.weaponCategory),
+      );
+      const matchesGroup = Boolean(facets.weaponGroup && weaponGroups?.has(facets.weaponGroup));
+      if (!matchesCategory && !matchesGroup) return false;
+    }
+
+    const hasArmorCategories = Boolean(armorCategories && armorCategories.size > 0);
+    const hasArmorGroups = Boolean(armorGroups && armorGroups.size > 0);
+    if (hasArmorCategories || hasArmorGroups) {
+      const matchesCategory = Boolean(
+        facets.armorCategory && armorCategories?.has(facets.armorCategory),
+      );
+      const matchesGroup = Boolean(facets.armorGroup && armorGroups?.has(facets.armorGroup));
+      if (!matchesCategory && !matchesGroup) return false;
+    }
+  } else {
+    // Legacy Delve contract: OR inside each list, AND between category and group / weapon and armor.
+    if (
+      weaponCategories &&
+      (!facets.weaponCategory || !weaponCategories.has(facets.weaponCategory))
+    ) {
+      return false;
+    }
+    if (weaponGroups && (!facets.weaponGroup || !weaponGroups.has(facets.weaponGroup))) {
+      return false;
+    }
+    if (
+      armorCategories &&
+      (!facets.armorCategory || !armorCategories.has(facets.armorCategory))
+    ) {
+      return false;
+    }
+    if (armorGroups && (!facets.armorGroup || !armorGroups.has(facets.armorGroup))) return false;
+  }
 
   const consumableCategories =
     compiled !== undefined
@@ -675,6 +732,10 @@ export class CompendiumSearchCore {
 
     const sources = new Set<string>();
     const castingTimes = new Set<string>();
+    const weaponCategories = new Set<string>();
+    const weaponGroups = new Set<string>();
+    const armorCategories = new Set<string>();
+    const armorGroups = new Set<string>();
     const traitCounts = new Map<string, number>();
     let totalCount = 0;
     let translatedCount = 0;
@@ -685,6 +746,13 @@ export class CompendiumSearchCore {
       if (rec.hasRu) translatedCount++;
       if (rec.entry.source) sources.add(rec.entry.source);
       if (rec.facets.castingTime) castingTimes.add(rec.facets.castingTime);
+      if (rec.entry.category === 'weapon') {
+        if (rec.facets.weaponCategory) weaponCategories.add(rec.facets.weaponCategory);
+        if (rec.facets.weaponGroup) weaponGroups.add(rec.facets.weaponGroup);
+      } else if (rec.entry.category === 'armor') {
+        if (rec.facets.armorCategory) armorCategories.add(rec.facets.armorCategory);
+        if (rec.facets.armorGroup) armorGroups.add(rec.facets.armorGroup);
+      }
       for (const tr of rec.entry.traits) {
         const key = tr.toLowerCase();
         traitCounts.set(key, (traitCounts.get(key) ?? 0) + 1);
@@ -702,6 +770,10 @@ export class CompendiumSearchCore {
       sources: [...sources].sort((a, b) => a.localeCompare(b)),
       traits: sortedTraits,
       castingTimes: sortCastingTimes(castingTimes),
+      weaponCategories: [...weaponCategories].sort((a, b) => a.localeCompare(b)),
+      weaponGroups: [...weaponGroups].sort((a, b) => a.localeCompare(b)),
+      armorCategories: [...armorCategories].sort((a, b) => a.localeCompare(b)),
+      armorGroups: [...armorGroups].sort((a, b) => a.localeCompare(b)),
       // The names that sheets and chat cards use win, so that a trait has one name everywhere
       traitLabels: { ...this.traitLabels, ...CORE_TRAIT_LABELS_RU },
     };
@@ -751,6 +823,8 @@ export class CompendiumSearchCore {
           ? new Set<string>(query.armorCategories)
           : null,
         armorGroups: query.armorGroups?.length ? new Set<string>(query.armorGroups) : null,
+        weaponArmorFilterMode:
+          query.weaponArmorFilterMode === 'foundry' ? ('foundry' as const) : ('legacy' as const),
         consumableCategories: query.consumableCategories?.length
           ? new Set<string>(query.consumableCategories)
           : null,
