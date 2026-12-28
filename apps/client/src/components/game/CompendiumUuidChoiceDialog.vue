@@ -70,6 +70,7 @@ function shortIdentifier(entryId: string): string {
 <template>
   <DuiDialog
     open
+    :modal="false"
     size="sm"
     :title="t('game.compendiumLink.ambiguousTitle')"
     @close="emit('close')"
@@ -114,11 +115,7 @@ function shortIdentifier(entryId: string): string {
                 <span v-if="typeof candidate.level === 'number'" class="cucd-level">
                   {{ t('game.compendiumLink.level', { level: candidate.level }) }}
                 </span>
-                <span
-                  v-if="showIdentifier(candidate)"
-                  class="cucd-id"
-                  :title="candidate.entryId"
-                >
+                <span v-if="showIdentifier(candidate)" class="cucd-id" :title="candidate.entryId">
                   {{
                     t('game.compendiumLink.identifier', {
                       id: shortIdentifier(candidate.entryId),

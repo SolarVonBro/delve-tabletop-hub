@@ -79,9 +79,7 @@ describe('compendium UUID choice dialog', () => {
     expect(rows[0]!.text()).toContain('Уровень 1');
     expect(rows[0]!.text()).toContain('bbbb2222');
     expect(rows[1]!.text()).toContain('dddd4444');
-    expect(rows[0]!.find('img').attributes('src')).toBe(
-      '/resolved/feat/icons/feats/shield.webp',
-    );
+    expect(rows[0]!.find('img').attributes('src')).toBe('/resolved/feat/icons/feats/shield.webp');
     const previewButtons = wrapper.findAll('[data-testid="compendium-uuid-preview"]');
     expect(previewButtons).toHaveLength(2);
     expect(previewButtons[0]!.attributes('aria-label')).toContain('Блок щитом');
@@ -92,6 +90,13 @@ describe('compendium UUID choice dialog', () => {
 
     await rows[1]!.trigger('click');
     expect(wrapper.emitted('pick')).toEqual([[FEAT_B]]);
+  });
+
+  it('keeps the chooser open as a non-modal dialog so candidate previews can be inspected', () => {
+    const wrapper = mountDialog([FEAT_A, FEAT_B]);
+    expect(wrapper.find('.dui-dialog').attributes('aria-modal')).toBe('false');
+    expect(wrapper.find('.dui-dialog-scrim').classes()).toContain('free');
+    wrapper.unmount();
   });
 
   it('asks for explicit confirmation when only one candidate is left', async () => {

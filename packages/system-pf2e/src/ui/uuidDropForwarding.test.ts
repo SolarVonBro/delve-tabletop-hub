@@ -55,6 +55,25 @@ describe('PF2e sheet drops: compendium UUID forwarding', () => {
     );
   });
 
+  it('preserves both UUID fields and a raw document through payloadOf', () => {
+    const rawDocument = { name: 'Potion', type: 'consumable', system: { slug: 'potion' } };
+    expect(
+      payloadOf({
+        kind: 'CompendiumUuid',
+        uuid: 'Compendium.pf2e.equipment-srd.Item.elixirAAAAAAAAAA',
+        name: 'Elixir of Life',
+        itemType: 'consumable',
+        rawDocument,
+      }),
+    ).toMatchObject({
+      kind: 'CompendiumUuid',
+      uuid: 'Compendium.pf2e.equipment-srd.Item.elixirAAAAAAAAAA',
+      name: 'Elixir of Life',
+      itemType: 'consumable',
+      rawDocument,
+    });
+  });
+
   it('passes an unresolved UUID payload to the existing host drop handler without an entry id', () => {
     const raw = {
       kind: 'CompendiumUuid',

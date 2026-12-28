@@ -6,6 +6,7 @@ import {
   castingTimesDataId,
   createCompendiumRuntimeClient,
   extractEntryFacets,
+  formatTraitLabel,
   handleCompendiumRequest,
   type CompendiumWorkerRequest,
   type CompendiumWorkerResponse,
@@ -250,6 +251,55 @@ describe('LazyPf2eCompendiumStore SQLite index versioning and readiness', () => 
     store.dispose();
   });
 
+  it('upgrades an old search-v2 index so slug and Russian trait labels are searchable', async () => {
+    const entries = [
+      makeCompendiumEntry(0, {
+        id: 'slug-0',
+        slug: 'zqxunique-slug',
+        nameRu: 'Огненный шар',
+        nameEn: 'Custom Fireball',
+        traits: ['fire'],
+      }),
+      makeCompendiumEntry(1, {
+        id: 'slug-1',
+        slug: 'other-item',
+        nameRu: 'Другой предмет',
+        nameEn: 'Other Item',
+        traits: ['cold'],
+      }),
+    ];
+    const fixture = buildSegmentedCompendiumFixture(entries);
+    const backend = createTestSqliteBackend(entries, {
+      seededVersion: '1.7.0+fixture-1+search-v2+ct:none',
+    });
+    const seedSpy = vi.spyOn(backend, 'seedPack');
+    const store = new LazyPf2eCompendiumStore({
+      backend,
+      compendiumUrl: fixture.indexUrl,
+      fetchImpl: fixture.fetchImpl,
+      versionStamp: '1.7.0',
+    });
+
+    const state = await store.ensureLoaded();
+    expect(state.content).toBe('full');
+    expect(seedSpy).toHaveBeenCalledTimes(1);
+    expect(seedSpy.mock.calls[0]?.[1]).toContain('+search-v3+');
+
+    const ruTrait = formatTraitLabel('fire', 'ru');
+    expect(backend.records.find((it) => it.id === 'slug-0')?.description).toContain(
+      'zqxunique-slug',
+    );
+    expect(backend.records.find((it) => it.id === 'slug-0')?.description).toContain(ruTrait);
+
+    const bySlug = await store.searchEntries({ text: 'zqxunique-slug', limit: 10 });
+    expect(bySlug.backend).toBe('sqlite-fts5');
+    expect(bySlug.entries.map((it) => it.id)).toEqual(['slug-0']);
+    const byTrait = await store.searchEntries({ text: ruTrait, limit: 10 });
+    expect(byTrait.backend).toBe('sqlite-fts5');
+    expect(byTrait.entries.map((it) => it.id)).toContain('slug-0');
+    store.dispose();
+  });
+
   it('does not reseed when the stamp is current and the stored count is complete', async () => {
     const backend = createTestSqliteBackend(coreEntries, { seededVersion: CORE_STAMP });
     const seedSpy = vi.spyOn(backend, 'seedPack');
@@ -351,9 +401,7 @@ describe('LazyPf2eCompendiumStore SQLite index versioning and readiness', () => 
     const second = await store.searchEntries({ text: sampleText });
     expect(first.backend).toBe('memory');
     expect(second.backend).toBe('memory');
-    expect(second.entries.map((entry) => entry.id)).toEqual(
-      first.entries.map((entry) => entry.id),
-    );
+    expect(second.entries.map((entry) => entry.id)).toEqual(first.entries.map((entry) => entry.id));
     expect(searchSpy).not.toHaveBeenCalled();
     store.dispose();
   });

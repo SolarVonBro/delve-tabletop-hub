@@ -18,6 +18,7 @@ import { createPf2eActor, createPf2eItem } from '../../schemas/index.js';
 import { pf2eUiMessagesEn } from '../i18n/pf2eUiMessages.js';
 import Pf2eCharacterSheet from '../Pf2eCharacterSheet.vue';
 import Pf2eFormulaPicker from './Pf2eFormulaPicker.vue';
+import { formulaRefOf } from './craftingSheet.js';
 
 type Raw = Record<string, unknown>;
 
@@ -366,5 +367,61 @@ describe('effects', () => {
     expect(byId('pf2e-affliction-row').text()).toContain('Disease');
     const healthy = await open(who([]), { tab: 'effects' });
     expect(() => healthy.byId('pf2e-afflictions')).toThrow();
+  });
+});
+
+describe('formula references from compendium UUID links', () => {
+  const actor = who([]);
+  const ctx = { isGm: true, draggedItem: () => null } as unknown as SheetContext<ActorDocument>;
+
+  it('keeps the complete UUID and pack for a potion dragged from a journal or an item description', () => {
+    const journalLink = 'Compendium.pf2e.equipment-srd.Item.elixirAAAAAAAAAA';
+    const descriptionLink = 'Compendium.pf2e.equipment-srd.Item.Healing Potion';
+    expect(
+      formulaRefOf(ctx, actor, { kind: 'CompendiumUuid', uuid: journalLink, name: 'Elixir' }),
+    ).toBe(journalLink);
+    expect(
+      formulaRefOf(ctx, actor, {
+        kind: 'CompendiumUuid',
+        uuid: descriptionLink,
+        name: 'Healing Potion',
+      }),
+    ).toBe(descriptionLink);
+  });
+
+  it('keeps the existing CompendiumEntry and world item paths', () => {
+    expect(
+      formulaRefOf(ctx, actor, {
+        kind: 'CompendiumEntry',
+        documentType: 'Item',
+        id: 'fvtt-elixirAAAAAAAAAA',
+      }),
+    ).toBe('Compendium.pf2e.equipment-srd.Item.elixirAAAAAAAAAA');
+    expect(formulaRefOf(ctx, actor, { kind: 'Item', id: 'world-potion' })).toBe(
+      'Item.world-potion',
+    );
+  });
+
+  it('never turns unsupported links or non-item documents into formulas', () => {
+    for (const uuid of [
+      'Compendium.pf2e.pathfinder-monster-core.Actor.goblin-warrior',
+      'Compendium.pf2e.journals.JournalEntry.aaaaBBBBccccDDDD',
+      'Compendium.pf2e.equipment-srd.JournalEntry.entry',
+      'Actor.hero-1',
+      'JournalEntry.log-1',
+      'not-a-uuid',
+    ]) {
+      expect(formulaRefOf(ctx, actor, { kind: 'CompendiumUuid', uuid }), uuid).toBeNull();
+    }
+  });
+
+  it('learns a UUID formula once when the same compendium link is dropped again', async () => {
+    const { byId, doc } = await open(who(['sword']));
+    const card = { kind: 'CompendiumUuid', uuid: uuid('elixir'), name: 'elixir' };
+    await byId('pf2e-formula-book').trigger('drop', drag(card));
+    await flushPromises();
+    await byId('pf2e-formula-book').trigger('drop', drag(card));
+    await flushPromises();
+    expect(formulasOf(doc())).toEqual([uuid('sword'), uuid('elixir')]);
   });
 });

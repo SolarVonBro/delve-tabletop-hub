@@ -96,6 +96,19 @@ export function useCrafting(
   };
 }
 
+/** A compendium item UUID usable as a formula link: preserves the full UUID and rejects other document types. */
+function compendiumFormulaRef(raw: string): string | null {
+  const uuid = raw.trim();
+  if (!uuid) return null;
+  if (uuid.startsWith('slug:')) return /^slug:[^:]+:.+$/.test(uuid) ? uuid : null;
+  if (!uuid.startsWith('Compendium.')) return null;
+  const parts = uuid.split('.');
+  if (parts.length < 4 || !parts[2] || !parts[parts.length - 1]) return null;
+  // `Compendium.scope.pack.Item.key`; a missing document type is accepted for the short form.
+  if (parts.length >= 5 && parts[3] !== 'Item') return null;
+  return uuid;
+}
+
 /** Reference to the item behind a dragged card; `null` = it cannot be a formula. */
 export function formulaRefOf(
   ctx: Ctx,
@@ -104,6 +117,7 @@ export function formulaRefOf(
 ): string | null {
   const id = text(data.id);
   if (data.kind === FORMULA_DRAG) return text(data.uuid) || null;
+  if (data.kind === 'CompendiumUuid') return compendiumFormulaRef(text(data.uuid));
   if (data.kind === 'CompendiumEntry') {
     return data.documentType === 'Item'
       ? `Compendium.pf2e.equipment-srd.Item.${id.replace(/^fvtt-/, '')}`

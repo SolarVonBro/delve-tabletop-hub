@@ -163,7 +163,7 @@ const hasRoutine = computed(() => rawSys.value.details.routine.trim() !== '');
 const hasReset = computed(() => rawSys.value.details.reset.trim() !== '');
 const hasPublication = computed(() => rawSys.value.details.publication.title.trim() !== '');
 
-const { dragCard, dragItem, dropSheet } = useSheetDrag(props.ctx, prepared);
+const { dragCard, dragItem, dropSheet } = useSheetDrag(() => props.ctx, prepared);
 
 function dragStrike(ev: DragEvent, strike: PreparedNpcStrike): void {
   dragCard(ev, {
@@ -218,7 +218,9 @@ function dragStrike(ev: DragEvent, strike: PreparedNpcStrike): void {
           <div class="pf2e-card-head stealth-head">
             <div class="stealth-title">
               <span
-                v-tooltip="derived.stealth ? formatBreakdownTooltip(derived.stealth, loc) : undefined"
+                v-tooltip="
+                  derived.stealth ? formatBreakdownTooltip(derived.stealth, loc) : undefined
+                "
               >
                 {{ t('pf2e.hazard.stealthDc') }}
               </span>
@@ -236,7 +238,9 @@ function dragStrike(ev: DragEvent, strike: PreparedNpcStrike): void {
               />
               <strong
                 v-else
-                v-tooltip="derived.stealth ? formatBreakdownTooltip(derived.stealth, loc) : undefined"
+                v-tooltip="
+                  derived.stealth ? formatBreakdownTooltip(derived.stealth, loc) : undefined
+                "
                 class="dc-val"
                 data-testid="pf2e-hazard-stealth-dc"
               >

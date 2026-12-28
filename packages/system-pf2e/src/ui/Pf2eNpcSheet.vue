@@ -113,7 +113,7 @@ function rollSpellAttack(entryId: string, ev?: MouseEvent): void {
   });
 }
 
-const { dragCard, dragItem, dropSheet, dropGear } = useSheetDrag(props.ctx, preparedNpc);
+const { dragCard, dragItem, dropSheet, dropGear } = useSheetDrag(() => props.ctx, preparedNpc);
 
 /** Attacks and actions of the first tab, told apart by their icons. */
 const dragRow = (ev: DragEvent, { type, img, ...row }: SheetDragPayload): void =>

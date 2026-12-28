@@ -4,6 +4,7 @@ import { mount, type VueWrapper } from '@vue/test-utils';
 import { defineComponent, h, ref } from 'vue';
 import { OWNERSHIP_LEVELS, type ActorDocument } from '@delve/shared';
 import { ExtensionRegistry, type SheetContext, type SheetDropPayload } from '@delve/sdk';
+import { createDelveUi } from '@delve/ui';
 import DocumentSheetWindow from './DocumentSheetWindow.vue';
 
 const StubSheet = defineComponent({ name: 'StubSheet', setup: () => () => h('div', 'sheet') });
@@ -60,6 +61,7 @@ function mountSheet(ctx: SheetContext<ActorDocument>) {
       windowId: 'sheet:Actor:hero-1',
       panel: { component: StubSheet, arg: '' },
     },
+    global: { plugins: [createDelveUi()] },
   });
   return wrapper;
 }

@@ -161,16 +161,34 @@ describe('PF2e item and actor sheets in read-only compendium preview', () => {
       expect(host.wrapper.find('[data-testid="pf2e-rule-visual-save"]').exists()).toBe(false);
 
       const tabs = host.wrapper.findAll('.dui-tabs .tab');
-      expect(tabs).toHaveLength(3);
+      const physical = [
+        'weapon',
+        'armor',
+        'shield',
+        'consumable',
+        'backpack',
+        'equipment',
+        'ammo',
+        'book',
+        'treasure',
+        'kit',
+      ].includes(doc.type);
+      expect(tabs).toHaveLength(physical ? 4 : 3);
       expect(tabs[0]!.text()).toBe('Описание');
+      if (physical) expect(tabs[2]!.text()).toBe('Мистификация');
       await tabs[1]!.trigger('click');
       await flushPromises();
       expect(host.wrapper.html()).toContain('pf2e-scroll');
-      await tabs[2]!.trigger('click');
+      await tabs[physical ? 3 : 2]!.trigger('click');
       await flushPromises();
-      expect(host.wrapper.findAll('[data-testid="pf2e-rule-row"]').length).toBe(doc.system.rules?.length ?? 0);
+      expect(host.wrapper.findAll('[data-testid="rule-card"]').length).toBe(
+        doc.system.rules?.length ?? 0,
+      );
       if ((doc.system.rules?.length ?? 0) > 0) {
-        expect(host.wrapper.text()).toContain(String(doc.system.rules?.[0]?.['key']));
+        // The Foundry-compatible rules UI shows the localized rule card rather than the raw key.
+        expect(host.wrapper.find('[data-testid="rule-card"]').text().trim().length).toBeGreaterThan(
+          0,
+        );
       }
 
       // Read-only preview never edits or rolls; the temporary document keeps its data.
@@ -294,7 +312,9 @@ describe('PF2e item and actor sheets in read-only compendium preview', () => {
     expect(host.wrapper.find('[data-testid="pf2e-hazard-description"]').exists()).toBe(true);
     expect(host.wrapper.find('.delve-check-btn').exists()).toBe(true);
     expect(host.wrapper.find('[aria-label="Ownership"]').exists()).toBe(false);
-    expect(host.wrapper.find('[data-testid="pf2e-hazard-roll-init"]').attributes('disabled')).toBeDefined();
+    expect(
+      host.wrapper.find('[data-testid="pf2e-hazard-roll-init"]').attributes('disabled'),
+    ).toBeDefined();
     await host.wrapper.get('[data-testid="pf2e-hazard-roll-init"]').trigger('click');
     expect(host.rolls).toEqual([]);
     expect(host.updates).toEqual([]);
@@ -340,7 +360,8 @@ describe('PF2e item and actor sheets in read-only compendium preview', () => {
       system: {
         category: 'familiar',
         actionType: 'passive',
-        description: '<p>@Check[type:will|dc:12] @UUID[Compendium.pf2e.spells-srd.Item.Fireball]{Fireball}</p>',
+        description:
+          '<p>@Check[type:will|dc:12] @UUID[Compendium.pf2e.spells-srd.Item.Fireball]{Fireball}</p>',
         rules: [
           {
             key: 'ActiveEffectLike',

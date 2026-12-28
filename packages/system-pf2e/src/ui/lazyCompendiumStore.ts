@@ -121,8 +121,49 @@ export class LazyPf2eCompendiumStore {
 
   async ensureLoaded(): Promise<CompendiumLoadState> {
     if (this.loadPromise) return this.loadPromise;
-    this.loadPromise = this.doLoad();
-    return this.loadPromise;
+    if (this.disposed) return this.loadState();
+    const attempt = this.doLoad();
+    this.loadPromise = attempt;
+    try {
+      const state = await attempt;
+      if (this.loadPromise === attempt && !this.disposed) {
+        if (this.loadFailed) {
+          // A fallback result is not a completed load: allow an explicit retry and drop failed state.
+          this.loadPromise = null;
+          this.loaded = false;
+          this.clearFailedLoad();
+        }
+      }
+      return state;
+    } catch (error) {
+      if (this.loadPromise === attempt) {
+        this.loadPromise = null;
+        this.loaded = false;
+        this.clearFailedLoad();
+      }
+      throw error;
+    }
+  }
+
+  private loadState(): CompendiumLoadState {
+    return {
+      count: this.full ? this.fullCount : this.compendium.size,
+      backend: this.backendKind,
+      content: this.full ? 'full' : 'core',
+      runtime: this.runtime?.mode ?? 'inline',
+    };
+  }
+
+  private clearFailedLoad(): void {
+    this.runtime?.dispose();
+    this.runtime = null;
+    this.full = false;
+    this.contentVersion = '';
+    this.fullCount = 0;
+    this.traitLabels = CORE_TRAIT_LABELS_RU;
+    this.sqliteReady = false;
+    this.sqliteSearchCache = null;
+    this.castingTimeDataId = 'ct:none';
   }
 
   dispose(): void {
@@ -139,12 +180,17 @@ export class LazyPf2eCompendiumStore {
     this.sqliteSearchCache = null;
     this.castingTimeDataId = 'ct:none';
     if (this.compendiumUrl && this.fetchImpl) {
+      let runtime: CompendiumRuntimeApi | null = null;
       try {
-        const runtime = createCompendiumRuntimeClient({
+        runtime = createCompendiumRuntimeClient({
           workerFactory: this.workerFactory,
           fetchImpl: this.fetchImpl,
         });
         const info = await runtime.load(this.absoluteUrl(this.compendiumUrl));
+        if (this.disposed) {
+          runtime.dispose();
+          return this.loadState();
+        }
         if ((info.schemaVersion === 2 || info.schemaVersion === 3) && info.count > 0) {
           this.runtime = runtime;
           this.full = true;
@@ -152,6 +198,10 @@ export class LazyPf2eCompendiumStore {
           this.fullCount = info.count;
           this.castingTimeDataId = info.castingTimeDataId ?? 'ct:none';
           const catalog = await runtime.getFacetCatalog();
+          if (this.disposed) {
+            this.clearFailedLoad();
+            return this.loadState();
+          }
           this.traitLabels = catalog.traitLabels;
           this.compendium.setTraitLabels(catalog.traitLabels);
         } else {
@@ -162,9 +212,13 @@ export class LazyPf2eCompendiumStore {
         }
       } catch {
         // Offline / no built compendium: the built-in set is already loaded.
+        if (this.runtime !== runtime) runtime?.dispose();
+        this.clearFailedLoad();
         this.loadFailed = true;
       }
     }
+
+    if (this.disposed) return this.loadState();
 
     if (this.backend) {
       const contentStamp = this.full ? this.contentVersion : 'core';
@@ -174,8 +228,7 @@ export class LazyPf2eCompendiumStore {
         const used = new Map<string, string>();
         for (const entry of coreEntries) {
           if (entry.category !== 'spell') continue;
-          const castingTime =
-            entry.facets?.castingTime ?? extractEntryFacets(entry).castingTime;
+          const castingTime = entry.facets?.castingTime ?? extractEntryFacets(entry).castingTime;
           if (castingTime) used.set(entry.id, castingTime);
         }
         castingTimeStamp = castingTimesDataId(used.size > 0 ? 'index' : 'none', used);
@@ -187,17 +240,12 @@ export class LazyPf2eCompendiumStore {
       try {
         const expectedCount = this.full ? this.fullCount : this.compendium.size;
         const seededVersion = await this.backend.getSeededVersion(PACK_KEY);
-        const existingCount =
-          seededVersion === stamp ? await this.backend.count(PACK_KEY) : 0;
+        const existingCount = seededVersion === stamp ? await this.backend.count(PACK_KEY) : 0;
         if (seededVersion !== stamp || existingCount !== expectedCount) {
           const entries =
-            this.full && this.runtime
-              ? await this.runtime.summaries()
-              : (coreEntries ?? []);
+            this.full && this.runtime ? await this.runtime.summaries() : (coreEntries ?? []);
           const records: CompendiumBackendRecord[] = entries.map((entry) => {
-            const traitsRu = entry.traits.map((tr) =>
-              formatTraitLabel(tr, 'ru', this.traitLabels),
-            );
+            const traitsRu = entry.traits.map((tr) => formatTraitLabel(tr, 'ru', this.traitLabels));
             return {
               id: entry.id,
               name: entry.nameRu || entry.nameEn,
@@ -222,13 +270,8 @@ export class LazyPf2eCompendiumStore {
       }
     }
 
-    this.loaded = true;
-    return {
-      count: this.full ? this.fullCount : this.compendium.size,
-      backend: this.backendKind,
-      content: this.full ? 'full' : 'core',
-      runtime: this.runtime?.mode ?? 'inline',
-    };
+    this.loaded = !this.disposed;
+    return this.loadState();
   }
 
   private absoluteUrl(url: string): string {
@@ -304,11 +347,7 @@ export class LazyPf2eCompendiumStore {
     await this.ensureLoaded();
     const t0 = performance.now();
 
-    if (
-      this.sqliteReady &&
-      this.backend?.backend === 'sqlite-fts5' &&
-      query.text?.trim()
-    ) {
+    if (this.sqliteReady && this.backend?.backend === 'sqlite-fts5' && query.text?.trim()) {
       try {
         const ordered = await this.searchSqliteFull(query);
         const { offset, limit } = normalizeSearchPagination(query, SQLITE_DEFAULT_LIMIT);

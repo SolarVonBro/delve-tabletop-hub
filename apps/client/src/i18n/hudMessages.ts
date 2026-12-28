@@ -87,6 +87,7 @@ export const hudMessagesRu = {
     sheet: {
       shown: 'Лист показан игрокам: {n}',
       noPlayers: 'Нет подключённых игроков с доступом к этому листу.',
+      noItemAccess: 'У вас нет доступа к этому предмету.',
     },
     healthStatus: {
       title: 'Статусы здоровья',
@@ -327,6 +328,7 @@ export const hudMessagesEn: typeof hudMessagesRu = {
     sheet: {
       shown: 'Sheet shown to players: {n}',
       noPlayers: 'No connected players have permission to view this sheet.',
+      noItemAccess: 'You do not have access to this item.',
     },
     healthStatus: {
       title: 'Health Statuses',

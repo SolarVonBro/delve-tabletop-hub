@@ -78,6 +78,7 @@ const mode = (isMelee: boolean): string => (isMelee ? 'melee' : 'ranged');
             :attacks="usage.attacks"
             :damage="usage.damage"
             :critical="usage.critical"
+            :readonly="ctx.isCompendiumPreview"
             :test-id="`pf2e-blast-${mode(usage.isMelee)}`"
             @attack="
               (step, ev) => act(`blast-attack:${blast.element}:${mode(usage.isMelee)}:${step}`, ev)

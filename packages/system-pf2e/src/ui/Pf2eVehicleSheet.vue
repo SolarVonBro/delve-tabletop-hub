@@ -8,11 +8,7 @@ import {
 } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import { DuiEnrichedText, DuiIcon, useI18n } from '@delve/ui';
-import {
-  livePreparation,
-  prepareVehicleData,
-  type VehicleDerivedData,
-} from '../actors/index.js';
+import { livePreparation, prepareVehicleData, type VehicleDerivedData } from '../actors/index.js';
 import { formatTraitLabel } from '../compendium/index.js';
 import { itemCard } from '../hud/itemCards.js';
 import { VehicleSystemSchema, type VehicleSystemData } from '../schemas/index.js';
@@ -142,7 +138,7 @@ const limitedPortrait = computed(() => {
   return own || heraldicPortraitDataUrl({ seed: id, name, size: 256 });
 });
 
-const { dragItem, dropSheet, dropGear } = useSheetDrag(props.ctx, prepared);
+const { dragItem, dropSheet, dropGear } = useSheetDrag(() => props.ctx, prepared);
 </script>
 
 <template>

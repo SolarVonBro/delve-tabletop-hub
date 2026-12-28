@@ -177,6 +177,7 @@ const weaponTraits = computed(
             :damage="usage.damage"
             :critical="usage.critical"
             :disabled="isSpent"
+            :readonly="ctx.isCompendiumPreview"
             :test-id="usage.label ? 'pf2e-strike-alt' : 'pf2e-strike'"
             @attack="(step, ev) => act(`strike-attack:${attack.itemId}:${step}${usage.suffix}`, ev)"
             @damage="

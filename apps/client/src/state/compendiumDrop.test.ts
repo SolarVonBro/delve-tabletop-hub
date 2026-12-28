@@ -2,22 +2,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
 import { nextTick } from 'vue';
-import type { ActorDocument, ItemDocument, TokenDocument } from '@delve/shared';
+import {
+  createDocument,
+  type ActorDocument,
+  type ItemDocument,
+  type TokenDocument,
+} from '@delve/shared';
 import type { CompendiumUuidCandidate, CompendiumUuidResolution } from '@delve/sdk';
 import { buildEmbedItemOnTokenMutation } from './tokenActorSync';
 import { createDelveUi } from '@delve/ui';
 import CompendiumUuidChoiceDialog from '../components/game/CompendiumUuidChoiceDialog.vue';
-import {
-  compendiumLinkMessagesEn,
-  compendiumLinkMessagesRu,
-} from '../i18n/compendiumLinkMessages';
+import { compendiumLinkMessagesEn, compendiumLinkMessagesRu } from '../i18n/compendiumLinkMessages';
 import type { DelveDragPayload } from './dragDrop';
-import {
-  CompendiumLinkController,
-  type CompendiumLinkDeps,
-} from './compendiumLinks';
+import { CompendiumLinkController, type CompendiumLinkDeps } from './compendiumLinks';
 import {
   buildResolvedCompendiumDragPayload,
+  captureCanvasDropPoint,
+  resolveCompendiumUuidItemDrop,
   runCompendiumUuidDrop,
   sameCompendiumDropTarget,
   sourceOfCompendiumUuidDrag,
@@ -84,14 +85,14 @@ afterEach(() => {
   controllers.length = 0;
 });
 
-function setup(overrides: {
-  resolve?: (uuid: string) => Promise<CompendiumUuidResolution>;
-  resolverPresent?: boolean;
-} = {}) {
+function setup(
+  overrides: {
+    resolve?: (uuid: string) => Promise<CompendiumUuidResolution>;
+    resolverPresent?: boolean;
+  } = {},
+) {
   let worldKey = 'world-1';
-  const resolve = vi.fn(
-    overrides.resolve ?? (async (_uuid: string) => okItem()),
-  );
+  const resolve = vi.fn(overrides.resolve ?? (async (_uuid: string) => okItem()));
   const preview = vi.fn(async (_entryId: string) => ({ status: 'opened' }));
   const search = vi.fn();
   const notify = vi.fn();
@@ -353,7 +354,9 @@ describe('compendium UUID drop target context', () => {
   });
 
   it('never applies a drop after its target was closed, deleted, switched or lost rights', async () => {
-    const changes: Array<[string, (initial: CompendiumDropTargetSnapshot) => CompendiumDropTargetSnapshot]> = [
+    const changes: Array<
+      [string, (initial: CompendiumDropTargetSnapshot) => CompendiumDropTargetSnapshot]
+    > = [
       ['closed sheet', (s) => ({ ...s, open: false })],
       ['deleted actor/token', (s) => ({ ...s, exists: false })],
       ['world changed', (s) => ({ ...s, worldKey: 'world-2' })],
@@ -438,10 +441,7 @@ describe('compendium UUID drop target context', () => {
     expect(world).toEqual(['Second:entry-second:actor:two']);
     gates[0]!.resolve(okItem('entry-first'));
     await expect(first).resolves.toBe('applied');
-    expect(world).toEqual([
-      'Second:entry-second:actor:two',
-      'First:entry-first:actor:one',
-    ]);
+    expect(world).toEqual(['Second:entry-second:actor:two', 'First:entry-first:actor:one']);
   });
 
   it('cancels pending drops when the link controller is disposed', async () => {
@@ -460,12 +460,189 @@ describe('compendium UUID drop target context', () => {
   });
 });
 
+describe('canvas compendium drop coordinates', () => {
+  it('captures an independent world point at drop time without converting again later', () => {
+    const mutable = { x: 0, y: 0 };
+    const screenToWorld = vi.fn((x: number, y: number) => {
+      mutable.x = x / 2 + 10;
+      mutable.y = y / 2 + 20;
+      return mutable;
+    });
+    const engine = { camera: { screenToWorld } };
+    const point = captureCanvasDropPoint(engine, 100, 60);
+    expect(screenToWorld).toHaveBeenCalledTimes(1);
+    expect(screenToWorld).toHaveBeenCalledWith(100, 60);
+    expect(point).toEqual({ x: 60, y: 50 });
+
+    // Camera movement/zoom after the drop cannot change the captured point value.
+    screenToWorld.mockImplementation(() => ({ x: 999, y: -999 }));
+    mutable.x = 500;
+    mutable.y = 500;
+    expect(point).toEqual({ x: 60, y: 50 });
+    expect(screenToWorld).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('compendium UUID item drop for item sheets', () => {
+  const fullUuid = 'Compendium.pf2e.equipment-srd.Item.elixirAAAAAAAAAA';
+  const potion = (): ItemDocument =>
+    createDocument('Item', {
+      name: 'Elixir of Life',
+      type: 'consumable',
+      flags: { core: { sourceId: 'Compendium.pf2e.other-pack.Item.old' } },
+    });
+
+  it('returns a transient item that keeps the exact original UUID and pack', async () => {
+    const h = setup({ resolve: async () => okItem('fvtt-elixirAAAAAAAAAA') });
+    const source = potion();
+    const instantiate = vi.fn(async () => source);
+    const onUnsupportedTarget = vi.fn();
+    const item = await resolveCompendiumUuidItemDrop(h.controller, h.deps(), {
+      payload: uuidPayload(fullUuid, { name: 'Elixir of Life' }),
+      validate: () => true,
+      instantiate,
+      onUnsupportedTarget,
+    });
+    expect(instantiate).toHaveBeenCalledWith('fvtt-elixirAAAAAAAAAA');
+    expect(item?.name).toBe('Elixir of Life');
+    expect(item?.flags).toMatchObject({ core: { sourceId: fullUuid } });
+    // The resolved document is separate and the transient source is not mutated.
+    expect(item).not.toBe(source);
+    expect(source.flags).toMatchObject({
+      core: { sourceId: 'Compendium.pf2e.other-pack.Item.old' },
+    });
+    expect(h.notify).not.toHaveBeenCalled();
+    expect(onUnsupportedTarget).not.toHaveBeenCalled();
+  });
+
+  it('applies the existing condition label value to a resolved condition', async () => {
+    const h = setup({ resolve: async () => okItem('fvtt-frightened') });
+    const condition = createDocument('Item', {
+      name: 'Frightened',
+      type: 'condition',
+      system: { value: { isValued: false, value: null } },
+    });
+    const item = await resolveCompendiumUuidItemDrop(h.controller, h.deps(), {
+      payload: uuidPayload('Compendium.pf2e.conditionitems.Item.TBSHQspnbcqxsmjL', {
+        name: 'Frightened 2',
+        conditionValue: 2,
+      }),
+      validate: () => true,
+      instantiate: async () => condition,
+    });
+    expect(item?.system).toMatchObject({ value: { isValued: true, value: 2 } });
+    expect(item?.flags).toMatchObject({
+      core: { sourceId: 'Compendium.pf2e.conditionitems.Item.TBSHQspnbcqxsmjL' },
+    });
+  });
+
+  it('uses the standard notices for missing, unsupported and unsupported target documents', async () => {
+    for (const [status, message, tone] of [
+      ['missing', MESSAGES.missing, 'info'],
+      ['unsupported', MESSAGES.unsupported, 'warning'],
+      ['invalid', MESSAGES.invalid, 'warning'],
+    ] as const) {
+      const h = setup({ resolve: async () => ({ status }) });
+      const instantiate = vi.fn(async () => potion());
+      const item = await resolveCompendiumUuidItemDrop(h.controller, h.deps(), {
+        payload: uuidPayload(fullUuid),
+        validate: () => true,
+        instantiate,
+      });
+      expect(item).toBeNull();
+      expect(instantiate).not.toHaveBeenCalled();
+      expect(h.notify).toHaveBeenCalledWith(message, tone);
+    }
+
+    const h = setup({
+      resolve: async () => ({
+        status: 'ok',
+        entryId: 'goblin',
+        documentType: 'Actor',
+        matchedBy: 'name',
+        packVerified: false,
+      }),
+    });
+    const onUnsupportedTarget = vi.fn();
+    const item = await resolveCompendiumUuidItemDrop(h.controller, h.deps(), {
+      payload: uuidPayload(fullUuid),
+      validate: () => true,
+      instantiate: async () => potion(),
+      onUnsupportedTarget,
+    });
+    expect(item).toBeNull();
+    expect(onUnsupportedTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets the ambiguous chooser pick an item, preview without applying, and cancel without changes', async () => {
+    const candidates = [
+      candidate('elixir-a', 'Elixir of Life'),
+      candidate('elixir-b', 'Elixir of Life'),
+    ];
+    const h = setup({ resolve: async () => ({ status: 'ambiguous', candidates }) });
+    const instantiate = vi.fn(async (entryId: string) =>
+      createDocument('Item', { name: `Made ${entryId}`, type: 'consumable' }),
+    );
+    const pending = resolveCompendiumUuidItemDrop(h.controller, h.deps(), {
+      payload: uuidPayload(fullUuid),
+      validate: () => true,
+      instantiate,
+    });
+    await vi.waitFor(() => expect(h.controller.choices.value).toHaveLength(1));
+    const choice = h.controller.choices.value[0]!;
+    expect(choice.intent).toBe('drop');
+    await h.controller.preview(choice.id, candidates[0]!, h.deps());
+    expect(h.preview).toHaveBeenCalledWith('elixir-a');
+    expect(instantiate).not.toHaveBeenCalled();
+    await h.controller.choose(choice.id, candidates[1]!, h.deps());
+    const item = await pending;
+    expect(instantiate).toHaveBeenCalledWith('elixir-b');
+    expect(item?.name).toBe('Made elixir-b');
+
+    const cancelSetup = setup({ resolve: async () => ({ status: 'ambiguous', candidates }) });
+    const cancelInstantiate = vi.fn(async () => potion());
+    const cancelled = resolveCompendiumUuidItemDrop(cancelSetup.controller, cancelSetup.deps(), {
+      payload: uuidPayload(fullUuid),
+      validate: () => true,
+      instantiate: cancelInstantiate,
+    });
+    await vi.waitFor(() => expect(cancelSetup.controller.choices.value).toHaveLength(1));
+    const cancelChoice = cancelSetup.controller.choices.value[0]!;
+    cancelSetup.controller.dismiss(cancelChoice.id);
+    expect(await cancelled).toBeNull();
+    expect(cancelInstantiate).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the target sheet after the entry was instantiated', async () => {
+    const h = setup({ resolve: async () => okItem('fvtt-elixirAAAAAAAAAA') });
+    let valid = true;
+    const instantiate = vi.fn(async () => {
+      valid = false;
+      return potion();
+    });
+    const item = await resolveCompendiumUuidItemDrop(h.controller, h.deps(), {
+      payload: uuidPayload(fullUuid),
+      validate: () => valid,
+      instantiate,
+    });
+    expect(instantiate).toHaveBeenCalledTimes(1);
+    expect(item).toBeNull();
+
+    const invalidH = setup({ resolve: async () => okItem('fvtt-elixirAAAAAAAAAA') });
+    const never = vi.fn(async () => potion());
+    const rejected = await resolveCompendiumUuidItemDrop(invalidH.controller, invalidH.deps(), {
+      payload: uuidPayload(fullUuid),
+      validate: () => false,
+      instantiate: never,
+    });
+    expect(rejected).toBeNull();
+    expect(never).not.toHaveBeenCalled();
+  });
+});
+
 describe('ambiguous compendium UUID drops', () => {
   it('picks the second candidate for the drop, keeps preview passive and applies only once', async () => {
-    const candidates = [
-      candidate('feat-1', 'Shield Block'),
-      candidate('feat-2', 'Shield Block'),
-    ];
+    const candidates = [candidate('feat-1', 'Shield Block'), candidate('feat-2', 'Shield Block')];
     const h = setup({
       resolve: async () => ({ status: 'ambiguous', candidates }),
     });
@@ -544,7 +721,11 @@ describe('ambiguous compendium UUID drops', () => {
     await h.controller.choose(choice.id, candidate('unknown', 'Other'), h.deps());
     // Invalid candidate does not close the choice.
     expect(h.controller.choices.value).toHaveLength(1);
-    await h.controller.choose(choice.id, { ...candidates[1]!, documentType: 'Scene' as 'Item' }, h.deps());
+    await h.controller.choose(
+      choice.id,
+      { ...candidates[1]!, documentType: 'Scene' as 'Item' },
+      h.deps(),
+    );
     await expect(pending).resolves.toBe('failed');
     expect(harness.apply).not.toHaveBeenCalled();
     expect(h.controller.choices.value).toEqual([]);

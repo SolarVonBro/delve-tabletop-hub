@@ -13,7 +13,7 @@ import {
   type SheetRollRequest,
   type SystemCompendiumBrowserRegistration,
 } from '@delve/sdk';
-import { createDelveI18n, createWindowManager, type WindowManager } from '@delve/ui';
+import { createDelveI18n, createDelveUi, createWindowManager, type WindowManager } from '@delve/ui';
 import DocumentSheetWindow from '../components/windows/DocumentSheetWindow.vue';
 import { mount } from '@vue/test-utils';
 import {
@@ -51,7 +51,12 @@ function makeI18n() {
   return i18n;
 }
 
-function itemDoc(entryId: string, name: string, type = 'weapon', extra: Partial<ItemDocument> = {}) {
+function itemDoc(
+  entryId: string,
+  name: string,
+  type = 'weapon',
+  extra: Partial<ItemDocument> = {},
+) {
   return createDocument('Item', {
     id: `tmp-${entryId}`,
     name,
@@ -79,14 +84,16 @@ function actorDoc(
   });
 }
 
-function setup(options: {
-  entries?: Record<
-    string,
-    { kind: 'Actor'; doc: ActorDocument } | { kind: 'Item'; doc: ItemDocument } | null
-  >;
-  instantiateEntry?: SystemCompendiumBrowserRegistration['instantiateEntry'];
-  registerSheets?: boolean;
-} = {}) {
+function setup(
+  options: {
+    entries?: Record<
+      string,
+      { kind: 'Actor'; doc: ActorDocument } | { kind: 'Item'; doc: ItemDocument } | null
+    >;
+    instantiateEntry?: SystemCompendiumBrowserRegistration['instantiateEntry'];
+    registerSheets?: boolean;
+  } = {},
+) {
   const registry = new ExtensionRegistry();
   const prepareItemData = vi.fn((item: ItemDocument, parentActor?: ActorDocument | null) => ({
     ...item,
@@ -159,7 +166,10 @@ function setup(options: {
   };
 }
 
-function ctxOf(window: WindowManager, windowId: string): SheetContext<ActorDocument | ItemDocument> {
+function ctxOf(
+  window: WindowManager,
+  windowId: string,
+): SheetContext<ActorDocument | ItemDocument> {
   const props = window.content(windowId)?.props;
   const ctx = props?.['ctx'];
   if (!ctx) throw new Error(`No SheetContext in window ${windowId}`);
@@ -217,10 +227,7 @@ describe('compendium preview controller and isolated SheetContext', () => {
 
   it('supports all four Actor sheets, opens embedded Items from the temporary Actor and keeps world collections empty', async () => {
     const embedded = itemDoc('emb-axe', 'Battle Axe', 'weapon');
-    const actorEntries: Record<
-      string,
-      { kind: 'Actor'; doc: ActorDocument }
-    > = {};
+    const actorEntries: Record<string, { kind: 'Actor'; doc: ActorDocument }> = {};
     for (const type of ['npc', 'hazard', 'vehicle', 'familiar'] as const) {
       actorEntries[`entry-${type}`] = {
         kind: 'Actor',
@@ -286,7 +293,10 @@ describe('compendium preview controller and isolated SheetContext', () => {
       'entry-npc',
       tempActor.items[0]!.id,
     )}`;
-    const embeddedResult = harness.windows.stack.list().map((w) => w.id).find((id) => id === embeddedWindowId);
+    const embeddedResult = harness.windows.stack
+      .list()
+      .map((w) => w.id)
+      .find((id) => id === embeddedWindowId);
     expect(embeddedResult).toBe(embeddedWindowId);
     const embeddedCtx = ctxOf(harness.windows, embeddedResult!) as SheetContext<ItemDocument>;
     expect(embeddedCtx.getRawDocument()?.name).toBe('Temporary Axe');
@@ -379,8 +389,7 @@ describe('compendium preview controller and isolated SheetContext', () => {
     const sameNameA = itemDoc('entry-a', 'Same Name', 'spell');
     const sameNameB = itemDoc('entry-b', 'Same Name', 'spell');
     const instantiateEntry = vi.fn(async (entryId: string) => {
-      if (entryId === 'entry-a' && instantiateEntry.mock.calls.length === 1)
-        return pending.promise;
+      if (entryId === 'entry-a' && instantiateEntry.mock.calls.length === 1) return pending.promise;
       if (entryId === 'entry-a') return { kind: 'Item' as const, doc: sameNameA };
       if (entryId === 'entry-b') return { kind: 'Item' as const, doc: sameNameB };
       return null;
@@ -459,7 +468,10 @@ describe('compendium preview controller and isolated SheetContext', () => {
     noBrowser.registerDataPipeline('test', {});
     const withoutBrowser = setup({ registerSheets: false });
     activeWindows = withoutBrowser.windows;
-    const none = await openCompendiumEntryPreview('x', withoutBrowser.deps({ registry: noBrowser }));
+    const none = await openCompendiumEntryPreview(
+      'x',
+      withoutBrowser.deps({ registry: noBrowser }),
+    );
     expect(none).toEqual({ status: 'unavailable' });
     expect(withoutBrowser.windows.stack.list()).toHaveLength(0);
 
@@ -566,16 +578,16 @@ describe('compendium preview controller and isolated SheetContext', () => {
     }
 
     const openWorldItem = vi.fn();
-    const worldResult = await openItemChoicePreview('Item.world-item-1', harness.deps(), openWorldItem);
+    const worldResult = await openItemChoicePreview(
+      'Item.world-item-1',
+      harness.deps(),
+      openWorldItem,
+    );
     expect(worldResult).toBeNull();
     expect(openWorldItem).toHaveBeenCalledWith('world-item-1');
     expect(harness.windows.stack.list()).toHaveLength(2);
 
-    const previewResult = await openItemChoicePreview(
-      'entry-par-a',
-      harness.deps(),
-      openWorldItem,
-    );
+    const previewResult = await openItemChoicePreview('entry-par-a', harness.deps(), openWorldItem);
     expect(previewResult?.status).toBe('focused');
     expect(openWorldItem).toHaveBeenCalledTimes(1);
   });
@@ -599,6 +611,7 @@ describe('compendium preview controller and isolated SheetContext', () => {
         registry: harness.registry,
         windowId: 'w-drop',
       },
+      global: { plugins: [createDelveUi()] },
     });
     const ev = new Event('drop', { bubbles: true, cancelable: true });
     Object.defineProperty(ev, 'dataTransfer', {

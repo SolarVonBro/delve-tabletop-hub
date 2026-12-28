@@ -133,10 +133,7 @@ export async function runCompendiumUuidDrop<Target>(
   const resolution = await controller.resolveForDrop(source.uuid, source.name, deps);
   if (resolution.status === 'cancelled') return 'cancelled';
   if (resolution.status !== 'ok') return 'failed';
-  if (
-    controller.isDisposed ||
-    resolveCompendiumWorldKey(deps.worldKey) !== worldKey
-  ) {
+  if (controller.isDisposed || resolveCompendiumWorldKey(deps.worldKey) !== worldKey) {
     return 'cancelled';
   }
   const entry: CompendiumResolvedEntry = {
@@ -158,4 +155,67 @@ export async function runCompendiumUuidDrop<Target>(
   } catch {
     return 'failed';
   }
+}
+
+/** Captures the independent world point of a canvas drop before any asynchronous choice. */
+export function captureCanvasDropPoint(
+  engine: {
+    readonly camera: {
+      screenToWorld(x: number, y: number): { readonly x: number; readonly y: number };
+    };
+  },
+  localX: number,
+  localY: number,
+): { readonly x: number; readonly y: number } {
+  const point = engine.camera.screenToWorld(localX, localY);
+  return { x: point.x, y: point.y };
+}
+
+export interface CompendiumUuidItemDropOptions {
+  readonly payload: DelveDragPayload;
+  /** Rechecked before and after waiting for the entry document. */
+  readonly validate: () => boolean;
+  readonly instantiate: (entryId: string) => Promise<ItemDocument | null>;
+  readonly onUnsupportedTarget?: () => void;
+}
+
+/** Keeps the exact UUID that was dragged in the created item's source id. */
+export function withCompendiumSourceUuid(item: ItemDocument, uuid: string): ItemDocument {
+  const raw = uuid.trim();
+  if (!raw) return item;
+  const flags = (item.flags ?? {}) as Record<string, unknown>;
+  const core = (flags.core ?? {}) as Record<string, unknown>;
+  return {
+    ...item,
+    flags: { ...flags, core: { ...core, sourceId: raw } },
+  } as ItemDocument;
+}
+
+/**
+ * Resolves a `CompendiumUuid` drag into a transient ItemDocument for item sheets. The document is
+ * never imported into the world; the target guard must still hold after the entry is instantiated.
+ */
+export async function resolveCompendiumUuidItemDrop(
+  controller: CompendiumLinkController,
+  deps: CompendiumLinkDeps,
+  options: CompendiumUuidItemDropOptions,
+): Promise<ItemDocument | null> {
+  let resolved: ItemDocument | null = null;
+  const result = await runCompendiumUuidDrop(controller, deps, {
+    payload: options.payload,
+    target: null,
+    accepts: (entry) => entry.documentType === 'Item',
+    validate: () => options.validate(),
+    apply: async (entry, source) => {
+      if (!options.validate()) return;
+      const item = await options.instantiate(entry.entryId);
+      if (!item || !options.validate()) return;
+      resolved = withCompendiumConditionValue(
+        withCompendiumSourceUuid(item, source.uuid),
+        source.conditionValue,
+      );
+    },
+    onUnsupportedTarget: options.onUnsupportedTarget,
+  });
+  return result === 'applied' ? resolved : null;
 }

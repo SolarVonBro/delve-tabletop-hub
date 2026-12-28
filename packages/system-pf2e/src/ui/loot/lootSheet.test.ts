@@ -71,6 +71,7 @@ async function open(actor: ActorDocument, extra: Partial<Record<keyof Ctx, unkno
     getExtraTabs: () => [],
     handleDrop: vi.fn(),
     takeItem: vi.fn(),
+    openItemSheet: vi.fn(),
     ...extra,
   } as unknown as Ctx;
   const ui = createDelveUi();
@@ -262,6 +263,9 @@ describe('a dead creature', () => {
     expect(t.find('pf2e-npc-sidebar').exists()).toBe(false);
     await t.row('sword').get('[data-testid="pf2e-item-take"]').trigger('click');
     expect(t.ctx.takeItem).toHaveBeenCalledWith('sword');
+    // A player who may only loot still opens a carried item as a read-only sheet.
+    await t.row('sword').get('[data-testid="pf2e-item-open-sheet"]').trigger('click');
+    expect(t.ctx.openItemSheet).toHaveBeenCalledWith(expect.objectContaining({ id: 'sword' }));
   });
 
   it('has a side and may be closed to looting', async () => {

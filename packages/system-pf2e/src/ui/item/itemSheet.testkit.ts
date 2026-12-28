@@ -71,7 +71,8 @@ export function open(
     getWorldActors: () => (owner ? [owner] : []),
     getWorldItems: () => worldItems,
     viewItem: (uuid: string) => views.push(uuid),
-    droppedItem: async (payload: SheetDropPayload) => dropped[payload.id] ?? null,
+    droppedItem: async (payload: SheetDropPayload) =>
+      dropped[payload.id] ?? (payload.uuid ? dropped[payload.uuid] : undefined) ?? null,
     ...(owner
       ? { ownerSheet: () => ({ getRawDocument: () => owner, getDocument: () => owner }) }
       : {}),

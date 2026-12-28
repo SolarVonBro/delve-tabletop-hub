@@ -377,7 +377,7 @@ function onDrop(ev: DragEvent): void {
           />
         </template>
         <DuiIconButton
-          v-if="ctx.isCompendiumPreview && known"
+          v-if="(ctx.isCompendiumPreview || (ctx.isLootable && !ctx.editable)) && known"
           icon="book-open"
           size="sm"
           :label="t('pf2e.common.openSheet')"

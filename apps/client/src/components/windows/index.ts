@@ -601,6 +601,11 @@ export function openMacroEditorWindow(
   });
 }
 
+/** Stable id of a document sheet window: Actor `<id>`, token Actor `token:<id>`. */
+export function documentSheetWindowId(documentType: 'Actor' | 'Item', documentId: string): string {
+  return `sheet:${documentType}:${documentId}`;
+}
+
 export function openDocumentSheetWindow(
   windows: WindowManager,
   params: {
@@ -616,7 +621,7 @@ export function openDocumentSheetWindow(
   const reg = params.registry.resolveSheet(params.documentType, params.subtype);
   const isActor = params.documentType === 'Actor';
   windows.open({
-    id: `sheet:${params.documentType}:${params.documentId}`,
+    id: documentSheetWindowId(params.documentType, params.documentId),
     memoryKey: isActor ? `sheet:actor:${params.subtype ?? 'default'}` : 'sheet:item',
     title: i18n.t('sheets.title', { name: params.documentName }),
     icon: isActor ? 'user' : 'backpack',

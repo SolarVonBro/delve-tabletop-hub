@@ -365,11 +365,14 @@ import {
 } from '../../state/compendiumLinks';
 import {
   buildResolvedCompendiumDragPayload,
+  captureCanvasDropPoint,
+  resolveCompendiumUuidItemDrop,
   runCompendiumUuidDrop,
   sameCompendiumDropTarget,
   withCompendiumConditionValue,
   type CompendiumDropTargetSnapshot,
 } from '../../state/compendiumDrop';
+import { mayOpenItemSheet } from '../../state/itemSheetAccess';
 import { tokenFieldsFromPrototype, withSystemPrototype } from '../../state/prototypeTokens';
 import { migrateStoredWorld } from '../../state/worldMigration';
 import { CORE_NAMESPACE, WorldSettingsService } from '../../state/worldSettings';
@@ -401,6 +404,7 @@ import {
   openNpcNotesWindow,
   openSceneFromImageWindow,
   openDocumentSheetWindow,
+  documentSheetWindowId,
   toggleActorPanelWindow,
   openJournalWindow,
   openMacroEditorWindow,
@@ -567,7 +571,8 @@ function compendiumPreviewDeps(): CompendiumPreviewDeps {
     locale: sheetLocale,
     isGm: () => isGm.value,
     i18n: appI18n,
-    systemId: () => props.world.system ?? pluginManager.registry.getCompendiumBrowser()?.id ?? 'system',
+    systemId: () =>
+      props.world.system ?? pluginManager.registry.getCompendiumBrowser()?.id ?? 'system',
     worldKey: () => props.world.id,
     notify: (message, tone) => notify(message, tone),
     messages: {
@@ -614,10 +619,7 @@ function notifyUnsupportedDropTarget(): void {
   notify(t('game.compendiumLink.dropUnsupportedTarget'), 'warning');
 }
 
-function chooseCompendiumLinkCandidate(
-  choiceId: number,
-  candidate: CompendiumUuidCandidate,
-): void {
+function chooseCompendiumLinkCandidate(choiceId: number, candidate: CompendiumUuidCandidate): void {
   void compendiumLinks.choose(choiceId, candidate, compendiumLinkDeps());
 }
 
@@ -2906,8 +2908,26 @@ function actorMenu(actorId: string): readonly MenuEntry[] {
   return entries;
 }
 
-/** Item behind a dragged card: from the world, an actor, the card itself or the compendium. */
-async function itemOfPayload(payload: DelveDragPayload): Promise<ItemDocument | null> {
+/** Item behind a dragged card: compendium UUID, world, actor, card itself or a compendium entry. */
+async function itemOfPayload(
+  payload: DelveDragPayload,
+  guard?: () => boolean,
+): Promise<ItemDocument | null> {
+  if (payload.kind === 'CompendiumUuid') {
+    const worldKey = props.world.id;
+    const validate = (): boolean => props.world.id === worldKey && (guard?.() ?? true);
+    if (!validate()) return null;
+    const browser = pluginManager.registry.getCompendiumBrowser();
+    return resolveCompendiumUuidItemDrop(compendiumLinks, compendiumLinkDeps(), {
+      payload,
+      validate,
+      instantiate: async (entryId) => {
+        const found = await browser?.instantiateEntry?.(entryId, sheetLocale.value);
+        return found?.kind === 'Item' ? found.doc : null;
+      },
+      onUnsupportedTarget: notifyUnsupportedDropTarget,
+    });
+  }
   const browser = pluginManager.registry.getCompendiumBrowser();
   if (payload.fromCompendium) {
     const found = await browser?.instantiateEntry?.(payload.id, sheetLocale.value);
@@ -5773,8 +5793,7 @@ function journalSourcesOfCard(card: PlayerRoll['card'] | null | undefined): Jour
     if (!source) return;
     if (
       !sources.some(
-        (known) =>
-          known.journalEntryId === source.journalEntryId && known.pageId === source.pageId,
+        (known) => known.journalEntryId === source.journalEntryId && known.pageId === source.pageId,
       )
     ) {
       sources.push(source);
@@ -5798,11 +5817,9 @@ function refreshJournalPageFromHost(
   const key = `${journalEntryId}\u0000${pageId}`;
   const running = journalRefreshInFlight.get(key);
   if (running) return running;
-  const task = client.state
-    .refreshJournalPage(journalEntryId, pageId)
-    .finally(() => {
-      if (journalRefreshInFlight.get(key) === task) journalRefreshInFlight.delete(key);
-    });
+  const task = client.state.refreshJournalPage(journalEntryId, pageId).finally(() => {
+    if (journalRefreshInFlight.get(key) === task) journalRefreshInFlight.delete(key);
+  });
   journalRefreshInFlight.set(key, task);
   return task;
 }
@@ -6663,15 +6680,11 @@ function linkOfPlayer(link: TextLinkRef, user: PlayerRoll['user']): TextLinkRef 
   if (link.checkSource) {
     const resolved = resolveJournalCheckLink(link, user, hostSessionRef.value?.state ?? null);
     // Settle the restored original exactly as the text window does with a visible link.
-    const known = linkRules().provider?.checkLink?.(
-      resolved.params,
-      sheetLocale.value,
-      {
-        isGm: true,
-        source: sourceOfText(checkWorld, resolved),
-        getSetting: getSystemSetting,
-      },
-    )?.params;
+    const known = linkRules().provider?.checkLink?.(resolved.params, sheetLocale.value, {
+      isGm: true,
+      source: sourceOfText(checkWorld, resolved),
+      getSetting: getSystemSetting,
+    })?.params;
     return known ? { ...resolved, params: known } : resolved;
   }
   const { params, messageId } = link;
@@ -8141,13 +8154,6 @@ function buildTokenSheetContext(tokenId: string): SheetContext<ActorDocument> | 
   };
 
   let syntheticCtx: SheetContext<ActorDocument>;
-  const isSheetOpen = (): boolean =>
-    Boolean(
-      syntheticCtx &&
-        floatingWindows.stack
-          .list()
-          .some((win) => floatingWindows.content(win.id)?.props?.ctx === syntheticCtx),
-    );
 
   syntheticCtx = {
     ...baseCtx,
@@ -8226,7 +8232,7 @@ function buildTokenSheetContext(tokenId: string): SheetContext<ActorDocument> | 
         return curTok && canEditTokenDocument(curTok) ? tokenHolder(tokenId) : null;
       },
       { tokenId },
-      isSheetOpen,
+      documentSheetWindowId('Actor', `token:${tokenId}`),
     ),
     updateEmbeddedItem: (itemId, patch) => {
       const items = syntheticCtx.getRawDocument()?.items;
@@ -8247,17 +8253,39 @@ function buildTokenSheetContext(tokenId: string): SheetContext<ActorDocument> | 
   return syntheticCtx;
 }
 
+function sheetWindowSnapshot(windowId: string): {
+  readonly state: ReturnType<typeof floatingWindows.stack.get>;
+  readonly ctx: SheetContext<ActorDocument | ItemDocument> | null;
+} {
+  const state = floatingWindows.stack.get(windowId);
+  const ctx = floatingWindows.content(windowId)?.props?.ctx as
+    SheetContext<ActorDocument | ItemDocument> | undefined;
+  return { state, ctx: ctx ?? null };
+}
+
 /** Items on a sheet: `holder` is `null` while the viewer may not change them. */
 function embeddedItemActions(
   holder: () => ItemHolder | null,
   /** Whose sheet it is, for an offer to its owner. */
   party: TradeParty,
-  /** Whether a window showing this sheet context is still open. */
-  isSheetOpen: () => boolean = () => true,
+  /** Stable window identity of the sheet this context belongs to. */
+  windowId: string,
 ): Pick<
   SheetContext<ActorDocument>,
   'addEmbeddedItem' | 'receiveItems' | 'deleteEmbeddedItem' | 'handleDrop' | 'draggedItem'
 > {
+  const sheetAlive = (
+    windowState: ReturnType<typeof floatingWindows.stack.get> | undefined,
+  ): boolean => {
+    const current = sheetWindowSnapshot(windowId);
+    if (!windowState || current.state !== windowState || !current.ctx) return false;
+    if (current.ctx.documentType !== 'Actor') return false;
+    if (current.ctx.isCompendiumPreview === true) return false;
+    const expectedToken = party.tokenId ?? null;
+    if (((current.ctx as { tokenId?: string }).tokenId ?? null) !== expectedToken) return false;
+    if (party.actorId && current.ctx.getRawDocument()?.id !== party.actorId) return false;
+    return true;
+  };
   const add = async (item: ItemDocument, options?: AddOptions): Promise<ItemDocument | null> => {
     const target = holder();
     const added = target && (await actorItems.add(target, item, options));
@@ -8307,18 +8335,28 @@ function embeddedItemActions(
     }
     void itemOfPayload(payload as DelveDragPayload).then((item) => item && add(item, options));
   };
-  const dropSnapshot = (): CompendiumDropTargetSnapshot => {
+  const dropSnapshot = (
+    windowState: ReturnType<typeof floatingWindows.stack.get> | undefined,
+  ): CompendiumDropTargetSnapshot => {
     const currentHolder = holder();
     const other = currentHolder ? null : holderOfParty(party);
     const target = currentHolder ?? (isOpenHolder(other) ? other : null);
     const actor = target?.read() ?? null;
+    const current = sheetWindowSnapshot(windowId);
+    const currentCtx = current.ctx;
     return {
       worldKey: props.world.id,
       sceneId: null,
       targetId: target?.id ?? `sheet:${party.actorId ?? party.tokenId ?? ''}`,
-      open: isSheetOpen(),
-      exists: Boolean(target && actor),
-      canEdit: Boolean(currentHolder) || Boolean(target && isOpenHolder(target)),
+      open: sheetAlive(windowState),
+      exists:
+        Boolean(target && actor) &&
+        current.state === windowState &&
+        Boolean(currentCtx && currentCtx.getRawDocument()),
+      canEdit:
+        (Boolean(currentHolder) || Boolean(target && isOpenHolder(target))) &&
+        currentCtx?.isCompendiumPreview !== true &&
+        currentCtx?.editable === true,
     };
   };
   return {
@@ -8341,14 +8379,15 @@ function embeddedItemActions(
         legacyDrop(payload);
         return;
       }
-      const initial = dropSnapshot();
+      const initialWindow = floatingWindows.stack.get(windowId);
+      const initial = dropSnapshot(initialWindow);
       void runCompendiumUuidDrop(compendiumLinks, compendiumLinkDeps(), {
         payload: payload as DelveDragPayload,
         target: null,
         accepts: (entry) => entry.documentType === 'Item',
-        validate: () => sameCompendiumDropTarget(initial, dropSnapshot()),
+        validate: () => sameCompendiumDropTarget(initial, dropSnapshot(initialWindow)),
         apply: (entry, source) => {
-          if (!sameCompendiumDropTarget(initial, dropSnapshot())) return;
+          if (!sameCompendiumDropTarget(initial, dropSnapshot(initialWindow))) return;
           const internal: SheetDropPayload = {
             ...buildResolvedCompendiumDragPayload(entry, source),
             ...(payload.targetSlot !== undefined ? { targetSlot: payload.targetSlot } : {}),
@@ -8426,13 +8465,6 @@ const actorSheetTabRequests = new Map<string, string>();
 function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
   const access = sheetAccess(() => actorsList.value.find((a) => a.id === actorId)?.ownership);
   let ctx: SheetContext<ActorDocument>;
-  const isSheetOpen = (): boolean =>
-    Boolean(
-      ctx &&
-        floatingWindows.stack
-          .list()
-          .some((win) => floatingWindows.content(win.id)?.props?.ctx === ctx),
-    );
 
   ctx = {
     documentType: 'Actor',
@@ -8477,7 +8509,7 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
     ...embeddedItemActions(
       () => (access.editable ? actorHolder(actorId) : null),
       { actorId },
-      isSheetOpen,
+      documentSheetWindowId('Actor', actorId),
     ),
     roll: (req) => handleSheetRoll(req, actorId),
     rollActor: (otherId, req) => {
@@ -8669,6 +8701,29 @@ function buildItemSheetContext(
         onPick: (ref) => opts.onPick(ref),
       }),
     ...sheetViews,
+    droppedItem: (payload) => {
+      const owner = tokenSheet ? `token:${tokenSheet.tokenId}` : parentActorId;
+      const windowId = documentSheetWindowId('Item', owner ? `${owner}:${itemId}` : itemId);
+      const initialWindow = floatingWindows.stack.get(windowId);
+      const worldKey = props.world.id;
+      const expectedParent = parentActorId ?? null;
+      const expectedToken = tokenSheet?.tokenId ?? null;
+      const guard = (): boolean => {
+        if (props.world.id !== worldKey) return false;
+        const current = sheetWindowSnapshot(windowId);
+        const currentCtx = current.ctx as SheetContext<ItemDocument> | null;
+        if (!initialWindow || current.state !== initialWindow || !currentCtx) return false;
+        if (currentCtx.documentType !== 'Item' || currentCtx.isCompendiumPreview === true) {
+          return false;
+        }
+        if (!currentCtx.editable) return false;
+        if ((currentCtx.parentActorId ?? null) !== expectedParent) return false;
+        if (((currentCtx as { tokenId?: string }).tokenId ?? null) !== expectedToken) return false;
+        const raw = currentCtx.getRawDocument();
+        return Boolean(raw && raw.id === itemId);
+      };
+      return itemOfPayload(payload as DelveDragPayload, guard);
+    },
     richTextEditor: LazySheetRichTextEditor,
     getSystemSetting,
     placeTemplate: (tpl) => {
@@ -8742,12 +8797,17 @@ function openItemSheet(
   const ctx = buildItemSheetContext(itemId, parentActorId, tokenSheet);
   const item = ctx.getRawDocument();
   if (!item) return;
-  if (!isGm.value && ctx.permission <= OWNERSHIP_LEVELS.NONE) return;
   const refusal = isGm.value
     ? null
     : pluginManager.registry.getActorItems()?.sheetRefusal?.(item, sheetLocale.value);
   if (refusal) {
     notify(refusal, 'warning');
+    return;
+  }
+  // A body/chest open for looting lets the viewer inspect its available items without Actor OWNER.
+  const lootableSheet = tokenSheet?.isLootable === true;
+  if (!mayOpenItemSheet({ isGm: isGm.value, permission: ctx.permission, lootableSheet })) {
+    notify(t('game.sheet.noItemAccess'), 'warning');
     return;
   }
   const owner = tokenSheet ? `token:${tokenSheet.tokenId}` : parentActorId;
@@ -10710,6 +10770,9 @@ function handleCanvasUuidDrop(
   const worldKey = props.world.id;
   const sceneId = currentSceneRef.value?.id ?? null;
   const canvasTargetId = targetTokenId ?? `canvas:${sceneId ?? ''}`;
+  // Capture the world point at drop time: camera movement or zoom during an ambiguous choice
+  // must not move an already dropped NPC.
+  const worldPt = captureCanvasDropPoint(engine, localX, localY);
   const initial: CompendiumDropTargetSnapshot = {
     worldKey,
     sceneId,
@@ -10746,7 +10809,6 @@ function handleCanvasUuidDrop(
     },
     apply: (entry, source) => {
       if (entry.documentType === 'Actor') {
-        const worldPt = engine.camera.screenToWorld(localX, localY);
         dropCompendiumActorOnCanvas({
           entryId: entry.entryId,
           name: source.name,
@@ -10971,7 +11033,8 @@ function handleDropOnHotbarSlot(payload: { slot: number; drag: DelveDragPayload 
           typeof rawSlug === 'string' && rawSlug.trim()
             ? rawSlug.trim()
             : found.doc.name.trim().toLowerCase().replace(/\s+/g, '-');
-        internal.img = resolveEntityIcon(found.doc.img ?? null, found.doc.type) ?? internal.img ?? null;
+        internal.img =
+          resolveEntityIcon(found.doc.img ?? null, found.doc.type) ?? internal.img ?? null;
       } else if (found?.kind === 'Actor') {
         internal.img = found.doc.img ?? internal.img ?? null;
       }

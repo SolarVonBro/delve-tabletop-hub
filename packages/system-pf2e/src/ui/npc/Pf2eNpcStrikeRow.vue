@@ -136,7 +136,7 @@ const useEffect = (effect: string, ev: MouseEvent): void =>
         :damage="damage"
         formula
         :critical="critical"
-        :disabled="ctx.isCompendiumPreview"
+        :readonly="ctx.isCompendiumPreview"
         test-id="pf2e-npc-strike"
         @attack="attack"
         @damage="harm"
