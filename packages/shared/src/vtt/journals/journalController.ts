@@ -17,10 +17,13 @@ import {
   INLINE_ROLL_TAG,
   formatLinkParams,
   isDcHidden,
+  journalCheckSourceOf,
   parseLinkParams,
   checkGroup,
   splitCheckParams,
   splitFlavor,
+  type JournalCheckOrigin,
+  type JournalCheckSource,
   type LinkParams,
 } from '../links/index.js';
 
@@ -50,6 +53,8 @@ export interface ParsedCheckEnricher {
   params: Record<string, string>;
   /** The reader does not know the DC. */
   dcHidden?: boolean;
+  /** The host-side journal check this link points to. */
+  checkSource?: JournalCheckSource;
 }
 
 export interface ParsedDamageEnricher {
@@ -126,7 +131,11 @@ function escapeAttr(val: string): string {
 }
 
 /** Parses `@Check[type:athletics|dc:20|traits:attack,manipulate|basic:true]` parameters. */
-export function parseCheckEnricher(rawParams: string, label?: string): ParsedCheckEnricher {
+export function parseCheckEnricher(
+  rawParams: string,
+  label?: string,
+  origin?: JournalCheckOrigin,
+): ParsedCheckEnricher {
   const params = parseLinkParams(rawParams);
   const type = (params['type'] ?? params['value'] ?? 'check').trim().toLowerCase();
   const dcRaw = params['dc'] ? Number(params['dc']) : NaN;
@@ -137,6 +146,8 @@ export function parseCheckEnricher(rawParams: string, label?: string): ParsedChe
     .map((s) => s.trim())
     .filter(Boolean);
   const defaultLabel = `${basic ? 'Basic ' : ''}${type}${dc !== null ? ` DC ${dc}` : ''}`;
+  const dcHidden = isDcHidden(params);
+  const checkSource = journalCheckSourceOf(params, origin);
   return {
     type,
     dc,
@@ -145,6 +156,8 @@ export function parseCheckEnricher(rawParams: string, label?: string): ParsedChe
     label: (label ?? defaultLabel).trim(),
     raw: rawParams,
     params,
+    ...(dcHidden ? { dcHidden: true } : {}),
+    ...(checkSource ? { checkSource } : {}),
   };
 }
 
@@ -574,6 +587,12 @@ export class JournalController {
 
   loadEntry(doc: JournalEntryDocument): void {
     this.entries.set(doc.id, cloneDefault(doc));
+  }
+
+  /** Replaces every loaded entry: what a player receives from the host after ACL filtering. */
+  replaceEntries(docs: readonly JournalEntryDocument[]): void {
+    this.entries.clear();
+    for (const doc of docs) this.entries.set(doc.id, cloneDefault(doc));
   }
 
   createEntry(input: {

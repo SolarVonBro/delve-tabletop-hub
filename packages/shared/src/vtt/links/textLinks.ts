@@ -5,6 +5,23 @@
 
 export type LinkParams = Readonly<Record<string, string>>;
 
+/** A check link that stands in a text page of a world journal. */
+export interface JournalCheckSource {
+  readonly kind: 'journal-page';
+  readonly journalEntryId: string;
+  readonly pageId: string;
+  readonly referenceId: string;
+}
+
+/** Where a check comes from; more document kinds can be added later. */
+export type DocumentCheckSource = JournalCheckSource;
+
+/** What the client knows about the origin of a journal check when parsing a link. */
+export interface JournalCheckOrigin {
+  readonly journalEntryId?: string;
+  readonly pageId?: string;
+}
+
 /** Whose text it is: its links take their DCs and formulas from there. */
 export interface TextOrigin {
   readonly actorId?: string;
@@ -20,7 +37,16 @@ export interface TextOrigin {
 export interface TextLinkRef extends TextOrigin {
   /** Parameters as the reader knows them: the DC may be missing. */
   readonly params: LinkParams;
+  /** The host-side source of a check whose details only the host knows. */
+  readonly checkSource?: DocumentCheckSource;
 }
+
+/** The opaque marker inside `dc` that keeps a journal check hidden from the player. */
+export const JOURNAL_CHECK_REF_PREFIX = '#j:';
+/** The parameter that carries the opaque reference of a visible journal check. */
+export const JOURNAL_CHECK_REF_PARAM = 'jref';
+/** Safe shape of document/reference ids accepted across the wire. */
+export const JOURNAL_CHECK_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 
 const BODY = String.raw`((?:[^[\]]|\[[^\]]*\])+)\](?:\{([^}]*)\})?`;
 export const CHECK_TAG = new RegExp(String.raw`@Check\[${BODY}`, 'g');
@@ -51,15 +77,30 @@ export const formatLinkParams = (params: LinkParams): string =>
 
 /** `type:arcana,religion|adjustment:0,-2`: one link for every statistic. */
 export function splitCheckParams(params: LinkParams): Record<string, string>[] {
-  const { value, type = value ?? '', adjustment = '', ...rest } = params;
+  const { value, type = value ?? '', adjustment = '', ...restParams } = params;
+  const rest: Record<string, string> = { ...restParams };
   const types = type
     .split(',')
     .map((slug) => slug.trim())
     .filter(Boolean);
   if (types.length < 2) return [{ ...rest, type: types[0] ?? '', ...(adjustment ? { adjustment } : {}) }];
   const adjustments = adjustment.split(',').map((text) => text.trim());
+  // Journal references and hidden markers are per variant when combined back into one tag.
+  const splitList = (key: string, onlyJournal = false): string[] | null => {
+    const raw = rest[key];
+    if (typeof raw !== 'string' || !raw.includes(',')) return null;
+    if (onlyJournal && !raw.includes(JOURNAL_CHECK_REF_PREFIX)) return null;
+    const list = raw.split(',').map((text) => text.trim());
+    if (list.length !== types.length) return null;
+    delete rest[key];
+    return list;
+  };
+  const dcList = splitList('dc', true);
+  const jrefList = splitList(JOURNAL_CHECK_REF_PARAM);
   return types.map((slug, i) => ({
     ...rest,
+    ...(dcList ? { dc: dcList[i]! } : {}),
+    ...(jrefList ? { [JOURNAL_CHECK_REF_PARAM]: jrefList[i]! } : {}),
     type: slug,
     ...(Number(adjustments[i]) ? { adjustment: adjustments[i]! } : {}),
   }));
@@ -122,8 +163,42 @@ export function splitFlavor(body: string): { readonly formula: string; readonly 
 
 const HIDDEN_DC = /^#(\d+)$/;
 
+/** The opaque reference of a journal check, from `dc: #j:<id>` or `jref:<id>`. */
+export function journalCheckReferenceId(params: LinkParams): string | null {
+  const dc = params['dc'];
+  if (dc?.startsWith(JOURNAL_CHECK_REF_PREFIX)) {
+    const id = dc.slice(JOURNAL_CHECK_REF_PREFIX.length);
+    return JOURNAL_CHECK_ID_PATTERN.test(id) && !id.includes(',') ? id : null;
+  }
+  const ref = params[JOURNAL_CHECK_REF_PARAM];
+  if (ref && JOURNAL_CHECK_ID_PATTERN.test(ref) && !ref.includes(',')) return ref;
+  return null;
+}
+
+/** The link is a journal check whose hidden complexity lives only on the host. */
+export function isJournalCheckReference(params: LinkParams): boolean {
+  return journalCheckReferenceId(params) !== null;
+}
+
 /** The reader does not know the DC of the link: only the host can say it. */
-export const isDcHidden = (params: LinkParams): boolean => HIDDEN_DC.test(params['dc'] ?? '');
+export const isDcHidden = (params: LinkParams): boolean =>
+  HIDDEN_DC.test(params['dc'] ?? '') ||
+  Boolean(params['dc']?.startsWith(JOURNAL_CHECK_REF_PREFIX));
+
+/** The source of a journal check, when the window knows which journal page it is on. */
+export function journalCheckSourceOf(
+  params: LinkParams,
+  origin?: JournalCheckOrigin,
+): JournalCheckSource | undefined {
+  const referenceId = journalCheckReferenceId(params);
+  const journalEntryId = origin?.journalEntryId;
+  const pageId = origin?.pageId;
+  if (!referenceId || !journalEntryId || !pageId) return undefined;
+  if (!JOURNAL_CHECK_ID_PATTERN.test(journalEntryId) || !JOURNAL_CHECK_ID_PATTERN.test(pageId)) {
+    return undefined;
+  }
+  return { kind: 'journal-page', journalEntryId, pageId, referenceId };
+}
 
 /**
  * Takes the DCs out of a text. In their place stands the number of the link, by which the host finds the

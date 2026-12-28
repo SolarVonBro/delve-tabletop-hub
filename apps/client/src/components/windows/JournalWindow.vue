@@ -24,6 +24,7 @@ import {
   DuiSpinner,
   DuiSwitch,
   DuiTextField,
+  provideEnricherOrigin,
   pushToast,
   useEnricherHandlers,
   useI18n,
@@ -42,6 +43,8 @@ export interface JournalWindowHostApi {
   delveImageUrls: Readonly<ShallowRef<Record<string, string>>>;
   delveBound: Readonly<ShallowRef<boolean>>;
   onMutated: (entryId: string) => void;
+  /** Called when a page becomes the visible page of this window (player clients may refresh it from the host). */
+  onPageOpened?: (entryId: string, pageId: string) => void;
   onInlineRoll: (formula: string) => void;
   onUuidClick?: (uuid: string) => void;
   onOpenOwnership: (entryId: string) => void;
@@ -109,6 +112,40 @@ const viewerIsOwner = computed(() => {
     resolveOwnership(page.ownership, viewer.value, current.ownership) >= OWNERSHIP_LEVELS.OWNER
   );
 });
+
+provideEnricherOrigin(
+  () => {
+    const current = entry.value;
+    const page = activePage.value;
+    return {
+      ...(current?.id ?? props.entryId
+        ? { journalEntryId: current?.id ?? props.entryId }
+        : {}),
+      ...(page?.id ? { pageId: page.id } : {}),
+    };
+  },
+  () => false,
+  () => false,
+  () => viewerIsOwner.value,
+);
+
+const pageVisitKey = computed(() => {
+  const current = entry.value;
+  const page = activePage.value;
+  return current && page ? `${current.id}\u0000${page.id}` : '';
+});
+
+watch(
+  pageVisitKey,
+  (key) => {
+    if (!key) return;
+    const split = key.indexOf('\u0000');
+    const entryId = key.slice(0, split);
+    const pageId = key.slice(split + 1);
+    props.host.onPageOpened?.(entryId, pageId);
+  },
+  { immediate: true },
+);
 
 const modeOptions = computed(() => [
   { value: 'read', label: t('docs.journal.modeRead'), icon: 'book-open' },

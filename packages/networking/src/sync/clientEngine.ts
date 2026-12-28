@@ -13,6 +13,7 @@ import {
   type ActorDocument,
   type CoreDocumentType,
   type CoreDocumentTypeMap,
+  type JournalPageDocument,
   type SceneDocument,
   type TokenDocument,
   type UserRole,
@@ -27,6 +28,7 @@ import {
   type ClientCommand,
   type ClientCommandAction,
   type EphemeralWireMessage,
+  type JournalPageRefreshPayload,
   type SharedImage,
   type SharedSheet,
   type TokenTexts,
@@ -169,6 +171,22 @@ export interface ReconcileEvent {
   tokenId?: string;
 }
 
+/** Result of asking the host for a targeted, freshly filtered journal page. */
+export type JournalPageRefreshResult =
+  | {
+      readonly status: 'updated' | 'unchanged';
+      readonly page: JournalPageDocument;
+    }
+  | {
+      readonly status:
+        | 'entry-forbidden'
+        | 'entry-missing'
+        | 'page-forbidden'
+        | 'page-missing'
+        | 'invalid'
+        | 'unavailable';
+    };
+
 /**
  * Client-Side VTT State Engine with:
  * - Filtered authoritative world mirror + monotonic `lastSeq` tracking.
@@ -216,6 +234,9 @@ export class ClientStateEngine {
 
   private readonly deltaHooks = new Set<(ops: WireDeltaOp[], seq: number) => void>();
   private readonly snapshotHooks = new Set<(seq: number) => void>();
+  private readonly welcomeHooks = new Set<
+    (msg: Extract<StateWireMessage, { type: 'auth.welcome' }>) => void
+  >();
   private readonly ephemeralHooks = new Set<(msg: EphemeralWireMessage) => void>();
   private readonly stateMsgHooks = new Set<(msg: StateWireMessage) => void>();
   private readonly rosterHooks = new Set<(players: LobbyPlayerInfo[]) => void>();
@@ -370,6 +391,101 @@ export class ClientStateEngine {
       return Promise.reject(new Error('Failed to transmit command over state channel'));
     }
     return promise;
+  }
+
+  /**
+   * Asks the host for one journal page filtered for this user. Only that page travels; the local
+   * mirror is patched with an embedded op so the workspace refreshes through the normal sink.
+   */
+  async refreshJournalPage(
+    journalEntryId: string,
+    pageId: string,
+  ): Promise<JournalPageRefreshResult> {
+    let answer: JournalPageRefreshPayload | null;
+    try {
+      answer = await this.sendCommand<JournalPageRefreshPayload | null>({
+        type: 'journal.refreshPage',
+        journalEntryId,
+        pageId,
+      });
+    } catch (err) {
+      const text = err instanceof Error ? err.message : String(err);
+      if (text.includes('JOURNAL_ENTRY_FORBIDDEN')) {
+        this.dropLocalDocument('JournalEntry', journalEntryId);
+        return { status: 'entry-forbidden' };
+      }
+      if (text.includes('JOURNAL_ENTRY_NOT_FOUND')) {
+        this.dropLocalDocument('JournalEntry', journalEntryId);
+        return { status: 'entry-missing' };
+      }
+      if (text.includes('JOURNAL_PAGE_FORBIDDEN')) {
+        this.dropLocalPage(journalEntryId, pageId);
+        return { status: 'page-forbidden' };
+      }
+      if (text.includes('JOURNAL_PAGE_NOT_FOUND')) {
+        this.dropLocalPage(journalEntryId, pageId);
+        return { status: 'page-missing' };
+      }
+      if (text.includes('INVALID_JOURNAL_PAGE_REF') || text.includes('VALIDATION_FAILED')) {
+        return { status: 'invalid' };
+      }
+      return { status: 'unavailable' };
+    }
+    const page = answer?.page;
+    if (!page || page.id !== pageId) return { status: 'unavailable' };
+    const existing = this.collections.get('JournalEntry')?.get(journalEntryId);
+    if (!existing) return { status: 'unchanged', page };
+    const pages = Array.isArray(existing['pages']) ? (existing['pages'] as unknown[]) : [];
+    const previous = pages.find(
+      (candidate) =>
+        candidate !== null &&
+        typeof candidate === 'object' &&
+        (candidate as { id?: unknown }).id === pageId,
+    );
+    if (JSON.stringify(previous) === JSON.stringify(page)) {
+      return { status: 'unchanged', page };
+    }
+    const op: WireDeltaOp = {
+      kind: 'embedded.put',
+      collection: 'JournalEntry',
+      parentId: journalEntryId,
+      field: 'pages',
+      id: pageId,
+      doc: page as unknown as Record<string, unknown>,
+    };
+    applyWireDeltaOp(this.collections, op);
+    for (const cb of this.deltaHooks) cb([op], this.lastSeq);
+    return { status: 'updated', page };
+  }
+
+  private dropLocalDocument(collection: CoreDocumentType, id: string): void {
+    const docs = this.collections.get(collection);
+    if (!docs?.has(id)) return;
+    docs.delete(id);
+    const op: WireDeltaOp = { kind: 'doc.delete', collection, id };
+    for (const cb of this.deltaHooks) cb([op], this.lastSeq);
+  }
+
+  private dropLocalPage(journalEntryId: string, pageId: string): void {
+    const existing = this.collections.get('JournalEntry')?.get(journalEntryId);
+    if (!existing) return;
+    const pages = Array.isArray(existing['pages']) ? (existing['pages'] as unknown[]) : [];
+    const present = pages.some(
+      (candidate) =>
+        candidate !== null &&
+        typeof candidate === 'object' &&
+        (candidate as { id?: unknown }).id === pageId,
+    );
+    if (!present) return;
+    const op: WireDeltaOp = {
+      kind: 'embedded.delete',
+      collection: 'JournalEntry',
+      parentId: journalEntryId,
+      field: 'pages',
+      id: pageId,
+    };
+    applyWireDeltaOp(this.collections, op);
+    for (const cb of this.deltaHooks) cb([op], this.lastSeq);
   }
 
   /**
@@ -632,6 +748,14 @@ export class ClientStateEngine {
     return () => this.snapshotHooks.delete(handler);
   }
 
+  /** Called for every `auth.welcome` (initial join and each seamless resume/reconnect). */
+  onWelcome(
+    handler: (msg: Extract<StateWireMessage, { type: 'auth.welcome' }>) => void,
+  ): () => void {
+    this.welcomeHooks.add(handler);
+    return () => this.welcomeHooks.delete(handler);
+  }
+
   onEphemeral(handler: (msg: EphemeralWireMessage) => void): () => void {
     this.ephemeralHooks.add(handler);
     return () => this.ephemeralHooks.delete(handler);
@@ -791,6 +915,7 @@ export class ClientStateEngine {
         // The host forgets a user's targets when the connection drops.
         for (const { userId } of this.getUserTargets()) this.dropTargetsOf(userId);
         if (this.ownTargets) this.sendTargets(this.ownTargets.sceneId, this.ownTargets.tokenIds);
+        for (const cb of this.welcomeHooks) cb(msg);
         return;
 
       case 'user.targets': {

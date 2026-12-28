@@ -121,7 +121,12 @@ function onClick(ev: MouseEvent): void {
     if (passive.value) return;
     const raw = target.dataset.check ?? '';
     const label = target.dataset.label || target.textContent || '';
-    const parsed = parseCheckEnricher(raw, label);
+    const source = origin.value;
+    const parsed = parseCheckEnricher(raw, label, {
+      journalEntryId:
+        typeof source['journalEntryId'] === 'string' ? source['journalEntryId'] : undefined,
+      pageId: typeof source['pageId'] === 'string' ? source['pageId'] : undefined,
+    });
     if (target.dataset.dcHidden) parsed.dcHidden = true;
     emit('check', parsed, ev);
     bus?.onCheck?.(parsed, ev, origin.value);

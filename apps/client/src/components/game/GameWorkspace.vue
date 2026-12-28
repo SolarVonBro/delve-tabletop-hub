@@ -47,7 +47,10 @@ import {
   originOfMessage,
   filterDocumentForUser,
   hiddenCheckParams,
+  journalCheckSourceOf,
   checkGroup,
+  type JournalCheckOrigin,
+  type JournalCheckSource,
   type LinkParams,
   type TextLinkRef,
   type TextOrigin,
@@ -125,6 +128,10 @@ import {
   sceneBackgroundHash,
 } from '../../state/sceneAssets';
 import { InitiativeWatch, turnSteps, turnTakers } from '../../state/turnEvents';
+import {
+  HostedCheckUnavailableError,
+  resolveJournalCheckLink,
+} from '../../state/journalCheckLinks';
 import { AssetLibrary, type LibraryFile, type MediaKind } from '../../state/assetLibrary';
 import {
   DuiIcon,
@@ -153,6 +160,7 @@ import {
   type CombatantAct,
   type ConnectionState,
   type HostSessionInfo,
+  type JournalPageRefreshResult,
   type LobbyCharacterChoice,
   type LobbyPlayerInfo,
   type PlayerRoll,
@@ -741,6 +749,9 @@ const clientLinkState = ref<ConnectionState>('idle');
 const connectionDialogOpen = ref(false);
 let clientLinkWatch: { stop(): void } | null = null;
 let unsubHostInfo: (() => void) | null = null;
+/** Journal pages currently shown to a player: refreshed from the host after reconnect/open. */
+const activeJournalPages = new Map<string, string>();
+const journalRefreshInFlight = new Map<string, Promise<JournalPageRefreshResult>>();
 const lobbyPlayers = shallowRef<LobbyPlayerInfo[]>([]);
 const availableCharacters = shallowRef<LobbyCharacterChoice[]>([]);
 const selectedCharacterId = ref<string | null>(null);
@@ -1103,6 +1114,11 @@ function watchClientLink(client: ClientSessionController): void {
     clientLinkState.value = next;
     clientTransport.value = link.transportKind;
   });
+  const unsubWelcome = client.state.onWelcome((msg) => {
+    // Old dialogs must never become valid again after a reconnect or a new session.
+    openRolls.value = openRolls.value.filter((roll) => !requestHasJournalCheckSource(roll.request));
+    if (msg.resumed) void refreshActiveJournalPages();
+  });
   const timer = setInterval(() => {
     const status = client.getStatus();
     clientRttMs.value = status.rttMs;
@@ -1112,6 +1128,7 @@ function watchClientLink(client: ClientSessionController): void {
   clientLinkWatch = {
     stop() {
       unsub?.();
+      unsubWelcome();
       clearInterval(timer);
     },
   };
@@ -5620,6 +5637,17 @@ function handleRollTable(tableId: string): void {
   refreshWorkspaceState();
 }
 
+function publishJournalEntry(entryId: string): void {
+  const state = hostSessionRef.value?.state;
+  if (!state) return;
+  const entry = journalCtrl.getEntry(entryId);
+  if (!entry) {
+    state.deleteDocument('JournalEntry', entryId);
+    return;
+  }
+  state.upsertDocument('JournalEntry', entry);
+}
+
 function makeJournalHostApi(): JournalWindowHostApi {
   return {
     journalCtrl,
@@ -5629,11 +5657,13 @@ function makeJournalHostApi(): JournalWindowHostApi {
     delveImageUrls,
     delveBound: delveConnected,
     onMutated: (entryId) => {
+      publishJournalEntry(entryId);
       rebuildSearchIndex();
       refreshWorkspaceState();
       editorRevision.value += 1;
       void delveClient.notifyLocalChange('JournalEntry', entryId);
     },
+    onPageOpened: (entryId, pageId) => handleJournalPageOpened(entryId, pageId),
     onInlineRoll: (formula) => handleSendChat(`/r ${formula}`),
     onUuidClick: (uuid) => {
       handleEnricherUuid(uuid, '');
@@ -5663,6 +5693,105 @@ function handlePopoutJournal(
   const entry = journalCtrl.getEntry(entryId, viewer);
   if (!entry) return;
   openJournalWindow(floatingWindows, makeJournalHostApi(), entry.id, entry.name, { t }, options);
+}
+
+function journalSourcesOfCard(card: PlayerRoll['card'] | null | undefined): JournalCheckSource[] {
+  const sources: JournalCheckSource[] = [];
+  const add = (link: TextLinkRef | undefined): void => {
+    const source = link?.checkSource;
+    if (!source) return;
+    if (
+      !sources.some(
+        (known) =>
+          known.journalEntryId === source.journalEntryId && known.pageId === source.pageId,
+      )
+    ) {
+      sources.push(source);
+    }
+  };
+  add(card?.check?.link);
+  add(card?.damageRef?.link);
+  return sources;
+}
+
+function requestHasJournalCheckSource(request: SheetRollRequest): boolean {
+  return Boolean(request.check?.link?.checkSource || request.damageRef?.link?.checkSource);
+}
+
+function refreshJournalPageFromHost(
+  journalEntryId: string,
+  pageId: string,
+): Promise<JournalPageRefreshResult> {
+  const client = remotePlayerClient();
+  if (!client) return Promise.resolve({ status: 'unavailable' });
+  const key = `${journalEntryId}\u0000${pageId}`;
+  const running = journalRefreshInFlight.get(key);
+  if (running) return running;
+  const task = client.state
+    .refreshJournalPage(journalEntryId, pageId)
+    .finally(() => {
+      if (journalRefreshInFlight.get(key) === task) journalRefreshInFlight.delete(key);
+    });
+  journalRefreshInFlight.set(key, task);
+  return task;
+}
+
+function closeJournalWindowsIfEntryGone(entryId: string): void {
+  const viewer = { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER };
+  if (journalCtrl.getEntry(entryId, viewer)) return;
+  activeJournalPages.delete(entryId);
+  void floatingWindows.close(`journal:${entryId}`, { force: true });
+  void floatingWindows.close(`handout:${entryId}`, { force: true });
+}
+
+function notifyOpenJournalProblem(result: JournalPageRefreshResult): void {
+  if (result.status === 'entry-forbidden' || result.status === 'page-forbidden') {
+    notify(t('docs.journal.checkPageForbidden'), 'warning');
+  } else if (result.status === 'entry-missing' || result.status === 'page-missing') {
+    notify(t('docs.journal.checkPageRemoved'), 'info');
+  }
+}
+
+function handleJournalPageOpened(entryId: string, pageId: string): void {
+  if (!remotePlayerClient()) return;
+  activeJournalPages.set(entryId, pageId);
+  void refreshJournalPageFromHost(entryId, pageId).then((result) => {
+    closeJournalWindowsIfEntryGone(entryId);
+    notifyOpenJournalProblem(result);
+  });
+}
+
+function handleJournalCheckUnavailable(source: JournalCheckSource): void {
+  void refreshJournalPageFromHost(source.journalEntryId, source.pageId).then((result) => {
+    closeJournalWindowsIfEntryGone(source.journalEntryId);
+    if (result.status === 'updated') {
+      notify(t('docs.journal.checkPageUpdated'), 'info');
+    } else if (result.status === 'entry-forbidden' || result.status === 'page-forbidden') {
+      notify(t('docs.journal.checkPageForbidden'), 'warning');
+    } else if (result.status === 'entry-missing' || result.status === 'page-missing') {
+      notify(t('docs.journal.checkPageRemoved'), 'info');
+    } else {
+      notify(t('docs.journal.checkUnavailable'), 'warning');
+    }
+  });
+}
+
+function refreshActiveJournalPages(): void {
+  const client = remotePlayerClient();
+  if (!client) return;
+  for (const [entryId, pageId] of [...activeJournalPages]) {
+    const open =
+      floatingWindows.stack.has(`journal:${entryId}`) ||
+      floatingWindows.stack.has(`handout:${entryId}`);
+    if (!open) {
+      activeJournalPages.delete(entryId);
+      continue;
+    }
+    void refreshJournalPageFromHost(entryId, pageId).then((result) => {
+      closeJournalWindowsIfEntryGone(entryId);
+      notifyOpenJournalProblem(result);
+    });
+  }
 }
 
 const LazySheetRichTextEditor = markRaw(
@@ -6462,6 +6591,20 @@ function undoMessageOutcome(messageId: string): boolean {
  * creature no more than the GM lets it.
  */
 function linkOfPlayer(link: TextLinkRef, user: PlayerRoll['user']): TextLinkRef {
+  if (link.checkSource) {
+    const resolved = resolveJournalCheckLink(link, user, hostSessionRef.value?.state ?? null);
+    // Settle the restored original exactly as the text window does with a visible link.
+    const known = linkRules().provider?.checkLink?.(
+      resolved.params,
+      sheetLocale.value,
+      {
+        isGm: true,
+        source: sourceOfText(checkWorld, resolved),
+        getSetting: getSystemSetting,
+      },
+    )?.params;
+    return known ? { ...resolved, params: known } : resolved;
+  }
   const { params, messageId } = link;
   const loose: TextLinkRef = { params: { ...params, showdc: 'gm' } };
   if (messageId) {
@@ -6477,6 +6620,9 @@ function linkOfPlayer(link: TextLinkRef, user: PlayerRoll['user']): TextLinkRef 
   if (level < OWNERSHIP_LEVELS.OBSERVER) return loose;
   return level >= OWNERSHIP_LEVELS.OWNER ? link : { ...link, params: { ...params, showdc: 'gm' } };
 }
+
+const hasJournalCheckSource = (card: PlayerRoll['card']): boolean =>
+  Boolean(card.check?.link?.checkSource || card.damageRef?.link?.checkSource);
 
 /** The card of a player with links the host has checked. */
 function cardWithCheckedLinks(
@@ -6557,8 +6703,9 @@ function rerollCheck(messageId: string, choice: RerollChoice): void {
 const playerRollResolver: PlayerRollResolver = {
   prepare(roll) {
     const { formula } = roll;
-    const card = cardWithCheckedLinks(roll.card, roll.user);
     const { owns, subject, target } = hostedRoll(roll);
+    if (!owns && hasJournalCheckSource(roll.card)) throw new HostedCheckUnavailableError();
+    const card = cardWithCheckedLinks(roll.card, roll.user);
     const request = requestOfCard({ ...card, check: owns ? card.check : undefined }, formula);
     // Damage of a text comes from its creature, whoever clicks on it
     const dealer = card.damageRef?.link && subjectOfLink(checkWorld, card.damageRef.link);
@@ -6582,11 +6729,19 @@ const playerRollResolver: PlayerRollResolver = {
   },
   preview(roll) {
     const { owns, subject, target } = hostedRoll(roll);
-    if (!owns) return null;
+    if (!owns) {
+      return hasJournalCheckSource(roll.card) ? { error: 'checkUnavailable' } : null;
+    }
     const refusal =
       roll.card.check?.initiative && initiativeRefusal(subject.token, roll.speaker.alias);
     if (refusal) return refusal;
-    const card = cardWithCheckedLinks(roll.card, roll.user);
+    let card: PlayerRoll['card'];
+    try {
+      card = cardWithCheckedLinks(roll.card, roll.user);
+    } catch (err) {
+      if (err instanceof HostedCheckUnavailableError) return { error: 'checkUnavailable' };
+      throw err;
+    }
     return previewForPlayer(checkWorld, requestOfCard(card, '1d20'), subject, target, card.edits);
   },
   rolled: settleRolled,
@@ -6649,6 +6804,18 @@ function textOriginOf(origin: EnricherOrigin): TextOrigin {
   };
 }
 
+const journalCheckOriginOf = (origin: EnricherOrigin): JournalCheckOrigin => {
+  const text = (key: string): string | undefined =>
+    typeof origin[key] === 'string' ? (origin[key] as string) : undefined;
+  return { journalEntryId: text('journalEntryId'), pageId: text('pageId') };
+};
+
+const checkSourceOf = (
+  check: ParsedCheckEnricher,
+  origin: EnricherOrigin,
+): JournalCheckSource | undefined =>
+  check.checkSource ?? journalCheckSourceOf(check.params, journalCheckOriginOf(origin));
+
 const isOwnedByViewer = (doc: Pick<ActorDocument, 'ownership'>): boolean =>
   isGm.value || resolveOwnership(doc.ownership, viewerAcl()) >= OWNERSHIP_LEVELS.OWNER;
 
@@ -6669,7 +6836,8 @@ function linkViewer(reader: EnricherReader): TextLinkViewer {
   return {
     isGm: reader.isGm,
     knowsDc: reader.knowsDc,
-    mayAct: source.actor !== null && isOwnedByViewer(source.actor),
+    mayAct:
+      (source.actor !== null && isOwnedByViewer(source.actor)) || reader.viewerIsOwner === true,
     source,
     getSetting: getSystemSetting,
   };
@@ -6771,7 +6939,12 @@ function handleEnricherCheck(
     return;
   }
   const query = new URLSearchParams(check.params);
-  const link: TextLinkRef = { ...textOriginOf(from), params: check.params };
+  const checkSource = checkSourceOf(check, from);
+  const link: TextLinkRef = {
+    ...textOriginOf(from),
+    params: check.params,
+    ...(checkSource ? { checkSource } : {}),
+  };
   const answers = rollers.map(({ actor, roll }) => ({
     actor,
     roll,
@@ -6976,6 +7149,7 @@ function executeResolvedRoll(req: SheetRollRequest, actorId?: string): void {
   const tokenId = req.speakerTokenId ?? selectedTokenHud.value?.document.id ?? null;
   const session = remotePlayerClient();
   if (session) {
+    const journalSources = journalSourcesOfCard(card);
     sendPlayerCommand(
       session,
       sheetRollCommand({
@@ -6991,6 +7165,12 @@ function executeResolvedRoll(req: SheetRollRequest, actorId?: string): void {
           alias: req.speakerAlias ?? null,
         },
       }),
+      undefined,
+      journalSources.length > 0
+        ? () => {
+            for (const source of journalSources) handleJournalCheckUnavailable(source);
+          }
+        : undefined,
     );
   } else {
     const message = chatCtrl.postStructuredRoll(
@@ -7132,7 +7312,7 @@ function handleSheetRoll(req: SheetRollRequest, actorId?: string): void {
   }
   void when(planOf(roll), (plan) => {
     if (plan.refusal) {
-      tellInitiative(plan.refusal);
+      tellRefusal(plan.refusal);
       return;
     }
     if (plan.warning) notify(plan.warning, 'warning');
@@ -7147,16 +7327,18 @@ function handleSheetRoll(req: SheetRollRequest, actorId?: string): void {
 function planOf(
   { request, subject, target }: Omit<OpenRoll, 'plan'>,
   edits?: RollEdits,
-): Eventually<RollPlan & { readonly refusal?: InitiativeRefusal }> {
+): Eventually<RollPlan & { readonly refusal?: RollRefusal }> {
   const session = remotePlayerClient();
   if (!session) return planRoll(checkWorld, request, subject, target, edits);
   const own = plainPlan(checkWorld, request, edits);
   const isDamage = request.kind === 'damage';
   if (isDamage ? !request.damageRef : !request.check) return own;
+  const card = cardOfRequest({ ...request, edits });
+  const journalSources = journalSourcesOfCard(card);
   return session.state
-    .sendCommand<CheckPreview | DamagePreview | InitiativeRefusal | null>({
+    .sendCommand<CheckPreview | DamagePreview | RollRefusal | null>({
       type: 'check.prepare',
-      card: cardOfRequest({ ...request, edits }),
+      card,
       speaker: {
         sceneId: currentSceneRef.value?.id ?? null,
         actorId: subject.actor?.id ?? null,
@@ -7172,7 +7354,20 @@ function planOf(
           ? { request: asked, preview: own.preview, damage: preview }
           : { request: asked, preview };
       },
-      () => own,
+      (err: unknown) => {
+        const text = err instanceof Error ? err.message : String(err);
+        if (text.includes('CHECK_UNAVAILABLE')) {
+          if (journalSources.length > 0) {
+            for (const source of journalSources) handleJournalCheckUnavailable(source);
+            return {
+              ...own,
+              refusal: { error: 'checkUnavailable', refreshScheduled: true } as const,
+            };
+          }
+          return { ...own, refusal: { error: 'checkUnavailable' } as const };
+        }
+        return own;
+      },
     );
 }
 
@@ -7184,6 +7379,11 @@ function editRoll(id: string, edits: RollEdits): void {
   void when(answer, (plan) => {
     // The answer to an earlier change may come after that to a later one
     if (latestEdits.get(id) !== edits) return;
+    if (plan.refusal) {
+      tellRefusal(plan.refusal);
+      if (plan.refusal.error === 'checkUnavailable') closeRoll(id);
+      return;
+    }
     openRolls.value = openRolls.value.map((r) => (r.id === id ? { ...r, plan } : r));
   });
 }
@@ -7287,7 +7487,18 @@ const disposeChatCardActions = registerChatCardActionHandlers();
 
 /** What became of the wish to take a check as initiative. */
 type InitiativeRefusal = { readonly error: 'noEncounter' | 'noToken'; readonly name: string };
+type CheckRefusal = { readonly error: 'checkUnavailable'; readonly refreshScheduled?: true };
+type RollRefusal = InitiativeRefusal | CheckRefusal;
 type InitiativeAnswer = { readonly name: string; readonly value: number } | InitiativeRefusal;
+
+function tellRefusal(refusal: RollRefusal): void {
+  if (refusal.error === 'checkUnavailable') {
+    if (refusal.refreshScheduled) return;
+    notify(t('docs.journal.checkUnavailable'), 'warning');
+  } else {
+    tellInitiative(refusal);
+  }
+}
 
 /** Token of the creature that made the check, when its total may become the initiative. */
 function initiativeToken(msg: ChatMessageDocument): TokenDocument | null {
@@ -8900,6 +9111,7 @@ function handleCreateJournal(folderId: string | null): void {
     folder: folderId,
     ownership: defaultOwnership(),
   });
+  publishJournalEntry(created.id);
   rebuildSearchIndex();
   refreshWorkspaceState();
   handlePopoutJournal(created.id);
@@ -8908,13 +9120,14 @@ function handleCreateJournal(folderId: string | null): void {
 function handleDuplicateJournal(id: string): void {
   const src = journalCtrl.getEntry(id);
   if (!src) return;
-  journalCtrl.createEntry({
+  const created = journalCtrl.createEntry({
     name: `${src.name} (2)`,
     folder: src.folder,
     img: src.img,
     pages: src.pages.map((p) => structuredClone(p)),
     ownership: structuredClone(src.ownership),
   });
+  publishJournalEntry(created.id);
   rebuildSearchIndex();
   refreshWorkspaceState();
   notify(t('docs.directory.duplicatedToast'), 'success');
@@ -8922,6 +9135,7 @@ function handleDuplicateJournal(id: string): void {
 
 function handleDeleteJournal(id: string): void {
   journalCtrl.deleteEntry(id);
+  hostSessionRef.value?.state.deleteDocument('JournalEntry', id);
   void localWorldStorage.deleteDocument(LOCAL_WORLD_ID, 'JournalEntry', id);
   void floatingWindows.close(`journal:${id}`, { force: true });
   rebuildSearchIndex();
@@ -8930,6 +9144,7 @@ function handleDeleteJournal(id: string): void {
 
 function handleMoveJournal(payload: { id: string; folderId: string | null }): void {
   journalCtrl.updateEntry(payload.id, { folder: payload.folderId });
+  publishJournalEntry(payload.id);
   refreshWorkspaceState();
 }
 
@@ -11376,6 +11591,13 @@ function makeDocumentSink(): SessionDocumentSink {
       worldDocuments: () => worldSettings.worldDocuments(),
       applyRemote: (docs) => worldSettings.applyRemote(docs),
     },
+    journals: {
+      apply: (next) => {
+        journalCtrl.replaceEntries(next);
+        editorRevision.value += 1;
+        refreshWorkspaceState();
+      },
+    },
     onChanged: ({ actors, actorIds }) => {
       if (actors) {
         handleRemoteActors([...actorIds]);
@@ -11413,10 +11635,16 @@ function askHost<T>(
   client: ClientSessionController,
   action: ClientCommandAction,
   onRejected?: () => void,
+  onCheckUnavailable?: () => void,
 ): Promise<T | null | undefined> {
   return client.state.sendCommand<T | null>(action).catch((err: unknown) => {
     onRejected?.();
     const text = err instanceof Error ? err.message : String(err);
+    if (text.includes('CHECK_UNAVAILABLE')) {
+      if (onCheckUnavailable) onCheckUnavailable();
+      else notify(t('docs.journal.checkUnavailable'), 'warning');
+      return undefined;
+    }
     const key = `sheets.rejectReason.${text.split(':')[0]}`;
     const known = t(key);
     notify(t('sheets.commandRejected', { reason: known === key ? text : known }), 'danger');
@@ -11428,8 +11656,9 @@ function sendPlayerCommand(
   client: ClientSessionController,
   action: ClientCommandAction,
   onRejected?: () => void,
+  onCheckUnavailable?: () => void,
 ): void {
-  void askHost(client, action, onRejected);
+  void askHost(client, action, onRejected, onCheckUnavailable);
 }
 
 function closeActiveSessions(): void {
@@ -11449,6 +11678,9 @@ function closeActiveSessions(): void {
   clientLinkWatch = null;
   clientLinkState.value = 'idle';
   connectionDialogOpen.value = false;
+  openRolls.value = [];
+  activeJournalPages.clear();
+  journalRefreshInFlight.clear();
   unsubHostInfo?.();
   unsubHostInfo = null;
   clientSessionRef.value?.disconnect();
@@ -11926,6 +12158,7 @@ async function handleImportFoundryFile(file: File): Promise<void> {
       loadSceneIntoCanvas(res.document);
     } else if (res.documentType === 'JournalEntry') {
       journalCtrl.loadEntry(res.document);
+      hostSessionRef.value?.state.upsertDocument('JournalEntry', res.document);
       rebuildSearchIndex();
       refreshWorkspaceState();
     } else if (res.documentType === 'RollTable') {

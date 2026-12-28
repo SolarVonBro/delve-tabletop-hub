@@ -1,4 +1,14 @@
-import { hideCheckDcs } from '../vtt/links/index.js';
+import {
+  CHECK_TAG,
+  JOURNAL_CHECK_REF_PARAM,
+  JOURNAL_CHECK_REF_PREFIX,
+  formatLinkParams,
+  hideCheckDcs,
+  journalCheckReferenceId,
+  parseLinkParams,
+  splitCheckParams,
+  type LinkParams,
+} from '../vtt/links/index.js';
 import { cloneDefault } from '../schema/index.js';
 import {
   OWNERSHIP_LEVELS,
@@ -30,6 +40,24 @@ import { withRemains, type TokenRemains } from './remains.js';
 import { withShownIcons } from './shownIcons.js';
 import type { TokenHealthPrivacy, TokenPrivacy } from './tokenPrivacy.js';
 
+export interface JournalCheckFilterInput {
+  readonly journalEntryId: string;
+  readonly pageId: string;
+  readonly page: JournalPageDocument;
+  readonly user: AclUser;
+  readonly viewer: VisibilityViewer;
+  readonly checkIndex: number;
+  readonly variantIndex: number;
+  readonly params: LinkParams;
+  readonly label: string | undefined;
+}
+
+/**
+ * The host hands out references for checks in a journal page. Keeping the registry outside the shared
+ * ACL keeps these pure: the filter only asks for the parameters to serialize for this viewer.
+ */
+export type JournalCheckFilter = (input: JournalCheckFilterInput) => LinkParams;
+
 export interface HostFilterContext {
   actorsById?: ReadonlyMap<string, ActorDocument>;
   journalsById?: ReadonlyMap<string, JournalEntryDocument>;
@@ -45,6 +73,8 @@ export interface HostFilterContext {
   tokenRemains?: TokenRemainsReader;
   /** World settings of the game system. */
   systemSetting?: (key: string) => unknown;
+  /** Host-side reference issuer for active checks in text pages of journals. */
+  journalCheck?: JournalCheckFilter;
 }
 
 /** `actor` is the stored one; the token may have changed it. `null` = there is nothing to take. */
@@ -380,22 +410,21 @@ const tagHasHiddenAttributes = (
 const htmlNeedsFiltering = (value: string): boolean =>
   value.includes('<') && RESTRICTED_HTML_HINT.test(value);
 
-/**
- * Strips GM-only/restricted HTML blocks safely even when blocks contain nested elements:
- * - `.secret`, `data-secret`, `data-delve-secret`, `.gm-only` for non-GM viewers;
- * - `data-visibility="gm|owner|none|all"` for every viewer (unknown values are hidden).
- *
- * Open content is returned byte-for-byte: no whitespace, newlines or `pre`/`code` text is trimmed.
- * Shared code stays DOM-free for Node and Worker environments.
- */
-export function stripSecretHtml(html: string, viewer?: VisibilityViewer): string {
-  if (!html || !htmlNeedsFiltering(html)) return html;
+interface HtmlRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** Open ranges of an HTML text as the viewer may see them; hidden blocks are skipped. */
+function visibleHtmlRanges(html: string, viewer?: VisibilityViewer): HtmlRange[] {
+  if (!html) return [];
+  if (!htmlNeedsFiltering(html)) return [{ start: 0, end: html.length }];
   const effective: VisibilityViewer = {
     isGm: viewer?.isGm === true,
     viewerIsOwner: viewer?.viewerIsOwner === true,
   };
   const len = html.length;
-  let result = '';
+  const ranges: HtmlRange[] = [];
   let lastIndex = 0;
   let skipTagName: string | null = null;
   let skipDepth = 0;
@@ -440,7 +469,7 @@ export function stripSecretHtml(html: string, viewer?: VisibilityViewer): string
       continue;
     }
 
-    result += html.slice(lastIndex, lt);
+    if (lt > lastIndex) ranges.push({ start: lastIndex, end: lt });
     if (isVoid) {
       lastIndex = tag.end;
     } else {
@@ -450,8 +479,272 @@ export function stripSecretHtml(html: string, viewer?: VisibilityViewer): string
     }
   }
 
-  if (skipTagName === null) {
-    result += html.slice(lastIndex);
+  if (skipTagName === null && lastIndex < len) {
+    ranges.push({ start: lastIndex, end: len });
+  }
+  return ranges;
+}
+
+/**
+ * Strips GM-only/restricted HTML blocks safely even when blocks contain nested elements:
+ * - `.secret`, `data-secret`, `data-delve-secret`, `.gm-only` for non-GM viewers;
+ * - `data-visibility="gm|owner|none|all"` for every viewer (unknown values are hidden).
+ *
+ * Open content is returned byte-for-byte: no whitespace, newlines or `pre`/`code` text is trimmed.
+ * Shared code stays DOM-free for Node and Worker environments.
+ */
+export function stripSecretHtml(html: string, viewer?: VisibilityViewer): string {
+  if (!html || !htmlNeedsFiltering(html)) return html;
+  const ranges = visibleHtmlRanges(html, viewer);
+  if (ranges.length === 1 && ranges[0]!.start === 0 && ranges[0]!.end === html.length) {
+    return html;
+  }
+  let result = '';
+  for (const range of ranges) result += html.slice(range.start, range.end);
+  return result;
+}
+
+export interface VisibleJournalCheck {
+  readonly checkIndex: number;
+  readonly variantIndex: number;
+  readonly params: Record<string, string>;
+  readonly label: string | undefined;
+  readonly full: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+interface JournalCheckTagScan {
+  readonly start: number;
+  readonly end: number;
+  readonly checkIndex: number;
+  readonly full: string;
+  readonly raw: string;
+  readonly label: string | undefined;
+  readonly variants: Record<string, string>[];
+}
+
+/** Every @Check tag that survives hidden HTML removal, numbered by its place in the original text. */
+function scanVisibleJournalCheckTags(
+  html: string,
+  viewer?: VisibilityViewer,
+): JournalCheckTagScan[] {
+  if (!html || !html.includes('@Check[')) return [];
+  const ranges = visibleHtmlRanges(html, viewer);
+  if (ranges.length === 0) return [];
+  const tags: JournalCheckTagScan[] = [];
+  const re = new RegExp(CHECK_TAG.source, 'g');
+  let rangeIndex = 0;
+  let checkIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(html))) {
+    const start = match.index;
+    const end = start + match[0].length;
+    while (rangeIndex < ranges.length && ranges[rangeIndex]!.end <= start) rangeIndex += 1;
+    const range = ranges[rangeIndex];
+    if (range && start >= range.start && end <= range.end) {
+      const raw = match[1] ?? '';
+      tags.push({
+        start,
+        end,
+        checkIndex,
+        full: match[0],
+        raw,
+        label: match[2],
+        variants: splitCheckParams(parseLinkParams(raw)),
+      });
+    }
+    checkIndex += 1;
+  }
+  return tags;
+}
+
+/** Check variants visible to this viewer with their original @Check position and variant index. */
+export function visibleJournalChecks(
+  html: string,
+  viewer?: VisibilityViewer,
+): VisibleJournalCheck[] {
+  const out: VisibleJournalCheck[] = [];
+  for (const tag of scanVisibleJournalCheckTags(html, viewer)) {
+    tag.variants.forEach((params, variantIndex) => {
+      out.push({
+        checkIndex: tag.checkIndex,
+        variantIndex,
+        params,
+        label: tag.label,
+        full: tag.full,
+        start: tag.start,
+        end: tag.end,
+      });
+    });
+  }
+  return out;
+}
+
+/** Whether a check's DC may be shown to this viewer (matches the D1 visibility rules). */
+function checkDcVisibleTo(params: LinkParams, viewer: VisibilityViewer): boolean {
+  if (viewer.isGm) return true;
+  const show = (params['showdc'] ?? '').trim().toLowerCase();
+  if (show === 'all') return true;
+  if (show === 'owner') return viewer.viewerIsOwner === true;
+  return false;
+}
+
+const HIDDEN_CHECK_X_KEYS = new Set([
+  'dc',
+  'shown',
+  'adjustment',
+  'against',
+  'defense',
+  'immutable',
+]);
+
+/** Removes the hidden DC and its derivation parameters, keeping only a host reference. */
+export function redactJournalCheckParams(
+  params: LinkParams,
+  referenceId?: string,
+): Record<string, string> {
+  const hasDc = params['dc'] !== undefined;
+  const hasShown = params['shown'] !== undefined;
+  if (!hasDc && !hasShown) {
+    return referenceId
+      ? { ...params, [JOURNAL_CHECK_REF_PARAM]: referenceId }
+      : { ...params };
+  }
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(params)) {
+    if (hasDc && HIDDEN_CHECK_X_KEYS.has(key)) continue;
+    if (!hasDc && key === 'shown') continue;
+    out[key] = value;
+  }
+  if (hasDc) {
+    if (referenceId) out['dc'] = `${JOURNAL_CHECK_REF_PREFIX}${referenceId}`;
+  } else if (referenceId) {
+    out[JOURNAL_CHECK_REF_PARAM] = referenceId;
+  }
+  return out;
+}
+
+/** Adds the opaque reference to the check parameters a player receives. */
+export function serializeJournalCheckParams(
+  params: LinkParams,
+  referenceId: string,
+  viewer: VisibilityViewer,
+): Record<string, string> {
+  const visible = checkDcVisibleTo(params, viewer);
+  if (visible) {
+    return { ...params, [JOURNAL_CHECK_REF_PARAM]: referenceId };
+  }
+  return redactJournalCheckParams(params, referenceId);
+}
+
+const sameLinkParams = (a: LinkParams, b: LinkParams): boolean => {
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((key) => a[key] === b[key]);
+};
+
+function combineVariantParams(variants: Record<string, string>[]): Record<string, string> {
+  if (variants.length === 1) return { ...variants[0]! };
+  const out: Record<string, string> = {};
+  const keys: string[] = [];
+  for (const variant of variants) {
+    for (const key of Object.keys(variant)) {
+      if (!keys.includes(key)) keys.push(key);
+    }
+  }
+  for (const key of keys) {
+    if (key === 'value') continue;
+    if (key === 'type') {
+      out['type'] = variants.map((variant) => variant['type'] ?? variant['value'] ?? '').join(',');
+      continue;
+    }
+    if (key === 'adjustment') {
+      const values = variants.map((variant) => variant['adjustment'] ?? '');
+      if (values.some((value) => value !== '')) out['adjustment'] = values.join(',');
+      continue;
+    }
+    if (key === JOURNAL_CHECK_REF_PARAM) {
+      const values = variants.map((variant) => variant[JOURNAL_CHECK_REF_PARAM] ?? '');
+      if (values.some((value) => value !== '')) out[JOURNAL_CHECK_REF_PARAM] = values.join(',');
+      continue;
+    }
+    if (key === 'dc') {
+      const values = variants.map((variant) => variant['dc'] ?? '');
+      if (values.every((value) => value === values[0])) {
+        if (values[0]) out['dc'] = values[0]!;
+      } else {
+        out['dc'] = values.join(',');
+      }
+      continue;
+    }
+    const values = variants.map((variant) => variant[key]);
+    if (values.every((value) => value === values[0])) {
+      if (values[0] !== undefined) out[key] = values[0]!;
+    } else {
+      const present = values.find((value) => value !== undefined && value !== '');
+      if (present !== undefined) out[key] = present;
+    }
+  }
+  return out;
+}
+
+/**
+ * Rewrites @Check parameters only in the HTML that survived hidden-block removal. Hidden tags are
+ * counted in the original text, so removing a GM block never shifts the reference of a visible check.
+ */
+export function rewriteVisibleJournalChecks(
+  html: string,
+  viewer: VisibilityViewer | undefined,
+  rewrite: (check: VisibleJournalCheck) => LinkParams,
+): string {
+  if (!html) return '';
+  const ranges = visibleHtmlRanges(html, viewer);
+  if (ranges.length === 0) return '';
+  if (!html.includes('@Check[')) return stripSecretHtml(html, viewer);
+  const tags = scanVisibleJournalCheckTags(html, viewer);
+  if (tags.length === 0) {
+    let open = '';
+    for (const range of ranges) open += html.slice(range.start, range.end);
+    return open;
+  }
+  const byStart = new Map(tags.map((tag) => [tag.start, tag]));
+  let result = '';
+  for (const range of ranges) {
+    const segment = html.slice(range.start, range.end);
+    const re = new RegExp(CHECK_TAG.source, 'g');
+    let cursor = 0;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(segment))) {
+      const tag = byStart.get(range.start + match.index);
+      if (!tag) continue;
+      result += segment.slice(cursor, match.index);
+      const nextVariants = tag.variants.map((params, variantIndex) => {
+        const next = rewrite({
+          checkIndex: tag.checkIndex,
+          variantIndex,
+          params,
+          label: tag.label,
+          full: tag.full,
+          start: tag.start,
+          end: tag.end,
+        });
+        return next as Record<string, string>;
+      });
+      const unchanged =
+        nextVariants.length === tag.variants.length &&
+        nextVariants.every((next, index) => sameLinkParams(next, tag.variants[index]!));
+      if (unchanged) {
+        result += match[0];
+      } else {
+        const combined = combineVariantParams(nextVariants);
+        result += `@Check[${formatLinkParams(combined)}]${
+          tag.label !== undefined ? `{${tag.label}}` : ''
+        }`;
+      }
+      cursor = match.index + match[0].length;
+    }
+    result += segment.slice(cursor);
   }
   return result;
 }
@@ -561,6 +854,7 @@ function filterJournalPageForUser(
   page: JournalPageDocument,
   parent: JournalEntryDocument,
   user: AclUser,
+  context?: HostFilterContext,
 ): JournalPageDocument | null {
   const level = resolveOwnership(page.ownership, user, parent.ownership);
   if (level < OWNERSHIP_LEVELS.OBSERVER) return null;
@@ -569,18 +863,72 @@ function filterJournalPageForUser(
   cloned.gmNotes = '';
   cloned.flags = stripGmFlags(cloned.flags);
   if (cloned.type === 'text') {
-    cloned.content = stripSecretHtml(cloned.content, {
+    const viewer: VisibilityViewer = {
       isGm: false,
       viewerIsOwner: level >= OWNERSHIP_LEVELS.OWNER,
+    };
+    const originalContent = page.type === 'text' ? page.content : '';
+    cloned.content = rewriteVisibleJournalChecks(originalContent, viewer, (check) => {
+      if (journalCheckReferenceId(check.params) !== null) return check.params;
+      if (context?.journalCheck) {
+        return context.journalCheck({
+          journalEntryId: parent.id,
+          pageId: page.id,
+          page,
+          user,
+          viewer,
+          checkIndex: check.checkIndex,
+          variantIndex: check.variantIndex,
+          params: check.params,
+          label: check.label,
+        });
+      }
+      const visible = checkDcVisibleTo(check.params, viewer);
+      if (visible) return check.params;
+      if (check.params['dc'] === undefined && check.params['shown'] === undefined) {
+        return check.params;
+      }
+      return redactJournalCheckParams(check.params);
     });
     cloned.secretHtml = '';
   }
   return cloned;
 }
 
+/** Whether this user may read any page of the journal at all (matches `filterJournalForUser`). */
+export function canReadJournalEntry(doc: JournalEntryDocument, user: AclUser): boolean {
+  if (isGamemaster(user)) return true;
+  return resolveOwnership(doc.ownership, user) >= OWNERSHIP_LEVELS.LIMITED;
+}
+
+/** Whether this user may read this page of the journal (matches `filterJournalPageForUser`). */
+export function canReadJournalPage(
+  doc: JournalEntryDocument,
+  page: JournalPageDocument,
+  user: AclUser,
+): boolean {
+  if (!canReadJournalEntry(doc, user)) return false;
+  return resolveOwnership(page.ownership, user, doc.ownership) >= OWNERSHIP_LEVELS.OBSERVER;
+}
+
+/** Filters one page exactly as a full journal filter would, without touching or sending its siblings. */
+export function filterJournalPageForUserById(
+  doc: JournalEntryDocument,
+  pageId: string,
+  user: AclUser,
+  context?: HostFilterContext,
+): JournalPageDocument | null {
+  const page = doc.pages.find((candidate) => candidate.id === pageId);
+  if (!page) return null;
+  if (isGamemaster(user)) return cloneDefault(page);
+  if (!canReadJournalEntry(doc, user)) return null;
+  return filterJournalPageForUser(page, doc, user, context);
+}
+
 function filterJournalForUser(
   doc: JournalEntryDocument,
   user: AclUser,
+  context?: HostFilterContext,
 ): JournalEntryDocument | null {
   if (isGamemaster(user)) return cloneDefault(doc);
   const level = resolveOwnership(doc.ownership, user);
@@ -597,13 +945,13 @@ function filterJournalForUser(
         (page) =>
           resolveOwnership(page.ownership, user, doc.ownership) >= OWNERSHIP_LEVELS.OBSERVER,
       )
-      .map((page) => filterJournalPageForUser(page, doc, user))
+      .map((page) => filterJournalPageForUser(page, doc, user, context))
       .filter((p): p is JournalPageDocument => p !== null);
     return cloned;
   }
 
   cloned.pages = cloned.pages
-    .map((page) => filterJournalPageForUser(page, doc, user))
+    .map((page) => filterJournalPageForUser(page, doc, user, context))
     .filter((p): p is JournalPageDocument => p !== null);
   return cloned;
 }
@@ -917,6 +1265,7 @@ function hideCreatureData(
   }
   msg.rolls = msg.rolls.map((raw) => {
     const roll = { ...asRecord(raw) };
+    const wasDcHidden = roll['dcHidden'] === true;
     if (roll['targetName'] && isCreatureNameHidden(asId(roll['targetTokenId']), null, context)) {
       delete roll['targetName'];
     }
@@ -924,6 +1273,24 @@ function hideCreatureData(
       delete roll['dc'];
       delete roll['dcHidden'];
       delete roll['dcInfo'];
+    }
+    // A roll remembers the link it came from; a journal or hidden check's link still carries the
+    // host's original parameters, so a player's copy never receives it.
+    const check = asRecord(roll['check']);
+    if (check['link'] && typeof check['link'] === 'object') {
+      const linkRecord = asRecord(check['link']);
+      const journalLink = linkRecord['checkSource'] !== undefined;
+      if (wasDcHidden || journalLink) {
+        const { link: _link, ...restCheck } = check;
+        roll['check'] = restCheck;
+      } else {
+        const link = { ...linkRecord };
+        delete link['checkSource'];
+        const params = { ...asRecord(link['params']) };
+        delete params[JOURNAL_CHECK_REF_PARAM];
+        link['params'] = params;
+        roll['check'] = { ...check, link };
+      }
     }
     const owns = ownsSpeaker(msg, user, context);
     if (roll['breakdownHidden'] && !owns) hideBreakdown(roll);
@@ -1220,7 +1587,7 @@ export function filterDocumentForUser<K extends CoreDocumentType>(
     case 'Item':
       return filterItemForUser(doc as ItemDocument, user) as CoreDocumentTypeMap[K] | null;
     case 'JournalEntry':
-      return filterJournalForUser(doc as JournalEntryDocument, user) as
+      return filterJournalForUser(doc as JournalEntryDocument, user, context) as
         CoreDocumentTypeMap[K] | null;
     case 'Scene':
       return filterSceneForUser(doc as SceneDocument, user, context) as

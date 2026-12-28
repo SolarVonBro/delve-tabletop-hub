@@ -137,6 +137,19 @@ describe('links to checks in rules texts', () => {
     expect(publicDc.html).toContain('DC 43 Will');
   });
 
+  it('shows a journal reference as hidden and settles the host-restored original at full DC', () => {
+    const viewer = { isGm: false, mayAct: false };
+    const hidden = pf2eCheckLink({ type: 'will', dc: '#j:REF123', showdc: 'gm' }, 'en', viewer);
+    expect(hidden).toMatchObject({ label: 'Will', dcHidden: true });
+    expect(hidden?.params?.['dc']).toBe('#j:REF123');
+    const restored = pf2eCheckLink(
+      { type: 'will', dc: '43', adjustment: '-2', showdc: 'gm' },
+      'en',
+      { isGm: true },
+    );
+    expect(restored?.params).toMatchObject({ dc: '41', immutable: 'true', showdc: 'gm' });
+  });
+
   it('resolves an active hidden check against its real DC with unchanged math', () => {
     const roll = run('value=will&dc=43&adjustment=-2&showdc=gm&dc-hidden=true')?.rollRequest;
     expect(roll).toMatchObject({ kind: 'save', dc: 41, dcHidden: true });

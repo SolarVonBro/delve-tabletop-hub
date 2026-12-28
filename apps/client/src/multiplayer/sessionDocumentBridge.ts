@@ -14,6 +14,7 @@ import {
   type ChatInputError,
   type ChatMessageDocument,
   type CombatTrackerEngine,
+  type JournalEntryDocument,
   type ParsedChatCommand,
   type RollMode,
   type SettingDocument,
@@ -87,6 +88,10 @@ export interface SessionDocumentSink {
     tracker: Pick<CombatTrackerEngine, 'listAllCombats' | 'onChange' | 'applyRemote'>;
     /** After the encounters came from the host. */
     onRemote(): void;
+  };
+  /** Journals the host filtered for this player; never filled on the host's own side. */
+  journals?: {
+    apply(next: readonly JournalEntryDocument[]): void;
   };
 }
 
@@ -278,12 +283,17 @@ export function bindClientDocuments(
     if (sink.time && sink.time.get() !== time) sink.time.applyRemote(time);
   };
 
+  const pullJournals = (): void => {
+    sink.journals?.apply(client.listDocuments('JournalEntry'));
+  };
+
   const offSnapshot = client.onSnapshot(() => {
     // Settings first: sheets prepared for the new actors already see the world's rules.
     pullSettings();
     pullUsers();
     pullWorld();
     pull('all', true, true);
+    pullJournals();
     pullCombats();
   });
   const offDelta = client.onDelta((ops) => {
@@ -294,12 +304,14 @@ export function bindClientDocuments(
     const actorIds = changedActorIds(ops);
     const chat = touched.has('ChatMessage');
     if (actorIds.length > 0 || chat) pull(actorIds, chat);
+    if (touched.has('JournalEntry')) pullJournals();
     if (touched.has('Combat')) pullCombats();
   });
   pullSettings();
   pullUsers();
   pullWorld();
   pull('all', true, true);
+  pullJournals();
   pullCombats();
 
   return {

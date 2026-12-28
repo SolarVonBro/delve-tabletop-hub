@@ -135,6 +135,12 @@ export const phase18MessagesRu = {
       noPages: 'В журнале пока нет страниц. Добавьте первую страницу слева.',
       emptyMedia: 'Укажите URL или путь к медиафайлу в режиме правки.',
       secretBadge: 'Секрет мастера',
+      checkUnavailable: 'Проверка недоступна или устарела. Повторно откройте страницу журнала.',
+      checkPageUpdated: 'Страница журнала обновлена. Нажмите на проверку ещё раз.',
+      checkPageForbidden:
+        'Проверка недоступна или устарела. Повторно откройте страницу журнала. Доступ к странице отозван.',
+      checkPageRemoved:
+        'Проверка недоступна или устарела. Повторно откройте страницу журнала. Страница больше не существует.',
       toolbar: {
         bold: 'Жирный',
         italic: 'Курсив',
@@ -611,6 +617,12 @@ export const phase18MessagesEn: typeof phase18MessagesRu = {
       noPages: 'This journal has no pages yet. Add a page from the sidebar.',
       emptyMedia: 'Provide a media URL or path in Edit mode.',
       secretBadge: 'GM Secret',
+      checkUnavailable: 'The check is unavailable or out of date. Reopen the journal page.',
+      checkPageUpdated: 'The journal page has been updated. Click the check again.',
+      checkPageForbidden:
+        'The check is unavailable or out of date. Reopen the journal page. Access to the page was revoked.',
+      checkPageRemoved:
+        'The check is unavailable or out of date. Reopen the journal page. The page no longer exists.',
       toolbar: {
         bold: 'Bold',
         italic: 'Italic',
