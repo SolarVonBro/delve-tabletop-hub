@@ -1,4 +1,5 @@
 export * from './types.js';
+export * from './castingTime.js';
 export * from './facets.js';
 export * from './traitLabels.js';
 export * from './searchIndex.js';
@@ -10,4 +11,5 @@ export * from './segmented.js';
 export * from './effectNames.js';
 export * from './foundryMapper.js';
 export * from './compendiumClient.js';
+export * from './uuidResolver.js';
 export * from './text.js';

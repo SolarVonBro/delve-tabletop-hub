@@ -143,6 +143,37 @@ describe('Actions sidebar: strikes', () => {
       { id: 'sword' },
     );
 
+  it('draws a worn bomb, refuses a spent attack and still rolls its damage', () => {
+    const bomb = createPf2eItem(
+      'weapon',
+      "Alchemist's Fire",
+      {
+        group: 'bomb',
+        baseItem: 'alchemical-bomb',
+        category: 'martial',
+        carryType: 'worn',
+        quantity: 1,
+        reload: '-',
+        range: 20,
+        traits: {
+          value: ['alchemical', 'bomb', 'consumable', 'fire', 'splash'],
+          rarity: 'common',
+        },
+        damage: { dice: 1, die: 'd8', damageType: 'fire' },
+      },
+      { id: 'bomb' },
+    );
+    let actor = pc([bomb]);
+    expect(card(model(actor), 'strike-bomb')?.mapButtons).toHaveLength(3);
+    actor = apply(actor, 'strike-attack:bomb:0');
+    expect(quantity(actor, 'bomb')).toBe(0);
+    expect(run(actor, 'strike-attack:bomb:0')).toMatchObject({ refused: true });
+    expect(card(model(actor), 'strike-bomb')?.mapButtons).toBeUndefined();
+    expect(card(model(actor), 'strike-bomb')?.damageFormula).toContain('1d8');
+    expect(run(actor, 'strike-damage:bomb:normal')?.rollRequest).toMatchObject({ kind: 'damage' });
+    expect(run(actor, 'strike-damage:bomb:crit')?.rollRequest).toMatchObject({ kind: 'damage' });
+  });
+
   it('changes the grip and the versatile damage type of the derived strike', () => {
     let actor = pc([sword()]);
     expect(card(model(actor), 'strike-sword')?.damageFormula).toContain('d8');

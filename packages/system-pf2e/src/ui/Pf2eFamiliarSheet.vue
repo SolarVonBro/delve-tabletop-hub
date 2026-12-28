@@ -155,7 +155,7 @@ function rollReport(
   kind: 'check' | 'save' | 'skill',
   ev?: MouseEvent,
 ): void {
-  if (!prepared.value) return;
+  if (!prepared.value || props.ctx.isCompendiumPreview) return;
   props.ctx.roll({
     label,
     formula: report.formula,
@@ -174,7 +174,7 @@ function browseAbilities(): void {
   });
 }
 
-const { dragCard, dragItem, dropSheet } = useSheetDrag(props.ctx, prepared);
+const { dragCard, dragItem, dropSheet } = useSheetDrag(() => props.ctx, prepared);
 </script>
 
 <template>

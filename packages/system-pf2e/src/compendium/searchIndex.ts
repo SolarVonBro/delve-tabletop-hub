@@ -1,4 +1,5 @@
 import type { ActorDocument, ItemDocument, SearchableEntry } from '@delve/shared';
+import type { CompendiumUuidResolution } from '@delve/sdk';
 import {
   createPf2eActor,
   createPf2eItem,
@@ -94,6 +95,16 @@ export class Pf2eBilingualCompendium {
 
   getById(id: string): Pf2eCompendiumEntry | null {
     return this.core.getById(id);
+  }
+
+  /** Number of times the lazy UUID resolution index has been built (diagnostics/tests). */
+  get uuidResolutionIndexBuilds(): number {
+    return this.core.uuidResolutionIndexBuilds;
+  }
+
+  /** Resolves a compendium UUID reference against the loaded entries. */
+  resolveUuid(uuid: string): CompendiumUuidResolution {
+    return this.core.resolveUuid(uuid);
   }
 
   getBySlug(slug: string, category?: CompendiumCategory): Pf2eCompendiumEntry | null {

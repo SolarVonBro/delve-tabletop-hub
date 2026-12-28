@@ -290,6 +290,14 @@ const afflictions = computed(() =>
           >
             {{ t('pf2e.character.rollAfflictionSave') }}
           </button>
+          <DuiIconButton
+            v-if="ctx.isCompendiumPreview"
+            icon="book-open"
+            size="sm"
+            :label="t('pf2e.common.openSheet')"
+            data-testid="pf2e-affliction-open"
+            @click="ctx.openItemSheet(item)"
+          />
           <template v-if="ctx.editable">
             <DuiIconButton
               icon="plus"
@@ -503,6 +511,14 @@ const afflictions = computed(() =>
           <template #facts>
             <span class="pf2e-muted" :class="{ expired }">{{ remaining }}</span>
           </template>
+          <DuiIconButton
+            v-if="ctx.isCompendiumPreview"
+            icon="book-open"
+            size="sm"
+            :label="t('pf2e.common.openSheet')"
+            data-testid="pf2e-effect-open"
+            @click="ctx.openItemSheet(item)"
+          />
           <span
             v-if="locked"
             v-tooltip="t('pf2e.effects.locked')"

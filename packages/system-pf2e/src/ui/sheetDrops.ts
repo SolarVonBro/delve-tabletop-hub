@@ -21,22 +21,31 @@ export function readDrag(ev: DragEvent): Record<string, unknown> | null {
 
 type DropContext = Pick<
   SheetContext<ActorDocument>,
-  'editable' | 'isGm' | 'isLootable' | 'handleDrop' | 'draggedItem'
+  'editable' | 'isGm' | 'isLootable' | 'handleDrop' | 'draggedItem' | 'isCompendiumPreview'
 >;
 
-export const payloadOf = (data: Record<string, unknown>): SheetDropPayload => ({
-  kind: text(data.kind),
-  id: text(data.id),
-  name: text(data.name) || text(data.id),
-  packId: text(data.packId) || undefined,
-  documentType: text(data.documentType) || undefined,
-  actorId: text(data.actorId) || undefined,
-  tokenId: text(data.tokenId) || undefined,
-  itemId: text(data.itemId) || undefined,
-  slug: text(data.slug) || undefined,
-  ...(typeof data.conditionValue === 'number' ? { conditionValue: data.conditionValue } : {}),
-  ...(Object.keys(rec(data.rawDocument)).length > 0 ? { rawDocument: rec(data.rawDocument) } : {}),
-});
+export const payloadOf = (data: Record<string, unknown>): SheetDropPayload => {
+  const conditionValue =
+    typeof data.conditionValue === 'number' && Number.isFinite(data.conditionValue)
+      ? data.conditionValue
+      : undefined;
+  const rawDocument = rec(data.rawDocument);
+  return {
+    kind: text(data.kind),
+    id: text(data.id),
+    name: text(data.name) || text(data.id) || text(data.uuid),
+    packId: text(data.packId) || undefined,
+    documentType: text(data.documentType) || undefined,
+    uuid: text(data.uuid) || undefined,
+    slug: text(data.slug) || undefined,
+    itemType: text(data.itemType) || undefined,
+    ...(conditionValue !== undefined ? { conditionValue } : {}),
+    ...(Object.keys(rawDocument).length > 0 ? { rawDocument } : {}),
+    actorId: text(data.actorId) || undefined,
+    tokenId: text(data.tokenId) || undefined,
+    itemId: text(data.itemId) || undefined,
+  };
+};
 
 /** Item of the sheet itself that is being dragged. */
 export function ownDragged(
@@ -55,6 +64,7 @@ export function takeDropped(
   ev: DragEvent,
   place: { readonly containerId?: string | null; readonly inventory?: boolean } = {},
 ): void {
+  if (ctx.isCompendiumPreview) return;
   const data = ctx.editable || ctx.isLootable ? readDrag(ev) : null;
   if (!data || ownDragged(ctx, actor, data)) return;
   const { containerId = null, inventory = false } = place;
@@ -68,5 +78,5 @@ export function takeDropped(
   if (payload.kind === 'SystemAction' && data.actionKind !== 'item') return;
   // Coins of the actor itself stay where they are
   if (data.actorId === actor.id && !ctx.draggedItem?.(payload)) return;
-  if (payload.id) ctx.handleDrop(payload);
+  if (payload.id || payload.uuid) ctx.handleDrop(payload);
 }

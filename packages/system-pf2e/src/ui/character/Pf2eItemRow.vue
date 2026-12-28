@@ -376,6 +376,14 @@ function onDrop(ev: DragEvent): void {
             @click="remove"
           />
         </template>
+        <DuiIconButton
+          v-if="(ctx.isCompendiumPreview || (ctx.isLootable && !ctx.editable)) && known"
+          icon="book-open"
+          size="sm"
+          :label="t('pf2e.common.openSheet')"
+          data-testid="pf2e-item-open-sheet"
+          @click="ctx.openItemSheet(item)"
+        />
       </span>
     </div>
 

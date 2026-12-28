@@ -154,12 +154,13 @@ export function dropOnEntry(
 ): void {
   const data = ctx.editable ? readDrag(ev) : null;
   if (!data) return;
-  const [kind, id, itemId, actorId, tokenId] = [
+  const [kind, id, itemId, actorId, tokenId, uuid] = [
     data.kind,
     data.id,
     data.itemId,
     data.actorId,
     data.tokenId,
+    data.uuid,
   ].map(text);
   const own = ownDragged(ctx, actor, data);
   if (own?.type === 'spellcastingEntry') {
@@ -171,13 +172,17 @@ export function dropOnEntry(
     return;
   }
   const foreign = kind === 'SystemAction';
-  if (!kind || !(foreign ? itemId : id)) return;
+  if (!kind || !(foreign ? itemId : id || uuid)) return;
   ctx.handleDrop({
     kind: foreign ? 'Item' : kind,
-    id: foreign ? itemId! : id!,
+    id: foreign ? itemId! : id || uuid,
     name: text(data.name),
     packId: text(data.packId) || undefined,
     documentType: text(data.documentType) || undefined,
+    ...(uuid ? { uuid } : {}),
+    ...(typeof data.conditionValue === 'number' && Number.isFinite(data.conditionValue)
+      ? { conditionValue: data.conditionValue }
+      : {}),
     ...(foreign ? { actorId, ...(tokenId ? { tokenId } : {}) } : {}),
     targetSlot: entry.id === RITUALS_ID ? null : spellTargetText({ entryId: entry.id, rank, slot }),
   });

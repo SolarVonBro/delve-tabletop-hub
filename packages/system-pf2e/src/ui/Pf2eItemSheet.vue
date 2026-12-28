@@ -165,7 +165,7 @@ const rules = computed(() =>
 );
 
 function sendToChat(): void {
-  if (!item.value) return;
+  if (!item.value || props.ctx.isCompendiumPreview) return;
   const { parentActorId } = props.ctx;
   const owner = parentActorId
     ? props.ctx.getWorldActors().find((a) => a.id === parentActorId)
@@ -235,7 +235,7 @@ function sendToChat(): void {
             <strong v-else>{{ level }}</strong>
           </div>
           <DuiButton
-            v-if="variantOf === null"
+            v-if="variantOf === null && !ctx.isCompendiumPreview"
             variant="secondary"
             icon="message-square"
             size="sm"
@@ -245,7 +245,7 @@ function sendToChat(): void {
             {{ t('pf2e.common.toChat') }}
           </DuiButton>
           <DuiIconButton
-            v-if="ctx.isGm && !ctx.parentActorId && variantOf === null"
+            v-if="ctx.isGm && !ctx.parentActorId && variantOf === null && !ctx.isCompendiumPreview"
             icon="key-round"
             size="sm"
             :label="t('pf2e.common.ownership')"

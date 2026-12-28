@@ -52,6 +52,7 @@ const emit = defineEmits<{
 const { t, rt, locale } = useI18n();
 
 const isGm = computed(() => props.context.isGm);
+const viewerIsOwner = computed(() => props.context.viewerIsOwnerOf?.(props.msg) === true);
 const traitLabel = (slug: string): string => props.context.traitLabel?.(slug) ?? slug;
 
 const author = computed(() => props.context.userOf?.(props.msg.author) ?? null);
@@ -526,6 +527,7 @@ async function expand(): Promise<void> {
         :inline-rolls="msg.rolls"
         :is-gm="isGm"
         :knows-dc="msg.author === context.viewerId"
+        :viewer-is-owner="viewerIsOwner"
         :origin="{ ...originOfMessage(msg) }"
       />
     </div>
@@ -537,7 +539,12 @@ async function expand(): Promise<void> {
     >
       <li v-for="(note, index) in outcomeNotes(msg)" :key="index">
         <strong v-if="note.title">{{ note.title }}</strong>
-        <DuiEnrichedText :content="note.text" :is-gm="isGm" :origin="{ ...originOfMessage(msg) }" />
+        <DuiEnrichedText
+          :content="note.text"
+          :is-gm="isGm"
+          :viewer-is-owner="viewerIsOwner"
+          :origin="{ ...originOfMessage(msg) }"
+        />
       </li>
     </ul>
     <ChatDamageReport
@@ -605,6 +612,7 @@ async function expand(): Promise<void> {
           <DuiEnrichedText
             :content="note.text"
             :is-gm="isGm"
+            :viewer-is-owner="viewerIsOwner"
             :origin="{ ...originOfMessage(msg) }"
           />
         </li>

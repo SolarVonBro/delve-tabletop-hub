@@ -129,6 +129,12 @@ function emitCompendiumJsonPlugin(outDir: string): Plugin {
       if (existsSync(`${built}/compendium.json`)) {
         cpSync(`${built}/compendium.json`, `${outDir}/compendium.json`);
         cpSync(`${built}/compendium`, `${outDir}/compendium`, { recursive: true });
+        // Offline sidecar for published indices that predate the exact `ct=` facet.
+        // Written straight to the build output so the user's source cache is left untouched.
+        const { ensureCastingTimesIndex } = await import(
+          '../../scripts/build-pf2e-casting-times.mjs'
+        );
+        ensureCastingTimesIndex(built, { outFile: `${outDir}/casting-times.json` });
         return;
       }
       const mod = await import('./dist/compendium/coreDataset.js');

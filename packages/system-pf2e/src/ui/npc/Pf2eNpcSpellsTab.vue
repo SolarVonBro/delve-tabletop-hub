@@ -115,7 +115,7 @@ const dragToggle = (ev: DragEvent, toggle: RollOptionToggleEntry): void =>
             <button
               type="button"
               class="pf2e-link-btn"
-              :disabled="!statsOf(entry)"
+              :disabled="!statsOf(entry) || ctx.isCompendiumPreview"
               data-testid="pf2e-npc-spell-attack"
               @click="emit('attack', entry.id, $event)"
             >

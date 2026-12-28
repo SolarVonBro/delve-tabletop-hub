@@ -50,7 +50,10 @@ import {
   originOfMessage,
   filterDocumentForUser,
   hiddenCheckParams,
+  journalCheckSourceOf,
   checkGroup,
+  type JournalCheckOrigin,
+  type JournalCheckSource,
   type LinkParams,
   type TextLinkRef,
   type TextOrigin,
@@ -128,6 +131,10 @@ import {
   sceneBackgroundHash,
 } from '../../state/sceneAssets';
 import { InitiativeWatch, turnSteps, turnTakers } from '../../state/turnEvents';
+import {
+  HostedCheckUnavailableError,
+  resolveJournalCheckLink,
+} from '../../state/journalCheckLinks';
 import { AssetLibrary, type LibraryFile, type MediaKind } from '../../state/assetLibrary';
 import {
   DuiIcon,
@@ -156,6 +163,7 @@ import {
   type CombatantAct,
   type ConnectionState,
   type HostSessionInfo,
+  type JournalPageRefreshResult,
   type LobbyCharacterChoice,
   type LobbyPlayerInfo,
   type PlayerRoll,
@@ -184,6 +192,7 @@ import {
   type EncounterView,
   type GameClock,
   type CompendiumBrowserFilter,
+  type CompendiumUuidCandidate,
   type ConditionVisualSpec,
   type DelvePlugin,
   type EncounterFighter,
@@ -342,6 +351,28 @@ import {
 import { ASSET_SRC_PREFIX, computeHealthEstimate, isAssetSrc } from '@delve/engine';
 import { displaySrc, portraitFor } from '../../state/portraits';
 import { soundPreview } from '../../state/soundPreview';
+import {
+  disposeCompendiumPreviewController,
+  getCompendiumPreviewController,
+  openItemChoicePreview,
+  type CompendiumPreviewDeps,
+} from '../../state/compendiumPreview';
+import {
+  CompendiumLinkController,
+  compendiumSearchQuery,
+  routeUuidLink,
+  type CompendiumLinkDeps,
+} from '../../state/compendiumLinks';
+import {
+  buildResolvedCompendiumDragPayload,
+  captureCanvasDropPoint,
+  resolveCompendiumUuidItemDrop,
+  runCompendiumUuidDrop,
+  sameCompendiumDropTarget,
+  withCompendiumConditionValue,
+  type CompendiumDropTargetSnapshot,
+} from '../../state/compendiumDrop';
+import { mayOpenItemSheet } from '../../state/itemSheetAccess';
 import { tokenFieldsFromPrototype, withSystemPrototype } from '../../state/prototypeTokens';
 import { migrateStoredWorld } from '../../state/worldMigration';
 import { CORE_NAMESPACE, WorldSettingsService } from '../../state/worldSettings';
@@ -373,6 +404,7 @@ import {
   openNpcNotesWindow,
   openSceneFromImageWindow,
   openDocumentSheetWindow,
+  documentSheetWindowId,
   toggleActorPanelWindow,
   openJournalWindow,
   openMacroEditorWindow,
@@ -404,6 +436,7 @@ import TokenHoverTooltip, {
 } from './TokenHoverTooltip.vue';
 import HudActionDialog from './HudActionDialog.vue';
 import ItemChoiceDialog from './ItemChoiceDialog.vue';
+import CompendiumUuidChoiceDialog from './CompendiumUuidChoiceDialog.vue';
 import HudRadialMenu from './HudRadialMenu.vue';
 import TokenActionHud, { type TokenActionHudData } from './TokenActionHud.vue';
 import EffectsPanel, { type EffectsPanelCondition } from './EffectsPanel.vue';
@@ -529,6 +562,73 @@ const { t, locale } = appI18n;
 /** Content language handed to system sheets, browsers and builders (`ru` | `en`). */
 const sheetLocale = computed<'ru' | 'en'>(() => (locale.value === 'en' ? 'en' : 'ru'));
 const floatingWindows = useWindows();
+const compendiumPreview = getCompendiumPreviewController(floatingWindows);
+
+function compendiumPreviewDeps(): CompendiumPreviewDeps {
+  return {
+    registry: pluginManager.registry,
+    windows: floatingWindows,
+    locale: sheetLocale,
+    isGm: () => isGm.value,
+    i18n: appI18n,
+    systemId: () =>
+      props.world.system ?? pluginManager.registry.getCompendiumBrowser()?.id ?? 'system',
+    worldKey: () => props.world.id,
+    notify: (message, tone) => notify(message, tone),
+    messages: {
+      unavailable: t('game.compendiumPreview.unavailable'),
+      missing: t('game.compendiumPreview.missing'),
+      loadError: t('game.compendiumPreview.loadError'),
+    },
+    imageUrl: displaySrc,
+    showImage: openImage,
+    getWorldTime: () => worldTimeSec.value,
+    getSystemSetting,
+    openCompendium: (filter) => openCompendiumBrowser(null, undefined, filter),
+  };
+}
+
+function openCompendiumEntryPreview(entryId: string) {
+  return compendiumPreview.openEntryPreview(entryId, compendiumPreviewDeps());
+}
+
+const compendiumLinks = new CompendiumLinkController();
+const compendiumLinkChoices = compendiumLinks.choices;
+
+function compendiumLinkDeps(): CompendiumLinkDeps {
+  return {
+    browser: () => pluginManager.registry.getCompendiumBrowser(),
+    openEntryPreview: (entryId) => openCompendiumEntryPreview(entryId),
+    openCompendium: (filter) => openCompendiumBrowser(null, undefined, filter),
+    notify: (title, tone, action) => notify(title, tone, action),
+    messages: {
+      missing: t('game.compendiumLink.missing'),
+      unsupported: t('game.compendiumLink.unsupported'),
+      invalid: t('game.compendiumLink.invalid'),
+      unavailable: t('game.compendiumLink.unavailable'),
+      searchCompendium: t('game.compendiumLink.searchCompendium'),
+      retry: t('game.compendiumLink.retry'),
+      ambiguousEmpty: t('game.compendiumLink.ambiguousEmpty'),
+      loadError: t('game.compendiumPreview.loadError'),
+    },
+    worldKey: () => props.world.id,
+  };
+}
+
+function notifyUnsupportedDropTarget(): void {
+  notify(t('game.compendiumLink.dropUnsupportedTarget'), 'warning');
+}
+
+function chooseCompendiumLinkCandidate(choiceId: number, candidate: CompendiumUuidCandidate): void {
+  void compendiumLinks.choose(choiceId, candidate, compendiumLinkDeps());
+}
+
+function previewCompendiumLinkCandidate(
+  choiceId: number,
+  candidate: CompendiumUuidCandidate,
+): void {
+  void compendiumLinks.preview(choiceId, candidate, compendiumLinkDeps());
+}
 
 const canvasHost = ref<HTMLElement | null>(null);
 const engineRef = shallowRef<VttCanvasEngine | null>(null);
@@ -658,6 +758,9 @@ const clientLinkState = ref<ConnectionState>('idle');
 const connectionDialogOpen = ref(false);
 let clientLinkWatch: { stop(): void } | null = null;
 let unsubHostInfo: (() => void) | null = null;
+/** Journal pages currently shown to a player: refreshed from the host after reconnect/open. */
+const activeJournalPages = new Map<string, string>();
+const journalRefreshInFlight = new Map<string, Promise<JournalPageRefreshResult>>();
 const lobbyPlayers = shallowRef<LobbyPlayerInfo[]>([]);
 const availableCharacters = shallowRef<LobbyCharacterChoice[]>([]);
 const selectedCharacterId = ref<string | null>(null);
@@ -997,8 +1100,12 @@ const lastImportReport = shallowRef<ImportSummaryReport | null>(null);
 const sdkStatusMsg = ref('');
 const sdkErrorMsg = ref('');
 
-function notify(title: string, tone: 'info' | 'success' | 'warning' | 'danger' = 'info'): void {
-  pushToast({ title, tone });
+function notify(
+  title: string,
+  tone: 'info' | 'success' | 'warning' | 'danger' = 'info',
+  action?: { label: string; onSelect: () => void },
+): void {
+  pushToast({ title, tone, ...(action ? { action } : {}) });
 }
 
 // ---------------------------------------------------------------------------
@@ -1043,6 +1150,11 @@ function watchClientLink(client: ClientSessionController): void {
     clientLinkState.value = next;
     clientTransport.value = link.transportKind;
   });
+  const unsubWelcome = client.state.onWelcome((msg) => {
+    // Old dialogs must never become valid again after a reconnect or a new session.
+    openRolls.value = openRolls.value.filter((roll) => !requestHasJournalCheckSource(roll.request));
+    if (msg.resumed) void refreshActiveJournalPages();
+  });
   const timer = setInterval(() => {
     const status = client.getStatus();
     clientRttMs.value = status.rttMs;
@@ -1052,6 +1164,7 @@ function watchClientLink(client: ClientSessionController): void {
   clientLinkWatch = {
     stop() {
       unsub?.();
+      unsubWelcome();
       clearInterval(timer);
     },
   };
@@ -1878,7 +1991,13 @@ function handleHudPickAlliance(id: string, ev: MouseEvent): void {
 function handleHudShowNotes(doc: TokenDocument, model: TokenHudModel | null): void {
   const notes = model?.npcExtras?.notes;
   if (!notes) return;
-  openNpcNotesWindow(floatingWindows, { tokenId: doc.id, name: doc.name, notes, isGm: isGm.value });
+  openNpcNotesWindow(floatingWindows, {
+    tokenId: doc.id,
+    name: doc.name,
+    notes,
+    isGm: isGm.value,
+    viewerIsOwner: viewerOwnsToken(doc.id),
+  });
 }
 
 const prepareForToken = (actor: ActorDocument, tokenId?: string): ActorDocument =>
@@ -2789,8 +2908,33 @@ function actorMenu(actorId: string): readonly MenuEntry[] {
   return entries;
 }
 
-/** Item behind a dragged card: from the world, an actor, the card itself or the compendium. */
-async function itemOfPayload(payload: DelveDragPayload): Promise<ItemDocument | null> {
+/** Item behind a dragged card: compendium UUID, world, actor, card itself or a compendium entry. */
+async function itemOfPayload(
+  payload: DelveDragPayload,
+  guard?: () => boolean,
+): Promise<ItemDocument | null> {
+  if (payload.kind === 'CompendiumUuid') {
+    const worldKey = props.world.id;
+    const validate = (): boolean => props.world.id === worldKey && (guard?.() ?? true);
+    if (!validate()) return null;
+    const browser = pluginManager.registry.getCompendiumBrowser();
+    return resolveCompendiumUuidItemDrop(compendiumLinks, compendiumLinkDeps(), {
+      payload,
+      validate,
+      instantiate: async (entryId) => {
+        const found = await browser?.instantiateEntry?.(entryId, sheetLocale.value);
+        return found?.kind === 'Item' ? found.doc : null;
+      },
+      onUnsupportedTarget: notifyUnsupportedDropTarget,
+    });
+  }
+  const browser = pluginManager.registry.getCompendiumBrowser();
+  if (payload.fromCompendium) {
+    const found = await browser?.instantiateEntry?.(payload.id, sheetLocale.value);
+    return found?.kind === 'Item'
+      ? withCompendiumConditionValue(found.doc, payload.conditionValue)
+      : null;
+  }
   const holder = giverOfPayload(payload as SheetDropPayload);
   const own = thingOf(holder, payload.itemId || payload.id);
   const world = own ?? itemsList.value.find((it) => it.id === payload.id);
@@ -2799,9 +2943,10 @@ async function itemOfPayload(payload: DelveDragPayload): Promise<ItemDocument | 
     return createDocument('Item', payload.rawDocument as Partial<ItemDocument>);
   }
   if (payload.kind === 'Condition') return conditionOfPayload(payload);
-  const browser = pluginManager.registry.getCompendiumBrowser();
   const found = await browser?.instantiateEntry?.(payload.id, sheetLocale.value);
-  return found?.kind === 'Item' ? found.doc : null;
+  return found?.kind === 'Item'
+    ? withCompendiumConditionValue(found.doc, payload.conditionValue)
+    : null;
 }
 
 /** A condition from a palette or a text: the system knows it by its slug. */
@@ -2819,40 +2964,60 @@ function conditionOfPayload({ slug, id, name, conditionValue }: DelveDragPayload
 
 /** The item behind an answer on a sheet that cannot be edited. */
 async function viewItemOfChoice(ref: string): Promise<void> {
-  if (ref.startsWith('Item.')) {
-    openItemSheet(ref.slice('Item.'.length));
-    return;
-  }
-  const browser = pluginManager.registry.getCompendiumBrowser();
-  const found = await browser?.instantiateEntry?.(ref, sheetLocale.value);
-  if (found?.kind !== 'Item') return;
-  const { doc } = found;
-  openDocumentSheetWindow(
-    floatingWindows,
-    {
-      ctx: {
-        ...buildItemSheetContext(doc.id),
-        getDocument: () => pluginManager.registry.runPrepareItemData(doc, null),
-        getRawDocument: () => doc,
-        permission: OWNERSHIP_LEVELS.OBSERVER,
-        editable: false,
-        isLimited: false,
-      } as SheetContext<ActorDocument | ItemDocument>,
-      registry: pluginManager.registry,
-      documentId: `entry:${ref}`,
-      documentName: doc.name,
-      documentType: 'Item',
-      subtype: doc.type,
-    },
-    { t },
-  );
+  await openItemChoicePreview(ref, compendiumPreviewDeps(), (itemId) => openItemSheet(itemId));
 }
 
 async function dropOnItemQuestion(
   open: OpenItemQuestion,
   payload: DelveDragPayload | null,
 ): Promise<void> {
-  const item = payload && (await itemOfPayload(payload));
+  if (!payload) return;
+  if (payload.kind === 'CompendiumUuid') {
+    const questionId = open.id;
+    const worldKey = props.world.id;
+    const currentQuestion = (): OpenItemQuestion | undefined =>
+      itemQuestions.value.find((question) => question.id === questionId);
+    const initial: CompendiumDropTargetSnapshot = {
+      worldKey,
+      sceneId: null,
+      targetId: `item-question:${questionId}`,
+      open: true,
+      exists: Boolean(currentQuestion()),
+      canEdit: Boolean(currentQuestion() && !currentQuestion()?.busy),
+    };
+    await runCompendiumUuidDrop(compendiumLinks, compendiumLinkDeps(), {
+      payload,
+      target: { questionId },
+      accepts: (entry) => entry.documentType === 'Item',
+      validate: (target, entry) => {
+        const question = currentQuestion();
+        const current: CompendiumDropTargetSnapshot = {
+          worldKey: props.world.id,
+          sceneId: null,
+          targetId: `item-question:${target.questionId}`,
+          open: true,
+          exists: Boolean(question),
+          canEdit: Boolean(question && !question.busy && entry.documentType === 'Item'),
+        };
+        return sameCompendiumDropTarget(initial, current);
+      },
+      apply: async (entry, source, target) => {
+        const question = currentQuestion();
+        if (!question || question.busy) return;
+        const internal = buildResolvedCompendiumDragPayload(entry, source);
+        const item = await itemOfPayload(internal);
+        if (!item) return;
+        const still = currentQuestion();
+        if (!still || still.busy || still.id !== target.questionId || props.world.id !== worldKey) {
+          return;
+        }
+        still.answer({ kind: 'drop', item });
+      },
+      onUnsupportedTarget: () => notify(t('game.itemChoice.onlyItem'), 'warning'),
+    });
+    return;
+  }
+  const item = await itemOfPayload(payload);
   if (item) open.answer({ kind: 'drop', item });
   else notify(t('game.itemChoice.onlyItem'), 'warning');
 }
@@ -3903,6 +4068,11 @@ const chatContext = computed<ChatCardContext>(() => {
     resolveEntityIcon,
     traitLabel,
     damageKinds: damageKinds.value,
+    viewerIsOwnerOf: (msg) => {
+      const source = sourceOfText(checkWorld, originOfMessage(msg));
+      const owner = source.actor ?? source.item;
+      return owner !== null && isOwnedByViewer(owner);
+    },
     canUseCard,
     rerollsOf,
     hasSelection: () => (engineRef.value?.tokens.getSelectedIds().length ?? 0) > 0,
@@ -4182,7 +4352,38 @@ function handleHudPortraitDrop(ev: DragEvent): void {
     pinHudMacro(hud.document.actorId, payload.id);
     return;
   }
-  dropPayloadOnToken(payload, hud.document, ev);
+  if (payload.kind === 'CompendiumUuid') {
+    const tokenId = hud.document.id;
+    const shiftKey = ev.shiftKey;
+    const snapshot = (): CompendiumDropTargetSnapshot => {
+      const tok = hudTokenDocument(tokenId);
+      const sameHud = persistentHudSnapshot.value?.document.id === tokenId;
+      return {
+        worldKey: props.world.id,
+        sceneId: currentSceneRef.value?.id ?? null,
+        targetId: `hud-token:${tokenId}`,
+        open: sameHud,
+        exists: Boolean(tok),
+        canEdit: Boolean(tok && canEditTokenDocument(tok)),
+      };
+    };
+    const initial = snapshot();
+    void runCompendiumUuidDrop(compendiumLinks, compendiumLinkDeps(), {
+      payload,
+      target: { tokenId },
+      accepts: (entry) => entry.documentType === 'Item',
+      validate: () => sameCompendiumDropTarget(initial, snapshot()),
+      apply: (entry, source) => {
+        const tok = hudTokenDocument(tokenId);
+        if (!tok) return;
+        const internal = buildResolvedCompendiumDragPayload(entry, source);
+        dropPayloadOnToken(internal, tok, shiftKey);
+      },
+      onUnsupportedTarget: notifyUnsupportedDropTarget,
+    });
+    return;
+  }
+  dropPayloadOnToken(payload, hud.document, ev.shiftKey);
 }
 
 const selectedTokenActions = computed<readonly SystemHudAction[]>(() => {
@@ -4646,6 +4847,7 @@ function showHudCard(tokenId: string, item: TokenHudDrawerItem, show: 'window' |
       view: { source: drawerItemSource(item), item, img: item.img ?? null, title: item.label },
       isGm: isGm.value,
       tokenId,
+      viewerIsOwner: viewerOwnsToken(tokenId),
       onChat: () => showHudCard(tokenId, item, 'chat'),
     });
   }
@@ -5042,6 +5244,7 @@ function handleHudActionForToken(
       view: { source: drawerItemSource(item), item, img: img ?? null, title },
       isGm: isGm.value,
       tokenId,
+      viewerIsOwner: viewerOwnsToken(tokenId),
       onChat: () => showHudCard(tokenId, item, 'chat'),
     });
   }
@@ -5132,6 +5335,7 @@ function handleOpenHudShortcut(view: HudShortcutView, tab: number, slots: HudSho
     view,
     isGm: isGm.value,
     tokenId,
+    viewerIsOwner: viewerOwnsToken(tokenId),
     pickImage: isGm.value ? (onPick) => openFiles({ accept: 'image', onPick }) : undefined,
     onChat: item
       ? () => handleHudDrawerItemForToken(tokenId, { item: { ...item, formula: undefined } })
@@ -5524,6 +5728,17 @@ function handleRollTable(tableId: string): void {
   refreshWorkspaceState();
 }
 
+function publishJournalEntry(entryId: string): void {
+  const state = hostSessionRef.value?.state;
+  if (!state) return;
+  const entry = journalCtrl.getEntry(entryId);
+  if (!entry) {
+    state.deleteDocument('JournalEntry', entryId);
+    return;
+  }
+  state.upsertDocument('JournalEntry', entry);
+}
+
 function makeJournalHostApi(): JournalWindowHostApi {
   return {
     journalCtrl,
@@ -5533,15 +5748,16 @@ function makeJournalHostApi(): JournalWindowHostApi {
     delveImageUrls,
     delveBound: delveConnected,
     onMutated: (entryId) => {
+      publishJournalEntry(entryId);
       rebuildSearchIndex();
       refreshWorkspaceState();
       editorRevision.value += 1;
       void delveClient.notifyLocalChange('JournalEntry', entryId);
     },
+    onPageOpened: (entryId, pageId) => handleJournalPageOpened(entryId, pageId),
     onInlineRoll: (formula) => handleSendChat(`/r ${formula}`),
     onUuidClick: (uuid) => {
-      const id = uuid.split('.').pop();
-      if (id && journalCtrl.getEntry(id)) handlePopoutJournal(id);
+      handleEnricherUuid(uuid, '');
     },
     onOpenOwnership: (entryId) => openDocumentOwnership('JournalEntry', entryId),
     onPublishToDelve: (entryId) => {
@@ -5568,6 +5784,102 @@ function handlePopoutJournal(
   const entry = journalCtrl.getEntry(entryId, viewer);
   if (!entry) return;
   openJournalWindow(floatingWindows, makeJournalHostApi(), entry.id, entry.name, { t }, options);
+}
+
+function journalSourcesOfCard(card: PlayerRoll['card'] | null | undefined): JournalCheckSource[] {
+  const sources: JournalCheckSource[] = [];
+  const add = (link: TextLinkRef | undefined): void => {
+    const source = link?.checkSource;
+    if (!source) return;
+    if (
+      !sources.some(
+        (known) => known.journalEntryId === source.journalEntryId && known.pageId === source.pageId,
+      )
+    ) {
+      sources.push(source);
+    }
+  };
+  add(card?.check?.link);
+  add(card?.damageRef?.link);
+  return sources;
+}
+
+function requestHasJournalCheckSource(request: SheetRollRequest): boolean {
+  return Boolean(request.check?.link?.checkSource || request.damageRef?.link?.checkSource);
+}
+
+function refreshJournalPageFromHost(
+  journalEntryId: string,
+  pageId: string,
+): Promise<JournalPageRefreshResult> {
+  const client = remotePlayerClient();
+  if (!client) return Promise.resolve({ status: 'unavailable' });
+  const key = `${journalEntryId}\u0000${pageId}`;
+  const running = journalRefreshInFlight.get(key);
+  if (running) return running;
+  const task = client.state.refreshJournalPage(journalEntryId, pageId).finally(() => {
+    if (journalRefreshInFlight.get(key) === task) journalRefreshInFlight.delete(key);
+  });
+  journalRefreshInFlight.set(key, task);
+  return task;
+}
+
+function closeJournalWindowsIfEntryGone(entryId: string): void {
+  const viewer = { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER };
+  if (journalCtrl.getEntry(entryId, viewer)) return;
+  activeJournalPages.delete(entryId);
+  void floatingWindows.close(`journal:${entryId}`, { force: true });
+  void floatingWindows.close(`handout:${entryId}`, { force: true });
+}
+
+function notifyOpenJournalProblem(result: JournalPageRefreshResult): void {
+  if (result.status === 'entry-forbidden' || result.status === 'page-forbidden') {
+    notify(t('docs.journal.checkPageForbidden'), 'warning');
+  } else if (result.status === 'entry-missing' || result.status === 'page-missing') {
+    notify(t('docs.journal.checkPageRemoved'), 'info');
+  }
+}
+
+function handleJournalPageOpened(entryId: string, pageId: string): void {
+  if (!remotePlayerClient()) return;
+  activeJournalPages.set(entryId, pageId);
+  void refreshJournalPageFromHost(entryId, pageId).then((result) => {
+    closeJournalWindowsIfEntryGone(entryId);
+    notifyOpenJournalProblem(result);
+  });
+}
+
+function handleJournalCheckUnavailable(source: JournalCheckSource): void {
+  void refreshJournalPageFromHost(source.journalEntryId, source.pageId).then((result) => {
+    closeJournalWindowsIfEntryGone(source.journalEntryId);
+    if (result.status === 'updated') {
+      notify(t('docs.journal.checkPageUpdated'), 'info');
+    } else if (result.status === 'entry-forbidden' || result.status === 'page-forbidden') {
+      notify(t('docs.journal.checkPageForbidden'), 'warning');
+    } else if (result.status === 'entry-missing' || result.status === 'page-missing') {
+      notify(t('docs.journal.checkPageRemoved'), 'info');
+    } else {
+      notify(t('docs.journal.checkUnavailable'), 'warning');
+    }
+  });
+}
+
+function refreshActiveJournalPages(): void {
+  const client = remotePlayerClient();
+  if (!client) return;
+  for (const [entryId, pageId] of [...activeJournalPages]) {
+    const open =
+      floatingWindows.stack.has(`journal:${entryId}`) ||
+      floatingWindows.stack.has(`handout:${entryId}`);
+    if (!open) {
+      activeJournalPages.delete(entryId);
+      continue;
+    }
+    void refreshJournalPageFromHost(entryId, pageId).then((result) => {
+      closeJournalWindowsIfEntryGone(entryId);
+      notifyOpenJournalProblem(result);
+    });
+  }
 }
 
 const LazySheetRichTextEditor = markRaw(
@@ -5613,6 +5925,9 @@ function openCompendiumBrowser(
             actorsList.value = [...actorsList.value, actor];
           }
           spawnActorTokenAt(actor.id);
+        },
+        openEntryPreview: (entryId) => {
+          void openCompendiumEntryPreview(entryId);
         },
         postChatCard: (req) => handleSheetChatCard(req),
         openActorSheet: (actorId) => openActorSheet(actorId),
@@ -6362,6 +6677,16 @@ function undoMessageOutcome(messageId: string): boolean {
  * creature no more than the GM lets it.
  */
 function linkOfPlayer(link: TextLinkRef, user: PlayerRoll['user']): TextLinkRef {
+  if (link.checkSource) {
+    const resolved = resolveJournalCheckLink(link, user, hostSessionRef.value?.state ?? null);
+    // Settle the restored original exactly as the text window does with a visible link.
+    const known = linkRules().provider?.checkLink?.(resolved.params, sheetLocale.value, {
+      isGm: true,
+      source: sourceOfText(checkWorld, resolved),
+      getSetting: getSystemSetting,
+    })?.params;
+    return known ? { ...resolved, params: known } : resolved;
+  }
   const { params, messageId } = link;
   const loose: TextLinkRef = { params: { ...params, showdc: 'gm' } };
   if (messageId) {
@@ -6377,6 +6702,9 @@ function linkOfPlayer(link: TextLinkRef, user: PlayerRoll['user']): TextLinkRef 
   if (level < OWNERSHIP_LEVELS.OBSERVER) return loose;
   return level >= OWNERSHIP_LEVELS.OWNER ? link : { ...link, params: { ...params, showdc: 'gm' } };
 }
+
+const hasJournalCheckSource = (card: PlayerRoll['card']): boolean =>
+  Boolean(card.check?.link?.checkSource || card.damageRef?.link?.checkSource);
 
 /** The card of a player with links the host has checked. */
 function cardWithCheckedLinks(
@@ -6457,8 +6785,9 @@ function rerollCheck(messageId: string, choice: RerollChoice): void {
 const playerRollResolver: PlayerRollResolver = {
   prepare(roll) {
     const { formula } = roll;
-    const card = cardWithCheckedLinks(roll.card, roll.user);
     const { owns, subject, target } = hostedRoll(roll);
+    if (!owns && hasJournalCheckSource(roll.card)) throw new HostedCheckUnavailableError();
+    const card = cardWithCheckedLinks(roll.card, roll.user);
     const request = requestOfCard({ ...card, check: owns ? card.check : undefined }, formula);
     // Damage of a text comes from its creature, whoever clicks on it
     const dealer = card.damageRef?.link && subjectOfLink(checkWorld, card.damageRef.link);
@@ -6482,11 +6811,19 @@ const playerRollResolver: PlayerRollResolver = {
   },
   preview(roll) {
     const { owns, subject, target } = hostedRoll(roll);
-    if (!owns) return null;
+    if (!owns) {
+      return hasJournalCheckSource(roll.card) ? { error: 'checkUnavailable' } : null;
+    }
     const refusal =
       roll.card.check?.initiative && initiativeRefusal(subject.token, roll.speaker.alias);
     if (refusal) return refusal;
-    const card = cardWithCheckedLinks(roll.card, roll.user);
+    let card: PlayerRoll['card'];
+    try {
+      card = cardWithCheckedLinks(roll.card, roll.user);
+    } catch (err) {
+      if (err instanceof HostedCheckUnavailableError) return { error: 'checkUnavailable' };
+      throw err;
+    }
     return previewForPlayer(checkWorld, requestOfCard(card, '1d20'), subject, target, card.edits);
   },
   rolled: settleRolled,
@@ -6549,8 +6886,26 @@ function textOriginOf(origin: EnricherOrigin): TextOrigin {
   };
 }
 
+const journalCheckOriginOf = (origin: EnricherOrigin): JournalCheckOrigin => {
+  const text = (key: string): string | undefined =>
+    typeof origin[key] === 'string' ? (origin[key] as string) : undefined;
+  return { journalEntryId: text('journalEntryId'), pageId: text('pageId') };
+};
+
+const checkSourceOf = (
+  check: ParsedCheckEnricher,
+  origin: EnricherOrigin,
+): JournalCheckSource | undefined =>
+  check.checkSource ?? journalCheckSourceOf(check.params, journalCheckOriginOf(origin));
+
 const isOwnedByViewer = (doc: Pick<ActorDocument, 'ownership'>): boolean =>
   isGm.value || resolveOwnership(doc.ownership, viewerAcl()) >= OWNERSHIP_LEVELS.OWNER;
+
+function viewerOwnsToken(tokenId: string): boolean {
+  const token = hudTokenDocument(tokenId);
+  const actor = token ? getEffectiveActorForToken(token) : null;
+  return actor !== null && isOwnedByViewer(actor);
+}
 
 const viewerAcl = (): { id: string; role: UserRole } =>
   worldUsersList.value.find((u) => u.id === viewerUserId.value) ?? {
@@ -6563,7 +6918,8 @@ function linkViewer(reader: EnricherReader): TextLinkViewer {
   return {
     isGm: reader.isGm,
     knowsDc: reader.knowsDc,
-    mayAct: source.actor !== null && isOwnedByViewer(source.actor),
+    mayAct:
+      (source.actor !== null && isOwnedByViewer(source.actor)) || reader.viewerIsOwner === true,
     source,
     getSetting: getSystemSetting,
   };
@@ -6665,7 +7021,12 @@ function handleEnricherCheck(
     return;
   }
   const query = new URLSearchParams(check.params);
-  const link: TextLinkRef = { ...textOriginOf(from), params: check.params };
+  const checkSource = checkSourceOf(check, from);
+  const link: TextLinkRef = {
+    ...textOriginOf(from),
+    params: check.params,
+    ...(checkSource ? { checkSource } : {}),
+  };
   const answers = rollers.map(({ actor, roll }) => ({
     actor,
     roll,
@@ -6742,53 +7103,68 @@ function handleEnricherTemplate(tmpl: ParsedTemplateEnricher): void {
 }
 
 function handleEnricherUuid(uuid: string, label: string): void {
-  const parts = uuid.split('.');
-  const lastId = parts[parts.length - 1] ?? uuid;
-  const head = parts[0] ?? '';
+  const routed = routeUuidLink(uuid, {
+    openActor: (actorId) => {
+      if (!actorsList.value.some((a) => a.id === actorId)) return false;
+      openActorSheet(actorId);
+      return true;
+    },
+    openItem: (itemId) => {
+      if (!itemsList.value.some((it) => it.id === itemId)) return false;
+      openItemSheet(itemId);
+      return true;
+    },
+    openEmbeddedItem: (ownerKind, ownerId, itemId) => {
+      const tokenSheet = ownerKind === 'Token' ? buildTokenSheetContext(ownerId) : undefined;
+      const owner = tokenSheet ? tokenSheet.getRawDocument() : actorHolder(ownerId)?.read();
+      if (tokenSheet !== null && owner && itemOfActor(owner, itemId)) {
+        const ownerActorId = tokenSheet ? hudTokenDocument(ownerId)?.actorId : ownerId;
+        openItemSheet(itemId, ownerActorId, tokenSheet);
+      } else {
+        notify(t('game.loot.itemGone'), 'info');
+      }
+      return true;
+    },
+    openJournal: (entryId) => {
+      if (!journalCtrl.getEntry(entryId)) return false;
+      handlePopoutJournal(entryId);
+      return true;
+    },
+    openScene: (sceneId) => {
+      if (!scenesById.has(sceneId)) return false;
+      handleViewScene(sceneId);
+      return true;
+    },
+    openMacro: (macroId) => {
+      if (!macroCtrl.getMacro(macroId)) return false;
+      openMacroEditor(macroId);
+      return true;
+    },
+    openLegacyShortLink: (id) => {
+      if (actorsList.value.some((a) => a.id === id)) {
+        openActorSheet(id);
+        return true;
+      }
+      if (itemsList.value.some((it) => it.id === id)) {
+        openItemSheet(id);
+        return true;
+      }
+      if (journalCtrl.getEntry(id)) {
+        handlePopoutJournal(id);
+        return true;
+      }
+      return false;
+    },
+  });
 
-  // `Actor.<id>.Item.<id>`: a thing somebody has
-  const [, ownerId = '', kind] = parts;
-  if (kind === 'Item' && (head === 'Actor' || head === 'Token')) {
-    const tokenSheet = head === 'Token' ? buildTokenSheetContext(ownerId) : undefined;
-    const owner = tokenSheet ? tokenSheet.getRawDocument() : actorHolder(ownerId)?.read();
-    if (tokenSheet !== null && owner && itemOfActor(owner, lastId)) {
-      const ownerActorId = tokenSheet ? hudTokenDocument(ownerId)?.actorId : ownerId;
-      openItemSheet(lastId, ownerActorId, tokenSheet);
-    } else {
-      notify(t('game.loot.itemGone'), 'info');
-    }
+  if (routed === 'compendium') {
+    void compendiumLinks.handle(uuid, label, compendiumLinkDeps());
     return;
   }
-  if (head === 'Actor' || actorsList.value.some((a) => a.id === lastId)) {
-    if (actorsList.value.some((a) => a.id === lastId)) {
-      openActorSheet(lastId);
-      return;
-    }
-  }
-  if (head === 'Item' || itemsList.value.some((it) => it.id === lastId)) {
-    if (itemsList.value.some((it) => it.id === lastId)) {
-      openItemSheet(lastId);
-      return;
-    }
-  }
-  if (head === 'JournalEntry' || journalCtrl.getEntry(lastId)) {
-    if (journalCtrl.getEntry(lastId)) {
-      handlePopoutJournal(lastId);
-      return;
-    }
-  }
-  if (head === 'Scene' && scenesById.has(lastId)) {
-    handleViewScene(lastId);
-    return;
-  }
-  if (head === 'Macro' && macroCtrl.getMacro(lastId)) {
-    openMacroEditor(lastId);
-    return;
-  }
+  if (routed === 'opened') return;
 
-  // Compendium or named PF2e UUID -> open system compendium browser filtered to this entry
-  const query = label && label !== uuid ? label : lastId.replace(/[-_]+/g, ' ');
-  openCompendiumBrowser(null, undefined, { text: query });
+  // Legacy browser search for unresolved or unsupported local reference forms.
+  openCompendiumBrowser(null, undefined, { text: compendiumSearchQuery(uuid, label) });
 }
 
 /** A link to an action rolls for every selected creature, else for the character of the player. */
@@ -6855,6 +7231,7 @@ function executeResolvedRoll(req: SheetRollRequest, actorId?: string): void {
   const tokenId = req.speakerTokenId ?? selectedTokenHud.value?.document.id ?? null;
   const session = remotePlayerClient();
   if (session) {
+    const journalSources = journalSourcesOfCard(card);
     sendPlayerCommand(
       session,
       sheetRollCommand({
@@ -6870,6 +7247,12 @@ function executeResolvedRoll(req: SheetRollRequest, actorId?: string): void {
           alias: req.speakerAlias ?? null,
         },
       }),
+      undefined,
+      journalSources.length > 0
+        ? () => {
+            for (const source of journalSources) handleJournalCheckUnavailable(source);
+          }
+        : undefined,
     );
   } else {
     const message = chatCtrl.postStructuredRoll(
@@ -7015,7 +7398,7 @@ function handleSheetRoll(req: SheetRollRequest, actorId?: string): void {
   }
   void when(planOf(roll), (plan) => {
     if (plan.refusal) {
-      tellInitiative(plan.refusal);
+      tellRefusal(plan.refusal);
       return;
     }
     if (plan.warning) notify(plan.warning, 'warning');
@@ -7030,16 +7413,18 @@ function handleSheetRoll(req: SheetRollRequest, actorId?: string): void {
 function planOf(
   { request, subject, target }: Omit<OpenRoll, 'plan'>,
   edits?: RollEdits,
-): Eventually<RollPlan & { readonly refusal?: InitiativeRefusal }> {
+): Eventually<RollPlan & { readonly refusal?: RollRefusal }> {
   const session = remotePlayerClient();
   if (!session) return planRoll(checkWorld, request, subject, target, edits);
   const own = plainPlan(checkWorld, request, edits);
   const isDamage = request.kind === 'damage';
   if (isDamage ? !request.damageRef : !request.check) return own;
+  const card = cardOfRequest({ ...request, edits });
+  const journalSources = journalSourcesOfCard(card);
   return session.state
-    .sendCommand<CheckPreview | DamagePreview | InitiativeRefusal | null>({
+    .sendCommand<CheckPreview | DamagePreview | RollRefusal | null>({
       type: 'check.prepare',
-      card: cardOfRequest({ ...request, edits }),
+      card,
       speaker: {
         sceneId: currentSceneRef.value?.id ?? null,
         actorId: subject.actor?.id ?? null,
@@ -7055,7 +7440,20 @@ function planOf(
           ? { request: asked, preview: own.preview, damage: preview }
           : { request: asked, preview };
       },
-      () => own,
+      (err: unknown) => {
+        const text = err instanceof Error ? err.message : String(err);
+        if (text.includes('CHECK_UNAVAILABLE')) {
+          if (journalSources.length > 0) {
+            for (const source of journalSources) handleJournalCheckUnavailable(source);
+            return {
+              ...own,
+              refusal: { error: 'checkUnavailable', refreshScheduled: true } as const,
+            };
+          }
+          return { ...own, refusal: { error: 'checkUnavailable' } as const };
+        }
+        return own;
+      },
     );
 }
 
@@ -7067,6 +7465,11 @@ function editRoll(id: string, edits: RollEdits): void {
   void when(answer, (plan) => {
     // The answer to an earlier change may come after that to a later one
     if (latestEdits.get(id) !== edits) return;
+    if (plan.refusal) {
+      tellRefusal(plan.refusal);
+      if (plan.refusal.error === 'checkUnavailable') closeRoll(id);
+      return;
+    }
     openRolls.value = openRolls.value.map((r) => (r.id === id ? { ...r, plan } : r));
   });
 }
@@ -7170,7 +7573,18 @@ const disposeChatCardActions = registerChatCardActionHandlers();
 
 /** What became of the wish to take a check as initiative. */
 type InitiativeRefusal = { readonly error: 'noEncounter' | 'noToken'; readonly name: string };
+type CheckRefusal = { readonly error: 'checkUnavailable'; readonly refreshScheduled?: true };
+type RollRefusal = InitiativeRefusal | CheckRefusal;
 type InitiativeAnswer = { readonly name: string; readonly value: number } | InitiativeRefusal;
+
+function tellRefusal(refusal: RollRefusal): void {
+  if (refusal.error === 'checkUnavailable') {
+    if (refusal.refreshScheduled) return;
+    notify(t('docs.journal.checkUnavailable'), 'warning');
+  } else {
+    tellInitiative(refusal);
+  }
+}
 
 /** Token of the creature that made the check, when its total may become the initiative. */
 function initiativeToken(msg: ChatMessageDocument): TokenDocument | null {
@@ -7739,7 +8153,9 @@ function buildTokenSheetContext(tokenId: string): SheetContext<ActorDocument> | 
     return resolveEffectiveTokenActor(curTok, curBase, prepare);
   };
 
-  const syntheticCtx: SheetContext<ActorDocument> = {
+  let syntheticCtx: SheetContext<ActorDocument>;
+
+  syntheticCtx = {
     ...baseCtx,
     tokenId,
     getToken: () => hudTokenDocument(tokenId) ?? null,
@@ -7816,6 +8232,7 @@ function buildTokenSheetContext(tokenId: string): SheetContext<ActorDocument> | 
         return curTok && canEditTokenDocument(curTok) ? tokenHolder(tokenId) : null;
       },
       { tokenId },
+      documentSheetWindowId('Actor', `token:${tokenId}`),
     ),
     updateEmbeddedItem: (itemId, patch) => {
       const items = syntheticCtx.getRawDocument()?.items;
@@ -7836,20 +8253,111 @@ function buildTokenSheetContext(tokenId: string): SheetContext<ActorDocument> | 
   return syntheticCtx;
 }
 
+function sheetWindowSnapshot(windowId: string): {
+  readonly state: ReturnType<typeof floatingWindows.stack.get>;
+  readonly ctx: SheetContext<ActorDocument | ItemDocument> | null;
+} {
+  const state = floatingWindows.stack.get(windowId);
+  const ctx = floatingWindows.content(windowId)?.props?.ctx as
+    SheetContext<ActorDocument | ItemDocument> | undefined;
+  return { state, ctx: ctx ?? null };
+}
+
 /** Items on a sheet: `holder` is `null` while the viewer may not change them. */
 function embeddedItemActions(
   holder: () => ItemHolder | null,
   /** Whose sheet it is, for an offer to its owner. */
   party: TradeParty,
+  /** Stable window identity of the sheet this context belongs to. */
+  windowId: string,
 ): Pick<
   SheetContext<ActorDocument>,
   'addEmbeddedItem' | 'receiveItems' | 'deleteEmbeddedItem' | 'handleDrop' | 'draggedItem'
 > {
+  const sheetAlive = (
+    windowState: ReturnType<typeof floatingWindows.stack.get> | undefined,
+  ): boolean => {
+    const current = sheetWindowSnapshot(windowId);
+    if (!windowState || current.state !== windowState || !current.ctx) return false;
+    if (current.ctx.documentType !== 'Actor') return false;
+    if (current.ctx.isCompendiumPreview === true) return false;
+    const expectedToken = party.tokenId ?? null;
+    if (((current.ctx as { tokenId?: string }).tokenId ?? null) !== expectedToken) return false;
+    if (party.actorId && current.ctx.getRawDocument()?.id !== party.actorId) return false;
+    return true;
+  };
   const add = async (item: ItemDocument, options?: AddOptions): Promise<ItemDocument | null> => {
     const target = holder();
     const added = target && (await actorItems.add(target, item, options));
     if (added) holderChanged(target);
     return added;
+  };
+  const legacyDrop = (payload: SheetDropPayload): void => {
+    const other = holder() ? null : holderOfParty(party);
+    const target = holder() ?? (isOpenHolder(other) ? other : null);
+    const giver = giverOfPayload(payload);
+    const item = thingOf(giver, payload.itemId || payload.id);
+    if (!target) {
+      const actor = other?.read() ?? null;
+      if (!giver || !item || !actor) return;
+      void offerItem(giver, item, { party, actor, name: actor.name }, payload.gift === true);
+      return;
+    }
+    const options: AddOptions = {
+      targetSlot: payload.targetSlot,
+      containerId: payload.targetContainerId,
+      announce: ({ name }) => notify(t('sheets.itemDroppedToast', { name }), 'success'),
+    };
+    if (giver) {
+      if (giver.id === target.id || !item) return;
+      // Feats and spells are copied, and only onto a creature of one's own
+      if (isGear(item) ? !mayTakeFrom(giver) : other !== null) {
+        notify(t('docs.hotbar.noRights'), 'warning');
+        return;
+      }
+      void handOver(giver, item, target, target.read()?.name ?? '', options).then((added) => {
+        if (!added) return;
+        holderChanged(target);
+        holderChanged(giver);
+      });
+      return;
+    }
+    if (other) {
+      notify(t('docs.hotbar.noRights'), 'warning');
+      return;
+    }
+    if (
+      payload.kind !== 'Item' &&
+      payload.kind !== 'Condition' &&
+      (payload.kind !== 'CompendiumEntry' || payload.documentType !== 'Item')
+    ) {
+      return;
+    }
+    void itemOfPayload(payload as DelveDragPayload).then((item) => item && add(item, options));
+  };
+  const dropSnapshot = (
+    windowState: ReturnType<typeof floatingWindows.stack.get> | undefined,
+  ): CompendiumDropTargetSnapshot => {
+    const currentHolder = holder();
+    const other = currentHolder ? null : holderOfParty(party);
+    const target = currentHolder ?? (isOpenHolder(other) ? other : null);
+    const actor = target?.read() ?? null;
+    const current = sheetWindowSnapshot(windowId);
+    const currentCtx = current.ctx;
+    return {
+      worldKey: props.world.id,
+      sceneId: null,
+      targetId: target?.id ?? `sheet:${party.actorId ?? party.tokenId ?? ''}`,
+      open: sheetAlive(windowState),
+      exists:
+        Boolean(target && actor) &&
+        current.state === windowState &&
+        Boolean(currentCtx && currentCtx.getRawDocument()),
+      canEdit:
+        (Boolean(currentHolder) || Boolean(target && isOpenHolder(target))) &&
+        currentCtx?.isCompendiumPreview !== true &&
+        currentCtx?.editable === true,
+    };
   };
   return {
     addEmbeddedItem: (item) => void add(item),
@@ -7867,47 +8375,31 @@ function embeddedItemActions(
       return isForeign && mayTakeFrom(giver) ? thingOf(giver, payload.itemId || payload.id) : null;
     },
     handleDrop: (payload: SheetDropPayload) => {
-      const other = holder() ? null : holderOfParty(party);
-      const target = holder() ?? (isOpenHolder(other) ? other : null);
-      const giver = giverOfPayload(payload);
-      const item = thingOf(giver, payload.itemId || payload.id);
-      if (!target) {
-        const actor = other?.read() ?? null;
-        if (!giver || !item || !actor) return;
-        void offerItem(giver, item, { party, actor, name: actor.name }, payload.gift === true);
+      if (payload.kind !== 'CompendiumUuid') {
+        legacyDrop(payload);
         return;
       }
-      const options: AddOptions = {
-        targetSlot: payload.targetSlot,
-        containerId: payload.targetContainerId,
-        announce: ({ name }) => notify(t('sheets.itemDroppedToast', { name }), 'success'),
-      };
-      if (giver) {
-        if (giver.id === target.id || !item) return;
-        // Feats and spells are copied, and only onto a creature of one's own
-        if (isGear(item) ? !mayTakeFrom(giver) : other !== null) {
-          notify(t('docs.hotbar.noRights'), 'warning');
-          return;
-        }
-        void handOver(giver, item, target, target.read()?.name ?? '', options).then((added) => {
-          if (!added) return;
-          holderChanged(target);
-          holderChanged(giver);
-        });
-        return;
-      }
-      if (other) {
-        notify(t('docs.hotbar.noRights'), 'warning');
-        return;
-      }
-      if (
-        payload.kind !== 'Item' &&
-        payload.kind !== 'Condition' &&
-        (payload.kind !== 'CompendiumEntry' || payload.documentType !== 'Item')
-      ) {
-        return;
-      }
-      void itemOfPayload(payload as DelveDragPayload).then((item) => item && add(item, options));
+      const initialWindow = floatingWindows.stack.get(windowId);
+      const initial = dropSnapshot(initialWindow);
+      void runCompendiumUuidDrop(compendiumLinks, compendiumLinkDeps(), {
+        payload: payload as DelveDragPayload,
+        target: null,
+        accepts: (entry) => entry.documentType === 'Item',
+        validate: () => sameCompendiumDropTarget(initial, dropSnapshot(initialWindow)),
+        apply: (entry, source) => {
+          if (!sameCompendiumDropTarget(initial, dropSnapshot(initialWindow))) return;
+          const internal: SheetDropPayload = {
+            ...buildResolvedCompendiumDragPayload(entry, source),
+            ...(payload.targetSlot !== undefined ? { targetSlot: payload.targetSlot } : {}),
+            ...(payload.targetContainerId !== undefined
+              ? { targetContainerId: payload.targetContainerId }
+              : {}),
+            ...(payload.gift !== undefined ? { gift: payload.gift } : {}),
+          };
+          legacyDrop(internal);
+        },
+        onUnsupportedTarget: notifyUnsupportedDropTarget,
+      });
     },
   };
 }
@@ -7972,8 +8464,9 @@ const actorSheetTabRequests = new Map<string, string>();
 
 function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
   const access = sheetAccess(() => actorsList.value.find((a) => a.id === actorId)?.ownership);
+  let ctx: SheetContext<ActorDocument>;
 
-  return {
+  ctx = {
     documentType: 'Actor',
     getDocument: () => {
       const raw = actorsList.value.find((a) => a.id === actorId) ?? null;
@@ -8013,7 +8506,11 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
       if (!actor) return;
       updateActorDoc(actorId, { items: actor.items.map(withItemPatch(itemId, patch)) });
     },
-    ...embeddedItemActions(() => (access.editable ? actorHolder(actorId) : null), { actorId }),
+    ...embeddedItemActions(
+      () => (access.editable ? actorHolder(actorId) : null),
+      { actorId },
+      documentSheetWindowId('Actor', actorId),
+    ),
     roll: (req) => handleSheetRoll(req, actorId),
     rollActor: (otherId, req) => {
       if (!isGm.value) return;
@@ -8086,6 +8583,7 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
     assignCharacterToUser: (uid) => assignCharacterToPlayer(actorId, uid),
     getExtraTabs: () => pluginManager.registry.getSheetTabs('Actor'),
   };
+  return ctx;
 }
 
 /** An item of the actor, or one the game system keeps inside another: a weapon attached to a shield. */
@@ -8203,6 +8701,29 @@ function buildItemSheetContext(
         onPick: (ref) => opts.onPick(ref),
       }),
     ...sheetViews,
+    droppedItem: (payload) => {
+      const owner = tokenSheet ? `token:${tokenSheet.tokenId}` : parentActorId;
+      const windowId = documentSheetWindowId('Item', owner ? `${owner}:${itemId}` : itemId);
+      const initialWindow = floatingWindows.stack.get(windowId);
+      const worldKey = props.world.id;
+      const expectedParent = parentActorId ?? null;
+      const expectedToken = tokenSheet?.tokenId ?? null;
+      const guard = (): boolean => {
+        if (props.world.id !== worldKey) return false;
+        const current = sheetWindowSnapshot(windowId);
+        const currentCtx = current.ctx as SheetContext<ItemDocument> | null;
+        if (!initialWindow || current.state !== initialWindow || !currentCtx) return false;
+        if (currentCtx.documentType !== 'Item' || currentCtx.isCompendiumPreview === true) {
+          return false;
+        }
+        if (!currentCtx.editable) return false;
+        if ((currentCtx.parentActorId ?? null) !== expectedParent) return false;
+        if (((currentCtx as { tokenId?: string }).tokenId ?? null) !== expectedToken) return false;
+        const raw = currentCtx.getRawDocument();
+        return Boolean(raw && raw.id === itemId);
+      };
+      return itemOfPayload(payload as DelveDragPayload, guard);
+    },
     richTextEditor: LazySheetRichTextEditor,
     getSystemSetting,
     placeTemplate: (tpl) => {
@@ -8281,6 +8802,12 @@ function openItemSheet(
     : pluginManager.registry.getActorItems()?.sheetRefusal?.(item, sheetLocale.value);
   if (refusal) {
     notify(refusal, 'warning');
+    return;
+  }
+  // A body/chest open for looting lets the viewer inspect its available items without Actor OWNER.
+  const lootableSheet = tokenSheet?.isLootable === true;
+  if (!mayOpenItemSheet({ isGm: isGm.value, permission: ctx.permission, lootableSheet })) {
+    notify(t('game.sheet.noItemAccess'), 'warning');
     return;
   }
   const owner = tokenSheet ? `token:${tokenSheet.tokenId}` : parentActorId;
@@ -8662,7 +9189,7 @@ function spawnActorTokenAt(
   }
 }
 
-async function handleDropItemOnActor(payload: {
+async function applyDropItemOnActorLegacy(payload: {
   targetId: string;
   drag: DelveDragPayload;
   shift: boolean;
@@ -8708,6 +9235,42 @@ async function handleDropItemOnActor(payload: {
   notify(t('docs.directory.droppedItemToast', { item: added.name, actor: actor.name }), 'success');
 }
 
+async function handleDropItemOnActor(payload: {
+  targetId: string;
+  drag: DelveDragPayload;
+  shift: boolean;
+}): Promise<void> {
+  const { targetId, drag, shift } = payload;
+  if (drag.kind !== 'CompendiumUuid') {
+    await applyDropItemOnActorLegacy(payload);
+    return;
+  }
+  const snapshot = (): CompendiumDropTargetSnapshot => {
+    const actor = actorsList.value.find((a) => a.id === targetId);
+    return {
+      worldKey: props.world.id,
+      sceneId: null,
+      targetId,
+      open: true,
+      exists: Boolean(actor),
+      canEdit: Boolean(actor && ownsActor(actor)),
+    };
+  };
+  const initial = snapshot();
+  await runCompendiumUuidDrop(compendiumLinks, compendiumLinkDeps(), {
+    payload: drag,
+    target: { targetId },
+    accepts: (entry) => entry.documentType === 'Item',
+    validate: () => sameCompendiumDropTarget(initial, snapshot()),
+    apply: async (entry, source) => {
+      if (!sameCompendiumDropTarget(initial, snapshot())) return;
+      const internal = buildResolvedCompendiumDragPayload(entry, source);
+      await applyDropItemOnActorLegacy({ targetId, drag: internal, shift });
+    },
+    onUnsupportedTarget: notifyUnsupportedDropTarget,
+  });
+}
+
 function handleCreateItem(folderId: string | null): void {
   const doc = createDocument('Item', {
     name: t('docs.directory.docDefaultName', { n: itemsList.value.length + 1 }),
@@ -8750,6 +9313,7 @@ function handleCreateJournal(folderId: string | null): void {
     folder: folderId,
     ownership: defaultOwnership(),
   });
+  publishJournalEntry(created.id);
   rebuildSearchIndex();
   refreshWorkspaceState();
   handlePopoutJournal(created.id);
@@ -8758,13 +9322,14 @@ function handleCreateJournal(folderId: string | null): void {
 function handleDuplicateJournal(id: string): void {
   const src = journalCtrl.getEntry(id);
   if (!src) return;
-  journalCtrl.createEntry({
+  const created = journalCtrl.createEntry({
     name: `${src.name} (2)`,
     folder: src.folder,
     img: src.img,
     pages: src.pages.map((p) => structuredClone(p)),
     ownership: structuredClone(src.ownership),
   });
+  publishJournalEntry(created.id);
   rebuildSearchIndex();
   refreshWorkspaceState();
   notify(t('docs.directory.duplicatedToast'), 'success');
@@ -8772,6 +9337,7 @@ function handleDuplicateJournal(id: string): void {
 
 function handleDeleteJournal(id: string): void {
   journalCtrl.deleteEntry(id);
+  hostSessionRef.value?.state.deleteDocument('JournalEntry', id);
   void localWorldStorage.deleteDocument(LOCAL_WORLD_ID, 'JournalEntry', id);
   void floatingWindows.close(`journal:${id}`, { force: true });
   rebuildSearchIndex();
@@ -8780,6 +9346,7 @@ function handleDeleteJournal(id: string): void {
 
 function handleMoveJournal(payload: { id: string; folderId: string | null }): void {
   journalCtrl.updateEntry(payload.id, { folder: payload.folderId });
+  publishJournalEntry(payload.id);
   refreshWorkspaceState();
 }
 
@@ -10030,7 +10597,7 @@ function embedOnToken(targetToken: TokenDocument, itemDoc: ItemDocument): void {
 function dropPayloadOnToken(
   payload: DelveDragPayload,
   targetToken: TokenDocument,
-  ev: DragEvent,
+  shiftKey: boolean,
 ): boolean {
   if (payload.kind === 'Condition' && targetToken.actorId) {
     void applyDroppedItemDocToToken(targetToken, conditionOfPayload(payload));
@@ -10070,13 +10637,37 @@ function dropPayloadOnToken(
       const srcItem = thingOf(giver, payload.itemId || payload.id);
       if (giver && srcItem && mayTakeFrom(giver)) {
         // The giver loses what it hands over unless Shift asked for a copy of one piece
-        const copies = ev.shiftKey && ownsHolder(giver) && giver.read() !== null;
+        const copies = shiftKey && ownsHolder(giver) && giver.read() !== null;
         void applyDroppedItemDocToToken(targetToken, srcItem, giver, copies);
         return true;
       }
     }
 
     if (hudItem) return false;
+
+    if (payload.fromCompendium) {
+      const sysBrowser = pluginManager.registry.getCompendiumBrowser();
+      if (!sysBrowser?.instantiateEntry) return true;
+      const stillEditable = (): boolean => {
+        const live = targetToken.id.startsWith(ACTOR_HUD_PREFIX)
+          ? hudTokenDocument(targetToken.id)
+          : tokenOnAnyScene(targetToken.id);
+        return Boolean(live && canEditTokenDocument(live));
+      };
+      void sysBrowser
+        .instantiateEntry(payload.id, sheetLocale.value)
+        .then((res) => {
+          if (!stillEditable()) return;
+          if (res?.kind === 'Item') {
+            void applyDroppedItemDocToToken(
+              targetToken,
+              withCompendiumConditionValue(res.doc, payload.conditionValue),
+            );
+          }
+        })
+        .catch(() => undefined);
+      return true;
+    }
 
     const worldItem = itemsList.value.find((i) => i.id === payload.id);
     if (worldItem) {
@@ -10090,24 +10681,27 @@ function dropPayloadOnToken(
     }
     const sysBrowser = pluginManager.registry.getCompendiumBrowser();
     if (sysBrowser?.instantiateEntry) {
-      void sysBrowser.instantiateEntry(payload.id, sheetLocale.value).then((res) => {
-        if (res?.kind === 'Item') {
-          void applyDroppedItemDocToToken(targetToken, res.doc);
-          return;
-        }
-        // Fallback if UUID matched a known condition slug by name/id
-        const slug = (payload.slug || payload.id).trim().toLowerCase().replace(/\s+/g, '-');
-        if (conditionVisuals.value.some((c) => c.slug === slug)) {
-          applyConditionMutationToToken(targetToken.id, slug, payload.conditionValue ?? true);
-          notify(
-            t('game.hud.droppedConditionToast', {
-              condition: payload.name,
-              target: targetToken.name,
-            }),
-            'success',
-          );
-        }
-      });
+      void sysBrowser
+        .instantiateEntry(payload.id, sheetLocale.value)
+        .then((res) => {
+          if (res?.kind === 'Item') {
+            void applyDroppedItemDocToToken(targetToken, res.doc);
+            return;
+          }
+          // Fallback if UUID matched a known condition slug by name/id
+          const slug = (payload.slug || payload.id).trim().toLowerCase().replace(/\s+/g, '-');
+          if (conditionVisuals.value.some((c) => c.slug === slug)) {
+            applyConditionMutationToToken(targetToken.id, slug, payload.conditionValue ?? true);
+            notify(
+              t('game.hud.droppedConditionToast', {
+                condition: payload.name,
+                target: targetToken.name,
+              }),
+              'success',
+            );
+          }
+        })
+        .catch(() => undefined);
       return true;
     }
     const fallbackItem = createDocument('Item', {
@@ -10121,6 +10715,123 @@ function dropPayloadOnToken(
   return false;
 }
 
+function canCreateTokensNow(): boolean {
+  return (
+    isGm.value ||
+    worldSettings.hasPermission(
+      { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER },
+      'tokenCreate',
+    )
+  );
+}
+
+/** Imports a compendium Actor and places its token at the world point captured by the drop. */
+function dropCompendiumActorOnCanvas(params: {
+  entryId: string;
+  name: string;
+  img: string;
+  x: number;
+  y: number;
+  hidden: boolean;
+  guard?: () => boolean;
+}): void {
+  const place = (doc: ActorDocument): void => {
+    if (params.guard && !params.guard()) return;
+    actorsList.value = [...actorsList.value, doc];
+    spawnActorTokenAt(doc.id, params.x, params.y, { hidden: params.hidden });
+    rebuildSearchIndex();
+  };
+  const sysBrowser = pluginManager.registry.getCompendiumBrowser();
+  if (params.entryId && sysBrowser?.instantiateEntry) {
+    void sysBrowser
+      .instantiateEntry(params.entryId, sheetLocale.value)
+      .then((res) => {
+        if (res?.kind === 'Actor') place(res.doc);
+      })
+      .catch(() => undefined);
+    return;
+  }
+  place(
+    withPrototypeDefaults(
+      createDocument('Actor', { name: params.name, type: 'npc', img: params.img }),
+    ),
+  );
+}
+
+function handleCanvasUuidDrop(
+  engine: NonNullable<typeof engineRef.value>,
+  payload: DelveDragPayload,
+  targetTokenId: string | null,
+  localX: number,
+  localY: number,
+  shiftKey: boolean,
+  altKey: boolean,
+): void {
+  const worldKey = props.world.id;
+  const sceneId = currentSceneRef.value?.id ?? null;
+  const canvasTargetId = targetTokenId ?? `canvas:${sceneId ?? ''}`;
+  // Capture the world point at drop time: camera movement or zoom during an ambiguous choice
+  // must not move an already dropped NPC.
+  const worldPt = captureCanvasDropPoint(engine, localX, localY);
+  const initial: CompendiumDropTargetSnapshot = {
+    worldKey,
+    sceneId,
+    targetId: canvasTargetId,
+    open: true,
+    exists: targetTokenId ? Boolean(engine.tokens.getToken(targetTokenId)) : true,
+    canEdit: true,
+  };
+  void runCompendiumUuidDrop(compendiumLinks, compendiumLinkDeps(), {
+    payload,
+    target: { targetTokenId },
+    accepts: (entry) => entry.documentType === 'Actor' || Boolean(targetTokenId),
+    validate: (_target, entry) => {
+      if (
+        props.world.id !== worldKey ||
+        currentSceneRef.value?.id !== sceneId ||
+        engineRef.value !== engine
+      ) {
+        return false;
+      }
+      const token = targetTokenId ? engine.tokens.getToken(targetTokenId) : null;
+      const current: CompendiumDropTargetSnapshot = {
+        worldKey: props.world.id,
+        sceneId,
+        targetId: canvasTargetId,
+        open: true,
+        exists: entry.documentType === 'Actor' ? true : Boolean(token),
+        canEdit:
+          entry.documentType === 'Actor'
+            ? canCreateTokensNow()
+            : Boolean(token && canEditTokenDocument(token)),
+      };
+      return sameCompendiumDropTarget(initial, current);
+    },
+    apply: (entry, source) => {
+      if (entry.documentType === 'Actor') {
+        dropCompendiumActorOnCanvas({
+          entryId: entry.entryId,
+          name: source.name,
+          img: '',
+          x: worldPt.x,
+          y: worldPt.y,
+          hidden: isGm.value && altKey,
+          guard: () =>
+            props.world.id === worldKey &&
+            currentSceneRef.value?.id === sceneId &&
+            engineRef.value === engine &&
+            canCreateTokensNow(),
+        });
+        return;
+      }
+      const token = targetTokenId ? engine.tokens.getToken(targetTokenId) : null;
+      if (!token) return;
+      dropPayloadOnToken(buildResolvedCompendiumDragPayload(entry, source), token, shiftKey);
+    },
+    onUnsupportedTarget: notifyUnsupportedDropTarget,
+  });
+}
+
 function handleCanvasDrop(ev: DragEvent): void {
   const engine = engineRef.value;
   const hostEl = canvasHost.value;
@@ -10130,39 +10841,49 @@ function handleCanvasDrop(ev: DragEvent): void {
 
   const payload = readDragPayload(ev);
   if (!payload) return;
+  const rect = hostEl.getBoundingClientRect();
+  const localX = ev.clientX - rect.left;
+  const localY = ev.clientY - rect.top;
+  const shiftKey = ev.shiftKey;
+  const altKey = ev.altKey;
+  const targetToken = engine.hitTestTokenAtScreen(localX, localY);
+
+  if (payload.kind === 'CompendiumUuid') {
+    handleCanvasUuidDrop(
+      engine,
+      payload,
+      targetToken?.id ?? null,
+      localX,
+      localY,
+      shiftKey,
+      altKey,
+    );
+    return;
+  }
+
   // Dragged off the hotbar: the slot is emptied, the macro itself stays (`Canvas#_onDrop`)
   if (payload.fromSlot !== undefined) {
     handleClearHotbarSlot(payload.fromSlot);
     return;
   }
 
-  const rect = hostEl.getBoundingClientRect();
-  const localX = ev.clientX - rect.left;
-  const localY = ev.clientY - rect.top;
-  const targetToken = engine.hitTestTokenAtScreen(localX, localY);
-
   // 1. Drop Condition / Effect / Item directly onto a Token (from chat, compendium, directory, or HUD!)
   if (
     targetToken &&
     (canEditTokenDocument(targetToken)
-      ? dropPayloadOnToken(payload, targetToken, ev)
-      : offerToToken(payload, targetToken, ev.shiftKey))
+      ? dropPayloadOnToken(payload, targetToken, shiftKey)
+      : offerToToken(payload, targetToken, shiftKey))
   ) {
     return;
   }
 
   // 2. Canvas empty-space drops (GM or TOKEN_CREATE role permission): spawn Actor token (`Alt+Drop` = hidden!) or Journal pin
-  const canCreateTok =
-    isGm.value ||
-    worldSettings.hasPermission(
-      { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER },
-      'tokenCreate',
-    );
+  const canCreateTok = canCreateTokensNow();
   if (!canCreateTok) return;
   const worldPt = engine.camera.screenToWorld(localX, localY);
 
   if (payload.kind === 'Actor') {
-    spawnActorTokenAt(payload.id, worldPt.x, worldPt.y, { hidden: isGm.value && ev.altKey });
+    spawnActorTokenAt(payload.id, worldPt.x, worldPt.y, { hidden: isGm.value && altKey });
   } else if (payload.kind === 'JournalEntry' && isGm.value) {
     const note = engine.addNote({
       x: Math.round(worldPt.x),
@@ -10174,23 +10895,14 @@ function handleCanvasDrop(ev: DragEvent): void {
     commitSceneMutation('add:note');
     notify(t('docs.directory.droppedNoteToast', { name: payload.name }), 'success');
   } else if (payload.kind === 'CompendiumEntry' && payload.documentType === 'Actor') {
-    const sysBrowser = pluginManager.registry.getCompendiumBrowser();
-    if (sysBrowser?.instantiateEntry) {
-      void sysBrowser.instantiateEntry(payload.id, sheetLocale.value).then((res) => {
-        if (res?.kind === 'Actor') {
-          actorsList.value = [...actorsList.value, res.doc];
-          spawnActorTokenAt(res.doc.id, worldPt.x, worldPt.y, { hidden: isGm.value && ev.altKey });
-          rebuildSearchIndex();
-        }
-      });
-    } else {
-      const doc = withPrototypeDefaults(
-        createDocument('Actor', { name: payload.name, type: 'npc', img: payload.img ?? '' }),
-      );
-      actorsList.value = [...actorsList.value, doc];
-      spawnActorTokenAt(doc.id, worldPt.x, worldPt.y, { hidden: isGm.value && ev.altKey });
-      rebuildSearchIndex();
-    }
+    dropCompendiumActorOnCanvas({
+      entryId: payload.id,
+      name: payload.name,
+      img: payload.img ?? '',
+      x: worldPt.x,
+      y: worldPt.y,
+      hidden: isGm.value && altKey,
+    });
   }
 }
 
@@ -10245,7 +10957,7 @@ const hotbarEvents = {
   'new-macro': (slot: number) => openMacroEditor(null, slot),
 };
 
-function handleDropOnHotbarSlot(payload: { slot: number; drag: DelveDragPayload }): void {
+function applyHotbarSlotDropLegacy(payload: { slot: number; drag: DelveDragPayload }): void {
   if (hotbarLocked.value) {
     notify(t('docs.hotbar.locked'), 'warning');
     return;
@@ -10276,6 +10988,59 @@ function handleDropOnHotbarSlot(payload: { slot: number; drag: DelveDragPayload 
   hotbarMgr.bindSlot(payload.slot, binding);
   hotbarChanged();
   notify(t('docs.directory.droppedHotbarToast', { slot: payload.slot }), 'success');
+}
+
+function handleDropOnHotbarSlot(payload: { slot: number; drag: DelveDragPayload }): void {
+  if (hotbarLocked.value) {
+    notify(t('docs.hotbar.locked'), 'warning');
+    return;
+  }
+  if (payload.drag.kind !== 'CompendiumUuid') {
+    applyHotbarSlotDropLegacy(payload);
+    return;
+  }
+  const slot = payload.slot;
+  const page = hotbarMgr.getPage();
+  const worldKey = props.world.id;
+  const snapshot = (): CompendiumDropTargetSnapshot => ({
+    worldKey: props.world.id,
+    sceneId: null,
+    targetId: `hotbar:${page}:${slot}`,
+    open: true,
+    exists: true,
+    canEdit: !hotbarLocked.value,
+  });
+  const initial = snapshot();
+  void runCompendiumUuidDrop(compendiumLinks, compendiumLinkDeps(), {
+    payload: payload.drag,
+    target: { slot },
+    validate: () => sameCompendiumDropTarget(initial, snapshot()) && hotbarMgr.getPage() === page,
+    apply: async (entry, source, target) => {
+      const browser = pluginManager.registry.getCompendiumBrowser();
+      const found = await browser?.instantiateEntry?.(entry.entryId, sheetLocale.value);
+      if (
+        props.world.id !== worldKey ||
+        !sameCompendiumDropTarget(initial, snapshot()) ||
+        hotbarMgr.getPage() !== page
+      ) {
+        return;
+      }
+      const internal = buildResolvedCompendiumDragPayload(entry, source);
+      if (found?.kind === 'Item') {
+        internal.itemType = found.doc.type;
+        const rawSlug = (found.doc.system as Record<string, unknown>).slug;
+        internal.slug =
+          typeof rawSlug === 'string' && rawSlug.trim()
+            ? rawSlug.trim()
+            : found.doc.name.trim().toLowerCase().replace(/\s+/g, '-');
+        internal.img =
+          resolveEntityIcon(found.doc.img ?? null, found.doc.type) ?? internal.img ?? null;
+      } else if (found?.kind === 'Actor') {
+        internal.img = found.doc.img ?? internal.img ?? null;
+      }
+      applyHotbarSlotDropLegacy({ slot: target.slot, drag: internal });
+    },
+  });
 }
 
 /** Tokens a toggled condition or effect goes to (`getActiveTokens`): selected ones, or the own character. */
@@ -11024,6 +11789,13 @@ function makeDocumentSink(): SessionDocumentSink {
       worldDocuments: () => worldSettings.worldDocuments(),
       applyRemote: (docs) => worldSettings.applyRemote(docs),
     },
+    journals: {
+      apply: (next) => {
+        journalCtrl.replaceEntries(next);
+        editorRevision.value += 1;
+        refreshWorkspaceState();
+      },
+    },
     onChanged: ({ actors, actorIds }) => {
       if (actors) {
         handleRemoteActors([...actorIds]);
@@ -11061,10 +11833,16 @@ function askHost<T>(
   client: ClientSessionController,
   action: ClientCommandAction,
   onRejected?: () => void,
+  onCheckUnavailable?: () => void,
 ): Promise<T | null | undefined> {
   return client.state.sendCommand<T | null>(action).catch((err: unknown) => {
     onRejected?.();
     const text = err instanceof Error ? err.message : String(err);
+    if (text.includes('CHECK_UNAVAILABLE')) {
+      if (onCheckUnavailable) onCheckUnavailable();
+      else notify(t('docs.journal.checkUnavailable'), 'warning');
+      return undefined;
+    }
     const key = `sheets.rejectReason.${text.split(':')[0]}`;
     const known = t(key);
     notify(t('sheets.commandRejected', { reason: known === key ? text : known }), 'danger');
@@ -11076,8 +11854,9 @@ function sendPlayerCommand(
   client: ClientSessionController,
   action: ClientCommandAction,
   onRejected?: () => void,
+  onCheckUnavailable?: () => void,
 ): void {
-  void askHost(client, action, onRejected);
+  void askHost(client, action, onRejected, onCheckUnavailable);
 }
 
 function closeActiveSessions(): void {
@@ -11097,6 +11876,9 @@ function closeActiveSessions(): void {
   clientLinkWatch = null;
   clientLinkState.value = 'idle';
   connectionDialogOpen.value = false;
+  openRolls.value = [];
+  activeJournalPages.clear();
+  journalRefreshInFlight.clear();
   unsubHostInfo?.();
   unsubHostInfo = null;
   clientSessionRef.value?.disconnect();
@@ -11573,6 +12355,7 @@ async function handleImportFoundryFile(file: File): Promise<void> {
       loadSceneIntoCanvas(res.document);
     } else if (res.documentType === 'JournalEntry') {
       journalCtrl.loadEntry(res.document);
+      hostSessionRef.value?.state.upsertDocument('JournalEntry', res.document);
       rebuildSearchIndex();
       refreshWorkspaceState();
     } else if (res.documentType === 'RollTable') {
@@ -12165,6 +12948,8 @@ let disposed = false;
 async function saveAndClose(): Promise<void> {
   if (disposed) return;
   disposed = true;
+  disposeCompendiumPreviewController(floatingWindows);
+  compendiumLinks.dispose();
   soundPreview.stop();
   for (const win of floatingWindows.stack.list()) {
     await floatingWindows.close(win.id, { force: true });
@@ -13210,6 +13995,15 @@ onUnmounted(() => {
       @drop="dropOnItemQuestion(open, $event)"
       @view="viewItemOfChoice"
       @close="open.answer(null)"
+    />
+    <CompendiumUuidChoiceDialog
+      v-for="choice in compendiumLinkChoices"
+      :key="choice.id"
+      :candidates="choice.candidates"
+      :resolve-icon="resolveEntityIcon"
+      @pick="chooseCompendiumLinkCandidate(choice.id, $event)"
+      @preview="previewCompendiumLinkCandidate(choice.id, $event)"
+      @close="compendiumLinks.dismiss(choice.id)"
     />
     <DamageAdjustDialog
       v-if="pendingAdjustment"

@@ -6,6 +6,7 @@ import type { SheetContext } from '@delve/sdk';
 import { pushToast } from '@delve/ui';
 import { variantItem } from '../../magic/index.js';
 import { createPf2eItem } from '../../schemas/index.js';
+import { DELVE_DRAG_MIME } from '../sheetDrops.js';
 import { hasSidebar, itemSource, levelFieldOf, validTraitsOf } from './itemSheet.js';
 import {
   drop,
@@ -184,6 +185,23 @@ describe('dropping on an item sheet', () => {
     // Past the list the form takes any feat
     await drop(bench, '[data-testid="pf2e-item-class-hp"]', 'talent');
     expect(bench.system().items).toHaveLength(2);
+    bench.wrapper.unmount();
+  });
+
+  it('resolves a CompendiumUuid drop through droppedItem and keeps the source UUID on the zone', async () => {
+    const uuid = 'Compendium.pf2e.ancestries.Item.elfAAAAAAAAAAAA';
+    const linkedElf = fromPack(createPf2eItem('ancestry', 'Elf', { slug: 'elf' }), uuid);
+    const bench = open(createPf2eItem('heritage', 'Arctic Elf'), {
+      dropped: { [uuid]: linkedElf },
+    });
+    const json = JSON.stringify({ kind: 'CompendiumUuid', uuid, name: 'Elf' });
+    await bench.wrapper.get('[data-testid="pf2e-heritage-ancestry"]').trigger('drop', {
+      dataTransfer: {
+        getData: (type: string) => (type === DELVE_DRAG_MIME ? json : ''),
+      },
+    });
+    await flushPromises();
+    expect(bench.system().ancestry).toEqual({ name: 'Elf', slug: 'elf', uuid });
     bench.wrapper.unmount();
   });
 

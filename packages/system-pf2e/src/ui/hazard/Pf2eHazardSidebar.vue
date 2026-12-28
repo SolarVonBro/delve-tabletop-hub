@@ -261,8 +261,8 @@ const iwr = computed(() =>
         <button
           type="button"
           class="pf2e-roll-btn init-btn"
-          :class="{ blocked: !derived.stealth || !ctx.editable || initiativeBlock }"
-          :disabled="!derived.stealth || !ctx.editable"
+          :class="{ blocked: !derived.stealth || !ctx.editable || ctx.isCompendiumPreview || initiativeBlock }"
+          :disabled="!derived.stealth || !ctx.editable || ctx.isCompendiumPreview"
           :title="
             initiativeBlock
               ? t(`pf2e.character.initiativeBlock.${initiativeBlock}`, { actor: actor.name })
@@ -289,6 +289,7 @@ const iwr = computed(() =>
             v-tooltip="hintOf(sv.report)"
             type="button"
             class="pf2e-link-btn save-name"
+            :disabled="ctx.isCompendiumPreview"
             @click="emit('roll-report', sv.report, `${actor.name} — ${sv.label}`, 'save', $event)"
           >
             <DuiIcon name="dice-d20" :size="13" />

@@ -83,7 +83,7 @@ function rollReport(
   ev?: MouseEvent,
   options?: string[],
 ): void {
-  if (!preparedNpc.value) return;
+  if (!preparedNpc.value || props.ctx.isCompendiumPreview) return;
   const check = checkOfReport(preparedNpc.value, report);
   props.ctx.roll({
     label,
@@ -99,6 +99,7 @@ function rollReport(
 const postItem = (item: ItemDocument): void => actOnSheet(props.ctx, `item-to-chat:${item.id}`);
 
 function rollSpellAttack(entryId: string, ev?: MouseEvent): void {
+  if (props.ctx.isCompendiumPreview) return;
   const report = derived.value?.spellcasting.find((it) => it.entryId === entryId)?.spellAttack;
   if (!report || !preparedNpc.value) return;
   props.ctx.roll({
@@ -112,7 +113,7 @@ function rollSpellAttack(entryId: string, ev?: MouseEvent): void {
   });
 }
 
-const { dragCard, dragItem, dropSheet, dropGear } = useSheetDrag(props.ctx, preparedNpc);
+const { dragCard, dragItem, dropSheet, dropGear } = useSheetDrag(() => props.ctx, preparedNpc);
 
 /** Attacks and actions of the first tab, told apart by their icons. */
 const dragRow = (ev: DragEvent, { type, img, ...row }: SheetDragPayload): void =>

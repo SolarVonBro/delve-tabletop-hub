@@ -124,21 +124,28 @@ function onDrop(ev: DragEvent, group: FeatGroup, row: FeatRow | null): void {
   if (!props.ctx.editable || !ev.dataTransfer) return;
   const raw = ev.dataTransfer.getData(DELVE_DRAG_MIME) || ev.dataTransfer.getData('text/plain');
   try {
-    const { kind, id, name, packId, documentType, actorId, itemId } = JSON.parse(raw) as Record<
-      string,
-      string | undefined
-    >;
+    const data = JSON.parse(raw) as Record<string, unknown>;
+    const str = (value: unknown): string => (typeof value === 'string' ? value : '');
+    const kind = str(data.kind);
+    const id = str(data.id);
+    const uuid = str(data.uuid);
     if (kind === 'SystemAction') {
-      if (itemId && actorId === props.actor.id) moveOwn(itemId, group, row);
+      if (str(data.itemId) && str(data.actorId) === props.actor.id) {
+        moveOwn(str(data.itemId), group, row);
+      }
       return;
     }
-    if (!kind || !id) return;
+    if (!kind || (!id && !uuid)) return;
     props.ctx.handleDrop({
       kind,
-      id,
-      name: name ?? id,
-      packId,
-      documentType,
+      id: id || uuid,
+      name: str(data.name) || id || uuid,
+      packId: str(data.packId) || undefined,
+      documentType: str(data.documentType) || undefined,
+      ...(uuid ? { uuid } : {}),
+      ...(str(data.slug) ? { slug: str(data.slug) } : {}),
+      ...(str(data.itemType) ? { itemType: str(data.itemType) } : {}),
+      ...(typeof data.conditionValue === 'number' ? { conditionValue: data.conditionValue } : {}),
       targetSlot: featTargetText({ groupId: group.id, slotId: row?.slotId ?? null }),
     });
   } catch {

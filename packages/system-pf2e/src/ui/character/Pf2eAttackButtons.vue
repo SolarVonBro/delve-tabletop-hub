@@ -12,7 +12,10 @@ defineProps<{
   critical: string;
   /** Tells the rows of one weapon apart in tests. */
   testId: string;
+  /** Attack roll cannot be made (for example, the last bomb is spent). */
   disabled?: boolean;
+  /** Read-only preview: every game action is blocked. */
+  readonly?: boolean;
 }>();
 const emit = defineEmits<{
   attack: [step: number, ev: MouseEvent];
@@ -29,8 +32,8 @@ const { t } = useI18n();
       v-tooltip="step === 0 ? hint : undefined"
       type="button"
       class="pf2e-roll-btn"
-      :class="{ primary: step === 0, blocked: disabled }"
-      :disabled="disabled"
+      :class="{ primary: step === 0, blocked: disabled || readonly }"
+      :disabled="disabled || readonly"
       :data-testid="`${testId}-roll-${step + 1}`"
       @click="emit('attack', step, $event)"
     >
@@ -40,6 +43,8 @@ const { t } = useI18n();
       v-tooltip="formula ? t('pf2e.common.damage') : damage"
       type="button"
       class="pf2e-roll-btn harm"
+      :class="{ blocked: readonly }"
+      :disabled="readonly"
       :data-testid="`${testId}-damage`"
       @click="emit('damage', false, $event)"
     >
@@ -49,6 +54,8 @@ const { t } = useI18n();
       v-tooltip="critical"
       type="button"
       class="pf2e-roll-btn harm"
+      :class="{ blocked: readonly }"
+      :disabled="readonly"
       :data-testid="`${testId}-critical`"
       @click="emit('damage', true, $event)"
     >

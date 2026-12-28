@@ -82,6 +82,7 @@ function setFrequency(ev: Event): void {
         class="icon"
         :aria-label="`${t('pf2e.common.toChat')}: ${name}`"
         :title="t('pf2e.common.toChat')"
+        :disabled="ctx.isCompendiumPreview"
         data-testid="pf2e-action-chat"
         @click="act(`item-to-chat:${item.id}`)"
       >
@@ -182,6 +183,14 @@ function setFrequency(ev: Event): void {
           @click="ctx.deleteEmbeddedItem(item.id)"
         />
       </template>
+      <DuiIconButton
+        v-else-if="ctx.isCompendiumPreview"
+        icon="book-open"
+        size="sm"
+        :label="t('pf2e.common.openSheet')"
+        data-testid="pf2e-action-open-sheet"
+        @click="ctx.openItemSheet(item)"
+      />
     </div>
     <div v-if="open" class="summary" data-testid="pf2e-action-text">
       <div v-if="!creature && traits.length > 0" class="pf2e-traits">

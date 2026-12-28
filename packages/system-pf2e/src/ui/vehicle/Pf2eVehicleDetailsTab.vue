@@ -105,6 +105,7 @@ function rollCollision(ev?: MouseEvent): void {
 }
 
 function postPilotingPrompt(): void {
+  if (props.ctx.isCompendiumPreview) return;
   const opts = props.derived.pilotingOptions;
   const lines =
     opts.length > 0
@@ -243,7 +244,7 @@ function postPilotingPrompt(): void {
           variant="secondary"
           icon="dices"
           size="sm"
-          :disabled="!derived.collisionDamage.trim()"
+          :disabled="ctx.isCompendiumPreview || !derived.collisionDamage.trim()"
           data-testid="pf2e-vehicle-collision-btn"
           @click="rollCollision($event)"
         >
@@ -266,6 +267,7 @@ function postPilotingPrompt(): void {
           variant="secondary"
           icon="dice-d20"
           size="sm"
+          :disabled="ctx.isCompendiumPreview"
           data-testid="pf2e-vehicle-piloting-btn"
           @click="postPilotingPrompt"
         >

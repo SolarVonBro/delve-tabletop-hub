@@ -449,6 +449,17 @@ export function buildEmbedItemOnTokenMutation(
   baseActor: ActorDocument | null,
   rawItem: ItemDocument,
 ): ConditionMutationTarget {
+  // A dropped PF2e condition stays the canonical condition value of the creature.
+  if (rawItem.type === 'condition') {
+    const sys = rawItem.system as Record<string, unknown>;
+    const slug = String(sys.slug ?? rawItem.name)
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, '-');
+    const valObj = sys.value as { isValued?: boolean; value?: number | null } | undefined;
+    const val = valObj?.isValued && typeof valObj.value === 'number' ? valObj.value : true;
+    return buildConditionSyncMutation(token, baseActor, slug, val);
+  }
   const cloned = createDocument('Item', {
     ...(JSON.parse(JSON.stringify(rawItem)) as Record<string, unknown>),
     id: undefined,

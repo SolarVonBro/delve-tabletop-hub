@@ -22,6 +22,8 @@ export type CompendiumSpellArea = 'burst' | 'cone' | 'emanation' | 'line' | 'squ
  */
 export interface CompendiumEntryFacets {
   readonly actionCost?: CompendiumActionCost;
+  /** Exact normalized spell casting time (e.g. `1-to-3`, `10-minutes`, `reaction`). */
+  readonly castingTime?: string;
   readonly actionCategory?: string;
   readonly featCategory?: string;
   readonly weaponCategory?: string;
@@ -104,12 +106,16 @@ export interface CompendiumSearchQuery {
   readonly tradition?: MagicTradition;
   readonly traditions?: readonly MagicTradition[];
   readonly source?: string;
+  /** Exact normalized source selection; takes priority over legacy `source`. */
+  readonly sources?: readonly string[];
   /** When `true`, only entries with Russian translation (name or description) are returned. */
   readonly onlyTranslated?: boolean;
   readonly sortBy?: CompendiumSortBy;
   readonly sortLocale?: 'ru' | 'en';
   // Tab-specific facets
   readonly actionCosts?: readonly CompendiumActionCost[];
+  /** Exact normalized spell casting times; OR between values, AND with other filters. */
+  readonly castingTimes?: readonly string[];
   readonly actionCategories?: readonly string[];
   readonly skills?: readonly string[];
   readonly sizes?: readonly string[];
@@ -117,6 +123,13 @@ export interface CompendiumSearchQuery {
   readonly weaponGroups?: readonly string[];
   readonly armorCategories?: readonly string[];
   readonly armorGroups?: readonly string[];
+  /**
+   * How weapon/armor categories and groups combine. `legacy` (default) keeps the historical
+   * Delve contract: OR inside each list and AND between category and group. `foundry` matches
+   * the PF2e equipment tab: OR across all selected weapon categories + groups (and separately
+   * across all selected armor categories + groups), with AND between the weapon and armor panels.
+   */
+  readonly weaponArmorFilterMode?: 'legacy' | 'foundry';
   readonly consumableCategories?: readonly string[];
   readonly equipmentMagic?: 'magical' | 'alchemical' | 'mundane';
   readonly minPriceGp?: number;
@@ -130,6 +143,8 @@ export interface CompendiumSearchQuery {
   readonly spellAreas?: readonly CompendiumSpellArea[];
   /** Spell ranks: `0` matches cantrips, `1..10` match leveled spells of that rank. */
   readonly spellRanks?: readonly number[];
+  /** Zero-based offset into the ordered result set. Defaults to `0`. */
+  readonly offset?: number;
   readonly limit?: number;
 }
 
@@ -146,4 +161,11 @@ export interface CompendiumFacetCatalog {
   readonly sources: readonly string[];
   readonly traits: readonly string[];
   readonly traitLabels: Readonly<Record<string, string>>;
+  /** Exact casting-time values actually present in the loaded spell catalog. */
+  readonly castingTimes?: readonly string[];
+  /** Weapon/armor category/group values present in the loaded catalog (full index, not a page). */
+  readonly weaponCategories?: readonly string[];
+  readonly weaponGroups?: readonly string[];
+  readonly armorCategories?: readonly string[];
+  readonly armorGroups?: readonly string[];
 }

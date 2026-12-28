@@ -142,7 +142,7 @@ function rename(ev: Event): void {
           @click="ctx.openPrototypeTokenConfig()"
         />
         <DuiIconButton
-          v-if="ctx.isGm"
+          v-if="ctx.isGm && !ctx.isCompendiumPreview"
           icon="key-round"
           size="sm"
           :label="t('pf2e.common.ownership')"

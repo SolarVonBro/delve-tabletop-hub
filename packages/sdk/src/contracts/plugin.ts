@@ -883,10 +883,12 @@ export interface SheetDropPayload {
   name: string;
   packId?: string;
   documentType?: string;
-  rawDocument?: Record<string, unknown>;
-  /** Name of a dragged condition in the system, and its value. */
+  /** Full unresolved `@UUID[...]` reference when `kind` is `CompendiumUuid`. */
+  uuid?: string;
   slug?: string;
+  itemType?: string;
   conditionValue?: number | null;
+  rawDocument?: Record<string, unknown>;
   /** Actor the item was dragged from, when it was another sheet. */
   actorId?: string;
   /** Token the item was dragged from: an unlinked one carries things of its own. */
@@ -899,6 +901,8 @@ export interface SheetDropPayload {
   targetContainerId?: string | null;
   /** Place on the sheet that only the system understands: a feat slot, for one. */
   targetSlot?: string | null;
+  /** Internal marker of a payload built after resolving a compendium UUID. */
+  fromCompendium?: boolean;
 }
 
 /**
@@ -926,6 +930,11 @@ export interface SheetContext<
   readonly editable: boolean;
   /** `true` when non-GM viewer only holds LIMITED visibility (hides full mechanical details). */
   readonly isLimited: boolean;
+  /**
+   * The sheet shows a temporary compendium document read-only, never a document of the world.
+   * Hosts must keep every mutating action and global side effect unavailable in this mode.
+   */
+  readonly isCompendiumPreview?: boolean;
   /**
    * The viewer does not own the actor, but takes things from it and puts things into it: a chest, a shop,
    * a dead creature (`ActorLootProvider`). They are dropped on the sheet like on any other.
@@ -1142,6 +1151,8 @@ export interface CompendiumBrowserFilter {
     traditions?: readonly string[];
     /** Cost of actions: `1`, `2`, `3`, `reaction`, `free`, `passive`. */
     actionCosts?: readonly string[];
+    /** Exact normalized spell casting times (`1-to-3`, `10-minutes`, `reaction`, …). */
+    castingTimes?: readonly string[];
     actionCategory?: string;
     actionCategories?: readonly string[];
     /** Ranks of spells; 0 = cantrips. */
@@ -1149,6 +1160,18 @@ export interface CompendiumBrowserFilter {
     /** Kinds of spells: `cantrip`, `focus`, `ritual`, `spell`. */
     spellCategories?: readonly string[];
     source?: string;
+    sources?: readonly string[];
+    skills?: readonly string[];
+    weaponCategory?: string;
+    weaponCategories?: readonly string[];
+    weaponGroup?: string;
+    weaponGroups?: readonly string[];
+    armorCategory?: string;
+    armorCategories?: readonly string[];
+    armorGroup?: string;
+    armorGroups?: readonly string[];
+    /** `foundry` applies OR across weapon/armor categories+groups; legacy keeps AND. */
+    weaponArmorFilterMode?: 'legacy' | 'foundry';
     featCategory?: string;
     featCategories?: readonly string[];
     onlyTranslated?: boolean;
@@ -1168,11 +1191,46 @@ export interface CompendiumBrowserContext {
   importActor(actor: ActorDocument): void;
   importItem(item: ItemDocument): void;
   spawnActorOnScene(actor: ActorDocument): void;
+  /** Opens the existing read-only sheet of one compendium entry without importing it into the world. */
+  openEntryPreview?(entryId: string): void;
   postChatCard?(request: SheetChatCardRequest): void;
   openActorSheet?(actorId: string): void;
   openItemSheet?(itemId: string): void;
   close(): void;
 }
+
+/** Compact description of one compendium entry that may match a UUID reference. */
+export interface CompendiumUuidCandidate {
+  readonly entryId: string;
+  readonly documentType: 'Item' | 'Actor';
+  readonly name: string;
+  /** Name in the other language when it differs from `name`. */
+  readonly altName?: string;
+  readonly category?: string;
+  readonly source?: string;
+  /** Entry level from the summary when available. */
+  readonly level?: number;
+  /** Entry image reference from the summary when available. */
+  readonly icon?: string;
+}
+
+/** System-independent result of resolving a compendium UUID reference. */
+export type CompendiumUuidResolution =
+  | {
+      readonly status: 'ok';
+      readonly entryId: string;
+      readonly documentType: 'Item' | 'Actor';
+      readonly matchedBy: 'id' | 'pack-id' | 'name' | 'slug';
+      readonly packVerified: boolean;
+    }
+  | {
+      readonly status: 'ambiguous';
+      readonly candidates: readonly CompendiumUuidCandidate[];
+    }
+  | { readonly status: 'missing' }
+  | { readonly status: 'unsupported' }
+  | { readonly status: 'invalid' }
+  | { readonly status: 'unavailable' };
 
 export interface SystemCompendiumBrowserRegistration {
   id: string;
@@ -1183,6 +1241,11 @@ export interface SystemCompendiumBrowserRegistration {
   defaultHeight?: number;
   /** Optional lazy loader trigger so the host can pre-warm or report stats. */
   ensureLoaded?: () => Promise<{ count: number; backend: 'sqlite-fts5' | 'memory' }>;
+  /**
+   * Resolves a compendium UUID reference (without the outer `@UUID[...]` wrapper) to one entry
+   * of this system, or reports why it cannot be resolved unambiguously.
+   */
+  resolveUuid?: (uuid: string) => Promise<CompendiumUuidResolution>;
   /** Instantiates a compendium entry by id (used for drag-and-drop directly from compendium to sheet/canvas). */
   instantiateEntry?: (
     entryId: string,

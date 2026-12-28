@@ -237,6 +237,7 @@ const dragStrike = (ev: DragEvent, strike: PreparedNpcStrike): void =>
             v-tooltip="formatBreakdownTooltip(derived.perception, locale)"
             type="button"
             class="pf2e-link-btn"
+            :disabled="ctx.isCompendiumPreview"
             data-testid="pf2e-roll-perception"
             @click="
               emit('roll-report', derived.perception, t('pf2e.common.perception'), 'check', $event)
@@ -314,6 +315,7 @@ const dragStrike = (ev: DragEvent, strike: PreparedNpcStrike): void =>
             v-tooltip="formatBreakdownTooltip(skill.report, locale)"
             type="button"
             class="pf2e-link-btn"
+            :disabled="ctx.isCompendiumPreview"
             @click="emit('roll-report', skill.report, skill.label, 'skill', $event)"
           >
             {{ skill.label }}
@@ -325,6 +327,7 @@ const dragStrike = (ev: DragEvent, strike: PreparedNpcStrike): void =>
             :key="index"
             type="button"
             class="pf2e-link-btn special"
+            :disabled="ctx.isCompendiumPreview"
             data-testid="pf2e-npc-roll-special"
             @click="
               emit(

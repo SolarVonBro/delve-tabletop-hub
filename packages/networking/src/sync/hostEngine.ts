@@ -4,8 +4,16 @@ import {
   applyPlayerTokenPatch,
   buildPlayerToken,
   TOKEN_NAMES_SETTING_KEY,
+  canReadJournalEntry,
+  canReadJournalPage,
   filterDocumentForUser,
+  filterJournalPageForUserById,
+  JOURNAL_CHECK_ID_PATTERN,
+  redactJournalCheckParams,
+  serializeJournalCheckParams,
   tokenPrivacyFromSettings,
+  visibleJournalChecks,
+  journalPageSourceRevision,
   type ActorViewFilter,
   CORE_PERMISSIONS_SETTING,
   DEFAULT_WORLD_PERMISSIONS,
@@ -49,7 +57,10 @@ import {
   type CoreDocumentTypeMap,
   type EmbeddedDocumentType,
   type HostFilterContext,
+  type JournalCheckFilterInput,
+  type JournalCheckSource,
   type JournalEntryDocument,
+  type LinkParams,
   type SceneDocument,
   type SettingDocument,
   type StorageAdapter,
@@ -111,6 +122,17 @@ import {
   filterTokensForUser,
   type DeltaLogEntry,
 } from './deltaLog.js';
+import {
+  HostedJournalCheckRegistry,
+  sanitizeJournalCheckSource,
+  type HostedCheckResolution,
+  type HostedJournalCheckRegistryOptions,
+} from './hostedJournalChecks.js';
+
+export interface HostJournalCheckOptions extends HostedJournalCheckRegistryOptions {
+  /** Override for diagnostics/tests; production uses the SHA-256 content revision. */
+  readonly revision?: (content: string) => string;
+}
 
 export type TokenMoveValidator = (params: {
   scene: SceneDocument;
@@ -255,6 +277,8 @@ export interface HostStateEngineOptions {
   actorView?: ActorViewFilter;
   /** What everybody may take from a dead creature. */
   tokenRemains?: TokenRemainsReader;
+  /** Limits (and optional revision hook for tests) of the per-session journal check registry. */
+  journalChecks?: HostJournalCheckOptions;
   diceEngine?: DiceEngine;
   /**
    * Ping every player this often to measure round-trip time and connection quality
@@ -526,7 +550,7 @@ const usageOf = (value: unknown): Pick<RollCheckRef, 'usage'> => {
 };
 
 /** Names what deals the damage; the host counts it itself. */
-function cleanDamageRef(value: unknown): RollDamageRef | null {
+function cleanDamageRef(value: unknown, onInvalidCheckSource?: () => void): RollDamageRef | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as Record<string, unknown>;
   const source = DAMAGE_SOURCES.find((known) => known === raw['source']);
@@ -540,6 +564,8 @@ function cleanDamageRef(value: unknown): RollDamageRef | null {
   const rank = Math.trunc(Number(raw['rank'] ?? NaN));
   const message = idFrom(raw['message']);
   const { map, cost, options } = raw;
+  const link = linkOf(raw['link']);
+  if (link.invalidCheckSource) onInvalidCheckSource?.();
   return {
     source,
     item,
@@ -552,7 +578,7 @@ function cleanDamageRef(value: unknown): RollDamageRef | null {
     ...(outcome ? { outcome } : {}),
     ...(map === 1 || map === 2 ? { map } : {}),
     ...(Array.isArray(options) ? { options: cleanOptions(options) } : {}),
-    ...linkOf(raw['link']),
+    ...(link.invalidCheckSource ? {} : link),
     ...(message ? { message } : {}),
   };
 }
@@ -578,8 +604,12 @@ function cleanCardItem(value: unknown): ItemDocument | null {
 
 const LINK_ORIGINS = ['actorId', 'tokenId', 'itemId', 'messageId'] as const;
 
-/** The link in a text a roll comes from. Whether the player may use the text, the workspace decides. */
-function linkOf(value: unknown): { link?: TextLinkRef } {
+/**
+ * The link in a text a roll comes from. Whether the player may use the text, the workspace decides.
+ * An unsupported or malformed `checkSource` is flagged so the command is rejected: it never turns
+ * into an ordinary check without a source.
+ */
+function linkOf(value: unknown): { link?: TextLinkRef; invalidCheckSource?: boolean } {
   if (!value || typeof value !== 'object') return {};
   const raw = value as Record<string, unknown>;
   const params = Object.entries((raw['params'] ?? {}) as Record<string, unknown>)
@@ -592,7 +622,13 @@ function linkOf(value: unknown): { link?: TextLinkRef } {
     const id = clampText(raw[key], 64);
     return id ? [[key, id] as const] : [];
   });
-  return { link: { params: Object.fromEntries(params), ...Object.fromEntries(origins) } };
+  const checked = sanitizeJournalCheckSource(raw['checkSource']);
+  const link: TextLinkRef = {
+    params: Object.fromEntries(params),
+    ...Object.fromEntries(origins),
+    ...(checked.source ? { checkSource: checked.source } : {}),
+  };
+  return { link, ...(checked.invalid ? { invalidCheckSource: true } : {}) };
 }
 
 function cleanNotes(notes: unknown): ChatCardOutcomeNote[] {
@@ -630,11 +666,11 @@ function cleanInspection(value: unknown): { inspect?: RollInspection } {
 const TEMPLATE_SHAPES = ['circle', 'cone', 'ray', 'rect'] as const;
 
 /** Card of a player without a roll of its own: only known fields, only sane sizes. */
-export function sanitizeChatCard(card: unknown): PlayerCard {
+export function sanitizeChatCard(card: unknown, onInvalidCheckSource?: () => void): PlayerCard {
   const raw = (card && typeof card === 'object' ? card : {}) as Record<string, unknown>;
   const damageFormula = clampText(raw['damageFormula'], MAX_DAMAGE_FORMULA);
   const damageType = clampText(raw['damageType'], 40);
-  const damageRef = cleanDamageRef(raw['damageRef']);
+  const damageRef = cleanDamageRef(raw['damageRef'], onInvalidCheckSource);
   const actions = cleanActions(raw['actions']);
   const notes = cleanNotes(raw['notes']);
   const area = (raw['template'] ?? {}) as Record<string, unknown>;
@@ -678,7 +714,7 @@ export function sanitizeChatCard(card: unknown): PlayerCard {
  * A roll card comes from an untrusted peer: keep known fields only, with bounded sizes and types.
  * The degree of success is never taken from the peer; the host derives it from its own roll and the DC.
  */
-export function sanitizeRollCard(card: unknown): StructuredRollCard {
+export function sanitizeRollCard(card: unknown, onInvalidCheckSource?: () => void): StructuredRollCard {
   const raw = (card && typeof card === 'object' ? card : {}) as Record<string, unknown>;
   const out: StructuredRollCard = {};
   if (typeof raw['kind'] === 'string' && ROLL_KINDS.has(raw['kind'])) {
@@ -708,7 +744,7 @@ export function sanitizeRollCard(card: unknown): StructuredRollCard {
   if (raw['dcHidden'] === true) out.dcHidden = true;
   const damageFormula = clampText(raw['damageFormula'], MAX_DAMAGE_FORMULA);
   if (damageFormula) out.damageFormula = damageFormula;
-  const damageRef = cleanDamageRef(raw['damageRef']);
+  const damageRef = cleanDamageRef(raw['damageRef'], onInvalidCheckSource);
   if (damageRef) out.damageRef = damageRef;
   const damageType = clampText(raw['damageType'], 40);
   if (damageType) out.damageType = damageType;
@@ -737,6 +773,8 @@ export function sanitizeRollCard(card: unknown): StructuredRollCard {
     const slug = (key: string): string => cleanSlug(ref[key]);
     const action = slug('action');
     if (action) {
+      const link = linkOf(ref['link']);
+      if (link.invalidCheckSource) onInvalidCheckSource?.();
       out.check = {
         action,
         ...(slug('variant') ? { variant: slug('variant') } : {}),
@@ -745,7 +783,7 @@ export function sanitizeRollCard(card: unknown): StructuredRollCard {
         ...usageOf(ref['usage']),
         ...(ref['map'] === 1 || ref['map'] === 2 ? { map: ref['map'] } : {}),
         ...(Array.isArray(ref['options']) ? { options: cleanOptions(ref['options']) } : {}),
-        ...linkOf(ref['link']),
+        ...(link.invalidCheckSource ? {} : link),
         ...(ref['versus'] === 'text' ? { versus: 'text' } : {}),
         ...(ref['initiative'] === true ? { initiative: true } : {}),
       };
@@ -963,6 +1001,9 @@ export class HostStateEngine {
   private readonly delveIdentity: DelveIdentityVerifier | null;
   private readonly diceEngine: DiceEngine;
   private readonly deltaLog: DeltaRingBuffer;
+  /** Per-session references to hidden check links of world journal pages; belongs to this world only. */
+  private readonly hostedJournalChecks: HostedJournalCheckRegistry;
+  private readonly journalPageRevision: (content: string) => string;
 
   private passwordHashPromise: Promise<string | null>;
   private hasPasswordFlag: boolean;
@@ -1007,6 +1048,9 @@ export class HostStateEngine {
     this.delveIdentity = options.delveIdentity ?? null;
     this.diceEngine = options.diceEngine ?? new DiceEngine();
     this.deltaLog = new DeltaRingBuffer(options.maxDeltaHistory ?? 2048);
+    const journalCheckOptions = options.journalChecks ?? {};
+    this.hostedJournalChecks = new HostedJournalCheckRegistry(journalCheckOptions);
+    this.journalPageRevision = journalCheckOptions.revision ?? journalPageSourceRevision;
 
     this.hasPasswordFlag = Boolean(options.password && options.password.length > 0);
     this.passwordHashPromise = this.hasPasswordFlag
@@ -1142,6 +1186,12 @@ export class HostStateEngine {
     options?: { broadcast?: boolean; cmdId?: string; originUserId?: string },
   ): number {
     const before = this.peekDocument(collection, doc.id);
+    if (collection === 'JournalEntry') {
+      this.syncJournalCheckInvalidation(
+        before as JournalEntryDocument | null,
+        doc as unknown as JournalEntryDocument,
+      );
+    }
     this.putDocumentInternal(collection, doc, true);
     if (options?.broadcast === false) {
       return this.deltaLog.getSeq();
@@ -1225,6 +1275,7 @@ export class HostStateEngine {
   ): boolean {
     const before = this.peekDocument(collection, id);
     if (!before) return false;
+    if (collection === 'JournalEntry') this.hostedJournalChecks.invalidateEntry(id);
     this.collections.get(collection)?.delete(id);
     this.persistQueue.delete(`${collection}\u0000${id}`);
     if (this.storage?.isOpen()) {
@@ -1597,6 +1648,7 @@ export class HostStateEngine {
       this.pingTimer = null;
     }
     this.flushPersist();
+    this.hostedJournalChecks.clear();
     for (const session of this.peers.values()) {
       session.unsubFrame();
       session.unsubState();
@@ -1633,6 +1685,120 @@ export class HostStateEngine {
     this.persistQueue.clear();
   }
 
+  private rewriteJournalCheck(
+    input: JournalCheckFilterInput,
+    revisions: Map<string, { content: string; revision: string }>,
+  ): LinkParams {
+    const journal = this.peekDocument('JournalEntry', input.journalEntryId);
+    const currentPage = journal?.pages.find((page) => page.id === input.pageId);
+    if (
+      !journal ||
+      !currentPage ||
+      currentPage.type !== 'text' ||
+      currentPage.content !== (input.page.type === 'text' ? input.page.content : '')
+    ) {
+      // A stale copy is being diffed while the host already has a newer page: never issue a live
+      // reference for content that is no longer shipped.
+      return redactJournalCheckParams(input.params);
+    }
+    const cacheKey = `${input.journalEntryId}\u0000${input.pageId}`;
+    let cached = revisions.get(cacheKey);
+    if (!cached || cached.content !== currentPage.content) {
+      cached = {
+        content: currentPage.content,
+        revision: this.journalPageRevision(currentPage.content),
+      };
+      revisions.set(cacheKey, cached);
+    }
+    const record = this.hostedJournalChecks.issue({
+      userId: input.user.id,
+      journalEntryId: input.journalEntryId,
+      pageId: input.pageId,
+      checkIndex: input.checkIndex,
+      variantIndex: input.variantIndex,
+      sourceRevision: cached.revision,
+    });
+    return serializeJournalCheckParams(input.params, record.referenceId, input.viewer);
+  }
+
+  /** Invalidates references whose page content disappeared or changed. Rights are checked on every resolve. */
+  private syncJournalCheckInvalidation(
+    before: JournalEntryDocument | null,
+    after: JournalEntryDocument | null,
+  ): void {
+    if (!before) return;
+    if (!after) {
+      this.hostedJournalChecks.invalidateEntry(before.id);
+      return;
+    }
+    const afterPages = new Map(after.pages.map((page) => [page.id, page]));
+    for (const oldPage of before.pages) {
+      const next = afterPages.get(oldPage.id);
+      const removed = !next;
+      const typeChanged = next !== undefined && next.type !== oldPage.type;
+      const contentChanged =
+        next !== undefined &&
+        oldPage.type === 'text' &&
+        next.type === 'text' &&
+        oldPage.content !== next.content;
+      if (removed || typeChanged || contentChanged) {
+        this.hostedJournalChecks.invalidatePage(before.id, oldPage.id);
+      }
+    }
+  }
+
+  /**
+   * Resolves a journal-page check reference for this user: the registry, the current journal/page,
+   * read permissions, block visibility and the page revision are all checked on the host.
+   */
+  resolveJournalCheckSource(user: AclUser, source: JournalCheckSource): HostedCheckResolution {
+    if (source.kind !== 'journal-page') return { ok: false, reason: 'invalid' };
+    const record = this.hostedJournalChecks.get(source.referenceId);
+    if (!record) {
+      return {
+        ok: false,
+        reason: this.hostedJournalChecks.isStale(source.referenceId, user.id)
+          ? 'stale'
+          : 'unavailable',
+      };
+    }
+    if (record.userId !== user.id) return { ok: false, reason: 'forbidden' };
+    if (
+      record.journalEntryId !== source.journalEntryId ||
+      record.pageId !== source.pageId
+    ) {
+      return { ok: false, reason: 'invalid' };
+    }
+    const journal = this.peekDocument('JournalEntry', record.journalEntryId);
+    if (!journal) {
+      this.hostedJournalChecks.invalidateEntry(record.journalEntryId);
+      return { ok: false, reason: 'stale' };
+    }
+    const page = journal.pages.find((candidate) => candidate.id === record.pageId);
+    if (!page || page.type !== 'text') {
+      this.hostedJournalChecks.invalidatePage(record.journalEntryId, record.pageId);
+      return { ok: false, reason: 'stale' };
+    }
+    if (!canReadJournalPage(journal, page, user)) {
+      return { ok: false, reason: 'forbidden' };
+    }
+    if (this.journalPageRevision(page.content) !== record.sourceRevision) {
+      this.hostedJournalChecks.invalidatePage(record.journalEntryId, record.pageId);
+      return { ok: false, reason: 'stale' };
+    }
+    const viewer = {
+      isGm: isGamemaster(user),
+      viewerIsOwner:
+        resolveOwnership(page.ownership, user, journal.ownership) >= OWNERSHIP_LEVELS.OWNER,
+    };
+    const check = visibleJournalChecks(page.content, viewer).find(
+      (candidate) =>
+        candidate.checkIndex === record.checkIndex && candidate.variantIndex === record.variantIndex,
+    );
+    if (!check) return { ok: false, reason: 'forbidden' };
+    return { ok: true, params: check.params };
+  }
+
   private buildHostFilterContext(): HostFilterContext {
     const actorsById = new Map<string, ActorDocument>();
     for (const [id, raw] of this.collections.get('Actor')!.entries()) {
@@ -1647,6 +1813,8 @@ export class HostStateEngine {
       const { id, role, name } = raw as unknown as UserDocument;
       users.push({ id, role, name });
     }
+    // One filtering pass keeps at most one revision per page: a page with 500 checks is hashed once.
+    const revisions = new Map<string, { content: string; revision: string }>();
     return {
       actorsById,
       journalsById,
@@ -1656,6 +1824,7 @@ export class HostStateEngine {
       actorView: this.actorView,
       tokenRemains: this.tokenRemains,
       systemSetting: this.systemSetting(),
+      journalCheck: (input) => this.rewriteJournalCheck(input, revisions),
     };
   }
 
@@ -1913,7 +2082,10 @@ export class HostStateEngine {
 
   private markPeerOffline(session: ConnectedPeerSession): void {
     session.authenticated = false;
-    if (session.user) this.applyTargets(session.user, '', []);
+    if (session.user) {
+      this.hostedJournalChecks.clearUser(session.user.id);
+      this.applyTargets(session.user, '', []);
+    }
     if (session.user && session.user.active) {
       const updated: UserDocument = { ...session.user, active: false, updatedAt: Date.now() };
       session.user = updated;
@@ -2567,6 +2739,19 @@ export class HostStateEngine {
     );
   }
 
+  private rejectResolverFailure(
+    session: ConnectedPeerSession,
+    cmdId: string,
+    err: unknown,
+  ): void {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.includes('CHECK_UNAVAILABLE')) {
+      this.rejectCmd(session, cmdId, 'VALIDATION_FAILED', 'CHECK_UNAVAILABLE');
+    } else {
+      this.rejectCmd(session, cmdId, 'INTERNAL_ERROR', 'The check failed.');
+    }
+  }
+
   /** Rolls the dice of a player and posts the message. */
   private rollForPlayer(
     session: ConnectedPeerSession,
@@ -2874,7 +3059,16 @@ export class HostStateEngine {
         }
 
         case 'chat.send': {
-          const card = action.card ? sanitizeChatCard(action.card) : null;
+          let invalidCheck = false;
+          const card = action.card
+            ? sanitizeChatCard(action.card, () => {
+                invalidCheck = true;
+              })
+            : null;
+          if (invalidCheck) {
+            this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'CHECK_UNAVAILABLE');
+            return;
+          }
           if (action.replaces !== undefined) {
             this.replaceCard(session, cmd.cmdId, action, card);
             return;
@@ -3158,18 +3352,37 @@ export class HostStateEngine {
 
         case 'check.prepare': {
           const speaker = this.speakerOf(user, aclUser, action.speaker);
-          const result = this.rollResolver?.preview?.({
-            user,
-            card: sanitizeRollCard(action.card),
-            speaker,
+          let invalidCheck = false;
+          const card = sanitizeRollCard(action.card, () => {
+            invalidCheck = true;
           });
+          if (invalidCheck) {
+            this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'CHECK_UNAVAILABLE');
+            return;
+          }
+          let result: unknown;
+          try {
+            result = this.rollResolver?.preview?.({ user, card, speaker });
+          } catch (err) {
+            this.rejectResolverFailure(session, cmd.cmdId, err);
+            return;
+          }
           this.answerCmd(session, cmd.cmdId, result);
           return;
         }
 
         case 'chat.roll': {
           const speaker = this.speakerOf(user, aclUser, action.speaker);
-          const card = action.card ? sanitizeRollCard(action.card) : null;
+          let invalidCheck = false;
+          const card = action.card
+            ? sanitizeRollCard(action.card, () => {
+                invalidCheck = true;
+              })
+            : null;
+          if (invalidCheck) {
+            this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'CHECK_UNAVAILABLE');
+            return;
+          }
           if (!card || !this.rollResolver) {
             this.rollForPlayer(session, cmd.cmdId, action, speaker, {
               formula: action.formula,
@@ -3177,20 +3390,69 @@ export class HostStateEngine {
             });
             return;
           }
-          const prepared = this.rollResolver.prepare({
-            user,
-            formula: action.formula,
-            card,
-            speaker,
-          });
+          let prepared: ReturnType<PlayerRollResolver['prepare']>;
+          try {
+            prepared = this.rollResolver.prepare({
+              user,
+              formula: action.formula,
+              card,
+              speaker,
+            });
+          } catch (err) {
+            this.rejectResolverFailure(session, cmd.cmdId, err);
+            return;
+          }
           if (prepared instanceof Promise) {
             prepared.then(
               (roll) => this.rollForPlayer(session, cmd.cmdId, action, speaker, roll),
-              () => this.rejectCmd(session, cmd.cmdId, 'INTERNAL_ERROR', 'The check failed.'),
+              (err) => this.rejectResolverFailure(session, cmd.cmdId, err),
             );
           } else {
             this.rollForPlayer(session, cmd.cmdId, action, speaker, prepared);
           }
+          return;
+        }
+
+        case 'journal.refreshPage': {
+          const journalEntryId =
+            typeof action.journalEntryId === 'string' ? action.journalEntryId : '';
+          const pageId = typeof action.pageId === 'string' ? action.pageId : '';
+          if (
+            !JOURNAL_CHECK_ID_PATTERN.test(journalEntryId) ||
+            !JOURNAL_CHECK_ID_PATTERN.test(pageId)
+          ) {
+            this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'INVALID_JOURNAL_PAGE_REF');
+            return;
+          }
+          const journal = this.peekDocument('JournalEntry', journalEntryId);
+          if (!journal) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'JOURNAL_ENTRY_NOT_FOUND');
+            return;
+          }
+          if (!canReadJournalEntry(journal, aclUser)) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'JOURNAL_ENTRY_FORBIDDEN');
+            return;
+          }
+          const page = journal.pages.find((candidate) => candidate.id === pageId);
+          if (!page) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'JOURNAL_PAGE_NOT_FOUND');
+            return;
+          }
+          if (!canReadJournalPage(journal, page, aclUser)) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'JOURNAL_PAGE_FORBIDDEN');
+            return;
+          }
+          const filtered = filterJournalPageForUserById(
+            journal,
+            pageId,
+            aclUser,
+            this.buildHostFilterContext(),
+          );
+          if (!filtered) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'JOURNAL_PAGE_FORBIDDEN');
+            return;
+          }
+          this.answerCmd(session, cmd.cmdId, { page: filtered });
           return;
         }
 

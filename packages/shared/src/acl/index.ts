@@ -24,15 +24,27 @@ export {
 } from './permissions.js';
 
 export {
+  canReadJournalEntry,
+  canReadJournalPage,
   filterCollectionForUser,
   filterDocumentForUser,
+  filterJournalPageForUserById,
+  mayRenderVisibility,
+  redactJournalCheckParams,
+  rewriteVisibleJournalChecks,
+  serializeJournalCheckParams,
   stripGmFlags,
   stripSecretHtml,
+  visibleJournalChecks,
   type ActorView,
   type ActorViewFilter,
   type ActorViewOptions,
   type HostFilterContext,
+  type JournalCheckFilter,
+  type JournalCheckFilterInput,
   type TokenRemainsReader,
+  type VisibilityViewer,
+  type VisibleJournalCheck,
 } from './filter.js';
 
 export { hasPlayerOwner, isTokenPlayerOwned } from './playerOwner.js';

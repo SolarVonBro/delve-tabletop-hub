@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import {
-  OWNERSHIP_LEVELS,
-  type ActorDocument,
-} from '@delve/shared';
+import { OWNERSHIP_LEVELS, type ActorDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
-import { DuiIcon, DuiIconButton, confirmDialog, pushToast, useI18n, type SelectOption } from '@delve/ui';
+import {
+  DuiIcon,
+  DuiIconButton,
+  confirmDialog,
+  pushToast,
+  useI18n,
+  type SelectOption,
+} from '@delve/ui';
 import {
   distributePartyXp,
   livePreparation,
@@ -51,7 +55,9 @@ const derived = computed<PartyDerivedData | null>(
   () => (prepared.value?.system?.derived as PartyDerivedData | undefined) ?? null,
 );
 
-const showPartyStats = computed(() => props.ctx.getSystemSetting?.<boolean>('showPartyStats') !== false);
+const showPartyStats = computed(
+  () => props.ctx.getSystemSetting?.<boolean>('showPartyStats') !== false,
+);
 const playerRestricted = computed(() => !showPartyStats.value);
 const restricted = computed(() => !props.ctx.isGm && playerRestricted.value);
 
@@ -217,7 +223,7 @@ async function partyRest(): Promise<void> {
   });
 }
 
-const { dragItem, dropSheet, dropGear } = useSheetDrag(props.ctx, prepared);
+const { dragItem, dropSheet, dropGear } = useSheetDrag(() => props.ctx, prepared);
 
 function onDropSheet(ev: DragEvent): void {
   const data = readDrag(ev);

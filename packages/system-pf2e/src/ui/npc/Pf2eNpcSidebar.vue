@@ -342,6 +342,7 @@ const speeds = computed(() =>
           icon="dice-d20"
           size="sm"
           :class="{ blocked: initiativeBlock }"
+          :disabled="ctx.isCompendiumPreview"
           :aria-disabled="initiativeBlock !== null"
           :label="
             initiativeBlock
@@ -425,6 +426,7 @@ const speeds = computed(() =>
             v-tooltip="hintOf(derived.saves[save])"
             type="button"
             class="pf2e-link-btn"
+            :disabled="ctx.isCompendiumPreview"
             :aria-label="t('pf2e.sidebar.rollSave', { name: getSaveLabel(save, locale) })"
             :data-testid="`pf2e-roll-${save}`"
             @click="

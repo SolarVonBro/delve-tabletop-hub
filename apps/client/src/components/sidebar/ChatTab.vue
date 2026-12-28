@@ -116,6 +116,7 @@ const context = computed((): { [K in keyof Required<ChatCardContext>]: ChatCardC
   resolveEntityIcon: props.resolveEntityIcon,
   traitLabel: props.traitLabel,
   damageKinds: props.damageKinds,
+  viewerIsOwnerOf: props.viewerIsOwnerOf,
   canUseCard: props.canUseCard,
   rerollsOf: props.rerollsOf,
   hasSelection: props.hasSelection,

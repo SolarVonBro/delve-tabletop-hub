@@ -1,0 +1,57 @@
+import { describe, expect, it } from 'vitest';
+import { USER_ROLES, type JournalCheckSource, type TextLinkRef } from '@delve/shared';
+import {
+  HostedCheckUnavailableError,
+  resolveJournalCheckLink,
+  type JournalCheckSourceResolver,
+} from './journalCheckLinks';
+
+const source: JournalCheckSource = {
+  kind: 'journal-page',
+  journalEntryId: 'journal-1',
+  pageId: 'page-1',
+  referenceId: 'REF123',
+};
+
+const resolver = (result: ReturnType<JournalCheckSourceResolver['resolveJournalCheckSource']>) =>
+  ({ resolveJournalCheckSource: () => result }) satisfies JournalCheckSourceResolver;
+
+describe('journal-page link resolution on the host', () => {
+  it('replaces every client parameter with the host original and keeps the source', () => {
+    const link: TextLinkRef = {
+      params: { type: 'will', dc: '1', showdc: 'all', adjustment: '99', immutable: 'true' },
+      checkSource: source,
+    };
+    const resolved = resolveJournalCheckLink(
+      link,
+      { id: 'u1', role: USER_ROLES.PLAYER },
+      resolver({
+        ok: true,
+        params: { type: 'will', dc: '43', showdc: 'gm', adjustment: '-2' },
+      }),
+    );
+    expect(resolved.params).toEqual({ type: 'will', dc: '43', showdc: 'gm', adjustment: '-2' });
+    expect(resolved.checkSource).toEqual(source);
+  });
+
+  it('rejects stale, foreign or missing resolvers and leaves ordinary links alone', () => {
+    for (const reason of ['unavailable', 'forbidden', 'stale', 'invalid'] as const) {
+      expect(() =>
+        resolveJournalCheckLink(
+          { params: { type: 'will', dc: '#j:REF123' }, checkSource: source },
+          { id: 'u1', role: USER_ROLES.PLAYER },
+          resolver({ ok: false, reason }),
+        ),
+      ).toThrow(HostedCheckUnavailableError);
+    }
+    expect(() =>
+      resolveJournalCheckLink(
+        { params: { type: 'will', dc: '#j:REF123' }, checkSource: source },
+        { id: 'u1', role: USER_ROLES.PLAYER },
+        null,
+      ),
+    ).toThrow(/CHECK_UNAVAILABLE/);
+    const ordinary: TextLinkRef = { params: { type: 'will', dc: '20' } };
+    expect(resolveJournalCheckLink(ordinary, { id: 'u1', role: 1 }, null)).toBe(ordinary);
+  });
+});

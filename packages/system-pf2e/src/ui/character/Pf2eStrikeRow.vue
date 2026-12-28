@@ -168,7 +168,7 @@ const weaponTraits = computed(
         />
       </div>
 
-      <template v-if="attack.ready">
+      <template v-if="strike">
         <div v-for="usage in usages" :key="usage.key" class="usage">
           <span v-if="usage.label" class="usage-label">{{ usage.label }}</span>
           <Pf2eAttackButtons
@@ -177,6 +177,7 @@ const weaponTraits = computed(
             :damage="usage.damage"
             :critical="usage.critical"
             :disabled="isSpent"
+            :readonly="ctx.isCompendiumPreview"
             :test-id="usage.label ? 'pf2e-strike-alt' : 'pf2e-strike'"
             @attack="(step, ev) => act(`strike-attack:${attack.itemId}:${step}${usage.suffix}`, ev)"
             @damage="

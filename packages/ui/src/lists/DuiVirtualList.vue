@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="T">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { scrollIntoViewTop, virtualRange } from './virtual';
 
 const props = withDefaults(
@@ -16,6 +16,10 @@ const props = withDefaults(
   { overscan: 6, itemKey: undefined, role: 'list', label: undefined },
 );
 
+const emit = defineEmits<{
+  (e: 'visible-range', range: { start: number; end: number; total: number }): void;
+}>();
+
 const el = ref<HTMLElement | null>(null);
 const scrollTop = ref(0);
 const viewport = ref(0);
@@ -24,6 +28,11 @@ const rowPx = computed(() => props.itemHeight * scale.value);
 const range = computed(() =>
   virtualRange(scrollTop.value, viewport.value, rowPx.value, props.items.length, props.overscan),
 );
+watch(
+  () => [range.value.start, range.value.end, props.items.length] as const,
+  ([start, end, total]) => emit('visible-range', { start, end, total }),
+);
+
 const visible = computed(() => {
   const { start, end } = range.value;
   const out: { item: T; index: number; key: string | number }[] = [];

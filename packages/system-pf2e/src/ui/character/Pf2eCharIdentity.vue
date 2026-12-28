@@ -92,17 +92,22 @@ function onDrop(ev: DragEvent): void {
   if (!props.ctx.editable || !ev.dataTransfer) return;
   const raw = ev.dataTransfer.getData(DELVE_DRAG_MIME) || ev.dataTransfer.getData('text/plain');
   try {
-    const { kind, id, name, packId, documentType } = JSON.parse(raw) as Record<
-      string,
-      string | undefined
-    >;
-    if (!kind || !id) return;
+    const data = JSON.parse(raw) as Record<string, unknown>;
+    const str = (value: unknown): string => (typeof value === 'string' ? value : '');
+    const kind = str(data.kind);
+    const id = str(data.id);
+    const uuid = str(data.uuid);
+    if (!kind || (!id && !uuid)) return;
     props.ctx.handleDrop({
       kind,
-      id,
-      name: name ?? id,
-      packId,
-      documentType,
+      id: id || uuid,
+      name: str(data.name) || id || uuid,
+      packId: str(data.packId) || undefined,
+      documentType: str(data.documentType) || undefined,
+      ...(uuid ? { uuid } : {}),
+      ...(str(data.slug) ? { slug: str(data.slug) } : {}),
+      ...(str(data.itemType) ? { itemType: str(data.itemType) } : {}),
+      ...(typeof data.conditionValue === 'number' ? { conditionValue: data.conditionValue } : {}),
     });
   } catch {
     // Something else was dropped: a file, a piece of text

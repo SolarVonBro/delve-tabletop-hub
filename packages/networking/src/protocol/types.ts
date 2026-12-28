@@ -3,6 +3,7 @@ import type {
   ItemDocument,
   RerollKeep,
   RollMode,
+  JournalPageDocument,
   StructuredChatCardInput,
   StructuredRollCard,
   TokenDocument,
@@ -477,7 +478,18 @@ export type ClientCommandAction =
   | {
       type: 'user.selectCharacter';
       actorId: string | null;
+    }
+  | {
+      /** Asks for one page of a world journal, freshly filtered for the caller (no world snapshot). */
+      type: 'journal.refreshPage';
+      journalEntryId: string;
+      pageId: string;
     };
+
+/** Answer of `journal.refreshPage`: the caller's filtered page with fresh check references. */
+export interface JournalPageRefreshPayload {
+  readonly page: JournalPageDocument;
+}
 
 export interface ClientCommand {
   cmdId: string;

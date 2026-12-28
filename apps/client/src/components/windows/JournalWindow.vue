@@ -2,8 +2,10 @@
 import { computed, defineAsyncComponent, ref, watch } from 'vue';
 import type { ShallowRef } from 'vue';
 import {
+  OWNERSHIP_LEVELS,
   USER_ROLES,
   buildJournalToc,
+  resolveOwnership,
   type JournalController,
   type JournalEntryDocument,
   type JournalPageDocument,
@@ -22,6 +24,7 @@ import {
   DuiSpinner,
   DuiSwitch,
   DuiTextField,
+  provideEnricherOrigin,
   pushToast,
   useEnricherHandlers,
   useI18n,
@@ -40,6 +43,8 @@ export interface JournalWindowHostApi {
   delveImageUrls: Readonly<ShallowRef<Record<string, string>>>;
   delveBound: Readonly<ShallowRef<boolean>>;
   onMutated: (entryId: string) => void;
+  /** Called when a page becomes the visible page of this window (player clients may refresh it from the host). */
+  onPageOpened?: (entryId: string, pageId: string) => void;
   onInlineRoll: (formula: string) => void;
   onUuidClick?: (uuid: string) => void;
   onOpenOwnership: (entryId: string) => void;
@@ -98,6 +103,49 @@ const activePage = computed<JournalPageDocument | null>(() => {
   if (!entry.value || !activePageId.value) return null;
   return entry.value.pages.find((p) => p.id === activePageId.value) ?? null;
 });
+
+const viewerIsOwner = computed(() => {
+  const current = entry.value;
+  const page = activePage.value;
+  if (!current || !page) return false;
+  return (
+    resolveOwnership(page.ownership, viewer.value, current.ownership) >= OWNERSHIP_LEVELS.OWNER
+  );
+});
+
+provideEnricherOrigin(
+  () => {
+    const current = entry.value;
+    const page = activePage.value;
+    return {
+      ...(current?.id ?? props.entryId
+        ? { journalEntryId: current?.id ?? props.entryId }
+        : {}),
+      ...(page?.id ? { pageId: page.id } : {}),
+    };
+  },
+  () => false,
+  () => false,
+  () => viewerIsOwner.value,
+);
+
+const pageVisitKey = computed(() => {
+  const current = entry.value;
+  const page = activePage.value;
+  return current && page ? `${current.id}\u0000${page.id}` : '';
+});
+
+watch(
+  pageVisitKey,
+  (key) => {
+    if (!key) return;
+    const split = key.indexOf('\u0000');
+    const entryId = key.slice(0, split);
+    const pageId = key.slice(split + 1);
+    props.host.onPageOpened?.(entryId, pageId);
+  },
+  { immediate: true },
+);
 
 const modeOptions = computed(() => [
   { value: 'read', label: t('docs.journal.modeRead'), icon: 'book-open' },
@@ -432,6 +480,7 @@ function onFallbackUuid(uuid: string): void {
             v-if="activePage.type === 'text'"
             :content="sanitizedPageHtml"
             :is-gm="host.isGm"
+            :viewer-is-owner="viewerIsOwner"
             class="journal-article"
             @inline-roll="onFallbackInlineRoll"
             @check="onFallbackCheck"

@@ -360,6 +360,7 @@ export function openNpcNotesWindow(
     name: string;
     notes: NonNullable<TokenHudNpcExtras['notes']>;
     isGm: boolean;
+    viewerIsOwner?: boolean;
   },
 ): void {
   windows.open({
@@ -372,7 +373,11 @@ export function openNpcNotesWindow(
     minWidth: 300,
     minHeight: 200,
     component: NpcNotesWindow,
-    props: { notes: params.notes, isGm: params.isGm },
+    props: {
+      notes: params.notes,
+      isGm: params.isGm,
+      viewerIsOwner: params.viewerIsOwner === true,
+    },
   });
 }
 
@@ -461,6 +466,7 @@ export function openHudShortcutWindow(
     isGm: boolean;
     /** The creature whose card it is: links in the text count with its numbers. */
     tokenId: string;
+    viewerIsOwner?: boolean;
     pickImage?: (onPick: (src: string) => void) => void;
     onChat?: () => void;
     /** Own name and image of the shortcut; without it the window only shows the card. */
@@ -595,6 +601,11 @@ export function openMacroEditorWindow(
   });
 }
 
+/** Stable id of a document sheet window: Actor `<id>`, token Actor `token:<id>`. */
+export function documentSheetWindowId(documentType: 'Actor' | 'Item', documentId: string): string {
+  return `sheet:${documentType}:${documentId}`;
+}
+
 export function openDocumentSheetWindow(
   windows: WindowManager,
   params: {
@@ -610,7 +621,7 @@ export function openDocumentSheetWindow(
   const reg = params.registry.resolveSheet(params.documentType, params.subtype);
   const isActor = params.documentType === 'Actor';
   windows.open({
-    id: `sheet:${params.documentType}:${params.documentId}`,
+    id: documentSheetWindowId(params.documentType, params.documentId),
     memoryKey: isActor ? `sheet:actor:${params.subtype ?? 'default'}` : 'sheet:item',
     title: i18n.t('sheets.title', { name: params.documentName }),
     icon: isActor ? 'user' : 'backpack',

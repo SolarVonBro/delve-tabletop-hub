@@ -24,20 +24,24 @@ export interface SheetDrag {
 
 /** What is dragged off a sheet says whose it is, so that another sheet or a token can take it. */
 export function useSheetDrag(
-  ctx: SheetContext<ActorDocument>,
+  ctx: SheetContext<ActorDocument> | (() => SheetContext<ActorDocument>),
   actor: Readonly<Ref<ActorDocument | null>>,
 ): SheetDrag {
+  // A reopened window replaces its props.ctx; always read the current context instead of the first one.
+  const currentCtx = (): SheetContext<ActorDocument> => (typeof ctx === 'function' ? ctx() : ctx);
+
   function dragCard(
     ev: DragEvent,
     card: { id: string; name: string; img?: string } & Payload,
   ): void {
-    if (!actor.value || !ev.dataTransfer) return;
+    const current = currentCtx();
+    if (!actor.value || !ev.dataTransfer || current.isCompendiumPreview) return;
     const json = JSON.stringify({
       kind: 'SystemAction',
       ...card,
       img: resolvePf2eIcon(card.img, 'action'),
       actorId: actor.value.id,
-      ...(ctx.tokenId ? { tokenId: ctx.tokenId } : {}),
+      ...(current.tokenId ? { tokenId: current.tokenId } : {}),
     });
     ev.dataTransfer.setData(DELVE_DRAG_MIME, json);
     ev.dataTransfer.setData('text/plain', json);
@@ -56,8 +60,10 @@ export function useSheetDrag(
     });
 
   function receive(ev: DragEvent, place?: Parameters<typeof takeDropped>[3]): void {
-    const raw = ctx.getRawDocument();
-    if (raw) takeDropped(ctx, raw, ev, place);
+    const current = currentCtx();
+    if (current.isCompendiumPreview) return;
+    const raw = current.getRawDocument();
+    if (raw) takeDropped(current, raw, ev, place);
   }
 
   return {

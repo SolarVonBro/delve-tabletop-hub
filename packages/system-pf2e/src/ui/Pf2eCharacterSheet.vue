@@ -301,7 +301,7 @@ function postItemToChat(item: ItemDocument): void {
   actOnSheet(props.ctx, `item-to-chat:${item.id}`);
 }
 
-const { dragCard, dragItem, dropSheet, dropGear } = useSheetDrag(props.ctx, preparedActor);
+const { dragCard, dragItem, dropSheet, dropGear } = useSheetDrag(() => props.ctx, preparedActor);
 
 function onDragAttack(ev: DragEvent, { itemId, name, strike }: CharacterAttack): void {
   const item = preparedActor.value?.items.find((i) => i.id === itemId);

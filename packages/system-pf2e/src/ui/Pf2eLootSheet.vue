@@ -40,7 +40,7 @@ const derived = computed(
 );
 const isMerchant = computed(() => system.value.lootSheetType === 'Merchant');
 
-const { dragItem, dropSheet, dropGear } = useSheetDrag(props.ctx, actor);
+const { dragItem, dropSheet, dropGear } = useSheetDrag(() => props.ctx, actor);
 
 function patchSystem(patch: Partial<LootSystemData>): void {
   if (!props.ctx.editable) return;
