@@ -319,7 +319,6 @@ export const phase17MessagesRu = {
       },
       deadOverlay: 'Мёртв (оверлей)',
       conditionsHintFull: 'ЛКМ +1 · ПКМ −1 · Ctrl+ПКМ убрать все · Shift+ПКМ оверлей 60%',
-      persistentDamagePrompt: 'Укажите продолжительный урон (напр. 1d6 fire):',
       multiTokenCount: 'Выбрано токенов: {count}',
     },
     context: {
@@ -511,7 +510,7 @@ export const phase17MessagesRu = {
         name: 'Имя токена',
         actorLink: 'Связать с актором (общие ОЗ)',
         actorLinkForced: 'Для акторов типа «{type}» связь с актором обязательна.',
-      actorLinkUnlinkedForced: 'Сегменты отряда всегда остаются несвязанными токенами.',
+        actorLinkUnlinkedForced: 'Сегменты отряда всегда остаются несвязанными токенами.',
         actor: 'Привязанный актор',
         disposition: 'Отношение',
         secretDisposition: 'Секретное отношение',
@@ -1240,7 +1239,6 @@ export const phase17MessagesEn: typeof phase17MessagesRu = {
       },
       deadOverlay: 'Dead (Overlay)',
       conditionsHintFull: 'LMB +1 · RMB −1 · Ctrl+RMB clear all · Shift+RMB 60% overlay',
-      persistentDamagePrompt: 'Enter persistent damage (e.g. 1d6 fire):',
       multiTokenCount: 'Selected tokens: {count}',
     },
     context: {
@@ -1432,7 +1430,7 @@ export const phase17MessagesEn: typeof phase17MessagesRu = {
         name: 'Token Name',
         actorLink: 'Link Actor Data (Shared HP)',
         actorLinkForced: 'Linking actor data is required for "{type}" actors.',
-      actorLinkUnlinkedForced: 'Troop segment tokens always remain unlinked.',
+        actorLinkUnlinkedForced: 'Troop segment tokens always remain unlinked.',
         actor: 'Linked Actor',
         disposition: 'Disposition',
         secretDisposition: 'Secret Disposition',

@@ -290,6 +290,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterronan03",
       "levelTaken": 1,
       "subfeatures": {
@@ -401,7 +402,6 @@
        "medium": 1,
        "heavy": 1
       },
-      "classDC": 1,
       "spellcasting": 0,
       "trainedSkills": [],
       "trainedSkillsAdditional": 3,
@@ -600,6 +600,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterronan05",
       "levelTaken": 1,
       "subfeatures": {
@@ -660,9 +661,9 @@
       "actionType": "reaction",
       "actions": null,
       "category": "defensive",
-      "trigger": "",
-      "requirements": "",
-      "frequency": null
+      "frequency": null,
+      "selfEffect": null,
+      "deathNote": false
      },
      "effects": [],
      "gmNotes": ""
@@ -733,6 +734,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterronan05",
       "levelTaken": 1,
       "subfeatures": {
@@ -800,6 +802,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -872,6 +875,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "ancestry-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -936,6 +940,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "class-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -1265,6 +1270,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterronan03",
       "levelTaken": 1,
       "subfeatures": {
@@ -1376,7 +1382,6 @@
        "medium": 1,
        "heavy": 1
       },
-      "classDC": 1,
       "spellcasting": 0,
       "trainedSkills": [],
       "trainedSkillsAdditional": 3,
@@ -1575,6 +1580,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterronan05",
       "levelTaken": 1,
       "subfeatures": {
@@ -1635,9 +1641,9 @@
       "actionType": "reaction",
       "actions": null,
       "category": "defensive",
-      "trigger": "",
-      "requirements": "",
-      "frequency": null
+      "frequency": null,
+      "selfEffect": null,
+      "deathNote": false
      },
      "effects": [],
      "gmNotes": ""
@@ -1708,6 +1714,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterronan05",
       "levelTaken": 1,
       "subfeatures": {
@@ -1775,6 +1782,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -1847,6 +1855,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "ancestry-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -1911,6 +1920,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "class-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -2374,6 +2384,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -2489,7 +2500,6 @@
        "medium": 0,
        "heavy": 0
       },
-      "classDC": 1,
       "spellcasting": 1,
       "trainedSkills": [
        "arcana"
@@ -2684,6 +2694,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "startermira06",
       "levelTaken": 1,
       "subfeatures": {
@@ -2744,9 +2755,9 @@
       "actionType": "passive",
       "actions": null,
       "category": "interaction",
-      "trigger": "",
-      "requirements": "",
-      "frequency": null
+      "frequency": null,
+      "selfEffect": null,
+      "deathNote": false
      },
      "effects": [],
      "gmNotes": ""
@@ -2827,6 +2838,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "startermira06",
       "levelTaken": 1,
       "subfeatures": {
@@ -2900,6 +2912,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -2975,6 +2988,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "startermira06",
       "levelTaken": 1,
       "subfeatures": {
@@ -3038,13 +3052,13 @@
       "actionType": "free",
       "actions": null,
       "category": "interaction",
-      "trigger": "",
-      "requirements": "",
       "frequency": {
        "value": 1,
        "max": 1,
        "per": "day"
-      }
+      },
+      "selfEffect": null,
+      "deathNote": false
      },
      "effects": [],
      "gmNotes": ""
@@ -3125,6 +3139,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "startermira06",
       "levelTaken": 1,
       "subfeatures": {
@@ -3198,6 +3213,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -3273,6 +3289,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "ancestry-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -3674,6 +3691,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -3789,7 +3807,6 @@
        "medium": 0,
        "heavy": 0
       },
-      "classDC": 1,
       "spellcasting": 1,
       "trainedSkills": [
        "arcana"
@@ -3984,6 +4001,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "startermira06",
       "levelTaken": 1,
       "subfeatures": {
@@ -4044,9 +4062,9 @@
       "actionType": "passive",
       "actions": null,
       "category": "interaction",
-      "trigger": "",
-      "requirements": "",
-      "frequency": null
+      "frequency": null,
+      "selfEffect": null,
+      "deathNote": false
      },
      "effects": [],
      "gmNotes": ""
@@ -4127,6 +4145,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "startermira06",
       "levelTaken": 1,
       "subfeatures": {
@@ -4200,6 +4219,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -4275,6 +4295,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "startermira06",
       "levelTaken": 1,
       "subfeatures": {
@@ -4338,13 +4359,13 @@
       "actionType": "free",
       "actions": null,
       "category": "interaction",
-      "trigger": "",
-      "requirements": "",
       "frequency": {
        "value": 1,
        "max": 1,
        "per": "day"
-      }
+      },
+      "selfEffect": null,
+      "deathNote": false
      },
      "effects": [],
      "gmNotes": ""
@@ -4425,6 +4446,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "startermira06",
       "levelTaken": 1,
       "subfeatures": {
@@ -4498,6 +4520,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -4573,6 +4596,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "ancestry-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -4787,6 +4811,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva01",
       "levelTaken": 1,
       "subfeatures": {
@@ -4992,6 +5017,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva04",
       "levelTaken": 1,
       "subfeatures": {
@@ -5069,7 +5095,6 @@
        "medium": 0,
        "heavy": 0
       },
-      "classDC": 1,
       "spellcasting": 0,
       "trainedSkills": [
        "stealth"
@@ -5327,6 +5352,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva06",
       "levelTaken": 1,
       "subfeatures": {
@@ -5416,6 +5442,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -5539,6 +5566,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva06",
       "levelTaken": 1,
       "subfeatures": {
@@ -5627,6 +5655,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva06",
       "levelTaken": 1,
       "subfeatures": {
@@ -5694,6 +5723,7 @@
        "max": 1,
        "per": "day"
       },
+      "selfEffect": null,
       "location": "ancestry-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -5771,6 +5801,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "class-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -5836,6 +5867,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "skill-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -6064,6 +6096,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva01",
       "levelTaken": 1,
       "subfeatures": {
@@ -6269,6 +6302,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva04",
       "levelTaken": 1,
       "subfeatures": {
@@ -6346,7 +6380,6 @@
        "medium": 0,
        "heavy": 0
       },
-      "classDC": 1,
       "spellcasting": 0,
       "trainedSkills": [
        "stealth"
@@ -6604,6 +6637,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva06",
       "levelTaken": 1,
       "subfeatures": {
@@ -6693,6 +6727,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -6816,6 +6851,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva06",
       "levelTaken": 1,
       "subfeatures": {
@@ -6904,6 +6940,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva06",
       "levelTaken": 1,
       "subfeatures": {
@@ -6971,6 +7008,7 @@
        "max": 1,
        "per": "day"
       },
+      "selfEffect": null,
       "location": "ancestry-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -7048,6 +7086,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "class-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -7113,6 +7152,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "skill-1",
       "levelTaken": 1,
       "subfeatures": {

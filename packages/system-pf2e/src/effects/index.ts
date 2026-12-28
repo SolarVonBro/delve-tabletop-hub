@@ -1,3 +1,4 @@
+export * from './afflictionData.js';
 export * from './effectLibrary.js';
 export * from './choices.js';
 export * from './grants.js';

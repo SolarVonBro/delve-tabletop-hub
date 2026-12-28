@@ -43,8 +43,13 @@ export function stanceItemsOf(actor: ActorDocument): ItemDocument[] {
   return stances.filter((it) => !replaced.has(itemSlugOf(it)));
 }
 
-const uuidOf = (system: unknown): string | null => {
-  const uuid = (system as { selfEffect?: { uuid?: unknown } | null } | undefined)?.selfEffect?.uuid;
+/** Reference to the effect that an item names; passive ones have no user to give it to. */
+export const selfEffectUuid = (system: unknown): string | null => {
+  const { selfEffect, actionType } = (system ?? {}) as {
+    selfEffect?: { uuid?: unknown } | null;
+    actionType?: unknown;
+  };
+  const uuid = actionType === 'passive' ? null : selfEffect?.uuid;
   return typeof uuid === 'string' && uuid ? uuid : null;
 };
 
@@ -60,6 +65,8 @@ export type SelfEffect =
 const NONE: SelfEffect = { state: 'none', linked: false };
 
 function byRef(ref: string): SelfEffect {
+  // Effects of the world are not in the compendium: whoever makes the effect has them at hand
+  if (ref.startsWith('Item.')) return { state: 'none', linked: true };
   const entry = pf2eEffectLibrary.lookup(ref);
   if (entry === undefined) return { state: 'loading', refs: [ref] };
   return entry ? { state: 'ready', ref, entry } : { state: 'none', linked: true };
@@ -69,14 +76,15 @@ function byRef(ref: string): SelfEffect {
 export function resolveSelfEffect(item: ItemDocument): SelfEffect {
   if (!isAbility(item)) return NONE;
   const slug = itemSlugOf(item);
-  const direct = STANCE_REPLACERS[slug]?.effect ?? STANCE_EXTRAS[slug] ?? uuidOf(item.system);
+  const direct =
+    STANCE_REPLACERS[slug]?.effect ?? STANCE_EXTRAS[slug] ?? selfEffectUuid(item.system);
   if (direct) return byRef(direct);
 
   // Items made before the compendium carried `selfEffect`: ask their compendium entry
   const originalRef = slugRef(item.type === 'feat' ? 'feat' : 'action', slug);
   const original = pf2eEffectLibrary.lookup(originalRef);
   if (original === undefined) return { state: 'loading', refs: [originalRef] };
-  const linked = uuidOf(original?.system);
+  const linked = item.system.actionType === 'passive' ? null : selfEffectUuid(original?.system);
   if (linked) return byRef(linked);
   if (!hasStanceTrait(item)) return NONE;
 

@@ -40,9 +40,11 @@ import {
   applyPrototypeTokenOverrides,
   chatVisibility,
   createDocument,
+  hasPlayerOwner,
   resolveOwnership,
   remainsOf,
   shownIconsOf,
+  type ShownTokenIcon,
   TOKEN_NAMES_SETTING_KEY,
   itemOfMessage,
   originOfMessage,
@@ -189,7 +191,6 @@ import {
   type InstalledPluginRecord,
   type PluginErrorRecord,
   type ReceivedItem,
-  type RuleBuilderConfig,
   type SheetChatCardRequest,
   type SheetContext,
   type SheetDropPayload,
@@ -209,6 +210,7 @@ import {
   type ToolbarToolRegistration,
   type ShieldOption,
   type RerollResource,
+  type TokenSyncContext,
 } from '@delve/sdk';
 import {
   bindClientToCanvas,
@@ -217,11 +219,11 @@ import {
 } from '../../multiplayer/sessionCanvasBridge';
 import { createWallMoveValidator } from '../../multiplayer/wallMoveValidator';
 import {
-  actorUpdateCommand,
   bindClientDocuments,
   bindHostDocuments,
   chatInputCommand,
   sheetRollCommand,
+  sheetUpdateCommand,
   type SessionDocumentBridge,
   type SessionDocumentSink,
 } from '../../multiplayer/sessionDocumentBridge';
@@ -328,10 +330,14 @@ import {
   deepMergePlain,
   buildClearConditionsMutation,
   buildConditionSyncMutation,
+  actorWithAdditions,
+  additionsOf,
   buildEmbedItemOnTokenMutation,
   conditionRecordToStatusEffects,
   deltaOfItems,
   resolveEffectiveTokenActor,
+  tokenWithAdditions,
+  type ActorAdditions,
 } from '../../state/tokenActorSync';
 import { ASSET_SRC_PREFIX, computeHealthEstimate, isAssetSrc } from '@delve/engine';
 import { displaySrc, portraitFor } from '../../state/portraits';
@@ -472,7 +478,6 @@ import ModulesAndImportModal, {
   type ActiveSystemSummary,
   type ImportSummaryReport,
 } from '../ModulesAndImportModal.vue';
-import RuleBuilderModal from '../RuleBuilderModal.vue';
 
 const SIDEBAR_WIDTH_KEY = 'delve.ui.sidebarWidth';
 const SHOW_MAP_NOTES_KEY = 'delve.ui.showMapNotes';
@@ -628,6 +633,10 @@ const activeSceneId = ref('');
 const allScenesList = shallowRef<SceneDocument[]>([]);
 const actorsList = shallowRef<ActorDocument[]>([]);
 const itemsList = shallowRef<ItemDocument[]>([]);
+/** Of an item with limited access a player gets only the name and the picture. */
+const readableItems = computed(() =>
+  isGm.value ? itemsList.value : itemsList.value.filter((it) => Object.keys(it.system).length > 0),
+);
 const macrosList = shallowRef<MacroDocument[]>([]);
 const worldUsersList = shallowRef<UserDocument[]>([]);
 
@@ -676,6 +685,11 @@ const viewerName = computed(
 watch([viewerUserId, viewerColor], ([id, color]) => engineRef.value?.setViewer({ id, color }), {
   flush: 'sync',
 });
+const viewerRole = computed<UserRole>(() =>
+  isGm.value
+    ? USER_ROLES.GM
+    : (worldUsersList.value.find((u) => u.id === viewerUserId.value)?.role ?? USER_ROLES.PLAYER),
+);
 const chatRollMode = ref<RollMode>('public');
 const quickInsertOpen = ref(false);
 const quickInsertResults = shallowRef<SearchHit[]>([]);
@@ -875,17 +889,26 @@ function applyWorldSettingEffects(): void {
   applyDeadIcon();
   // Variant rules (Stamina, ABP, ...) change maximum HP, so the bars are read again
   syncAllTokenResourceBars();
-  const syncKey = JSON.stringify([tokenSyncOptions(), getSystemSetting('encumbrance')]);
+  resyncChangedTokens();
+  // System rules (PWL, ABP, ...) change prepared data: sheets re-read it.
+  editorRevision.value += 1;
+  refreshWorkspaceState();
+}
+/** What the tokens take from outside their actors has changed: settings, the colours of the players. */
+function resyncChangedTokens(): void {
+  const syncKey = JSON.stringify([
+    tokenSyncOptions(),
+    getSystemSetting('encumbrance'),
+    worldUsersList.value.map((u) => [u.id, u.role, u.color, u.characterId]),
+  ]);
   if (isGm.value && engineRef.value && lastTokenSyncKey !== null && lastTokenSyncKey !== syncKey) {
     const ids = new Set(engineRef.value.tokens.getAllTokens().map((tok) => tok.actorId));
     for (const id of ids) if (id) syncTokensOfActor(id);
     publishActiveScene();
   }
   lastTokenSyncKey = syncKey;
-  // System rules (PWL, ABP, ...) change prepared data: sheets re-read it.
-  editorRevision.value += 1;
-  refreshWorkspaceState();
 }
+watch(worldUsersList, resyncChangedTokens);
 /** The mark of the dead: the picture chosen for the world, or the one of the system. */
 function applyDeadIcon(): void {
   const visual = (slug: string): string =>
@@ -909,6 +932,20 @@ watch(
     showEncounters();
   },
 );
+let lastCombatantTokens = '';
+/** Tokens in the encounter and their companions: the canvas shows the auras of their rules. */
+function syncCombatantTokens(): void {
+  const engine = engineRef.value;
+  if (!engine) return;
+  const ids = (activeCombat.value?.combatants ?? []).flatMap((combatant) => [
+    ...liveTokensOfCombatant(combatant).map((tok) => tok.id),
+    ...companionsOf(combatant).flatMap(({ token }) => token?.id ?? []),
+  ]);
+  const key = [...ids].sort().join(',');
+  if (key === lastCombatantTokens) return;
+  lastCombatantTokens = key;
+  engine.setCombatantTokens(ids);
+}
 let lastActiveTurnMarkerKey = '';
 function syncActiveTurnMarkers(): void {
   const engine = engineRef.value;
@@ -928,11 +965,13 @@ watch(
   (combat, before) => {
     announceTurn(before, combat);
     syncActiveTurnMarkers();
+    syncCombatantTokens();
     engineRef.value?.setDistanceDisplayOptions({ inCombat: Boolean(combat?.started) });
   },
   { deep: true },
 );
 watch([currentSceneRef, editorRevision], () => {
+  syncCombatantTokens();
   if (activeCombat.value?.started) syncActiveTurnMarkers();
   else if (lastActiveTurnMarkerKey !== '') {
     lastActiveTurnMarkerKey = '';
@@ -945,9 +984,6 @@ function defaultOwnership(): OwnershipConfig {
   return { default: worldSettings.defaultOwnershipLevel(), users: {} };
 }
 const sdkModalOpen = ref(false);
-const ruleBuilderOpen = ref(false);
-const ruleBuilderConfig = shallowRef<RuleBuilderConfig | null>(null);
-const customAutomationRules = shallowRef<Record<string, unknown>[]>([]);
 const installedPlugins = shallowRef<InstalledPluginRecord[]>([]);
 const pluginErrors = shallowRef<PluginErrorRecord[]>([]);
 const pluginToolbarTools = shallowRef<ToolbarToolRegistration[]>([]);
@@ -1724,7 +1760,7 @@ function hudViewer(
     macros,
     card,
     getSetting: (key) => getSystemSetting(key),
-    getWorldItems: () => itemsList.value,
+    getWorldItems: () => readableItems.value,
   };
 }
 
@@ -2026,9 +2062,14 @@ function syncOwnerTokenIdsToEngine(): void {
 const actorItems = createActorItems({
   provider: () => pluginManager.registry.getActorItems(),
   locale: () => sheetLocale.value,
-  worldItems: () => itemsList.value,
+  worldItems: () => readableItems.value,
   notify: (text, level) => notify(text, level),
   onCancelled: (name) => notify(t('game.itemChoice.cancelled', { name }), 'info'),
+  onPanel: ({ id }, panel) => {
+    if (id.startsWith('token:')) {
+      buildTokenSheetContext(id.slice('token:'.length))?.toggleActorPanel?.(panel.id, panel.arg);
+    } else toggleActorPanel(id, panel.id, panel.arg);
+  },
 });
 const { questions: itemQuestions } = actorItems;
 
@@ -2069,12 +2110,16 @@ function tokenHolder(tokenId: string): ItemHolder | null {
       const tok = system && tokenOnAnyScene(tokenId);
       if (tok) {
         const own = tok.delta?.system as Record<string, unknown> | undefined;
-        const delta = { ...tok.delta, system: { ...own, ...system } };
-        if (engineRef.value?.tokens.getToken(tokenId)) updateTokenDelta(tokenId, { delta });
-        else updateStoredToken(tokenId, { delta });
+        const conditions = system.conditions as Record<string, unknown> | undefined;
+        updateTokenDelta(tokenId, {
+          delta: { ...tok.delta, system: { ...own, ...system } },
+          ...(conditions
+            ? { statusEffects: conditionRecordToStatusEffects(conditions, read()?.items) }
+            : {}),
+        });
       }
       const actor = read();
-      if (!actor || !engineRef.value?.tokens.getToken(tokenId)) return;
+      if (!actor) return;
       updateTokenDelta(tokenId, {
         statusEffects: conditionRecordToStatusEffects(
           actor.system.conditions as Record<string, unknown> | undefined,
@@ -2334,7 +2379,6 @@ async function receiveItems(holder: ItemHolder, items: readonly ReceivedItem[]):
 /** The scene keeps what belongs to a token of its own. */
 function holderChanged({ id }: ItemHolder): void {
   if (!id.startsWith('token:')) return;
-  syncUnlinkedToken(id.slice('token:'.length));
   commitSceneMutation(t('game.history.objectEdit'));
   editorRevision.value += 1;
   syncSelectedTokenHud();
@@ -2754,9 +2798,23 @@ async function itemOfPayload(payload: DelveDragPayload): Promise<ItemDocument | 
   if (payload.rawDocument) {
     return createDocument('Item', payload.rawDocument as Partial<ItemDocument>);
   }
+  if (payload.kind === 'Condition') return conditionOfPayload(payload);
   const browser = pluginManager.registry.getCompendiumBrowser();
   const found = await browser?.instantiateEntry?.(payload.id, sheetLocale.value);
   return found?.kind === 'Item' ? found.doc : null;
+}
+
+/** A condition from a palette or a text: the system knows it by its slug. */
+function conditionOfPayload({ slug, id, name, conditionValue }: DelveDragPayload): ItemDocument {
+  const value = typeof conditionValue === 'number' && conditionValue > 0 ? conditionValue : null;
+  return createDocument('Item', {
+    name,
+    type: 'condition',
+    system: {
+      slug: (slug || id).trim().toLowerCase().replace(/\s+/g, '-'),
+      value: { isValued: value !== null, value },
+    },
+  });
 }
 
 /** The item behind an answer on a sheet that cannot be edited. */
@@ -2837,12 +2895,9 @@ function changeTokenItems(
         (id) => inherited.has(id) && !added.has(id),
       ),
     };
-    if (engineRef.value?.tokens.getToken(tok.id)) {
-      updateTokenDelta(tok.id, { delta: next });
-      syncUnlinkedToken(tok.id);
-    } else {
-      updateStoredToken(tok.id, { delta: next });
-    }
+    updateTokenDelta(tok.id, { delta: next });
+    const holder = tokenHolder(tok.id);
+    if (holder) void actorItems.refresh(holder);
   }
   syncTokenResourcesForToken(tok.id);
 }
@@ -2896,7 +2951,7 @@ function trackEffects(endedEncounter: CombatDocument | null = null): void {
     ]),
   );
   const hasEffects = (items: readonly ItemDocument[]): boolean =>
-    items.some((it) => it.type === 'effect');
+    items.some((it) => it.type === 'effect' || it.type === 'affliction');
   let onScene = false;
 
   const track = (id: string, token: TokenDocument | null, source: ActorDocument | null): void => {
@@ -2913,12 +2968,24 @@ function trackEffects(endedEncounter: CombatDocument | null = null): void {
       ].map((entry) => entry.split(':')[0] ?? entry),
       clock: { ...clock, encounterEnded: fought.has(id) || fought.has(source.id) },
       getSetting: (key) => getSystemSetting(key),
+      locale: sheetLocale.value,
     });
     if (!result) return;
     if (result.items.length + result.removeItemIds.length > 0) {
       changeTokenItems(id, result.items, result.removeItemIds);
     }
     postEffectRolls(result.rolls ?? [], source, token);
+    for (const card of result.cards ?? []) {
+      handleSheetChatCard(
+        {
+          ...card,
+          speakerAlias: token?.name || source.name,
+          speakerTokenId: token?.id,
+          ...(actsInSecret(token?.id) ? { rollMode: 'gmroll' } : {}),
+        },
+        source.id,
+      );
+    }
     const target = tokenOnAnyScene(id);
     if (target && result.endConditions.length > 0) {
       checkWorld.setConditions(
@@ -2971,6 +3038,23 @@ function queueEffectTracking(): void {
   });
 }
 
+let auraTimer: ReturnType<typeof setTimeout> | undefined;
+let isApplyingAuras = false;
+/** Rounds of auras that followed from the effects of auras alone. */
+let auraRounds = 0;
+const MAX_AURA_ROUNDS = 5;
+/**
+ * After a change of an actor an aura may be new, gone or meant for others (`checkAreaEffects`). What auras
+ * give can carry auras too: they settle in a few rounds, and those that switch each other off are stopped.
+ */
+function queueAuraAutomation(): void {
+  if (!isGm.value) return;
+  auraRounds = isApplyingAuras ? auraRounds + 1 : 0;
+  if (auraRounds >= MAX_AURA_ROUNDS) return;
+  clearTimeout(auraTimer);
+  auraTimer = setTimeout(() => runAuraAutomation(), 50);
+}
+
 function runAuraAutomation(event?: AuraAutomationInput['event']): void {
   const engine = engineRef.value;
   const scene = currentSceneRef.value;
@@ -2983,7 +3067,6 @@ function runAuraAutomation(event?: AuraAutomationInput['event']): void {
     isInside: (source, target, aura) => engine.isTokenInAura(source, target, aura),
     gridSize: scene.grid.size,
     gridDistance: scene.grid.distance,
-    worldTimeSeconds: worldTimeSec.value,
     event,
     locale: sheetLocale.value,
     // The effects of an aura may have to be read from the compendium first
@@ -2992,28 +3075,33 @@ function runAuraAutomation(event?: AuraAutomationInput['event']): void {
     },
   });
   let itemsChanged = false;
-  for (const a of actions) {
-    if (a.addItems || a.removeItemIds) {
-      changeTokenItems(a.targetTokenId, a.addItems ?? [], a.removeItemIds ?? []);
-      itemsChanged = true;
-      continue;
+  isApplyingAuras = true;
+  try {
+    for (const a of actions) {
+      if (a.addItems || a.removeItemIds) {
+        changeTokenItems(a.targetTokenId, a.addItems ?? [], a.removeItemIds ?? []);
+        itemsChanged = true;
+        continue;
+      }
+      const key = `${a.targetTokenId}|${a.effectSlug}`;
+      const target = engine.tokens.getToken(a.targetTokenId);
+      if (!target || !pluginManager.registry.getConditionVisual(a.effectSlug)) continue;
+      if (a.kind === 'apply') {
+        const present = target.statusEffects.some((s) => s.split(':')[0] === a.effectSlug);
+        if (present && a.value === undefined) continue;
+        if (!present) auraConditions.add(key);
+        applyConditionMutationToToken(a.targetTokenId, a.effectSlug, a.value ?? true);
+      } else if (a.kind === 'remove' && auraConditions.delete(key)) {
+        applyConditionMutationToToken(a.targetTokenId, a.effectSlug, null);
+      }
     }
-    const key = `${a.targetTokenId}|${a.effectSlug}`;
-    const target = engine.tokens.getToken(a.targetTokenId);
-    if (!target || !pluginManager.registry.getConditionVisual(a.effectSlug)) continue;
-    if (a.kind === 'apply') {
-      const present = target.statusEffects.some((s) => s.split(':')[0] === a.effectSlug);
-      if (present && a.value === undefined) continue;
-      if (!present) auraConditions.add(key);
-      applyConditionMutationToToken(a.targetTokenId, a.effectSlug, a.value ?? true);
-    } else if (a.kind === 'remove' && auraConditions.delete(key)) {
-      applyConditionMutationToToken(a.targetTokenId, a.effectSlug, null);
+    if (itemsChanged) {
+      commitSceneMutation(t('game.hud.actionsTitle'));
+      editorRevision.value += 1;
+      syncSelectedTokenHud();
     }
-  }
-  if (itemsChanged) {
-    commitSceneMutation(t('game.hud.actionsTitle'));
-    editorRevision.value += 1;
-    syncSelectedTokenHud();
+  } finally {
+    isApplyingAuras = false;
   }
 }
 
@@ -3108,6 +3196,9 @@ function syncTokenResourcesForToken(tokenId: string, flash: 'damage' | 'heal' | 
 
   // Sync non-condition active Effects, Afflictions, and Rule Element `TokenEffectIcon` badges onto the token!
   const extraIcons: TokenExtraEffectIcon[] = [];
+  // A condition is named in the language of the viewer
+  const nameOfIcon = (status: string | undefined, label: string | undefined): string | undefined =>
+    conditionVisuals.value.some((c) => c.slug === status) ? conditionLabel(status!) : label;
   const seesInside = isGm.value || (actor !== null && accessTo(actor) >= OWNERSHIP_LEVELS.OBSERVER);
   if (actor) {
     const seen = new Set<string>();
@@ -3121,8 +3212,8 @@ function syncTokenResourcesForToken(tokenId: string, flash: 'damage' | 'heal' | 
       const badgeVal =
         typeof (sys.badge as { value?: unknown } | undefined)?.value === 'number'
           ? String((sys.badge as { value: number }).value)
-          : typeof sys.stage === 'number' && sys.stage > 0
-            ? String(sys.stage)
+          : it.type === 'affliction'
+            ? String((sys.status as { stage?: number } | undefined)?.stage ?? 1)
             : null;
       extraIcons.push({
         slug: key,
@@ -3135,7 +3226,11 @@ function syncTokenResourcesForToken(tokenId: string, flash: 'damage' | 'heal' | 
     }
     const derivedIcons = (
       actor.system.derived as
-        | { tokenOverrides?: { effectIcons?: { slug?: string; img: string; label?: string }[] } }
+        | {
+            tokenOverrides?: {
+              effectIcons?: (Partial<ShownTokenIcon> & Pick<ShownTokenIcon, 'img'>)[];
+            };
+          }
         | undefined
     )?.tokenOverrides?.effectIcons;
     if (seesInside && Array.isArray(derivedIcons)) {
@@ -3147,14 +3242,16 @@ function syncTokenResourcesForToken(tokenId: string, flash: 'damage' | 'heal' | 
         const img = isAssetSrc(entry.img)
           ? resolveMediaUrl(entry.img)
           : (resolveEntityIcon(entry.img, 'effect') ?? '');
-        extraIcons.push({ slug, name: entry.label, img });
+        const { status = entry.slug, label: name, badge } = entry;
+        extraIcons.push({ slug, name: nameOfIcon(status, name), img, badge, status });
       }
     }
   }
   if (!seesInside) {
     // The insides of the actor stay with the host: the token brings the icons that come from them
-    for (const { slug, img, label } of shownIconsOf(tok)) {
-      extraIcons.push({ slug: `re:${slug}`, name: label, img: resolveMediaUrl(img) });
+    for (const { slug, img, label, badge, status = slug } of shownIconsOf(tok)) {
+      const icon = { name: nameOfIcon(status, label), img: resolveMediaUrl(img), badge, status };
+      extraIcons.push({ slug: `re:${slug}`, ...icon });
     }
   }
   engine.setTokenExtraEffects(tokenId, extraIcons);
@@ -3630,10 +3727,13 @@ const effectsPanelData = computed(() => {
   const model = buildHudModel(hud.document, actor);
   const ru = sheetLocale.value === 'ru';
   const conditions: EffectsPanelCondition[] = [];
+  const effects = model?.activeEffects ?? [];
+  // The system tells more about these than the token does
+  const told = new Set(effects.flatMap((e) => (e.group === 'condition' ? [e.slug] : [])));
   for (const raw of hud.document.statusEffects) {
     const [slug = '', value] = raw.split(':');
     const spec = conditionVisuals.value.find((c) => c.slug === slug);
-    if (!spec) continue;
+    if (!spec || told.has(slug)) continue;
     conditions.push({
       slug,
       label: ru ? spec.labelRu : spec.labelEn,
@@ -3648,22 +3748,22 @@ const effectsPanelData = computed(() => {
     tokenId: hud.document.id,
     name: hud.document.name,
     conditions,
-    effects: model?.activeEffects ?? [],
+    effects,
   };
 });
 
-function persistentDamageOf(tokenId: string): { id: string; dc?: number }[] {
-  const raw = getEffectiveActorForToken(hudTokenDocument(tokenId))?.system.persistentDamage;
-  const entries = Array.isArray(raw) ? (raw as { id?: string; dc?: number }[]) : [];
-  return entries.map(({ id, dc }, index) => ({ id: id ?? `pd-${index}`, dc }));
-}
-
-/** Every persistent damage of a creature runs the same action of the game system. */
-function runPersistentDamage(tokenId: string, action: 'damage' | 'recovery'): void {
-  for (const { id } of persistentDamageOf(tokenId)) {
-    handleHudActionForToken(tokenId, `persistent-${action}:${id}`);
-  }
-}
+/** Conditions that something keeps on the creature whose HUD is open: nobody can take them off. */
+const openHudLockedStatuses = computed(() => {
+  const hud = openTokenHudSnapshot.value;
+  const model = hud && buildHudModel(hud.document, getEffectiveActorForToken(hud.document));
+  return new Map(
+    (model?.activeEffects ?? []).flatMap((e): [string, number | null][] =>
+      e.group === 'condition' && e.locked && e.slug
+        ? [[e.slug, e.badge ? Number(e.badge) : null]]
+        : [],
+    ),
+  );
+});
 
 function handleEffectsPanelCondition(slug: string, action: 'increase' | 'decrease' | 'chat'): void {
   const data = effectsPanelData.value;
@@ -4269,18 +4369,12 @@ function applyConditionMutationToToken(
   const mut = buildConditionSyncMutation(tok, rawActor, slug, nextValue);
   if (mut.target === 'actor') {
     updateActorDoc(mut.actorId, { system: mut.systemPatch, items: mut.itemsPatch });
-    for (const sceneTok of engine.tokens.getAllTokens()) {
-      if (sceneTok.actorId === mut.actorId && sceneTok.actorLink) {
-        engine.updateToken(sceneTok.id, { statusEffects: mut.statusEffects });
-      }
-    }
   } else {
     updateTokenDelta(mut.tokenId, {
       delta: mut.delta,
       statusEffects: mut.statusEffects,
     });
   }
-  syncUnlinkedToken(tokenId);
   syncTokenResourcesForToken(tokenId);
   commitSceneMutation(t('game.hud.status'));
   editorRevision.value += 1;
@@ -4307,6 +4401,11 @@ function handleHudIncrementStatus(spec: ConditionVisualSpec, targetTokenId?: str
   for (const id of ids) {
     const hud = buildTokenHudSnapshotForId(id);
     if (!hud || !hud.canEdit) continue;
+    // Damage has more to it than a value: it is written in a window of its own
+    if (spec.slug === 'persistent-damage' && hud.document.actorId) {
+      handleHudActionForToken(id, 'edit-persistent');
+      continue;
+    }
     const existing = hud.document.statusEffects.find(
       (s) => s === spec.slug || s.startsWith(`${spec.slug}:`),
     );
@@ -4333,6 +4432,10 @@ function handleHudDecrementStatus(
   for (const id of ids) {
     const hud = buildTokenHudSnapshotForId(id);
     if (!hud || !hud.canEdit) continue;
+    if (spec.slug === 'persistent-damage' && hud.document.actorId && !opts?.clearAll) {
+      handleHudActionForToken(id, 'edit-persistent');
+      continue;
+    }
     const existing = hud.document.statusEffects.find(
       (s) => s === spec.slug || s.startsWith(`${spec.slug}:`),
     );
@@ -4365,45 +4468,6 @@ function handleHudToggleOverlay(slug: string, targetTokenId?: string): void {
   }
   commitSceneMutation(t('game.hud.status'));
   refreshWorkspaceState();
-  syncSelectedTokenHud();
-}
-
-function handleHudAddPersistentDamage(expr: string): void {
-  const engine = engineRef.value;
-  if (!engine) return;
-  const parts = expr.trim().split(/\s+/);
-  const formula = parts[0] || '1d6';
-  const damageType = (parts[1] || 'bleed').toLowerCase();
-  const ids = resolveHudBatchTokenIds();
-  for (const id of ids) {
-    const tok = engine.tokens.getToken(id);
-    if (!tok || !canEditTokenDocument(tok)) continue;
-    applyConditionMutationToToken(id, 'persistent-damage', true);
-    const updatedTok = engine.tokens.getToken(id) ?? tok;
-    const rawActor = tok.actorId
-      ? (actorsList.value.find((a) => a.id === tok.actorId) ?? null)
-      : null;
-    const entry = {
-      id: `pd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-      formula,
-      damageType,
-      dc: 15,
-    };
-    if (tok.actorLink && rawActor) {
-      const prevSys = structuredClone(rawActor.system as Record<string, unknown>);
-      delete prevSys['derived'];
-      const curList = Array.isArray(prevSys.persistentDamage) ? prevSys.persistentDamage : [];
-      prevSys.persistentDamage = [...curList, entry];
-      updateActorDoc(rawActor.id, { system: prevSys });
-    } else {
-      const prevDelta = structuredClone(updatedTok.delta ?? {});
-      const prevSys = (prevDelta.system as Record<string, unknown> | undefined) ?? {};
-      const curList = Array.isArray(prevSys.persistentDamage) ? prevSys.persistentDamage : [];
-      prevDelta.system = { ...prevSys, persistentDamage: [...curList, entry] };
-      engine.updateToken(id, { delta: prevDelta });
-    }
-  }
-  commitSceneMutation(t('game.hud.status'));
   syncSelectedTokenHud();
 }
 
@@ -4460,7 +4524,7 @@ function handleHudClearStatuses(targetTokenId?: string): void {
       updateActorDoc(mut.actorId, { system: mut.systemPatch, items: mut.itemsPatch });
       for (const sceneTok of engine.tokens.getAllTokens()) {
         if (sceneTok.actorId === mut.actorId && sceneTok.actorLink) {
-          engine.updateToken(sceneTok.id, { statusEffects: [], overlayEffect: null });
+          engine.updateToken(sceneTok.id, { overlayEffect: null });
         }
       }
     } else {
@@ -4920,7 +4984,6 @@ function handleHudActionForToken(
         Object.assign(prevDelta, deltaOfItems(base, res.actorItemsPatch));
       }
       updateTokenDelta(hud.document.id, { delta: prevDelta });
-      syncUnlinkedToken(hud.document.id);
       commitSceneMutation(t('game.hud.actionsTitle'));
     }
     syncTokenResourcesForToken(hud.document.id);
@@ -5719,7 +5782,7 @@ function openSystemTool(toolId: string): void {
         });
         const prepared = pluginManager.registry.runPrepareActorData(actor);
         const syncRes = pluginManager.registry.syncTokenFromActor(token, prepared, {
-          ...tokenSyncOptions(),
+          ...tokenSyncOptions(actor.id),
           isCreate: true,
         });
         if (syncRes?.tokenPatch) engine.updateToken(token.id, syncRes.tokenPatch);
@@ -6089,9 +6152,8 @@ const checkWorld: CheckWorld = {
       const mut = buildConditionSyncMutation(tok, base, slug, value);
       if (mut.target === 'actor') {
         updateActorDoc(mut.actorId, { system: mut.systemPatch, items: mut.itemsPatch });
-        updateStoredToken(tok.id, { statusEffects: mut.statusEffects });
       } else {
-        updateStoredToken(tok.id, { delta: mut.delta, statusEffects: mut.statusEffects });
+        updateTokenDelta(tok.id, { delta: mut.delta, statusEffects: mut.statusEffects });
       }
     }
   },
@@ -6105,12 +6167,8 @@ const checkWorld: CheckWorld = {
     }
     const system = { ...(tok.delta?.system as Record<string, unknown> | undefined), ...patch };
     const delta = { ...tok.delta, system };
-    if (!onCanvas(tok.id)) {
-      updateStoredToken(tok.id, { delta });
-      return;
-    }
     updateTokenDelta(tok.id, { delta });
-    syncUnlinkedToken(tok.id);
+    if (!onCanvas(tok.id)) return;
     commitSceneMutation(t('game.hud.status'));
     editorRevision.value += 1;
   },
@@ -6150,9 +6208,9 @@ const damageWorld: DamageWorld = {
         ...(delta ? { delta } : {}),
         ...(tokenStatusEffects ? { statusEffects: tokenStatusEffects } : {}),
       };
-      if (!onCanvas(token.id)) updateStoredToken(token.id, patch);
-      // A linked token has followed its actor already
-      else if (delta) updateTokenDelta(token.id, patch);
+      if (delta) updateTokenDelta(token.id, patch);
+      // A linked token on the canvas has followed its actor already
+      else if (!onCanvas(token.id)) updateStoredToken(token.id, patch);
     });
   },
   settle(token, { hpAfter, instantDeath, healing }) {
@@ -7347,9 +7405,24 @@ function handleSheetChatCard(req: SheetChatCardRequest, actorId?: string, replac
   refreshWorkspaceState();
 }
 
-function tokenSyncOptions(): { rulesBasedVision: boolean; autoscale: boolean } {
+/** `userColorForActor`: of the user whose character it is, else of a player who owns it, else of the GM. */
+function userColorOf(actor: ActorDocument | null | undefined): string | undefined {
+  const users = worldUsersList.value;
+  const user =
+    (actor &&
+      (users.find((u) => u.characterId === actor.id) ??
+        users.find((u) => hasPlayerOwner(actor, [u])))) ??
+    users.find((u) => u.role === USER_ROLES.GM);
+  return user?.color;
+}
+
+function tokenSyncOptions(actorId?: string | null): TokenSyncContext {
   const setting = (key: string): boolean => getSystemSetting(key) !== false;
-  return { rulesBasedVision: setting('rulesBasedVision'), autoscale: setting('tokensAutoscale') };
+  return {
+    rulesBasedVision: setting('rulesBasedVision'),
+    autoscale: setting('tokensAutoscale'),
+    userColor: userColorOf(actorsList.value.find((a) => a.id === actorId)),
+  };
 }
 
 /**
@@ -7364,7 +7437,7 @@ function syncTokensOfActor(
   const updated = actorsList.value.find((a) => a.id === actorId);
   if (!engine || !updated) return false;
   const prepared = pluginManager.registry.runPrepareActorData(updated);
-  const options = tokenSyncOptions();
+  const options = tokenSyncOptions(actorId);
   const statuses = conditionRecordToStatusEffects(
     updated.system.conditions as Record<string, unknown> | undefined,
     updated.items,
@@ -7446,7 +7519,7 @@ function syncUnlinkedToken(tokenId: string): void {
   const tok = engineRef.value?.tokens.getToken(tokenId);
   const actor = getEffectiveActorForToken(tok);
   if (!tok || tok.actorLink || !actor) return;
-  const res = pluginManager.registry.syncTokenFromActor(tok, actor, tokenSyncOptions());
+  const res = pluginManager.registry.syncTokenFromActor(tok, actor, tokenSyncOptions(tok.actorId));
   if (res?.tokenPatch) updateTokenIfChanged(tok, res.tokenPatch);
 }
 
@@ -7477,13 +7550,13 @@ const ownerIdsOf = (actor: ActorDocument): string[] =>
     )
     .map((u) => u.id);
 
-/** Lets the system react to an actor edit; the system data with its changes, or `null`. */
+/** Lets the system react to an actor edit; what it adds to it, or `null`. */
 function systemAfterChange(
   before: ActorDocument,
   after: ActorDocument,
   tokenId: string | null = null,
-): Record<string, unknown> | null {
-  const effects = pluginManager.registry.runActorChanged(before, after);
+): ActorAdditions | null {
+  const effects = pluginManager.registry.runActorChanged(before, after, sheetLocale.value);
   if (effects.length === 0) return null;
   const messages = effects.flatMap((e) => e.messages ?? []);
   for (const text of messages) {
@@ -7505,35 +7578,64 @@ function systemAfterChange(
     );
   }
   if (messages.length > 0) refreshWorkspaceState();
-  return effects.reduce((sys, e) => deepMergePlain(sys, e.systemPatch), after.system);
+  const rolls = effects.flatMap((e) => e.rolls ?? []);
+  if (rolls.length > 0) {
+    const token = tokenId ? tokenOnAnyScene(tokenId) : tokenOfActor(after.id);
+    // The creature is stored first: the roll reads what it has now
+    queueMicrotask(() => {
+      for (const roll of rolls) {
+        handleSheetRoll(
+          {
+            ...roll,
+            speakerAlias: token?.name || after.name,
+            speakerTokenId: token?.id,
+            ...(actsInSecret(token?.id) ? { rollMode: 'gmroll' } : {}),
+          },
+          after.id,
+        );
+      }
+    });
+  }
+  return additionsOf(after, effects);
 }
 
-/** Edits the actor an unlinked token carries in its delta, with what the system adds to the edit. */
+/** A linked token of the actor: on the canvas first, then on the other scenes. */
+function tokenOfActor(actorId: string): TokenDocument | null {
+  const isIts = (tok: TokenDocument): boolean => tok.actorLink && tok.actorId === actorId;
+  return (
+    engineRef.value?.tokens.getAllTokens().find(isIts) ??
+    storedScenes()
+      .flatMap((scene) => scene.tokens)
+      .find(isIts) ??
+    null
+  );
+}
+
+/** Edits the actor an unlinked token of any scene carries in its delta, with what the system adds. */
 function updateTokenDelta(tokenId: string, patch: Partial<TokenDocument>): void {
   const engine = engineRef.value;
-  if (!engine) return;
+  const isLive = Boolean(engine?.tokens.getToken(tokenId));
+  const store = (change: Partial<TokenDocument>): void => {
+    if (isLive) engine!.updateToken(tokenId, change);
+    else updateStoredToken(tokenId, change);
+  };
   const sourceActor = (): ActorDocument | null => {
-    const tok = engine.tokens.getToken(tokenId);
+    const tok = tokenOnAnyScene(tokenId);
     const base = actorsList.value.find((a) => a.id === tok?.actorId) ?? null;
     return tok && !tok.actorLink ? resolveEffectiveTokenActor(tok, base, (a) => a) : null;
   };
   const before = sourceActor();
-  engine.updateToken(tokenId, patch);
+  store(patch);
   queueEffectTracking();
+  queueAuraAutomation();
   const after = sourceActor();
-  const system = before && after ? systemAfterChange(before, after, tokenId) : null;
-  if (system) {
-    const delta = engine.tokens.getToken(tokenId)?.delta ?? {};
-    const own = (delta.system as Record<string, unknown> | undefined) ?? {};
-    engine.updateToken(tokenId, {
-      delta: {
-        ...delta,
-        system: deepMergePlain(own, { attributes: system.attributes }),
-      },
-    });
-  }
-  const latest = engine.tokens.getToken(tokenId);
-  if (latest && (patch.delta || system)) {
+  const additions = before && after ? systemAfterChange(before, after, tokenId) : null;
+  const stored = additions && tokenOnAnyScene(tokenId);
+  if (stored) store(tokenWithAdditions(stored, after!, additions));
+  // What the token shows by itself follows its actor: size, senses, icons
+  if (isLive) syncUnlinkedToken(tokenId);
+  const latest = isLive ? engine!.tokens.getToken(tokenId) : null;
+  if (latest && (patch.delta || additions)) {
     propagateTokenGroupDelta(latest, latest.delta, true);
   }
 }
@@ -7553,12 +7655,9 @@ function updateActorDoc(
   }
   const before = actorsList.value.find((a) => a.id === actorId);
   if (before && (patch.system || patch.items)) {
-    const system = systemAfterChange(before, {
-      ...before,
-      ...patch,
-      system: patch.system ?? before.system,
-    });
-    if (system) patch = { ...patch, system };
+    const after = { ...before, ...patch, system: patch.system ?? before.system };
+    const additions = systemAfterChange(before, after);
+    if (additions) patch = { ...patch, ...actorWithAdditions(after, additions) };
   }
   actorsList.value = actorsList.value.map((a) =>
     a.id === actorId
@@ -7574,7 +7673,7 @@ function updateActorDoc(
   if (updated) hostSessionRef.value?.state.upsertDocument('Actor', updated);
   // A player's edit is applied optimistically and validated by the host (ACL), which echoes it back.
   const session = remotePlayerClient();
-  if (session) sendPlayerCommand(session, actorUpdateCommand(actorId, patch));
+  if (session) sendPlayerCommand(session, sheetUpdateCommand('Actor', actorId, patch));
   const syncedCanvas = syncTokensOfActor(actorId, patch);
   if (syncedCanvas && isGm.value) {
     commitSceneMutation(t('game.history.objectEdit'), 'sync:actors');
@@ -7584,6 +7683,7 @@ function updateActorDoc(
   syncSelectedTokenHud();
   if (patch.items || patch.system) {
     queueEffectTracking();
+    queueAuraAutomation();
     void actorItems.refresh(actorHolder(actorId));
   }
 }
@@ -7703,7 +7803,6 @@ function buildTokenSheetContext(tokenId: string): SheetContext<ActorDocument> | 
       }
       tokPatch.delta = prevDelta;
       updateTokenDelta(tokenId, tokPatch);
-      syncUnlinkedToken(tokenId);
       syncTokenResourcesForToken(tokenId);
       commitSceneMutation(t('game.history.objectEdit'));
       editorRevision.value += 1;
@@ -7803,6 +7902,7 @@ function embeddedItemActions(
       }
       if (
         payload.kind !== 'Item' &&
+        payload.kind !== 'Condition' &&
         (payload.kind !== 'CompendiumEntry' || payload.documentType !== 'Item')
       ) {
         return;
@@ -7832,7 +7932,7 @@ const sheetViews = {
   imageUrl: displaySrc,
   showImage: openImage,
   getWorldTime: () => worldTimeSec.value,
-  getWorldItems: () => itemsList.value,
+  getWorldItems: () => readableItems.value,
   viewItem: (ref: string) => void viewItemOfChoice(ref),
   droppedItem: (payload: SheetDropPayload) => itemOfPayload(payload as DelveDragPayload),
 };
@@ -8038,6 +8138,10 @@ function buildItemSheetContext(
     getRawDocument: getRawItem,
     revision: editorRevision,
     isGm: isGm.value,
+    get viewerRole() {
+      return viewerRole.value;
+    },
+    getUserColor: () => userColorOf(parentActorId ? readParent() : null),
     get permission() {
       return access.permission;
     },
@@ -8063,9 +8167,17 @@ function buildItemSheetContext(
         if (tokenSheet) tokenSheet.updateDocument({ items: nextItems });
         else updateActorDoc(parentActorId, { items: nextItems });
       } else {
-        const nextItems = withEditedItem(itemsList.value, { ...next, updatedAt: Date.now() });
+        const before = itemsList.value;
+        const nextItems = withEditedItem(before, { ...next, updatedAt: Date.now() });
         if (!nextItems) return;
         itemsList.value = nextItems;
+        // A variant of a spell is a part of its spell
+        const edited = nextItems.find((it, index) => it !== before[index]);
+        const session = remotePlayerClient();
+        if (session && edited) {
+          const change = edited.id === own.id ? patch : { system: edited.system };
+          sendPlayerCommand(session, sheetUpdateCommand('Item', edited.id, change));
+        }
         rebuildSearchIndex();
         editorRevision.value += 1;
       }
@@ -8446,7 +8558,7 @@ function expandMultiTokenSpawn(
   for (const extra of plan.extraTokens) {
     const seg = engine.addToken(extra);
     const segSync = pluginManager.registry.syncTokenFromActor(seg, preparedActor, {
-      ...tokenSyncOptions(),
+      ...tokenSyncOptions(preparedActor.id),
       isCreate: true,
     });
     if (segSync?.tokenPatch) engine.updateToken(seg.id, segSync.tokenPatch);
@@ -8529,7 +8641,7 @@ function spawnActorTokenAt(
   // Immediately run PF2e / System TokenSyncProvider (size, autoscale, RBV, auras, tokenOverrides) & HP bars!
   const prepared = pluginManager.registry.runPrepareActorData(actor);
   const syncRes = pluginManager.registry.syncTokenFromActor(created, prepared, {
-    ...tokenSyncOptions(),
+    ...tokenSyncOptions(actor.id),
     isCreate: true,
   });
   if (syncRes?.tokenPatch) {
@@ -8908,10 +9020,8 @@ function applyTurn(input: CombatTurnTickInput, name: string, phase: 'start' | 'e
       ...(res.tokenStatusEffects ? { statusEffects: res.tokenStatusEffects } : {}),
     };
     if (Object.keys(patch).length > 0) {
-      if (onCanvas(token.id)) {
-        engineRef.value?.updateToken(token.id, patch);
-        commitSceneMutation(name);
-      } else updateStoredToken(token.id, patch);
+      updateTokenDelta(token.id, patch);
+      if (onCanvas(token.id)) commitSceneMutation(name);
     }
     syncTokenResourcesForToken(token.id);
   }
@@ -9752,7 +9862,6 @@ function handleSidebarSettingsModal(modal: SidebarSettingsModal): void {
   else if (modal === 'invite') emit('openInvite');
   else if (modal === 'delve') delveSyncOpen.value = true;
   else if (modal === 'modules') sdkModalOpen.value = true;
-  else if (modal === 'rule-builder') ruleBuilderOpen.value = true;
 }
 
 function handleSidebarModuleAction(action: SidebarModuleAction): void {
@@ -9880,8 +9989,7 @@ async function applyDroppedItemDocToToken(
   giver: ItemHolder | null = null,
   copy = false,
 ): Promise<boolean> {
-  // Conditions of tokens are kept in the data of the actor, not as items
-  const holder = itemDoc.type === 'condition' ? null : tokenHolder(targetToken.id);
+  const holder = tokenHolder(targetToken.id);
   let name = itemDoc.name;
   if (holder) {
     const added = giver
@@ -9910,26 +10018,11 @@ async function applyDroppedItemDocToToken(
   return true;
 }
 
-/** Puts a condition, or an item for a token without an actor, on the token itself. */
+/** Puts an item on the token itself: it has no actor. */
 function embedOnToken(targetToken: TokenDocument, itemDoc: ItemDocument): void {
-  const engine = engineRef.value;
-  if (!engine) return;
-  const baseActor = targetToken.actorId
-    ? (actorsList.value.find((a) => a.id === targetToken.actorId) ?? null)
-    : null;
-  const mut = buildEmbedItemOnTokenMutation(targetToken, baseActor, itemDoc);
-  if (mut.target === 'actor') {
-    updateActorDoc(mut.actorId, { system: mut.systemPatch, items: mut.itemsPatch });
-    for (const sceneTok of engine.tokens.getAllTokens()) {
-      if (sceneTok.actorId === mut.actorId && sceneTok.actorLink) {
-        engine.updateToken(sceneTok.id, { statusEffects: mut.statusEffects });
-      }
-    }
-  } else {
-    updateTokenDelta(mut.tokenId, {
-      delta: mut.delta,
-      statusEffects: mut.statusEffects,
-    });
+  const mut = buildEmbedItemOnTokenMutation(targetToken, null, itemDoc);
+  if (mut.target === 'tokenDelta') {
+    updateTokenDelta(mut.tokenId, { delta: mut.delta, statusEffects: mut.statusEffects });
   }
 }
 
@@ -9939,6 +10032,10 @@ function dropPayloadOnToken(
   targetToken: TokenDocument,
   ev: DragEvent,
 ): boolean {
+  if (payload.kind === 'Condition' && targetToken.actorId) {
+    void applyDroppedItemDocToToken(targetToken, conditionOfPayload(payload));
+    return true;
+  }
   if (payload.kind === 'Condition') {
     const slug = (payload.slug || payload.id).trim().toLowerCase().replace(/\s+/g, '-');
     const val =
@@ -10471,7 +10568,6 @@ function getSidebarBindingProps(): Record<string, unknown> {
     sdkTabs: sdkSidebarTabs.value,
     installedModules: installedModulesOnly.value,
     enabledModuleIds: enabledWorldModuleIds.value,
-    hasRuleBuilder: Boolean(ruleBuilderConfig.value),
     hasCharacterBuilder: hasCharacterBuilder.value,
     systemTools: systemToolsList.value,
     documentTypeLabel,
@@ -10915,6 +11011,15 @@ function makeDocumentSink(): SessionDocumentSink {
         else syncSelectedTokenHud();
       },
     },
+    items: {
+      get: () => itemsList.value,
+      set: (next) => {
+        itemsList.value = next;
+        rebuildSearchIndex();
+        editorRevision.value += 1;
+      },
+      onChange: (listener) => watch(itemsList, listener),
+    },
     settings: {
       worldDocuments: () => worldSettings.worldDocuments(),
       applyRemote: (docs) => worldSettings.applyRemote(docs),
@@ -11084,7 +11189,6 @@ function syncPluginState(): void {
     gridDistanceRule: pluginManager.registry.getGridRules()?.gridDistanceRule ?? null,
     settingsCount: pluginManager.registry.listSettings().length,
   };
-  ruleBuilderConfig.value = pluginManager.registry.getRuleBuilderConfig();
   hasCharacterBuilder.value = Boolean(pluginManager.registry.getCharacterBuilder());
   systemToolsList.value = pluginManager.registry.getSystemTools();
   conditionVisuals.value = pluginManager.registry.getConditionVisuals();
@@ -12128,22 +12232,12 @@ function dismissCanvasUi(): boolean {
 }
 
 function hasOpenLegacyModal(): boolean {
-  return (
-    quickInsertOpen.value ||
-    lobbyOpen.value ||
-    delveSyncOpen.value ||
-    sdkModalOpen.value ||
-    ruleBuilderOpen.value
-  );
+  return quickInsertOpen.value || lobbyOpen.value || delveSyncOpen.value || sdkModalOpen.value;
 }
 
 function closeTopLegacyModal(): boolean {
   if (quickInsertOpen.value) {
     quickInsertOpen.value = false;
-    return true;
-  }
-  if (ruleBuilderOpen.value) {
-    ruleBuilderOpen.value = false;
     return true;
   }
   if (sdkModalOpen.value) {
@@ -12395,6 +12489,7 @@ function onGlobalDragEnd(): void {
 
 onUnmounted(() => {
   window.removeEventListener('dragend', onGlobalDragEnd);
+  clearTimeout(auraTimer);
   disposeChatCardActions();
   setEngineAssetResolver(null);
   sceneAssets.dispose();
@@ -12558,6 +12653,7 @@ onUnmounted(() => {
         :is-gm="isGm"
         :game-paused="gamePaused"
         :conditions="conditionVisuals"
+        :locked="openHudLockedStatuses"
         :dead-icon-url="resolveMediaUrl(deadOverlayIcon)"
         :locale="locale === 'en' ? 'en' : 'ru'"
         :viewport-width="canvasViewportSize.width"
@@ -12571,7 +12667,6 @@ onUnmounted(() => {
         @increment-status="handleHudIncrementStatus"
         @decrement-status="(spec, opts) => handleHudDecrementStatus(spec, opts)"
         @toggle-overlay="handleHudToggleOverlay"
-        @add-persistent-damage="handleHudAddPersistentDamage"
         @clear-statuses="handleHudClearStatuses"
         @toggle-combat="handleHudToggleCombat"
         @party-clown-car="handleHudPartyClownCar"
@@ -12683,20 +12778,12 @@ onUnmounted(() => {
         :effects="effectsPanelData.effects"
         :is-gm="isGm"
         can-edit
-        :recovery-dc="persistentDamageOf(effectsPanelData.tokenId)[0]?.dc"
         @hud-action="
           (id) => effectsPanelData && handleHudActionForToken(effectsPanelData.tokenId, id)
         "
         @increase-condition="(slug) => handleEffectsPanelCondition(slug, 'increase')"
         @decrease-condition="(slug) => handleEffectsPanelCondition(slug, 'decrease')"
         @condition-to-chat="(slug) => handleEffectsPanelCondition(slug, 'chat')"
-        @roll-persistent="
-          effectsPanelData && runPersistentDamage(effectsPanelData.tokenId, 'damage')
-        "
-        @recover-persistent="
-          effectsPanelData && runPersistentDamage(effectsPanelData.tokenId, 'recovery')
-        "
-        @edit="effectsPanelData && openTokenActorSheet(effectsPanelData.tokenId)"
       />
 
       <!-- PF2e HUD Persistent Bottom-Left HUD (Large Portrait + Colored Stats + 6 Multi-Column Sidebars + 2×5 Shortcuts + Docked Hotbar) -->
@@ -12929,7 +13016,6 @@ onUnmounted(() => {
         :sdk-tabs="sdkSidebarTabs"
         :installed-modules="installedModulesOnly"
         :enabled-module-ids="enabledWorldModuleIds"
-        :has-rule-builder="Boolean(ruleBuilderConfig)"
         :has-character-builder="hasCharacterBuilder"
         :system-tools="systemToolsList"
         :document-type-label="documentTypeLabel"
@@ -13105,18 +13191,6 @@ onUnmounted(() => {
       @import-foundry-file="handleImportFoundryFile"
       @export-world-backup="handleExportWorldBackup"
       @import-world-backup="handleImportWorldBackup"
-    />
-
-    <RuleBuilderModal
-      :open="ruleBuilderOpen"
-      :config="ruleBuilderConfig"
-      :target-name="selectedTokenHud?.document.name ?? world.title"
-      :rules="customAutomationRules"
-      @close="ruleBuilderOpen = false"
-      @add-rule="(r) => (customAutomationRules = [...customAutomationRules, r])"
-      @remove-rule="
-        (idx) => (customAutomationRules = customAutomationRules.filter((_, i) => i !== idx))
-      "
     />
 
     <HudActionDialog

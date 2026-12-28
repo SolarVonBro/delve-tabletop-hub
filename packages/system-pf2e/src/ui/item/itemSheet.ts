@@ -4,6 +4,7 @@ import type { SelectOption } from '@delve/ui';
 import { formatTraitLabel } from '../../compendium/index.js';
 import {
   ACTION_TRAITS,
+  AFFLICTION_CATEGORIES,
   ARMOR_TRAITS,
   ATTACK_TRAITS,
   CLASS_TRAITS,
@@ -11,6 +12,7 @@ import {
   CREATURE_TRAITS,
   EFFECT_TRAITS,
   EQUIPMENT_TRAITS,
+  FEATURE_CATEGORIES,
   FEAT_TRAITS,
   KINGMAKER_TRAITS,
   MAGIC_TRADITIONS,
@@ -27,6 +29,7 @@ import { isCantripSpell, isFocusSpell, isRitual } from '../../magic/index.js';
 import { PF2E_ITEM_SCHEMAS, type Pf2eItemType } from '../../schemas/index.js';
 import type { Pf2eLocale } from '../pf2eSheetHelpers.js';
 import { payloadOf, readDrag } from '../sheetDrops.js';
+import { traitsIn } from './physical/physicalForm.js';
 
 /** What the sheet of an item shows for its type: `item/base/sheet/sheet.ts` of `foundryvtt/pf2e`. */
 
@@ -98,8 +101,15 @@ const byLabel =
     a.label.localeCompare(b.label, locale);
 
 /** The slug stands next to a translated name: players know the traits by both. */
-export function traitOptions(type: string, locale: Pf2eLocale): SelectOption<string>[] {
+export function traitOptions(
+  type: string,
+  locale: Pf2eLocale,
+  category = '',
+): SelectOption<string>[] {
+  // A calling has the trait of its category anyway, and none of a class
+  const left = type === 'feat' && category === 'calling' ? ['calling', 'class'] : [];
   return validTraitsOf(type)
+    .filter((slug) => !left.includes(slug))
     .map((slug) => {
       const label = formatTraitLabel(slug, locale);
       return { value: slug, label: locale === 'ru' ? `${label} (${slug})` : label };
@@ -123,8 +133,6 @@ export interface LevelField {
   readonly max: number;
 }
 
-const FEATURES: ReadonlySet<string> = new Set(['ancestryfeature', 'classfeature']);
-
 /** What stands before the number in the header; `null` = things of this type have no level. */
 export function levelFieldOf(type: string, system: Raw): LevelField | null {
   const field = (label: string, max: number, key: LevelField['key'] = 'level'): LevelField => ({
@@ -137,7 +145,7 @@ export function levelFieldOf(type: string, system: Raw): LevelField | null {
   const category = text(system.category);
   switch (type) {
     case 'feat':
-      return field(FEATURES.has(category) ? 'level' : 'feat', 20);
+      return field(FEATURE_CATEGORIES.has(category) ? 'level' : 'feat', 20);
     case 'spell':
       return field(
         isCantripSpell({ system })
@@ -153,7 +161,10 @@ export function levelFieldOf(type: string, system: Raw): LevelField | null {
     case 'effect':
       return field('level', 30);
     case 'affliction':
-      return field(['curse', 'disease', 'poison'].includes(category) ? category : 'level', 30);
+      return field(
+        AFFLICTION_CATEGORIES.find((kind) => traitsIn(system).includes(kind)) ?? 'level',
+        30,
+      );
     case 'campaignFeature':
       if (KINGDOM_ACTIVITIES.has(category)) return null;
       return field(

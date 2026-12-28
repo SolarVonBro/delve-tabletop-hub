@@ -298,7 +298,6 @@ export interface MergedDualClassProfile {
     readonly medium: ProficiencyRank;
     readonly heavy: ProficiencyRank;
   };
-  readonly classDC: ProficiencyRank;
   readonly trainedSkillsAdditional: number;
 }
 
@@ -332,7 +331,6 @@ export function mergeDualClassProfiles(
       medium: maxRank(classA.defenses.medium, classB.defenses.medium),
       heavy: maxRank(classA.defenses.heavy, classB.defenses.heavy),
     },
-    classDC: maxRank(classA.classDC, classB.classDC),
     trainedSkillsAdditional: Math.max(
       classA.trainedSkillsAdditional,
       classB.trainedSkillsAdditional,

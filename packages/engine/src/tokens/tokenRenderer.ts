@@ -7,7 +7,7 @@ import {
 import { loadImageTexture } from '../assets/textureLoader.js';
 import {
   DEFAULT_TURN_MARKER,
-  TurnMarkerArt,
+  TokenBackdropArt,
   resolveTurnMarker,
   type TurnMarkerSettings,
 } from './turnMarker.js';
@@ -201,7 +201,7 @@ interface TokenDisplayNode {
   ui: Container;
   turnMarker: Graphics;
   /** The marker's own picture; without one it is drawn. */
-  markerArt: TurnMarkerArt | null;
+  markerArt: TokenBackdropArt | null;
   body: Graphics;
   spriteMask: Graphics;
   sprite: Sprite | null;
@@ -281,10 +281,11 @@ export function shownTokenEffects(
   if (!opts.isGm && policy !== 'all' && !(policy === 'owner' && isOwner)) return [];
 
   const shown: ShownTokenEffect[] = [];
+  const covered = new Set((state.extraEffectIcons ?? []).map(({ status }) => status));
   for (const raw of state.document.statusEffects) {
     const [slugRaw, valRaw] = raw.split(':');
     const slug = (slugRaw ?? '').trim().toLowerCase();
-    if (!slug) continue;
+    if (!slug || covered.has(slug)) continue;
     shown.push({
       key: `cond:${slug}`,
       slug,
@@ -384,8 +385,7 @@ export class TokenLayerRenderer {
       zIndex += 1;
 
       const isOwner = opts.ownerTokenIds?.has(state.id) ?? false;
-      const isSecretHidden =
-        state.document.disposition === 'secret' && !opts.isGm && !isOwner;
+      const isSecretHidden = state.document.disposition === 'secret' && !opts.isGm && !isOwner;
       const isImprecise = opts.impreciseTokenIds?.has(state.id) ?? false;
       const isMonochrome = opts.monochromeTokenIds?.has(state.id) ?? false;
 
@@ -568,7 +568,7 @@ export class TokenLayerRenderer {
         : 0;
     if (marker.src) {
       if (!node.markerArt) {
-        node.markerArt = new TurnMarkerArt(marker.src, () => this.onTextureReady());
+        node.markerArt = new TokenBackdropArt(marker.src, () => this.onTextureReady());
         node.root.addChildAt(node.markerArt.sprite, 0);
       }
       const tint = marker.disposition ? dispColor : 0xffffff;
@@ -725,7 +725,8 @@ export class TokenLayerRenderer {
         scaleBaseY * doc.texture.scaleY * subjectScale * boost,
       );
       // Lock Rotation locks artwork angle while allowing vision/light cones to rotate freely!
-      node.sprite.angle = (doc.lockRotation ? 0 : state.renderRotation) + (doc.texture.rotation ?? 0);
+      node.sprite.angle =
+        (doc.lockRotation ? 0 : state.renderRotation) + (doc.texture.rotation ?? 0);
 
       // Token alpha applies to sprite ONLY (never dims bars, nameplates or status icons!)
       const spriteAlpha = doc.hidden ? doc.alpha * 0.45 : doc.alpha;
@@ -852,7 +853,11 @@ export class TokenLayerRenderer {
     }
 
     // Orientation pointer notch aligned to Foundry standard (0° = South / +Y!) when unlocked & hovered/selected
-    if (!doc.lockRotation && !ctx.isSecretHidden && (state.selected || state.hovered || useCircularFrame)) {
+    if (
+      !doc.lockRotation &&
+      !ctx.isSecretHidden &&
+      (state.selected || state.hovered || useCircularFrame)
+    ) {
       const rad = ((state.renderRotation + 90) * Math.PI) / 180;
       const tipX = cx + Math.cos(rad) * (r + 5);
       const tipY = cy + Math.sin(rad) * (r + 5);
@@ -861,7 +866,10 @@ export class TokenLayerRenderer {
       const baseRightX = cx + Math.cos(rad + 0.16) * (r - 2);
       const baseRightY = cy + Math.sin(rad + 0.16) * (r - 2);
       g.poly([tipX, tipY, baseLeftX, baseLeftY, baseRightX, baseRightY]);
-      g.fill({ color: state.selected ? FOUNDRY_DISPOSITION_COLORS.CONTROLLED : dispColor, alpha: 0.9 });
+      g.fill({
+        color: state.selected ? FOUNDRY_DISPOSITION_COLORS.CONTROLLED : dispColor,
+        alpha: 0.9,
+      });
     }
   }
 
@@ -949,7 +957,11 @@ export class TokenLayerRenderer {
 
     for (let slot = 0; slot < Math.min(2, state.resources.length); slot++) {
       const res = state.resources[slot]!;
-      const mode = policy?.globalOverride ? (healthMode === 'none' ? 'none' : 'always') : tokenDisplayBars;
+      const mode = policy?.globalOverride
+        ? healthMode === 'none'
+          ? 'none'
+          : 'always'
+        : tokenDisplayBars;
       const visible = resolveDisplayVisibility(mode, {
         isGm: opts.isGm,
         isOwner,
@@ -1164,9 +1176,7 @@ export class TokenLayerRenderer {
       const selfTargeted = viewerId
         ? state.targets.some((t) => t.userId === viewerId)
         : state.targets.length > 0;
-      const otherTargets = viewerId
-        ? state.targets.filter((t) => t.userId !== viewerId)
-        : [];
+      const otherTargets = viewerId ? state.targets.filter((t) => t.userId !== viewerId) : [];
 
       if (selfTargeted) {
         const arrowLen = clamp(Math.min(w, h) * 0.17, 10, 22);
@@ -1192,7 +1202,7 @@ export class TokenLayerRenderer {
       if (otherTargets.length > 0) {
         const pipR = clamp(5 * zoomIndependentScale, 4, 8);
         const spacing = pipR * 2.6;
-        const startX = cx - ((otherTargets.length - 1) * spacing) * 0.5;
+        const startX = cx - (otherTargets.length - 1) * spacing * 0.5;
         const pipY = -pipR - 3;
         otherTargets.forEach((target, idx) => {
           const px = startX + idx * spacing;
@@ -1242,12 +1252,11 @@ export class TokenLayerRenderer {
     }
 
     // Q2: Per-token `displayName` is authoritative (even for GM!), unless `policy.globalOverride === true`!
-    const effectiveNameMode: TokenDocument['displayName'] =
-      policy?.globalOverride
-        ? isAlly
-          ? policy.allyName
-          : policy.enemyName
-        : state.document.displayName;
+    const effectiveNameMode: TokenDocument['displayName'] = policy?.globalOverride
+      ? isAlly
+        ? policy.allyName
+        : policy.enemyName
+      : state.document.displayName;
     const showName = resolveDisplayVisibility(effectiveNameMode, {
       isGm: opts.isGm,
       isOwner,
@@ -1272,7 +1281,11 @@ export class TokenLayerRenderer {
         ? policy.allyHealth
         : policy.enemyHealth
       : null;
-    if (primaryRes && primaryRes.max > 0 && (healthMode === 'estimate' || healthMode === 'numbers')) {
+    if (
+      primaryRes &&
+      primaryRes.max > 0 &&
+      (healthMode === 'estimate' || healthMode === 'numbers')
+    ) {
       // Numbers belong to the bars: a token whose bars are hidden does not show them either.
       const showHealthText =
         healthMode === 'estimate'

@@ -144,11 +144,12 @@ const kindOptions = (part: DamagePartRow): SelectOption<string>[] =>
 }
 .part {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
   align-items: end;
   gap: 8px;
+  position: relative;
   width: 100%;
-  padding: 8px;
+  padding: 8px 44px 8px 8px;
   border: 1px solid var(--dui-border);
   border-radius: var(--dui-radius-sm);
 }
@@ -157,7 +158,10 @@ const kindOptions = (part: DamagePartRow): SelectOption<string>[] =>
   grid-column: 1 / -1;
   gap: 4px;
 }
+/* Beside the first row of fields, below their labels */
 .remove {
-  justify-self: end;
+  position: absolute;
+  top: 33px;
+  right: 8px;
 }
 </style>

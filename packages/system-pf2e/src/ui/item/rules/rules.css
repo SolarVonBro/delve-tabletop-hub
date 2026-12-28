@@ -1,0 +1,56 @@
+/* Rows shared by the forms of rule elements. */
+.rule-fields {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.rule-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rule-label {
+  display: inline-flex;
+  flex: 0 0 var(--rule-label, 8.5rem);
+  align-items: center;
+  gap: 6px;
+  color: var(--dui-text-secondary);
+  font-size: var(--dui-text-sm);
+}
+
+.rule-grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.rule-short {
+  flex: 0 1 9.5rem;
+  min-width: 7rem;
+}
+
+/* Selectors and slugs are code: they stand as they are written. */
+.rule-fields .pf2e-trait.plain {
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.rule-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 6px;
+  border: 1px solid var(--dui-divider);
+  border-radius: var(--dui-radius-sm);
+  background: none;
+  color: var(--dui-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.rule-link:hover:enabled {
+  color: var(--dui-accent);
+}

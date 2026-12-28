@@ -8,6 +8,7 @@ import {
   sha256Hex,
 } from '@delve/shared';
 import {
+  ExtensionRegistry,
   PluginManager,
   SDK_PACKAGE_VERSION,
   autoImportFoundryJson,
@@ -286,6 +287,23 @@ describe('Phase 8 — PluginManager, No-Restart Toggle, Fault Isolation & GameSy
     const catRec = await pm.installFromCatalog(catalog, 'catalog-mod');
     expect(catRec.source).toBe('catalog');
     expect(pm.listPlugins()).toHaveLength(3);
+  });
+
+  it('tells about a document that cannot be prepared once, however often it is drawn', () => {
+    const registry = new ExtensionRegistry();
+    registry.registerDataPipeline('sys', {
+      prepareItemData: (item) => {
+        throw new Error(`bad ${item.name}`);
+      },
+    });
+    const told: string[] = [];
+    registry.onError((err) => told.push(err.message));
+    const [a, b] = ['a', 'b'].map((name) => createDocument('Item', { name, type: 'weapon' }));
+    for (const item of [a!, a!, b!, a!]) expect(registry.runPrepareItemData(item)).toBe(item);
+    expect(told).toEqual(['bad a', 'bad b']);
+    expect(registry.getErrors()).toHaveLength(2);
+    for (let i = 0; i < 2; i++) registry.recordError('sys', 'hook', new Error('bad hook'));
+    expect(told).toHaveLength(4);
   });
 
   it('enforces dependencies, conflicts, minCoreVersion, permissions, and fault isolation', async () => {

@@ -68,6 +68,36 @@ describe('PF2e token sync: rule element overrides', () => {
     expect(sync(renamed, npc()).name).toBe('Мохнач');
   });
 
+  it('changes opacity, tint, ring and the whole light, and gives all of it back', () => {
+    const light = { bright: 10, dim: 20, luminosity: 0.8, animation: { type: 'torch' } };
+    const changed = npc({
+      tokenOverrides: {
+        image: 'ghost.webp',
+        tint: '#88ccff',
+        alpha: 0.5,
+        ring: { ...base.ring, enabled: true, subjectSrc: 'ghost.png', subjectScale: 1.2 },
+        light: { ...base.light, ...light },
+        effectIcons: [],
+        marks: [],
+      },
+    });
+    const own = { ...base, alpha: 0.9, light: { ...base.light, dim: 5, angle: 90 } };
+    const during = sync(sync(own, npc()), changed);
+    expect(during).toMatchObject({
+      alpha: 0.5,
+      texture: { src: 'ghost.webp', tint: '#88ccff' },
+      ring: { enabled: true, subjectSrc: 'ghost.png', subjectScale: 1.2 },
+      light: { ...light, angle: 360 },
+    });
+    const after = sync(sync(during, changed), npc());
+    expect(after).toMatchObject({
+      alpha: 0.9,
+      texture: { src: 'troll.webp', tint: null },
+      ring: base.ring,
+      light: own.light,
+    });
+  });
+
   it('keeps other flags and hides the stored originals from players', () => {
     const token = { ...base, flags: { delve: { a: 1 } } };
     const during = sync(token, npc(overrides));
@@ -229,7 +259,11 @@ describe('PF2e token bars typed on the canvas', () => {
     expect(PF2E_TOKEN_SYNC_PROVIDER.getMovementSpeed!(familiar, 'fly')).toBe(25);
 
     const smallFamiliar = preparePf2eActor(
-      { ...familiar, items: [...familiar.items, corgi], system: { ...familiar.system, derived: undefined } },
+      {
+        ...familiar,
+        items: [...familiar.items, corgi],
+        system: { ...familiar.system, derived: undefined },
+      },
       { worldActors: [master] },
     );
     const syncedSmall = sync(token, smallFamiliar, { isCreate: true });
@@ -249,7 +283,9 @@ describe('PF2e token bars typed on the canvas', () => {
     );
     const proto = PF2E_TOKEN_SYNC_PROVIDER.getDefaultPrototypeToken!(longship);
     expect(proto).toMatchObject({ width: 3, height: 13, depth: 5 });
-    const synced = sync(createDocument('Token', { name: 'Longship' }), longship, { isCreate: true });
+    const synced = sync(createDocument('Token', { name: 'Longship' }), longship, {
+      isCreate: true,
+    });
     expect(synced).toMatchObject({ width: 3, height: 13, depth: 5 });
     expect(PF2E_TOKEN_SYNC_PROVIDER.getMovementSpeed!(longship, 'swim')).toBe(40);
   });
@@ -290,7 +326,9 @@ describe('PF2e token bars typed on the canvas', () => {
     expect(PF2E_TOKEN_SYNC_PROVIDER.getMultiTokenSpawn!(makeChorus(70))?.count).toBe(2);
 
     // Non-troop NPCs and troops with max HP < 3 do not spawn multiple segments
-    const goblin = preparePf2eActor(createPf2eActor('npc', 'Goblin', { attributes: { hp: { value: 6, max: 6 } } }));
+    const goblin = preparePf2eActor(
+      createPf2eActor('npc', 'Goblin', { attributes: { hp: { value: 6, max: 6 } } }),
+    );
     expect(PF2E_TOKEN_SYNC_PROVIDER.getMultiTokenSpawn!(goblin)).toBeNull();
     expect(PF2E_TOKEN_SYNC_PROVIDER.getMultiTokenSpawn!(makeChorus(2, 2))).toBeNull();
   });

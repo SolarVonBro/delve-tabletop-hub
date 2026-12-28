@@ -1,11 +1,14 @@
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { TokenHudInteractionResult } from '@delve/sdk';
+import { entryFromItem } from '../creation/itemRules.js';
 import {
   buildEffectItems,
   preloadSelfEffects,
   resolveSelfEffect,
+  selfEffectUuid,
   type EffectBuildResult,
   type EffectChoiceRequest,
+  type SelfEffect,
 } from '../effects/index.js';
 import { rec, type HudActionContext } from './shared.js';
 
@@ -65,6 +68,29 @@ export type SelfEffectOutcome =
   | { readonly none: true; readonly linked: boolean };
 
 /** The effect of an action, feat or stance, ready to be put on its user. */
+/** An effect made in this world, as an entry; `null` = the viewer has no access to it, or it is gone. */
+function worldEffect(ctx: HudActionContext, item: ItemDocument): SelfEffect | null {
+  const ref = selfEffectUuid(item.system);
+  if (!ref?.startsWith('Item.')) return null;
+  const effect = ctx.viewer.getWorldItems?.().find((it) => `Item.${it.id}` === ref);
+  return effect?.type === 'effect'
+    ? { state: 'ready', ref, entry: entryFromItem(effect, `item-${effect.id}`) }
+    : null;
+}
+
+/** Why the effect that an item names has not been put on anybody. */
+export function effectNotFound(ctx: HudActionContext, item: ItemDocument): string {
+  return selfEffectUuid(item.system)?.startsWith('Item.')
+    ? ctx.t(
+        `Эффект способности «${item.name}» сделан в этом мире и вам не открыт: попросите ведущего дать к нему доступ`,
+        `The effect of "${item.name}" was made in this world and is not shared with you: ask the GM for access`,
+      )
+    : ctx.t(
+        `Эффект способности «${item.name}» не найден в компендиуме и не применён`,
+        `The effect of "${item.name}" is not in the compendium and was not applied`,
+      );
+}
+
 export function makeSelfEffect(
   ctx: HudActionContext,
   item: ItemDocument,
@@ -72,7 +98,7 @@ export function makeSelfEffect(
   answers: EffectAnswers,
   traits?: readonly string[],
 ): SelfEffectOutcome {
-  const found = resolveSelfEffect(item);
+  const found = worldEffect(ctx, item) ?? resolveSelfEffect(item);
   if (found.state === 'loading') {
     return {
       result: {

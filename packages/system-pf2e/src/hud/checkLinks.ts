@@ -144,11 +144,9 @@ function ownDc(base: number, params: Params, { actor, item }: TextSource): numbe
 /** What the item of a text tells the predicates of rules. */
 export const itemOptions = (item: ItemDocument | null): string[] => {
   if (!item) return [];
-  const { frequency } = item.system as { frequency?: unknown };
   return [
     ...[...buildRollOptions({ item })].filter((option) => option.startsWith('item:')),
     `item:${slugOfItem(item)}`,
-    ...(frequency ? ['item:frequency:limited'] : []),
   ];
 };
 

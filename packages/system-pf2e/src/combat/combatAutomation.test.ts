@@ -1,11 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { SequenceRandomSource, createDocument } from '@delve/shared';
+import { createDocument } from '@delve/shared';
 import {
   CONDITION_SLUGS,
   PF2E_COMBAT_AUTOMATION,
-  PF2E_RULE_PRESET_TEMPLATES,
   PF2E_TOKEN_SYNC_PROVIDER,
-  Pf2eAuraAutomationEngine,
   applyDamageToVitals,
   applyHealingToVitals,
   collectRequiredFlatChecks,
@@ -15,16 +13,13 @@ import {
   evaluateFlanking,
   expandConditionsWithDependencies,
   getCoverModifiers,
-  pf2eAuraToTokenAura,
   preparePf2eActor,
   persistentDamageRoll,
-  processRuleElements,
   processTurnEndConditions,
   processTurnStartConditions,
   worstOfEachType,
   spendHeroPointsToStabilize,
   upgradeCoverWithTakeCover,
-  type AuraTokenParticipant,
   type CharacterDerivedData,
   type MapTokenGeometry,
   type NpcDerivedData,
@@ -32,7 +27,7 @@ import {
 } from '../index.js';
 import { restForTheNight } from '../hud/rest.js';
 
-describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking, Auras, Persistent Damage, Dying, Afflictions & Rest', () => {
+describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking, Persistent Damage, Dying, Afflictions & Rest', () => {
   it('expands all 42 PF2e conditions with transitive dependencies and turn start/end lifecycle', () => {
     expect(CONDITION_SLUGS).toHaveLength(42);
 
@@ -159,7 +154,7 @@ describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking,
     expect(upgradeCoverWithTakeCover('standard')).toBe('greater');
   });
 
-  it('automates Persistent Damage end-of-turn ticks and Mechanical Auras with entry saves & 24h immunity', () => {
+  it('automates Persistent Damage end-of-turn ticks', () => {
     // 1. Persistent damage of one type does not add up; every type is a roll with a recovery button
     const active = worstOfEachType([
       { id: 'pd-fire', formula: '1d6', damageType: 'fire', dc: 15 },
@@ -180,77 +175,6 @@ describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking,
     expect(persistentDamageRoll(active[1]!, { locale: 'ru' }).label).toBe(
       'Продолжительный урон (1d4 кровотечение)',
     );
-
-    // 2. Mechanical Aura of Fear (15 ft, Will DC 20) + Marshal's Ally Buff Aura
-    const fearAuraRule = PF2E_RULE_PRESET_TEMPLATES.find(
-      (t) => t.id === 'preset-fear-aura-15',
-    )!.rule;
-    const syn = processRuleElements({
-      actorLevel: 8,
-      abilities: {},
-      rollOptions: new Set(),
-      batches: [{ source: 'dragon', rules: [fearAuraRule] }],
-    });
-    const fearAura = syn.auras[0]!;
-    expect(pf2eAuraToTokenAura(fearAura).radius).toBe(15);
-
-    const auraEngine = new Pf2eAuraAutomationEngine();
-    const dragon: AuraTokenParticipant = {
-      id: 'dragon',
-      name: 'Дракон',
-      x: 0,
-      y: 0,
-      widthSquares: 2,
-      heightSquares: 2,
-      disposition: 'hostile',
-      saves: { fortitude: 16, reflex: 14, will: 15 },
-      auras: [fearAura],
-    };
-    const heroFail: AuraTokenParticipant = {
-      id: 'hero-fail',
-      name: 'Воин',
-      x: 300, // 10 ft from dragon edge -> inside 15 ft aura!
-      y: 0,
-      widthSquares: 1,
-      heightSquares: 1,
-      disposition: 'friendly',
-      saves: { fortitude: 12, reflex: 10, will: 8 },
-      auras: [],
-    };
-    const heroPass: AuraTokenParticipant = {
-      id: 'hero-pass',
-      name: 'Жрец',
-      x: 300,
-      y: 100,
-      widthSquares: 1,
-      heightSquares: 1,
-      disposition: 'friendly',
-      saves: { fortitude: 10, reflex: 9, will: 14 },
-      auras: [],
-    };
-
-    // Tick 1: heroFail rolls 5 (+8 = 13 vs DC 20 -> Failure -> Frightened 1);
-    // heroPass rolls 10 (+14 = 24 vs DC 20 -> Success -> 24h immunity!)
-    const tick1 = auraEngine.evaluate([dragon, heroFail, heroPass], {
-      worldTimeSeconds: 1000,
-      rng: new SequenceRandomSource([5, 10]),
-    });
-    expect(tick1.actions.find((a) => a.targetTokenId === 'hero-fail')).toMatchObject({
-      kind: 'apply',
-      effectSlug: 'frightened',
-      value: 1,
-    });
-    expect(tick1.actions.find((a) => a.targetTokenId === 'hero-pass')).toMatchObject({
-      kind: 'resisted',
-      immunityGrantedUntil: 1000 + 86400,
-    });
-
-    // heroPass leaves aura, then re-enters 1 hour later -> IMMUNE (no second save!)
-    auraEngine.evaluate([dragon, heroFail, { ...heroPass, x: 900 }], { worldTimeSeconds: 2000 });
-    const tickReenter = auraEngine.evaluate([dragon, heroFail, heroPass], {
-      worldTimeSeconds: 4600,
-    });
-    expect(tickReenter.actions.find((a) => a.targetTokenId === 'hero-pass')?.kind).toBe('immune');
   });
 
   it('automates Dying/Wounded/Doomed, Afflictions (normal & virulent), Counteract, Recall Knowledge, Rest & Turn Lifecycle', () => {

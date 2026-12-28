@@ -2,7 +2,6 @@ import { createDocument, s, type Infer, type ItemDocument } from '@delve/shared'
 import type { ItemTypeDefinition } from '@delve/sdk';
 import {
   ACTION_TYPES,
-  AFFLICTION_CATEGORIES,
   ARMOR_ITEM_CATEGORIES,
   ARMOR_GROUPS,
   ATTRIBUTE_ABBREVIATIONS,
@@ -526,10 +525,16 @@ const SubfeaturesSchema = s.object({
       }),
     )
     .default(() => ({})),
-  /** Slugs of features that do nothing while the character has this one. */
+  /** References to features that do nothing while the character has this one. */
   suppressedFeatures: s.array(s.string()).default(() => []),
 });
 export type Subfeatures = Infer<typeof SubfeaturesSchema>;
+
+/** The effect that whoever uses the action or feat gets; a passive one gives none. */
+const SelfEffectSchema = s
+  .object({ uuid: s.string({ nonEmpty: true }), name: s.string().default('') })
+  .nullable()
+  .default(null);
 
 /** How often an action or feat may be used: `per` is a period of the game or an ISO 8601 duration. */
 const FrequencySchema = s
@@ -554,6 +559,7 @@ export const FeatSystemSchema = s.object(
     maxTakable: s.number({ int: true, min: 1 }).nullable().default(1),
     onlyLevel1: s.boolean().default(false),
     frequency: FrequencySchema,
+    selfEffect: SelfEffectSchema,
     /** Where the feat stands: a slot (`class-4`), a group, or the ancestry, background or class that gave it. */
     location: s.string().nullable().default(null),
     /** Level at which the character took it. */
@@ -571,7 +577,7 @@ export const AncestrySystemSchema = s.object(
     hp: s.number({ int: true, min: 1, max: 20 }).default(8),
     size: s.enum(CREATURE_SIZES).default('med'),
     reach: s.number({ int: true, min: 0 }).default(5),
-    speed: s.number({ int: true, min: 5 }).default(25),
+    speed: s.number({ int: true, min: 0 }).default(25),
     boosts: attributeSlots(),
     flaws: attributeSlots(),
     /** Two free boosts in place of the boosts and flaws above; `null` = not used. */
@@ -679,7 +685,6 @@ export const ClassSystemSchema = s.object(
         medium: 0 as const,
         heavy: 0 as const,
       })),
-    classDC: s.enum(PROFICIENCY_RANK_VALUES).default(1),
     /** Rank of spell attacks and DCs. */
     spellcasting: s.enum(PROFICIENCY_RANK_VALUES).default(0),
     trainedSkills: s.array(s.string()).default(() => []),
@@ -708,11 +713,10 @@ export const DeitySystemSchema = s.object(
     alternateDomains: s.array(s.string()).default(() => []),
     font: s.array(s.enum(['heal', 'harm'] as const)).default(() => ['heal']),
     favoredWeapons: s.array(s.string()).default(() => []),
-    skill: s.string().nullable().default(null),
+    /** Skills that the followers are trained in, usually one. */
     skills: s.array(s.string()).default(() => []),
+    /** Cleric spells by their rank. */
     spells: s.record(s.string()).default(() => ({})),
-    edicts: s.array(s.string()).default(() => []),
-    anathema: s.array(s.string()).default(() => []),
   },
   { passthrough: true },
 );
@@ -725,19 +729,13 @@ export const ActionSystemSchema = s.object(
     actionType: s.enum(ACTION_TYPES).default('action'),
     actions: s.number({ int: true, min: 1, max: 3 }).nullable().default(1),
     category: s
-      .enum([
-        'offensive',
-        'defensive',
-        'interaction',
-        'exploration',
-        'downtime',
-        'familiar',
-      ] as const)
+      .enum(['interaction', 'defensive', 'offensive', 'familiar'] as const)
       .nullable()
       .default(null),
-    trigger: s.string().default(''),
-    requirements: s.string().default(''),
     frequency: FrequencySchema,
+    selfEffect: SelfEffectSchema,
+    /** The creature uses it as it dies. */
+    deathNote: s.boolean().default(false),
   },
   { passthrough: true },
 );
@@ -778,7 +776,10 @@ export const EffectSystemSchema = s.object(
         unit: s
           .enum(['rounds', 'minutes', 'hours', 'days', 'encounter', 'unlimited'] as const)
           .default('unlimited'),
-        expiry: s.enum(['turn-start', 'turn-end', 'round-end'] as const).default('turn-start'),
+        expiry: s
+          .enum(['turn-start', 'turn-end', 'round-end'] as const)
+          .nullable()
+          .default('turn-start'),
         sustained: s.boolean().default(false),
       })
       .default(() => ({
@@ -820,27 +821,85 @@ export const EffectSystemSchema = s.object(
 export type EffectSystemData = Infer<typeof EffectSystemSchema>;
 
 // 20. affliction
+const AFFLICTION_UNITS = ['rounds', 'minutes', 'hours', 'days', 'unlimited'] as const;
+const NO_LIMIT = { value: -1, unit: 'unlimited' as const };
+
 export const AfflictionSystemSchema = s.object(
   {
     ...Pf2eBaseItemShape,
-    category: s.enum(AFFLICTION_CATEGORIES).default('poison'),
     level: s.number({ int: true, min: 0, max: 30 }).default(1),
-    saveType: s.enum(SAVE_TYPES).default('fortitude'),
-    saveDC: s.number({ int: true, min: 1 }).default(15),
-    onset: s.string().nullable().default(null),
-    maxDuration: s.string().nullable().default(null),
-    stage: s.number({ int: true, min: 0 }).default(1),
+    save: s
+      .object({
+        type: s.enum(SAVE_TYPES).default('fortitude'),
+        value: s.number({ int: true, min: 0 }).default(15),
+      })
+      .default(() => ({ type: 'fortitude' as const, value: 15 })),
+    /** The time before the first stage. */
+    onset: s
+      .object({
+        value: s.number({ int: true }).default(1),
+        unit: s.enum(['rounds', 'minutes', 'hours', 'days'] as const).default('minutes'),
+      })
+      .nullable()
+      .default(null),
+    /** After it the affliction ends by itself. */
+    duration: s
+      .object({
+        value: s.number({ int: true }).default(-1),
+        unit: s.enum(AFFLICTION_UNITS).default('unlimited'),
+        expiry: s
+          .enum(['turn-start', 'turn-end', 'round-end'] as const)
+          .nullable()
+          .default(null),
+      })
+      .default(() => ({ ...NO_LIMIT, expiry: null })),
     stages: s
       .array(
         s.object({
-          stage: s.number({ int: true, min: 1 }),
-          duration: s.string().default('1 round'),
-          damage: s.string().default(''),
-          conditions: s.array(s.string()).default(() => []),
-          description: s.string().default(''),
+          damage: s
+            .array(
+              s.object({
+                formula: s.string().default(''),
+                damageType: s.string().default('untyped'),
+                category: s
+                  .enum(['precision', 'persistent', 'splash'] as const)
+                  .nullable()
+                  .default(null),
+              }),
+            )
+            .default(() => []),
+          conditions: s
+            .array(
+              s.object({
+                slug: s.string(),
+                value: s.number({ int: true, min: 1 }).nullable().default(null),
+                linked: s.boolean().default(true),
+              }),
+            )
+            .default(() => []),
+          effects: s.array(s.object({ uuid: s.string() })).default(() => []),
+          duration: s
+            .object({
+              value: s.number({ int: true }).default(-1),
+              unit: s.enum(AFFLICTION_UNITS).default('unlimited'),
+            })
+            .default(() => ({ ...NO_LIMIT })),
         }),
       )
       .default(() => []),
+    /** Where the creature is with it (`afflictionData.ts`). */
+    status: s
+      .object(
+        {
+          onset: s.boolean().default(true),
+          stage: s.number({ int: true, min: 1 }).default(1),
+          progress: s.number({ int: true, min: 0 }).default(0),
+        },
+        { passthrough: true },
+      )
+      .default(() => ({ onset: true, stage: 1, progress: 0 })),
+    expired: s.boolean().default(false),
+    unidentified: s.boolean().default(false),
   },
   { passthrough: true },
 );
@@ -874,6 +933,15 @@ export const MeleeSystemSchema = s.object(
       )
       .default(() => []),
     attackEffects: s.array(s.string()).default(() => []),
+    /** Forms of an attack with the `modular` trait. */
+    modular: s
+      .array(
+        s.object({
+          damageType: s.enum(DAMAGE_TYPES).default('bludgeoning'),
+          traits: s.array(s.string()).default(() => []),
+        }),
+      )
+      .optional(),
     rangeIncrement: s.number({ int: true, min: 0 }).nullable().default(null),
     /** Greatest range of an attack without increments. */
     rangeMax: s.number({ int: true, min: 0 }).nullable().default(null),

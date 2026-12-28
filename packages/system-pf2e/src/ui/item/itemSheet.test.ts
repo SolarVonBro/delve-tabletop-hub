@@ -1,107 +1,28 @@
 // @vitest-environment happy-dom
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import type { Component } from 'vue';
-import { ref } from 'vue';
+import { flushPromises } from '@vue/test-utils';
 import { describe, expect, it, vi } from 'vitest';
 import type { ActorDocument, ItemDocument } from '@delve/shared';
-import type { SheetContext, SheetDropPayload } from '@delve/sdk';
-import { createDelveUi, pushToast } from '@delve/ui';
+import type { SheetContext } from '@delve/sdk';
+import { pushToast } from '@delve/ui';
 import { variantItem } from '../../magic/index.js';
 import { createPf2eItem } from '../../schemas/index.js';
-import { preparePf2eItem } from '../../actors/prepareItem.js';
-import { DELVE_DRAG_MIME } from '../sheetDrops.js';
-import { pf2eUiMessagesEn, pf2eUiMessagesRu } from '../i18n/pf2eUiMessages.js';
-import Pf2eItemSheet from '../Pf2eItemSheet.vue';
 import { hasSidebar, itemSource, levelFieldOf, validTraitsOf } from './itemSheet.js';
+import {
+  drop,
+  fromPack,
+  open,
+  openTab,
+  options,
+  pick,
+  tabs,
+  type Bench,
+  type Raw,
+} from './itemSheet.testkit.js';
 
 vi.mock('@delve/ui', async (original) => ({
   ...(await original<object>()),
   pushToast: vi.fn(),
 }));
-
-type Raw = Record<string, unknown>;
-
-interface Bench {
-  readonly wrapper: VueWrapper;
-  readonly doc: () => ItemDocument;
-  readonly system: () => Raw;
-  readonly views: string[];
-}
-
-function open(
-  item: ItemDocument,
-  options: {
-    locale?: 'ru' | 'en';
-    isGm?: boolean;
-    owner?: ActorDocument;
-    /** What each dragged id stands for. */
-    dropped?: Record<string, ItemDocument>;
-    worldItems?: ItemDocument[];
-  } = {},
-): Bench {
-  const { locale = 'en', isGm = true, owner, dropped = {}, worldItems = [] } = options;
-  const revision = ref(0);
-  const views: string[] = [];
-  let doc = item;
-  const ctx = {
-    documentType: 'Item',
-    parentActorId: owner?.id ?? null,
-    getDocument: () => preparePf2eItem(doc),
-    getRawDocument: () => doc,
-    revision,
-    isGm,
-    permission: 3,
-    editable: true,
-    isLimited: false,
-    locale: ref(locale),
-    updateDocument: (patch: Partial<ItemDocument>) => {
-      doc = { ...doc, ...patch, system: patch.system ? { ...patch.system } : doc.system };
-      revision.value += 1;
-    },
-    imageUrl: (src: string) => (src.startsWith('asset:') ? `blob:${src.slice(6)}` : src),
-    openFilePicker: vi.fn(),
-    openItemSheet: vi.fn(),
-    openOwnership: vi.fn(),
-    postChatCard: vi.fn(),
-    getWorldActors: () => (owner ? [owner] : []),
-    getWorldItems: () => worldItems,
-    viewItem: (uuid: string) => views.push(uuid),
-    droppedItem: async (payload: SheetDropPayload) => dropped[payload.id] ?? null,
-    ...(owner
-      ? { ownerSheet: () => ({ getRawDocument: () => owner, getDocument: () => owner }) }
-      : {}),
-  } as unknown as SheetContext<ItemDocument>;
-  const ui = createDelveUi();
-  ui.i18n.registerMessages('ru', pf2eUiMessagesRu);
-  ui.i18n.registerMessages('en', pf2eUiMessagesEn);
-  ui.i18n.setLocale(locale);
-  const wrapper = mount(Pf2eItemSheet as Component, {
-    props: { ctx },
-    global: { plugins: [ui], stubs: { teleport: true } },
-  });
-  return { wrapper, doc: () => doc, system: () => doc.system as Raw, views };
-}
-
-const tabs = (wrapper: VueWrapper): string[] =>
-  wrapper.findAll('[role="tab"]').map((it) => it.text());
-async function openTab({ wrapper }: Bench, name: string): Promise<void> {
-  await wrapper
-    .findAll('[role="tab"]')
-    .find((it) => it.text() === name)!
-    .trigger('click');
-  await flushPromises();
-}
-async function drop({ wrapper }: Bench, selector: string, id: string): Promise<void> {
-  const json = JSON.stringify({ kind: 'CompendiumEntry', id, name: id });
-  await wrapper.get(selector).trigger('drop', {
-    dataTransfer: { getData: (type: string) => (type === DELVE_DRAG_MIME ? json : '') },
-  });
-  await flushPromises();
-}
-const fromPack = (item: ItemDocument, uuid: string): ItemDocument => ({
-  ...item,
-  flags: { core: { sourceId: uuid } },
-});
 
 describe('the shell of the item sheet', () => {
   it('has a sidebar, a level and traits by the type of the item', () => {
@@ -259,6 +180,10 @@ describe('dropping on an item sheet', () => {
 
     await bench.wrapper.get(`${zone} li button`).trigger('click');
     expect(bench.views).toEqual([uuid]);
+
+    // Past the list the form takes any feat
+    await drop(bench, '[data-testid="pf2e-item-class-hp"]', 'talent');
+    expect(bench.system().items).toHaveLength(2);
     bench.wrapper.unmount();
   });
 
@@ -285,21 +210,6 @@ describe('dropping on an item sheet', () => {
 });
 
 describe('details of things', () => {
-  /** The list of a select is drawn while it is open. */
-  async function options({ wrapper }: Bench, id: string): Promise<string[]> {
-    const field = wrapper.get(`[data-testid="${id}"]`);
-    await field.get('button').trigger('click');
-    const list = wrapper.findAll('[role="option"]').map((it) => it.text());
-    await field.get('button').trigger('click');
-    return list;
-  }
-  async function pick({ wrapper }: Bench, id: string, label: string, at = 0): Promise<void> {
-    await wrapper.findAll(`[data-testid="${id}"]`)[at]!.get('button').trigger('click');
-    const option = wrapper.findAll('[role="option"]').find((it) => it.text() === label);
-    expect(option, `${id}: ${label}`).toBeDefined();
-    await option!.trigger('click');
-    await flushPromises();
-  }
   const details = async (
     type: string,
     system: Raw,

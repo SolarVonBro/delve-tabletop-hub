@@ -18,6 +18,7 @@ import {
   type ItemSource,
 } from '../inventory/index.js';
 import { PHYSICAL_ITEM_TYPES } from '../constants/index.js';
+import { preparedFeat } from '../feats/featData.js';
 import {
   PF2E_ITEM_SCHEMAS,
   type ArmorSystemData,
@@ -133,7 +134,15 @@ export function preparePf2eItem(
     level: system.level,
     price: system.price,
     traits: system.traits,
+    ...(itemType === 'feat'
+      ? {
+          category: system.category,
+          onlyLevel1: system.onlyLevel1,
+          maxTakable: system.maxTakable,
+        }
+      : {}),
   };
+  if (itemType === 'feat') Object.assign(system, preparedFeat(system));
   const isPhysical = PHYSICAL_ITEM_TYPES.has(itemType);
   const equipped = isEquipped(parsed);
   if (isPhysical) {

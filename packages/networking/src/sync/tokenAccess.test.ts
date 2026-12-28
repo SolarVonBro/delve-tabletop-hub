@@ -58,7 +58,14 @@ async function setup(actorView?: ActorViewFilter) {
     disposition: 'friendly',
     variants: VARIANTS,
     delta: { gmNotes: 'cursed', system: { attributes: { hp: { value: 9, max: 9 } } } },
-    auras: [{ id: 'aura_gm_only', name: 'Curse', visibility: 'gm' }],
+    auras: [
+      {
+        id: 'aura_gm_only',
+        name: 'Curse',
+        visibility: 'gm',
+        look: { border: null, texture: { src: 'curse.webp' } },
+      },
+    ],
     flags: { gm: { plan: 'dies first' } },
   });
   const foe = createDocument('Token', {
@@ -440,6 +447,11 @@ describe('token.update', () => {
     await update(mine.id, { name: 'X', auras: [] });
     expect(stored(mine.id).name).toBe('X');
     expect(stored(mine.id).auras.map((a) => a.id)).toEqual(['aura_gm_only']);
+    // The player has only the picture of that aura; sent back, it neither replaces nor doubles it.
+    const pictures = seen(mine.id).auras;
+    expect(pictures).toMatchObject([{ name: '', look: { texture: { src: 'curse.webp' } } }]);
+    await update(mine.id, { auras: pictures });
+    expect(stored(mine.id).auras).toMatchObject([{ id: 'aura_gm_only', name: 'Curse' }]);
   });
 
   it('while paused nobody but the GM moves tokens; locked tokens stay', async () => {

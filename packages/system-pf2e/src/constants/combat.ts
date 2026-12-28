@@ -165,16 +165,22 @@ export const FEAT_CATEGORIES = [
   'classfeature',
   'skill',
   'general',
-  'archetype',
-  'mythic',
   'bonus',
   'calling',
-  'cursebound',
   'deityboon',
   'curse',
   'pfsboon',
 ] as const;
 export type FeatCategory = (typeof FEAT_CATEGORIES)[number];
+/** Kinds of `feat` items that nobody chose as a feat. */
+export const FEATURE_CATEGORIES: ReadonlySet<string> = new Set([
+  'ancestryfeature',
+  'calling',
+  'classfeature',
+  'curse',
+  'deityboon',
+  'pfsboon',
+]);
 
 export const CONSUMABLE_CATEGORIES = [
   'catalyst',

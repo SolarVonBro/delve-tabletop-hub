@@ -10,7 +10,13 @@ import {
   type ParsedTemplateEnricher,
 } from '@delve/shared';
 import { getIcon } from '../icons/registry';
-import { useEnricherHandlers, useEnricherOrigin, type EnricherOrigin, type EnricherPost } from './enricherBus';
+import {
+  useEnricherHandlers,
+  useEnricherOrigin,
+  type EnricherOrigin,
+  type EnricherPost,
+  type EnricherReader,
+} from './enricherBus';
 import { sanitizeHtml } from './sanitizeHtml';
 
 const props = withDefaults(
@@ -57,14 +63,15 @@ const withIcons = (html: string): string =>
     );
   });
 
+const readerNow = (): EnricherReader => ({
+  isGm: props.isGm,
+  knowsDc: props.knowsDc || holder?.knowsDc() === true,
+  origin: origin.value,
+});
 const enrichedHtml = computed(() => {
   const src = props.content ?? '';
   if (!src) return '';
-  const reader = {
-    isGm: props.isGm,
-    knowsDc: props.knowsDc || holder?.knowsDc() === true,
-    origin: origin.value,
-  };
+  const reader = readerNow();
   const { html } = enrichJournalHtml(src, {
     isGm: props.isGm,
     inlineRolls: props.inlineRolls,
@@ -90,7 +97,9 @@ function onClick(ev: MouseEvent): void {
   ev.stopPropagation();
 
   if (target.classList.contains('delve-repost')) {
-    const group = target.closest('.delve-check-group')?.querySelectorAll<HTMLElement>('.delve-repost');
+    const group = target
+      .closest('.delve-check-group')
+      ?.querySelectorAll<HTMLElement>('.delve-repost');
     const posts = [...(group ?? [target])].map(({ dataset }): EnricherPost => ({
       text: dataset['text'] ?? '',
       name: dataset['name'] ?? '',
@@ -143,6 +152,26 @@ function parseTrailingNumber(label: string): number | null {
 function onDragStart(ev: DragEvent): void {
   if (!ev.dataTransfer) return;
 
+  const damage = (ev.target as HTMLElement | null)?.closest<HTMLElement>(
+    'button.delve-damage-btn[draggable]',
+  );
+  if (damage) {
+    const { params } = parseDamageEnricher(damage.dataset.damage ?? '');
+    const item = bus?.damageLink?.(params, damage.dataset.label, readerNow())?.dragItem;
+    if (!item) return;
+    const payload = JSON.stringify({
+      kind: 'Item',
+      id: item.id,
+      name: item.name,
+      documentType: 'Item',
+      rawDocument: item,
+    });
+    ev.dataTransfer.setData('application/x-delve-drag', payload);
+    ev.dataTransfer.setData('text/plain', payload);
+    ev.dataTransfer.effectAllowed = 'copy';
+    return;
+  }
+
   const refEl = (ev.target as HTMLElement | null)?.closest<HTMLElement>(
     '.delve-inline-ref[data-ref]',
   );
@@ -177,10 +206,7 @@ function onDragStart(ev: DragEvent): void {
   const lowerUuid = uuid.toLowerCase();
   const isCondition = lowerUuid.includes('conditionitems') || parts[0] === 'Condition';
   const docKind = isCondition ? 'Condition' : isCompendium ? 'CompendiumEntry' : parts[0] || 'Item';
-  const slug = id
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, '-');
+  const slug = id.trim().toLowerCase().replace(/\s+/g, '-');
   const payload = JSON.stringify({
     kind: docKind,
     id,

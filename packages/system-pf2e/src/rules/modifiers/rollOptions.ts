@@ -1,5 +1,10 @@
 import type { ActorDocument, ItemDocument } from '@delve/shared';
-import { CREATURE_TRAITS, MAGIC_TRADITIONS, slugifyPf2e } from '../../constants/index.js';
+import {
+  CREATURE_TRAITS,
+  FEATURE_CATEGORIES,
+  MAGIC_TRADITIONS,
+  slugifyPf2e,
+} from '../../constants/index.js';
 
 /**
  * Automatic RollOptions Builder:
@@ -61,6 +66,10 @@ export interface RollOptionsItemInput {
   readonly rangeIncrement?: number;
   /** Hands of the usage: `1`, `1+` or `2`. */
   readonly usageHands?: string;
+  /** What an action or feat costs its user; passive ones cost nothing. */
+  readonly actionCost?: { readonly type: string; readonly value: number };
+  /** The action can be used only so often. */
+  readonly isLimited?: boolean;
 }
 
 export interface RollOptionsContext {
@@ -183,16 +192,6 @@ function extractActorInput(actor: ActorDocument | RollOptionsActorInput): RollOp
     ...buildOf(actor.items ?? []),
   };
 }
-
-/** Kinds of `feat` items that nobody chose as a feat (`FEATURE_CATEGORIES`). */
-const FEATURE_CATEGORIES = new Set([
-  'ancestryfeature',
-  'calling',
-  'classfeature',
-  'curse',
-  'deityboon',
-  'pfsboon',
-]);
 
 /** What a character is made of: `feat:toughness`, `feature:rage`, `class:fighter` in the rules data. */
 export function buildOf(
@@ -393,6 +392,17 @@ function extractItemInput(item: ItemDocument | RollOptionsItemInput): RollOption
     ancestry: typeof sys.ancestrySlug === 'string' ? sys.ancestrySlug : undefined,
     equipped: sys.equipped === true || sys.carryType === 'held',
     ...(item.type === 'weapon' ? weaponInput(sys) : {}),
+    ...(item.type === 'action' || item.type === 'feat' ? abilityInput(item) : {}),
+  };
+}
+
+/** `getActionCostRollOptions`, and the limited frequency that only actions tell about. */
+function abilityInput({ type, system }: ItemDocument): Partial<RollOptionsItemInput> {
+  const { actionType, actions, frequency, deathNote } = system as Record<string, unknown>;
+  const cost = { action: Number(actions) || 0, reaction: 1, free: 0 }[String(actionType)];
+  return {
+    ...(cost === undefined ? {} : { actionCost: { type: String(actionType), value: cost } }),
+    isLimited: type === 'action' && (Boolean(frequency) || deathNote === true),
   };
 }
 
@@ -486,6 +496,11 @@ function addItemOptions(set: Set<string>, item: RollOptionsItemInput): void {
   if (item.rangeIncrement) set.add(`item:range-increment:${item.rangeIncrement}`);
   if (item.usageHands && item.usageHands !== '0') set.add(`item:usage:hands:${item.usageHands}`);
   if (typeof item.hands === 'number') set.add(`item:hands:${item.hands}`);
+  if (item.actionCost) {
+    set.add(`item:action:type:${item.actionCost.type}`);
+    set.add(`item:action:cost:${item.actionCost.value}`);
+  }
+  if (item.isLimited) set.add('item:frequency:limited');
   if (item.traits) {
     for (const t of item.traits) {
       if (t) set.add(`item:trait:${t.toLowerCase()}`);

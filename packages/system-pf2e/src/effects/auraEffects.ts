@@ -39,10 +39,6 @@ export interface AuraItemEffect {
   readonly parentOptions: readonly string[];
   readonly otherTags: readonly string[];
   readonly choices: Raw;
-  /** The effect is applied by the result of a saving throw, not by standing in the aura. */
-  readonly save: boolean;
-  /** Every compendium item this effect may give. */
-  readonly refs: readonly string[];
 }
 
 export interface AuraActorGroup {
@@ -63,7 +59,7 @@ export interface AuraItemAction {
   readonly removeItemIds?: readonly string[];
 }
 
-type AuraShape = { radius: number; wallsBlock: boolean; traits: readonly string[] };
+type AuraShape = { radius: number; traits: readonly string[] };
 
 export interface AuraItemInput {
   readonly groups: readonly AuraActorGroup[];
@@ -72,8 +68,8 @@ export interface AuraItemInput {
   readonly locale: 'ru' | 'en';
 }
 
-/** Compendium items other than conditions; conditions are applied through the condition list. */
-export const isItemEffectRef = (slug: string): boolean => {
+/** Only effects and afflictions are given by auras, never conditions (`AuraRuleElement`). */
+const isItemEffectRef = (slug: string): boolean => {
   const ref = parseCompendiumRef(slug);
   return ref !== null && !packCategories(ref.pack).includes('condition');
 };
@@ -109,7 +105,7 @@ export function collectAuraItemEffects(actor: ActorDocument): AuraItemEffect[] {
   for (const { item, rules, source } of sources) {
     for (const rule of rules) {
       if (rule.key !== 'Aura') continue;
-      const own = auras.filter((a) => source.test(a.source));
+      const own = auras.filter((a) => a.sources.some((name) => source.test(name)));
       const slug =
         str(rule.slug) || (item ? itemSlugOf(item) : slugifyPf2e(str(rule.label) || 'aura'));
       // Rules that are off (predicate, unequipped or expired item) have no derived aura
@@ -132,7 +128,7 @@ export function collectAuraItemEffects(actor: ActorDocument): AuraItemEffect[] {
               }),
             )
           : raw;
-        const uuid = str(effect.uuid) || str(effect.slug);
+        const uuid = str(effect.uuid);
         if (!isItemEffectRef(uuid)) continue;
         const events = (Array.isArray(effect.events) ? effect.events : []) as AuraEvent[];
         const itemLevel = item?.type === 'effect' ? Number(rec(item.system).level) || null : null;
@@ -150,12 +146,6 @@ export function collectAuraItemEffects(actor: ActorDocument): AuraItemEffect[] {
             a.mode === 'add' && a.property === 'other-tags' ? [String(a.value)] : [],
           ),
           choices: rec(effect.preselectChoices),
-          save: Boolean(effect.save),
-          refs: [
-            uuid,
-            str(rec(rec(effect.save).onFailure).slug),
-            str(rec(rec(effect.save).onCriticalFailure).slug),
-          ].filter(isItemEffectRef),
         });
       }
     }
@@ -205,7 +195,7 @@ function auraAffects(
 
 const auraFlagOf = (item: ItemDocument): Raw => rec(rec(rec(item.flags).pf2e).aura);
 
-export function buildAuraItems(
+function buildAuraItems(
   source: AuraActorGroup,
   sourceToken: TokenDocument,
   target: AuraActorGroup,
@@ -243,7 +233,7 @@ export function buildAuraItems(
 
 /** References to compendium effects these auras use that are not loaded yet. */
 export function missingAuraRefs(groups: readonly AuraActorGroup[]): string[] {
-  const refs = new Set(groups.flatMap((g) => g.effects.flatMap((e) => e.refs)));
+  const refs = new Set(groups.flatMap((g) => g.effects.map((e) => e.uuid)));
   return [...refs].filter((ref) => pf2eEffectLibrary.lookup(ref) === undefined);
 }
 
@@ -279,8 +269,8 @@ export function evaluateAuraItems(input: AuraItemInput): AuraItemAction[] {
       return !source?.effects.some((effect) => {
         if (effect.aura.slug !== flag.slug || !auraAffects(effect, source, target)) return false;
         const entry = pf2eEffectLibrary.lookup(effect.uuid);
-        // Not loaded yet: keep the effect until we know. A saving throw may give another effect.
-        const matches = !entry || effect.save || isMadeFrom(item, entry);
+        // Not loaded yet: keep the effect until we know
+        const matches = !entry || isMadeFrom(item, entry);
         return matches && covering(source, target, effect.aura) !== null;
       });
     });
@@ -307,7 +297,7 @@ export function evaluateAuraItems(input: AuraItemInput): AuraItemAction[] {
       event && target.tokens.some((t) => t.id === event.tokenId) ? event.tokenId : undefined;
     for (const source of groups) {
       for (const effect of source.effects) {
-        if (effect.save || !auraAffects(effect, source, target)) continue;
+        if (!auraAffects(effect, source, target)) continue;
         const entered = effect.events.includes('enter');
         const byTurn = !entered && turnToken !== undefined && effect.events.includes(event!.type);
         if (!entered && !byTurn) continue;

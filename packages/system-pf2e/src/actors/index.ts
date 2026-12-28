@@ -14,6 +14,8 @@ import {
 export * from './dcMath.js';
 export * from './defenses.js';
 export * from './itemEvents.js';
+export * from './conditionState.js';
+export * from './actorEvents.js';
 export * from './prepareItem.js';
 export * from './livePreparation.js';
 export * from './characterBuild.js';
@@ -22,6 +24,7 @@ export * from './npcStrikes.js';
 export * from './weaponUsages.js';
 export * from './prepareNpc.js';
 export * from './recallKnowledge.js';
+export * from './sanctification.js';
 export * from './traitImmunities.js';
 export * from './prepareOtherActors.js';
 

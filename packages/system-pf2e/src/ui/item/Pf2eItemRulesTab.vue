@@ -1,349 +1,416 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import type { ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import {
-  DuiBadge,
   DuiButton,
+  DuiIcon,
   DuiIconButton,
-  DuiNumberField,
-  DuiSegmented,
+  DuiPopover,
   DuiSelect,
-  DuiSwitch,
-  DuiTextArea,
   DuiTextField,
+  confirmDialog,
   pushToast,
-  type SelectOption,
   useI18n,
 } from '@delve/ui';
+import { itemOptions, sourceIdOf } from '../../effects/index.js';
 import {
-  PF2E_RULE_KEY_DESCRIPTORS,
-  PF2E_RULE_PRESET_TEMPLATES,
-  validateRuleElementJson,
+  PF2E_RULE_KEYS,
+  PF2E_RULE_SCHEMAS,
+  isSameRule,
+  type RawRule,
 } from '../../rules/elements/index.js';
-import {
-  buildDefaultVisualRuleForm,
-  ruleJsonToVisualForm,
-  visualFormToRuleJson,
-} from '../sheets/sheetDomainHelpers.js';
+import { slugifyPf2e } from '../../constants/index.js';
 import type { Pf2eLocale } from '../pf2eSheetHelpers.js';
+import Pf2eInfo from './physical/Pf2eInfo.vue';
+import Pf2eRuleCard from './rules/Pf2eRuleCard.vue';
+import Pf2eRuleEditor from './rules/Pf2eRuleEditor.vue';
 
-const RULE_JSON_PLACEHOLDER =
-  '{"key": "FlatModifier", "selector": "attack-roll", "value": 1, "type": "status"}';
-
+/** The rule elements of an item (`rules-panel.hbs`). */
 const props = defineProps<{
   ctx: SheetContext<ItemDocument>;
-  rules: readonly Record<string, unknown>[];
+  item: ItemDocument;
+  rules: readonly RawRule[];
   locale: Pf2eLocale;
 }>();
-
 const emit = defineEmits<{
-  'update-rules': [nextRules: Record<string, unknown>[]];
+  'update-rules': [rules: RawRule[]];
+  'update-slug': [slug: string];
 }>();
-
 const { t } = useI18n();
 
-const editorMode = ref<'visual' | 'json'>('visual');
-const selectedPresetId = ref('');
-const selectedKey = ref<string>('FlatModifier');
-const editingIndex = ref<number | null>(null);
-const visualForm = ref<Record<string, unknown>>({});
-const ruleDraftJson = ref('');
-
-const modeOptions = computed(() => [
-  { value: 'visual', label: t('pf2e.item.visualBuilder') },
-  { value: 'json', label: t('pf2e.item.jsonEditor') },
-]);
-
-const presetOptions = computed<SelectOption<string>[]>(() => [
-  { value: '', label: t('pf2e.item.selectRuleElementPreset') },
-  ...PF2E_RULE_PRESET_TEMPLATES.map((tpl) => ({
-    value: tpl.id,
-    label: props.locale === 'ru' ? tpl.labelRu : tpl.labelEn,
-  })),
-]);
-
-const keyOptions = computed<SelectOption<string>[]>(() =>
-  PF2E_RULE_KEY_DESCRIPTORS.map((d) => ({
-    value: d.key,
-    label: `${d.key} — ${props.locale === 'ru' ? d.labelRu : d.labelEn}`,
-  })),
-);
-
-const activeDescriptor = computed(
-  () =>
-    PF2E_RULE_KEY_DESCRIPTORS.find((d) => d.key === selectedKey.value) ??
-    PF2E_RULE_KEY_DESCRIPTORS[0]!,
-);
-
-watch(
-  selectedKey,
-  () => {
-    if (editingIndex.value === null) {
-      visualForm.value = buildDefaultVisualRuleForm(activeDescriptor.value);
-    }
-  },
-  { immediate: true },
-);
-
-function cloneRule(rule: Record<string, unknown>): Record<string, unknown> {
-  return JSON.parse(JSON.stringify(rule)) as Record<string, unknown>;
+// Identifiers
+const uuid = computed(() => {
+  const { parentActorId } = props.ctx;
+  return `${parentActorId ? `Actor.${parentActorId}.` : ''}Item.${props.item.id}`;
+});
+const sourceId = computed(() => sourceIdOf(props.item) || '');
+const slug = computed(() => {
+  const own = (props.item.system as { slug?: unknown }).slug;
+  return typeof own === 'string' ? own : '';
+});
+const slugDraft = ref(slug.value);
+watch(slug, (value) => (slugDraft.value = value));
+function setSlug(typed: string): void {
+  const next = typed.trim() && slugifyPf2e(typed);
+  slugDraft.value = next;
+  if (next !== slug.value) emit('update-slug', next);
 }
-
-function addPresetRule(): void {
-  if (!selectedPresetId.value || !props.ctx.editable) return;
-  const tpl = PF2E_RULE_PRESET_TEMPLATES.find((x) => x.id === selectedPresetId.value);
-  if (!tpl) return;
-  emit('update-rules', [...props.rules.map(cloneRule), cloneRule(tpl.rule)]);
-  selectedPresetId.value = '';
-}
-
-function submitVisualRule(): void {
-  if (!props.ctx.editable) return;
-  const built = visualFormToRuleJson(activeDescriptor.value, visualForm.value);
-  if (!built.ok) {
-    pushToast({ tone: 'danger', title: built.error });
-    return;
-  }
-  const check = validateRuleElementJson(built.rule);
-  if (!check.ok) {
-    pushToast({ tone: 'danger', title: check.error ?? t('pf2e.item.invalidRule') });
-    return;
-  }
-  const next = props.rules.map(cloneRule);
-  if (editingIndex.value !== null && editingIndex.value < next.length) {
-    next[editingIndex.value] = built.rule;
-    editingIndex.value = null;
-  } else {
-    next.push(built.rule);
-  }
-  emit('update-rules', next);
-  visualForm.value = buildDefaultVisualRuleForm(activeDescriptor.value);
-}
-
-function editExistingRule(idx: number): void {
-  const rule = props.rules[idx];
-  if (!rule) return;
-  const desc = PF2E_RULE_KEY_DESCRIPTORS.find((d) => d.key === String(rule['key'] ?? ''));
-  if (desc) {
-    editingIndex.value = idx;
-    selectedKey.value = desc.key;
-    visualForm.value = ruleJsonToVisualForm(desc, rule);
-    editorMode.value = 'visual';
-  } else {
-    editingIndex.value = idx;
-    ruleDraftJson.value = JSON.stringify(rule, null, 2);
-    editorMode.value = 'json';
-  }
-}
-
-function cancelEdit(): void {
-  editingIndex.value = null;
-  visualForm.value = buildDefaultVisualRuleForm(activeDescriptor.value);
-  ruleDraftJson.value = '';
-}
-
-function addJsonRule(): void {
-  const trimmed = ruleDraftJson.value.trim();
-  if (!trimmed || !props.ctx.editable) return;
+async function copy(text: string): Promise<void> {
   try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    const check = validateRuleElementJson(parsed);
-    if (!check.ok) {
-      pushToast({ tone: 'danger', title: check.error ?? t('pf2e.item.invalidRule') });
-      return;
-    }
-    const next = props.rules.map(cloneRule);
-    if (editingIndex.value !== null && editingIndex.value < next.length) {
-      next[editingIndex.value] = parsed as Record<string, unknown>;
-      editingIndex.value = null;
-    } else {
-      next.push(parsed as Record<string, unknown>);
-    }
-    emit('update-rules', next);
-    ruleDraftJson.value = '';
+    await navigator.clipboard.writeText(text);
+    pushToast({ tone: 'success', title: t('pf2e.rules.copied', { text }) });
   } catch {
-    pushToast({ tone: 'danger', title: t('pf2e.item.invalidJson') });
+    pushToast({ tone: 'danger', title: t('pf2e.rules.notCopied') });
   }
 }
+const identifiers = computed(() => [
+  { id: 'uuid', label: t('pf2e.rules.uuid'), hint: t('pf2e.rules.hints.uuid'), value: uuid.value },
+  ...(sourceId.value
+    ? [
+        {
+          id: 'source',
+          label: t('pf2e.rules.sourceId'),
+          hint: t('pf2e.rules.hints.sourceId'),
+          value: sourceId.value,
+        },
+      ]
+    : []),
+]);
+const optionsOpen = ref(false);
+/** Options without a value of their own come first. */
+const rollOptions = computed(() => {
+  const all = [...itemOptions(props.ctx.getDocument() ?? props.item)].sort();
+  const isPlain = (option: string): boolean => !option.replace(/^item:/, '').includes(':');
+  return [...all.filter(isPlain), ...all.filter((option) => !isPlain(option))];
+});
 
-function removeRule(idx: number): void {
-  if (!props.ctx.editable) return;
-  if (editingIndex.value === idx) editingIndex.value = null;
-  emit('update-rules', props.rules.filter((_, i) => i !== idx).map(cloneRule));
+// Rules. Each card keeps a key of its own, so that its open tab stays when the rules change places
+let made = 0;
+const keys = ref(props.rules.map(() => made++));
+let known: readonly RawRule[] = props.rules;
+watch(
+  () => props.rules,
+  (rules) => {
+    if (keys.value.length !== rules.length) {
+      // Changed from outside: the rules that are still there keep their cards
+      const left = known.map((rule, i) => ({ rule, key: keys.value[i] }));
+      keys.value = rules.map((rule) => {
+        const at = left.findIndex((it) => it.key !== undefined && isSameRule(it.rule, rule));
+        return (at >= 0 ? left.splice(at, 1)[0]!.key : undefined) ?? made++;
+      });
+    }
+    known = rules;
+  },
+);
+function setRules(rules: RawRule[], nextKeys: number[]): void {
+  keys.value = nextKeys;
+  emit('update-rules', rules);
+}
+const update = (index: number, rule: RawRule): void =>
+  setRules(
+    props.rules.map((it, i) => (i === index ? rule : it)),
+    keys.value,
+  );
+/** Shift does it without the question. */
+async function remove(ev: MouseEvent, index: number): Promise<void> {
+  const key = keys.value[index];
+  const kind = String(props.rules[index]?.key ?? '');
+  const sure =
+    ev.shiftKey ||
+    (await confirmDialog({
+      title: t('pf2e.rules.remove'),
+      message: t('pf2e.rules.removeText', {
+        name: PF2E_RULE_SCHEMAS[kind]?.name[props.locale] ?? t('pf2e.rules.unrecognized'),
+      }),
+      confirmLabel: t('pf2e.common.delete'),
+      danger: true,
+    }));
+  const at = keys.value.findIndex((it) => it === key);
+  if (!sure || at < 0) return;
+  setRules(
+    props.rules.filter((_, i) => i !== at),
+    keys.value.filter((_, i) => i !== at),
+  );
+}
+
+const kinds = computed(() =>
+  PF2E_RULE_KEYS.map((value) => ({
+    value,
+    label: PF2E_RULE_SCHEMAS[value]!.name[props.locale],
+  })).sort((a, b) => a.label.localeCompare(b.label, props.locale)),
+);
+const chosen = ref<string | null>(null);
+const kind = computed(() => chosen.value ?? kinds.value[0]!.value);
+const add = (): void => setRules([...props.rules, { key: kind.value }], [...keys.value, made++]);
+
+// Order
+const list = ref<HTMLElement | null>(null);
+const dragged = ref<number | null>(null);
+/** The place between the cards where the rule would be put. */
+const place = ref<number | null>(null);
+function move(from: number, to: number): void {
+  if (to < 0 || to >= props.rules.length || to === from) return;
+  const moved = <T,>(all: readonly T[]): T[] => {
+    const next = [...all];
+    next.splice(to, 0, ...next.splice(from, 1));
+    return next;
+  };
+  setRules(moved(props.rules), moved(keys.value));
+}
+async function moveBy(index: number, by: -1 | 1): Promise<void> {
+  move(index, index + by);
+  await nextTick();
+  list.value?.querySelectorAll<HTMLElement>('.handle')[index + by]?.focus();
+}
+function grab(ev: DragEvent, index: number): void {
+  dragged.value = index;
+  const card = (ev.target as HTMLElement).closest('[data-testid="rule-card"]');
+  if (!ev.dataTransfer) return;
+  ev.dataTransfer.effectAllowed = 'move';
+  ev.dataTransfer.setData('text/plain', '');
+  if (card) ev.dataTransfer.setDragImage(card, 12, 12);
+}
+function dragOver(ev: DragEvent, index: number): void {
+  if (dragged.value === null) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  const box = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+  place.value = index + (ev.clientY > box.top + box.height / 2 ? 1 : 0);
+}
+function dropRule(ev: DragEvent): void {
+  if (dragged.value === null) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  const [from, to] = [dragged.value, place.value ?? dragged.value];
+  endDrag();
+  move(from, to > from ? to - 1 : to);
+}
+/** Only a rule is dropped between the rules: what else is dragged belongs to the sheet. */
+const sorting = computed(() => (dragged.value === null ? {} : { drop: dropRule }));
+function endDrag(): void {
+  dragged.value = null;
+  place.value = null;
+}
+
+// Editor
+const editedKey = ref<number | null>(null);
+const edited = computed(() => {
+  const index = keys.value.findIndex((key) => key === editedKey.value);
+  const rule = props.rules[index];
+  return editedKey.value !== null && rule ? { index, rule } : null;
+});
+const root = ref<HTMLElement | null>(null);
+let scrolled = 0;
+const scroller = (): Element | null => {
+  for (let el = root.value?.parentElement ?? null; el; el = el.parentElement) {
+    if (el.scrollTop > 0 || /auto|scroll/.test(getComputedStyle(el).overflowY)) return el;
+  }
+  return null;
+};
+function openEditor(index: number): void {
+  scrolled = scroller()?.scrollTop ?? 0;
+  editedKey.value = keys.value[index] ?? null;
+}
+async function closeEditor(): Promise<void> {
+  editedKey.value = null;
+  await nextTick();
+  scroller()?.scrollTo?.({ top: scrolled });
+}
+function applyEdited(rule: RawRule): void {
+  if (edited.value) update(edited.value.index, rule);
+  void closeEditor();
 }
 </script>
 
 <template>
-  <div class="pf2e-scroll">
-    <!-- Active Rule Elements List -->
-    <div class="pf2e-card">
-      <div class="pf2e-card-head">
-        <span>{{ `${t('pf2e.item.activeRuleElements')} (${rules.length})` }}</span>
-        <div v-if="ctx.editable" class="pf2e-row">
-          <DuiSelect v-model="selectedPresetId" :options="presetOptions" size="sm" />
-          <DuiButton
-            variant="secondary"
-            icon="plus"
+  <div ref="root" class="rules">
+    <Pf2eRuleEditor v-if="edited" :rule="edited.rule" @apply="applyEdited" @close="closeEditor" />
+    <template v-else>
+      <div class="pf2e-card ids">
+        <div v-for="it in identifiers" :key="it.id" class="line">
+          <span class="name">{{ it.label }} <Pf2eInfo :text="it.hint" /></span>
+          <DuiTextField
+            :model-value="it.value"
+            :aria-label="it.label"
+            readonly
             size="sm"
-            :disabled="!selectedPresetId"
-            data-testid="pf2e-rule-preset-add"
-            @click="addPresetRule"
-          >
-            {{ t('pf2e.item.addPreset') }}
-          </DuiButton>
-        </div>
-      </div>
-
-      <p v-if="rules.length === 0" class="pf2e-muted">
-        {{ t('pf2e.item.noRuleElementsYet') }}
-      </p>
-
-      <div
-        v-for="(rule, idx) in rules"
-        :key="idx"
-        class="pf2e-list-item"
-        data-testid="pf2e-rule-row"
-      >
-        <div class="pf2e-list-main">
-          <DuiBadge tone="accent">{{ String(rule['key'] ?? 'Rule') }}</DuiBadge>
-          <code class="pir-rule-code">{{ JSON.stringify(rule) }}</code>
-        </div>
-        <div v-if="ctx.editable" class="pf2e-row">
-          <DuiIconButton
-            icon="pencil"
-            size="sm"
-            :label="t('pf2e.npc.edit')"
-            @click="editExistingRule(idx)"
+            class="grow"
+            :data-testid="`rules-${it.id}`"
           />
           <DuiIconButton
-            icon="trash-2"
+            icon="copy"
             size="sm"
-            :label="t('pf2e.common.delete')"
-            @click="removeRule(idx)"
+            :label="t('pf2e.rules.copy')"
+            @click="copy(it.value)"
           />
         </div>
-      </div>
-    </div>
-
-    <!-- Visual Builder / JSON Mode Switch -->
-    <div v-if="ctx.editable" class="pf2e-card">
-      <div class="pf2e-card-head">
-        <span>{{ t('pf2e.item.ruleBuilderTitle') }}</span>
-        <DuiSegmented
-          v-model="editorMode"
-          :options="modeOptions"
-          :label="t('pf2e.item.rules')"
-          size="sm"
-          data-testid="pf2e-rule-mode-toggle"
-        />
-      </div>
-
-      <!-- Visual Rule Builder Form -->
-      <template v-if="editorMode === 'visual'">
-        <DuiSelect
-          v-model="selectedKey"
-          :options="keyOptions"
-          :label="t('pf2e.item.ruleKey')"
-          size="sm"
-          data-testid="pf2e-rule-key-select"
-        />
-        <p class="pf2e-muted">{{ activeDescriptor.descriptionRu }}</p>
-
-        <div class="pf2e-grid-2">
-          <template v-for="field in activeDescriptor.fields" :key="field.name">
-            <DuiSelect
-              v-if="field.type === 'select' && field.options"
-              :model-value="String(visualForm[field.name] ?? '')"
-              :options="
-                field.options.map((o) => ({
-                  value: o.value,
-                  label: locale === 'ru' ? o.labelRu : o.labelEn,
-                }))
-              "
-              :label="locale === 'ru' ? field.labelRu : field.labelEn"
-              size="sm"
-              @update:model-value="visualForm[field.name] = $event"
-            />
-            <DuiNumberField
-              v-else-if="field.type === 'number'"
-              :model-value="Number(visualForm[field.name] ?? 0)"
-              :label="locale === 'ru' ? field.labelRu : field.labelEn"
-              size="sm"
-              @update:model-value="visualForm[field.name] = $event ?? 0"
-            />
-            <DuiSwitch
-              v-else-if="field.type === 'boolean'"
-              :model-value="Boolean(visualForm[field.name])"
-              :label="locale === 'ru' ? field.labelRu : field.labelEn"
-              @update:model-value="visualForm[field.name] = $event"
-            />
-            <DuiTextArea
-              v-else-if="field.type === 'json'"
-              :model-value="String(visualForm[field.name] ?? '')"
-              :label="locale === 'ru' ? field.labelRu : field.labelEn"
-              :rows="2"
-              @update:model-value="visualForm[field.name] = $event"
-            />
-            <DuiTextField
-              v-else
-              :model-value="String(visualForm[field.name] ?? '')"
-              :label="locale === 'ru' ? field.labelRu : field.labelEn"
-              size="sm"
-              @update:model-value="visualForm[field.name] = $event"
-            />
+        <div class="line">
+          <span class="name">
+            {{ t('pf2e.rules.slug') }} <Pf2eInfo :text="t('pf2e.rules.hints.slug')" />
+          </span>
+          <DuiTextField
+            v-model="slugDraft"
+            :aria-label="t('pf2e.rules.slug')"
+            :disabled="!ctx.editable"
+            size="sm"
+            class="grow"
+            data-testid="rules-slug"
+            @change="setSlug(slugDraft)"
+          />
+          <DuiIconButton
+            v-if="ctx.editable"
+            icon="refresh-cw"
+            size="sm"
+            :label="t('pf2e.rules.regenerateSlug')"
+            data-testid="rules-new-slug"
+            @click="setSlug(item.name)"
+          />
+        </div>
+        <DuiPopover
+          v-model:open="optionsOpen"
+          placement="right-start"
+          :label="t('pf2e.rules.viewOptions')"
+        >
+          <template #trigger>
+            <button
+              type="button"
+              class="options"
+              :aria-expanded="optionsOpen"
+              data-testid="rules-options"
+              @click="optionsOpen = !optionsOpen"
+            >
+              {{ t('pf2e.rules.viewOptions') }}
+              <DuiIcon name="info" :size="14" />
+            </button>
           </template>
-        </div>
+          <div class="option-list">
+            <p class="pf2e-muted">{{ t('pf2e.rules.hints.rollOptions') }}</p>
+            <ul>
+              <li v-for="option in rollOptions" :key="option">{{ option }}</li>
+            </ul>
+          </div>
+        </DuiPopover>
+      </div>
 
-        <div class="pf2e-row">
-          <DuiButton
-            variant="primary"
-            icon="check"
-            size="sm"
-            data-testid="pf2e-rule-visual-save"
-            @click="submitVisualRule"
-          >
-            {{ editingIndex !== null ? t('pf2e.item.updateRule') : t('pf2e.item.validateAdd') }}
-          </DuiButton>
-          <DuiButton v-if="editingIndex !== null" variant="secondary" size="sm" @click="cancelEdit">
-            {{ t('pf2e.common.cancel') }}
-          </DuiButton>
-        </div>
-      </template>
-
-      <!-- Raw JSON Editor -->
-      <template v-else>
-        <DuiTextArea
-          v-model="ruleDraftJson"
-          :rows="5"
-          :placeholder="RULE_JSON_PLACEHOLDER"
-          data-testid="pf2e-rule-json-input"
+      <div ref="list" class="list" @dragend="endDrag" v-on="sorting">
+        <Pf2eRuleCard
+          v-for="(rule, index) in rules"
+          :key="keys[index]"
+          :ctx="ctx"
+          :item="item"
+          :rule="rule"
+          :locale="locale"
+          :class="{
+            before: place === index,
+            after: place === index + 1 && index === rules.length - 1,
+            dragged: dragged === index,
+          }"
+          @dragover="dragOver($event, index)"
+          @grab="grab($event, index)"
+          @move="moveBy(index, $event)"
+          @update="update(index, $event)"
+          @edit="openEditor(index)"
+          @remove="remove($event, index)"
         />
-        <div class="pf2e-row">
-          <DuiButton
-            variant="primary"
-            icon="check"
-            size="sm"
-            data-testid="pf2e-rule-json-save"
-            @click="addJsonRule"
-          >
-            {{ editingIndex !== null ? t('pf2e.item.updateRule') : t('pf2e.item.validateAdd') }}
-          </DuiButton>
-          <DuiButton v-if="editingIndex !== null" variant="secondary" size="sm" @click="cancelEdit">
-            {{ t('pf2e.common.cancel') }}
-          </DuiButton>
-        </div>
-      </template>
-    </div>
+      </div>
+
+      <div v-if="ctx.editable" class="line">
+        <DuiSelect
+          :model-value="kind"
+          :options="kinds"
+          :aria-label="t('pf2e.rules.kind')"
+          size="sm"
+          class="grow"
+          data-testid="rules-kind"
+          @update:model-value="chosen = $event"
+        />
+        <DuiButton icon="plus" size="sm" data-testid="rules-add" @click="add">
+          {{ t('pf2e.rules.add') }}
+        </DuiButton>
+      </div>
+    </template>
   </div>
 </template>
 
 <style scoped>
-.pir-rule-code {
-  font-size: 0.72rem;
-  color: var(--dui-text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.rules {
+  display: grid;
+  gap: 10px;
+  padding-top: 8px;
+}
+
+.ids {
+  gap: 6px;
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.name {
+  display: inline-flex;
+  flex: 0 0 7rem;
+  align-items: center;
+  gap: 6px;
+  color: var(--dui-text-secondary);
+  font-size: var(--dui-text-sm);
+}
+
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.options {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--dui-accent);
+  font-size: var(--dui-text-sm);
+  cursor: pointer;
+}
+
+.option-list {
+  max-width: 22rem;
+  max-height: 24rem;
+  padding: 10px 12px;
+  overflow: auto;
+  font-size: var(--dui-text-sm);
+}
+
+.option-list p {
+  margin: 0 0 6px;
+}
+
+.option-list ul {
+  margin: 0;
+  padding: 0;
+  font-family: var(--dui-font-mono);
+  font-size: var(--dui-text-xs);
+  list-style: none;
+}
+
+.list {
+  display: grid;
+  gap: 10px;
+}
+
+.dragged {
+  opacity: 0.5;
+}
+
+.before {
+  box-shadow: 0 -3px 0 0 var(--dui-accent);
+}
+
+.after {
+  box-shadow: 0 3px 0 0 var(--dui-accent);
 }
 </style>

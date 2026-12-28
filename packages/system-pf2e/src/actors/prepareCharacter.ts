@@ -107,7 +107,8 @@ import {
 } from './characterBuild.js';
 import { buildAttributes, type AttributeBuild } from './attributeBuild.js';
 import { heldShield, shieldState } from './defenses.js';
-import { bulkLimits, encumberedIcon, imposeEncumbered, withModifiers } from './encumbrance.js';
+import { ConditionState, conditionIcons, type LinkedCondition } from './conditionState.js';
+import { bulkLimits, imposeEncumbered, withModifiers } from './encumbrance.js';
 import {
   BULWARK_ADJUSTMENT,
   BULWARK_MODIFIER,
@@ -118,6 +119,8 @@ import {
   wornArmorOptions,
 } from './armorRules.js';
 import { preparePf2eItem, type PreparedItemDerived } from './prepareItem.js';
+import { withOwnAncestry } from '../feats/featData.js';
+import { sanctified } from './sanctification.js';
 import type { DyingLimits } from '../combat/dying.js';
 import {
   applyActiveEffectLikes,
@@ -337,6 +340,8 @@ export interface CharacterDerivedData {
   readonly bulk: InventoryBulkSummary;
   /** The weight of the gear made it encumbered: nobody put the condition on it. */
   readonly encumbered: boolean;
+  /** Conditions something else keeps on the creature: they are not stored with it. */
+  readonly linkedConditions: readonly LinkedCondition[];
   readonly hands: HandsState;
   /** All attacks in the order of the sheet, also those that cannot be used now. */
   readonly attacks: readonly CharacterAttack[];
@@ -524,7 +529,8 @@ export function prepareCharacterData(
 
   const loreItems: Array<{ item: ItemDocument; sys: LoreSystemData }> = [];
   const spellcastingItems: Array<{ item: ItemDocument; sys: SpellcastingEntrySystemData }> = [];
-  const activeConditions: Record<string, number | boolean> = { ...sys.conditions };
+  const conditions = new ConditionState(sys.conditions, preparedItems);
+  const activeConditions = conditions.active;
   const domainModifiers = new Map<string, Pf2eModifierInput[]>();
 
   // Actor-level custom modifiers
@@ -551,16 +557,6 @@ export function prepareCharacterData(
     } else if (item.type === 'feat') {
       const slug = typeof isys.slug === 'string' && isys.slug ? isys.slug : slugifyPf2e(item.name);
       if (slug === 'untrained-improvisation') hasUntrainedImprovisation = true;
-    } else if (item.type === 'condition' && isys.active !== false) {
-      const slug = typeof isys.slug === 'string' && isys.slug ? isys.slug : slugifyPf2e(item.name);
-      const valObj = isys.value as { isValued?: boolean; value?: number | null } | undefined;
-      const condVal = valObj?.isValued && typeof valObj.value === 'number' ? valObj.value : true;
-      const prev = activeConditions[slug];
-      if (typeof condVal === 'number') {
-        activeConditions[slug] = typeof prev === 'number' ? Math.max(prev, condVal) : condVal;
-      } else if (!prev) {
-        activeConditions[slug] = true;
-      }
     }
 
     // Item-level custom modifiers (only active for non-physical or equipped/invested physical items)
@@ -618,13 +614,7 @@ export function prepareCharacterData(
   const baseImmuneSet = new Set(
     (sys.attributes.iwr.immunities ?? []).map((im) => im.type.toLowerCase()),
   );
-  if (baseImmuneSet.size > 0) {
-    for (const cKey of Object.keys(activeConditions)) {
-      if (baseImmuneSet.has(cKey.toLowerCase())) {
-        delete activeConditions[cKey];
-      }
-    }
-  }
+  conditions.dropImmune(baseImmuneSet);
 
   // 5. Build RollOptions & process the Rule Elements
   const hands = handsState(preparedItems);
@@ -676,8 +666,8 @@ export function prepareCharacterData(
       },
     });
   };
-  addMemoryConditions(ruleBatches, activeConditions, baseImmuneSet, () => runRules(optionsNow()));
-  const encumbered = imposeEncumbered(activeConditions, options.encumbrance, baseImmuneSet, () => {
+  addMemoryConditions(ruleBatches, conditions, baseImmuneSet, () => runRules(optionsNow()));
+  const encumbered = imposeEncumbered(conditions, options.encumbrance, baseImmuneSet, () => {
     const rollOptions = optionsNow();
     const { modifiers, activeEffectLikes, battleForm, sizeOverride } = runRules(rollOptions);
     return calculateInventoryBulk(bulkItems, sys.coins, abilities.str, {
@@ -696,7 +686,8 @@ export function prepareCharacterData(
 
   const preRuleOptions = optionsNow();
   const synthetics = runRules(preRuleOptions);
-  if (encumbered) synthetics.tokenOverrides.effectIcons.push(encumberedIcon());
+  const linkedConditions = conditions.linked(baseImmuneSet);
+  synthetics.tokenOverrides.effectIcons.push(...conditionIcons(linkedConditions, actor));
 
   // Pathfinder Society: a character played at a table of a higher level
   if (sys.pfs.levelBump) {
@@ -1965,6 +1956,7 @@ export function prepareCharacterData(
     senses,
     bulk: bulkSummary,
     encumbered,
+    linkedConditions,
     hands,
     attacks,
     strikes,
@@ -1990,7 +1982,9 @@ export function prepareCharacterData(
   // What rules change stays in `derived`: this system data may be edited and saved again
   return {
     ...actor,
-    items: preparedItems,
+    items: preparedItems.map((it) =>
+      withOwnAncestry(sanctified(it, workingSys.traits.value), build.ancestrySlug ?? null),
+    ),
     system: {
       ...stored,
       attributes: {

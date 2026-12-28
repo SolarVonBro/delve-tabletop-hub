@@ -327,8 +327,31 @@ describe('effects', () => {
     expect(all('pf2e-effect-conceal')).toHaveLength(0);
   });
 
+  it('show every persistent damage with its own buttons', async () => {
+    const persistentDamage = [
+      { id: 'a', formula: '1d6', damageType: 'fire', dc: 15 },
+      { id: 'b', formula: '2', damageType: 'bleed', dc: 10 },
+    ];
+    const conditions = { 'persistent-damage': true };
+    const { all, log, doc } = await open(who([], [], { persistentDamage, conditions }), {
+      tab: 'effects',
+    });
+    const rows = all('pf2e-persistent-damage');
+    expect(rows).toHaveLength(2);
+    const press = (i: number, id: string) =>
+      rows[i]!.get(`[data-testid="pf2e-persistent-damage-${id}"]`).trigger('click');
+    await press(0, 'roll');
+    await press(1, 'recovery');
+    expect(log.rolls).toHaveLength(2);
+    expect(log.rolls[1]).toMatchObject({ dc: 10 });
+    await press(1, 'edit');
+    expect(log.panels).toEqual(['persistent-damage:b']);
+    await press(0, 'remove');
+    expect(doc().system.persistentDamage).toMatchObject([{ id: 'b' }]);
+  });
+
   it('show the conditions with their text and the kind of an affliction', async () => {
-    const plague = make('affliction', 'plague', { category: 'disease', stage: 1 });
+    const plague = make('affliction', 'plague', { traits: { value: ['disease'] } });
     const { byId, doc, log } = await open(who([], [plague], { conditions: { frightened: 2 } }), {
       tab: 'effects',
     });

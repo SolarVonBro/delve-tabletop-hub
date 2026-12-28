@@ -11,6 +11,7 @@ import {
   type PreparedStrikeDamage,
   type StrikeDamagePart,
 } from '../damage/strikeDamage.js';
+import { damageTypeGroup } from '../damage/values.js';
 import {
   applyModifierAdjustments,
   resolveDeferredValues,
@@ -44,7 +45,8 @@ export interface PreparedNpcStrike {
   readonly rangeIncrement: number | null;
   readonly rangeMax: number | null;
   readonly attackModifier: number;
-  readonly map: readonly [number, number, number];
+  /** Penalties of the attacks of a turn; an attack without the penalty is made only once. */
+  readonly map: readonly number[];
   /** The damage as the stat block tells it, with everything that changes it. */
   readonly damageRolls: ReadonlyArray<{
     readonly damage: string;
@@ -82,7 +84,7 @@ function npcDamagePart(
     die: dice ? (`d${dice.faces}` as DamageDieSize) : null,
     modifier: terms.find((term) => !term.dice)?.modifier ?? 0,
     damageType: roll.damageType,
-    category: roll.category,
+    category: roll.damageType === 'bleed' ? 'persistent' : roll.category,
   };
 }
 
@@ -104,13 +106,16 @@ const isRangedNpcAttack = (item: ItemDocument): boolean => {
 /** `item:*` options an NPC attack has besides the common ones (`melee/document.ts`). */
 function npcItemOptions(item: ItemDocument): string[] {
   const { damageRolls } = item.system as unknown as MeleeSystemData;
+  const type = damageRolls[0]?.damageType;
+  const category = type && damageTypeGroup(type);
   const isRanged = isRangedNpcAttack(item);
   const traits = (item.system as unknown as MeleeSystemData).traits.value;
   return [
     'item:equipped',
     isRanged ? 'item:ranged' : 'item:melee',
     ...(traits.some((t) => t.startsWith('thrown')) ? ['item:thrown'] : []),
-    ...(damageRolls[0] ? [`item:damage:type:${damageRolls[0].damageType}`] : []),
+    ...(type ? [`item:damage:type:${type}`] : []),
+    ...(category ? [`item:damage:category:${category}`] : []),
   ];
 }
 
@@ -258,16 +263,6 @@ export function prepareNpcStrike(
   );
   const runes = weapon?.runes ?? [];
   const materials = [...new Set([...(weapon?.materials ?? []), ...altered.materials])];
-  const itemOpts = new Set([
-    ...rollOptions,
-    ...buildRollOptions({ item: altered.item }),
-    ...npcItemOptions(altered.item),
-    ...aliases.map((id) => `item:id:${id}`),
-    ...runes.map((rune) => `item:rune:property:${slugifyPf2e(rune)}`),
-    'action:strike',
-    'self:action:slug:strike',
-    ...traits,
-  ]);
   const info = {
     category: category ?? (isUnarmed ? 'unarmed' : (weapon?.category ?? null)),
     group: group ?? (isUnarmed ? 'brawling' : weapon?.group),
@@ -276,6 +271,22 @@ export function prepareNpcStrike(
     isRanged,
     aliases,
   };
+  const rangeIncrement =
+    feetOf(traits, /^(?:range-increment|thrown)-(\d+)$/) ?? (ms.rangeIncrement || null);
+  const itemOpts = new Set([
+    ...rollOptions,
+    ...buildRollOptions({ item: altered.item }),
+    ...npcItemOptions(altered.item),
+    ...(info.category ? [`item:category:${info.category}`] : []),
+    ...(info.group ? [`item:group:${info.group}`] : []),
+    ...(info.baseType ? [`item:base:${info.baseType}`] : []),
+    ...(rangeIncrement ? [`item:range-increment:${rangeIncrement}`] : []),
+    ...aliases.map((id) => `item:id:${id}`),
+    ...runes.map((rune) => `item:rune:property:${slugifyPf2e(rune)}`),
+    'action:strike',
+    'self:action:slug:strike',
+    ...traits,
+  ]);
   // Elite and weak creatures: only the first damage of the attack changes
   const parts = ms.damageRolls.map((roll, i) => npcDamagePart(roll, i === 0 ? damageDelta : 0));
   const base = parts.find((part) => !part.category) ?? parts[0] ?? NO_DAMAGE;
@@ -354,11 +365,10 @@ export function prepareNpcStrike(
     name: source.name,
     img: rule ? (source.img ?? undefined) : undefined,
     weaponType: isRanged ? 'ranged' : 'melee',
-    rangeIncrement:
-      feetOf(traits, /^(?:range-increment|thrown)-(\d+)$/) ?? (ms.rangeIncrement || null),
+    rangeIncrement,
     rangeMax: feetOf(traits, /^range-(\d+)$/) ?? (ms.rangeMax || null),
     attackModifier: report.totalModifier,
-    map: traits.includes('agile') ? [0, -4, -8] : [0, -5, -10],
+    map: ms.subjectToMAP === false ? [0] : traits.includes('agile') ? [0, -4, -8] : [0, -5, -10],
     damageRolls: parts.map((part) => ({
       damage: part === base ? damage.formula : partFormula(part),
       damageType: part === base ? damage.damageType : part.damageType,

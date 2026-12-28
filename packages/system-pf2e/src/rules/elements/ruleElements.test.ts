@@ -1,41 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { I18nManager } from '@delve/shared';
-import { PluginManager, SDK_PACKAGE_VERSION } from '@delve/sdk';
 import {
-  PF2E_RULE_KEY_DESCRIPTORS,
-  PF2E_RULE_PRESET_TEMPLATES,
-  PF2E_SYSTEM_ID,
+  PF2E_RULE_KEYS,
   RULE_ELEMENT_KEYS,
   createPf2eActor,
   createPf2eItem,
-  createPf2eSystemPlugin,
   preparePf2eActor,
   processRuleElements,
-  validateRuleElementJson,
   type CharacterDerivedData,
   type NpcDerivedData,
 } from '../../index.js';
 
-describe('PF2e Phase 10 — All 41 Rule Elements Engine & Visual Constructor Catalog', () => {
-  it('covers all 41 Rule Element keys in both processor and visual builder catalog', () => {
-    expect(RULE_ELEMENT_KEYS).toHaveLength(41);
-    expect(PF2E_RULE_KEY_DESCRIPTORS).toHaveLength(41);
-    expect(PF2E_RULE_PRESET_TEMPLATES.length).toBeGreaterThanOrEqual(8);
-
-    const catalogKeys = new Set(PF2E_RULE_KEY_DESCRIPTORS.map((d) => d.key));
-    for (const key of RULE_ELEMENT_KEYS) {
-      expect(catalogKeys.has(key)).toBe(true);
-    }
-
-    for (const tpl of PF2E_RULE_PRESET_TEMPLATES) {
-      expect(validateRuleElementJson(tpl.rule).ok).toBe(true);
-    }
-    expect(validateRuleElementJson({ key: 'NotARealKey' }).ok).toBe(false);
-    expect(validateRuleElementJson('bad').ok).toBe(false);
+describe('PF2e Phase 10 — All 40 Rule Elements', () => {
+  it('knows the form of every rule', () => {
+    expect([...PF2E_RULE_KEYS].sort()).toEqual([...RULE_ELEMENT_KEYS].sort());
+    expect(PF2E_RULE_KEYS).toHaveLength(40);
   });
 
-  it('executes every single one of the 38 PF2e Rule Element keys with zero errors', () => {
-    const all38Rules: Record<string, unknown>[] = [
+  it('executes every single one of the PF2e Rule Element keys with zero errors', () => {
+    const rules: Record<string, unknown>[] = [
       // 1. ChoiceSet (drives Choice interpolation for Resistance below!)
       {
         key: 'ChoiceSet',
@@ -56,13 +38,6 @@ describe('PF2e Phase 10 — All 41 Rule Elements Engine & Visual Constructor Cat
         label: 'Стойка Горы',
         toggleable: true,
         value: true,
-      },
-      // 3. Suboption
-      {
-        key: 'Suboption',
-        option: 'self:stance:mountain',
-        value: 'stronghold',
-        label: 'Твердыня Горы',
       },
       // 4. FlatModifier (with formula + ChoiceSet rollOption predicate)
       {
@@ -185,7 +160,7 @@ describe('PF2e Phase 10 — All 41 Rule Elements Engine & Visual Constructor Cat
       {
         key: 'TempHP',
         value: 12,
-        events: ['turn-start'],
+        events: { onCreate: true, onTurnStart: true },
       },
       // 20. DexterityModifierCap
       {
@@ -201,10 +176,9 @@ describe('PF2e Phase 10 — All 41 Rule Elements Engine & Visual Constructor Cat
         traits: ['aura', 'fear'],
         effects: [
           {
-            slug: 'frightened',
+            uuid: 'Compendium.pf2e.bestiary-effects.Item.Effect: Fear',
             affects: 'enemies',
             events: ['enter'],
-            save: { saveType: 'will', dc: 22, onFailure: { slug: 'frightened', value: 1 } },
           },
         ],
       },
@@ -219,6 +193,7 @@ describe('PF2e Phase 10 — All 41 Rule Elements Engine & Visual Constructor Cat
       {
         key: 'GrantItem',
         slug: 'shield-block',
+        uuid: 'Compendium.pf2e.feats-srd.Item.Shield Block',
       },
       // 24. ActiveEffectLike
       {
@@ -318,9 +293,7 @@ describe('PF2e Phase 10 — All 41 Rule Elements Engine & Visual Constructor Cat
       // 36. TokenLight
       {
         key: 'TokenLight',
-        bright: 20,
-        dim: 40,
-        color: '#ff9933',
+        value: { bright: 20, dim: 40, color: '#ff9933', animation: { type: 'torch' } },
       },
       // 37. TokenEffectIcon
       {
@@ -338,28 +311,25 @@ describe('PF2e Phase 10 — All 41 Rule Elements Engine & Visual Constructor Cat
       },
     ];
 
-    expect(all38Rules).toHaveLength(38);
+    expect(rules).toHaveLength(37);
 
     const syn = processRuleElements({
       actorLevel: 10,
       abilities: { str: 4, dex: 2, con: 3, int: 1, wis: 2, cha: 0 },
       rollOptions: new Set(['self:level:10']),
-      suboptionSelections: { 'self:stance:mountain': 'stronghold' },
-      batches: [{ source: 'test-suite', itemLevel: 10, rules: all38Rules }],
+      batches: [{ source: 'test-suite', itemLevel: 10, rules }],
     });
 
     expect(syn.errors).toHaveLength(0);
     expect(syn.choiceSets).toHaveLength(1);
     expect(syn.rollOptions.has('self:element:fire')).toBe(true);
     expect(syn.rollOptions.has('self:stance:mountain')).toBe(true);
-    expect(syn.rollOptions.has('self:stance:mountain:stronghold')).toBe(true);
     expect(syn.modifiers.get('ac')?.[0]?.modifier).toBe(5); // floor(10/2)
     expect(syn.modifierAdjustments).toHaveLength(1);
     expect(syn.degreeOfSuccessAdjustments).toHaveLength(1);
     expect(syn.rollTwice).toHaveLength(1);
     expect(syn.multipleAttackPenalties[0]?.value).toBe(-3);
     expect(syn.rollNotes).toHaveLength(1);
-    expect(syn.suboptions).toHaveLength(1);
     expect(syn.strikes).toHaveLength(1);
     expect(syn.strikeAdjustments).toHaveLength(1);
     expect(syn.damageDice[0]?.diceNumber).toBe(2); // Level 10 bracket -> 2d6
@@ -390,7 +360,11 @@ describe('PF2e Phase 10 — All 41 Rule Elements Engine & Visual Constructor Cat
     expect(syn.senses[0]).toMatchObject({ selector: 'tremorsense', range: 30 });
     expect(syn.tokenOverrides.image).toBe('/tokens/dragon.webp');
     expect(syn.tokenOverrides.name).toBe('Огненный дракон');
-    expect(syn.tokenOverrides.light?.bright).toBe(20);
+    expect(syn.tokenOverrides.light).toMatchObject({
+      bright: 20,
+      angle: 360,
+      animation: { type: 'torch', speed: 5 },
+    });
     expect(syn.tokenOverrides.effectIcons).toHaveLength(1);
     expect(syn.tokenOverrides.marks[0]?.targetTokenId).toBe('tok_boss_1');
   });
@@ -398,7 +372,25 @@ describe('PF2e Phase 10 — All 41 Rule Elements Engine & Visual Constructor Cat
   it('applies BattleForm, ActiveEffectLike, BaseSpeed, AdjustModifier & Auras end-to-end inside preparePf2eActor', () => {
     const wolfFormEffect = createPf2eItem('effect', 'Облик волка', {
       rules: [
-        PF2E_RULE_PRESET_TEMPLATES.find((t) => t.id === 'preset-battle-form-wolf')!.rule,
+        {
+          key: 'BattleForm',
+          label: 'Облик волка',
+          overrides: {
+            armorClass: { modifier: 18 },
+            tempHP: 10,
+            size: 'lg',
+            speeds: { land: 40 },
+            senses: { scent: { acuity: 'imprecise', range: 30 } },
+            strikes: {
+              jaws: {
+                label: 'Челюсти',
+                modifier: 14,
+                damage: { dice: 2, die: 'd8', damageType: 'piercing', modifier: 5 },
+                traits: ['unarmed'],
+              },
+            },
+          },
+        },
         { key: 'ActiveEffectLike', path: 'attributes.hp.flatBonus', mode: 'add', value: 8 },
         { key: 'Resistance', type: 'cold', value: 5 },
       ],
@@ -444,25 +436,10 @@ describe('PF2e Phase 10 — All 41 Rule Elements Engine & Visual Constructor Cat
 
     // NPC with Aura of Fear Rule Element exposes aura cleanly on derived data
     const dragonNpc = createPf2eActor('npc', 'Молодой дракон', {
-      rules: [PF2E_RULE_PRESET_TEMPLATES.find((t) => t.id === 'preset-fear-aura-15')!.rule],
+      rules: [{ key: 'Aura', slug: 'fear', radius: 15, traits: ['aura', 'fear'] }],
     });
     const npcD = preparePf2eActor(dragonNpc).system.derived as NpcDerivedData;
     expect(npcD.auras).toHaveLength(1);
     expect(npcD.auras[0]?.radius).toBe(15);
-  });
-
-  it('registers the Visual Rule Builder config through @delve/sdk and cleans up cleanly on disable', async () => {
-    const pm = new PluginManager({ coreVersion: SDK_PACKAGE_VERSION, i18n: new I18nManager('ru') });
-    pm.installPlugin(createPf2eSystemPlugin(), 'builtin');
-    await pm.enablePlugin(PF2E_SYSTEM_ID, 'world-1');
-
-    const rb = pm.registry.getRuleBuilderConfig();
-    expect(rb).not.toBeNull();
-    expect(rb?.keys).toHaveLength(41);
-    expect(rb?.templates.length).toBeGreaterThanOrEqual(8);
-    expect(rb?.validateRule?.({ key: 'Aura', radius: 15 }).ok).toBe(true);
-
-    await pm.disablePlugin(PF2E_SYSTEM_ID, 'world-1');
-    expect(pm.registry.getRuleBuilderConfig()).toBeNull();
   });
 });

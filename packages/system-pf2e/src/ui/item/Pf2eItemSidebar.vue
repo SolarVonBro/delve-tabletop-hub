@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 import type { ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import {
+  DuiButton,
   DuiIconButton,
   DuiNumberField,
   DuiSelect,
@@ -21,6 +22,13 @@ import {
   PHYSICAL_ITEM_TYPES,
   TREASURE_CATEGORIES,
 } from '../../constants/index.js';
+import {
+  maxStageOf,
+  onsetOf,
+  statusOf,
+  withStatus,
+  type AfflictionStatus,
+} from '../../effects/index.js';
 import { rec, text } from '../../hud/shared.js';
 import {
   ammoStackOf,
@@ -37,6 +45,7 @@ import {
 } from '../compendiumBrowserConfig.js';
 import type { Pf2eLocale } from '../pf2eSheetHelpers.js';
 import { actOnSheet } from '../sheetRolls.js';
+import Pf2eBadgeEditor from './Pf2eBadgeEditor.vue';
 import Pf2eDurationField from './Pf2eDurationField.vue';
 import Pf2ePriceField from './Pf2ePriceField.vue';
 import {
@@ -48,6 +57,7 @@ import {
 } from './itemSheet.js';
 import { bulkFrom, bulkOptions, OTHER_TAGS, otherTagsOf } from './physical/physicalForm.js';
 import { useReferences } from './references.js';
+import { badgeRange } from './settledChange.js';
 
 /** Column beside the tabs with the main facts of the item (`templates/items/*-sidebar.hbs`). */
 const props = defineProps<{
@@ -191,7 +201,10 @@ const kingdomCategories = computed<SelectOption<string>[]>(() =>
 const campaigns = computed(() => [
   { value: 'kingmaker', label: t('pf2e.itemSheet.campaigns.kingmaker') },
 ]);
+/** Features and gifts of a deity are not chosen, so nothing is asked for them. */
+const UNASKED = new Set(['ancestryfeature', 'curse', 'deityboon']);
 const prerequisites = computed(() => {
+  if (type.value === 'feat' && UNASKED.has(text(sys.value.category))) return [];
   const list = sys.value.prerequisites;
   return Array.isArray(list) ? list.map(String).filter(Boolean) : [];
 });
@@ -207,30 +220,26 @@ const expiries = computed(() =>
   })),
 );
 
+/** Counted down below its lowest value, an effect of a creature is over. */
+function setBadge(badge: Record<string, unknown> | null): void {
+  const isOver =
+    badge?.type === 'counter' && Number(badge.value) < badgeRange(badge).lowest && isOwned.value;
+  const owner = isOver ? props.ctx.ownerSheet?.() : null;
+  if (owner) actOnSheet(owner, `remove-effect:${props.item.id}`);
+  else patch({ badge });
+}
+
 const ONSET_UNITS = ['rounds', 'minutes', 'hours', 'days'];
 const MAX_UNITS = [...ONSET_UNITS, 'unlimited'];
-/** "3 rounds"; `null` = none. */
-function spanOf(value: unknown): { value: number; unit: string } | null {
-  const [, count, word] = /^\s*(\d+)\s*([a-z]+)/i.exec(text(value)) ?? [];
-  if (!count || !word) return null;
-  const unit = `${word.toLowerCase().replace(/s$/, '')}s`;
-  return ONSET_UNITS.includes(unit) ? { value: Number(count), unit } : null;
-}
-const onset = computed(() => spanOf(sys.value.onset));
-const maxDuration = computed(
-  () => spanOf(sys.value.maxDuration) ?? { value: -1, unit: 'unlimited' },
+const onset = computed(() => onsetOf(props.item));
+const setStatus = (change: Partial<AfflictionStatus>): void =>
+  patch({ status: withStatus(props.item, change).system.status });
+const stages = computed<SelectOption<number>[]>(() =>
+  Array.from({ length: maxStageOf(props.item) }, (_, i) => ({
+    value: i + 1,
+    label: t('pf2e.itemSheet.affliction.stage', { n: i + 1 }),
+  })),
 );
-const setSpan = (key: 'onset' | 'maxDuration', span: { value: number; unit: string }): void =>
-  patch({ [key]: span.unit === 'unlimited' ? null : `${span.value} ${span.unit}` });
-const stages = computed<SelectOption<number>[]>(() => {
-  const count = Math.max(1, Array.isArray(sys.value.stages) ? sys.value.stages.length : 0);
-  const own = Number(sys.value.stage ?? 1);
-  const values = Array.from({ length: count }, (_, i) => i + 1);
-  return [...(values.includes(own) ? [] : [own]), ...values].map((value) => ({
-    value,
-    label: `${t('pf2e.itemSheet.stage')} ${value}`,
-  }));
-});
 
 // Ancestries and heritages
 const VISIONS = ['normal', 'low-light-vision', 'darkvision'];
@@ -468,36 +477,42 @@ async function dropAncestry(ev: DragEvent): Promise<void> {
     </template>
 
     <template v-else-if="type === 'affliction'">
-      <Pf2eDurationField
-        v-if="onset"
-        :value="onset.value"
-        :unit="onset.unit"
-        :units="ONSET_UNITS"
-        :label="t('pf2e.item.onset')"
-        :editable="editable"
-        @change="setSpan('onset', $event)"
-      />
-      <DuiSwitch
-        :model-value="onset !== null"
-        :label="t('pf2e.item.onset')"
-        :disabled="!editable"
-        @update:model-value="patch({ onset: $event ? '1 rounds' : null })"
-      />
-      <Pf2eDurationField
-        :value="maxDuration.value"
-        :unit="maxDuration.unit"
-        :units="MAX_UNITS"
-        :label="t('pf2e.item.maxDuration')"
-        :editable="editable"
-        @change="setSpan('maxDuration', $event)"
-      />
-      <DuiSelect
-        :model-value="Number(sys.stage ?? 1)"
-        :options="stages"
-        :label="t('pf2e.itemSheet.stage')"
-        :disabled="!editable || !isOwned"
+      <div v-if="onset" class="sub" data-testid="pf2e-item-onset">
+        <Pf2eDurationField
+          class="grow"
+          :value="onset.value"
+          :unit="onset.unit"
+          :units="ONSET_UNITS"
+          :label="t('pf2e.itemSheet.affliction.onset')"
+          :editable="editable"
+          @change="patch({ onset: $event })"
+        />
+        <DuiIconButton
+          v-if="editable"
+          icon="x"
+          size="sm"
+          :label="t('pf2e.itemSheet.affliction.removeOnset')"
+          data-testid="pf2e-item-onset-remove"
+          @click="patch({ onset: null })"
+        />
+      </div>
+      <DuiButton
+        v-else-if="editable"
+        variant="secondary"
+        icon="plus"
         size="sm"
-        @update:model-value="patch({ stage: $event })"
+        data-testid="pf2e-item-onset-add"
+        @click="patch({ onset: { value: 1, unit: 'minutes' } })"
+      >
+        {{ t('pf2e.itemSheet.affliction.addOnset') }}
+      </DuiButton>
+      <Pf2eDurationField
+        :value="Number(duration.value ?? -1)"
+        :unit="text(duration.unit) || 'unlimited'"
+        :units="MAX_UNITS"
+        :label="t('pf2e.item.duration')"
+        :editable="editable"
+        @change="emit('patch-nested', 'duration', $event)"
       />
     </template>
     <DuiSwitch
@@ -508,6 +523,31 @@ async function dropAncestry(ev: DragEvent): Promise<void> {
       data-testid="pf2e-item-unidentified"
       @update:model-value="patch({ unidentified: $event })"
     />
+    <Pf2eBadgeEditor
+      v-if="type === 'effect'"
+      :badge="sys.badge ? rec(sys.badge) : null"
+      :editable="editable"
+      @change="setBadge"
+    />
+    <template v-if="type === 'affliction'">
+      <DuiSwitch
+        v-if="onset"
+        :model-value="statusOf(item).onset"
+        :label="t('pf2e.itemSheet.affliction.onsetActive')"
+        :disabled="!editable || !isOwned"
+        data-testid="pf2e-item-onset-active"
+        @update:model-value="setStatus({ onset: $event })"
+      />
+      <DuiSelect
+        :model-value="statusOf(item).stage"
+        :options="stages"
+        :label="t('pf2e.itemSheet.stage')"
+        :disabled="!editable || !isOwned"
+        size="sm"
+        data-testid="pf2e-item-stage"
+        @update:model-value="setStatus({ stage: Number($event), progress: 0 })"
+      />
+    </template>
 
     <strong v-if="type === 'condition'">{{ item.name }}</strong>
 
@@ -544,7 +584,7 @@ async function dropAncestry(ev: DragEvent): Promise<void> {
         :model-value="Number(sys.speed ?? 25)"
         :label="t('pf2e.itemSheet.speed')"
         :disabled="!editable"
-        :min="5"
+        :min="0"
         :max="50"
         :step="5"
         size="sm"
@@ -634,6 +674,10 @@ async function dropAncestry(ev: DragEvent): Promise<void> {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+.grow {
+  flex: 1;
 }
 
 .name {

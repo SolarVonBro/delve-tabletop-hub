@@ -6,6 +6,8 @@ import {
   type ItemDocument,
 } from '@delve/shared';
 import type { NpcDerivedData } from '../actors/index.js';
+import { persistentImageOf } from '../combat/persistentDamage.js';
+import { DAMAGE_TYPES } from '../constants/index.js';
 import {
   DAMAGE_MATERIALS,
   adjustDamage,
@@ -151,6 +153,32 @@ function formulaOf(link: TextLink, actor: ActorDocument | null, locale: Locale):
   return createDamageFormula({ ...parts, modifiers }, { locale })?.formula ?? null;
 }
 
+const PART = /(\((?:[^()]|\([^()]*\))*\)|[^{},[\]]+)\[([^\]]+)\]/g;
+
+/** Persistent damage goes onto a creature together with the link; other damage has to be rolled. */
+function persistentItemOf(formula: string, locale: Locale): ItemDocument | null {
+  const parts = [...formula.matchAll(PART)].map(([, dice = '', words = '']) => {
+    const flavor = wordsOf(words);
+    const expression = dice.trim();
+    return {
+      isPersistent: flavor.includes('persistent') || flavor.includes('bleed'),
+      formula: expression.startsWith('(') ? expression.slice(1, -1).trim() : expression,
+      damageType: DAMAGE_TYPES.find((type) => flavor.includes(type)) ?? 'untyped',
+    };
+  });
+  if (parts.length === 0 || !parts.every((part) => part.isPersistent)) return null;
+  const persistentDamage = parts.map((part) => ({
+    formula: part.formula,
+    damageType: part.damageType,
+  }));
+  return createDocument('Item', {
+    name: locale === 'ru' ? 'Продолжительный урон' : 'Persistent Damage',
+    type: 'condition',
+    img: persistentImageOf(parts[0]!.damageType),
+    system: { slug: 'persistent-damage', persistentDamage },
+  });
+}
+
 const NOBODY: TextSource = { actor: null, item: null };
 
 export function pf2eDamageLink(
@@ -175,8 +203,10 @@ export function pf2eDamageLink(
     .replace(/^\{|\}$/g, '')
     .replace(/\[[^\]]*\]/g, '')
     .replace(/,/g, ' + ');
+  const dragItem = persistentItemOf(formula, locale);
   return {
     label: params['shortlabel'] ? short : (label ?? said),
+    ...(dragItem ? { dragItem } : {}),
     icon: faces ? `dice-d${faces}` : 'dices',
     ...(title ? { title } : {}),
     ...(altered ? { altered } : {}),

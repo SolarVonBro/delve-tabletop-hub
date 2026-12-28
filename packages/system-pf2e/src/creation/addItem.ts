@@ -2,11 +2,25 @@ import type { ActorItemAnswer, ActorItemsChange } from '@delve/sdk';
 import { generateId, type ActorDocument, type ItemDocument } from '@delve/shared';
 import type { CharacterDerivedData } from '../actors/index.js';
 import { Pf2eBilingualCompendium, type Pf2eCompendiumEntry } from '../compendium/index.js';
-import { PHYSICAL_ITEM_TYPES, slugifyLoreSkill, slugifyPf2e } from '../constants/index.js';
+import {
+  FEATURE_CATEGORIES,
+  PHYSICAL_ITEM_TYPES,
+  slugifyLoreSkill,
+  slugifyPf2e,
+} from '../constants/index.js';
+import { readPersistentDamage } from '../combat/persistence.js';
+import {
+  PERSISTENT_PANEL,
+  newPersistentDamage,
+  type PersistentDamageEntry,
+} from '../combat/persistentDamage.js';
+import { CONDITION_CATALOG, normalizeConditionSlug } from '../conditions/index.js';
 import { isItemOf, newResourceItem, specialResources } from '../crafting/resources.js';
 import {
   CHOICE_PROMPT,
   NONE_LABEL,
+  activeStageOf,
+  statusOf,
   actorOptions,
   adjustedName,
   buildEffectItems,
@@ -14,6 +28,7 @@ import {
   choiceRefs,
   choicesFromHits,
   flagOf,
+  freshAffliction,
   grantLinks,
   granterLink,
   inflateChoices,
@@ -200,6 +215,9 @@ class Creation {
   private cache: ActorDocument | null = null;
   /** Money after the addition, if there was any in it. */
   private purse: Coins | null = null;
+  /** Conditions and persistent damage after the addition, if it was a condition. */
+  private state: Raw | null = null;
+  private panel: ActorItemsChange['panel'];
   private readonly settings: FeatSettings;
 
   constructor(
@@ -254,7 +272,10 @@ class Creation {
       create: kept(this.created),
       update: kept(this.updated),
       remove: [...this.removed].filter((id) => !this.created.includes(id)),
-      ...(this.purse ? { system: { coins: this.purse } } : {}),
+      ...(this.purse || this.state
+        ? { system: { ...(this.purse ? { coins: this.purse } : {}), ...this.state } }
+        : {}),
+      ...(this.panel ? { panel: this.panel } : {}),
       notices: this.notices,
     };
   }
@@ -307,7 +328,7 @@ class Creation {
       await this.addSpell(stamped(source), targetSlot);
       return;
     }
-    if (this.intoPurse(source)) return;
+    if (this.intoPurse(source) || this.intoConditions(source)) return;
     const holder = this.find(containerId ?? undefined);
     const container = holder?.type === 'backpack' ? holder : null;
     if (companions) {
@@ -338,7 +359,46 @@ class Creation {
     }
     this.replaceOld(source);
     const item = stamped(source);
-    await this.create(item.type === 'spellcastingEntry' ? this.last(item) : item, 0);
+    if (item.type === 'affliction') await this.create(freshAffliction(item), 0);
+    else await this.create(item.type === 'spellcastingEntry' ? this.last(item) : item, 0);
+  }
+
+  /**
+   * Conditions are kept with the state of the creature, not among its items (`increaseCondition`): one
+   * more of a kind adds to the value. One of the world's own making stays an item.
+   */
+  private intoConditions(item: ItemDocument): boolean {
+    const slug = item.type === 'condition' ? normalizeConditionSlug(itemSlugOf(item)) : null;
+    if (!slug) return false;
+    const { actor } = this.input;
+    const stored = rec(actor.system.conditions);
+    const s = rec(item.system);
+    if (slug === 'persistent-damage') {
+      const damage = (Array.isArray(s.persistentDamage) ? s.persistentDamage : [s.persistent])
+        .filter(isRecord)
+        .filter((it) => str(it.formula));
+      if (damage.length === 0) {
+        this.panel = { id: PERSISTENT_PANEL, arg: '' };
+        return true;
+      }
+      const added = damage.map((it) =>
+        newPersistentDamage({
+          ...it,
+          formula: str(it.formula),
+          damageType: (str(it.damageType) || 'bleed') as PersistentDamageEntry['damageType'],
+        }),
+      );
+      this.state = {
+        conditions: { ...stored, [slug]: true },
+        persistentDamage: [...readPersistentDamage(actor), ...added],
+      };
+      return true;
+    }
+    const { valued, maxValue = Number.POSITIVE_INFINITY } = CONDITION_CATALOG[slug];
+    const step = Math.max(1, Math.trunc(Number(rec(s.value).value) || 1));
+    const value = valued ? Math.min(maxValue, (Number(stored[slug]) || 0) + step) : true;
+    this.state = { conditions: { ...stored, [slug]: value } };
+    return true;
   }
 
   // -------------------------------------------------------------------------
@@ -668,7 +728,7 @@ class Creation {
   /** A feat taken despite its restrictions stays, but the player hears of it (`FeatPF2e#_onCreate`). */
   private warnOfLimits(feat: ItemDocument): void {
     const s = rec(feat.system);
-    if (['ancestryfeature', 'classfeature'].includes(str(s.category))) return;
+    if (FEATURE_CATEGORIES.has(str(s.category))) return;
     const { name } = this.input.actor;
     const level = levelOf(this.input.actor);
     if (s.onlyLevel1 === true && level > 1) {
@@ -889,10 +949,21 @@ class Creation {
     }
   }
 
+  /** The effect in question belongs to the stage of an affliction: it cannot be put on by hand. */
+  private comesWithStage = false;
+
   private async ask(request: EffectChoiceRequest): Promise<ActorItemAnswer> {
     const answer = this.choose ? await this.choose(request) : null;
     if (answer) return answer;
     if (!this.keepsGoing) throw new Cancelled();
+    if (this.comesWithStage) {
+      this.say(
+        'warning',
+        `«${request.effectName}»: выбор не сделан. Чтобы сделать его, смените стадию недуга и верните её.`,
+        `${request.effectName}: no choice was made. To make it, change the stage of the affliction and set it back.`,
+      );
+      return { kind: 'none' };
+    }
     this.say(
       'warning',
       `«${request.effectName}»: выбор не сделан. Чтобы сделать его позже, удалите «${request.effectName}» с листа и перетащите туда снова.`,
@@ -1221,6 +1292,48 @@ class Creation {
     this.choose = null;
     await this.regrant();
     this.choose = choose;
+    await this.followStages();
+  }
+
+  /** The effects of an affliction come and go with its stages; meanwhile nobody can take them off. */
+  private async followStages(): Promise<void> {
+    for (const { item, gone, due, isAnew } of strayStageEffects(this.items)) {
+      if (isAnew) this.put(withPf2eFlags(item, { [DECLINED]: null }));
+      if (gone.length > 0) {
+        const left = Object.entries(grantLinks(item)).filter(
+          ([, link]) => !gone.some((it) => it.id === link.id),
+        );
+        this.put(withPf2eFlags(this.find(item.id)!, { itemGrants: Object.fromEntries(left) }));
+        this.drop(gone.map((it) => it.id));
+      }
+      for (const uuid of due) {
+        const source = await this.resolve(uuid);
+        if (source?.type !== 'effect' || this.isImmune(source)) continue;
+        this.comesWithStage = true;
+        const { id } = await this.create(
+          withPf2eFlags(
+            withSystem(stamped(source), {
+              duration: { value: -1, unit: 'unlimited', expiry: null, sustained: false },
+            }),
+            { grantedBy: { id: item.id, onDelete: 'cascade' } },
+          ),
+          1,
+        );
+        this.comesWithStage = false;
+        const holder = this.find(item.id)!;
+        const made = this.find(id);
+        if (!made) {
+          // The question was closed: it is not asked again while the stage lasts
+          const { stage } = statusOf(item);
+          const uuids = [...declinedOf(holder).uuids, uuid];
+          this.put(withPf2eFlags(holder, { [DECLINED]: { stage, uuids } }));
+          continue;
+        }
+        this.put(withPf2eFlags(made, { [STAGE_EFFECT]: uuid }));
+        const links = { ...grantLinks(holder), [`stage-${id}`]: { id, onDelete: 'restrict' } };
+        this.put(withPf2eFlags(holder, { itemGrants: links }));
+      }
+    }
   }
 
   /** `reevaluateOnUpdate` */
@@ -1287,6 +1400,39 @@ export async function receiveGear(
   return creation.result();
 }
 
+/** Effect of a stage: the reference it was made from. */
+const STAGE_EFFECT = 'stageEffect';
+
+/** Effects of a stage whose question the user has closed: they stay away while the stage lasts. */
+const DECLINED = 'declinedStageEffects';
+const declinedOf = (item: ItemDocument): { stage: number | null; uuids: readonly string[] } => {
+  const { stage, uuids } = rec(pf2eFlags(item)[DECLINED]);
+  return {
+    stage: typeof stage === 'number' ? stage : null,
+    uuids: Array.isArray(uuids) ? uuids.map(String) : [],
+  };
+};
+
+/** Afflictions whose effects on the creature are not those of the current stage. */
+const strayStageEffects = (
+  items: readonly ItemDocument[],
+): { item: ItemDocument; gone: ItemDocument[]; due: string[]; isAnew: boolean }[] =>
+  items.flatMap((item) => {
+    if (item.type !== 'affliction') return [];
+    const declined = declinedOf(item);
+    const isAnew = declined.stage !== null && declined.stage !== statusOf(item).stage;
+    const wanted = (activeStageOf(item)?.effects ?? []).map(({ uuid }) => uuid);
+    const own = items.filter(
+      (it) => granterLink(it)?.id === item.id && str(pf2eFlags(it)[STAGE_EFFECT]),
+    );
+    const refOf = (it: ItemDocument): string => str(pf2eFlags(it)[STAGE_EFFECT]);
+    const gone = own.filter((it) => !wanted.includes(refOf(it)));
+    const due = wanted.filter(
+      (uuid) => !own.some((it) => refOf(it) === uuid) && (isAnew || !declined.uuids.includes(uuid)),
+    );
+    return gone.length + due.length > 0 || isAnew ? [{ item, gone, due, isAnew }] : [];
+  });
+
 const reevaluates = (item: ItemDocument): boolean =>
   rulesOf(item).some((r) => r.key === 'GrantItem' && r.reevaluateOnUpdate && !r.inMemoryOnly);
 
@@ -1297,15 +1443,16 @@ const isBehind = (actor: ActorDocument): boolean =>
 
 /**
  * Items that follow the state of the actor: features of the class by level, and grants that check
- * themselves again (creeds of a warpriest at level 5, 9…). Gives those that have become due and takes
- * back the others. `null` = nothing to change.
+ * themselves again (creeds of a warpriest at level 5, 9…), effects of the stage of an affliction. Gives
+ * those that have become due and takes back the others. `null` = nothing to change.
  */
 export async function refreshGrants(
   input: CreationInput & { readonly choose?: Choose },
 ): Promise<ActorItemsChange | null> {
   const { actor } = input;
-  if (!RULE_ACTORS.has(actor.type) || !(isBehind(actor) || actor.items.some(reevaluates)))
-    return null;
+  const isDue =
+    isBehind(actor) || actor.items.some(reevaluates) || strayStageEffects(actor.items).length > 0;
+  if (!RULE_ACTORS.has(actor.type) || !isDue) return null;
   const creation = new Creation(input, input.choose ?? null, true);
   await creation.refresh();
   const change = creation.result();

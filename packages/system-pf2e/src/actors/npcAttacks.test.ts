@@ -132,7 +132,14 @@ describe('What a creature carries', () => {
     expect(bound.speeds.land).toBe(free.speeds.land! - 10);
     // Clumsy 1 comes with it
     expect(bound.saves.reflex.totalModifier).toBe(free.saves.reflex.totalModifier - 1);
-    expect(bound.tokenOverrides.effectIcons).toMatchObject([{ slug: 'encumbered' }]);
+    expect(bound.tokenOverrides.effectIcons).toMatchObject([
+      { slug: 'encumbered' },
+      { slug: 'clumsy', badge: '1' },
+    ]);
+    expect(bound.linkedConditions).toMatchObject([
+      { slug: 'encumbered', value: null, by: { en: 'Bulk of the gear' } },
+      { slug: 'clumsy', value: 1, by: { en: 'Encumbered' } },
+    ]);
     expect(derivedOf(make([]), true).encumbered).toBe(false);
   });
 
@@ -151,14 +158,19 @@ describe('What a creature carries', () => {
     const systemSetting = (key: string): unknown => key === 'encumbrance';
     for (const actor of [npc([load]), hero(load)]) {
       const shown = pf2eActorView(actor, 'limited', { systemSetting })!;
-      expect(shown.system.encumbered).toBe(true);
+      expect(shown.system.linkedConditions).toEqual([
+        { slug: 'encumbered', value: null },
+        { slug: 'clumsy', value: 1 },
+      ]);
       expect(shown.items).toEqual([]);
       for (const options of [{}, { systemSetting, hidesConditions: true }]) {
-        expect(pf2eActorView(actor, 'limited', options)!.system).not.toHaveProperty('encumbered');
+        expect(pf2eActorView(actor, 'limited', options)!.system).not.toHaveProperty(
+          'linkedConditions',
+        );
       }
       const light = { ...actor, items: [] };
       const none = pf2eActorView(light, 'limited', { systemSetting })!;
-      expect(none.system).not.toHaveProperty('encumbered');
+      expect(none.system).not.toHaveProperty('linkedConditions');
     }
   });
 
@@ -170,10 +182,29 @@ describe('What a creature carries', () => {
         preparePf2eActor(npc([load]), { encumbrance }),
       )!.tokenPatch?.flags ?? from.flags;
     const loaded = { ...token, flags: flagsAfter(token, true) };
-    expect(shownIconsOf(loaded)).toMatchObject([{ slug: 'encumbered' }]);
+    expect(shownIconsOf(loaded)).toMatchObject([{ slug: 'encumbered' }, { slug: 'clumsy' }]);
     expect(flagsAfter(loaded, true)).toEqual(loaded.flags);
     const freed = flagsAfter(loaded, false);
     expect(freed.core).toEqual({ kept: 1 });
+  });
+
+  it('shows every kind of persistent damage with its own picture', () => {
+    const entry = (id: string, damageType: string) => ({ id, formula: '1d6', damageType, dc: 15 });
+    const burning = npc([], {
+      conditions: { 'persistent-damage': true },
+      persistentDamage: [entry('a', 'fire'), entry('b', 'fire'), entry('c', 'bleed')],
+    });
+    const token = createDocument('Token', { name: 'Ogre' });
+    const patch = PF2E_TOKEN_SYNC_PROVIDER.syncTokenFromActor!(
+      token,
+      preparePf2eActor(burning, {}),
+    );
+    const icons = shownIconsOf({ flags: patch!.tokenPatch!.flags! });
+    expect(icons.map(({ slug, status }) => [slug, status])).toEqual([
+      ['persistent-damage-fire', 'persistent-damage'],
+      ['persistent-damage-bleed', 'persistent-damage'],
+    ]);
+    expect(new Set(icons.map(({ img }) => img)).size).toBe(2);
   });
 
   it('leaves alone the condition that somebody put on it', () => {

@@ -12,6 +12,7 @@ import type {
 } from '@delve/sdk';
 import { DEGREE_OF_SUCCESS_LABELS, SAVE_LABELS, type SaveType } from '../constants/index.js';
 import type { CharacterDerivedData, NpcDerivedData } from '../actors/index.js';
+import { sanctifiedBy } from '../actors/sanctification.js';
 import { derivedOf } from '../checks/context.js';
 import { inspection } from '../checks/inspection.js';
 import { resolvePf2eIcon } from '../icons/index.js';
@@ -132,7 +133,7 @@ interface SpellCardInput {
 export function spellCard(ctx: HudActionContext, input: SpellCardInput): SheetChatCardRequest {
   const { t, locale } = ctx;
   const { spell, stats } = input;
-  const loaded = loadSpell(spell, {
+  const loaded = loadSpell(sanctifiedBy(spell, ctx.prepared), {
     rank: input.rank,
     actorLevel: levelOf(ctx),
     variantId: input.variantId ?? null,

@@ -19,6 +19,7 @@ import {
   type PreparedNpcStrike,
   type PreparedWeaponStrike,
 } from '../actors/index.js';
+import { sanctifiedBy } from '../actors/sanctification.js';
 import { findStrike, strikeUsageOf, type FoundStrike } from '../checks/strikes.js';
 import { describeDamage, strikeFormula, type DamageFormulaOptions } from '../damage/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
@@ -47,7 +48,7 @@ import { ATTACK_PANEL, CHANNEL_ELEMENTS, ELEMENTAL_BLAST, handleBlastAction } fr
 import { itemCard } from './itemCards.js';
 import { usedUpText, usesOf } from './items.js';
 import { setSuboption } from './toggles.js';
-import { makeSelfEffect, preloadFor, splitAnswers } from './effectChoices.js';
+import { effectNotFound, makeSelfEffect, preloadFor, splitAnswers } from './effectChoices.js';
 import {
   cloneActorSystem,
   createMarkerEffect,
@@ -544,7 +545,7 @@ function strikeRoll(
   | 'damageRef'
   | 'damageFormula'
 > {
-  const penalty = strike.map[step as 0 | 1 | 2];
+  const penalty = strike.map[step] ?? 0;
   const usage = 'usage' in strike && strike.usage ? { usage: strike.usage } : {};
   const modifiers = reportToSheetModifiers(strike.inspector, ctx.locale);
   if (penalty) {
@@ -625,10 +626,11 @@ function spentAmmoText(
 function strikeAttack(ctx: HudActionContext, actionId: string): TokenHudInteractionResult | null {
   const [, itemId, mapRaw, usage = ''] = actionId.split(':') as [string, string, string, string?];
   const { actor, locale, t } = ctx;
-  const step = Math.max(0, Math.min(2, num(mapRaw)));
   const item = findGear(actor.items, itemId);
   const found = findStrike(ctx.prepared, itemId, usage);
   if (!found) return null;
+  // An attack without the penalty has only the first step
+  const step = Math.max(0, Math.min(found.strike.map.length - 1, num(mapRaw)));
   const { isRanged } = found;
   const name = nameOfStrike(found, item, locale);
   const rollRequest: SheetRollRequest = {
@@ -861,7 +863,7 @@ type ActionBucket = 'action' | 'reaction' | 'free' | 'exploration' | 'passive';
 
 function bucketOf(item: ItemDocument): ActionBucket {
   const s = sysOf(item);
-  if (traitsOf(item).includes('exploration') || s.category === 'exploration') return 'exploration';
+  if (traitsOf(item).includes('exploration')) return 'exploration';
   const at = text(s.actionType).toLowerCase();
   if (at === 'reaction') return 'reaction';
   if (at === 'free') return 'free';
@@ -1010,12 +1012,9 @@ function useAction(ctx: HudActionContext, arg: string): TokenHudInteractionResul
     message: effects[0]
       ? t(`Эффект применён: ${effects[0].name}`, `Effect applied: ${effects[0].name}`)
       : 'linked' in made && made.linked
-        ? t(
-            `Эффект «${item.name}» не найден в компендиуме и не применён`,
-            `The effect of "${item.name}" is not in the compendium and was not applied`,
-          )
+        ? effectNotFound(ctx, item)
         : undefined,
-    chatCard: itemCard(item, ctx.locale, true),
+    chatCard: itemCard(sanctifiedBy(item, ctx.prepared), ctx.locale, true),
   };
 }
 

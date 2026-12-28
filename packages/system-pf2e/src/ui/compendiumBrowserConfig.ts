@@ -135,8 +135,6 @@ export const ACTION_CATEGORY_LABELS: Readonly<Record<string, { ru: string; en: s
   offensive: { ru: 'Наступательное', en: 'Offensive' },
   defensive: { ru: 'Защитное', en: 'Defensive' },
   interaction: { ru: 'Взаимодействие', en: 'Interaction' },
-  exploration: { ru: 'Исследование', en: 'Exploration' },
-  downtime: { ru: 'Простой', en: 'Downtime' },
   familiar: { ru: 'Фамильяр', en: 'Familiar' },
 };
 
@@ -268,11 +266,8 @@ export const FEAT_CATEGORY_LABELS: Readonly<Record<FeatCategory, { ru: string; e
   classfeature: { ru: 'Особенность класса', en: 'Class Feature' },
   skill: { ru: 'Навык', en: 'Skill' },
   general: { ru: 'Общая', en: 'General' },
-  archetype: { ru: 'Архетип', en: 'Archetype' },
-  mythic: { ru: 'Мифическая', en: 'Mythic' },
   bonus: { ru: 'Бонусная', en: 'Bonus' },
   calling: { ru: 'Призвание', en: 'Calling' },
-  cursebound: { ru: 'Проклятие', en: 'Cursebound' },
   deityboon: { ru: 'Дар божества', en: 'Deity Boon' },
   curse: { ru: 'Кара божества', en: 'Curse' },
   pfsboon: { ru: 'Дар искателей', en: 'Society Boon' },

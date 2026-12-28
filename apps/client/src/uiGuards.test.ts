@@ -53,7 +53,6 @@ const LEGACY_VUE = new Set([
   'apps/client/src/components/Dice3dOverlay.vue',
   'apps/client/src/components/LobbyModal.vue',
   'apps/client/src/components/ModulesAndImportModal.vue',
-  'apps/client/src/components/RuleBuilderModal.vue',
 ]);
 
 /** Attributes that carry visible or spoken text. */

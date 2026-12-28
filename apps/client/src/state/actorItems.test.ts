@@ -21,12 +21,14 @@ function table(provider: Partial<ActorItemsProvider> | null, items: ItemDocument
   });
   const notify = vi.fn();
   const onCancelled = vi.fn();
+  const onPanel = vi.fn();
   const actions = createActorItems({
     provider: () => provider as ActorItemsProvider | null,
     locale: () => 'en',
     worldItems: () => [],
     notify,
     onCancelled,
+    onPanel,
   });
   const holder: ItemHolder = {
     id: 'hero',
@@ -41,6 +43,7 @@ function table(provider: Partial<ActorItemsProvider> | null, items: ItemDocument
     holder,
     notify,
     onCancelled,
+    onPanel,
     names: () => actor?.items.map((it) => it.name),
     leave: () => (actor = null),
   };
@@ -98,6 +101,18 @@ describe('items of an actor', () => {
     t.leave();
     t.questions.value[0]!.answer({ kind: 'none' });
     expect(await late).toBeNull();
+  });
+
+  it('counts what went into the data of the actor as added, and opens the window it asks for', async () => {
+    const panel = { id: 'persistent-damage', arg: '' };
+    const fear = table({
+      addItem: async () => change({ system: { conditions: { prone: true } } }),
+    });
+    expect((await fear.add(fear.holder, item('Prone')))?.name).toBe('Prone');
+    const damage = table({ addItem: async () => change({ panel }) });
+    await damage.add(damage.holder, item('Persistent Damage'));
+    expect(damage.onPanel).toHaveBeenCalledWith(damage.holder, panel);
+    expect(damage.names()).toEqual([]);
   });
 
   it('adds and removes as is without a game system', async () => {

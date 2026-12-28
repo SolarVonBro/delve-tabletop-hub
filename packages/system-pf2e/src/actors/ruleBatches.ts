@@ -2,7 +2,9 @@ import { DYING_LIMITS, type DyingLimits } from '../combat/dying.js';
 import type { ItemDocument } from '@delve/shared';
 import { CONDITION_CATALOG, normalizeConditionSlug } from '../conditions/index.js';
 import { PHYSICAL_ITEM_TYPES, slugifyPf2e } from '../constants/index.js';
+import { afflictionOptions } from '../effects/afflictionData.js';
 import { attachedItems, isEquipped, isInvested, linkedAmmoRules } from '../inventory/index.js';
+import type { ConditionState } from './conditionState.js';
 import { preparePf2eItem } from './prepareItem.js';
 import { buildRollOptions } from '../rules/modifiers/index.js';
 import {
@@ -23,7 +25,7 @@ export function areItemRulesActive(
   rule: Readonly<Record<string, unknown>> = {},
 ): boolean {
   const s = item.system as Record<string, unknown>;
-  if (item.type === 'effect') return s.expired !== true;
+  if (item.type === 'effect' || item.type === 'affliction') return s.expired !== true;
   if (item.type === 'condition') return s.active !== false;
   if (!PHYSICAL_ITEM_TYPES.has(item.type)) return true;
   const requiresEquipped = rule.requiresEquipped !== false;
@@ -65,6 +67,7 @@ export function collectRuleBatches(input: {
       itemLevel: typeof s.level === 'number' ? s.level : input.level,
       itemId: item.id,
       itemName: item.name,
+      itemSlug: (item.system as { slug?: string }).slug || slugifyPf2e(item.name),
       itemDescription: typeof s.description === 'string' ? s.description : undefined,
       itemImg: item.img,
       itemBadge: typeof badge === 'number' ? badge : undefined,
@@ -113,10 +116,16 @@ export function effectOptions(items: readonly ItemDocument[]): string[] {
     const best = badges.get(own) ?? null;
     badges.set(own, Number.isFinite(value) ? Math.max(value, best ?? value) : best);
   }
-  return [...badges].flatMap(([slug, value]) => [
-    `self:effect:${slug}`,
-    ...(value === null ? [] : [`self:effect:${slug}:${value}`]),
-  ]);
+  return [
+    ...[...badges].flatMap(([slug, value]) => [
+      `self:effect:${slug}`,
+      ...(value === null ? [] : [`self:effect:${slug}:${value}`]),
+    ]),
+    ...afflictionOptions(
+      items,
+      ({ name, system }) => (system as { slug?: string }).slug || slugifyPf2e(name),
+    ),
+  ];
 }
 
 /** `@actor.conditions.cursebound.value` in formulas. */
@@ -127,26 +136,29 @@ export const conditionValues = (
 
 /**
  * Conditions that rules keep on the creature while they work (`GrantItem` with `inMemoryOnly`): they
- * are added to `conditions` and never stored. `run` processes the rules with the conditions known so far.
+ * are held by the item with the rule and never stored. `run` processes the rules with the conditions
+ * known so far.
  */
 export function addMemoryConditions(
   batches: readonly RuleElementSourceBatch[],
-  conditions: Record<string, number | boolean>,
+  conditions: ConditionState,
   immune: ReadonlySet<string>,
   run: () => { readonly grantedItems: readonly GrantedItemSpec[] },
 ): void {
   if (!batches.some((b) => b.rules.some((r) => r?.key === 'GrantItem' && r.inMemoryOnly === true)))
     return;
-  for (const { inMemoryOnly, uuid, badge } of run().grantedItems) {
-    const name = inMemoryOnly
+  for (const { inMemoryOnly, uuid, badge, source } of run().grantedItems) {
+    const ref = inMemoryOnly
       ? /\.conditionitems\.(?:Item\.)?(.+)$/.exec(uuid ?? '')?.[1]
       : undefined;
-    const slug = name ? normalizeConditionSlug(slugifyPf2e(name)) : null;
+    const slug = ref ? normalizeConditionSlug(slugifyPf2e(ref)) : null;
     // Persistent damage needs a formula and is dealt from the stored entries
     if (!slug || slug === 'persistent-damage' || immune.has(slug)) continue;
-    const before = conditions[slug];
-    if (!CONDITION_CATALOG[slug].valued) conditions[slug] = true;
-    else conditions[slug] = Math.max(Number(before) || 0, badge ?? 1);
+    const name = source.replace(/^[a-z]+:/, '');
+    conditions.hold(slug, CONDITION_CATALOG[slug].valued ? (badge ?? 1) : true, {
+      ru: name,
+      en: name,
+    });
   }
 }
 

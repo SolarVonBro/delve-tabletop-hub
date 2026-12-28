@@ -107,7 +107,7 @@ export function buildHazardHud(
     hardness: d.hardness,
     saves: SAVE_TYPES.flatMap((st) => statisticPill(actor, st, locale) ?? []),
     quickSkills: stealthPill ? [stealthPill] : [],
-    activeEffects: extractActiveEffects(actor, locale, viewer.worldTime),
+    activeEffects: extractActiveEffects(actor, locale, viewer.worldTime, viewer.isGm === true),
     iwr,
     drawers: [
       actionsDrawer(
@@ -150,7 +150,7 @@ export function buildVehicleHud(
     tempHp: d.tempHp,
     speeds: buildSpeedsList(d.speeds, locale),
     saves: [fortPill],
-    activeEffects: extractActiveEffects(actor, locale, viewer.worldTime),
+    activeEffects: extractActiveEffects(actor, locale, viewer.worldTime, viewer.isGm === true),
     iwr,
     drawers: [
       actionsDrawer(
@@ -239,7 +239,7 @@ export function buildFamiliarHud(
     saves: pills(SAVE_TYPES),
     quickSkills: pills(['stealth', 'athletics']),
     infoBadges: buildInfoBadges(actor, iwr, senses, locale),
-    activeEffects: extractActiveEffects(actor, locale, viewer.worldTime),
+    activeEffects: extractActiveEffects(actor, locale, viewer.worldTime, viewer.isGm === true),
     iwr,
     drawers: [
       actionsDrawer(

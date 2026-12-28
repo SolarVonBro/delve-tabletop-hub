@@ -40,6 +40,11 @@ export const PF2E_I18N_RU: MessageDictionary = {
         name: 'Образец родословной (Ancestry Paragon)',
         hint: 'Две черты родословной на 1 уровне и по одной на каждом следующем нечётном: 11 к 20 уровню.',
       },
+      minimumRulesUI: {
+        name: 'Доступ к правилам предметов (Rule Elements)',
+        hint: 'Минимальная роль, с которой в листах предметов видна вкладка правил.',
+        choices: { '1': 'Игрок', '2': 'Доверенный игрок', '3': 'Помощник мастера', '4': 'Мастер' },
+      },
       mythic: {
         name: 'Мифические правила (Mythic)',
         hint: 'Персонажи получают мифические призвания, черты и предназначения, а мифические очки заменяют очки героизма. При альтернативном развитии мифический ранг растёт отдельно от уровня.',
@@ -293,6 +298,11 @@ export const PF2E_I18N_EN: MessageDictionary = {
       ancestryParagon: {
         name: 'Ancestry Paragon',
         hint: 'Two ancestry feats at 1st level and one at every odd level after it: 11 by 20th level.',
+      },
+      minimumRulesUI: {
+        name: 'Minimum Rule Elements Access Role',
+        hint: 'The minimum role required to see and utilize the rule elements panel on item sheets.',
+        choices: { '1': 'Player', '2': 'Trusted Player', '3': 'Assistant GM', '4': 'Game Master' },
       },
       mythic: {
         name: 'Mythic Rules',

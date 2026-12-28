@@ -73,6 +73,14 @@ const ENTRIES = [
     grant(uuid(FEATS, 'Assurance'), { preselectChoices: { assurance: 'athletics' } }),
   ]),
   entry('background', 'Guard'),
+  entry('effect', 'Shivers'),
+  entry('effect', 'Visions'),
+  entry('effect', 'Tremor', [
+    choice('limb', [
+      { value: 'arm', label: 'Arm' },
+      { value: 'leg', label: 'Leg' },
+    ]),
+  ]),
   entry('feat', 'Assurance', [choice('assurance', TRAINED)], {
     category: 'skill',
     maxTakable: null,
@@ -371,6 +379,146 @@ describe('granted items', () => {
     expect(names(high)).toEqual(['Creed', 'Second Creed']);
     expect(await provider.refreshItems!({ actor: high, locale: 'en' })).toBeNull();
     expect(names(await refresh(at(high, 1)))).toEqual(['Creed']);
+  });
+});
+
+describe('conditions', () => {
+  const condition = (slug: string, system: Rule = {}): ItemDocument =>
+    createPf2eItem('condition', slug, { slug, ...system } as never);
+  const giveTo = async (system: Rule, item: ItemDocument) => {
+    const actor = createPf2eActor('npc', 'Ogre', system as never);
+    const change = await provider.addItem({ actor, item, locale: 'en', choose: async () => null });
+    expect(change?.create).toEqual([]);
+    return change!;
+  };
+
+  it('are kept with the state of the creature and add up', async () => {
+    const frightened = condition('frightened', { value: { isValued: true, value: 2 } });
+    expect((await giveTo({}, frightened)).system).toEqual({ conditions: { frightened: 2 } });
+    const more = await giveTo({ conditions: { frightened: 1, prone: true } }, frightened);
+    expect(more.system).toEqual({ conditions: { frightened: 3, prone: true } });
+    expect((await giveTo({}, condition('prone'))).system).toEqual({ conditions: { prone: true } });
+  });
+
+  it('of the own making of the world stay items', async () => {
+    const actor = createPf2eActor('npc', 'Ogre');
+    const item = condition('homesick');
+    const change = await provider.addItem({ actor, item, locale: 'en', choose: async () => null });
+    expect(change?.create).toHaveLength(1);
+  });
+
+  it('bring persistent damage along, or ask for it in its window', async () => {
+    const burning = condition('persistent-damage', {
+      persistent: { formula: '1d6', damageType: 'fire', dc: 10 },
+    });
+    const old = { id: 'old', formula: '2', damageType: 'bleed', dc: 15 };
+    const change = await giveTo(
+      { conditions: { 'persistent-damage': true }, persistentDamage: [old] },
+      burning,
+    );
+    expect(change.system).toMatchObject({
+      conditions: { 'persistent-damage': true },
+      persistentDamage: [old, { formula: '1d6', damageType: 'fire', dc: 10 }],
+    });
+    const bare = await giveTo({}, condition('persistent-damage'));
+    expect(bare).toMatchObject({ panel: { id: 'persistent-damage', arg: '' } });
+    expect(bare.system).toBeUndefined();
+  });
+});
+
+describe('afflictions', () => {
+  const plague = (): ItemDocument =>
+    createPf2eItem('affliction', 'Plague', {
+      onset: { value: 1, unit: 'days' },
+      status: { onset: false, stage: 2, progress: 1 },
+      stages: [
+        { effects: [{ uuid: uuid('other-effects', 'Shivers') }] },
+        {
+          effects: [
+            { uuid: uuid('other-effects', 'Shivers') },
+            { uuid: uuid('other-effects', 'Visions') },
+          ],
+        },
+        {},
+      ],
+    } as never);
+  const at = (actor: ActorDocument, status: Rule): ActorDocument => ({
+    ...actor,
+    items: actor.items.map((it) =>
+      it.type === 'affliction' ? { ...it, system: { ...it.system, status } } : it,
+    ),
+  });
+  const refresh = async (actor: ActorDocument) =>
+    applied(actor, await provider.refreshItems!({ actor, locale: 'en' }));
+
+  it('begin anew on every creature', async () => {
+    const [item] = (await add(hero(), plague())).items;
+    expect(item!.system.status).toEqual({ onset: true, stage: 1, progress: 0 });
+  });
+
+  it('put the effects of a stage on the creature for as long as it lasts', async () => {
+    const sick = await add(hero(), plague());
+    expect(names(await refresh(sick))).toEqual(['Plague']);
+
+    const second = await refresh(at(sick, { onset: false, stage: 2 }));
+    expect(names(second)).toEqual(['Plague', 'Shivers', 'Visions']);
+    expect(second.items[1]!.system.duration).toMatchObject({ unit: 'unlimited' });
+    expect(await provider.refreshItems!({ actor: second, locale: 'en' })).toBeNull();
+    // Nobody can take them off meanwhile
+    expect(remove(second, 'Visions').remove).toEqual([]);
+
+    const first = await refresh(at(second, { onset: false, stage: 1 }));
+    expect(names(first)).toEqual(['Plague', 'Shivers']);
+    expect(first.items[1]!.id).toBe(second.items[1]!.id);
+    expect(names(await refresh(at(first, { onset: false, stage: 3 })))).toEqual(['Plague']);
+    expect(names(applied(first, remove(first, 'Plague')))).toEqual([]);
+  });
+});
+
+describe('choices of the effects of a stage', () => {
+  it('are left to the user; a closed question is not asked again until the stage is entered anew', async () => {
+    const fever = createPf2eItem('affliction', 'Fever', {
+      stages: [{ effects: [{ uuid: uuid('other-effects', 'Tremor') }] }, {}],
+    } as never);
+    const sick = await add(hero(), fever);
+    const asked: string[] = [];
+    const given = await provider.refreshItems!({
+      actor: sick,
+      locale: 'en',
+      choose: async ({ itemName, choices }) => {
+        asked.push(itemName);
+        return { kind: 'value', value: choices[1]!.value };
+      },
+    });
+    expect(asked).toEqual(['Tremor']);
+    expect(given!.create[0]!.system.rules).toMatchObject([{ selection: 'leg' }]);
+
+    let questions = 0;
+    const refuse = async (actor: ActorDocument): Promise<ActorDocument> => {
+      const change = await provider.refreshItems!({
+        actor,
+        locale: 'en',
+        choose: async () => {
+          questions += 1;
+          return null;
+        },
+      });
+      for (const { text } of change?.notices ?? []) {
+        expect(text).toContain('change the stage of the affliction');
+      }
+      return change ? applied(actor, change) : actor;
+    };
+    const atStage = (actor: ActorDocument, stage: number): ActorDocument => ({
+      ...actor,
+      items: actor.items.map((it) => ({
+        ...it,
+        system: { ...it.system, status: { onset: false, stage, progress: 0 } },
+      })),
+    });
+    const declined = await refuse(await refuse(sick));
+    expect([names(declined), questions]).toEqual([['Fever'], 1]);
+    const back = await refuse(atStage(await refuse(atStage(declined, 2)), 1));
+    expect([names(back), questions]).toEqual([['Fever'], 2]);
   });
 });
 

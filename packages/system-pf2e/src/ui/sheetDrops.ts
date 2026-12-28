@@ -33,6 +33,9 @@ export const payloadOf = (data: Record<string, unknown>): SheetDropPayload => ({
   actorId: text(data.actorId) || undefined,
   tokenId: text(data.tokenId) || undefined,
   itemId: text(data.itemId) || undefined,
+  slug: text(data.slug) || undefined,
+  ...(typeof data.conditionValue === 'number' ? { conditionValue: data.conditionValue } : {}),
+  ...(Object.keys(rec(data.rawDocument)).length > 0 ? { rawDocument: rec(data.rawDocument) } : {}),
 });
 
 /** Item of the sheet itself that is being dragged. */

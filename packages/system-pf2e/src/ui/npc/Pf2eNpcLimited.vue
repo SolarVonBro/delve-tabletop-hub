@@ -9,7 +9,7 @@ import { isUnidentifiedEffect } from '../../hud/effects.js';
 import { itemCard } from '../../hud/itemCards.js';
 import { resolvePf2eIcon } from '../../icons/index.js';
 import type { NpcSystemData } from '../../schemas/index.js';
-import { getConditionLabel, isEncumberedByGear, type Pf2eLocale } from '../pf2eSheetHelpers.js';
+import { getConditionLabel, linkedConditionsOf, type Pf2eLocale } from '../pf2eSheetHelpers.js';
 import { actOnSheet } from '../sheetRolls.js';
 
 /** Sheet of a player with limited access (`limited/npc-sheet.hbs` of `foundryvtt/pf2e`). */
@@ -41,11 +41,15 @@ const portrait = computed(
 
 const active = computed((): [string, unknown][] => {
   void props.ctx.revision.value;
-  const stored = Object.entries(props.rawSys.conditions).filter(
-    ([, value]) => value === true || (typeof value === 'number' && value > 0),
+  const all = new Map<string, unknown>(
+    Object.entries(props.rawSys.conditions).filter(
+      ([, value]) => value === true || (typeof value === 'number' && value > 0),
+    ),
   );
-  const known = props.rawSys.conditions.encumbered || !isEncumberedByGear(props.ctx, props.actor);
-  return known ? stored : [...stored, ['encumbered', true]];
+  for (const { slug, value } of linkedConditionsOf(props.ctx, props.actor)) {
+    all.set(slug, value ?? true);
+  }
+  return [...all];
 });
 /** The texts of the conditions are in the compendium. */
 watch(

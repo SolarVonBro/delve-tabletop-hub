@@ -161,19 +161,15 @@ function fullHeroActor(): ActorDocument {
         type: 'affliction',
         system: {
           slug: 'giant-centipede-venom',
-          category: 'poison',
-          saveType: 'fortitude',
-          saveDC: 17,
-          stage: 1,
-          stages: [
-            { stage: 1, duration: '1 round', damage: '1d6', description: '1d6 poison' },
-            {
-              stage: 2,
-              duration: '1 round',
-              damage: '1d8',
-              description: '1d8 poison + flat-footed',
-            },
-          ],
+          traits: { value: ['poison'], rarity: 'common' },
+          save: { type: 'fortitude', value: 17 },
+          status: { onset: false, stage: 1, progress: 0 },
+          stages: ['1d6', '1d8'].map((formula) => ({
+            damage: [{ formula, damageType: 'poison', category: null }],
+            conditions: [],
+            effects: [],
+            duration: { value: 1, unit: 'rounds' },
+          })),
         },
       }),
     ],

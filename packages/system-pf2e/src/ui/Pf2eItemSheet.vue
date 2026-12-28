@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
-import type { ItemDocument } from '@delve/shared';
+import { computed, ref, watch } from 'vue';
+import { USER_ROLES, type ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import {
   DuiActionGlyph,
@@ -34,6 +34,7 @@ import Pf2eItemRulesTab from './item/Pf2eItemRulesTab.vue';
 import Pf2eItemSidebar from './item/Pf2eItemSidebar.vue';
 import Pf2eMystifyPanel from './item/Pf2eMystifyPanel.vue';
 import Pf2eTagField from './item/Pf2eTagField.vue';
+import { settledChange } from './item/settledChange.js';
 import {
   hasRarity,
   hasSidebar,
@@ -78,6 +79,14 @@ const variantOf = computed(() => {
 
 const isPhysical = computed(() => PHYSICAL_ITEM_TYPES.has(item.value?.type ?? ''));
 
+/** The table sets who may look into the rules of items (`minimumRulesUI`). */
+const seesRules = computed(
+  () =>
+    props.ctx.isGm ||
+    (props.ctx.viewerRole ?? USER_ROLES.PLAYER) >=
+      Number(props.ctx.getSystemSetting?.('minimumRulesUI') ?? USER_ROLES.ASSISTANT),
+);
+
 const activeTab = ref('description');
 const tabs = computed<TabItem[]>(() => [
   { id: 'description', label: t('pf2e.common.description') },
@@ -85,12 +94,17 @@ const tabs = computed<TabItem[]>(() => [
   ...(isPhysical.value && props.ctx.isGm && item.value && !isAttached(props.ctx, item.value.id)
     ? [{ id: 'mystification', label: t('pf2e.itemSheet.mystification') }]
     : []),
-  ...(variantOf.value ? [] : [{ id: 'rules', label: t('pf2e.item.rules') }]),
+  ...(variantOf.value || !seesRules.value ? [] : [{ id: 'rules', label: t('pf2e.item.rules') }]),
 ]);
+// The tab may go while it is open: the table takes the rights away, the item is not a thing any more
+watch(tabs, (left) => {
+  if (!left.some(({ id }) => id === activeTab.value)) activeTab.value = 'description';
+});
 
 function patchSystem(patch: Record<string, unknown>): void {
   if (!props.ctx.editable || !raw.value) return;
-  props.ctx.updateDocument({ system: { ...rec(raw.value.system), ...patch } });
+  const change = settledChange(raw.value.type, sys.value, patch);
+  props.ctx.updateDocument({ system: { ...rec(raw.value.system), ...change } });
 }
 function patchNested(key: string, patch: Record<string, unknown>): void {
   patchSystem({ [key]: { ...rec(sys.value[key]), ...rec(rec(raw.value?.system)[key]), ...patch } });
@@ -124,7 +138,9 @@ const traits = computed<string[]>(() => {
 });
 const rarity = computed(() => (text(rec(sys.value.traits).rarity) || 'common') as Rarity);
 const showsTraits = computed(() => validTraitsOf(item.value?.type ?? '').length > 0);
-const options = computed(() => traitOptions(item.value?.type ?? '', loc.value));
+const options = computed(() =>
+  traitOptions(item.value?.type ?? '', loc.value, String(sys.value.category ?? '')),
+);
 
 const pickIcon = (): void =>
   props.ctx.openFilePicker?.({
@@ -164,7 +180,20 @@ function sendToChat(): void {
 </script>
 
 <template>
-  <div v-if="item" class="pf2e-sheet">
+  <!-- With limited access the host sends only the name and the picture -->
+  <div v-if="item && ctx.isLimited" class="pf2e-sheet" data-testid="pf2e-item-limited">
+    <header class="pf2e-header head">
+      <span class="icon">
+        <img :src="itemImageUrl(ctx, item.img, item.type)" :alt="item.name" />
+      </span>
+      <div class="facts">
+        <h2 class="pf2e-name-title title">{{ item.name }}</h2>
+        <p class="pf2e-muted variant">{{ t('pf2e.itemSheet.limited') }}</p>
+      </div>
+    </header>
+  </div>
+
+  <div v-else-if="item" class="pf2e-sheet">
     <header class="pf2e-header head">
       <button
         type="button"
@@ -324,11 +353,13 @@ function sendToChat(): void {
           />
 
           <Pf2eItemRulesTab
-            v-else
+            v-else-if="activeTab === 'rules' && seesRules"
             :ctx="ctx"
+            :item="item"
             :rules="rules"
             :locale="loc"
             @update-rules="patchSystem({ rules: $event })"
+            @update-slug="patchSystem({ slug: $event })"
           />
         </DuiTabs>
       </div>

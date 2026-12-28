@@ -203,7 +203,9 @@ watch(
   () => props.flash,
   () => {
     const off = { boxShadow: '0 0 0 transparent' };
-    const on = { boxShadow: '0 0 14px 3px var(--dui-accent), inset 0 0 14px 3px var(--dui-accent)' };
+    const on = {
+      boxShadow: '0 0 14px 3px var(--dui-accent), inset 0 0 14px 3px var(--dui-accent)',
+    };
     portraitEl.value?.animate?.([off, on, on, on, off], { duration: 200, iterations: 2 });
   },
 );
@@ -262,11 +264,7 @@ const drawers = computed<readonly TokenHudDrawerGroup[]>(() => {
 });
 
 const hasContent = computed(() =>
-  Boolean(
-    props.model ||
-      props.actions.length > 0 ||
-      (props.hpMax !== null && props.hpMax > 0),
-  ),
+  Boolean(props.model || props.actions.length > 0 || (props.hpMax !== null && props.hpMax > 0)),
 );
 
 const activeDrawer = computed<TokenHudDrawerGroup | null>(() => {
@@ -309,12 +307,20 @@ const activeStatusMap = computed(() => {
   return map;
 });
 
+/** Conditions the system tells more about than their value: they have chips of their own. */
+const toldConditions = computed(
+  () =>
+    new Set(
+      (props.model?.activeEffects ?? []).flatMap((e) => (e.group === 'condition' ? [e.slug] : [])),
+    ),
+);
+
 const activeConditionEntries = computed(() => {
   const bySlug = new Map(props.conditions.map((c) => [c.slug, c]));
   const out: Array<{ spec: ConditionVisualSpec; value: number | null; label: string }> = [];
   for (const [slug, value] of activeStatusMap.value.entries()) {
     const spec = bySlug.get(slug);
-    if (!spec) continue;
+    if (!spec || toldConditions.value.has(slug)) continue;
     out.push({
       spec,
       value,
@@ -349,7 +355,8 @@ const shortcutCount = computed(() =>
   ),
 );
 const isNpc = computed(() => props.model?.actorType === 'npc');
-const fillShortcuts = (): HudShortcutSlots => generateFillShortcuts(drawers.value, shortcutCount.value);
+const fillShortcuts = (): HudShortcutSlots =>
+  generateFillShortcuts(drawers.value, shortcutCount.value);
 
 /** Stored slots of the open set, or the automatic ones. A change saves everything that is shown. */
 const currentSlots = computed<HudShortcutSlots>(() => {
@@ -423,7 +430,9 @@ function onShortcutAssign(slot: number, ev: DragEvent): void {
   const payload = withHudCard(readDragPayload(ev), props.model?.drawers ?? []);
   if (payload?.kind === 'Macro') {
     const { id: ref, name, img } = payload;
-    saveSlots(putShortcut(currentSlots.value, slot, { type: 'macro', ref, name, img: img ?? null }));
+    saveSlots(
+      putShortcut(currentSlots.value, slot, { type: 'macro', ref, name, img: img ?? null }),
+    );
   } else if (!payload?.hud) {
     emit('shortcut-refused', 'notHud');
   } else if (payload.actorId !== props.actorKey) {
@@ -444,7 +453,6 @@ function onShortcutRun(run: HudShortcutRun): void {
   else if (run.type === 'macro') emit('run-macro', run.macroId);
   else emit('trigger-drawer-item', run.payload);
 }
-
 </script>
 
 <template>
@@ -512,7 +520,7 @@ function onShortcutRun(run: HudShortcutRun): void {
           v-tooltip="locale === 'ru' ? c.labelRu : c.labelEn"
           type="button"
           class="cp-tile"
-          :class="{ active: activeStatusMap.has(c.slug) }"
+          :class="{ active: activeStatusMap.has(c.slug) || toldConditions.has(c.slug) }"
           :data-condition-slug="c.slug"
           draggable="true"
           @dragstart="
@@ -527,7 +535,12 @@ function onShortcutRun(run: HudShortcutRun): void {
           @click.left="emit('increment-status', c)"
           @contextmenu.prevent="emit('decrement-status', c)"
         >
-          <img :src="c.img" :alt="locale === 'ru' ? c.labelRu : c.labelEn" class="cp-img" draggable="false" />
+          <img
+            :src="c.img"
+            :alt="locale === 'ru' ? c.labelRu : c.labelEn"
+            class="cp-img"
+            draggable="false"
+          />
           <span v-if="activeStatusMap.get(c.slug)" class="cp-val">
             {{ activeStatusMap.get(c.slug) }}
           </span>
@@ -558,9 +571,13 @@ function onShortcutRun(run: HudShortcutRun): void {
         :key="`ef-${ef.id}`"
         v-tooltip="ef.tooltip || ef.label"
         type="button"
-        class="eff-orb is-effect"
+        class="eff-orb"
+        :class="{ 'is-effect': ef.group !== 'condition' }"
         @click.left="
-          effectClick($event, () => ef.increaseActionId && emit('hud-action', ef.increaseActionId))
+          effectClick($event, () => {
+            const action = ef.rollActionId ?? ef.increaseActionId;
+            if (action) emit('hud-action', action);
+          })
         "
         @contextmenu.prevent="
           effectClick($event, () => {
@@ -571,7 +588,7 @@ function onShortcutRun(run: HudShortcutRun): void {
       >
         <img v-if="ef.img" :src="ef.img" :alt="ef.label" class="eff-img" draggable="false" />
         <DuiIcon v-else name="sparkles" :size="16" />
-        <span v-if="ef.duration || ef.badge" class="eff-badge">{{ ef.duration || ef.badge }}</span>
+        <span v-if="ef.badge || ef.duration" class="eff-badge">{{ ef.badge || ef.duration }}</span>
       </button>
 
       <button
@@ -693,7 +710,13 @@ function onShortcutRun(run: HudShortcutRun): void {
           draggable="false"
           @load="onAvatarLoad"
         />
-        <img v-else-if="portrait" :src="portrait" :alt="tokenName" class="port-img" draggable="false" />
+        <img
+          v-else-if="portrait"
+          :src="portrait"
+          :alt="tokenName"
+          class="port-img"
+          draggable="false"
+        />
         <DuiIcon v-else name="user" :size="44" class="port-fallback" />
 
         <!-- Name Banner overlaid across top of Portrait -->
@@ -765,7 +788,11 @@ function onShortcutRun(run: HudShortcutRun): void {
                 @blur="commitPool('set-temp-hp', hpTemp, $event)"
               />
             </div>
-            <div v-if="hpMax !== null && hpMax > 0" class="pv-cell pv-hp" :title="t('game.hud.hpInputHint')">
+            <div
+              v-if="hpMax !== null && hpMax > 0"
+              class="pv-cell pv-hp"
+              :title="t('game.hud.hpInputHint')"
+            >
               <DuiIcon name="heart" :size="12" class="ico-hp" />
               <input
                 v-model="hpDraft"
@@ -786,14 +813,20 @@ function onShortcutRun(run: HudShortcutRun): void {
           <div class="pv-row">
             <button
               v-if="model?.ac"
-              v-tooltip="`${model.ac.tooltip || model.ac.value}${takeCoverToggle ? ` · ${takeCoverToggle.label}` : ''}`"
+              v-tooltip="
+                `${model.ac.tooltip || model.ac.value}${takeCoverToggle ? ` · ${takeCoverToggle.label}` : ''}`
+              "
               type="button"
               class="pv-btn pv-ac"
               :class="{ active: takeCoverToggle?.active }"
               data-testid="persistent-hud-ac"
               @click="takeCoverToggle && emit('hud-action', takeCoverToggle.id)"
             >
-              <DuiIcon :name="takeCoverToggle?.active ? 'brick-wall' : 'shield'" :size="13" class="ico-ac" />
+              <DuiIcon
+                :name="takeCoverToggle?.active ? 'brick-wall' : 'shield'"
+                :size="13"
+                class="ico-ac"
+              />
               <strong>{{ model.ac.value }}</strong>
             </button>
 
@@ -1002,7 +1035,11 @@ function onShortcutRun(run: HudShortcutRun): void {
 
           <!-- Wounded Slider -->
           <div v-if="model?.dying" v-tooltip="t('game.hud.woundedLabel')" class="res-slider">
-            <DuiIcon name="heart-pulse" :size="13" :class="model.dying.wounded > 0 ? 'ico-danger' : 'ico-muted'" />
+            <DuiIcon
+              name="heart-pulse"
+              :size="13"
+              :class="model.dying.wounded > 0 ? 'ico-danger' : 'ico-muted'"
+            />
             <button
               type="button"
               class="sl-arr"
@@ -1505,7 +1542,12 @@ button.det-item:disabled {
   font-size: 0.96rem;
   font-weight: 700;
   color: #f6eedc;
-  background: linear-gradient(90deg, rgba(0, 0, 0, 0.25), rgba(0, 0, 0, 0.78) 50%, rgba(0, 0, 0, 0.25));
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.25),
+    rgba(0, 0, 0, 0.78) 50%,
+    rgba(0, 0, 0, 0.25)
+  );
   text-shadow: 0 1px 3px #000;
   white-space: nowrap;
   overflow: hidden;
@@ -1699,7 +1741,9 @@ button.det-item:disabled {
   color: var(--dui-text);
   font-size: 13px;
   cursor: pointer;
-  transition: background 110ms ease, border-color 110ms ease;
+  transition:
+    background 110ms ease,
+    border-color 110ms ease;
 }
 
 .stat-cell:hover {

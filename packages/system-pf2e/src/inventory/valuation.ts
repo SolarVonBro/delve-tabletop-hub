@@ -41,6 +41,10 @@ export interface ItemSource {
   readonly level: unknown;
   readonly price: unknown;
   readonly traits: unknown;
+  /** Of feats: their traits decide about them, too. */
+  readonly category?: unknown;
+  readonly onlyLevel1?: unknown;
+  readonly maxTakable?: unknown;
 }
 
 /** The item as it is stored: a prepared one without what preparation added. */

@@ -14,6 +14,8 @@ export interface DirectoryItem {
   delveSynced?: boolean;
   active?: boolean;
   ownership?: OwnershipConfig;
+  /** With limited access there is nothing but the name and the picture: no copy can be made of it. */
+  nameOnly?: boolean;
   rawDocument?: Record<string, unknown>;
 }
 

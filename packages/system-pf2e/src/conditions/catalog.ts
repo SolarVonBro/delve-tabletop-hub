@@ -434,7 +434,7 @@ export const CONDITION_CATALOG: Record<ConditionSlug, ConditionSpec> = {
   },
   'persistent-damage': {
     slug: 'persistent-damage',
-    ru: 'Тикающий урон',
+    ru: 'Продолжительный урон',
     en: 'Persistent Damage',
     valued: false,
   },

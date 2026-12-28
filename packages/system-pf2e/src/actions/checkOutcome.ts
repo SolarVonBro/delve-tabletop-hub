@@ -18,11 +18,12 @@ import { livePreparation, preparePf2eActor, type NpcDerivedData } from '../actor
 import {
   AFFLICTION_SAVE,
   afflictionDc,
+  afflictionName,
   stageAfterSave,
-  stageDamageRoll,
 } from '../combat/afflictions.js';
 import { readPersistentDamage } from '../combat/persistence.js';
 import { persistentTypeName, RECOVERY_DC } from '../combat/persistentDamage.js';
+import { sufferedPersistentDamage } from '../combat/persistentRecovery.js';
 import {
   CONDITION_CATALOG,
   normalizeConditionSlug,
@@ -36,6 +37,8 @@ import {
   itemSlugOf,
   pf2eEffectLibrary,
   slugRef,
+  statusOf,
+  withStatus,
 } from '../effects/index.js';
 import { num, publicImgOf, publicNameOf, rec, text } from '../hud/shared.js';
 import { getStatistic } from '../hud/stats.js';
@@ -67,9 +70,7 @@ type Who = 'self' | 'target';
 const CREATURES = new Set(['character', 'npc', 'familiar']);
 
 const prepared = (actor: ActorDocument | null): ActorDocument | null =>
-  !actor || actor.system.derived !== undefined
-    ? actor
-    : preparePf2eActor(actor, livePreparation());
+  !actor || actor.system.derived !== undefined ? actor : preparePf2eActor(actor, livePreparation());
 
 /** Conditions of a token and its actor by slug. */
 export function conditionsOf(
@@ -191,7 +192,8 @@ export function resolveCheck(input: CheckTargetInput): CheckTargetResult | null 
   const ru = (input.locale ?? 'ru') === 'ru';
   const target = prepared(input.targetActor);
   if (check.action === RECOVERY) {
-    const entry = readPersistentDamage(input.actor).find(({ id }) => id === check.item);
+    const suffered = sufferedPersistentDamage(prepared(input.actor));
+    const entry = suffered.find(({ id }) => id === check.item);
     return entry ? { dc: entry.dc ?? RECOVERY_DC } : null;
   }
   if (check.action === AFFLICTION_SAVE) {
@@ -372,7 +374,10 @@ function recoveryOutcome(
   };
 }
 
-/** The affliction moves to another stage, which deals its damage, or ends. */
+/**
+ * The affliction moves to another stage or ends. What the stage does to the creature follows from the
+ * change of the item (`afflictionEvents.ts`).
+ */
 function afflictionOutcome(
   { check, degree, actor }: CheckOutcomeInput,
   t: (ru: string, en: string) => string,
@@ -380,32 +385,41 @@ function afflictionOutcome(
 ): CheckOutcomeResult | null {
   const item = afflictionOf(actor, check);
   if (!item || !degree) return null;
-  const before = Math.max(1, num(item.system.stage, 1));
-  const { stage, successes } = stageAfterSave(item, degree);
+  const name = afflictionName(item, locale);
+  const before = statusOf(item);
+  const { stage, successes, repeats = false } = stageAfterSave(item, degree);
   if (stage === 0) {
     return {
       changes: [{ who: 'self', removeItemIds: [item.id] }],
-      lines: [t(`Недуг прошёл: ${item.name}`, `The affliction is over: ${item.name}`)],
+      lines: [t(`Недуг прошёл: ${name}`, `The affliction is over: ${name}`)],
     };
   }
-  const moved: ItemDocument = {
-    ...item,
-    system: { ...item.system, stage, virulentSuccesses: successes },
+  const moved = withStatus(item, {
+    stage,
+    progress: successes,
+    repeats: repeats ? before.repeats + 1 : before.repeats,
+    // The time of the stage starts anew, that of the onset goes on
+    entered: before.onset ? before.entered : null,
+  });
+  const line = (): string => {
+    if (before.onset) {
+      return t(
+        `Недуг подействует, когда пройдёт инкубационный период: стадия ${stage}`,
+        `The affliction takes hold after its onset: stage ${stage}`,
+      );
+    }
+    if (repeats) return t(`Стадия ${stage} повторяется`, `Stage ${stage} repeats`);
+    if (stage !== before.stage) {
+      return t(`Стадия: ${before.stage} → ${stage}`, `Stage: ${before.stage} → ${stage}`);
+    }
+    return t(
+      `Стадия прежняя: ${stage} (нужен ещё один успех подряд)`,
+      `The stage stays: ${stage} (one more success in a row is needed)`,
+    );
   };
-  const damage = stage === before ? null : stageDamageRoll(item, stage, locale);
   return {
     changes: [{ who: 'self', removeItemIds: [item.id], addItems: [moved] }],
-    lines: [
-      stage === before
-        ? successes > 0
-          ? t(
-              `Стадия прежняя: ${stage} (нужен ещё один успех подряд)`,
-              `The stage stays: ${stage} (one more success in a row is needed)`,
-            )
-          : t(`Стадия прежняя: ${stage}`, `The stage stays: ${stage}`)
-        : t(`Стадия: ${before} → ${stage}`, `Stage: ${before} → ${stage}`),
-    ],
-    rolls: damage ? [damage] : [],
+    lines: [line()],
   };
 }
 
@@ -483,7 +497,9 @@ function trickOutcome(
         removeItemIds: actor.items.filter(isSame).map((it) => it.id),
       },
     ],
-    lines: [t(`Предмет подчинился до конца хода: ${name}`, `Usable until the end of the turn: ${name}`)],
+    lines: [
+      t(`Предмет подчинился до конца хода: ${name}`, `Usable until the end of the turn: ${name}`),
+    ],
   };
 }
 

@@ -29,6 +29,7 @@ import type {
   TokenGroupRef,
   TokenRemains,
   UserDocument,
+  UserRole,
   DamageVocabulary,
 } from '@delve/shared';
 import type { DelvePluginManifest } from './manifest.js';
@@ -174,6 +175,12 @@ export interface ItemTypeDefinition<TSystem = Record<string, unknown>> {
 export interface ActorChangeEffects {
   /** Merged into the system data of the actor, or into the delta of an unlinked token. */
   readonly systemPatch: Record<string, unknown>;
+  /** Conditions the change brings or, with `null`, takes away. */
+  readonly conditions?: Readonly<Record<string, number | true | null>>;
+  /** New versions of items the actor has. */
+  readonly items?: readonly ItemDocument[];
+  /** Rolls the change calls for: the damage of a new stage. */
+  readonly rolls?: readonly SheetRollRequest[];
   /** Told only to the owners of the actor. */
   readonly messages?: ReadonlyArray<Readonly<Record<'ru' | 'en', string>>>;
 }
@@ -183,7 +190,11 @@ export interface SystemDataPipeline {
    * Called when an actor (or the actor of an unlinked token) is edited, by the one who edits it,
    * with source data from before and after the change.
    */
-  onActorChanged?: (before: ActorDocument, after: ActorDocument) => ActorChangeEffects | null;
+  onActorChanged?: (
+    before: ActorDocument,
+    after: ActorDocument,
+    locale: 'ru' | 'en',
+  ) => ActorChangeEffects | null;
   /** `tokenId`: the actor of an unlinked token, who shares its id with every copy. */
   prepareActorData?: (actor: ActorDocument, tokenId?: string | null) => ActorDocument | void;
   prepareItemData?: (item: ItemDocument, parentActor?: ActorDocument | null) => ItemDocument | void;
@@ -624,6 +635,7 @@ export interface EffectTrackInput {
   readonly conditions: readonly string[];
   readonly clock: GameClock;
   readonly getSetting?: (key: string) => unknown;
+  readonly locale?: 'ru' | 'en';
 }
 
 export interface EffectTrackResult {
@@ -633,6 +645,8 @@ export interface EffectTrackResult {
   readonly endConditions: readonly string[];
   /** Values of new effects that were rolled. */
   readonly rolls?: readonly EffectRoll[];
+  /** What the time asks of the creature: a saving throw against an affliction. */
+  readonly cards?: readonly SheetChatCardRequest[];
 }
 
 export interface CombatAutomationProvider {
@@ -691,9 +705,9 @@ export interface CombatAutomationProvider {
     getSetting?: (key: string) => unknown,
   ): number | null;
   /**
-   * Applies aura rules to a changed board and returns what to add to or take from the tokens. The first call
-   * for a scene only records who already stands in which aura; effect items (`addItems`) follow from the
-   * position alone and are given at any call, once per actor. Runs on the host only.
+   * Applies aura rules to a changed board and returns what to add to or take from the tokens. Effect items
+   * (`addItems`) follow from the position alone and are given at any call, once per actor. Runs on the
+   * host only.
    */
   evaluateAuras?(input: AuraAutomationInput): readonly AuraAutomationAction[];
 }
@@ -714,8 +728,6 @@ export interface AuraAutomationInput {
   ) => boolean;
   readonly gridSize?: number;
   readonly gridDistance?: number;
-  /** World time in seconds (24-hour immunities). */
-  readonly worldTimeSeconds?: number;
   /** A turn that starts or ends now: aura effects with that event reach the token whose turn it is. */
   readonly event?: { readonly type: 'turn-start' | 'turn-end'; readonly tokenId: string };
   /** Language of the items the system creates. */
@@ -728,7 +740,7 @@ export interface AuraAutomationInput {
 }
 
 export interface AuraAutomationAction {
-  readonly kind: 'apply' | 'remove' | 'immune' | 'resisted';
+  readonly kind: 'apply' | 'remove';
   readonly sourceTokenId: string;
   readonly targetTokenId: string;
   readonly auraSlug: string;
@@ -872,6 +884,9 @@ export interface SheetDropPayload {
   packId?: string;
   documentType?: string;
   rawDocument?: Record<string, unknown>;
+  /** Name of a dragged condition in the system, and its value. */
+  slug?: string;
+  conditionValue?: number | null;
   /** Actor the item was dragged from, when it was another sheet. */
   actorId?: string;
   /** Token the item was dragged from: an unlinked one carries things of its own. */
@@ -902,6 +917,10 @@ export interface SheetContext<
   getRawDocument(): TDoc | null;
   readonly revision: { readonly value: number };
   readonly isGm: boolean;
+  /** Role of the viewer among the users of the world (`USER_ROLES`). */
+  readonly viewerRole?: UserRole;
+  /** Color of the user that this actor, or the owner of this item, belongs to. */
+  getUserColor?(): string | undefined;
   readonly permission: OwnershipLevel;
   /** `true` when viewer can edit (`isGm || permission >= OWNER`). */
   readonly editable: boolean;
@@ -1040,6 +1059,8 @@ export interface ActorPanelRegistration {
   readonly icon?: string;
   /** An open window comes to the front instead of closing at the second click. */
   readonly staysOpen?: boolean;
+  /** One window per actor, whatever `arg` says. */
+  readonly single?: boolean;
   /** `null` when the actor has nothing of the kind: the window does not open. */
   title(actor: ActorDocument, arg: string, locale: 'ru' | 'en'): string | null;
 }
@@ -1345,7 +1366,11 @@ export interface TokenHudEffectBadge {
   readonly removeActionId?: string;
   /** Source item of the effect (missing for plain conditions). */
   readonly itemId?: string;
-  readonly group?: 'affliction' | 'effect';
+  /**
+   * A condition here is one the system knows more about than its value: something else keeps it on the
+   * creature, or there are several of the kind. It takes the place of the status with its slug.
+   */
+  readonly group?: 'affliction' | 'condition' | 'effect';
   readonly description?: string;
   /** Localized remaining duration, e.g. "3 rounds remaining". */
   readonly remaining?: string;
@@ -1360,6 +1385,14 @@ export interface TokenHudEffectBadge {
   readonly increaseActionId?: string;
   readonly decreaseActionId?: string;
   readonly chatActionId?: string;
+  /** Opens the sheet or the editor behind it. */
+  readonly editActionId?: string;
+  /** Click, when it does something else than count up: rolls the damage. */
+  readonly rollActionId?: string;
+  /** One more button of the tooltip. */
+  readonly extraAction?: { readonly label: string; readonly actionId: string };
+  /** What keeps it on the creature, in the viewer's language. */
+  readonly appliedBy?: string;
 }
 
 export interface TokenHudShieldInfo {
@@ -1813,6 +1846,8 @@ export interface TextDamageLink {
   readonly title?: string;
   /** The creature changes the damage of the text. */
   readonly altered?: boolean;
+  /** What a creature gets when the link is dropped on it: persistent damage. */
+  readonly dragItem?: ItemDocument;
 }
 
 /** How a link to an area (`@Template[cone|distance:15]`) looks. */
@@ -1891,6 +1926,8 @@ export interface TokenSyncContext {
   readonly rulesBasedVision?: boolean;
   readonly autoscale?: boolean;
   readonly isCreate?: boolean;
+  /** Colour of the user who plays the actor: that of the character's player, else of the game master. */
+  readonly userColor?: string;
 }
 
 export interface TokenSyncPatchResult {
@@ -2012,46 +2049,6 @@ export interface CombatHooksDefinition {
 export interface CompendiumPackRegistration {
   pack: CompendiumPackDocument;
   entries: SearchableEntry[];
-}
-
-export interface RuleBuilderFieldSpec {
-  readonly name: string;
-  readonly labelRu: string;
-  readonly labelEn: string;
-  readonly type: 'text' | 'number' | 'boolean' | 'select' | 'string-list' | 'json';
-  readonly default?: unknown;
-  readonly placeholder?: string;
-  readonly options?: readonly {
-    readonly value: string;
-    readonly labelRu: string;
-    readonly labelEn: string;
-  }[];
-}
-
-export interface RuleBuilderKeySpec {
-  readonly key: string;
-  readonly category: string;
-  readonly labelRu: string;
-  readonly labelEn: string;
-  readonly descriptionRu: string;
-  readonly fields: readonly RuleBuilderFieldSpec[];
-}
-
-export interface RuleBuilderTemplateSpec {
-  readonly id: string;
-  readonly labelRu: string;
-  readonly labelEn: string;
-  readonly descriptionRu: string;
-  readonly category: string;
-  readonly rule: Record<string, unknown>;
-}
-
-export interface RuleBuilderConfig {
-  readonly systemId: string;
-  readonly titleRu?: string;
-  readonly keys: readonly RuleBuilderKeySpec[];
-  readonly templates: readonly RuleBuilderTemplateSpec[];
-  readonly validateRule?: (raw: unknown) => { ok: boolean; error?: string };
 }
 
 // ---------------------------------------------------------------------------
@@ -2218,6 +2215,8 @@ export interface ActorItemsChange {
   readonly remove: readonly string[];
   /** Fields of the system data that change as well: coins go into the purse, not among the items. */
   readonly system?: Readonly<Record<string, unknown>>;
+  /** Window over the actor where the user goes on: a condition that is more than a value. */
+  readonly panel?: { readonly id: string; readonly arg: string };
   readonly notices: readonly { readonly level: 'info' | 'warning'; readonly text: string }[];
 }
 
@@ -2448,7 +2447,6 @@ export interface GameSystemContext extends PluginContext {
   registerCharacterBuilder(reg: CharacterBuilderRegistration): Disposable;
   registerSystemTool(reg: SystemToolRegistration): Disposable;
   registerWorldSettings(settings: ReadonlyArray<SettingDefinition<unknown>>): Disposable;
-  registerRuleBuilderConfig(config: RuleBuilderConfig): Disposable;
   registerDelveActorMapper(mapper: DelveActorMapper): Disposable;
   /** What a player who does not own an actor receives of it: the host cuts the rest off before sending. */
   registerActorView(filter: ActorViewFilter): Disposable;

@@ -20,7 +20,7 @@ import {
   type NpcDerivedData,
   type VehicleDerivedData,
 } from '../actors/index.js';
-import { encumberedIcon } from '../actors/encumbrance.js';
+import { conditionIcons, type LinkedCondition } from '../actors/conditionState.js';
 import { specialResources } from '../crafting/resources.js';
 import { focusPoolOf } from '../spells/index.js';
 import { pf2eAuraToTokenAura } from '../combat/auras.js';
@@ -55,8 +55,7 @@ function actorTokenDimensions(
   if (actor.type === 'vehicle') {
     const space = (
       actor.system.details as
-        | { space?: { wide?: unknown; long?: unknown; high?: unknown } }
-        | undefined
+        { space?: { wide?: unknown; long?: unknown; high?: unknown } } | undefined
     )?.space;
     const wide = Number(space?.wide);
     const long = Number(space?.long);
@@ -130,6 +129,10 @@ function extractConditionSlugs(actor: ActorDocument, token: TokenDocument): Set<
     const slug = raw.split(':')[0]?.toLowerCase();
     if (slug) set.add(slug);
   }
+  const { linkedConditions } = (actor.system.derived ?? {}) as {
+    linkedConditions?: readonly LinkedCondition[];
+  };
+  for (const { slug } of linkedConditions ?? []) set.add(slug);
   return set;
 }
 
@@ -141,8 +144,6 @@ interface OverrideBackup<T> {
   applied: T;
 }
 
-type TokenLightOverride = Pick<TokenDocument['light'], 'bright' | 'dim' | 'color' | 'alpha'>;
-
 /**
  * Kept in `flags.pf2e._gmTokenOverrides`: Foundry never saves these overrides, Delve writes them into the
  * token, so the original has to be stored to come back when the effect ends. `_gm` keys never reach players.
@@ -152,7 +153,10 @@ interface TokenOverrideBackups {
   image?: OverrideBackup<{ src: string; assetHash: string | null }>;
   /** Magnitudes of the texture scale; the sign (mirroring) stays with the token. */
   scale?: OverrideBackup<{ x: number; y: number }>;
-  light?: OverrideBackup<TokenLightOverride>;
+  tint?: OverrideBackup<string | null>;
+  alpha?: OverrideBackup<number>;
+  ring?: OverrideBackup<TokenDocument['ring']>;
+  light?: OverrideBackup<TokenDocument['light']>;
 }
 
 /** Value without the override: what the user has set, even if it was changed while the override was active. */
@@ -434,40 +438,36 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
     }
     if (wantedScale) nextBackups.scale = { original: baseScale, applied: wantedScale };
 
+    /** The value a rule puts in place of that of the token, which is kept to come back later. */
+    const overridden = <K extends 'tint' | 'alpha' | 'ring' | 'light', T>(
+      key: K,
+      current: T,
+      wanted: T | undefined,
+      fallback: T,
+    ): T => {
+      const backup = backups[key] as OverrideBackup<T> | undefined;
+      const original = valueWithoutOverride(current, wanted, backup, fallback);
+      if (wanted === undefined) return original;
+      (nextBackups as Record<K, OverrideBackup<T>>)[key] = { original, applied: wanted };
+      return wanted;
+    };
+
     const nextScale = wantedScale ?? baseScale;
     const nextTexture = {
       ...token.texture,
       ...(wantedImage ?? baseImage),
+      tint: overridden('tint', token.texture.tint, overrides?.tint, proto.texture.tint),
       scaleX: token.texture.scaleX < 0 ? -nextScale.x : nextScale.x,
       scaleY: token.texture.scaleY < 0 ? -nextScale.y : nextScale.y,
     };
     if (!sameJson(nextTexture, token.texture)) patch.texture = nextTexture;
 
-    const lightOf = (light: TokenDocument['light']): TokenLightOverride => ({
-      bright: light.bright,
-      dim: light.dim,
-      color: light.color,
-      alpha: light.alpha,
-    });
-    const currentLight = lightOf(token.light);
-    const lightRule = overrides?.light;
-    const lightBefore = backups.light?.original ?? currentLight;
-    const wantedLight: TokenLightOverride | undefined = lightRule && {
-      bright: lightRule.bright ?? lightBefore.bright,
-      dim: lightRule.dim ?? lightBefore.dim,
-      color: lightRule.color !== undefined ? lightRule.color : lightBefore.color,
-      alpha: lightRule.alpha ?? lightBefore.alpha,
-    };
-    const baseLight = valueWithoutOverride(
-      currentLight,
-      wantedLight,
-      backups.light,
-      lightOf(proto.light),
-    );
-    if (wantedLight) nextBackups.light = { original: baseLight, applied: wantedLight };
-    if (!sameJson(wantedLight ?? baseLight, currentLight)) {
-      patch.light = { ...token.light, ...(wantedLight ?? baseLight) };
-    }
+    const alpha = overridden('alpha', token.alpha, overrides?.alpha, proto.alpha);
+    if (alpha !== token.alpha) patch.alpha = alpha;
+    const ring = overridden('ring', token.ring, overrides?.ring, proto.ring);
+    if (!sameJson(ring, token.ring)) patch.ring = ring;
+    const light = overridden('light', token.light, overrides?.light, proto.light);
+    if (!sameJson(light, token.light)) patch.light = light;
 
     if (Object.keys(nextBackups).length > 0) nextFlags._gmTokenOverrides = nextBackups;
     else delete nextFlags._gmTokenOverrides;
@@ -475,7 +475,11 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
     // 5. Sync `derived.auras` (PF2e Aura Rule Elements) onto `token.auras`, keeping manual non-system auras intact
     const derivedAuras = (derived.auras as readonly Pf2eAuraDefinition[] | undefined) ?? [];
     const manualAuras = token.auras.filter((a) => !a.systemSlug);
-    const systemAuras = derivedAuras.map(pf2eAuraToTokenAura);
+    const { alliance } = (sys.details as { alliance?: unknown } | undefined) ?? {};
+    const isAlly = allianceToDisposition(alliance, prepared.type) === 'friendly';
+    const systemAuras = derivedAuras.map((aura) =>
+      pf2eAuraToTokenAura(aura, { isAlly, userColor: ctx.userColor }),
+    );
     const nextAuras = [...manualAuras, ...systemAuras];
     if (JSON.stringify(nextAuras) !== JSON.stringify(token.auras)) {
       patch.auras = nextAuras;
@@ -505,10 +509,10 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
       }
     }
 
-    // Players without access to the sheet cannot weigh the gear: the token says it to them
+    // Players without access to the sheet cannot derive conditions: the token tells them
     const nextTokenFlags = withShownIcons(
       sameJson(nextFlags, pf2eFlags) ? token.flags : { ...token.flags, pf2e: nextFlags },
-      derived.encumbered === true ? [encumberedIcon()] : [],
+      conditionIcons((derived.linkedConditions as readonly LinkedCondition[]) ?? [], prepared),
     );
     if (!sameJson(nextTokenFlags, token.flags)) patch.flags = nextTokenFlags;
 

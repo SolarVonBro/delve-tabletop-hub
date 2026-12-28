@@ -1,14 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { ItemDocument } from '@delve/shared';
-import {
-  DuiCheckbox,
-  DuiIconButton,
-  DuiNumberField,
-  DuiSelect,
-  type SelectOption,
-  useI18n,
-} from '@delve/ui';
+import { DuiCheckbox, DuiNumberField, DuiSelect, type SelectOption, useI18n } from '@delve/ui';
 import {
   BASE_SHIELDS,
   BASE_WEAPONS,
@@ -19,6 +12,7 @@ import { rec, text } from '../../../hud/shared.js';
 import { weaponAmmoRules } from '../../../inventory/index.js';
 import { WEAPON_GROUP_LABELS } from '../../compendiumBrowserConfig.js';
 import type { Pf2eLocale } from '../../pf2eSheetHelpers.js';
+import Pf2eModularForms from '../abstract/Pf2eModularForms.vue';
 import { traitOptions } from '../itemSheet.js';
 import Pf2eTagField from '../Pf2eTagField.vue';
 import Pf2eApexField from './Pf2eApexField.vue';
@@ -129,16 +123,6 @@ function setPersistent(
 
 // Modular weapons
 const isModular = computed(() => traitsIn(props.sys).includes('modular'));
-const forms = computed(() =>
-  (Array.isArray(props.sys.modular) ? props.sys.modular : []).map((raw) => {
-    const form = rec(raw);
-    return { damageType: text(form.damageType), traits: strings(form.traits) };
-  }),
-);
-const setForm = (index: number, change: Record<string, unknown>): void =>
-  emit('patch-system', {
-    modular: forms.value.map((form, i) => (i === index ? { ...form, ...change } : form)),
-  });
 
 // Combination weapons
 const isCombination = computed(() => traitsIn(props.sys).includes('combination'));
@@ -288,49 +272,14 @@ const setMelee = (change: Record<string, unknown>): void =>
     @patch-system="emit('patch-system', $event)"
   />
 
-  <div v-if="isModular" class="pf2e-card" data-testid="pf2e-item-modular">
-    <div class="pf2e-card-head">
-      {{ t('pf2e.itemSheet.modularForms') }}
-      <DuiIconButton
-        v-if="editable"
-        icon="plus"
-        size="sm"
-        :label="t('pf2e.itemSheet.addForm')"
-        @click="
-          emit('patch-system', { modular: [...forms, { damageType: 'bludgeoning', traits: [] }] })
-        "
-      />
-    </div>
-    <span v-if="forms.length === 0" class="pf2e-muted">{{
-      t('pf2e.itemSheet.modularDefault')
-    }}</span>
-    <div v-for="(form, i) in forms" :key="i" class="form">
-      <DuiSelect
-        :model-value="form.damageType"
-        :options="persistentTypes"
-        :aria-label="t('pf2e.item.damageType')"
-        :disabled="!editable"
-        size="sm"
-        @update:model-value="setForm(i, { damageType: $event })"
-      />
-      <Pf2eTagField
-        :values="form.traits"
-        :options="traitOptions('weapon', locale)"
-        :placeholder="t('pf2e.itemSheet.addTrait')"
-        :editable="editable"
-        :locale="locale"
-        test-id="pf2e-item-form-traits"
-        @change="setForm(i, { traits: $event })"
-      />
-      <DuiIconButton
-        v-if="editable"
-        icon="trash-2"
-        size="sm"
-        :label="t('pf2e.common.delete')"
-        @click="emit('patch-system', { modular: forms.filter((_, at) => at !== i) })"
-      />
-    </div>
-  </div>
+  <Pf2eModularForms
+    v-if="isModular"
+    :sys="sys"
+    type="weapon"
+    :editable="editable"
+    :locale="locale"
+    @change="emit('patch-system', { modular: $event })"
+  />
 
   <div class="pf2e-card" data-testid="pf2e-item-damage">
     <div class="pf2e-card-head">
@@ -463,12 +412,3 @@ const setMelee = (change: Record<string, unknown>): void =>
     </div>
   </div>
 </template>
-
-<style scoped>
-.form {
-  display: grid;
-  grid-template-columns: 180px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-}
-</style>

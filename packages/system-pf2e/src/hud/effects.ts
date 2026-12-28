@@ -1,25 +1,21 @@
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { TokenHudEffectBadge, TokenHudInteractionResult } from '@delve/sdk';
-import { afflictionSaveButton, afflictionSaveRoll } from '../combat/afflictions.js';
+import type { LinkedCondition } from '../actors/conditionState.js';
+import { afflictionCard, afflictionSaveRoll, stageLabel } from '../combat/afflictions.js';
 import {
   conditionTimers,
+  currentSpanOf,
   remainingSeconds,
   removeWithGrants,
   rulesForBadge,
+  statusOf,
+  stepAffliction,
   timedConditionOf,
 } from '../effects/index.js';
-import { resolvePf2eIcon } from '../icons/index.js';
+import { PF2E_CONDITION_VISUALS, resolvePf2eIcon } from '../icons/index.js';
 import { itemCard } from './itemCards.js';
-import {
-  descriptionOf,
-  num,
-  rec,
-  replaceItem,
-  sysOf,
-  text,
-  traitsOf,
-  type HudLocale,
-} from './shared.js';
+import { persistentBadges } from './persistent.js';
+import { descriptionOf, num, rec, replaceItem, sysOf, text, type HudLocale } from './shared.js';
 
 /**
  * Effects panel data and interactions, matching `foundryvtt/pf2e`
@@ -64,7 +60,9 @@ export function effectCounterOf(item: ItemDocument): string | number | null {
 }
 
 export function isUnidentifiedEffect(item: ItemDocument): boolean {
-  return item.type === 'effect' && sysOf(item).unidentified === true;
+  return (
+    (item.type === 'effect' || item.type === 'affliction') && sysOf(item).unidentified === true
+  );
 }
 
 /** Same rule as `ConditionPF2e#isLocked`: held by a parent item or by a grant that restricts deletion. */
@@ -150,22 +148,56 @@ export function conditionDurations(
   );
 }
 
-function stageOf(item: ItemDocument): number {
-  return Math.max(0, num(sysOf(item).stage, 1));
+/** Conditions that something else keeps on the creature: they are shown, but nobody can change them. */
+function linkedBadges(actor: ActorDocument, locale: HudLocale): TokenHudEffectBadge[] {
+  const { linkedConditions = [] } = rec(actor.system.derived) as {
+    linkedConditions?: readonly LinkedCondition[];
+  };
+  const ru = locale === 'ru';
+  return linkedConditions.flatMap(({ slug, value, by }): TokenHudEffectBadge[] => {
+    const visual = PF2E_CONDITION_VISUALS.find((it) => it.slug === slug);
+    if (!visual) return [];
+    const name = ru ? visual.labelRu : visual.labelEn;
+    const label = value === null ? name : `${name} ${value}`;
+    return [
+      {
+        id: `linked:${slug}`,
+        slug,
+        label,
+        tooltip: `${label} (${by[locale]})`,
+        img: visual.img,
+        group: 'condition',
+        ...(value === null ? {} : { badge: String(value) }),
+        description: (ru ? visual.descriptionRu : visual.descriptionEn) ?? '',
+        locked: true,
+        appliedBy: by[locale],
+        chatActionId: `linked-to-chat:${slug}`,
+      },
+    ];
+  });
 }
 
-function maxStageOf(item: ItemDocument): number {
-  const stages = sysOf(item).stages;
-  return Array.isArray(stages) && stages.length > 0 ? stages.length : 1;
+function remainingOf(item: ItemDocument, locale: HudLocale, worldTime?: number): string {
+  if (item.type !== 'affliction') return getRemainingDurationLabel(item, locale, worldTime);
+  const stage = stageLabel(item, locale);
+  if (statusOf(item).entered?.saveDue) {
+    return `${stage}. ${locale === 'ru' ? 'Нужен спасбросок' : 'A saving throw is due'}`;
+  }
+  return `${stage}. ${getRemainingDurationLabel(currentSpanOf(item), locale, worldTime)}`;
 }
 
+/** Everything of the effects panel except plain conditions, which the client reads from the token. */
 export function extractActiveEffects(
   actor: ActorDocument,
   locale: HudLocale,
   worldTime?: number,
+  isGm = false,
 ): TokenHudEffectBadge[] {
   const ru = locale === 'ru';
-  const out: TokenHudEffectBadge[] = [];
+  const out: TokenHudEffectBadge[] = [
+    ...linkedBadges(actor, locale),
+    ...persistentBadges(actor, locale, isGm),
+  ];
   for (const it of actor.items) {
     if (it.type !== 'effect' && it.type !== 'affliction') continue;
     // Shown with the condition it measures
@@ -173,10 +205,10 @@ export function extractActiveEffects(
     const s = sysOf(it);
     const isAffliction = it.type === 'affliction';
     const badge = isAffliction ? null : badgeOf(it);
-    const stage = stageOf(it);
+    const status = isAffliction ? statusOf(it) : null;
     const locked = isLockedEffect(actor, it);
     const expired = s.expired === true;
-    const duration = shortDuration(it, locale, worldTime);
+    const duration = shortDuration(isAffliction ? currentSpanOf(it) : it, locale, worldTime);
     const rules = Array.isArray(s.rules) ? s.rules : [];
     const canIncrease = !locked && !expired && (isAffliction || badge?.type === 'counter');
     out.push({
@@ -185,17 +217,17 @@ export function extractActiveEffects(
       label: it.name,
       img: resolvePf2eIcon(it.img, it.type),
       group: isAffliction ? 'affliction' : 'effect',
-      badge: isAffliction
-        ? stage > 0
-          ? `${ru ? 'Ст.' : 'S'}${stage}`
-          : undefined
+      badge: status
+        ? status.onset
+          ? stageLabel(it, locale)
+          : `${ru ? 'Ст.' : 'S'}${status.stage}`
         : badge
           ? (badge.label ?? String(badge.value))
           : undefined,
       badgeType: isAffliction ? 'counter' : badge?.type,
       description: descriptionOf(it),
       duration,
-      remaining: isAffliction ? undefined : getRemainingDurationLabel(it, locale, worldTime),
+      remaining: remainingOf(it, locale, worldTime),
       expired,
       unidentified: isUnidentifiedEffect(it),
       isAura: rules.some((r) => rec(r).key === 'Aura'),
@@ -207,13 +239,22 @@ export function extractActiveEffects(
       increaseActionId: canIncrease ? `increase-effect:${it.id}` : undefined,
       decreaseActionId: locked ? undefined : `decrease-effect:${it.id}`,
       chatActionId: `effect-to-chat:${it.id}`,
+      editActionId: `edit-effect:${it.id}`,
+      ...(isAffliction
+        ? {
+            extraAction: {
+              label: ru ? 'Спасбросок против недуга' : 'Roll the Saving Throw',
+              actionId: `affliction-save:${it.id}`,
+            },
+          }
+        : {}),
     });
   }
   return out;
 }
 
 const EFFECT_ACTION =
-  /^(increase-effect|decrease-effect|effect-to-chat|remove-effect|toggle-unidentified|(?:card:)?affliction-save):(.+)$/;
+  /^(increase-effect|decrease-effect|effect-to-chat|edit-effect|remove-effect|toggle-unidentified|linked-to-chat|(?:card:)?affliction-save):(.+)$/;
 
 /** Handles effect actions. Returns `undefined` when `actionId` is not an effect action. */
 export function handleEffectAction(
@@ -226,12 +267,21 @@ export function handleEffectAction(
   if (!match) return undefined;
   const [, verb, itemId] = match as unknown as [string, string, string];
   const ru = locale === 'ru';
+  if (verb === 'linked-to-chat') {
+    const visual = PF2E_CONDITION_VISUALS.find(({ slug }) => slug === itemId);
+    if (!visual) return null;
+    const content = (ru ? visual.descriptionRu : visual.descriptionEn) ?? '';
+    return { chatCard: { title: ru ? visual.labelRu : visual.labelEn, content, img: visual.img } };
+  }
   const item = actor.items.find(
     (it) => it.id === itemId && (it.type === 'effect' || it.type === 'affliction'),
   );
   if (!item) return null;
 
+  if (verb === 'edit-effect') return { openItemSheet: { itemId, actorId: actor.id } };
+
   if (verb === 'effect-to-chat') {
+    if (item.type === 'affliction') return { chatCard: afflictionCard(item, locale) };
     if (isUnidentifiedEffect(item)) {
       return {
         chatCard: {
@@ -241,17 +291,7 @@ export function handleEffectAction(
         },
       };
     }
-    if (item.type === 'effect') return { chatCard: itemCard(item, locale) };
-    return {
-      chatCard: {
-        title: item.name,
-        subtitle: `${ru ? 'Стадия' : 'Stage'} ${stageOf(item)}`,
-        traits: traitsOf(item),
-        content: descriptionOf(item),
-        img: resolvePf2eIcon(item.img, item.type),
-        actions: [afflictionSaveButton(item, locale)],
-      },
-    };
+    return { chatCard: itemCard(item, locale) };
   }
 
   if (verb.endsWith('affliction-save')) {
@@ -259,7 +299,7 @@ export function handleEffectAction(
   }
 
   if (verb === 'toggle-unidentified') {
-    return isGm && item.type === 'effect'
+    return isGm
       ? {
           actorItemsPatch: replaceItem(actor, itemId, {
             unidentified: !isUnidentifiedEffect(item),
@@ -285,11 +325,11 @@ export function handleEffectAction(
   const step = verb === 'increase-effect' ? 1 : -1;
 
   if (item.type === 'affliction') {
-    const stage = stageOf(item);
-    const next = stage + step;
-    if (next <= 0) return removed;
-    if (next > maxStageOf(item)) return null;
-    return { actorItemsPatch: replaceItem(actor, itemId, { stage: next }) };
+    const next = stepAffliction(item, step);
+    if (!next) return removed;
+    const { status } = next.system;
+    if (JSON.stringify(status) === JSON.stringify(statusOf(item))) return null;
+    return { actorItemsPatch: replaceItem(actor, itemId, { status }) };
   }
 
   const badge = badgeOf(item);

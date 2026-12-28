@@ -18,9 +18,15 @@ import {
   type Rarity,
   type SaveType,
 } from '../constants/index.js';
+import type { LinkedCondition } from '../actors/conditionState.js';
 import { ACTOR_SOURCE, TRAIT_SOURCE } from '../actors/traitImmunities.js';
 import { formatTraitLabel } from '../compendium/traitLabels.js';
-import { CONDITION_CATALOG, CONDITION_SLUGS, type ConditionSlug } from '../conditions/index.js';
+import {
+  CONDITION_CATALOG,
+  CONDITION_SLUGS,
+  normalizeConditionSlug,
+  type ConditionSlug,
+} from '../conditions/index.js';
 import { formatCoins, type Coins } from '../inventory/index.js';
 import { formatSignedModifier, type RollInspectionReport } from '../rules/modifiers/index.js';
 
@@ -30,17 +36,24 @@ export function pickText(locale: Pf2eLocale, ru: string, en: string): string {
   return locale === 'ru' ? ru : en;
 }
 
-/** Whether the weight of the gear encumbers the creature; with limited access the host tells it. */
-export function isEncumberedByGear(
+/** Conditions that something keeps on the creature; with limited access the host tells them without the reason. */
+export function linkedConditionsOf(
   ctx: SheetContext<ActorDocument>,
   actor: ActorDocument,
-): boolean {
+): (Pick<LinkedCondition, 'slug' | 'value'> & Partial<Pick<LinkedCondition, 'by'>>)[] {
+  type Linked = readonly LinkedCondition[] | undefined;
   if (!ctx.isLimited) {
-    return (actor.system.derived as { encumbered?: boolean } | undefined)?.encumbered === true;
+    const { linkedConditions } = (actor.system.derived ?? {}) as { linkedConditions?: Linked };
+    return [...(linkedConditions ?? [])];
   }
   const token = ctx.getToken?.();
-  if (token) return shownIconsOf(token).some((icon) => icon.slug === 'encumbered');
-  return ctx.getRawDocument()?.system.encumbered === true;
+  if (token) {
+    return shownIconsOf(token).flatMap(({ slug: raw, badge }) => {
+      const slug = normalizeConditionSlug(raw);
+      return slug ? [{ slug, value: badge ? Number(badge) : null }] : [];
+    });
+  }
+  return [...((ctx.getRawDocument()?.system.linkedConditions as Linked) ?? [])];
 }
 
 export function formatBreakdownTooltip(report: RollInspectionReport, locale: Pf2eLocale): string {

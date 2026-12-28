@@ -1,4 +1,4 @@
-import type { ActorDocument, TokenDocument } from '@delve/shared';
+import type { ActorDocument, ItemDocument, TokenDocument } from '@delve/shared';
 import type {
   AuraAutomationAction,
   AuraAutomationInput,
@@ -8,31 +8,20 @@ import type {
   CombatTurnTickResult,
   EffectTrackInput,
   EffectTrackResult,
+  SheetChatCardRequest,
 } from '@delve/sdk';
-import {
-  preparePf2eActor,
-  type CharacterDerivedData,
-  bestTempHp,
-  tempHpMessage,
-} from '../actors/index.js';
-import { slugifyPf2e } from '../constants/index.js';
+import { preparePf2eActor, bestTempHp, tempHpMessage } from '../actors/index.js';
 import {
   CONDITION_CATALOG,
-  normalizeConditionSlug,
   processTurnEndConditions,
   processTurnStartConditions,
   type ConditionSlug,
 } from '../conditions/index.js';
 import {
-  auraGroupKey,
-  buildAuraItems,
   evaluateAuraItems,
   groupAuraTokens,
-  isItemEffectRef,
   missingAuraRefs,
-  parseCompendiumRef,
   pf2eEffectLibrary,
-  type AuraActorGroup,
 } from '../effects/index.js';
 import { damageCategoryOptions, damageTypeOptions } from '../damage/index.js';
 import {
@@ -45,83 +34,24 @@ import {
   stackModifiers,
 } from '../checks/index.js';
 import { rollDataOf } from '../checks/rollData.js';
-import type { Pf2eAuraDefinition, RuleElementSynthetics } from '../rules/elements/index.js';
-import { Pf2eAuraAutomationEngine, type AuraEffectAction } from './auras.js';
-import { readActorVitals, resolveTokenFlankingReach, tokenToGeometry } from './tokenGeometry.js';
+import type { RuleElementSynthetics } from '../rules/elements/index.js';
+import { readActorVitals, resolveTokenFlankingReach } from './tokenGeometry.js';
 import { ROUND_SECONDS, trackEffects } from '../effects/effectClock.js';
 import { PF2E_CONDITION_VISUALS } from '../icons/iconResolver.js';
+import { afflictionSaveCard } from './afflictions.js';
 import { applyDamage, blockingShields, undoDamage } from './applyDamage.js';
 import { companionsOf, deathNotes, onEncounterEvent, settleBadges } from './encounterEvents.js';
 import { persistentDamageName, persistentDamageRoll, worstOfEachType } from './persistentDamage.js';
 import { dyingLimitsOf } from './dying.js';
 import { fastHealingRoll, recoveryCheckRoll } from './turnRolls.js';
-import { buildPersistencePatches, readPersistentDamage, statusEffectsOf } from './persistence.js';
+import { buildPersistencePatches, statusEffectsOf } from './persistence.js';
+import { sufferedPersistentDamage } from './persistentRecovery.js';
 import {
   concernsTarget,
   setsInitiative,
   conditionsOf as statusEffectsToConditionMap,
   resolveCheckOutcome,
 } from '../actions/checkOutcome.js';
-
-const auraEngine = new Pf2eAuraAutomationEngine();
-let auraSceneId: string | null = null;
-
-function readSaves(actor: ActorDocument | null): Record<'fortitude' | 'reflex' | 'will', number> {
-  const saves = (actor?.system.derived as Partial<CharacterDerivedData> | undefined)?.saves;
-  return {
-    fortitude: saves?.fortitude?.totalModifier ?? 0,
-    reflex: saves?.reflex?.totalModifier ?? 0,
-    will: saves?.will?.totalModifier ?? 0,
-  };
-}
-
-/**
- * What the engine handles itself: conditions, and compendium effects that depend on a saving throw.
- * Other compendium effects follow from the position of the tokens (`evaluateAuraItems`).
- */
-function engineAuras(auras: readonly Pf2eAuraDefinition[]): Pf2eAuraDefinition[] {
-  return auras.map((aura) => ({
-    ...aura,
-    effects: aura.effects
-      .filter((effect) => effect.save || !isItemEffectRef(effect.slug))
-      .map((effect) => {
-        const ref = isItemEffectRef(effect.slug) ? null : parseCompendiumRef(effect.slug);
-        const slug = ref ? (normalizeConditionSlug(slugifyPf2e(ref.key)) ?? effect.slug) : effect.slug;
-        return { ...effect, slug };
-      }),
-  }));
-}
-
-/** A failed save against a compendium effect gives the item; leaving is handled by position. */
-function saveActionToItems(
-  action: AuraEffectAction,
-  groups: readonly AuraActorGroup[],
-  tokens: readonly TokenDocument[],
-  locale: 'ru' | 'en',
-): AuraAutomationAction[] {
-  if (!isItemEffectRef(action.effectSlug)) return [action];
-  if (action.kind === 'remove') return [];
-  if (action.kind !== 'apply') return [action];
-  const groupOf = (tokenId: string): AuraActorGroup | undefined => {
-    const token = tokens.find((t) => t.id === tokenId);
-    return token && groups.find((g) => g.key === auraGroupKey(token));
-  };
-  const source = groupOf(action.sourceTokenId);
-  const target = groupOf(action.targetTokenId);
-  const from = tokens.find((t) => t.id === action.sourceTokenId);
-  const effect = source?.effects.find((e) => e.save && e.aura.slug === action.auraSlug);
-  if (!source || !target || !from || !effect) return [];
-  const addItems = buildAuraItems(
-    source,
-    from,
-    target,
-    effect,
-    action.effectSlug,
-    locale,
-    !effect.events.includes('enter'),
-  );
-  return addItems.length > 0 ? [{ ...action, addItems }] : [];
-}
 
 function evaluateAuras(input: AuraAutomationInput): readonly AuraAutomationAction[] {
   const actors = new Map<string, ActorDocument | null>();
@@ -133,60 +63,34 @@ function evaluateAuras(input: AuraAutomationInput): readonly AuraAutomationActio
     actors.set(token.id, actor);
     return actor;
   };
-  const locale = input.locale ?? 'ru';
   const groups = groupAuraTokens(input.tokens, actorOf);
   const missing = missingAuraRefs(groups);
   if (missing.length > 0) {
     const loaded = pf2eEffectLibrary.load(missing);
     if (input.onReady) {
-      // The whole check waits: nothing may be recorded or rolled twice
+      // The whole check waits: nothing may be recorded twice
       void loaded.then(input.onReady);
       return [];
     }
   }
-
-  const primeOnly = auraSceneId !== input.sceneId;
-  if (primeOnly) {
-    auraEngine.resetMembership();
-    auraSceneId = input.sceneId;
-  }
-  const participants = input.tokens.map((token) => {
-    const actor = actorOf(token);
-    return {
-      ...tokenToGeometry(token, actor),
-      name: token.name,
-      hidden: token.hidden,
-      saves: readSaves(actor),
-      auras: engineAuras(
-        (actor?.system.derived as Partial<CharacterDerivedData> | undefined)?.auras ?? [],
-      ),
-    };
-  });
-
-  const itemActions = evaluateAuraItems({
+  return evaluateAuraItems({
     groups,
-    isInside: input.isInside,
+    isInside: (source, target, aura) =>
+      input.isInside(source, target, { ...aura, wallsBlock: true }),
     event: input.event,
-    locale,
+    locale: input.locale ?? 'ru',
   });
-  const engineActions = auraEngine.evaluate(participants, {
-    gridSize: input.gridSize,
-    gridDistance: input.gridDistance,
-    worldTimeSeconds: input.worldTimeSeconds,
-    isInside: input.isInside,
-    primeOnly,
-    turnEvent: input.event,
-  }).actions;
-  return [
-    ...engineActions.flatMap((a) => saveActionToItems(a, groups, input.tokens, locale)),
-    ...itemActions,
-  ];
 }
 
 /** Time passes for the effects of a creature; those just put on it get their rolled values first. */
 function trackItems(input: EffectTrackInput): EffectTrackResult | null {
   const { items: settled, rolls } = settleBadges(input.actor);
-  if (settled.length === 0) return trackEffects(input);
+  const cardsOf = (saves: readonly ItemDocument[] = []): SheetChatCardRequest[] =>
+    saves.map((item) => afflictionSaveCard(item, input.locale ?? 'ru'));
+  if (settled.length === 0) {
+    const result = trackEffects(input);
+    return result && { ...result, cards: cardsOf(result.savesDue) };
+  }
   const versions = new Map(settled.map((item) => [item.id, item]));
   const items = input.actor.items.map((item) => versions.get(item.id) ?? item);
   const tracked = trackEffects({ ...input, actor: { ...input.actor, items } });
@@ -197,6 +101,7 @@ function trackItems(input: EffectTrackInput): EffectTrackResult | null {
     removeItemIds: tracked?.removeItemIds ?? [],
     endConditions: tracked?.endConditions ?? [],
     rolls,
+    cards: cardsOf(tracked?.savesDue),
   };
 }
 
@@ -226,7 +131,7 @@ function turnCard(input: CombatTurnTickInput): CombatTurnTickMessage | null {
               ...(text && text !== label ? { text } : {}),
             };
           }),
-          ...readPersistentDamage(holder).map((entry) => ({
+          ...sufferedPersistentDamage(holder).map((entry) => ({
             name: persistentDamageName(entry, context),
             img: PF2E_CONDITION_VISUALS.find((visual) => visual.slug === 'persistent-damage')?.img,
           })),
@@ -299,8 +204,9 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
 
     // `TempHP` rules that renew at the start of the turn
     const rulesActor = input.effectiveActor ?? (input.actor ? preparePf2eActor(input.actor) : null);
-    const synthetics = (rulesActor?.system.derived as { synthetics?: RuleElementSynthetics } | undefined)
-      ?.synthetics;
+    const synthetics = (
+      rulesActor?.system.derived as { synthetics?: RuleElementSynthetics } | undefined
+    )?.synthetics;
     const tempGain = bestTempHp(
       synthetics,
       rulesActor?.items ?? [],
@@ -317,15 +223,16 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
     }
 
     const spent = updated.stunned !== conds.stunned;
-    const patches = input.token && (tempGain || spent)
-      ? buildPersistencePatches({
-          token: input.token,
-          actor: input.actor,
-          vitals: tempGain ? { ...vitals, tempHp: tempGain.value } : vitals,
-          conditions: updated,
-          tempSource: tempGain?.itemId,
-        })
-      : {};
+    const patches =
+      input.token && (tempGain || spent)
+        ? buildPersistencePatches({
+            token: input.token,
+            actor: input.actor,
+            vitals: tempGain ? { ...vitals, tempHp: tempGain.value } : vitals,
+            conditions: updated,
+            tempSource: tempGain?.itemId,
+          })
+        : {};
 
     return {
       ...patches,
@@ -335,7 +242,9 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
         ...(synthetics?.fastHealing ?? []).map((entry) =>
           fastHealingRoll(entry, locale, input.hasPlayerOwner === true),
         ),
-        ...(helps && vitals.dying > 0 ? [recoveryCheckRoll(vitals.dying, dyingLimitsOf(rulesActor), locale)] : []),
+        ...(helps && vitals.dying > 0
+          ? [recoveryCheckRoll(vitals.dying, dyingLimitsOf(rulesActor), locale)]
+          : []),
       ],
     };
   },
@@ -380,9 +289,11 @@ export const PF2E_COMBAT_AUTOMATION: CombatAutomationProvider = {
             conditions: ended.updatedConditions,
           })
         : {}),
-      ...(changed ? { tokenStatusEffects: statusEffectsOf(ended.updatedConditions, input.token) } : {}),
+      ...(changed
+        ? { tokenStatusEffects: statusEffectsOf(ended.updatedConditions, input.token) }
+        : {}),
       messages,
-      rolls: (isDead(input) ? [] : worstOfEachType(readPersistentDamage(holder))).map((entry) =>
+      rolls: (isDead(input) ? [] : worstOfEachType(sufferedPersistentDamage(holder))).map((entry) =>
         persistentDamageRoll(entry, {
           locale: input.locale ?? 'ru',
           isGm: true,

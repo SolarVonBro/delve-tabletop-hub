@@ -156,6 +156,15 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
             { id: 'a1', name: 'Публичная', visibility: 'all' },
             { id: 'a2', name: 'Только владелец', visibility: 'owner' },
             { id: 'a3', name: 'Только мастер', visibility: 'gm' },
+            {
+              id: 'a4',
+              name: 'Ужас',
+              visibility: 'gm',
+              traits: ['fear'],
+              systemSlug: 'dread',
+              color: '#ff0000',
+              look: { border: { color: '#ff0000' }, texture: { src: 'dread.webp' } },
+            },
           ],
         }),
         createDocument('Token', { name: 'Скрытый ассасин', hidden: true }),
@@ -223,8 +232,13 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
     expect(forAlice.tokens).toHaveLength(1);
     expect(forAlice.tokens[0]?.name).toBe('Алиса');
     expect(forAlice.tokens[0]?.gmNotes).toBe('');
-    expect(forAlice.tokens[0]?.auras.map((a) => a.id)).toEqual(['a1', 'a2']);
-    expect(forBob.tokens[0]?.auras.map((a) => a.id)).toEqual(['a1']); // Bob is not owner
+    expect(forAlice.tokens[0]?.auras.map((a) => a.id)).toEqual(['a1', 'a2', 'aura-picture-3']);
+    // Bob is not owner
+    expect(forBob.tokens[0]?.auras.map((a) => a.id)).toEqual(['a1', 'aura-picture-3']);
+    // Of an aura of the GM the players get the picture, and nothing that tells what it does
+    const picture = forBob.tokens[0]!.auras[1]!;
+    expect(picture.look).toMatchObject({ border: null, texture: { src: 'dread.webp' } });
+    expect(JSON.stringify(picture)).not.toMatch(/Ужас|fear|dread(?!\.webp)|ff0000/);
 
     // Closed secret door disguised as ordinary wall; open secret door remains visible
     expect(forAlice.walls[0]?.door).toBe('none');

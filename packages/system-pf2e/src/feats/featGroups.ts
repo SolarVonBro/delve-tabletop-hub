@@ -227,7 +227,7 @@ function groupSpecs(actor: ActorDocument, settings: FeatSettings): GroupSpec[] {
     },
     {
       id: 'class',
-      supported: ['class', 'archetype'],
+      supported: ['class'],
       filter: { traits: [...classes.map(classTrait), archetypeTrait] },
       slots: classSlots.map(({ cls }, i) => ({
         ...classIds[i]!,
@@ -243,7 +243,7 @@ function groupSpecs(actor: ActorDocument, settings: FeatSettings): GroupSpec[] {
       ? [
           {
             id: 'archetype' as const,
-            supported: ['class', 'archetype'],
+            supported: ['class'],
             filter: { traits: [archetypeTrait] },
             slots: range('archetype', EVEN_LEVELS),
           },

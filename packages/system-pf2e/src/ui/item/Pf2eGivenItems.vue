@@ -1,23 +1,20 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed } from 'vue';
 import type { ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
-import { DuiIcon, DuiIconButton, DuiNumberField, pushToast, useI18n } from '@delve/ui';
-import type { FeatCategory } from '../../constants/index.js';
-import { rec, text } from '../../hud/shared.js';
+import { DuiIcon, DuiIconButton, DuiNumberField, useI18n } from '@delve/ui';
 import type { GivenItem } from '../../schemas/index.js';
-import { FEAT_CATEGORY_LABELS } from '../compendiumBrowserConfig.js';
 import type { Pf2eLocale } from '../pf2eSheetHelpers.js';
-import { itemImageUrl, takeReference } from './itemSheet.js';
+import { itemImageUrl } from './itemSheet.js';
 import { isOfWorld, useReferences } from './references.js';
 
 /** Features that an ancestry, a background or a class gives, each with its level (`ABCSheetPF2e`). */
 const props = defineProps<{
   ctx: SheetContext<ItemDocument>;
   items: readonly GivenItem[];
-  /** Kind of feat or feature that may be dropped here. */
-  takes: FeatCategory;
   locale: Pf2eLocale;
+  /** Something is being dragged over the form. */
+  over: boolean;
 }>();
 const emit = defineEmits<{ change: [items: GivenItem[]] }>();
 const { t } = useI18n();
@@ -52,38 +49,10 @@ const remove = (index: number): void =>
     'change',
     props.items.filter((_, i) => i !== index),
   );
-
-const over = ref(false);
-async function drop(ev: DragEvent): Promise<void> {
-  over.value = false;
-  const taken = await takeReference(props.ctx, ev);
-  if (!taken) return;
-  const { item, uuid } = taken;
-  const system = rec(item.system);
-  const category = text(system.category);
-  const nameOf = (slug: string): string =>
-    FEAT_CATEGORY_LABELS[slug as FeatCategory]?.[props.locale] ?? slug;
-  if (!uuid || item.type !== 'feat') {
-    pushToast({ tone: 'warning', title: t('pf2e.itemSheet.invalidDrop', { name: item.name }) });
-  } else if (category !== props.takes) {
-    const names = { bad: nameOf(category), good: nameOf(props.takes) };
-    pushToast({ tone: 'warning', title: t('pf2e.itemSheet.invalidCategory', names) });
-  } else {
-    const level = Math.min(20, Math.max(0, Math.trunc(Number(system.level ?? 1)) || 0));
-    emit('change', [...props.items, { uuid, name: item.name, level }]);
-  }
-}
 </script>
 
 <template>
-  <div
-    class="given"
-    :class="{ over }"
-    data-testid="pf2e-given-items"
-    @dragover.prevent.stop="over = ctx.editable"
-    @dragleave.self="over = false"
-    @drop.prevent.stop="drop"
-  >
+  <div class="given" :class="{ over }" data-testid="pf2e-given-items">
     <strong class="pf2e-muted">{{ t('pf2e.item.givenItems') }}</strong>
     <p v-if="rows.length === 0" class="pf2e-muted">{{ t('pf2e.item.givenItemsEmpty') }}</p>
     <ul>

@@ -393,7 +393,7 @@ describe('Sheet of a creature', () => {
     await openTab('Effects');
     const row = el('pf2e-cond-encumbered');
     expect(row.text()).toContain('Encumbered');
-    expect(row.text()).toContain('From carried Bulk');
+    expect(row.text()).toContain('Applied by: Bulk of the gear');
     expect(row.findAll('[data-testid=pf2e-effect-delete]')).toHaveLength(0);
     expect(system().conditions ?? {}).not.toHaveProperty('encumbered');
   });
@@ -431,7 +431,8 @@ describe('Sheet of a creature', () => {
     await open({}, [], false, { ...limited, getToken: () => loaded } as never);
     expect(names()).toEqual(['Encumbered']);
     wrapper!.unmount();
-    const told = { ...createPf2eActor('npc', 'Ogre', {}), system: { encumbered: true } };
+    const linkedConditions = [{ slug: 'encumbered', value: null }];
+    const told = { ...createPf2eActor('npc', 'Ogre', {}), system: { linkedConditions } };
     await open({}, [], false, { ...limited, getRawDocument: () => told } as never);
     expect(names()).toEqual(['Encumbered']);
 

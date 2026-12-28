@@ -27,16 +27,17 @@ export function resolveTurnMarker(
   return own.mode === 'custom' ? { ...own, src: own.src || world.src } : world;
 }
 
-/** The picture or video of a marker, under the token; it is one and a half times as large. */
-export class TurnMarkerArt {
+/** A picture or video that lies under a token: the turn marker, the texture of an aura. */
+export class TokenBackdropArt {
   readonly sprite = new Sprite(Texture.EMPTY);
   private video: HTMLVideoElement | null = null;
 
   constructor(
     readonly src: string,
     onReady: () => void,
+    private readonly playback: { loop: boolean; rate: number } = { loop: true, rate: 1 },
   ) {
-    this.sprite.label = 'turn-marker-art';
+    this.sprite.label = 'token-backdrop-art';
     this.sprite.anchor.set(0.5);
     void this.load().then((texture) => {
       if (!texture || this.sprite.destroyed) return;
@@ -45,23 +46,43 @@ export class TurnMarkerArt {
     });
   }
 
+  /** The picture is a video that goes on. */
+  get playing(): boolean {
+    return this.video !== null && !this.video.ended;
+  }
+
   private async load(): Promise<Texture | null> {
     if (!isVideoTokenSource(this.src)) return loadImageTexture(this.src);
     const url = await resolveEngineAssetUrl(this.src);
     if (!url || this.sprite.destroyed) return null;
     const video = document.createElement('video');
-    Object.assign(video, { src: url, loop: true, muted: true, playsInline: true });
+    Object.assign(video, {
+      src: url,
+      loop: this.playback.loop,
+      muted: true,
+      playsInline: true,
+      playbackRate: this.playback.rate,
+    });
     video.crossOrigin = 'anonymous';
     this.video = video;
     return Texture.from(video);
   }
 
-  update(at: { x: number; y: number; size: number; angle: number; tint: number }, plays: boolean): void {
-    const { sprite, video } = this;
-    if (video && plays === video.paused) {
+  play(plays: boolean): void {
+    const { video } = this;
+    if (video && plays === video.paused && !video.ended) {
       if (plays) void video.play().catch(() => undefined);
       else video.pause();
     }
+  }
+
+  /** Puts the marker under the token; it is one and a half times as large. */
+  update(
+    at: { x: number; y: number; size: number; angle: number; tint: number },
+    plays: boolean,
+  ): void {
+    const { sprite } = this;
+    this.play(plays);
     sprite.visible = sprite.texture !== Texture.EMPTY;
     const longest = Math.max(1, sprite.texture.width, sprite.texture.height);
     sprite.position.set(at.x, at.y);

@@ -15,6 +15,17 @@ export interface AuraHighlightedSquare {
   size: number;
 }
 
+/** What of an aura the viewer sees now. */
+export interface AuraParts {
+  readonly border: boolean;
+  readonly squares: boolean;
+  readonly label: boolean;
+  readonly texture: boolean;
+}
+
+const ALL_PARTS: AuraParts = { border: true, squares: true, label: true, texture: false };
+const NO_PARTS: AuraParts = { border: false, squares: false, label: false, texture: false };
+
 export interface EvaluatedAura {
   key: string;
   sourceTokenId: string;
@@ -28,6 +39,9 @@ export interface EvaluatedAura {
   radiusLabel: string;
   /** PF2e square-grid emanation cells covered by this aura (line-of-effect clipped!). */
   squares: AuraHighlightedSquare[];
+  /** Squares in reach behind a wall, for the auras of rules. */
+  blockedSquares: AuraHighlightedSquare[];
+  parts: AuraParts;
   visibleToViewer: boolean;
   affectedTokenIds: string[];
 }
@@ -46,7 +60,14 @@ export interface AuraEvaluateContext {
   viewerIsGm: boolean;
   ownerTokenIds?: ReadonlySet<string>;
   hoveredTokenId?: string | null;
-  inCombat?: boolean;
+  /** Tokens the viewer has selected. */
+  controlledTokenIds?: ReadonlySet<string>;
+  /** Tokens that fight in the active encounter. */
+  combatantTokenIds?: ReadonlySet<string>;
+  /** Everything on the canvas is highlighted (Alt). */
+  highlightObjects?: boolean;
+  /** Without token vision the scene is not meant for play: borders of rule auras are not drawn. */
+  tokenVision?: boolean;
   /** Unit shown when the scene's grid names none (`CanvasLabels.distanceUnit`). */
   defaultUnits?: string;
   /** Tokens the viewer does not perceive: their auras are not drawn. */
@@ -173,6 +194,24 @@ function auraContainsToken(
   return false;
 }
 
+/**
+ * `AuraRenderers#showBordersHighlights`: the border shows while the token is selected, under the pointer,
+ * highlighted or in the encounter; the label only while one looks at it, the squares also need the encounter.
+ */
+function partsOf(source: TokenDocument, aura: TokenAura, ctx: AuraEvaluateContext): AuraParts {
+  if (!aura.look) return ALL_PARTS;
+  const allowed = ctx.tokenVision !== false && (ctx.viewerIsGm || aura.visibility === 'all');
+  const looksAt = ctx.hoveredTokenId === source.id || ctx.highlightObjects === true;
+  const fights = ctx.combatantTokenIds?.has(source.id) ?? false;
+  const shown = allowed && (looksAt || fights || (ctx.controlledTokenIds?.has(source.id) ?? false));
+  return {
+    border: shown && aura.look.border !== null,
+    label: shown && looksAt,
+    squares: shown && looksAt && fights,
+    texture: aura.look.texture !== null,
+  };
+}
+
 /** Whether `target` stands in an aura of `source`, whatever part of the scene is on screen. */
 export function isTokenInsideAura(
   source: TokenDocument,
@@ -202,7 +241,10 @@ export function isTokenInsideAura(
  */
 export class AuraManager {
   private readonly membershipByKey = new Map<string, Set<string>>();
-  private readonly squareCache = new Map<string, { sig: string; squares: AuraHighlightedSquare[] }>();
+  private readonly squareCache = new Map<
+    string,
+    { sig: string; squares: AuraHighlightedSquare[]; blocked: AuraHighlightedSquare[] }
+  >();
   private readonly listeners = new Set<(event: AuraTransitionEvent) => void>();
   private lastEvaluated: EvaluatedAura[] = [];
 
@@ -268,7 +310,13 @@ export class AuraManager {
             visibleToViewer = (!source.hidden || ctx.viewerIsGm) && isHovered;
             break;
         }
+        let parts = partsOf(source, aura, ctx);
+        if (aura.look) {
+          visibleToViewer =
+            (!source.hidden || ctx.viewerIsGm) && Object.values(parts).some((part) => part);
+        }
         if (ctx.undetectedTokenIds?.has(source.id)) visibleToViewer = false;
+        if (!visibleToViewer) parts = NO_PARTS;
 
         const auraPx = aura.radius * pxPerUnit;
         const radiusPx = srcGeom.halfSpanPx + auraPx;
@@ -276,12 +324,14 @@ export class AuraManager {
 
         // Compute / fetch cached PF2e square-grid emanation cells when square grid & visible
         let squares: AuraHighlightedSquare[] = [];
-        if (visibleToViewer && ctx.grid.type === 'square') {
+        let blockedSquares: AuraHighlightedSquare[] = [];
+        if (parts.squares && ctx.grid.type === 'square') {
           const wallRevision = ctx.wallBvh?.revision ?? 0;
           const sig = `${Math.round(srcGeom.x)}:${Math.round(srcGeom.y)}:${Math.round(srcGeom.w)}:${Math.round(srcGeom.h)}:${aura.radius}:${aura.wallsBlock ? 1 : 0}:${channel}:${ctx.grid.size}:${ctx.grid.distance}:${ctx.grid.diagonals}:${ctx.grid.offsetX}:${ctx.grid.offsetY}:${wallRevision}:${source.elevation}`;
           const cached = this.squareCache.get(key);
           if (cached && cached.sig === sig) {
             squares = cached.squares;
+            blockedSquares = cached.blocked;
           } else {
             const gs = Math.max(1, ctx.grid.size);
             const padCells = Math.ceil(aura.radius / Math.max(0.1, ctx.grid.distance)) + 1;
@@ -290,6 +340,7 @@ export class AuraManager {
             const minRow = Math.floor((srcGeom.y - ctx.grid.offsetY) / gs) - padCells;
             const maxRow = Math.ceil((srcGeom.y + srcGeom.h - ctx.grid.offsetY) / gs) + padCells;
             const built: AuraHighlightedSquare[] = [];
+            const blocked: AuraHighlightedSquare[] = [];
 
             for (let col = minCol; col < maxCol; col++) {
               for (let row = minRow; row < maxRow; row++) {
@@ -308,6 +359,7 @@ export class AuraManager {
                       ctx.wallBvh,
                     )
                   ) {
+                    blocked.push({ x: sx, y: sy, size: gs });
                     continue;
                   }
                 }
@@ -315,7 +367,8 @@ export class AuraManager {
               }
             }
             squares = built;
-            this.squareCache.set(key, { sig, squares });
+            blockedSquares = blocked;
+            this.squareCache.set(key, { sig, squares, blocked });
           }
         }
 
@@ -363,6 +416,8 @@ export class AuraManager {
           radiusPx,
           radiusLabel: `${aura.radius} ${units}`,
           squares,
+          blockedSquares: aura.look ? blockedSquares : [],
+          parts,
           visibleToViewer,
           affectedTokenIds: Array.from(nextMembers),
         });

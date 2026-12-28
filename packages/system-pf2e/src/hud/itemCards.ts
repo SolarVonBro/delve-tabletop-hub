@@ -4,12 +4,14 @@ import type {
   SheetChatCardRequest,
   TokenHudInteractionResult,
 } from '@delve/sdk';
+import { sanctifiedBy } from '../actors/sanctification.js';
 import { inspection } from '../checks/inspection.js';
-import type { ArmorCategory, WeaponCategory } from '../constants/index.js';
+import { FEATURE_CATEGORIES, type ArmorCategory, type WeaponCategory } from '../constants/index.js';
+import { selfEffectUuid } from '../effects/index.js';
 import { formatCoins, getMaterialSpec } from '../inventory/index.js';
 import { formatSignedModifier } from '../rules/modifiers/index.js';
 import { askFormula } from './crafting.js';
-import { makeSelfEffect, splitAnswers } from './effectChoices.js';
+import { effectNotFound, makeSelfEffect, splitAnswers } from './effectChoices.js';
 import { handleItemAction, isPhysical, usesOf } from './items.js';
 import {
   findSpell,
@@ -68,7 +70,6 @@ const REVEALING_CATEGORIES = new Set([
   'toolkit',
   'wand',
 ]);
-const FEATURE_CATEGORIES = new Set(['ancestryfeature', 'classfeature']);
 
 const pick = (labels: Labels | undefined, locale: HudLocale): string =>
   labels?.[locale === 'ru' ? 0 : 1] ?? '';
@@ -227,7 +228,7 @@ function useActionCard(
   applied?: string,
 ): SheetChatCardRequest {
   const t = (ru: string, en: string): string => (locale === 'ru' ? ru : en);
-  const hasEffect = Boolean(text(rec(sysOf(item).selfEffect).uuid));
+  const hasEffect = selfEffectUuid(item.system) !== null;
   return {
     ...itemCard(item, locale, true),
     collapsed: hasEffect,
@@ -277,12 +278,7 @@ function applyEffectOfCard(
   if ('result' in made) return made.result;
   const effect = 'items' in made ? made.items[0] : undefined;
   if (!('items' in made) || !effect) {
-    return refuse(
-      ctx.t(
-        `Эффект «${item.name}» не найден в компендиуме и не применён`,
-        `The effect of "${item.name}" is not in the compendium and was not applied`,
-      ),
-    );
+    return refuse(effectNotFound(ctx, item));
   }
   return {
     actorItemsPatch: [...ctx.actor.items, ...made.items],
@@ -301,8 +297,9 @@ export function handleItemCard(
   const { id: target, answers } = splitAnswers(match[2]!);
   // A spell is shown at the rank it stands at
   const [id = '', rank] = target.split(':');
-  const item = ctx.actor.items.find((it) => it.id === id) ?? findSpell(ctx.actor.items, id);
-  if (!item) return refuse(ctx.t('Этого предмета больше нет', 'This item is gone'));
+  const own = ctx.actor.items.find((it) => it.id === id) ?? findSpell(ctx.actor.items, id);
+  if (!own) return refuse(ctx.t('Этого предмета больше нет', 'This item is gone'));
+  const item = sanctifiedBy(own, ctx.prepared);
   const usesAction = item.type === 'action' || item.type === 'feat';
   switch (match[1]) {
     case 'card:consume':

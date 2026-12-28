@@ -682,7 +682,7 @@ describe('Phase 27 — Afflictions, Babele overlay merge, icons, extras and 6-ta
           stage1: {
             duration: { value: 1, unit: 'rounds' },
             damage: { d1: { formula: '1d6', type: 'poison' } },
-            conditions: { flatFooted: {} },
+            conditions: { 'off-guard': {} },
           },
           stage2: {
             duration: { value: 1, unit: 'rounds' },
@@ -702,11 +702,17 @@ describe('Phase 27 — Afflictions, Babele overlay merge, icons, extras and 6-ta
       'systems/pf2e/icons/equipment/alchemical-items/alchemical-poisons/giant-centipede-venom.webp',
     );
     expect(entry!.system).toMatchObject({
-      category: 'poison',
-      saveType: 'fortitude',
-      saveDC: 17,
-      onset: '1 rounds',
-      maxDuration: '6 rounds',
+      save: { type: 'fortitude', value: 17 },
+      onset: { value: 1, unit: 'rounds' },
+      duration: { value: 6, unit: 'rounds' },
+      stages: [
+        {
+          damage: [{ formula: '1d6', damageType: 'poison' }],
+          conditions: [{ slug: 'off-guard', value: null, linked: true }],
+          duration: { value: 1, unit: 'rounds' },
+        },
+        { conditions: [{ slug: 'clumsy', value: 1, linked: true }] },
+      ],
     });
     const comp = new Pf2eBilingualCompendium();
     const doc = comp.instantiateDocument(entry!, 'en');

@@ -10,11 +10,7 @@ import {
   type AttributeSlug,
   type SpeedType,
 } from '../constants/index.js';
-import {
-  livePreparation,
-  prepareFamiliarData,
-  type FamiliarDerivedData,
-} from '../actors/index.js';
+import { livePreparation, prepareFamiliarData, type FamiliarDerivedData } from '../actors/index.js';
 import type { RollInspectionReport } from '../rules/modifiers/index.js';
 import { FamiliarSystemSchema, type FamiliarSystemData } from '../schemas/index.js';
 import { togglesOf } from '../hud/shared.js';
@@ -24,11 +20,12 @@ import Pf2eRollToggles from './character/Pf2eRollToggles.vue';
 import Pf2eFamiliarHeader from './familiar/Pf2eFamiliarHeader.vue';
 import Pf2eFamiliarSkills from './familiar/Pf2eFamiliarSkills.vue';
 import {
+  type ConditionPatch,
   formatBreakdownTooltip,
   getAttributeOptions,
+  linkedConditionsOf,
   reportToSheetModifiers,
   withConditions,
-  type ConditionPatch,
 } from './pf2eSheetHelpers.js';
 import { useSheetDrag } from './sheetDrag.js';
 import { actOnSheet, checkOfReport } from './sheetRolls.js';
@@ -121,7 +118,7 @@ const hasLimitedVisibleEffects = computed(() => {
   const hasEffects = actor.items.some(
     (it) => ['effect', 'affliction'].includes(it.type) && it.system.unidentified !== true,
   );
-  return hasConds || hasEffects;
+  return hasConds || hasEffects || linkedConditionsOf(props.ctx, actor).length > 0;
 });
 
 function patchSystem(patch: Record<string, unknown>): void {
