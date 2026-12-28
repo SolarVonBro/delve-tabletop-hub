@@ -209,4 +209,59 @@ describe('Pf2eStrikeRow spent weapon and preview states', () => {
       expect(button.classes()).not.toContain('blocked');
     }
   });
+
+  it('draws a worn alchemical bomb and keeps damage after it was spent and prepared again', () => {
+    const bomb = createPf2eItem('weapon', "Alchemist's Fire", {
+      group: 'bomb',
+      baseItem: 'alchemical-bomb',
+      category: 'martial',
+      carryType: 'worn',
+      quantity: 1,
+      reload: '-',
+      range: 20,
+      traits: { value: ['alchemical', 'bomb', 'consumable', 'fire', 'splash'], rarity: 'common' },
+      damage: { dice: 1, die: 'd8', damageType: 'fire' },
+    });
+    const first = prepareCharacterData(createPf2eActor('character', 'Hero', {}, [bomb]));
+    const initialAttack = (first.system.derived as CharacterDerivedData).attacks.find(
+      (it) => it.itemId === bomb.id,
+    );
+    expect(initialAttack).toMatchObject({ ready: true });
+    expect(initialAttack?.strike).not.toBeNull();
+    const initialWrapper = mount(Pf2eStrikeRow, {
+      props: { ctx: sheetCtx(), actor: first, attack: initialAttack!, locale: 'en' },
+      global: { plugins: [makeUi()] },
+    });
+    expect(
+      initialWrapper.get('[data-testid="pf2e-strike-roll-1"]').attributes('disabled'),
+    ).toBeUndefined();
+    initialWrapper.unmount();
+
+    const stored = first.items.find((it) => it.id === bomb.id)!;
+    const spentActor = prepareCharacterData({
+      ...first,
+      items: first.items.map((it) =>
+        it.id === bomb.id ? { ...it, system: { ...it.system, quantity: 0 } } : it,
+      ),
+    });
+    expect(stored.system.quantity).toBe(1);
+    const spentAttack = (spentActor.system.derived as CharacterDerivedData).attacks.find(
+      (it) => it.itemId === bomb.id,
+    );
+    expect(spentAttack).toMatchObject({ ready: false });
+    expect(spentAttack?.strike).not.toBeNull();
+    const spentWrapper = mount(Pf2eStrikeRow, {
+      props: { ctx: sheetCtx(), actor: spentActor, attack: spentAttack!, locale: 'en' },
+      global: { plugins: [makeUi()] },
+    });
+    const roll = spentWrapper.get('[data-testid="pf2e-strike-roll-1"]');
+    expect(roll.attributes('disabled')).toBeDefined();
+    expect(roll.classes()).toContain('blocked');
+    for (const id of ['pf2e-strike-damage', 'pf2e-strike-critical']) {
+      const button = spentWrapper.get(`[data-testid="${id}"]`);
+      expect(button.attributes('disabled')).toBeUndefined();
+      expect(button.classes()).not.toContain('blocked');
+    }
+    spentWrapper.unmount();
+  });
 });

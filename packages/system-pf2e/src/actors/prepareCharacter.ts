@@ -1610,7 +1610,8 @@ export function prepareCharacterData(
     rule?: SyntheticStrikeEntry,
     { grasps = false, hidden = false } = {},
   ): void => {
-    const { carryType, quantity, reload, traits } = wItem.system as unknown as WeaponSystemData;
+    const { carryType, quantity, reload, traits, group, baseItem } =
+      wItem.system as unknown as WeaponSystemData;
     const handsAvailable = !grasps || hands.reallyFree > 0;
     const isAtHand =
       isWielded(wItem) ||
@@ -1618,6 +1619,9 @@ export function prepareCharacterData(
       (reload === '0' &&
         carryType === 'worn' &&
         traits.value.some((tr) => tr === 'thrown' || tr.startsWith('thrown-')) &&
+        hands.reallyFree > 0) ||
+      ((group === 'bomb' || baseItem === 'alchemical-bomb') &&
+        carryType === 'worn' &&
         hands.reallyFree > 0);
     const ready = isAtHand && handsAvailable && (quantity ?? 1) > 0;
     const usages = (): PreparedWeaponStrike[] => {
@@ -1631,7 +1635,8 @@ export function prepareCharacterData(
           : []),
       ];
     };
-    const own = ready ? prepareWeaponStrike(wItem, undefined, rule) : null;
+    // A spent bomb still deals its splash damage after the last attack roll.
+    const own = isAtHand && handsAvailable ? prepareWeaponStrike(wItem, undefined, rule) : null;
     const altUsages = own ? usages() : [];
     attacks.push({
       itemId: wItem.id,

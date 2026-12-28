@@ -396,6 +396,7 @@ function strikeCard(
 ): TokenHudDrawerItem {
   const ru = locale === 'ru';
   const item = prepared.items.find((it) => it.id === strike.itemId);
+  const spent = Boolean(item && num(sysOf(item).quantity, 1) <= 0);
   const ammo =
     item?.type === 'weapon'
       ? weaponAmmoState(item, prepared.items, strike.usingDoubleBarrel)
@@ -455,16 +456,20 @@ function strikeCard(
     panel: { id: ATTACK_PANEL, arg: `strike:${strike.itemId}` },
     chatActionId: `strike-to-chat:${strike.itemId}`,
     formula,
-    mapButtons: strike.map.map((penalty, i) => ({
-      label: formatSignedModifier(strike.attackModifier + penalty),
-      formula: formatCheckFormula(strike.attackModifier + penalty),
-      actionId: `strike-attack:${strike.itemId}:${i}`,
-    })),
+    ...(spent
+      ? {}
+      : {
+          mapButtons: strike.map.map((penalty, i) => ({
+            label: formatSignedModifier(strike.attackModifier + penalty),
+            formula: formatCheckFormula(strike.attackModifier + penalty),
+            actionId: `strike-attack:${strike.itemId}:${i}`,
+          })),
+        }),
     ...damageButtons(prepared, strike, locale, critRule),
     traits: strike.traits,
     description: item && !isUnidentifiedItem(item) ? descriptionOf(item) : undefined,
     proficient: true,
-    inactive: (ammo && usesAmmo && ammo.available < ammo.expend) || undefined,
+    inactive: spent || (ammo && usesAmmo && ammo.available < ammo.expend) || undefined,
     chipRows: rows,
     selects:
       item && ammo && usesAmmo && !ammo.requiresReload
@@ -629,6 +634,14 @@ function strikeAttack(ctx: HudActionContext, actionId: string): TokenHudInteract
   const item = findGear(actor.items, itemId);
   const found = findStrike(ctx.prepared, itemId, usage);
   if (!found) return null;
+  if (item && num(sysOf(item).quantity, 1) <= 0) {
+    return refuse(
+      t(
+        `Предмет закончился: ${publicNameOf(item, locale)}`,
+        `No uses left: ${publicNameOf(item, locale)}`,
+      ),
+    );
+  }
   // An attack without the penalty has only the first step
   const step = Math.max(0, Math.min(found.strike.map.length - 1, num(mapRaw)));
   const { isRanged } = found;

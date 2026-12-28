@@ -168,7 +168,7 @@ const weaponTraits = computed(
         />
       </div>
 
-      <template v-if="attack.ready">
+      <template v-if="strike">
         <div v-for="usage in usages" :key="usage.key" class="usage">
           <span v-if="usage.label" class="usage-label">{{ usage.label }}</span>
           <Pf2eAttackButtons
