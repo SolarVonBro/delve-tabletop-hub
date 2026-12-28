@@ -30,6 +30,7 @@ import {
   type RollTableDocument,
   type SceneDocument,
   type SettingDocument,
+  type TokenAura,
   type TokenDocument,
   type UserDocument,
 } from '../documents/index.js';
@@ -1027,6 +1028,20 @@ function stripGmDelta(delta: TokenDocument['delta']): TokenDocument['delta'] {
   return out;
 }
 
+/** The picture of an aura is for everyone; the rest of an aura of the GM does not leave the host. */
+function pictureOfAura(aura: TokenAura, index: number): TokenAura | [] {
+  const { id: _id, name: _name, traits: _traits, systemSlug: _slug, look, ...shape } = aura;
+  if (!look?.texture) return [];
+  return {
+    ...shape,
+    id: `aura-picture-${index}`,
+    name: '',
+    color: '#c9b07a',
+    systemSlug: null,
+    look: { border: null, texture: look.texture },
+  };
+}
+
 /**
  * A token as a player gets it. A `secret` token of somebody else looks like any plain neutral token
  * without an actor: every field that could tell it apart is set to an ordinary value.
@@ -1080,9 +1095,10 @@ function filterTokenForUser(
       hasPlayerOwner(actor, context?.users ?? []),
     ),
     delta: stripGmDelta(token.delta),
-    auras: token.auras.filter(
-      (aura) => aura.visibility !== 'gm' && (aura.visibility !== 'owner' || isOwner),
-    ),
+    auras: token.auras.flatMap((aura, index) => {
+      if (aura.visibility === 'gm') return pictureOfAura(aura, index);
+      return aura.visibility !== 'owner' || isOwner ? aura : [];
+    }),
   };
   if (context?.tokenPrivacy?.namesFollowTokens && isNameHidden(token, actor, context))
     clean.name = '';
@@ -1481,6 +1497,14 @@ function filterChatMessageForUser(
     cloned.flags = stripGmFlags(cloned.flags);
     const owner = ownsSpeaker(cloned, user, context);
     stripChatHtmlForViewer(cloned, { isGm: false, viewerIsOwner: owner }, owner);
+    if (!isAuthor) {
+      // Only who presses the buttons of the card needs what it was made of
+      const own = cloned.flags['delve'];
+      if (own?.['item'] && !owner) {
+        const { item: _, ...rest } = own;
+        cloned.flags = { ...cloned.flags, delve: rest };
+      }
+    }
     hideCreatureData(cloned, user, context);
   }
   return cloned;

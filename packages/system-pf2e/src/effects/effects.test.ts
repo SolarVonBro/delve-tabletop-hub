@@ -410,6 +410,7 @@ describe('aura automation', () => {
       check,
       load,
       inside,
+      tokens,
       names: (id: string) => effects(actors.get(id)!).map((e) => e.name),
       actors,
     };
@@ -476,17 +477,22 @@ describe('aura automation', () => {
     expect(b.names('foe')).toEqual([]);
   });
 
-  it('runs conditions on turn events, by slug or by the conditions pack', () => {
-    const b = board(
-      aura({ slug: `${COND}Frightened`, value: 1, affects: 'enemies', events: ['turn-end'] }),
-      { leader: 'friendly', foe: 'hostile' },
-    );
-    expect(b.check()).toEqual([]);
-    expect(b.check({ type: 'turn-start', tokenId: 'foe' })).toEqual([]);
-    expect(b.check({ type: 'turn-end', tokenId: 'foe' })).toMatchObject([
-      { kind: 'apply', targetTokenId: 'foe', effectSlug: 'frightened', value: 1 },
-    ]);
-    b.inside.delete('foe');
-    expect(b.check()).toMatchObject([{ kind: 'remove', effectSlug: 'frightened' }]);
+  it('takes the effect back when the source is hidden, and never gives a condition', async () => {
+    const b = board(aura({ uuid: `${FEAT}Effect: Courage`, affects: 'allies' }), {
+      leader: 'friendly',
+      ally: 'friendly',
+    });
+    await b.load();
+    b.check();
+    expect(b.names('ally')).toEqual(['Effect: Courage']);
+    b.tokens[0]!.hidden = true;
+    b.check();
+    expect(b.names('ally')).toEqual([]);
+
+    const fear = board(aura({ uuid: `${COND}Frightened`, affects: 'enemies' }), {
+      leader: 'friendly',
+      foe: 'hostile',
+    });
+    expect([...fear.check(), ...fear.check()]).toEqual([]);
   });
 });

@@ -8,6 +8,7 @@ import {
   createDocument,
   filterDocumentForUser,
   type ActorDocument,
+  type ItemDocument,
   type UserDocument,
   type ChatMessageDocument,
 } from '@delve/shared';
@@ -18,11 +19,11 @@ import {
   type PlayerRollResolver,
 } from '@delve/networking';
 import {
-  actorUpdateCommand,
   bindClientDocuments,
   bindHostDocuments,
   chatInputCommand,
   sheetRollCommand,
+  sheetUpdateCommand,
   type SessionDocumentSink,
 } from './sessionDocumentBridge';
 
@@ -34,7 +35,9 @@ function makeSink(initialActors: ActorDocument[] = []) {
     combats: 0,
     actorIds: [] as string[],
     paused: false,
+    items: [] as ItemDocument[],
   };
+  let itemsChanged = (): void => undefined;
   const chat = new ChatController();
   const tracker = new CombatTrackerEngine();
   const sink: SessionDocumentSink = {
@@ -42,6 +45,17 @@ function makeSink(initialActors: ActorDocument[] = []) {
       tracker,
       onRemote: () => {
         state.combats += 1;
+      },
+    },
+    items: {
+      get: () => state.items,
+      set: (next) => {
+        state.items = next;
+        itemsChanged();
+      },
+      onChange: (listener) => {
+        itemsChanged = listener;
+        return () => undefined;
       },
     },
     getActors: () => state.actors,
@@ -146,6 +160,38 @@ describe('session document bridge (phase 19)', () => {
     ]);
   });
 
+  it('shares the items of the world by their ownership, and takes the edits of their owners', async () => {
+    const { client, gmSide, playerSide, host } = await setup();
+    const seen = () => playerSide.state.items.map((it) => [it.name, it.system.bulk]);
+    const item = (name: string, level: 0 | 1 | 2 | 3, bulk = 1): ItemDocument =>
+      createDocument('Item', {
+        name,
+        type: 'equipment',
+        ownership: { default: level, users: {} },
+        system: { bulk },
+      });
+    const secret = item('Secret', OWNERSHIP_LEVELS.NONE);
+    const rope = item('Rope', OWNERSHIP_LEVELS.OWNER);
+    gmSide.sink.items!.set([secret, rope]);
+    await expect.poll(seen).toEqual([['Rope', 1]]);
+
+    // Opened to everyone, then closed and deleted
+    const open = { ...secret, ownership: { default: OWNERSHIP_LEVELS.OBSERVER, users: {} } };
+    gmSide.sink.items!.set([open, rope]);
+    await expect.poll(() => seen().length).toBe(2);
+    const refused = sheetUpdateCommand('Item', open.id, { system: { bulk: 9 } });
+    await expect(client.sendCommand(refused)).rejects.toThrow();
+    gmSide.sink.items!.set([{ ...secret, updatedAt: secret.updatedAt + 1 }, rope]);
+    await expect.poll(seen).toEqual([['Rope', 1]]);
+
+    await client.sendCommand(sheetUpdateCommand('Item', rope.id, { system: { bulk: 3 } }));
+    expect(gmSide.state.items.map((it) => it.system.bulk)).toEqual([1, 3]);
+    await expect.poll(seen).toEqual([['Rope', 3]]);
+    gmSide.sink.items!.set([secret]);
+    await expect.poll(seen).toEqual([]);
+    expect(host.listDocuments('Item')).toHaveLength(1);
+  });
+
   it('both sides know who is in the world', async () => {
     const { host, client, gm, gmSide, playerSide } = await setup();
     const ann = client.getUserId()!;
@@ -192,7 +238,7 @@ describe('session document bridge (phase 19)', () => {
     // Not echoed back into the session as a second message.
     expect(gmSide.chat.getAllMessages().filter((m) => m.id === gmRoll.id)).toHaveLength(1);
 
-    await client.sendCommand(actorUpdateCommand(hero.id, { system: { hp: 12 } }));
+    await client.sendCommand(sheetUpdateCommand('Actor', hero.id, { system: { hp: 12 } }));
     expect(gmSide.state.actors.find((a) => a.id === hero.id)!.system).toEqual({ hp: 12 });
     expect(playerSide.state.actors.find((a) => a.id === hero.id)!.system).toEqual({ hp: 12 });
   });
@@ -263,7 +309,13 @@ describe('session document bridge (phase 19)', () => {
     });
     const card = {
       kind: 'attack' as const,
-      check: { action: 'strike', item: 'w1', map: 2 as const, usage: 'thrown' as const, options: ['a:b'] },
+      check: {
+        action: 'strike',
+        item: 'w1',
+        map: 2 as const,
+        usage: 'thrown' as const,
+        options: ['a:b'],
+      },
       edits: {
         off: ['aid', 7 as unknown as string],
         added: [
@@ -274,7 +326,9 @@ describe('session document bridge (phase 19)', () => {
       },
     };
     const speaker = { actorId: hero.id };
-    expect(await client.sendCommand({ type: 'check.prepare', card, speaker })).toEqual({ total: 9 });
+    expect(await client.sendCommand({ type: 'check.prepare', card, speaker })).toEqual({
+      total: 9,
+    });
     expect(gmSide.chat.getAllMessages()).toHaveLength(1);
     await client.sendCommand(
       sheetRollCommand({ formula: '1d20', flavor: 'Sword', rollMode: 'public', card, speaker }),
@@ -326,12 +380,13 @@ describe('session document bridge (phase 19)', () => {
       ],
     });
     // The caster knows the DC of the spell, another player does not
-    expect(playerSide.chat.getAllMessages().at(-1)!.rolls[0]).toMatchObject({ actions: [{ dc: 17 }] });
-    const seen = filterDocumentForUser(
-      'ChatMessage',
-      message,
-      { id: 'somebody', role: USER_ROLES.PLAYER },
-    ) as ChatMessageDocument;
+    expect(playerSide.chat.getAllMessages().at(-1)!.rolls[0]).toMatchObject({
+      actions: [{ dc: 17 }],
+    });
+    const seen = filterDocumentForUser('ChatMessage', message, {
+      id: 'somebody',
+      role: USER_ROLES.PLAYER,
+    }) as ChatMessageDocument;
     expect((seen.rolls[0] as { actions: unknown[] }).actions).toEqual([
       { label: 'Reflex', actionId: 'card:save:reflex', bySelected: true },
     ]);
@@ -342,7 +397,7 @@ describe('session document bridge (phase 19)', () => {
     gmSide.state.actorIds.length = 0;
     playerSide.state.actorIds.length = 0;
 
-    await client.sendCommand(actorUpdateCommand(hero.id, { system: { hp: 5 } }));
+    await client.sendCommand(sheetUpdateCommand('Actor', hero.id, { system: { hp: 5 } }));
     expect(gmSide.state.actorIds).toEqual([hero.id]);
 
     playerSide.state.actorIds.length = 0;
@@ -415,7 +470,10 @@ describe('session document bridge (phase 19)', () => {
   it('rolls every line of a multi-line command into one message', async () => {
     const { client, playerSide } = await setup();
     await client.sendCommand({ type: 'chat.roll', formula: '1d20', moreFormulas: ['2d6', '3'] });
-    const formulas = playerSide.chat.getAllMessages().at(-1)!.rolls.map((r) => r['formula']);
+    const formulas = playerSide.chat
+      .getAllMessages()
+      .at(-1)!
+      .rolls.map((r) => r['formula']);
     expect(formulas).toEqual(['1d20', '2d6', '3']);
   });
 
@@ -459,14 +517,15 @@ describe('session document bridge (phase 19)', () => {
   it('stops mirroring after dispose', async () => {
     const { client, hero, gmSide, hostBridge } = await setup();
     hostBridge.dispose();
-    await client.sendCommand(actorUpdateCommand(hero.id, { system: { hp: 1 } }));
+    await client.sendCommand(sheetUpdateCommand('Actor', hero.id, { system: { hp: 1 } }));
     expect(gmSide.state.actors.find((a) => a.id === hero.id)!.system).toEqual({ hp: 20 });
   });
 
   it('turns chat input into host commands', () => {
     const speaker = { actorId: 'a1' };
     const whisper = {
-      resolve: (names: readonly string[]) => names.filter((n) => n !== 'nobody').map((n) => `id:${n}`),
+      resolve: (names: readonly string[]) =>
+        names.filter((n) => n !== 'nobody').map((n) => `id:${n}`),
       replyTo: () => ['id:ann'],
     };
     const command = (input: string, who: { actorId: string | null } = speaker) =>
@@ -497,7 +556,7 @@ describe('session document bridge (phase 19)', () => {
   });
 
   it('turns an actor edit into a host command', () => {
-    expect(actorUpdateCommand('a1', { system: { hp: 1 }, ownership: undefined })).toEqual({
+    expect(sheetUpdateCommand('Actor', 'a1', { system: { hp: 1 }, ownership: undefined })).toEqual({
       type: 'doc.update',
       collection: 'Actor',
       id: 'a1',

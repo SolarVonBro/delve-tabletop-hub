@@ -101,7 +101,7 @@ function itemInPreviewActor(
 ): ItemDocument | null {
   const own = actor.items.find((it) => it.id === itemId);
   if (own) return own;
-  return registry.getActorItems()?.findNested?.(actor, itemId) ?? null;
+  return registry.getActorItems()?.findNested?.(actor.items, itemId) ?? null;
 }
 
 function previewLocaleView(options: CompendiumPreviewContextOptions): {

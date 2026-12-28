@@ -7,11 +7,14 @@ import type { TokenHudModel } from '@delve/sdk';
 import { createDelveUi } from '@delve/ui';
 import { appMessagesEn, appMessagesRu } from '../i18n/appMessages';
 import {
+  actorWithAdditions,
+  additionsOf,
   buildClearConditionsMutation,
   buildConditionSyncMutation,
   buildEmbedItemOnTokenMutation,
   deltaOfItems,
   resolveEffectiveTokenActor,
+  tokenWithAdditions,
 } from './tokenActorSync';
 import CanvasTokenHud from '../components/game/CanvasTokenHud.vue';
 import CanvasActionHud from '../components/game/CanvasActionHud.vue';
@@ -461,6 +464,54 @@ describe('Token & Actor Deep Foundry Parity (Core & UI — system-agnostic)', ()
     await input.trigger('keydown', { key: 'Enter' });
     expect(tokenHud.emitted('commit-hp')).toEqual([['-5']]);
     tokenHud.unmount();
+  });
+});
+
+describe('what the system adds to an edit', () => {
+  const venom = createDocument('Item', { id: 'venom', name: 'Venom', type: 'affliction' });
+  const rope = createDocument('Item', { id: 'rope', name: 'Rope', type: 'equipment' });
+  const actor = createDocument('Actor', {
+    name: 'Bandit',
+    type: 'npc',
+    items: [venom, rope],
+    system: { hp: { value: 9, max: 9 }, conditions: { prone: true, frightened: 1 } },
+  });
+  const entered = { ...venom, system: { status: { stage: 2 } } };
+  const additions = additionsOf(actor, [
+    { systemPatch: { hp: { value: 5 } }, conditions: { frightened: null } },
+    { systemPatch: { persistentDamage: [] }, conditions: { sickened: 1 }, items: [entered] },
+  ]);
+
+  it('goes into the actor', () => {
+    const { system, items } = actorWithAdditions(actor, additions);
+    expect(system).toMatchObject({ hp: { value: 5, max: 9 }, persistentDamage: [] });
+    expect(system.conditions).toEqual({ prone: true, sickened: 1 });
+    expect(items).toEqual([entered, rope]);
+  });
+
+  it('goes into the differences of an unlinked token, and only there', () => {
+    const token = createDocument('Token', {
+      name: 'Bandit',
+      actorId: actor.id,
+      actorLink: false,
+      delta: { system: { hp: { value: 7 } } },
+    });
+    const { delta, statusEffects } = tokenWithAdditions(token, actor, additions);
+    expect(delta).toMatchObject({
+      system: { hp: { value: 5 }, conditions: { prone: true, sickened: 1 } },
+      items: [entered],
+    });
+    expect(statusEffects).toEqual(expect.arrayContaining(['prone', 'sickened:1']));
+    expect(statusEffects).toHaveLength(2);
+    const names = resolveEffectiveTokenActor({ ...token, delta }, actor, (it) => it)!.items;
+    expect(names.map((it) => it.name)).toEqual(['Venom', 'Rope']);
+  });
+
+  it('leaves conditions and items alone when it has none', () => {
+    const plain = additionsOf(actor, [{ systemPatch: {} }]);
+    const token = createDocument('Token', { name: 'Bandit', actorId: actor.id });
+    expect(tokenWithAdditions(token, actor, plain)).toEqual({ delta: { system: {} } });
+    expect(actorWithAdditions(actor, plain).items).toEqual(actor.items);
   });
 });
 

@@ -16,6 +16,52 @@ function effect(system: Record<string, unknown>, id = 'eff'): ItemDocument {
 const badgeValue = (items: ItemDocument[] | undefined, id = 'eff'): unknown =>
   (items?.find((i) => i.id === id)?.system.badge as { value?: unknown } | undefined)?.value;
 
+describe('recovery from persistent damage', () => {
+  const change = (more: Record<string, unknown>) => ({
+    key: 'ItemAlteration',
+    itemType: 'condition',
+    property: 'pd-recovery-dc',
+    ...more,
+  });
+  const hero = (badge: number): ActorDocument => {
+    const fever = effect({
+      badge: { type: 'counter', value: badge },
+      rules: [
+        change({
+          mode: 'add',
+          value: 5,
+          predicate: ['item:damage:type:bleed', { gte: ['parent:badge:value', 3] }],
+        }),
+        change({ mode: 'downgrade', value: 10, predicate: ['item:damage:type:fire'] }),
+      ],
+    });
+    const persistentDamage = [
+      { id: 'cut', formula: '1d6', damageType: 'bleed', dc: 15 },
+      { id: 'burn', formula: '1d4', damageType: 'fire', dc: 15 },
+    ];
+    const conditions = { 'persistent-damage': true };
+    const base = actorWith([fever]);
+    return { ...base, system: { ...base.system, persistentDamage, conditions } };
+  };
+  const dcs = (actor: ActorDocument): unknown[] =>
+    ['cut', 'burn'].map((id) => {
+      const result = act(actor, `persistent-recovery:${id}`);
+      return (result as { rollRequest?: { dc?: number } } | null)?.rollRequest?.dc;
+    });
+
+  it('follows the rules about the kind of damage and the badge of their effect', () => {
+    expect(dcs(hero(1))).toEqual([15, 10]);
+    expect(dcs(hero(3))).toEqual([20, 10]);
+  });
+
+  it('leaves the written DC as it is', () => {
+    const result = act(hero(3), 'remove-persistent:fire') as {
+      actorSystemPatch: { persistentDamage: unknown };
+    };
+    expect(result.actorSystemPatch.persistentDamage).toMatchObject([{ id: 'cut', dc: 15 }]);
+  });
+});
+
 describe('effects panel data', () => {
   it('uses the Foundry thresholds for the remaining duration in both locales', () => {
     const label = (value: number, unit: string, locale: 'ru' | 'en' = 'en', extra = {}) =>
@@ -45,7 +91,12 @@ describe('effects panel data', () => {
           rules: [{ key: 'Aura', radius: 10 }],
           unidentified: true,
         }),
-        createPf2eItem('affliction', 'Venom', { stage: 2 }, { id: 'aff' }),
+        createPf2eItem(
+          'affliction',
+          'Venom',
+          { status: { stage: 2 }, stages: [{}, { duration: { value: 1, unit: 'minutes' } }] },
+          { id: 'aff' },
+        ),
       ]),
       'en',
     );
@@ -65,7 +116,14 @@ describe('effects panel data', () => {
       decreaseActionId: 'decrease-effect:eff',
       chatActionId: 'effect-to-chat:eff',
     });
-    expect(aff).toMatchObject({ group: 'affliction', badge: 'S2', badgeType: 'counter' });
+    expect(aff).toMatchObject({
+      group: 'affliction',
+      badge: 'S2',
+      badgeType: 'counter',
+      remaining: 'Stage 2. 10 rounds remaining',
+      editActionId: 'edit-effect:aff',
+      extraAction: { actionId: 'affliction-save:aff' },
+    });
   });
 });
 
@@ -101,12 +159,25 @@ describe('effect actions', () => {
   });
 
   it('moves affliction stages within bounds and cures at stage 0', () => {
-    const stages = [1, 2].map((stage) => ({ stage }));
-    const at = (stage: number) =>
-      actorWith([createPf2eItem('affliction', 'Venom', { stage, stages }, { id: 'aff' })]);
-    expect(act(at(1), 'increase-effect:aff')?.actorItemsPatch?.[0]?.system.stage).toBe(2);
+    const at = (stage: number, onset: { value: number; unit: 'days' } | null = null) =>
+      actorWith([
+        createPf2eItem(
+          'affliction',
+          'Venom',
+          { status: { stage }, stages: [{}, {}], onset },
+          { id: 'aff' },
+        ),
+      ]);
+    const stageOf = (actor: ActorDocument, verb: string): unknown =>
+      act(actor, `${verb}:aff`)?.actorItemsPatch?.[0]?.system.status;
+    expect(stageOf(at(1), 'increase-effect')).toMatchObject({ stage: 2 });
+    // The onset gives way to the stage behind it
+    expect(stageOf(at(1, { value: 1, unit: 'days' }), 'increase-effect')).toMatchObject({
+      onset: false,
+      stage: 1,
+    });
     expect(act(at(2), 'increase-effect:aff')).toBeNull();
-    expect(act(at(2), 'decrease-effect:aff')?.actorItemsPatch?.[0]?.system.stage).toBe(1);
+    expect(stageOf(at(2), 'decrease-effect')).toMatchObject({ stage: 1 });
     expect(act(at(1), 'decrease-effect:aff')?.actorItemsPatch).toEqual([]);
   });
 

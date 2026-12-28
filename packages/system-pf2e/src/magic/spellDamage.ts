@@ -1,5 +1,6 @@
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { CharacterDerivedData, NpcDerivedData } from '../actors/index.js';
+import { sanctifiedBy } from '../actors/sanctification.js';
 import { ATTRIBUTE_LABELS, type AttributeSlug } from '../constants/index.js';
 import {
   adjustDamage,
@@ -12,6 +13,8 @@ import { combineTerms, parseDamageTerms, type BaseDamage } from '../damage/formu
 import { damageTypeGroup } from '../damage/values.js';
 import { resolveDeferredValues } from '../rules/elements/index.js';
 import type { Pf2eModifierInput } from '../rules/modifiers/index.js';
+import { findSpell } from './embeddedSpell.js';
+import { itemCastingById } from './itemCasting.js';
 import { isCantripSpell, loadSpell, spellDamageKinds, type LoadedSpell } from './spellData.js';
 
 /** Damage of a cast spell (`SpellPF2e#getDamage`). */
@@ -41,17 +44,26 @@ const levelOf = (actor: ActorDocument): number => {
   return level ?? effectiveLevel ?? 1;
 };
 
-/** Null for a spell the creature does not have. */
+/** Null for a spell the creature does not have. `held`: the spell of a scroll that is used up. */
 export function spellCast(
   actor: ActorDocument,
-  ref: { readonly item: string; readonly entry?: string; readonly rank?: number; readonly variant?: string },
+  ref: {
+    readonly item: string;
+    readonly entry?: string;
+    readonly rank?: number;
+    readonly variant?: string;
+  },
+  held?: ItemDocument | null,
 ): SpellCast | null {
-  const item = actor.items.find((it) => it.type === 'spell' && it.id === ref.item);
-  if (!item) return null;
+  const own = held?.type === 'spell' ? held : findSpell(actor.items, ref.item);
+  if (!own) return null;
+  const item = sanctifiedBy(own, actor);
   const entry = actor.items.find(
     (it) => it.type === 'spellcastingEntry' && it.id === (ref.entry || item.system.entryId),
   );
-  const { system } = entry ?? { system: {} as Record<string, unknown> };
+  const { system } = entry ?? {
+    system: { ...itemCastingById(actor, ref.entry) } as Record<string, unknown>,
+  };
   const tradition = text(system.tradition) || null;
   const spell = loadSpell(item, {
     rank: ref.rank,
@@ -89,7 +101,9 @@ export function spellCast(
       ...(isMelee ? ['item:melee'] : isRanged ? ['item:ranged'] : []),
       ...(spell.duration ? [] : ['item:duration:0']),
       ...(isAtWill(item) ? [] : ['item:frequency:limited']),
-      ...(system.preparedType === 'spontaneous' && item.system.signature === true ? ['item:signature'] : []),
+      ...(system.preparedType === 'spontaneous' && item.system.signature === true
+        ? ['item:signature']
+        : []),
       ...parts.flatMap(({ type, category }) => {
         const group = damageTypeGroup(type);
         return [
@@ -100,7 +114,12 @@ export function spellCast(
         ];
       }),
       ...(spell.area
-        ? ['item:area', `item:area:type:${spell.area.type}`, `item:area:size:${spell.area.value}`, 'area-effect']
+        ? [
+            'item:area',
+            `item:area:type:${spell.area.type}`,
+            `item:area:size:${spell.area.value}`,
+            'area-effect',
+          ]
         : []),
       ...(damaging ? ['damaging-effect', ...(spell.area ? ['area-damage'] : [])] : []),
       ...(/^[123]$/.test(spell.time) ? [`item:cast:actions:${spell.time}`] : []),
@@ -111,12 +130,15 @@ export function spellCast(
       ...kinds.map((kind) => `${item.id}-${kind}`),
       ...(isAttack ? ['attack-damage', 'attack-spell-damage'] : []),
       ...(isMelee ? ['melee-damage'] : []),
-      ...(tradition && actor.type === 'character' ? kinds.map((kind) => `${tradition}-${kind}`) : []),
+      ...(tradition && actor.type === 'character'
+        ? kinds.map((kind) => `${tradition}-${kind}`)
+        : []),
     ],
   };
 }
 
-const isAtWill = (item: ItemDocument): boolean => isCantripSpell(item) || item.system.isRitual === true;
+const isAtWill = (item: ItemDocument): boolean =>
+  isCantripSpell(item) || item.system.isRitual === true;
 
 /** Null for a spell without damage and healing. */
 export function spellDamage(
@@ -127,7 +149,8 @@ export function spellDamage(
 ): DamageParts | null {
   const { spell, domains, item } = cast;
   const { abilities: own, synthetics, domainModifiers, adjustment } = derivedOf(actor);
-  const abilities = own ?? (actor.system.abilities as Partial<Record<AttributeSlug, number>> | undefined);
+  const abilities =
+    own ?? (actor.system.abilities as Partial<Record<AttributeSlug, number>> | undefined);
   const options = new Set([...given, ...cast.itemOptions, ...cast.traits]);
   const rules: DamageRules = {
     synthetics,
@@ -160,7 +183,9 @@ export function spellDamage(
         category: part.category ?? null,
         materials: part.materials ?? [],
         // Elite and weak creatures: only the first damage of the spell changes
-        terms: combineTerms(i === 0 && change ? [...terms, { modifier: change, dice: null }] : terms),
+        terms: combineTerms(
+          i === 0 && change ? [...terms, { modifier: change, dice: null }] : terms,
+        ),
       },
     ];
   });
@@ -169,19 +194,17 @@ export function spellDamage(
   const label = ATTRIBUTE_LABELS[cast.attribute];
   const attributes = parts
     .filter(([, part]) => part.applyMod)
-    .map(
-      ([id, part]): Pf2eModifierInput => ({
-        slug: `ability-${id}`,
-        label: label.ru,
-        labelRu: label.ru,
-        labelEn: label.en,
-        // Not restricted as the attribute modifiers of checks and weapons are
-        type: 'untyped',
-        modifier: abilities?.[cast.attribute] ?? 0,
-        damageType: part.type,
-        damageCategory: part.category ?? null,
-      }),
-    );
+    .map(([id, part]): Pf2eModifierInput => ({
+      slug: `ability-${id}`,
+      label: label.ru,
+      labelRu: label.ru,
+      labelEn: label.en,
+      // Not restricted as the attribute modifiers of checks and weapons are
+      type: 'untyped',
+      modifier: abilities?.[cast.attribute] ?? 0,
+      damageType: part.type,
+      damageCategory: part.category ?? null,
+    }));
   const bonuses = resolveDeferredValues(
     domains.flatMap((domain) => domainModifiers?.get(domain) ?? []),
     rules.roll,

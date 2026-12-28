@@ -17,6 +17,20 @@ const NAMES: Readonly<Record<string, Readonly<Record<Locale, string>>>> = {
   trip: { ru: 'Сбивание с ног', en: 'Trip' },
 };
 
+/** What an attack can do: the usual effects, and abilities and consumables of the creature itself. */
+export function attackEffectOptions(
+  actor: ActorDocument | null,
+  locale: Locale,
+): { readonly value: string; readonly label: string }[] {
+  const names = new Map(Object.entries(NAMES).map(([slug, name]) => [slug, name[locale]]));
+  for (const { type, name, system } of actor?.items ?? []) {
+    if (type !== 'action' && type !== 'consumable') continue;
+    const slug = String(system.slug || '') || slugifyPf2e(name);
+    if (!names.has(slug)) names.set(slug, name);
+  }
+  return [...names].map(([value, label]) => ({ value, label }));
+}
+
 /** The effect is an ability of the creature itself. */
 export function attackEffectItem(actor: ActorDocument, effect: string): ItemDocument | undefined {
   const slug = slugifyPf2e(effect);

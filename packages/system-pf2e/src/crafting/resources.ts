@@ -11,7 +11,7 @@ import {
   withItemSystem,
   type HudLocale,
 } from '../hud/shared.js';
-import { ejectContents, itemQuantity } from '../inventory/index.js';
+import { ejectContents, itemQuantity, storedItem } from '../inventory/index.js';
 import { INFUSED_REAGENTS } from '../rules/elements/index.js';
 import { documentOf } from './documents.js';
 
@@ -111,7 +111,7 @@ export function newResourceItem(
 ): ItemDocument | null {
   const source = itemUUID ? documentOf(itemUUID, locale) : null;
   if (!source) return null;
-  const item = { ...structuredClone(source), id: generateId() };
+  const item = { ...structuredClone(storedItem(source)), id: generateId() };
   return withItemSystem(item, { quantity, ...(level === null ? {} : { level }) });
 }
 

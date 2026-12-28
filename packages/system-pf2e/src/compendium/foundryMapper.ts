@@ -1,7 +1,6 @@
 import {
   ACTION_TYPES,
-  AFFLICTION_CATEGORIES,
-  ARMOR_CATEGORIES,
+  ARMOR_ITEM_CATEGORIES,
   ARMOR_GROUPS,
   ATTRIBUTE_ABBREVIATIONS,
   CONSUMABLE_CATEGORIES,
@@ -17,6 +16,7 @@ import {
   SPELLCASTING_TYPES,
   SPELL_PASSIVE_DEFENSES,
   WEAPON_CATEGORIES,
+  TREASURE_CATEGORIES,
   WEAPON_GROUPS,
   isCoreSkillSlug,
   slugifyLoreSkill,
@@ -24,12 +24,11 @@ import {
   type MagicTradition,
   type Rarity,
 } from '../constants/index.js';
-import {
-  MATERIAL_GRADES,
-  REINFORCING_RUNES,
-  RESILIENT_RUNES,
-  STRIKING_RUNES,
-} from '../inventory/runes.js';
+import { normalizeConditionSlug } from '../conditions/catalog.js';
+import { adjustedFeat } from '../feats/featData.js';
+import { normalizeAmmoType } from '../inventory/ammoTypes.js';
+import { MATERIAL_GRADES } from '../inventory/materials.js';
+import { REINFORCING_RUNES, RESILIENT_RUNES, STRIKING_RUNES } from '../inventory/runes.js';
 import { DAMAGE_KINDS, DAMAGE_MATERIALS } from '../damage/values.js';
 import type { Pf2eItemType } from '../schemas/index.js';
 import { extractEntryFacets } from './facets.js';
@@ -103,6 +102,7 @@ export const FOUNDRY_ITEM_TYPES: ReadonlySet<string> = new Set([
   'shield',
   'equipment',
   'consumable',
+  'book',
   'ammo',
   'backpack',
   'treasure',
@@ -222,8 +222,6 @@ function levelOf(sys: Raw): number {
   return int(raw, 0, -1, 30);
 }
 
-const COIN_KEYS = ['pp', 'gp', 'sp', 'cp'] as const;
-
 function coinsOf(v: unknown): { pp: number; gp: number; sp: number; cp: number } {
   const o = obj(v);
   return {
@@ -236,7 +234,11 @@ function coinsOf(v: unknown): { pp: number; gp: number; sp: number; cp: number }
 
 function priceOf(sys: Raw) {
   const p = obj(sys.price);
-  return { value: coinsOf(p.value), per: int(p.per, 1, 1) };
+  return {
+    value: coinsOf(p.value),
+    per: int(p.per, 1, 1),
+    ...(p.sizeSensitive === false ? { sizeSensitive: false } : {}),
+  };
 }
 
 function priceCopper(sys: Raw): number {
@@ -277,7 +279,28 @@ function placeOf(sys: Raw): Raw {
 
 function physicalBase(sys: Raw) {
   const material = obj(sys.material);
+  const materialEffects = strings(material.effects);
   const hp = obj(sys.hp);
+  const ident = obj(sys.identification);
+  const unid = obj(ident.unidentified);
+  const isUnid = ident.status === 'unidentified';
+  const rawSubitems = Array.isArray(sys.subitems) ? sys.subitems.map(obj) : [];
+  const subitems = rawSubitems
+    .map((sub) => {
+      const subType = str(sub.type);
+      const subName = str(sub.name) || subType;
+      const mapped = mapFoundryActorItem(subType, subName, obj(sub.system));
+      if (!mapped) return null;
+      const subImg = validPf2eImg(sub.img);
+      return {
+        ...(str(sub._id) ? { id: str(sub._id) } : {}),
+        name: subName,
+        type: mapped.type,
+        ...(subImg ? { img: subImg } : {}),
+        system: mapped.system,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
   return {
     level: int(wrapped(sys.level), 0, 0, 30),
     quantity: int(sys.quantity, 1, 0),
@@ -286,10 +309,28 @@ function physicalBase(sys: Raw) {
     price: priceOf(sys),
     ...(isOwnSize(sys.size) ? { size: sys.size } : {}),
     ...(str(wrapped(sys.usage)) ? { usage: str(wrapped(sys.usage)) } : {}),
+    ...(str(sys.baseItem) ? { baseItem: str(sys.baseItem) } : {}),
+    ...(sys.specific ? { specific: true } : {}),
+    ...(subitems.length > 0 ? { subitems } : {}),
+    ...(isUnid
+      ? {
+          identified: false,
+          unidentified: true,
+          identification: {
+            status: 'unidentified',
+            unidentified: {
+              name: str(unid.name),
+              img: validPf2eImg(unid.img) ?? '',
+              description: str(obj(obj(unid.data).description).value),
+            },
+          },
+        }
+      : {}),
     ...apexOf(sys),
     material: {
       type: str(material.type) || null,
       grade: oneOfOrNull(material.grade, MATERIAL_GRADES),
+      ...(materialEffects.length > 0 ? { effects: materialEffects } : {}),
     },
     hardness: int(sys.hardness, 0, 0),
     hp: { value: int(hp.value, 0, 0), max: int(hp.max, 0, 0) },
@@ -323,13 +364,6 @@ function apexOf(sys: Raw): Raw {
 
 function isAttribute(a: string): boolean {
   return (ATTRIBUTE_ABBREVIATIONS as readonly string[]).includes(a);
-}
-
-/** `Compendium.pf2e.spells-srd.Item.Sure Strike` -> `Sure Strike`. */
-function uuidLabel(uuid: unknown): string {
-  const s = str(uuid);
-  const i = s.lastIndexOf('.Item.');
-  return i >= 0 ? s.slice(i + '.Item.'.length) : s;
 }
 
 function iwrOf(attrs: Raw) {
@@ -366,14 +400,7 @@ const DIE_SIZES = ['d4', 'd6', 'd8', 'd10', 'd12'] as const;
 const AREA_TYPES = ['burst', 'cone', 'emanation', 'line', 'square'] as const;
 const EFFECT_UNITS = ['rounds', 'minutes', 'hours', 'days', 'encounter', 'unlimited'] as const;
 const EFFECT_EXPIRY = ['turn-start', 'turn-end', 'round-end'] as const;
-const ACTION_CATEGORIES = [
-  'offensive',
-  'defensive',
-  'interaction',
-  'exploration',
-  'downtime',
-  'familiar',
-] as const;
+const ACTION_CATEGORIES = ['interaction', 'defensive', 'offensive', 'familiar'] as const;
 
 function handsOf(sys: Raw): '0' | '1' | '1+' | '2' {
   const usage = str(wrapped(sys.usage));
@@ -415,7 +442,7 @@ function modularOf(sys: Raw): Raw {
 const weaponRunesOf = (raw: unknown): Raw => {
   const runes = obj(raw);
   return {
-    potency: int(runes.potency, 0, 0, 3),
+    potency: int(runes.potency, 0, 0, 4),
     striking: STRIKING_RUNES[int(runes.striking, 0, 0, STRIKING_RUNES.length - 1)] ?? '',
     property: strings(runes.property),
   };
@@ -429,12 +456,14 @@ function weaponSystem(sys: Raw): Raw {
     ...physicalBase(sys),
     category: oneOf(sys.category, WEAPON_CATEGORIES, 'simple'),
     group: oneOfOrNull(sys.group, WEAPON_GROUPS),
+    bonus: { value: int(wrapped(sys.bonus), 0) },
+    bonusDamage: { value: int(wrapped(sys.bonusDamage), 0) },
+    splashDamage: { value: int(wrapped(sys.splashDamage), 0, 0) },
+    ...(obj(sys.usage).canBeAmmo === true ? { canBeAmmo: true } : {}),
     damage: {
       dice: int(damage.dice, 1, 0, 12),
       die: oneOfOrNull(damage.die, DIE_SIZES),
       damageType: oneOf(damage.damageType, DAMAGE_TYPES, 'bludgeoning'),
-      bonus: int(wrapped(sys.bonusDamage), 0),
-      splash: int(wrapped(sys.splashDamage), 0, 0),
       persistent:
         num(persistent.number, 0) > 0
           ? {
@@ -449,7 +478,7 @@ function weaponSystem(sys: Raw): Raw {
     baseItem: str(sys.baseItem) || null,
     ammo: sys.ammo
       ? {
-          baseType: str(obj(sys.ammo).baseType) || null,
+          baseType: normalizeAmmoType(str(obj(sys.ammo).baseType)) || null,
           builtIn: obj(sys.ammo).builtIn === true,
           capacity:
             typeof obj(sys.ammo).capacity === 'number' ? int(obj(sys.ammo).capacity, 1, 1) : null,
@@ -465,18 +494,19 @@ function weaponSystem(sys: Raw): Raw {
 
 function armorSystem(sys: Raw): Raw {
   const runes = obj(sys.runes);
-  const strength = int(sys.strength, 0);
   return {
     ...physicalBase(sys),
-    category: oneOf(sys.category, ARMOR_CATEGORIES, 'light'),
+    category: oneOf(sys.category, ARMOR_ITEM_CATEGORIES, 'light'),
     group: oneOfOrNull(sys.group, ARMOR_GROUPS),
+    baseItem: str(sys.baseItem) || null,
     acBonus: int(sys.acBonus, 0, 0, 12),
     dexCap: int(sys.dexCap, 5, 0, 10),
     checkPenalty: int(sys.checkPenalty, 0, -10, 0),
     speedPenalty: int(sys.speedPenalty, 0, -30, 0),
-    strength: strength > 0 ? Math.min(10, strength) : null,
+    // A threshold of 0 is still one: a weak wearer does not meet it
+    strength: typeof sys.strength === 'number' ? int(sys.strength, 0, -5, 10) : null,
     runes: {
-      potency: int(runes.potency, 0, 0, 3),
+      potency: int(runes.potency, 0, 0, 4),
       resilient: RESILIENT_RUNES[int(runes.resilient, 0, 0, RESILIENT_RUNES.length - 1)] ?? '',
       property: strings(runes.property),
     },
@@ -497,7 +527,6 @@ function shieldSystem(sys: Raw): Raw {
     speedPenalty: int(sys.speedPenalty, 0, -30, 0),
     hardness: int(sys.hardness, 0, 0),
     hp: { value: int(hp.value, max, 0), max },
-    brokenThreshold: Math.floor(max / 2),
     runes: {
       reinforcing:
         REINFORCING_RUNES[int(runes.reinforcing, 0, 0, REINFORCING_RUNES.length - 1)] ?? '',
@@ -505,25 +534,54 @@ function shieldSystem(sys: Raw): Raw {
   };
 }
 
-function consumableSystem(sys: Raw, rawType: string): Raw {
+const usesOf = (sys: Raw): Raw => {
   const uses = obj(sys.uses);
-  const damage = obj(sys.damage);
   const max = int(uses.max, 1, 1);
+  return { value: int(uses.value, max, 0), max, autoDestroy: uses.autoDestroy !== false };
+};
+
+const ammoSystem = (sys: Raw): Raw => ({
+  ...physicalBase(sys),
+  baseItem: normalizeAmmoType(str(sys.baseItem)) || null,
+  craftableAs: Array.isArray(sys.craftableAs) ? strings(sys.craftableAs) : null,
+  uses: usesOf(sys),
+});
+
+const bookSystem = (sys: Raw): Raw => ({
+  ...physicalBase(sys),
+  category: oneOf(sys.category, ['formula', 'spell'] as const, 'formula'),
+  capacity: int(sys.capacity, 0, 0),
+  contents: strings(sys.contents),
+});
+
+const SPELL_SOURCE = /^Compendium\.pf2e\.[\w-]+\.Item\.([A-Za-z0-9]{16})$/;
+
+/** The spell of a scroll or a wand, with the entry it was copied from. */
+function heldSpellOf(raw: Raw): Raw | null {
+  if (raw.type !== 'spell') return null;
+  const name = str(raw.name) || 'Spell';
+  const mapped = mapFoundryActorItem('spell', name, obj(raw.system));
+  if (!mapped) return null;
+  const { entryId: _, ...system } = mapped.system;
+  const img = validPf2eImg(raw.img);
+  const sourceId = str(obj(raw._stats).compendiumSource) || str(obj(obj(raw.flags).core).sourceId);
+  return {
+    name,
+    ...(img ? { img } : {}),
+    type: 'spell',
+    system,
+    ...(SPELL_SOURCE.test(sourceId) ? { flags: { core: { sourceId } } } : {}),
+  };
+}
+
+function consumableSystem(sys: Raw): Raw {
+  const damage = obj(sys.damage);
+  const spell = heldSpellOf(obj(sys.spell));
   return {
     ...physicalBase(sys),
-    category: rawType === 'ammo' ? 'ammo' : oneOf(sys.category, CONSUMABLE_CATEGORIES, 'other'),
-    ...(rawType === 'ammo'
-      ? {
-          baseItem: str(sys.baseItem) || null,
-          craftableAs: Array.isArray(sys.craftableAs) ? strings(sys.craftableAs) : null,
-        }
-      : {}),
-    uses: {
-      value: int(uses.value, max, 0),
-      max,
-      autoDestroy: uses.autoDestroy !== false,
-    },
-    spellId: null,
+    category: oneOf(sys.category, CONSUMABLE_CATEGORIES, 'other'),
+    uses: usesOf(sys),
+    ...(spell ? { spell } : {}),
     damage: str(damage.formula)
       ? {
           formula: str(damage.formula),
@@ -534,7 +592,7 @@ function consumableSystem(sys: Raw, rawType: string): Raw {
   };
 }
 
-function backpackSystem(sys: Raw, traits: string[]): Raw {
+function backpackSystem(sys: Raw): Raw {
   const bulk = obj(sys.bulk);
   return {
     ...physicalBase(sys),
@@ -544,29 +602,15 @@ function backpackSystem(sys: Raw, traits: string[]): Raw {
     stowing: sys.stowing !== false,
     bulkCapacity: Math.max(0, num(bulk.capacity, 4)),
     bulkReduction: Math.max(0, num(bulk.ignored, 0)),
-    extradimensional: traits.includes('extradimensional'),
   };
 }
 
 function treasureSystem(sys: Raw): Raw {
-  const category = str(sys.category);
-  const mapped =
-    category === 'coin'
-      ? 'coin'
-      : category === 'gem'
-        ? 'gem'
-        : category.startsWith('art')
-          ? 'art'
-          : category === 'material' || category === 'raw'
-            ? 'material'
-            : 'other';
-  const coins = coinsOf(obj(sys.price).value);
-  const denomination = mapped === 'coin' ? (COIN_KEYS.find((k) => coins[k] > 0) ?? null) : null;
+  const category = oneOfOrNull(sys.category, TREASURE_CATEGORIES);
   return {
     ...physicalBase(sys),
-    category: mapped,
-    denomination,
-    stackGroup: mapped === 'coin' ? 'coins' : mapped === 'gem' ? 'gems' : null,
+    category,
+    stackGroup: category === 'coin' ? 'coins' : category === 'gem' ? 'gems' : null,
   };
 }
 
@@ -593,7 +637,10 @@ function kitSystem(sys: Raw): Raw {
 const areaOf = (raw: unknown): Raw | null => {
   const area = obj(raw);
   const type = oneOfOrNull(area.type, AREA_TYPES);
-  return type ? { type, value: Math.max(0, num(area.value, 5)) } : null;
+  const details = str(area.details);
+  return type
+    ? { type, value: Math.max(0, num(area.value, 5)), ...(details ? { details } : {}) }
+    : null;
 };
 
 /** Keys of a damage part that the source really has: a layer changes only those. */
@@ -684,6 +731,8 @@ function spellLayerOf(raw: Raw, heighteningType?: unknown): Raw {
 function spellSystem(sys: Raw, traits: string[]): Raw {
   const ritual = obj(sys.ritual);
   const rank = int(wrapped(sys.level), 1, 1, 10);
+  const cost = str(wrapped(sys.cost));
+  const requirements = str(sys.requirements);
   return {
     rank,
     traditions: strings(obj(sys.traits).traditions).filter((t) =>
@@ -693,6 +742,8 @@ function spellSystem(sys: Raw, traits: string[]): Raw {
     range: str(wrapped(sys.range)),
     area: areaOf(sys.area),
     target: str(wrapped(sys.target)),
+    ...(cost ? { cost } : {}),
+    ...(requirements ? { requirements } : {}),
     duration: str(wrapped(sys.duration)),
     sustained: Boolean(obj(sys.duration).sustained),
     ...defenseOf(sys.defense),
@@ -792,9 +843,7 @@ function subfeaturesOf(raw: Raw): Raw {
     ] as const;
   });
   if (senses.length > 0) out.senses = Object.fromEntries(senses);
-  const suppressed = strings(raw.suppressedFeatures).map((uuid) =>
-    slugifyPf2e(uuid.slice(uuid.lastIndexOf('.') + 1)),
-  );
+  const suppressed = strings(raw.suppressedFeatures);
   if (suppressed.length > 0) out.suppressedFeatures = suppressed;
   return out;
 }
@@ -803,7 +852,11 @@ function featSystem(sys: Raw): Raw {
   const maxTakable = num(sys.maxTakable, 1);
   const subfeatures = subfeaturesOf(obj(sys.subfeatures));
   return {
-    category: oneOf(sys.category, FEAT_CATEGORIES, 'general'),
+    category: oneOf(
+      adjustedFeat(str(sys.category), traitsOf(sys).value).category,
+      FEAT_CATEGORIES,
+      'general',
+    ),
     level: int(wrapped(sys.level), 1, 0, 20),
     prerequisites: (Array.isArray(wrapped(sys.prerequisites))
       ? (wrapped(sys.prerequisites) as unknown[])
@@ -832,7 +885,7 @@ function ancestrySystem(sys: Raw): Raw {
     hp: int(sys.hp, 8, 1, 20),
     size: oneOf(sys.size, CREATURE_SIZES, 'med'),
     reach: int(sys.reach, 5, 0),
-    speed: int(sys.speed, 25, 5),
+    speed: int(sys.speed, 25, 0),
     boosts: attributeSlotsOf(sys.boosts),
     flaws: attributeSlotsOf(sys.flaws),
     ...(Array.isArray(sys.alternateAncestryBoosts)
@@ -853,6 +906,9 @@ function ancestrySystem(sys: Raw): Raw {
       : {}),
     languages: strings(obj(sys.languages).value),
     additionalLanguagesCount: int(obj(sys.additionalLanguages).count, 0, 0),
+    ...(strings(obj(sys.additionalLanguages).value).length > 0
+      ? { additionalLanguages: strings(obj(sys.additionalLanguages).value) }
+      : {}),
     senses,
     items: givenItemsOf(sys),
   };
@@ -901,6 +957,14 @@ function classSystem(sys: Raw): Raw {
       martial: rankOf(attacks.martial, 0),
       advanced: rankOf(attacks.advanced, 0),
       unarmed: rankOf(attacks.unarmed, 1),
+      ...(str(obj(attacks.other).name) || int(obj(attacks.other).rank, 0) > 0
+        ? {
+            other: {
+              name: str(obj(attacks.other).name),
+              rank: rankOf(obj(attacks.other).rank, 0),
+            },
+          }
+        : {}),
     },
     defenses: {
       unarmored: rankOf(defenses.unarmored, 1),
@@ -908,7 +972,6 @@ function classSystem(sys: Raw): Raw {
       medium: rankOf(defenses.medium, 0),
       heavy: rankOf(defenses.heavy, 0),
     },
-    classDC: 1,
     spellcasting: rankOf(sys.spellcasting, 0),
     trainedSkills: strings(obj(sys.trainedSkills).value),
     trainedSkillsAdditional: int(obj(sys.trainedSkills).additional, 3, 0),
@@ -926,11 +989,17 @@ function deitySystem(sys: Raw): Raw {
   const domains = obj(sys.domains);
   const spells: Record<string, string> = {};
   for (const [rank, uuid] of Object.entries(obj(sys.spells))) {
-    const label = uuidLabel(uuid);
-    if (label) spells[rank] = label;
+    const clean = str(uuid);
+    if (clean) spells[rank] = clean;
   }
+  const skills = strings(sys.skill);
+  const attribute = strings(sys.attribute).filter(isAttribute);
   return {
-    category: oneOf(sys.category, ['deity', 'pantheon', 'philosophy'] as const, 'deity'),
+    category: oneOf(
+      sys.category,
+      ['deity', 'pantheon', 'covenant', 'philosophy'] as const,
+      'deity',
+    ),
     sanctification:
       what.includes('holy') && what.includes('unholy')
         ? 'either'
@@ -948,14 +1017,13 @@ function deitySystem(sys: Raw): Raw {
           ),
         }
       : {}),
+    ...(attribute.length > 0 ? { attribute } : {}),
     domains: strings(domains.primary),
     alternateDomains: strings(domains.alternate),
     font: strings(sys.font).filter((f) => f === 'heal' || f === 'harm'),
     favoredWeapons: strings(sys.weapons),
-    skill: strings(sys.skill)[0] ?? null,
+    ...(skills.length > 0 ? { skills } : {}),
     spells,
-    edicts: strings(sys.edicts),
-    anathema: strings(sys.anathema),
   };
 }
 
@@ -971,8 +1039,6 @@ function actionSystem(sys: Raw): Raw {
     actionType: oneOf(wrapped(sys.actionType), ACTION_TYPES, 'action'),
     actions: actionsCount(sys.actions),
     category: oneOfOrNull(sys.category, ACTION_CATEGORIES),
-    trigger: '',
-    requirements: '',
     frequency: frequencyOf(sys),
     ...(sys.deathNote === true ? { deathNote: true } : {}),
     ...selfEffectOf(sys),
@@ -1040,71 +1106,67 @@ function effectSystem(sys: Raw): Raw {
   };
 }
 
-function afflictionSystem(sys: Raw, traits: string[]): Raw {
+const AFFLICTION_UNITS = ['rounds', 'minutes', 'hours', 'days', 'unlimited'] as const;
+
+/** Lists of an affliction are arrays or, in older data, objects with keys of their own. */
+const listed = (value: unknown): Raw[] =>
+  (Array.isArray(value) ? value : Object.values(obj(value))).map(obj);
+
+function afflictionSystem(sys: Raw): Raw {
   const save = obj(sys.save);
   const onset = obj(sys.onset);
-  const duration = obj(sys.duration);
-  const rawStages = obj(sys.stages);
-  const stages: Array<{
-    stage: number;
-    duration: string;
-    damage: string;
-    conditions: string[];
-    description: string;
-  }> = [];
-  const entries = Object.entries(rawStages).sort(([a], [b]) => a.localeCompare(b));
-  entries.forEach(([, raw], idx) => {
-    const st = obj(raw);
-    const stDur = obj(st.duration);
-    const durVal = int(stDur.value, 0, 0);
-    const durUnit = str(stDur.unit);
-    const durationText = durVal > 0 && durUnit ? `${durVal} ${durUnit}` : durUnit || '1 round';
-    const damageParts = Object.values(obj(st.damage))
-      .map(obj)
-      .map((d) => {
-        const f = str(d.formula);
-        const dt = str(d.type);
-        return f ? (dt ? `${f} ${dt}` : f) : '';
-      })
-      .filter(Boolean);
-    const conditions = Object.keys(obj(st.conditions)).filter(Boolean);
-    stages.push({
-      stage: idx + 1,
-      duration: durationText,
-      damage: damageParts.join(' + '),
-      conditions,
-      description: str(st.description),
-    });
-  });
-
-  const inferredCategory = traits.includes('disease')
-    ? 'disease'
-    : traits.includes('curse')
-      ? 'curse'
-      : 'poison';
-  const onsetVal = int(onset.value, 0, 0);
-  const onsetUnit = str(onset.unit);
-  const maxDurVal = int(duration.value, 0, 0);
-  const maxDurUnit = str(duration.unit);
-
+  const spanOf = (raw: unknown): { value: number; unit: (typeof AFFLICTION_UNITS)[number] } => {
+    const { value, unit } = obj(raw);
+    const known = oneOf(unit, AFFLICTION_UNITS, 'unlimited');
+    return { value: known === 'unlimited' ? -1 : int(value, 1, 0), unit: known };
+  };
+  const conditionsOf = (raw: unknown): Raw[] =>
+    Array.isArray(raw)
+      ? raw.map(obj)
+      : Object.entries(obj(raw)).map(([slug, data]) => ({ slug, ...obj(data) }));
   return {
-    category: oneOf(sys.category, AFFLICTION_CATEGORIES, inferredCategory),
     level: int(wrapped(sys.level), 1, 0, 30),
-    saveType: oneOf(save.type, SAVE_TYPES, 'fortitude'),
-    saveDC: int(save.value, 15, 1),
-    onset: onsetVal > 0 && onsetUnit ? `${onsetVal} ${onsetUnit}` : null,
-    maxDuration: maxDurVal > 0 && maxDurUnit ? `${maxDurVal} ${maxDurUnit}` : null,
-    stage: int(wrapped(sys.stage), 1, 0),
-    stages,
+    save: { type: oneOf(save.type, SAVE_TYPES, 'fortitude'), value: int(save.value, 15, 0) },
+    onset: str(onset.unit) ? { value: int(onset.value, 1, 0), unit: str(onset.unit) } : null,
+    duration: { ...spanOf(sys.duration), expiry: str(obj(sys.duration).expiry) || null },
+    stages: listed(sys.stages).map((stage) => ({
+      damage: listed(stage.damage)
+        .filter((part) => str(part.formula))
+        .map((part) => ({
+          formula: str(part.formula),
+          damageType: str(part.damageType) || str(part.type) || 'untyped',
+          category: str(part.category) || null,
+        })),
+      conditions: conditionsOf(stage.conditions).flatMap(({ slug: raw, value, linked }) => {
+        const slug = normalizeConditionSlug(str(raw));
+        return slug
+          ? [{ slug, value: typeof value === 'number' ? value : null, linked: linked !== false }]
+          : [];
+      }),
+      effects: listed(stage.effects).flatMap(({ uuid }) =>
+        str(uuid) ? [{ uuid: str(uuid) }] : [],
+      ),
+      duration: spanOf(stage.duration),
+    })),
+    unidentified: Boolean(sys.unidentified),
   };
 }
 
 function campaignFeatureSystem(sys: Raw): Raw {
+  const prerequisites = (
+    Array.isArray(wrapped(sys.prerequisites)) ? (wrapped(sys.prerequisites) as unknown[]) : []
+  )
+    .map((p) => str(obj(p).value))
+    .filter(Boolean);
+  const frequency = frequencyOf(sys);
   return {
+    campaign: str(sys.campaign) || 'kingmaker',
     category: str(sys.category) || 'kingdom-feat',
     level: int(wrapped(sys.level), 1, 0, 20),
+    ...(prerequisites.length > 0 ? { prerequisites } : {}),
     actionType: oneOf(wrapped(sys.actionType), ACTION_TYPES, 'passive'),
     actions: actionsCount(sys.actions),
+    ...(frequency ? { frequency } : {}),
   };
 }
 
@@ -1136,6 +1198,8 @@ function meleeSystem(sys: Raw, traits: string[]): Raw {
     rangeIncrement: increment,
     rangeMax: increment ? null : max,
     reload: reload ?? '-',
+    ...modularOf(sys),
+    ...(sys.subjectToMAP === false ? { subjectToMAP: false } : {}),
   };
 }
 
@@ -1226,11 +1290,27 @@ export function mapFoundryItemSystem(
   sys: Raw,
 ): { type: Pf2eItemType; system: Raw } | null {
   const mapped = mapItemSystem(rawType, sys);
+  if (!mapped) return null;
   // Tags by which rules find items, such as `handwraps-of-mighty-blows`
   const otherTags = strings(obj(sys.traits).otherTags);
-  return mapped && otherTags.length > 0
-    ? { ...mapped, system: { ...mapped.system, otherTags } }
-    : mapped;
+  const pub = publicationOf(sys);
+  const publication =
+    str(pub.title) || str(pub.authors) || str(pub.license)
+      ? {
+          title: str(pub.title),
+          authors: str(pub.authors),
+          license: str(pub.license) || 'ORC',
+          remaster: pub.remaster === true,
+        }
+      : null;
+  return {
+    ...mapped,
+    system: {
+      ...mapped.system,
+      ...(otherTags.length > 0 ? { otherTags } : {}),
+      ...(publication ? { publication } : {}),
+    },
+  };
 }
 
 function mapItemSystem(rawType: string, sys: Raw): { type: Pf2eItemType; system: Raw } | null {
@@ -1248,10 +1328,13 @@ function mapItemSystem(rawType: string, sys: Raw): { type: Pf2eItemType; system:
         system: { ...physicalBase(sys), usage: str(wrapped(sys.usage)) || 'worn' },
       };
     case 'consumable':
+      return { type: 'consumable', system: consumableSystem(sys) };
     case 'ammo':
-      return { type: 'consumable', system: consumableSystem(sys, rawType) };
+      return { type: 'ammo', system: ammoSystem(sys) };
+    case 'book':
+      return { type: 'book', system: bookSystem(sys) };
     case 'backpack':
-      return { type: 'backpack', system: backpackSystem(sys, traits) };
+      return { type: 'backpack', system: backpackSystem(sys) };
     case 'treasure':
       return { type: 'treasure', system: treasureSystem(sys) };
     case 'kit':
@@ -1262,11 +1345,19 @@ function mapItemSystem(rawType: string, sys: Raw): { type: Pf2eItemType; system:
       return { type: 'feat', system: featSystem(sys) };
     case 'ancestry':
       return { type: 'ancestry', system: ancestrySystem(sys) };
-    case 'heritage':
+    case 'heritage': {
+      const anc = obj(sys.ancestry);
+      const slug = str(anc.slug) || null;
+      const name = str(anc.name);
+      const uuid = str(anc.uuid);
       return {
         type: 'heritage',
-        system: { ancestrySlug: str(obj(sys.ancestry).slug) || null },
+        system: {
+          ancestrySlug: slug,
+          ...(slug || name || uuid ? { ancestry: { name, slug: slug ?? '', uuid } } : {}),
+        },
       };
+    }
     case 'background':
       return { type: 'background', system: backgroundSystem(sys) };
     case 'class':
@@ -1280,7 +1371,7 @@ function mapItemSystem(rawType: string, sys: Raw): { type: Pf2eItemType; system:
     case 'effect':
       return { type: 'effect', system: effectSystem(sys) };
     case 'affliction':
-      return { type: 'affliction', system: afflictionSystem(sys, traits) };
+      return { type: 'affliction', system: afflictionSystem(sys) };
     case 'campaignFeature':
       return { type: 'campaignFeature', system: campaignFeatureSystem(sys) };
     case 'melee':
@@ -1596,7 +1687,10 @@ function lookupBabele(
   return overlay.babeleByPackAndName?.get(`${canon}::${lower}`) ?? byName?.get(lower);
 }
 
-/** Items of an actor with the spells of its scrolls and wands, which Foundry keeps inside of them. */
+/**
+ * Items of an actor with the spells of its scrolls and wands next to them (Foundry keeps them inside): as
+ * items of their own they are translated and share their texts. `withEmbeddedSpells` puts them back.
+ */
 export function withHeldSpells(items: readonly Raw[]): Raw[] {
   return items.flatMap((raw) => {
     const spell = raw.type === 'consumable' ? obj(obj(raw.system).spell) : {};
@@ -1605,8 +1699,25 @@ export function withHeldSpells(items: readonly Raw[]): Raw[] {
       ...obj(spell.system),
       location: { ...obj(obj(spell.system).location), value: raw._id },
     };
-    return [raw, { ...spell, _id: `${str(raw._id)}-spell`, system }];
+    return [
+      { ...raw, system: { ...obj(raw.system), spell: null } },
+      { ...spell, _id: `${str(raw._id)}-spell`, system },
+    ];
   });
+}
+
+/** The spell of a scroll with its Russian name and text, by the spell it was copied from. */
+function withRussianSpell(spell: Raw, overlay: FoundryMapContext['overlay']): Raw {
+  const id = SPELL_SOURCE.exec(str(obj(obj(spell.flags).core).sourceId))?.[1];
+  const wiki = id ? overlay?.byId?.get(id) : undefined;
+  const babele = overlay?.babeleByName?.get(str(spell.name).toLowerCase());
+  const nameRu = wiki?.name ?? babele?.name;
+  const descriptionRu = wholeText(wiki?.desc, babele?.desc);
+  return {
+    ...spell,
+    ...(nameRu ? { nameRu } : {}),
+    system: { ...obj(spell.system), ...(descriptionRu ? { descriptionRu } : {}) },
+  };
 }
 
 function embeddedItemsOf(
@@ -1682,7 +1793,11 @@ export function mapFoundryDocument(doc: Raw, ctx: FoundryMapContext): Pf2eCompen
   if (!foundryId || !nameEn) return null;
 
   const overlay = ctx.overlay;
-  const traits = traitsOf(sys);
+  const own = traitsOf(sys);
+  const traits =
+    rawType === 'feat'
+      ? { ...own, value: [...adjustedFeat(str(sys.category), own.value).traits] }
+      : own;
   const slug = str(sys.slug) || slugifyPf2e(nameEn);
   const descEn = descriptionOf(rawType, sys);
   const wikiRu = isActor ? overlay?.npcById?.get(foundryId) : overlay?.byId?.get(foundryId);
@@ -1722,6 +1837,7 @@ export function mapFoundryDocument(doc: Raw, ctx: FoundryMapContext): Pf2eCompen
     const mapped = mapFoundryItemSystem(rawType, sys);
     if (!mapped) return null;
     system = mapped.system;
+    if (system.spell) system = { ...system, spell: withRussianSpell(obj(system.spell), overlay) };
     category = categoryOf(rawType, sys, mapped.type);
     if (rawType === 'background' && overlay?.loreNames) {
       const names = overlay.loreNames;

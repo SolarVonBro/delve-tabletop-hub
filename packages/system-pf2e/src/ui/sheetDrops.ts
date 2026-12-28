@@ -29,6 +29,7 @@ export const payloadOf = (data: Record<string, unknown>): SheetDropPayload => {
     typeof data.conditionValue === 'number' && Number.isFinite(data.conditionValue)
       ? data.conditionValue
       : undefined;
+  const rawDocument = rec(data.rawDocument);
   return {
     kind: text(data.kind),
     id: text(data.id),
@@ -39,6 +40,7 @@ export const payloadOf = (data: Record<string, unknown>): SheetDropPayload => {
     slug: text(data.slug) || undefined,
     itemType: text(data.itemType) || undefined,
     ...(conditionValue !== undefined ? { conditionValue } : {}),
+    ...(Object.keys(rawDocument).length > 0 ? { rawDocument } : {}),
     actorId: text(data.actorId) || undefined,
     tokenId: text(data.tokenId) || undefined,
     itemId: text(data.itemId) || undefined,

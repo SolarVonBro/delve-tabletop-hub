@@ -41,6 +41,7 @@ import {
   resolveOwnership,
   rollInlineFormulas,
   textOriginFlags,
+  type ItemDocument,
   safeDeepMerge,
   serializeRoll,
   sha256Hex,
@@ -561,6 +562,7 @@ function cleanDamageRef(value: unknown, onInvalidCheckSource?: () => void): Roll
     cleanSlug(raw[key]),
   );
   const rank = Math.trunc(Number(raw['rank'] ?? NaN));
+  const message = idFrom(raw['message']);
   const { map, cost, options } = raw;
   const link = linkOf(raw['link']);
   if (link.invalidCheckSource) onInvalidCheckSource?.();
@@ -577,7 +579,27 @@ function cleanDamageRef(value: unknown, onInvalidCheckSource?: () => void): Roll
     ...(map === 1 || map === 2 ? { map } : {}),
     ...(Array.isArray(options) ? { options: cleanOptions(options) } : {}),
     ...(link.invalidCheckSource ? {} : link),
+    ...(message ? { message } : {}),
   };
+}
+
+const MAX_ITEM_LENGTH = 40_000;
+
+/** An item that goes along with a card. It is read as data only and never gets onto an actor. */
+function cleanCardItem(value: unknown): ItemDocument | null {
+  const raw = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
+  const [id, type] = [cleanSlug(raw['id']), cleanSlug(raw['type'])];
+  const { system } = raw;
+  if (!id || !type || !system || typeof system !== 'object') return null;
+  if (JSON.stringify(system).length > MAX_ITEM_LENGTH) return null;
+  const img = clampText(raw['img'], 300);
+  return createDocument('Item', {
+    id,
+    type,
+    name: clampText(raw['name'], 200),
+    img: /^(\.\/)?systems\/[\w./-]+$/.test(img) && !img.includes('..') ? img : '',
+    system: system as Record<string, unknown>,
+  });
 }
 
 const LINK_ORIGINS = ['actorId', 'tokenId', 'itemId', 'messageId'] as const;
@@ -3086,10 +3108,10 @@ export class HostStateEngine {
             blind: rollMode === 'blindroll',
             whisper,
             speaker,
-            flags: textOriginFlags({
-              itemId: cleanSlug(action.itemId) || undefined,
-              rank: card?.damageRef?.rank,
-            }),
+            flags: textOriginFlags(
+              { itemId: cleanSlug(action.itemId) || undefined, rank: card?.damageRef?.rank },
+              card && cleanCardItem(action.item),
+            ),
           });
           this.upsertDocument('ChatMessage', msgDoc, { cmdId: cmd.cmdId, originUserId: user.id });
           return;

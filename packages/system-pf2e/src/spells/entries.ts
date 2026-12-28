@@ -17,9 +17,14 @@ import {
 } from '../hud/shared.js';
 import {
   calculateAutoHeightenedRank,
+  embeddedSpell,
   isCantripSpell,
   isFocusSpell,
+  isRitual,
+  itemCastingById,
+  ruleCastingsFor,
   spellBaseRank,
+  type ItemCasting,
 } from '../magic/index.js';
 import type { RollInspectionReport } from '../rules/modifiers/index.js';
 
@@ -45,6 +50,7 @@ export interface SpellEntryView {
   readonly name: string;
   readonly kind: SpellEntryKind;
   readonly flexible: boolean;
+  readonly tradition: string | null;
   readonly dc: number | null;
   readonly attack: number | null;
   readonly attackReport?: RollInspectionReport;
@@ -56,7 +62,7 @@ export interface SpellEntryView {
 export const RITUALS_ID = 'rituals';
 export const MAX_RANK = 10;
 
-export const isRitualSpell = (spell: ItemDocument): boolean => sysOf(spell).isRitual === true;
+export const isRitualSpell = (spell: ItemDocument): boolean => isRitual(spell);
 export const isSignatureSpell = (spell: ItemDocument): boolean => sysOf(spell).signature === true;
 /** Its rank grows with the level of the one who casts it. */
 export const isAutoHeightened = (spell: ItemDocument): boolean =>
@@ -99,6 +105,27 @@ export const emptySlot = (rank: number): SlotState => ({
   preparedIds: [],
   expended: [],
 });
+
+/** Most slots of one rank an entry can have. */
+export const MAX_SLOTS = 99;
+
+/** A slot with another number of places, or of those that are left. */
+export function resizedSlot(
+  entry: ItemDocument,
+  rank: number,
+  change: { readonly value?: number; readonly max?: number },
+): SlotState {
+  const slot = slotOf(entry, rank) ?? emptySlot(rank);
+  const clamp = (n: number, most: number): number => Math.max(0, Math.min(most, Math.trunc(n)));
+  if (change.max === undefined)
+    return { ...slot, value: clamp(change.value ?? slot.value, slot.max) };
+  const max = clamp(change.max, MAX_SLOTS);
+  const preparedIds = Array.from({ length: max }, (_, i) => slot.preparedIds[i] ?? '');
+  const expended = Array.from({ length: max }, (_, i) => slot.expended[i] === true);
+  const byMarks = entryKind(entry) === 'prepared' && !isFlexibleEntry(entry);
+  const value = byMarks ? expended.filter((it) => !it).length : Math.min(slot.value, max);
+  return { ...slot, max, value, preparedIds, expended };
+}
 
 /** Items of the actor with one slot of an entry changed. */
 export function patchSlot(
@@ -190,22 +217,19 @@ export const staffChargesOf = (item: ItemDocument): ValueAndMax => {
   return { value: Math.max(0, Math.min(max, num(c.value))), max };
 };
 
-/** Rank of the spell in a scroll (level 1, 3, 5...) or in a wand (level 3, 5, 7...). */
+/** Rank of the spell in a scroll or a wand; a blank one tells it by its level (1, 3, 5... or 3, 5, 7...). */
 export function consumableRank(item: ItemDocument): number {
+  const spell = embeddedSpell(item);
+  if (spell) {
+    return Math.max(spellBaseRank(spell), Math.min(MAX_RANK, num(sysOf(spell).heightenedRank)));
+  }
   const s = sysOf(item);
-  const explicit = num(rec(s.spell).rank, num(s.spellRank));
-  if (explicit > 0) return Math.min(MAX_RANK, explicit);
   const level = num(s.level, 1);
   return Math.max(
     1,
     Math.min(MAX_RANK, s.category === 'wand' ? Math.floor((level - 1) / 2) : Math.ceil(level / 2)),
   );
 }
-
-export const consumableSpell = (actor: ActorDocument, item: ItemDocument): ItemDocument | null =>
-  actor.items.find(
-    (it) => it.type === 'spell' && (it.id === sysOf(item).spellId || sysOf(it).entryId === item.id),
-  ) ?? null;
 
 export function highestSlotRank(actor: ActorDocument): number {
   let best = 0;
@@ -237,13 +261,8 @@ export function focusPoolOf(prepared: ActorDocument): ValueAndMax {
 export function looseSpellsOf(actor: ActorDocument): ItemDocument[] {
   if (actor.type !== 'character') return [];
   const holders = new Set(actor.items.filter((it) => it.type !== 'spell').map((it) => it.id));
-  const inItems = new Set(actor.items.map((it) => text(sysOf(it).spellId)).filter(Boolean));
   return actor.items.filter(
-    (it) =>
-      it.type === 'spell' &&
-      !isRitualSpell(it) &&
-      !holders.has(text(sysOf(it).entryId)) &&
-      !inItems.has(it.id),
+    (it) => it.type === 'spell' && !isRitualSpell(it) && !holders.has(text(sysOf(it).entryId)),
   );
 }
 
@@ -283,6 +302,7 @@ export function spellEntriesOf(prepared: ActorDocument, locale: HudLocale): Spel
       name: item.name,
       kind: entryKind(item),
       flexible: isFlexibleEntry(item),
+      tradition: text(sysOf(item).tradition) || null,
       dc: stat?.spellDC.totalModifier ?? npcDc,
       attack: stat?.spellAttack.totalModifier ?? npcAttack,
       attackReport: stat?.spellAttack,
@@ -301,6 +321,7 @@ export function spellEntriesOf(prepared: ActorDocument, locale: HudLocale): Spel
         name: locale === 'ru' ? 'Заклинания' : 'Spells',
         kind: 'free',
         flexible: false,
+        tradition: null,
         dc: npcDc,
         attack: npcAttack,
         attackReport: stat?.spellAttack,
@@ -317,6 +338,7 @@ export function spellEntriesOf(prepared: ActorDocument, locale: HudLocale): Spel
       name: locale === 'ru' ? 'Ритуалы' : 'Rituals',
       kind: 'ritual',
       flexible: false,
+      tradition: null,
       dc: null,
       attack: null,
       spells: rituals,
@@ -356,16 +378,48 @@ export function canCastFromItem(
   );
 }
 
+/** Spellcasting without an entry of its own, as the sheet and the cards see the others. */
+const viewOf = (casting: ItemCasting, locale: HudLocale): SpellEntryView => ({
+  item: null,
+  id: casting.entryId,
+  name: casting.name[locale],
+  kind: 'free',
+  flexible: false,
+  tradition: casting.tradition,
+  dc: casting.spellDC.totalModifier,
+  attack: casting.spellAttack.totalModifier,
+  attackReport: casting.spellAttack,
+  counteract: casting.counteract,
+  spells: [],
+});
+
 /** The spellcasting a scroll, a wand or a staff is used with. `null`: the creature cannot cast it. */
 export const entryForItem = (
+  prepared: ActorDocument,
   entries: readonly SpellEntryView[],
   spell: ItemDocument,
-  origin?: ItemDocument,
-): SpellEntryView | null => best(entries.filter((entry) => canCastFromItem(entry, spell, origin)));
+  origin: ItemDocument,
+): SpellEntryView | null =>
+  best([
+    ...entries.filter((entry) => canCastFromItem(entry, spell, origin)),
+    ...ruleCastingsFor(prepared, spell, origin).map((it) => viewOf(it, 'ru')),
+  ]);
 
-/** The same, or simply the best one: the HUD of a creature shows every item with a spell. */
+/** The same for a staff, or simply the best one: the sidebar shows every staff with spells. */
 export const statisticForItem = (
+  prepared: ActorDocument,
   entries: readonly SpellEntryView[],
-  spell: ItemDocument | null,
-  origin?: ItemDocument,
-): SpellEntryView | null => (spell && entryForItem(entries, spell, origin)) ?? best(entries);
+  spell: ItemDocument,
+  origin: ItemDocument,
+): SpellEntryView | null => entryForItem(prepared, entries, spell, origin) ?? best(entries);
+
+/** The spellcasting a chat card remembers by its id. */
+export function entryWithId(
+  prepared: ActorDocument,
+  id: string | undefined,
+  locale: HudLocale,
+): SpellEntryView | null {
+  const own = spellEntriesOf(prepared, locale).find((entry) => entry.id === id);
+  const casting = own ? null : itemCastingById(prepared, id);
+  return own ?? (casting && viewOf(casting, locale));
+}

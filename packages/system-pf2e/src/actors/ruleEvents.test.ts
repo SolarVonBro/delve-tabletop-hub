@@ -94,7 +94,11 @@ describe('strikes of characters', () => {
       value: 2,
       ...extra,
     });
-    for (const selector of ['sword-group-attack-roll', 'longsword-base-attack-roll', 'melee-strike-attack-roll']) {
+    for (const selector of [
+      'sword-group-attack-roll',
+      'longsword-base-attack-roll',
+      'melee-strike-attack-roll',
+    ]) {
       const buffed = strikeOf(pc([sword, effect('e', [bonus(selector)])]), 'sword');
       expect(buffed.attackModifier, selector).toBe(plain.attackModifier + 2);
     }
@@ -115,7 +119,13 @@ describe('strikes of characters', () => {
       pc([
         sword,
         effect('e', [
-          { key: 'ItemAlteration', itemType: 'weapon', property: 'traits', mode: 'add', value: 'agile' },
+          {
+            key: 'ItemAlteration',
+            itemType: 'weapon',
+            property: 'traits',
+            mode: 'add',
+            value: 'agile',
+          },
           {
             key: 'ItemAlteration',
             itemType: 'weapon',
@@ -148,7 +158,10 @@ describe('strikes of characters', () => {
     ]);
     const { strikes } = pcData(actor);
     expect(strikes.map((s) => s.slug).sort()).toEqual(['fist', 'jaws']);
-    expect(strikes.find((s) => s.slug === 'jaws')?.damage).toMatchObject({ die: 'd8', flatBonus: 4 });
+    expect(strikes.find((s) => s.slug === 'jaws')?.damage).toMatchObject({
+      die: 'd8',
+      flatBonus: 4,
+    });
     expect(strikes.find((s) => s.slug === 'fist')?.itemId).toBe('unarmed-fist');
   });
 
@@ -184,9 +197,7 @@ describe('speeds and saved data', () => {
   });
 
   it('keeps what rules change out of the data that is saved again', () => {
-    const actor = pc([
-      effect('e', [{ key: 'ActorTraits', add: ['undead'] }]),
-    ]);
+    const actor = pc([effect('e', [{ key: 'ActorTraits', add: ['undead'] }])]);
     const prepared = preparePf2eActor(actor);
     expect((prepared.system.derived as CharacterDerivedData).traits).toContain('undead');
     expect((prepared.system.traits as { value: string[] }).value).not.toContain('undead');
@@ -327,7 +338,7 @@ describe('familiars', () => {
       {
         category: 'familiar',
         rules: [
-          { key: 'ChoiceSet', flag: 'skill', selection: 'arcana' },
+          { key: 'ChoiceSet', flag: 'skill', choices: 'skills', selection: 'arcana' },
           {
             key: 'FlatModifier',
             selector: '{item|flags.system.rulesSelections.skill}',
@@ -347,7 +358,7 @@ describe('familiars', () => {
       {
         category: 'familiar',
         rules: [
-          { key: 'ChoiceSet', flag: 'speed', selection: 'fly' },
+          { key: 'ChoiceSet', flag: 'speed', choices: 'speeds', selection: 'fly' },
           { key: 'BaseSpeed', selector: '{item|flags.system.rulesSelections.speed}', value: 40 },
         ],
       },
@@ -371,7 +382,7 @@ describe('familiars', () => {
         category: 'familiar',
         description: '<p>Takes no damage on a successful Reflex save.</p>',
         rules: [
-          { key: 'ChoiceSet', flag: 'save', selection: 'reflex' },
+          { key: 'ChoiceSet', flag: 'save', choices: 'saves', selection: 'reflex' },
           {
             key: 'Note',
             outcome: ['success', 'criticalSuccess'],
@@ -389,8 +400,8 @@ describe('familiars', () => {
       {
         category: 'familiar',
         rules: [
-          { key: 'ChoiceSet', flag: 'resistanceOne', selection: 'fire' },
-          { key: 'ChoiceSet', flag: 'resistanceTwo', selection: 'cold' },
+          { key: 'ChoiceSet', flag: 'resistanceOne', choices: 'types', selection: 'fire' },
+          { key: 'ChoiceSet', flag: 'resistanceTwo', choices: 'types', selection: 'cold' },
           {
             key: 'Resistance',
             type: '{item|flags.system.rulesSelections.resistanceOne}',
@@ -472,7 +483,9 @@ describe('familiars', () => {
     expect(d.synthetics.rollNotes).toContainEqual(
       expect.objectContaining({
         selector: 'reflex',
-        text: expect.objectContaining({ en: '<p>Takes no damage on a successful Reflex save.</p>' }),
+        text: expect.objectContaining({
+          en: '<p>Takes no damage on a successful Reflex save.</p>',
+        }),
       }),
     );
     // Resistance + Greater Resistance via flags.system.resistance.resistanceOne: max(3, 3 + 3 = 6)
@@ -483,8 +496,10 @@ describe('familiars', () => {
     expect(d.iwr.immunities.some((im) => im.type === 'poison')).toBe(true);
 
     // Without a master: level is 0 and rules do not run
-    const stray = preparePf2eActor({ ...owl, system: { ...owl.system, master: { id: null, ability: null } } })
-      .system.derived as FamiliarDerivedData;
+    const stray = preparePf2eActor({
+      ...owl,
+      system: { ...owl.system, master: { id: null, ability: null } },
+    }).system.derived as FamiliarDerivedData;
     expect(stray.level).toBe(0);
     expect(stray.maxHp).toBe(0);
     expect(stray.speeds).toEqual({ land: 25 });

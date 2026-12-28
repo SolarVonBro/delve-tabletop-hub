@@ -2,6 +2,7 @@ import type { ItemDocument } from '@delve/shared';
 import type { Pf2eCompendiumEntry } from '../compendium/index.js';
 import { itemSlugOf } from '../effects/index.js';
 import { PHYSICAL_ITEM_TYPES } from '../constants/index.js';
+import { storedItem } from '../inventory/index.js';
 
 export type Raw = Record<string, unknown>;
 export type Locale = 'ru' | 'en';
@@ -62,9 +63,11 @@ export const ITEM_TYPE_NAMES: Readonly<Record<string, Readonly<Record<Locale, st
   action: { ru: 'Действие', en: 'Action' },
   affliction: { ru: 'Недуг', en: 'Affliction' },
   ancestry: { ru: 'Родословная', en: 'Ancestry' },
+  ammo: { ru: 'Боеприпасы', en: 'Ammunition' },
   armor: { ru: 'Доспех', en: 'Armor' },
   background: { ru: 'Предыстория', en: 'Background' },
   backpack: { ru: 'Контейнер', en: 'Container' },
+  book: { ru: 'Книга', en: 'Book' },
   campaignFeature: { ru: 'Особенность кампании', en: 'Campaign feature' },
   class: { ru: 'Класс', en: 'Class' },
   condition: { ru: 'Состояние', en: 'Condition' },
@@ -85,8 +88,9 @@ export const ITEM_TYPE_NAMES: Readonly<Record<string, Readonly<Record<Locale, st
 };
 
 /** The entry an item document stands for: effects are built from entries. */
-export function entryFromItem(item: ItemDocument, id: string): Pf2eCompendiumEntry {
-  const { derived: _, rules: __, traits, slug: ___, ...system } = rec(item.system);
+export function entryFromItem(anyItem: ItemDocument, id: string): Pf2eCompendiumEntry {
+  const item = storedItem(anyItem);
+  const { rules: __, traits, slug: ___, ...system } = rec(item.system);
   const { value, rarity } = rec(traits);
   const description = str(system.description);
   return {

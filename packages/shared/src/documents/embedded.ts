@@ -314,6 +314,30 @@ export const TokenAuraSchema = s.object({
   wallsBlock: s.boolean().default(true),
   traits: s.array(s.string()).optional(),
   systemSlug: s.string().nullable().default(null),
+  /**
+   * Look of an aura that comes from the rules of the system. Its border shows while its token is looked at
+   * or fights, its squares only while the token is looked at in a fight; the picture is always there.
+   */
+  look: s
+    .object({
+      border: s
+        .object({ color: ColorHexSchema, alpha: s.number({ min: 0, max: 1 }).default(0.75) })
+        .nullable()
+        .default(null),
+      texture: s
+        .object({
+          src: s.string(),
+          alpha: s.number({ min: 0, max: 1 }).default(1),
+          scale: s.number({ min: 0 }).default(1),
+          x: s.number().default(0),
+          y: s.number().default(0),
+          loop: s.boolean().default(true),
+          playbackRate: s.number({ min: 0, max: 4 }).default(1),
+        })
+        .nullable()
+        .default(null),
+    })
+    .optional(),
 });
 export type TokenAura = Infer<typeof TokenAuraSchema>;
 

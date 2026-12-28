@@ -1,4 +1,5 @@
 import { generateId, type ItemDocument } from '@delve/shared';
+import { AMMO_STACKS, AMMO_TYPES, normalizeAmmoType } from './ammoTypes.js';
 import { findStack, stackKey } from './stacking.js';
 
 /**
@@ -38,61 +39,22 @@ const withSystem = (item: ItemDocument, patch: Raw): ItemDocument => ({
   system: { ...sysOf(item), ...patch },
 });
 
-const BASIC_AMMO = [
-  'arrows',
-  'blowgun-darts',
-  'bolts',
-  'rounds',
-  'sling-bullets',
-  'spray-pellets',
-  'wooden-taws',
-  'projectile-ammo',
-  'magazine',
-  'cutlery',
-  'backpack-ballista-bolts',
-  'backpack-catapult-stones',
-] as const;
+/** Ammunition of its own type; weapons that serve as ammunition are told by {@link isWeaponAmmo}. */
+export const isAmmoItem = (item: ItemDocument): boolean => item.type === 'ammo';
 
-interface AmmoType {
-  /** The general type this one is a variant of. */
-  readonly basic: string;
-  readonly magazine: boolean;
-  /** Made for one particular weapon. */
-  readonly bespoke: boolean;
-}
+/** A dart: a weapon that can be loaded into another one. */
+export const isWeaponAmmo = (item: ItemDocument): boolean =>
+  item.type === 'weapon' && sysOf(item).canBeAmmo === true;
 
-/** `CONFIG.PF2E.ammoTypes`; the packs spell the magazines of repeating weapons both ways. */
-function ammoTypeOf(slug: string): AmmoType | null {
-  if ((BASIC_AMMO as readonly string[]).includes(slug)) {
-    return {
-      basic: slug === 'cutlery' ? 'rounds' : slug,
-      magazine: slug === 'magazine',
-      bespoke: ['cutlery', 'backpack-ballista-bolts', 'backpack-catapult-stones'].includes(slug),
-    };
-  }
-  if (slug.startsWith('rounds-')) return { basic: 'rounds', magazine: false, bespoke: true };
-  if (/(^|-)magazine(-|$)/.test(slug)) return { basic: 'magazine', magazine: true, bespoke: true };
-  return null;
-}
-
-const normalizeType = (slug: string): string =>
-  /^magazine-(?!with-)(.+)$/.test(slug) ? `${slug.slice('magazine-'.length)}-magazine` : slug;
-
-/** Ammunition items: `consumable` of the `ammo` category. */
-export function isAmmoItem(item: ItemDocument): boolean {
-  return item.type === 'consumable' && sysOf(item).category === 'ammo';
-}
-
-/** The base type of an ammunition item. Items made before `baseItem` was stored are told by slug. */
-function ammoBaseItem(item: ItemDocument): string | null {
-  const own = str(sysOf(item).baseItem);
-  if (own) return normalizeType(own);
-  const slug = str(sysOf(item).slug);
-  return ammoTypeOf(slug) ? normalizeType(slug) : null;
-}
+/** The base type of an ammunition item; `null` for special ammunition that has none chosen yet. */
+const ammoBaseItem = (item: ItemDocument): string | null =>
+  normalizeAmmoType(str(sysOf(item).baseItem)) || null;
 
 export function isMagazineAmmo(item: ItemDocument): boolean {
-  return usesOf(item).max > 1 || ammoTypeOf(ammoBaseItem(item) ?? '')?.magazine === true;
+  return (
+    isAmmoItem(item) &&
+    (usesOf(item).max > 1 || (AMMO_TYPES[ammoBaseItem(item) ?? '']?.magazine ?? 0) > 0)
+  );
 }
 
 const GROUP_AMMO: Record<string, string> = {
@@ -128,12 +90,13 @@ export function weaponAmmoRules(weapon: ItemDocument): WeaponAmmoRules | null {
   const requiresReload = reload !== '0' || repeating;
   const stored = sys.ammo === null || sys.ammo === undefined ? null : rec(sys.ammo);
   let baseType = stored
-    ? normalizeType(str(stored.baseType)) || null
+    ? normalizeAmmoType(str(stored.baseType)) || null
     : (GROUP_AMMO[str(sys.group)] ?? null);
-  if (repeating && !ammoTypeOf(baseType ?? '')?.magazine) baseType = 'magazine';
+  const isMagazineType = (): boolean => (AMMO_TYPES[baseType ?? '']?.magazine ?? 0) > 0;
+  if (repeating && !isMagazineType()) baseType = 'magazine';
 
   const byTrait = traits.map((t) => /^capacity-(\d+)$/.exec(t)?.[1]).find(Boolean);
-  const loadsMagazine = repeating || ammoTypeOf(baseType ?? '')?.magazine === true;
+  const loadsMagazine = repeating || isMagazineType();
   const capacity = loadsMagazine
     ? 1
     : byTrait
@@ -157,49 +120,75 @@ export function weaponAmmoRules(weapon: ItemDocument): WeaponAmmoRules | null {
 /** Whether the ammunition fits the weapon. */
 export function isAmmoFor(ammo: ItemDocument, weapon: ItemDocument): boolean {
   const rules = weaponAmmoRules(weapon);
-  if (!rules || rules.builtIn || !isAmmoItem(ammo)) return false;
+  if (!rules || rules.builtIn || ammo.id === weapon.id) return false;
+  if (isWeaponAmmo(ammo)) {
+    return rules.baseType !== null && rules.baseType === str(sysOf(ammo).baseItem);
+  }
+  if (!isAmmoItem(ammo)) return false;
   const own = ammoBaseItem(ammo);
-  const ownType = own ? ammoTypeOf(own) : null;
-  const wanted = rules.baseType ? ammoTypeOf(rules.baseType) : null;
+  const ownType = own ? AMMO_TYPES[own] : undefined;
+  const wanted = rules.baseType ? AMMO_TYPES[rules.baseType] : undefined;
+  const wantedBasic = wanted?.parent ?? rules.baseType;
   const magazine = isMagazineAmmo(ammo);
   if (own === null) {
     // Special ammunition whose base type is not chosen yet; it is fixed once it is loaded
     const { craftableAs: raw } = sysOf(ammo);
-    if (raw === null) return false;
+    if (!Array.isArray(raw) || magazine) return false;
     const craftableAs = strings(raw);
     return (
-      !magazine &&
-      (!rules.baseType ||
-        (wanted !== null && (craftableAs.length === 0 || craftableAs.includes(wanted.basic))))
+      rules.baseType === null ||
+      (wanted !== undefined &&
+        (craftableAs.length === 0 || (wantedBasic !== null && craftableAs.includes(wantedBasic))))
     );
   }
   return (
     own === rules.baseType ||
     (!magazine && rules.baseType === null) ||
-    ((ownType?.basic ?? own) === (wanted?.basic ?? rules.baseType) &&
-      (!ownType?.bespoke || !wanted?.bespoke))
+    ((ownType?.parent ?? own) === wantedBasic && (!ownType?.weapon || !wanted?.weapon))
   );
+}
+
+export interface AmmoKind {
+  readonly slug: string;
+  readonly ru: string;
+  readonly en: string;
+  readonly group: 'ownWeapons' | 'general' | 'weaponSpecific';
+}
+
+/**
+ * What special ammunition may be made as, the kinds of the weapons at hand first; `null` for
+ * ammunition that is of some kind already.
+ */
+export function ammoKindsOf(
+  ammo: ItemDocument,
+  items: readonly ItemDocument[],
+): readonly AmmoKind[] | null {
+  const { craftableAs } = sysOf(ammo);
+  if (!isAmmoItem(ammo) || !Array.isArray(craftableAs) || ammoBaseItem(ammo)) return null;
+  const allowed = new Set(strings(craftableAs));
+  const own = new Set(items.map((it) => weaponAmmoRules(it)?.baseType));
+  const kinds = Object.values(AMMO_TYPES)
+    .filter(
+      (it) =>
+        it.magazine === 0 &&
+        (allowed.size === 0 || allowed.has(it.slug) || allowed.has(it.parent ?? '')),
+    )
+    .map(({ slug, ru, en, weapon }): AmmoKind => ({
+      slug,
+      ru,
+      en,
+      group: own.has(slug) ? 'ownWeapons' : weapon ? 'weaponSpecific' : 'general',
+    }));
+  const order = ['ownWeapons', 'general', 'weaponSpecific'];
+  return kinds.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
 }
 
 /** `system.stackGroup` of ammunition: how many pieces weigh as one. */
 export function ammoStackOf(item: ItemDocument): { group: string; size: number } | null {
   const base = isAmmoItem(item) ? ammoBaseItem(item) : null;
-  if (!base) return null;
-  if (/^rounds-(?:dwarven-scattergun|explosive-dogslicer|flingflenser|harmona-gun)$/.test(base)) {
-    return { group: 'rounds-5', size: 5 };
-  }
-  const group = base.startsWith('rounds-') || base === 'cutlery' ? 'rounds' : base;
-  return STACKED_AMMO.has(group) ? { group, size: 10 } : null;
+  const size = AMMO_STACKS[AMMO_TYPES[base ?? '']?.stackGroup ?? ''];
+  return base && size ? { group: base, size } : null;
 }
-
-const STACKED_AMMO: ReadonlySet<string> = new Set([
-  'arrows',
-  'blowgun-darts',
-  'bolts',
-  'rounds',
-  'sling-bullets',
-  'wooden-taws',
-]);
 
 /** Items attached to a weapon or a shield, in order. */
 export function subitemsOf(weapon: ItemDocument): ItemDocument[] {
@@ -212,7 +201,9 @@ export function subitemsOf(weapon: ItemDocument): ItemDocument[] {
 }
 
 const loadedOf = (weapon: ItemDocument): ItemDocument[] =>
-  weaponAmmoRules(weapon)?.capacity ? subitemsOf(weapon).filter(isAmmoItem) : [];
+  weaponAmmoRules(weapon)?.capacity
+    ? subitemsOf(weapon).filter((i) => isAmmoItem(i) || isAmmoFor(i, weapon))
+    : [];
 
 const depletedMagazine = (item: ItemDocument): boolean =>
   isMagazineAmmo(item) && usesOf(item).value === 0;
@@ -252,7 +243,9 @@ export function weaponAmmoState(
   const remaining = allDepleted ? 1 : Math.max(0, (rules.capacity ?? 0) - count);
   const selected = rules.requiresReload
     ? (loadedItems[0] ?? null)
-    : (items.find((i) => i.id === sysOf(weapon).selectedAmmoId && isAmmoItem(i)) ?? null);
+    : (items.find(
+        (i) => i.id === sysOf(weapon).selectedAmmoId && (isAmmoItem(i) || isWeaponAmmo(i)),
+      ) ?? null);
   const available = !selected
     ? 0
     : usesOf(selected).max > 1
@@ -301,12 +294,18 @@ export function consumeWeaponAmmo(
   const ammo = state.selected;
   if (!ammo || state.available < state.expend) return null;
 
-  const uses = usesOf(ammo);
   const attached = state.requiresReload;
   const host = attached ? subitemsOf(weapon) : items;
   const store = (next: readonly ItemDocument[], inventory = items): ItemDocument[] =>
     attached ? replaceIn(inventory, withSystem(weapon, { subitems: next })) : [...next];
 
+  // A weapon that was shot is empty until the next one is loaded; the shot one lies where it hit
+  if (isWeaponAmmo(ammo)) {
+    return store(
+      replaceIn(host, withSystem(ammo, { quantity: Math.max(0, quantityOf(ammo) - 1) })),
+    );
+  }
+  const uses = usesOf(ammo);
   const rawUses = rec(sysOf(ammo).uses);
   if (uses.value > state.expend) {
     return store(
@@ -359,13 +358,19 @@ export function loadWeapon(
 
   // Used-up ammunition leaves the weapon; magazines that are not destroyed return to the inventory
   const isSpent = (i: ItemDocument): boolean =>
-    isAmmoItem(i) && (quantityOf(i) === 0 || depletedMagazine(i));
+    (isAmmoItem(i) || isAmmoFor(i, weapon)) && (quantityOf(i) === 0 || depletedMagazine(i));
   const current = subitemsOf(weapon);
   let subitems = current.filter((i) => !isSpent(i));
   let inventory = [...items];
   for (const old of current.filter(isSpent)) {
     if (isMagazineAmmo(old) && rec(sysOf(old).uses).autoDestroy === false) {
-      inventory = addToInventory(inventory, old);
+      // A consumable that is never used up is somebody's endless ammunition: it comes back full
+      const { max } = usesOf(old);
+      const uses = { ...rec(sysOf(old).uses), value: max };
+      inventory = addToInventory(
+        inventory,
+        traitsOf(old).includes('consumable') ? withSystem(old, { uses }) : old,
+      );
     }
   }
 
@@ -374,7 +379,7 @@ export function loadWeapon(
     carryType: 'attached',
     equipped: false,
     containerId: null,
-    ...(ammoBaseItem(ammo) ? {} : { baseItem: state.baseType ?? 'arrows' }),
+    ...(isAmmoItem(ammo) && !ammoBaseItem(ammo) ? { baseItem: state.baseType ?? 'arrows' } : {}),
   });
   const key = stackKey(piece);
   const same = subitems.find((i) => stackKey(i) === key && !isMagazineAmmo(i));
@@ -388,7 +393,16 @@ export function loadWeapon(
   const left = quantityOf(ammo) - amount;
   inventory =
     left > 0
-      ? replaceIn(inventory, withSystem(ammo, { quantity: left }))
+      ? replaceIn(
+          inventory,
+          withSystem(ammo, {
+            quantity: left,
+            // The magazine begun goes in first
+            ...(isMagazineAmmo(ammo)
+              ? { uses: { ...rec(sysOf(ammo).uses), value: usesOf(ammo).max } }
+              : {}),
+          }),
+        )
       : inventory.filter((i) => i.id !== ammo.id);
   return replaceIn(inventory, withSystem(weapon, { subitems }));
 }
@@ -417,7 +431,7 @@ export function selectLoadedAmmo(
   const chosen = weapon && loadedOf(weapon).find((i) => i.id === ammoId);
   if (!weapon || !chosen) return null;
   const rest = subitemsOf(weapon).filter(
-    (i) => i.id !== ammoId && !(isAmmoItem(i) && quantityOf(i) === 0),
+    (i) => i.id !== ammoId && !(quantityOf(i) === 0 && (isAmmoItem(i) || isWeaponAmmo(i))),
   );
   return replaceIn(items, withSystem(weapon, { subitems: [chosen, ...rest] }));
 }
@@ -455,12 +469,17 @@ export function linkWeaponAmmo(
   return replaceIn(items, withSystem(weapon, { selectedAmmoId: ammo?.id ?? null }));
 }
 
+const isAmmoRule = ({ key, toggleable }: Raw): boolean =>
+  !['GrantItem', 'ChoiceSet'].includes(str(key)) && !(key === 'RollOption' && Boolean(toggleable));
+
 /** Rules of the ammunition in use, bound to attacks made with it. */
 export function linkedAmmoRules(weapon: ItemDocument, items: readonly ItemDocument[]): Raw[] {
   const ammo = weaponAmmoState(weapon, items)?.selected;
-  const rules = ammo ? sysOf(ammo).rules : null;
+  const rules = ammo && isAmmoItem(ammo) ? sysOf(ammo).rules : null;
   if (!ammo || !Array.isArray(rules)) return [];
   const loaded = `item:ammo:id:${ammo.id}`;
+  // Ammunition cannot carry switches, choices and gifts
+  if (rules.some((r) => !isAmmoRule(rec(r)))) return [];
   return rules.map((r) => {
     const rule: Raw = { label: ammo.name, ...rec(r) };
     if ('selector' in rule || 'selectors' in rule) {

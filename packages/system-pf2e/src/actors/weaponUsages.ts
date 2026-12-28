@@ -1,8 +1,8 @@
 import type { ItemDocument, StrikeUsage } from '@delve/shared';
 import { DAMAGE_TYPES, type DamageType } from '../constants/index.js';
-import { handsHeld } from '../inventory/index.js';
+import { handsHeld, storedItem } from '../inventory/index.js';
 import type { DamageDieSize } from '../rules/elements/index.js';
-import { preparePf2eItem, type PreparedItemDerived } from './prepareItem.js';
+import { prepareAgain, type PreparedItemDerived } from './prepareItem.js';
 
 /**
  * Ways to attack with one item: `altUsages` of `foundryvtt/pf2e` (`item/weapon/document.ts`),
@@ -39,16 +39,15 @@ export const weaponModeKey = (itemId: string, usage?: StrikeUsage): string =>
 
 /** A combination weapon in melee; `null` for any other weapon. */
 export function meleeUsageOf(weapon: ItemDocument): ItemDocument | null {
-  const { derived: _derived, ...system } = rec(weapon.system);
-  const melee = rec(system.meleeUsage);
+  const melee = rec(rec(weapon.system).meleeUsage);
   const damage = rec(melee.damage);
   if (typeof damage.die !== 'string') return null;
-  return preparePf2eItem({
-    ...weapon,
+  return prepareAgain(weapon, (stored) => ({
+    ...stored,
     system: {
-      ...system,
+      ...stored.system,
       damage: {
-        ...rec(system.damage),
+        ...rec(stored.system.damage),
         dice: 1,
         die: damage.die,
         ...(isDamageType(damage.type) ? { damageType: damage.type } : {}),
@@ -58,9 +57,9 @@ export function meleeUsageOf(weapon: ItemDocument): ItemDocument | null {
       reload: '-',
       ammo: null,
       meleeUsage: null,
-      traits: { ...rec(system.traits), value: strings(melee.traits) },
+      traits: { ...rec(stored.system.traits), value: strings(melee.traits) },
     },
-  });
+  }));
 }
 
 /** Traits of shields that their attacks have as well. */
@@ -84,8 +83,9 @@ const SHIELD_WEAPON_TRAITS = new Set([
 
 /** The attack with a shield, with the weapon that is built into it (`generateWeapon`). */
 export function shieldWeapon(shield: ItemDocument): ItemDocument | null {
-  const { derived, integrated, traits, ...system } = rec(shield.system);
-  const state = (derived as PreparedItemDerived | undefined)?.shield;
+  const { derived } = shield.system as { derived?: PreparedItemDerived };
+  const state = derived?.shield;
+  const { integrated, traits, ...system } = rec(storedItem(shield).system);
   if (system.carryType === 'stowed' || !state || state.isBroken || state.isDestroyed) return null;
   const own = strings(rec(traits).value);
   const weaponTraits = own.filter((trait) => SHIELD_WEAPON_TRAITS.has(trait));
@@ -98,8 +98,10 @@ export function shieldWeapon(shield: ItemDocument): ItemDocument | null {
     .find(Boolean);
   if (built?.[4]) weaponTraits.push(built[4]);
   const runes = rec(rec(integrated).runes);
-  return preparePf2eItem({
-    ...shield,
+  return prepareAgain(shield, (stored) => ({
+    ...stored,
+    // Its attack is called like the shield itself
+    name: shield.name,
     type: 'weapon',
     system: {
       ...system,
@@ -112,10 +114,10 @@ export function shieldWeapon(shield: ItemDocument): ItemDocument | null {
         dice: built ? Number(built[1]) : 1,
         die: built?.[2] ?? 'd4',
         damageType: (built && SHORT_TYPES[built[3]!]) ?? 'bludgeoning',
-        bonus: 0,
-        splash: 0,
         persistent: null,
       },
+      bonusDamage: { value: 0 },
+      splashDamage: { value: 0 },
       traits: { ...rec(traits), value: weaponTraits.sort() },
       runes: {
         potency: built ? Number(runes.potency) || 0 : 0,
@@ -124,7 +126,7 @@ export function shieldWeapon(shield: ItemDocument): ItemDocument | null {
       },
       rules: [],
     },
-  });
+  }));
 }
 
 export interface ModularOption {

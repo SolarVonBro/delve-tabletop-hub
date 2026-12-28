@@ -1,4 +1,4 @@
-import { createDocument, type ActorDocument, type TokenDocument } from '@delve/shared';
+import { createDocument, type ActorDocument } from '@delve/shared';
 import { describe, expect, it } from 'vitest';
 import { preparePf2eActor } from '../actors/index.js';
 import { createPf2eActor, createPf2eItem } from '../schemas/index.js';
@@ -7,7 +7,6 @@ import {
   evaluateFlanking,
   type MapTokenGeometry,
 } from './flankingAndCover.js';
-import { PF2E_COMBAT_AUTOMATION } from './liveAutomation.js';
 import { deriveActorReachFt, resolveTokenFlankingReach } from './tokenGeometry.js';
 
 const at = (
@@ -72,7 +71,9 @@ describe('PF2e flanking', () => {
 
   it('is for enemies, measured between the centers of large creatures', () => {
     const east = at('e', 3, 2);
-    expect(evaluateFlanking(at('w', 1, 2), { ...target, disposition: 'friendly' }, [east]).isFlanked).toBe(false);
+    expect(
+      evaluateFlanking(at('w', 1, 2), { ...target, disposition: 'friendly' }, [east]).isFlanked,
+    ).toBe(false);
     // Rows 1-2 and row 2: the squares would be opposite, the centers are not on one line through both sides
     const large = { widthSquares: 2, heightSquares: 2, reachFt: 10 };
     expect(evaluateFlanking(at('w', 0, 0, large), target, [at('n', 3, 1)]).isFlanked).toBe(false);
@@ -127,64 +128,9 @@ describe('PF2e reach', () => {
       const item = createPf2eItem('effect', 'Rule', { rules: [rule] });
       return preparePf2eActor({ ...actor, items: [item] });
     };
-    expect(resolveTokenFlankingReach(ally, ruled('flanking.canFlank', 'override', false))).toBeNull();
+    expect(
+      resolveTokenFlankingReach(ally, ruled('flanking.canFlank', 'override', false)),
+    ).toBeNull();
     expect(resolveTokenFlankingReach(ally, ruled('reach.base', 'add', 10))).toBe(15);
-  });
-});
-
-describe('PF2e aura automation on the live board', () => {
-  const aura = {
-    slug: 'bless',
-    label: 'Благословение',
-    radius: 15,
-    traits: [],
-    level: 1,
-    wallsBlock: false,
-    predicate: [],
-    source: 'cleric',
-    appearance: {},
-    effects: [
-      {
-        slug: 'bless-bonus',
-        affects: 'all',
-        includesSelf: false,
-        removeOnExit: true,
-        events: ['enter'],
-        predicate: [],
-      },
-    ],
-  };
-  const withDerived = (name: string, derived: Record<string, unknown>): ActorDocument => {
-    const actor = createPf2eActor('npc', name);
-    return { ...actor, system: { ...actor.system, derived } };
-  };
-  const source = withDerived('Жрец', { auras: [aura] });
-  const other = withDerived('Воин', {});
-  const src = createDocument('Token', { actorId: source.id, disposition: 'friendly' });
-  const tgt = createDocument('Token', { actorId: other.id, disposition: 'friendly' });
-
-  const run = (sceneId: string, inside: boolean, sourceToken: TokenDocument = src): string[] =>
-    PF2E_COMBAT_AUTOMATION.evaluateAuras({
-      sceneId,
-      tokens: [sourceToken, tgt],
-      getActor: (t) => (t.id === src.id ? source : other),
-      isInside: () => inside,
-    }).map((a) => `${a.kind}:${a.effectSlug}:${a.targetTokenId === tgt.id ? 'target' : 'source'}`);
-
-  it('applies on entry once and removes the real effect on exit', () => {
-    expect(run('s1', false)).toEqual([]);
-    expect(run('s1', true)).toEqual(['apply:bless-bonus:target']);
-    expect(run('s1', true)).toEqual([]);
-    expect(run('s1', false)).toEqual(['remove:bless-bonus:target']);
-  });
-
-  it('removes the effect when the source is hidden', () => {
-    run('s2', false);
-    run('s2', true);
-    expect(run('s2', true, { ...src, hidden: true })).toEqual(['remove:bless-bonus:target']);
-  });
-
-  it('does not reapply effects to tokens already standing in an aura when a scene is opened', () => {
-    expect(run('s3', true)).toEqual([]);
   });
 });

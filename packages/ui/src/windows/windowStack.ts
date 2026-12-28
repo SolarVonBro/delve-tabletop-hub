@@ -59,6 +59,17 @@ function minSize(win: WindowState): { width: number; height: number } {
   return { width: win.minWidth, height: win.minHeight };
 }
 
+/** A window opens in full sight, even if it was left half behind the edge or the screen is smaller now. */
+function wholeInside(rect: Rect, area: Rect): Rect {
+  const within = (at: number, size: number, from: number, length: number): number =>
+    Math.max(from, Math.min(at, from + length - size));
+  return {
+    ...rect,
+    x: within(rect.x, rect.width, area.x, area.width),
+    y: within(rect.y, rect.height, area.y, area.height),
+  };
+}
+
 export function clampRect(rect: Rect, area: Rect, min: { width: number; height: number }): Rect {
   const width = Math.round(Math.min(Math.max(rect.width, min.width), area.width));
   const height = Math.round(Math.min(Math.max(rect.height, min.height), area.height));
@@ -165,6 +176,8 @@ export class WindowStack {
   /** Heavy windows by recency of focus, most recent last. */
   private heavyRecency: string[] = [];
   private memory: WindowMemory;
+  /** Where a window has opened, and the place it was shifted from to leave its siblings in sight. */
+  private readonly opened = new Map<string, Rect & { from: { x: number; y: number } }>();
   private area: Rect;
   private heavyLimit: number;
   private readonly snapThreshold: number;
@@ -205,12 +218,13 @@ export class WindowStack {
     const min = { width: spec.minWidth ?? 280, height: spec.minHeight ?? 160 };
     const remembered = this.memory[memoryKey];
     const siblings = [...this.windows.values()].filter((w) => w.memoryKey === memoryKey).length;
+    const shift = (siblings % 8) * CASCADE_STEP;
     let rect: Rect;
     if (remembered) {
       rect = {
         ...remembered,
-        x: remembered.x + siblings * CASCADE_STEP,
-        y: remembered.y + siblings * CASCADE_STEP,
+        x: remembered.x + shift,
+        y: remembered.y + shift,
       };
     } else {
       const width = spec.width ?? DEFAULT_SIZE.width;
@@ -226,7 +240,7 @@ export class WindowStack {
       };
     }
     const state: WindowState = {
-      ...clampRect(rect, this.area, min),
+      ...wholeInside(clampRect(rect, this.area, min), this.area),
       id: spec.id,
       title: spec.title,
       icon: spec.icon,
@@ -243,6 +257,8 @@ export class WindowStack {
       suspended: false,
     };
     this.windows.set(state.id, state);
+    const { x, y, width, height } = state;
+    this.opened.set(state.id, { x, y, width, height, from: remembered ?? { x, y } });
     this.raise(state.id);
     this.emit();
     return state;
@@ -253,6 +269,7 @@ export class WindowStack {
     if (!win) return false;
     this.remember(win);
     this.windows.delete(id);
+    this.opened.delete(id);
     this.order = this.order.filter((x) => x !== id);
     this.heavyRecency = this.heavyRecency.filter((x) => x !== id);
     this.applyOrder();
@@ -267,6 +284,13 @@ export class WindowStack {
     const wasSuspended = win.suspended;
     this.raise(id);
     if (!wasTop || wasSuspended) this.emit();
+  }
+
+  setTitle(id: string, title: string): void {
+    const win = this.windows.get(id);
+    if (!win || win.title === title) return;
+    win.title = title;
+    this.emit();
   }
 
   /** Moves the top-left corner. Snapping is skipped with `snap: false` (Alt while dragging). */
@@ -414,7 +438,13 @@ export class WindowStack {
 
   private remember(win: WindowState): void {
     const r = win.maximized && win.restore ? win.restore : win;
-    this.memory[win.memoryKey] = { x: r.x, y: r.y, width: r.width, height: r.height };
+    const at = this.opened.get(win.id);
+    const isInPlace = at?.x === r.x && at.y === r.y;
+    const isSameSize = at?.width === r.width && at.height === r.height;
+    // Only what the user has done to a window is remembered: the shift from its siblings would add up
+    if (isInPlace && isSameSize && this.memory[win.memoryKey]) return;
+    const { x, y } = isInPlace ? at.from : r;
+    this.memory[win.memoryKey] = { x, y, width: r.width, height: r.height };
   }
 
   private raise(id: string): void {

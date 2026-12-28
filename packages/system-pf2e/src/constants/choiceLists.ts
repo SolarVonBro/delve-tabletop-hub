@@ -319,6 +319,69 @@ yaoguai-lore|Yaoguai|Яогуаи
 zevgavizeb-lore|Zevgavizeb|Зевгавизеб
 `);
 
+/** `baseArmorTypes` of the armor in the compendium. */
+export const BASE_ARMORS: ChoiceList = list(`
+armored-cloak|Armored Cloak|Бронированный плащ
+armored-coat|Armored Coat|Бронированное пальто
+bastion-plate|Bastion Plate|Латы бастиона
+breastplate|Breastplate|Нагрудник
+buckle-armor|Buckle Armor|Броня с пряжками
+ceramic-plate|Ceramic Plate|Керамические латы
+chain-mail|Chain Mail|Кольчуга
+chain-shirt|Chain Shirt|Кольчужная рубаха
+coral-armor|Coral Armor|Коралловый доспех
+explorers-clothing|Explorer's Clothing|Одежда исследователя
+fortress-plate|Fortress Plate|Крепостные латы
+full-plate|Full Plate|Полный латный доспех
+gi|Gi|Ги
+half-plate|Half Plate|Кольчужно-латный доспех
+hellknight-breastplate|Hellknight Breastplate|Нагрудник Рыцарей Преисподней
+hellknight-half-plate|Hellknight Half Plate|Полулаты Рыцарей Преисподней
+hellknight-plate|Hellknight Plate|Латы Рыцарей Преисподней
+hide-armor|Hide Armor|Сыромятный доспех
+kilted-breastplate|Kilted Breastplate|Нагрудник с килтом
+lamellar-breastplate|Lamellar Breastplate|Ламеллярный нагрудник
+lattice-armor|Lattice Armor|Решётчатый доспех
+leaf-weave|Leaf Weave|Лиственная броня
+leather-armor|Leather Armor|Кожаный доспех
+leather-lamellar|Leather Lamellar|Кожаный ламеллярный доспех
+mantis-shell|Mantis Shell|Панцирь богомола
+niyahaat|Niyaháat|Нийахаат
+o-yoroi|O-Yoroi|О-ёрой
+padded-armor|Padded Armor|Стёганый доспех
+power-suit|Power Suit|Силовой комплект
+quilted-armor|Quilted Armor|Стёганка
+rattan-armor|Rattan Armor|Ротанговый доспех
+sankeit|Sankeit|Санкейт
+scale-mail|Scale Mail|Чешуйчатый доспех
+scroll-robes|Scroll Robes|Роба свитков
+splint-mail|Splint Mail|Пластинчатый доспех
+studded-leather-armor|Studded Leather Armor|Клёпаный кожаный доспех
+subterfuge-suit|Subterfuge Suit|Диверсионный комплект
+wooden-breastplate|Wooden Breastplate|Деревянный нагрудник
+`);
+
+/** `baseShieldTypes` of the shields in the compendium. */
+export const BASE_SHIELDS: ChoiceList = list(`
+buckler|Buckler|Баклер
+casters-targe|Caster's Targe|Тарч заклинателя
+dart-shield|Dart Shield|Щит-дротикомет
+fiendsbane-shield|Fiendsbane Shield|Щит-погибель извергов
+fortress-shield|Fortress Shield|Щит-крепость
+gauntlet-buckler|Gauntlet Buckler|Рукавица-баклер
+harnessed-shield|Harnessed Shield|Щит с креплением
+heavy-rondache|Heavy Rondache|Тяжёлый рондаш
+hide-shield|Hide Shield|Щит из шкуры
+klar|Klar|Клар
+meteor-shield|Meteor Shield|Щит-метеор
+razor-disc|Razor Disc|Диск с лезвиями
+salvo-shield|Salvo Shield|Залповый щит
+steel-shield|Steel Shield|Стальной щит
+swordstealer-shield|Swordstealer Shield|Щит-похититель мечей
+tower-shield|Tower Shield|Башенный щит
+wooden-shield|Wooden Shield|Деревянный щит
+`);
+
 /** `baseWeaponTypes` of the weapons in the compendium. */
 export const BASE_WEAPONS: ChoiceList = list(`
 adze|Adze|Тесло
@@ -631,3 +694,142 @@ yaksha yaoguai zombie
 `
   .trim()
   .split(/\s+/);
+
+/** `usages`, without the upgrades of Starfinder: how an item is worn, held or put on another one. */
+export const ITEM_USAGES: ChoiceList = list(`
+affixed-or-held-in-one-hand|Affixed or Held in 1 Hand|Закрепляемое или удерживаемое, 1 рука
+affixed-to-a-creature|Affixed to a Creature|Закрепляемое на существе
+affixed-to-a-magical-staff|Affixed to a Magical Staff|Закрепляемое на магическом посохе
+affixed-to-a-metal-weapon|Affixed to a Metal Weapon|Закрепляемое на металлическом оружии
+affixed-to-a-one-handed-firearm-or-hand-crossbow|Affixed to a One-Handed Firearm or Hand Crossbow|Закрепляемое на одноручном огнестрельном оружии или ручном арбалете
+affixed-to-a-ranged-weapon|Affixed to a Ranged Weapon|Закрепляемое на дистанционном оружии
+affixed-to-a-shield|Affixed to a Shield|Закрепляемое на щите
+affixed-to-a-shield-or-weapon|Affixed to a Shield or Weapon|Закрепляемое на щите или оружии
+affixed-to-a-slashing-weapon|Affixed to a Slashing Weapon|Закрепляемое на режущем оружии
+affixed-to-a-thrown-weapon|Affixed to a Thrown Weapon|Закрепляемое на метательном оружии
+affixed-to-a-two-handed-firearm-or-crossbow|Affixed to a Two-Handed Firearm or Crossbow|Закрепляемое на двуручном огнестрельном оружии или арбалете
+affixed-to-an-innovation|Affixed to an Innovation|Закрепляемое на инновации
+affixed-to-an-object-or-structure|Affixed to an Object or Structure|Закрепляемое на объекте или строении
+affixed-to-armor|Affixed to Armor|Закрепляемое на броне
+affixed-to-armor-or-a-weapon|Affixed to Armor or a Weapon|Закрепляемое на броне или оружии
+affixed-to-armor-or-travelers-clothing|Affixed to Armor or Travelers Clothing|Закрепляемое на броне или походной одежде
+affixed-to-armor-shield-or-weapon|Affixed to Armor, Shield, or Weapon|Закрепляемое на броне, щите или оружии
+affixed-to-crossbow-or-firearm|Affixed to Crossbow or Firearm|Закрепляемое на арбалете или огнестрельном оружии
+affixed-to-firearm|Affixed to Firearm|Закрепляемое на огнестрельном оружии
+affixed-to-firearm-with-a-reload-of-1|Affixed to a Firearm With a Reload of 1|Закрепляемое на огнестрельном оружии с Перезарядкой 1
+affixed-to-firearm-with-the-kickback-trait|Affixed to a Firearm With the Kickback Trait|Закрепляемое на огнестрельном оружии с дескриптором «отдача»
+affixed-to-ground-in-10-foot-radius|Affixed to the Ground in Four Spaces Along a Circle with a 10-foot Radius|Закрепляемое на земле в четырёх местах по кругу с радиусом в 10 фт
+affixed-to-ground-in-20-foot-radius|Affixed to the Ground in Four Spaces Along a Circle with a 20-foot Radius|Закрепляемое на земле в четырёх местах по кругу с радиусом в 20 фт
+affixed-to-harness|Affixed to Harness|Закрепляемое на сбруе
+affixed-to-headgear|Affixed to Headgear|Закрепляемое на головном уборе
+affixed-to-instrument|Affixed to Instrument|Закрепляемое на инструменте
+affixed-to-load-bearing-wall-or-pillar|Affixed to a Load-Bearing Wall or Pillar|Закрепляемое на несущей стене или колонне
+affixed-to-medium-heavy-armor|Affixed to Medium or Heavy Armor|Закрепляемое на средней или тяжёлой броне
+affixed-to-medium-heavy-metal-armor|Affixed to Medium or Heavy Metal Armor|Закрепляемое на металлической средней либо тяжёлой броне
+affixed-to-melee-weapon|Affixed to a Melee Weapon|Закрепляемое на оружии ближнего боя
+affixed-to-metal-armor-or-a-weapon|Affixed to Metal Armor or a Weapon|Закрепляемое на металлической броне или оружии
+affixed-to-metal-weapon|Affixed to a Metal Weapon|Закрепляемое на металлическом оружии
+affixed-to-non-metal-armor-or-a-weapon|Affixed to Non-Metal Armor or a Weapon|Закрепляемое на неметаллической броне или оружии
+affixed-to-object-structure-or-creature|Affixed to Structure, Object, or Creature|Закрепляемое на строении, объекте или существе
+affixed-to-the-ground|Affixed to the Ground|Закрепляемое на земле
+affixed-to-unarmored-defense-item|Affixed to Unarmored Defense Item|Закрепляемое на предмете защиты без брони
+affixed-to-wall|Affixed to Wall|Закрепляемое на стене
+affixed-to-weapon|Affixed to a Weapon|Закрепляемое на оружии
+applied-to-a-basket-bag-or-other-container|Applied to a Basket, Bag, or Other Container|Применяемое к корзине, сумке или другому контейнеру
+applied-to-a-non-injection-melee-weapon-piercing-damage|Applied to a non-injection melee weapon that deals piercing damage|Применяемое к не-инъекционному оружию ближнего боя, наносящему колющий урон
+applied-to-a-tech-item-of5-bulk-or-less|Applied to a tech item of Bulk 5 or less|Наносимое на технический предмет весом 5 или меньше
+applied-to-a-weapon|Applied to a weapon|Применяемое к оружию
+applied-to-a-wind-powered-vehicle|Applied to a wind-powered vehicle|Применяемое к транспортному средству передвигаемому ветром
+applied-to-any-item-of-light-or-negligible-bulk|Applied to any item of light or negligible Bulk|Применяемое к предмету лёгкого или незначительного веса
+applied-to-any-visible-article-of-clothing|Applied to any visible article of clothing|Применяемое к видимой части одежды
+applied-to-armor|Applied to armor|Применяемое к броне
+applied-to-armor-or-unarmored-defense-clothing|Applied to armor or unarmored defense clothing|Применяемое к броне или предмету защиты без брони
+applied-to-belt-cape-cloak-or-scarf|Applied to belt, cape, cloak, or scarf|Применяемое к поясу, накидке, плащу или шарфу
+applied-to-boots-cape-cloak-or-umbrella|Applied to boots, cape, cloak, or umbrella|Применяемое к ботинкам, накидке, плащу или зонту
+applied-to-buckler-shield|Applied to a buckler or a shield|Применяемое к баклеру или щиту
+applied-to-dueling-cape-or-shield|Applied to dueling cape or shield|Применяемое к дуэльной накидке или щиту
+applied-to-footwear|Applied to Footwear|Применяемое к обуви
+applied-to-medium-heavy-armor|Applied to Medium or Heavy Armor|Применяемое к средней или тяжелой броне
+applied-to-shield|Applied to shield|Применяемое к щиту
+attached-to-a-thrown-weapon|Attached to a Thrown Weapon|Прикрепляемое к метательному оружию
+attached-to-crossbow-or-firearm|Attached to Crossbow or Firearm|Прикрепляемое к арбалету или огнестрельному оружию
+attached-to-crossbow-or-firearm-firing-mechanism|Attached to Crossbow or Firearm (Firing Mechanism)|Прикрепляемое к арбалету или огнестрельному оружию (спусковой механизм)
+attached-to-crossbow-or-firearm-scope|Attached to Crossbow or Firearm (Scope)|Прикрепляемое к арбалету или огнестрельному оружию (прицел)
+attached-to-firearm|Attached To Firearm|Прикрепляемое к огнестрельному оружию
+attached-to-firearm-scope|Attached To Firearm (Scope)|Прикрепляемое к огнестрельному оружию (прицел)
+attached-to-melee-weapon|Attached to a Melee Weapon|Прикрепляемое к оружию ближнего боя
+attached-to-ships-bow|Attached to a Ship's Bow|Прикрепляемое к носу корабля
+bonded|Bonded|Узы
+carried|Carried|Носимый
+each-rune-applied-to-a-separate-item-that-has-pockets|Each rune applied to a separate item that has pockets|Каждая руна наносится на отдельный предмет с карманами.
+etched-onto-a-weapon|Etched onto a Weapon|Выгравировано на оружии
+etched-onto-a-shield|Etched onto a Shield|Выгравировано на щите
+etched-onto-armor|Etched onto Armor|Выгравировано на броне
+etched-onto-heavy-armor|Etched onto Heavy Armor|Выгравировано на тяжёлой броне
+etched-onto-light-armor|Etched onto Light Armor|Выгравировано на лёгкой броне
+etched-onto-metal-armor|Etched onto Metal Armor|Выгравировано на металлической броне
+etched-onto-clan-dagger|Etched on Clan Dagger|Выгравировано на клановом кинжале
+etched-onto-lm-nonmetal-armor|Etched on L/M Nonmetal Armor|Выгравировано на лёгкой или средней неметаллической броне
+etched-onto-med-heavy-armor|Etched onto Medium or Heavy Armor|Выгравировано на средней или тяжёлой броне
+etched-onto-medium-heavy-metal-armor|Etched onto Medium or Heavy Metal Armor|Выгравировано на средней или тяжёлой металлической броне
+etched-onto-bludgeoning-weapon|Etched on Bludgeoning Weapon|Выгравировано на дробящем оружии
+etched-onto-melee-weapon|Etched on Melee Weapon|Выгравировано на оружии ближнего боя
+etched-onto-slashing-melee-weapon|Etched on Slashing Melee Weapon|Выгравировано на режущем оружии ближнего боя
+etched-onto-piercing-or-slashing-melee-weapon|Etched on Piercing/Slashing Melee Weapon|Выгравировано на колющем или режущем оружии ближнего боя
+etched-onto-piercing-or-slashing-weapon|Etched on Piercing/Slashing Weapon|Выгравировано на колющем или режущем оружии
+etched-onto-weapon-wo-anarchic-rune|Etched on Weapon w/o Axiomatic Rune|Выгравировано на оружии без праведной руны
+etched-onto-weapon-wo-axiomatic-rune|Etched on Weapon w/o Anarchic Rune|Выгравировано на оружии без бунтарской руны
+etched-onto-weapon-wo-unholy-rune|Etched on Weapon that isn't Holy|Выгравировано на не священном оружии
+etched-onto-weapon-wo-holy-rune|Etched on Weapon that isn't Unholy|Выгравировано на не нечестивом оружии
+etched-onto-melee-weapon-monk|Etched onto a melee weapon with the monk trait|Выгравировано на оружии ближнего боя с дескриптором «монах»
+etched-onto-thrown-weapon|Etched on Thrown Weapon|Выгравировано на метательном оружии
+held-in-one-hand|Held in 1 hand|Удерживаемое, 1 рука
+held-in-one-hand-or-free-standing|Held in 1 hand or free-standing|Удерживаемое, 1 рука или без рук
+held-in-1-hand-hung-on-a-cord-or-attached-to-clothing|Held in 1 hand, hung on a cord, or attached to clothing|Держится в 1 руке, подвешено на шнуре или прикреплено к одежде
+held-in-one-or-two-hands|Held in 1 or 2 hands|Удерживаемое, 1 или 2 руки
+held-in-two-hands|Held in 2 hands|Удерживаемое, 2 руки
+implanted|Implanted|Вживлённое
+mounted-on-a-tripod-or-bracket|Mounted on a tripod or bracket|Установлено на треногу или кронштейн
+other|Other|Другое
+sewn-into-clothing|Sewn Into Clothing|Вшито в одежду
+tattooed-on-the-body|Tattooed on the Body|Вытатуировано на теле
+touched|Touched|Тронутый
+worn|Worn|Носимое
+wornamulet|Worn Amulet|Амулет
+wornanklets|Worn Anklets|Ножные браслеты
+wornarmbands|Worn Armbands|Наплечные браслеты
+wornbackpack|Worn Backpack|Рюкзак
+wornbarding|Worn Barding|Броня для животных
+wornbelt|Worn Belt|Пояс
+wornbeltpouch|Worn Belt Pouch|Поясной кошель
+wornboots|Worn Boots|Сапоги
+wornbracelet|Worn Bracelet|Браслет
+wornbracers|Worn Bracers|Наручи
+worncap|Worn Cap|Кепка
+worncape|Worn Cape|Накидка
+worncirclet|Worn Circlet|Венец
+worncloak|Worn Cloak|Плащ
+wornclothing|Worn Clothing|Одежда
+worncollar|Worn Collar|Воротник
+worncrown|Worn Crown|Корона
+wornepaulet|Worn Epaulets|Эполеты
+worneyeglasses|Worn Eyeglasses|Очки
+worneyepiece|Worn Eyepiece|Окуляр
+wornfootwear|Worn Footwear|Обувь
+worngarment|Worn Garment|Одежда
+worngloves|Worn Gloves|Перчатки
+wornheadwear|Worn Headwear|Головной убор
+wornhorseshoes|Worn Horseshoes|Подковы
+wornmask|Worn Mask|Маска
+wornnecklace|Worn Necklace|Ожерелье
+wornonbelt|Worn on Belt|На поясе
+wornoronehand|Worn or Held in One Hand|Носимое или удерживаемое в одной руке
+wornring|Worn Ring|Кольцо
+wornsaddle|Worn Saddle|Седло
+wornsandles|Worn Sandles|Сандалии
+wornshoes|Worn Shoes|Обувь
+wornwhilesleeping|Worn while sleeping|Носимое во время сна
+wornwrist|Worn on Wrists|На запястьях
+worn-and-attached-to-two-weapons|Worn and Attached to Two Weapons|Прикреплённое к двум оружиям
+worn-under-armor|Worn Under Light Armor or Clothes|Носимое под лёгкой бронёй или одеждой
+`);

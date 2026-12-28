@@ -14,6 +14,7 @@ import {
   type ChatInputError,
   type ChatMessageDocument,
   type CombatTrackerEngine,
+  type ItemDocument,
   type JournalEntryDocument,
   type ParsedChatCommand,
   type RollMode,
@@ -93,6 +94,13 @@ export interface SessionDocumentSink {
   journals?: {
     apply(next: readonly JournalEntryDocument[]): void;
   };
+  /** Items of the world. Host: every change goes out. Player: those that are shared with them. */
+  items?: {
+    get(): readonly ItemDocument[];
+    set(next: ItemDocument[]): void;
+    /** `listener` is called after the list has changed. */
+    onChange(listener: () => void): () => void;
+  };
 }
 
 export interface SessionDocumentBridge {
@@ -124,6 +132,25 @@ export function bindHostDocuments(
     if (combat) host.upsertDocument('Combat', combat);
     else host.deleteDocument('Combat', id);
   });
+
+  const { items } = sink;
+  /** What the host has of the items: a changed item is another object. */
+  const published = new Map<string, ItemDocument>();
+  const publishItems = (broadcast: boolean): void => {
+    const gone = new Set(published.keys());
+    for (const item of items?.get() ?? []) {
+      gone.delete(item.id);
+      if (published.get(item.id) === item) continue;
+      published.set(item.id, item);
+      host.upsertDocument('Item', item, { broadcast });
+    }
+    for (const id of gone) {
+      published.delete(id);
+      host.deleteDocument('Item', id);
+    }
+  };
+  publishItems(false);
+  const offItems = items?.onChange(() => publishItems(true));
 
   const offLocal = sink.chat.onMessage((msg) => {
     if (known.has(msg.id)) return;
@@ -179,6 +206,21 @@ export function bindHostDocuments(
       }
       return;
     }
+    if (ev.collection === 'Item') {
+      const incoming = ev.doc as ItemDocument | null;
+      const own = published.get(ev.id);
+      if (!items || own?.updatedAt === incoming?.updatedAt) return;
+      const others = items.get().filter((it) => it.id !== ev.id);
+      if (!incoming) {
+        published.delete(ev.id);
+        items.set(others);
+        return;
+      }
+      const next = cloneDefault(incoming);
+      published.set(ev.id, next);
+      items.set(own ? items.get().map((it) => (it.id === ev.id ? next : it)) : [...others, next]);
+      return;
+    }
     if (ev.collection !== 'Actor') return;
     const actors = sink.getActors();
     const idx = actors.findIndex((a) => a.id === ev.id);
@@ -203,6 +245,7 @@ export function bindHostDocuments(
       offLocal();
       offRemoved();
       offCombats?.();
+      offItems?.();
       offMutation();
     },
   };
@@ -271,6 +314,8 @@ export function bindClientDocuments(
 
   const pullUsers = (): void => sink.users?.set(client.listDocuments('User'));
 
+  const pullItems = (): void => sink.items?.set(client.listDocuments('Item'));
+
   const pullCombats = (): void => {
     sink.combats?.tracker.applyRemote(client.listDocuments('Combat'));
     sink.combats?.onRemote();
@@ -292,6 +337,7 @@ export function bindClientDocuments(
     pullSettings();
     pullUsers();
     pullWorld();
+    pullItems();
     pull('all', true, true);
     pullJournals();
     pullCombats();
@@ -301,6 +347,7 @@ export function bindClientDocuments(
     if (touched.has('Setting')) pullSettings();
     if (touched.has('User')) pullUsers();
     if (touched.has('World')) pullWorld();
+    if (touched.has('Item')) pullItems();
     const actorIds = changedActorIds(ops);
     const chat = touched.has('ChatMessage');
     if (actorIds.length > 0 || chat) pull(actorIds, chat);
@@ -310,6 +357,7 @@ export function bindClientDocuments(
   pullSettings();
   pullUsers();
   pullWorld();
+  pullItems();
   pull('all', true, true);
   pullJournals();
   pullCombats();
@@ -334,9 +382,10 @@ export interface PlayerSpeaker {
 }
 
 /** A sheet edit: top-level fields in the patch replace the host's copy (removed keys go away). */
-export function actorUpdateCommand(
-  actorId: string,
-  patch: Partial<ActorDocument> & { system?: Record<string, unknown> },
+export function sheetUpdateCommand(
+  collection: 'Actor' | 'Item',
+  id: string,
+  patch: Partial<ActorDocument | ItemDocument>,
 ): ClientCommandAction {
   const clean: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(patch)) {
@@ -345,8 +394,8 @@ export function actorUpdateCommand(
   }
   return {
     type: 'doc.update',
-    collection: 'Actor',
-    id: actorId,
+    collection,
+    id,
     patch: clean,
     replace: Object.keys(clean),
   };

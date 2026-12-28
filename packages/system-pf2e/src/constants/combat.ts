@@ -97,7 +97,19 @@ export const WEAPON_GROUP_LABELS: Readonly<Record<WeaponGroup, BilingualLabel>> 
 export const ARMOR_CATEGORIES = ['unarmored', 'light', 'medium', 'heavy'] as const;
 export type ArmorCategory = (typeof ARMOR_CATEGORIES)[number];
 
+/** Armor item categories including companion barding (`ArmorCategory` in `foundryvtt/pf2e`). */
+export const ARMOR_ITEM_CATEGORIES = [
+  'unarmored',
+  'light',
+  'medium',
+  'heavy',
+  'light-barding',
+  'heavy-barding',
+] as const;
+export type ArmorItemCategory = (typeof ARMOR_ITEM_CATEGORIES)[number];
+
 export const ARMOR_GROUPS = [
+  'ceramic',
   'chain',
   'cloth',
   'composite',
@@ -117,6 +129,8 @@ export const PHYSICAL_ITEM_TYPES: ReadonlySet<string> = new Set([
   'shield',
   'equipment',
   'consumable',
+  'ammo',
+  'book',
   'backpack',
   'treasure',
 ]);
@@ -151,19 +165,24 @@ export const FEAT_CATEGORIES = [
   'classfeature',
   'skill',
   'general',
-  'archetype',
-  'mythic',
   'bonus',
   'calling',
-  'cursebound',
   'deityboon',
   'curse',
   'pfsboon',
 ] as const;
 export type FeatCategory = (typeof FEAT_CATEGORIES)[number];
+/** Kinds of `feat` items that nobody chose as a feat. */
+export const FEATURE_CATEGORIES: ReadonlySet<string> = new Set([
+  'ancestryfeature',
+  'calling',
+  'classfeature',
+  'curse',
+  'deityboon',
+  'pfsboon',
+]);
 
 export const CONSUMABLE_CATEGORIES = [
-  'ammo',
   'catalyst',
   'drug',
   'elixir',
@@ -179,9 +198,11 @@ export const CONSUMABLE_CATEGORIES = [
   'talisman',
   'toolkit',
   'wand',
-  'bomb',
 ] as const;
 export type ConsumableCategory = (typeof CONSUMABLE_CATEGORIES)[number];
+
+export const TREASURE_CATEGORIES = ['art-object', 'coin', 'gem', 'material'] as const;
+export type TreasureCategory = (typeof TREASURE_CATEGORIES)[number];
 
 export const AFFLICTION_CATEGORIES = ['disease', 'poison', 'curse'] as const;
 export type AfflictionCategory = (typeof AFFLICTION_CATEGORIES)[number];

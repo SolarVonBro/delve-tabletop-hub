@@ -35,6 +35,8 @@ export interface ActorItemsOptions {
   readonly locale: () => 'ru' | 'en';
   readonly worldItems: () => readonly ItemDocument[];
   readonly notify: (text: string, level: 'info' | 'warning') => void;
+  /** Opens the window where the user goes on with what was added. */
+  readonly onPanel?: (holder: ItemHolder, panel: NonNullable<ActorItemsChange['panel']>) => void;
   /** Says that a question was closed and nothing was added. */
   readonly onCancelled: (itemName: string) => void;
 }
@@ -156,6 +158,7 @@ export function createActorItems(options: ActorItemsOptions): {
       }
       say(change);
       // The actor may have been deleted while the question was open
+      if (change.panel && holder.read()) options.onPanel?.(holder, change.panel);
       if (isEmpty(change) || !holder.read()) return null;
       holder.apply(change);
       // Pieces of a stack have joined another one, coins have gone into the purse

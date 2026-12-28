@@ -440,7 +440,7 @@ export interface CompendiumAsyncSource {
 }
 
 const MERCHANT_CAT_MAP: Record<MerchantSpecialty, Pf2eCompendiumEntry['category'][]> = {
-  general: ['weapon', 'armor', 'shield', 'equipment', 'consumable', 'backpack'],
+  general: ['weapon', 'armor', 'shield', 'equipment', 'consumable', 'ammo', 'backpack'],
   blacksmith: ['weapon', 'armor', 'shield'],
   alchemist: ['consumable'],
   magic: ['rune', 'consumable', 'backpack', 'equipment'],
@@ -486,7 +486,7 @@ export function generateMerchantShop(
 
   if (pool.length === 0) {
     pool = compendium.search({
-      categories: ['weapon', 'armor', 'shield', 'equipment', 'consumable', 'backpack'],
+      categories: ['weapon', 'armor', 'shield', 'equipment', 'consumable', 'ammo', 'backpack'],
       maxLevel: lv,
       limit: 100,
     }).entries;
@@ -660,7 +660,7 @@ export async function generateMerchantShopAsync(
   if (pool.length === 0) {
     pool = (
       await source.searchEntries({
-        categories: ['weapon', 'armor', 'shield', 'equipment', 'consumable', 'backpack'],
+        categories: ['weapon', 'armor', 'shield', 'equipment', 'consumable', 'ammo', 'backpack'],
         maxLevel: lv,
         limit: 120,
       })

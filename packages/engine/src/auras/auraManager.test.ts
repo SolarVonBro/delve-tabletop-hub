@@ -75,7 +75,9 @@ describe('AuraManager: PF2e area and membership', () => {
       );
     bvh.rebuild([door]);
     expect(covered()).toBe(false);
-    expect(isTokenInsideAura(source(10), target(1, 0), source(10).auras[0]!, grid, bvh)).toBe(false);
+    expect(isTokenInsideAura(source(10), target(1, 0), source(10).auras[0]!, grid, bvh)).toBe(
+      false,
+    );
     bvh.rebuild([{ ...door, ds: 'open' }]);
     expect(covered()).toBe(true);
     expect(isTokenInsideAura(source(10), target(1, 0), source(10).auras[0]!, grid, bvh)).toBe(true);
@@ -99,5 +101,49 @@ describe('AuraManager: what the viewer sees', () => {
     expect(manager.hasPulsingAura('balanced', near)).toBe(true);
     expect(manager.hasPulsingAura('balanced', away)).toBe(false);
     expect(manager.hasPulsingAura('eco', near)).toBe(false);
+  });
+});
+
+describe('AuraManager: auras of rules', () => {
+  const border = { color: '#000000', alpha: 0.75 };
+  const texture = { src: 'a.webp', alpha: 1, scale: 1, x: 0, y: 0, loop: true, playbackRate: 1 };
+  const ruled = (visibility: 'all' | 'gm', look: object = { border, texture: null }) =>
+    source(10, {
+      auras: [
+        {
+          ...source(10).auras[0]!,
+          borderStyle: 'solid',
+          visibility,
+          look,
+        } as TokenDocument['auras'][0],
+      ],
+    });
+  const seen = (token: TokenDocument, extra: Extra): string => {
+    const { parts, visibleToViewer } = evaluate(new AuraManager(), [token], extra);
+    const names = Object.entries(parts).flatMap(([name, on]) => (on ? [name] : []));
+    expect(visibleToViewer).toBe(names.length > 0);
+    return names.join(' ');
+  };
+  const src = new Set(['src']);
+
+  it('show their border while the token is looked at or fights, squares only with both', () => {
+    const ally = ruled('all');
+    const player = { viewerIsGm: false };
+    expect(seen(ally, player)).toBe('');
+    expect(seen(ally, { ...player, controlledTokenIds: src })).toBe('border');
+    expect(seen(ally, { ...player, combatantTokenIds: src })).toBe('border');
+    expect(seen(ally, { ...player, hoveredTokenId: 'src' })).toBe('border label');
+    expect(seen(ally, { ...player, highlightObjects: true, combatantTokenIds: src })).toBe(
+      'border label squares',
+    );
+    expect(seen(ally, { ...player, hoveredTokenId: 'src', tokenVision: false })).toBe('');
+  });
+
+  it('of the enemy show players only their picture', () => {
+    const foe = ruled('gm', { border, texture });
+    const looks = { hoveredTokenId: 'src', combatantTokenIds: src };
+    expect(seen(foe, { ...looks, viewerIsGm: false })).toBe('texture');
+    expect(seen(foe, looks)).toBe('border label squares texture');
+    expect(seen(foe, { viewerIsGm: false, undetectedTokenIds: src })).toBe('');
   });
 });

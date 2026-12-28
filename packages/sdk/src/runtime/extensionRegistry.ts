@@ -29,7 +29,6 @@ import type {
   ItemTypeDefinition,
   LifecycleHookEvents,
   RegionBehaviorHandler,
-  RuleBuilderConfig,
   SettingChange,
   SettingDefinition,
   SheetRegistration,
@@ -100,7 +99,6 @@ export class ExtensionRegistry {
   private readonly systemTools: Array<ScopedEntry<SystemToolRegistration>> = [];
   private gridRules: ScopedEntry<GridRulesDefinition> | null = null;
   private combatHooks: ScopedEntry<CombatHooksDefinition> | null = null;
-  private ruleBuilderConfig: ScopedEntry<RuleBuilderConfig> | null = null;
   private delveActorMapper: ScopedEntry<DelveActorMapper> | null = null;
   private actorView: ScopedEntry<ActorViewFilter> | null = null;
   private readonly actorPanels = new Map<string, ScopedEntry<ActorPanelRegistration>>();
@@ -146,6 +144,18 @@ export class ExtensionRegistry {
       message: err instanceof Error ? err.message : String(err),
       timestamp: Date.now(),
     };
+    // What is drawn asks for prepared data again after each report: the same mistake told anew
+    // each time would keep a sheet drawing itself forever
+    const isRead = phase === 'pipeline' || phase === 'hud';
+    const known = isRead
+      ? this.errorLog.find(
+          (it) => it.pluginId === pluginId && it.phase === phase && it.message === rec.message,
+        )
+      : undefined;
+    if (known) {
+      known.timestamp = rec.timestamp;
+      return known;
+    }
     this.errorLog.push(rec);
     for (const cb of this.errorListeners) cb(rec);
     return rec;
@@ -470,11 +480,15 @@ export class ExtensionRegistry {
   }
 
   /** Consequences of an actor edit, in the order of the plugins. */
-  runActorChanged(before: ActorDocument, after: ActorDocument): ActorChangeEffects[] {
+  runActorChanged(
+    before: ActorDocument,
+    after: ActorDocument,
+    locale: 'ru' | 'en' = 'ru',
+  ): ActorChangeEffects[] {
     const out: ActorChangeEffects[] = [];
     for (const entry of this.dataPipelines) {
       try {
-        const res = entry.item.onActorChanged?.(before, after);
+        const res = entry.item.onActorChanged?.(before, after, locale);
         if (res) out.push(res);
       } catch (err) {
         this.recordError(entry.pluginId, 'pipeline', err);
@@ -690,19 +704,6 @@ export class ExtensionRegistry {
 
   getSystemTool(id: string): SystemToolRegistration | null {
     return this.systemTools.find((e) => e.item.id === id)?.item ?? null;
-  }
-
-  registerRuleBuilderConfig(pluginId: string, config: RuleBuilderConfig): Disposable {
-    this.ruleBuilderConfig = { pluginId, item: config };
-    return () => {
-      if (this.ruleBuilderConfig?.pluginId === pluginId) {
-        this.ruleBuilderConfig = null;
-      }
-    };
-  }
-
-  getRuleBuilderConfig(): RuleBuilderConfig | null {
-    return this.ruleBuilderConfig?.item ?? null;
   }
 
   registerDelveActorMapper(pluginId: string, mapper: DelveActorMapper): Disposable {

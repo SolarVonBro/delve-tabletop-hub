@@ -7,6 +7,7 @@ import {
 } from '../../acl/index.js';
 import {
   createDocument,
+  type ItemDocument,
   type JournalEntryDocument,
   type JournalPageDocument,
 } from '../../documents/index.js';
@@ -258,6 +259,8 @@ export interface EnrichedDamage {
   readonly title?: string;
   /** The creature has changed the damage. */
   readonly altered?: boolean;
+  /** What a creature gets when the link is dropped on it. */
+  readonly dragItem?: Pick<ItemDocument, 'id' | 'name'>;
 }
 
 /** A place for an icon: the component that shows the text puts it there. */
@@ -382,7 +385,9 @@ export function enrichJournalHtml(
     html = html.replace(ROLLED_TAG, (_full, index: string, label: string | undefined) => {
       const roll = rolls[Number(index)];
       const total = roll ? String(roll['total'] ?? '') : '?';
-      const how = roll ? `${String(roll['formula'] ?? '')}: ${String(roll['breakdown'] ?? '')}` : '';
+      const how = roll
+        ? `${String(roll['formula'] ?? '')}: ${String(roll['breakdown'] ?? '')}`
+        : '';
       return (
         `<span class="delve-rolled" title="${escapeAttr(how)}">` +
         `${label ? `${escapeAttr(label.trim())}: ` : ''}<strong>${escapeAttr(total)}</strong></span>`
@@ -474,6 +479,7 @@ export function enrichJournalHtml(
     return (
       `<button type="button" class="delve-damage-btn${link?.altered ? ' altered' : ''}" ` +
       `data-damage="${escapeAttr(expr.trim())}" data-label="${escapeAttr(display)}"` +
+      `${link?.dragItem ? ' draggable="true"' : ''}` +
       `${link?.title ? ` title="${escapeAttr(link.title)}"` : ''}>` +
       `${iconSlot(link?.icon)}${escapeAttr(display)}</button>`
     );
@@ -501,25 +507,22 @@ export function enrichJournalHtml(
     return `<button type="button" class="delve-template-btn" data-template="${escapeAttr(raw)}" data-label="${escapeAttr(display)}">${iconSlot(link?.icon)}${escapeAttr(display)}</button>`;
   });
 
-  html = html.replace(
-    /@Glyph\[([^\]]+)\]/gi,
-    (_full, raw: string) => {
-      const k = raw.trim().toLowerCase();
-      const label =
-        k === '1' || k === 'action' || k === 'one'
-          ? '1A'
-          : k === '2' || k === 'two'
-            ? '2A'
-            : k === '3' || k === 'three'
-              ? '3A'
-              : k === 'reaction' || k === 'r'
-                ? 'R'
-                : k === 'free' || k === 'f'
-                  ? 'F'
-                  : raw.trim();
-      return `<span class="delve-action-glyph" data-glyph="${escapeAttr(k)}">${escapeAttr(label)}</span>`;
-    },
-  );
+  html = html.replace(/@Glyph\[([^\]]+)\]/gi, (_full, raw: string) => {
+    const k = raw.trim().toLowerCase();
+    const label =
+      k === '1' || k === 'action' || k === 'one'
+        ? '1A'
+        : k === '2' || k === 'two'
+          ? '2A'
+          : k === '3' || k === 'three'
+            ? '3A'
+            : k === 'reaction' || k === 'r'
+              ? 'R'
+              : k === 'free' || k === 'f'
+                ? 'F'
+                : raw.trim();
+    return `<span class="delve-action-glyph" data-glyph="${escapeAttr(k)}">${escapeAttr(label)}</span>`;
+  });
 
   html = html.replace(
     /@Trait\[([^\]]+)\](?:\{([^}]+)\})?/gi,

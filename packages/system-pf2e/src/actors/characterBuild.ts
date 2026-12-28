@@ -21,6 +21,7 @@ import {
   type WeaponCategory,
 } from '../constants/index.js';
 import { grantLinks, granterLink } from '../effects/grants.js';
+import { isSubclassFeature } from '../feats/featData.js';
 import {
   applyDotPathChange,
   type ActiveEffectLikeEntry,
@@ -198,10 +199,7 @@ const OWN_PATH =
 // ---------------------------------------------------------------------------
 /** `featCanHaveKeyOptions`: only a feature that makes a subclass has a say in such things. */
 function isSubclass(item: ItemDocument, byId: ReadonlyMap<string, ItemDocument>): boolean {
-  const s = item.system as unknown as FeatSystemData;
-  if (s.category !== 'classfeature' || s.level !== 1 || s.traits.value.length > 1) return false;
-  const granter = byId.get(granterLink(item)?.id ?? '');
-  return !granter || (granter.type === 'feat' && granter.system.category === 'classfeature');
+  return isSubclassFeature(item, byId.get(granterLink(item)?.id ?? ''));
 }
 
 /** Features that do nothing while another one takes their place, with everything they granted. */
@@ -218,9 +216,16 @@ export function suppressedItems(items: readonly ItemDocument[]): ReadonlySet<str
   };
   for (const item of items) {
     if (item.type !== 'feat') continue;
-    const slugs = systemOf<FeatSystemData>(item)?.subfeatures?.suppressedFeatures ?? [];
-    if (slugs.length === 0 || !isSubclass(item, byId)) continue;
-    for (const it of items) if (it.type === 'feat' && slugs.includes(slugOf(it))) suppress(it);
+    const rawRefs = systemOf<FeatSystemData>(item)?.subfeatures?.suppressedFeatures ?? [];
+    if (rawRefs.length === 0 || !isSubclass(item, byId)) continue;
+    // The packs refer to a feature by its name, a feature dropped on the sheet has the id of its source
+    const refs = new Set(rawRefs);
+    const slugs = new Set(rawRefs.map((ref) => slugifyPf2e(ref.slice(ref.lastIndexOf('.') + 1))));
+    for (const it of items) {
+      if (it.type !== 'feat' || it.id === item.id) continue;
+      const { sourceId } = (it.flags?.core ?? {}) as { sourceId?: string };
+      if (slugs.has(slugOf(it)) || (sourceId && refs.has(sourceId))) suppress(it);
+    }
   }
   return out;
 }
@@ -418,7 +423,7 @@ export class CharacterBuild {
       train(s.trainedSkills);
       const key = this.keyAttribute;
       classDCs[slugOf(item)] = {
-        rank: best(1, s.classDC),
+        rank: 1,
         // The key attribute of the second class is its own
         attribute:
           s.keyAbilityOptions.length === 0 || s.keyAbilityOptions.includes(key) || index === 0
@@ -472,7 +477,9 @@ export class CharacterBuild {
   /** `details.deities.primary` for the rules. */
   get deity(): { readonly skill: string | null; readonly weapons: readonly string[] } | null {
     const deity = systemOf<DeitySystemData>(this.byType.get('deity'));
-    return deity ? { skill: deity.skill, weapons: deity.favoredWeapons } : null;
+    if (!deity) return null;
+    const skill = deity.skills[0] ?? null;
+    return { skill, weapons: deity.favoredWeapons };
   }
 }
 

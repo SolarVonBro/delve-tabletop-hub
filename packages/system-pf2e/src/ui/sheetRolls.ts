@@ -1,6 +1,7 @@
 import type { ActorDocument, ItemDocument, RollCheckRef } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import { pushToast } from '@delve/ui';
+import { selfEffectUuid } from '../effects/index.js';
 import { frequencyOf } from '../hud/actions.js';
 import { PF2E_TOKEN_HUD_PROVIDER } from '../hud/pf2eHudProvider.js';
 import { getStatistic, statisticCheck } from '../hud/stats.js';
@@ -37,6 +38,7 @@ type ActingSheet = RollingSheet &
     | 'initiativeBlock'
     | 'showActionDialog'
     | 'toggleActorPanel'
+    | 'openItemSheet'
     | 'receiveItems'
     | 'getWorldItems'
   >;
@@ -85,6 +87,12 @@ export function actOnSheet(
     ctx.toggleActorPanel(res.panel.id, res.panel.arg);
     return;
   }
+  if (res.openItemSheet) {
+    const { itemId } = res.openItemSheet;
+    const item = actor.items.find((it) => it.id === itemId);
+    if (item) ctx.openItemSheet?.(item);
+    return;
+  }
   if (res.dialog) {
     ctx.showActionDialog?.(res.dialog, (next) => actOnSheet(ctx, next, ev));
     return;
@@ -116,9 +124,7 @@ const craftsForResource = (item: ItemDocument): boolean => {
 
 /** The sheet has a "Use" button for actions that are counted, craft, or put an effect on their user. */
 export const isUsableAction = (item: ItemDocument): boolean =>
-  frequencyOf(item) !== null ||
-  craftsForResource(item) ||
-  Boolean((item.system.selfEffect as { uuid?: string } | null | undefined)?.uuid);
+  frequencyOf(item) !== null || craftsForResource(item) || selfEffectUuid(item.system) !== null;
 
 /** A strike from the sheet is the one from the HUD: with its ammunition and against the same target. */
 export function rollStrikeOnSheet(

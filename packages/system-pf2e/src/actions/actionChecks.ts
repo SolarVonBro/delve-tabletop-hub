@@ -113,7 +113,10 @@ export const ACTION_CHECKS: Readonly<Record<string, ActionCheckDef>> = {
   balance: {
     traits: ['move'],
     notes: {
-      criticalSuccess: ['Вы перемещаетесь на расстояние до своей Скорости.', 'You move up to your Speed.'],
+      criticalSuccess: [
+        'Вы перемещаетесь на расстояние до своей Скорости.',
+        'You move up to your Speed.',
+      ],
       success: [
         'Вы перемещаетесь на расстояние до своей Скорости, считая поверхность труднопроходимой (каждые 5 футов стоят 10).',
         'You move up to your Speed, treating it as difficult terrain (every 5 feet costs 10 feet of movement).',
@@ -193,7 +196,10 @@ export const ACTION_CHECKS: Readonly<Record<string, ActionCheckDef>> = {
   'decipher-writing': {
     traits: ['concentrate', 'exploration', 'secret'],
     notes: {
-      criticalSuccess: ['Вы понимаете истинный смысл текста.', 'You understand the true meaning of the text.'],
+      criticalSuccess: [
+        'Вы понимаете истинный смысл текста.',
+        'You understand the true meaning of the text.',
+      ],
       success: [
         'Вы понимаете истинный смысл текста. Если он зашифрован, вы знаете общий смысл, но не дословный перевод.',
         'You understand the true meaning of the text. If it was a coded document, you know the general meaning but might not have a word-for-word translation.',
@@ -522,6 +528,23 @@ export const ACTION_CHECKS: Readonly<Record<string, ActionCheckDef>> = {
       ],
     },
   },
+  'trick-magic-item': {
+    traits: ['manipulate'],
+    notes: {
+      success: [
+        'До конца этого хода вы можете активировать предмет так, как если бы умели им пользоваться.',
+        'For the rest of the current turn, you can spend actions to activate the item as if you could normally use it.',
+      ],
+      failure: [
+        'Вы не можете применить предмет и пытаться обмануть его снова в этом ходу.',
+        "You can't use the item or try to trick it again this turn.",
+      ],
+      criticalFailure: [
+        'Вы не можете применить предмет и пытаться обмануть его снова до следующих ежедневных приготовлений.',
+        "You can't use the item, and you can't try to trick it again until your next daily preparations.",
+      ],
+    },
+  },
   'identify-alchemy': {
     traits: ['concentrate', 'exploration', 'secret'],
     notes: {
@@ -753,19 +776,20 @@ export const ACTION_CHECKS: Readonly<Record<string, ActionCheckDef>> = {
     traits: ['manipulate'],
     notes: {
       success: [
-        'Цель сразу совершает чистую проверку против тикающего кровотечения с пониженной КС.',
+        'Цель сразу совершает чистую проверку против продолжительного кровотечения с пониженной КС.',
         'The target benefits from an assisted recovery with the lowered DC for particularly appropriate help.',
       ],
       criticalFailure: [
-        'Цель сразу получает урон, равный её тикающему кровотечению.',
+        'Цель сразу получает урон, равный её продолжительному кровотечению.',
         'The target immediately takes an amount of damage equal to its persistent bleed damage.',
       ],
     },
   },
-  'treat-disease': treatAffliction('effect-treat-disease', ['downtime', 'manipulate'], [
-    'болезни',
-    'disease',
-  ]),
+  'treat-disease': treatAffliction(
+    'effect-treat-disease',
+    ['downtime', 'manipulate'],
+    ['болезни', 'disease'],
+  ),
   'treat-poison': treatAffliction('effect-treat-poison', ['manipulate'], ['яда', 'poison']),
   'treat-wounds': {
     traits: ['exploration', 'healing', 'manipulate'],
@@ -837,7 +861,10 @@ export const ACTION_CHECKS: Readonly<Record<string, ActionCheckDef>> = {
     traits: ['downtime', 'secret'],
     notes: {
       success: ['Наблюдатель не замечает подделки.', 'The observer does not detect the forgery.'],
-      failure: ['Наблюдатель понимает, что это подделка.', 'The observer knows your document is a forgery.'],
+      failure: [
+        'Наблюдатель понимает, что это подделка.',
+        'The observer knows your document is a forgery.',
+      ],
     },
   },
   subsist: {

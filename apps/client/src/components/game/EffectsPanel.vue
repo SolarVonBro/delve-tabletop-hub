@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import type { TokenHudEffectBadge } from '@delve/sdk';
-import { DuiIcon, useI18n, vTooltip } from '@delve/ui';
+import { DuiEnrichedText, DuiIcon, useI18n, vTooltip } from '@delve/ui';
 
 /** One condition icon, resolved from the token's status list. */
 export interface EffectsPanelCondition {
@@ -42,7 +42,6 @@ const props = defineProps<{
   effects: readonly TokenHudEffectBadge[];
   isGm: boolean;
   canEdit: boolean;
-  recoveryDc?: number;
 }>();
 
 const emit = defineEmits<{
@@ -50,16 +49,11 @@ const emit = defineEmits<{
   'increase-condition': [slug: string];
   'decrease-condition': [slug: string];
   'condition-to-chat': [slug: string];
-  'roll-persistent': [];
-  'recover-persistent': [];
-  edit: [];
 }>();
 
 const { t } = useI18n();
 const openKey = ref<string | null>(null);
 let closeTimer: ReturnType<typeof setTimeout> | null = null;
-
-const PERSISTENT_DAMAGE = 'persistent-damage';
 
 function fromEffect(e: TokenHudEffectBadge): PanelEntry {
   return {
@@ -83,28 +77,32 @@ function fromEffect(e: TokenHudEffectBadge): PanelEntry {
 const groups = computed(() => {
   // Unidentified effects are shown only to the GM.
   const visible = props.effects.filter((e) => !e.isCondition && (props.isGm || !e.unidentified));
-  const conditions = props.conditions.map(
-    (c): PanelEntry => ({
-      key: `condition:${c.slug}`,
-      label: c.value === null ? c.label : `${c.label} ${c.value}`,
-      img: c.img,
-      badge: c.value === null ? null : String(c.value),
-      description: c.description,
-      remaining: c.remaining ?? null,
-      expired: false,
-      unidentified: false,
-      isAura: false,
-      locked: false,
-      sustained: false,
-      badgeType: c.valued ? 'counter' : null,
-      condition: c,
-      effect: null,
-    }),
-  );
+  const conditions = props.conditions.map((c): PanelEntry => ({
+    key: `condition:${c.slug}`,
+    label: c.value === null ? c.label : `${c.label} ${c.value}`,
+    img: c.img,
+    badge: c.value === null ? null : String(c.value),
+    description: c.description,
+    remaining: c.remaining ?? null,
+    expired: false,
+    unidentified: false,
+    isAura: false,
+    locked: false,
+    sustained: false,
+    badgeType: c.valued ? 'counter' : null,
+    condition: c,
+    effect: null,
+  }));
   return [
     { id: 'afflictions', entries: visible.filter((e) => e.group === 'affliction').map(fromEffect) },
-    { id: 'conditions', entries: conditions },
-    { id: 'effects', entries: visible.filter((e) => e.group !== 'affliction').map(fromEffect) },
+    {
+      id: 'conditions',
+      entries: [...conditions, ...visible.filter((e) => e.group === 'condition').map(fromEffect)],
+    },
+    {
+      id: 'effects',
+      entries: visible.filter((e) => (e.group ?? 'effect') === 'effect').map(fromEffect),
+    },
   ].filter((g) => g.entries.length > 0);
 });
 
@@ -128,16 +126,14 @@ function hideTooltip(): void {
   }, 180);
 }
 
-function isPersistent(entry: PanelEntry): boolean {
-  return entry.condition?.slug === PERSISTENT_DAMAGE || entry.effect?.slug === PERSISTENT_DAMAGE;
-}
-
 function increase(entry: PanelEntry): void {
   if (!props.canEdit || entry.locked) return;
   if (entry.condition) {
-    if (isPersistent(entry)) emit('roll-persistent');
-    else if (entry.condition.valued) emit('increase-condition', entry.condition.slug);
-  } else if (entry.effect?.increaseActionId) emit('hud-action', entry.effect.increaseActionId);
+    if (entry.condition.valued) emit('increase-condition', entry.condition.slug);
+    return;
+  }
+  const action = entry.effect?.rollActionId ?? entry.effect?.increaseActionId;
+  if (action) emit('hud-action', action);
 }
 
 function decrease(entry: PanelEntry): void {
@@ -184,7 +180,7 @@ function toChat(entry: PanelEntry): void {
         >
           <img v-if="entry.img" :src="entry.img" alt="" draggable="false" />
           <DuiIcon v-else name="sparkles" :size="22" />
-          <span v-if="entry.locked" class="ep-lock"><DuiIcon name="link" :size="10" /></span>
+          <span v-if="entry.locked" class="ep-lock"><DuiIcon name="lock" :size="10" /></span>
           <span v-if="entry.expired" class="ep-expired">{{ t('game.effectsPanel.expired') }}</span>
           <span v-else-if="entry.badge" class="ep-badge">{{ entry.badge }}</span>
         </button>
@@ -202,38 +198,53 @@ function toChat(entry: PanelEntry): void {
               <DuiIcon name="message-square" :size="14" />
             </button>
             <button
-              v-if="canEdit && (!entry.condition || isPersistent(entry))"
+              v-if="canEdit && entry.effect?.editActionId"
               v-tooltip="t('game.effectsPanel.edit')"
               type="button"
               :aria-label="t('game.effectsPanel.edit')"
-              @click="emit('edit')"
+              @click="emit('hud-action', entry.effect.editActionId)"
             >
               <DuiIcon name="pencil" :size="14" />
             </button>
           </header>
-          <div v-if="entry.sustained || entry.unidentified || entry.remaining" class="ep-tags">
-            <span v-if="entry.sustained && !entry.expired">{{ t('game.effectsPanel.sustained') }}</span>
+          <div
+            v-if="
+              entry.sustained || entry.unidentified || entry.remaining || entry.effect?.appliedBy
+            "
+            class="ep-tags"
+          >
+            <span v-if="entry.sustained && !entry.expired">{{
+              t('game.effectsPanel.sustained')
+            }}</span>
             <span v-if="entry.unidentified">{{ t('game.effectsPanel.unidentified') }}</span>
             <span v-if="entry.remaining">{{ entry.remaining }}</span>
+            <span v-if="entry.effect?.appliedBy">
+              {{ t('game.effectsPanel.appliedBy', { name: entry.effect.appliedBy }) }}
+            </span>
           </div>
           <button
-            v-if="canEdit && isPersistent(entry)"
+            v-if="canEdit && entry.effect?.extraAction"
             type="button"
             class="ep-recover"
-            @click="emit('recover-persistent')"
+            @click="emit('hud-action', entry.effect.extraAction.actionId)"
           >
             <DuiIcon name="dices" :size="14" />
-            <span>{{ t('game.effectsPanel.recovery', { dc: recoveryDc ?? 15 }) }}</span>
+            <span>{{ entry.effect.extraAction.label }}</span>
           </button>
           <div v-if="canEdit && !entry.locked" class="ep-hints">
-            <div v-if="entry.badgeType === 'formula' || isPersistent(entry)">{{ t('game.effectsPanel.hintRoll') }}</div>
+            <div v-if="entry.effect?.rollActionId">{{ t('game.effectsPanel.hintRoll') }}</div>
             <template v-if="entry.badgeType === 'counter'">
               <div>{{ t('game.effectsPanel.hintIncrease') }}</div>
               <div>{{ t('game.effectsPanel.hintDecrease') }}</div>
             </template>
             <div v-else>{{ t('game.effectsPanel.hintRemove') }}</div>
           </div>
-          <p v-if="entry.description" class="ep-desc">{{ entry.description }}</p>
+          <DuiEnrichedText
+            v-if="entry.description"
+            class="ep-desc"
+            :content="entry.description"
+            :is-gm="isGm"
+          />
         </section>
       </div>
     </template>

@@ -26,6 +26,9 @@ describe('WindowStack', () => {
     s.open({ id: 'a', title: 'A again' });
     expect(s.top()?.id).toBe('a');
     expect(s.get('a')?.title).toBe('A again');
+    s.setTitle('b', 'B renamed');
+    expect(s.get('b')?.title).toBe('B renamed');
+    expect(s.top()?.id).toBe('a');
     expect(s.list().map((w) => w.id)).toEqual(['b', 'a']);
   });
 
@@ -50,6 +53,28 @@ describe('WindowStack', () => {
     expect([third.x, third.y]).toEqual([300 + CASCADE_STEP, 120 + CASCADE_STEP]);
     const restored = new WindowStack({ workArea: AREA, memory: s.exportMemory() });
     expect(restored.open({ id: 'x', memoryKey: 'sheet', title: 'X' }).width).toBe(700);
+  });
+
+  it('does not drift away as siblings open and close', () => {
+    const s = stack();
+    const open = (n: number) => s.open({ id: `sheet:${n}`, memoryKey: 'sheet', title: 'Hero' });
+    const first = open(0);
+    s.exportMemory();
+    const shifts = [1, 2, 3].map((n) => {
+      const { x } = open(n);
+      s.exportMemory();
+      return x - first.x;
+    });
+    expect(shifts).toEqual([CASCADE_STEP, 2 * CASCADE_STEP, 3 * CASCADE_STEP]);
+    for (const n of [0, 1, 2, 3]) s.close(`sheet:${n}`);
+    expect(open(4)).toMatchObject({ x: first.x, y: first.y });
+
+    // Left half behind the edge
+    s.move('sheet:4', AREA.width - MIN_VISIBLE, 850, { snap: false });
+    s.commit('sheet:4');
+    s.close('sheet:4');
+    const { x, y, width, height } = open(5);
+    expect([x + width, y + height]).toEqual([AREA.width, AREA.height]);
   });
 
   it('does not resize a window that is as high as its content', () => {

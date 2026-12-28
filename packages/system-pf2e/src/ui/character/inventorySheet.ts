@@ -2,7 +2,6 @@ import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import type { CharacterDerivedData } from '../../actors/index.js';
 import { formatTraitLabel } from '../../compendium/index.js';
-import { isAmmoLike } from '../../hud/items.js';
 import { isUnidentifiedItem, publicNameOf, rec, sysOf, text } from '../../hud/shared.js';
 import {
   bySort,
@@ -31,7 +30,7 @@ interface SectionConfig {
 const ofType =
   (...types: string[]) =>
   (item: ItemDocument): boolean =>
-    types.includes(item.type) && !isAmmoLike(item);
+    types.includes(item.type);
 
 export const SECTIONS: readonly SectionConfig[] = [
   {
@@ -43,7 +42,7 @@ export const SECTIONS: readonly SectionConfig[] = [
   { id: 'armor', has: ofType('armor'), blank: ['armor'], browse: { categories: ['armor'] } },
   {
     id: 'equipment',
-    has: ofType('equipment'),
+    has: ofType('equipment', 'book'),
     blank: ['equipment'],
     browse: { categories: ['equipment'] },
   },
@@ -55,9 +54,9 @@ export const SECTIONS: readonly SectionConfig[] = [
   },
   {
     id: 'ammo',
-    has: isAmmoLike,
-    blank: ['consumable', { category: 'ammo' }],
-    browse: { categories: ['consumable'], consumableCategories: ['ammo'] },
+    has: ofType('ammo'),
+    blank: ['ammo'],
+    browse: { categories: ['ammo'] },
   },
   {
     id: 'treasure',
@@ -211,7 +210,11 @@ export function usesText(item: ItemDocument): string {
   const { uses, category } = sysOf(item);
   const { value, max } = rec(uses);
   const most = Number(max) || 0;
-  if (item.type !== 'consumable' || (most < 2 && !(most === 1 && category === 'wand'))) return '';
+  if (
+    !['consumable', 'ammo'].includes(item.type) ||
+    (most < 2 && !(most === 1 && category === 'wand'))
+  )
+    return '';
   return `(${Number(value ?? most)}/${most})`;
 }
 

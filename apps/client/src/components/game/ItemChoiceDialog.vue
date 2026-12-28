@@ -1,11 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
-import type { ActorItemAnswer, ActorItemChoice, ActorItemQuestion } from '@delve/sdk';
+import type {
+  ActorItemAnswer,
+  ActorItemChoice,
+  ActorItemField,
+  ActorItemQuestion,
+} from '@delve/sdk';
 import {
   DuiButton,
+  DuiCheckbox,
   DuiDialog,
   DuiIcon,
   DuiIconButton,
+  DuiSelect,
   DuiTextField,
   DuiVirtualList,
   filterOptions,
@@ -102,6 +109,42 @@ function save(): void {
   else emit('answer', { kind: 'custom', text: row.label });
 }
 
+const given = ref<Record<string, string | boolean>>({});
+type SelectField = Extract<ActorItemField, { kind: 'select' }>;
+const optionsOf = (field: SelectField): SelectField['options'] =>
+  field.options.filter((option) =>
+    Object.entries(option.when ?? {}).every(([name, value]) => given.value[name] === value),
+  );
+const chosenOf = (field: SelectField): SelectField['options'][number] | undefined => {
+  const options = optionsOf(field);
+  return options.find((option) => option.value === given.value[field.name]) ?? options[0];
+};
+/** Another kind of item may not have the chosen rank: then the first one that fits is taken. */
+function settle(): void {
+  for (const field of props.question.form?.fields ?? []) {
+    const value =
+      field.kind === 'checkbox'
+        ? (given.value[field.name] ?? field.initial)
+        : (chosenOf(field)?.value ?? '');
+    given.value = { ...given.value, [field.name]: value };
+  }
+}
+function give(name: string, value: string | boolean): void {
+  given.value = { ...given.value, [name]: value };
+  settle();
+}
+watch(
+  () => props.question.form,
+  () => {
+    given.value = {};
+    settle();
+  },
+  { immediate: true },
+);
+function submitForm(): void {
+  if (!props.busy) emit('answer', { kind: 'value', value: { ...given.value } });
+}
+
 const dropOver = ref(false);
 function onDrop(ev: DragEvent): void {
   dropOver.value = false;
@@ -128,7 +171,37 @@ function onDrop(ev: DragEvent): void {
         <span>{{ question.note }}</span>
       </p>
 
-      <template v-if="isList">
+      <form v-if="question.form" class="icd-form" @submit.prevent="submitForm">
+        <template v-for="field in question.form.fields" :key="field.name">
+          <DuiCheckbox
+            v-if="field.kind === 'checkbox'"
+            :model-value="given[field.name] === true"
+            :label="field.label"
+            :disabled="busy"
+            :data-testid="`item-choice-${field.name}`"
+            @update:model-value="give(field.name, $event)"
+          />
+          <div v-else class="icd-field">
+            <DuiSelect
+              class="icd-select"
+              :model-value="String(given[field.name] ?? '')"
+              :options="optionsOf(field).map(({ value, label }) => ({ value, label }))"
+              :label="field.label"
+              :disabled="busy"
+              :data-testid="`item-choice-${field.name}`"
+              @update:model-value="give(field.name, $event)"
+            />
+            <DuiIconButton
+              v-if="chosenOf(field)?.ref"
+              icon="info"
+              :label="t('game.itemChoice.viewItem', { name: chosenOf(field)!.label })"
+              @click="emit('view', chosenOf(field)!.ref!)"
+            />
+          </div>
+        </template>
+      </form>
+
+      <template v-else-if="isList">
         <DuiTextField
           v-model="query"
           icon="search"
@@ -174,6 +247,7 @@ function onDrop(ev: DragEvent): void {
                 <span class="icd-label">{{
                   row.choice ? row.label : t('game.itemChoice.addCustom', { value: row.label })
                 }}</span>
+                <span v-if="row.choice?.group" class="icd-group">{{ row.choice.group }}</span>
               </button>
               <DuiIconButton
                 v-if="row.choice?.ref"
@@ -199,6 +273,7 @@ function onDrop(ev: DragEvent): void {
           >
             <img v-if="choice.img" :src="choice.img" alt="" class="icd-img" />
             <span class="icd-label">{{ choice.label }}</span>
+            <span v-if="choice.group" class="icd-group">{{ choice.group }}</span>
           </button>
           <DuiIconButton
             v-if="choice.ref"
@@ -235,7 +310,16 @@ function onDrop(ev: DragEvent): void {
         {{ question.noneLabel }}
       </DuiButton>
       <DuiButton
-        v-if="isList"
+        v-if="question.form"
+        variant="primary"
+        :disabled="busy"
+        data-testid="item-choice-submit"
+        @click="submitForm"
+      >
+        {{ question.form.submitLabel }}
+      </DuiButton>
+      <DuiButton
+        v-else-if="isList"
         variant="primary"
         :disabled="busy || current < 0"
         data-testid="item-choice-save"
@@ -275,6 +359,20 @@ function onDrop(ev: DragEvent): void {
   color: var(--dui-warning);
   font-size: 13px;
 }
+.icd-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.icd-field {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+.icd-select {
+  flex: 1;
+  min-width: 0;
+}
 .icd-list {
   overflow: hidden;
   border: 1px solid var(--dui-border);
@@ -310,6 +408,12 @@ function onDrop(ev: DragEvent): void {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.icd-group {
+  flex: none;
+  margin-left: auto;
+  color: var(--dui-text-muted);
+  font-size: 0.78rem;
 }
 .icd-empty {
   margin: 0;

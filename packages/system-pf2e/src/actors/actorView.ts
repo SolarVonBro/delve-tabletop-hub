@@ -12,6 +12,8 @@ import {
   type CharacterBiography,
 } from '../schemas/actors.js';
 import { isUnidentifiedItem, publicImgOf, publicNameOf } from '../hud/shared.js';
+import { readIdentification } from '../inventory/identification.js';
+import type { LinkedCondition } from './conditionState.js';
 import { preparePf2eActor } from './index.js';
 import { livePreparation } from './livePreparation.js';
 
@@ -45,16 +47,22 @@ const effectsOf = (actor: ActorDocument): ItemDocument[] =>
     .map(withoutRules);
 
 /**
- * The gear of a creature stays with the host, so the host tells whether its weight encumbers it.
- * `system.encumbered` is read by the sheets with limited access only and is never stored.
+ * What keeps a condition on the creature may stay with the host, its gear for one, so the host tells which
+ * conditions these are. `system.linkedConditions` is read by the sheets with limited access only and is
+ * never stored.
  */
-function encumberedMark(
+function linkedMark(
   actor: ActorDocument,
   { hidesConditions, isDelta, systemSetting }: ActorViewOptions,
-): { encumbered?: true } {
-  if (hidesConditions || isDelta || systemSetting?.('encumbrance') !== true) return {};
-  const { derived } = preparePf2eActor(actor, { ...livePreparation(), encumbrance: true }).system;
-  return (derived as { encumbered?: boolean } | undefined)?.encumbered ? { encumbered: true } : {};
+): { linkedConditions?: readonly Pick<LinkedCondition, 'slug' | 'value'>[] } {
+  if (hidesConditions || isDelta) return {};
+  const encumbrance = systemSetting?.('encumbrance') === true;
+  const { derived } = preparePf2eActor(actor, { ...livePreparation(), encumbrance }).system;
+  const { linkedConditions = [] } = (derived ?? {}) as {
+    linkedConditions?: readonly LinkedCondition[];
+  };
+  if (linkedConditions.length === 0) return {};
+  return { linkedConditions: linkedConditions.map(({ slug, value }) => ({ slug, value })) };
 }
 
 const NPC_LIMITED_DETAILS = ['blurb', 'publicNotes', 'alliance'] as const;
@@ -92,7 +100,7 @@ function npcView(
     system: {
       ...(isDelta && Object.keys(known).length === 0 ? {} : { details: known }),
       ...(conditions === undefined || hidesConditions ? {} : { conditions }),
-      ...encumberedMark(actor, options),
+      ...linkedMark(actor, options),
     },
     items: hidesConditions ? [] : effectsOf(actor),
   };
@@ -117,11 +125,18 @@ const UNKNOWN_ITEM_KEYS = [
 export function openItem(item: ItemDocument): ItemDocument {
   if (!isUnidentifiedItem(item)) return item;
   const known = UNKNOWN_ITEM_KEYS.filter((key) => item.system[key] !== undefined);
+  const ident = readIdentification(item);
   return {
     ...item,
     name: publicNameOf(item, 'en'),
     img: publicImgOf(item),
-    system: Object.fromEntries(known.map((key) => [key, item.system[key]])),
+    system: {
+      ...Object.fromEntries(known.map((key) => [key, item.system[key]])),
+      identification: {
+        status: 'unidentified',
+        unidentified: ident.unidentified,
+      },
+    },
     effects: [],
     flags: {},
   };
@@ -258,7 +273,9 @@ export function pf2eActorView(
   if (access === 'observer') {
     return {
       system: { ...actor.system, details: { ...details, ...looks, biography } },
-      items: actor.items,
+      items: actor.items
+        .filter((it) => !VISIBLE_EFFECTS.has(it.type) || !isUnidentified(it))
+        .map(openItem),
     };
   }
   return {
@@ -271,7 +288,7 @@ export function pf2eActorView(
         biography,
       },
       ...(options.hidesConditions ? {} : { conditions }),
-      ...encumberedMark(actor, options),
+      ...linkedMark(actor, options),
     },
     items: [
       ...actor.items

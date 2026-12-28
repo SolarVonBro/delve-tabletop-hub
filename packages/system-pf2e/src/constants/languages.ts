@@ -179,7 +179,9 @@ const ACUITY_LABELS: Record<SenseAcuity, BilingualLabel> = {
 /** Senses that are always precise, so their acuity is not told (`SENSES_WITH_MANDATORY_ACUITIES`). */
 const ACUITY_IS_KNOWN: ReadonlySet<string> = new Set<SenseType>([
   'darkvision',
+  'echolocation',
   'greater-darkvision',
+  'infrared-vision',
   'low-light-vision',
   'see-invisibility',
   'truesight',

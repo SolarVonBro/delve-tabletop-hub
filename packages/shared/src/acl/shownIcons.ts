@@ -1,10 +1,13 @@
 import type { DocumentFlags, TokenDocument } from '../documents/index.js';
 
-/** A picture on a token that stands for no stored condition: the game system derives it from the actor. */
+/** A picture on a token that tells more than a stored condition: the game system derives it from the actor. */
 export interface ShownTokenIcon {
   readonly slug: string;
   readonly img: string;
   readonly label: string;
+  readonly badge?: string;
+  /** Stored condition that the picture stands for, when its slug is another one. */
+  readonly status?: string;
 }
 
 /**

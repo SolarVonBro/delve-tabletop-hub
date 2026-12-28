@@ -453,7 +453,7 @@ function onItemDrop(ev: DragEvent, target: DirectoryItem): void {
           }"
           :style="{ paddingLeft: `${8 + row.depth * 14}px` }"
           :data-doc-id="row.item.id"
-          draggable="true"
+          :draggable="!row.item.nameOnly"
           @click="emit('open', row.item.id)"
           @contextmenu.prevent="openItemMenu($event, row.item)"
           @dragstart="onItemDragStart($event, row.item)"

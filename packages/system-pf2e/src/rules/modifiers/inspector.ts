@@ -138,6 +138,14 @@ export function inspectStatistic(
   return createRollInspectionReport(selector, resolved, options.selectorOptions);
 }
 
+/** The modifiers of a report as they were before they were summed up. */
+export const modifierInputsOf = (report: RollInspectionReport): Pf2eModifierInput[] =>
+  [...report.appliedModifiers, ...report.suppressedModifiers].map((m) => ({
+    ...m,
+    ability: m.ability ?? undefined,
+    enabled: m.suppressionReason === 'disabled' ? false : undefined,
+  }));
+
 /**
  * Resolves modifiers, rolls `1d20 + totalModifier` using `@delve/shared`'s `DiceEngine`,
  * evaluates PF2e 4-Degree-of-Success when `targetDc` is supplied, and returns the full Roll Inspector report.

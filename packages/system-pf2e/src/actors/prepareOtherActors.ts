@@ -22,10 +22,9 @@ import {
   bulkItemOf,
   calculateInventoryBulk,
   coinsToCopper,
+  assetValue,
   isPhysicalItem,
-  itemQuantity,
   normalizeCoins,
-  priceInCopper,
   splitCoinsEvenly,
   type BulkInventoryItem,
   type Coins,
@@ -70,11 +69,18 @@ import {
   type DomainModifiers,
   type Pf2ePrepareOptions,
 } from './prepareCharacter.js';
+import { ConditionState, conditionIcons, type LinkedCondition } from './conditionState.js';
 import { prepareNpcData, type NpcDerivedData } from './prepareNpc.js';
 import { ACTOR_SOURCE, traitImmunities } from './traitImmunities.js';
 import { prepareNpcStrike, type NpcStrikeSetup, type PreparedNpcStrike } from './npcStrikes.js';
 import { preparePf2eItem } from './prepareItem.js';
-import { addMemoryConditions, collectRuleBatches, conditionValues, dyingLimits } from './ruleBatches.js';
+import { sanctified } from './sanctification.js';
+import {
+  addMemoryConditions,
+  collectRuleBatches,
+  conditionValues,
+  dyingLimits,
+} from './ruleBatches.js';
 import { selectBaseSpeed } from './strikeRules.js';
 
 // ---------------------------------------------------------------------------
@@ -287,8 +293,9 @@ export function prepareHazardData(
           ),
         };
 
+  const items = preparedItems.map((it) => sanctified(it, traits));
   const setup: NpcStrikeSetup = {
-    items: preparedItems,
+    items,
     synthetics,
     rollOptions,
     domainMap,
@@ -313,9 +320,7 @@ export function prepareHazardData(
     isDestroyed: hasHealth && sys.attributes.hp.value <= 0,
     saves,
     traits,
-    strikes: preparedItems
-      .filter((it) => it.type === 'melee')
-      .map((it) => prepareNpcStrike(it, setup)),
+    strikes: items.filter((it) => it.type === 'melee').map((it) => prepareNpcStrike(it, setup)),
     iwr,
     synthetics,
     rollOptions: [...rollOptions],
@@ -324,7 +329,7 @@ export function prepareHazardData(
 
   return {
     ...actor,
-    items: preparedItems,
+    items,
     system: {
       ...sys,
       details: { ...sys.details, alliance: null },
@@ -536,6 +541,8 @@ export interface VehicleDerivedData {
   readonly driveSpeed: number | null;
   readonly auras: readonly Pf2eAuraDefinition[];
   readonly tokenOverrides: TokenOverridesState;
+  /** Conditions something else keeps on it: they are not stored. */
+  readonly linkedConditions: readonly LinkedCondition[];
   readonly synthetics: RuleElementSynthetics;
   readonly rollOptions: readonly string[];
   readonly domainModifiers: DomainModifiers;
@@ -547,11 +554,11 @@ const SPEED_TEXT_MAP: Readonly<Record<string, SpeedType>> = {
   swim: 'swim',
   climb: 'climb',
   burrow: 'burrow',
-  'полёт': 'fly',
-  'полет': 'fly',
-  'плавание': 'swim',
-  'лазание': 'climb',
-  'копание': 'burrow',
+  полёт: 'fly',
+  полет: 'fly',
+  плавание: 'swim',
+  лазание: 'climb',
+  копание: 'burrow',
 };
 
 /** Extracts movement speeds from free-text vehicle speed strings like `"swim 40 feet (rowed, wind)"`. */
@@ -589,10 +596,7 @@ export function parseVehicleSpeedText(
 }
 
 const PILOTING_SKILL_ALIASES: ReadonlyArray<readonly [RegExp, string]> = SKILL_SLUGS.map((slug) => [
-  new RegExp(
-    `\\b(?:${SKILL_DEFINITIONS[slug].en}|${SKILL_DEFINITIONS[slug].ru})\\b`,
-    'i',
-  ),
+  new RegExp(`\\b(?:${SKILL_DEFINITIONS[slug].en}|${SKILL_DEFINITIONS[slug].ru})\\b`, 'i'),
   slug,
 ]);
 
@@ -604,7 +608,10 @@ export function parsePilotingChecks(text: string, fallbackDc = 15): ParsedPiloti
   const dcRe = /([^,;(]+?)\s*\(\s*(?:DC|КС)\s*(\d+)[^)]*\)/gi;
   let m: RegExpExecArray | null;
   while ((m = dcRe.exec(trimmed)) !== null) {
-    const rawLabel = m[1]!.trim().replace(/^(?:and|or|и|или)\s+/i, '').trim();
+    const rawLabel = m[1]!
+      .trim()
+      .replace(/^(?:and|or|и|или)\s+/i, '')
+      .trim();
     const dc = Number.parseInt(m[2]!, 10);
     if (!rawLabel || !Number.isFinite(dc)) continue;
     const matched = PILOTING_SKILL_ALIASES.find(([re]) => re.test(rawLabel));
@@ -627,7 +634,9 @@ export function parsePilotingChecks(text: string, fallbackDc = 15): ParsedPiloti
   ];
 }
 
-function normalizeVehicleRawSystem(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+function normalizeVehicleRawSystem(
+  raw: Record<string, unknown> | undefined,
+): Record<string, unknown> {
   if (!raw || typeof raw !== 'object') return {};
   const details =
     raw.details && typeof raw.details === 'object'
@@ -658,13 +667,8 @@ export function prepareVehicleData(
   const { level } = sys.details;
   const toggles = { ...sys.rollOptionToggles, ...options.toggles };
 
-  const conditions: Record<string, number | boolean> = { ...sys.conditions };
-  for (const item of preparedItems) {
-    if (item.type !== 'condition' || item.system.active === false) continue;
-    const slug = typeof item.system.slug === 'string' ? item.system.slug : '';
-    const valObj = item.system.value as { isValued?: boolean; value?: number | null } | undefined;
-    if (slug) conditions[slug] = valObj?.isValued ? (valObj.value ?? 1) : true;
-  }
+  const conditionState = new ConditionState(sys.conditions, preparedItems);
+  const conditions = conditionState.active;
 
   const baseMaxHp = Math.max(0, sys.attributes.hp.max);
   const baseBt = sys.attributes.hp.brokenThreshold ?? Math.floor(baseMaxHp / 2);
@@ -719,11 +723,13 @@ export function prepareVehicleData(
       },
     });
 
-  addMemoryConditions(ruleBatches, conditions, new Set(), () => runRules(optionsNow()));
+  addMemoryConditions(ruleBatches, conditionState, new Set(), () => runRules(optionsNow()));
+  const linkedConditions = conditionState.linked();
   if (prelimBroken) condsWithBroken.broken = true;
 
   const rollOptions = optionsNow();
   const synthetics = runRules(rollOptions);
+  synthetics.tokenOverrides.effectIcons.push(...conditionIcons(linkedConditions, actor));
   for (const option of synthetics.rollOptions) rollOptions.add(option);
   for (const trait of synthetics.actorTraits.remove) rollOptions.delete(`self:trait:${trait}`);
   const traits = applyActorTraits(sys.traits.value, synthetics);
@@ -912,6 +918,7 @@ export function prepareVehicleData(
     driveSpeed,
     auras: synthetics.auras,
     tokenOverrides: synthetics.tokenOverrides,
+    linkedConditions,
     synthetics,
     rollOptions: Array.from(rollOptions).sort(),
     domainModifiers: domainMap,
@@ -954,6 +961,8 @@ export interface FamiliarDerivedData {
   readonly iwr: IwrProfile;
   readonly auras: readonly Pf2eAuraDefinition[];
   readonly tokenOverrides: TokenOverridesState;
+  /** Conditions something else keeps on it: they are not stored. */
+  readonly linkedConditions: readonly LinkedCondition[];
   readonly synthetics: RuleElementSynthetics;
   readonly rollOptions: readonly string[];
   readonly domainModifiers: DomainModifiers;
@@ -1006,13 +1015,8 @@ export function prepareFamiliarData(
   const masterAttributeModifier =
     sys.master.ability && masterDerived ? (masterDerived.abilities[sys.master.ability] ?? 0) : 0;
 
-  const conditions = { ...sys.conditions };
-  for (const item of preparedItems) {
-    if (item.type !== 'condition' || item.system.active === false) continue;
-    const slug = typeof item.system.slug === 'string' ? item.system.slug : '';
-    const valObj = item.system.value as { isValued?: boolean; value?: number | null } | undefined;
-    if (slug) conditions[slug] = valObj?.isValued ? (valObj.value ?? 1) : true;
-  }
+  const conditionState = new ConditionState(sys.conditions, preparedItems);
+  const conditions = conditionState.active;
 
   const baseTraits = [...new Set(['minion', ...sys.traits.value])];
   const toggles = { ...sys.rollOptionToggles, ...options.toggles };
@@ -1055,7 +1059,8 @@ export function prepareFamiliarData(
         masterAbilityModifier: masterAttributeModifier,
       },
     });
-  addMemoryConditions(ruleBatches, conditions, new Set(), () => runRules(optionsNow()));
+  addMemoryConditions(ruleBatches, conditionState, new Set(), () => runRules(optionsNow()));
+  const linkedConditions = conditionState.linked();
 
   const domains = new Map<string, Pf2eModifierInput[]>();
   const addDomainMod = (mod: Pf2eModifierInput): void => {
@@ -1069,6 +1074,7 @@ export function prepareFamiliarData(
 
   const rollOptions = optionsNow();
   const synthetics = runRules(rollOptions);
+  synthetics.tokenOverrides.effectIcons.push(...conditionIcons(linkedConditions, actor));
   for (const opt of synthetics.rollOptions) rollOptions.add(opt);
   for (const trait of synthetics.actorTraits.remove) rollOptions.delete(`self:trait:${trait}`);
   for (const [domain, list] of synthetics.modifiers) {
@@ -1312,6 +1318,7 @@ export function prepareFamiliarData(
     iwr: mergeIwrWithSynthetics(baseIwr, synthetics),
     auras: synthetics.auras,
     tokenOverrides: synthetics.tokenOverrides,
+    linkedConditions,
     synthetics,
     rollOptions: [...rollOptions].sort(),
     domainModifiers: domains,
@@ -1503,12 +1510,10 @@ export interface PartyDerivedData {
 }
 
 function actorWealthCp(actor: ActorDocument): { coinsCp: number; totalWealthCp: number } {
-  const coinsCp = coinsToCopper(
-    normalizeCoins(actor.system.coins as Partial<Coins> | undefined),
-  );
+  const coinsCp = coinsToCopper(normalizeCoins(actor.system.coins as Partial<Coins> | undefined));
   const itemsCp = (actor.items ?? [])
     .filter((it) => isPhysicalItem(it))
-    .reduce((sum, it) => sum + priceInCopper(it, itemQuantity(it)), 0);
+    .reduce((sum, it) => sum + assetValue(it), 0);
   return { coinsCp, totalWealthCp: coinsCp + itemsCp };
 }
 
@@ -1906,8 +1911,7 @@ export function preparePartyData(
   const averageLevel =
     levels.length > 0 ? Math.round(levels.reduce((a, b) => a + b, 0) / levels.length) : 1;
 
-  const travelSpeed =
-    members.length === 0 ? 0 : Math.min(...members.map((m) => m.travelSpeed));
+  const travelSpeed = members.length === 0 ? 0 : Math.min(...members.map((m) => m.travelSpeed));
   const explorationSummary: PartyExplorationSummary = {
     speed: travelSpeed,
     feetPerMinute: travelSpeed * 10,

@@ -1,3 +1,4 @@
+import { LIGHT_ANIMATION_TYPES, createDocument, type TokenDocument } from '@delve/shared';
 import {
   ATTRIBUTE_ABBREVIATIONS,
   BASE_WEAPONS,
@@ -5,7 +6,6 @@ import {
   CREATURE_SIZES,
   DAMAGE_TYPES,
   PROFICIENCY_RANK_SLUGS,
-  SAVE_TYPES,
   SPEED_TYPES,
   slugifyPf2e,
   type AttributeSlug,
@@ -14,11 +14,20 @@ import {
   type DamageType,
   type ProficiencyRank,
   type ProficiencyRankSlug,
-  type SaveType,
   type SenseAcuity,
   type SpeedType,
 } from '../../constants/index.js';
 import type { IwrException } from '../../damage/iwr.js';
+import {
+  AURA_APPEARANCE,
+  RULE_ELEMENT_KEY_ALIASES,
+  TOKEN_LIGHT,
+  cleanFields,
+  defaultPriority,
+  filledFields,
+  isObject,
+  ruleFailures,
+} from './schema/index.js';
 import {
   MODIFIER_TYPES,
   evaluatePredicate,
@@ -29,7 +38,6 @@ import {
 import {
   INFUSED_REAGENTS,
   RULE_ELEMENT_KEYS,
-  RULE_ELEMENT_KEY_ALIASES,
   createEmptyRuleSynthetics,
   type ActiveEffectLikeEntry,
   type BaseRuleElementSource,
@@ -42,7 +50,7 @@ import {
   type MartialProficiencyEntry,
   type ModifierAdjustmentMode,
   type Pf2eAuraEffectEntry,
-  type Pf2eAuraSaveConfig,
+  type Pf2eAuraDefinition,
   type PreparedFormulaData,
   type RemoveAfterRoll,
   type RollNoteEntry,
@@ -73,6 +81,8 @@ export interface RuleElementSourceBatch {
   readonly itemLevel?: number;
   readonly itemId?: string;
   readonly itemName?: string;
+  /** Slug of the item, or the one made of its name. */
+  readonly itemSlug?: string;
   readonly itemDescription?: string;
   readonly itemImg?: string | null;
   /** Counter value of an effect. */
@@ -109,6 +119,9 @@ export interface ProcessRuleElementsInput {
   /** How many of the item the creature carries: some resources are counted in items. */
   readonly quantityOf?: (uuid: string) => number;
 }
+
+/** Light and ring of a token nobody has changed. */
+const PLAIN_TOKEN = createDocument('Token', {});
 
 const VALID_KEYS = new Set<string>(RULE_ELEMENT_KEYS);
 const CHANGE_MODES = new Set<string>([
@@ -170,53 +183,47 @@ const VALID_MOD_TYPES = new Set<string>(MODIFIER_TYPES);
 const VALID_DAMAGE_TYPES = new Set<string>(DAMAGE_TYPES);
 const VALID_SIZES = new Set<string>(CREATURE_SIZES);
 const VALID_SPEEDS = new Set<string>(SPEED_TYPES);
-const VALID_SAVES = new Set<string>(SAVE_TYPES);
 const VALID_DIES = new Set<string>(['d4', 'd6', 'd8', 'd10', 'd12']);
 
-const DEFAULT_PRIORITY_BY_KEY: Record<RuleElementKey, number> = {
-  ChoiceSet: 5,
-  RollOption: 10,
-  Suboption: 12,
-  GrantItem: 15,
-  // Changes by path may raise what these two give
-  SpecialResource: 18,
-  CraftingAbility: 19,
-  ActiveEffectLike: 20,
-  ItemAlteration: 25,
-  BattleForm: 30,
-  ActorTraits: 51,
-  CreatureSize: 35,
-  BaseSpeed: 36,
-  Sense: 37,
-  DexterityModifierCap: 38,
-  MartialProficiency: 40,
-  SpecialStatistic: 42,
-  FlatModifier: 50,
-  AdjustModifier: 55,
-  AdjustDegreeOfSuccess: 56,
-  RollTwice: 57,
-  SubstituteRoll: 57,
-  MultipleAttackPenalty: 58,
-  Strike: 60,
-  AdjustStrike: 62,
-  DamageDice: 64,
-  DamageAlteration: 66,
-  CriticalSpecialization: 68,
-  Note: 70,
-  Immunity: 75,
-  Weakness: 76,
-  Resistance: 77,
-  FastHealing: 78,
-  TempHP: 79,
-  LoseHitPoints: 79,
-  Aura: 82,
-  EphemeralEffect: 84,
-  TokenImage: 90,
-  TokenName: 91,
-  TokenLight: 92,
-  TokenEffectIcon: 93,
-  TokenMark: 94,
+/** Kinds of rules that work while the changes to the creature are applied, and those after all the rest. */
+const EARLY_RULES: ReadonlySet<RuleElementKey> = new Set([
+  'ActiveEffectLike',
+  'ActorTraits',
+  'CraftingAbility',
+  'GrantItem',
+  'ItemAlteration',
+  'MartialProficiency',
+  'RollOption',
+  'SpecialResource',
+]);
+const LATE_RULES: ReadonlySet<RuleElementKey> = new Set([
+  'Aura',
+  'EphemeralEffect',
+  'Immunity',
+  'Resistance',
+  'SpecialStatistic',
+  'TokenEffectIcon',
+  'TokenImage',
+  'TokenLight',
+  'TokenName',
+  'Weakness',
+]);
+const NAMED_PHASES: Readonly<Record<string, number>> = {
+  applyAEs: 1,
+  beforeDerived: 2,
+  afterDerived: 3,
+  beforeRoll: 4,
 };
+
+/** The phase a rule works in; priorities order the rules of one phase (hooks of `RuleElement`). */
+function phaseOf(key: RuleElementKey, raw: Readonly<Record<string, unknown>>): number {
+  // Every other rule may ask for what was chosen
+  if (key === 'ChoiceSet') return 0;
+  if (key === 'ActiveEffectLike' || key === 'RollOption') {
+    return NAMED_PHASES[String(raw.phase)] ?? 1;
+  }
+  return EARLY_RULES.has(key) ? 1 : LATE_RULES.has(key) ? 3 : 2;
+}
 
 /** `advanced-alchemy` is `advancedAlchemy` in the paths of changes. */
 const camelKey = (slug: string): string =>
@@ -411,6 +418,7 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
   interface QueuedRule {
     readonly key: RuleElementKey;
+    readonly phase: number;
     readonly priority: number;
     readonly order: number;
     readonly source: string;
@@ -451,11 +459,18 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
         continue;
       }
       const typedKey = key as RuleElementKey;
-      const priority =
-        typeof rawObj.priority === 'number' ? rawObj.priority : DEFAULT_PRIORITY_BY_KEY[typedKey];
+      // A rule with an error in it does nothing (`RuleElement.invalid`); its card says what is wrong
+      const failures = ruleFailures(rawObj);
+      if (failures.length > 0) {
+        for (const { path, en } of failures) {
+          syn.errors.push({ key, source: batch.source, message: path ? `${path}: ${en}` : en });
+        }
+        continue;
+      }
       queue.push({
         key: typedKey,
-        priority,
+        phase: phaseOf(typedKey, rawObj),
+        priority: typeof rawObj.priority === 'number' ? rawObj.priority : defaultPriority(rawObj),
         order: order++,
         source: batch.source,
         batch,
@@ -469,7 +484,7 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
   /** Answers typed in by the player, by the flag of the choice. */
   const labels = new Map<RuleElementSourceBatch, Record<string, string>>();
   input.ranks?.sync(syn.rollOptions);
-  queue.sort((a, b) => a.priority - b.priority || a.order - b.order);
+  queue.sort((a, b) => a.phase - b.phase || a.priority - b.priority || a.order - b.order);
 
   for (const entry of queue) {
     const { key, raw, source, batch } = entry;
@@ -544,7 +559,10 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
         // 1. ChoiceSet
         case 'ChoiceSet': {
           const flag = typeof raw.flag === 'string' && raw.flag ? raw.flag : slug;
-          const prompt = resolveRuleString(raw.prompt ?? label, ctx, label);
+          const prompt = resolveRuleString(
+            raw.prompt ?? 'PF2E.UI.RuleElements.ChoiceSet.Prompt',
+            ctx,
+          );
           const rawChoices = Array.isArray(raw.choices) ? raw.choices : [];
           const choices = rawChoices
             .filter((c): c is Record<string, unknown> => typeof c === 'object' && c !== null)
@@ -674,19 +692,6 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
             itemId: batch.itemId,
             source,
           });
-          break;
-        }
-
-        // 3. Suboption
-        case 'Suboption': {
-          const option = resolveRuleString(raw.option ?? 'stance', ctx);
-          const value = resolveRuleString(raw.value ?? slug, ctx);
-          if (option && value) {
-            syn.suboptions.push({ option, value, label, predicate, source });
-            if (input.suboptionSelections?.[option] === value) {
-              syn.rollOptions.add(`${option}:${value}`);
-            }
-          }
           break;
         }
 
@@ -872,7 +877,7 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
           const dmgObj = (raw.damage as Record<string, unknown> | undefined) ?? {};
           const base = (dmgObj.base as Record<string, unknown> | undefined) ?? dmgObj;
           const dice = Math.max(1, resolveRuleNumber(base.dice ?? 1, ctx, 1));
-          const die = asDieSize(base.die ?? 'd6', 'd6');
+          const die = asDieSize(base.die, 'd4');
           const damageType = asDamageType(
             resolveRuleString(base.damageType ?? 'bludgeoning', ctx, 'bludgeoning'),
             'bludgeoning',
@@ -883,12 +888,12 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
             raw.category === 'simple' || raw.category === 'martial' || raw.category === 'advanced'
               ? raw.category
               : 'unarmed';
-          const rangeObj = raw.range as { increment?: number } | number | null | undefined;
+          const rangeObj = raw.range as { increment?: number | null } | number | null | undefined;
           const range =
             typeof rangeObj === 'number'
               ? rangeObj
-              : typeof rangeObj?.increment === 'number'
-                ? rangeObj.increment
+              : rangeObj && rangeObj.increment !== null
+                ? resolveRuleNumber(rangeObj.increment, ctx, 5)
                 : null;
           syn.strikes.push({
             slug: strikeSlug,
@@ -1202,117 +1207,73 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         // 21. Aura
         case 'Aura': {
-          const radius = Math.max(5, resolveRuleNumber(raw.radius, ctx, 10));
-          const traits = asStringArray(raw.traits).map((t) => t.toLowerCase());
-          const level =
-            raw.level !== undefined ? resolveRuleNumber(raw.level, ctx, input.actorLevel) : null;
-          const rawEffects = Array.isArray(raw.effects) ? raw.effects : [];
-          const effects: Pf2eAuraEffectEntry[] = rawEffects
-            .filter((e): e is Record<string, unknown> => typeof e === 'object' && e !== null)
-            .map((e) => {
-              const rawSave = e.save as Record<string, unknown> | undefined;
-              let save: Pf2eAuraSaveConfig | undefined;
-              if (rawSave && typeof rawSave === 'object') {
-                const st =
-                  typeof rawSave.saveType === 'string' && VALID_SAVES.has(rawSave.saveType)
-                    ? (rawSave.saveType as SaveType)
-                    : 'will';
-                const dc = resolveRuleNumber(rawSave.dc, ctx, 15);
-                const onFailure =
-                  typeof rawSave.onFailure === 'object' && rawSave.onFailure !== null
-                    ? {
-                        slug: String((rawSave.onFailure as Record<string, unknown>).slug ?? ''),
-                        value:
-                          typeof (rawSave.onFailure as Record<string, unknown>).value === 'number'
-                            ? ((rawSave.onFailure as Record<string, unknown>).value as number)
-                            : undefined,
-                      }
-                    : undefined;
-                const onCriticalFailure =
-                  typeof rawSave.onCriticalFailure === 'object' &&
-                  rawSave.onCriticalFailure !== null
-                    ? {
-                        slug: String(
-                          (rawSave.onCriticalFailure as Record<string, unknown>).slug ?? '',
-                        ),
-                        value:
-                          typeof (rawSave.onCriticalFailure as Record<string, unknown>).value ===
-                          'number'
-                            ? ((rawSave.onCriticalFailure as Record<string, unknown>)
-                                .value as number)
-                            : undefined,
-                      }
-                    : undefined;
-                save = {
-                  saveType: st,
-                  dc,
-                  onFailure,
-                  onCriticalFailure,
-                  immunityOnSuccess: rawSave.immunityOnSuccess !== false,
-                  immunityDurationSeconds:
-                    typeof rawSave.immunityDurationSeconds === 'number'
-                      ? rawSave.immunityDurationSeconds
-                      : 86400,
-                };
-              }
-
-              const affects = e.affects === 'allies' || e.affects === 'enemies' ? e.affects : 'all';
-              const evList = asStringArray(e.events);
-              return {
-                slug: String(e.slug ?? e.uuid ?? 'aura-effect'),
-                label: typeof e.label === 'string' ? e.label : undefined,
-                value: typeof e.value === 'number' ? e.value : undefined,
-                affects,
-                includesSelf: Boolean(e.includesSelf),
-                removeOnExit: e.removeOnExit !== false,
-                events: (evList.length > 0 ? evList : ['enter']) as (
-                  'enter' | 'turn-start' | 'turn-end'
-                )[],
-                predicate: asPredicate(e.predicate),
-                save,
-              };
-            });
-
-          const app = (raw.appearance as Record<string, unknown> | undefined) ?? {};
-          const borderObj = (app.border as Record<string, unknown> | undefined) ?? {};
-          const highlightObj = (app.highlight as Record<string, unknown> | undefined) ?? {};
-          const borderColor = String(borderObj.color ?? app.borderColor ?? '#c9b07a');
-          const fillColor = String(highlightObj.color ?? app.fillColor ?? borderColor);
-          const fillOpacity =
-            typeof highlightObj.alpha === 'number'
-              ? highlightObj.alpha
-              : typeof app.fillOpacity === 'number'
-                ? app.fillOpacity
-                : 0.16;
-          const borderStyle =
-            app.borderStyle === 'dashed' ||
-            app.borderStyle === 'pulse' ||
-            app.borderStyle === 'runic'
-              ? app.borderStyle
-              : 'pulse';
-          const visibility =
-            app.visibility === 'gm' || app.visibility === 'owner' || app.visibility === 'hover'
-              ? app.visibility
-              : 'all';
-
-          syn.auras.push({
-            slug,
-            label,
-            radius,
-            traits,
-            level,
-            effects,
-            appearance: { borderColor, fillColor, fillOpacity, borderStyle, visibility },
-            wallsBlock: raw.wallsBlock !== false,
-            predicate,
-            source,
+          const steps = Math.ceil(resolveRuleNumber(raw.radius, ctx, 5) / 5) * 5;
+          // An aura without a slug has that of its item: unnamed auras of two items are two auras
+          const auraSlug = raw.slug ? slug : (batch.itemSlug ?? slug);
+          const rawEffects = (Array.isArray(raw.effects) ? raw.effects : []).filter(isObject);
+          const helpful = rawEffects.every((effect) => effect.affects !== 'enemies');
+          const effects = rawEffects.map((effect): Pf2eAuraEffectEntry => {
+            const events = asStringArray(effect.events) as Pf2eAuraEffectEntry['events'];
+            return {
+              uuid: resolveRuleString(effect.uuid ?? '', ctx),
+              affects:
+                effect.affects === 'allies' || effect.affects === 'enemies'
+                  ? effect.affects
+                  : 'all',
+              includesSelf:
+                typeof effect.includesSelf === 'boolean' ? effect.includesSelf : helpful,
+              removeOnExit: effect.removeOnExit !== false,
+              events: events.length > 0 ? events : ['enter'],
+              predicate: asPredicate(effect.predicate),
+            };
           });
+          const look = filledFields(
+            AURA_APPEARANCE,
+            isObject(raw.appearance) ? cleanFields(AURA_APPEARANCE, raw.appearance) : {},
+          ) as unknown as Pf2eAuraDefinition['appearance'];
+          const texture = look.texture?.src
+            ? { ...look.texture, src: resolveRuleString(look.texture.src, ctx) }
+            : null;
+          const aura: Pf2eAuraDefinition = {
+            slug: auraSlug,
+            label: raw.label ? label : (batch.itemName ?? label),
+            radius: Math.max(5, Math.min(240, steps)),
+            traits: [...new Set(asStringArray(raw.traits).map((trait) => trait.toLowerCase()))]
+              .filter((trait) => trait !== 'aura')
+              .sort(),
+            level:
+              raw.level === undefined || raw.level === null
+                ? null
+                : Math.trunc(resolveRuleNumber(raw.level, ctx, input.actorLevel)),
+            effects,
+            appearance: { ...look, texture: texture?.alpha ? texture : null },
+            sources: [source],
+          };
+
+          // Another rule with the slug changes the aura that is there, or takes its place
+          const at = syn.auras.findIndex((other) => other.slug === auraSlug);
+          const existing = syn.auras[at];
+          if (!existing) {
+            syn.auras.push(aura);
+          } else if (raw.mergeExisting === false) {
+            syn.auras[at] = aura;
+          } else {
+            const uuids = new Set(effects.map((effect) => effect.uuid));
+            syn.auras[at] = {
+              ...existing,
+              radius: aura.radius,
+              appearance: aura.appearance,
+              traits: [...new Set([...existing.traits, ...aura.traits])].sort(),
+              effects: [...existing.effects.filter((it) => !uuids.has(it.uuid)), ...effects],
+              sources: [...existing.sources, source],
+            };
+          }
           break;
         }
 
         // 22. EphemeralEffect
         case 'EphemeralEffect': {
-          const uuid = resolveRuleString(raw.uuid ?? raw.slug ?? '', ctx);
+          const uuid = resolveRuleString(raw.uuid ?? '', ctx);
           if (!uuid) break;
           syn.ephemeralEffects.push({
             selectors: selectorsOf(raw, ctx, 'attack-roll'),
@@ -1399,7 +1360,16 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
                           : resolveRuleNumber(raw.value.annotation, ctx)
                       }`
                     : raw.value;
-          syn.itemAlterations.push({ itemType, itemId, mode, property, value, predicate, source });
+          syn.itemAlterations.push({
+            itemType,
+            itemId,
+            mode,
+            property,
+            value,
+            predicate,
+            parentBadge: ctx.itemBadge,
+            source,
+          });
           break;
         }
 
@@ -1431,10 +1401,22 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         // 27. SpecialStatistic
         case 'SpecialStatistic': {
-          const statType = raw.type === 'simple' || raw.type === 'attack-roll' ? raw.type : 'check';
+          const statType =
+            raw.type === 'simple' || raw.type === 'check' || raw.type === 'attack-roll'
+              ? raw.type
+              : raw.itemCasting
+                ? 'attack-roll'
+                : 'check';
           const attribute = ATTRIBUTE_ABBREVIATIONS.find((a) => a === raw.attribute) ?? null;
-          const baseModifier =
-            raw.baseModifier !== undefined ? resolveRuleNumber(raw.baseModifier, ctx) : undefined;
+          const base =
+            typeof raw.baseModifier === 'object' && raw.baseModifier !== null
+              ? Object.entries(raw.baseModifier)
+              : [['mod', raw.baseModifier] as const];
+          const baseModifier = Object.fromEntries(
+            base
+              .filter(([, value]) => value !== undefined && value !== null)
+              .map(([key, value]) => [key, resolveRuleNumber(value, ctx)]),
+          ) as RuleElementSynthetics['specialStatistics'][number]['baseModifier'];
           const casting = raw.itemCasting as
             { predicate?: unknown; tradition?: unknown } | undefined;
           syn.specialStatistics.push({
@@ -1632,13 +1614,37 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         // 34. TokenImage
         case 'TokenImage': {
-          const img = resolveRuleString(raw.value ?? '', ctx);
-          if (img) {
-            (syn.tokenOverrides as { image?: string; scale?: number }).image = img;
-            if (typeof raw.scale === 'number') {
-              (syn.tokenOverrides as { scale?: number }).scale = raw.scale;
-            }
+          const changes = syn.tokenOverrides as {
+            -readonly [
+              K in keyof RuleElementSynthetics['tokenOverrides']
+            ]: RuleElementSynthetics['tokenOverrides'][K];
+          };
+          const image = resolveRuleString(raw.value ?? '', ctx);
+          const ring = isObject(raw.ring) ? raw.ring : {};
+          const subject = isObject(ring.subject) ? ring.subject : {};
+          const subjectImage = resolveRuleString(subject.texture ?? '', ctx);
+          if (image) {
+            changes.image = image;
+            if (typeof raw.tint === 'string') changes.tint = raw.tint;
+            if (typeof raw.scale === 'number') changes.scale = raw.scale;
           }
+          if (subjectImage) {
+            const colors = isObject(ring.colors) ? ring.colors : {};
+            const plain = PLAIN_TOKEN.ring;
+            changes.ring = {
+              enabled: true,
+              subjectSrc: subjectImage,
+              subjectScale: typeof subject.scale === 'number' ? subject.scale : 1,
+              ringColor: typeof colors.ring === 'string' ? colors.ring : plain.ringColor,
+              backgroundColor:
+                typeof colors.background === 'string' ? colors.background : plain.backgroundColor,
+              effects: typeof ring.effects === 'number' ? ring.effects : 1,
+            };
+          }
+          if (!image && !subjectImage) {
+            throw new Error('either a texture source or subject texture must be provided');
+          }
+          if (typeof raw.alpha === 'number') changes.alpha = raw.alpha;
           break;
         }
 
@@ -1653,17 +1659,28 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
 
         // 36. TokenLight
         case 'TokenLight': {
-          const val = (raw.value as Record<string, unknown> | undefined) ?? raw;
-          const bright = Math.max(0, resolveRuleNumber(val.bright ?? 20, ctx, 20));
-          const dim = Math.max(bright, resolveRuleNumber(val.dim ?? bright * 2, ctx, bright * 2));
+          const light = filledFields(
+            TOKEN_LIGHT,
+            isObject(raw.value) ? cleanFields(TOKEN_LIGHT, raw.value) : {},
+          );
+          const kind = isObject(light.animation) ? light.animation : {};
+          const hex = resolveRuleString(light.color ?? '', ctx);
           (
             syn.tokenOverrides as { light?: RuleElementSynthetics['tokenOverrides']['light'] }
           ).light = {
-            bright,
-            dim,
-            color: typeof val.color === 'string' ? val.color : null,
-            alpha: typeof val.alpha === 'number' ? val.alpha : 0.5,
-          };
+            ...PLAIN_TOKEN.light,
+            ...light,
+            // The light of a token of the rule replaces the whole of its own light
+            bright: Math.max(0, resolveRuleNumber(light.bright, ctx, 0)),
+            dim: Math.max(0, resolveRuleNumber(light.dim, ctx, 0)),
+            color: /^#[0-9a-f]{6}$/i.test(hex) ? hex : null,
+            animation: {
+              type: LIGHT_ANIMATION_TYPES.find((type) => type === kind.type) ?? 'none',
+              speed: Number(kind.speed ?? 5),
+              intensity: Number(kind.intensity ?? 5),
+              reverse: kind.reverse === true,
+            },
+          } as TokenDocument['light'];
           break;
         }
 

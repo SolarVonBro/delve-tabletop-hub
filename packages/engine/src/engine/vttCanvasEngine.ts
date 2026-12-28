@@ -389,6 +389,7 @@ export class VttCanvasEngine {
   private distanceDisplayMode: 'always' | 'encounters' | 'never' = 'always';
   private distanceLineWidth = 2;
   private inCombat = false;
+  private combatantTokenIds: ReadonlySet<string> = new Set();
   private altPressed = false;
   private dragRulerHidden = false;
   private dragMovementAction: TokenDocument['movementAction'] = 'walk';
@@ -589,7 +590,7 @@ export class VttCanvasEngine {
     this.gridRenderer = new GridRenderer();
     this.tileRenderer = new TilePyramidRenderer();
     this.tileOverlayRenderer = new TileOverlayRenderer(() => this.scheduler.markDirty());
-    this.auraRenderer = new AuraLayerRenderer();
+    this.auraRenderer = new AuraLayerRenderer(() => this.scheduler.markDirty());
     this.tokenRenderer = new TokenLayerRenderer(() => this.scheduler.markDirty());
     this.wallRenderer = new WallLayerRenderer();
     this.regionRenderer = new RegionLayerRenderer();
@@ -2464,6 +2465,12 @@ export class VttCanvasEngine {
     return this.unconstrainedMovement;
   }
 
+  /** Tokens that take part in the active encounter, with their companions: their auras are shown. */
+  setCombatantTokens(tokenIds: Iterable<string>): void {
+    this.combatantTokenIds = new Set(tokenIds);
+    this.scheduler.markDirty();
+  }
+
   setDistanceDisplayOptions(opts: {
     mode?: 'always' | 'encounters' | 'never';
     lineWidth?: number;
@@ -3357,7 +3364,7 @@ export class VttCanvasEngine {
     }
 
     const visibleBounds = this.camera.getVisibleWorldBounds(64);
-    if (this.tokens.hasPlayingVideoTokens(visibleBounds)) {
+    if (this.tokens.hasPlayingVideoTokens(visibleBounds) || this.auraRenderer.hasPlayingVideo) {
       this.scheduler.acquireLease('video-tokens');
     } else {
       this.scheduler.releaseLease('video-tokens');
@@ -3665,6 +3672,10 @@ export class VttCanvasEngine {
       viewerIsGm: this.isGm,
       ownerTokenIds: this.ownerTokenIds,
       hoveredTokenId: hoveredToken,
+      controlledTokenIds: new Set(this.tokens.getSelectedIds()),
+      combatantTokenIds: this.combatantTokenIds,
+      highlightObjects: this.altPressed,
+      tokenVision: this.currentScene?.tokenVision !== false,
       defaultUnits: this.getCanvasLabels().distanceUnit,
       undetectedTokenIds,
     });

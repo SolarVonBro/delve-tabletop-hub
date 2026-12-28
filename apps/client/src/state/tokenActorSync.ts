@@ -4,6 +4,7 @@ import {
   type ItemDocument,
   type TokenDocument,
 } from '@delve/shared';
+import type { ActorChangeEffects } from '@delve/sdk';
 
 export type ConditionRecord = Record<string, number | boolean>;
 
@@ -201,6 +202,94 @@ export function resolveEffectiveTokenActor(
   return prepareActor(synthetic, token.id);
 }
 
+/** Everything the game system adds to an edit: what of the actor it changes, and to what. */
+export interface ActorAdditions {
+  /** Merged into the system data. */
+  readonly systemPatch: Record<string, unknown>;
+  /** All conditions of the creature, if any of them changed. */
+  readonly conditions: Record<string, unknown> | null;
+  /** New versions of its items by their ids. */
+  readonly items: ReadonlyMap<string, ItemDocument>;
+}
+
+export function additionsOf(
+  after: ActorDocument,
+  effects: readonly ActorChangeEffects[],
+): ActorAdditions {
+  const conditions = Object.assign({}, ...effects.map((it) => it.conditions)) as Record<
+    string,
+    unknown
+  >;
+  const own = after.system.conditions as Record<string, unknown> | undefined;
+  return {
+    systemPatch: effects.reduce<Record<string, unknown>>(
+      (all, it) => deepMergePlain(all, it.systemPatch),
+      {},
+    ),
+    conditions:
+      Object.keys(conditions).length === 0
+        ? null
+        : Object.fromEntries(
+            Object.entries({ ...own, ...conditions }).filter(([, value]) => value !== null),
+          ),
+    items: new Map(effects.flatMap((it) => it.items ?? []).map((it) => [it.id, it])),
+  };
+}
+
+const newVersions = (
+  items: readonly ItemDocument[],
+  { items: changed }: ActorAdditions,
+): ItemDocument[] => items.map((it) => changed.get(it.id) ?? it);
+
+/** The edit of an actor with what the system adds to it. */
+export function actorWithAdditions(
+  after: ActorDocument,
+  additions: ActorAdditions,
+): Pick<ActorDocument, 'system' | 'items'> {
+  const { systemPatch, conditions } = additions;
+  return {
+    system: {
+      ...deepMergePlain(after.system, systemPatch),
+      ...(conditions ? { conditions } : {}),
+    },
+    items: newVersions(after.items, additions),
+  };
+}
+
+/** The same for an unlinked token: its delta keeps only what differs from the actor. */
+export function tokenWithAdditions(
+  token: TokenDocument,
+  after: ActorDocument,
+  additions: ActorAdditions,
+): Pick<TokenDocument, 'delta'> & Partial<Pick<TokenDocument, 'statusEffects'>> {
+  const { systemPatch, conditions, items: changed } = additions;
+  const delta = token.delta ?? {};
+  const own = Array.isArray(delta.items) ? (delta.items as ItemDocument[]) : [];
+  const known = new Set(own.map((it) => it.id));
+  const items = [
+    ...newVersions(own, additions),
+    ...[...changed.values()].filter((it) => !known.has(it.id)),
+  ];
+  return {
+    delta: {
+      ...delta,
+      system: {
+        ...deepMergePlain((delta.system as Record<string, unknown> | undefined) ?? {}, systemPatch),
+        ...(conditions ? { conditions } : {}),
+      },
+      ...(changed.size > 0 ? { items } : {}),
+    },
+    ...(conditions
+      ? {
+          statusEffects: conditionRecordToStatusEffects(
+            conditions,
+            newVersions(after.items, additions),
+          ),
+        }
+      : {}),
+  };
+}
+
 export type ConditionMutationTarget =
   | {
       target: 'actor';
@@ -360,18 +449,6 @@ export function buildEmbedItemOnTokenMutation(
   baseActor: ActorDocument | null,
   rawItem: ItemDocument,
 ): ConditionMutationTarget {
-  // If dropping a PF2e Condition item, route through condition sync so value/badge stays canonical
-  if (rawItem.type === 'condition') {
-    const sys = rawItem.system as Record<string, unknown>;
-    const slug = String(sys.slug ?? rawItem.name)
-      .trim()
-      .toLowerCase()
-      .replace(/\s+/g, '-');
-    const valObj = sys.value as { isValued?: boolean; value?: number | null } | undefined;
-    const val = valObj?.isValued && typeof valObj.value === 'number' ? valObj.value : true;
-    return buildConditionSyncMutation(token, baseActor, slug, val);
-  }
-
   const cloned = createDocument('Item', {
     ...(JSON.parse(JSON.stringify(rawItem)) as Record<string, unknown>),
     id: undefined,

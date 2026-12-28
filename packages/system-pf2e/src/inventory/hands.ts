@@ -95,7 +95,6 @@ export function carryPatch(
   const handsHeld = isHeld ? hands || requiredHands(item) || 1 : 0;
   const patch: Raw = { carryType, containerId, handsHeld, equipped: inSlot };
   patch.equipped = isEquipped({ ...item, system: { ...sysOf(item), ...patch } });
-  if (item.type === 'shield' && !isHeld) patch.raised = false;
   if (carryType === 'dropped' && sysOf(item).invested === true) patch.invested = false;
   return patch;
 }

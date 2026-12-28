@@ -8,6 +8,7 @@ import {
   isVideoTokenSource,
   resolveDisplayVisibility,
   resolveTokenVideoPolicy,
+  shownTokenEffects,
 } from './index.js';
 
 const SQUARE_GRID: GridConfig = {
@@ -133,7 +134,10 @@ describe('TokenManager (Sizes, Selection, Group Drag, Esc Cancel, Targeting, Twe
     const { size } = SQUARE_GRID;
     manager.moveToken('a', size, 0, { animate: false });
     manager.moveToken('b', size, 0, { animate: false });
-    expect(path()).toEqual([[0, 0], [size, 0]]);
+    expect(path()).toEqual([
+      [0, 0],
+      [size, 0],
+    ]);
     expect(path('b')).toEqual([]);
     // Moved by another machine: it has been written down there
     manager.moveToken('a', size, size, { animate: false, remote: true });
@@ -146,7 +150,11 @@ describe('TokenManager (Sizes, Selection, Group Drag, Esc Cancel, Targeting, Twe
     manager.commitDrag(false, {
       stopAt: () => ({ x: size, y: 2 * size, elevation: 0, waypoints: [] }),
     });
-    expect(path()).toEqual([[0, 0], [size, 0], [size, 2 * size]]);
+    expect(path()).toEqual([
+      [0, 0],
+      [size, 0],
+      [size, 2 * size],
+    ]);
 
     // Esc on the way: the token returns, and so does what it has walked
     const moved: number[] = [];
@@ -243,8 +251,22 @@ describe('TokenManager (Sizes, Selection, Group Drag, Esc Cancel, Targeting, Twe
     // Ownership enforcement & secret disposition isolation for non-GM players
     const mgr = new TokenManager({ grid: SQUARE_GRID, isGm: false });
     const own = createDocument('Token', { id: 'p-own', name: 'Hero', x: 0, y: 0, sort: 1 });
-    const enemy = createDocument('Token', { id: 'p-foe', name: 'Goblin', x: 100, y: 0, disposition: 'hostile', sort: 2 });
-    const secret = createDocument('Token', { id: 'p-sec', name: 'Trap', x: 200, y: 0, disposition: 'secret', sort: 3 });
+    const enemy = createDocument('Token', {
+      id: 'p-foe',
+      name: 'Goblin',
+      x: 100,
+      y: 0,
+      disposition: 'hostile',
+      sort: 2,
+    });
+    const secret = createDocument('Token', {
+      id: 'p-sec',
+      name: 'Trap',
+      x: 200,
+      y: 0,
+      disposition: 'secret',
+      sort: 3,
+    });
     mgr.setTokens([enemy, own, secret]);
     mgr.setOwnerTokenIds(['p-own']);
     expect(mgr.getVisibleTokensSorted().map((t) => t.id)).toEqual(['p-own', 'p-foe', 'p-sec']);
@@ -286,5 +308,20 @@ describe('TokenManager (Sizes, Selection, Group Drag, Esc Cancel, Targeting, Twe
     expect(announced).toEqual(['local:a', 'player:']);
     mgr.removeToken('b');
     expect(announced.at(-1)).toBe('gm:');
+  });
+});
+
+describe('icons on a token', () => {
+  const token = createDocument('Token', { name: 'Ogre', statusEffects: ['clumsy:1', 'prone'] });
+  const icon = { slug: 'linked', img: 'clumsy.webp', badge: '2' };
+  const shown = (extraEffectIcons: (typeof icon & { status?: string })[]) =>
+    shownTokenEffects({ id: token.id, document: token, extraEffectIcons }, { isGm: true });
+
+  it('shows a condition once: the one that the system tells more about', () => {
+    expect(shown([{ ...icon, status: 'clumsy' }]).map((it) => [it.slug, it.valStr])).toEqual([
+      ['prone', null],
+      ['linked', '2'],
+    ]);
+    expect(shown([icon])).toHaveLength(3);
   });
 });

@@ -2,8 +2,7 @@ import { createDocument, s, type Infer, type ItemDocument } from '@delve/shared'
 import type { ItemTypeDefinition } from '@delve/sdk';
 import {
   ACTION_TYPES,
-  AFFLICTION_CATEGORIES,
-  ARMOR_CATEGORIES,
+  ARMOR_ITEM_CATEGORIES,
   ARMOR_GROUPS,
   ATTRIBUTE_ABBREVIATIONS,
   CONSUMABLE_CATEGORIES,
@@ -16,6 +15,7 @@ import {
   SAVE_TYPES,
   SPELLCASTING_TYPES,
   SPELL_PASSIVE_DEFENSES,
+  TREASURE_CATEGORIES,
   WEAPON_CATEGORIES,
   WEAPON_GROUPS,
   slugifyLoreSkill,
@@ -37,7 +37,7 @@ import {
 } from './common.js';
 
 /**
- * All 23 Pathfinder 2e Remaster Item Types (100% parity with docs/PF2E_SYSTEM_SPEC.md §2).
+ * All 25 item types of `foundryvtt/pf2e`.
  */
 export const PF2E_ITEM_TYPES = [
   'weapon',
@@ -45,6 +45,8 @@ export const PF2E_ITEM_TYPES = [
   'shield',
   'equipment',
   'consumable',
+  'ammo',
+  'book',
   'backpack',
   'treasure',
   'kit',
@@ -83,6 +85,19 @@ const AttributeSlotSchema = s.object({
 const attributeSlots = () => s.array(AttributeSlotSchema).default(() => []);
 export type AttributeSlot = Infer<typeof AttributeSlotSchema>;
 
+const NumberValueSchema = s
+  .object({ value: s.number({ int: true }).default(0) })
+  .default(() => ({ value: 0 }));
+
+/** Uses of a consumable or shots of a magazine. */
+const UsesSchema = s
+  .object({
+    value: s.number({ int: true, min: 0 }).default(1),
+    max: s.number({ int: true, min: 1 }).default(1),
+    autoDestroy: s.boolean().default(true),
+  })
+  .default(() => ({ value: 1, max: 1, autoDestroy: true }));
+
 // 1. weapon
 export const WeaponSystemSchema = s.object(
   {
@@ -98,8 +113,6 @@ export const WeaponSystemSchema = s.object(
           .nullable()
           .default('d8'),
         damageType: s.enum(DAMAGE_TYPES).default('slashing'),
-        bonus: s.number({ int: true }).default(0),
-        splash: s.number({ int: true, min: 0 }).default(0),
         persistent: s
           .object({
             number: s.number({ int: true, min: 1 }).default(1),
@@ -113,12 +126,16 @@ export const WeaponSystemSchema = s.object(
         dice: 1,
         die: 'd8' as const,
         damageType: 'slashing' as const,
-        bonus: 0,
-        splash: 0,
         persistent: null,
       })),
+    bonusDamage: NumberValueSchema,
+    splashDamage: NumberValueSchema,
+    /** Item bonus to attack rolls: alchemical bombs. */
+    bonus: NumberValueSchema,
     range: s.number({ int: true, min: 0 }).nullable().default(null),
     reload: s.string().default('-'),
+    /** True when the weapon can be loaded as ammunition (e.g. Dart). */
+    canBeAmmo: s.boolean().optional(),
     /** Ammunition the weapon takes; absent on items made before it was stored. */
     ammo: s
       .object({
@@ -150,7 +167,7 @@ export type WeaponSystemData = Infer<typeof WeaponSystemSchema>;
 export const ArmorSystemSchema = s.object(
   {
     ...Pf2ePhysicalItemShape,
-    category: s.enum(ARMOR_CATEGORIES).default('light'),
+    category: s.enum(ARMOR_ITEM_CATEGORIES).default('light'),
     group: s.enum(ARMOR_GROUPS).nullable().default('leather'),
     acBonus: s.number({ int: true, min: 0, max: 12 }).default(1),
     dexCap: s.number({ int: true, min: 0, max: 10 }).default(4),
@@ -183,13 +200,12 @@ export const ShieldSystemSchema = s.object(
         max: s.number({ int: true, min: 1 }).default(20),
       })
       .default(() => ({ value: 20, max: 20 })),
-    brokenThreshold: s.number({ int: true, min: 0 }).nullable().default(null),
-    raised: s.boolean().default(false),
     runes: s
       .object({
         reinforcing: s.enum(REINFORCING_RUNES).default(''),
       })
       .default(() => ({ reinforcing: '' as const })),
+    apex: ApexSchema,
   },
   { passthrough: true },
 );
@@ -210,15 +226,10 @@ export type EquipmentSystemData = Infer<typeof EquipmentSystemSchema>;
 export const ConsumableSystemSchema = s.object(
   {
     ...Pf2ePhysicalItemShape,
-    category: s.enum(CONSUMABLE_CATEGORIES).default('potion'),
-    uses: s
-      .object({
-        value: s.number({ int: true, min: 0 }).default(1),
-        max: s.number({ int: true, min: 1 }).default(1),
-        autoDestroy: s.boolean().default(true),
-      })
-      .default(() => ({ value: 1, max: 1, autoDestroy: true })),
-    spellId: s.string().nullable().default(null),
+    category: s.enum(CONSUMABLE_CATEGORIES).default('other'),
+    uses: UsesSchema,
+    /** The spell of a scroll or a wand: `{ type, name, img, system, flags }` (`magic/embeddedSpell.ts`). */
+    spell: s.record(s.unknown()).nullable().optional(),
     damage: s
       .object({
         formula: s.string({ nonEmpty: true }),
@@ -232,6 +243,31 @@ export const ConsumableSystemSchema = s.object(
 );
 export type ConsumableSystemData = Infer<typeof ConsumableSystemSchema>;
 
+export const AmmoSystemSchema = s.object(
+  {
+    ...Pf2ePhysicalItemShape,
+    /** Kind of ammunition (`AMMO_TYPES`); `null` until it is chosen for special ammunition. */
+    baseItem: s.string().nullable().default(null),
+    /** Kinds that special ammunition can be made as, all with an empty list; `null` = ordinary. */
+    craftableAs: s.array(s.string()).nullable().default(null),
+    uses: UsesSchema,
+  },
+  { passthrough: true },
+);
+export type AmmoSystemData = Infer<typeof AmmoSystemSchema>;
+
+export const BookSystemSchema = s.object(
+  {
+    ...Pf2ePhysicalItemShape,
+    category: s.enum(['formula', 'spell'] as const).default('formula'),
+    capacity: s.number({ int: true, min: 0 }).default(0),
+    /** UUIDs of the formulas or the spells written in it. */
+    contents: s.array(s.string()).default(() => []),
+  },
+  { passthrough: true },
+);
+export type BookSystemData = Infer<typeof BookSystemSchema>;
+
 // 6. backpack (Container / Spacious Pouch)
 export const BackpackSystemSchema = s.object(
   {
@@ -241,7 +277,6 @@ export const BackpackSystemSchema = s.object(
     stowing: s.boolean().default(true),
     bulkCapacity: s.number({ min: 0 }).default(4),
     bulkReduction: s.number({ min: 0 }).default(2),
-    extradimensional: s.boolean().default(false),
     /** The contents are not shown. */
     collapsed: s.boolean().optional(),
   },
@@ -253,11 +288,7 @@ export type BackpackSystemData = Infer<typeof BackpackSystemSchema>;
 export const TreasureSystemSchema = s.object(
   {
     ...Pf2ePhysicalItemShape,
-    category: s.enum(['coin', 'gem', 'art', 'material', 'other'] as const).default('gem'),
-    denomination: s
-      .enum(['pp', 'gp', 'sp', 'cp'] as const)
-      .nullable()
-      .default(null),
+    category: s.enum(TREASURE_CATEGORIES).nullable().default(null),
     stackGroup: s
       .enum(['coins', 'gems'] as const)
       .nullable()
@@ -292,6 +323,7 @@ const SpellAreaSchema = s
   .object({
     type: s.enum(['burst', 'cone', 'emanation', 'line', 'square'] as const),
     value: s.number({ min: 0 }),
+    details: s.string().optional(),
   })
   .nullable();
 
@@ -301,10 +333,13 @@ const SpellLayerSchema = s.object(
     target: s.string().optional(),
     range: s.string().optional(),
     time: s.string().optional(),
+    cost: s.string().optional(),
+    requirements: s.string().optional(),
     duration: s.string().optional(),
     sustained: s.boolean().optional(),
     area: SpellAreaSchema.optional(),
     traits: s.array(s.string()).optional(),
+    traditions: s.array(s.enum(MAGIC_TRADITIONS)).optional(),
     defenseSave: s.enum(SAVE_TYPES).nullable().optional(),
     basicSave: s.boolean().optional(),
     defensePassive: s.enum(SPELL_PASSIVE_DEFENSES).nullable().optional(),
@@ -346,6 +381,8 @@ export const SpellSystemSchema = s.object(
     range: s.string().default(''),
     area: SpellAreaSchema.default(null),
     target: s.string().default(''),
+    cost: s.string().default(''),
+    requirements: s.string().default(''),
     duration: s.string().default(''),
     sustained: s.boolean().default(false),
     defenseSave: s.enum(SAVE_TYPES).nullable().default(null),
@@ -358,7 +395,8 @@ export const SpellSystemSchema = s.object(
     damage: s
       .record(
         s.object({
-          formula: s.string({ nonEmpty: true }),
+          /** Empty until somebody writes the dice of a new part. */
+          formula: s.string().default(''),
           type: s.enum(DAMAGE_TYPES).default('untyped'),
           category: s.enum(DAMAGE_CATEGORIES).nullable().default(null),
           materials: s.array(s.enum(DAMAGE_MATERIALS)).default(() => []),
@@ -388,7 +426,7 @@ export const SpellSystemSchema = s.object(
       })
       .nullable()
       .default(null),
-    /** Spellcasting entry the spell belongs to, or the scroll, the wand or the staff that holds it. */
+    /** Spellcasting entry the spell belongs to, or the staff that holds it. */
     entryId: s.string().nullable().default(null),
     /** Rank an innate or a spontaneous spell is known at when that is higher than its own. */
     heightenedRank: s.number({ int: true, min: 1, max: 10 }).nullable().default(null),
@@ -487,10 +525,16 @@ const SubfeaturesSchema = s.object({
       }),
     )
     .default(() => ({})),
-  /** Slugs of features that do nothing while the character has this one. */
+  /** References to features that do nothing while the character has this one. */
   suppressedFeatures: s.array(s.string()).default(() => []),
 });
 export type Subfeatures = Infer<typeof SubfeaturesSchema>;
+
+/** The effect that whoever uses the action or feat gets; a passive one gives none. */
+const SelfEffectSchema = s
+  .object({ uuid: s.string({ nonEmpty: true }), name: s.string().default('') })
+  .nullable()
+  .default(null);
 
 /** How often an action or feat may be used: `per` is a period of the game or an ISO 8601 duration. */
 const FrequencySchema = s
@@ -515,6 +559,7 @@ export const FeatSystemSchema = s.object(
     maxTakable: s.number({ int: true, min: 1 }).nullable().default(1),
     onlyLevel1: s.boolean().default(false),
     frequency: FrequencySchema,
+    selfEffect: SelfEffectSchema,
     /** Where the feat stands: a slot (`class-4`), a group, or the ancestry, background or class that gave it. */
     location: s.string().nullable().default(null),
     /** Level at which the character took it. */
@@ -532,7 +577,7 @@ export const AncestrySystemSchema = s.object(
     hp: s.number({ int: true, min: 1, max: 20 }).default(8),
     size: s.enum(CREATURE_SIZES).default('med'),
     reach: s.number({ int: true, min: 0 }).default(5),
-    speed: s.number({ int: true, min: 5 }).default(25),
+    speed: s.number({ int: true, min: 0 }).default(25),
     boosts: attributeSlots(),
     flaws: attributeSlots(),
     /** Two free boosts in place of the boosts and flaws above; `null` = not used. */
@@ -547,6 +592,7 @@ export const AncestrySystemSchema = s.object(
       .default(() => ({ legacy: false, boost: null, flaws: [] })),
     languages: s.array(s.string()).default(() => ['common']),
     additionalLanguagesCount: s.number({ int: true, min: 0 }).default(0),
+    additionalLanguages: s.array(s.string()).default(() => []),
     senses: s.array(Pf2eSenseEntrySchema).default(() => []),
     items: givenItems(),
   },
@@ -559,6 +605,14 @@ export const HeritageSystemSchema = s.object(
   {
     ...Pf2eBaseItemShape,
     ancestrySlug: s.string().nullable().default(null),
+    ancestry: s
+      .object({
+        name: s.string().default(''),
+        slug: s.string().default(''),
+        uuid: s.string().default(''),
+      })
+      .nullable()
+      .default(null),
   },
   { passthrough: true },
 );
@@ -605,6 +659,12 @@ export const ClassSystemSchema = s.object(
         martial: s.enum(PROFICIENCY_RANK_VALUES).default(0),
         advanced: s.enum(PROFICIENCY_RANK_VALUES).default(0),
         unarmed: s.enum(PROFICIENCY_RANK_VALUES).default(1),
+        other: s
+          .object({
+            name: s.string().default(''),
+            rank: s.enum(PROFICIENCY_RANK_VALUES).default(0),
+          })
+          .optional(),
       })
       .default(() => ({
         simple: 1 as const,
@@ -625,7 +685,6 @@ export const ClassSystemSchema = s.object(
         medium: 0 as const,
         heavy: 0 as const,
       })),
-    classDC: s.enum(PROFICIENCY_RANK_VALUES).default(1),
     /** Rank of spell attacks and DCs. */
     spellcasting: s.enum(PROFICIENCY_RANK_VALUES).default(0),
     trainedSkills: s.array(s.string()).default(() => []),
@@ -645,18 +704,19 @@ export type ClassSystemData = Infer<typeof ClassSystemSchema>;
 export const DeitySystemSchema = s.object(
   {
     ...Pf2eBaseItemShape,
-    category: s.enum(['deity', 'pantheon', 'philosophy'] as const).default('deity'),
+    category: s.enum(['deity', 'pantheon', 'covenant', 'philosophy'] as const).default('deity'),
     sanctification: s.enum(['none', 'holy', 'unholy', 'either'] as const).default('none'),
     /** Whether followers may become holy or unholy, or have to. */
     sanctificationModal: s.enum(['can', 'must'] as const).default('can'),
+    attribute: s.array(attribute()).default(() => []),
     domains: s.array(s.string()).default(() => []),
     alternateDomains: s.array(s.string()).default(() => []),
     font: s.array(s.enum(['heal', 'harm'] as const)).default(() => ['heal']),
     favoredWeapons: s.array(s.string()).default(() => []),
-    skill: s.string().nullable().default(null),
+    /** Skills that the followers are trained in, usually one. */
+    skills: s.array(s.string()).default(() => []),
+    /** Cleric spells by their rank. */
     spells: s.record(s.string()).default(() => ({})),
-    edicts: s.array(s.string()).default(() => []),
-    anathema: s.array(s.string()).default(() => []),
   },
   { passthrough: true },
 );
@@ -669,19 +729,13 @@ export const ActionSystemSchema = s.object(
     actionType: s.enum(ACTION_TYPES).default('action'),
     actions: s.number({ int: true, min: 1, max: 3 }).nullable().default(1),
     category: s
-      .enum([
-        'offensive',
-        'defensive',
-        'interaction',
-        'exploration',
-        'downtime',
-        'familiar',
-      ] as const)
+      .enum(['interaction', 'defensive', 'offensive', 'familiar'] as const)
       .nullable()
       .default(null),
-    trigger: s.string().default(''),
-    requirements: s.string().default(''),
     frequency: FrequencySchema,
+    selfEffect: SelfEffectSchema,
+    /** The creature uses it as it dies. */
+    deathNote: s.boolean().default(false),
   },
   { passthrough: true },
 );
@@ -722,7 +776,10 @@ export const EffectSystemSchema = s.object(
         unit: s
           .enum(['rounds', 'minutes', 'hours', 'days', 'encounter', 'unlimited'] as const)
           .default('unlimited'),
-        expiry: s.enum(['turn-start', 'turn-end', 'round-end'] as const).default('turn-start'),
+        expiry: s
+          .enum(['turn-start', 'turn-end', 'round-end'] as const)
+          .nullable()
+          .default('turn-start'),
         sustained: s.boolean().default(false),
       })
       .default(() => ({
@@ -764,27 +821,85 @@ export const EffectSystemSchema = s.object(
 export type EffectSystemData = Infer<typeof EffectSystemSchema>;
 
 // 20. affliction
+const AFFLICTION_UNITS = ['rounds', 'minutes', 'hours', 'days', 'unlimited'] as const;
+const NO_LIMIT = { value: -1, unit: 'unlimited' as const };
+
 export const AfflictionSystemSchema = s.object(
   {
     ...Pf2eBaseItemShape,
-    category: s.enum(AFFLICTION_CATEGORIES).default('poison'),
     level: s.number({ int: true, min: 0, max: 30 }).default(1),
-    saveType: s.enum(SAVE_TYPES).default('fortitude'),
-    saveDC: s.number({ int: true, min: 1 }).default(15),
-    onset: s.string().nullable().default(null),
-    maxDuration: s.string().nullable().default(null),
-    stage: s.number({ int: true, min: 0 }).default(1),
+    save: s
+      .object({
+        type: s.enum(SAVE_TYPES).default('fortitude'),
+        value: s.number({ int: true, min: 0 }).default(15),
+      })
+      .default(() => ({ type: 'fortitude' as const, value: 15 })),
+    /** The time before the first stage. */
+    onset: s
+      .object({
+        value: s.number({ int: true }).default(1),
+        unit: s.enum(['rounds', 'minutes', 'hours', 'days'] as const).default('minutes'),
+      })
+      .nullable()
+      .default(null),
+    /** After it the affliction ends by itself. */
+    duration: s
+      .object({
+        value: s.number({ int: true }).default(-1),
+        unit: s.enum(AFFLICTION_UNITS).default('unlimited'),
+        expiry: s
+          .enum(['turn-start', 'turn-end', 'round-end'] as const)
+          .nullable()
+          .default(null),
+      })
+      .default(() => ({ ...NO_LIMIT, expiry: null })),
     stages: s
       .array(
         s.object({
-          stage: s.number({ int: true, min: 1 }),
-          duration: s.string().default('1 round'),
-          damage: s.string().default(''),
-          conditions: s.array(s.string()).default(() => []),
-          description: s.string().default(''),
+          damage: s
+            .array(
+              s.object({
+                formula: s.string().default(''),
+                damageType: s.string().default('untyped'),
+                category: s
+                  .enum(['precision', 'persistent', 'splash'] as const)
+                  .nullable()
+                  .default(null),
+              }),
+            )
+            .default(() => []),
+          conditions: s
+            .array(
+              s.object({
+                slug: s.string(),
+                value: s.number({ int: true, min: 1 }).nullable().default(null),
+                linked: s.boolean().default(true),
+              }),
+            )
+            .default(() => []),
+          effects: s.array(s.object({ uuid: s.string() })).default(() => []),
+          duration: s
+            .object({
+              value: s.number({ int: true }).default(-1),
+              unit: s.enum(AFFLICTION_UNITS).default('unlimited'),
+            })
+            .default(() => ({ ...NO_LIMIT })),
         }),
       )
       .default(() => []),
+    /** Where the creature is with it (`afflictionData.ts`). */
+    status: s
+      .object(
+        {
+          onset: s.boolean().default(true),
+          stage: s.number({ int: true, min: 1 }).default(1),
+          progress: s.number({ int: true, min: 0 }).default(0),
+        },
+        { passthrough: true },
+      )
+      .default(() => ({ onset: true, stage: 1, progress: 0 })),
+    expired: s.boolean().default(false),
+    unidentified: s.boolean().default(false),
   },
   { passthrough: true },
 );
@@ -818,10 +933,21 @@ export const MeleeSystemSchema = s.object(
       )
       .default(() => []),
     attackEffects: s.array(s.string()).default(() => []),
+    /** Forms of an attack with the `modular` trait. */
+    modular: s
+      .array(
+        s.object({
+          damageType: s.enum(DAMAGE_TYPES).default('bludgeoning'),
+          traits: s.array(s.string()).default(() => []),
+        }),
+      )
+      .optional(),
     rangeIncrement: s.number({ int: true, min: 0 }).nullable().default(null),
     /** Greatest range of an attack without increments. */
     rangeMax: s.number({ int: true, min: 0 }).nullable().default(null),
     reload: s.string().default('-'),
+    /** False for NPC attacks that explicitly ignore Multiple Attack Penalty. */
+    subjectToMAP: s.boolean().default(true),
     /** Weapon of the creature that the attack was made from. */
     linkedWeapon: s.string().optional(),
     /** `false`: the runes and the material of that weapon are already in the numbers of the attack. */
@@ -835,10 +961,13 @@ export type MeleeSystemData = Infer<typeof MeleeSystemSchema>;
 export const CampaignFeatureSystemSchema = s.object(
   {
     ...Pf2eBaseItemShape,
+    campaign: s.string().default('kingmaker'),
     category: s.string().default('kingdom-feat'),
     level: s.number({ int: true, min: 0, max: 20 }).default(1),
+    prerequisites: s.array(s.string()).default(() => []),
     actionType: s.enum(ACTION_TYPES).default('passive'),
     actions: s.number({ int: true, min: 1, max: 3 }).nullable().default(null),
+    frequency: FrequencySchema,
   },
   { passthrough: true },
 );
@@ -850,6 +979,8 @@ export const PF2E_ITEM_SCHEMAS = {
   shield: ShieldSystemSchema,
   equipment: EquipmentSystemSchema,
   consumable: ConsumableSystemSchema,
+  ammo: AmmoSystemSchema,
+  book: BookSystemSchema,
   backpack: BackpackSystemSchema,
   treasure: TreasureSystemSchema,
   kit: KitSystemSchema,
@@ -876,6 +1007,8 @@ export interface Pf2eItemSystemMap {
   shield: ShieldSystemData;
   equipment: EquipmentSystemData;
   consumable: ConsumableSystemData;
+  ammo: AmmoSystemData;
+  book: BookSystemData;
   backpack: BackpackSystemData;
   treasure: TreasureSystemData;
   kit: KitSystemData;
@@ -902,6 +1035,8 @@ const ITEM_LABELS: Record<Pf2eItemType, { ru: string; en: string }> = {
   shield: { ru: 'Щит', en: 'Shield' },
   equipment: { ru: 'Снаряжение', en: 'Equipment' },
   consumable: { ru: 'Расходник', en: 'Consumable' },
+  ammo: { ru: 'Боеприпасы', en: 'Ammunition' },
+  book: { ru: 'Книга', en: 'Book' },
   backpack: { ru: 'Контейнер / Рюкзак', en: 'Backpack / Container' },
   treasure: { ru: 'Сокровище / Монеты', en: 'Treasure' },
   kit: { ru: 'Набор', en: 'Kit' },

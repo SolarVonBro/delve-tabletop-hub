@@ -12,6 +12,7 @@ import type {
 import { createDelveUi, DuiOverlayRoot } from '@delve/ui';
 import { preparePf2eActor } from '../../actors/index.js';
 import { removeWithGrants } from '../../effects/index.js';
+import { spellSource } from '../../magic/index.js';
 import { createPf2eActor, createPf2eItem } from '../../schemas/index.js';
 import { SPELL_PREPARATION_PANEL } from '../../spells/index.js';
 import { pf2eUiMessagesEn } from '../i18n/pf2eUiMessages.js';
@@ -236,7 +237,12 @@ describe('spellcasting tab', () => {
     const scroll = createPf2eItem(
       'consumable',
       'Scroll',
-      { category: 'scroll', level: 1, carryType: 'worn', spellId: 'bolt' } as never,
+      {
+        category: 'scroll',
+        level: 1,
+        carryType: 'worn',
+        spell: spellSource(spell('bolt', { traditions: ['arcane'] }), null),
+      } as never,
       { id: 'scroll' },
     );
     const { wrapper, log, item } = await openSpells(
@@ -244,7 +250,6 @@ describe('spellcasting tab', () => {
         ...wizard().items,
         spell('raise', { isRitual: true, rank: 2, entryId: null }),
         scroll,
-        spell('bolt', { entryId: 'scroll', traditions: ['arcane'] }),
       ]),
     );
     const part = async (index: number) => {
@@ -261,7 +266,7 @@ describe('spellcasting tab', () => {
     expect(item('scroll').system.carryType).toBe('held');
     await wrapper.get('[data-testid="pf2e-cast-spell-btn"]').trigger('click');
     expect(log.cards.at(-1)!.title).toBe('bolt');
-    expect([item('scroll'), item('bolt')]).toEqual([undefined, undefined]);
+    expect(item('scroll')).toBeUndefined();
   });
 
   it('makes an entry with the settings of the dialog', async () => {

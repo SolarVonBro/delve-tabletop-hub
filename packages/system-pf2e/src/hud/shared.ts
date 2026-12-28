@@ -2,6 +2,7 @@ import type { ActorDocument, ItemDocument, RollDamageRef } from '@delve/shared';
 import type { TokenHudInteractionResult, TokenHudViewerContext } from '@delve/sdk';
 import type { CharacterDerivedData, NpcDerivedData } from '../actors/index.js';
 import { DAMAGE_TYPE_LABELS, slugifyPf2e, type DamageType } from '../constants/index.js';
+import { getMystifiedDisplay, isItemUnidentified } from '../inventory/identification.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import type { RollOptionToggleEntry } from '../rules/elements/index.js';
 import { createPf2eItem } from '../schemas/index.js';
@@ -135,34 +136,23 @@ export function hasFeat(actor: ActorDocument, slugs: readonly string[]): boolean
   return actor.items.some((it) => it.type === 'feat' && slugs.includes(slugOf(it)));
 }
 
-/** Physical items carry `identified`; the sheet toggles `unidentified`. Either one hides the item. */
+/** Physical items carry `identification.status`, `identified`, or `unidentified`. Any hides the item. */
 export function isUnidentifiedItem(item: ItemDocument): boolean {
-  const s = sysOf(item);
-  return s.unidentified === true || s.identified === false;
+  return isItemUnidentified(item);
 }
 
 /**
- * Name shown to everybody. As in Foundry, an unidentified item carries its generic name for the GM
- * too, so that a roll or a chat card made from the HUD never reveals it.
+ * Name shown to everybody. As in Foundry, an unidentified item carries its mystified/generic name for
+ * the GM too, so that a roll or a chat card made from the HUD never reveals it.
  */
 export function publicNameOf(item: ItemDocument, locale: HudLocale): string {
   if (!isUnidentifiedItem(item)) return item.name;
-  return locale === 'ru' ? 'Неопознанный предмет' : 'Unidentified item';
+  return getMystifiedDisplay(item, locale).name;
 }
-
-const UNIDENTIFIED_ICONS: Record<string, string> = {
-  weapon: 'weapon.webp',
-  armor: 'armor.webp',
-  shield: 'shields.webp',
-  consumable: 'other-consumables.webp',
-};
 
 export function publicImgOf(item: ItemDocument): string {
   return isUnidentifiedItem(item)
-    ? resolvePf2eIcon(
-        `unidentified_item_icons/${UNIDENTIFIED_ICONS[item.type] ?? 'adventuring_gear.webp'}`,
-        item.type,
-      )
+    ? getMystifiedDisplay(item, 'en').img
     : resolvePf2eIcon(item.img, item.type);
 }
 

@@ -11,6 +11,7 @@ import type {
 import { itemDamageFormula } from '../damage/index.js';
 import type { CharacterDerivedData } from '../actors/index.js';
 import { calculateLevelBasedDC } from '../actors/dcMath.js';
+import { isSpellConsumable } from '../magic/index.js';
 import { formatCheckFormula } from '../rules/modifiers/index.js';
 import {
   canBeInvested,
@@ -23,7 +24,9 @@ import {
   isInvested,
   isPhysicalItem as isPhysical,
   itemQuantity as quantityOf,
+  objectState,
   parseBulkToLightUnits,
+  setIdentificationPatch,
 } from '../inventory/index.js';
 import {
   attachTo,
@@ -61,7 +64,8 @@ const CATEGORIES: ReadonlyArray<{ types: readonly string[]; ru: string; en: stri
   { types: ['weapon'], ru: 'Оружие', en: 'Weapons' },
   { types: ['armor', 'shield'], ru: 'Броня и щиты', en: 'Armor & Shields' },
   { types: ['consumable'], ru: 'Расходники', en: 'Consumables' },
-  { types: ['equipment', 'backpack'], ru: 'Снаряжение', en: 'Equipment' },
+  { types: ['ammo'], ru: 'Боеприпасы', en: 'Ammunition' },
+  { types: ['equipment', 'backpack', 'book'], ru: 'Снаряжение', en: 'Equipment' },
   { types: ['treasure'], ru: 'Сокровища', en: 'Treasure' },
 ];
 export { isPhysical };
@@ -71,8 +75,6 @@ export function usesOf(item: ItemDocument): { value: number; max: number; autoDe
   const max = Math.max(1, num(u.max, 1));
   return { value: Math.max(0, num(u.value, max)), max, autoDestroy: u.autoDestroy !== false };
 }
-
-export const isAmmoLike = (item: ItemDocument): boolean => sysOf(item).category === 'ammo';
 
 export function buildItemsDrawer(
   actor: ActorDocument,
@@ -90,12 +92,11 @@ export function buildItemsDrawer(
     const hidden = isUnidentifiedItem(it);
     const isContainer = it.type === 'backpack';
     const qty = quantityOf(it);
-    const hp = rec(s.hp);
-    const uses = it.type === 'consumable' ? usesOf(it) : null;
+    const uses = it.type === 'consumable' || it.type === 'ammo' ? usesOf(it) : null;
     const rarity = rec(s.traits).rarity;
     const controls: TokenHudItemControl[] = [];
 
-    if (it.type === 'consumable' && !isAmmoLike(it)) {
+    if (it.type === 'consumable') {
       controls.push({
         id: 'use',
         label: t('Использовать', 'Use'),
@@ -126,7 +127,7 @@ export function buildItemsDrawer(
     if (isDamaged(it)) {
       controls.push({
         id: 'repair',
-        label: `${t('Починить', 'Repair')} (${num(hp.value)}/${num(hp.max)})`,
+        label: `${t('Починить', 'Repair')} (${objectState(it).hp}/${objectState(it).maxHp})`,
         icon: 'hammer',
         actionId: `repair-item:${it.id}`,
       });
@@ -347,24 +348,32 @@ export function spendConsumable(
   return actor.items.filter((it) => it.id !== item.id);
 }
 
-function useConsumable(
+/** `PF2E.ConsumableMessage`: what is left after so many uses. */
+export function usedUpText(
+  name: string,
+  uses: { readonly value: number; readonly max: number },
+  count: number,
+  t: HudActionContext['t'],
+): string {
+  const left = uses.value - count;
+  if (uses.max > 1 && left < 1) return t(`${name} истощено`, `Exhausted ${name}`);
+  return uses.max > count
+    ? t(`Использует ${name}, осталось ${left}`, `Uses ${name}, ${left} remain`)
+    : t(`Использует ${name}`, `Uses ${name}`);
+}
+
+export function useConsumable(
   ctx: HudActionContext,
   item: ItemDocument,
 ): TokenHudInteractionResult | null {
   const { actor, locale, t } = ctx;
-  if (item.type !== 'consumable' || isAmmoLike(item)) return null;
+  if (item.type !== 'consumable') return null;
   const patch = spendConsumable(actor, item);
   const name = publicNameOf(item, locale);
   if (!patch) return refuse(t(`Нечего использовать: ${name}`, `Nothing left to use: ${name}`));
   const uses = usesOf(item);
   const hidden = isUnidentifiedItem(item);
-  const left = uses.value - 1;
-  const spent =
-    uses.max > 1
-      ? left < 1
-        ? t(`${name} истощено`, `Exhausted ${name}`)
-        : t(`Использует ${name}, осталось ${left}`, `Uses ${name}, ${left} remain`)
-      : t(`Использует ${name}`, `Uses ${name}`);
+  const spent = usedUpText(name, uses, 1, t);
   const damage = itemDamageFormula(item);
   // Like `ConsumablePF2e#consume`: a potion is drunk and heals at once
   if (damage) {
@@ -414,6 +423,8 @@ export function handleItemAction(
   if (!item || !isPhysical(item)) return null;
   // What is attached to another item has no place of its own
   if (!actor.items.includes(item) && !ATTACHED_VERBS.has(verb)) return null;
+  // Scrolls and wands cast their spell (`spellItems.ts`)
+  if (verb === 'use-consumable' && isSpellConsumable(item)) return undefined;
   const s = sysOf(item);
   const patch = (system: Raw): TokenHudInteractionResult => ({
     actorItemsPatch: changeGear(actor.items, itemId, (it) => withItemSystem(it, system)),
@@ -423,7 +434,7 @@ export function handleItemAction(
     case 'card:repair-restore':
     case 'card:repair-damage': {
       const hp = rec(s.hp);
-      const max = num(hp.max);
+      const { maxHp: max, hardness } = objectState(item);
       const before = Math.min(max, num(hp.value));
       const amount = Math.max(0, Math.trunc(num(arg)));
       const name = publicNameOf(item, locale);
@@ -443,7 +454,6 @@ export function handleItemAction(
           },
         };
       }
-      const hardness = Math.max(0, num(s.hardness));
       const damage = Math.max(0, amount - hardness);
       const after = Math.max(0, before - damage);
       return {
@@ -472,7 +482,7 @@ export function handleItemAction(
           kind: 'damage',
           img: publicImgOf(item),
           suppressDamageButtons: true,
-          content: `${t('Твёрдость', 'Hardness')} ${Math.max(0, num(s.hardness))}`,
+          content: `${t('Твёрдость', 'Hardness')} ${objectState(item).hardness}`,
           actions: [
             {
               label: t('Нанести урон предмету', 'Deal the damage to the item'),
@@ -586,8 +596,8 @@ export function handleItemAction(
           t('Опознать предмет может только мастер', 'Only the GM can identify an item'),
         );
       }
-      if (!isUnidentifiedItem(item)) return patch({ identified: false, unidentified: true });
-      if (arg === 'now') return patch({ identified: true, unidentified: false });
+      if (!isUnidentifiedItem(item)) return patch(setIdentificationPatch(item, 'unidentified'));
+      if (arg === 'now') return patch(setIdentificationPatch(item, 'identified'));
       return identifyDialog(ctx, item);
     }
     case 'identify-dcs':

@@ -14,7 +14,7 @@ const PREFIXES: Readonly<Record<string, { ru: string; from: readonly string[] }>
   'Spell Effect': { ru: 'Эффект заклинания', from: ['spell'] },
   Stance: { ru: 'Стойка', from: ['feat', 'action'] },
   Aura: { ru: 'Аура', from: ['spell', 'feat', 'action'] },
-  Effect: { ru: 'Эффект', from: ['feat', 'action', 'equipment', 'consumable'] },
+  Effect: { ru: 'Эффект', from: ['feat', 'action', 'equipment', 'consumable', 'ammo'] },
 };
 
 /** Endings the names of the sources do not have: which of several results the effect is for. */
@@ -86,7 +86,9 @@ export function translateEffectNames<T extends NamedEntry>(entries: readonly T[]
     }
     if (!name) continue;
     // "Стойка: Стойка журавля" says it twice
-    entry.nameRu = name.toLowerCase().startsWith(prefix.ru.toLowerCase()) ? name : `${prefix.ru}: ${name}`;
+    entry.nameRu = name.toLowerCase().startsWith(prefix.ru.toLowerCase())
+      ? name
+      : `${prefix.ru}: ${name}`;
     renamed.push(entry);
   }
   return renamed;

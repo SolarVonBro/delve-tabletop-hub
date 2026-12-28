@@ -17,10 +17,12 @@ import DuiVirtualList from '../lists/DuiVirtualList.vue';
 import DuiTree from '../lists/DuiTree.vue';
 import DuiButton from './DuiButton.vue';
 import DuiDialog from './DuiDialog.vue';
+import DuiEnrichedText from './DuiEnrichedText.vue';
 import DuiIconButton from './DuiIconButton.vue';
 import DuiNumberField from './DuiNumberField.vue';
 import DuiSelect from './DuiSelect.vue';
 import DuiTabs from './DuiTabs.vue';
+import { ENRICHER_HANDLERS_KEY, type EnricherActionHandlers } from './enricherBus';
 
 const raf = (cb: FrameRequestCallback) =>
   setTimeout(() => cb(performance.now()), 0) as unknown as number;
@@ -353,6 +355,33 @@ describe('overlays', () => {
     hideTooltip();
     vi.useRealTimers();
     w.unmount();
+  });
+});
+
+describe('links in a text', () => {
+  it('carry the item of their damage when they are dragged; other damage stays where it is', async () => {
+    const item = { id: 'pd', name: 'Persistent Damage' };
+    const handlers: EnricherActionHandlers = {
+      damageLink: (params) => ({
+        label: 'damage',
+        ...(params['value']?.includes('persistent') ? { dragItem: item } : {}),
+      }),
+    };
+    const w = mount(DuiEnrichedText, {
+      props: { content: '@Damage[1d6[persistent,fire]] @Damage[2d6[fire]]' },
+      global: { provide: { [ENRICHER_HANDLERS_KEY as symbol]: handlers } },
+    });
+    const [persistent, plain] = w.findAll('button.delve-damage-btn');
+    expect(plain!.attributes('draggable')).toBeUndefined();
+    const setData = vi.fn();
+    await persistent!.trigger('dragstart', { dataTransfer: { setData } });
+    expect(JSON.parse(setData.mock.calls[0]![1] as string)).toEqual({
+      kind: 'Item',
+      id: 'pd',
+      name: 'Persistent Damage',
+      documentType: 'Item',
+      rawDocument: item,
+    });
   });
 });
 

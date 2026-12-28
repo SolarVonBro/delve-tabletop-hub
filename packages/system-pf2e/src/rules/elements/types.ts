@@ -1,3 +1,4 @@
+import type { TokenDocument } from '@delve/shared';
 import type { IwrChange, IwrImmunity, IwrResistance, IwrWeakness } from '../../damage/iwr.js';
 import type {
   AttributeSlug,
@@ -5,7 +6,6 @@ import type {
   DamageCategory,
   DamageType,
   ProficiencyRank,
-  SaveType,
   SenseAcuity,
   SpeedType,
 } from '../../constants/index.js';
@@ -14,7 +14,7 @@ import type { ModifierType, Pf2eModifierInput, RawPredicate } from '../modifiers
 import type { DamageDieSize, RuleValueContext } from './valueResolver.js';
 
 /**
- * Rule Element keys of `foundryvtt/pf2e` (`rules/index.ts`), plus our own `Suboption`.
+ * Rule Element keys of `foundryvtt/pf2e` (`rules/index.ts`).
  */
 export const RULE_ELEMENT_KEYS = [
   // Modifiers & Rolls
@@ -25,7 +25,6 @@ export const RULE_ELEMENT_KEYS = [
   'SubstituteRoll',
   'MultipleAttackPenalty',
   'Note',
-  'Suboption',
   // Damage & Strikes
   'Strike',
   'AdjustStrike',
@@ -67,11 +66,6 @@ export const RULE_ELEMENT_KEYS = [
 ] as const;
 
 export type RuleElementKey = (typeof RULE_ELEMENT_KEYS)[number];
-
-/** Names under which rules were stored by earlier versions. */
-export const RULE_ELEMENT_KEY_ALIASES: Readonly<Record<string, RuleElementKey>> = {
-  CritSpec: 'CriticalSpecialization',
-};
 
 export interface BracketEntry<T = number | string> {
   readonly start?: number;
@@ -177,14 +171,6 @@ export interface RollNoteEntry {
   /** Notes for the GM or the owner of the creature only. */
   readonly visibility?: 'gm' | 'owner';
   readonly outcome?: readonly ('criticalSuccess' | 'success' | 'failure' | 'criticalFailure')[];
-  readonly predicate: RawPredicate;
-  readonly source: string;
-}
-
-export interface SuboptionEntry {
-  readonly option: string;
-  readonly value: string;
-  readonly label: string;
   readonly predicate: RawPredicate;
   readonly source: string;
 }
@@ -350,28 +336,30 @@ export interface SubstituteRollEntry {
   readonly source: string;
 }
 
-export interface Pf2eAuraSaveConfig {
-  readonly saveType: SaveType;
-  readonly dc: number;
-  /** Effect slug applied on Failure (e.g. `frightened:1`). */
-  readonly onFailure?: { readonly slug: string; readonly value?: number };
-  /** Effect slug applied on Critical Failure (e.g. `frightened:2`). */
-  readonly onCriticalFailure?: { readonly slug: string; readonly value?: number };
-  /** Grants 24-hour temporary immunity on Success / Critical Success. */
-  readonly immunityOnSuccess?: boolean;
-  readonly immunityDurationSeconds?: number;
-}
-
+/** An effect an aura gives (`AuraEffectData`): always without a save, as in the reference. */
 export interface Pf2eAuraEffectEntry {
-  readonly slug: string;
-  readonly label?: string;
-  readonly value?: number;
+  /** Compendium reference of the effect or the affliction. */
+  readonly uuid: string;
   readonly affects: 'allies' | 'enemies' | 'all';
   readonly includesSelf: boolean;
   readonly removeOnExit: boolean;
   readonly events: readonly ('enter' | 'turn-start' | 'turn-end')[];
   readonly predicate: RawPredicate;
-  readonly save?: Pf2eAuraSaveConfig;
+}
+
+/** `user-color`: that of the player whose character has the aura. */
+export interface Pf2eAuraColor {
+  readonly color: string;
+  readonly alpha: number;
+}
+
+export interface Pf2eAuraTexture {
+  readonly src: string;
+  readonly alpha: number;
+  readonly scale: number;
+  readonly translation: { readonly x: number; readonly y: number } | null;
+  readonly loop: boolean;
+  readonly playbackRate: number;
 }
 
 export interface Pf2eAuraDefinition {
@@ -382,15 +370,12 @@ export interface Pf2eAuraDefinition {
   readonly level: number | null;
   readonly effects: readonly Pf2eAuraEffectEntry[];
   readonly appearance: {
-    readonly borderColor: string;
-    readonly fillColor: string;
-    readonly fillOpacity: number;
-    readonly borderStyle: 'solid' | 'dashed' | 'pulse' | 'runic';
-    readonly visibility: 'all' | 'gm' | 'owner' | 'hover';
+    readonly border: Pf2eAuraColor | null;
+    readonly highlight: Pf2eAuraColor;
+    readonly texture: Pf2eAuraTexture | null;
   };
-  readonly wallsBlock: boolean;
-  readonly predicate: RawPredicate;
-  readonly source: string;
+  /** What gives the aura: several items when their rules are merged. */
+  readonly sources: readonly string[];
 }
 
 export interface EphemeralEffectEntry {
@@ -461,6 +446,8 @@ export interface ItemAlterationEntry {
   readonly property: string;
   readonly value: unknown;
   readonly predicate: RawPredicate;
+  /** What the badge of the effect with the rule counts. */
+  readonly parentBadge?: number;
   readonly source: string;
 }
 
@@ -490,7 +477,12 @@ export interface SpecialStatisticEntry {
   /** Statistic it is made from: `class-spell`, or a class for its DC. */
   readonly extends: string | null;
   readonly attribute: AttributeSlug | null;
-  readonly baseModifier?: number;
+  /** Numbers of a creature: `check` and `dc` are added to `mod`. */
+  readonly baseModifier?: {
+    readonly mod?: number;
+    readonly check?: number;
+    readonly dc?: number;
+  };
   /** Items that cast spells with it: scrolls of a thaumaturge. */
   readonly itemCasting?: { readonly predicate: RawPredicate; readonly tradition: string | null };
   readonly source: string;
@@ -592,16 +584,17 @@ export interface SenseRuleEntry {
   readonly source: string;
 }
 
+/** A dynamic ring in place of that of the token. */
+export type TokenRingOverride = TokenDocument['ring'];
+
 export interface TokenOverridesState {
   readonly image?: string;
+  readonly tint?: string;
   readonly scale?: number;
+  readonly alpha?: number;
+  readonly ring?: TokenRingOverride;
   readonly name?: string;
-  readonly light?: {
-    readonly bright: number;
-    readonly dim: number;
-    readonly color?: string | null;
-    readonly alpha?: number;
-  };
+  readonly light?: TokenDocument['light'];
   readonly effectIcons: {
     readonly slug: string;
     readonly img: string;
@@ -627,7 +620,6 @@ export interface RuleElementSynthetics {
   readonly rollTwice: RollTwiceEntry[];
   readonly multipleAttackPenalties: MapRuleEntry[];
   readonly rollNotes: RollNoteEntry[];
-  readonly suboptions: SuboptionEntry[];
   readonly strikes: SyntheticStrikeEntry[];
   readonly strikeAdjustments: StrikeAdjustmentEntry[];
   readonly damageDice: DamageDiceEntry[];
@@ -677,7 +669,6 @@ export function createEmptyRuleSynthetics(): RuleElementSynthetics {
     rollTwice: [],
     multipleAttackPenalties: [],
     rollNotes: [],
-    suboptions: [],
     strikes: [],
     strikeAdjustments: [],
     damageDice: [],

@@ -12,15 +12,20 @@ import type {
 } from '@delve/sdk';
 import { DEGREE_OF_SUCCESS_LABELS, SAVE_LABELS, type SaveType } from '../constants/index.js';
 import type { CharacterDerivedData, NpcDerivedData } from '../actors/index.js';
+import { sanctifiedBy } from '../actors/sanctification.js';
 import { derivedOf } from '../checks/context.js';
 import { inspection } from '../checks/inspection.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import {
+  areaLabel,
+  findSpell,
   isCantripSpell,
   isFocusSpell,
+  isRitual,
   loadSpell,
   spellDamageFormula,
   spellDamageKinds,
+  spellPreamble,
   spellVariants,
   type LoadedSpell,
 } from '../magic/index.js';
@@ -48,6 +53,8 @@ import { getStatistic } from './stats.js';
 export interface CastStatistic {
   /** Spellcasting entry the spell is cast with; empty = the creature has none. */
   readonly entryId: string;
+  /** `null`: that of the entry, or none. */
+  readonly tradition?: string | null;
   readonly dc: number | null;
   readonly attack: number | null;
   readonly attackReport?: RollInspectionReport;
@@ -73,8 +80,7 @@ export function spellTemplate(
 ): ChatCardTemplateMeta | undefined {
   const { area } = spell;
   if (!area || spell.traits.includes('aura')) return undefined;
-  const [ru, en] = AREA_SHAPES[area.type];
-  const label = locale === 'ru' ? `${ru}, ${area.value} фт.` : `${area.value}-foot ${en}`;
+  const label = areaLabel(area, locale);
   const distance = area.value;
   switch (area.type) {
     case 'cone':
@@ -87,16 +93,6 @@ export function spellTemplate(
       return { t: 'circle', distance, label };
   }
 }
-
-const AREA_SHAPES: Readonly<
-  Record<NonNullable<LoadedSpell['area']>['type'], readonly [string, string]>
-> = {
-  burst: ['взрыв', 'burst'],
-  cone: ['конус', 'cone'],
-  emanation: ['эманация', 'emanation'],
-  line: ['линия', 'line'],
-  square: ['квадрат', 'square'],
-};
 
 /** The damage button of a spell cast at this rank and in this variant. */
 export function spellDamageButton(
@@ -137,31 +133,32 @@ interface SpellCardInput {
 export function spellCard(ctx: HudActionContext, input: SpellCardInput): SheetChatCardRequest {
   const { t, locale } = ctx;
   const { spell, stats } = input;
-  const loaded = loadSpell(spell, {
+  const loaded = loadSpell(sanctifiedBy(spell, ctx.prepared), {
     rank: input.rank,
     actorLevel: levelOf(ctx),
     variantId: input.variantId ?? null,
   });
   const { castRank: rank, baseRank, variantId } = loaded;
-  const kind =
-    sysOf(spell).isRitual === true
-      ? t('Ритуал', 'Ritual')
-      : isCantripSpell(spell)
-        ? t('Заговор', 'Cantrip')
-        : isFocusSpell(spell)
-          ? t('Фокусное заклинание', 'Focus Spell')
-          : t('Заклинание', 'Spell');
-  const tradition = text(
-    sysOf(ctx.prepared.items.find((it) => it.id === stats.entryId) ?? spell).tradition,
-  );
+  const kind = isRitual(spell)
+    ? t('Ритуал', 'Ritual')
+    : isCantripSpell(spell)
+      ? t('Заговор', 'Cantrip')
+      : isFocusSpell(spell)
+        ? t('Фокусное заклинание', 'Focus Spell')
+        : t('Заклинание', 'Spell');
+  const tradition =
+    stats.tradition ||
+    text(sysOf(ctx.prepared.items.find((it) => it.id === stats.entryId) ?? spell).tradition);
   const card: SheetChatCardRequest = {
     itemId: spell.id,
+    // A scroll is gone with its spell, but the buttons of the card still need it
+    ...(ctx.actor.items.some((it) => it.id === spell.id) ? {} : { item: spell }),
     title: loaded.name,
     subtitle:
       input.subtitle ??
       [kind, `${t('Круг', 'Rank')} ${rank}`, input.source].filter(Boolean).join(' · '),
     traits: [...new Set([...loaded.traits, ...(tradition ? [tradition] : [])])],
-    content: descriptionOf(spell),
+    content: spellPreamble(loaded, locale) + descriptionOf(spell),
     img: resolvePf2eIcon(spell.img, 'spell'),
     actionCost: loaded.time,
     footer:
@@ -243,12 +240,16 @@ function castInspection(
   entryId: string,
   { castRank: rank, variantId }: LoadedSpell,
 ): RollInspection {
-  const cast = spellCast(prepared, {
-    item: spell.id,
-    entry: entryId,
-    rank,
-    ...(variantId ? { variant: variantId } : {}),
-  });
+  const cast = spellCast(
+    prepared,
+    {
+      item: spell.id,
+      entry: entryId,
+      rank,
+      ...(variantId ? { variant: variantId } : {}),
+    },
+    spell,
+  );
   const tradition = cast?.tradition ? [`${cast.tradition}-spell-dc`] : [];
   return inspection(
     'spell-cast',
@@ -262,8 +263,9 @@ export function changeSpellVariant(
   ctx: HudActionContext,
   input: Pick<SpellCardInput, 'rank' | 'stats' | 'variantId'> & { readonly spellId: string },
 ): TokenHudInteractionResult {
-  const spell = ctx.prepared.items.find((it) => it.type === 'spell' && it.id === input.spellId);
-  if (!spell) return refuse(ctx.t('Этого заклинания больше нет', 'This spell is gone'));
+  const spell = findSpell(ctx.prepared.items, input.spellId) ?? ctx.viewer.card?.item;
+  if (spell?.type !== 'spell')
+    return refuse(ctx.t('Этого заклинания больше нет', 'This spell is gone'));
   const subtitle = ctx.viewer.card?.subtitle;
   return { chatCard: spellCard(ctx, { ...input, spell, subtitle }), replacesCard: true };
 }

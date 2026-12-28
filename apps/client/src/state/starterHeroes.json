@@ -49,6 +49,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "hp": 8,
       "size": "med",
       "reach": 5,
@@ -88,6 +94,7 @@
        "common"
       ],
       "additionalLanguagesCount": 1,
+      "additionalLanguages": [],
       "senses": [],
       "items": []
      },
@@ -146,7 +153,18 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
-      "ancestrySlug": "human"
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
+      "ancestrySlug": "human",
+      "ancestry": {
+       "name": "Human",
+       "slug": "human",
+       "uuid": "Compendium.pf2e.ancestries.Item.IiG7DgeLWYrSNXuX"
+      }
      },
      "effects": [],
      "gmNotes": ""
@@ -181,6 +199,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "boosts": [
        {
         "value": [
@@ -250,6 +274,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "skill",
       "level": 1,
       "prerequisites": [
@@ -260,6 +290,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterronan03",
       "levelTaken": 1,
       "subfeatures": {
@@ -341,6 +372,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "hp": 10,
       "keyAbilityOptions": [
        "dex",
@@ -365,7 +402,6 @@
        "medium": 1,
        "heavy": 1
       },
-      "classDC": 1,
       "spellcasting": 0,
       "trainedSkills": [],
       "trainedSkillsAdditional": 3,
@@ -550,6 +586,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -558,6 +600,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterronan05",
       "levelTaken": 1,
       "subfeatures": {
@@ -609,12 +652,18 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "actionType": "reaction",
       "actions": null,
       "category": "defensive",
-      "trigger": "",
-      "requirements": "",
-      "frequency": null
+      "frequency": null,
+      "selfEffect": null,
+      "deathNote": false
      },
      "effects": [],
      "gmNotes": ""
@@ -671,6 +720,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -679,6 +734,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterronan05",
       "levelTaken": 1,
       "subfeatures": {
@@ -732,6 +788,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "general",
       "level": 1,
       "prerequisites": [],
@@ -740,6 +802,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -798,6 +861,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "ancestry",
       "level": 1,
       "prerequisites": [],
@@ -806,6 +875,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "ancestry-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -856,6 +926,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "class",
       "level": 1,
       "prerequisites": [],
@@ -864,6 +940,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "class-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -905,6 +982,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "",
+      "publication": {
+       "title": "",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "proficient": 1,
       "mod": 0
      },
@@ -946,6 +1029,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "hp": 8,
       "size": "med",
       "reach": 5,
@@ -985,6 +1074,7 @@
        "common"
       ],
       "additionalLanguagesCount": 1,
+      "additionalLanguages": [],
       "senses": [],
       "items": []
      },
@@ -1043,7 +1133,18 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
-      "ancestrySlug": "human"
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
+      "ancestrySlug": "human",
+      "ancestry": {
+       "name": "Human",
+       "slug": "human",
+       "uuid": "Compendium.pf2e.ancestries.Item.IiG7DgeLWYrSNXuX"
+      }
      },
      "effects": [],
      "gmNotes": ""
@@ -1078,6 +1179,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "boosts": [
        {
         "value": [
@@ -1147,6 +1254,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "skill",
       "level": 1,
       "prerequisites": [
@@ -1157,6 +1270,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterronan03",
       "levelTaken": 1,
       "subfeatures": {
@@ -1238,6 +1352,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "hp": 10,
       "keyAbilityOptions": [
        "dex",
@@ -1262,7 +1382,6 @@
        "medium": 1,
        "heavy": 1
       },
-      "classDC": 1,
       "spellcasting": 0,
       "trainedSkills": [],
       "trainedSkillsAdditional": 3,
@@ -1447,6 +1566,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -1455,6 +1580,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterronan05",
       "levelTaken": 1,
       "subfeatures": {
@@ -1506,12 +1632,18 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "actionType": "reaction",
       "actions": null,
       "category": "defensive",
-      "trigger": "",
-      "requirements": "",
-      "frequency": null
+      "frequency": null,
+      "selfEffect": null,
+      "deathNote": false
      },
      "effects": [],
      "gmNotes": ""
@@ -1568,6 +1700,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -1576,6 +1714,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterronan05",
       "levelTaken": 1,
       "subfeatures": {
@@ -1629,6 +1768,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "general",
       "level": 1,
       "prerequisites": [],
@@ -1637,6 +1782,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -1695,6 +1841,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "ancestry",
       "level": 1,
       "prerequisites": [],
@@ -1703,6 +1855,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "ancestry-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -1753,6 +1906,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "class",
       "level": 1,
       "prerequisites": [],
@@ -1761,6 +1920,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "class-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -1802,6 +1962,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "",
+      "publication": {
+       "title": "",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "proficient": 1,
       "mod": 0
      },
@@ -1868,6 +2034,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "hp": 8,
       "size": "med",
       "reach": 5,
@@ -1907,6 +2079,7 @@
        "common"
       ],
       "additionalLanguagesCount": 1,
+      "additionalLanguages": [],
       "senses": [],
       "items": []
      },
@@ -1974,7 +2147,14 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
-      "ancestrySlug": null
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
+      "ancestrySlug": null,
+      "ancestry": null
      },
      "effects": [],
      "gmNotes": ""
@@ -2068,6 +2248,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "boosts": [
        {
         "value": [
@@ -2182,6 +2368,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "skill",
       "level": 1,
       "prerequisites": [
@@ -2192,6 +2384,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -2233,6 +2426,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "",
+      "publication": {
+       "title": "",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "proficient": 1,
       "mod": 0,
       "location": "startermira03"
@@ -2272,6 +2471,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "hp": 6,
       "keyAbilityOptions": [
        "int"
@@ -2295,7 +2500,6 @@
        "medium": 0,
        "heavy": 0
       },
-      "classDC": 1,
       "spellcasting": 1,
       "trainedSkills": [
        "arcana"
@@ -2476,6 +2680,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -2484,6 +2694,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "startermira06",
       "levelTaken": 1,
       "subfeatures": {
@@ -2535,12 +2746,18 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "actionType": "passive",
       "actions": null,
       "category": "interaction",
-      "trigger": "",
-      "requirements": "",
-      "frequency": null
+      "frequency": null,
+      "selfEffect": null,
+      "deathNote": false
      },
      "effects": [],
      "gmNotes": ""
@@ -2607,6 +2824,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -2615,6 +2838,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "startermira06",
       "levelTaken": 1,
       "subfeatures": {
@@ -2663,11 +2887,23 @@
        "value": [
         "wizard"
        ],
-       "rarity": "common"
+       "rarity": "common",
+       "otherTags": [
+        "wizard-arcane-school"
+       ]
       },
+      "otherTags": [
+       "wizard-arcane-school"
+      ],
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -2676,6 +2912,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -2687,10 +2924,7 @@
        "proficiencies": {},
        "senses": {},
        "suppressedFeatures": []
-      },
-      "otherTags": [
-       "wizard-arcane-school"
-      ]
+      }
      },
      "effects": [],
      "gmNotes": ""
@@ -2740,6 +2974,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -2748,6 +2988,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "startermira06",
       "levelTaken": 1,
       "subfeatures": {
@@ -2802,16 +3043,22 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "actionType": "free",
       "actions": null,
       "category": "interaction",
-      "trigger": "",
-      "requirements": "",
       "frequency": {
        "value": 1,
        "max": 1,
        "per": "day"
-      }
+      },
+      "selfEffect": null,
+      "deathNote": false
      },
      "effects": [],
      "gmNotes": ""
@@ -2878,6 +3125,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -2886,6 +3139,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "startermira06",
       "levelTaken": 1,
       "subfeatures": {
@@ -2934,11 +3188,23 @@
        "value": [
         "wizard"
        ],
-       "rarity": "common"
+       "rarity": "common",
+       "otherTags": [
+        "wizard-arcane-thesis"
+       ]
       },
+      "otherTags": [
+       "wizard-arcane-thesis"
+      ],
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -2947,6 +3213,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -2958,10 +3225,7 @@
        "proficiencies": {},
        "senses": {},
        "suppressedFeatures": []
-      },
-      "otherTags": [
-       "wizard-arcane-thesis"
-      ]
+      }
      },
      "effects": [],
      "gmNotes": ""
@@ -3011,6 +3275,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "ancestry",
       "level": 1,
       "prerequisites": [],
@@ -3019,6 +3289,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "ancestry-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -3070,6 +3341,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "hp": 8,
       "size": "med",
       "reach": 5,
@@ -3109,6 +3386,7 @@
        "common"
       ],
       "additionalLanguagesCount": 1,
+      "additionalLanguages": [],
       "senses": [],
       "items": []
      },
@@ -3176,7 +3454,14 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
-      "ancestrySlug": null
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
+      "ancestrySlug": null,
+      "ancestry": null
      },
      "effects": [],
      "gmNotes": ""
@@ -3270,6 +3555,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "boosts": [
        {
         "value": [
@@ -3384,6 +3675,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "skill",
       "level": 1,
       "prerequisites": [
@@ -3394,6 +3691,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -3435,6 +3733,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "",
+      "publication": {
+       "title": "",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "proficient": 1,
       "mod": 0,
       "location": "startermira03"
@@ -3474,6 +3778,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "hp": 6,
       "keyAbilityOptions": [
        "int"
@@ -3497,7 +3807,6 @@
        "medium": 0,
        "heavy": 0
       },
-      "classDC": 1,
       "spellcasting": 1,
       "trainedSkills": [
        "arcana"
@@ -3678,6 +3987,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -3686,6 +4001,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "startermira06",
       "levelTaken": 1,
       "subfeatures": {
@@ -3737,12 +4053,18 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "actionType": "passive",
       "actions": null,
       "category": "interaction",
-      "trigger": "",
-      "requirements": "",
-      "frequency": null
+      "frequency": null,
+      "selfEffect": null,
+      "deathNote": false
      },
      "effects": [],
      "gmNotes": ""
@@ -3809,6 +4131,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -3817,6 +4145,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "startermira06",
       "levelTaken": 1,
       "subfeatures": {
@@ -3865,11 +4194,23 @@
        "value": [
         "wizard"
        ],
-       "rarity": "common"
+       "rarity": "common",
+       "otherTags": [
+        "wizard-arcane-school"
+       ]
       },
+      "otherTags": [
+       "wizard-arcane-school"
+      ],
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -3878,6 +4219,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -3889,10 +4231,7 @@
        "proficiencies": {},
        "senses": {},
        "suppressedFeatures": []
-      },
-      "otherTags": [
-       "wizard-arcane-school"
-      ]
+      }
      },
      "effects": [],
      "gmNotes": ""
@@ -3942,6 +4281,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -3950,6 +4295,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "startermira06",
       "levelTaken": 1,
       "subfeatures": {
@@ -4004,16 +4350,22 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "actionType": "free",
       "actions": null,
       "category": "interaction",
-      "trigger": "",
-      "requirements": "",
       "frequency": {
        "value": 1,
        "max": 1,
        "per": "day"
-      }
+      },
+      "selfEffect": null,
+      "deathNote": false
      },
      "effects": [],
      "gmNotes": ""
@@ -4080,6 +4432,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -4088,6 +4446,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "startermira06",
       "levelTaken": 1,
       "subfeatures": {
@@ -4136,11 +4495,23 @@
        "value": [
         "wizard"
        ],
-       "rarity": "common"
+       "rarity": "common",
+       "otherTags": [
+        "wizard-arcane-thesis"
+       ]
       },
+      "otherTags": [
+       "wizard-arcane-thesis"
+      ],
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -4149,6 +4520,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -4160,10 +4532,7 @@
        "proficiencies": {},
        "senses": {},
        "suppressedFeatures": []
-      },
-      "otherTags": [
-       "wizard-arcane-thesis"
-      ]
+      }
      },
      "effects": [],
      "gmNotes": ""
@@ -4213,6 +4582,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "ancestry",
       "level": 1,
       "prerequisites": [],
@@ -4221,6 +4596,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "ancestry-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -4295,6 +4671,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "hp": 6,
       "size": "sm",
       "reach": 5,
@@ -4343,6 +4725,12 @@
        "halfling"
       ],
       "additionalLanguagesCount": 0,
+      "additionalLanguages": [
+       "dwarven",
+       "elven",
+       "gnomish",
+       "goblin"
+      ],
       "senses": [],
       "items": [
        {
@@ -4409,6 +4797,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "ancestryfeature",
       "level": 0,
       "prerequisites": [],
@@ -4417,6 +4811,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva01",
       "levelTaken": 1,
       "subfeatures": {
@@ -4463,7 +4858,18 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
-      "ancestrySlug": "halfling"
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
+      "ancestrySlug": "halfling",
+      "ancestry": {
+       "name": "Halfling",
+       "slug": "halfling",
+       "uuid": "Compendium.pf2e.ancestries.Item.GgZAHbrjnzWOZy2v"
+      }
      },
      "effects": [],
      "gmNotes": ""
@@ -4498,6 +4904,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "boosts": [
        {
         "value": [
@@ -4589,6 +5001,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "skill",
       "level": 1,
       "prerequisites": [
@@ -4599,6 +5017,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva04",
       "levelTaken": 1,
       "subfeatures": {
@@ -4647,6 +5066,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "hp": 8,
       "keyAbilityOptions": [
        "dex"
@@ -4670,7 +5095,6 @@
        "medium": 0,
        "heavy": 0
       },
-      "classDC": 1,
       "spellcasting": 0,
       "trainedSkills": [
        "stealth"
@@ -4914,6 +5338,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -4922,6 +5352,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva06",
       "levelTaken": 1,
       "subfeatures": {
@@ -4970,8 +5401,14 @@
        "value": [
         "rogue"
        ],
-       "rarity": "common"
+       "rarity": "common",
+       "otherTags": [
+        "rogue-racket"
+       ]
       },
+      "otherTags": [
+       "rogue-racket"
+      ],
       "rules": [
        {
         "ability": "dex",
@@ -4991,6 +5428,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -4999,6 +5442,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -5010,10 +5454,7 @@
        "proficiencies": {},
        "senses": {},
        "suppressedFeatures": []
-      },
-      "otherTags": [
-       "rogue-racket"
-      ]
+      }
      },
      "effects": [],
      "gmNotes": ""
@@ -5111,6 +5552,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -5119,6 +5566,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva06",
       "levelTaken": 1,
       "subfeatures": {
@@ -5193,6 +5641,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -5201,6 +5655,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva06",
       "levelTaken": 1,
       "subfeatures": {
@@ -5250,6 +5705,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "ancestry",
       "level": 1,
       "prerequisites": [],
@@ -5262,6 +5723,7 @@
        "max": 1,
        "per": "day"
       },
+      "selfEffect": null,
       "location": "ancestry-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -5325,6 +5787,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "class",
       "level": 1,
       "prerequisites": [],
@@ -5333,6 +5801,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "class-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -5382,6 +5851,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "skill",
       "level": 1,
       "prerequisites": [
@@ -5392,6 +5867,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "skill-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -5433,6 +5909,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "",
+      "publication": {
+       "title": "",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "proficient": 1,
       "mod": 0
      },
@@ -5474,6 +5956,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "hp": 6,
       "size": "sm",
       "reach": 5,
@@ -5522,6 +6010,12 @@
        "halfling"
       ],
       "additionalLanguagesCount": 0,
+      "additionalLanguages": [
+       "dwarven",
+       "elven",
+       "gnomish",
+       "goblin"
+      ],
       "senses": [],
       "items": [
        {
@@ -5588,6 +6082,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "ancestryfeature",
       "level": 0,
       "prerequisites": [],
@@ -5596,6 +6096,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva01",
       "levelTaken": 1,
       "subfeatures": {
@@ -5642,7 +6143,18 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
-      "ancestrySlug": "halfling"
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
+      "ancestrySlug": "halfling",
+      "ancestry": {
+       "name": "Halfling",
+       "slug": "halfling",
+       "uuid": "Compendium.pf2e.ancestries.Item.GgZAHbrjnzWOZy2v"
+      }
      },
      "effects": [],
      "gmNotes": ""
@@ -5677,6 +6189,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "boosts": [
        {
         "value": [
@@ -5768,6 +6286,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "skill",
       "level": 1,
       "prerequisites": [
@@ -5778,6 +6302,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva04",
       "levelTaken": 1,
       "subfeatures": {
@@ -5826,6 +6351,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "hp": 8,
       "keyAbilityOptions": [
        "dex"
@@ -5849,7 +6380,6 @@
        "medium": 0,
        "heavy": 0
       },
-      "classDC": 1,
       "spellcasting": 0,
       "trainedSkills": [
        "stealth"
@@ -6093,6 +6623,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -6101,6 +6637,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva06",
       "levelTaken": 1,
       "subfeatures": {
@@ -6149,8 +6686,14 @@
        "value": [
         "rogue"
        ],
-       "rarity": "common"
+       "rarity": "common",
+       "otherTags": [
+        "rogue-racket"
+       ]
       },
+      "otherTags": [
+       "rogue-racket"
+      ],
       "rules": [
        {
         "ability": "dex",
@@ -6170,6 +6713,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -6178,6 +6727,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": null,
       "levelTaken": null,
       "subfeatures": {
@@ -6189,10 +6739,7 @@
        "proficiencies": {},
        "senses": {},
        "suppressedFeatures": []
-      },
-      "otherTags": [
-       "rogue-racket"
-      ]
+      }
      },
      "effects": [],
      "gmNotes": ""
@@ -6290,6 +6837,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -6298,6 +6851,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva06",
       "levelTaken": 1,
       "subfeatures": {
@@ -6372,6 +6926,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "classfeature",
       "level": 1,
       "prerequisites": [],
@@ -6380,6 +6940,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "starterivva06",
       "levelTaken": 1,
       "subfeatures": {
@@ -6429,6 +6990,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "ancestry",
       "level": 1,
       "prerequisites": [],
@@ -6441,6 +7008,7 @@
        "max": 1,
        "per": "day"
       },
+      "selfEffect": null,
       "location": "ancestry-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -6504,6 +7072,12 @@
       ],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "class",
       "level": 1,
       "prerequisites": [],
@@ -6512,6 +7086,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "class-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -6561,6 +7136,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "Pathfinder Player Core",
+      "publication": {
+       "title": "Pathfinder Player Core",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "category": "skill",
       "level": 1,
       "prerequisites": [
@@ -6571,6 +7152,7 @@
       "maxTakable": 1,
       "onlyLevel1": false,
       "frequency": null,
+      "selfEffect": null,
       "location": "skill-1",
       "levelTaken": 1,
       "subfeatures": {
@@ -6612,6 +7194,12 @@
       "rules": [],
       "customModifiers": [],
       "source": "",
+      "publication": {
+       "title": "",
+       "authors": "",
+       "license": "ORC",
+       "remaster": true
+      },
       "proficient": 1,
       "mod": 0
      },

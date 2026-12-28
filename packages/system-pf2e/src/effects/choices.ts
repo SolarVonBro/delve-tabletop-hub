@@ -1,3 +1,4 @@
+import type { ActorItemQuestion } from '@delve/sdk';
 import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { CharacterDerivedData, NpcDerivedData } from '../actors/index.js';
 import {
@@ -63,6 +64,8 @@ export interface EffectChoice {
   readonly img?: string;
   /** The answer is an item that can be opened: a compendium entry or `Item.<id>` of the world. */
   readonly ref?: string;
+  /** Answers of one kind stand together under this name. */
+  readonly group?: string;
 }
 
 /** A ChoiceSet that has more than one answer and got none. */
@@ -80,6 +83,8 @@ export interface EffectChoiceRequest {
   readonly note?: string;
   /** An item that fits this text may be dropped in place of a listed answer. */
   readonly dropLabel?: string;
+  /** Fields in place of the choices. */
+  readonly form?: ActorItemQuestion['form'];
 }
 
 // ---------------------------------------------------------------------------

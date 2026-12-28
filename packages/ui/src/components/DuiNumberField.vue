@@ -17,6 +17,8 @@ const props = withDefaults(
     error?: string;
     /** Unit after the number ("ft", "%"). */
     suffix?: string;
+    /** What an empty field stands for. */
+    placeholder?: string;
     size?: ControlSize;
     disabled?: boolean;
     /** Allows clearing the field to null. */
@@ -32,6 +34,7 @@ const props = withDefaults(
     hint: undefined,
     error: undefined,
     suffix: undefined,
+    placeholder: undefined,
     size: 'md',
     disabled: false,
     nullable: false,
@@ -128,6 +131,7 @@ const atMax = computed(
         type="text"
         inputmode="decimal"
         role="spinbutton"
+        :placeholder="placeholder"
         :aria-valuenow="modelValue ?? undefined"
         :aria-valuemin="min"
         :aria-valuemax="max"

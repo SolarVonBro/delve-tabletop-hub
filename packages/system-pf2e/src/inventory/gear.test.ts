@@ -91,8 +91,7 @@ describe('Bulk of the gear', () => {
 
   it('counts ammunition by the stack, also in a quiver that stows nothing', () => {
     const arrows = (id: string, quantity: number, extra: Raw = {}) =>
-      make('consumable', id, {
-        category: 'ammo',
+      make('ammo', id, {
         baseItem: 'arrows',
         bulk: 'L',
         quantity,
@@ -145,12 +144,12 @@ describe('stacks', () => {
     expect(mergeStacks([torch('a')], 'a', 'a')).toBeNull();
   });
 
-  it('keeps one spell for a stack of equal scrolls', () => {
-    const scroll = (id: string) => make('consumable', id, { spellId: `${id}-spell` }, 'Scroll');
-    const spell = (id: string) => make('spell', `${id}-spell`, { entryId: id });
-    const items = mergeStacks([scroll('a'), spell('a'), scroll('b'), spell('b')], 'b', 'a')!;
-    expect(items.map((it) => it.id)).toEqual(['a', 'a-spell']);
+  it('stacks scrolls of one spell only', () => {
+    const scroll = (id: string, name: string) =>
+      make('consumable', id, { spell: { type: 'spell', name, system: { rank: 1 } } }, 'Scroll');
+    const items = mergeStacks([scroll('a', 'Fear'), scroll('b', 'Fear')], 'b', 'a')!;
     expect(sys(items, 'a').quantity).toBe(2);
+    expect(mergeStacks([scroll('a', 'Fear'), scroll('b', 'Heal')], 'b', 'a')).toBeNull();
   });
 
   it('sorts within one list', () => {
@@ -165,26 +164,22 @@ describe('stacks', () => {
 describe('containers, copies and transfers', () => {
   const bag = make('backpack', 'bag');
   const pouch = make('backpack', 'pouch', { containerId: 'bag', carryType: 'stowed' });
-  const wand = make('consumable', 'wand', {
-    containerId: 'pouch',
-    carryType: 'stowed',
-    spellId: 'spell',
-  });
-  const spell = make('spell', 'spell', { entryId: 'wand' });
-  const items = [bag, pouch, wand, spell];
+  const staff = make('weapon', 'staff', { containerId: 'pouch', carryType: 'stowed' });
+  const spell = make('spell', 'spell', { entryId: 'staff' });
+  const items = [bag, pouch, staff, spell];
 
   it('takes everything inside along', () => {
     expect(withCompanions(items, bag).map((it) => it.id)).toEqual([
       'bag',
       'pouch',
-      'wand',
+      'staff',
       'spell',
     ]);
     const copies = copyBundle(items);
     const [b, p, w, s] = copies as [ItemDocument, ItemDocument, ItemDocument, ItemDocument];
     expect(new Set([...items, ...copies].map((it) => it.id)).size).toBe(8);
     expect(p.system.containerId).toBe(b.id);
-    expect(w.system).toMatchObject({ containerId: p.id, spellId: s.id });
+    expect(w.system).toMatchObject({ containerId: p.id });
     expect(s.system.entryId).toBe(w.id);
   });
 
@@ -197,9 +192,9 @@ describe('containers, copies and transfers', () => {
     expect(copy.system).toMatchObject({ invested: false, equipped: false });
     expect(copy.flags?.pf2e).toEqual({});
     // A copy of a thing in a container stays there with it
-    const inside = duplicateItem(items, 'wand')!.filter((it) => it.type === 'consumable');
+    const inside = duplicateItem(items, 'staff')!.filter((it) => it.type === 'weapon');
     expect(inside.map((it) => it.system.containerId)).toEqual(['pouch', 'pouch']);
-    expect(duplicateItem(items, 'wand')!.filter((it) => it.type === 'spell')).toHaveLength(2);
+    expect(duplicateItem(items, 'staff')!.filter((it) => it.type === 'spell')).toHaveLength(2);
   });
 
   it('gives a part of a stack or all of a container', () => {
@@ -210,7 +205,7 @@ describe('containers, copies and transfers', () => {
     expect(part.gone).toEqual([]);
     const all = takeItem(items, 'bag')!;
     expect(all.given).toHaveLength(4);
-    expect(all.gone).toEqual(['bag', 'pouch', 'wand', 'spell']);
+    expect(all.gone).toEqual(['bag', 'pouch', 'staff', 'spell']);
     // An empty stack is handed over as it is
     expect(takeItem([make('equipment', 'none', { quantity: 0 })], 'none')!.gone).toEqual(['none']);
   });
@@ -218,11 +213,11 @@ describe('containers, copies and transfers', () => {
   it('moves the contents of a removed container one level up', () => {
     const [freed] = ejectContents(items, new Set(['pouch']));
     expect(freed).toMatchObject({
-      id: 'wand',
+      id: 'staff',
       system: { containerId: 'bag', carryType: 'stowed' },
     });
     const [loose] = ejectContents(items, new Set(['pouch', 'bag']));
-    expect(loose).toMatchObject({ id: 'wand', system: { containerId: null, carryType: 'worn' } });
+    expect(loose).toMatchObject({ id: 'staff', system: { containerId: null, carryType: 'worn' } });
   });
 
   it('keeps things in a quiver at hand', () => {

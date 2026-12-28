@@ -129,12 +129,13 @@ export function buildStarterContent(
         flags: fromCatalogue('LJdbVTOZog39EEbi'),
         system: {
           slug: 'longsword',
+          baseItem: 'longsword',
           bulk: 1,
           price: { value: { gp: 1 }, per: 1 },
           category: 'martial',
           group: 'sword',
           carryType: 'held',
-          damage: { dice: 1, die: 'd8', damageType: 'slashing', bonus: 0, splash: 0 },
+          damage: { dice: 1, die: 'd8', damageType: 'slashing' },
           traits: { value: ['versatile-p'], rarity: 'common' },
         },
       }),
@@ -144,6 +145,10 @@ export function buildStarterContent(
         flags: fromCatalogue('MPcM4Wt6KmWE2kGL'),
         system: {
           slug: 'chain-shirt',
+          baseItem: 'chain-shirt',
+          group: 'chain',
+          strength: 1,
+          checkPenalty: -1,
           bulk: 1,
           price: { value: { gp: 5 }, per: 1 },
           category: 'light',
@@ -160,12 +165,12 @@ export function buildStarterContent(
         flags: fromCatalogue('Yr9yCuJiAlFh3QEB'),
         system: {
           slug: 'steel-shield',
+          baseItem: 'steel-shield',
           price: { value: { gp: 2 }, per: 1 },
           carryType: 'held',
           bulk: 1,
           hardness: 5,
           hp: { value: 20, max: 20 },
-          brokenThreshold: 10,
           acBonus: 2,
         },
       }),
@@ -323,15 +328,13 @@ export function buildStarterContent(
         : 'Make a spell attack roll against the target’s AC: 2d4 fire damage on a hit, or 2d6 up close.',
     },
   });
-  const dispelScrollId = generateId();
-  const dispelMagic = createDocument('Item', {
+  // The scroll holds the spell: it is not in the spellbook
+  const dispelMagic = {
     name: isRu ? 'Рассеять магию' : 'Dispel Magic',
     type: 'spell',
     system: {
       slug: 'dispel-magic',
       rank: 2,
-      // The scroll holds the spell: it is not in the spellbook
-      entryId: dispelScrollId,
       traditions: ['arcane', 'divine', 'occult', 'primal'],
       time: '2',
       range: '120 ft',
@@ -342,7 +345,7 @@ export function buildStarterContent(
         ? 'Вы распутываете чужие чары: проверка нейтрализации решает, развеется ли эффект.'
         : 'You unravel the magic behind an effect: a counteract check decides whether it ends.',
     },
-  });
+ };
 
   const hero2 = createDocument('Actor', {
     name: isRu ? 'Мира Вечерняя' : 'Mira Duskward',
@@ -421,9 +424,7 @@ export function buildStarterContent(
       ignition,
       breatheFire,
       forceBarrage,
-      dispelMagic,
       createDocument('Item', {
-        id: dispelScrollId,
         name: isRu ? 'Свиток: Рассеять магию' : 'Scroll of Dispel Magic',
         type: 'consumable',
         flags: fromCatalogue('Y7UD64foDbDMV9sx'),
@@ -436,7 +437,7 @@ export function buildStarterContent(
           price: { value: { gp: 12 }, per: 1 },
           category: 'scroll',
           uses: { value: 1, max: 1, autoDestroy: true },
-          spellId: dispelMagic.id,
+          spell: dispelMagic,
           traits: { value: ['consumable', 'magical', 'scroll'], rarity: 'common' },
         },
       }),
@@ -447,10 +448,12 @@ export function buildStarterContent(
         flags: fromCatalogue('FVjTuBCIefAgloUU'),
         system: {
           slug: 'staff',
+          baseItem: 'staff',
+          group: 'club',
           bulk: 1,
           category: 'simple',
           carryType: 'held',
-          damage: { dice: 1, die: 'd4', damageType: 'bludgeoning', bonus: 0, splash: 0 },
+          damage: { dice: 1, die: 'd4', damageType: 'bludgeoning' },
           traits: { value: ['two-hand-d8'], rarity: 'common' },
         },
       }),
@@ -650,12 +653,13 @@ export function buildStarterContent(
         flags: fromCatalogue('tH5GirEy7YB3ZgCk'),
         system: {
           slug: 'rapier',
+          baseItem: 'rapier',
           bulk: 1,
           price: { value: { gp: 2 }, per: 1 },
           category: 'martial',
           group: 'sword',
           carryType: 'held',
-          damage: { dice: 1, die: 'd6', damageType: 'piercing', bonus: 0, splash: 0 },
+          damage: { dice: 1, die: 'd6', damageType: 'piercing' },
           traits: { value: ['deadly-d8', 'disarm', 'finesse'], rarity: 'common' },
         },
       }),
@@ -666,6 +670,9 @@ export function buildStarterContent(
         flags: fromCatalogue('hIgqLgH3YcLZBeoT'),
         system: {
           slug: 'shortbow',
+          baseItem: 'shortbow',
+          hands: '1+',
+          ammo: { baseType: 'arrows', builtIn: false, capacity: null },
           bulk: 1,
           price: { value: { gp: 3 }, per: 1 },
           category: 'martial',
@@ -673,14 +680,14 @@ export function buildStarterContent(
           carryType: 'worn',
           range: 60,
           reload: '0',
-          damage: { dice: 1, die: 'd6', damageType: 'piercing', bonus: 0, splash: 0 },
+          damage: { dice: 1, die: 'd6', damageType: 'piercing' },
           traits: { value: ['deadly-d10'], rarity: 'common' },
         },
       }),
       createDocument('Item', {
         name: isRu ? 'Стрелы' : 'Arrows',
         img: 'systems/pf2e/icons/equipment/weapons/arrows.webp',
-        type: 'consumable',
+        type: 'ammo',
         flags: fromCatalogue('w2ENw2VMPcsbif8g'),
         system: {
           slug: 'arrows',
@@ -689,7 +696,6 @@ export function buildStarterContent(
           level: 0,
           quantity: 20,
           bulk: 'L',
-          category: 'ammo',
           uses: { value: 1, max: 1, autoDestroy: true },
           traits: { value: ['consumable'], rarity: 'common' },
         },
@@ -716,10 +722,9 @@ export function buildStarterContent(
             dice: 1,
             die: 'd8',
             damageType: 'fire',
-            bonus: 0,
-            splash: 1,
             persistent: { number: 1, faces: null, type: 'fire' },
           },
+          splashDamage: { value: 1 },
           traits: {
             value: ['alchemical', 'bomb', 'consumable', 'fire', 'splash'],
             rarity: 'common',
@@ -732,6 +737,10 @@ export function buildStarterContent(
         flags: fromCatalogue('4tIVTg9wj56RrveA'),
         system: {
           slug: 'leather-armor',
+          baseItem: 'leather-armor',
+          group: 'leather',
+          strength: 0,
+          checkPenalty: -1,
           bulk: 1,
           price: { value: { gp: 2 }, per: 1 },
           category: 'light',

@@ -1,21 +1,27 @@
 <script setup lang="ts">
-import { ref } from 'vue';
-import type { ActorDocument } from '@delve/shared';
+import { ref, watch } from 'vue';
 import type { SheetContext } from '@delve/sdk';
 import { DuiButton, DuiEnrichedText, DuiIconButton, DuiTextArea, useI18n } from '@delve/ui';
 
 /** Formatted text of a sheet: read as it is, changed in the editor after a press on the pencil. */
 const props = defineProps<{
-  ctx: SheetContext<ActorDocument>;
+  ctx: Pick<SheetContext, 'editable' | 'isGm' | 'richTextEditor'>;
   text: string;
   /** What the text is about: the name of the pencil button. */
   label: string;
   name: string;
+  /** Written by the sheet and read together with the text, but not edited. */
+  before?: string;
+  /** The text belongs to something else and is only read here. */
+  fixed?: boolean;
 }>();
-const emit = defineEmits<{ save: [text: string] }>();
+const emit = defineEmits<{ save: [text: string]; editing: [open: boolean] }>();
 const { t } = useI18n();
 
 const draft = ref<string | null>(null);
+watch(draft, (now, before) => {
+  if ((now === null) !== (before === null)) emit('editing', now !== null);
+});
 
 function save(): void {
   if (draft.value !== null && draft.value !== props.text) emit('save', draft.value);
@@ -26,10 +32,15 @@ function save(): void {
 <template>
   <div class="rich" :data-testid="`pf2e-rich-${name}`">
     <template v-if="draft === null">
-      <DuiEnrichedText v-if="text.trim()" class="text" :content="text" :is-gm="ctx.isGm" />
+      <DuiEnrichedText
+        v-if="text.trim() || before"
+        class="text"
+        :content="(before ?? '') + text"
+        :is-gm="ctx.isGm"
+      />
       <p v-else class="pf2e-muted text">—</p>
       <DuiIconButton
-        v-if="ctx.editable"
+        v-if="ctx.editable && !fixed"
         class="pencil"
         icon="pencil"
         size="sm"

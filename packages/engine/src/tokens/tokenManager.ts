@@ -51,6 +51,8 @@ export interface TokenExtraEffectIcon {
   name?: string;
   img: string;
   badge?: string | null;
+  /** Condition of the token that this icon stands for: the same one with a lower value is not drawn. */
+  status?: string;
 }
 
 export interface TokenVisualState {

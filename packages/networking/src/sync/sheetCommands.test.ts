@@ -135,6 +135,28 @@ describe('sheet commands from players (phase 19)', () => {
     }
   });
 
+  it('keeps the item of a card that its speaker has used up, in bounds', async () => {
+    const { host, client, hero } = await setup();
+    const send = (item: Record<string, unknown>) =>
+      client.sendCommand({
+        type: 'chat.send',
+        content: 'Fear',
+        style: 'ic',
+        speaker: { actorId: hero.id },
+        itemId: 'scroll-spell',
+        item,
+        card: { actions: [{ label: 'Damage', actionId: 'card:spell-damage:scroll-spell' }] },
+      } as unknown as Parameters<typeof client.sendCommand>[0]);
+    const spell = { id: 'scroll-spell', type: 'spell', name: 'Fear', system: { rank: 1 } };
+    await send({ ...spell, img: 'https://evil.test/x.png', ownership: { default: 3 }, evil: 1 });
+    await send({ ...spell, system: { text: 'x'.repeat(50_000) } });
+    const [kept, tooLong] = host.listDocuments('ChatMessage');
+    const item = kept!.flags['delve']!['item'] as Record<string, unknown>;
+    expect(item).toMatchObject({ ...spell, img: '' });
+    expect(item).not.toHaveProperty('evil');
+    expect(tooLong!.flags['delve']).not.toHaveProperty('item');
+  });
+
   it('never trusts a card: sizes are bounded, junk is dropped and the degree is recomputed', () => {
     const card = sanitizeRollCard({
       kind: 'exploit',

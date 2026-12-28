@@ -13,11 +13,26 @@ import {
   type SelectOption,
   useI18n,
 } from '@delve/ui';
-import type { SaveType } from '../../constants/index.js';
+import {
+  afflictionDc,
+  afflictionKindOf,
+  afflictionSaveType,
+  stageLabel,
+} from '../../combat/afflictions.js';
+import { RECOVERY_DC } from '../../combat/persistentDamage.js';
+import { sufferedPersistentDamage } from '../../combat/persistentRecovery.js';
 import { formatTraitLabel } from '../../compendium/index.js';
 import { CONDITION_CATALOG, type ConditionSlug } from '../../conditions/index.js';
 import { documentOf } from '../../crafting/index.js';
-import { pf2eEffectLibrary, slugRef, timedConditionOf } from '../../effects/index.js';
+import {
+  activeStageOf,
+  currentSpanOf,
+  maxStageOf,
+  pf2eEffectLibrary,
+  slugRef,
+  statusOf,
+  timedConditionOf,
+} from '../../effects/index.js';
 import type { CharacterSystemData } from '../../schemas/index.js';
 import { featCategoryOf } from '../../feats/index.js';
 import {
@@ -28,11 +43,12 @@ import {
   isUnidentifiedEffect,
 } from '../../hud/effects.js';
 import { itemCard } from '../../hud/itemCards.js';
+import { persistentBadges } from '../../hud/persistent.js';
 import {
   getConditionLabel,
   getConditionOptions,
-  isEncumberedByGear,
   getSaveLabel,
+  linkedConditionsOf,
   type Pf2eLocale,
 } from '../pf2eSheetHelpers.js';
 import { actOnSheet } from '../sheetRolls.js';
@@ -57,6 +73,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const PERSISTENT = 'persistent-damage';
 const act = (action: string, ev?: MouseEvent): void => actOnSheet(props.ctx, action, ev);
 
 // ---------------------------------------------------------------------------
@@ -74,18 +91,18 @@ const active = computed(() =>
     ([, v]) => v === true || (typeof v === 'number' && v > 0),
   ),
 );
-/** The weight of the gear keeps this one: it goes away with the load, not with a button. */
-const fromBulk = computed(() => {
+/** Something keeps these on the creature: they go away with it, not with a button. */
+const linked = computed(() => {
   void props.ctx.revision.value;
-  return isEncumberedByGear(props.ctx, props.actor);
+  return linkedConditionsOf(props.ctx, props.actor);
 });
-const shown = computed((): [string, unknown][] =>
-  fromBulk.value ? [...active.value, ['encumbered', true]] : active.value,
-);
 /** The texts of the conditions are in the compendium. */
 const loaded = ref(0);
 watch(
-  () => shown.value.map(([slug]) => slugRef('condition', slug)),
+  () =>
+    [...active.value.map(([slug]) => slug), ...linked.value.map(({ slug }) => slug)].map((slug) =>
+      slugRef('condition', slug),
+    ),
   async (refs) => {
     if (refs.every((it) => pf2eEffectLibrary.lookup(it) !== undefined)) return;
     await pf2eEffectLibrary.load(refs);
@@ -93,30 +110,56 @@ watch(
   },
   { immediate: true },
 );
+const conditionRow = (slug: string, value: unknown, by?: string) => {
+  const spec = CONDITION_CATALOG[slug as ConditionSlug];
+  return {
+    slug,
+    by,
+    value: typeof value === 'number' ? value : null,
+    valued: Boolean(spec?.valued),
+    maxValue: spec?.maxValue ?? Number.POSITIVE_INFINITY,
+    label: getConditionLabel(slug, props.locale),
+    remaining: timers.value[slug] ?? '',
+    item: documentOf(slugRef('condition', slug), props.locale) ?? null,
+  };
+};
 const conditions = computed(() => {
   void loaded.value;
-  return shown.value.map(([slug, val]) => {
-    const spec = CONDITION_CATALOG[slug as ConditionSlug];
-    return {
-      slug,
-      value: typeof val === 'number' ? val : null,
-      valued: Boolean(spec?.valued),
-      maxValue: spec?.maxValue ?? 4,
-      label: getConditionLabel(slug, props.locale),
-      remaining: timers.value[slug] ?? '',
-      kept: fromBulk.value && slug === 'encumbered',
-      item: documentOf(slugRef('condition', slug), props.locale) ?? null,
-    };
-  });
+  return [
+    ...active.value
+      .filter(([slug]) => slug !== PERSISTENT)
+      .map(([slug, value]) => conditionRow(slug, value)),
+    ...linked.value.map(({ slug, value, by }) =>
+      conditionRow(slug, value, by?.[props.locale] ?? ''),
+    ),
+  ];
+});
+/** Every persistent damage is a condition of its own. */
+const persistent = computed(() => {
+  void loaded.value;
+  void props.ctx.revision.value;
+  const item = documentOf(slugRef('condition', PERSISTENT), props.locale) ?? null;
+  return persistentBadges(props.actor, props.locale, props.ctx.isGm).map((badge) => ({
+    ...badge,
+    item,
+    dc: sufferedPersistentDamage(props.actor).find(({ id }) => id === badge.id)?.dc ?? RECOVERY_DC,
+  }));
 });
 type Condition = (typeof conditions.value)[number];
 
 function addCondition(): void {
   if (!props.ctx.editable) return;
+  if (newCondSlug.value === PERSISTENT) {
+    act('edit-persistent');
+    return;
+  }
   const spec = CONDITION_CATALOG[newCondSlug.value];
   const prev = props.rawSys.conditions[newCondSlug.value];
   if (spec?.valued) {
-    const nextVal = Math.min(spec.maxValue ?? 4, (typeof prev === 'number' ? prev : 0) + 1);
+    const nextVal = Math.min(
+      spec.maxValue ?? Number.POSITIVE_INFINITY,
+      (typeof prev === 'number' ? prev : 0) + 1,
+    );
     emit('patch-conditions', { [newCondSlug.value]: nextVal });
   } else {
     emit('patch-conditions', { [newCondSlug.value]: true });
@@ -178,27 +221,36 @@ const intercessions = computed(() =>
 // ---------------------------------------------------------------------------
 // Afflictions
 // ---------------------------------------------------------------------------
-interface AfflictionStage {
-  readonly stage: number;
-  readonly damage?: string;
-  readonly description?: string;
-}
-
 const afflictions = computed(() =>
   props.actor.items
     .filter((it) => it.type === 'affliction')
+    .filter((it) => props.ctx.isGm || !isUnidentifiedEffect(it))
     .map((item) => {
-      const { category, saveDC, saveType, stages: raw } = item.system;
-      const stages = Array.isArray(raw) ? (raw as AfflictionStage[]) : [];
-      const stage = Number(item.system.stage ?? 1);
+      const { onset, stage } = statusOf(item);
+      const { damage = [], conditions: imposed = [] } = activeStageOf(item) ?? {};
       return {
         item,
-        stage,
-        last: Math.max(1, stages.length),
-        kind: formatTraitLabel(String(category ?? 'poison'), props.locale),
-        save: `${t('pf2e.common.dc')} ${Number(saveDC ?? 15)} (${getSaveLabel((saveType as SaveType) ?? 'fortitude', props.locale)})`,
-        now:
-          stage > 0 ? (stages.find((it) => it.stage === stage) ?? stages[stage - 1] ?? null) : null,
+        onset,
+        concealed: isUnidentifiedEffect(item),
+        isLast: !onset && stage >= maxStageOf(item),
+        kind: formatTraitLabel(afflictionKindOf(item) ?? 'affliction', props.locale),
+        stage: stageLabel(item, props.locale),
+        save: `${t('pf2e.common.dc')} ${afflictionDc(item)} (${getSaveLabel(afflictionSaveType(item), props.locale)})`,
+        remaining: getRemainingDurationLabel(currentSpanOf(item), props.locale, worldTime.value),
+        now: [
+          ...damage.map(({ formula, damageType, category }) =>
+            [
+              formula,
+              formatTraitLabel(damageType, props.locale).toLowerCase(),
+              category ? `(${t(`pf2e.item.damageCategories.${category}`).toLowerCase()})` : '',
+            ]
+              .filter(Boolean)
+              .join(' '),
+          ),
+          ...imposed.map(({ slug, value }) =>
+            [getConditionLabel(slug, props.locale), value ?? ''].join(' ').trim(),
+          ),
+        ].join(' · '),
       };
     }),
 );
@@ -213,22 +265,22 @@ const afflictions = computed(() =>
       </header>
       <ul>
         <Pf2eEffectRow
-          v-for="{ item, stage, last, kind, save, now } in afflictions"
+          v-for="{ item, concealed, isLast, kind, stage, save, remaining, now } in afflictions"
           :key="item.id"
           :ctx="ctx"
           :item="item"
           :name="item.name"
           :img="item.img ?? ''"
+          :concealed="concealed"
           :locale="locale"
           data-testid="pf2e-affliction-row"
           @post="act(`effect-to-chat:${item.id}`)"
         >
           <template #facts>
             <DuiBadge tone="warning">{{ kind }}</DuiBadge>
-            <DuiBadge tone="danger">
-              {{ `${t('pf2e.character.stage')} ${stage} / ${last}` }}
-            </DuiBadge>
+            <DuiBadge tone="danger">{{ stage }}</DuiBadge>
             <span class="pf2e-muted">{{ save }}</span>
+            <span class="pf2e-muted">{{ remaining }}</span>
           </template>
           <button
             type="button"
@@ -251,7 +303,7 @@ const afflictions = computed(() =>
               icon="plus"
               size="sm"
               :label="t('pf2e.effects.stageUp')"
-              :disabled="stage >= last"
+              :disabled="isLast"
               data-testid="pf2e-stage-up"
               @click="act(`increase-effect:${item.id}`)"
             />
@@ -263,9 +315,17 @@ const afflictions = computed(() =>
               @click="act(`decrease-effect:${item.id}`)"
             />
             <DuiIconButton
+              v-if="ctx.isGm"
+              :icon="concealed ? 'eye-off' : 'eye'"
+              size="sm"
+              :label="t(concealed ? 'pf2e.effects.reveal' : 'pf2e.effects.conceal')"
+              @click="act(`toggle-unidentified:${item.id}`)"
+            />
+            <DuiIconButton
               icon="pencil"
               size="sm"
               :label="t('pf2e.character.editItem')"
+              data-testid="pf2e-affliction-edit"
               @click="ctx.openItemSheet(item)"
             />
             <DuiIconButton
@@ -275,15 +335,15 @@ const afflictions = computed(() =>
               @click="remove($event, item)"
             />
           </template>
-          <template v-if="now?.damage || now?.description" #under>
-            <p class="stage">{{ [now.damage, now.description].filter(Boolean).join(' · ') }}</p>
+          <template v-if="now" #under>
+            <p class="stage">{{ now }}</p>
           </template>
         </Pf2eEffectRow>
       </ul>
     </section>
 
     <section
-      v-if="!hideEmpty || conditions.length > 0 || ctx.editable"
+      v-if="!hideEmpty || conditions.length + persistent.length > 0 || ctx.editable"
       class="pf2e-card"
       data-testid="pf2e-conditions"
     >
@@ -307,13 +367,13 @@ const afflictions = computed(() =>
           </DuiButton>
         </span>
       </header>
-      <p v-if="conditions.length === 0" class="pf2e-muted">
+      <p v-if="conditions.length + persistent.length === 0" class="pf2e-muted">
         {{ t('pf2e.character.noActiveConditions') }}
       </p>
       <ul>
         <Pf2eEffectRow
           v-for="cond in conditions"
-          :key="cond.slug"
+          :key="cond.by === undefined ? cond.slug : `linked:${cond.slug}`"
           :ctx="ctx"
           :item="cond.item"
           :name="cond.label"
@@ -323,12 +383,22 @@ const afflictions = computed(() =>
           :data-testid="`pf2e-cond-${cond.slug}`"
           @post="postCondition(cond)"
         >
-          <template v-if="cond.kept || cond.remaining" #facts>
+          <template v-if="cond.by || (cond.by === undefined && cond.remaining)" #facts>
             <span class="pf2e-muted">
-              {{ cond.kept ? t('pf2e.effects.fromBulk') : cond.remaining }}
+              {{ cond.by ? t('pf2e.effects.appliedBy', { name: cond.by }) : cond.remaining }}
             </span>
           </template>
-          <template v-if="ctx.editable && !cond.kept">
+          <span
+            v-if="cond.by !== undefined"
+            v-tooltip="t('pf2e.effects.locked')"
+            class="locked"
+            role="img"
+            tabindex="0"
+            :aria-label="t('pf2e.effects.locked')"
+          >
+            <DuiIcon name="info" :size="15" />
+          </span>
+          <template v-else-if="ctx.editable">
             <template v-if="cond.valued">
               <DuiIconButton
                 icon="plus"
@@ -352,6 +422,51 @@ const afflictions = computed(() =>
               :label="t('pf2e.common.delete')"
               data-testid="pf2e-effect-delete"
               @click="emit('patch-conditions', { [cond.slug]: null })"
+            />
+          </template>
+        </Pf2eEffectRow>
+        <Pf2eEffectRow
+          v-for="{ id, label, img, item, dc, decreaseActionId } in persistent"
+          :key="id"
+          :ctx="ctx"
+          :item="item"
+          :name="label"
+          :img="img ?? ''"
+          :locale="locale"
+          data-testid="pf2e-persistent-damage"
+          @post="act(`persistent-to-chat:${id}`)"
+        >
+          <template v-if="!ctx.isLimited">
+            <DuiIconButton
+              icon="dice-6"
+              size="sm"
+              :label="t('pf2e.persistent.roll')"
+              data-testid="pf2e-persistent-damage-roll"
+              @click="act(`persistent-damage:${id}`, $event)"
+            />
+            <DuiIconButton
+              icon="heart-pulse"
+              size="sm"
+              :label="t('pf2e.effects.recovery', { dc })"
+              data-testid="pf2e-persistent-damage-recovery"
+              @click="act(`persistent-recovery:${id}`, $event)"
+            />
+          </template>
+          <template v-if="ctx.editable">
+            <DuiIconButton
+              icon="pencil"
+              size="sm"
+              :label="t('pf2e.persistent.edit')"
+              data-testid="pf2e-persistent-damage-edit"
+              @click="act(`edit-persistent:${id}`)"
+            />
+            <DuiIconButton
+              v-if="decreaseActionId"
+              icon="trash-2"
+              size="sm"
+              :label="t('pf2e.common.delete')"
+              data-testid="pf2e-persistent-damage-remove"
+              @click="act(decreaseActionId)"
             />
           </template>
         </Pf2eEffectRow>

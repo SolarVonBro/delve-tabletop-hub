@@ -15,7 +15,12 @@ const breath = createDocument('Item', {
   id: 'breath',
   name: 'Breath',
   type: 'action',
-  system: { slug: 'breath', actionType: 'action', actions: 2, traits: { value: ['fire', 'incapacitation'] } },
+  system: {
+    slug: 'breath',
+    actionType: 'action',
+    actions: 2,
+    traits: { value: ['fire', 'incapacitation'] },
+  },
 });
 const dragonOf = (more: Record<string, unknown> = {}): ActorDocument =>
   preparePf2eActor({
@@ -26,7 +31,11 @@ const dragon = dragonOf();
 const hero = preparePf2eActor(createPf2eActor('character', 'Ronan', {}));
 const gm = { isGm: true };
 const side = (actor: ActorDocument | null) => ({ token: null, actor, source: actor });
-const of = (actor: ActorDocument | null, params: Record<string, string>, hasPlayerOwner = false): TextLink => ({
+const of = (
+  actor: ActorDocument | null,
+  params: Record<string, string>,
+  hasPlayerOwner = false,
+): TextLink => ({
   actor,
   item: breath,
   params,
@@ -44,7 +53,9 @@ describe('damage formulas of texts', () => {
       ],
     });
     expect(parseTextDamage('(2d8+7)[healing]')?.kinds).toEqual(['healing']);
-    expect(parseTextDamage('ternary(gte(5,4),2,1)d4')?.base[0]).toMatchObject({ damageType: 'untyped' });
+    expect(parseTextDamage('ternary(gte(5,4),2,1)d4')?.base[0]).toMatchObject({
+      damageType: 'untyped',
+    });
     expect(parseTextDamage('2d6 fire')).toBeNull();
     expect(parseTextDamage('(1d4)d6')).toBeNull();
   });
@@ -52,7 +63,10 @@ describe('damage formulas of texts', () => {
 
 describe('links with the numbers of their creature', () => {
   it('fills the data paths of Foundry', () => {
-    const data = rollDataOf(dragon, breath) as { actor: { level: number; system: unknown }; item: { name: string } };
+    const data = rollDataOf(dragon, breath) as {
+      actor: { level: number; system: unknown };
+      item: { name: string };
+    };
     expect(data.actor.level).toBe(7);
     expect(data.item.name).toBe('Breath');
     const { actor } = rollDataOf(hero) as {
@@ -62,12 +76,37 @@ describe('links with the numbers of their creature', () => {
     expect(actor.skills.athletics.rank).toBeTypeOf('number');
   });
 
+  it('gives persistent damage away together with the link', () => {
+    const drag = (value: string) => pf2eDamageLink({ value }, 'en', gm)?.dragItem;
+    expect(drag('1d6[persistent,fire],2[bleed]')).toMatchObject({
+      type: 'condition',
+      name: 'Persistent Damage',
+      system: {
+        slug: 'persistent-damage',
+        persistentDamage: [
+          { formula: '1d6', damageType: 'fire' },
+          { formula: '2', damageType: 'bleed' },
+        ],
+      },
+    });
+    // Other damage has to be rolled
+    expect(drag('2d6[fire],1d6[persistent,fire]')).toBeUndefined();
+    const source = { actor: dragon, item: breath };
+    const own = pf2eDamageLink({ value: '(@actor.level)d6[persistent,acid]' }, 'en', {
+      ...gm,
+      source,
+    });
+    expect(own?.dragItem?.system.persistentDamage).toMatchObject([{ formula: '7d6' }]);
+  });
+
   it('shows and rolls the damage at the level of the creature', () => {
     const params = { value: '(@actor.level)d6[fire]' };
     const source = { actor: dragon, item: breath };
     expect(pf2eDamageLink(params, 'en', { ...gm, source })?.label).toMatch(/^7d6 fire/i);
     const elite = dragonOf({ adjustment: 'elite' });
-    expect(pf2eDamageLink(params, 'en', { ...gm, source: { ...source, actor: elite } })?.altered).toBe(true);
+    expect(
+      pf2eDamageLink(params, 'en', { ...gm, source: { ...source, actor: elite } })?.altered,
+    ).toBe(true);
     const roll = prepareDamage({
       self: side(dragon),
       target: side(null),
@@ -77,7 +116,10 @@ describe('links with the numbers of their creature', () => {
       link: of(dragon, params),
       damage: { source: 'text', item: 'breath' },
     });
-    expect(roll).toMatchObject({ formula: expect.stringContaining('7d6'), traits: ['fire', 'incapacitation'] });
+    expect(roll).toMatchObject({
+      formula: expect.stringContaining('7d6'),
+      traits: ['fire', 'incapacitation'],
+    });
     // A text that belongs to nobody
     expect(pf2eDamageLink({ value: '2d6[cold]' }, 'en', gm)?.label).toMatch(/^2d6 cold/i);
   });
@@ -101,11 +143,16 @@ describe('links with the numbers of their creature', () => {
     });
     expect(mine).toMatchObject({ label: 'DC 20 Will', params: { showdc: 'all' } });
     // The GM reads the sheet of a creature: what goes to the chat still hides the DC
-    expect(pf2eCheckLink({ value: 'will', dc: '20' }, 'en', { ...viewer, knowsDc: true })?.params?.['showdc']).toBe('gm');
+    expect(
+      pf2eCheckLink({ value: 'will', dc: '20' }, 'en', { ...viewer, knowsDc: true })?.params?.[
+        'showdc'
+      ],
+    ).toBe('gm');
   });
 
   it('knows the DC against a statistic of the creature of the text', () => {
-    const { mod } = getStatistic(dragon, 'intimidation', 'en') ?? getStatistic(dragon, 'perception', 'en')!;
+    const { mod } =
+      getStatistic(dragon, 'intimidation', 'en') ?? getStatistic(dragon, 'perception', 'en')!;
     const against = getStatistic(dragon, 'intimidation', 'en') ? 'intimidation' : 'perception';
     const params = { type: 'will', against, showdc: 'all' };
     const source = { actor: dragon, item: breath };

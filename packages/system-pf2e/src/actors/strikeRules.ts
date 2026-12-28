@@ -1,5 +1,5 @@
 import type { ItemDocument } from '@delve/shared';
-import { STRIKING_RUNES } from '../inventory/index.js';
+import { STRIKING_RUNES, storedItem } from '../inventory/index.js';
 import {
   changeNumber,
   resolveRuleNumber,
@@ -12,7 +12,7 @@ import {
 } from '../rules/elements/index.js';
 import { buildRollOptions, evaluatePredicate } from '../rules/modifiers/index.js';
 import type { SpeedType } from '../constants/index.js';
-import { preparePf2eItem } from './prepareItem.js';
+import { prepareAgain, preparePf2eItem } from './prepareItem.js';
 
 /**
  * Rules that change items while an actor is prepared: `ItemAlteration`, `AdjustStrike` and `Strike`
@@ -160,7 +160,7 @@ function alterSystem(
       const next = changeNumber(mode, Math.max(0, rank), Number(value) || 0);
       return {
         ...system,
-        runes: { ...runes, striking: STRIKING_RUNES[Math.max(0, Math.min(3, next))] },
+        runes: { ...runes, striking: STRIKING_RUNES[Math.max(0, Math.min(4, next))] },
       };
     }
     case 'material-type':
@@ -203,8 +203,7 @@ export function alterItem(input: AlterationInput): AlteredItem {
   const state = { dieUpgraded: false };
   const granted: string[] = [];
   const materials = new Set<string>();
-  const { derived: _derived, ...source } = item.system as Raw;
-  let system: Raw = source;
+  let system: Raw = storedItem(item).system as Raw;
   let touched = false;
   let options: Set<string> | null = null;
   const passes = (...predicates: (typeof adjustments)[number]['predicate'][]): boolean => {
@@ -212,7 +211,9 @@ export function alterItem(input: AlterationInput): AlteredItem {
     if (!options) {
       options = new Set([
         ...rollOptions,
-        ...buildRollOptions({ item: { ...item, system } }),
+        ...buildRollOptions({
+          item: touched ? prepareAgain(item, (stored) => ({ ...stored, system }), granted) : item,
+        }),
         ...ids.map((id) => `item:id:${id}`),
         ...(input.extraItemOptions ?? []),
       ]);
@@ -270,7 +271,7 @@ export function alterItem(input: AlterationInput): AlteredItem {
     }
   }
   return {
-    item: touched ? preparePf2eItem({ ...item, system }, null, granted) : item,
+    item: touched ? prepareAgain(item, (stored) => ({ ...stored, system }), granted) : item,
     dieUpgraded: state.dieUpgraded,
     materials: [...materials],
   };
@@ -299,8 +300,8 @@ export function strikeWeapon(
         dice: strike.damage.dice,
         die: strike.damage.die,
         damageType: strike.damage.damageType,
-        bonus: strike.damage.modifier ?? 0,
       },
+      bonusDamage: { value: strike.damage.modifier ?? 0 },
       range: strike.range,
       hands: strike.handsHeld === 2 ? '2' : '1',
       traits: { value: strike.traits, rarity: 'common' },

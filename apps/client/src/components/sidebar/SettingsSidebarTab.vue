@@ -8,7 +8,6 @@ const props = defineProps<{
   coreVersion: string;
   modules: readonly InstalledPluginRecord[];
   enabledModuleIds: readonly string[];
-  hasRuleBuilder: boolean;
   systemTools?: readonly SystemToolRegistration[];
   getModuleDisplayName: (id: string, fallback: string) => string;
   getModuleDescription: (id: string, fallback: string) => string;
@@ -20,7 +19,6 @@ const emit = defineEmits<{
   'open-invite': [];
   'open-delve': [];
   'open-modules': [];
-  'open-rule-builder': [];
   'open-system-tool': [toolId: string];
   'toggle-module': [payload: { id: string; enable: boolean }];
 }>();
@@ -83,15 +81,6 @@ function toolLabel(tool: SystemToolRegistration): string {
           @click="emit('open-modules')"
         >
           {{ t('docs.settingsTab.modulesAndImport') }}
-        </DuiButton>
-        <DuiButton
-          v-if="isGm && hasRuleBuilder"
-          variant="secondary"
-          icon="sliders-horizontal"
-          size="sm"
-          @click="emit('open-rule-builder')"
-        >
-          {{ t('docs.settingsTab.ruleBuilder') }}
         </DuiButton>
       </div>
     </div>

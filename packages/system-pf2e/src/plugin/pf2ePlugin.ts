@@ -1,5 +1,5 @@
 import { readFeatSettings } from '../feats/index.js';
-import { createDocument, type ActorDocument, type ItemDocument } from '@delve/shared';
+import { USER_ROLES, createDocument, type ActorDocument, type ItemDocument } from '@delve/shared';
 import type {
   DelvePluginManifest,
   EncounterView,
@@ -8,11 +8,6 @@ import type {
   SettingDefinition,
 } from '@delve/sdk';
 import { LANGUAGE_LABELS, PF2E_I18N_EN, PF2E_I18N_RU } from '../constants/index.js';
-import {
-  PF2E_RULE_KEY_DESCRIPTORS,
-  PF2E_RULE_PRESET_TEMPLATES,
-  validateRuleElementJson,
-} from '../rules/elements/index.js';
 import {
   excludedFromInitiative,
   initiativeRoll,
@@ -30,8 +25,7 @@ import {
   preparePf2eItem,
   livePreparation,
   setLivePreparation,
-  resolveActorChange,
-  tempHpMessage,
+  actorChangeEffects,
 } from '../actors/index.js';
 
 import { PF2E_DELVE_ACTOR_MAPPER } from '../delve/delveActorMapper.js';
@@ -123,6 +117,20 @@ export const PF2E_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
     scope: 'world',
     type: 'boolean',
     default: false,
+  },
+  {
+    key: 'minimumRulesUI',
+    name: 'pf2e.settings.minimumRulesUI.name',
+    hint: 'pf2e.settings.minimumRulesUI.hint',
+    scope: 'world',
+    type: 'select',
+    default: String(USER_ROLES.ASSISTANT),
+    choices: Object.fromEntries(
+      [USER_ROLES.PLAYER, USER_ROLES.TRUSTED, USER_ROLES.ASSISTANT, USER_ROLES.GM].map((role) => [
+        role,
+        `pf2e.settings.minimumRulesUI.choices.${role}`,
+      ]),
+    ),
   },
   {
     key: 'mythic',
@@ -464,22 +472,8 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
         preparePf2eActor(actor, { ...livePreparation(), tokenId });
       ctx.registerDataPipeline({
         prepareActorData: prepareActor,
-        onActorChanged: (before, after) => {
-          const change = resolveActorChange(before, after, (actor) => prepareActor(actor));
-          if (!change) return null;
-          const { hp, tempGain } = change;
-          return {
-            systemPatch: { attributes: { hp } },
-            messages: tempGain
-              ? [
-                  {
-                    ru: tempHpMessage(after.name, tempGain, 'ru'),
-                    en: tempHpMessage(after.name, tempGain, 'en'),
-                  },
-                ]
-              : [],
-          };
-        },
+        onActorChanged: (before, after, locale) =>
+          actorChangeEffects(before, after, (actor) => prepareActor(actor), locale),
         prepareItemData: (item: ItemDocument, parentActor?: ActorDocument | null) =>
           preparePf2eItem(item, parentActor),
       });
@@ -556,15 +550,6 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
           lootsCreatures: () => ctx.getSetting<boolean>('lootableNPCs') !== false,
         }),
       );
-
-      // 11. PF2e Visual Rule Element Constructor (all 41 keys + 1-click presets + JSON validator)
-      ctx.registerRuleBuilderConfig({
-        systemId: PF2E_SYSTEM_ID,
-        titleRu: 'Конструктор Rule Elements (PF2e Remaster — 38 ключей)',
-        keys: PF2E_RULE_KEY_DESCRIPTORS,
-        templates: PF2E_RULE_PRESET_TEMPLATES,
-        validateRule: validateRuleElementJson,
-      });
 
       // 11. Built-in Bilingual PF2e Remaster Compendium Packs (RU + EN)
       const compendium = new Pf2eBilingualCompendium([

@@ -7,7 +7,6 @@ import {
   SKILL_DEFINITIONS,
   SKILL_SLUGS,
   slugifyLoreSkill,
-  slugifyPf2e,
   type CreatureSize,
   type SaveType,
   type AttributeSlug,
@@ -57,9 +56,11 @@ import {
   type InventoryBulkSummary,
 } from '../inventory/index.js';
 import { heldShield, shieldState } from './defenses.js';
-import { bulkLimits, encumberedIcon, imposeEncumbered, withModifiers } from './encumbrance.js';
+import { ConditionState, conditionIcons, type LinkedCondition } from './conditionState.js';
+import { bulkLimits, imposeEncumbered, withModifiers } from './encumbrance.js';
 import { preparePf2eItem } from './prepareItem.js';
 import { creatureKnowledge, type CreatureKnowledge } from './recallKnowledge.js';
+import { sanctified } from './sanctification.js';
 import { traitImmunities } from './traitImmunities.js';
 import type { DyingLimits } from '../combat/dying.js';
 import {
@@ -256,6 +257,8 @@ export interface NpcDerivedData {
   readonly bulk: InventoryBulkSummary;
   /** The weight of the gear made it encumbered: nobody put the condition on it. */
   readonly encumbered: boolean;
+  /** Conditions something else keeps on the creature: they are not stored with it. */
+  readonly linkedConditions: readonly LinkedCondition[];
   readonly tokenOverrides: RuleElementSynthetics['tokenOverrides'];
   readonly iwr: IwrProfile;
   readonly shield: PreparedShieldSummary | null;
@@ -363,29 +366,15 @@ export function prepareNpcData(
 
   for (const cm of sys.customModifiers) addMod(toMod(cm, 'npc'));
 
-  const activeConditions: Record<string, number | boolean> = { ...sys.conditions };
-  for (const item of preparedItems) {
-    if (item.type === 'condition' && item.system.active !== false) {
-      const slug =
-        typeof item.system.slug === 'string' && item.system.slug
-          ? item.system.slug
-          : slugifyPf2e(item.name);
-      const valObj = item.system.value as { isValued?: boolean; value?: number | null } | undefined;
-      activeConditions[slug] =
-        valObj?.isValued && typeof valObj.value === 'number' ? valObj.value : true;
-    }
-  }
+  const conditions = new ConditionState(sys.conditions, preparedItems);
+  const activeConditions = conditions.active;
   const written = sys.attributes.iwr;
   const ownIwr: IwrProfile = {
     ...written,
     immunities: [...written.immunities, ...traitImmunities(sys.traits.value, written.immunities)],
   };
   const npcImmuneSet = new Set(ownIwr.immunities.map((im) => im.type.toLowerCase()));
-  if (npcImmuneSet.size > 0) {
-    for (const cKey of Object.keys(activeConditions)) {
-      if (npcImmuneSet.has(cKey.toLowerCase())) delete activeConditions[cKey];
-    }
-  }
+  conditions.dropImmune(npcImmuneSet);
   const ruleBatches = collectRuleBatches({
     source: `npc:${actor.name}`,
     level: effectiveLevel,
@@ -423,9 +412,9 @@ export function prepareNpcData(
         conditions: conditionValues(activeConditions),
       },
     });
-  addMemoryConditions(ruleBatches, activeConditions, npcImmuneSet, () => runRules(optionsNow()));
+  addMemoryConditions(ruleBatches, conditions, npcImmuneSet, () => runRules(optionsNow()));
   const carried = preparedItems.filter(isPhysicalItem).map(bulkItemOf);
-  const encumbered = imposeEncumbered(activeConditions, options.encumbrance, npcImmuneSet, () => {
+  const encumbered = imposeEncumbered(conditions, options.encumbrance, npcImmuneSet, () => {
     const rollOptions = optionsNow();
     const { modifiers, activeEffectLikes, sizeOverride } = runRules(rollOptions);
     const own = structuredClone(sys);
@@ -441,7 +430,8 @@ export function prepareNpcData(
 
   const baseRollOptions = optionsNow();
   const synthetics = runRules(baseRollOptions);
-  if (encumbered) synthetics.tokenOverrides.effectIcons.push(encumberedIcon());
+  const linkedConditions = conditions.linked(npcImmuneSet);
+  synthetics.tokenOverrides.effectIcons.push(...conditionIcons(linkedConditions, actor));
   const rollOptions = new Set<string>(baseRollOptions);
   for (const opt of synthetics.rollOptions) rollOptions.add(opt);
   for (const trait of synthetics.actorTraits.remove) rollOptions.delete(`self:trait:${trait}`);
@@ -644,8 +634,9 @@ export function prepareNpcData(
     otherSkills[slug] = skillReport({ slug, labelRu: ru, base: null, special: [] }, attribute);
   }
 
+  const items = preparedItems.map((it) => sanctified(it, sys.traits.value));
   const strikeSetup: NpcStrikeSetup = {
-    items: preparedItems,
+    items,
     synthetics,
     rollOptions,
     domainMap,
@@ -653,9 +644,7 @@ export function prepareNpcData(
     extraModifiers: makeTemplateMod('strike-attack-roll'),
   };
   const strikes: PreparedNpcStrike[] = [
-    ...preparedItems
-      .filter((it) => it.type === 'melee')
-      .map((it) => prepareNpcStrike(it, strikeSetup)),
+    ...items.filter((it) => it.type === 'melee').map((it) => prepareNpcStrike(it, strikeSetup)),
     // Attacks of `Strike` rules become NPC attacks; the last rule with a slug wins
     ...[...new Map(synthetics.strikes.map((s) => [s.slug, s] as const)).values()]
       .filter((s) => evaluatePredicate(s.predicate, rollOptions))
@@ -798,6 +787,7 @@ export function prepareNpcData(
     strikes,
     bulk,
     encumbered,
+    linkedConditions,
     tokenOverrides: synthetics.tokenOverrides,
     iwr: mergedIwr,
     shield,
@@ -812,7 +802,7 @@ export function prepareNpcData(
 
   return {
     ...actor,
-    items: preparedItems,
+    items,
     system: {
       ...sourceSys,
       derived,

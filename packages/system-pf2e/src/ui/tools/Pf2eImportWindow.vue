@@ -83,7 +83,7 @@ const previewSummary = computed(() => {
   for (const item of actor.items) {
     if (item.type === 'feat') feats += 1;
     else if (item.type === 'spell') spells += 1;
-    else if (['weapon', 'armor', 'shield', 'equipment', 'consumable', 'backpack'].includes(item.type)) {
+    else if (['weapon', 'armor', 'shield', 'equipment', 'consumable', 'ammo', 'book', 'backpack'].includes(item.type)) {
       equipment += 1;
     }
     const itemRules = (item.system as Record<string, unknown>).rules;

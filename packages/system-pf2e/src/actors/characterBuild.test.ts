@@ -154,7 +154,7 @@ describe('statistics', () => {
       slug: 'deviant',
       label: 'Deviant Ability',
       extends: 'arcana',
-      baseModifier: 1,
+      baseModifier: { mod: 1 },
     });
     const actor = preparePf2eActor(hero([deviant], { proficiencies: { skills: { arcana: 1 } } }));
     const arcana = (actor.system.derived as unknown as CharacterDerivedData).skills.arcana

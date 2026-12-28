@@ -18,11 +18,12 @@ import { livePreparation, preparePf2eActor, type NpcDerivedData } from '../actor
 import {
   AFFLICTION_SAVE,
   afflictionDc,
+  afflictionName,
   stageAfterSave,
-  stageDamageRoll,
 } from '../combat/afflictions.js';
 import { readPersistentDamage } from '../combat/persistence.js';
 import { persistentTypeName, RECOVERY_DC } from '../combat/persistentDamage.js';
+import { sufferedPersistentDamage } from '../combat/persistentRecovery.js';
 import {
   CONDITION_CATALOG,
   normalizeConditionSlug,
@@ -36,10 +37,13 @@ import {
   itemSlugOf,
   pf2eEffectLibrary,
   slugRef,
+  statusOf,
+  withStatus,
 } from '../effects/index.js';
-import { num, rec, text } from '../hud/shared.js';
+import { num, publicImgOf, publicNameOf, rec, text } from '../hud/shared.js';
 import { getStatistic } from '../hud/stats.js';
 import { resolvePf2eIcon } from '../icons/index.js';
+import { TRICK_MAGIC_ITEM } from '../magic/index.js';
 import { calculateDegreeOfSuccess } from '../rules/modifiers/index.js';
 import { createPf2eItem } from '../schemas/index.js';
 import { actionCheckOf, type OutcomeSink, type Until } from './actionChecks.js';
@@ -66,9 +70,7 @@ type Who = 'self' | 'target';
 const CREATURES = new Set(['character', 'npc', 'familiar']);
 
 const prepared = (actor: ActorDocument | null): ActorDocument | null =>
-  !actor || actor.system.derived !== undefined
-    ? actor
-    : preparePf2eActor(actor, livePreparation());
+  !actor || actor.system.derived !== undefined ? actor : preparePf2eActor(actor, livePreparation());
 
 /** Conditions of a token and its actor by slug. */
 export function conditionsOf(
@@ -190,7 +192,8 @@ export function resolveCheck(input: CheckTargetInput): CheckTargetResult | null 
   const ru = (input.locale ?? 'ru') === 'ru';
   const target = prepared(input.targetActor);
   if (check.action === RECOVERY) {
-    const entry = readPersistentDamage(input.actor).find(({ id }) => id === check.item);
+    const suffered = sufferedPersistentDamage(prepared(input.actor));
+    const entry = suffered.find(({ id }) => id === check.item);
     return entry ? { dc: entry.dc ?? RECOVERY_DC } : null;
   }
   if (check.action === AFFLICTION_SAVE) {
@@ -371,7 +374,10 @@ function recoveryOutcome(
   };
 }
 
-/** The affliction moves to another stage, which deals its damage, or ends. */
+/**
+ * The affliction moves to another stage or ends. What the stage does to the creature follows from the
+ * change of the item (`afflictionEvents.ts`).
+ */
 function afflictionOutcome(
   { check, degree, actor }: CheckOutcomeInput,
   t: (ru: string, en: string) => string,
@@ -379,32 +385,121 @@ function afflictionOutcome(
 ): CheckOutcomeResult | null {
   const item = afflictionOf(actor, check);
   if (!item || !degree) return null;
-  const before = Math.max(1, num(item.system.stage, 1));
-  const { stage, successes } = stageAfterSave(item, degree);
+  const name = afflictionName(item, locale);
+  const before = statusOf(item);
+  const { stage, successes, repeats = false } = stageAfterSave(item, degree);
   if (stage === 0) {
     return {
       changes: [{ who: 'self', removeItemIds: [item.id] }],
-      lines: [t(`Недуг прошёл: ${item.name}`, `The affliction is over: ${item.name}`)],
+      lines: [t(`Недуг прошёл: ${name}`, `The affliction is over: ${name}`)],
     };
   }
-  const moved: ItemDocument = {
-    ...item,
-    system: { ...item.system, stage, virulentSuccesses: successes },
+  const moved = withStatus(item, {
+    stage,
+    progress: successes,
+    repeats: repeats ? before.repeats + 1 : before.repeats,
+    // The time of the stage starts anew, that of the onset goes on
+    entered: before.onset ? before.entered : null,
+  });
+  const line = (): string => {
+    if (before.onset) {
+      return t(
+        `Недуг подействует, когда пройдёт инкубационный период: стадия ${stage}`,
+        `The affliction takes hold after its onset: stage ${stage}`,
+      );
+    }
+    if (repeats) return t(`Стадия ${stage} повторяется`, `Stage ${stage} repeats`);
+    if (stage !== before.stage) {
+      return t(`Стадия: ${before.stage} → ${stage}`, `Stage: ${before.stage} → ${stage}`);
+    }
+    return t(
+      `Стадия прежняя: ${stage} (нужен ещё один успех подряд)`,
+      `The stage stays: ${stage} (one more success in a row is needed)`,
+    );
   };
-  const damage = stage === before ? null : stageDamageRoll(item, stage, locale);
   return {
     changes: [{ who: 'self', removeItemIds: [item.id], addItems: [moved] }],
-    lines: [
-      stage === before
-        ? successes > 0
-          ? t(
-              `Стадия прежняя: ${stage} (нужен ещё один успех подряд)`,
-              `The stage stays: ${stage} (one more success in a row is needed)`,
-            )
-          : t(`Стадия прежняя: ${stage}`, `The stage stays: ${stage}`)
-        : t(`Стадия: ${before} → ${stage}`, `Stage: ${before} → ${stage}`),
+    lines: [line()],
+  };
+}
+
+interface LastingEffect {
+  readonly slug: string;
+  readonly description: string;
+  readonly icon: string;
+  readonly onToken: boolean;
+  /** What our rules read from it. */
+  readonly mark: Record<string, unknown>;
+}
+
+/** An effect of ours that lasts by the turns of the creature it comes from. */
+function lastingEffect(
+  name: string,
+  until: Until,
+  from: { readonly actor: ActorDocument | null; readonly token: TokenDocument | null },
+  extra: LastingEffect,
+): ItemDocument {
+  const item = createPf2eItem(
+    'effect',
+    name,
+    {
+      slug: extra.slug,
+      description: extra.description,
+      duration: {
+        value: until === 'turn-end' ? 0 : 1,
+        unit: 'rounds',
+        expiry: until === 'next-turn-start' ? 'turn-start' : 'turn-end',
+        sustained: false,
+      },
+      tokenIconShow: extra.onToken,
+    },
+    { img: extra.icon },
+  );
+  const origin = { actor: from.actor?.id ?? null, token: from.token?.id ?? null, item: null };
+  return {
+    ...item,
+    system: { ...item.system, context: { origin } },
+    flags: { ...item.flags, pf2e: { ...extra.mark, untilNextTurn: until !== 'turn-end' } },
+  };
+}
+
+/** A tricked scroll or wand can be used until the end of the turn without another check. */
+function trickOutcome(
+  { actor, token, check, degree }: CheckOutcomeInput,
+  t: (ru: string, en: string) => string,
+  locale: Locale,
+): CheckOutcomeResult | null {
+  const item = actor?.items.find((it) => it.id === check.item);
+  if (!actor || !item || (degree !== 'success' && degree !== 'criticalSuccess')) return null;
+  const isSame = (it: ItemDocument): boolean =>
+    rec(rec(rec(it.flags).pf2e).trickedItem).item === item.id;
+  const name = publicNameOf(item, locale);
+  const effect = lastingEffect(
+    `${TRICK_MAGIC_ITEM[locale]}: ${name}`,
+    'turn-end',
+    { actor, token },
+    {
+      slug: 'effect-trick-magic-item',
+      description: t(
+        `До конца хода можно применять предмет «${name}» без новой проверки.`,
+        `${name} can be used without another check until the end of the turn.`,
+      ),
+      icon: publicImgOf(item),
+      onToken: false,
+      mark: { trickedItem: { item: item.id, skill: check.statistic } },
+    },
+  );
+  return {
+    changes: [
+      {
+        who: 'self',
+        addItems: [effect],
+        removeItemIds: actor.items.filter(isSame).map((it) => it.id),
+      },
     ],
-    rolls: damage ? [damage] : [],
+    lines: [
+      t(`Предмет подчинился до конца хода: ${name}`, `Usable until the end of the turn: ${name}`),
+    ],
   };
 }
 
@@ -415,6 +510,7 @@ export function resolveCheckOutcome(input: CheckOutcomeInput): CheckOutcomeResul
 
   if (check.action === RECOVERY) return recoveryOutcome(input, t, locale);
   if (check.action === AFFLICTION_SAVE) return afflictionOutcome(input, t, locale);
+  if (check.action === TRICK_MAGIC_ITEM.slug) return trickOutcome(input, t, locale);
 
   if (check.action === 'recall-knowledge' && !check.statistic) {
     return { changes: [], ...knowledgeReport(input, locale) };
@@ -479,41 +575,8 @@ export function resolveCheckOutcome(input: CheckOutcomeInput): CheckOutcomeResul
   const lasting = (
     name: string,
     { until, by }: { readonly until: Until; readonly by: Who },
-    extra: {
-      slug: string;
-      description: string;
-      icon: string;
-      onToken: boolean;
-      mark: Record<string, unknown>;
-    },
-  ): ItemDocument => {
-    const item = createPf2eItem(
-      'effect',
-      name,
-      {
-        slug: extra.slug,
-        description: extra.description,
-        duration: {
-          value: until === 'turn-end' ? 0 : 1,
-          unit: 'rounds',
-          expiry: until === 'next-turn-start' ? 'turn-start' : 'turn-end',
-          sustained: false,
-        },
-        tokenIconShow: extra.onToken,
-      },
-      { img: resolvePf2eIcon(extra.icon, 'condition') },
-    );
-    const origin = {
-      actor: sides[by].actor?.id ?? null,
-      token: sides[by].token?.id ?? null,
-      item: null,
-    };
-    return {
-      ...item,
-      system: { ...item.system, context: { origin } },
-      flags: { ...item.flags, pf2e: { ...extra.mark, untilNextTurn: until !== 'turn-end' } },
-    };
-  };
+    extra: LastingEffect,
+  ): ItemDocument => lastingEffect(name, until, sides[by], extra);
 
   const sink: OutcomeSink = {
     holds: ['grabbed', 'restrained'].some(
@@ -534,7 +597,7 @@ export function resolveCheckOutcome(input: CheckOutcomeInput): CheckOutcomeResul
         lasting(conditionName(slug), lasts, {
           slug: `effect-${check.action}-${slug}`,
           description: '',
-          icon: `icons/conditions/${slug}.webp`,
+          icon: resolvePf2eIcon(`icons/conditions/${slug}.webp`, 'condition'),
           onToken: false,
           mark: { timedCondition: slug },
         }),
@@ -608,7 +671,7 @@ export function resolveCheckOutcome(input: CheckOutcomeInput): CheckOutcomeResul
                 'Застигнут врасплох против атак ближнего боя второго участника Финта.',
                 'Off-guard against melee attacks of the other creature in the Feint.',
               ),
-          icon: 'icons/conditions/off-guard.webp',
+          icon: resolvePf2eIcon('icons/conditions/off-guard.webp', 'condition'),
           onToken: true,
           mark: {
             offGuardAgainst: {

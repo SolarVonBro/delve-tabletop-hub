@@ -74,7 +74,7 @@ function fighter(): ActorDocument {
           category: 'martial',
           group: 'sword',
           carryType: 'held',
-          damage: { dice: 1, die: 'd8', damageType: 'slashing', bonus: 0, splash: 0 },
+          damage: { dice: 1, die: 'd8', damageType: 'slashing' },
           traits: { value: ['versatile-p'], rarity: 'common' },
         },
       }),
@@ -198,7 +198,7 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
     const missing: string[] = [];
     for (const filePath of walkFiles(UI_DIR, (f) => f.endsWith('.vue'))) {
       const src = readFileSync(filePath, 'utf8');
-      for (const m of src.matchAll(/\bt\('(pf2e\.[\w.]+)'/g)) {
+      for (const m of src.matchAll(/'(pf2e\.\w+\.[\w.-]*\w)'/g)) {
         if (!known.has(m[1]!)) missing.push(`${filePath}: ${m[1]}`);
       }
     }
@@ -363,7 +363,7 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
       type: 'weapon',
       system: {
         category: 'martial',
-        damage: { dice: 1, die: 'd8', damageType: 'slashing', bonus: 0, splash: 0 },
+        damage: { dice: 1, die: 'd8', damageType: 'slashing' },
       },
     });
     const { ctx, updates } = makeCtx(sword, { documentType: 'Item' });
@@ -421,7 +421,7 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
     const offenders: string[] = [];
     for (const filePath of walkFiles(
       UI_DIR,
-      (f) => /\.(vue|ts)$/.test(f) && !f.endsWith('.test.ts'),
+      (f) => /\.(vue|ts)$/.test(f) && !/\.test(kit)?\.ts$/.test(f),
     )) {
       const src = readFileSync(filePath, 'utf8');
       for (const m of src.matchAll(/from '([^']+)'/g)) {
@@ -429,6 +429,12 @@ describe('PF2e system bundle: sheets, browser and builder through the SDK (phase
         if (
           spec.startsWith('.') ||
           ['vue', '@delve/ui', '@delve/shared', '@delve/sdk'].includes(spec)
+        )
+          continue;
+        // The code editor is a file of its own, read when it is opened: nothing else may bring it in
+        if (
+          /[\\/]codeMirror\.ts$/.test(filePath) &&
+          /^(codemirror|@codemirror\/|@lezer\/)/.test(spec)
         )
           continue;
         offenders.push(`${filePath}: ${spec}`);

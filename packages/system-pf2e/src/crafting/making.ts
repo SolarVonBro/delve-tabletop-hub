@@ -8,7 +8,7 @@ import {
   withItemSystem,
   type HudLocale,
 } from '../hud/shared.js';
-import { carryPatch, findStack, itemQuantity } from '../inventory/index.js';
+import { carryPatch, findStack, itemQuantity, storedItem } from '../inventory/index.js';
 import { ownBatch, withPrepared, type CraftingAbility, type PreparedFormula } from './abilities.js';
 import type { Formula } from './formulas.js';
 import { temporaryItems, withResource, withoutThings, type SpecialResource } from './resources.js';
@@ -32,10 +32,11 @@ export interface MakeOptions {
 /** A new thing by the formula, for the actor. */
 export function makeItem(
   prepared: ActorDocument,
-  { item }: Pick<Formula, 'item'>,
+  formula: Pick<Formula, 'item'>,
   quantity: number,
   { temporary = false, held = false }: MakeOptions = {},
 ): ItemDocument {
+  const item = storedItem(formula.item);
   const now = Date.now();
   const copy = { ...structuredClone(item), id: generateId(), createdAt: now, updatedAt: now };
   const traits = traitsOf(item);

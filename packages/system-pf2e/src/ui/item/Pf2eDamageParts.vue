@@ -13,6 +13,8 @@ import { formatTraitLabel } from '../../compendium/index.js';
 import { DAMAGE_CATEGORIES, DAMAGE_TYPES } from '../../constants/index.js';
 import { DAMAGE_MATERIALS } from '../../damage/index.js';
 import type { Pf2eLocale } from '../pf2eSheetHelpers.js';
+import Pf2eTagField from './Pf2eTagField.vue';
+import { canBeHealing } from './spell/spellForm.js';
 
 export interface DamagePartRow {
   readonly id: string;
@@ -22,8 +24,6 @@ export interface DamagePartRow {
   readonly kinds?: readonly string[];
   readonly materials?: readonly string[];
   readonly applyMod?: boolean;
-  /** Added with every step of heightening. */
-  readonly step?: string;
 }
 
 /** Damage of a spell or of a creature's attack: one row per part. */
@@ -33,8 +33,8 @@ const props = defineProps<{
   editable: boolean;
   /** A spell also has healing, materials and the attribute modifier. */
   spell?: boolean;
-  /** Shows what every part gains with a step of heightening. */
-  steps?: boolean;
+  /** The parts of a higher rank: damage stays damage and healing stays healing. */
+  layer?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -52,19 +52,18 @@ const categoryOptions = computed<SelectOption<string>[]>(() => [
   { value: '', label: '—' },
   ...DAMAGE_CATEGORIES.map((c) => ({ value: c, label: t(`pf2e.item.damageCategories.${c}`) })),
 ]);
-const materialOptions = computed<SelectOption<string>[]>(() => [
-  { value: '', label: '—' },
-  ...DAMAGE_MATERIALS.map((m) => ({ value: m, label: formatTraitLabel(m, props.locale) })),
-]);
-const kindOptions = computed<SelectOption<string>[]>(() =>
+const materialOptions = computed<SelectOption<string>[]>(() =>
+  DAMAGE_MATERIALS.map((m) => ({ value: m, label: formatTraitLabel(m, props.locale) })),
+);
+const kindOptions = (part: DamagePartRow): SelectOption<string>[] =>
   ['damage', 'healing', 'damage,healing'].map((kinds) => ({
     value: kinds,
     label: kinds
       .split(',')
       .map((kind) => t(`pf2e.item.damageKinds.${kind}`))
       .join(' + '),
-  })),
-);
+    disabled: kinds !== 'damage' && !canBeHealing(part),
+  }));
 </script>
 
 <template>
@@ -95,30 +94,13 @@ const kindOptions = computed<SelectOption<string>[]>(() =>
       />
       <template v-if="spell">
         <DuiSelect
+          v-if="!layer"
           :model-value="(part.kinds ?? ['damage']).join(',')"
-          :options="kindOptions"
+          :options="kindOptions(part)"
           :label="t('pf2e.item.damageKind')"
           :disabled="!editable"
           size="sm"
           @update:model-value="emit('update', part.id, { kinds: String($event).split(',') })"
-        />
-        <DuiSelect
-          :model-value="part.materials?.[0] ?? ''"
-          :options="materialOptions"
-          :label="t('pf2e.item.material')"
-          :disabled="!editable"
-          size="sm"
-          @update:model-value="
-            emit('update', part.id, { materials: $event ? [String($event)] : [] })
-          "
-        />
-        <DuiTextField
-          v-if="steps"
-          :model-value="part.step ?? ''"
-          :label="t('pf2e.item.heightenDamageDelta')"
-          :disabled="!editable"
-          size="sm"
-          @update:model-value="emit('update', part.id, { step: $event })"
         />
         <DuiCheckbox
           :model-value="part.applyMod === true"
@@ -126,6 +108,18 @@ const kindOptions = computed<SelectOption<string>[]>(() =>
           :disabled="!editable"
           @update:model-value="emit('update', part.id, { applyMod: Boolean($event) })"
         />
+        <div class="materials">
+          <span class="pf2e-muted">{{ t('pf2e.item.material') }}</span>
+          <Pf2eTagField
+            :values="part.materials ?? []"
+            :options="materialOptions"
+            :placeholder="t('pf2e.itemSheet.addMaterial')"
+            :editable="editable"
+            :locale="locale"
+            test-id="pf2e-damage-materials"
+            @change="emit('update', part.id, { materials: $event })"
+          />
+        </div>
       </template>
       <DuiIconButton
         v-if="editable"
@@ -150,15 +144,24 @@ const kindOptions = computed<SelectOption<string>[]>(() =>
 }
 .part {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
   align-items: end;
   gap: 8px;
+  position: relative;
   width: 100%;
-  padding: 8px;
+  padding: 8px 44px 8px 8px;
   border: 1px solid var(--dui-border);
   border-radius: var(--dui-radius-sm);
 }
+.materials {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: 4px;
+}
+/* Beside the first row of fields, below their labels */
 .remove {
-  justify-self: end;
+  position: absolute;
+  top: 33px;
+  right: 8px;
 }
 </style>

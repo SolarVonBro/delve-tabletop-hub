@@ -1,5 +1,13 @@
 import type { ClockCombatant, EffectTrackInput, EffectTrackResult, GameClock } from '@delve/sdk';
 import type { ActorDocument, ItemDocument } from '@delve/shared';
+import {
+  activeStageOf,
+  onsetOf,
+  stageKeyOf,
+  statusOf,
+  withStatus,
+  type TimeSpan,
+} from './afflictionData.js';
 import { removeWithGrants } from './grants.js';
 
 type Raw = Record<string, unknown>;
@@ -94,6 +102,103 @@ function isOver(item: ItemDocument, clock: GameClock, bearer: CreatureRef): bool
   return began === current && isSame(now, originOf(item) ?? bearer);
 }
 
+/** Initiative the turns of the creature itself are counted by. */
+const initiativeOf = (clock: GameClock, bearer: CreatureRef): number | null =>
+  clock.combat?.combatants.find((c) => isSame(c, bearer))?.initiative ??
+  currentOf(clock)?.initiative ??
+  null;
+
+interface Moment {
+  readonly value: number;
+  readonly initiative: number | null;
+}
+
+/** A part of the affliction as something of its own to measure; it ends with a turn of the creature. */
+const measured = (item: ItemDocument, span: TimeSpan, since: Moment): ItemDocument => ({
+  ...item,
+  system: {
+    ...item.system,
+    duration: { ...span, expiry: 'turn-end' },
+    start: { ...since, itemId: item.id },
+  },
+});
+
+/** What the affliction is counting down now: its onset or the current stage. */
+export function currentSpanOf(item: ItemDocument): ItemDocument {
+  const { onset, entered } = statusOf(item);
+  const span = (onset ? onsetOf(item) : activeStageOf(item)?.duration) ?? {
+    value: -1,
+    unit: 'unlimited',
+  };
+  const began = entered?.key === stageKeyOf(item) ? entered : null;
+  const piece = measured(item, span, began ?? { value: 0, initiative: null });
+  // The host has not written down the beginning yet: all of it is left
+  return began ? piece : { ...piece, system: { ...piece.system, start: null } };
+}
+
+interface AfflictionTick {
+  readonly item: ItemDocument;
+  readonly isOver?: boolean;
+  /** The time of the stage has just run out. */
+  readonly savesNow?: boolean;
+}
+
+/**
+ * The onset ends with the first stage, a stage with a saving throw, and the whole affliction when its
+ * longest time has passed. `null` = nothing has happened.
+ */
+function tickAffliction(
+  item: ItemDocument,
+  clock: GameClock,
+  bearer: CreatureRef,
+): AfflictionTick | null {
+  const now: Moment = { value: clock.worldTime, initiative: initiativeOf(clock, bearer) };
+  const enter = (it: ItemDocument): ItemDocument =>
+    withStatus(it, { entered: { key: stageKeyOf(it), ...now, saveDue: false } });
+  const begun = (it: ItemDocument): ItemDocument => ({
+    ...it,
+    system: { ...it.system, start: { ...now, itemId: it.id }, expired: false },
+  });
+  // What began before the encounter is counted by the turns of the creature as well
+  const hasPassed = (it: ItemDocument): boolean => {
+    const start = rec(it.system.start);
+    const initiative = start.initiative ?? now.initiative;
+    return isOver(
+      { ...it, system: { ...it.system, start: { ...start, initiative } } },
+      clock,
+      bearer,
+    );
+  };
+
+  const isNew = rec(item.system.start).itemId !== item.id;
+  const { entered } = statusOf(item);
+  let current = isNew ? begun(item) : item;
+  if (isNew || entered?.key !== stageKeyOf(item)) {
+    // The longest time counts from the first stage on
+    if (entered?.key === 'onset') current = begun(current);
+    current = enter(current);
+  } else if (statusOf(current).onset && hasPassed(currentSpanOf(current))) {
+    current = enter(begun(withStatus(current, { onset: false })));
+  }
+  if (!statusOf(current).onset) {
+    const { duration } = current.system;
+    const expiry = text(rec(duration).expiry) || 'turn-end';
+    const whole = {
+      ...current,
+      system: { ...current.system, duration: { ...rec(duration), expiry } },
+    };
+    if (hasPassed(whole)) return { item: current, isOver: true };
+    const stage = statusOf(current).entered;
+    if (stage && !stage.saveDue && hasPassed(currentSpanOf(current))) {
+      return {
+        item: withStatus(current, { entered: { ...stage, saveDue: true } }),
+        savesNow: true,
+      };
+    }
+  }
+  return current === item ? null : { item: current };
+}
+
 /** The condition this effect only measures the time of. */
 export function timedConditionOf(item: ItemDocument): string | null {
   return item.type === 'effect' ? text(rec(item.flags.pf2e).timedCondition) || null : null;
@@ -124,9 +229,12 @@ export function comesFrom(
 
 /**
  * What time does to the effects of an actor: new ones get their beginning, those that have run out go
- * (or stop working, if the world keeps them), and the conditions they measured go with them.
+ * (or stop working, if the world keeps them), and the conditions they measured go with them. Afflictions
+ * go through their onset and stages.
  */
-export function trackEffects(input: EffectTrackInput): EffectTrackResult | null {
+export function trackEffects(
+  input: EffectTrackInput,
+): (EffectTrackResult & { readonly savesDue: readonly ItemDocument[] }) | null {
   const { actor, token, clock } = input;
   const keep = input.getSetting?.('removeExpiredEffects') === false;
   // A familiar is not in the encounter: its master's turn counts
@@ -138,10 +246,19 @@ export function trackEffects(input: EffectTrackInput): EffectTrackResult | null 
   const updated: ItemDocument[] = [];
   const gone: string[] = [];
   const endConditions: string[] = [];
+  const savesDue: ItemDocument[] = [];
   for (const item of actor.items) {
+    if (item.type === 'affliction' && item.system.expired !== true) {
+      const tick = tickAffliction(item, clock, bearer);
+      if (tick?.isOver && !keep) gone.push(item.id);
+      else if (tick?.isOver) {
+        updated.push({ ...tick.item, system: { ...tick.item.system, expired: true } });
+      } else if (tick) updated.push(tick.item);
+      if (tick?.savesNow) savesDue.push(tick.item);
+    }
     if (item.type !== 'effect') continue;
-    const measured = timedConditionOf(item);
-    if (measured && !input.conditions.includes(measured)) {
+    const condition = timedConditionOf(item);
+    if (condition && !input.conditions.includes(condition)) {
       gone.push(item.id);
       continue;
     }
@@ -154,9 +271,9 @@ export function trackEffects(input: EffectTrackInput): EffectTrackResult | null 
     const known = rec(item.system.start).itemId === item.id;
     const current = known ? item : begin(item, clock);
     const over = isOver(current, clock, bearer);
-    if (over && (measured || !keep)) {
+    if (over && (condition || !keep)) {
       gone.push(item.id);
-      if (measured) endConditions.push(measured);
+      if (condition) endConditions.push(condition);
     } else if (over !== (current.system.expired === true)) {
       updated.push({ ...current, system: { ...current.system, expired: over } });
     } else if (!known) {
@@ -169,6 +286,7 @@ export function trackEffects(input: EffectTrackInput): EffectTrackResult | null 
   return {
     items: updated,
     removeItemIds: actor.items.filter((it) => !left.has(it.id)).map((it) => it.id),
+    savesDue,
     // Somebody else may still hold the creature
     endConditions: endConditions.filter(
       (slug) => !conditionTimers(actor).some((c) => c.slug === slug && left.has(c.item.id)),

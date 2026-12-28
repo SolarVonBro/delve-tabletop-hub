@@ -11,6 +11,7 @@ import {
 } from '../constants/index.js';
 import type { CharacterBiography } from '../schemas/index.js';
 import { legacyScoreToModifier, preparePf2eActor } from '../actors/index.js';
+import { withEmbeddedSpells } from '../magic/embeddedSpell.js';
 import {
   hazardSystem,
   mapFoundryActorItem,
@@ -168,10 +169,9 @@ export function importPathbuilder2eJson(
                 : String(w.damageType ?? 'S').toUpperCase() === 'B'
                   ? 'bludgeoning'
                   : 'slashing',
-            bonus: Number(w.extraDamage ?? 0) || 0,
-            splash: 0,
             persistent: null,
           },
+          bonusDamage: { value: Number(w.extraDamage ?? 0) || 0 },
           equipped: true,
           carryType: 'held',
           runes: { potency: pot, striking: str, property: propRunes },
@@ -201,6 +201,7 @@ export function importPathbuilder2eJson(
           speedPenalty: Math.min(0, Math.trunc(Number(a.speedPenalty ?? 0))),
           strength: typeof a.strength === 'number' ? a.strength : null,
           equipped: a.worn !== false,
+          invested: a.worn !== false && (pot > 0 || res !== ''),
           runes: { potency: pot, resilient: res, property: [] },
         }),
       );
@@ -414,7 +415,7 @@ export function importFoundryPf2eActor(
     cha: extractAb('cha'),
   };
 
-  const embeddedItems: ItemDocument[] = [];
+  let embeddedItems: ItemDocument[] = [];
   if (Array.isArray(doc.items)) {
     for (const rawIt of withHeldSpells(doc.items as Record<string, unknown>[])) {
       const itType = String(rawIt.type ?? 'equipment') as Pf2eItemType;
@@ -439,6 +440,7 @@ export function importFoundryPf2eActor(
         warnings.push(`Item "${itName}" (${itType}) normalized as equipment.`);
       }
     }
+    embeddedItems = withEmbeddedSpells(embeddedItems);
   }
 
   if (actorType === 'character') {

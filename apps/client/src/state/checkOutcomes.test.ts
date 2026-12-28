@@ -34,7 +34,7 @@ function makeWorld(result: () => CheckOutcomeResult | null) {
     setConditions: vi.fn(),
     setSystem: vi.fn(),
     changeItems: vi.fn(),
-    removeItems: vi.fn(),
+    changeActorItems: vi.fn(),
   };
   const actorOf = (tok: TokenDocument): ActorDocument => (tok.actorId === hero.id ? hero : ogre);
   const automation = {
@@ -122,6 +122,22 @@ describe('result of a check', () => {
     });
   });
 
+  it('gives items to an actor that has no token, and takes them back', async () => {
+    const { world, calls, message, hero } = makeWorld(() => ({
+      lines: ['Tricked'],
+      changes: [{ who: 'self', addItems: [effect('tricked')], conditions: { prone: true } }],
+    }));
+    const said = (roll: Record<string, unknown> = {}) => {
+      const msg = message(roll);
+      return { ...msg, speaker: { ...msg.speaker, token: null } };
+    };
+    const done = await applyOutcome(world, said());
+    expect(calls.changeActorItems).toHaveBeenCalledWith(hero.id, [effect('tricked')].map((it) => expect.objectContaining({ name: it.name })), []);
+    expect(calls.setConditions).not.toHaveBeenCalled();
+    undoOutcome(world, said({ outcome: done!.report, outcomeUndo: done!.undo }));
+    expect(calls.changeActorItems).toHaveBeenLastCalledWith(hero.id, [], ['tricked']);
+  });
+
   it('waits for the GM after a blind roll or when the world applies nothing by itself', async () => {
     const { world, calls, message } = makeWorld(grabbed);
     const held = await applyOutcome(world, message(), { hold: true });
@@ -154,7 +170,7 @@ it('ends the effects a roll used up, with a token or without one', () => {
   expect(calls.changeItems).toHaveBeenCalledWith(self, [], ['luck']);
   const alone = message({ spentItems: ['luck'] });
   endSpentEffects(world, { ...alone, speaker: { ...alone.speaker, token: null } });
-  expect(calls.removeItems).toHaveBeenCalledWith(hero.id, ['luck']);
+  expect(calls.changeActorItems).toHaveBeenCalledWith(hero.id, [], ['luck']);
   endSpentEffects(world, message());
   expect(calls.changeItems).toHaveBeenCalledTimes(1);
 });

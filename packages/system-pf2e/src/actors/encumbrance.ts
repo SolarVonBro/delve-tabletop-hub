@@ -1,12 +1,11 @@
 import type { BulkCalculationOptions } from '../inventory/index.js';
-import { PF2E_ICONS_BASE_PATH } from '../icons/index.js';
-import { CONDITION_CATALOG } from '../conditions/index.js';
 import {
   collectBySelector,
   resolveStatisticModifiers,
   type Pf2eModifierInput,
 } from '../rules/modifiers/index.js';
 import type { RuleElementSynthetics } from '../rules/elements/index.js';
+import { GEAR_WEIGHT, type ConditionState } from './conditionState.js';
 import { carryLimits } from './ruleBatches.js';
 
 type Limits = Omit<BulkCalculationOptions, 'size'>;
@@ -50,22 +49,14 @@ export function withModifiers(
  * much has the condition while it does. It is never stored. Returns whether it was added.
  */
 export function imposeEncumbered(
-  conditions: Record<string, number | boolean>,
+  conditions: ConditionState,
   enabled: boolean | undefined,
   immune: ReadonlySet<string>,
   carriesTooMuch: () => boolean,
 ): boolean {
-  if (!enabled || conditions.encumbered || immune.has('encumbered') || !carriesTooMuch()) {
+  if (!enabled || conditions.active.encumbered || immune.has('encumbered') || !carriesTooMuch()) {
     return false;
   }
-  conditions.encumbered = true;
+  conditions.hold('encumbered', true, GEAR_WEIGHT);
   return true;
 }
-
-/** The token shows the condition like a stored one. */
-export const encumberedIcon =
-  (): RuleElementSynthetics['tokenOverrides']['effectIcons'][number] => ({
-    slug: 'encumbered',
-    img: `${PF2E_ICONS_BASE_PATH}conditions/encumbered.webp`,
-    label: CONDITION_CATALOG.encumbered.ru,
-  });

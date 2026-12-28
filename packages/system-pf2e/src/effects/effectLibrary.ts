@@ -50,6 +50,8 @@ const PACK_CATEGORIES: Readonly<Record<string, readonly CompendiumCategory[]>> =
     'armor',
     'shield',
     'consumable',
+    'ammo',
+    'book',
     'backpack',
     'treasure',
     'kit',

@@ -96,6 +96,7 @@ export function isMadeFrom(item: ItemDocument, entry: Pf2eCompendiumEntry): bool
 }
 
 function sourceIdFor(entry: Pf2eCompendiumEntry, ref: string | undefined): string {
+  if (ref?.startsWith('Item.')) return ref;
   return entryUuid(entry, ref ? parseCompendiumRef(ref)?.pack : undefined);
 }
 

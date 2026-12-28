@@ -101,8 +101,7 @@ export type SidebarModuleAction =
   | { type: 'flip-card'; stackId: string; cardId: string }
   | { type: 'recall-deck'; id: string };
 
-export type SidebarSettingsModal =
-  'settings' | 'game-menu' | 'invite' | 'delve' | 'modules' | 'rule-builder';
+export type SidebarSettingsModal = 'settings' | 'game-menu' | 'invite' | 'delve' | 'modules';
 
 interface TabDef {
   id: string;
@@ -158,7 +157,6 @@ const props = defineProps<{
   sdkTabs: readonly SidebarTabRegistration[];
   installedModules: readonly InstalledPluginRecord[];
   enabledModuleIds: readonly string[];
-  hasRuleBuilder: boolean;
   hasCharacterBuilder?: boolean;
   systemTools?: readonly SystemToolRegistration[];
   /** Display name of a document subtype registered by the game system (`npc` -> NPC). */
@@ -293,6 +291,7 @@ const itemItems = computed<DirectoryItem[]>(() =>
     img: props.resolveEntityIcon?.(it.img, it.type) ?? (it.img || null),
     subtitle: props.documentTypeLabel?.('Item', it.type) ?? it.type,
     ownership: it.ownership,
+    nameOnly: !props.isGm && Object.keys(it.system).length === 0,
     rawDocument: it as unknown as Record<string, unknown>,
   })),
 );
@@ -579,7 +578,6 @@ const macroItems = computed<DirectoryItem[]>(() =>
         :core-version="coreVersion"
         :modules="installedModules"
         :enabled-module-ids="enabledModuleIds"
-        :has-rule-builder="hasRuleBuilder"
         :system-tools="visibleSystemTools"
         :get-module-display-name="getModuleDisplayName"
         :get-module-description="getModuleDescription"
@@ -588,7 +586,6 @@ const macroItems = computed<DirectoryItem[]>(() =>
         @open-invite="emit('open-settings-modal', 'invite')"
         @open-delve="emit('open-settings-modal', 'delve')"
         @open-modules="emit('open-settings-modal', 'modules')"
-        @open-rule-builder="emit('open-settings-modal', 'rule-builder')"
         @open-system-tool="emit('open-system-tool', $event)"
         @toggle-module="emit('toggle-module', $event)"
       />

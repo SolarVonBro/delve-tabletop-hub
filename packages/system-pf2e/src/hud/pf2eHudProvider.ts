@@ -229,7 +229,7 @@ function buildCharacterHud(
             max,
             acBonus: Number(s.acBonus ?? 2),
             hardness: Number(s.hardness ?? 5),
-            raised: Boolean(s.raised),
+            raised: false,
             broken: cur <= Math.floor(max / 2),
           };
         })()
@@ -332,7 +332,7 @@ function buildCharacterHud(
     quickSkills,
     infoBadges: buildInfoBadges(actor, iwrFormatted, sensesList, locale),
     resources,
-    activeEffects: extractActiveEffects(actor, locale, viewer.worldTime),
+    activeEffects: extractActiveEffects(actor, locale, viewer.worldTime, viewer.isGm === true),
     canRest: true,
     iwr: iwrFormatted,
     toggles,
@@ -497,7 +497,7 @@ function buildNpcHud(
         privateNotes: viewer.isGm ? actor.gmNotes : '',
       },
     },
-    activeEffects: extractActiveEffects(actor, locale, viewer.worldTime),
+    activeEffects: extractActiveEffects(actor, locale, viewer.worldTime, viewer.isGm === true),
     iwr: iwrFormatted,
     toggles: [
       {

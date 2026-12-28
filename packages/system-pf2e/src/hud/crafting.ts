@@ -1,5 +1,12 @@
-import { generateId, type ActorDocument, type ItemDocument } from '@delve/shared';
-import type { ReceivedItem, SheetChatCardRequest, TokenHudInteractionResult } from '@delve/sdk';
+import type { ActorDocument, ChatCardOutcomeNote, ItemDocument } from '@delve/shared';
+import type {
+  ReceivedItem,
+  SheetChatCardRequest,
+  SheetRollRequest,
+  TokenHudInteractionResult,
+} from '@delve/sdk';
+import { actionCheckOf, outcomeNotesOf } from '../actions/actionChecks.js';
+import { calculateLevelBasedDC } from '../actors/dcMath.js';
 import { isCantripSpell, isFocusSpell, spellBaseRank } from '../magic/index.js';
 import { preparePf2eActor } from '../actors/index.js';
 import {
@@ -26,6 +33,7 @@ import {
   withResource,
   type Crafter,
   type CraftBar,
+  type CraftCosts,
   type CraftDegree,
   type CraftFailure,
   type CraftRefusal,
@@ -39,8 +47,8 @@ import { pf2eEffectLibrary } from '../effects/index.js';
 import { resolvePf2eIcon } from '../icons/index.js';
 import { copperToCoins, formatCoins, isPhysicalItem, removeCoins } from '../inventory/index.js';
 import { INFUSED_REAGENTS, type PreparedFormulaData } from '../rules/elements/index.js';
-import { formatCheckFormula } from '../rules/modifiers/index.js';
 import { isRitualSpell } from '../spells/index.js';
+import { actionRollRequest } from './actionRolls.js';
 import { frequencyOf, handleSidebarAction } from './actions.js';
 import { coinsOf } from './coins.js';
 import { itemCard } from './itemCards.js';
@@ -62,8 +70,16 @@ import { getStatistic } from './stats.js';
  * `foundryvtt/pf2e`). An action is `<verb>?uuid=…&quantity=…`; those of chat cards start with `card:`.
  */
 
-/** Window where a formula is picked: `prepare:<slug of the ability>` or `craft:<id of the action>`. */
+/**
+ * Window where a formula is picked: `prepare:<slug of the ability>`, `craft:<id of the action>`, or
+ * `any?<skill, dc>` for the action Craft, that takes any item.
+ */
 export const FORMULA_PICKER_PANEL = 'pf2e-formula-picker';
+
+/** Any item can be named, known formula or not. */
+export const ANY_ITEM = 'any?';
+/** The same window for the action Craft: mostly a place to drop the item on, so a low one. */
+export const CRAFT_ANY_PANEL = 'pf2e-craft-any';
 
 type Result = TokenHudInteractionResult | null;
 
@@ -75,9 +91,9 @@ const contextOf = ({ locale, viewer }: HudActionContext): FormulaContext => ({
   proficiencyWithoutLevel: viewer.getSetting?.('proficiencyWithoutLevel') === true,
 });
 
-export function crafterOf(prepared: ActorDocument): Crafter {
+export function crafterOf(prepared: ActorDocument, skill = 'crafting'): Crafter {
   const derived = rec(prepared.system.derived);
-  const { rank } = getStatistic(prepared, 'crafting', 'en') ?? {};
+  const { rank } = getStatistic(prepared, skill, 'en') ?? {};
   return { level: num(derived.level, 1), rank: rank ?? 0 };
 }
 
@@ -86,6 +102,9 @@ export function formulaPickerTitle(
   arg: string,
   locale: 'ru' | 'en',
 ): string | null {
+  if (arg.startsWith(ANY_ITEM)) {
+    return `${actor.name}: ${locale === 'ru' ? 'создание предмета' : 'Craft'}`;
+  }
   if (actor.type !== 'character') return null;
   const item = arg.startsWith('craft:') && actor.items.find((it) => it.id === arg.slice(6));
   if (item) return `${actor.name}: ${item.name}`;
@@ -223,8 +242,116 @@ function sortFormula(
 // ---------------------------------------------------------------------------
 // Craft
 // ---------------------------------------------------------------------------
-function rollCraft(ctx: HudActionContext, formula: Formula, params: URLSearchParams): Result {
+const DEGREES = ['criticalSuccess', 'success'] as const;
+
+/** What a day of work saves (`crafting-result.hbs`). */
+const savingsNotes = (ctx: HudActionContext, costs: CraftCosts): ChatCardOutcomeNote[] =>
+  DEGREES.flatMap((degree) => [
+    {
+      outcomes: [degree],
+      title: ctx.t('Экономия в день', 'Discount per Day'),
+      text: money(costs.perDay[degree], ctx),
+    },
+    {
+      outcomes: [degree],
+      title: ctx.t('Дней до создания без доплаты', 'Days until no Additional Cost'),
+      text: String(costs.daysToFree[degree]),
+    },
+  ]);
+
+/** The check of Craft with the item on its card. Only characters pay for materials. */
+function craftCheck(
+  ctx: HudActionContext,
+  formula: Formula,
+  {
+    quantity,
+    skill = 'crafting',
+    dc = formula.dc,
+    costs,
+    content = '',
+    actions = [],
+  }: {
+    readonly quantity: number;
+    readonly skill?: string;
+    readonly dc?: number;
+    readonly costs: CraftCosts | null;
+    readonly content?: string;
+    readonly actions?: SheetRollRequest['actions'];
+  },
+): Result {
   const { prepared, locale, t } = ctx;
+  const statistic = getStatistic(prepared, skill, locale);
+  if (!statistic) return null;
+  const { uuid, item } = formula;
+  const request = actionRollRequest(ctx, {
+    action: 'craft',
+    label: `${t('Создание предмета', 'Craft')}: ${item.name}`,
+    img: resolvePf2eIcon(item.img, item.type),
+    statistic,
+    dc,
+    notes: [
+      ...outcomeNotesOf(actionCheckOf('craft'), locale),
+      ...(costs ? savingsNotes(ctx, costs) : []),
+    ],
+  });
+  return {
+    rollRequest: {
+      ...request,
+      content: `<p>${quantity} × @UUID[${uuid}]{${item.name}}</p>${content}`,
+      actions,
+    },
+  };
+}
+
+/** The action Craft asks for the item first (`SelectItemDialog`). */
+export function askThingToCraft(ctx: HudActionContext, values: URLSearchParams): Result {
+  const { actor, locale, t } = ctx;
+  const own = new URLSearchParams();
+  const [skill, dc] = [values.get('statistic'), Number(values.get('dc'))];
+  if (skill && skill !== 'crafting') own.set('skill', skill);
+  if (dc > 0) own.set('dc', String(dc));
+  const formulas = knownFormulas(actor, contextOf(ctx));
+  return {
+    panel: { id: CRAFT_ANY_PANEL, arg: `${ANY_ITEM}${own.toString()}` },
+    dialog: {
+      title: t('Создание предмета', 'Craft'),
+      hint: t('Выберите предмет для создания.', 'Select an item to craft.'),
+      options: formulas.map(({ uuid, item, level }) => {
+        const query = new URLSearchParams([['uuid', uuid], ...own]);
+        return {
+          label: item.name,
+          img: resolvePf2eIcon(item.img, item.type),
+          hint: locale === 'ru' ? `Уровень ${level}` : `Level ${level}`,
+          actionId: `craft-any?${query.toString()}`,
+        };
+      }),
+    },
+  };
+}
+
+/** The action Craft with any item: nothing but the DC of its level stands in the way (`actions.craft`). */
+function craftAny(ctx: HudActionContext, formula: Formula, params: URLSearchParams): Result {
+  const { actor, prepared } = ctx;
+  const skill = params.get('skill') || 'crafting';
+  const { proficiencyWithoutLevel } = contextOf(ctx);
+  const own = Number(params.get('dc'));
+  const dc = own > 0 ? own : calculateLevelBasedDC(formula.level, { proficiencyWithoutLevel });
+  const quantity = quantityOf(params, 1);
+  const crafter = crafterOf(prepared, skill);
+  // Without training nobody knows what the work is worth
+  const costs =
+    actor.type === 'character' && crafter.rank > 0 ? craftCosts(formula, quantity, crafter) : null;
+  return craftCheck(ctx, formula, {
+    quantity,
+    skill,
+    dc,
+    costs,
+    actions: costs ? payButtons(ctx, formula, costs, { quantity }) : [],
+  });
+}
+
+function rollCraft(ctx: HudActionContext, formula: Formula, params: URLSearchParams): Result {
+  const { prepared, t } = ctx;
   const crafter = crafterOf(prepared);
   const bar = craftBar(formula, crafter);
   if (bar) return refuse(craftBarText(bar, formula, t));
@@ -232,68 +359,66 @@ function rollCraft(ctx: HudActionContext, formula: Formula, params: URLSearchPar
   const hasFormula = formulaRefs(ctx.actor).includes(formula.uuid);
   const costs = craftCosts(formula, quantity, crafter, { hasFormula });
   const days = Math.max(0, Math.trunc(Number(params.get('days'))) || 0);
+  return craftCheck(ctx, formula, {
+    quantity,
+    costs,
+    content: `<p>${t('Дней до проверки', 'Days before the check')}: ${costs.setupDays}.</p>`,
+    actions: payButtons(ctx, formula, costs, { quantity, days }),
+  });
+}
+
+/** What the results cost: buttons of the card of the check. */
+function payButtons(
+  ctx: HudActionContext,
+  formula: Formula,
+  costs: CraftCosts,
+  { quantity, days = 0 }: { readonly quantity: number; readonly days?: number },
+): NonNullable<SheetRollRequest['actions']> {
+  const { t } = ctx;
   const base = `uuid=${encodeURIComponent(formula.uuid)}&quantity=${quantity}`;
   const pay = (degree: CraftDegree, spent: number): string =>
     `card:craft-pay?${base}&degree=${degree}&days=${spent}`;
-  const degrees = ['criticalSuccess', 'success'] as const;
-  const saving = (degree: CraftDegree): string =>
-    [
-      `${t('Экономия в день', 'Discount per day')}: ${money(costs.perDay[degree], ctx)}.`,
-      `${t('Дней до полной экономии', 'Days until no additional cost')}: ${costs.daysToFree[degree]}.`,
-    ].join(' ');
-  return {
-    rollRequest: {
-      label: `${t('Ремесло', 'Craft')}: ${formula.item.name}`,
-      formula: formatCheckFormula(getStatistic(prepared, 'crafting', locale)?.mod ?? 0),
-      kind: 'skill',
-      check: { action: 'craft', statistic: 'crafting' },
-      dc: formula.dc,
-      traits: ['downtime', 'manipulate'],
-      img: resolvePf2eIcon(formula.item.img, formula.item.type),
-      content: `${quantity} × ${formula.item.name}. ${t('Дней до проверки', 'Days before the check')}: ${costs.setupDays}.`,
-      notes: degrees.map((degree) => ({ outcomes: [degree], text: saving(degree) })),
-      actions: [
-        // One button for both results: the materials always cost the same
-        {
-          label: t(
-            `Оплатить материалы (${money(costs.materials, ctx)}) и создать`,
-            `Pay ${money(costs.materials, ctx)} Material Costs and Craft`,
-          ),
-          actionId: `card:craft-pay?${base}&materials=1`,
-          outcomes: [...degrees],
-        },
-        ...(days > 0
-          ? degrees
-              .map((degree) => ({ degree, cost: costAfter(costs, degree, days) }))
-              .filter(({ cost }) => cost > costs.materials)
-              .map(({ degree, cost }) => ({
-                label: t(
-                  `Работать ещё ${days} дн., оплатить ${money(cost, ctx)} и создать`,
-                  `Work ${days} more days, pay ${money(cost, ctx)} and Craft`,
-                ),
-                actionId: pay(degree, days),
-                outcomes: [degree],
-              }))
-          : []),
-        {
-          label: t(
-            `Оплатить полностью (${money(costs.price, ctx)}) и создать`,
-            `Pay ${money(costs.price, ctx)} Full Costs and Craft`,
-          ),
-          actionId: pay('success', 0),
-          outcomes: [...degrees],
-        },
-        {
-          label: t(
-            `Потерять материалы: ${money(costs.lost, ctx)}`,
-            `Lose ${money(costs.lost, ctx)} of Materials`,
-          ),
-          actionId: `card:craft-lose?${base}`,
-          outcomes: ['criticalFailure'],
-        },
-      ],
+  const degrees = DEGREES;
+  return [
+    // One button for both results: the materials always cost the same
+    {
+      label: t(
+        `Оплатить материалы (${money(costs.materials, ctx)}) и создать`,
+        `Pay ${money(costs.materials, ctx)} Material Costs and Craft`,
+      ),
+      actionId: `card:craft-pay?${base}&materials=1`,
+      outcomes: [...degrees],
     },
-  };
+    ...(days > 0
+      ? degrees
+          .map((degree) => ({ degree, cost: costAfter(costs, degree, days) }))
+          .filter(({ cost }) => cost > costs.materials)
+          .map(({ degree, cost }) => ({
+            label: t(
+              `Работать ещё ${days} дн., оплатить ${money(cost, ctx)} и создать`,
+              `Work ${days} more days, pay ${money(cost, ctx)} and Craft`,
+            ),
+            actionId: pay(degree, days),
+            outcomes: [degree],
+          }))
+      : []),
+    {
+      label: t(
+        `Оплатить полностью (${money(costs.price, ctx)}) и создать`,
+        `Pay ${money(costs.price, ctx)} Full Costs and Craft`,
+      ),
+      actionId: pay('success', 0),
+      outcomes: [...degrees],
+    },
+    {
+      label: t(
+        `Потерять материалы: ${money(costs.lost, ctx)}`,
+        `Lose ${money(costs.lost, ctx)} of Materials`,
+      ),
+      actionId: `card:craft-lose?${base}`,
+      outcomes: ['criticalFailure'],
+    },
+  ];
 }
 
 /** The blank scrolls and wands become those of a spell of their maker (`craftSpellConsumable`). */
@@ -351,13 +476,7 @@ function withSpell(
       },
     };
   }
-  const made = itemFromSpell(thing, spell, blank.kind, blank.rank, locale);
-  const held: ItemDocument = {
-    ...structuredClone(spell),
-    id: generateId(),
-    system: { ...spell.system, entryId: made.id, heightenedRank: null, signature: false },
-  };
-  return { item: { ...made, system: { ...made.system, spellId: held.id } }, companions: [held] };
+  return { item: itemFromSpell(thing, spell, blank.kind, blank.rank, locale) };
 }
 
 /** Pays and puts the thing into the inventory. */
@@ -585,7 +704,7 @@ function craftWithAction(
 // Dispatch
 // ---------------------------------------------------------------------------
 const VERBS =
-  /^(?:card:)?(craft-(?:item|pay|lose|with|toggle|prepare|unprepare|expend|signature|prepared|sort|daily|daily-reset)|formula-(?:add|delete|sort|to-chat))(?:\?(.*))?$/;
+  /^(?:card:)?(craft-(?:item|pay|lose|with|toggle|prepare|unprepare|expend|signature|any|prepared|sort|daily|daily-reset)|formula-(?:add|delete|sort|to-chat))(?:\?(.*))?$/;
 const CARD_VERBS: ReadonlySet<string> = new Set(['craft-pay', 'craft-lose']);
 
 function handleAbility(
@@ -642,7 +761,7 @@ export function handleCrafting(
   if (!match) return undefined;
   const [, verb = '', query = ''] = match;
   const { actor, prepared, locale, t } = ctx;
-  if (actor.type !== 'character') return null;
+  if (actor.type !== 'character' && verb !== 'craft-any') return null;
   // A card may come from another player: it only pays and receives
   if (actionId.startsWith('card:') !== CARD_VERBS.has(verb)) return null;
   const params = new URLSearchParams(query);
@@ -688,6 +807,10 @@ export function handleCrafting(
         : null;
     case 'craft-item':
       return formula && craftItem(ctx, formula, actionId, params);
+    case 'craft-any':
+      return formula
+        ? craftAny(ctx, formula, params)
+        : refuse(t('Создать можно только вещь.', 'Only a physical item can be crafted.'));
     case 'craft-pay':
       return formula && payAndReceive(ctx, formula, actionId, params);
     case 'craft-lose':

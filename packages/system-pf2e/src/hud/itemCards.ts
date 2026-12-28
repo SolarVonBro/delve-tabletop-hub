@@ -4,18 +4,23 @@ import type {
   SheetChatCardRequest,
   TokenHudInteractionResult,
 } from '@delve/sdk';
+import { sanctifiedBy } from '../actors/sanctification.js';
 import { inspection } from '../checks/inspection.js';
-import type { ArmorCategory, WeaponCategory } from '../constants/index.js';
-import {
-  formatCoins,
-  PRECIOUS_MATERIAL_SPECS,
-  type PreciousMaterialType,
-} from '../inventory/index.js';
+import { FEATURE_CATEGORIES, type ArmorCategory, type WeaponCategory } from '../constants/index.js';
+import { selfEffectUuid } from '../effects/index.js';
+import { formatCoins, getMaterialSpec } from '../inventory/index.js';
 import { formatSignedModifier } from '../rules/modifiers/index.js';
 import { askFormula } from './crafting.js';
-import { makeSelfEffect, splitAnswers } from './effectChoices.js';
-import { handleItemAction, isAmmoLike, isPhysical, usesOf } from './items.js';
-import { isSpellConsumable } from '../spells/index.js';
+import { effectNotFound, makeSelfEffect, splitAnswers } from './effectChoices.js';
+import { handleItemAction, isPhysical, usesOf } from './items.js';
+import {
+  findSpell,
+  isCastInActions,
+  isSpellConsumable,
+  loadSpell,
+  spellBaseRank,
+  spellPreamble,
+} from '../magic/index.js';
 import {
   descriptionOf,
   isUnidentifiedItem,
@@ -31,6 +36,7 @@ import {
   type HudActionContext,
   type HudLocale,
 } from './shared.js';
+import { spellTemplate } from './spellCards.js';
 import { handleSpellAction, showSpell } from './spells.js';
 
 /** Chat cards of items (`Item#toMessage`: `templates/chat/*-card.hbs` and `getChatData` of every type). */
@@ -64,7 +70,6 @@ const REVEALING_CATEGORIES = new Set([
   'toolkit',
   'wand',
 ]);
-const FEATURE_CATEGORIES = new Set(['ancestryfeature', 'classfeature']);
 
 const pick = (labels: Labels | undefined, locale: HudLocale): string =>
   labels?.[locale === 'ru' ? 0 : 1] ?? '';
@@ -131,7 +136,7 @@ function propertiesOf(item: ItemDocument, locale: HudLocale): string[] {
 
 function materialOf(item: ItemDocument, locale: HudLocale): string {
   const { type, grade } = rec(sysOf(item).material);
-  const spec = PRECIOUS_MATERIAL_SPECS[text(type) as PreciousMaterialType];
+  const spec = getMaterialSpec(text(type));
   if (!spec) return '';
   const quality = pick(GRADE_LABELS[text(grade)], locale);
   return quality ? `${spec[locale]} (${quality})` : spec[locale];
@@ -150,7 +155,6 @@ function physicalCard(
   const usable =
     item.type === 'consumable' &&
     isOwned &&
-    !isAmmoLike(item) &&
     !(isHidden && REVEALING_CATEGORIES.has(text(s.category)));
   const canUse = usesOf(item).value > 0;
   const use: ChatCardFollowUpAction = {
@@ -195,6 +199,17 @@ export function itemCard(
   const s = sysOf(item);
   const level = num(s.level);
   const isFeat = item.type === 'feat' && !FEATURE_CATEGORIES.has(text(s.category));
+  if (item.type === 'spell') {
+    // Nobody casts it here, so there is nothing to roll
+    const loaded = loadSpell(item, { rank: spellBaseRank(item) });
+    return {
+      ...base,
+      content: spellPreamble(loaded, locale, { traditions: !isOwned }) + descriptionOf(item),
+      traits: loaded.traits,
+      actionCost: isCastInActions(loaded.time) ? loaded.time : null,
+      template: spellTemplate(loaded, locale) ?? null,
+    };
+  }
   return {
     ...base,
     traits: shownTraits(item),
@@ -213,7 +228,7 @@ function useActionCard(
   applied?: string,
 ): SheetChatCardRequest {
   const t = (ru: string, en: string): string => (locale === 'ru' ? ru : en);
-  const hasEffect = Boolean(text(rec(sysOf(item).selfEffect).uuid));
+  const hasEffect = selfEffectUuid(item.system) !== null;
   return {
     ...itemCard(item, locale, true),
     collapsed: hasEffect,
@@ -263,12 +278,7 @@ function applyEffectOfCard(
   if ('result' in made) return made.result;
   const effect = 'items' in made ? made.items[0] : undefined;
   if (!('items' in made) || !effect) {
-    return refuse(
-      ctx.t(
-        `Эффект «${item.name}» не найден в компендиуме и не применён`,
-        `The effect of "${item.name}" is not in the compendium and was not applied`,
-      ),
-    );
+    return refuse(effectNotFound(ctx, item));
   }
   return {
     actorItemsPatch: [...ctx.actor.items, ...made.items],
@@ -287,8 +297,9 @@ export function handleItemCard(
   const { id: target, answers } = splitAnswers(match[2]!);
   // A spell is shown at the rank it stands at
   const [id = '', rank] = target.split(':');
-  const item = ctx.actor.items.find((it) => it.id === id);
-  if (!item) return refuse(ctx.t('Этого предмета больше нет', 'This item is gone'));
+  const own = ctx.actor.items.find((it) => it.id === id) ?? findSpell(ctx.actor.items, id);
+  if (!own) return refuse(ctx.t('Этого предмета больше нет', 'This item is gone'));
+  const item = sanctifiedBy(own, ctx.prepared);
   const usesAction = item.type === 'action' || item.type === 'feat';
   switch (match[1]) {
     case 'card:consume':

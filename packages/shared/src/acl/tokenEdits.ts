@@ -271,8 +271,11 @@ export function applyPlayerTokenPatch(params: {
     if (Array.isArray(next['auras'])) {
       const gmAuras = token.auras.filter((aura) => aura.visibility === 'gm');
       const gmIds = new Set(gmAuras.map((aura) => aura.id));
+      // The player's copy of such an aura is only its picture: the aura itself is kept
       next['auras'] = [
-        ...next['auras'].filter((a) => isRecord(a) && !gmIds.has(String(a['id']))),
+        ...next['auras'].filter(
+          (a) => isRecord(a) && a['visibility'] !== 'gm' && !gmIds.has(String(a['id'])),
+        ),
         ...gmAuras,
       ];
     }

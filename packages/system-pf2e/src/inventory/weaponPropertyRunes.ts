@@ -1,4 +1,10 @@
-import type { DamageCategory, DamageType, DegreeOfSuccess, BilingualLabel } from '../constants/index.js';
+import type {
+  DamageCategory,
+  DamageType,
+  DegreeOfSuccess,
+  BilingualLabel,
+  Rarity,
+} from '../constants/index.js';
 import type { RawPredicate } from '../rules/modifiers/index.js';
 
 /**
@@ -26,6 +32,9 @@ export interface RuneNote extends BilingualLabel {
 export interface WeaponPropertyRuneSpec extends BilingualLabel {
   readonly slug: string;
   readonly level: number;
+  /** In gold pieces. */
+  readonly price: number;
+  readonly rarity: Rarity;
   readonly traits: readonly string[];
   readonly dice?: readonly RuneDamageDice[];
   /** Resistances the whole damage of the weapon ignores. */
@@ -40,6 +49,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Эхо предков',
     en: 'Ancestral Echoing',
     level: 15,
+    price: 9500,
+    rarity: 'rare',
     traits: ['dwarf', 'magical', 'saggorak'],
   },
   anchoring: {
@@ -47,6 +58,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Якорная',
     en: 'Anchoring',
     level: 10,
+    price: 900,
+    rarity: 'uncommon',
     traits: ['magical'],
     damageNotes: [
       {
@@ -61,10 +74,10 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Пепельная',
     en: 'Ashen',
     level: 9,
+    price: 700,
+    rarity: 'common',
     traits: ['magical'],
-    dice: [
-      { diceNumber: 1, dieSize: 'd4', damageType: 'fire', category: 'persistent' },
-    ],
+    dice: [{ diceNumber: 1, dieSize: 'd4', damageType: 'fire', category: 'persistent' }],
     damageNotes: [
       {
         ru: 'Пепел затуманивает чувства, и существо получает состояние @UUID[Compendium.pf2e.conditionitems.Item.yblD8fOR1J8rDwEQ]{Замешательство} на 1 раунд, если не преуспевает в спасброске @Check[will|dc:25].',
@@ -77,16 +90,18 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Астральная',
     en: 'Astral',
     level: 8,
+    price: 450,
+    rarity: 'common',
     traits: ['magical', 'spirit'],
-    dice: [
-      { diceNumber: 1, dieSize: 'd6', damageType: 'spirit' },
-    ],
+    dice: [{ diceNumber: 1, dieSize: 'd6', damageType: 'spirit' }],
   },
   authorized: {
     slug: 'authorized',
     ru: 'Верная руна',
     en: 'Authorized',
     level: 3,
+    price: 50,
+    rarity: 'common',
     traits: ['magical'],
   },
   bane: {
@@ -94,6 +109,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Отповедь',
     en: 'Bane',
     level: 4,
+    price: 100,
+    rarity: 'uncommon',
     traits: ['magical'],
   },
   bloodbane: {
@@ -101,6 +118,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Погибель крови',
     en: 'Bloodbane',
     level: 8,
+    price: 475,
+    rarity: 'uncommon',
     traits: ['dwarf', 'magical'],
   },
   bloodthirsty: {
@@ -108,6 +127,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Кровожадная',
     en: 'Bloodthirsty',
     level: 16,
+    price: 8500,
+    rarity: 'uncommon',
     traits: ['magical'],
     damageNotes: [
       {
@@ -122,6 +143,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Благословение Болки',
     en: "Bolka's Blessing",
     level: 5,
+    price: 160,
+    rarity: 'uncommon',
     traits: ['divine'],
   },
   brilliant: {
@@ -129,11 +152,18 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Блистательная',
     en: 'Brilliant',
     level: 12,
+    price: 2000,
+    rarity: 'common',
     traits: ['magical'],
     dice: [
       { diceNumber: 1, dieSize: 'd4', damageType: 'fire' },
       { diceNumber: 1, dieSize: 'd4', damageType: 'spirit', predicate: ['target:trait:fiend'] },
-      { diceNumber: 1, dieSize: 'd4', damageType: 'vitality', predicate: ['target:negative-healing'] },
+      {
+        diceNumber: 1,
+        dieSize: 'd4',
+        damageType: 'vitality',
+        predicate: ['target:negative-healing'],
+      },
     ],
     damageNotes: [
       {
@@ -148,6 +178,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Противящийся зову',
     en: 'Called',
     level: 7,
+    price: 350,
+    rarity: 'common',
     traits: ['magical'],
   },
   coating: {
@@ -155,6 +187,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Покрывающая руна',
     en: 'Coating',
     level: 9,
+    price: 700,
+    rarity: 'common',
     traits: ['extradimensional', 'magical'],
   },
   conducting: {
@@ -162,6 +196,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Проводящая',
     en: 'Conducting',
     level: 7,
+    price: 300,
+    rarity: 'common',
     traits: ['magical'],
   },
   corrosive: {
@@ -169,10 +205,10 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Кислотная',
     en: 'Corrosive',
     level: 8,
+    price: 500,
+    rarity: 'common',
     traits: ['acid', 'magical'],
-    dice: [
-      { diceNumber: 1, dieSize: 'd6', damageType: 'acid' },
-    ],
+    dice: [{ diceNumber: 1, dieSize: 'd6', damageType: 'acid' }],
     damageNotes: [
       {
         ru: 'При критическом ударе броня цели (если она есть) получает @Damage[3d6[acid]] урона кислотой (до применения твёрдости); если щит цели поднят, урон вместо этого получает щит.',
@@ -186,6 +222,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Сокрушающая',
     en: 'Crushing',
     level: 3,
+    price: 50,
+    rarity: 'uncommon',
     traits: ['magical'],
     damageNotes: [
       {
@@ -200,6 +238,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Хитрая',
     en: 'Cunning',
     level: 5,
+    price: 140,
+    rarity: 'common',
     traits: ['magical'],
   },
   dancing: {
@@ -207,6 +247,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Живая',
     en: 'Animated',
     level: 13,
+    price: 2700,
+    rarity: 'uncommon',
     traits: ['magical'],
   },
   decaying: {
@@ -214,10 +256,19 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Разлагающая',
     en: 'Decaying',
     level: 8,
+    price: 500,
+    rarity: 'common',
     traits: ['acid', 'magical', 'void'],
     dice: [
       { slug: 'decaying', diceNumber: 1, dieSize: 'd4', damageType: 'void' },
-      { slug: 'decaying-persistent', diceNumber: 2, dieSize: 'd4', damageType: 'void', category: 'persistent', critical: true },
+      {
+        slug: 'decaying-persistent',
+        diceNumber: 2,
+        dieSize: 'd4',
+        damageType: 'void',
+        category: 'persistent',
+        critical: true,
+      },
     ],
   },
   deathdrinking: {
@@ -225,10 +276,26 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Испития смерти',
     en: 'Deathdrinking',
     level: 7,
+    price: 360,
+    rarity: 'rare',
     traits: ['magical'],
     dice: [
-      { slug: 'deathdrinking-negative', diceNumber: 1, dieSize: 'd6', damageType: 'void', critical: true, predicate: ['target:mode:living', { not: 'target:negative-healing' }] },
-      { slug: 'deathdrinking-positive', diceNumber: 1, dieSize: 'd6', damageType: 'vitality', critical: true, predicate: ['target:negative-healing'] },
+      {
+        slug: 'deathdrinking-negative',
+        diceNumber: 1,
+        dieSize: 'd6',
+        damageType: 'void',
+        critical: true,
+        predicate: ['target:mode:living', { not: 'target:negative-healing' }],
+      },
+      {
+        slug: 'deathdrinking-positive',
+        diceNumber: 1,
+        dieSize: 'd6',
+        damageType: 'vitality',
+        critical: true,
+        predicate: ['target:negative-healing'],
+      },
     ],
   },
   deflecting: {
@@ -236,6 +303,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Отклоняющая',
     en: 'Deflecting',
     level: 6,
+    price: 230,
+    rarity: 'common',
     traits: ['magical'],
   },
   demolishing: {
@@ -243,9 +312,17 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Разрушающая',
     en: 'Demolishing',
     level: 6,
+    price: 225,
+    rarity: 'rare',
     traits: ['magical'],
     dice: [
-      { diceNumber: 1, dieSize: 'd6', damageType: 'force', category: 'persistent', predicate: ['target:trait:construct'] },
+      {
+        diceNumber: 1,
+        dieSize: 'd6',
+        damageType: 'force',
+        category: 'persistent',
+        predicate: ['target:trait:construct'],
+      },
     ],
   },
   disrupting: {
@@ -253,9 +330,17 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Животворящая',
     en: 'Vitalizing',
     level: 5,
+    price: 150,
+    rarity: 'common',
     traits: ['magical'],
     dice: [
-      { diceNumber: 1, dieSize: 'd6', damageType: 'vitality', category: 'persistent', predicate: ['target:negative-healing'] },
+      {
+        diceNumber: 1,
+        dieSize: 'd6',
+        damageType: 'vitality',
+        category: 'persistent',
+        predicate: ['target:negative-healing'],
+      },
     ],
     damageNotes: [
       {
@@ -271,6 +356,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Руна земных уз',
     en: 'Earthbinding',
     level: 5,
+    price: 125,
+    rarity: 'common',
     traits: ['magical'],
   },
   energizing: {
@@ -278,6 +365,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Энергетическая',
     en: 'Energizing',
     level: 6,
+    price: 250,
+    rarity: 'uncommon',
     traits: ['magical'],
   },
   energyVulnerability: {
@@ -285,6 +374,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Руна энергетической уязвимости',
     en: 'Energy Vulnerability',
     level: 4,
+    price: 90,
+    rarity: 'common',
     traits: ['magical'],
     damageNotes: [
       {
@@ -299,6 +390,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Удлиняющаяся',
     en: 'Extending',
     level: 9,
+    price: 700,
+    rarity: 'common',
     traits: ['magical'],
   },
   fanged: {
@@ -306,6 +399,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Клыкастая',
     en: 'Fanged',
     level: 2,
+    price: 30,
+    rarity: 'uncommon',
     traits: ['magical'],
   },
   fearsome: {
@@ -313,6 +408,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Устрашающая',
     en: 'Fearsome',
     level: 5,
+    price: 160,
+    rarity: 'common',
     traits: ['emotion', 'fear', 'magical', 'mental'],
     damageNotes: [
       {
@@ -327,6 +424,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Огненная',
     en: 'Flaming',
     level: 8,
+    price: 500,
+    rarity: 'common',
     traits: ['fire', 'magical'],
     dice: [
       { diceNumber: 1, dieSize: 'd6', damageType: 'fire' },
@@ -338,6 +437,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Мерцающая',
     en: 'Flickering',
     level: 6,
+    price: 250,
+    rarity: 'uncommon',
     traits: ['illusion', 'magical'],
     damageNotes: [
       {
@@ -352,6 +453,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Шквальная руна',
     en: 'Flurrying',
     level: 7,
+    price: 360,
+    rarity: 'common',
     traits: ['magical'],
   },
   frost: {
@@ -359,10 +462,10 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Ледяная',
     en: 'Frost',
     level: 8,
+    price: 500,
+    rarity: 'common',
     traits: ['cold', 'magical'],
-    dice: [
-      { diceNumber: 1, dieSize: 'd6', damageType: 'cold' },
-    ],
+    dice: [{ diceNumber: 1, dieSize: 'd6', damageType: 'cold' }],
     damageNotes: [
       {
         ru: 'При критическом ударе цель дополнительно проходит спасбросок @Check[fortitude|dc:24|name:Ледяная руна] и при провале получает @UUID[Compendium.pf2e.conditionitems.Item.xYTAsEpcJE1Ccni3]{замедление 1} до конца вашего следующего хода.',
@@ -376,6 +479,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Призрачного касания',
     en: 'Ghost Touch',
     level: 4,
+    price: 75,
+    rarity: 'common',
     traits: ['magical'],
   },
   giantKilling: {
@@ -383,9 +488,17 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Великанобойная',
     en: 'Giant-Killing',
     level: 8,
+    price: 450,
+    rarity: 'rare',
     traits: ['magical'],
     dice: [
-      { slug: 'giantKilling', diceNumber: 1, dieSize: 'd6', damageType: 'mental', predicate: ['target:trait:giant'] },
+      {
+        slug: 'giantKilling',
+        diceNumber: 1,
+        dieSize: 'd6',
+        damageType: 'mental',
+        predicate: ['target:trait:giant'],
+      },
     ],
     damageNotes: [
       {
@@ -401,6 +514,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная якорная',
     en: 'Greater Anchoring',
     level: 18,
+    price: 22000,
+    rarity: 'uncommon',
     traits: ['magical'],
     damageNotes: [
       {
@@ -420,10 +535,10 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная пепельная',
     en: 'Greater Ashen',
     level: 16,
+    price: 9000,
+    rarity: 'common',
     traits: ['magical'],
-    dice: [
-      { diceNumber: 1, dieSize: 'd8', damageType: 'fire', category: 'persistent' },
-    ],
+    dice: [{ diceNumber: 1, dieSize: 'd8', damageType: 'fire', category: 'persistent' }],
     damageNotes: [
       {
         ru: 'Пепел затуманивает чувства, и существо получает состояние @UUID[Compendium.pf2e.conditionitems.Item.yblD8fOR1J8rDwEQ]{Замешательство} на 1 раунд, если не преуспевает в спасброске @Check[will|dc:35]. При критическом провале эффект длится 1 минуту.',
@@ -436,10 +551,10 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная астральная',
     en: 'Greater Astral',
     level: 15,
+    price: 6000,
+    rarity: 'common',
     traits: ['magical', 'spirit'],
-    dice: [
-      { diceNumber: 1, dieSize: 'd6', damageType: 'spirit' },
-    ],
+    dice: [{ diceNumber: 1, dieSize: 'd6', damageType: 'spirit' }],
     ignoredResistances: ['spirit'],
   },
   greaterBloodbane: {
@@ -447,6 +562,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная погибель крови',
     en: 'Greater Bloodbane',
     level: 13,
+    price: 2800,
+    rarity: 'uncommon',
     traits: ['dwarf', 'magical'],
   },
   greaterBolkasBlessing: {
@@ -454,6 +571,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенное благословение Болки',
     en: "Greater Bolka's Blessing",
     level: 11,
+    price: 1400,
+    rarity: 'uncommon',
     traits: ['divine'],
   },
   greaterBrilliant: {
@@ -461,11 +580,18 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная блистательная',
     en: 'Greater Brilliant',
     level: 18,
+    price: 24000,
+    rarity: 'common',
     traits: ['magical'],
     dice: [
       { diceNumber: 1, dieSize: 'd4', damageType: 'fire' },
       { diceNumber: 1, dieSize: 'd4', damageType: 'spirit', predicate: ['target:trait:fiend'] },
-      { diceNumber: 1, dieSize: 'd4', damageType: 'vitality', predicate: ['target:negative-healing'] },
+      {
+        diceNumber: 1,
+        dieSize: 'd4',
+        damageType: 'vitality',
+        predicate: ['target:negative-healing'],
+      },
     ],
     ignoredResistances: ['fire', 'spirit', 'vitality'],
     damageNotes: [
@@ -481,10 +607,10 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная кислотная',
     en: 'Greater Corrosive',
     level: 15,
+    price: 6500,
+    rarity: 'common',
     traits: ['acid', 'magical'],
-    dice: [
-      { diceNumber: 1, dieSize: 'd6', damageType: 'acid' },
-    ],
+    dice: [{ diceNumber: 1, dieSize: 'd6', damageType: 'acid' }],
     ignoredResistances: ['acid'],
     damageNotes: [
       {
@@ -499,6 +625,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная сокрушающая',
     en: 'Greater Crushing',
     level: 9,
+    price: 650,
+    rarity: 'uncommon',
     traits: ['magical'],
     damageNotes: [
       {
@@ -513,10 +641,19 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная разлагающая',
     en: 'Greater Decaying',
     level: 15,
+    price: 6500,
+    rarity: 'common',
     traits: ['acid', 'magical', 'void'],
     dice: [
       { slug: 'decaying', diceNumber: 1, dieSize: 'd4', damageType: 'void' },
-      { slug: 'decaying-persistent', diceNumber: 4, dieSize: 'd4', damageType: 'void', category: 'persistent', critical: true },
+      {
+        slug: 'decaying-persistent',
+        diceNumber: 4,
+        dieSize: 'd4',
+        damageType: 'void',
+        category: 'persistent',
+        critical: true,
+      },
     ],
     ignoredResistances: ['void'],
   },
@@ -525,9 +662,17 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная животворящая',
     en: 'Greater Vitalizing',
     level: 14,
+    price: 4300,
+    rarity: 'uncommon',
     traits: ['magical'],
     dice: [
-      { diceNumber: 2, dieSize: 'd6', damageType: 'vitality', category: 'persistent', predicate: ['target:negative-healing'] },
+      {
+        diceNumber: 2,
+        dieSize: 'd6',
+        damageType: 'vitality',
+        category: 'persistent',
+        predicate: ['target:negative-healing'],
+      },
     ],
     damageNotes: [
       {
@@ -543,6 +688,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная руна энергетической уязвимости',
     en: 'Greater Energy Vulnerability',
     level: 16,
+    price: 9000,
+    rarity: 'common',
     traits: ['magical'],
     damageNotes: [
       {
@@ -557,6 +704,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная удлиняющаяся',
     en: 'Greater Extending',
     level: 13,
+    price: 3000,
+    rarity: 'common',
     traits: ['magical'],
   },
   greaterFanged: {
@@ -564,6 +713,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная клыкастая',
     en: 'Greater Fanged',
     level: 8,
+    price: 425,
+    rarity: 'uncommon',
     traits: ['magical'],
   },
   greaterFearsome: {
@@ -571,6 +722,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная устрашающая',
     en: 'Greater Fearsome',
     level: 12,
+    price: 2000,
+    rarity: 'common',
     traits: ['emotion', 'fear', 'magical', 'mental'],
     damageNotes: [
       {
@@ -585,6 +738,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная огненная',
     en: 'Greater Flaming',
     level: 15,
+    price: 6500,
+    rarity: 'common',
     traits: ['fire', 'magical'],
     dice: [
       { diceNumber: 1, dieSize: 'd6', damageType: 'fire' },
@@ -597,10 +752,10 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная ледяная',
     en: 'Greater Frost',
     level: 15,
+    price: 6500,
+    rarity: 'common',
     traits: ['cold', 'magical'],
-    dice: [
-      { diceNumber: 1, dieSize: 'd6', damageType: 'cold' },
-    ],
+    dice: [{ diceNumber: 1, dieSize: 'd6', damageType: 'cold' }],
     ignoredResistances: ['cold'],
     damageNotes: [
       {
@@ -615,9 +770,17 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная великанобойная',
     en: 'Greater Giant-Killing',
     level: 15,
+    price: 6000,
+    rarity: 'rare',
     traits: ['magical'],
     dice: [
-      { slug: 'greaterGiantKilling', diceNumber: 2, dieSize: 'd6', damageType: 'mental', predicate: ['target:trait:giant'] },
+      {
+        slug: 'greaterGiantKilling',
+        diceNumber: 2,
+        dieSize: 'd6',
+        damageType: 'mental',
+        predicate: ['target:trait:giant'],
+      },
     ],
     ignoredResistances: ['mental'],
     damageNotes: [
@@ -634,6 +797,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная перемещающая',
     en: 'Greater Hauling',
     level: 11,
+    price: 1300,
+    rarity: 'uncommon',
     traits: ['magical'],
   },
   greaterImpactful: {
@@ -641,10 +806,10 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная силовая',
     en: 'Greater Impactful',
     level: 17,
+    price: 15000,
+    rarity: 'common',
     traits: ['force', 'magical'],
-    dice: [
-      { diceNumber: 1, dieSize: 'd6', damageType: 'force' },
-    ],
+    dice: [{ diceNumber: 1, dieSize: 'd6', damageType: 'force' }],
     damageNotes: [
       {
         ru: 'При критическом ударе цель проходит спасбросок @Check[fortitude|dc:37|name:Улучшенная силовая руна] и при провале отталкивается на 10 футов.',
@@ -658,6 +823,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная клятва Колса',
     en: "Greater Kols's Oath",
     level: 11,
+    price: 1400,
+    rarity: 'uncommon',
     traits: ['divine'],
   },
   greaterRooting: {
@@ -665,6 +832,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная укореняющая',
     en: 'Greater Rooting',
     level: 11,
+    price: 1400,
+    rarity: 'common',
     traits: ['plant', 'magical', 'wood'],
     damageNotes: [
       {
@@ -679,10 +848,10 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная грозовая',
     en: 'Greater Shock',
     level: 15,
+    price: 6500,
+    rarity: 'common',
     traits: ['electricity', 'magical'],
-    dice: [
-      { diceNumber: 1, dieSize: 'd6', damageType: 'electricity' },
-    ],
+    dice: [{ diceNumber: 1, dieSize: 'd6', damageType: 'electricity' }],
     ignoredResistances: ['electricity'],
     damageNotes: [
       {
@@ -697,10 +866,10 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная громовая',
     en: 'Greater Thundering',
     level: 15,
+    price: 6500,
+    rarity: 'common',
     traits: ['magical', 'sonic'],
-    dice: [
-      { diceNumber: 1, dieSize: 'd6', damageType: 'sonic' },
-    ],
+    dice: [{ diceNumber: 1, dieSize: 'd6', damageType: 'sonic' }],
     ignoredResistances: ['sonic'],
     damageNotes: [
       {
@@ -715,6 +884,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Улучшенная сила Трудда',
     en: "Greater Trudd's Strength",
     level: 11,
+    price: 1400,
+    rarity: 'uncommon',
     traits: ['divine'],
   },
   grievous: {
@@ -722,9 +893,17 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Увечащая',
     en: 'Grievous',
     level: 9,
+    price: 700,
+    rarity: 'common',
     traits: ['magical'],
     dice: [
-      { diceNumber: 1, dieSize: 'd6', damageType: 'bleed', critical: true, predicate: ['critical-specialization', 'item:group:dart'] },
+      {
+        diceNumber: 1,
+        dieSize: 'd6',
+        damageType: 'bleed',
+        critical: true,
+        predicate: ['critical-specialization', 'item:group:dart'],
+      },
     ],
     damageNotes: [
       {
@@ -812,6 +991,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Перемещающая',
     en: 'Hauling',
     level: 6,
+    price: 225,
+    rarity: 'uncommon',
     traits: ['magical'],
   },
   holy: {
@@ -819,9 +1000,16 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Священная',
     en: 'Holy',
     level: 11,
+    price: 1400,
+    rarity: 'common',
     traits: ['holy', 'magical'],
     dice: [
-      { diceNumber: 1, dieSize: 'd4', damageType: 'spirit', predicate: [{ not: 'target:trait:unholy' }] },
+      {
+        diceNumber: 1,
+        dieSize: 'd4',
+        damageType: 'spirit',
+        predicate: [{ not: 'target:trait:unholy' }],
+      },
       { diceNumber: 2, dieSize: 'd4', damageType: 'spirit', predicate: ['target:trait:unholy'] },
     ],
   },
@@ -830,6 +1018,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Руна надежды',
     en: 'Hopeful',
     level: 11,
+    price: 1200,
+    rarity: 'uncommon',
     traits: ['magical'],
     attackNotes: [
       {
@@ -844,6 +1034,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Шипованная',
     en: 'Hooked',
     level: 5,
+    price: 140,
+    rarity: 'rare',
     traits: ['magical'],
   },
   impactful: {
@@ -851,10 +1043,10 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Силовая',
     en: 'Impactful',
     level: 10,
+    price: 1000,
+    rarity: 'common',
     traits: ['force', 'magical'],
-    dice: [
-      { diceNumber: 1, dieSize: 'd6', damageType: 'force' },
-    ],
+    dice: [{ diceNumber: 1, dieSize: 'd6', damageType: 'force' }],
     damageNotes: [
       {
         ru: 'При критическом ударе цель проходит спасбросок @Check[fortitude|dc:27|name:Силовая руна] и при провале отталкивается на 5 футов.',
@@ -868,6 +1060,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Невероятная',
     en: 'Impossible',
     level: 20,
+    price: 70000,
+    rarity: 'common',
     traits: ['magical'],
   },
   keen: {
@@ -875,6 +1069,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Острая',
     en: 'Keen',
     level: 13,
+    price: 3000,
+    rarity: 'uncommon',
     traits: ['magical'],
   },
   kinWarding: {
@@ -882,6 +1078,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Оберегающая родичей',
     en: 'Kin-Warding',
     level: 3,
+    price: 52,
+    rarity: 'uncommon',
     traits: ['dwarf', 'magical'],
   },
   kolssOath: {
@@ -889,6 +1087,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Клятва Колса',
     en: "Kols's Oath",
     level: 5,
+    price: 160,
+    rarity: 'uncommon',
     traits: ['divine'],
   },
   majorFanged: {
@@ -896,6 +1096,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Высшая клыкастая',
     en: 'Major Fanged',
     level: 15,
+    price: 6000,
+    rarity: 'uncommon',
     traits: ['magical'],
   },
   majorRooting: {
@@ -903,6 +1105,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Высшая укореняющая',
     en: 'Major Rooting',
     level: 15,
+    price: 6500,
+    rarity: 'common',
     traits: ['plant', 'magical', 'wood'],
     damageNotes: [
       {
@@ -917,6 +1121,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Милосердная руна',
     en: 'Merciful',
     level: 4,
+    price: 70,
+    rarity: 'common',
     traits: ['magical', 'mental'],
   },
   nightmare: {
@@ -924,10 +1130,10 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Мара',
     en: 'Nightmare',
     level: 9,
+    price: 250,
+    rarity: 'uncommon',
     traits: ['magical'],
-    dice: [
-      { diceNumber: 1, dieSize: 'd6', damageType: 'mental' },
-    ],
+    dice: [{ diceNumber: 1, dieSize: 'd6', damageType: 'mental' }],
     damageNotes: [
       {
         ru: 'При критическом попадании цель получает состояние @UUID[Compendium.pf2e.conditionitems.Item.e1XGnhKNSQIm5IXg]{Ошеломление 1} от нахлынувших в её разум видений личных кошмаров, не желающих отпускать. Если вы совершаете критическое попадание по уже ошеломлённому существу, оно также получает состояние @UUID[Compendium.pf2e.conditionitems.Item.TBSHQspnbcqxsmjL]{Испуг 2}. Эти эффекты критического попадания имеют признаки «эмоция», «страх» и «менталистика».',
@@ -941,6 +1147,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Умиротворяющая руна',
     en: 'Pacifying',
     level: 5,
+    price: 150,
+    rarity: 'uncommon',
     traits: ['magical'],
   },
   returning: {
@@ -948,6 +1156,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Возвращающаяся',
     en: 'Returning',
     level: 3,
+    price: 55,
+    rarity: 'common',
     traits: ['magical'],
     attackNotes: [
       {
@@ -962,6 +1172,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Укореняющая',
     en: 'Rooting',
     level: 7,
+    price: 360,
+    rarity: 'common',
     traits: ['plant', 'magical', 'wood'],
     damageNotes: [
       {
@@ -976,16 +1188,18 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Зазубренная',
     en: 'Serrating',
     level: 10,
+    price: 1000,
+    rarity: 'uncommon',
     traits: ['magical'],
-    dice: [
-      { diceNumber: 1, dieSize: 'd4', damageType: 'slashing' },
-    ],
+    dice: [{ diceNumber: 1, dieSize: 'd4', damageType: 'slashing' }],
   },
   shifting: {
     slug: 'shifting',
     ru: 'Изменчивая',
     en: 'Shifting',
     level: 6,
+    price: 225,
+    rarity: 'common',
     traits: ['magical'],
   },
   shock: {
@@ -993,10 +1207,10 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Грозовая',
     en: 'Shock',
     level: 8,
+    price: 500,
+    rarity: 'common',
     traits: ['electricity', 'magical'],
-    dice: [
-      { diceNumber: 1, dieSize: 'd6', damageType: 'electricity' },
-    ],
+    dice: [{ diceNumber: 1, dieSize: 'd6', damageType: 'electricity' }],
     damageNotes: [
       {
         ru: 'При критическом ударе электрическая дуга дополнительно наносит столько же урона электричеством двум или менее другим существам по вашему выбору в пределах 10 футов от цели.',
@@ -1010,6 +1224,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Ударно-волновая',
     en: 'Shockwave',
     level: 13,
+    price: 3000,
+    rarity: 'common',
     traits: ['electricity', 'magical'],
     damageNotes: [
       {
@@ -1025,6 +1241,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Стремительная',
     en: 'Quickstrike',
     level: 16,
+    price: 10000,
+    rarity: 'rare',
     traits: ['magical'],
   },
   spellStoring: {
@@ -1032,6 +1250,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Хранения заклинаний',
     en: 'Spell Reservoir',
     level: 13,
+    price: 2700,
+    rarity: 'uncommon',
     traits: ['magical'],
   },
   swarming: {
@@ -1039,6 +1259,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Руна роя',
     en: 'Swarming',
     level: 9,
+    price: 700,
+    rarity: 'common',
     traits: ['magical'],
   },
   thundering: {
@@ -1046,10 +1268,10 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Громовая',
     en: 'Thundering',
     level: 8,
+    price: 500,
+    rarity: 'common',
     traits: ['magical', 'sonic'],
-    dice: [
-      { diceNumber: 1, dieSize: 'd6', damageType: 'sonic' },
-    ],
+    dice: [{ diceNumber: 1, dieSize: 'd6', damageType: 'sonic' }],
     damageNotes: [
       {
         ru: 'При критическом ударе цель проходит спасбросок @Check[fortitude|dc:24|name:Громовая руна] и при провале получает @UUID[Compendium.pf2e.conditionitems.Item.9PR9y0bi4JPKnHPR]{глухоту} на 1 минуту (или на 1 час при критическом провале).',
@@ -1063,6 +1285,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Сила Трудда',
     en: "Trudd's Strength",
     level: 5,
+    price: 160,
+    rarity: 'uncommon',
     traits: ['divine'],
   },
   trueRooting: {
@@ -1070,6 +1294,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Истинная укореняющая',
     en: 'True Rooting',
     level: 19,
+    price: 40000,
+    rarity: 'common',
     traits: ['plant', 'magical', 'wood'],
     damageNotes: [
       {
@@ -1084,6 +1310,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Подводная',
     en: 'Underwater',
     level: 3,
+    price: 50,
+    rarity: 'common',
     traits: ['magical', 'water'],
   },
   unholy: {
@@ -1091,9 +1319,16 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Нечестивая',
     en: 'Unholy',
     level: 11,
+    price: 1400,
+    rarity: 'common',
     traits: ['unholy', 'magical'],
     dice: [
-      { diceNumber: 1, dieSize: 'd4', damageType: 'spirit', predicate: [{ not: 'target:trait:holy' }] },
+      {
+        diceNumber: 1,
+        dieSize: 'd4',
+        damageType: 'spirit',
+        predicate: [{ not: 'target:trait:holy' }],
+      },
       { diceNumber: 2, dieSize: 'd4', damageType: 'spirit', predicate: ['target:trait:holy'] },
     ],
   },
@@ -1102,6 +1337,8 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Стрижающая',
     en: 'Vorpal',
     level: 17,
+    price: 15000,
+    rarity: 'rare',
     traits: ['magical'],
     attackNotes: [
       {
@@ -1117,9 +1354,9 @@ export const WEAPON_PROPERTY_RUNES: Readonly<Record<string, WeaponPropertyRuneSp
     ru: 'Ранящая',
     en: 'Wounding',
     level: 7,
+    price: 340,
+    rarity: 'common',
     traits: ['magical'],
-    dice: [
-      { diceNumber: 1, dieSize: 'd6', damageType: 'bleed' },
-    ],
+    dice: [{ diceNumber: 1, dieSize: 'd6', damageType: 'bleed' }],
   },
 };

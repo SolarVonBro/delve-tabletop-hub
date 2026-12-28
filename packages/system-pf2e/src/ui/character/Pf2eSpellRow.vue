@@ -4,12 +4,12 @@ import type { ActorDocument, ItemDocument } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import { DuiActionGlyph, DuiIcon, DuiIconButton, vTooltip, useI18n } from '@delve/ui';
 import { resolvePf2eIcon } from '../../icons/index.js';
-import { isCantripSpell, loadSpell } from '../../magic/index.js';
+import { isCantripSpell, loadSpell, spellDefense, spellTerms } from '../../magic/index.js';
 import type { ActiveSpell, SpellEntryKind } from '../../spells/index.js';
 import type { Pf2eLocale } from '../pf2eSheetHelpers.js';
 import { actOnSheet } from '../sheetRolls.js';
 import Pf2eSpellSummary from './Pf2eSpellSummary.vue';
-import { spellDefense, spellRange, typedNumber } from './spellSheet.js';
+import { typedNumber } from './spellSheet.js';
 
 /** A spell on the spellcasting tab (`spell-collection.hbs` of `foundryvtt/pf2e`). */
 const props = defineProps<{
@@ -114,7 +114,7 @@ function setUses(field: 'value' | 'max', ev: Event): void {
         <template v-else>∞</template>
       </span>
       <span v-else class="cell" data-testid="pf2e-spell-range">
-        {{ spellRange(loaded.range, locale) }}
+        {{ spellTerms(loaded.range, locale) }}
       </span>
       <span class="controls">
         <button

@@ -33,6 +33,8 @@ const props = withDefaults(
     isGm: boolean;
     gamePaused?: boolean;
     conditions: readonly ConditionVisualSpec[];
+    /** Conditions that something keeps on the creature, with their values. */
+    locked?: ReadonlyMap<string, number | null>;
     deadIconUrl?: string;
     locale: 'ru' | 'en';
     viewportWidth: number;
@@ -40,6 +42,7 @@ const props = withDefaults(
   }>(),
   {
     gamePaused: false,
+    locked: () => new Map<string, number | null>(),
     deadIconUrl: '',
   },
 );
@@ -54,7 +57,6 @@ const emit = defineEmits<{
   'increment-status': [spec: ConditionVisualSpec];
   'decrement-status': [spec: ConditionVisualSpec, opts?: { clearAll?: boolean }];
   'toggle-overlay': [slug: string];
-  'add-persistent-damage': [expr: string];
   'clear-statuses': [];
   'toggle-combat': [];
   'toggle-target': [];
@@ -87,8 +89,6 @@ const statusOpen = ref(false);
 const movementOpen = ref(false);
 const statusQuery = ref('');
 const hoveredStatusTitle = ref('');
-const persistentPromptOpen = ref(false);
-const persistentExpr = ref('1d6 bleed');
 
 const MOVEMENT_ACTIONS: readonly TokenDocument['movementAction'][] = [
   'walk',
@@ -119,7 +119,6 @@ watch(
   () => {
     statusOpen.value = false;
     movementOpen.value = false;
-    persistentPromptOpen.value = false;
     statusQuery.value = '';
     hoveredStatusTitle.value = '';
   },
@@ -129,9 +128,7 @@ const elevationDisabled = computed(
   () => !props.token.canEdit || props.token.document.locked || (props.gamePaused && !props.isGm),
 );
 
-const canConfigureToken = computed(
-  () => props.isGm || Boolean(props.token.canConfigure),
-);
+const canConfigureToken = computed(() => props.isGm || Boolean(props.token.canConfigure));
 
 /** Maps normalized condition slug -> numeric value (or `null` for unvalued active condition). */
 const activeStatusMap = computed(() => {
@@ -146,28 +143,11 @@ const activeStatusMap = computed(() => {
   return map;
 });
 
-/** Slugs automatically granted/locked by an active parent condition (e.g. dying -> unconscious -> prone/blinded/off-guard). */
-const lockedSlugs = computed(() => {
-  const locked = new Set<string>();
-  const active = activeStatusMap.value;
-  if (active.has('dying')) locked.add('unconscious');
-  if (active.has('unconscious')) {
-    locked.add('blinded');
-    locked.add('off-guard');
-    locked.add('prone');
-  }
-  if (active.has('paralyzed') || active.has('restrained')) {
-    locked.add('off-guard');
-    locked.add('immobilized');
-  }
-  if (active.has('grabbed')) {
-    locked.add('off-guard');
-    locked.add('immobilized');
-  }
-  if (active.has('prone') || active.has('hidden') || active.has('undetected')) {
-    locked.add('off-guard');
-  }
-  return locked;
+/** Conditions that something keeps on the creature count as well, with the higher value. */
+const shownStatuses = computed(() => {
+  const map = new Map(activeStatusMap.value);
+  for (const [slug, value] of props.locked) map.set(slug, value ?? map.get(slug) ?? null);
+  return map;
 });
 
 const visibleConditions = computed(() => {
@@ -258,7 +238,8 @@ function commitElevation(): void {
   }
   if (raw.startsWith('+') || raw.startsWith('-')) {
     const d = Number(raw);
-    if (Number.isFinite(d)) emit('commit-elevation', Math.round(props.token.document.elevation + d));
+    if (Number.isFinite(d))
+      emit('commit-elevation', Math.round(props.token.document.elevation + d));
     return;
   }
   const n = Number(raw);
@@ -281,17 +262,13 @@ function conditionLabel(c: ConditionVisualSpec): string {
 
 function conditionTooltip(c: ConditionVisualSpec): string {
   const title = conditionLabel(c);
-  const val = activeStatusMap.value.get(c.slug);
+  const val = shownStatuses.value.get(c.slug);
   const badge = val !== undefined && val !== null ? ` ${val}` : '';
   const desc = props.locale === 'ru' ? c.descriptionRu : c.descriptionEn;
   return desc && desc !== title ? `${title}${badge} — ${desc}` : `${title}${badge}`;
 }
 
 function onConditionLeftClick(c: ConditionVisualSpec): void {
-  if (c.slug === 'persistent-damage') {
-    persistentPromptOpen.value = true;
-    return;
-  }
   emit('increment-status', c);
 }
 
@@ -301,14 +278,6 @@ function onConditionRightClick(c: ConditionVisualSpec, ev: MouseEvent): void {
     return;
   }
   emit('decrement-status', c, { clearAll: ev.ctrlKey || ev.metaKey });
-}
-
-function submitPersistentDamage(): void {
-  const clean = persistentExpr.value.trim();
-  if (clean) {
-    emit('add-persistent-damage', clean);
-  }
-  persistentPromptOpen.value = false;
 }
 
 function toggleStatusPalette(): void {
@@ -353,7 +322,11 @@ function toggleMovementPalette(): void {
           inputmode="decimal"
           :disabled="!token.canEdit || !row.bar.editable"
           :aria-label="
-            t(row.index === 0 ? 'game.windows.token.bar1Attribute' : 'game.windows.token.bar2Attribute')
+            t(
+              row.index === 0
+                ? 'game.windows.token.bar1Attribute'
+                : 'game.windows.token.bar2Attribute',
+            )
           "
           :data-testid="row.index === 0 ? 'token-hud-hp-input' : 'token-hud-bar2-input'"
           @focus="($event.target as HTMLInputElement).select()"
@@ -583,21 +556,6 @@ function toggleMovementPalette(): void {
         </button>
       </div>
 
-      <div v-if="persistentPromptOpen" class="persistent-box">
-        <label class="persistent-label">{{ t('game.hud.persistentDamagePrompt') }}</label>
-        <div class="persistent-row">
-          <input
-            v-model="persistentExpr"
-            class="palette-search"
-            type="text"
-            @keydown.enter.prevent="submitPersistentDamage"
-          />
-          <button type="button" class="confirm-btn" @click="submitPersistentDamage">
-            <DuiIcon name="check" :size="13" />
-          </button>
-        </div>
-      </div>
-
       <div class="condition-grid">
         <!-- Canonical PF2e Dead Overlay tile -->
         <button
@@ -628,9 +586,9 @@ function toggleMovementPalette(): void {
           type="button"
           class="cond-tile"
           :class="{
-            active: activeStatusMap.has(cond.slug),
+            active: shownStatuses.has(cond.slug),
             overlay: token.document.overlayEffect === cond.slug,
-            locked: lockedSlugs.has(cond.slug),
+            locked: locked.has(cond.slug),
           }"
           :data-condition-slug="cond.slug"
           @mouseenter="hoveredStatusTitle = conditionLabel(cond)"
@@ -639,13 +597,10 @@ function toggleMovementPalette(): void {
           @contextmenu.prevent="onConditionRightClick(cond, $event)"
         >
           <img :src="cond.img" :alt="conditionLabel(cond)" class="cond-img" loading="lazy" />
-          <span
-            v-if="activeStatusMap.has(cond.slug) && activeStatusMap.get(cond.slug) !== null"
-            class="cond-val"
-          >
-            {{ activeStatusMap.get(cond.slug) }}
+          <span v-if="typeof shownStatuses.get(cond.slug) === 'number'" class="cond-val">
+            {{ shownStatuses.get(cond.slug) }}
           </span>
-          <span v-else-if="lockedSlugs.has(cond.slug)" class="cond-lock">
+          <span v-else-if="locked.has(cond.slug)" class="cond-lock">
             <DuiIcon name="lock" :size="9" />
           </span>
         </button>
@@ -967,8 +922,7 @@ function toggleMovementPalette(): void {
   border-color: var(--dui-accent);
 }
 
-.clear-btn,
-.confirm-btn {
+.clear-btn {
   width: 26px;
   height: 26px;
   flex: none;
@@ -988,31 +942,6 @@ function toggleMovementPalette(): void {
 .clear-btn:hover {
   background: var(--dui-danger);
   color: var(--dui-on-danger);
-}
-
-.confirm-btn {
-  background: var(--dui-accent-soft-strong);
-  color: var(--dui-accent);
-}
-
-.persistent-box {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px;
-  border-radius: var(--dui-radius-sm);
-  background: var(--dui-panel);
-  border: 1px solid var(--dui-border-brass);
-}
-
-.persistent-label {
-  font-size: 10px;
-  color: var(--dui-text-muted);
-}
-
-.persistent-row {
-  display: flex;
-  gap: 4px;
 }
 
 .condition-grid {

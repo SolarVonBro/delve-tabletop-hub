@@ -17,7 +17,6 @@ import type {
 import { createDelveUi } from '@delve/ui';
 import { PF2E_I18N_EN, PF2E_I18N_RU } from '../../constants/index.js';
 import { PF2E_ITEM_TYPES, createPf2eItem } from '../../schemas/index.js';
-import { PF2E_RULE_KEY_DESCRIPTORS } from '../../rules/elements/index.js';
 import { pf2eUiMessagesEn, pf2eUiMessagesRu } from '../i18n/pf2eUiMessages.js';
 import Pf2eNpcSheet from '../Pf2eNpcSheet.vue';
 import Pf2eItemSheet from '../Pf2eItemSheet.vue';
@@ -25,12 +24,7 @@ import Pf2eHazardSheet from '../Pf2eHazardSheet.vue';
 import Pf2eVehicleSheet from '../Pf2eVehicleSheet.vue';
 import Pf2eFamiliarSheet from '../Pf2eFamiliarSheet.vue';
 import Pf2ePartySheet from '../Pf2ePartySheet.vue';
-import {
-  buildDefaultVisualRuleForm,
-  ruleJsonToVisualForm,
-  searchTraitSuggestions,
-  visualFormToRuleJson,
-} from './sheetDomainHelpers.js';
+import { searchTraitSuggestions } from './sheetDomainHelpers.js';
 
 function makeUi(locale: 'ru' | 'en' = 'en') {
   const ui = createDelveUi();
@@ -124,35 +118,12 @@ function makeCtx<T extends ActorDocument | ItemDocument>(
   };
 }
 
-describe('Phase 29: Domain Helpers (Recall Knowledge, Trait Autocomplete, Visual Rule Builder)', () => {
+describe('Phase 29: Domain Helpers (Trait Autocomplete)', () => {
   it('searches RU and EN trait suggestions excluding already applied traits', () => {
     const ruHits = searchTraitSuggestions('огон', []);
     expect(ruHits.some((h) => h.slug === 'fire')).toBe(true);
     const filtered = searchTraitSuggestions('огон', ['fire']);
     expect(filtered.some((h) => h.slug === 'fire')).toBe(false);
-  });
-
-  it('round-trips Visual Rule Builder forms to and from Foundry Rule Element JSON', () => {
-    const flatDesc = PF2E_RULE_KEY_DESCRIPTORS.find((d) => d.key === 'FlatModifier')!;
-    const form = buildDefaultVisualRuleForm(flatDesc);
-    form['selector'] = 'ac';
-    form['value'] = 2;
-    form['type'] = 'circumstance';
-    form['predicate'] = 'self:shield:raised';
-    const built = visualFormToRuleJson(flatDesc, form);
-    expect(built.ok).toBe(true);
-    if (built.ok) {
-      expect(built.rule).toMatchObject({
-        key: 'FlatModifier',
-        selector: 'ac',
-        value: 2,
-        type: 'circumstance',
-        predicate: ['self:shield:raised'],
-      });
-      const parsedBack = ruleJsonToVisualForm(flatDesc, built.rule);
-      expect(parsedBack['selector']).toBe('ac');
-      expect(parsedBack['predicate']).toBe('self:shield:raised');
-    }
   });
 });
 
@@ -217,7 +188,7 @@ describe('Phase 29: Remaster NPC Sheet & All 23 Item Types', () => {
     wrapper.unmount();
   });
 
-  it('Item sheet renders a dedicated Details form for ALL 23 PF2e item types + Trait autocomplete + Visual Rule Builder', async () => {
+  it('Item sheet renders a dedicated Details form for ALL 23 PF2e item types + Trait autocomplete + rule elements', async () => {
     // 1. Verify every single one of the 23 item types renders its own dedicated Details form!
     for (const itemType of PF2E_ITEM_TYPES) {
       const doc = createPf2eItem(itemType, `Test ${itemType}`);
@@ -237,7 +208,7 @@ describe('Phase 29: Remaster NPC Sheet & All 23 Item Types', () => {
       wrapper.unmount();
     }
 
-    // 2. Verify Trait Tag Autocomplete, Visual Rule Builder, GM Secret Notes & To Chat
+    // 2. Verify Trait Tag Autocomplete, rule elements, GM Secret Notes & To Chat
     const sword = createPf2eItem('weapon', 'Flaming Longsword', {
       traits: { value: ['versatile-p'], rarity: 'uncommon' },
     });
@@ -253,17 +224,22 @@ describe('Phase 29: Remaster NPC Sheet & All 23 Item Types', () => {
     expect(wrapper.find('[data-testid="pf2e-item-gm-notes"]').exists()).toBe(true);
 
     // Add trait via autocomplete suggestion
-    await wrapper.get('[data-testid="pf2e-item-trait-input"] input').setValue('fire');
+    const traitInput = wrapper.get('[data-testid="pf2e-item-trait-input"] input');
+    await traitInput.trigger('focus');
+    await traitInput.setValue('fire');
     await flushPromises();
-    await wrapper.get('[data-testid="pf2e-trait-suggestion"]').trigger('click');
+    await wrapper
+      .findAll('.dui-option')
+      .find((it) => it.text() === 'Fire')!
+      .trigger('click');
     await flushPromises();
     expect((getDoc().system['traits'] as { value: string[] }).value).toContain('fire');
 
-    // Visual Rule Builder adds a valid FlatModifier rule without raw JSON
+    // A rule element is added without raw JSON
     const rulesTab = wrapper.findAll('[role="tab"]').find((b) => b.text().includes('Rules'))!;
     await rulesTab.trigger('click');
     await flushPromises();
-    await wrapper.get('[data-testid="pf2e-rule-visual-save"]').trigger('click');
+    await wrapper.get('[data-testid="rules-add"]').trigger('click');
     await flushPromises();
     expect((getDoc().system['rules'] as unknown[]).length).toBe(1);
 
@@ -375,15 +351,20 @@ describe('Phase 29: Hazard, Vehicle, Familiar & Party Sheets', () => {
     await flushPromises();
     // Broken at 20/40 HP -> Broken badge + AC 14 (-2) + Fortitude +8 (-2)
     expect(vWrap.find('[data-testid="pf2e-vehicle-broken"]').exists()).toBe(true);
-    expect(
-      (vWrap.get('[data-testid="pf2e-vehicle-ac"]').element as HTMLInputElement).value,
-    ).toBe('14');
+    expect((vWrap.get('[data-testid="pf2e-vehicle-ac"]').element as HTMLInputElement).value).toBe(
+      '14',
+    );
     expect(
       (vWrap.get('[data-testid="pf2e-vehicle-fortitude"]').element as HTMLInputElement).value,
     ).toBe('+8');
     // Text crew & passengers preserved (А15, Г3) and NO whole-sheet To Chat button (Г3)
-    expect((vWrap.get('[data-testid="pf2e-vehicle-crew"] input').element as HTMLInputElement).value).toBe('1 pilot, 2 gunners');
-    expect((vWrap.get('[data-testid="pf2e-vehicle-passengers"] input').element as HTMLInputElement).value).toBe('6 soldiers');
+    expect(
+      (vWrap.get('[data-testid="pf2e-vehicle-crew"] input').element as HTMLInputElement).value,
+    ).toBe('1 pilot, 2 gunners');
+    expect(
+      (vWrap.get('[data-testid="pf2e-vehicle-passengers"] input').element as HTMLInputElement)
+        .value,
+    ).toBe('6 soldiers');
     expect(vWrap.text()).not.toContain('To Chat');
     // Collision & Piloting buttons work (Г2)
     await vWrap.get('[data-testid="pf2e-vehicle-collision-btn"]').trigger('click');

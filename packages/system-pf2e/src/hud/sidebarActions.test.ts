@@ -167,9 +167,9 @@ describe('Actions sidebar: strikes', () => {
 
   const ammo = (id: string, baseItem: string, system: Record<string, unknown> = {}) =>
     createPf2eItem(
-      'consumable',
+      'ammo',
       id,
-      { category: 'ammo', baseItem, quantity: 10, traits: { value: ['consumable'] }, ...system },
+      { baseItem, quantity: 10, traits: { value: ['consumable'] }, ...system },
       { id },
     );
   const quantity = (actor: ActorDocument, id: string) =>
@@ -252,6 +252,28 @@ describe('Actions sidebar: strikes', () => {
     expect(card(model(actor), 'strike-bow')?.selects?.[0]?.selected).toBe('arrows');
     actor = apply(actor, 'strike-attack:bow:0');
     expect(run(actor, 'strike-attack:bow:0')).toMatchObject({ refused: true });
+  });
+
+  it('loads a weapon into another one and tells of special ammunition', () => {
+    const dart = createPf2eItem(
+      'weapon',
+      'Dart',
+      { baseItem: 'dart', group: 'dart', canBeAmmo: true, quantity: 2 },
+      { id: 'dart' },
+    );
+    const thrower = ranged('firearm', {
+      reload: '1',
+      ammo: { baseType: 'dart', builtIn: false, capacity: 1 },
+    });
+    let actor = pc([thrower, dart, ammo('bolts', 'bolts')]);
+    actor = apply(actor, 'reload-weapon:bow');
+    expect(quantity(actor, 'dart')).toBe(1);
+    expect(run(actor, 'strike-attack:bow:0')?.rollRequest?.spentText).toBeUndefined();
+
+    const silver = ammo('silver', 'arrows', { craftableAs: [], quantity: 2 });
+    let archer = pc([ranged('bow', { reload: '0' }), silver]);
+    archer = apply(archer, 'link-ammo:bow:silver');
+    expect(run(archer, 'strike-attack:bow:0')?.rollRequest?.spentText).toBe('Uses silver');
   });
 
   it('gives a thrown melee weapon its own attack, with Dexterity and the range', () => {

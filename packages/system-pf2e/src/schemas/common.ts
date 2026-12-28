@@ -30,6 +30,7 @@ export const Pf2ePriceSchema = s
   .object({
     value: Pf2eCoinsSchema,
     per: s.number({ int: true, min: 1 }).default(1),
+    sizeSensitive: s.boolean().optional(),
   })
   .default(() => ({ value: { pp: 0, gp: 0, sp: 0, cp: 0 }, per: 1 }));
 
@@ -41,8 +42,35 @@ export const Pf2eTraitsSchema = s
   .object({
     value: s.array(s.string()).default(() => []),
     rarity: s.enum(RARITIES).default('common'),
+    otherTags: s.array(s.string()).optional(),
   })
   .default(() => ({ value: [], rarity: 'common' as const }));
+
+export const Pf2ePublicationSchema = s
+  .object({
+    title: s.string().default(''),
+    authors: s.string().default(''),
+    license: s.string().default('ORC'),
+    remaster: s.boolean().default(true),
+  })
+  .default(() => ({ title: '', authors: '', license: 'ORC', remaster: true }));
+export type Pf2ePublicationData = Infer<typeof Pf2ePublicationSchema>;
+
+export const Pf2eIdentificationSchema = s
+  .object({
+    status: s.enum(['identified', 'unidentified'] as const).default('identified'),
+    unidentified: s
+      .object({
+        name: s.string().default(''),
+        img: s.string().default(''),
+        description: s.string().default(''),
+      })
+      .default(() => ({ name: '', img: '', description: '' })),
+  })
+  .default(() => ({
+    status: 'identified' as const,
+    unidentified: { name: '', img: '', description: '' },
+  }));
 
 export const Pf2eActorTraitsSchema = s
   .object({
@@ -56,6 +84,7 @@ export const Pf2eMaterialSchema = s
   .object({
     type: s.string().nullable().default(null),
     grade: s.enum(MATERIAL_GRADES).nullable().default(null),
+    effects: s.array(s.string()).optional(),
   })
   .default(() => ({ type: null, grade: null }));
 
@@ -148,9 +177,11 @@ export const Pf2eBaseItemShape = {
   description: s.string().default(''),
   descriptionEn: s.string().default(''),
   traits: Pf2eTraitsSchema,
+  otherTags: s.array(s.string()).optional(),
   rules: Pf2eRulesArraySchema,
   customModifiers: s.array(Pf2eCustomModifierSchema).default(() => []),
   source: s.string().default(''),
+  publication: Pf2ePublicationSchema,
 };
 
 export const Pf2ePhysicalItemShape = {
@@ -164,6 +195,9 @@ export const Pf2ePhysicalItemShape = {
   size: s.enum(CREATURE_SIZES).optional(),
   /** How it is worn or held (`worncloak`, `held-in-one-hand`); see `usageOf`. */
   usage: s.string().optional(),
+  baseItem: s.string().nullable().optional(),
+  specific: s.boolean().optional(),
+  subitems: s.array(s.record(s.unknown())).optional(),
   price: Pf2ePriceSchema,
   carryType: s.enum(CARRY_TYPES).default('worn'),
   /** Hands on a held item: 1 or 2. */
@@ -175,6 +209,8 @@ export const Pf2ePhysicalItemShape = {
   equipped: s.boolean().default(false),
   invested: s.boolean().default(false),
   identified: s.boolean().default(true),
+  unidentified: s.boolean().optional(),
+  identification: Pf2eIdentificationSchema,
   material: Pf2eMaterialSchema,
   hardness: s.number({ int: true, min: 0 }).default(0),
   hp: s

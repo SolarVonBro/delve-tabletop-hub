@@ -27,6 +27,8 @@ const CATEGORY_FALLBACKS = {
   equipment: 'default-icons/equipment.webp',
   rune: 'equipment/runes/fundamental-weapon-runes/weapon-potency.webp',
   consumable: 'default-icons/consumable.webp',
+  ammo: 'default-icons/ammo.svg',
+  book: 'default-icons/book.svg',
   backpack: 'default-icons/backpack.webp',
   treasure: 'default-icons/treasure.webp',
   spell: 'default-icons/spell.webp',

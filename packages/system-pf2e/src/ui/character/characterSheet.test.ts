@@ -77,7 +77,7 @@ function fullHeroActor(): ActorDocument {
           category: 'martial',
           group: 'sword',
           carryType: 'held',
-          damage: { dice: 1, die: 'd8', damageType: 'slashing', bonus: 0, splash: 0 },
+          damage: { dice: 1, die: 'd8', damageType: 'slashing' },
           traits: { value: ['two-hand-d12', 'versatile-p'], rarity: 'common' },
         },
       }),
@@ -91,8 +91,6 @@ function fullHeroActor(): ActorDocument {
           acBonus: 2,
           hardness: 5,
           hp: { value: 20, max: 20 },
-          brokenThreshold: 10,
-          raised: false,
         },
       }),
       backpack,
@@ -163,19 +161,15 @@ function fullHeroActor(): ActorDocument {
         type: 'affliction',
         system: {
           slug: 'giant-centipede-venom',
-          category: 'poison',
-          saveType: 'fortitude',
-          saveDC: 17,
-          stage: 1,
-          stages: [
-            { stage: 1, duration: '1 round', damage: '1d6', description: '1d6 poison' },
-            {
-              stage: 2,
-              duration: '1 round',
-              damage: '1d8',
-              description: '1d8 poison + flat-footed',
-            },
-          ],
+          traits: { value: ['poison'], rarity: 'common' },
+          save: { type: 'fortitude', value: 17 },
+          status: { onset: false, stage: 1, progress: 0 },
+          stages: ['1d6', '1d8'].map((formula) => ({
+            damage: [{ formula, damageType: 'poison', category: null }],
+            conditions: [],
+            effects: [],
+            duration: { value: 1, unit: 'rounds' },
+          })),
         },
       }),
     ],
@@ -288,7 +282,7 @@ describe('Phase 28: PF2e Character Sheet Domain Helpers', () => {
         category: 'simple',
         group: 'knife',
         carryType: 'held',
-        damage: { dice: 1, die: 'd4', damageType: 'piercing', bonus: 0, splash: 0 },
+        damage: { dice: 1, die: 'd4', damageType: 'piercing' },
         traits: { value: ['agile', 'finesse', 'thrown-10'], rarity: 'common' },
       },
     });
@@ -360,7 +354,7 @@ describe('PF2e character sheet', () => {
     const shield = () => getDoc().items.find((i) => i.type === 'shield')!.system;
     expect(shield()['hp']).toMatchObject({ value: 15 });
     await wrapper.get('[data-testid="pf2e-shield-toggle"]').trigger('click');
-    expect(shield()['raised']).toBe(true);
+    expect(getDoc().items.map((i) => i.system['slug'])).toContain('effect-raise-a-shield');
 
     // A left click adds a point, a right click takes one away
     await wrapper.get('[data-testid="pf2e-points"]').trigger('contextmenu');
