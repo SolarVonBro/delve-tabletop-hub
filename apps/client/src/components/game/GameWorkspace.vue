@@ -49,7 +49,6 @@ import {
   itemOfMessage,
   originOfMessage,
   filterDocumentForUser,
-  hiddenCheckParams,
   documentCheckSourceOf,
   journalCheckReferenceId,
   checkGroup,
@@ -300,6 +299,7 @@ import {
 } from '../../state/checkRolls';
 import {
   fillFormula,
+  legacyChatCheckParams,
   settleLinks,
   settleTyped,
   sourceOfText,
@@ -2489,7 +2489,28 @@ async function handOver(
   if (!isGear(item) || (isOurs && isStored && !isDeal)) {
     const asks = options.quantity === undefined && isGear(item);
     const answer = asks ? await askQuantity(item, receiver, receiverName, options) : {};
-    return answer && actorItems.move(giver, item.id, receiver, { ...options, ...answer });
+    if (!answer) return null;
+    const session = remotePlayerClient();
+    if (session && isGear(item) && isStored && isOurs && !isDeal && !options.copy) {
+      // A host-confirmed move keeps the host original of the item for the receiving actor; the
+      // transferred copy never carries one client's temporary check references as original text.
+      const ownedQuantity = Number((item.system as Record<string, unknown>)['quantity']);
+      const quantity =
+        options.quantity ??
+        answer.quantity ??
+        (Number.isFinite(ownedQuantity) && ownedQuantity >= 1 ? Math.trunc(ownedQuantity) : 1);
+      const containerId = options.containerId ?? undefined;
+      await transferLoot({
+        from: partyOf(giver),
+        to: partyOf(receiver),
+        itemId: item.id,
+        quantity,
+        ...(options.newStack || answer.newStack ? { newStack: true } : {}),
+        ...(containerId ? { containerId } : {}),
+      });
+      return null;
+    }
+    return actorItems.move(giver, item.id, receiver, { ...options, ...answer });
   }
   const answer = await askDeal(from, to, item, options);
   if (!answer) return null;
@@ -5810,13 +5831,19 @@ function checkSourceKey(source: DocumentCheckSource): string {
     sourceIdOf(source, 'sceneId') ?? '',
     sourceIdOf(source, 'tokenId') ?? '',
     sourceIdOf(source, 'itemId') ?? '',
+    sourceIdOf(source, 'messageId') ?? '',
   ].join(':');
 }
 
 function checkSourcesOfCard(card: PlayerRoll['card'] | null | undefined): DocumentCheckSource[] {
   const sources: DocumentCheckSource[] = [];
   const add = (link: TextLinkRef | undefined): void => {
-    const source = link?.checkSource;
+    // Legacy `#index` links have no reference yet: refreshing the message issues a current one.
+    const source =
+      link?.checkSource ??
+      (link?.messageId
+        ? { kind: 'chat-message' as const, messageId: link.messageId, referenceId: '' }
+        : undefined);
     if (!source) return;
     const key = checkSourceKey(source);
     if (!sources.some((known) => checkSourceKey(known) === key)) sources.push(source);
@@ -5844,6 +5871,7 @@ function documentRefreshTargetOf(
     ...(sourceIdOf(source, 'itemId') ? { itemId: sourceIdOf(source, 'itemId')! } : {}),
     ...(sourceIdOf(source, 'sceneId') ? { sceneId: sourceIdOf(source, 'sceneId')! } : {}),
     ...(sourceIdOf(source, 'tokenId') ? { tokenId: sourceIdOf(source, 'tokenId')! } : {}),
+    ...(sourceIdOf(source, 'messageId') ? { messageId: sourceIdOf(source, 'messageId')! } : {}),
     ...(sourceIdOf(source, 'referenceId')
       ? { referenceId: sourceIdOf(source, 'referenceId')! }
       : {}),
@@ -5917,6 +5945,7 @@ function refreshDocumentTargetFromHost(
     target.sceneId ?? '',
     target.tokenId ?? '',
     target.itemId ?? '',
+    target.messageId ?? '',
     target.referenceId ?? '',
   ].join(':');
   const running = documentRefreshInFlight.get(key);
@@ -6910,14 +6939,25 @@ function linkOfPlayer(link: TextLinkRef, user: PlayerRoll['user']): TextLinkRef 
     throw new HostedCheckUnavailableError();
   }
   const { params, messageId } = link;
-  const loose: TextLinkRef = { params: { ...params, showdc: 'gm' } };
   if (messageId) {
+    // Legacy `#index` links of old saved messages: the host still owns the readable original.
+    // A deleted, private, edited-away, hidden or ambiguous check rejects the check and the
+    // message is refreshed for a deliberate new click instead of a loose roll.
     const message = chatCtrl.getMessage(messageId);
     const seen = message && filterDocumentForUser('ChatMessage', message, user);
-    if (!seen) return loose;
-    const written = hiddenCheckParams(message.content, params);
-    return { messageId, params: written ?? params };
+    if (!message || !seen) throw new HostedCheckUnavailableError();
+    const speakerActor = message.speaker.actor ? checkWorld.actor(message.speaker.actor) : null;
+    const viewer = {
+      isGm: user.role >= USER_ROLES.ASSISTANT,
+      viewerIsOwner:
+        speakerActor !== null &&
+        resolveOwnership(speakerActor.ownership, user) >= OWNERSHIP_LEVELS.OWNER,
+    };
+    const restored = legacyChatCheckParams(message.content, seen.content, params, viewer);
+    if (!restored) throw new HostedCheckUnavailableError();
+    return { messageId, params: restored };
   }
+  const loose: TextLinkRef = { params: { ...params, showdc: 'gm' } };
   const { actor, item } = sourceOfText(checkWorld, link);
   const owner = actor ?? item;
   const level = owner ? resolveOwnership(owner.ownership, user) : OWNERSHIP_LEVELS.NONE;
@@ -7124,6 +7164,7 @@ const documentCheckOriginOf = (origin: EnricherOrigin): DocumentCheckOrigin => {
     itemId: text('itemId'),
     tokenId,
     sceneId,
+    messageId: text('messageId'),
   };
 };
 
@@ -7184,17 +7225,66 @@ const escapeHtml = (text: string): string =>
 function repostLinks(posts: readonly EnricherPost[], from: EnricherOrigin): void {
   const origin = textOriginOf(from);
   const speaker = speakerOfText(origin) ?? chatSpeaker();
-  const links = posts.map(({ text, name, hidden }) =>
-    name ? `<span${hidden ? ' data-secret="gm"' : ''}>${escapeHtml(name)}</span> ${text}` : text,
+  const text = (key: string): string | undefined =>
+    typeof from[key] === 'string' ? (from[key] as string) : undefined;
+  const session = remotePlayerClient();
+  if (session) {
+    // The host re-reads the source, restores the original check parameters and decides who may
+    // see the new message; no temporary reference of this client or message is carried over.
+    sendPlayerCommand(
+      session,
+      {
+        type: 'chat.send',
+        content: '',
+        flavor: '',
+        rollMode: chatRollMode.value,
+        repost: {
+          origin: {
+            ...(text('journalEntryId') ? { journalEntryId: text('journalEntryId')! } : {}),
+            ...(text('pageId') ? { pageId: text('pageId')! } : {}),
+            ...(origin.actorId ? { actorId: origin.actorId } : {}),
+            ...(origin.itemId ? { itemId: origin.itemId } : {}),
+            ...(text('sceneId') ? { sceneId: text('sceneId')! } : {}),
+            ...(origin.tokenId ? { tokenId: origin.tokenId } : {}),
+            ...(origin.messageId ? { messageId: origin.messageId } : {}),
+          },
+          posts: posts.map(({ text: linkText, name, hidden }) => ({
+            text: linkText,
+            name,
+            hidden: hidden === true,
+          })),
+        },
+        speaker: {
+          sceneId: currentSceneRef.value?.id ?? null,
+          actorId: speaker.actor ?? null,
+          tokenId: speaker.token ?? null,
+          alias: speaker.alias ?? null,
+        },
+      },
+      undefined,
+      () => notify(t('docs.checks.unavailable'), 'warning'),
+    );
+    return;
+  }
+  const links = posts.map(({ text: linkText, name, hidden }) =>
+    name
+      ? `<span${hidden ? ' data-secret="gm"' : ''}>${escapeHtml(name)}</span> ${linkText}`
+      : linkText,
   );
-  const { itemId } = origin.messageId
-    ? originOfMessage(chatCtrl.getMessage(origin.messageId)!)
-    : origin;
+  const sourceMessage = origin.messageId ? chatCtrl.getMessage(origin.messageId) : null;
+  const { itemId } = origin.messageId && sourceMessage ? originOfMessage(sourceMessage) : origin;
+  const inheritsPrivacy =
+    sourceMessage !== null &&
+    (sourceMessage.rollMode !== 'public' ||
+      sourceMessage.blind ||
+      sourceMessage.whisper.length > 0);
   handleSheetChatCard(
     {
       title: '',
       content: `<p>${links.length > 1 ? checkGroup(links) : links.join('')}</p>`,
       itemId,
+      rollMode: inheritsPrivacy ? sourceMessage.rollMode : chatRollMode.value,
+      ...(inheritsPrivacy ? { whisper: [...sourceMessage.whisper] } : {}),
       speakerTokenId: speaker.token ?? undefined,
       speakerAlias: speaker.alias,
     },
@@ -8021,6 +8111,7 @@ function handleSheetChatCard(req: SheetChatCardRequest, actorId?: string, replac
       item,
       card: look,
       rollMode,
+      ...(req.whisper?.length ? { whisper: [...req.whisper] } : {}),
       replaces,
       speaker: {
         sceneId: currentSceneRef.value?.id ?? null,
@@ -8040,6 +8131,7 @@ function handleSheetChatCard(req: SheetChatCardRequest, actorId?: string, replac
     formula: req.formula,
     actions: cardActions(checkWorld, actorId ? getPreparedActorById(actorId) : null, req.actions),
     rollMode,
+    ...(req.whisper?.length ? { whisper: [...req.whisper] } : {}),
   };
   if (replaces) {
     const doc = chatCtrl.replaceCard(replaces, card);
@@ -12131,6 +12223,10 @@ function askHost<T>(
   return client.state.sendCommand<T | null>(action).catch((err: unknown) => {
     onRejected?.();
     const text = err instanceof Error ? err.message : String(err);
+    if (text.includes('REPOST_NO_AUDIENCE')) {
+      notify(t('docs.checks.repostNoAudience'), 'warning');
+      return undefined;
+    }
     if (text.includes('CHECK_UNAVAILABLE')) {
       if (onCheckUnavailable) onCheckUnavailable();
       else notify(t('docs.journal.checkUnavailable'), 'warning');

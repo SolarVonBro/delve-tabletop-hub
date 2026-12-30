@@ -756,6 +756,11 @@ describe('document integrity', () => {
         actorCreate: [USER_ROLES.PLAYER],
         itemCreate: [USER_ROLES.PLAYER],
       },
+      rollResolver: {
+        prepare: () => ({ formula: '1d20', card: {} }),
+        rolled: () => undefined,
+        transferItem: () => null,
+      },
     });
     host.upsertDocument('User', owner, { broadcast: false });
     host.upsertDocument('User', other, { broadcast: false });
@@ -1003,6 +1008,16 @@ describe('document integrity', () => {
     host.upsertDocument('Actor', hero2Actor);
     const sourceItemsNow = ownerClient.getDocument('Actor', actor.id)!.items;
     const transferred = sourceItemsNow.find((entry) => entry.id === 'protected')!;
+    // The host first confirms the transfer operation, then the filtered copies move.
+    await ownerClient.sendCommand({
+      type: 'item.transfer',
+      transfer: {
+        from: { actorId: actor.id },
+        to: { actorId: hero2Actor.id },
+        itemId: 'protected',
+        quantity: 1,
+      },
+    });
     await ownerClient.sendCommand(
       sheetUpdateCommand('Actor', actor.id, {
         items: sourceItemsNow.filter((entry) => entry.id !== 'protected'),

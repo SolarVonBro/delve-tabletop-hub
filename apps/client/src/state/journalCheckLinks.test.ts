@@ -55,6 +55,33 @@ describe('journal-page link resolution on the host', () => {
     expect(resolveJournalCheckLink(ordinary, { id: 'u1', role: 1 }, null)).toBe(ordinary);
   });
 
+  it('anchors a chat-message source to the authoritative message id', () => {
+    const calls: unknown[] = [];
+    const chatSource = {
+      kind: 'chat-message' as const,
+      messageId: 'message-1',
+      referenceId: 'cc:REF.0.0',
+    };
+    const resolved = resolveJournalCheckLink(
+      {
+        messageId: 'tampered-message',
+        params: { type: 'will', dc: '#j:cc:REF.0.0', adjustment: '99' },
+        checkSource: chatSource,
+      },
+      { id: 'u1', role: USER_ROLES.PLAYER },
+      {
+        resolveJournalCheckSource: () => ({ ok: false, reason: 'unavailable' }),
+        resolveDocumentCheckSource: (_user, source) => {
+          calls.push(source);
+          return { ok: true, params: { type: 'will', dc: '43', showdc: 'gm' } };
+        },
+      },
+    );
+    expect(resolved.messageId).toBe('message-1');
+    expect(resolved.params).toEqual({ type: 'will', dc: '43', showdc: 'gm' });
+    expect(calls).toEqual([chatSource]);
+  });
+
   it('resolves actor, item and token sources through the document resolver', () => {
     const actorSource = {
       kind: 'actor' as const,

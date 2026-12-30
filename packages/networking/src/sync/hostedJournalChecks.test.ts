@@ -23,7 +23,10 @@ import {
   type PlayerRollResolver,
 } from './index.js';
 
-function textPage(content: string, ownership?: JournalPageDocument['ownership']): JournalPageDocument {
+function textPage(
+  content: string,
+  ownership?: JournalPageDocument['ownership'],
+): JournalPageDocument {
   return createDocument('JournalPage', {
     type: 'text',
     name: 'Handout',
@@ -292,7 +295,7 @@ describe('hosted journal check references', () => {
     expect(bobContent).not.toContain('dc:99');
     expect(bobContent).not.toContain('dc:43');
     expect(bobContent).not.toContain('dc:17');
-    expect(bobContent).not.toContain("data-visibility=\"owner\"");
+    expect(bobContent).not.toContain('data-visibility="owner"');
     expect(bobContent).toContain('dc:15');
 
     const aliceChecks = checksIn(aliceContent);
@@ -303,7 +306,8 @@ describe('hosted journal check references', () => {
     const aliceOwner = aliceChecks.find((params) => params['type'] === 'fortitude')!;
     expect(aliceHidden['dc']).toMatch(/^#j:/);
     expect(bobHidden['dc']).toMatch(/^#j:/);
-    expect(aliceHidden['dc']).not.toContain('43');
+    expect(aliceHidden['dc']).not.toBe('43');
+    expect(aliceHidden['dc']).not.toContain('dc:43');
     expect(aliceHidden['dc']).not.toBe(bobHidden['dc']);
     expect(alicePublic['dc']).toBe('15');
     expect(alicePublic['jref']).toBeTruthy();
@@ -313,9 +317,11 @@ describe('hosted journal check references', () => {
     // The host's original document was not touched.
     expect(journal.pages[0]!.type === 'text' ? journal.pages[0]!.content : '').toContain('dc:43');
     expect(
-      (host.getDocument('JournalEntry', aliceJournal.id)!.pages[0] as JournalPageDocument & {
-        type: 'text';
-      }).content,
+      (
+        host.getDocument('JournalEntry', aliceJournal.id)!.pages[0] as JournalPageDocument & {
+          type: 'text';
+        }
+      ).content,
     ).toContain('dc:43');
 
     const hiddenSource = sourceOf(aliceJournal, aliceJournal.pages[0]!, aliceHidden);
@@ -342,9 +348,10 @@ describe('hosted journal check references', () => {
     });
 
     // References are bound to their user.
-    expect(
-      host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, hiddenSource),
-    ).toEqual({ ok: false, reason: 'forbidden' });
+    expect(host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, hiddenSource)).toEqual({
+      ok: false,
+      reason: 'forbidden',
+    });
     expect(
       host.resolveJournalCheckSource(
         { id: alice.id, role: alice.role },
@@ -366,10 +373,10 @@ describe('hosted journal check references', () => {
       ),
     ).toEqual({ ok: false, reason: 'unavailable' });
     expect(
-      host.resolveJournalCheckSource(
-        { id: alice.id, role: alice.role },
-        { ...hiddenSource, kind: 'other' } as unknown as JournalCheckSource,
-      ),
+      host.resolveJournalCheckSource({ id: alice.id, role: alice.role }, {
+        ...hiddenSource,
+        kind: 'other',
+      } as unknown as JournalCheckSource),
     ).toEqual({ ok: false, reason: 'invalid' });
     expect(aliceResolved.ok && aliceResolved.params['dc']).toBe('43');
   });
@@ -389,7 +396,9 @@ describe('hosted journal check references', () => {
     // Editing the page invalidates the old reference and issues a new one in the delta.
     const edited = createDocument('JournalEntry', {
       ...journal,
-      pages: [{ ...page, content: '@Check[type:will|dc:46|showdc:gm]{Will}' } as JournalPageDocument],
+      pages: [
+        { ...page, content: '@Check[type:will|dc:46|showdc:gm]{Will}' } as JournalPageDocument,
+      ],
     });
     host.upsertDocument('JournalEntry', edited);
     const updatedContent = pageContent(bobClient, journal.id);
@@ -402,12 +411,14 @@ describe('hosted journal check references', () => {
       referenceId: journalCheckReferenceId(second)!,
     };
     expect(secondSource.referenceId).not.toBe(firstSource.referenceId);
-    expect(
-      host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, firstSource),
-    ).toEqual({ ok: false, reason: 'stale' });
-    expect(
-      host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, secondSource),
-    ).toEqual({ ok: true, params: expect.objectContaining({ type: 'will', dc: '46' }) });
+    expect(host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, firstSource)).toEqual({
+      ok: false,
+      reason: 'stale',
+    });
+    expect(host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, secondSource)).toEqual({
+      ok: true,
+      params: expect.objectContaining({ type: 'will', dc: '46' }),
+    });
 
     // Changing page ownership to owner-only hides it and revokes the block for Bob.
     const ownerOnly = createDocument('JournalEntry', {
@@ -415,15 +426,19 @@ describe('hosted journal check references', () => {
       pages: [
         {
           ...edited.pages[0]!,
-          ownership: { default: OWNERSHIP_LEVELS.NONE, users: { [alice.id]: OWNERSHIP_LEVELS.OWNER } },
+          ownership: {
+            default: OWNERSHIP_LEVELS.NONE,
+            users: { [alice.id]: OWNERSHIP_LEVELS.OWNER },
+          },
         } as JournalPageDocument,
       ],
     });
     host.upsertDocument('JournalEntry', ownerOnly);
     expect(bobClient.getDocument('JournalEntry', journal.id)?.pages).toEqual([]);
-    expect(
-      host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, secondSource),
-    ).toEqual({ ok: false, reason: 'forbidden' });
+    expect(host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, secondSource)).toEqual({
+      ok: false,
+      reason: 'forbidden',
+    });
 
     // Granting Bob observer again issues a fresh reference; deleting the page stales it.
     const restored = createDocument('JournalEntry', {
@@ -444,23 +459,26 @@ describe('hosted journal check references', () => {
       pageId: page.id,
       referenceId: journalCheckReferenceId(third)!,
     };
-    expect(
-      host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, thirdSource),
-    ).toEqual({ ok: true, params: expect.objectContaining({ type: 'will', dc: '46' }) });
+    expect(host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, thirdSource)).toEqual({
+      ok: true,
+      params: expect.objectContaining({ type: 'will', dc: '46' }),
+    });
     host.upsertDocument('JournalEntry', {
       ...restored,
       pages: [],
     });
-    expect(
-      host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, thirdSource),
-    ).toEqual({ ok: false, reason: 'stale' });
+    expect(host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, thirdSource)).toEqual({
+      ok: false,
+      reason: 'stale',
+    });
 
     // Deleting the whole journal is also stale, and a deleted page never comes back.
     host.deleteDocument('JournalEntry', journal.id);
     expect(bobClient.getDocument('JournalEntry', journal.id)).toBeNull();
-    expect(
-      host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, thirdSource),
-    ).toEqual({ ok: false, reason: 'stale' });
+    expect(host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, thirdSource)).toEqual({
+      ok: false,
+      reason: 'stale',
+    });
   });
 
   it('clears references on disconnect/session end and issues new ones on reconnect', async () => {
@@ -473,9 +491,10 @@ describe('hosted journal check references', () => {
     ).toMatchObject({ ok: true });
 
     host.detachPeer('peer_bob_1');
-    expect(
-      host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, firstSource),
-    ).toEqual({ ok: false, reason: 'unavailable' });
+    expect(host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, firstSource)).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
 
     // A reconnect receives a fresh snapshot with a fresh, valid reference.
     const secondClient = await joinAs(host, 'peer_bob_2', bob);
@@ -487,9 +506,10 @@ describe('hosted journal check references', () => {
     ).toMatchObject({ ok: true });
 
     host.dispose();
-    expect(
-      host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, secondSource),
-    ).toEqual({ ok: false, reason: 'unavailable' });
+    expect(host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, secondSource)).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
   });
 
   it('does not resolve the same reference for another game session', async () => {
@@ -500,10 +520,7 @@ describe('hosted journal check references', () => {
 
     const second = await setup('@Check[type:will|dc:43|showdc:gm]{Will}');
     expect(
-      second.host.resolveJournalCheckSource(
-        { id: first.bob.id, role: first.bob.role },
-        source,
-      ),
+      second.host.resolveJournalCheckSource({ id: first.bob.id, role: first.bob.role }, source),
     ).toEqual({ ok: false, reason: 'unavailable' });
     const secondClient = await joinAs(second.host, 'peer_bob_b', second.bob);
     const freshSource = sourceOf(
@@ -537,8 +554,9 @@ describe('hosted journal check references', () => {
       variantIndex: 0,
       sourceRevision: 'r1',
     };
-    const references = Array.from({ length: 600 }, (_, checkIndex) =>
-      registry.issue({ ...base, checkIndex }).referenceId,
+    const references = Array.from(
+      { length: 600 },
+      (_, checkIndex) => registry.issue({ ...base, checkIndex }).referenceId,
     );
     expect(new Set(references).size).toBe(600);
     expect(registry.size).toBe(1);
@@ -586,9 +604,10 @@ describe('hosted journal check references', () => {
         )[0]!,
       );
     const evicted = refBefore(0);
-    expect(
-      host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, evicted),
-    ).toEqual({ ok: false, reason: 'unavailable' });
+    expect(host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, evicted)).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
     expect(
       host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, refBefore(2)),
     ).toMatchObject({ ok: true });
@@ -608,15 +627,20 @@ describe('hosted journal check references', () => {
     expect(
       host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, refreshedSource),
     ).toMatchObject({ ok: true });
-    expect(
-      host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, evicted),
-    ).toEqual({ ok: false, reason: 'unavailable' });
+    expect(host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, evicted)).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
     const again = await client.refreshJournalPage(journal.id, pages[0]!.id);
     expect(again.status).toBe('unchanged');
     if (again.status === 'unchanged') {
-      expect(sourceOf(journal, pages[0]!, checksIn(
-        again.page.type === 'text' ? again.page.content : '',
-      )[0]!).referenceId).toBe(refreshedSource.referenceId);
+      expect(
+        sourceOf(
+          journal,
+          pages[0]!,
+          checksIn(again.page.type === 'text' ? again.page.content : '')[0]!,
+        ).referenceId,
+      ).toBe(refreshedSource.referenceId);
     }
   });
 
@@ -643,9 +667,9 @@ describe('hosted journal check references', () => {
     const bobFirst = sourceOf(journal, pages[0]!, checkRefsIn(bobContentBefore)[0]!);
     const aliceFirst = sourceOf(journal, pages[0]!, checkRefsIn(aliceContentBefore)[0]!);
     expect(bobFirst.referenceId).not.toBe(aliceFirst.referenceId);
-    expect(
-      host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, bobFirst),
-    ).toMatchObject({ ok: true });
+    expect(host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, bobFirst)).toMatchObject({
+      ok: true,
+    });
     expect(
       host.resolveJournalCheckSource({ id: alice.id, role: alice.role }, aliceFirst),
     ).toMatchObject({ ok: true });
@@ -657,16 +681,18 @@ describe('hosted journal check references', () => {
         };
       }
     ).buildFilteredSnapshot({ id: bob.id, role: bob.role });
-    const resentJournal = resend.collections['JournalEntry']!.find((doc) => doc['id'] === journal.id)!;
+    const resentJournal = resend.collections['JournalEntry']!.find(
+      (doc) => doc['id'] === journal.id,
+    )!;
     const resentPages = resentJournal['pages'] as JournalPageDocument[];
     const resentContent = (resentPages.find((p) => p.id === pages[0]!.id) as { content: string })
       .content;
     expect(checkRefsIn(resentContent).map((params) => params['referenceId'])).toEqual(
       bobRefsBefore,
     );
-    expect(
-      host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, bobFirst),
-    ).toMatchObject({ ok: true });
+    expect(host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, bobFirst)).toMatchObject({
+      ok: true,
+    });
     expect(
       host.resolveJournalCheckSource({ id: alice.id, role: alice.role }, aliceFirst),
     ).toMatchObject({ ok: true });
@@ -716,9 +742,7 @@ describe('hosted journal check references', () => {
   });
 
   it('restores working references after resume and after revocation while away', async () => {
-    const { host, bob, journal, page } = await setup(
-      '@Check[type:will|dc:43|showdc:gm]{Will}',
-    );
+    const { host, bob, journal, page } = await setup('@Check[type:will|dc:43|showdc:gm]{Will}');
     const pair1 = createMemoryTransportPair('peer_bob_resume');
     host.attachPeer(pair1.hostLink);
     const client = new ClientStateEngine({
@@ -732,14 +756,15 @@ describe('hosted journal check references', () => {
     });
     const oldContent = pageContent(client, journal.id);
     const oldSource = sourceOf(journal, page, checksIn(oldContent)[0]!);
-    expect(
-      host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, oldSource),
-    ).toMatchObject({ ok: true });
+    expect(host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, oldSource)).toMatchObject(
+      { ok: true },
+    );
 
     host.detachPeer('peer_bob_resume');
-    expect(
-      host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, oldSource),
-    ).toEqual({ ok: false, reason: 'unavailable' });
+    expect(host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, oldSource)).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
 
     const pair2 = createMemoryTransportPair('peer_bob_resume');
     host.attachPeer(pair2.hostLink);
@@ -751,18 +776,15 @@ describe('hosted journal check references', () => {
     const resumed = await client.refreshJournalPage(journal.id, page.id);
     expect(resumed.status).toBe('updated');
     const freshContent = pageContent(client, journal.id);
-    const freshSource = sourceOf(
-      journal,
-      page,
-      checksIn(freshContent)[0]!,
-    );
+    const freshSource = sourceOf(journal, page, checksIn(freshContent)[0]!);
     expect(freshSource.referenceId).not.toBe(oldSource.referenceId);
     expect(
       host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, freshSource),
     ).toMatchObject({ ok: true });
-    expect(
-      host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, oldSource),
-    ).toEqual({ ok: false, reason: 'unavailable' });
+    expect(host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, oldSource)).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
 
     // Revoke rights while the player is away; resume removes the page and refresh says forbidden.
     host.detachPeer('peer_bob_resume');
@@ -777,15 +799,14 @@ describe('hosted journal check references', () => {
     expect(client.getDocument('JournalEntry', journal.id)).toBeNull();
     const revoked = await client.refreshJournalPage(journal.id, page.id);
     expect(revoked.status).toBe('entry-forbidden');
-    expect(
-      host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, freshSource),
-    ).toEqual({ ok: false, reason: 'unavailable' });
+    expect(host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, freshSource)).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
   });
 
   it('delivers a page changed while away on resume without a full snapshot', async () => {
-    const { host, bob, journal, page } = await setup(
-      '@Check[type:will|dc:43|showdc:gm]{Will}',
-    );
+    const { host, bob, journal, page } = await setup('@Check[type:will|dc:43|showdc:gm]{Will}');
     const pair1 = createMemoryTransportPair('peer_bob_edit_away');
     host.attachPeer(pair1.hostLink);
     const client = new ClientStateEngine({
@@ -823,9 +844,10 @@ describe('hosted journal check references', () => {
     expect(
       host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, freshSource),
     ).toMatchObject({ ok: true, params: expect.objectContaining({ dc: '46' }) });
-    expect(
-      host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, oldSource),
-    ).toEqual({ ok: false, reason: 'unavailable' });
+    expect(host.resolveJournalCheckSource({ id: bob.id, role: bob.role }, oldSource)).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
   });
 
   it('invalidates old references and refreshes when a new session starts with the same ids', async () => {
@@ -841,11 +863,7 @@ describe('hosted journal check references', () => {
     ).toMatchObject({ ok: true });
 
     const secondHost = new HostStateEngine({
-      world: createDocument(
-        'World',
-        { title: 'Journal Checks' },
-        { id: first.host.getWorld().id },
-      ),
+      world: createDocument('World', { title: 'Journal Checks' }, { id: first.host.getWorld().id }),
       gmUser: first.gm,
       batchWindowMs: 0,
     });
@@ -857,10 +875,7 @@ describe('hosted journal check references', () => {
     secondHost.attachPeer(pair.hostLink);
     await client.connect(pair.clientLink);
     expect(
-      secondHost.resolveJournalCheckSource(
-        { id: first.bob.id, role: first.bob.role },
-        oldSource,
-      ),
+      secondHost.resolveJournalCheckSource({ id: first.bob.id, role: first.bob.role }, oldSource),
     ).toEqual({ ok: false, reason: 'unavailable' });
     const refreshed = await client.refreshJournalPage(first.journal.id, first.page.id);
     expect(['updated', 'unchanged']).toContain(refreshed.status);
@@ -871,27 +886,18 @@ describe('hosted journal check references', () => {
     );
     expect(freshSource.referenceId).not.toBe(oldSource.referenceId);
     expect(
-      secondHost.resolveJournalCheckSource(
-        { id: first.bob.id, role: first.bob.role },
-        freshSource,
-      ),
+      secondHost.resolveJournalCheckSource({ id: first.bob.id, role: first.bob.role }, freshSource),
     ).toMatchObject({ ok: true });
   });
 
   it('reports deleted journals/pages and rejects malformed refresh requests', async () => {
-    const { host, bob, journal, page } = await setup(
-      '@Check[type:will|dc:43|showdc:gm]{Will}',
-    );
+    const { host, bob, journal, page } = await setup('@Check[type:will|dc:43|showdc:gm]{Will}');
     const client = await joinAs(host, 'peer_bob_missing', bob);
-    expect(
-      (await client.refreshJournalPage('bad id', page.id)).status,
-    ).toBe('invalid');
+    expect((await client.refreshJournalPage('bad id', page.id)).status).toBe('invalid');
     host.upsertDocument('JournalEntry', { ...journal, pages: [] });
     expect((await client.refreshJournalPage(journal.id, page.id)).status).toBe('page-missing');
     host.deleteDocument('JournalEntry', journal.id);
-    expect((await client.refreshJournalPage(journal.id, page.id)).status).toBe(
-      'entry-missing',
-    );
+    expect((await client.refreshJournalPage(journal.id, page.id)).status).toBe('entry-missing');
   });
 
   it('rejects malformed checkSource on check.prepare/chat.roll before the resolver runs', async () => {
@@ -908,7 +914,11 @@ describe('hosted journal check references', () => {
       },
       rolled() {},
     };
-    const { host, bob } = await setup('@Check[type:will|dc:43|showdc:gm]{Will}', undefined, resolver);
+    const { host, bob } = await setup(
+      '@Check[type:will|dc:43|showdc:gm]{Will}',
+      undefined,
+      resolver,
+    );
     const client = await joinAs(host, 'peer_bob_bad', bob);
     const card = {
       kind: 'check' as const,

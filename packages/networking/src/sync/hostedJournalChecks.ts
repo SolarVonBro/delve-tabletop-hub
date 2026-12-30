@@ -24,6 +24,7 @@ export interface HostedJournalCheck {
   readonly itemId?: string;
   readonly sceneId?: string;
   readonly tokenId?: string;
+  readonly messageId?: string;
   /** Host-only chain of a nested item (never sent to the client). */
   readonly chain?: readonly ItemChainStep[];
   /** Host-only exact field path inside the source document. */
@@ -55,6 +56,7 @@ export interface HostedDocumentCheckInput {
   readonly itemId?: string;
   readonly sceneId?: string;
   readonly tokenId?: string;
+  readonly messageId?: string;
   readonly chain?: readonly ItemChainStep[];
   readonly fieldPath: string;
   readonly checkIndex: number;
@@ -91,6 +93,7 @@ interface HostedDocumentGrant {
   readonly itemId?: string;
   readonly sceneId?: string;
   readonly tokenId?: string;
+  readonly messageId?: string;
   readonly chain?: readonly ItemChainStep[];
   readonly fieldPath: string;
   readonly sourceRevision: string;
@@ -106,6 +109,7 @@ interface PinnedDocumentSource {
   readonly itemId?: string;
   readonly sceneId?: string;
   readonly tokenId?: string;
+  readonly messageId?: string;
 }
 
 const REFERENCE_ID_PATTERN = /^(.+)\.(\d{1,7})\.(\d{1,4})$/;
@@ -152,6 +156,7 @@ const keyOfGrant = (grant: HostedGrantFields | HostedGrant): string => {
     document.itemId ?? '',
     document.sceneId ?? '',
     document.tokenId ?? '',
+    document.messageId ?? '',
     document.fieldPath,
     JSON.stringify(document.chain ?? []),
     document.sourceRevision,
@@ -178,6 +183,7 @@ const sourceKeyOf = (source: PinnedDocumentSource): string =>
     source.itemId ?? '',
     source.sceneId ?? '',
     source.tokenId ?? '',
+    source.messageId ?? '',
   ].join('\u0000');
 
 const matchesPinnedSource = (grant: HostedGrant, source: PinnedDocumentSource): boolean =>
@@ -186,7 +192,8 @@ const matchesPinnedSource = (grant: HostedGrant, source: PinnedDocumentSource): 
   sameSourceId(grant.actorId, source.actorId) &&
   sameSourceId(grant.itemId, source.itemId, true) &&
   sameSourceId(grant.sceneId, source.sceneId) &&
-  sameSourceId(grant.tokenId, source.tokenId);
+  sameSourceId(grant.tokenId, source.tokenId) &&
+  sameSourceId(grant.messageId, source.messageId);
 
 /**
  * Host-side, per-session registry of check references. It never leaves the host, is not saved
@@ -257,6 +264,7 @@ export class HostedJournalCheckRegistry {
       ...(input.itemId ? { itemId: input.itemId } : {}),
       ...(input.sceneId ? { sceneId: input.sceneId } : {}),
       ...(input.tokenId ? { tokenId: input.tokenId } : {}),
+      ...(input.messageId ? { messageId: input.messageId } : {}),
       ...(input.chain && input.chain.length > 0 ? { chain: input.chain } : {}),
       fieldPath: input.fieldPath,
       sourceRevision: input.sourceRevision,
@@ -344,6 +352,7 @@ export class HostedJournalCheckRegistry {
     readonly itemId?: string;
     readonly sceneId?: string;
     readonly tokenId?: string;
+    readonly messageId?: string;
   }): (() => void) | null {
     const parsed = parseReferenceId(input.referenceId);
     if (!parsed || !referenceHasKind(input.referenceId, input.kind)) return null;
@@ -355,6 +364,7 @@ export class HostedJournalCheckRegistry {
       if (!sameSourceId(fields.itemId, input.itemId, true)) return null;
       if (!sameSourceId(fields.sceneId, input.sceneId)) return null;
       if (!sameSourceId(fields.tokenId, input.tokenId)) return null;
+      if (!sameSourceId(fields.messageId, input.messageId)) return null;
       const key = keyOfGrant(fields);
       this.pinnedKeys.set(key, (this.pinnedKeys.get(key) ?? 0) + 1);
       return this.releasePin(() => {
@@ -376,6 +386,7 @@ export class HostedJournalCheckRegistry {
       ...(input.itemId ? { itemId: input.itemId } : {}),
       ...(input.sceneId ? { sceneId: input.sceneId } : {}),
       ...(input.tokenId ? { tokenId: input.tokenId } : {}),
+      ...(input.messageId ? { messageId: input.messageId } : {}),
     };
     const sourceKey = sourceKeyOf(source);
     const pinned = this.pinnedSources.get(sourceKey);
@@ -457,6 +468,19 @@ export class HostedJournalCheckRegistry {
     }
   }
 
+  /** Invalidates all chat-message grants of one message, optionally only one text field. */
+  invalidateChatMessage(messageId: string, fieldPath?: string): void {
+    for (const grant of [...this.entries.values()]) {
+      if (
+        grant.kind === 'chat-message' &&
+        grant.messageId === messageId &&
+        (fieldPath === undefined || grant.fieldPath === fieldPath)
+      ) {
+        this.removeToStale(grant);
+      }
+    }
+  }
+
   invalidateWhere(predicate: (record: HostedJournalCheck) => boolean): void {
     for (const grant of [...this.entries.values()]) {
       if (predicate(this.referenceOf(grant, 0, 0))) this.removeToStale(grant);
@@ -509,6 +533,7 @@ export class HostedJournalCheckRegistry {
       ...(grant.itemId ? { itemId: grant.itemId } : {}),
       ...(grant.sceneId ? { sceneId: grant.sceneId } : {}),
       ...(grant.tokenId ? { tokenId: grant.tokenId } : {}),
+      ...(grant.messageId ? { messageId: grant.messageId } : {}),
       ...(grant.chain ? { chain: grant.chain } : {}),
       fieldPath: grant.fieldPath,
     };
@@ -677,6 +702,18 @@ export function sanitizeDocumentCheckSource(value: unknown): {
         sceneId: fields['sceneId']!,
         tokenId: fields['tokenId']!,
         itemId: fields['itemId']!,
+        referenceId: fields['referenceId']!,
+      },
+    };
+  }
+  if (kind === 'chat-message') {
+    const fields = fieldsOfSource(raw, ['messageId', 'referenceId']);
+    if (!fields) return { invalid: true };
+    return {
+      invalid: false,
+      source: {
+        kind: 'chat-message',
+        messageId: fields['messageId']!,
         referenceId: fields['referenceId']!,
       },
     };

@@ -380,6 +380,8 @@ export type ClientCommandAction =
       item?: ItemDocument;
       /** The card goes into this message instead of a new one: another variant of the spell. */
       replaces?: string;
+      /** Host-validated repost of check links from a readable source document or message. */
+      repost?: ChatRepostRequest;
       rollMode?: RollMode;
       whisper?: string[];
       speaker?: {
@@ -488,11 +490,12 @@ export type ClientCommandAction =
   | {
       /** Asks for one actor/item/token document, freshly filtered for the caller (no world snapshot). */
       type: 'document.refresh';
-      sourceKind: 'actor' | 'item' | 'embedded-item' | 'token' | 'token-item';
+      sourceKind: 'actor' | 'item' | 'embedded-item' | 'token' | 'token-item' | 'chat-message';
       actorId?: string;
       itemId?: string;
       sceneId?: string;
       tokenId?: string;
+      messageId?: string;
       /** Opaque reference that was just evicted; the host may keep that exact source alive. */
       referenceId?: string;
     };
@@ -502,12 +505,37 @@ export interface JournalPageRefreshPayload {
   readonly page: JournalPageDocument;
 }
 
-/** Answer of `document.refresh`: one freshly filtered document (actor, world item or scene token). */
+/** Answer of `document.refresh`: one freshly filtered document (actor, world item, token or message). */
+/** One check button of a repost; the host replaces the text with the current original check. */
+export interface ChatRepostPost {
+  readonly text: string;
+  readonly name: string;
+  readonly hidden: boolean;
+}
+
+/** The origin of a repost: a message, a journal page or a document rich-text field. */
+export interface ChatRepostOrigin {
+  readonly journalEntryId?: string;
+  readonly pageId?: string;
+  readonly actorId?: string;
+  readonly itemId?: string;
+  readonly sceneId?: string;
+  readonly tokenId?: string;
+  readonly messageId?: string;
+}
+
+export interface ChatRepostRequest {
+  readonly origin: ChatRepostOrigin;
+  readonly posts: readonly ChatRepostPost[];
+}
+
 export interface DocumentRefreshPayload {
-  readonly kind: 'actor' | 'item' | 'token';
+  readonly kind: 'actor' | 'item' | 'token' | 'chat-message';
   readonly document: Record<string, unknown>;
   /** The scene of a token document. */
   readonly sceneId?: string;
+  /** The chat message of a chat-message refresh. */
+  readonly messageId?: string;
 }
 
 export interface ClientCommand {

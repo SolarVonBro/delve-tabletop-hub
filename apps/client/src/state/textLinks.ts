@@ -3,13 +3,16 @@ import {
   fillFormulaData,
   hiddenCheckParams,
   itemOfMessage,
+  legacyCheckMatches,
   mapTextLinks,
   originOfMessage,
   splitFlavor,
+  visibleJournalChecks,
   type ItemDocument,
   type LinkParams,
   type TextLinkRef,
   type TextOrigin,
+  type VisibilityViewer,
 } from '@delve/shared';
 import type { CheckSubject, CheckWorld } from './checkOutcomes';
 
@@ -49,6 +52,56 @@ export function linkOf(world: LinkWorld, link: TextLinkRef): TextLink {
   return { ...sourceOfText(world, link), params: { ...link.params, ...hidden } };
 }
 
+const canonicalCheckParams = (params: LinkParams): string =>
+  JSON.stringify(
+    Object.entries(params)
+      .filter(([key]) => key !== 'shown' && key !== 'jref')
+      .sort(([a], [b]) => a.localeCompare(b)),
+  );
+
+const sameCheckParams = (a: LinkParams, b: LinkParams): boolean =>
+  canonicalCheckParams(a) === canonicalCheckParams(b);
+
+/**
+ * Restores the exact check of an old `#index` / public link from the current host message. The
+ * visible text is checked too, so a check in a closed HTML block is never returned. `null` means
+ * the link is stale, hidden or ambiguous and the caller must refresh the message instead of
+ * picking the first check with the same type and DC.
+ */
+export function legacyChatCheckParams(
+  originalContent: string,
+  visibleContent: string,
+  params: LinkParams,
+  viewer: VisibilityViewer,
+): Record<string, string> | null {
+  const dc = params['dc'] ?? '';
+  const hiddenIndex = /^#(\d+)$/.exec(dc);
+  if (hiddenIndex) {
+    const index = Number(hiddenIndex[1]);
+    const written = hiddenCheckParams(originalContent, params);
+    if (!written) return null;
+    const visible = visibleJournalChecks(originalContent, viewer).filter(
+      (candidate) =>
+        candidate.checkIndex === index &&
+        legacyCheckMatches(candidate.params, params) &&
+        sameCheckParams(candidate.params, written),
+    );
+    if (visible.length === 0) return null;
+    return visible.every((candidate) => sameCheckParams(candidate.params, written))
+      ? { ...written }
+      : null;
+  }
+  if (!dc) return null;
+  const candidates = visibleJournalChecks(visibleContent, viewer).filter(
+    (candidate) => candidate.params['dc'] === dc && legacyCheckMatches(candidate.params, params),
+  );
+  if (candidates.length === 0) return null;
+  const first = candidates[0]!.params;
+  return candidates.every((candidate) => sameCheckParams(candidate.params, first))
+    ? { ...first }
+    : null;
+}
+
 export const subjectOfLink = (world: LinkWorld, link: TextLinkRef): CheckSubject => {
   const { token = null, actor } = sourceOfText(world, link);
   return { token, actor };
@@ -64,7 +117,11 @@ export interface LinkRules {
 const NO_DATA = {};
 
 /** The formula with the numbers of the creature of the text. */
-export const fillFormula = (formula: string, source: TextSource, { rollData }: LinkRules): string =>
+export const fillFormula = (
+  formula: string,
+  source: TextSource,
+  { rollData }: LinkRules,
+): string =>
   formula.includes('@') ? fillFormulaData(formula, rollData?.(source) ?? NO_DATA) : formula;
 
 /**

@@ -39,6 +39,11 @@ import {
   variantAliasOf,
   itemSubitems,
   embeddedSpellOfItem,
+  chatMessageFieldText,
+  formatLinkParams,
+  parseLinkParams,
+  mapTextLinks,
+  checkGroup,
   type DocumentCheckFilterInput,
   type DocumentCheckSource,
   type ItemChainStep,
@@ -130,6 +135,7 @@ import {
   type SharedSheet,
   type TokenTexts,
   type ItemTransfer,
+  type ChatRepostRequest,
   type TradeAct,
   type TradeEvent,
   type TradeParty,
@@ -918,6 +924,44 @@ function partyFrom(from: unknown): TradeParty {
 const piecesFrom = (from: unknown): number =>
   Math.max(0, Math.min(MAX_TRADE_PIECES, Math.trunc(Number(from)) || 0));
 
+/** A repost asks to put readable check links into a new message; only the host builds its text. */
+export function sanitizeChatRepost(value: unknown): ChatRepostRequest | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const rawOrigin =
+    raw['origin'] && typeof raw['origin'] === 'object' && !Array.isArray(raw['origin'])
+      ? (raw['origin'] as Record<string, unknown>)
+      : null;
+  if (!rawOrigin) return null;
+  const idOf = (key: string): string | undefined => {
+    const candidate = rawOrigin[key];
+    return typeof candidate === 'string' &&
+      JOURNAL_CHECK_ID_PATTERN.test(candidate) &&
+      candidate.length > 0
+      ? candidate
+      : undefined;
+  };
+  const origin = {
+    ...(idOf('journalEntryId') ? { journalEntryId: idOf('journalEntryId')! } : {}),
+    ...(idOf('pageId') ? { pageId: idOf('pageId')! } : {}),
+    ...(idOf('actorId') ? { actorId: idOf('actorId')! } : {}),
+    ...(idOf('itemId') ? { itemId: idOf('itemId')! } : {}),
+    ...(idOf('sceneId') ? { sceneId: idOf('sceneId')! } : {}),
+    ...(idOf('tokenId') ? { tokenId: idOf('tokenId')! } : {}),
+    ...(idOf('messageId') ? { messageId: idOf('messageId')! } : {}),
+  };
+  if (Object.keys(origin).length === 0) return null;
+  if (!Array.isArray(raw['posts']) || raw['posts'].length === 0) return null;
+  const posts = raw['posts'].slice(0, 24).flatMap((entry) => {
+    if (!entry || typeof entry !== 'object') return [];
+    const post = entry as Record<string, unknown>;
+    const text = clampText(post['text'], 4_000);
+    const name = clampText(post['name'], 200);
+    return text ? [{ text, name, hidden: post['hidden'] === true }] : [];
+  });
+  return posts.length > 0 ? { origin, posts } : null;
+}
+
 /** What a player asks to take or to put away; `null` = nothing is named. */
 export function sanitizeItemTransfer(value: unknown): ItemTransfer | null {
   const raw = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
@@ -1048,11 +1092,23 @@ export class HostStateEngine {
   private readonly deltaLog: DeltaRingBuffer;
   /** Per-session references to hidden check links of world journal pages; belongs to this world only. */
   private readonly hostedJournalChecks: HostedJournalCheckRegistry;
-  /** Items removed by a player's own actor update: host-confirmed context for a following transfer. */
-  private readonly removedActorItems = new Map<
+  /**
+   * Authorized item transfers confirmed by this host (`item.transfer`). The original item is kept
+   * only until the target actor receives it (or a short expiry) so a filtered copy can get its host
+   * text back. Ordinary removals never create an entry.
+   */
+  private readonly pendingItemTransfers = new Map<
     string,
-    { readonly userId: string; readonly actorId: string; readonly item: ItemDocument }
+    {
+      readonly userId: string;
+      readonly fromActorId: string;
+      readonly toActorId: string;
+      readonly itemId: string;
+      readonly item: ItemDocument;
+      readonly expiresAt: number;
+    }
   >();
+  private static readonly PENDING_TRANSFER_TTL_MS = 15_000;
   private readonly journalPageRevision: (content: string) => string;
   /** Bounded cache of document rich-text field revisions (pure function of the original text). */
   private readonly documentRevisions = new Map<string, string>();
@@ -1243,8 +1299,15 @@ export class HostStateEngine {
         before as JournalEntryDocument | null,
         doc as unknown as JournalEntryDocument,
       );
+    } else if (collection === 'ChatMessage') {
+      this.syncChatCheckInvalidation(
+        before as ChatMessageDocument | null,
+        doc as unknown as ChatMessageDocument,
+      );
     }
     this.putDocumentInternal(collection, doc, true);
+    if (collection === 'Actor')
+      this.consumePendingTransfersForActor(doc as unknown as ActorDocument);
     if (options?.broadcast === false) {
       return this.deltaLog.getSeq();
     }
@@ -1328,6 +1391,7 @@ export class HostStateEngine {
     const before = this.peekDocument(collection, id);
     if (!before) return false;
     if (collection === 'JournalEntry') this.hostedJournalChecks.invalidateEntry(id);
+    else if (collection === 'ChatMessage') this.hostedJournalChecks.invalidateChatMessage(id);
     this.collections.get(collection)?.delete(id);
     this.persistQueue.delete(`${collection}\u0000${id}`);
     if (this.storage?.isOpen()) {
@@ -1701,7 +1765,7 @@ export class HostStateEngine {
     }
     this.flushPersist();
     this.hostedJournalChecks.clear();
-    this.removedActorItems.clear();
+    this.pendingItemTransfers.clear();
     for (const session of this.peers.values()) {
       session.unsubFrame();
       session.unsubState();
@@ -1800,6 +1864,37 @@ export class HostStateEngine {
     }
   }
 
+  /** Only edited chat text fields invalidate their grants; unrelated message changes keep them. */
+  private syncChatCheckInvalidation(
+    before: ChatMessageDocument | null,
+    after: ChatMessageDocument | null,
+  ): void {
+    if (!before) return;
+    if (!after) {
+      this.hostedJournalChecks.invalidateChatMessage(before.id);
+      return;
+    }
+    const paths = new Set<string>(['content']);
+    const rolls = Array.isArray(before.rolls) ? (before.rolls as unknown[]) : [];
+    for (let rollIndex = 0; rollIndex < rolls.length; rollIndex += 1) {
+      const roll = rolls[rollIndex];
+      const notes =
+        roll &&
+        typeof roll === 'object' &&
+        Array.isArray((roll as Record<string, unknown>)['notes'])
+          ? ((roll as Record<string, unknown>)['notes'] as unknown[])
+          : [];
+      for (let noteIndex = 0; noteIndex < notes.length; noteIndex += 1) {
+        paths.add(`rolls.${rollIndex}.notes.${noteIndex}.text`);
+      }
+    }
+    for (const path of paths) {
+      if (chatMessageFieldText(before, path) !== chatMessageFieldText(after, path)) {
+        this.hostedJournalChecks.invalidateChatMessage(before.id, path);
+      }
+    }
+  }
+
   /**
    * Resolves a journal-page check reference for this user: the registry, the current journal/page,
    * read permissions, block visibility and the page revision are all checked on the host.
@@ -1855,8 +1950,499 @@ export class HostStateEngine {
     return { ok: true, params: check.params };
   }
 
-  /** Text of the exact host field a filter ask is about, to issue grants only for current content. */
+  private sourceOfRecord(
+    record: HostedJournalCheck,
+    referenceId: string,
+  ): DocumentCheckSource | null {
+    if (record.kind === 'journal-page') {
+      return record.journalEntryId && record.pageId
+        ? {
+            kind: 'journal-page',
+            journalEntryId: record.journalEntryId,
+            pageId: record.pageId,
+            referenceId,
+          }
+        : null;
+    }
+    if (record.kind === 'chat-message') {
+      return record.messageId
+        ? { kind: 'chat-message', messageId: record.messageId, referenceId }
+        : null;
+    }
+    if (record.kind === 'actor') {
+      return record.actorId ? { kind: 'actor', actorId: record.actorId, referenceId } : null;
+    }
+    if (record.kind === 'item') {
+      return record.itemId ? { kind: 'item', itemId: record.itemId, referenceId } : null;
+    }
+    if (record.kind === 'embedded-item') {
+      return record.actorId && record.itemId
+        ? {
+            kind: 'embedded-item',
+            actorId: record.actorId,
+            itemId: record.itemId,
+            referenceId,
+          }
+        : null;
+    }
+    if (record.kind === 'token') {
+      return record.sceneId && record.tokenId
+        ? {
+            kind: 'token',
+            sceneId: record.sceneId,
+            tokenId: record.tokenId,
+            referenceId,
+          }
+        : null;
+    }
+    return record.sceneId && record.tokenId && record.itemId
+      ? {
+          kind: 'token-item',
+          sceneId: record.sceneId,
+          tokenId: record.tokenId,
+          itemId: record.itemId,
+          referenceId,
+        }
+      : null;
+  }
+
+  /** Resolves one client-visible host reference back to its current original parameters. */
+  private resolveCheckReferenceForUser(user: AclUser, referenceId: string): LinkParams | null {
+    const record = this.hostedJournalChecks.get(referenceId);
+    if (!record || record.userId !== user.id) return null;
+    const source = this.sourceOfRecord(record, referenceId);
+    if (!source) return null;
+    const resolved = this.resolveDocumentCheckSource(user, source);
+    return resolved.ok ? resolved.params : null;
+  }
+
+  /** Restores original `@Check` parameters in incoming card/repost/chat text; never stores markers. */
+  private restoreIncomingChatChecks(content: string, user: AclUser): string {
+    if (!containsCheckReference(content)) return content;
+    const restored = mapTextLinks(content, {
+      check: (params) => {
+        const referenceId = journalCheckReferenceId(params);
+        if (!referenceId) return params;
+        return this.resolveCheckReferenceForUser(user, referenceId);
+      },
+    });
+    return stripHostCheckReferences(restored);
+  }
+
+  /** Removes client-only check references from an incoming card before it is stored. */
+  private scrubIncomingCardValue(value: unknown, user: AclUser, depth = 0): void {
+    if (depth > 12 || !value || typeof value !== 'object') return;
+    if (Array.isArray(value)) {
+      for (const entry of value) this.scrubIncomingCardValue(entry, user, depth + 1);
+      return;
+    }
+    const record = value as Record<string, unknown>;
+    if ('checkSource' in record) delete record['checkSource'];
+    for (const [key, entry] of Object.entries(record)) {
+      if (
+        typeof entry === 'string' &&
+        key !== 'params' &&
+        entry.includes('@Check[') &&
+        containsCheckReference(entry)
+      ) {
+        record[key] = this.restoreIncomingChatChecks(entry, user);
+      }
+    }
+    if (
+      record['params'] &&
+      typeof record['params'] === 'object' &&
+      !Array.isArray(record['params'])
+    ) {
+      const params = record['params'] as Record<string, string>;
+      const referenceId = journalCheckReferenceId(params);
+      if (referenceId) {
+        const resolved = this.resolveCheckReferenceForUser(user, referenceId);
+        if (resolved) {
+          record['params'] = { ...resolved };
+        } else {
+          for (const key of [
+            'dc',
+            'shown',
+            'adjustment',
+            'against',
+            'defense',
+            'immutable',
+            JOURNAL_CHECK_REF_PARAM,
+          ]) {
+            delete params[key];
+          }
+        }
+      } else {
+        delete params[JOURNAL_CHECK_REF_PARAM];
+      }
+    }
+    for (const entry of Object.values(record)) {
+      if (entry && typeof entry === 'object') this.scrubIncomingCardValue(entry, user, depth + 1);
+    }
+  }
+
+  private postRepost(
+    session: ConnectedPeerSession,
+    cmdId: string,
+    action: Extract<ClientCommandAction, { type: 'chat.send' }>,
+    request: ChatRepostRequest,
+    user: UserDocument,
+    aclUser: AclUser,
+  ): void {
+    const built = this.buildRepostContent(aclUser, request);
+    if (!built.ok) {
+      this.rejectCmd(
+        session,
+        cmdId,
+        built.reason === 'forbidden' ? 'FORBIDDEN' : 'VALIDATION_FAILED',
+        built.reason === 'forbidden' ? 'REPOST_FORBIDDEN' : 'CHECK_UNAVAILABLE',
+      );
+      return;
+    }
+    const sourceMessage = request.origin.messageId
+      ? this.peekDocument('ChatMessage', request.origin.messageId)
+      : null;
+    // The speaker and the mechanics source belong to the original message, not to the reposting
+    // client: the author stays the reposting user, the roller is chosen when a check is clicked.
+    const speaker = sourceMessage
+      ? cloneDefault(sourceMessage.speaker)
+      : this.speakerOf(user, aclUser, action.speaker);
+    const inheritsPrivacy =
+      sourceMessage !== null &&
+      (sourceMessage.rollMode !== 'public' ||
+        sourceMessage.blind ||
+        sourceMessage.whisper.length > 0);
+    let rollMode: ChatMessageDocument['rollMode'];
+    let whisper: string[];
+    let blind: boolean;
+    if (inheritsPrivacy) {
+      rollMode = sourceMessage!.rollMode;
+      const existing = sourceMessage!.whisper.filter((id) => this.peekDocument('User', id));
+      if (sourceMessage!.whisper.length > 0 && existing.length === 0) {
+        this.rejectCmd(session, cmdId, 'FORBIDDEN', 'REPOST_NO_AUDIENCE');
+        return;
+      }
+      whisper = existing;
+      blind = sourceMessage!.blind || rollMode === 'blindroll';
+    } else {
+      rollMode = action.rollMode ?? 'public';
+      const requestedWhisper = action.whisper ?? [];
+      const existing = requestedWhisper.filter((id) => this.peekDocument('User', id));
+      if (requestedWhisper.length > 0 && existing.length === 0) {
+        this.rejectCmd(session, cmdId, 'FORBIDDEN', 'REPOST_NO_AUDIENCE');
+        return;
+      }
+      whisper = existing;
+      blind = rollMode === 'blindroll';
+    }
+    const delveFlags = (sourceMessage?.flags?.['delve'] ?? {}) as Record<string, unknown>;
+    const sourceItem =
+      sourceMessage &&
+      delveFlags['item'] &&
+      typeof delveFlags['item'] === 'object' &&
+      !Array.isArray(delveFlags['item'])
+        ? (delveFlags['item'] as ItemDocument)
+        : undefined;
+    const sourceItemId =
+      typeof delveFlags['itemId'] === 'string' ? cleanSlug(delveFlags['itemId']) : '';
+    const itemId = sourceMessage
+      ? sourceItemId || undefined
+      : cleanSlug(action.itemId) || undefined;
+    const rank =
+      typeof delveFlags['rank'] === 'number' && Number.isFinite(delveFlags['rank'])
+        ? delveFlags['rank']
+        : undefined;
+    const msgDoc: ChatMessageDocument = createDocument('ChatMessage', {
+      author: user.id,
+      style: 'ic',
+      content: built.content,
+      flavor: '',
+      rollMode,
+      blind,
+      whisper,
+      speaker,
+      flags: textOriginFlags({ itemId, rank }, sourceMessage ? sourceItem : undefined),
+    });
+    this.upsertDocument('ChatMessage', msgDoc, { cmdId, originUserId: user.id });
+  }
+
+  /** Whether this user owns the actor a message speaks for (or is the GM). */
+  private sourceMessageOwnedBy(message: ChatMessageDocument, user: AclUser): boolean {
+    if (isGamemaster(user)) return true;
+    const actor = message.speaker.actor ? this.peekDocument('Actor', message.speaker.actor) : null;
+    return !!actor && resolveOwnership(actor.ownership, user) >= OWNERSHIP_LEVELS.OWNER;
+  }
+
+  private originalCheckFieldForRecord(record: HostedJournalCheck): string | undefined {
+    if (record.kind === 'journal-page') {
+      const journal = record.journalEntryId
+        ? this.peekDocument('JournalEntry', record.journalEntryId)
+        : null;
+      const page = journal?.pages.find((candidate) => candidate.id === record.pageId);
+      return page?.type === 'text' ? page.content : undefined;
+    }
+    if (record.kind === 'chat-message') {
+      const message = record.messageId ? this.peekDocument('ChatMessage', record.messageId) : null;
+      return message && record.fieldPath
+        ? chatMessageFieldText(message, record.fieldPath)
+        : undefined;
+    }
+    if (!record.fieldPath) return undefined;
+    return this.currentDocumentFieldText({
+      kind: record.kind,
+      ...(record.actorId ? { actorId: record.actorId } : {}),
+      ...(record.itemId ? { itemId: record.itemId } : {}),
+      ...(record.sceneId ? { sceneId: record.sceneId } : {}),
+      ...(record.tokenId ? { tokenId: record.tokenId } : {}),
+      ...(record.chain ? { chain: record.chain } : {}),
+      fieldPath: record.fieldPath,
+    } as DocumentCheckFilterInput);
+  }
+
+  private checkVisibleToEveryone(record: HostedJournalCheck, text: string | undefined): boolean {
+    if (text === undefined) return false;
+    return visibleJournalChecks(text, { isGm: false, viewerIsOwner: false }).some(
+      (candidate) =>
+        candidate.checkIndex === record.checkIndex &&
+        candidate.variantIndex === record.variantIndex,
+    );
+  }
+
+  private sameCheckParams(a: LinkParams, b: LinkParams): boolean {
+    const aKeys = Object.keys(a);
+    const bKeys = Object.keys(b);
+    return aKeys.length === bKeys.length && aKeys.every((key) => a[key] === b[key]);
+  }
+
+  private originMatchesRecord(
+    origin: ChatRepostRequest['origin'],
+    record: HostedJournalCheck,
+  ): boolean {
+    if (record.kind === 'chat-message') {
+      return !!origin.messageId && origin.messageId === record.messageId;
+    }
+    if (record.kind === 'journal-page') {
+      return (
+        !!origin.journalEntryId &&
+        origin.journalEntryId === record.journalEntryId &&
+        !!origin.pageId &&
+        origin.pageId === record.pageId
+      );
+    }
+    if (record.kind === 'actor') {
+      return origin.actorId === record.actorId;
+    }
+    if (record.kind === 'item') {
+      return !!origin.itemId && origin.itemId === record.itemId;
+    }
+    if (record.kind === 'embedded-item') {
+      return origin.actorId === record.actorId && origin.itemId === record.itemId;
+    }
+    if (record.kind === 'token') {
+      return origin.sceneId === record.sceneId && origin.tokenId === record.tokenId;
+    }
+    return (
+      origin.sceneId === record.sceneId &&
+      origin.tokenId === record.tokenId &&
+      origin.itemId === record.itemId
+    );
+  }
+
+  /** Who may repost a message: its author, the owner of its speaker or the GM. */
+  private mayRepostMessage(message: ChatMessageDocument, user: AclUser): boolean {
+    return (
+      isGamemaster(user) || message.author === user.id || this.sourceMessageOwnedBy(message, user)
+    );
+  }
+
+  /** Validates one reposted check against its current source and returns the original parameters. */
+  private resolveRepostPost(
+    user: AclUser,
+    origin: ChatRepostRequest['origin'],
+    post: ChatRepostRequest['posts'][number],
+  ):
+    | { readonly ok: true; readonly params: LinkParams; readonly label: string }
+    | {
+        readonly ok: false;
+        readonly reason: 'unavailable' | 'forbidden' | 'invalid';
+      } {
+    const match = /^\s*@Check\[((?:[^[\]]|\[[^\]]*\])+)\](?:\{([^}]*)\})?\s*$/.exec(post.text);
+    if (!match) return { ok: false, reason: 'invalid' };
+    const params = parseLinkParams(match[1] ?? '');
+    const label = (match[2] ?? '').trim();
+    const referenceId = journalCheckReferenceId(params);
+    if (referenceId) {
+      const record = this.hostedJournalChecks.get(referenceId);
+      if (!record || record.userId !== user.id) return { ok: false, reason: 'unavailable' };
+      if (!this.originMatchesRecord(origin, record)) return { ok: false, reason: 'invalid' };
+      if (record.kind === 'chat-message') {
+        const message = record.messageId
+          ? this.peekDocument('ChatMessage', record.messageId)
+          : null;
+        if (!message) return { ok: false, reason: 'unavailable' };
+        if (!this.mayRepostMessage(message, user)) return { ok: false, reason: 'forbidden' };
+      }
+      const source = this.sourceOfRecord(record, referenceId);
+      if (!source) return { ok: false, reason: 'invalid' };
+      const resolved = this.resolveDocumentCheckSource(user, source);
+      if (!resolved.ok) {
+        return {
+          ok: false,
+          reason:
+            resolved.reason === 'forbidden' || resolved.reason === 'invalid'
+              ? resolved.reason
+              : 'unavailable',
+        };
+      }
+      // A check in a closed HTML block is never shared with a wider audience.
+      if (!this.checkVisibleToEveryone(record, this.originalCheckFieldForRecord(record))) {
+        return { ok: false, reason: 'forbidden' };
+      }
+      return { ok: true, params: resolved.params, label };
+    }
+    // Original parameters without a guest reference (GM view, legacy public checks).
+    if (origin.messageId) {
+      const message = this.peekDocument('ChatMessage', origin.messageId);
+      if (!message) return { ok: false, reason: 'unavailable' };
+      if (!this.mayRepostMessage(message, user)) return { ok: false, reason: 'forbidden' };
+      const filtered = filterDocumentForUser('ChatMessage', message, user, this.aclOnlyContext());
+      if (!filtered || filtered.blindRedacted) return { ok: false, reason: 'forbidden' };
+      const owner = this.sourceMessageOwnedBy(message, user);
+      const viewer: VisibilityViewer = isGamemaster(user)
+        ? { isGm: true, viewerIsOwner: true }
+        : { isGm: false, viewerIsOwner: owner };
+      const fields: string[] = ['content'];
+      const rolls = Array.isArray(message.rolls) ? (message.rolls as unknown[]) : [];
+      for (let rollIndex = 0; rollIndex < rolls.length; rollIndex += 1) {
+        const roll = rolls[rollIndex] as Record<string, unknown> | undefined;
+        const notes = Array.isArray(roll?.['notes']) ? (roll!['notes'] as unknown[]) : [];
+        for (let noteIndex = 0; noteIndex < notes.length; noteIndex += 1) {
+          fields.push(`rolls.${rollIndex}.notes.${noteIndex}.text`);
+        }
+      }
+      for (const fieldPath of fields) {
+        const text = chatMessageFieldText(message, fieldPath);
+        if (text === undefined) continue;
+        const visible = visibleJournalChecks(text, viewer);
+        const found = visible.find((candidate) => this.sameCheckParams(candidate.params, params));
+        if (!found) continue;
+        const publicVisible = visibleJournalChecks(text, {
+          isGm: false,
+          viewerIsOwner: false,
+        }).some(
+          (candidate) =>
+            candidate.checkIndex === found.checkIndex &&
+            candidate.variantIndex === found.variantIndex,
+        );
+        if (!publicVisible) return { ok: false, reason: 'forbidden' };
+        return { ok: true, params: found.params, label };
+      }
+      return { ok: false, reason: 'forbidden' };
+    }
+    if (origin.journalEntryId || origin.pageId) {
+      if (!origin.journalEntryId || !origin.pageId) return { ok: false, reason: 'invalid' };
+      const journal = this.peekDocument('JournalEntry', origin.journalEntryId);
+      const page = journal?.pages.find((candidate) => candidate.id === origin.pageId);
+      if (!journal || !page || page.type !== 'text') {
+        return { ok: false, reason: 'unavailable' };
+      }
+      if (!canReadJournalPage(journal, page, user)) return { ok: false, reason: 'forbidden' };
+      const visible = visibleJournalChecks(
+        page.content,
+        isGamemaster(user)
+          ? { isGm: true, viewerIsOwner: true }
+          : {
+              isGm: false,
+              viewerIsOwner:
+                resolveOwnership(page.ownership, user, journal.ownership) >= OWNERSHIP_LEVELS.OWNER,
+            },
+      );
+      const found = visible.find((candidate) => this.sameCheckParams(candidate.params, params));
+      if (!found) return { ok: false, reason: 'forbidden' };
+      const publicVisible = visibleJournalChecks(page.content, {
+        isGm: false,
+        viewerIsOwner: false,
+      }).some(
+        (candidate) =>
+          candidate.checkIndex === found.checkIndex &&
+          candidate.variantIndex === found.variantIndex,
+      );
+      if (!publicVisible) return { ok: false, reason: 'forbidden' };
+      return { ok: true, params: found.params, label };
+    }
+    // Document rich text without a guest reference: the GM may repost from a current source.
+    const actorId = origin.actorId;
+    const itemId = origin.itemId;
+    const sceneId = origin.sceneId;
+    const tokenId = origin.tokenId;
+    if (actorId) {
+      const actor = this.peekDocument('Actor', actorId);
+      if (!actor) return { ok: false, reason: 'unavailable' };
+      if (
+        !isGamemaster(user) &&
+        resolveOwnership(actor.ownership, user) < OWNERSHIP_LEVELS.OBSERVER
+      ) {
+        return { ok: false, reason: 'forbidden' };
+      }
+      if (itemId) {
+        let found = false;
+        walkItemChains(actor.items, (entry) => {
+          if (entry.id === itemId || entry.id.startsWith(`${itemId}-spell`)) found = true;
+        });
+        if (!found) return { ok: false, reason: 'unavailable' };
+      }
+    } else if (itemId) {
+      const item = this.peekDocument('Item', itemId);
+      if (!item) return { ok: false, reason: 'unavailable' };
+      if (
+        !isGamemaster(user) &&
+        resolveOwnership(item.ownership, user) < OWNERSHIP_LEVELS.OBSERVER
+      ) {
+        return { ok: false, reason: 'forbidden' };
+      }
+    } else if (sceneId || tokenId) {
+      const scene = sceneId ? this.peekDocument('Scene', sceneId) : null;
+      const token = scene?.tokens.find((candidate) => candidate.id === tokenId);
+      if (!scene || !token) return { ok: false, reason: 'unavailable' };
+    } else {
+      return { ok: false, reason: 'invalid' };
+    }
+    if (!isGamemaster(user)) return { ok: false, reason: 'forbidden' };
+    return { ok: true, params, label };
+  }
+
+  private buildRepostContent(
+    user: AclUser,
+    request: ChatRepostRequest,
+  ):
+    | { readonly ok: true; readonly content: string }
+    | { readonly ok: false; readonly reason: 'unavailable' | 'forbidden' | 'invalid' } {
+    const escapeHtml = (value: string): string =>
+      value.replace(
+        /[&<>"]/g,
+        (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char]!,
+      );
+    const links: string[] = [];
+    for (const post of request.posts) {
+      const resolved = this.resolveRepostPost(user, request.origin, post);
+      if (!resolved.ok) return resolved;
+      const label = resolved.label || post.name;
+      const check = `@Check[${formatLinkParams(resolved.params)}]${label ? `{${label}}` : ''}`;
+      links.push(
+        post.name
+          ? `<span${post.hidden ? ' data-secret="gm"' : ''}>${escapeHtml(post.name)}</span> ${check}`
+          : check,
+      );
+    }
+    const content = `<p>${links.length > 1 ? checkGroup(links) : links.join('')}</p>`;
+    return { ok: true, content };
+  }
+
   private currentDocumentFieldText(input: DocumentCheckFilterInput): string | undefined {
+    if (input.kind === 'chat-message') {
+      const message = input.messageId ? this.peekDocument('ChatMessage', input.messageId) : null;
+      return message ? chatMessageFieldText(message, input.fieldPath) : undefined;
+    }
     if (input.kind === 'actor') {
       const actor = input.actorId ? this.peekDocument('Actor', input.actorId) : null;
       return actor ? textAtPath(actor, input.fieldPath) : undefined;
@@ -1923,6 +2509,7 @@ export class HostStateEngine {
       input.itemId ?? '',
       input.sceneId ?? '',
       input.tokenId ?? '',
+      input.messageId ?? '',
       input.fieldPath,
       chainKey,
     ].join('\u0000');
@@ -1950,6 +2537,7 @@ export class HostStateEngine {
         ...(input.itemId ? { itemId: input.itemId } : {}),
         ...(input.sceneId ? { sceneId: input.sceneId } : {}),
         ...(input.tokenId ? { tokenId: input.tokenId } : {}),
+        ...(input.messageId ? { messageId: input.messageId } : {}),
         ...(input.chain ? { chain: input.chain } : {}),
         fieldPath: input.fieldPath,
         checkIndex: input.checkIndex,
@@ -2023,6 +2611,64 @@ export class HostStateEngine {
     const gm = isGamemaster(user);
     const invalid = { ok: false, reason: 'invalid' } as const;
     const forbidden = { ok: false, reason: 'forbidden' } as const;
+
+    if (source.kind === 'chat-message') {
+      if (!record.messageId || source.messageId !== record.messageId) return invalid;
+      const message = this.peekDocument('ChatMessage', record.messageId);
+      if (!message) {
+        this.hostedJournalChecks.invalidateChatMessage(record.messageId);
+        return { ok: false, reason: 'stale' };
+      }
+      const fieldPath = record.fieldPath;
+      if (!fieldPath) return invalid;
+      const originalText = chatMessageFieldText(message, fieldPath);
+      if (originalText === undefined) {
+        this.hostedJournalChecks.invalidateChatMessage(record.messageId, fieldPath);
+        return { ok: false, reason: 'stale' };
+      }
+      const filtered = filterDocumentForUser('ChatMessage', message, user, aclCtx);
+      if (!filtered || filtered.blindRedacted) return forbidden;
+      const filteredText = chatMessageFieldText(filtered, fieldPath);
+      if (filteredText === undefined) return forbidden;
+      const noteMatch = /^rolls\.(\d+)\.notes\.(\d+)\.text$/.exec(fieldPath);
+      if (noteMatch) {
+        const rolls = Array.isArray(message.rolls) ? (message.rolls as unknown[]) : [];
+        const roll = rolls[Number(noteMatch[1])] as Record<string, unknown> | undefined;
+        const notes = Array.isArray(roll?.['notes']) ? (roll!['notes'] as unknown[]) : [];
+        const note = notes[Number(noteMatch[2])] as Record<string, unknown> | undefined;
+        const visibility = note?.['visibility'];
+        const owner =
+          gm ||
+          (message.speaker.actor
+            ? resolveOwnership(
+                this.peekDocument('Actor', message.speaker.actor)?.ownership,
+                user,
+              ) >= OWNERSHIP_LEVELS.OWNER
+            : false);
+        if (visibility === 'owner' ? !owner : visibility !== undefined) return forbidden;
+      } else if (fieldPath === 'content' && !filteredText.includes('@Check[')) {
+        return forbidden;
+      }
+      const owner =
+        gm ||
+        (message.speaker.actor
+          ? resolveOwnership(this.peekDocument('Actor', message.speaker.actor)?.ownership, user) >=
+            OWNERSHIP_LEVELS.OWNER
+          : false);
+      const viewer: VisibilityViewer = gm
+        ? { isGm: true, viewerIsOwner: true }
+        : { isGm: false, viewerIsOwner: owner };
+      if (
+        !visibleJournalChecks(originalText, viewer).some(
+          (candidate) =>
+            candidate.checkIndex === record.checkIndex &&
+            candidate.variantIndex === record.variantIndex,
+        )
+      ) {
+        return forbidden;
+      }
+      return { ok: true, fieldText: originalText, viewer };
+    }
 
     const checkItem = (
       rawItems: readonly ItemDocument[],
@@ -2292,7 +2938,9 @@ export class HostStateEngine {
    * returned here.
    */
   private readableSourceFieldText(record: HostedJournalCheck, user: AclUser): string | undefined {
-    if (record.kind === 'journal-page' || !record.fieldPath) return undefined;
+    if (record.kind === 'journal-page' || record.kind === 'chat-message' || !record.fieldPath) {
+      return undefined;
+    }
     const gm = isGamemaster(user);
     const readable = (
       ownership: ActorDocument['ownership'] | ItemDocument['ownership'] | undefined,
@@ -2332,38 +2980,87 @@ export class HostStateEngine {
     return textAtPath(item, record.fieldPath);
   }
 
-  private pendingTransferKey(userId: string, actorId: string, itemId: string): string {
-    return `${userId}\u0000${actorId}\u0000${itemId}`;
+  private pendingTransferKey(userId: string, fromActorId: string, itemId: string): string {
+    return `${userId}\u0000${fromActorId}\u0000${itemId}`;
   }
 
-  /** Remembers items a player removed from an actor for one following host-confirmed transfer. */
-  private rememberRemovedActorItems(
-    existing: ActorDocument,
-    incoming: ActorDocument,
-    user: AclUser,
-  ): void {
-    if (!Array.isArray(existing.items) || !Array.isArray(incoming.items)) return;
-    const incomingIds = new Set(
-      incoming.items
-        .filter(
-          (entry): entry is ItemDocument => isPlainRecord(entry) && typeof entry.id === 'string',
-        )
-        .map((entry) => entry.id),
+  private prunePendingTransfers(now = Date.now()): void {
+    for (const [key, pending] of this.pendingItemTransfers) {
+      if (pending.expiresAt <= now) this.pendingItemTransfers.delete(key);
+    }
+  }
+
+  private getPendingTransfer(
+    userId: string,
+    fromActorId: string,
+    itemId: string,
+    toActorId: string,
+  ) {
+    this.prunePendingTransfers();
+    const pending = this.pendingItemTransfers.get(
+      this.pendingTransferKey(userId, fromActorId, itemId),
     );
-    for (const item of existing.items) {
-      if (!isPlainRecord(item) || typeof item.id !== 'string' || incomingIds.has(item.id)) continue;
-      if (typeof item.id !== 'string') continue;
-      const key = this.pendingTransferKey(user.id, existing.id, item.id);
-      this.removedActorItems.delete(key);
-      this.removedActorItems.set(key, {
-        userId: user.id,
-        actorId: existing.id,
-        item: structuredClone(item),
-      });
-      while (this.removedActorItems.size > 1024) {
-        const oldest = this.removedActorItems.keys().next().value;
-        if (oldest === undefined) break;
-        this.removedActorItems.delete(oldest);
+    if (
+      !pending ||
+      pending.userId !== userId ||
+      pending.fromActorId !== fromActorId ||
+      pending.toActorId !== toActorId ||
+      pending.itemId !== itemId
+    ) {
+      return null;
+    }
+    return pending;
+  }
+
+  private partyActorId(party: TradeParty): string | null {
+    if (party.actorId && this.peekDocument('Actor', party.actorId)) return party.actorId;
+    if (!party.tokenId) return null;
+    for (const scene of this.collections.get('Scene')?.values() ?? []) {
+      const token = (scene as unknown as SceneDocument).tokens.find(
+        (entry) => entry.id === party.tokenId,
+      );
+      if (token?.actorId && this.peekDocument('Actor', token.actorId)) return token.actorId;
+    }
+    return null;
+  }
+
+  /**
+   * The host confirms an `item.transfer` operation before it runs. Only such a confirmed operation
+   * authorizes restoring original text of a removed item in the specific receiving actor.
+   */
+  private rememberAuthorizedTransfer(user: UserDocument, transfer: ItemTransfer): string | null {
+    const fromActorId = this.partyActorId(transfer.from);
+    const toActorId = this.partyActorId(transfer.to);
+    if (!fromActorId || !toActorId || fromActorId === toActorId) return null;
+    const source = this.peekDocument('Actor', fromActorId);
+    const item = source?.items.find((entry) => entry.id === transfer.itemId);
+    if (!item) return null;
+    this.prunePendingTransfers();
+    const key = this.pendingTransferKey(user.id, fromActorId, item.id);
+    this.pendingItemTransfers.delete(key);
+    this.pendingItemTransfers.set(key, {
+      userId: user.id,
+      fromActorId,
+      toActorId,
+      itemId: item.id,
+      item: structuredClone(item),
+      expiresAt: Date.now() + HostStateEngine.PENDING_TRANSFER_TTL_MS,
+    });
+    while (this.pendingItemTransfers.size > 128) {
+      const oldest = this.pendingItemTransfers.keys().next().value;
+      if (oldest === undefined) break;
+      this.pendingItemTransfers.delete(oldest);
+    }
+    return key;
+  }
+
+  /** An authorized moved item reached its target: nothing more needs to be kept on the host. */
+  private consumePendingTransfersForActor(actor: ActorDocument): void {
+    this.prunePendingTransfers();
+    const ids = new Set(actor.items.map((entry) => entry.id));
+    for (const [key, pending] of [...this.pendingItemTransfers]) {
+      if (pending.toActorId === actor.id && ids.has(pending.itemId)) {
+        this.pendingItemTransfers.delete(key);
       }
     }
   }
@@ -2378,6 +3075,7 @@ export class HostStateEngine {
       readonly boundActorId?: string;
       readonly targetActorId?: string;
       readonly locked?: string[];
+      readonly pendingUsed?: Set<string>;
     } = {},
   ): string {
     if (!containsCheckReference(text)) return text;
@@ -2393,7 +3091,6 @@ export class HostStateEngine {
         continue;
       }
       let original = this.readableSourceFieldText(record, user);
-      let pendingKey: string | undefined;
       if (
         original === undefined &&
         record.kind === 'embedded-item' &&
@@ -2411,19 +3108,29 @@ export class HostStateEngine {
             ? resolveItemChain(actor.items, record.chain) !== null
             : false;
         if (sourceReadable && !itemStillExists) {
-          // Only an item removed through a host-confirmed player operation may be transferred.
-          const key = this.pendingTransferKey(user.id, record.actorId, record.itemId);
-          const pending = this.removedActorItems.get(key);
+          // Only an item moved by a host-confirmed operation may be restored in its receiving actor.
+          const rootId = record.chain?.[0]?.id ?? record.itemId;
+          const key = this.pendingTransferKey(user.id, record.actorId, rootId);
+          const pending = this.getPendingTransfer(
+            user.id,
+            record.actorId,
+            rootId,
+            options.targetActorId,
+          );
           if (pending) {
-            original = textAtPath(pending.item, record.fieldPath);
-            pendingKey = key;
+            const leaf = record.chain
+              ? resolveItemChain([pending.item], record.chain)
+              : pending.item;
+            if (leaf) {
+              original = textAtPath(leaf, record.fieldPath);
+              if (original !== undefined) options.pendingUsed?.add(key);
+            }
           }
         }
       }
       // Only a filtered copy of the very same text may get the original back; a forged or
       // unrelated marker never pulls hidden text of another document into this one.
       if (original !== undefined && sameTextOutsideChecks(original, text, viewer)) {
-        if (pendingKey) this.removedActorItems.delete(pendingKey);
         return original;
       }
     }
@@ -2443,7 +3150,11 @@ export class HostStateEngine {
         this.restoreNewRichText(text, path, user, viewer, 'actor', { boundActorId: actor.id }),
       );
     }
-    for (const item of actor.items) this.sanitizeNewItemTree(item, user, viewer, 'embedded-item');
+    for (const item of actor.items) {
+      this.sanitizeNewItemTree(item, user, viewer, 'embedded-item', {
+        targetActorId: actor.id,
+      });
+    }
   }
 
   private sanitizeNewItemTree(
@@ -2454,15 +3165,25 @@ export class HostStateEngine {
     options: {
       readonly targetActorId?: string;
       readonly locked?: string[];
+      readonly pendingUsed?: Set<string>;
     } = {},
   ): void {
+    // The transfer context is consumed only after this whole item, its subitems and its embedded
+    // spell were handled: one rich-text field must not lose the original for the following ones.
+    const pendingUsed = options.pendingUsed ?? new Set<string>();
+    const ownsPending = options.pendingUsed === undefined;
+    const withPending = { ...options, pendingUsed };
     for (const path of ITEM_RICH_TEXT_FIELDS) {
       const text = textAtPath(item, path);
       if (typeof text !== 'string' || !containsCheckReference(text)) continue;
-      writeTextAtPath(item, path, this.restoreNewRichText(text, path, user, viewer, kind, options));
+      writeTextAtPath(
+        item,
+        path,
+        this.restoreNewRichText(text, path, user, viewer, kind, withPending),
+      );
     }
     const subitems = itemSubitems(item);
-    for (const sub of subitems) this.sanitizeNewItemTree(sub, user, viewer, kind, options);
+    for (const sub of subitems) this.sanitizeNewItemTree(sub, user, viewer, kind, withPending);
     const spell = embeddedSpellOfItem(item);
     if (spell) {
       for (const path of ITEM_RICH_TEXT_FIELDS) {
@@ -2471,9 +3192,12 @@ export class HostStateEngine {
         writeTextAtPath(
           spell,
           path,
-          this.restoreNewRichText(text, path, user, viewer, kind, options),
+          this.restoreNewRichText(text, path, user, viewer, kind, withPending),
         );
       }
+    }
+    if (ownsPending) {
+      for (const key of pendingUsed) this.pendingItemTransfers.delete(key);
     }
   }
 
@@ -3045,8 +3769,8 @@ export class HostStateEngine {
     session.authenticated = false;
     if (session.user) {
       this.hostedJournalChecks.clearUser(session.user.id);
-      for (const [key, pending] of [...this.removedActorItems]) {
-        if (pending.userId === session.user.id) this.removedActorItems.delete(key);
+      for (const [key, pending] of [...this.pendingItemTransfers]) {
+        if (pending.userId === session.user.id) this.pendingItemTransfers.delete(key);
       }
       this.applyTargets(session.user, '', []);
     }
@@ -3736,10 +4460,15 @@ export class HostStateEngine {
     }
     const evaluated = this.diceEngine.roll(formula, { evaluatePersistent: card?.hitsSpeaker });
     const rollMode = seenBy ?? action.rollMode ?? 'public';
+    if (card) this.scrubIncomingCardValue(card, user);
+    const content = this.restoreIncomingChatChecks(action.content ?? '', {
+      id: user.id,
+      role: user.role,
+    });
     const msgDoc: ChatMessageDocument = createDocument('ChatMessage', {
       author: user.id,
       style: 'roll',
-      content: action.content ?? '',
+      content,
       flavor: action.flavor ?? '',
       rollMode,
       blind: rollMode === 'blindroll',
@@ -3755,6 +4484,7 @@ export class HostStateEngine {
 
   private handleClientCommand(session: ConnectedPeerSession, cmd: ClientCommand): void {
     const user = session.user!;
+    this.prunePendingTransfers();
     const aclUser: AclUser = { id: user.id, role: user.role };
     const world = this.getWorld();
     const gm = isGamemaster(aclUser);
@@ -4019,6 +4749,15 @@ export class HostStateEngine {
         }
 
         case 'chat.send': {
+          if (action.repost !== undefined) {
+            const repost = sanitizeChatRepost(action.repost);
+            if (!repost) {
+              this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'INVALID_REPOST');
+              return;
+            }
+            this.postRepost(session, cmd.cmdId, action, repost, user, aclUser);
+            return;
+          }
           let invalidCheck = false;
           const card = action.card
             ? sanitizeChatCard(action.card, () => {
@@ -4053,12 +4792,16 @@ export class HostStateEngine {
             this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Nobody to whisper to.');
             return;
           }
+          if (card) this.scrubIncomingCardValue(card, aclUser);
+          const incomingItem = action.item ? cloneDefault(action.item) : undefined;
+          if (incomingItem) this.scrubIncomingCardValue(incomingItem, aclUser);
           const record =
             card &&
             buildChatCardRecord(this.rollResolver?.prepareCard?.(card, { user, speaker }) ?? card);
+          const content = this.restoreIncomingChatChecks(action.content, aclUser);
           const text = card
-            ? { content: action.content, rolls: record ? [record] : [] }
-            : rollInlineFormulas(action.content, this.diceEngine);
+            ? { content, rolls: record ? [record] : [] }
+            : rollInlineFormulas(content, this.diceEngine);
           const msgDoc: ChatMessageDocument = createDocument('ChatMessage', {
             author: user.id,
             style,
@@ -4070,7 +4813,7 @@ export class HostStateEngine {
             speaker,
             flags: textOriginFlags(
               { itemId: cleanSlug(action.itemId) || undefined, rank: card?.damageRef?.rank },
-              card && cleanCardItem(action.item),
+              card && cleanCardItem(incomingItem),
             ),
           });
           this.upsertDocument('ChatMessage', msgDoc, { cmdId: cmd.cmdId, originUserId: user.id });
@@ -4305,7 +5048,23 @@ export class HostStateEngine {
             this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'Nothing to hand over.');
             return;
           }
-          this.answerCmd(session, cmd.cmdId, this.rollResolver?.transferItem?.({ user, transfer }));
+          const pendingKey = this.rollResolver?.transferItem
+            ? this.rememberAuthorizedTransfer(user, transfer)
+            : null;
+          const refuse = (value: unknown): boolean => typeof value === 'string' || value === false;
+          const cancelIfRefused = <T>(value: T): T => {
+            if (pendingKey && refuse(value)) this.pendingItemTransfers.delete(pendingKey);
+            return value;
+          };
+          const answer = this.rollResolver?.transferItem?.({ user, transfer });
+          const result =
+            answer instanceof Promise
+              ? answer.then(cancelIfRefused, (err) => {
+                  if (pendingKey) this.pendingItemTransfers.delete(pendingKey);
+                  throw err;
+                })
+              : cancelIfRefused(answer);
+          this.answerCmd(session, cmd.cmdId, result);
           return;
         }
 
@@ -4422,6 +5181,7 @@ export class HostStateEngine {
             itemId: typeof action.itemId === 'string' ? action.itemId : '',
             sceneId: typeof action.sceneId === 'string' ? action.sceneId : '',
             tokenId: typeof action.tokenId === 'string' ? action.tokenId : '',
+            messageId: typeof action.messageId === 'string' ? action.messageId : '',
           };
           const validId = (value: string): boolean =>
             value.length > 0 && JOURNAL_CHECK_ID_PATTERN.test(value);
@@ -4439,9 +5199,38 @@ export class HostStateEngine {
                   ...(ids.itemId ? { itemId: ids.itemId } : {}),
                   ...(ids.sceneId ? { sceneId: ids.sceneId } : {}),
                   ...(ids.tokenId ? { tokenId: ids.tokenId } : {}),
+                  ...(ids.messageId ? { messageId: ids.messageId } : {}),
                 })
               : null;
           const refreshCtx = this.buildHostFilterContext();
+          if (kind === 'chat-message') {
+            if (!validId(ids.messageId)) {
+              this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'INVALID_DOCUMENT_REF');
+              return;
+            }
+            const message = this.peekDocument('ChatMessage', ids.messageId);
+            if (!message) {
+              this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'SOURCE_NOT_FOUND');
+              return;
+            }
+            const releasePriority = beginPriority('chat-message');
+            let filtered: ChatMessageDocument | null;
+            try {
+              filtered = filterDocumentForUser('ChatMessage', message, aclUser, refreshCtx);
+            } finally {
+              releasePriority?.();
+            }
+            if (!filtered) {
+              this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'SOURCE_FORBIDDEN');
+              return;
+            }
+            this.answerCmd(session, cmd.cmdId, {
+              kind: 'chat-message',
+              messageId: message.id,
+              document: filtered as unknown as Record<string, unknown>,
+            });
+            return;
+          }
           if (kind === 'actor' || kind === 'embedded-item') {
             if (!validId(ids.actorId) || (kind === 'embedded-item' && !validId(ids.itemId))) {
               this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'INVALID_DOCUMENT_REF');
@@ -4598,11 +5387,6 @@ export class HostStateEngine {
                 merged as unknown as ActorDocument,
                 aclUser,
                 lockedFields,
-              );
-              this.rememberRemovedActorItems(
-                existing as unknown as ActorDocument,
-                merged as unknown as ActorDocument,
-                aclUser,
               );
             } else if (action.collection === 'Item') {
               this.protectItemUpdate(
@@ -4890,6 +5674,7 @@ export class HostStateEngine {
       this.rejectCmd(session, cmdId, 'FORBIDDEN', 'This card belongs to somebody else.');
       return;
     }
+    this.scrubIncomingCardValue(card, aclUser);
     const record = buildChatCardRecord(
       this.rollResolver?.prepareCard?.(card, { user, speaker }) ?? card,
     );
@@ -4897,7 +5682,7 @@ export class HostStateEngine {
       'ChatMessage',
       {
         ...message,
-        content: action.content,
+        content: this.restoreIncomingChatChecks(action.content, aclUser),
         flavor: action.flavor ?? '',
         rolls: record ? [record] : [],
         updatedAt: Math.max(Date.now(), message.updatedAt + 1),

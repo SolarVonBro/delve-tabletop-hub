@@ -166,6 +166,8 @@ export const phase18MessagesRu = {
       updated: 'Источник проверки обновлён. Нажмите на проверку ещё раз.',
       forbidden: 'Проверка недоступна: доступ к источнику отозван.',
       removed: 'Проверка недоступна: источник проверки больше не существует.',
+      repostNoAudience:
+        'Нельзя опубликовать проверку: у закрытого сообщения не осталось доступных получателей.',
       fieldLocked:
         'Текст с проверками Мастера нельзя изменить здесь, чтобы сохранить исходные параметры проверок.',
     },
@@ -658,6 +660,8 @@ export const phase18MessagesEn: typeof phase18MessagesRu = {
       updated: 'The source of the check has been updated. Click the check again.',
       forbidden: 'The check is unavailable: access to its source was revoked.',
       removed: 'The check is unavailable: its source no longer exists.',
+      repostNoAudience:
+        'The check cannot be reposted: the private message has no available recipients left.',
       fieldLocked:
         'Text with GM checks cannot be edited here so the original check parameters are preserved.',
     },

@@ -140,6 +140,7 @@ function onClick(ev: MouseEvent): void {
       itemId: text('itemId'),
       sceneId: text('sceneId'),
       tokenId: text('tokenId'),
+      messageId: text('messageId'),
     });
     if (target.dataset.dcHidden) parsed.dcHidden = true;
     emit('check', parsed, ev);

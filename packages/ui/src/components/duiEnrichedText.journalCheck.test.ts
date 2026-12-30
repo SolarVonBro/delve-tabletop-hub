@@ -86,6 +86,15 @@ describe('DuiEnrichedText journal check source', () => {
         content: '@Check[type:will|dc:#j:ac:REF.0.0]{Will}',
         expected: { kind: 'actor', actorId: 'actor-1', referenceId: 'ac:REF.0.0' },
       },
+      {
+        origin: { messageId: 'message-1' },
+        content: '@Check[type:will|dc:#j:cc:REF.0.0]{Will}',
+        expected: {
+          kind: 'chat-message',
+          messageId: 'message-1',
+          referenceId: 'cc:REF.0.0',
+        },
+      },
     ] as const) {
       const onCheck = vi.fn();
       const Host = defineComponent({

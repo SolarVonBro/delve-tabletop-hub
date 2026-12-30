@@ -52,6 +52,13 @@ export interface TokenItemCheckSource {
   readonly referenceId: string;
 }
 
+/** A check that stands in the text or roll notes of a chat message. */
+export interface ChatMessageCheckSource {
+  readonly kind: 'chat-message';
+  readonly messageId: string;
+  readonly referenceId: string;
+}
+
 /** Where a check comes from; the host checks the reference against the source identity. */
 export type DocumentCheckSource =
   | JournalCheckSource
@@ -59,7 +66,8 @@ export type DocumentCheckSource =
   | ItemCheckSource
   | EmbeddedItemCheckSource
   | TokenCheckSource
-  | TokenItemCheckSource;
+  | TokenItemCheckSource
+  | ChatMessageCheckSource;
 
 export type DocumentCheckKind = DocumentCheckSource['kind'];
 
@@ -75,6 +83,7 @@ export interface DocumentCheckOrigin extends JournalCheckOrigin {
   readonly itemId?: string;
   readonly sceneId?: string;
   readonly tokenId?: string;
+  readonly messageId?: string;
 }
 
 /** Whose text it is: its links take their DCs and formulas from there. */
@@ -114,6 +123,7 @@ const DOCUMENT_REF_PREFIXES = [
   ['actor', 'ac:'],
   ['item', 'ic:'],
   ['token', 'tc:'],
+  ['chat-message', 'cc:'],
 ] as const satisfies readonly (readonly [Exclude<DocumentCheckKind, 'journal-page'>, string])[];
 
 export function documentCheckReferencePrefix(
@@ -364,6 +374,10 @@ export function documentCheckSourceOf(
       ? { kind, sceneId, tokenId, referenceId }
       : undefined;
   }
+  if (kind === 'chat-message') {
+    const messageId = origin?.messageId;
+    return safeCheckId(messageId) ? { kind, messageId, referenceId } : undefined;
+  }
   const { sceneId, tokenId, itemId } = origin ?? {};
   return safeCheckId(sceneId) && safeCheckId(tokenId) && safeCheckId(itemId)
     ? { kind: 'token-item', sceneId, tokenId, itemId, referenceId }
@@ -392,6 +406,30 @@ export function hideCheckDcs(
   });
 }
 
+/**
+ * Whether a candidate check carries every distinguishing parameter of a legacy `#index` link:
+ * type, adjustment, traits, basic, visibility and other settings. Missing optional fields in the
+ * link are not invented, but two candidates that differ in them stay ambiguous.
+ */
+export function legacyCheckMatches(candidate: LinkParams, requested: LinkParams): boolean {
+  const candidateType = candidate['type'] ?? candidate['value'] ?? '';
+  const requestedType = requested['type'] ?? requested['value'] ?? '';
+  if (candidateType !== requestedType) return false;
+  for (const [key, value] of Object.entries(requested)) {
+    if (
+      key === 'dc' ||
+      key === 'shown' ||
+      key === 'type' ||
+      key === 'value' ||
+      key === JOURNAL_CHECK_REF_PARAM
+    ) {
+      continue;
+    }
+    if ((candidate[key] ?? '') !== (value ?? '')) return false;
+  }
+  return true;
+}
+
 /** What `hideCheckDcs` has hidden behind a link: the same link in the text of the host. */
 export function hiddenCheckParams(
   content: string,
@@ -401,8 +439,13 @@ export function hiddenCheckParams(
   if (!index) return null;
   const raw = [...content.matchAll(CHECK_TAG)][Number(index)]?.[1];
   if (!raw) return null;
-  const links = splitCheckParams(parseLinkParams(raw));
-  return links.find((link) => link['type'] === params['type']) ?? null;
+  const links = splitCheckParams(parseLinkParams(raw)).filter((link) =>
+    legacyCheckMatches(link, params),
+  );
+  if (links.length === 0) return null;
+  // Two variants of the same tag that differ in a parameter absent from the link are ambiguous.
+  const first = JSON.stringify(links[0]);
+  return links.every((link) => JSON.stringify(link) === first) ? links[0]! : null;
 }
 
 /** Value at a dotted path of nested data. */

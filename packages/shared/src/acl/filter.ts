@@ -75,6 +75,7 @@ export interface DocumentCheckFilterInput {
   readonly itemId?: string;
   readonly sceneId?: string;
   readonly tokenId?: string;
+  readonly messageId?: string;
   /** Host-only nested item chain; never sent by the client. */
   readonly chain?: readonly ItemChainStep[];
   /** Host-only exact field path inside the source document. */
@@ -1685,6 +1686,7 @@ function hideCreatureData(
   msg.rolls = msg.rolls.map((raw) => {
     const roll = { ...asRecord(raw) };
     const wasDcHidden = roll['dcHidden'] === true;
+    const owns = ownsSpeaker(msg, user, context);
     if (roll['targetName'] && isCreatureNameHidden(asId(roll['targetTokenId']), null, context)) {
       delete roll['targetName'];
     }
@@ -1698,20 +1700,34 @@ function hideCreatureData(
     const check = asRecord(roll['check']);
     if (check['link'] && typeof check['link'] === 'object') {
       const linkRecord = asRecord(check['link']);
+      const linkParams = asRecord(linkRecord['params']);
+      const showdc = typeof linkParams['showdc'] === 'string' ? linkParams['showdc'] : '';
       const journalLink = linkRecord['checkSource'] !== undefined;
-      if (wasDcHidden || journalLink) {
+      const hiddenParams =
+        showdc === 'gm' ||
+        showdc === 'none' ||
+        (showdc === 'owner' &&
+          (!owns ||
+            (typeof linkRecord['messageId'] === 'string' && linkRecord['messageId'] !== msg.id))) ||
+        Object.values(linkParams).some(
+          (value) => typeof value === 'string' && value.includes(JOURNAL_CHECK_REF_PREFIX),
+        );
+      if (wasDcHidden || journalLink || hiddenParams) {
         const { link: _link, ...restCheck } = check;
         roll['check'] = restCheck;
+        if (hiddenParams && roll['dc'] !== undefined) {
+          delete roll['dc'];
+          delete roll['dcInfo'];
+        }
       } else {
         const link = { ...linkRecord };
         delete link['checkSource'];
-        const params = { ...asRecord(link['params']) };
+        const params = { ...linkParams };
         delete params[JOURNAL_CHECK_REF_PARAM];
         link['params'] = params;
         roll['check'] = { ...check, link };
       }
     }
-    const owns = ownsSpeaker(msg, user, context);
     if (roll['breakdownHidden'] && !owns) hideBreakdown(roll);
     delete roll['breakdownHidden'];
     if (roll['footerHidden']) {
@@ -1732,13 +1748,38 @@ function hideCreatureData(
     // Notes of every result and used up effects: only the host needs them
     delete roll['source'];
     delete roll['spentItems'];
-    if (Array.isArray(roll['actions']) && msg.author !== user.id) {
+    const damageRef = asRecord(roll['damageRef']);
+    if (damageRef['link'] && typeof damageRef['link'] === 'object') {
+      const linkRecord = asRecord(damageRef['link']);
+      const linkParams = asRecord(linkRecord['params']);
+      const showdc = typeof linkParams['showdc'] === 'string' ? linkParams['showdc'] : '';
+      const hiddenLink =
+        linkRecord['checkSource'] !== undefined ||
+        showdc === 'gm' ||
+        showdc === 'none' ||
+        (showdc === 'owner' && !owns) ||
+        Object.values(linkParams).some(
+          (value) => typeof value === 'string' && value.includes(JOURNAL_CHECK_REF_PREFIX),
+        );
+      if (hiddenLink) {
+        const { link: _link, ...restRef } = damageRef;
+        roll['damageRef'] = restRef;
+      } else {
+        const link = { ...linkRecord };
+        delete link['checkSource'];
+        const params = { ...linkParams };
+        delete params[JOURNAL_CHECK_REF_PARAM];
+        link['params'] = params;
+        roll['damageRef'] = { ...damageRef, link };
+      }
+    }
+    if (Array.isArray(roll['actions']) && (msg.author !== user.id || wasDcHidden)) {
       roll['actions'] = roll['actions']
         // Buttons of the owner carry the modifiers of the creature
-        .filter((entry) => owns || asRecord(entry)['bySelected'] === true)
+        .filter((entry) => msg.author === user.id || owns || asRecord(entry)['bySelected'] === true)
         .map((entry) => {
           const { dc, dcHidden, ...rest } = asRecord(entry);
-          return dcHidden || dc === undefined ? rest : { ...rest, dc };
+          return dcHidden || wasDcHidden || dc === undefined ? rest : { ...rest, dc };
         });
     }
     delete roll['outcomeUndo'];
@@ -1816,29 +1857,77 @@ function hideBreakdown(roll: Record<string, unknown>): void {
   roll['formula'] = dice ? `${dice.trim()} + ??` : '???';
 }
 
+/** Rewrites one chat text field for a viewer: hidden HTML/blocks and host check grants. */
+function rewriteChatTextField(
+  original: string,
+  fieldPath: string,
+  messageId: string,
+  viewer: VisibilityViewer,
+  user: AclUser,
+  context: HostFilterContext | undefined,
+  owner: boolean,
+): string {
+  if (!original.includes('@Check[')) return stripSecretHtml(original, viewer);
+  if (context?.documentCheck) {
+    return rewriteVisibleJournalChecks(original, viewer, (check) => {
+      if (journalCheckReferenceId(check.params) !== null) return check.params;
+      return context.documentCheck!({
+        kind: 'chat-message',
+        messageId,
+        fieldPath,
+        fieldText: original,
+        user,
+        viewer,
+        checkIndex: check.checkIndex,
+        variantIndex: check.variantIndex,
+        params: check.params,
+        label: check.label,
+      });
+    });
+  }
+  // Standalone filter (tests, legacy mirrors): keep the old `#index` markers without a DC.
+  const withHiddenDc = hideCheckDcs(original, (visibility) =>
+    visibility === 'owner' ? owner : visibility === 'all',
+  );
+  return stripSecretHtml(withHiddenDc, viewer);
+}
+
 /**
- * Hides restricted HTML and hidden check DCs in a chat message clone. `hideCheckDcs` runs before removing
- * nodes so `#index` numbers agree with the original host copy (`hiddenCheckParams`).
+ * Hides restricted HTML and hidden check DCs in a chat message clone. With a host filter context,
+ * visible checks are replaced by this user's opaque references before the clone leaves the host.
  */
 function stripChatHtmlForViewer(
   msg: ChatMessageDocument,
   viewer: VisibilityViewer,
   owner: boolean,
+  user: AclUser,
+  context: HostFilterContext | undefined,
 ): void {
-  const withHiddenDc = hideCheckDcs(msg.content, (visibility) =>
-    visibility === 'owner' ? owner : visibility === 'all',
-  );
-  msg.content = stripSecretHtml(withHiddenDc, viewer);
-  for (const roll of msg.rolls) {
+  msg.content = rewriteChatTextField(msg.content, 'content', msg.id, viewer, user, context, owner);
+  msg.rolls = msg.rolls.map((roll, rollIndex) => {
     const record = asRecord(roll);
-    if (!Array.isArray(record['notes'])) continue;
-    record['notes'] = record['notes'].map((note) => {
-      const entry = asRecord(note);
-      return typeof entry['text'] === 'string'
-        ? { ...entry, text: stripSecretHtml(entry['text'], viewer) }
-        : note;
-    });
-  }
+    if (!Array.isArray(record['notes'])) return roll;
+    return {
+      ...record,
+      notes: record['notes'].map((note, noteIndex) => {
+        const entry = asRecord(note);
+        return typeof entry['text'] === 'string'
+          ? {
+              ...entry,
+              text: rewriteChatTextField(
+                entry['text'],
+                `rolls.${rollIndex}.notes.${noteIndex}.text`,
+                msg.id,
+                viewer,
+                user,
+                context,
+                owner,
+              ),
+            }
+          : note;
+      }),
+    };
+  }) as ChatMessageDocument['rolls'];
 }
 
 function filterChatMessageForUser(
@@ -1857,7 +1946,7 @@ function filterChatMessageForUser(
       cloned.gmNotes = '';
       cloned.flags = stripGmFlags(cloned.flags);
       const owner = ownsSpeaker(cloned, user, context);
-      stripChatHtmlForViewer(cloned, { isGm: false, viewerIsOwner: owner }, owner);
+      stripChatHtmlForViewer(cloned, { isGm: false, viewerIsOwner: owner }, owner, user, context);
     }
     return cloned;
   }
@@ -1882,6 +1971,8 @@ function filterChatMessageForUser(
     }
   }
 
+  // Blind rolls are hidden from other players; GM and author see the redacted clone above.
+
   // Whispers are between their author and recipients: a GM who was not addressed does not read them
   // (Foundry `ChatMessage#visible`). Rolls and cards kept from the players stay visible to the GM.
   const isPrivateTalk = doc.rollMode === 'public' && doc.rolls.every((r) => r['inline'] === true);
@@ -1899,7 +1990,7 @@ function filterChatMessageForUser(
     cloned.gmNotes = '';
     cloned.flags = stripGmFlags(cloned.flags);
     const owner = ownsSpeaker(cloned, user, context);
-    stripChatHtmlForViewer(cloned, { isGm: false, viewerIsOwner: owner }, owner);
+    stripChatHtmlForViewer(cloned, { isGm: false, viewerIsOwner: owner }, owner, user, context);
     if (!isAuthor) {
       // Only who presses the buttons of the card needs what it was made of
       const own = cloned.flags['delve'];

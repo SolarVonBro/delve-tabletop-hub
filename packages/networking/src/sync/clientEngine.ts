@@ -190,11 +190,12 @@ export type JournalPageRefreshResult =
 
 /** A document check source without its reference, used to ask the host for fresh filtered data. */
 export interface DocumentRefreshTarget {
-  readonly kind: 'actor' | 'item' | 'embedded-item' | 'token' | 'token-item';
+  readonly kind: 'actor' | 'item' | 'embedded-item' | 'token' | 'token-item' | 'chat-message';
   readonly actorId?: string;
   readonly itemId?: string;
   readonly sceneId?: string;
   readonly tokenId?: string;
+  readonly messageId?: string;
   /** Opaque evicted reference from the clicked check source (never a field path). */
   readonly referenceId?: string;
 }
@@ -491,6 +492,7 @@ export class ClientStateEngine {
         ...(target.itemId ? { itemId: target.itemId } : {}),
         ...(target.sceneId ? { sceneId: target.sceneId } : {}),
         ...(target.tokenId ? { tokenId: target.tokenId } : {}),
+        ...(target.messageId ? { messageId: target.messageId } : {}),
         ...(target.referenceId ? { referenceId: target.referenceId } : {}),
       });
     } catch (err) {
@@ -514,8 +516,36 @@ export class ClientStateEngine {
         ? 'actor'
         : target.kind === 'item'
           ? 'item'
-          : 'token';
+          : target.kind === 'chat-message'
+            ? 'chat-message'
+            : 'token';
     if (answer.kind !== expectedKind) return { status: 'unavailable' };
+    if (answer.kind === 'chat-message') {
+      const id = target.messageId ?? '';
+      if (!id || answer.messageId !== id || answer.document['id'] !== id) {
+        return { status: 'unavailable' };
+      }
+      const existing = this.collections.get('ChatMessage')?.get(id);
+      if (existing && JSON.stringify(existing) === JSON.stringify(answer.document)) {
+        return { status: 'unchanged' };
+      }
+      // The host original keeps its `updatedAt`: a filtered view is a new client document.
+      const previousUpdatedAt =
+        existing && typeof existing['updatedAt'] === 'number' ? existing['updatedAt'] : 0;
+      const doc = {
+        ...answer.document,
+        updatedAt: Math.max(Date.now(), previousUpdatedAt + 1),
+      };
+      const op: WireDeltaOp = {
+        kind: 'doc.put',
+        collection: 'ChatMessage',
+        id,
+        doc,
+      };
+      applyWireDeltaOp(this.collections, op);
+      for (const cb of this.deltaHooks) cb([op], this.lastSeq);
+      return { status: 'updated' };
+    }
     if (answer.kind === 'actor') {
       const id = target.actorId ?? '';
       if (!id || answer.document['id'] !== id) return { status: 'unavailable' };
@@ -583,6 +613,10 @@ export class ClientStateEngine {
     }
     if (target.kind === 'item') {
       if (target.itemId) this.dropLocalDocument('Item', target.itemId);
+      return;
+    }
+    if (target.kind === 'chat-message') {
+      if (target.messageId) this.dropLocalDocument('ChatMessage', target.messageId);
       return;
     }
     if (target.sceneId && target.tokenId) {

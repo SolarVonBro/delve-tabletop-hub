@@ -850,6 +850,8 @@ export interface SheetChatCardRequest {
   damageRef?: RollDamageRef;
   damageKinds?: StructuredRollInput['damageKinds'];
   rollMode?: RollMode;
+  /** Users who alone see the card, besides its author. */
+  whisper?: readonly string[];
   speakerAlias?: string;
   /** The item the text belongs to: its links take their numbers from there. */
   itemId?: string;

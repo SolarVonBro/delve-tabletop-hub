@@ -1,4 +1,9 @@
-import type { ActorDocument, ItemDocument, TokenDocument } from '../../documents/index.js';
+import type {
+  ActorDocument,
+  ChatMessageDocument,
+  ItemDocument,
+  TokenDocument,
+} from '../../documents/index.js';
 
 /**
  * Supported rich-text fields of the documents whose `@Check` links the host resolves.
@@ -43,6 +48,53 @@ export function textAtPath(root: unknown, path: string): string | undefined {
     value = (value as Raw)[key];
   }
   return typeof value === 'string' ? value : undefined;
+}
+
+/** Chat text fields whose `@Check` links are authored on the host: message content and roll notes. */
+const CHAT_ROLL_NOTE_FIELD = /^rolls\.(\d+)\.notes\.(\d+)\.text$/;
+
+export type ChatTextFieldPath = 'content' | `rolls.${number}.notes.${number}.text`;
+
+/** Reads one supported rich-text field of a chat message. */
+export function chatMessageFieldText(
+  message: Pick<ChatMessageDocument, 'content' | 'rolls'>,
+  fieldPath: string,
+): string | undefined {
+  if (fieldPath === 'content')
+    return typeof message.content === 'string' ? message.content : undefined;
+  const match = CHAT_ROLL_NOTE_FIELD.exec(fieldPath);
+  if (!match) return undefined;
+  const rollIndex = Number(match[1]);
+  const noteIndex = Number(match[2]);
+  const rolls = Array.isArray(message.rolls) ? (message.rolls as unknown[]) : [];
+  const roll = rec(rolls[rollIndex]);
+  const notes = Array.isArray(roll['notes']) ? (roll['notes'] as unknown[]) : [];
+  const note = rec(notes[noteIndex]);
+  return typeof note['text'] === 'string' ? note['text'] : undefined;
+}
+
+/** Writes a supported rich-text field of a chat message; `false` when the field does not exist. */
+export function setChatMessageFieldText(
+  message: Record<string, unknown>,
+  fieldPath: string,
+  text: string,
+): boolean {
+  if (fieldPath === 'content') {
+    if (typeof message['content'] !== 'string') return false;
+    message['content'] = text;
+    return true;
+  }
+  const match = CHAT_ROLL_NOTE_FIELD.exec(fieldPath);
+  if (!match) return false;
+  const rollIndex = Number(match[1]);
+  const noteIndex = Number(match[2]);
+  const rolls = Array.isArray(message['rolls']) ? (message['rolls'] as unknown[]) : [];
+  const roll = rec(rolls[rollIndex]);
+  const notes = Array.isArray(roll['notes']) ? (roll['notes'] as unknown[]) : [];
+  const note = rec(notes[noteIndex]);
+  if (typeof note['text'] !== 'string') return false;
+  note['text'] = text;
+  return true;
 }
 
 /** Replaces an existing string leaf at a dotted field path; `false` when the leaf is not a string. */

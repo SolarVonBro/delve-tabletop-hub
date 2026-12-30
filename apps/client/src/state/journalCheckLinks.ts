@@ -34,7 +34,38 @@ export function resolveJournalCheckLink(
       ? resolver.resolveJournalCheckSource(aclUser, source as JournalCheckSource)
       : resolver.resolveDocumentCheckSource(aclUser, source);
   if (!resolved.ok) throw new HostedCheckUnavailableError();
-  return { ...link, params: resolved.params };
+  // The host's source identity overrides client-copied origin fields.
+  const anchored =
+    source.kind === 'chat-message'
+      ? { ...link, messageId: source.messageId, params: resolved.params }
+      : source.kind === 'actor'
+        ? { ...link, actorId: source.actorId, params: resolved.params }
+        : source.kind === 'item'
+          ? { ...link, itemId: source.itemId, params: resolved.params }
+          : source.kind === 'embedded-item'
+            ? {
+                ...link,
+                actorId: source.actorId,
+                itemId: source.itemId,
+                params: resolved.params,
+              }
+            : source.kind === 'token'
+              ? {
+                  ...link,
+                  sceneId: source.sceneId,
+                  tokenId: source.tokenId,
+                  params: resolved.params,
+                }
+              : source.kind === 'token-item'
+                ? {
+                    ...link,
+                    sceneId: source.sceneId,
+                    tokenId: source.tokenId,
+                    itemId: source.itemId,
+                    params: resolved.params,
+                  }
+                : { ...link, params: resolved.params };
+  return anchored;
 }
 
 export const resolveDocumentCheckLink = resolveJournalCheckLink;
