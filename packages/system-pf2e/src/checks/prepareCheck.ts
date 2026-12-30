@@ -518,10 +518,14 @@ function assemble(
     (theirs !== null && against && context.opposer
       ? getStatistic(context.opposer, against, locale)?.report
       : undefined);
+  // A text link explicitly marked GM-only stays hidden even when the roller owns its target.
+  const linkShowdc = input.link?.params['showdc'];
+  const explicitHidden = linkShowdc === 'gm' || linkShowdc === 'none';
   const dcHidden =
-    (ofLink === null ? theirs !== null || hides : hides) &&
-    input.targetHasPlayerOwner !== true &&
-    input.getSetting?.('metagameShowDcs') !== true;
+    explicitHidden ||
+    ((ofLink === null ? theirs !== null || hides : hides) &&
+      input.targetHasPlayerOwner !== true &&
+      input.getSetting?.('metagameShowDcs') !== true);
 
   // Modifiers: those of the statistic, of the action, of the situation, of the roller
   const agile = source.itemTraits.includes('agile') || traits.includes('agile');

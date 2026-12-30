@@ -1,12 +1,22 @@
 import {
+  ACTOR_RICH_TEXT_FIELDS,
   CHECK_TAG,
+  ITEM_RICH_TEXT_FIELDS,
   JOURNAL_CHECK_REF_PARAM,
   JOURNAL_CHECK_REF_PREFIX,
+  containsCheckReference,
   formatLinkParams,
   hideCheckDcs,
   journalCheckReferenceId,
+  mapTextLinks,
   parseLinkParams,
+  resolveItemChain,
+  setTextAtPath,
   splitCheckParams,
+  textAtPath,
+  walkItemChains,
+  type DocumentCheckSource,
+  type ItemChainStep,
   type LinkParams,
 } from '../vtt/links/index.js';
 import { cloneDefault } from '../schema/index.js';
@@ -59,6 +69,29 @@ export interface JournalCheckFilterInput {
  */
 export type JournalCheckFilter = (input: JournalCheckFilterInput) => LinkParams;
 
+export interface DocumentCheckFilterInput {
+  readonly kind: Exclude<DocumentCheckSource['kind'], 'journal-page'>;
+  readonly actorId?: string;
+  readonly itemId?: string;
+  readonly sceneId?: string;
+  readonly tokenId?: string;
+  /** Host-only nested item chain; never sent by the client. */
+  readonly chain?: readonly ItemChainStep[];
+  /** Host-only exact field path inside the source document. */
+  readonly fieldPath: string;
+  /** Original host text of that field, for the revision. */
+  readonly fieldText: string;
+  readonly user: AclUser;
+  readonly viewer: VisibilityViewer;
+  readonly checkIndex: number;
+  readonly variantIndex: number;
+  readonly params: LinkParams;
+  readonly label: string | undefined;
+}
+
+/** The host issues a text grant for checks in a supported rich-text field of a document. */
+export type DocumentCheckFilter = (input: DocumentCheckFilterInput) => LinkParams;
+
 export interface HostFilterContext {
   actorsById?: ReadonlyMap<string, ActorDocument>;
   journalsById?: ReadonlyMap<string, JournalEntryDocument>;
@@ -76,6 +109,8 @@ export interface HostFilterContext {
   systemSetting?: (key: string) => unknown;
   /** Host-side reference issuer for active checks in text pages of journals. */
   journalCheck?: JournalCheckFilter;
+  /** Host-side reference issuer for checks in supported actor, item and token rich text. */
+  documentCheck?: DocumentCheckFilter;
 }
 
 /** `actor` is the stored one; the token may have changed it. `null` = there is nothing to take. */
@@ -230,8 +265,7 @@ function decodeHtmlEntities(value: string): string {
     /&(?:#(?:x([0-9a-f]+)|([0-9]+));?|([a-z][a-z0-9]*);)/gi,
     (full, hex: string | undefined, dec: string | undefined, name: string | undefined) => {
       if (name !== undefined) return NAMED_ENTITIES[name.toLowerCase()] ?? full;
-      const code =
-        hex !== undefined ? Number.parseInt(hex, 16) : Number.parseInt(dec ?? '', 10);
+      const code = hex !== undefined ? Number.parseInt(hex, 16) : Number.parseInt(dec ?? '', 10);
       if (!Number.isInteger(code) || code <= 0 || code > 0x10ffff) return full;
       if (code >= 0xd800 && code <= 0xdfff) return full;
       return String.fromCodePoint(code);
@@ -416,10 +450,42 @@ interface HtmlRange {
   readonly end: number;
 }
 
-/** Open ranges of an HTML text as the viewer may see them; hidden blocks are skipped. */
-function visibleHtmlRanges(html: string, viewer?: VisibilityViewer): HtmlRange[] {
-  if (!html) return [];
-  if (!htmlNeedsFiltering(html)) return [{ start: 0, end: html.length }];
+type ViewerMode = 'gm' | 'owner' | 'other';
+
+const viewerModeOf = (viewer?: VisibilityViewer): ViewerMode =>
+  viewer?.isGm === true ? 'gm' : viewer?.viewerIsOwner === true ? 'owner' : 'other';
+
+interface TextScanCacheEntry {
+  ranges: Partial<Record<ViewerMode, HtmlRange[]>>;
+  tags?: Partial<Record<ViewerMode, JournalCheckTagScan[]>>;
+}
+
+/**
+ * Parsing of the original text (HTML visibility ranges and `@Check` tags) does not depend on the
+ * viewer's grants or on the document: only on the text and the viewer mode. Keep a bounded LRU so
+ * unchanged descriptions are not tokenized again on every delta/snapshot for every player.
+ */
+const TEXT_SCAN_CACHE_LIMIT = 4096;
+const textScanCache = new Map<string, TextScanCacheEntry>();
+
+function textScanEntry(html: string, create: boolean): TextScanCacheEntry | undefined {
+  let entry = textScanCache.get(html);
+  if (entry) {
+    textScanCache.delete(html);
+    textScanCache.set(html, entry);
+    return entry;
+  }
+  if (!create) return undefined;
+  entry = { ranges: {} };
+  textScanCache.set(html, entry);
+  if (textScanCache.size > TEXT_SCAN_CACHE_LIMIT) {
+    const oldest = textScanCache.keys().next().value;
+    if (oldest !== undefined) textScanCache.delete(oldest);
+  }
+  return entry;
+}
+
+function computeVisibleHtmlRanges(html: string, viewer?: VisibilityViewer): HtmlRange[] {
   const effective: VisibilityViewer = {
     isGm: viewer?.isGm === true,
     viewerIsOwner: viewer?.viewerIsOwner === true,
@@ -486,6 +552,19 @@ function visibleHtmlRanges(html: string, viewer?: VisibilityViewer): HtmlRange[]
   return ranges;
 }
 
+/** Open ranges of an HTML text as the viewer may see them; hidden blocks are skipped. */
+function visibleHtmlRanges(html: string, viewer?: VisibilityViewer): HtmlRange[] {
+  if (!html) return [];
+  if (!htmlNeedsFiltering(html)) return [{ start: 0, end: html.length }];
+  const mode = viewerModeOf(viewer);
+  const entry = textScanEntry(html, true)!;
+  const cached = entry.ranges[mode];
+  if (cached) return cached;
+  const computed = computeVisibleHtmlRanges(html, viewer);
+  entry.ranges[mode] = computed;
+  return computed;
+}
+
 /**
  * Strips GM-only/restricted HTML blocks safely even when blocks contain nested elements:
  * - `.secret`, `data-secret`, `data-delve-secret`, `.gm-only` for non-GM viewers;
@@ -531,32 +610,39 @@ function scanVisibleJournalCheckTags(
   viewer?: VisibilityViewer,
 ): JournalCheckTagScan[] {
   if (!html || !html.includes('@Check[')) return [];
+  const mode = viewerModeOf(viewer);
+  const entry = textScanEntry(html, true)!;
+  entry.tags ??= {};
+  const cached = entry.tags[mode];
+  if (cached) return cached;
   const ranges = visibleHtmlRanges(html, viewer);
-  if (ranges.length === 0) return [];
   const tags: JournalCheckTagScan[] = [];
-  const re = new RegExp(CHECK_TAG.source, 'g');
-  let rangeIndex = 0;
-  let checkIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(html))) {
-    const start = match.index;
-    const end = start + match[0].length;
-    while (rangeIndex < ranges.length && ranges[rangeIndex]!.end <= start) rangeIndex += 1;
-    const range = ranges[rangeIndex];
-    if (range && start >= range.start && end <= range.end) {
-      const raw = match[1] ?? '';
-      tags.push({
-        start,
-        end,
-        checkIndex,
-        full: match[0],
-        raw,
-        label: match[2],
-        variants: splitCheckParams(parseLinkParams(raw)),
-      });
+  if (ranges.length > 0) {
+    const re = new RegExp(CHECK_TAG.source, 'g');
+    let rangeIndex = 0;
+    let checkIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(html))) {
+      const start = match.index;
+      const end = start + match[0].length;
+      while (rangeIndex < ranges.length && ranges[rangeIndex]!.end <= start) rangeIndex += 1;
+      const range = ranges[rangeIndex];
+      if (range && start >= range.start && end <= range.end) {
+        const raw = match[1] ?? '';
+        tags.push({
+          start,
+          end,
+          checkIndex,
+          full: match[0],
+          raw,
+          label: match[2],
+          variants: splitCheckParams(parseLinkParams(raw)),
+        });
+      }
+      checkIndex += 1;
     }
-    checkIndex += 1;
   }
+  entry.tags[mode] = tags;
   return tags;
 }
 
@@ -608,9 +694,7 @@ export function redactJournalCheckParams(
   const hasDc = params['dc'] !== undefined;
   const hasShown = params['shown'] !== undefined;
   if (!hasDc && !hasShown) {
-    return referenceId
-      ? { ...params, [JOURNAL_CHECK_REF_PARAM]: referenceId }
-      : { ...params };
+    return referenceId ? { ...params, [JOURNAL_CHECK_REF_PARAM]: referenceId } : { ...params };
   }
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(params)) {
@@ -750,6 +834,197 @@ export function rewriteVisibleJournalChecks(
   return result;
 }
 
+interface DocumentFieldSource {
+  readonly kind: Exclude<DocumentCheckSource['kind'], 'journal-page'>;
+  readonly actorId?: string;
+  readonly itemId?: string;
+  readonly sceneId?: string;
+  readonly tokenId?: string;
+  readonly chain?: readonly ItemChainStep[];
+  readonly fieldPath: string;
+}
+
+/** Rewrites checks of one supported rich-text field for the viewer; hidden blocks are removed too. */
+function rewriteDocumentField(
+  original: string,
+  viewer: VisibilityViewer,
+  user: AclUser,
+  source: DocumentFieldSource,
+  context: HostFilterContext | undefined,
+): string {
+  return rewriteVisibleJournalChecks(original, viewer, (check) => {
+    if (journalCheckReferenceId(check.params) !== null) return check.params;
+    if (context?.documentCheck) {
+      return context.documentCheck({
+        kind: source.kind,
+        ...(source.actorId ? { actorId: source.actorId } : {}),
+        ...(source.itemId ? { itemId: source.itemId } : {}),
+        ...(source.sceneId ? { sceneId: source.sceneId } : {}),
+        ...(source.tokenId ? { tokenId: source.tokenId } : {}),
+        ...(source.chain ? { chain: source.chain } : {}),
+        fieldPath: source.fieldPath,
+        fieldText: original,
+        user,
+        viewer,
+        checkIndex: check.checkIndex,
+        variantIndex: check.variantIndex,
+        params: check.params,
+        label: check.label,
+      });
+    }
+    const visible = checkDcVisibleTo(check.params, viewer);
+    if (visible) return check.params;
+    if (check.params['dc'] === undefined && check.params['shown'] === undefined) {
+      return check.params;
+    }
+    return redactJournalCheckParams(check.params);
+  });
+}
+
+/** Rewrites the supported rich-text fields of a cloned system object from the original system. */
+function rewriteSystemFields(
+  clone: Record<string, unknown>,
+  original: Record<string, unknown>,
+  paths: readonly string[],
+  viewer: VisibilityViewer,
+  user: AclUser,
+  makeSource: (fieldPath: string) => DocumentFieldSource,
+  context: HostFilterContext | undefined,
+): void {
+  for (const path of paths) {
+    if (typeof textAtPath(clone, path) !== 'string') continue;
+    const originalText = textAtPath(original, path);
+    if (originalText === undefined) continue;
+    const next = rewriteDocumentField(originalText, viewer, user, makeSource(path), context);
+    setTextAtPath(clone, path, next);
+  }
+}
+
+function rewriteNestedItem(
+  clone: ItemDocument,
+  original: ItemDocument,
+  chain: readonly ItemChainStep[],
+  viewer: VisibilityViewer,
+  user: AclUser,
+  ids: { actorId?: string; sceneId?: string; tokenId?: string; worldItem?: boolean },
+  context: HostFilterContext | undefined,
+): void {
+  const kind: DocumentFieldSource['kind'] = ids.worldItem
+    ? 'item'
+    : ids.tokenId
+      ? 'token-item'
+      : 'embedded-item';
+  const makeSource = (fieldPath: string): DocumentFieldSource => ({
+    kind,
+    ...(ids.actorId ? { actorId: ids.actorId } : {}),
+    ...(ids.sceneId ? { sceneId: ids.sceneId } : {}),
+    ...(ids.tokenId ? { tokenId: ids.tokenId } : {}),
+    ...(kind === 'item' || kind === 'embedded-item' || kind === 'token-item'
+      ? { itemId: clone.id, chain }
+      : {}),
+    fieldPath,
+  });
+  rewriteSystemFields(
+    clone as unknown as Record<string, unknown>,
+    original as unknown as Record<string, unknown>,
+    ITEM_RICH_TEXT_FIELDS,
+    viewer,
+    user,
+    makeSource,
+    context,
+  );
+}
+
+/**
+ * Rewrites item rich text and nested items of a list, matching the original by id and position.
+ * `chain` is the host-only path of the item from the root of the list (actor items / world item).
+ */
+function rewriteItemsList(
+  clones: readonly ItemDocument[],
+  originals: readonly ItemDocument[],
+  viewer: VisibilityViewer,
+  user: AclUser,
+  ids: { actorId?: string; sceneId?: string; tokenId?: string; worldItem?: boolean },
+  context: HostFilterContext | undefined,
+): void {
+  const chains: { item: ItemDocument; chain: readonly ItemChainStep[] }[] = [];
+  walkItemChains(clones, (item, chain) => chains.push({ item, chain }));
+  for (const { item, chain } of chains) {
+    const original = resolveItemChain(originals, chain);
+    if (!original) continue;
+    rewriteNestedItem(item, original, chain, viewer, user, ids, context);
+  }
+}
+
+/** A rich-text field is protected for this viewer when the host removed hidden blocks or check parameters. */
+export function textNeedsProtectionForViewer(original: string, viewer: VisibilityViewer): boolean {
+  if (!original) return false;
+  if (stripSecretHtml(original, viewer) !== original) return true;
+  return visibleJournalChecks(original, viewer).some((check) => {
+    if (check.params['dc'] === undefined && check.params['shown'] === undefined) return false;
+    return !checkDcVisibleTo(check.params, viewer);
+  });
+}
+
+/** True when a saved copy differs from the host original only inside `@Check` tags (normal round-trip). */
+export function sameTextOutsideChecks(
+  original: string,
+  incoming: string,
+  viewer: VisibilityViewer,
+): boolean {
+  const re = new RegExp(CHECK_TAG.source, 'g');
+  const withoutChecks = (text: string): string => text.replace(re, '');
+  return withoutChecks(stripSecretHtml(original, viewer)) === withoutChecks(incoming);
+}
+
+/** Last-resort removal of host-only check references when no host original can be restored. */
+export function stripHostCheckReferences(text: string): string {
+  if (!text.includes('@Check[')) return text;
+  return text.replace(CHECK_TAG, (full, raw: string, label: string | undefined) => {
+    const params = parseLinkParams(raw);
+    const variants = splitCheckParams(params);
+    if (variants.some((variant) => journalCheckReferenceId(variant) !== null)) {
+      return label ? label : '';
+    }
+    return full;
+  });
+}
+
+/**
+ * Cleans a filtered rich-text value coming back from a player. A field whose hidden parts were
+ * removed for this viewer is never trusted: the host keeps its own original byte-for-byte. For
+ * editable fields the host-only `jref` markers are removed. Service markers never reach storage.
+ */
+export function sanitizeTextOnPlayerSave(
+  original: string | undefined,
+  incoming: string | undefined,
+  viewer: VisibilityViewer,
+): { readonly text: string; readonly protected: boolean } {
+  const hostOriginal = original ?? '';
+  if (!hostOriginal) return { text: incoming ?? '', protected: false };
+  if (textNeedsProtectionForViewer(hostOriginal, viewer)) {
+    return { text: hostOriginal, protected: true };
+  }
+  if (incoming === undefined) return { text: hostOriginal, protected: false };
+  if (!containsCheckReference(incoming)) return { text: incoming, protected: false };
+  let hiddenMarker = false;
+  const cleaned = mapTextLinks(incoming, {
+    check: (params) => {
+      if (params['dc']?.startsWith(JOURNAL_CHECK_REF_PREFIX)) {
+        hiddenMarker = true;
+        return { ...params };
+      }
+      if (params[JOURNAL_CHECK_REF_PARAM] === undefined) {
+        return { ...params };
+      }
+      const { [JOURNAL_CHECK_REF_PARAM]: _ref, ...rest } = params;
+      return rest;
+    },
+  });
+  if (hiddenMarker) return { text: hostOriginal, protected: true };
+  return { text: cleaned, protected: false };
+}
+
 /** Removes restricted HTML from every string field of a document system (works on a private clone). */
 function stripHtmlFieldsForViewer(
   value: unknown,
@@ -827,10 +1102,26 @@ function filterActorForUser(
   };
   stripHtmlFieldsForViewer(cloned.system, visibilityViewer);
   for (const item of cloned.items) stripHtmlFieldsForViewer(item.system, visibilityViewer);
+  if (cloned.system && typeof cloned.system === 'object') {
+    rewriteSystemFields(
+      cloned as unknown as Record<string, unknown>,
+      doc as unknown as Record<string, unknown>,
+      ACTOR_RICH_TEXT_FIELDS,
+      visibilityViewer,
+      user,
+      (fieldPath) => ({ kind: 'actor', actorId: doc.id, fieldPath }),
+      context,
+    );
+  }
+  rewriteItemsList(cloned.items, doc.items, visibilityViewer, user, { actorId: doc.id }, context);
   return cloned;
 }
 
-function filterItemForUser(doc: ItemDocument, user: AclUser): ItemDocument | null {
+function filterItemForUser(
+  doc: ItemDocument,
+  user: AclUser,
+  context?: HostFilterContext,
+): ItemDocument | null {
   if (isGamemaster(user)) return cloneDefault(doc);
   const level = resolveOwnership(doc.ownership, user);
   if (level < OWNERSHIP_LEVELS.LIMITED) return null;
@@ -839,14 +1130,53 @@ function filterItemForUser(doc: ItemDocument, user: AclUser): ItemDocument | nul
   cloned.gmNotes = '';
   cloned.flags = stripGmFlags(cloned.flags);
 
+  const visibilityViewer: VisibilityViewer = {
+    isGm: false,
+    viewerIsOwner: level >= OWNERSHIP_LEVELS.OWNER,
+  };
   if (level === OWNERSHIP_LEVELS.LIMITED) {
     cloned.system = {};
     cloned.effects = [];
   } else {
-    stripHtmlFieldsForViewer(cloned.system, {
-      isGm: false,
-      viewerIsOwner: level >= OWNERSHIP_LEVELS.OWNER,
-    });
+    stripHtmlFieldsForViewer(cloned.system, visibilityViewer);
+    const rootChain: ItemChainStep[] = [{ rel: 'item', id: doc.id, nth: 0 }];
+    rewriteSystemFields(
+      cloned as unknown as Record<string, unknown>,
+      doc as unknown as Record<string, unknown>,
+      ITEM_RICH_TEXT_FIELDS,
+      visibilityViewer,
+      user,
+      (fieldPath) => ({
+        kind: 'item',
+        itemId: doc.id,
+        chain: rootChain,
+        fieldPath,
+      }),
+      context,
+    );
+    // Nested items of a world item are embedded in that item; keep their identity exact.
+    if (
+      (cloned.system as Record<string, unknown>)['subitems'] !== undefined ||
+      (cloned.system as Record<string, unknown>)['spell'] !== undefined
+    ) {
+      const chains: { item: ItemDocument; chain: readonly ItemChainStep[] }[] = [];
+      walkItemChains([cloned], (item, chain) => {
+        if (item !== cloned) chains.push({ item, chain });
+      });
+      for (const { item, chain } of chains) {
+        const original = resolveItemChain([doc], chain);
+        if (!original) continue;
+        rewriteNestedItem(
+          item,
+          original,
+          chain,
+          visibilityViewer,
+          user,
+          { worldItem: true },
+          context,
+        );
+      }
+    }
   }
   return cloned;
 }
@@ -1049,13 +1379,62 @@ function pictureOfAura(aura: TokenAura, index: number): TokenAura | [] {
 function filterTokenForUser(
   token: TokenDocument,
   user: AclUser,
-  context?: HostFilterContext,
+  context: HostFilterContext | undefined,
+  sceneId: string | undefined,
 ): TokenDocument | null {
   // Hidden tokens NEVER leave the host.
   if (token.hidden) return null;
   const actor = token.actorId ? context?.actorsById?.get(token.actorId) : undefined;
   const level = actor ? resolveOwnership(actor.ownership, user) : OWNERSHIP_LEVELS.NONE;
   const isOwner = level >= OWNERSHIP_LEVELS.OWNER;
+  const viewer: VisibilityViewer = { isGm: false, viewerIsOwner: isOwner };
+  const rawDelta = token.delta as Record<string, unknown>;
+  const rawDeltaSystem =
+    rawDelta['system'] && typeof rawDelta['system'] === 'object'
+      ? (rawDelta['system'] as Record<string, unknown>)
+      : undefined;
+  const rawDeltaItems = Array.isArray(rawDelta['items'])
+    ? (rawDelta['items'] as ItemDocument[])
+    : [];
+
+  /** Rewrites token-owned actor text and token-owned items for the player copy. */
+  const rewriteTokenDelta = (doc: TokenDocument): TokenDocument => {
+    if (!sceneId || token.actorLink) return doc;
+    const delta = doc.delta as Record<string, unknown>;
+    const sys = delta['system'];
+    if (sys && typeof sys === 'object' && rawDeltaSystem) {
+      rewriteSystemFields(
+        { system: sys as Record<string, unknown> },
+        { system: rawDeltaSystem },
+        ACTOR_RICH_TEXT_FIELDS,
+        viewer,
+        user,
+        (fieldPath) => ({ kind: 'token', sceneId, tokenId: token.id, fieldPath }),
+        context,
+      );
+      stripHtmlFieldsForViewer(sys, viewer);
+    }
+    const items = delta['items'];
+    if (Array.isArray(items)) {
+      const chains: { item: ItemDocument; chain: readonly ItemChainStep[] }[] = [];
+      walkItemChains(items as ItemDocument[], (item, chain) => chains.push({ item, chain }));
+      for (const { item, chain } of chains) {
+        const original = resolveItemChain(rawDeltaItems, chain);
+        if (!original) continue;
+        rewriteNestedItem(
+          item,
+          original,
+          chain,
+          viewer,
+          user,
+          { sceneId, tokenId: token.id },
+          context,
+        );
+        stripHtmlFieldsForViewer(item.system, viewer);
+      }
+    }
+    return doc;
+  };
 
   if (token.disposition === 'secret' && !isOwner) {
     return createDocument(
@@ -1102,13 +1481,37 @@ function filterTokenForUser(
   };
   if (context?.tokenPrivacy?.namesFollowTokens && isNameHidden(token, actor, context))
     clean.name = '';
-  if (isOwner) return clean;
+  if (isOwner) return rewriteTokenDelta(clean);
 
   const { systemSetting } = context ?? {};
   const remains = (actor && context?.tokenRemains?.(token, actor, { systemSetting })) ?? null;
+  let filteredRemains: typeof remains = remains;
+  if (remains) {
+    const sourceItems = remains.items;
+    const rewrittenItems = cloneDefault(sourceItems) as ItemDocument[];
+    if (sceneId) {
+      const chains: { item: ItemDocument; chain: readonly ItemChainStep[] }[] = [];
+      walkItemChains(rewrittenItems, (item, chain) => chains.push({ item, chain }));
+      for (const { item, chain } of chains) {
+        const original = resolveItemChain(sourceItems, chain);
+        if (!original) continue;
+        rewriteNestedItem(
+          item,
+          original,
+          chain,
+          viewer,
+          user,
+          { sceneId, tokenId: token.id },
+          context,
+        );
+        stripHtmlFieldsForViewer(item.system, viewer);
+      }
+    }
+    filteredRemains = { ...remains, items: rewrittenItems };
+  }
   clean.flags = withRemains(
     clean.flags,
-    remains && { ...remains, items: remains.items.map(withoutGmParts) },
+    filteredRemains && { ...filteredRemains, items: filteredRemains.items.map(withoutGmParts) },
   );
 
   // Other forms of the creature (a disguise, a second phase) are for its owner only.
@@ -1120,7 +1523,7 @@ function filterTokenForUser(
       const { items } = clean.delta;
       clean.delta = { ...clean.delta, ...view, ...(items ? { items: view['items'] ?? [] } : {}) };
     }
-    return clean;
+    return rewriteTokenDelta(clean);
   }
 
   // It may have come through places the player does not see
@@ -1143,7 +1546,7 @@ function filterTokenForUser(
     ...(masked['system'] as object | undefined),
   };
   clean.delta = { ...shown, ...masked, ...(Object.keys(system).length > 0 ? { system } : {}) };
-  return clean;
+  return rewriteTokenDelta(clean);
 }
 
 function filterSceneForUser(
@@ -1162,7 +1565,7 @@ function filterSceneForUser(
   cloned.flags = stripGmFlags(cloned.flags);
 
   cloned.tokens = cloned.tokens
-    .map((token) => filterTokenForUser(token, user, context))
+    .map((token) => filterTokenForUser(token, user, context, doc.id))
     .filter((token): token is TokenDocument => token !== null);
 
   // Closed or locked secret doors are disguised as ordinary walls so players cannot inspect JSON.
@@ -1609,7 +2012,7 @@ export function filterDocumentForUser<K extends CoreDocumentType>(
       return filterActorForUser(doc as ActorDocument, user, context) as
         CoreDocumentTypeMap[K] | null;
     case 'Item':
-      return filterItemForUser(doc as ItemDocument, user) as CoreDocumentTypeMap[K] | null;
+      return filterItemForUser(doc as ItemDocument, user, context) as CoreDocumentTypeMap[K] | null;
     case 'JournalEntry':
       return filterJournalForUser(doc as JournalEntryDocument, user, context) as
         CoreDocumentTypeMap[K] | null;

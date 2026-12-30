@@ -161,6 +161,14 @@ export const phase18MessagesRu = {
         insertUuid: '@UUID',
       },
     },
+    checks: {
+      unavailable: 'Проверка недоступна или устарела. Повторно откройте источник проверки.',
+      updated: 'Источник проверки обновлён. Нажмите на проверку ещё раз.',
+      forbidden: 'Проверка недоступна: доступ к источнику отозван.',
+      removed: 'Проверка недоступна: источник проверки больше не существует.',
+      fieldLocked:
+        'Текст с проверками Мастера нельзя изменить здесь, чтобы сохранить исходные параметры проверок.',
+    },
     compendium: {
       heading: 'Пакеты компендиумов',
       browseAll: 'Открыть браузер',
@@ -644,6 +652,14 @@ export const phase18MessagesEn: typeof phase18MessagesRu = {
         insertDamage: '@Damage',
         insertUuid: '@UUID',
       },
+    },
+    checks: {
+      unavailable: 'The check is unavailable or out of date. Reopen the source of the check.',
+      updated: 'The source of the check has been updated. Click the check again.',
+      forbidden: 'The check is unavailable: access to its source was revoked.',
+      removed: 'The check is unavailable: its source no longer exists.',
+      fieldLocked:
+        'Text with GM checks cannot be edited here so the original check parameters are preserved.',
     },
     compendium: {
       heading: 'Compendium Packs',

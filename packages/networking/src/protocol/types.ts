@@ -484,11 +484,30 @@ export type ClientCommandAction =
       type: 'journal.refreshPage';
       journalEntryId: string;
       pageId: string;
+    }
+  | {
+      /** Asks for one actor/item/token document, freshly filtered for the caller (no world snapshot). */
+      type: 'document.refresh';
+      sourceKind: 'actor' | 'item' | 'embedded-item' | 'token' | 'token-item';
+      actorId?: string;
+      itemId?: string;
+      sceneId?: string;
+      tokenId?: string;
+      /** Opaque reference that was just evicted; the host may keep that exact source alive. */
+      referenceId?: string;
     };
 
 /** Answer of `journal.refreshPage`: the caller's filtered page with fresh check references. */
 export interface JournalPageRefreshPayload {
   readonly page: JournalPageDocument;
+}
+
+/** Answer of `document.refresh`: one freshly filtered document (actor, world item or scene token). */
+export interface DocumentRefreshPayload {
+  readonly kind: 'actor' | 'item' | 'token';
+  readonly document: Record<string, unknown>;
+  /** The scene of a token document. */
+  readonly sceneId?: string;
 }
 
 export interface ClientCommand {

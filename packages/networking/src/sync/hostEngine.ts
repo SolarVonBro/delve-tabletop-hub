@@ -8,12 +8,41 @@ import {
   canReadJournalPage,
   filterDocumentForUser,
   filterJournalPageForUserById,
+  isGmFlagKey,
   JOURNAL_CHECK_ID_PATTERN,
+  JOURNAL_CHECK_REF_PARAM,
+  JOURNAL_CHECK_REF_PREFIX,
+  journalCheckReferenceId,
   redactJournalCheckParams,
+  sameTextOutsideChecks,
+  sanitizeTextOnPlayerSave,
   serializeJournalCheckParams,
+  stripHostCheckReferences,
+  stripSecretHtml,
+  textNeedsProtectionForViewer,
+  containsCheckReference,
+  checkReferenceIdsInText,
   tokenPrivacyFromSettings,
   visibleJournalChecks,
   journalPageSourceRevision,
+  ACTOR_RICH_TEXT_FIELDS,
+  ITEM_RICH_TEXT_FIELDS,
+  rawTokenActor,
+  tokenActorFieldText,
+  effectiveTokenItems,
+  referenceHasKind,
+  resolveItemChain,
+  textAtPath,
+  writeTextAtPath,
+  deleteAtPath,
+  walkItemChains,
+  variantAliasOf,
+  itemSubitems,
+  embeddedSpellOfItem,
+  type DocumentCheckFilterInput,
+  type DocumentCheckSource,
+  type ItemChainStep,
+  type VisibilityViewer,
   type ActorViewFilter,
   CORE_PERMISSIONS_SETTING,
   DEFAULT_WORLD_PERMISSIONS,
@@ -124,8 +153,9 @@ import {
 } from './deltaLog.js';
 import {
   HostedJournalCheckRegistry,
-  sanitizeJournalCheckSource,
+  sanitizeDocumentCheckSource,
   type HostedCheckResolution,
+  type HostedJournalCheck,
   type HostedJournalCheckRegistryOptions,
 } from './hostedJournalChecks.js';
 
@@ -622,13 +652,22 @@ function linkOf(value: unknown): { link?: TextLinkRef; invalidCheckSource?: bool
     const id = clampText(raw[key], 64);
     return id ? [[key, id] as const] : [];
   });
-  const checked = sanitizeJournalCheckSource(raw['checkSource']);
+  const checked = sanitizeDocumentCheckSource(raw['checkSource']);
+  const paramRecord = Object.fromEntries(params);
+  const carriesReference =
+    journalCheckReferenceId(paramRecord) !== null ||
+    params.some(
+      ([key, value]) =>
+        key === JOURNAL_CHECK_REF_PARAM ||
+        (key === 'dc' && value.includes(JOURNAL_CHECK_REF_PREFIX)),
+    );
+  const invalidCheckSource = checked.invalid || (carriesReference && !checked.source);
   const link: TextLinkRef = {
-    params: Object.fromEntries(params),
+    params: paramRecord,
     ...Object.fromEntries(origins),
     ...(checked.source ? { checkSource: checked.source } : {}),
   };
-  return { link, ...(checked.invalid ? { invalidCheckSource: true } : {}) };
+  return { link, ...(invalidCheckSource ? { invalidCheckSource: true } : {}) };
 }
 
 function cleanNotes(notes: unknown): ChatCardOutcomeNote[] {
@@ -714,7 +753,10 @@ export function sanitizeChatCard(card: unknown, onInvalidCheckSource?: () => voi
  * A roll card comes from an untrusted peer: keep known fields only, with bounded sizes and types.
  * The degree of success is never taken from the peer; the host derives it from its own roll and the DC.
  */
-export function sanitizeRollCard(card: unknown, onInvalidCheckSource?: () => void): StructuredRollCard {
+export function sanitizeRollCard(
+  card: unknown,
+  onInvalidCheckSource?: () => void,
+): StructuredRollCard {
   const raw = (card && typeof card === 'object' ? card : {}) as Record<string, unknown>;
   const out: StructuredRollCard = {};
   if (typeof raw['kind'] === 'string' && ROLL_KINDS.has(raw['kind'])) {
@@ -974,6 +1016,9 @@ export async function hashSessionPassword(
  */
 const PERSIST_DELAY_MS = 500;
 
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 export interface HostMutationEvent {
   seq: number;
   collection: CoreDocumentType;
@@ -1003,7 +1048,14 @@ export class HostStateEngine {
   private readonly deltaLog: DeltaRingBuffer;
   /** Per-session references to hidden check links of world journal pages; belongs to this world only. */
   private readonly hostedJournalChecks: HostedJournalCheckRegistry;
+  /** Items removed by a player's own actor update: host-confirmed context for a following transfer. */
+  private readonly removedActorItems = new Map<
+    string,
+    { readonly userId: string; readonly actorId: string; readonly item: ItemDocument }
+  >();
   private readonly journalPageRevision: (content: string) => string;
+  /** Bounded cache of document rich-text field revisions (pure function of the original text). */
+  private readonly documentRevisions = new Map<string, string>();
 
   private passwordHashPromise: Promise<string | null>;
   private hasPasswordFlag: boolean;
@@ -1649,6 +1701,7 @@ export class HostStateEngine {
     }
     this.flushPersist();
     this.hostedJournalChecks.clear();
+    this.removedActorItems.clear();
     for (const session of this.peers.values()) {
       session.unsubFrame();
       session.unsubState();
@@ -1764,6 +1817,8 @@ export class HostStateEngine {
     }
     if (record.userId !== user.id) return { ok: false, reason: 'forbidden' };
     if (
+      record.kind !== 'journal-page' ||
+      !referenceHasKind(source.referenceId, 'journal-page') ||
       record.journalEntryId !== source.journalEntryId ||
       record.pageId !== source.pageId
     ) {
@@ -1776,14 +1831,14 @@ export class HostStateEngine {
     }
     const page = journal.pages.find((candidate) => candidate.id === record.pageId);
     if (!page || page.type !== 'text') {
-      this.hostedJournalChecks.invalidatePage(record.journalEntryId, record.pageId);
+      this.hostedJournalChecks.invalidatePage(record.journalEntryId, record.pageId!);
       return { ok: false, reason: 'stale' };
     }
     if (!canReadJournalPage(journal, page, user)) {
       return { ok: false, reason: 'forbidden' };
     }
     if (this.journalPageRevision(page.content) !== record.sourceRevision) {
-      this.hostedJournalChecks.invalidatePage(record.journalEntryId, record.pageId);
+      this.hostedJournalChecks.invalidatePage(record.journalEntryId, record.pageId!);
       return { ok: false, reason: 'stale' };
     }
     const viewer = {
@@ -1793,10 +1848,913 @@ export class HostStateEngine {
     };
     const check = visibleJournalChecks(page.content, viewer).find(
       (candidate) =>
-        candidate.checkIndex === record.checkIndex && candidate.variantIndex === record.variantIndex,
+        candidate.checkIndex === record.checkIndex &&
+        candidate.variantIndex === record.variantIndex,
     );
     if (!check) return { ok: false, reason: 'forbidden' };
     return { ok: true, params: check.params };
+  }
+
+  /** Text of the exact host field a filter ask is about, to issue grants only for current content. */
+  private currentDocumentFieldText(input: DocumentCheckFilterInput): string | undefined {
+    if (input.kind === 'actor') {
+      const actor = input.actorId ? this.peekDocument('Actor', input.actorId) : null;
+      return actor ? textAtPath(actor, input.fieldPath) : undefined;
+    }
+    if (input.kind === 'item') {
+      const chain =
+        input.chain && input.chain.length > 0
+          ? input.chain
+          : input.itemId
+            ? ([{ rel: 'item', id: input.itemId, nth: 0 }] satisfies ItemChainStep[])
+            : [];
+      const rootId = chain[0]?.id;
+      const root = rootId ? this.peekDocument('Item', rootId) : null;
+      if (!root) return undefined;
+      const item = resolveItemChain([root], chain);
+      return item ? textAtPath(item, input.fieldPath) : undefined;
+    }
+    if (input.kind === 'embedded-item') {
+      const actor = input.actorId ? this.peekDocument('Actor', input.actorId) : null;
+      if (!actor || !input.chain) return undefined;
+      const item = resolveItemChain(actor.items, input.chain);
+      return item ? textAtPath(item, input.fieldPath) : undefined;
+    }
+    const scene = input.sceneId ? this.peekDocument('Scene', input.sceneId) : null;
+    const token = scene?.tokens.find((entry) => entry.id === input.tokenId);
+    if (!token) return undefined;
+    const base = token.actorId ? this.peekDocument('Actor', token.actorId) : null;
+    if (!base) return undefined;
+    if (input.kind === 'token') return tokenActorFieldText(token, base, input.fieldPath);
+    if (!input.chain) return undefined;
+    const item = resolveItemChain(effectiveTokenItems(token, base), input.chain);
+    return item ? textAtPath(item, input.fieldPath) : undefined;
+  }
+
+  private documentFieldRevision(content: string): string {
+    let revision = this.documentRevisions.get(content);
+    if (revision !== undefined) {
+      this.documentRevisions.delete(content);
+      this.documentRevisions.set(content, revision);
+      return revision;
+    }
+    revision = this.journalPageRevision(content);
+    this.documentRevisions.set(content, revision);
+    if (this.documentRevisions.size > 4096) {
+      const oldest = this.documentRevisions.keys().next().value;
+      if (oldest !== undefined) this.documentRevisions.delete(oldest);
+    }
+    return revision;
+  }
+
+  private rewriteDocumentCheck(
+    input: DocumentCheckFilterInput,
+    currentFields: Map<string, string | null>,
+    grantTokens: Map<string, string>,
+  ): LinkParams {
+    const chainKey =
+      input.chain && input.chain.length > 0
+        ? input.chain.map((step) => `${step.rel}:${step.id ?? ''}:${step.nth ?? ''}`).join('>')
+        : '';
+    const cacheKey = [
+      'doc',
+      input.kind,
+      input.actorId ?? '',
+      input.itemId ?? '',
+      input.sceneId ?? '',
+      input.tokenId ?? '',
+      input.fieldPath,
+      chainKey,
+    ].join('\u0000');
+    let current: string | null;
+    if (currentFields.has(cacheKey)) {
+      current = currentFields.get(cacheKey) ?? null;
+    } else {
+      current = this.currentDocumentFieldText(input) ?? null;
+      currentFields.set(cacheKey, current);
+    }
+    if (current === null || current !== input.fieldText) {
+      return redactJournalCheckParams(input.params);
+    }
+    const revision = this.documentFieldRevision(input.fieldText);
+    const grantKey = `${cacheKey}\u0000${input.user.id}\u0000${revision}`;
+    let token = grantTokens.get(grantKey);
+    if (token !== undefined && !this.hostedJournalChecks.hasActiveToken(token)) {
+      token = undefined;
+    }
+    if (token === undefined) {
+      const record = this.hostedJournalChecks.issueDocument({
+        userId: input.user.id,
+        kind: input.kind,
+        ...(input.actorId ? { actorId: input.actorId } : {}),
+        ...(input.itemId ? { itemId: input.itemId } : {}),
+        ...(input.sceneId ? { sceneId: input.sceneId } : {}),
+        ...(input.tokenId ? { tokenId: input.tokenId } : {}),
+        ...(input.chain ? { chain: input.chain } : {}),
+        fieldPath: input.fieldPath,
+        checkIndex: input.checkIndex,
+        variantIndex: input.variantIndex,
+        sourceRevision: revision,
+      });
+      token = record.referenceId.replace(/\.\d+\.\d+$/, '');
+      grantTokens.set(grantKey, token);
+    }
+    const referenceId = `${token}.${input.checkIndex}.${input.variantIndex}`;
+    return serializeJournalCheckParams(input.params, referenceId, input.viewer);
+  }
+
+  /** Context for an internal ACL check: no new references are issued by these filters. */
+  private aclOnlyContext(): HostFilterContext {
+    const ctx = this.buildHostFilterContext();
+    return { ...ctx, journalCheck: undefined, documentCheck: undefined };
+  }
+
+  private invalidateAndStale(referenceId: string): {
+    readonly ok: false;
+    readonly reason: 'stale';
+  } {
+    this.hostedJournalChecks.invalidateReference(referenceId);
+    return { ok: false, reason: 'stale' };
+  }
+
+  /**
+   * Resolves any document check reference for this user: the per-session grant, the exact source
+   * identity, current ACL, the supported text field, its revision and the visible `@Check` block
+   * are all checked against the host's own documents.
+   */
+  resolveDocumentCheckSource(user: AclUser, source: DocumentCheckSource): HostedCheckResolution {
+    if (source.kind === 'journal-page') return this.resolveJournalCheckSource(user, source);
+    const record = this.hostedJournalChecks.get(source.referenceId);
+    if (!record) {
+      return {
+        ok: false,
+        reason: this.hostedJournalChecks.isStale(source.referenceId, user.id)
+          ? 'stale'
+          : 'unavailable',
+      };
+    }
+    if (record.userId !== user.id) return { ok: false, reason: 'forbidden' };
+    if (record.kind !== source.kind || !referenceHasKind(source.referenceId, source.kind)) {
+      return { ok: false, reason: 'invalid' };
+    }
+    const resolved = this.resolveDocumentGrant(user, source, record);
+    if (!resolved.ok) return resolved;
+    const { fieldText, viewer } = resolved;
+    if (this.journalPageRevision(fieldText) !== record.sourceRevision) {
+      return this.invalidateAndStale(source.referenceId);
+    }
+    const check = visibleJournalChecks(fieldText, viewer).find(
+      (candidate) =>
+        candidate.checkIndex === record.checkIndex &&
+        candidate.variantIndex === record.variantIndex,
+    );
+    if (!check) return { ok: false, reason: 'forbidden' };
+    return { ok: true, params: check.params };
+  }
+
+  private resolveDocumentGrant(
+    user: AclUser,
+    source: Exclude<DocumentCheckSource, { kind: 'journal-page' }>,
+    record: HostedJournalCheck,
+  ):
+    | { readonly ok: true; readonly fieldText: string; readonly viewer: VisibilityViewer }
+    | { readonly ok: false; readonly reason: 'unavailable' | 'forbidden' | 'stale' | 'invalid' } {
+    const aclCtx = this.aclOnlyContext();
+    const gm = isGamemaster(user);
+    const invalid = { ok: false, reason: 'invalid' } as const;
+    const forbidden = { ok: false, reason: 'forbidden' } as const;
+
+    const checkItem = (
+      rawItems: readonly ItemDocument[],
+      fieldPath: string | undefined,
+      itemIdFromSource: string,
+    ): { ok: true; text: string } | { ok: false; reason: 'forbidden' | 'stale' | 'invalid' } => {
+      if (!record.chain || record.chain.length === 0 || !fieldPath) return invalid;
+      const item = resolveItemChain(rawItems, record.chain);
+      if (!item) return { ok: false, reason: 'stale' };
+      if (item.id !== record.itemId) return { ok: false, reason: 'stale' };
+      if (itemIdFromSource !== record.itemId && !variantAliasOf(itemIdFromSource, item)) {
+        return invalid;
+      }
+      const text = textAtPath(item, fieldPath);
+      if (text === undefined) return { ok: false, reason: 'stale' };
+      return { ok: true, text };
+    };
+
+    if (source.kind === 'actor') {
+      if (source.actorId !== record.actorId) return invalid;
+      const actor = this.peekDocument('Actor', record.actorId!);
+      if (!actor) return this.invalidateAndStale(source.referenceId);
+      const level = resolveOwnership(actor.ownership, user);
+      if (!gm && level < OWNERSHIP_LEVELS.LIMITED) return forbidden;
+      const viewer: VisibilityViewer = gm
+        ? { isGm: true, viewerIsOwner: true }
+        : { isGm: false, viewerIsOwner: level >= OWNERSHIP_LEVELS.OWNER };
+      const filtered = filterDocumentForUser('Actor', actor, user, aclCtx);
+      if (!filtered) return forbidden;
+      if (!record.fieldPath || textAtPath(filtered, record.fieldPath) === undefined)
+        return forbidden;
+      const text = textAtPath(actor, record.fieldPath);
+      if (text === undefined) return this.invalidateAndStale(source.referenceId);
+      return { ok: true, fieldText: text, viewer };
+    }
+
+    if (source.kind === 'item') {
+      if (!record.chain || record.chain.length === 0) return invalid;
+      const rootId = record.chain[0]?.id;
+      const root = rootId ? this.peekDocument('Item', rootId) : null;
+      if (!root) return this.invalidateAndStale(source.referenceId);
+      const checked = checkItem([root], record.fieldPath, source.itemId);
+      if (!checked.ok) {
+        return checked.reason === 'stale' ? this.invalidateAndStale(source.referenceId) : checked;
+      }
+      const level = resolveOwnership(root.ownership, user);
+      if (!gm && level < OWNERSHIP_LEVELS.LIMITED) return forbidden;
+      const viewer: VisibilityViewer = gm
+        ? { isGm: true, viewerIsOwner: true }
+        : { isGm: false, viewerIsOwner: level >= OWNERSHIP_LEVELS.OWNER };
+      const filtered = filterDocumentForUser('Item', root, user, aclCtx);
+      if (!filtered) return forbidden;
+      const filteredLeaf = resolveItemChain([filtered], record.chain);
+      if (
+        !filteredLeaf ||
+        !record.fieldPath ||
+        textAtPath(filteredLeaf, record.fieldPath) === undefined
+      ) {
+        return forbidden;
+      }
+      return { ok: true, fieldText: checked.text, viewer };
+    }
+
+    if (source.kind === 'embedded-item') {
+      if (source.actorId !== record.actorId) return invalid;
+      const actor = this.peekDocument('Actor', record.actorId!);
+      if (!actor) return this.invalidateAndStale(source.referenceId);
+      const checked = checkItem(actor.items, record.fieldPath, source.itemId);
+      if (!checked.ok) {
+        return checked.reason === 'stale' ? this.invalidateAndStale(source.referenceId) : checked;
+      }
+      const level = resolveOwnership(actor.ownership, user);
+      if (!gm && level < OWNERSHIP_LEVELS.LIMITED) return forbidden;
+      const viewer: VisibilityViewer = gm
+        ? { isGm: true, viewerIsOwner: true }
+        : { isGm: false, viewerIsOwner: level >= OWNERSHIP_LEVELS.OWNER };
+      const filtered = filterDocumentForUser('Actor', actor, user, aclCtx);
+      if (!filtered) return forbidden;
+      if (!record.chain || record.chain.length === 0 || !record.fieldPath) return invalid;
+      const filteredItem = resolveItemChain(filtered.items, record.chain);
+      if (!filteredItem || textAtPath(filteredItem, record.fieldPath) === undefined)
+        return forbidden;
+      return { ok: true, fieldText: checked.text, viewer };
+    }
+
+    if (source.kind === 'token') {
+      if (source.sceneId !== record.sceneId || source.tokenId !== record.tokenId) return invalid;
+      const scene = this.peekDocument('Scene', record.sceneId!);
+      const token = scene?.tokens.find((entry) => entry.id === record.tokenId);
+      if (!scene || !token) return this.invalidateAndStale(source.referenceId);
+      if (token.actorLink) return this.invalidateAndStale(source.referenceId);
+      const base = token.actorId ? this.peekDocument('Actor', token.actorId) : null;
+      const effective = rawTokenActor(token, base);
+      if (!effective) return this.invalidateAndStale(source.referenceId);
+      const level = base ? resolveOwnership(base.ownership, user) : OWNERSHIP_LEVELS.NONE;
+      const viewer: VisibilityViewer = gm
+        ? { isGm: true, viewerIsOwner: true }
+        : { isGm: false, viewerIsOwner: level >= OWNERSHIP_LEVELS.OWNER };
+      const filtered = filterTokensForUser(scene, [token], user, aclCtx);
+      const filteredToken = filtered?.[0];
+      if (!filteredToken) return forbidden;
+      const filteredField = textAtPath(
+        { system: (filteredToken.delta as Record<string, unknown>)['system'] ?? {} },
+        record.fieldPath ?? '',
+      );
+      if (!record.fieldPath || filteredField === undefined) return forbidden;
+      const text = textAtPath(effective, record.fieldPath);
+      if (text === undefined) return this.invalidateAndStale(source.referenceId);
+      return { ok: true, fieldText: text, viewer };
+    }
+
+    if (source.kind === 'token-item') {
+      if (source.sceneId !== record.sceneId || source.tokenId !== record.tokenId) return invalid;
+      const scene = this.peekDocument('Scene', record.sceneId!);
+      const token = scene?.tokens.find((entry) => entry.id === record.tokenId);
+      if (!scene || !token) return this.invalidateAndStale(source.referenceId);
+      const base = token.actorId ? this.peekDocument('Actor', token.actorId) : null;
+      const effective = rawTokenActor(token, base);
+      if (!effective) return this.invalidateAndStale(source.referenceId);
+      const checked = checkItem(effective.items, record.fieldPath, source.itemId);
+      if (!checked.ok) {
+        return checked.reason === 'stale' ? this.invalidateAndStale(source.referenceId) : checked;
+      }
+      const level = base ? resolveOwnership(base.ownership, user) : OWNERSHIP_LEVELS.NONE;
+      const viewer: VisibilityViewer = gm
+        ? { isGm: true, viewerIsOwner: true }
+        : { isGm: false, viewerIsOwner: level >= OWNERSHIP_LEVELS.OWNER };
+      const filtered = filterTokensForUser(scene, [token], user, aclCtx);
+      const filteredToken = filtered?.[0];
+      if (!filteredToken) return forbidden;
+      if (!record.chain || !record.fieldPath) return invalid;
+      const filteredItems = Array.isArray((filteredToken.delta as Record<string, unknown>)['items'])
+        ? ((filteredToken.delta as Record<string, unknown>)['items'] as ItemDocument[])
+        : [];
+      const filteredRemains = filteredToken.flags?.['core']?.['remains'] as
+        { items?: ItemDocument[] } | undefined;
+      const filteredItem =
+        resolveItemChain(filteredItems, record.chain) ??
+        resolveItemChain(filteredRemains?.items ?? [], record.chain);
+      if (!filteredItem || textAtPath(filteredItem, record.fieldPath) === undefined)
+        return forbidden;
+      return { ok: true, fieldText: checked.text, viewer };
+    }
+
+    return invalid;
+  }
+
+  private actorHasItemId(actor: ActorDocument, itemId: string): boolean {
+    if (!itemId) return false;
+    let found = false;
+    walkItemChains(actor.items, (item) => {
+      if (found) return;
+      if (item.id === itemId || variantAliasOf(itemId, item)) found = true;
+    });
+    return found;
+  }
+
+  private ownershipViewer(
+    ownership: ActorDocument['ownership'] | ItemDocument['ownership'] | undefined,
+    user: AclUser,
+  ): VisibilityViewer {
+    const level = ownership ? resolveOwnership(ownership, user) : OWNERSHIP_LEVELS.NONE;
+    return { isGm: false, viewerIsOwner: level >= OWNERSHIP_LEVELS.OWNER };
+  }
+
+  /** Keeps GM-only flags of an existing document/item on a player's saved copy. */
+  private preserveGmFlags(existingFlags: unknown, incomingFlags: unknown): void {
+    const existing = isPlainRecord(existingFlags) ? existingFlags : null;
+    const incoming = isPlainRecord(incomingFlags) ? incomingFlags : null;
+    if (!existing || !incoming) return;
+    for (const [ns, data] of Object.entries(existing)) {
+      if (isGmFlagKey(ns)) {
+        incoming[ns] = structuredClone(data);
+        continue;
+      }
+      if (!isPlainRecord(data)) continue;
+      const target = isPlainRecord(incoming[ns]) ? (incoming[ns] as Record<string, unknown>) : {};
+      for (const [key, value] of Object.entries(data)) {
+        if (isGmFlagKey(key)) target[key] = structuredClone(value);
+      }
+      if (Object.keys(target).length > 0) incoming[ns] = target;
+    }
+  }
+
+  /** Restores hidden strings of a player-saved object from the host original and cleans markers. */
+  private sanitizeExistingFields(
+    existingRoot: unknown,
+    incomingRoot: unknown,
+    fieldPaths: readonly string[],
+    viewer: VisibilityViewer,
+    locked: string[],
+    user: AclUser,
+    kind: Exclude<DocumentCheckSource['kind'], 'journal-page'>,
+    targetActorId?: string,
+  ): void {
+    if (!incomingRoot || typeof incomingRoot !== 'object' || Array.isArray(incomingRoot)) return;
+    const boundActorId =
+      kind === 'actor' && isPlainRecord(existingRoot) && typeof existingRoot['id'] === 'string'
+        ? existingRoot['id']
+        : undefined;
+    for (const path of fieldPaths) {
+      const original = textAtPath(existingRoot, path);
+      if (original === undefined) {
+        // A field the host does not have yet must never store a host-only check reference.
+        const added = textAtPath(incomingRoot, path);
+        if (typeof added === 'string' && containsCheckReference(added)) {
+          writeTextAtPath(
+            incomingRoot,
+            path,
+            this.restoreNewRichText(added, path, user, viewer, kind, {
+              ...(boundActorId ? { boundActorId } : {}),
+              ...(targetActorId ? { targetActorId } : {}),
+              locked,
+            }),
+          );
+        }
+        continue;
+      }
+      const incoming = textAtPath(incomingRoot, path);
+      if (typeof incoming !== 'string') {
+        writeTextAtPath(incomingRoot, path, original);
+        continue;
+      }
+      // Byte-identical text is already the host original: nothing to restore or report.
+      if (incoming === original) continue;
+      if (textNeedsProtectionForViewer(original, viewer)) {
+        // A protected field is never taken from a player save: restore the host original once.
+        const normalFilteredCopy = sameTextOutsideChecks(original, incoming, viewer);
+        writeTextAtPath(incomingRoot, path, original);
+        if (!normalFilteredCopy) locked.push(path);
+        continue;
+      }
+      const result = sanitizeTextOnPlayerSave(original, incoming, viewer);
+      if (result.text !== incoming) writeTextAtPath(incomingRoot, path, result.text);
+      if (result.protected) {
+        const normalFilteredCopy = sameTextOutsideChecks(original, incoming, viewer);
+        if (!normalFilteredCopy) locked.push(path);
+      }
+    }
+  }
+
+  /** Plain system strings that contained hidden HTML stay byte-for-byte what the host stored. */
+  private preserveHiddenStrings(
+    existing: unknown,
+    incoming: unknown,
+    viewer: VisibilityViewer,
+    skipKeys: ReadonlySet<string> = new Set(),
+  ): void {
+    if (!isPlainRecord(existing) || !isPlainRecord(incoming)) return;
+    for (const [key, oldValue] of Object.entries(existing)) {
+      if (skipKeys.has(key)) continue;
+      const newValue = incoming[key];
+      if (Object.is(oldValue, newValue)) continue;
+      if (typeof oldValue === 'string' && typeof newValue === 'string') {
+        if (stripSecretHtml(oldValue, viewer) !== oldValue) incoming[key] = oldValue;
+        continue;
+      }
+      if (isPlainRecord(oldValue) && isPlainRecord(newValue)) {
+        this.preserveHiddenStrings(oldValue, newValue, viewer, skipKeys);
+      }
+    }
+  }
+
+  /**
+   * Current host text of a grant's source field, only while the user may still read that source.
+   * Never falls back to a historical copy: a stale revision or a revoked permission cannot be
+   * returned here.
+   */
+  private readableSourceFieldText(record: HostedJournalCheck, user: AclUser): string | undefined {
+    if (record.kind === 'journal-page' || !record.fieldPath) return undefined;
+    const gm = isGamemaster(user);
+    const readable = (
+      ownership: ActorDocument['ownership'] | ItemDocument['ownership'] | undefined,
+    ) => gm || resolveOwnership(ownership, user) >= OWNERSHIP_LEVELS.OWNER;
+    if (record.kind === 'actor') {
+      const actor = record.actorId ? this.peekDocument('Actor', record.actorId) : null;
+      if (!actor || !readable(actor.ownership)) return undefined;
+      return textAtPath(actor, record.fieldPath);
+    }
+    if (record.kind === 'item') {
+      const rootId = record.chain?.[0]?.id;
+      const root = rootId ? this.peekDocument('Item', rootId) : null;
+      if (!root || !readable(root.ownership)) return undefined;
+      const item = record.chain ? resolveItemChain([root], record.chain) : null;
+      if (!item || item.id !== record.itemId) return undefined;
+      return textAtPath(item, record.fieldPath);
+    }
+    if (record.kind === 'embedded-item') {
+      const actor = record.actorId ? this.peekDocument('Actor', record.actorId) : null;
+      if (!actor || !readable(actor.ownership)) return undefined;
+      const item = record.chain ? resolveItemChain(actor.items, record.chain) : null;
+      if (!item || item.id !== record.itemId) return undefined;
+      return textAtPath(item, record.fieldPath);
+    }
+    const scene = record.sceneId ? this.peekDocument('Scene', record.sceneId) : null;
+    const token = scene?.tokens.find((entry) => entry.id === record.tokenId);
+    if (!scene || !token || (!gm && token.hidden)) return undefined;
+    const base = token.actorId ? this.peekDocument('Actor', token.actorId) : null;
+    if (!base || (!gm && resolveOwnership(base.ownership, user) < OWNERSHIP_LEVELS.OWNER)) {
+      return undefined;
+    }
+    if (record.kind === 'token') return tokenActorFieldText(token, base, record.fieldPath);
+    const item = record.chain
+      ? resolveItemChain(effectiveTokenItems(token, base), record.chain)
+      : null;
+    if (!item || item.id !== record.itemId) return undefined;
+    return textAtPath(item, record.fieldPath);
+  }
+
+  private pendingTransferKey(userId: string, actorId: string, itemId: string): string {
+    return `${userId}\u0000${actorId}\u0000${itemId}`;
+  }
+
+  /** Remembers items a player removed from an actor for one following host-confirmed transfer. */
+  private rememberRemovedActorItems(
+    existing: ActorDocument,
+    incoming: ActorDocument,
+    user: AclUser,
+  ): void {
+    if (!Array.isArray(existing.items) || !Array.isArray(incoming.items)) return;
+    const incomingIds = new Set(
+      incoming.items
+        .filter(
+          (entry): entry is ItemDocument => isPlainRecord(entry) && typeof entry.id === 'string',
+        )
+        .map((entry) => entry.id),
+    );
+    for (const item of existing.items) {
+      if (!isPlainRecord(item) || typeof item.id !== 'string' || incomingIds.has(item.id)) continue;
+      if (typeof item.id !== 'string') continue;
+      const key = this.pendingTransferKey(user.id, existing.id, item.id);
+      this.removedActorItems.delete(key);
+      this.removedActorItems.set(key, {
+        userId: user.id,
+        actorId: existing.id,
+        item: structuredClone(item),
+      });
+      while (this.removedActorItems.size > 1024) {
+        const oldest = this.removedActorItems.keys().next().value;
+        if (oldest === undefined) break;
+        this.removedActorItems.delete(oldest);
+      }
+    }
+  }
+
+  private restoreNewRichText(
+    text: string,
+    fieldPath: string,
+    user: AclUser,
+    viewer: VisibilityViewer,
+    expectedKind: Exclude<DocumentCheckSource['kind'], 'journal-page'>,
+    options: {
+      readonly boundActorId?: string;
+      readonly targetActorId?: string;
+      readonly locked?: string[];
+    } = {},
+  ): string {
+    if (!containsCheckReference(text)) return text;
+    for (const referenceId of checkReferenceIdsInText(text)) {
+      const record = this.hostedJournalChecks.get(referenceId);
+      if (
+        !record ||
+        record.userId !== user.id ||
+        record.kind !== expectedKind ||
+        record.fieldPath !== fieldPath ||
+        (options.boundActorId !== undefined && record.actorId !== options.boundActorId)
+      ) {
+        continue;
+      }
+      let original = this.readableSourceFieldText(record, user);
+      let pendingKey: string | undefined;
+      if (
+        original === undefined &&
+        record.kind === 'embedded-item' &&
+        record.actorId &&
+        record.itemId &&
+        options.targetActorId &&
+        options.targetActorId !== record.actorId
+      ) {
+        const actor = this.peekDocument('Actor', record.actorId);
+        const gm = isGamemaster(user);
+        const sourceReadable =
+          actor && (gm || resolveOwnership(actor.ownership, user) >= OWNERSHIP_LEVELS.OWNER);
+        const itemStillExists =
+          sourceReadable && record.chain
+            ? resolveItemChain(actor.items, record.chain) !== null
+            : false;
+        if (sourceReadable && !itemStillExists) {
+          // Only an item removed through a host-confirmed player operation may be transferred.
+          const key = this.pendingTransferKey(user.id, record.actorId, record.itemId);
+          const pending = this.removedActorItems.get(key);
+          if (pending) {
+            original = textAtPath(pending.item, record.fieldPath);
+            pendingKey = key;
+          }
+        }
+      }
+      // Only a filtered copy of the very same text may get the original back; a forged or
+      // unrelated marker never pulls hidden text of another document into this one.
+      if (original !== undefined && sameTextOutsideChecks(original, text, viewer)) {
+        if (pendingKey) this.removedActorItems.delete(pendingKey);
+        return original;
+      }
+    }
+    const stripped = stripHostCheckReferences(text);
+    if (stripped !== text) options.locked?.push(fieldPath);
+    return stripped;
+  }
+
+  private sanitizeNewActorTree(actor: ActorDocument, user: AclUser): void {
+    const viewer = this.ownershipViewer(actor.ownership, user);
+    for (const path of ACTOR_RICH_TEXT_FIELDS) {
+      const text = textAtPath(actor, path);
+      if (typeof text !== 'string' || !containsCheckReference(text)) continue;
+      writeTextAtPath(
+        actor,
+        path,
+        this.restoreNewRichText(text, path, user, viewer, 'actor', { boundActorId: actor.id }),
+      );
+    }
+    for (const item of actor.items) this.sanitizeNewItemTree(item, user, viewer, 'embedded-item');
+  }
+
+  private sanitizeNewItemTree(
+    item: ItemDocument,
+    user: AclUser,
+    viewer: VisibilityViewer,
+    kind: 'item' | 'embedded-item' | 'token-item',
+    options: {
+      readonly targetActorId?: string;
+      readonly locked?: string[];
+    } = {},
+  ): void {
+    for (const path of ITEM_RICH_TEXT_FIELDS) {
+      const text = textAtPath(item, path);
+      if (typeof text !== 'string' || !containsCheckReference(text)) continue;
+      writeTextAtPath(item, path, this.restoreNewRichText(text, path, user, viewer, kind, options));
+    }
+    const subitems = itemSubitems(item);
+    for (const sub of subitems) this.sanitizeNewItemTree(sub, user, viewer, kind, options);
+    const spell = embeddedSpellOfItem(item);
+    if (spell) {
+      for (const path of ITEM_RICH_TEXT_FIELDS) {
+        const text = textAtPath(spell, path);
+        if (typeof text !== 'string' || !containsCheckReference(text)) continue;
+        writeTextAtPath(
+          spell,
+          path,
+          this.restoreNewRichText(text, path, user, viewer, kind, options),
+        );
+      }
+    }
+  }
+
+  /** Protects one item's editable/hidden text, nested subitems and embedded spell. */
+  private protectItemContent(
+    existing: ItemDocument,
+    incoming: ItemDocument,
+    viewer: VisibilityViewer,
+    user: AclUser,
+    locked: string[],
+    kind: 'item' | 'embedded-item' | 'token-item' = 'embedded-item',
+    targetActorId?: string,
+  ): void {
+    if (typeof existing.gmNotes === 'string') incoming.gmNotes = existing.gmNotes;
+    if (isPlainRecord(existing.flags) && isPlainRecord(incoming.flags)) {
+      this.preserveGmFlags(existing.flags, incoming.flags);
+    } else if (isPlainRecord(existing.flags)) {
+      incoming.flags = structuredClone(existing.flags) as ItemDocument['flags'];
+    }
+    this.sanitizeExistingFields(
+      existing,
+      incoming,
+      ITEM_RICH_TEXT_FIELDS,
+      viewer,
+      locked,
+      user,
+      kind,
+      targetActorId,
+    );
+    if (isPlainRecord(incoming.system)) {
+      this.preserveHiddenStrings(
+        existing.system,
+        incoming.system,
+        viewer,
+        new Set(['subitems', 'spell']),
+      );
+    }
+    const existingRawSpell = isPlainRecord(existing.system)
+      ? (existing.system as Record<string, unknown>)['spell']
+      : undefined;
+    const existingRawSubitems = isPlainRecord(existing.system)
+      ? (existing.system as Record<string, unknown>)['subitems']
+      : undefined;
+    if (isPlainRecord(incoming.system)) {
+      const incSystem = incoming.system as Record<string, unknown>;
+      if (Array.isArray(incSystem['subitems'])) {
+        const existingSubs = itemSubitems(existing);
+        const incomingSubs = itemSubitems(incoming);
+        this.protectItemArray(
+          existingSubs,
+          incomingSubs,
+          viewer,
+          user,
+          locked,
+          kind,
+          targetActorId,
+        );
+      } else if (Array.isArray(existingRawSubitems)) {
+        incSystem['subitems'] = structuredClone(existingRawSubitems);
+      }
+      const existingSpell = embeddedSpellOfItem(existing);
+      const incomingRawSpell = incSystem['spell'];
+      if (existingSpell) {
+        if (
+          isPlainRecord(existingRawSpell) &&
+          isPlainRecord(incomingRawSpell) &&
+          isPlainRecord(incomingRawSpell['system'])
+        ) {
+          this.sanitizeExistingFields(
+            existingSpell,
+            incomingRawSpell,
+            ITEM_RICH_TEXT_FIELDS,
+            viewer,
+            locked,
+            user,
+            kind,
+            targetActorId,
+          );
+          this.preserveHiddenStrings(existingSpell.system, incomingRawSpell['system'], viewer);
+        } else if (isPlainRecord(existingRawSpell)) {
+          incSystem['spell'] = structuredClone(existingRawSpell);
+        }
+      }
+    }
+    // Nested subitems were protected above; their own subitems/revisions are recursive through
+    // `protectItemArray`, and an embedded spell is handled as the holder's nested item.
+  }
+
+  private protectItemArray(
+    existingItems: readonly ItemDocument[],
+    incomingItems: readonly ItemDocument[],
+    viewer: VisibilityViewer,
+    user: AclUser,
+    locked: string[],
+    kind: 'item' | 'embedded-item' | 'token-item' = 'embedded-item',
+    targetActorId?: string,
+  ): void {
+    const existingById = new Map<string, ItemDocument[]>();
+    for (const item of existingItems) {
+      const group = existingById.get(item.id);
+      if (group) group.push(item);
+      else existingById.set(item.id, [item]);
+    }
+    const counts = new Map<string, number>();
+    for (const incoming of incomingItems) {
+      if (!isPlainRecord(incoming) || typeof incoming.id !== 'string') continue;
+      const nth = counts.get(incoming.id) ?? 0;
+      counts.set(incoming.id, nth + 1);
+      const existing = existingById.get(incoming.id)?.[nth] ?? null;
+      if (existing) {
+        this.protectItemContent(existing, incoming, viewer, user, locked, kind, targetActorId);
+      } else {
+        this.sanitizeNewItemTree(incoming, user, viewer, kind, {
+          ...(targetActorId ? { targetActorId } : {}),
+          locked,
+        });
+      }
+    }
+  }
+
+  private protectActorUpdate(
+    existing: ActorDocument,
+    incoming: ActorDocument,
+    user: AclUser,
+    locked: string[],
+  ): void {
+    const viewer = this.ownershipViewer(existing.ownership, user);
+    this.sanitizeExistingFields(
+      existing,
+      incoming,
+      ACTOR_RICH_TEXT_FIELDS,
+      viewer,
+      locked,
+      user,
+      'actor',
+      existing.id,
+    );
+    if (isPlainRecord(existing.flags) && isPlainRecord(incoming.flags)) {
+      this.preserveGmFlags(existing.flags, incoming.flags);
+    } else if (isPlainRecord(existing.flags)) {
+      incoming.flags = structuredClone(existing.flags) as ActorDocument['flags'];
+    }
+    if (isPlainRecord(incoming.system)) {
+      this.preserveHiddenStrings(existing.system, incoming.system, viewer, new Set(['items']));
+    }
+    if (Array.isArray(incoming.items)) {
+      this.protectItemArray(
+        existing.items,
+        incoming.items,
+        viewer,
+        user,
+        locked,
+        'embedded-item',
+        existing.id,
+      );
+    }
+  }
+
+  private protectItemUpdate(
+    existing: ItemDocument,
+    incoming: ItemDocument,
+    user: AclUser,
+    locked: string[],
+  ): void {
+    const viewer = this.ownershipViewer(existing.ownership, user);
+    this.protectItemContent(existing, incoming, viewer, user, locked, 'item');
+  }
+
+  private protectTokenUpdate(
+    existing: TokenDocument | null,
+    incoming: TokenDocument,
+    baseActor: ActorDocument | null,
+    user: AclUser,
+    locked: string[],
+  ): TokenDocument {
+    if (!baseActor) return incoming;
+    const viewer = this.ownershipViewer(baseActor.ownership, user);
+    const oldDelta = isPlainRecord(existing?.delta)
+      ? (existing!.delta as Record<string, unknown>)
+      : {};
+    const newDelta = isPlainRecord(incoming.delta)
+      ? (incoming.delta as Record<string, unknown>)
+      : {};
+    const oldSystem = isPlainRecord(oldDelta['system'])
+      ? (oldDelta['system'] as Record<string, unknown>)
+      : undefined;
+    let newSystem = isPlainRecord(newDelta['system'])
+      ? (newDelta['system'] as Record<string, unknown>)
+      : undefined;
+    const oldWrapper = oldSystem ? { system: oldSystem } : undefined;
+    const ensureNewSystem = (): Record<string, unknown> => {
+      if (!newSystem) {
+        newSystem = {};
+        newDelta['system'] = newSystem;
+      }
+      return newSystem;
+    };
+    for (const path of ACTOR_RICH_TEXT_FIELDS) {
+      const oldDeltaText = oldWrapper ? textAtPath(oldWrapper, path) : undefined;
+      const newDeltaText = newSystem ? textAtPath({ system: newSystem }, path) : undefined;
+      // A move/rotation carries no rich-text change: do not re-parse the actor's descriptions.
+      if (oldDeltaText === newDeltaText) continue;
+      const effectiveText = existing
+        ? tokenActorFieldText(existing, baseActor, path)
+        : textAtPath(baseActor, path);
+      if (effectiveText === undefined) continue;
+      if (textNeedsProtectionForViewer(effectiveText, viewer)) {
+        // A hidden delta override can neither be edited nor removed to reveal another version.
+        if (oldDeltaText !== undefined) {
+          if (!newSystem || newDeltaText === undefined) {
+            writeTextAtPath({ system: ensureNewSystem() }, path, oldDeltaText);
+            locked.push(path);
+          } else if (newDeltaText !== oldDeltaText) {
+            writeTextAtPath({ system: newSystem }, path, oldDeltaText);
+            if (!sameTextOutsideChecks(effectiveText, newDeltaText, viewer)) locked.push(path);
+          }
+        } else if (newSystem && newDeltaText !== undefined) {
+          deleteAtPath({ system: newSystem }, path);
+          if (!sameTextOutsideChecks(effectiveText, newDeltaText, viewer)) locked.push(path);
+        }
+        continue;
+      }
+      if (typeof newDeltaText !== 'string') continue;
+      const wrapper = { system: newSystem! };
+      if (oldDeltaText === undefined && containsCheckReference(newDeltaText)) {
+        // A sheet save copied the filtered base actor into the token delta: do not materialize it.
+        deleteAtPath(wrapper, path);
+        continue;
+      }
+      const result = sanitizeTextOnPlayerSave(oldDeltaText ?? effectiveText, newDeltaText, viewer);
+      const nextValue =
+        oldDeltaText === undefined && result.text === effectiveText ? undefined : result.text;
+      if (nextValue === undefined) deleteAtPath(wrapper, path);
+      else if (nextValue !== newDeltaText) writeTextAtPath(wrapper, path, nextValue);
+      if (result.protected) {
+        const baseText = oldDeltaText ?? effectiveText;
+        const normalCopy =
+          sameTextOutsideChecks(baseText, newDeltaText, viewer) ||
+          sameTextOutsideChecks(effectiveText, newDeltaText, viewer);
+        if (!normalCopy) locked.push(path);
+      }
+    }
+    if (oldDelta['items'] !== newDelta['items'] && Array.isArray(newDelta['items'])) {
+      const oldItems = Array.isArray(oldDelta['items'])
+        ? (oldDelta['items'] as ItemDocument[])
+        : [];
+      const newItems = newDelta['items'] as ItemDocument[];
+      const kept: ItemDocument[] = [];
+      const oldById = new Map<string, ItemDocument[]>();
+      for (const item of oldItems) {
+        if (!isPlainRecord(item) || typeof item.id !== 'string') continue;
+        const list = oldById.get(item.id) ?? [];
+        list.push(item);
+        oldById.set(item.id, list);
+      }
+      const counts = new Map<string, number>();
+      for (const incomingItem of newItems) {
+        if (!isPlainRecord(incomingItem) || typeof incomingItem.id !== 'string') continue;
+        const id = incomingItem.id;
+        const nth = counts.get(id) ?? 0;
+        counts.set(id, nth + 1);
+        const oldOverride = oldById.get(id)?.[nth] ?? null;
+        const baseItem = baseActor.items.find((entry) => entry.id === id) ?? null;
+        if (oldOverride) {
+          this.protectItemContent(oldOverride, incomingItem, viewer, user, locked, 'token-item');
+          kept.push(incomingItem);
+          continue;
+        }
+        if (baseItem) {
+          if (JSON.stringify(baseItem) === JSON.stringify(incomingItem)) continue;
+          this.protectItemContent(baseItem, incomingItem, viewer, user, locked, 'token-item');
+          kept.push(incomingItem);
+          continue;
+        }
+        this.sanitizeNewItemTree(incomingItem, user, viewer, 'token-item', { locked });
+        kept.push(incomingItem);
+      }
+      if (kept.length === 0) delete newDelta['items'];
+      else newDelta['items'] = kept;
+    }
+    return incoming;
   }
 
   private buildHostFilterContext(): HostFilterContext {
@@ -1813,8 +2771,10 @@ export class HostStateEngine {
       const { id, role, name } = raw as unknown as UserDocument;
       users.push({ id, role, name });
     }
-    // One filtering pass keeps at most one revision per page: a page with 500 checks is hashed once.
+    // One filtering pass keeps at most one revision per text page: hundreds of checks hash once.
     const revisions = new Map<string, { content: string; revision: string }>();
+    const currentFields = new Map<string, string | null>();
+    const grantTokens = new Map<string, string>();
     return {
       actorsById,
       journalsById,
@@ -1825,6 +2785,7 @@ export class HostStateEngine {
       tokenRemains: this.tokenRemains,
       systemSetting: this.systemSetting(),
       journalCheck: (input) => this.rewriteJournalCheck(input, revisions),
+      documentCheck: (input) => this.rewriteDocumentCheck(input, currentFields, grantTokens),
     };
   }
 
@@ -2084,6 +3045,9 @@ export class HostStateEngine {
     session.authenticated = false;
     if (session.user) {
       this.hostedJournalChecks.clearUser(session.user.id);
+      for (const [key, pending] of [...this.removedActorItems]) {
+        if (pending.userId === session.user.id) this.removedActorItems.delete(key);
+      }
       this.applyTargets(session.user, '', []);
     }
     if (session.user && session.user.active) {
@@ -2739,11 +3703,7 @@ export class HostStateEngine {
     );
   }
 
-  private rejectResolverFailure(
-    session: ConnectedPeerSession,
-    cmdId: string,
-    err: unknown,
-  ): void {
+  private rejectResolverFailure(session: ConnectedPeerSession, cmdId: string, err: unknown): void {
     const message = err instanceof Error ? err.message : String(err);
     if (message.includes('CHECK_UNAVAILABLE')) {
       this.rejectCmd(session, cmdId, 'VALIDATION_FAILED', 'CHECK_UNAVAILABLE');
@@ -3314,8 +4274,7 @@ export class HostStateEngine {
                   ? this.peekDocument('Actor', combatant.actorId)
                   : null;
                 return Boolean(
-                  actor &&
-                    resolveOwnership(actor.ownership, aclUser) >= OWNERSHIP_LEVELS.OWNER,
+                  actor && resolveOwnership(actor.ownership, aclUser) >= OWNERSHIP_LEVELS.OWNER,
                 );
               })());
           if (!canRunCombatant || (changesTurn && !hasTurn)) {
@@ -3456,12 +4415,146 @@ export class HostStateEngine {
           return;
         }
 
+        case 'document.refresh': {
+          const kind = action.sourceKind;
+          const ids = {
+            actorId: typeof action.actorId === 'string' ? action.actorId : '',
+            itemId: typeof action.itemId === 'string' ? action.itemId : '',
+            sceneId: typeof action.sceneId === 'string' ? action.sceneId : '',
+            tokenId: typeof action.tokenId === 'string' ? action.tokenId : '',
+          };
+          const validId = (value: string): boolean =>
+            value.length > 0 && JOURNAL_CHECK_ID_PATTERN.test(value);
+          const priorityReferenceId =
+            typeof action.referenceId === 'string' && validId(action.referenceId)
+              ? action.referenceId
+              : undefined;
+          const beginPriority = (kind: Exclude<DocumentCheckSource['kind'], 'journal-page'>) =>
+            priorityReferenceId
+              ? this.hostedJournalChecks.beginPriorityRestore({
+                  userId: aclUser.id,
+                  referenceId: priorityReferenceId,
+                  kind,
+                  ...(ids.actorId ? { actorId: ids.actorId } : {}),
+                  ...(ids.itemId ? { itemId: ids.itemId } : {}),
+                  ...(ids.sceneId ? { sceneId: ids.sceneId } : {}),
+                  ...(ids.tokenId ? { tokenId: ids.tokenId } : {}),
+                })
+              : null;
+          const refreshCtx = this.buildHostFilterContext();
+          if (kind === 'actor' || kind === 'embedded-item') {
+            if (!validId(ids.actorId) || (kind === 'embedded-item' && !validId(ids.itemId))) {
+              this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'INVALID_DOCUMENT_REF');
+              return;
+            }
+            const actor = this.peekDocument('Actor', ids.actorId);
+            if (!actor) {
+              this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'SOURCE_NOT_FOUND');
+              return;
+            }
+            if (kind === 'embedded-item' && !this.actorHasItemId(actor, ids.itemId)) {
+              this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'SOURCE_NOT_FOUND');
+              return;
+            }
+            const releasePriority = beginPriority(kind);
+            let filtered: ActorDocument | null;
+            try {
+              filtered = filterDocumentForUser('Actor', actor, aclUser, refreshCtx);
+            } finally {
+              releasePriority?.();
+            }
+            if (!filtered) {
+              this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'SOURCE_FORBIDDEN');
+              return;
+            }
+            if (kind === 'embedded-item' && !this.actorHasItemId(filtered, ids.itemId)) {
+              this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'SOURCE_FORBIDDEN');
+              return;
+            }
+            this.answerCmd(session, cmd.cmdId, {
+              kind: 'actor',
+              document: filtered as unknown as Record<string, unknown>,
+            });
+            return;
+          }
+          if (kind === 'item') {
+            if (!validId(ids.itemId)) {
+              this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'INVALID_DOCUMENT_REF');
+              return;
+            }
+            const item = this.peekDocument('Item', ids.itemId);
+            if (!item) {
+              this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'SOURCE_NOT_FOUND');
+              return;
+            }
+            const releasePriority = beginPriority('item');
+            let filtered: ItemDocument | null;
+            try {
+              filtered = filterDocumentForUser('Item', item, aclUser, refreshCtx);
+            } finally {
+              releasePriority?.();
+            }
+            if (!filtered) {
+              this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'SOURCE_FORBIDDEN');
+              return;
+            }
+            this.answerCmd(session, cmd.cmdId, {
+              kind: 'item',
+              document: filtered as unknown as Record<string, unknown>,
+            });
+            return;
+          }
+          if (
+            !validId(ids.sceneId) ||
+            !validId(ids.tokenId) ||
+            (kind === 'token-item' && !validId(ids.itemId))
+          ) {
+            this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'INVALID_DOCUMENT_REF');
+            return;
+          }
+          const scene = this.peekDocument('Scene', ids.sceneId);
+          const token = scene?.tokens.find((entry) => entry.id === ids.tokenId);
+          if (!scene || !token) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'SOURCE_NOT_FOUND');
+            return;
+          }
+          const releasePriority = beginPriority(kind);
+          let filteredTokens: TokenDocument[] | null;
+          try {
+            filteredTokens = filterTokensForUser(scene, [token], aclUser, refreshCtx);
+          } finally {
+            releasePriority?.();
+          }
+          const filteredToken = filteredTokens?.[0];
+          if (!filteredToken) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'SOURCE_FORBIDDEN');
+            return;
+          }
+          this.answerCmd(session, cmd.cmdId, {
+            kind: 'token',
+            sceneId: scene.id,
+            document: filteredToken as unknown as Record<string, unknown>,
+          });
+          return;
+        }
+
         case 'doc.create': {
           if (!canCreateDocument(action.collection, aclUser, this.permissions())) {
             this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', `Cannot create ${action.collection}.`);
             return;
           }
           const created = createDocument(action.collection, action.data as Record<string, unknown>);
+          if (!gm && action.collection === 'Item') {
+            const createdItem = created as unknown as ItemDocument;
+            this.sanitizeNewItemTree(
+              createdItem,
+              aclUser,
+              this.ownershipViewer(createdItem.ownership, aclUser),
+              'item',
+            );
+          } else if (!gm && action.collection === 'Actor') {
+            this.sanitizeNewActorTree(created as unknown as ActorDocument, aclUser);
+          }
           this.upsertDocument(action.collection, created, {
             cmdId: cmd.cmdId,
             originUserId: user.id,
@@ -3492,12 +4585,36 @@ export class HostStateEngine {
           merged['id'] = existing.id;
           merged['updatedAt'] = Date.now();
           // Non-GMs may not overwrite `gmNotes` or `ownership`
+          const lockedFields: string[] = [];
           if (!gm) {
             if ('gmNotes' in existing)
               merged['gmNotes'] = (existing as Record<string, unknown>)['gmNotes'];
             if ('ownership' in existing) {
               merged['ownership'] = (existing as Record<string, unknown>)['ownership'];
             }
+            if (action.collection === 'Actor') {
+              this.protectActorUpdate(
+                existing as unknown as ActorDocument,
+                merged as unknown as ActorDocument,
+                aclUser,
+                lockedFields,
+              );
+              this.rememberRemovedActorItems(
+                existing as unknown as ActorDocument,
+                merged as unknown as ActorDocument,
+                aclUser,
+              );
+            } else if (action.collection === 'Item') {
+              this.protectItemUpdate(
+                existing as unknown as ItemDocument,
+                merged as unknown as ItemDocument,
+                aclUser,
+                lockedFields,
+              );
+            }
+          }
+          if (lockedFields.length > 0) {
+            this.answerCmd(session, cmd.cmdId, { protectedFields: lockedFields });
           }
           this.upsertDocument(
             action.collection,
@@ -3590,7 +4707,14 @@ export class HostStateEngine {
               this.rejectCmd(session, cmd.cmdId, built.code, built.message);
               return;
             }
-            newItem = built.token as unknown as Record<string, unknown>;
+            const tokenWithProtectedText = this.protectTokenUpdate(
+              null,
+              built.token,
+              actor,
+              aclUser,
+              [],
+            );
+            newItem = tokenWithProtectedText as unknown as Record<string, unknown>;
           } else {
             const parsed = validateDocument(embeddedType, {
               ...cloneDefault(action.data),
@@ -3919,16 +5043,19 @@ export class HostStateEngine {
     }
     // The peer already shows what it asked for. Where the host decided otherwise (parsed values, the look
     // of a variant), a diff against the host's previous version would not tell: send the token itself.
-    const applied = result.token as unknown as Record<string, unknown>;
+    const protectedToken = isGamemaster(user)
+      ? result.token
+      : this.protectTokenUpdate(token, result.token, actor, user, []);
+    const applied = protectedToken as unknown as Record<string, unknown>;
     const asRequested = Object.entries(requested).every(
       ([key, value]) => JSON.stringify(applied[key]) === JSON.stringify(value),
     );
     if (!asRequested) {
-      const put = this.tokenPutFor(user, scene, result.token);
+      const put = this.tokenPutFor(user, scene, protectedToken);
       if (put) session.pendingOps.push(put);
     }
     const tokens = [...scene.tokens];
-    tokens[idx] = result.token;
+    tokens[idx] = protectedToken;
     this.commitDocument(
       'Scene',
       { ...scene, tokens, updatedAt: Date.now() },

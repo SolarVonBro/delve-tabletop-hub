@@ -32,13 +32,19 @@ export {
   mayRenderVisibility,
   redactJournalCheckParams,
   rewriteVisibleJournalChecks,
+  sameTextOutsideChecks,
+  sanitizeTextOnPlayerSave,
   serializeJournalCheckParams,
   stripGmFlags,
+  stripHostCheckReferences,
   stripSecretHtml,
+  textNeedsProtectionForViewer,
   visibleJournalChecks,
   type ActorView,
   type ActorViewFilter,
   type ActorViewOptions,
+  type DocumentCheckFilter,
+  type DocumentCheckFilterInput,
   type HostFilterContext,
   type JournalCheckFilter,
   type JournalCheckFilterInput,
@@ -47,6 +53,7 @@ export {
   type VisibleJournalCheck,
 } from './filter.js';
 
+export { isGmFlagKey } from './gmFlags.js';
 export { hasPlayerOwner, isTokenPlayerOwned } from './playerOwner.js';
 export { remainsOf, withRemains, type TokenRemains } from './remains.js';
 export { shownIconsOf, withShownIcons, type ShownTokenIcon } from './shownIcons.js';

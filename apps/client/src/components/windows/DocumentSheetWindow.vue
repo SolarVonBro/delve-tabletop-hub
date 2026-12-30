@@ -18,15 +18,19 @@ const props = defineProps<{
 provideEnricherOrigin(
   () => {
     const id = doc.value?.id;
+    const tokenId = props.ctx.tokenId;
     return props.ctx.documentType === 'Actor'
-      ? { sheet: props.ctx, actorId: id }
-      : { sheet: props.ctx, actorId: props.ctx.parentActorId ?? undefined, itemId: id };
+      ? { sheet: props.ctx, actorId: id, ...(tokenId ? { tokenId } : {}) }
+      : {
+          sheet: props.ctx,
+          actorId: props.ctx.parentActorId ?? undefined,
+          ...(tokenId ? { tokenId } : {}),
+          itemId: id,
+        };
   },
   () => props.ctx.editable,
   () => props.ctx.isCompendiumPreview === true,
-  () =>
-    props.ctx.isCompendiumPreview !== true &&
-    props.ctx.permission >= OWNERSHIP_LEVELS.OWNER,
+  () => props.ctx.isCompendiumPreview !== true && props.ctx.permission >= OWNERSHIP_LEVELS.OWNER,
 );
 
 const dragOver = ref(false);
@@ -48,6 +52,10 @@ watch(
     if (name && !props.panel) windows.stack.setTitle(props.windowId, t('sheets.title', { name }));
   },
 );
+// The document was deleted or its rights were revoked while the sheet was open.
+watch(stored, (now, before) => {
+  if (!now && before) void windows.close(props.windowId, { force: true });
+});
 // The item has become a secret while a player was looking at it
 watch(
   () =>

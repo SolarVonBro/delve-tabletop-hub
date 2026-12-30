@@ -28,6 +28,7 @@ import {
   type ClientCommand,
   type ClientCommandAction,
   type EphemeralWireMessage,
+  type DocumentRefreshPayload,
   type JournalPageRefreshPayload,
   type SharedImage,
   type SharedSheet,
@@ -185,6 +186,24 @@ export type JournalPageRefreshResult =
         | 'page-missing'
         | 'invalid'
         | 'unavailable';
+    };
+
+/** A document check source without its reference, used to ask the host for fresh filtered data. */
+export interface DocumentRefreshTarget {
+  readonly kind: 'actor' | 'item' | 'embedded-item' | 'token' | 'token-item';
+  readonly actorId?: string;
+  readonly itemId?: string;
+  readonly sceneId?: string;
+  readonly tokenId?: string;
+  /** Opaque evicted reference from the clicked check source (never a field path). */
+  readonly referenceId?: string;
+}
+
+/** Result of asking the host for one freshly filtered actor, item or token. */
+export type DocumentRefreshResult =
+  | { readonly status: 'updated' | 'unchanged' }
+  | {
+      readonly status: 'forbidden' | 'missing' | 'invalid' | 'unavailable';
     };
 
 /**
@@ -456,6 +475,142 @@ export class ClientStateEngine {
     applyWireDeltaOp(this.collections, op);
     for (const cb of this.deltaHooks) cb([op], this.lastSeq);
     return { status: 'updated', page };
+  }
+
+  /**
+   * Asks the host for one actor, item or token, freshly filtered for this user. The local mirror
+   * receives only that document (or loses it when access was revoked), never a full snapshot.
+   */
+  async refreshDocumentSource(target: DocumentRefreshTarget): Promise<DocumentRefreshResult> {
+    let answer: DocumentRefreshPayload | null;
+    try {
+      answer = await this.sendCommand<DocumentRefreshPayload | null>({
+        type: 'document.refresh',
+        sourceKind: target.kind,
+        ...(target.actorId ? { actorId: target.actorId } : {}),
+        ...(target.itemId ? { itemId: target.itemId } : {}),
+        ...(target.sceneId ? { sceneId: target.sceneId } : {}),
+        ...(target.tokenId ? { tokenId: target.tokenId } : {}),
+        ...(target.referenceId ? { referenceId: target.referenceId } : {}),
+      });
+    } catch (err) {
+      const text = err instanceof Error ? err.message : String(err);
+      if (text.includes('SOURCE_FORBIDDEN') || text.includes('SOURCE_NOT_FOUND')) {
+        this.dropRefreshTarget(target);
+        return {
+          status: text.includes('SOURCE_FORBIDDEN') ? 'forbidden' : 'missing',
+        };
+      }
+      if (text.includes('INVALID_DOCUMENT_REF') || text.includes('VALIDATION_FAILED')) {
+        return { status: 'invalid' };
+      }
+      return { status: 'unavailable' };
+    }
+    if (!answer || typeof answer.document !== 'object' || answer.document === null) {
+      return { status: 'unavailable' };
+    }
+    const expectedKind =
+      target.kind === 'actor' || target.kind === 'embedded-item'
+        ? 'actor'
+        : target.kind === 'item'
+          ? 'item'
+          : 'token';
+    if (answer.kind !== expectedKind) return { status: 'unavailable' };
+    if (answer.kind === 'actor') {
+      const id = target.actorId ?? '';
+      if (!id || answer.document['id'] !== id) return { status: 'unavailable' };
+      const existing = this.collections.get('Actor')?.get(id);
+      if (existing && JSON.stringify(existing) === JSON.stringify(answer.document)) {
+        return { status: 'unchanged' };
+      }
+      const op: WireDeltaOp = {
+        kind: 'doc.put',
+        collection: 'Actor',
+        id,
+        doc: answer.document,
+      };
+      applyWireDeltaOp(this.collections, op);
+      for (const cb of this.deltaHooks) cb([op], this.lastSeq);
+      return { status: 'updated' };
+    }
+    if (answer.kind === 'item') {
+      const id = target.itemId ?? '';
+      if (!id || answer.document['id'] !== id) return { status: 'unavailable' };
+      const existing = this.collections.get('Item')?.get(id);
+      if (existing && JSON.stringify(existing) === JSON.stringify(answer.document)) {
+        return { status: 'unchanged' };
+      }
+      const op: WireDeltaOp = {
+        kind: 'doc.put',
+        collection: 'Item',
+        id,
+        doc: answer.document,
+      };
+      applyWireDeltaOp(this.collections, op);
+      for (const cb of this.deltaHooks) cb([op], this.lastSeq);
+      return { status: 'updated' };
+    }
+    const sceneId = answer.sceneId ?? target.sceneId ?? '';
+    const tokenId = target.tokenId ?? '';
+    const documentId = answer.document['id'];
+    if (!sceneId || !tokenId || documentId !== tokenId) return { status: 'unavailable' };
+    const scene = this.collections.get('Scene')?.get(sceneId);
+    const list = Array.isArray(scene?.['tokens']) ? (scene['tokens'] as unknown[]) : [];
+    const previous = list.find(
+      (entry) =>
+        entry !== null && typeof entry === 'object' && (entry as { id?: unknown }).id === tokenId,
+    );
+    if (previous && JSON.stringify(previous) === JSON.stringify(answer.document)) {
+      return { status: 'unchanged' };
+    }
+    const op: WireDeltaOp = {
+      kind: 'embedded.put',
+      collection: 'Scene',
+      parentId: sceneId,
+      field: 'tokens',
+      id: tokenId,
+      doc: answer.document,
+    };
+    applyWireDeltaOp(this.collections, op);
+    for (const cb of this.deltaHooks) cb([op], this.lastSeq);
+    return { status: 'updated' };
+  }
+
+  private dropRefreshTarget(target: DocumentRefreshTarget): void {
+    if (target.kind === 'actor' || target.kind === 'embedded-item') {
+      if (target.actorId) this.dropLocalDocument('Actor', target.actorId);
+      return;
+    }
+    if (target.kind === 'item') {
+      if (target.itemId) this.dropLocalDocument('Item', target.itemId);
+      return;
+    }
+    if (target.sceneId && target.tokenId) {
+      this.dropLocalToken(target.sceneId, target.tokenId);
+    }
+  }
+
+  private dropLocalToken(sceneId: string, tokenId: string): void {
+    const scene = this.collections.get('Scene')?.get(sceneId);
+    if (!scene) return;
+    const tokens = Array.isArray(scene['tokens']) ? (scene['tokens'] as unknown[]) : [];
+    if (
+      !tokens.some(
+        (entry) =>
+          entry !== null && typeof entry === 'object' && (entry as { id?: unknown }).id === tokenId,
+      )
+    ) {
+      return;
+    }
+    const op: WireDeltaOp = {
+      kind: 'embedded.delete',
+      collection: 'Scene',
+      parentId: sceneId,
+      field: 'tokens',
+      id: tokenId,
+    };
+    applyWireDeltaOp(this.collections, op);
+    for (const cb of this.deltaHooks) cb([op], this.lastSeq);
   }
 
   private dropLocalDocument(collection: CoreDocumentType, id: string): void {

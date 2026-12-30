@@ -42,6 +42,7 @@ const props = defineProps<{
   effects: readonly TokenHudEffectBadge[];
   isGm: boolean;
   canEdit: boolean;
+  tokenId?: string;
 }>();
 
 const emit = defineEmits<{
@@ -244,6 +245,10 @@ function toChat(entry: PanelEntry): void {
             class="ep-desc"
             :content="entry.description"
             :is-gm="isGm"
+            :origin="{
+              ...(tokenId ? { tokenId } : {}),
+              ...(entry.effect?.itemId ? { itemId: entry.effect.itemId } : {}),
+            }"
           />
         </section>
       </div>

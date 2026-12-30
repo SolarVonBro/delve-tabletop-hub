@@ -131,10 +131,15 @@ function onClick(ev: MouseEvent): void {
     const raw = target.dataset.check ?? '';
     const label = target.dataset.label || target.textContent || '';
     const source = origin.value;
+    const text = (key: string): string | undefined =>
+      typeof source[key] === 'string' ? (source[key] as string) : undefined;
     const parsed = parseCheckEnricher(raw, label, {
-      journalEntryId:
-        typeof source['journalEntryId'] === 'string' ? source['journalEntryId'] : undefined,
-      pageId: typeof source['pageId'] === 'string' ? source['pageId'] : undefined,
+      journalEntryId: text('journalEntryId'),
+      pageId: text('pageId'),
+      actorId: text('actorId'),
+      itemId: text('itemId'),
+      sceneId: text('sceneId'),
+      tokenId: text('tokenId'),
     });
     if (target.dataset.dcHidden) parsed.dcHidden = true;
     emit('check', parsed, ev);
@@ -242,7 +247,13 @@ function onDragStart(ev: DragEvent): void {
       name: label,
       ...(conditionValue !== null ? { conditionValue } : {}),
     };
-  } else if (ref.kind === 'actor' || ref.kind === 'item' || ref.kind === 'journal' || ref.kind === 'scene' || ref.kind === 'macro') {
+  } else if (
+    ref.kind === 'actor' ||
+    ref.kind === 'item' ||
+    ref.kind === 'journal' ||
+    ref.kind === 'scene' ||
+    ref.kind === 'macro'
+  ) {
     const docKind =
       ref.kind === 'actor'
         ? 'Actor'

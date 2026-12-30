@@ -7,7 +7,12 @@ import {
   type TokenDocument,
 } from '@delve/shared';
 import type { CheckPrepareInput, PreparedCheck } from '@delve/sdk';
-import { livePreparation, preparePf2eActor, setLivePreparation, UNARMED_STRIKE_ID } from '../actors/index.js';
+import {
+  livePreparation,
+  preparePf2eActor,
+  setLivePreparation,
+  UNARMED_STRIKE_ID,
+} from '../actors/index.js';
 import { pf2eEffectLibrary } from '../effects/index.js';
 import { createPf2eActor, createPf2eItem } from '../schemas/index.js';
 import { prepareCheck } from './prepareCheck.js';
@@ -47,11 +52,19 @@ const hero = withItems(
 const ogre = (level = 3): ActorDocument =>
   createPf2eActor('npc', 'Ogre', {
     details: { level },
-    attributes: { ac: 19, hp: { value: 50, max: 50 }, saves: { fortitude: 12, reflex: 6, will: 6 } },
+    attributes: {
+      ac: 19,
+      hp: { value: 50, max: 50 },
+      saves: { fortitude: 12, reflex: 6, will: 6 },
+    },
     traits: { value: ['giant', 'humanoid'], rarity: 'common' },
   });
 
-const place = (actor: ActorDocument, x: number, side: TokenDocument['disposition']): TokenDocument =>
+const place = (
+  actor: ActorDocument,
+  x: number,
+  side: TokenDocument['disposition'],
+): TokenDocument =>
   createDocument('Token', {
     actorId: actor.id,
     name: actor.name,
@@ -73,7 +86,11 @@ interface Setup {
   readonly settings?: Record<string, unknown>;
 }
 
-function inputOf(check: RollCheckRef, setup: Setup, more: Partial<CheckPrepareInput>): CheckPrepareInput {
+function inputOf(
+  check: RollCheckRef,
+  setup: Setup,
+  more: Partial<CheckPrepareInput>,
+): CheckPrepareInput {
   const { self = hero, target = ogre(), squares = 1, ally, edits, settings = {} } = setup;
   const own = place(self, 0, 'friendly');
   const theirs = target && place(target, squares * 100, 'hostile');
@@ -82,7 +99,9 @@ function inputOf(check: RollCheckRef, setup: Setup, more: Partial<CheckPrepareIn
   const actors = new Map([
     [own.id, preparePf2eActor(self, livePreparation())],
     [friendToken.id, preparePf2eActor(friend)],
-    ...(target && theirs ? [[theirs.id, preparePf2eActor(target, livePreparation())] as const] : []),
+    ...(target && theirs
+      ? [[theirs.id, preparePf2eActor(target, livePreparation())] as const]
+      : []),
   ]);
   return {
     check,
@@ -127,10 +146,48 @@ beforeEach(() => pf2eEffectLibrary.setSource(null));
 describe('a strike', () => {
   it('goes against the AC of the target and hides it from the players', () => {
     const check = prepare(strike());
-    expect(check).toMatchObject({ dc: 19, dcHidden: true, flanking: false, dcInfo: { label: 'AC' } });
+    expect(check).toMatchObject({
+      dc: 19,
+      dcHidden: true,
+      flanking: false,
+      dcInfo: { label: 'AC' },
+    });
     expect(check.traits).toEqual(['attack']);
     expect(prepare(strike(), {}, { targetHasPlayerOwner: true }).dcHidden).toBe(false);
     expect(prepare(strike(), { target: null }).dc).toBeUndefined();
+  });
+
+  it('keeps an explicitly GM-only text link DC hidden even when its source is player-owned', () => {
+    const hidden = prepare(
+      { action: 'will', statistic: 'will' },
+      {},
+      {
+        targetHasPlayerOwner: true,
+        link: {
+          params: { type: 'will', dc: '37', showdc: 'gm' },
+          actor: hero,
+          token: null,
+          item: null,
+          hasPlayerOwner: true,
+        },
+      },
+    );
+    expect(hidden).toMatchObject({ dc: 37, dcHidden: true });
+    const publicCheck = prepare(
+      { action: 'will', statistic: 'will' },
+      {},
+      {
+        targetHasPlayerOwner: true,
+        link: {
+          params: { type: 'will', dc: '15', showdc: 'all' },
+          actor: hero,
+          token: null,
+          item: null,
+          hasPlayerOwner: true,
+        },
+      },
+    );
+    expect(publicCheck).toMatchObject({ dc: 15, dcHidden: false });
   });
 
   it('counts rules about the target, its traits and the distance', () => {
@@ -138,8 +195,20 @@ describe('a strike', () => {
       hero,
       effect(
         'Giant Bane',
-        { key: 'FlatModifier', selector: 'strike-attack-roll', type: 'status', value: 2, predicate: ['target:trait:giant'] },
-        { key: 'FlatModifier', selector: 'strike-attack-roll', type: 'circumstance', value: 1, predicate: ['target:enemy', { lte: ['target:distance', 5] }] },
+        {
+          key: 'FlatModifier',
+          selector: 'strike-attack-roll',
+          type: 'status',
+          value: 2,
+          predicate: ['target:trait:giant'],
+        },
+        {
+          key: 'FlatModifier',
+          selector: 'strike-attack-roll',
+          type: 'circumstance',
+          value: 1,
+          predicate: ['target:enemy', { lte: ['target:distance', 5] }],
+        },
       ),
     );
     const plain = prepare(strike()).total;
@@ -151,7 +220,13 @@ describe('a strike', () => {
   it('counts rules of the target about its attacker', () => {
     const target = withItems(
       ogre(),
-      effect('Wary', { key: 'FlatModifier', selector: 'ac', type: 'circumstance', value: 1, predicate: ['origin:type:character'] }),
+      effect('Wary', {
+        key: 'FlatModifier',
+        selector: 'ac',
+        type: 'circumstance',
+        value: 1,
+        predicate: ['origin:type:character'],
+      }),
     );
     expect(prepare(strike(), { target }).dc).toBe(20);
   });
@@ -161,10 +236,17 @@ describe('a strike', () => {
     expect(check).toMatchObject({
       dc: 17,
       flanking: true,
-      dcInfo: { label: 'AC', preadjusted: 19, circumstances: [{ label: 'Off-Guard (Flanked)', value: -2 }] },
+      dcInfo: {
+        label: 'AC',
+        preadjusted: 19,
+        circumstances: [{ label: 'Off-Guard (Flanked)', value: -2 }],
+      },
     });
     // A bow does not flank
-    expect(prepare(strike({ item: bow.id }), { ally: true })).toMatchObject({ dc: 19, flanking: false });
+    expect(prepare(strike({ item: bow.id }), { ally: true })).toMatchObject({
+      dc: 19,
+      flanking: false,
+    });
   });
 
   it('takes -2 for every range increment after the first, but not more than -12', () => {
@@ -184,7 +266,9 @@ describe('a strike', () => {
       effect('Flurry', { key: 'MultipleAttackPenalty', selector: 'attack', value: -3 }),
     );
     expect([map(1, flurry), map(2, flurry)]).toEqual([-3, -6]);
-    expect(prepare(strike()).modifiers.some((m) => m.slug === 'multiple-attack-penalty')).toBe(false);
+    expect(prepare(strike()).modifiers.some((m) => m.slug === 'multiple-attack-penalty')).toBe(
+      false,
+    );
   });
 
   it('gives the target an effect for the time of the roll', () => {
@@ -210,7 +294,12 @@ describe('a strike', () => {
         predicate: [
           'encounter:round:1',
           { lt: [`self:${rank}`, `target:${rank}`] },
-          { or: ['self:participant:initiative:stat:deception', 'self:participant:initiative:stat:stealth'] },
+          {
+            or: [
+              'self:participant:initiative:stat:deception',
+              'self:participant:initiative:stat:stealth',
+            ],
+          },
         ],
         selectors: ['strike-attack-roll'],
         uuid: 'Compendium.pf2e.conditionitems.Item.Off-Guard',
@@ -242,7 +331,8 @@ describe('a strike', () => {
         attributes: { ac: 15, hp: { value: 20, max: 20 }, spellAttack: 11, spellDC: 19 },
         conditions,
       });
-    const cast = (self: ActorDocument) => prepare({ action: 'spell-attack', item: 'none' }, { self });
+    const cast = (self: ActorDocument) =>
+      prepare({ action: 'spell-attack', item: 'none' }, { self });
     expect(cast(caster())).toMatchObject({ total: 11, dc: 19, traits: ['attack'] });
     expect(cast(caster({ frightened: 2 })).total).toBe(9);
   });
@@ -255,8 +345,23 @@ describe('modifiers in the dialog', () => {
       'Aid',
       { key: 'FlatModifier', selector: 'athletics', type: 'circumstance', value: 2, slug: 'aid' },
       { key: 'FlatModifier', selector: 'athletics', type: 'circumstance', value: 1, slug: 'tools' },
-      { key: 'FlatModifier', selector: 'athletics', type: 'status', value: 3, slug: 'on-ice', predicate: ['terrain:ice'] },
-      { key: 'FlatModifier', selector: 'athletics', type: 'status', value: 5, slug: 'secret-one', predicate: ['never'], hideIfDisabled: true },
+      {
+        key: 'FlatModifier',
+        selector: 'athletics',
+        type: 'status',
+        value: 3,
+        slug: 'on-ice',
+        predicate: ['terrain:ice'],
+      },
+      {
+        key: 'FlatModifier',
+        selector: 'athletics',
+        type: 'status',
+        value: 5,
+        slug: 'secret-one',
+        predicate: ['never'],
+        hideIfDisabled: true,
+      },
     ),
   );
   const check: RollCheckRef = { action: 'statistic', statistic: 'athletics' };
@@ -276,25 +381,47 @@ describe('modifiers in the dialog', () => {
     const plain = prepare(check, setup());
     expect(prepare(check, setup({ off: ['aid'] })).total).toBe(plain.total - 1);
     expect(prepare(check, setup({ on: ['on-ice'] })).total).toBe(plain.total + 3);
-    const added = prepare(check, setup({ added: [{ label: 'Rope', value: 4, type: 'circumstance' }] }));
+    const added = prepare(
+      check,
+      setup({ added: [{ label: 'Rope', value: 4, type: 'circumstance' }] }),
+    );
     expect(added.total).toBe(plain.total + 2);
     expect(bySlug(added, 'aid')?.enabled).toBe(false);
     // The dialog counts the same way without the host
-    const rows = stackModifiers(plain.modifiers.map((m) => (m.slug === 'aid' ? { ...m, ignored: true } : m)));
+    const rows = stackModifiers(
+      plain.modifiers.map((m) => (m.slug === 'aid' ? { ...m, ignored: true } : m)),
+    );
     expect(rows.find((m) => m.slug === 'tools')?.enabled).toBe(true);
   });
 });
 
 describe('fortune, misfortune and substitutions', () => {
-  const twice = (keep: 'higher' | 'lower'): Rule => ({ key: 'RollTwice', selector: 'athletics', keep });
-  const assurance: Rule = { key: 'SubstituteRoll', selector: 'athletics', slug: 'assurance', label: 'Assurance', value: 10 };
+  const twice = (keep: 'higher' | 'lower'): Rule => ({
+    key: 'RollTwice',
+    selector: 'athletics',
+    keep,
+  });
+  const assurance: Rule = {
+    key: 'SubstituteRoll',
+    selector: 'athletics',
+    slug: 'assurance',
+    label: 'Assurance',
+    value: 10,
+  };
   const check: RollCheckRef = { action: 'statistic', statistic: 'athletics' };
   const rolled = (rules: Rule[], edits?: RollEdits, reroll = false) =>
-    prepare(check, { self: withItems(hero, effect('Luck', ...rules)), target: null, edits }, { reroll });
+    prepare(
+      check,
+      { self: withItems(hero, effect('Luck', ...rules)), target: null, edits },
+      { reroll },
+    );
 
   it('roll twice once and never on a reroll', () => {
     const { total } = rolled([]);
-    expect(rolled([twice('higher')])).toMatchObject({ formula: `2d20kh1 + ${total}`, tags: ['Fortune'] });
+    expect(rolled([twice('higher')])).toMatchObject({
+      formula: `2d20kh1 + ${total}`,
+      tags: ['Fortune'],
+    });
     expect(rolled([twice('lower')]).formula).toBe(`2d20kl1 + ${total}`);
     expect(rolled([twice('higher'), twice('lower')]).formula).toBe(`1d20 + ${total}`);
     expect(rolled([twice('higher')], undefined, true).formula).toBe(`1d20 + ${total}`);
@@ -311,7 +438,9 @@ describe('fortune, misfortune and substitutions', () => {
       formula: `10 + ${total}`,
       tags: ['Fortune (Assurance)'],
     });
-    expect(rolled([{ ...assurance, required: true }], { substitution: null }).formula).toBe(`10 + ${total}`);
+    expect(rolled([{ ...assurance, required: true }], { substitution: null }).formula).toBe(
+      `10 + ${total}`,
+    );
     // Fortune and misfortune cancel each other
     expect(rolled([assurance, twice('lower')], { substitution: 'assurance' })).toMatchObject({
       formula: `1d20 + ${total}`,
@@ -320,26 +449,45 @@ describe('fortune, misfortune and substitutions', () => {
   });
 
   it('end the effect that gave them', () => {
-    const spent = (check2: PreparedCheck) => check2.settle({ total: 20, natural: 10 }).spentItems?.length;
+    const spent = (check2: PreparedCheck) =>
+      check2.settle({ total: 20, natural: 10 }).spentItems?.length;
     expect(spent(rolled([twice('higher')]))).toBe(1);
     expect(spent(rolled([twice('higher')], { rollTwice: 'normal' }))).toBe(0);
     expect(spent(rolled([{ ...assurance, removeAfterRoll: 'if-enabled' }]))).toBe(0);
-    expect(spent(rolled([{ ...assurance, removeAfterRoll: 'if-enabled' }], { substitution: 'assurance' }))).toBe(1);
+    expect(
+      spent(
+        rolled([{ ...assurance, removeAfterRoll: 'if-enabled' }], { substitution: 'assurance' }),
+      ),
+    ).toBe(1);
     expect(spent(rolled([twice('higher')], undefined, true))).toBe(0);
   });
 });
 
 describe('the result', () => {
-  const settle = (check: PreparedCheck, total: number, natural = 10) => check.settle({ total, natural });
+  const settle = (check: PreparedCheck, total: number, natural = 10) =>
+    check.settle({ total, natural });
 
   it('is changed by one rule only, and names it', () => {
-    const better = (label: string, adjustment: Rule): Rule => ({ key: 'AdjustDegreeOfSuccess', selector: 'strike-attack-roll', label, adjustment });
+    const better = (label: string, adjustment: Rule): Rule => ({
+      key: 'AdjustDegreeOfSuccess',
+      selector: 'strike-attack-roll',
+      label,
+      adjustment,
+    });
     const self = withItems(
       hero,
-      effect('Steady', better('Steady Hand', { failure: 'one-degree-better' }), better('Sure Hand', { success: 'one-degree-better' })),
+      effect(
+        'Steady',
+        better('Steady Hand', { failure: 'one-degree-better' }),
+        better('Sure Hand', { success: 'one-degree-better' }),
+      ),
     );
     const check = prepare(strike(), { self });
-    expect(settle(check, 15)).toMatchObject({ degree: 'success', unadjusted: 'failure', adjustedBy: 'Steady Hand' });
+    expect(settle(check, 15)).toMatchObject({
+      degree: 'success',
+      unadjusted: 'failure',
+      adjustedBy: 'Steady Hand',
+    });
     expect(settle(check, 20)).toMatchObject({ degree: 'criticalSuccess', unadjusted: 'success' });
     expect(settle(check, 5)).toMatchObject({ degree: 'criticalFailure' });
     expect(settle(check, 5).adjustedBy).toBeUndefined();
@@ -349,19 +497,38 @@ describe('the result', () => {
   it('of an incapacitating effect is better for creatures above its level', () => {
     const save = (rank: number) =>
       prepare(
-        { action: 'statistic', statistic: 'will', card: { messageId: 'm', actionId: `card:save:will:${rank}` } },
+        {
+          action: 'statistic',
+          statistic: 'will',
+          card: { messageId: 'm', actionId: `card:save:will:${rank}` },
+        },
         { self: hero, target: ogre() },
         { dc: 20, traits: ['incapacitation', 'mental'] },
       );
-    expect(settle(save(1), 12)).toMatchObject({ degree: 'success', unadjusted: 'failure', adjustedBy: 'Incapacitation' });
+    expect(settle(save(1), 12)).toMatchObject({
+      degree: 'success',
+      unadjusted: 'failure',
+      adjustedBy: 'Incapacitation',
+    });
     expect(settle(save(2), 12)).toMatchObject({ degree: 'failure' });
   });
 
   it('comes with the notes of that result', () => {
-    const note = (text: string, more: Rule = {}): Rule => ({ key: 'Note', selector: 'strike-attack-roll', text, ...more });
+    const note = (text: string, more: Rule = {}): Rule => ({
+      key: 'Note',
+      selector: 'strike-attack-roll',
+      text,
+      ...more,
+    });
     const self = withItems(
       hero,
-      effect('Notes', note('Always'), note('On a hit', { outcome: ['success'], title: 'Hit' }), note('Only on 20', { predicate: ['check:total:natural:20'] }), note('For the GM', { visibility: 'gm' })),
+      effect(
+        'Notes',
+        note('Always'),
+        note('On a hit', { outcome: ['success'], title: 'Hit' }),
+        note('Only on 20', { predicate: ['check:total:natural:20'] }),
+        note('For the GM', { visibility: 'gm' }),
+      ),
     );
     const texts = (setup: Setup, natural: number) =>
       settle(prepare(strike(), { self, ...setup }), 20, natural).notes?.map((n) => n.text);

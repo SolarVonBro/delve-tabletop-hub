@@ -50,9 +50,11 @@ import {
   originOfMessage,
   filterDocumentForUser,
   hiddenCheckParams,
-  journalCheckSourceOf,
+  documentCheckSourceOf,
+  journalCheckReferenceId,
   checkGroup,
-  type JournalCheckOrigin,
+  type DocumentCheckOrigin,
+  type DocumentCheckSource,
   type JournalCheckSource,
   type LinkParams,
   type TextLinkRef,
@@ -162,6 +164,8 @@ import {
   type ClientCommandAction,
   type CombatantAct,
   type ConnectionState,
+  type DocumentRefreshResult,
+  type DocumentRefreshTarget,
   type HostSessionInfo,
   type JournalPageRefreshResult,
   type LobbyCharacterChoice,
@@ -761,6 +765,7 @@ let unsubHostInfo: (() => void) | null = null;
 /** Journal pages currently shown to a player: refreshed from the host after reconnect/open. */
 const activeJournalPages = new Map<string, string>();
 const journalRefreshInFlight = new Map<string, Promise<JournalPageRefreshResult>>();
+const documentRefreshInFlight = new Map<string, Promise<DocumentRefreshResult>>();
 const lobbyPlayers = shallowRef<LobbyPlayerInfo[]>([]);
 const availableCharacters = shallowRef<LobbyCharacterChoice[]>([]);
 const selectedCharacterId = ref<string | null>(null);
@@ -1152,8 +1157,11 @@ function watchClientLink(client: ClientSessionController): void {
   });
   const unsubWelcome = client.state.onWelcome((msg) => {
     // Old dialogs must never become valid again after a reconnect or a new session.
-    openRolls.value = openRolls.value.filter((roll) => !requestHasJournalCheckSource(roll.request));
-    if (msg.resumed) void refreshActiveJournalPages();
+    openRolls.value = openRolls.value.filter((roll) => !requestHasCheckSource(roll.request));
+    if (msg.resumed) {
+      void refreshActiveJournalPages();
+      refreshOpenDocumentSheets();
+    }
   });
   const timer = setInterval(() => {
     const status = client.getStatus();
@@ -1991,10 +1999,18 @@ function handleHudPickAlliance(id: string, ev: MouseEvent): void {
 function handleHudShowNotes(doc: TokenDocument, model: TokenHudModel | null): void {
   const notes = model?.npcExtras?.notes;
   if (!notes) return;
+  const sceneId = sceneWithToken(doc.id)?.id ?? currentSceneRef.value?.id;
   openNpcNotesWindow(floatingWindows, {
     tokenId: doc.id,
+    ...(sceneId ? { sceneId } : {}),
     name: doc.name,
     notes,
+    getNotes: () => {
+      const current = tokenOnAnyScene(doc.id) ?? doc;
+      const actor = getEffectiveActorForToken(current);
+      const fresh = actor ? buildHudModel(current, actor)?.npcExtras?.notes : null;
+      return fresh ?? notes;
+    },
     isGm: isGm.value,
     viewerIsOwner: viewerOwnsToken(doc.id),
   });
@@ -5786,26 +5802,52 @@ function handlePopoutJournal(
   openJournalWindow(floatingWindows, makeJournalHostApi(), entry.id, entry.name, { t }, options);
 }
 
-function journalSourcesOfCard(card: PlayerRoll['card'] | null | undefined): JournalCheckSource[] {
-  const sources: JournalCheckSource[] = [];
+function checkSourceKey(source: DocumentCheckSource): string {
+  if (source.kind === 'journal-page') return `journal:${source.journalEntryId}:${source.pageId}`;
+  return [
+    source.kind,
+    sourceIdOf(source, 'actorId') ?? '',
+    sourceIdOf(source, 'sceneId') ?? '',
+    sourceIdOf(source, 'tokenId') ?? '',
+    sourceIdOf(source, 'itemId') ?? '',
+  ].join(':');
+}
+
+function checkSourcesOfCard(card: PlayerRoll['card'] | null | undefined): DocumentCheckSource[] {
+  const sources: DocumentCheckSource[] = [];
   const add = (link: TextLinkRef | undefined): void => {
     const source = link?.checkSource;
     if (!source) return;
-    if (
-      !sources.some(
-        (known) => known.journalEntryId === source.journalEntryId && known.pageId === source.pageId,
-      )
-    ) {
-      sources.push(source);
-    }
+    const key = checkSourceKey(source);
+    if (!sources.some((known) => checkSourceKey(known) === key)) sources.push(source);
   };
   add(card?.check?.link);
   add(card?.damageRef?.link);
   return sources;
 }
 
-function requestHasJournalCheckSource(request: SheetRollRequest): boolean {
+function requestHasCheckSource(request: SheetRollRequest): boolean {
   return Boolean(request.check?.link?.checkSource || request.damageRef?.link?.checkSource);
+}
+
+function sourceIdOf(source: object, key: string): string | undefined {
+  const value = (source as Record<string, unknown>)[key];
+  return typeof value === 'string' && value ? value : undefined;
+}
+
+function documentRefreshTargetOf(
+  source: Exclude<DocumentCheckSource, { kind: 'journal-page' }>,
+): DocumentRefreshTarget {
+  return {
+    kind: source.kind,
+    ...(sourceIdOf(source, 'actorId') ? { actorId: sourceIdOf(source, 'actorId')! } : {}),
+    ...(sourceIdOf(source, 'itemId') ? { itemId: sourceIdOf(source, 'itemId')! } : {}),
+    ...(sourceIdOf(source, 'sceneId') ? { sceneId: sourceIdOf(source, 'sceneId')! } : {}),
+    ...(sourceIdOf(source, 'tokenId') ? { tokenId: sourceIdOf(source, 'tokenId')! } : {}),
+    ...(sourceIdOf(source, 'referenceId')
+      ? { referenceId: sourceIdOf(source, 'referenceId')! }
+      : {}),
+  };
 }
 
 function refreshJournalPageFromHost(
@@ -5822,6 +5864,82 @@ function refreshJournalPageFromHost(
   });
   journalRefreshInFlight.set(key, task);
   return task;
+}
+
+function sheetMatchesSource(
+  source: Exclude<DocumentCheckSource, { kind: 'journal-page' }>,
+  ctx: SheetContext<ActorDocument | ItemDocument>,
+): boolean {
+  const raw = ctx.getRawDocument();
+  if (!raw) return false;
+  const actorId = sourceIdOf(source, 'actorId');
+  const itemId = sourceIdOf(source, 'itemId');
+  const tokenId = sourceIdOf(source, 'tokenId');
+  if (source.kind === 'actor') {
+    return ctx.documentType === 'Actor' && raw.id === actorId;
+  }
+  if (source.kind === 'embedded-item') {
+    return (
+      ctx.documentType === 'Item' &&
+      raw.id === itemId &&
+      (actorId ? ctx.parentActorId === actorId || ctx.tokenId !== undefined : true)
+    );
+  }
+  if (source.kind === 'item') {
+    return ctx.documentType === 'Item' && raw.id === itemId && !ctx.parentActorId;
+  }
+  if (source.kind === 'token') {
+    return ctx.documentType === 'Actor' && ctx.tokenId === tokenId;
+  }
+  return ctx.documentType === 'Item' && ctx.tokenId === tokenId && raw.id === itemId;
+}
+
+function closeSheetsForSource(
+  source: Exclude<DocumentCheckSource, { kind: 'journal-page' }>,
+): void {
+  for (const win of floatingWindows.stack.list()) {
+    if (!win.id.startsWith('sheet:')) continue;
+    const current = sheetWindowSnapshot(win.id);
+    if (!current.ctx || !sheetMatchesSource(source, current.ctx)) continue;
+    void floatingWindows.close(win.id, { force: true });
+  }
+}
+
+function refreshDocumentTargetFromHost(
+  target: DocumentRefreshTarget,
+  sourceForClose?: Exclude<DocumentCheckSource, { kind: 'journal-page' }>,
+): Promise<DocumentRefreshResult> {
+  const client = remotePlayerClient();
+  if (!client) return Promise.resolve({ status: 'unavailable' });
+  const key = [
+    target.kind,
+    target.actorId ?? '',
+    target.sceneId ?? '',
+    target.tokenId ?? '',
+    target.itemId ?? '',
+    target.referenceId ?? '',
+  ].join(':');
+  const running = documentRefreshInFlight.get(key);
+  if (running) return running;
+  const task = client.state
+    .refreshDocumentSource(target)
+    .then((result) => {
+      if ((result.status === 'forbidden' || result.status === 'missing') && sourceForClose) {
+        closeSheetsForSource(sourceForClose);
+      }
+      return result;
+    })
+    .finally(() => {
+      if (documentRefreshInFlight.get(key) === task) documentRefreshInFlight.delete(key);
+    });
+  documentRefreshInFlight.set(key, task);
+  return task;
+}
+
+function refreshDocumentSourceFromHost(
+  source: Exclude<DocumentCheckSource, { kind: 'journal-page' }>,
+): Promise<DocumentRefreshResult> {
+  return refreshDocumentTargetFromHost(documentRefreshTargetOf(source), source);
 }
 
 function closeJournalWindowsIfEntryGone(entryId: string): void {
@@ -5864,6 +5982,27 @@ function handleJournalCheckUnavailable(source: JournalCheckSource): void {
   });
 }
 
+function handleDocumentCheckUnavailable(
+  source: Exclude<DocumentCheckSource, { kind: 'journal-page' }>,
+): void {
+  void refreshDocumentSourceFromHost(source).then((result) => {
+    if (result.status === 'updated') {
+      notify(t('docs.checks.updated'), 'info');
+    } else if (result.status === 'forbidden') {
+      notify(t('docs.checks.forbidden'), 'warning');
+    } else if (result.status === 'missing') {
+      notify(t('docs.checks.removed'), 'info');
+    } else {
+      notify(t('docs.checks.unavailable'), 'warning');
+    }
+  });
+}
+
+function handleCheckSourceUnavailable(source: DocumentCheckSource): void {
+  if (source.kind === 'journal-page') handleJournalCheckUnavailable(source);
+  else handleDocumentCheckUnavailable(source);
+}
+
 function refreshActiveJournalPages(): void {
   const client = remotePlayerClient();
   if (!client) return;
@@ -5878,6 +6017,84 @@ function refreshActiveJournalPages(): void {
     void refreshJournalPageFromHost(entryId, pageId).then((result) => {
       closeJournalWindowsIfEntryGone(entryId);
       notifyOpenJournalProblem(result);
+    });
+  }
+}
+
+/** On resume, every open actor/item sheet asks the host for its current filtered document. */
+function refreshOpenDocumentSheets(): void {
+  if (!remotePlayerClient()) return;
+  const targets = new Map<
+    string,
+    {
+      target: DocumentRefreshTarget;
+      source: Exclude<DocumentCheckSource, { kind: 'journal-page' }>;
+    }
+  >();
+  for (const win of floatingWindows.stack.list()) {
+    if (!win.id.startsWith('sheet:')) continue;
+    const { ctx } = sheetWindowSnapshot(win.id);
+    if (!ctx || ctx.isCompendiumPreview === true) continue;
+    const raw = ctx.getRawDocument();
+    if (!raw) continue;
+    const tokenId = ctx.tokenId;
+    const token = tokenId ? tokenOnAnyScene(tokenId) : null;
+    const sceneId = tokenId
+      ? (sceneWithToken(tokenId)?.id ?? currentSceneRef.value?.id ?? null)
+      : null;
+    if (ctx.documentType === 'Actor') {
+      if (tokenId && token && !token.actorLink && sceneId) {
+        targets.set(`token:${tokenId}`, {
+          target: { kind: 'token', sceneId, tokenId },
+          source: { kind: 'token', sceneId, tokenId, referenceId: '' },
+        });
+      } else {
+        const actorId = tokenId && token?.actorId ? token.actorId : raw.id;
+        targets.set(`actor:${actorId}`, {
+          target: { kind: 'actor', actorId },
+          source: { kind: 'actor', actorId, referenceId: '' },
+        });
+      }
+      continue;
+    }
+    if (tokenId && token && !token.actorLink && sceneId) {
+      const deltaItems = Array.isArray(token.delta?.items)
+        ? (token.delta.items as ItemDocument[])
+        : [];
+      const inDelta = itemListHasId(deltaItems, raw.id);
+      const parent = ctx.parentActorId ?? token.actorId ?? undefined;
+      if (inDelta) {
+        targets.set(`token-item:${tokenId}:${raw.id}`, {
+          target: { kind: 'token-item', sceneId, tokenId, itemId: raw.id },
+          source: { kind: 'token-item', sceneId, tokenId, itemId: raw.id, referenceId: '' },
+        });
+      } else if (parent) {
+        targets.set(`embedded:${parent}:${raw.id}`, {
+          target: { kind: 'embedded-item', actorId: parent, itemId: raw.id },
+          source: { kind: 'embedded-item', actorId: parent, itemId: raw.id, referenceId: '' },
+        });
+      }
+    } else if (ctx.parentActorId) {
+      targets.set(`embedded:${ctx.parentActorId}:${raw.id}`, {
+        target: { kind: 'embedded-item', actorId: ctx.parentActorId, itemId: raw.id },
+        source: {
+          kind: 'embedded-item',
+          actorId: ctx.parentActorId,
+          itemId: raw.id,
+          referenceId: '',
+        },
+      });
+    } else {
+      targets.set(`item:${raw.id}`, {
+        target: { kind: 'item', itemId: raw.id },
+        source: { kind: 'item', itemId: raw.id, referenceId: '' },
+      });
+    }
+  }
+  for (const { target, source } of targets.values()) {
+    void refreshDocumentTargetFromHost(target, source).then((result) => {
+      if (result.status === 'forbidden') notify(t('docs.checks.forbidden'), 'warning');
+      else if (result.status === 'missing') notify(t('docs.checks.removed'), 'info');
     });
   }
 }
@@ -6680,12 +6897,17 @@ function linkOfPlayer(link: TextLinkRef, user: PlayerRoll['user']): TextLinkRef 
   if (link.checkSource) {
     const resolved = resolveJournalCheckLink(link, user, hostSessionRef.value?.state ?? null);
     // Settle the restored original exactly as the text window does with a visible link.
+    const source = sourceOfText(checkWorld, resolved);
     const known = linkRules().provider?.checkLink?.(resolved.params, sheetLocale.value, {
       isGm: true,
-      source: sourceOfText(checkWorld, resolved),
+      source,
       getSetting: getSystemSetting,
     })?.params;
     return known ? { ...resolved, params: known } : resolved;
+  }
+  if (journalCheckReferenceId(link.params) !== null) {
+    // A service marker without a document source must never degrade into an ordinary roll.
+    throw new HostedCheckUnavailableError();
   }
   const { params, messageId } = link;
   const loose: TextLinkRef = { params: { ...params, showdc: 'gm' } };
@@ -6703,7 +6925,7 @@ function linkOfPlayer(link: TextLinkRef, user: PlayerRoll['user']): TextLinkRef 
   return level >= OWNERSHIP_LEVELS.OWNER ? link : { ...link, params: { ...params, showdc: 'gm' } };
 }
 
-const hasJournalCheckSource = (card: PlayerRoll['card']): boolean =>
+const hasCheckSource = (card: PlayerRoll['card']): boolean =>
   Boolean(card.check?.link?.checkSource || card.damageRef?.link?.checkSource);
 
 /** The card of a player with links the host has checked. */
@@ -6786,7 +7008,7 @@ const playerRollResolver: PlayerRollResolver = {
   prepare(roll) {
     const { formula } = roll;
     const { owns, subject, target } = hostedRoll(roll);
-    if (!owns && hasJournalCheckSource(roll.card)) throw new HostedCheckUnavailableError();
+    if (!owns && hasCheckSource(roll.card)) throw new HostedCheckUnavailableError();
     const card = cardWithCheckedLinks(roll.card, roll.user);
     const request = requestOfCard({ ...card, check: owns ? card.check : undefined }, formula);
     // Damage of a text comes from its creature, whoever clicks on it
@@ -6812,7 +7034,7 @@ const playerRollResolver: PlayerRollResolver = {
   preview(roll) {
     const { owns, subject, target } = hostedRoll(roll);
     if (!owns) {
-      return hasJournalCheckSource(roll.card) ? { error: 'checkUnavailable' } : null;
+      return hasCheckSource(roll.card) ? { error: 'checkUnavailable' } : null;
     }
     const refusal =
       roll.card.check?.initiative && initiativeRefusal(subject.token, roll.speaker.alias);
@@ -6886,17 +7108,30 @@ function textOriginOf(origin: EnricherOrigin): TextOrigin {
   };
 }
 
-const journalCheckOriginOf = (origin: EnricherOrigin): JournalCheckOrigin => {
+const documentCheckOriginOf = (origin: EnricherOrigin): DocumentCheckOrigin => {
   const text = (key: string): string | undefined =>
     typeof origin[key] === 'string' ? (origin[key] as string) : undefined;
-  return { journalEntryId: text('journalEntryId'), pageId: text('pageId') };
+  const tokenId = text('tokenId');
+  const token = tokenId ? tokenOnAnyScene(tokenId) : null;
+  const actorId = text('actorId') ?? token?.actorId ?? undefined;
+  const sceneId =
+    text('sceneId') ??
+    (tokenId ? (sceneWithToken(tokenId)?.id ?? currentSceneRef.value?.id ?? undefined) : undefined);
+  return {
+    journalEntryId: text('journalEntryId'),
+    pageId: text('pageId'),
+    actorId,
+    itemId: text('itemId'),
+    tokenId,
+    sceneId,
+  };
 };
 
 const checkSourceOf = (
   check: ParsedCheckEnricher,
   origin: EnricherOrigin,
-): JournalCheckSource | undefined =>
-  check.checkSource ?? journalCheckSourceOf(check.params, journalCheckOriginOf(origin));
+): DocumentCheckSource | undefined =>
+  check.checkSource ?? documentCheckSourceOf(check.params, documentCheckOriginOf(origin));
 
 const isOwnedByViewer = (doc: Pick<ActorDocument, 'ownership'>): boolean =>
   isGm.value || resolveOwnership(doc.ownership, viewerAcl()) >= OWNERSHIP_LEVELS.OWNER;
@@ -7231,7 +7466,7 @@ function executeResolvedRoll(req: SheetRollRequest, actorId?: string): void {
   const tokenId = req.speakerTokenId ?? selectedTokenHud.value?.document.id ?? null;
   const session = remotePlayerClient();
   if (session) {
-    const journalSources = journalSourcesOfCard(card);
+    const checkSources = checkSourcesOfCard(card);
     sendPlayerCommand(
       session,
       sheetRollCommand({
@@ -7248,9 +7483,9 @@ function executeResolvedRoll(req: SheetRollRequest, actorId?: string): void {
         },
       }),
       undefined,
-      journalSources.length > 0
+      checkSources.length > 0
         ? () => {
-            for (const source of journalSources) handleJournalCheckUnavailable(source);
+            for (const source of checkSources) handleCheckSourceUnavailable(source);
           }
         : undefined,
     );
@@ -7420,7 +7655,7 @@ function planOf(
   const isDamage = request.kind === 'damage';
   if (isDamage ? !request.damageRef : !request.check) return own;
   const card = cardOfRequest({ ...request, edits });
-  const journalSources = journalSourcesOfCard(card);
+  const checkSources = checkSourcesOfCard(card);
   return session.state
     .sendCommand<CheckPreview | DamagePreview | RollRefusal | null>({
       type: 'check.prepare',
@@ -7434,7 +7669,16 @@ function planOf(
     .then(
       (preview) => {
         if (!preview) return own;
-        if ('error' in preview) return { ...own, refusal: preview };
+        if ('error' in preview) {
+          if (preview.error === 'checkUnavailable' && checkSources.length > 0) {
+            for (const source of checkSources) handleCheckSourceUnavailable(source);
+            return {
+              ...own,
+              refusal: { error: 'checkUnavailable', refreshScheduled: true } as const,
+            };
+          }
+          return { ...own, refusal: preview };
+        }
         const asked = { ...request, edits };
         return 'base' in preview
           ? { request: asked, preview: own.preview, damage: preview }
@@ -7443,8 +7687,8 @@ function planOf(
       (err: unknown) => {
         const text = err instanceof Error ? err.message : String(err);
         if (text.includes('CHECK_UNAVAILABLE')) {
-          if (journalSources.length > 0) {
-            for (const source of journalSources) handleJournalCheckUnavailable(source);
+          if (checkSources.length > 0) {
+            for (const source of checkSources) handleCheckSourceUnavailable(source);
             return {
               ...own,
               refusal: { error: 'checkUnavailable', refreshScheduled: true } as const,
@@ -8087,7 +8331,16 @@ function updateActorDoc(
   if (updated) hostSessionRef.value?.state.upsertDocument('Actor', updated);
   // A player's edit is applied optimistically and validated by the host (ACL), which echoes it back.
   const session = remotePlayerClient();
-  if (session) sendPlayerCommand(session, sheetUpdateCommand('Actor', actorId, patch));
+  if (session) {
+    void askHost<{ protectedFields?: string[] }>(
+      session,
+      sheetUpdateCommand('Actor', actorId, patch),
+    ).then((result) => {
+      if (result?.protectedFields?.length) {
+        notify(t('docs.checks.fieldLocked'), 'warning');
+      }
+    });
+  }
   const syncedCanvas = syncTokensOfActor(actorId, patch);
   if (syncedCanvas && isGm.value) {
     commitSceneMutation(t('game.history.objectEdit'), 'sync:actors');
@@ -8594,6 +8847,38 @@ function itemAmong(items: readonly ItemDocument[], itemId: string): ItemDocument
   const own = items.find((it) => it.id === itemId);
   return own ?? pluginManager.registry.getActorItems()?.findNested?.(items, itemId) ?? null;
 }
+function itemListHasId(items: readonly ItemDocument[], itemId: string): boolean {
+  for (const item of items) {
+    if (item.id === itemId) return true;
+    const system = item.system as Record<string, unknown>;
+    const subitems = Array.isArray(system['subitems'])
+      ? (system['subitems'] as ItemDocument[])
+      : [];
+    if (itemListHasId(subitems, itemId)) return true;
+    const spell = system['spell'];
+    if (spell && typeof spell === 'object' && !Array.isArray(spell)) {
+      if (`${item.id}-spell` === itemId) return true;
+      const variants = (spell as Record<string, unknown>)['system'];
+      const list =
+        variants && typeof variants === 'object'
+          ? ((variants as Record<string, unknown>)['variants'] as unknown)
+          : undefined;
+      if (
+        itemId.startsWith(`${item.id}~`) &&
+        Array.isArray(list) &&
+        list.some(
+          (variant) =>
+            variant &&
+            typeof variant === 'object' &&
+            (variant as Record<string, unknown>)['id'] === itemId.slice(item.id.length + 1),
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 /** The items after one of them was edited, or one kept inside another. */
 function withEditedItem(items: readonly ItemDocument[], next: ItemDocument): ItemDocument[] | null {
   return items.some((it) => it.id === next.id)
@@ -8628,6 +8913,7 @@ function buildItemSheetContext(
   return {
     documentType: 'Item',
     parentActorId: parentActorId ?? null,
+    ...(tokenSheet?.tokenId ? { tokenId: tokenSheet.tokenId } : {}),
     getDocument: () => {
       const raw = getRawItem();
       if (!raw) return null;
@@ -8674,7 +8960,14 @@ function buildItemSheetContext(
         const session = remotePlayerClient();
         if (session && edited) {
           const change = edited.id === own.id ? patch : { system: edited.system };
-          sendPlayerCommand(session, sheetUpdateCommand('Item', edited.id, change));
+          void askHost<{ protectedFields?: string[] }>(
+            session,
+            sheetUpdateCommand('Item', edited.id, change),
+          ).then((result) => {
+            if (result?.protectedFields?.length) {
+              notify(t('docs.checks.fieldLocked'), 'warning');
+            }
+          });
         }
         rebuildSearchIndex();
         editorRevision.value += 1;
@@ -11879,6 +12172,7 @@ function closeActiveSessions(): void {
   openRolls.value = [];
   activeJournalPages.clear();
   journalRefreshInFlight.clear();
+  documentRefreshInFlight.clear();
   unsubHostInfo?.();
   unsubHostInfo = null;
   clientSessionRef.value?.disconnect();
@@ -13562,6 +13856,7 @@ onUnmounted(() => {
         :conditions="effectsPanelData.conditions"
         :effects="effectsPanelData.effects"
         :is-gm="isGm"
+        :token-id="effectsPanelData.tokenId"
         can-edit
         @hud-action="
           (id) => effectsPanelData && handleHudActionForToken(effectsPanelData.tokenId, id)

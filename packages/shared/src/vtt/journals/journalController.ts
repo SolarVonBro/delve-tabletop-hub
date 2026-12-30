@@ -17,14 +17,14 @@ import {
   DAMAGE_TAG,
   INLINE_ROLL_TAG,
   formatLinkParams,
+  documentCheckSourceOf,
   isDcHidden,
-  journalCheckSourceOf,
   parseLinkParams,
   checkGroup,
   splitCheckParams,
   splitFlavor,
-  type JournalCheckOrigin,
-  type JournalCheckSource,
+  type DocumentCheckOrigin,
+  type DocumentCheckSource,
   type LinkParams,
 } from '../links/index.js';
 
@@ -54,8 +54,8 @@ export interface ParsedCheckEnricher {
   params: Record<string, string>;
   /** The reader does not know the DC. */
   dcHidden?: boolean;
-  /** The host-side journal check this link points to. */
-  checkSource?: JournalCheckSource;
+  /** The host-side document/journal check this link points to. */
+  checkSource?: DocumentCheckSource;
 }
 
 export interface ParsedDamageEnricher {
@@ -135,7 +135,7 @@ function escapeAttr(val: string): string {
 export function parseCheckEnricher(
   rawParams: string,
   label?: string,
-  origin?: JournalCheckOrigin,
+  origin?: DocumentCheckOrigin,
 ): ParsedCheckEnricher {
   const params = parseLinkParams(rawParams);
   const type = (params['type'] ?? params['value'] ?? 'check').trim().toLowerCase();
@@ -148,7 +148,7 @@ export function parseCheckEnricher(
     .filter(Boolean);
   const defaultLabel = `${basic ? 'Basic ' : ''}${type}${dc !== null ? ` DC ${dc}` : ''}`;
   const dcHidden = isDcHidden(params);
-  const checkSource = journalCheckSourceOf(params, origin);
+  const checkSource = documentCheckSourceOf(params, origin);
   return {
     type,
     dc,
@@ -428,8 +428,7 @@ export function enrichJournalHtml(
         : isDcHidden(params) || !fallbackCheckVisible(params);
       // A passive preview has no resolver, so a hidden DC must not leave the serialized parameters.
       // Active texts keep their existing playable parameters (chat uses host `#index` + hiddenCheckParams).
-      const serialized =
-        hidden && options?.passive === true ? withoutHiddenCheckDc(known) : known;
+      const serialized = hidden && options?.passive === true ? withoutHiddenCheckDc(known) : known;
       const dc = !hidden && known['dc'] ? ` КС ${known['dc']}` : '';
       const display = (
         label ??

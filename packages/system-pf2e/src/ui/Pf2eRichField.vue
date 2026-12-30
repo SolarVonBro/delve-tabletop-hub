@@ -1,7 +1,15 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { SheetContext } from '@delve/sdk';
-import { DuiButton, DuiEnrichedText, DuiIconButton, DuiTextArea, useI18n } from '@delve/ui';
+import { containsHiddenCheckReference } from '@delve/shared';
+import {
+  DuiButton,
+  DuiEnrichedText,
+  DuiIconButton,
+  DuiTextArea,
+  pushToast,
+  useI18n,
+} from '@delve/ui';
 
 /** Formatted text of a sheet: read as it is, changed in the editor after a press on the pencil. */
 const props = defineProps<{
@@ -22,6 +30,16 @@ const draft = ref<string | null>(null);
 watch(draft, (now, before) => {
   if ((now === null) !== (before === null)) emit('editing', now !== null);
 });
+
+const checksLocked = computed(() => containsHiddenCheckReference(props.text));
+
+function startEdit(): void {
+  if (checksLocked.value) {
+    pushToast({ title: t('pf2e.common.richField.checksLocked'), tone: 'warning' });
+    return;
+  }
+  draft.value = props.text;
+}
 
 function save(): void {
   if (draft.value !== null && draft.value !== props.text) emit('save', draft.value);
@@ -45,7 +63,7 @@ function save(): void {
         icon="pencil"
         size="sm"
         :label="t('pf2e.bio.edit', { name: label })"
-        @click="draft = text"
+        @click="startEdit"
       />
     </template>
     <template v-else>

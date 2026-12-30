@@ -46,6 +46,10 @@ export const pf2eUiMessagesRu: MessageDictionary = {
       add: 'Добавить',
       openSheet: 'Открыть лист',
       perceptionShort: 'Вним.',
+      richField: {
+        checksLocked:
+          'Этот текст содержит проверки Мастера. Его нельзя изменить здесь, чтобы не потерять исходные параметры проверок.',
+      },
     },
     browser: {
       omittedTraits: 'Кроме трейтов',
@@ -2048,6 +2052,10 @@ export const pf2eUiMessagesEn: MessageDictionary = {
       add: 'Add',
       openSheet: 'Open Sheet',
       perceptionShort: 'Perc',
+      richField: {
+        checksLocked:
+          'This text contains GM checks. It cannot be edited here so the original check parameters are preserved.',
+      },
     },
     browser: {
       omittedTraits: 'Without traits',

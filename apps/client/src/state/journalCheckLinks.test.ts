@@ -54,4 +54,27 @@ describe('journal-page link resolution on the host', () => {
     const ordinary: TextLinkRef = { params: { type: 'will', dc: '20' } };
     expect(resolveJournalCheckLink(ordinary, { id: 'u1', role: 1 }, null)).toBe(ordinary);
   });
+
+  it('resolves actor, item and token sources through the document resolver', () => {
+    const actorSource = {
+      kind: 'actor' as const,
+      actorId: 'actor-1',
+      referenceId: 'ac:REF.0.0',
+    };
+    const calls: unknown[] = [];
+    const resolver: JournalCheckSourceResolver = {
+      resolveJournalCheckSource: () => ({ ok: false, reason: 'unavailable' }),
+      resolveDocumentCheckSource: (_user, source) => {
+        calls.push(source);
+        return { ok: true, params: { type: 'will', dc: '27', showdc: 'gm' } };
+      },
+    };
+    const resolved = resolveJournalCheckLink(
+      { params: { type: 'will', dc: '#j:ac:REF.0.0' }, checkSource: actorSource },
+      { id: 'u1', role: USER_ROLES.PLAYER },
+      resolver,
+    );
+    expect(resolved.params).toEqual({ type: 'will', dc: '27', showdc: 'gm' });
+    expect(calls).toEqual([actorSource]);
+  });
 });

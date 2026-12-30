@@ -357,8 +357,11 @@ export function openNpcNotesWindow(
   windows: WindowManager,
   params: {
     tokenId: string;
+    sceneId?: string;
     name: string;
     notes: NonNullable<TokenHudNpcExtras['notes']>;
+    /** Re-reads the token's notes from the current workspace after a document refresh. */
+    getNotes?: () => NonNullable<TokenHudNpcExtras['notes']>;
     isGm: boolean;
     viewerIsOwner?: boolean;
   },
@@ -375,8 +378,11 @@ export function openNpcNotesWindow(
     component: NpcNotesWindow,
     props: {
       notes: params.notes,
+      ...(params.getNotes ? { getNotes: params.getNotes } : {}),
       isGm: params.isGm,
       viewerIsOwner: params.viewerIsOwner === true,
+      tokenId: params.tokenId,
+      ...(params.sceneId ? { sceneId: params.sceneId } : {}),
     },
   });
 }

@@ -57,4 +57,59 @@ describe('DuiEnrichedText journal check source', () => {
     expect(origin).toEqual({ journalEntryId: 'journal-1', pageId: 'page-1' });
     wrapper.unmount();
   });
+
+  it('carries actor/item/token identities through parseCheckEnricher from the window origin', async () => {
+    for (const scenario of [
+      {
+        origin: { actorId: 'actor-1', itemId: 'item-1' },
+        content: '@Check[type:will|dc:#j:ec:REF.0.0]{Will}',
+        expected: {
+          kind: 'embedded-item',
+          actorId: 'actor-1',
+          itemId: 'item-1',
+          referenceId: 'ec:REF.0.0',
+        },
+      },
+      {
+        origin: { sceneId: 'scene-1', tokenId: 'token-1', itemId: 'item-1' },
+        content: '@Check[type:will|dc:#j:tic:REF.0.0]{Will}',
+        expected: {
+          kind: 'token-item',
+          sceneId: 'scene-1',
+          tokenId: 'token-1',
+          itemId: 'item-1',
+          referenceId: 'tic:REF.0.0',
+        },
+      },
+      {
+        origin: { actorId: 'actor-1' },
+        content: '@Check[type:will|dc:#j:ac:REF.0.0]{Will}',
+        expected: { kind: 'actor', actorId: 'actor-1', referenceId: 'ac:REF.0.0' },
+      },
+    ] as const) {
+      const onCheck = vi.fn();
+      const Host = defineComponent({
+        setup() {
+          provideEnricherHandlers({ onCheck, repostLabel: () => null });
+          provideEnricherOrigin(
+            () => scenario.origin,
+            () => false,
+            () => false,
+            () => false,
+          );
+          return () => h(DuiEnrichedText, { content: scenario.content, isGm: false });
+        },
+      });
+      const wrapper = mount(Host);
+      const button = wrapper.get('.delve-check-btn');
+      expect(button.attributes('data-dc-hidden')).toBe('true');
+      await button.trigger('click');
+      expect(onCheck).toHaveBeenCalledTimes(1);
+      expect(onCheck.mock.calls[0]![0]).toMatchObject({
+        dcHidden: true,
+        checkSource: scenario.expected,
+      });
+      wrapper.unmount();
+    }
+  });
 });

@@ -1,9 +1,13 @@
 import {
+  OWNERSHIP_LEVELS,
   applyDiff,
   cloneDefault,
   computeDiff,
   filterDocumentForUser,
+  isGamemaster,
+  resolveOwnership,
   type AclUser,
+  type ActorDocument,
   type CoreDocumentType,
   type CoreDocumentTypeMap,
   type HostFilterContext,
@@ -13,6 +17,7 @@ import {
 import type { WireDeltaOp } from '../protocol/index.js';
 
 export const EMBEDDED_ARRAY_FIELDS: Partial<Record<CoreDocumentType, readonly string[]>> = {
+  Actor: ['items'],
   Scene: [
     'tokens',
     'walls',
@@ -124,6 +129,70 @@ function stripFields(
  * - Unhiding an entity automatically emits `embedded.put` / `doc.put` with full filtered data.
  * - Hiding an entity automatically emits `embedded.delete` / `doc.delete` so it vanishes cleanly.
  */
+const equalJson = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Fast path for an actor change when the actor view does not depend on items (GM, owner, or no
+ * view): filter both versions with only the items that changed. Unchanged items produce no item
+ * op through the itemwise diff, so hundreds of unchanged descriptions are not walked per player.
+ * When items are added/removed/reordered, the id sequence differs and the full filter runs (its
+ * diff replaces the whole list, preserving order). Ownership is part of visibility and must match.
+ */
+function reduceActorItemsDelta<K extends CoreDocumentType>(
+  collection: K,
+  beforeDoc: CoreDocumentTypeMap[K] | null,
+  afterDoc: CoreDocumentTypeMap[K] | null,
+  user: AclUser,
+  context?: HostFilterContext,
+): { before: CoreDocumentTypeMap[K]; after: CoreDocumentTypeMap[K] } | null {
+  if (collection !== 'Actor' || !beforeDoc || !afterDoc) return null;
+  const before = beforeDoc as unknown as ActorDocument;
+  const after = afterDoc as unknown as ActorDocument;
+  if (!equalJson(before.ownership, after.ownership)) return null;
+  const viewIndependent =
+    !context?.actorView ||
+    isGamemaster(user) ||
+    resolveOwnership(before.ownership, user) >= OWNERSHIP_LEVELS.OWNER;
+  if (!viewIndependent) return null;
+  const beforeItems = Array.isArray(before.items) ? before.items : [];
+  const afterItems = Array.isArray(after.items) ? after.items : [];
+  if (beforeItems === afterItems && beforeItems.length === 0) {
+    return {
+      before: { ...before, items: [] } as unknown as CoreDocumentTypeMap[K],
+      after: { ...after, items: [] } as unknown as CoreDocumentTypeMap[K],
+    };
+  }
+  if (beforeItems.length !== afterItems.length) return null;
+  const changedBefore: ActorDocument['items'] = [];
+  const changedAfter: ActorDocument['items'] = [];
+  for (let i = 0; i < beforeItems.length; i += 1) {
+    const a = beforeItems[i]!;
+    const b = afterItems[i]!;
+    if (a.id !== b.id) return null;
+    if (a === b || equalJson(a, b)) continue;
+    changedBefore.push(a);
+    changedAfter.push(b);
+  }
+  if (changedBefore.length === 0 && beforeItems.length > 0) {
+    // Same content in cloned arrays: every item would filter identically.
+    return {
+      before: { ...before, items: [] } as unknown as CoreDocumentTypeMap[K],
+      after: { ...after, items: [] } as unknown as CoreDocumentTypeMap[K],
+    };
+  }
+  return {
+    before: { ...before, items: changedBefore } as unknown as CoreDocumentTypeMap[K],
+    after: { ...after, items: changedAfter } as unknown as CoreDocumentTypeMap[K],
+  };
+}
+
 export function computeFilteredOpsForUser<K extends CoreDocumentType>(
   collection: K,
   id: string,
@@ -132,6 +201,17 @@ export function computeFilteredOpsForUser<K extends CoreDocumentType>(
   user: AclUser,
   context?: HostFilterContext,
 ): WireDeltaOp[] {
+  const actorReduced = reduceActorItemsDelta(collection, beforeDoc, afterDoc, user, context);
+  if (actorReduced) {
+    return computeFilteredOpsFull(
+      collection,
+      id,
+      actorReduced.before,
+      actorReduced.after,
+      user,
+      context,
+    );
+  }
   const reduced =
     beforeDoc && afterDoc ? reduceToChangedItems(collection, beforeDoc, afterDoc) : null;
   if (reduced) {
@@ -285,6 +365,20 @@ function diffFilteredDocs<K extends CoreDocumentType>(
       stripFields(beforeRec, embeddedFields),
       stripFields(afterRec, embeddedFields),
     );
+    // Reordered, added or removed actor items keep the old whole-list replacement so the client's
+    // array order stays identical to the host's; item edits in place use itemwise patches.
+    if (collection === 'Actor') {
+      const beforeIds = idsOf(beforeRec['items']);
+      const afterIds = idsOf(afterRec['items']);
+      const sameIds =
+        beforeIds.length === afterIds.length &&
+        beforeIds.every((value, index) => value === afterIds[index]);
+      if (!sameIds) {
+        scalarDiff['items'] = cloneDefault(afterRec['items'] ?? []);
+        ops.push({ kind: 'doc.patch', collection, id, diff: scalarDiff });
+        return ops;
+      }
+    }
     if (Object.keys(scalarDiff).length > 0) {
       ops.push({ kind: 'doc.patch', collection, id, diff: scalarDiff });
     }
