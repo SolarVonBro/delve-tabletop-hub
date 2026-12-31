@@ -2,9 +2,10 @@
 import { computed } from 'vue';
 import {
   cardOfMessage,
+  isEffectAreaShape,
   plainFormula,
   type ChatCardFollowUp,
-  type ChatCardTemplateMeta,
+  type ChatCardAreaMeta,
   type ChatMessageDocument,
   type RollDamageRef,
   type RollOutcomeReport,
@@ -105,12 +106,13 @@ const damageButtons = computed<CardButton[]>(() => {
   );
 });
 
-const area = computed<ChatCardTemplateMeta | null>(() => {
+const area = computed<ChatCardAreaMeta | null>(() => {
   const raw = canUse.value ? card.value?.['template'] : null;
   if (!raw || typeof raw !== 'object') return null;
-  const meta = raw as ChatCardTemplateMeta;
-  const known = ['circle', 'cone', 'ray', 'rect'].includes(meta.t);
-  return known && typeof meta.distance === 'number' && meta.distance > 0 ? meta : null;
+  const meta = raw as ChatCardAreaMeta;
+  return isEffectAreaShape(meta.shape) && typeof meta.distance === 'number' && meta.distance > 0
+    ? meta
+    : null;
 });
 
 const areaButtons = computed<CardButton[]>(() => {

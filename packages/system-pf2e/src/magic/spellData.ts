@@ -1,4 +1,4 @@
-import type { ItemDocument } from '@delve/shared';
+import type { EffectAreaShape, ItemDocument } from '@delve/shared';
 import type {
   DamageCategory,
   DamageType,
@@ -30,7 +30,7 @@ export interface SpellDamagePart {
 }
 
 export interface SpellArea {
-  readonly type: 'burst' | 'cone' | 'emanation' | 'line' | 'square';
+  readonly type: EffectAreaShape;
   readonly value: number;
 }
 

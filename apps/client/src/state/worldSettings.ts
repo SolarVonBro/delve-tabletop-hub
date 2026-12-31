@@ -28,6 +28,7 @@ import type { ExtensionRegistry, SettingChange, SettingDefinition } from '@delve
 import { COMBAT_RESOURCE, COMBAT_SOUNDS, COMBAT_TURN_MARKER } from './combatSettings';
 import { healthStatusTiers, parseHealthStatus, type HealthStatusData } from './healthStatus';
 import { HUD_SETTINGS } from './hudSettings';
+import { WORLD_CLOCK } from './worldClock';
 
 /**
  * World and client settings (phase 20).
@@ -110,14 +111,21 @@ export const CORE_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
     default: true,
     combat: true,
   },
+  // Edited in the settings of the clock
+  {
+    key: WORLD_CLOCK,
+    name: 'game.clock.settingsTitle',
+    scope: 'world',
+    type: 'object',
+    default: null,
+    hidden: true,
+  },
   // Edited in the settings of the combat tracker
   ...[
     { key: COMBAT_RESOURCE, name: 'docs.combat.tracker.resource', type: 'string', default: '' },
     { key: COMBAT_TURN_MARKER, name: 'docs.combat.tracker.marker', type: 'object', default: null },
     { key: COMBAT_SOUNDS, name: 'docs.combat.tracker.sounds', type: 'object', default: null },
-  ].map(
-    (setting) => ({ ...setting, scope: 'world', hidden: true }) as SettingDefinition<unknown>,
-  ),
+  ].map((setting) => ({ ...setting, scope: 'world', hidden: true }) as SettingDefinition<unknown>),
   {
     key: 'playerRollMode',
     name: 'settings.world.playerRollMode',

@@ -1,7 +1,6 @@
 export {
   FogOfWarManager,
-  decodeFogRleBase64,
-  encodeFogRleBase64,
+  PARTY_FOG,
   type FogBrushMode,
   type FogBrushShape,
   type FogGridConfig,

@@ -13,6 +13,32 @@ export interface ActivePing {
   userId: string;
   elapsedMs: number;
   durationMs: number;
+  /** `pull`: how close the GM looks at the scene; the view of the others follows. */
+  zoom?: number;
+}
+
+/** The part of the view that no panel covers, in world coordinates. */
+export interface ClearView {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+/** Where on the edge of the view an arrow points to something outside of it; `null` when it is in view. */
+export function edgeArrow(
+  point: Point,
+  view: ClearView,
+  margin: number,
+): { x: number; y: number; angle: number } | null {
+  const { minX, minY, maxX, maxY } = view;
+  if (point.x >= minX && point.x <= maxX && point.y >= minY && point.y <= maxY) return null;
+  const center = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+  const [dx, dy] = [point.x - center.x, point.y - center.y];
+  const halfW = Math.max(1, (maxX - minX) / 2 - margin);
+  const halfH = Math.max(1, (maxY - minY) / 2 - margin);
+  const t = Math.min(halfW / Math.abs(dx || 1e-6), halfH / Math.abs(dy || 1e-6));
+  return { x: center.x + dx * t, y: center.y + dy * t, angle: Math.atan2(dy, dx) };
 }
 
 export interface PingEventMap {
@@ -52,7 +78,7 @@ export class PingSystem {
     userId: string;
     isGm?: boolean;
     durationMs?: number;
-    pullScale?: number;
+    zoom?: number;
   }): ActivePing {
     const requestedStyle = options.style ?? 'pulse';
     // Only GM may broadcast camera pulls; non-GM pull downgrades cleanly to normal pulse
@@ -68,6 +94,7 @@ export class PingSystem {
       userId: options.userId,
       elapsedMs: 0,
       durationMs: options.durationMs ?? (style === 'alert' ? 1800 : 1400),
+      ...(style === 'pull' && options.zoom ? { zoom: options.zoom } : {}),
     };
 
     this.pings.push(ping);
@@ -77,7 +104,7 @@ export class PingSystem {
       this.bus.emit('ping:cameraPull', {
         x: ping.x,
         y: ping.y,
-        scale: options.pullScale,
+        scale: ping.zoom,
         userId: ping.userId,
       });
     }
@@ -117,7 +144,12 @@ export class PingLayerRenderer {
     this.view.label = 'delve-pings-layer';
   }
 
-  render(pings: readonly ActivePing[], zoomIndependentScale: number): void {
+  render(
+    pings: readonly ActivePing[],
+    zoomIndependentScale: number,
+    /** Pings outside of it are shown by an arrow at its edge. */
+    view: ClearView | null = null,
+  ): void {
     this.view.clear();
     if (pings.length === 0) return;
 
@@ -128,6 +160,11 @@ export class PingLayerRenderer {
       const eased = easeOutCubic(t);
       const fade = 1 - t;
       const color = parseHexColor(ping.color, 0xc9b07a);
+      const arrow = view ? edgeArrow(ping, view, 30 * uiScale) : null;
+      if (arrow) {
+        this.drawArrow(arrow, color, uiScale, fade);
+        continue;
+      }
       const maxR = (ping.style === 'alert' ? 95 : 75) * uiScale;
       const r1 = Math.max(4, maxR * eased);
 
@@ -161,6 +198,25 @@ export class PingLayerRenderer {
         this.view.stroke({ color, width: 2.5 * uiScale, alpha: fade });
       }
     }
+  }
+
+  private drawArrow(
+    { x, y, angle }: { x: number; y: number; angle: number },
+    color: number,
+    uiScale: number,
+    fade: number,
+  ): void {
+    const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+    // Tip, wings and notch of the arrow head, pointing along +X
+    const head = [22, 0, -12, 15, -5, 0, -12, -15].map((value) => value * uiScale);
+    const points: number[] = [];
+    for (let i = 0; i < head.length; i += 2) {
+      points.push(x + head[i]! * cos - head[i + 1]! * sin, y + head[i]! * sin + head[i + 1]! * cos);
+    }
+    const alpha = Math.min(1, fade * 2.5);
+    this.view.poly(points, true);
+    this.view.fill({ color, alpha });
+    this.view.stroke({ color: 0x0b0b0e, width: 2 * uiScale, alpha: alpha * 0.8 });
   }
 
   destroy(): void {

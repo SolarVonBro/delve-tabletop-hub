@@ -271,6 +271,32 @@ describe('PF2e token bars typed on the canvas', () => {
     expect(syncedSmall.texture.scaleX).toBe(0.8);
   });
 
+  it('adds to a step in difficult terrain what the creature does not ignore', () => {
+    const cost = (actor: ActorDocument | null, difficulty: number, distance = 5) =>
+      PF2E_TOKEN_SYNC_PROVIDER.getTerrainCost!(actor, { distance, difficulty, gridDistance: 5 });
+    const walker = preparePf2eActor(createPf2eActor('character', 'Walker', {}));
+    expect([1, 2, 3].map((grade) => cost(walker, grade))).toEqual([5, 10, 15]);
+    // The second diagonal costs 10 feet: difficult terrain adds to it, and does not double it
+    expect(cost(walker, 2, 10)).toBe(15);
+    expect(cost(null, 2)).toBe(10);
+
+    const ignoring = (...grades: string[]) =>
+      preparePf2eActor(
+        createPf2eActor('character', 'Strider', {}, [
+          createPf2eItem('feat', 'Strider', {
+            rules: grades.map((grade) => ({
+              key: 'ActiveEffectLike',
+              mode: 'add',
+              path: `system.movement.terrain.${grade}.ignored`,
+              value: { environment: 'all', feature: 'all' },
+            })),
+          }),
+        ]),
+      );
+    expect([2, 3].map((grade) => cost(ignoring('difficult'), grade))).toEqual([5, 10]);
+    expect([2, 3].map((grade) => cost(ignoring('difficult', 'greater'), grade))).toEqual([5, 5]);
+  });
+
   it('derives vehicle token width/height/depth from details.space and reads parsed swim speed', () => {
     const longship = preparePf2eActor(
       createPf2eActor('vehicle', 'Longship', {

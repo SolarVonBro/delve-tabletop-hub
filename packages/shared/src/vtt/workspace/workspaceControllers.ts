@@ -331,7 +331,7 @@ export interface HotkeyBinding {
   hold?: boolean;
 }
 
-const LAYER_HOTKEYS: HotkeyBinding[] = Array.from({ length: 9 }, (_, i) => ({
+const LAYER_HOTKEYS: HotkeyBinding[] = Array.from({ length: 8 }, (_, i) => ({
   actionId: `layer.${i + 1}`,
   label: `Слой ${i + 1}`,
   combo: `Alt+${i + 1}`,
@@ -366,6 +366,7 @@ export const DEFAULT_HOTKEYS: readonly HotkeyBinding[] = [
   { actionId: 'edit.undo', label: 'Отменить', combo: 'Ctrl+Z', group: 'general' },
   { actionId: 'edit.redo', label: 'Повторить', combo: 'Ctrl+Y', group: 'general' },
   { actionId: 'canvas.fit', label: 'Вписать сцену', combo: 'F', group: 'canvas' },
+  { actionId: 'canvas.gmVision', label: 'Зрение мастера', combo: 'Ctrl+G', group: 'canvas' },
   { actionId: 'token.target', label: 'Выбрать цель', combo: 'T', group: 'canvas' },
   { actionId: 'object.delete', label: 'Удалить выделенное', combo: 'Delete', group: 'canvas' },
   { actionId: 'hud.setActor', label: 'HUD: назначить персонажа', combo: '', group: 'canvas' },

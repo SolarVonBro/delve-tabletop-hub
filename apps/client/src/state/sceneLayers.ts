@@ -1,26 +1,78 @@
-import type { CanvasToolMode, SceneLayerId } from '@delve/engine';
+import type { CanvasToolMode, CanvasToolParams, SceneLayerId } from '@delve/engine';
+import type { WorldPermissionKey } from '@delve/shared';
 
 export type LayerToolAction =
   | 'toggleUnconstrainedMovement'
+  | 'worldClock'
   | 'togglePathfinding'
   | 'autoTarget'
-  | 'clearTemplates'
   | 'toggleOverheadTiles'
   | 'browseTileAssets'
   | 'clearTiles'
+  | 'toggleInterfaceDrawings'
+  | 'configureDrawing'
   | 'clearDrawings'
+  | 'toggleSnap'
   | 'weldWalls'
   | 'closeAllDoors'
   | 'clearWalls'
+  | 'darknessAdjuster'
+  | 'gmVision'
   | 'transitionDay'
   | 'transitionNight'
   | 'toggleGlobalLight'
   | 'resetFog'
   | 'clearLights'
+  | 'previewSounds'
   | 'clearSounds'
+  | 'toggleHoles'
+  | 'toggleTemplateMode'
   | 'clearRegions'
   | 'toggleMapNotes'
   | 'clearNotes';
+
+/** Lines of a tool's hint card: what can be done and with which keys (`game.clips.<item>`). */
+export type ToolClipItem =
+  | 'select'
+  | 'selectMany'
+  | 'selectAll'
+  | 'move'
+  | 'movePoint'
+  | 'moveFree'
+  | 'resize'
+  | 'rotate'
+  | 'rotateLight'
+  | 'copy'
+  | 'edit'
+  | 'editToken'
+  | 'openSheet'
+  | 'openNote'
+  | 'hud'
+  | 'hide'
+  | 'remove'
+  | 'create'
+  | 'createFree'
+  | 'place'
+  | 'corner'
+  | 'cornerUndo'
+  | 'cornerDone'
+  | 'chain'
+  | 'chainEnd'
+  | 'target'
+  | 'targetMany'
+  | 'measure'
+  | 'waypoint'
+  | 'measureEnd'
+  | 'ping'
+  | 'pingAlert'
+  | 'pingPull'
+  | 'split'
+  | 'paint'
+  | 'calibrate'
+  | 'handles'
+  | 'rotateRegion'
+  | 'createAround'
+  | 'even';
 
 export interface SceneLayerToolSpec {
   id: string;
@@ -28,12 +80,21 @@ export interface SceneLayerToolSpec {
   icon: string;
   /** Switches canvas tool mode when set. */
   mode?: CanvasToolMode;
+  /** What the tool draws: several tools share a mode and differ in this. */
+  params?: Pick<Partial<CanvasToolParams>, 'wallPreset'>;
   /** Runs an immediate toggle or action when set. */
   action?: LayerToolAction;
   /** Only shown to the GM even on shared layers. */
   gmOnly?: boolean;
+  /** Only shown to those who have this right. */
+  permission?: WorldPermissionKey;
   /** Visual danger emphasis for destructive clear actions. */
   danger?: boolean;
+  /** Not there while new regions are areas of effects. */
+  plainOnly?: boolean;
+  /** Delve has it and Foundry does not: such tools stand at the end, under a line. */
+  own?: boolean;
+  clip?: readonly ToolClipItem[];
 }
 
 export interface SceneLayerSpec {
@@ -42,10 +103,36 @@ export interface SceneLayerSpec {
   labelKey: string;
   icon: string;
   gmOnly: boolean;
+  /** Only shown to those who have this right. */
+  permission?: WorldPermissionKey;
   defaultToolId: string;
   tools: readonly SceneLayerToolSpec[];
 }
 
+type ToolExtra = Omit<SceneLayerToolSpec, 'id' | 'labelKey' | 'icon'>;
+
+const tool = (id: string, icon: string, extra: ToolExtra): SceneLayerToolSpec => ({
+  id,
+  labelKey: `game.tools.${id}`,
+  icon,
+  ...extra,
+});
+
+/** Works on several layers: one switch for all of them. */
+const SNAP_TOOL = tool('snap', 'magnet', { action: 'toggleSnap' });
+
+const EDIT_CLIP = ['select', 'selectMany', 'selectAll', 'move', 'moveFree'] as const;
+const DRAW_CLIP = ['create', 'createFree'] as const;
+const POLYGON_CLIP = ['corner', 'cornerUndo', 'cornerDone'] as const;
+const WALL_CLIP = ['chain', 'chainEnd', 'createFree'] as const;
+
+const wallTool = (
+  id: string,
+  icon: string,
+  wallPreset: CanvasToolParams['wallPreset'],
+): SceneLayerToolSpec => tool(id, icon, { mode: 'walls', params: { wallPreset }, clip: WALL_CLIP });
+
+/** The layers and tools of Foundry in its order, then those of Delve. */
 export const SCENE_LAYERS: readonly SceneLayerSpec[] = [
   {
     id: 'tokens',
@@ -55,340 +142,238 @@ export const SCENE_LAYERS: readonly SceneLayerSpec[] = [
     gmOnly: false,
     defaultToolId: 'select',
     tools: [
-      { id: 'select', labelKey: 'game.tools.select', icon: 'mouse-pointer-2', mode: 'select' },
-      { id: 'target', labelKey: 'game.tools.target', icon: 'crosshair', mode: 'target' },
-      { id: 'ruler', labelKey: 'game.tools.ruler', icon: 'ruler', mode: 'ruler' },
-      {
-        id: 'unconstrainedMovement',
-        labelKey: 'game.tools.unconstrainedMovement',
-        icon: 'ghost',
+      tool('select', 'mouse-pointer-2', {
+        mode: 'select',
+        clip: [...EDIT_CLIP, 'rotate', 'hud', 'openSheet', 'editToken', 'ping'],
+      }),
+      tool('target', 'crosshair', { mode: 'target', clip: ['target', 'targetMany'] }),
+      tool('ruler', 'ruler', { mode: 'ruler', clip: ['measure', 'waypoint', 'measureEnd'] }),
+      tool('unconstrainedMovement', 'ghost', {
         action: 'toggleUnconstrainedMovement',
         gmOnly: true,
-      },
-      {
-        id: 'tokenPlace',
-        labelKey: 'game.tools.tokenPlace',
-        icon: 'user-plus',
+      }),
+      tool('worldClock', 'clock', { action: 'worldClock' }),
+      tool('tokenPlace', 'user-plus', {
         mode: 'tokenPlace',
         gmOnly: true,
-      },
-      { id: 'ping', labelKey: 'game.tools.ping', icon: 'radio', mode: 'ping' },
-      {
-        id: 'calibrate',
-        labelKey: 'game.tools.calibrateGrid',
-        icon: 'grid-3x3',
+        own: true,
+        clip: ['place'],
+      }),
+      tool('ping', 'radio', { mode: 'ping', own: true, clip: ['place', 'pingAlert', 'pingPull'] }),
+      tool('pathfinding', 'waypoints', { action: 'togglePathfinding', own: true }),
+      tool('calibrateGrid', 'grid-3x3', {
         mode: 'calibrate',
         gmOnly: true,
-      },
-    ],
-  },
-  {
-    id: 'measure',
-    hotkey: 'Alt+2',
-    labelKey: 'game.layers.measure',
-    icon: 'ruler',
-    gmOnly: false,
-    defaultToolId: 'ruler',
-    tools: [
-      { id: 'ruler', labelKey: 'game.tools.ruler', icon: 'ruler', mode: 'ruler' },
-      {
-        id: 'pathfinding',
-        labelKey: 'game.tools.pathfinding',
-        icon: 'waypoints',
-        action: 'togglePathfinding',
-      },
-      { id: 'template', labelKey: 'game.tools.template', icon: 'triangle', mode: 'template' },
-      {
-        id: 'autoTarget',
-        labelKey: 'game.tools.autoTarget',
-        icon: 'target',
-        action: 'autoTarget',
-      },
-      {
-        id: 'clearTemplates',
-        labelKey: 'game.tools.clearTemplates',
-        icon: 'trash-2',
-        action: 'clearTemplates',
-        danger: true,
-      },
+        own: true,
+        clip: ['calibrate'],
+      }),
     ],
   },
   {
     id: 'tiles',
-    hotkey: 'Alt+3',
+    hotkey: 'Alt+2',
     labelKey: 'game.layers.tiles',
     icon: 'layers',
     gmOnly: true,
     defaultToolId: 'tileSelect',
     tools: [
-      {
-        id: 'tileSelect',
-        labelKey: 'game.tools.tileSelect',
-        icon: 'mouse-pointer-2',
+      tool('tileSelect', 'mouse-pointer-2', {
         mode: 'tileSelect',
-      },
-      { id: 'tilePlace', labelKey: 'game.tools.tilePlace', icon: 'image', mode: 'tilePlace' },
-      {
-        id: 'toggleOverheadTiles',
-        labelKey: 'game.tools.toggleOverheadTiles',
-        icon: 'layers',
-        action: 'toggleOverheadTiles',
-      },
-      {
-        id: 'browseTileAssets',
-        labelKey: 'game.tools.browseTileAssets',
-        icon: 'folder-open',
-        action: 'browseTileAssets',
-      },
-      {
-        id: 'clearTiles',
-        labelKey: 'game.tools.clearTiles',
-        icon: 'trash-2',
-        action: 'clearTiles',
-        danger: true,
-      },
+        clip: [...EDIT_CLIP, 'resize', 'rotate', 'copy', 'hud', 'edit', 'remove'],
+      }),
+      tool('tilePlace', 'image', { mode: 'tilePlace', clip: DRAW_CLIP }),
+      tool('browseTileAssets', 'folder-open', { action: 'browseTileAssets' }),
+      tool('toggleOverheadTiles', 'house', { action: 'toggleOverheadTiles' }),
+      SNAP_TOOL,
+      tool('clearTiles', 'trash-2', { action: 'clearTiles', danger: true, own: true }),
     ],
   },
   {
     id: 'drawings',
-    hotkey: 'Alt+4',
+    hotkey: 'Alt+3',
     labelKey: 'game.layers.drawings',
     icon: 'pencil',
     gmOnly: false,
+    permission: 'drawingCreate',
     defaultToolId: 'drawSelect',
     tools: [
-      {
-        id: 'drawSelect',
-        labelKey: 'game.tools.drawSelect',
-        icon: 'mouse-pointer-2',
+      tool('drawSelect', 'mouse-pointer-2', {
         mode: 'drawSelect',
-      },
-      { id: 'draw', labelKey: 'game.tools.drawFreehand', icon: 'brush', mode: 'draw' },
-      { id: 'drawRect', labelKey: 'game.tools.drawRect', icon: 'square', mode: 'drawRect' },
-      {
-        id: 'drawEllipse',
-        labelKey: 'game.tools.drawEllipse',
-        icon: 'circle',
-        mode: 'drawEllipse',
-      },
-      {
-        id: 'drawPolygon',
-        labelKey: 'game.tools.drawPolygon',
-        icon: 'pentagon',
-        mode: 'drawPolygon',
-      },
-      { id: 'drawText', labelKey: 'game.tools.drawText', icon: 'type', mode: 'drawText' },
-      {
-        id: 'clearDrawings',
-        labelKey: 'game.tools.clearDrawings',
-        icon: 'eraser',
-        action: 'clearDrawings',
-        gmOnly: true,
-        danger: true,
-      },
+        clip: [...EDIT_CLIP, 'resize', 'rotate', 'copy', 'hud', 'edit', 'remove'],
+      }),
+      tool('drawRect', 'square', { mode: 'drawRect', clip: DRAW_CLIP }),
+      tool('drawEllipse', 'ellipse', { mode: 'drawEllipse', clip: DRAW_CLIP }),
+      tool('drawPolygon', 'pentagon', { mode: 'drawPolygon', clip: POLYGON_CLIP }),
+      tool('drawFreehand', 'brush', { mode: 'draw', clip: ['create'] }),
+      tool('drawText', 'type', { mode: 'drawText', clip: ['place'] }),
+      tool('interfaceDrawings', 'info', { action: 'toggleInterfaceDrawings' }),
+      SNAP_TOOL,
+      tool('configureDrawing', 'settings', { action: 'configureDrawing' }),
+      tool('clearDrawings', 'trash-2', { action: 'clearDrawings', gmOnly: true, danger: true }),
     ],
   },
   {
     id: 'walls',
-    hotkey: 'Alt+5',
+    hotkey: 'Alt+4',
     labelKey: 'game.layers.walls',
     icon: 'brick-wall',
     gmOnly: true,
     defaultToolId: 'walls',
     tools: [
-      { id: 'walls', labelKey: 'game.tools.wallChain', icon: 'pen-tool', mode: 'walls' },
-      {
-        id: 'wallSelect',
-        labelKey: 'game.tools.wallSelect',
-        icon: 'mouse-pointer-2',
+      tool('wallSelect', 'mouse-pointer-2', {
         mode: 'wallSelect',
-      },
-      { id: 'wallSplit', labelKey: 'game.tools.wallSplit', icon: 'scissors', mode: 'wallSplit' },
-      { id: 'wallWeld', labelKey: 'game.tools.wallWeld', icon: 'magnet', action: 'weldWalls' },
-      {
-        id: 'closeAllDoors',
-        labelKey: 'game.tools.closeAllDoors',
-        icon: 'door-closed',
-        action: 'closeAllDoors',
-      },
-      {
-        id: 'clearWalls',
-        labelKey: 'game.tools.clearWalls',
-        icon: 'trash-2',
-        action: 'clearWalls',
-        danger: true,
-      },
+        clip: [...EDIT_CLIP, 'movePoint', 'copy', 'edit', 'remove'],
+      }),
+      wallTool('walls', 'brick-wall', 'normal'),
+      wallTool('wallTerrain', 'mountain', 'terrain'),
+      wallTool('wallInvisible', 'eye-off', 'invisible'),
+      wallTool('wallEthereal', 'ghost', 'ethereal'),
+      wallTool('wallDoor', 'door-open', 'door'),
+      wallTool('wallSecret', 'key-round', 'secretDoor'),
+      wallTool('wallWindow', 'grid-2x2', 'window'),
+      wallTool('wallClone', 'copy', 'clone'),
+      SNAP_TOOL,
+      tool('closeAllDoors', 'door-closed', { action: 'closeAllDoors' }),
+      tool('clearWalls', 'trash-2', { action: 'clearWalls', danger: true }),
+      tool('wallSplit', 'scissors', { mode: 'wallSplit', own: true, clip: ['split'] }),
+      tool('wallWeld', 'link', { action: 'weldWalls', own: true }),
     ],
   },
   {
     id: 'lighting',
-    hotkey: 'Alt+6',
+    hotkey: 'Alt+5',
     labelKey: 'game.layers.lighting',
     icon: 'lightbulb',
     gmOnly: true,
-    defaultToolId: 'lightSelect',
+    defaultToolId: 'lightPlace',
     tools: [
-      {
-        id: 'lightSelect',
-        labelKey: 'game.tools.lightSelect',
-        icon: 'mouse-pointer-2',
-        mode: 'lightSelect',
-      },
-      { id: 'lightPlace', labelKey: 'game.tools.lightPlace', icon: 'sun', mode: 'lightPlace' },
-      {
-        id: 'darknessPlace',
-        labelKey: 'game.tools.darknessPlace',
-        icon: 'moon',
+      tool('lightPlace', 'lightbulb', {
+        mode: 'lightPlace',
+        clip: [...DRAW_CLIP, 'move', 'selectMany', 'rotateLight', 'copy', 'hide', 'edit', 'remove'],
+      }),
+      tool('darknessAdjuster', 'sun-moon', { action: 'darknessAdjuster' }),
+      tool('gmVision', 'glasses', { action: 'gmVision' }),
+      tool('transitionDay', 'sun', { action: 'transitionDay' }),
+      tool('transitionNight', 'moon', { action: 'transitionNight' }),
+      tool('fogReset', 'cloud-fog', { action: 'resetFog' }),
+      tool('clearLights', 'trash-2', { action: 'clearLights', danger: true }),
+      tool('darknessPlace', 'circle-dot', {
         mode: 'darknessPlace',
-      },
-      {
-        id: 'transitionDay',
-        labelKey: 'game.tools.transitionDay',
-        icon: 'sun',
-        action: 'transitionDay',
-      },
-      {
-        id: 'transitionNight',
-        labelKey: 'game.tools.transitionNight',
-        icon: 'moon',
-        action: 'transitionNight',
-      },
-      {
-        id: 'toggleGlobalLight',
-        labelKey: 'game.tools.toggleGlobalLight',
-        icon: 'lightbulb',
-        action: 'toggleGlobalLight',
-      },
-      { id: 'fogReveal', labelKey: 'game.tools.fogReveal', icon: 'eye', mode: 'fogReveal' },
-      { id: 'fogHide', labelKey: 'game.tools.fogHide', icon: 'cloud-fog', mode: 'fogHide' },
-      { id: 'fogReset', labelKey: 'game.tools.fogReset', icon: 'refresh-cw', action: 'resetFog' },
-      {
-        id: 'clearLights',
-        labelKey: 'game.tools.clearLights',
-        icon: 'trash-2',
-        action: 'clearLights',
-        danger: true,
-      },
+        own: true,
+        clip: [...DRAW_CLIP, 'move', 'hide', 'edit', 'remove'],
+      }),
+      tool('toggleGlobalLight', 'globe', { action: 'toggleGlobalLight', own: true }),
+      tool('fogReveal', 'eye', { mode: 'fogReveal', own: true, clip: ['paint'] }),
+      tool('fogHide', 'eye-off', { mode: 'fogHide', own: true, clip: ['paint'] }),
     ],
   },
   {
     id: 'sounds',
-    hotkey: 'Alt+7',
+    hotkey: 'Alt+6',
     labelKey: 'game.layers.sounds',
     icon: 'volume-2',
     gmOnly: true,
-    defaultToolId: 'soundSelect',
+    defaultToolId: 'soundPlace',
     tools: [
-      {
-        id: 'soundSelect',
-        labelKey: 'game.tools.soundSelect',
-        icon: 'mouse-pointer-2',
-        mode: 'soundSelect',
-      },
-      {
-        id: 'soundPlace',
-        labelKey: 'game.tools.soundPlace',
-        icon: 'volume-1',
+      tool('soundPlace', 'music', {
         mode: 'soundPlace',
-      },
-      {
-        id: 'clearSounds',
-        labelKey: 'game.tools.clearSounds',
-        icon: 'trash-2',
-        action: 'clearSounds',
-        danger: true,
-      },
+        clip: [...DRAW_CLIP, 'move', 'selectMany', 'copy', 'hide', 'edit', 'remove'],
+      }),
+      tool('previewSounds', 'headphones', { action: 'previewSounds' }),
+      tool('clearSounds', 'trash-2', { action: 'clearSounds', danger: true }),
     ],
   },
   {
     id: 'regions',
-    hotkey: 'Alt+8',
+    hotkey: 'Alt+7',
     labelKey: 'game.layers.regions',
     icon: 'shapes',
-    gmOnly: true,
+    gmOnly: false,
+    permission: 'regionCreate',
     defaultToolId: 'regionSelect',
     tools: [
-      {
-        id: 'regionSelect',
-        labelKey: 'game.tools.regionSelect',
-        icon: 'mouse-pointer-2',
+      tool('regionSelect', 'mouse-pointer-2', {
         mode: 'regionSelect',
-      },
-      {
-        id: 'regionRect',
-        labelKey: 'game.tools.regionRect',
-        icon: 'square-dashed',
-        mode: 'regionRect',
-      },
-      {
-        id: 'regionEllipse',
-        labelKey: 'game.tools.regionEllipse',
-        icon: 'circle',
+        clip: [...EDIT_CLIP, 'handles', 'rotateRegion', 'copy', 'edit', 'remove'],
+      }),
+      tool('regionRect', 'square', { mode: 'regionRect', clip: [...DRAW_CLIP, 'even'] }),
+      tool('regionCircle', 'circle', { mode: 'regionCircle', clip: DRAW_CLIP }),
+      tool('regionEllipse', 'ellipse', {
         mode: 'regionEllipse',
-      },
-      {
-        id: 'regionPolygon',
-        labelKey: 'game.tools.regionPolygon',
-        icon: 'pentagon',
+        plainOnly: true,
+        clip: [...DRAW_CLIP, 'even'],
+      }),
+      tool('regionCone', 'triangle', { mode: 'regionCone', clip: DRAW_CLIP }),
+      tool('regionRing', 'circle-dot', { mode: 'regionRing', clip: DRAW_CLIP }),
+      tool('regionLine', 'minus', { mode: 'regionLine', clip: DRAW_CLIP }),
+      tool('regionEmanation', 'radio', {
+        mode: 'regionEmanation',
+        clip: ['createAround', 'createFree'],
+      }),
+      tool('regionPolygon', 'pentagon', {
         mode: 'regionPolygon',
-      },
-      {
-        id: 'clearRegions',
-        labelKey: 'game.tools.clearRegions',
-        icon: 'trash-2',
-        action: 'clearRegions',
-        danger: true,
-      },
+        plainOnly: true,
+        clip: POLYGON_CLIP,
+      }),
+      tool('regionHoles', 'eraser', { action: 'toggleHoles', plainOnly: true }),
+      SNAP_TOOL,
+      tool('templateMode', 'ruler', { action: 'toggleTemplateMode' }),
+      tool('clearRegions', 'trash-2', { action: 'clearRegions', danger: true }),
+      tool('autoTarget', 'target', { action: 'autoTarget', own: true }),
     ],
   },
   {
     id: 'notes',
-    hotkey: 'Alt+9',
+    hotkey: 'Alt+8',
     labelKey: 'game.layers.notes',
     icon: 'map-pin',
     gmOnly: false,
     defaultToolId: 'noteSelect',
     tools: [
-      {
-        id: 'noteSelect',
-        labelKey: 'game.tools.noteSelect',
-        icon: 'mouse-pointer-2',
+      tool('noteSelect', 'mouse-pointer-2', {
         mode: 'noteSelect',
-      },
-      {
-        id: 'notePlace',
-        labelKey: 'game.tools.notePlace',
-        icon: 'map-pin',
+        clip: [...EDIT_CLIP, 'copy', 'openNote', 'remove'],
+      }),
+      tool('notePlace', 'map-pin', {
         mode: 'notePlace',
-        gmOnly: true,
-      },
-      {
-        id: 'toggleMapNotes',
-        labelKey: 'game.tools.toggleMapNotes',
-        icon: 'eye',
-        action: 'toggleMapNotes',
-      },
-      {
-        id: 'clearNotes',
-        labelKey: 'game.tools.clearNotes',
-        icon: 'trash-2',
-        action: 'clearNotes',
-        gmOnly: true,
-        danger: true,
-      },
+        permission: 'noteCreate',
+        clip: ['place', 'createFree'],
+      }),
+      tool('toggleMapNotes', 'eye', { action: 'toggleMapNotes' }),
+      tool('clearNotes', 'trash-2', { action: 'clearNotes', gmOnly: true, danger: true }),
     ],
   },
 ];
 
-export function getVisibleSceneLayers(isGm: boolean): SceneLayerSpec[] {
-  return SCENE_LAYERS.filter((layer) => isGm || !layer.gmOnly);
+/** Layers with their tools as this person may use them. */
+export function getVisibleSceneLayers(viewer: {
+  isGm: boolean;
+  may: (key: WorldPermissionKey) => boolean;
+  /** The clock of the world is there for this person. */
+  clock?: boolean;
+  /** New regions are areas of effects (`CanvasToolParams.templateMode`). */
+  templateMode?: boolean;
+}): SceneLayerSpec[] {
+  const shown = ({ gmOnly, permission }: Pick<SceneLayerToolSpec, 'gmOnly' | 'permission'>) =>
+    viewer.isGm || (!gmOnly && (!permission || viewer.may(permission)));
+  return SCENE_LAYERS.filter(shown).map((layer) => ({
+    ...layer,
+    tools: layer.tools.filter(
+      (item) =>
+        shown(item) &&
+        (item.action !== 'worldClock' || viewer.clock === true) &&
+        !(item.plainOnly && viewer.templateMode),
+    ),
+  }));
 }
 
-export function getVisibleToolsForLayer(
-  layerId: SceneLayerId,
-  isGm: boolean,
-): SceneLayerToolSpec[] {
-  const layer = SCENE_LAYERS.find((l) => l.id === layerId);
-  if (!layer) return [];
-  return layer.tools.filter((tool) => isGm || !tool.gmOnly);
+/** Whether the tool is the one in use: its mode, and what it draws, are those of the canvas. */
+export function isToolInUse(
+  { mode, params }: SceneLayerToolSpec,
+  current: { mode: CanvasToolMode; params: CanvasToolParams },
+): boolean {
+  if (!mode || mode !== current.mode) return false;
+  return Object.entries(params ?? {}).every(
+    ([key, value]) => current.params[key as keyof CanvasToolParams] === value,
+  );
 }

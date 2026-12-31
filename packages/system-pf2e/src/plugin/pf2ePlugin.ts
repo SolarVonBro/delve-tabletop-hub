@@ -1,4 +1,5 @@
 import { readFeatSettings } from '../feats/index.js';
+import { PF2E_CALENDARS } from '../world/calendars.js';
 import { USER_ROLES, createDocument, type ActorDocument, type ItemDocument } from '@delve/shared';
 import type {
   DelvePluginManifest,
@@ -446,6 +447,7 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
 
       // 2. World Settings (PF2e Remaster Variant Rules & defaults)
       ctx.registerWorldSettings(PF2E_WORLD_SETTINGS);
+      for (const calendar of PF2E_CALENDARS) ctx.registerCalendar(calendar);
 
       // 3. All 7 PF2e Actor Types
       for (const actorDef of PF2E_ACTOR_DEFINITIONS) {

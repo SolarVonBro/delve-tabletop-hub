@@ -14,6 +14,7 @@ import type {
   ActorPanelRegistration,
   ActorTypeDefinition,
   CanvasLayerRegistration,
+  CalendarRegistration,
   CharacterBuilderRegistration,
   ChatCardActionRegistration,
   CombatAutomationProvider,
@@ -97,6 +98,7 @@ export class ExtensionRegistry {
   private compendiumBrowser: ScopedEntry<SystemCompendiumBrowserRegistration> | null = null;
   private characterBuilder: ScopedEntry<CharacterBuilderRegistration> | null = null;
   private readonly systemTools: Array<ScopedEntry<SystemToolRegistration>> = [];
+  private readonly calendars: Array<ScopedEntry<CalendarRegistration>> = [];
   private gridRules: ScopedEntry<GridRulesDefinition> | null = null;
   private combatHooks: ScopedEntry<CombatHooksDefinition> | null = null;
   private delveActorMapper: ScopedEntry<DelveActorMapper> | null = null;
@@ -704,6 +706,16 @@ export class ExtensionRegistry {
 
   getSystemTool(id: string): SystemToolRegistration | null {
     return this.systemTools.find((e) => e.item.id === id)?.item ?? null;
+  }
+
+  registerCalendar(pluginId: string, reg: CalendarRegistration): Disposable {
+    const entry = { pluginId, item: reg };
+    this.calendars.push(entry);
+    return () => this.removeFromArray(this.calendars, entry);
+  }
+
+  getCalendars(): CalendarRegistration[] {
+    return this.calendars.map((e) => e.item);
   }
 
   registerDelveActorMapper(pluginId: string, mapper: DelveActorMapper): Disposable {

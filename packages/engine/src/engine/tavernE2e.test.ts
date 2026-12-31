@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { LevelManager } from '../levels/index.js';
-import { RegionEngine } from '../regions/index.js';
+import { RegionEngine, tokensInRegion, wallTest } from '../regions/index.js';
 import { SmartRuler } from '../ruler/index.js';
-import { getTokensAffectedByTemplate } from '../templates/index.js';
 import { WallBvh } from '../walls/index.js';
 import { createMultiStoryTavernScene } from './demoScene.js';
 
@@ -79,11 +78,9 @@ describe('Phase 4 Readiness E2E: Multi-Story Tavern (2 Floors + Roof + Stairs Re
     expect(visibleFromF2.some((t) => t.id === 'tavern-bandit-f1')).toBe(true);
     expect(visibleFromF2.some((t) => t.id === 'tavern-barkeep')).toBe(false);
 
-    // 5. PF2e 15-ft Cone template detects the Floor 1 bandit accurately for 1-click Auto-Target
-    const coneHits = getTokensAffectedByTemplate(scene.templates[0]!, scene.tokens, scene.grid, {
-      bvh,
-      isGm: true,
-    });
+    // 5. A cone of 15 feet finds the bandit on Floor 1
+    const cone = scene.regions.find((region) => region.id === 'region-cone-demo')!;
+    const coneHits = tokensInRegion(cone, scene.tokens, scene.grid, wallTest(bvh));
     expect(coneHits.some((t) => t.id === 'tavern-bandit-f1')).toBe(true);
     expect(journalsById?.size).toBe(1);
   });

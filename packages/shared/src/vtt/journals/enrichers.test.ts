@@ -24,16 +24,15 @@ describe('Phase 26 — Universal Enrichers & Rich Chat Card Metadata', () => {
     expect(dmg.options).toEqual(['area-damage']);
 
     const burst = parseTemplateEnricher('type:burst|distance:20');
-    expect(burst.templateType).toBe('circle');
+    expect(burst.shape).toBe('burst');
     expect(burst.distance).toBe(20);
 
     const cone = parseTemplateEnricher('type:cone|distance:15');
-    expect(cone.templateType).toBe('cone');
+    expect(cone.shape).toBe('cone');
     expect(cone.distance).toBe(15);
-    expect(cone.angle).toBe(90);
 
     const line = parseTemplateEnricher('type:line|distance:30|width:5');
-    expect(line.templateType).toBe('ray');
+    expect(line.shape).toBe('line');
     expect(line.distance).toBe(30);
     expect(line.width).toBe(5);
   });
@@ -122,8 +121,13 @@ describe('Phase 26 — Universal Enrichers & Rich Chat Card Metadata', () => {
       {
         title: 'Применение урона',
         content: '',
-        template: { t: 'circle', distance: 20 },
-        damageReport: { tokenId: 'tok-1', actorId: 'act-1', name: 'Гоблин', text: '{actor} получает 10 урона.' },
+        template: { shape: 'burst', distance: 20 },
+        damageReport: {
+          tokenId: 'tok-1',
+          actorId: 'act-1',
+          name: 'Гоблин',
+          text: '{actor} получает 10 урона.',
+        },
         damageUndo: { hp: 10 },
       },
       { author: gm },

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { EFFECT_AREA_SHAPES } from '@delve/shared';
 import { DuiNumberField, DuiSelect, type SelectOption, useI18n } from '@delve/ui';
 import { rec, text } from '../../../hud/shared.js';
 import type { SpellArea } from '../../../magic/index.js';
@@ -18,10 +19,9 @@ const props = defineProps<{
 const emit = defineEmits<{ change: [area: SpellArea | null] }>();
 const { t } = useI18n();
 
-const SHAPES = ['burst', 'cone', 'emanation', 'line', 'square'] as const;
 const shapes = computed<SelectOption<string>[]>(() => [
   ...(props.required ? [] : [{ value: '', label: '—' }]),
-  ...SHAPES.map((value) => ({ value, label: SPELL_AREA_LABELS[value][props.locale] })),
+  ...EFFECT_AREA_SHAPES.map((value) => ({ value, label: SPELL_AREA_LABELS[value][props.locale] })),
 ]);
 const size = computed(() => Number(rec(props.area).value) || null);
 const shape = computed(() => text(rec(props.area).type));

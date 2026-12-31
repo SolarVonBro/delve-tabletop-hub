@@ -1,6 +1,7 @@
 import { Graphics } from 'pixi.js';
 import type { PerformanceProfile, SceneDocument, TileDocument } from '@delve/shared';
 import { clamp, type Bounds, type Point } from '../math/index.js';
+import { pointInBox } from '../objects/objectGeometry.js';
 import { PERFORMANCE_PRESET_CONFIGS } from '../preferences/index.js';
 import type { RegionEngine } from '../regions/index.js';
 
@@ -65,14 +66,7 @@ export function isPointUnderWeatherCover(
     if (!tile.overhead || tile.hidden) continue;
     // Roof tiles sit at or above the viewed floor level and shield everything underneath
     if (tile.elevation < activeElevation) continue;
-    if (
-      point.x >= tile.x &&
-      point.x <= tile.x + tile.width &&
-      point.y >= tile.y &&
-      point.y <= tile.y + tile.height
-    ) {
-      return true;
-    }
+    if (pointInBox(point, tile)) return true;
   }
   return false;
 }

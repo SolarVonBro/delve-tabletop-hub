@@ -131,7 +131,7 @@ describe('Phase 26 — DuiEnrichedText, CheckDialog & Rich ChatTab Cards', () =>
       {},
     );
     expect(onTemplate).toHaveBeenCalledWith(
-      expect.objectContaining({ templateType: 'circle', distance: 20 }),
+      expect.objectContaining({ shape: 'burst', distance: 20 }),
       expect.any(MouseEvent),
       {},
     );
@@ -196,7 +196,9 @@ describe('Phase 26 — DuiEnrichedText, CheckDialog & Rich ChatTab Cards', () =>
         line('unseen', { enabled: false, ignored: true, hidden: true }),
       ],
       total: 9,
-      substitutions: [{ slug: 'assurance', label: 'Assurance', value: 10, selected: false, required: false }],
+      substitutions: [
+        { slug: 'assurance', label: 'Assurance', value: 10, selected: false, required: false },
+      ],
       rollTwice: 'normal',
       traits: ['attack'],
       itemTraits: [],
@@ -276,8 +278,23 @@ describe('Phase 26 — DuiEnrichedText, CheckDialog & Rich ChatTab Cards', () =>
       base: '(1d8 + 4)[slashing]',
       formula: '{(2 * (1d8 + 5))[slashing],1d6[persistent,fire]}',
       dice: [
-        { slug: 'die:flaming', label: 'Пылающая', value: '1d6', damageType: 'fire', category: 'persistent', enabled: true },
-        { slug: 'die:secret', label: 'unseen', value: '1d6', damageType: null, category: null, enabled: false, hidden: true },
+        {
+          slug: 'die:flaming',
+          label: 'Пылающая',
+          value: '1d6',
+          damageType: 'fire',
+          category: 'persistent',
+          enabled: true,
+        },
+        {
+          slug: 'die:secret',
+          label: 'unseen',
+          value: '1d6',
+          damageType: null,
+          category: null,
+          enabled: false,
+          hidden: true,
+        },
       ],
       modifiers: [
         {
@@ -295,7 +312,13 @@ describe('Phase 26 — DuiEnrichedText, CheckDialog & Rich ChatTab Cards', () =>
       itemTraits: [],
     };
     const wrapper = mount(DamageDialog, {
-      props: { preview, kinds: KINDS, defaultRollMode: 'public', showByDefault: true, targetName: 'Гоблин' },
+      props: {
+        preview,
+        kinds: KINDS,
+        defaultRollMode: 'public',
+        showByDefault: true,
+        targetName: 'Гоблин',
+      },
       global: { plugins: [makeUi()], stubs: { teleport: true } },
     });
     expect(wrapper.text()).toContain('Критический бросок урона');
@@ -303,7 +326,9 @@ describe('Phase 26 — DuiEnrichedText, CheckDialog & Rich ChatTab Cards', () =>
     expect(wrapper.text()).not.toContain('unseen');
     expect(wrapper.get('[data-testid="damage-dialog-base"]').text()).toContain('1d8 + 4');
     expect(wrapper.get('[data-testid="damage-dialog-die"]').text()).toContain('1d6');
-    expect(wrapper.get('[data-testid="roll-dialog-confirm"]').text()).toMatch(/2 \* \(1d8 \+ 5\).*\+.*1d6/s);
+    expect(wrapper.get('[data-testid="roll-dialog-confirm"]').text()).toMatch(
+      /2 \* \(1d8 \+ 5\).*\+.*1d6/s,
+    );
 
     await wrapper.get('[data-testid="damage-dialog-die"] input').setValue(false);
     expect(wrapper.emitted('edit')!.at(-1)).toEqual([{ off: ['die:flaming'], on: [] }]);
@@ -326,7 +351,9 @@ describe('Phase 26 — DuiEnrichedText, CheckDialog & Rich ChatTab Cards', () =>
   it('an attack card offers damage and critical damage, a damage card tells the types apart', async () => {
     knowDamage();
     const gm = { id: 'gm-1', name: 'Мастер', role: USER_ROLES.GM };
-    const chat = new ChatController({ diceEngine: new DiceEngine(new SequenceRandomSource([18, 5, 3, 6])) });
+    const chat = new ChatController({
+      diceEngine: new DiceEngine(new SequenceRandomSource([18, 5, 3, 6])),
+    });
     const attack = chat.postStructuredRoll(
       {
         label: 'Удар мечом',
@@ -354,7 +381,13 @@ describe('Phase 26 — DuiEnrichedText, CheckDialog & Rich ChatTab Cards', () =>
     expect(damage.rolls[1]).toMatchObject({ kind: 'damage', splashOnly: true, total: 3 });
 
     const wrapper = mount(ChatTab, {
-      props: { messages: [attack, damage], rollMode: 'public', isGm: true, canUseCard: () => true, damageKinds: KINDS },
+      props: {
+        messages: [attack, damage],
+        rollMode: 'public',
+        isGm: true,
+        canUseCard: () => true,
+        damageKinds: KINDS,
+      },
       global: { plugins: [makeUi()] },
     });
     const buttons = wrapper.findAll('[data-testid="chat-roll-damage"]');
@@ -367,7 +400,9 @@ describe('Phase 26 — DuiEnrichedText, CheckDialog & Rich ChatTab Cards', () =>
     ]);
     const rolls = wrapper.findAll('[data-testid="chat-damage"]');
     expect(rolls).toHaveLength(2);
-    expect(rolls[0]!.get('[data-testid="chat-damage-parts"]').text().replace(/\s+/g, '')).toBe('12+3+1d4');
+    expect(rolls[0]!.get('[data-testid="chat-damage-parts"]').text().replace(/\s+/g, '')).toBe(
+      '12+3+1d4',
+    );
     expect(wrapper.text()).toContain('Пылающая +1d6');
     // Fire heals nobody
     expect(wrapper.find('[data-testid="chat-apply-heal"]').exists()).toBe(false);
@@ -419,7 +454,7 @@ describe('Phase 26 — DuiEnrichedText, CheckDialog & Rich ChatTab Cards', () =>
       {
         title: 'Применение урона',
         content: '',
-        template: { t: 'circle', distance: 20 },
+        template: { shape: 'burst', distance: 20 },
         damageReport: {
           tokenId: 't1',
           actorId: null,
@@ -440,14 +475,25 @@ describe('Phase 26 — DuiEnrichedText, CheckDialog & Rich ChatTab Cards', () =>
         blockingShields: () => [],
         rerollsOf: (msg) =>
           msg.id === attackMsg.id
-            ? [{ id: 'hero-points', label: 'Перебросить', button: 'Переброс (ОГ)', spent: '', icon: 'sparkles', payerId: 'a' }]
+            ? [
+                {
+                  id: 'hero-points',
+                  label: 'Перебросить',
+                  button: 'Переброс (ОГ)',
+                  spent: '',
+                  icon: 'sparkles',
+                  payerId: 'a',
+                },
+              ]
             : null,
       },
       global: { plugins: [ui] },
     });
 
     expect(wrapper.find('.card-icon').exists()).toBe(true);
-    expect(wrapper.get('[data-testid="chat-damage-text"]').text()).toBe('Гоблин получает 13 урона.');
+    expect(wrapper.get('[data-testid="chat-damage-text"]').text()).toBe(
+      'Гоблин получает 13 урона.',
+    );
     expect(wrapper.find('[data-testid="chat-damage-details"]').exists()).toBe(false);
     await wrapper.get('[data-testid="chat-damage-info"]').trigger('click');
     expect(wrapper.get('[data-testid="chat-damage-details"]').text()).toBe('Слабость: огонь +5');
@@ -458,7 +504,9 @@ describe('Phase 26 — DuiEnrichedText, CheckDialog & Rich ChatTab Cards', () =>
     await wrapper.find('[data-testid="chat-hero-reroll"]').trigger('click');
     await wrapper.find('[data-testid="chat-apply-half"]').trigger('click', { shiftKey: true });
     await wrapper.find('[data-testid="chat-shield-block"]').trigger('click');
-    expect(wrapper.get('[data-testid="chat-shield-block"]').attributes('aria-pressed')).toBe('true');
+    expect(wrapper.get('[data-testid="chat-shield-block"]').attributes('aria-pressed')).toBe(
+      'true',
+    );
     await wrapper.find('[data-testid="chat-undo-damage"]').trigger('click');
 
     const actions = (wrapper.emitted('chat-action') ?? []).map(
@@ -475,10 +523,24 @@ describe('Phase 26 — DuiEnrichedText, CheckDialog & Rich ChatTab Cards', () =>
 
   it('offers for damage what makes sense, and lets a creature with two shields choose', async () => {
     const part = (kinds: string[], more = {}) => ({ kinds, persistent: false, ...more });
-    const buttons = (roll: Record<string, unknown>, blockingShields?: () => { id: string; name: string; hint: string }[] | null) =>
-      mount(ChatDamageButtons, { props: { roll, blockingShields }, global: { plugins: [makeUi()] } });
-    const labels = (roll: Record<string, unknown>) => buttons(roll).findAll('button').map((b) => b.text());
-    expect(labels({ damage: { parts: [part(['damage'])] } })).toEqual(['Урон', 'Половина', 'Двойной', 'Блок']);
+    const buttons = (
+      roll: Record<string, unknown>,
+      blockingShields?: () => { id: string; name: string; hint: string }[] | null,
+    ) =>
+      mount(ChatDamageButtons, {
+        props: { roll, blockingShields },
+        global: { plugins: [makeUi()] },
+      });
+    const labels = (roll: Record<string, unknown>) =>
+      buttons(roll)
+        .findAll('button')
+        .map((b) => b.text());
+    expect(labels({ damage: { parts: [part(['damage'])] } })).toEqual([
+      'Урон',
+      'Половина',
+      'Двойной',
+      'Блок',
+    ]);
     expect(labels({ damage: { parts: [part(['healing'])] } })).toEqual(['Лечение']);
     expect(labels({ damage: { parts: [part(['damage', 'healing'])] } })).toHaveLength(5);
     expect(labels({ damage: { parts: [part(['damage'])] }, splashOnly: true })).toEqual([
@@ -486,7 +548,9 @@ describe('Phase 26 — DuiEnrichedText, CheckDialog & Rich ChatTab Cards', () =>
       'Половина',
       'Двойной',
     ]);
-    expect(labels({ damage: { parts: [part(['damage'], { persistent: true })] } })).not.toContain('Блок');
+    expect(labels({ damage: { parts: [part(['damage'], { persistent: true })] } })).not.toContain(
+      'Блок',
+    );
 
     const roll = { damage: { parts: [part(['damage'])] } };
     const one = buttons(roll, () => []);
@@ -522,7 +586,11 @@ describe('Phase 26 — DuiEnrichedText, CheckDialog & Rich ChatTab Cards', () =>
       targetName: 'Гоблин',
       dc: 17,
       dcHidden: true,
-      dcInfo: { label: 'КБ', preadjusted: 19, circumstances: [{ label: 'Взят в тиски', value: -2 }] },
+      dcInfo: {
+        label: 'КБ',
+        preadjusted: 19,
+        circumstances: [{ label: 'Взят в тиски', value: -2 }],
+      },
       degreeOfSuccess: 'success',
       unadjustedDegree: 'failure',
       adjustedBy: 'Верная рука',
@@ -536,7 +604,14 @@ describe('Phase 26 — DuiEnrichedText, CheckDialog & Rich ChatTab Cards', () =>
     // The host leaves the DC out for the players
     const { dc: _dc, dcHidden: _hidden, dcInfo: _info, ...seen } = roll;
     expect(lines(card(seen, false))).toEqual(['Цель: Гоблин', 'Результат:ПромахПопадание']);
-    const save = { kind: 'save', total: 12, dc: 20, degreeOfSuccess: 'failure', targetName: 'Лич', check: { card: {} } };
+    const save = {
+      kind: 'save',
+      total: 12,
+      dc: 20,
+      degreeOfSuccess: 'failure',
+      targetName: 'Лич',
+      check: { card: {} },
+    };
     expect(lines(card(save, true))).toEqual(['Источник: Лич (КС 20)', 'Результат:Провална -8']);
   });
 
@@ -544,7 +619,8 @@ describe('Phase 26 — DuiEnrichedText, CheckDialog & Rich ChatTab Cards', () =>
     const chat = new ChatController({ diceEngine: new DiceEngine(new SeededRandomSource(1)) });
     const gm = { id: 'gm-1', name: 'Мастер', role: USER_ROLES.GM };
     const player = { id: 'player-1', name: 'Игрок', role: USER_ROLES.PLAYER };
-    const post = (author: Parameters<typeof chat.postCard>[1]['author']) => chat.postCard({ title: 'Карточка', content: '' }, { author });
+    const post = (author: Parameters<typeof chat.postCard>[1]['author']) =>
+      chat.postCard({ title: 'Карточка', content: '' }, { author });
     const wrapper = mount(ChatTab, {
       props: { messages: [post(gm)], rollMode: 'public', isGm: false, viewerId: player.id },
       global: { plugins: [makeUi()] },

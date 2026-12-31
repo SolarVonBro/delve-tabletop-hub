@@ -1,13 +1,16 @@
 import {
   EventBus,
+  pointInShape,
+  pointInShapes,
+  shapeOrigin,
   type RegionBehaviorDocument,
   type RegionDocument,
   type RegionEvent,
-  type RegionShape,
   type TokenDocument,
   type Unsubscribe,
 } from '@delve/shared';
 import type { Point } from '../math/index.js';
+import type { WallTest } from './regionCoverage.js';
 
 export interface RegionActionResult {
   regionId: string;
@@ -66,90 +69,29 @@ export interface RegionEventMap {
   [key: string]: unknown;
 }
 
-function pointInPolygonFlat(point: Point, pts: readonly number[]): boolean {
-  const n = pts.length >>> 1;
-  if (n < 3) return false;
-  let inside = false;
-  for (let i = 0, j = n - 1; i < n; j = i++) {
-    const xi = pts[i * 2]!;
-    const yi = pts[i * 2 + 1]!;
-    const xj = pts[j * 2]!;
-    const yj = pts[j * 2 + 1]!;
-    const crosses =
-      yi > point.y !== yj > point.y &&
-      point.x < ((xj - xi) * (point.y - yi)) / (yj - yi + 1e-12) + xi;
-    if (crosses) inside = !inside;
-  }
-  return inside;
-}
-
-function rotatePointAround(point: Point, cx: number, cy: number, angleDeg: number): Point {
-  if (!angleDeg) return point;
-  const rad = (-angleDeg * Math.PI) / 180;
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  const dx = point.x - cx;
-  const dy = point.y - cy;
-  return {
-    x: cx + dx * cos - dy * sin,
-    y: cy + dx * sin + dy * cos,
-  };
-}
-
-/**
- * Tests whether a 2D world point lies inside a single RegionShape (rectangle, ellipse, or polygon).
- */
-export function pointInRegionShape(point: Point, shape: RegionShape): boolean {
-  switch (shape.type) {
-    case 'rectangle': {
-      const cx = shape.x + shape.width * 0.5;
-      const cy = shape.y + shape.height * 0.5;
-      const local = rotatePointAround(point, cx, cy, shape.rotation);
-      return (
-        local.x >= shape.x &&
-        local.x <= shape.x + shape.width &&
-        local.y >= shape.y &&
-        local.y <= shape.y + shape.height
-      );
-    }
-    case 'ellipse': {
-      const local = rotatePointAround(point, shape.x, shape.y, shape.rotation);
-      const nx = (local.x - shape.x) / Math.max(1e-6, shape.radiusX);
-      const ny = (local.y - shape.y) / Math.max(1e-6, shape.radiusY);
-      return nx * nx + ny * ny <= 1;
-    }
-    case 'polygon': {
-      return pointInPolygonFlat(point, shape.points);
-    }
-  }
-}
-
 /**
  * Exact composite Region hit test:
  * 1. Elevation must lie within `[region.elevation.bottom, region.elevation.top)` (null = unbounded).
  * 2. Point must lie inside at least one solid (`hole: false`) shape.
  * 3. Point must NOT lie inside any hole (`hole: true`) shape (boolean subtraction!).
+ * 4. No wall cuts it off, if the region is limited by walls and `isBlocked` knows them.
  */
-export function pointInRegion(point: Point, elevation: number, region: RegionDocument): boolean {
+export function pointInRegion(
+  point: Point,
+  elevation: number,
+  region: RegionDocument,
+  isBlocked?: WallTest,
+): boolean {
   const { bottom, top } = region.elevation;
   if (bottom !== null && elevation < bottom) return false;
   if (top !== null && elevation >= top) return false;
-
-  let insideSolid = false;
-  for (const shape of region.shapes) {
-    if (!shape.hole && pointInRegionShape(point, shape)) {
-      insideSolid = true;
-      break;
-    }
-  }
-  if (!insideSolid) return false;
-
-  for (const shape of region.shapes) {
-    if (shape.hole && pointInRegionShape(point, shape)) {
-      return false;
-    }
-  }
-  return true;
+  if (!pointInShapes(point, region.shapes)) return false;
+  const { enabled, type } = region.restriction;
+  if (!enabled || !isBlocked) return true;
+  return region.shapes.some(
+    (shape) =>
+      !shape.hole && pointInShape(point, shape) && !isBlocked(shapeOrigin(shape), point, type),
+  );
 }
 
 /**
@@ -163,7 +105,10 @@ export class RegionEngine {
   private readonly firedOnceBehaviors = new Set<string>();
   private readonly bus = new EventBus<RegionEventMap>();
 
-  constructor(regions: readonly RegionDocument[] = []) {
+  constructor(
+    regions: readonly RegionDocument[] = [],
+    private readonly isBlocked?: WallTest,
+  ) {
     this.setRegions(regions);
   }
 
@@ -185,8 +130,23 @@ export class RegionEngine {
     return this.regions.map((r) => structuredClone(r));
   }
 
+  /** The stored regions, not copies: a changed region is another object, an unchanged one the same. */
+  list(): readonly RegionDocument[] {
+    return this.regions;
+  }
+
+  /** Changes, adds (no such id yet) or removes one region; what the others have done stays remembered. */
+  replaceRegion(id: string, next: RegionDocument | null): void {
+    const at = this.regions.findIndex((region) => region.id === id);
+    const rest = [...this.regions];
+    if (at < 0) {
+      if (next) rest.push(next);
+    } else rest.splice(at, 1, ...(next ? [next] : []));
+    this.regions = rest;
+  }
+
   getRegionsAt(point: Point, elevation: number): RegionDocument[] {
-    return this.regions.filter((r) => pointInRegion(point, elevation, r));
+    return this.regions.filter((r) => pointInRegion(point, elevation, r, this.isBlocked));
   }
 
   /**
@@ -196,7 +156,7 @@ export class RegionEngine {
   getMovementCostMultiplierAt(point: Point, elevation = 0): number {
     let multiplier = 1;
     for (const region of this.regions) {
-      if (!pointInRegion(point, elevation, region)) continue;
+      if (!pointInRegion(point, elevation, region, this.isBlocked)) continue;
       for (const b of region.behaviors) {
         if (!b.disabled && b.type === 'movementCost' && b.multiplier > multiplier) {
           multiplier = b.multiplier;
@@ -211,7 +171,7 @@ export class RegionEngine {
    */
   isWeatherSuppressedAt(point: Point, elevation = 0): boolean {
     for (const region of this.regions) {
-      if (!pointInRegion(point, elevation, region)) continue;
+      if (!pointInRegion(point, elevation, region, this.isBlocked)) continue;
       if (region.behaviors.some((b) => !b.disabled && b.type === 'suppressWeather')) {
         return true;
       }
@@ -225,7 +185,7 @@ export class RegionEngine {
   getLocalDarknessAt(point: Point, elevation = 0): { level: number; rank: number } | null {
     let best: { level: number; rank: number } | null = null;
     for (const region of this.regions) {
-      if (!pointInRegion(point, elevation, region)) continue;
+      if (!pointInRegion(point, elevation, region, this.isBlocked)) continue;
       for (const b of region.behaviors) {
         if (b.disabled || b.type !== 'darkness') continue;
         if (!best || b.darknessRank > best.rank || b.darknessLevel > best.level) {

@@ -1,6 +1,7 @@
 import { Container, Graphics, Text } from 'pixi.js';
 import type { DrawingDocument } from '@delve/shared';
 import { parseHexColor, type Point } from '../math/index.js';
+import { inDrawOrder, objectBox, pointInBox, topmost } from '../objects/index.js';
 
 interface DrawingNode {
   container: Container;
@@ -8,13 +9,24 @@ interface DrawingNode {
   text: Text | null;
 }
 
+/** Who looks at the drawings: a hidden one is shown to the GM and to its author. */
+export interface DrawingViewer {
+  isGm: boolean;
+  viewerId: string;
+}
+
+const isDrawingShown = (doc: DrawingDocument, { isGm, viewerId }: DrawingViewer): boolean =>
+  !doc.hidden || isGm || doc.author === viewerId;
+
 /**
  * PixiJS v8 Drawings Renderer supporting both `drawingsUnder` (Layer 2) and `drawingsOver` (Layer 8):
  * freehand brush strokes, lines, polygons, rectangles, ellipses, styled text, and GM-hidden state.
+ * Information drawings have a view of their own above the light and the fog.
  */
 export class DrawingLayerRenderer {
   public readonly underView: Container;
   public readonly overView: Container;
+  public readonly interfaceView: Container;
   public readonly draftOverlay: Graphics;
 
   private readonly nodes = new Map<string, DrawingNode>();
@@ -28,6 +40,10 @@ export class DrawingLayerRenderer {
     this.overView.label = 'delve-drawings-over';
     this.overView.sortableChildren = true;
 
+    this.interfaceView = new Container();
+    this.interfaceView.label = 'delve-drawings-interface';
+    this.interfaceView.sortableChildren = true;
+
     this.draftOverlay = new Graphics();
     this.draftOverlay.label = 'delve-drawing-draft';
   }
@@ -35,31 +51,19 @@ export class DrawingLayerRenderer {
   hitTestDrawing(
     drawings: readonly DrawingDocument[],
     worldPoint: Point,
-    options: { isGm: boolean },
+    options: DrawingViewer,
   ): DrawingDocument | null {
-    for (let i = drawings.length - 1; i >= 0; i--) {
-      const doc = drawings[i]!;
-      if (doc.hidden && !options.isGm) continue;
-      const w = Math.max(16, doc.shape.width);
-      const h = Math.max(16, doc.shape.height);
-      if (
-        worldPoint.x >= doc.x - 6 &&
-        worldPoint.x <= doc.x + w + 6 &&
-        worldPoint.y >= doc.y - 6 &&
-        worldPoint.y <= doc.y + h + 6
-      ) {
-        return doc;
-      }
-    }
-    return null;
+    return topmost(
+      drawings,
+      (doc) =>
+        isDrawingShown(doc, options) && pointInBox(worldPoint, objectBox('drawing', doc)!, 6),
+    );
   }
 
   render(
     drawings: readonly DrawingDocument[],
-    options: {
-      isGm: boolean;
+    options: DrawingViewer & {
       activeElevation?: number | null;
-      selectedDrawingId?: string | null;
       draftPoints?: readonly Point[];
       draftShape?: {
         type: 'rect' | 'ellipse';
@@ -73,8 +77,8 @@ export class DrawingLayerRenderer {
   ): void {
     const activeIds = new Set<string>();
 
-    for (const doc of drawings) {
-      if (doc.hidden && !options.isGm) continue;
+    for (const [order, doc] of inDrawOrder(drawings).entries()) {
+      if (!isDrawingShown(doc, options)) continue;
       if (
         options.activeElevation !== undefined &&
         options.activeElevation !== null &&
@@ -84,7 +88,11 @@ export class DrawingLayerRenderer {
       }
 
       activeIds.add(doc.id);
-      const targetParent = doc.overhead ? this.overView : this.underView;
+      const targetParent = doc.interface
+        ? this.interfaceView
+        : doc.overhead
+          ? this.overView
+          : this.underView;
       let node = this.nodes.get(doc.id);
 
       if (!node) {
@@ -100,10 +108,12 @@ export class DrawingLayerRenderer {
         targetParent.addChild(node.container);
       }
 
-      node.container.x = doc.x;
-      node.container.y = doc.y;
+      // Turned about the centre
+      const { width, height } = doc.shape;
+      node.container.pivot.set(width * 0.5, height * 0.5);
+      node.container.position.set(doc.x + width * 0.5, doc.y + height * 0.5);
       node.container.angle = doc.rotation;
-      node.container.zIndex = doc.sort;
+      node.container.zIndex = order;
       node.container.alpha = doc.hidden ? 0.45 : 1;
 
       this.drawShape(node.graphics, doc);
@@ -140,20 +150,8 @@ export class DrawingLayerRenderer {
       }
     }
 
-    // Live sketch draft preview & selected drawing outline
+    // Live sketch draft preview
     this.draftOverlay.clear();
-    if (options.selectedDrawingId) {
-      const sel = drawings.find((d) => d.id === options.selectedDrawingId);
-      if (sel) {
-        this.draftOverlay.rect(
-          sel.x - 4,
-          sel.y - 4,
-          Math.max(16, sel.shape.width) + 8,
-          Math.max(16, sel.shape.height) + 8,
-        );
-        this.draftOverlay.stroke({ color: 0xc9b07a, width: 2, alpha: 0.9 });
-      }
-    }
     if (options.draftShape) {
       const color = parseHexColor(options.draftColor, 0xc9b07a);
       if (options.draftShape.type === 'rect') {
@@ -244,6 +242,7 @@ export class DrawingLayerRenderer {
     this.nodes.clear();
     this.underView.destroy({ children: true });
     this.overView.destroy({ children: true });
+    this.interfaceView.destroy({ children: true });
     this.draftOverlay.destroy();
   }
 }

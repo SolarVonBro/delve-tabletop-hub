@@ -1,6 +1,6 @@
 import { Container, Graphics, Text } from 'pixi.js';
-import { clamp, parseHexColor } from '../math/index.js';
-import type { MeasuredRulerPath, RulerBroadcastPayload } from './smartRuler.js';
+import { clamp, parseHexColor, type Point } from '../math/index.js';
+import { rulerLabel, type MeasuredRulerPath, type RemoteRuler } from './smartRuler.js';
 
 export interface RulerRenderExtras {
   movementActionLabel?: string | null;
@@ -23,13 +23,19 @@ export class RulerLayerRenderer {
   private readonly graphics: Graphics;
   private readonly labelText: Text;
   private readonly badgePool: Text[] = [];
+  private readonly remoteLabels: Text[] = [];
 
   constructor() {
     this.view = new Container();
     this.view.label = 'delve-smart-ruler';
 
     this.graphics = new Graphics();
-    this.labelText = new Text({
+    this.labelText = this.makeLabel();
+    this.view.addChild(this.graphics, this.labelText);
+  }
+
+  private makeLabel(): Text {
+    const label = new Text({
       text: '',
       resolution: 2,
       style: {
@@ -40,8 +46,49 @@ export class RulerLayerRenderer {
         stroke: { color: 0x141416, width: 3.5, join: 'round' },
       },
     });
-    this.labelText.anchor.set(0.5, 1);
-    this.view.addChild(this.graphics, this.labelText);
+    label.anchor.set(0.5, 1);
+    return label;
+  }
+
+  private placeLabel(label: Text, text: string, at: Point, uiScale: number): void {
+    label.text = text;
+    label.position.set(at.x, at.y - 14 * uiScale);
+    label.scale.set(uiScale);
+    label.visible = true;
+  }
+
+  /** Rulers of the others, in the colours of their users. */
+  private renderRemote(rulers: readonly RemoteRuler[], uiScale: number): void {
+    const lineW = 4 * uiScale;
+    let used = 0;
+    for (const { waypoints, color: userColor, label: text } of rulers) {
+      const [start, ...rest] = waypoints;
+      const end = rest.at(-1);
+      if (!start || !end) continue;
+      const color = parseHexColor(userColor, 0x5cc8ff);
+      for (const [width, tint, alpha] of [
+        [lineW + 2 * uiScale, 0x0b0b0e, 0.55],
+        [lineW * 0.8, color, 0.85],
+      ] as const) {
+        this.graphics.moveTo(start.x, start.y);
+        for (const point of rest) this.graphics.lineTo(point.x, point.y);
+        this.graphics.stroke({ color: tint, width, alpha });
+      }
+      for (const point of waypoints) {
+        this.graphics.circle(point.x, point.y, 4.5 * uiScale);
+        this.graphics.fill({ color: 0x1c1c1e, alpha: 0.85 });
+        this.graphics.stroke({ color, width: 2 * uiScale, alpha: 0.85 });
+      }
+      let label = this.remoteLabels[used];
+      if (!label) {
+        label = this.makeLabel();
+        this.remoteLabels.push(label);
+        this.view.addChild(label);
+      }
+      used += 1;
+      this.placeLabel(label, text, end, uiScale);
+    }
+    for (const label of this.remoteLabels.slice(used)) label.visible = false;
   }
 
   private getPooledBadge(index: number): Text {
@@ -67,7 +114,7 @@ export class RulerLayerRenderer {
 
   render(
     measured: MeasuredRulerPath | null,
-    remoteRulers: readonly RulerBroadcastPayload[],
+    remoteRulers: readonly RemoteRuler[],
     zoomIndependentScale: number,
     extras: RulerRenderExtras = {},
   ): void {
@@ -77,16 +124,8 @@ export class RulerLayerRenderer {
     const dotR = 5.5 * uiScale;
     let usedBadges = 0;
 
-    // 1. Render remote players' live rulers
-    for (const remote of remoteRulers) {
-      if (!remote.active || remote.waypoints.length < 2) continue;
-      const color = parseHexColor(remote.userColor, 0x5cc8ff);
-      this.graphics.moveTo(remote.waypoints[0]!.x, remote.waypoints[0]!.y);
-      for (let i = 1; i < remote.waypoints.length; i++) {
-        this.graphics.lineTo(remote.waypoints[i]!.x, remote.waypoints[i]!.y);
-      }
-      this.graphics.stroke({ color, width: lineW * 0.8, alpha: 0.7 });
-    }
+    // 1. Rulers of the others
+    this.renderRemote(remoteRulers, uiScale);
 
     // 2. Render local color-coded PF2e action-band ruler
     if (!measured || measured.segments.length === 0) {
@@ -111,7 +150,11 @@ export class RulerLayerRenderer {
 
       // Dark outer casing for crisp visibility over bright maps
       this.graphics.moveTo(seg.from.x, seg.from.y).lineTo(seg.to.x, seg.to.y);
-      this.graphics.stroke({ color: 0x0b0b0e, width: lineW + 2 * uiScale, alpha: alphaScale * 0.65 });
+      this.graphics.stroke({
+        color: 0x0b0b0e,
+        width: lineW + 2 * uiScale,
+        alpha: alphaScale * 0.65,
+      });
 
       this.graphics.moveTo(seg.from.x, seg.from.y).lineTo(seg.to.x, seg.to.y);
       this.graphics.stroke({ color, width: lineW, alpha: alphaScale });
@@ -140,7 +183,10 @@ export class RulerLayerRenderer {
       }
 
       // Waypoint elevation badge when vertical elevation changes
-      if (seg.to.elevation !== seg.from.elevation || (sIdx === measured.segments.length - 1 && seg.to.elevation !== 0)) {
+      if (
+        seg.to.elevation !== seg.from.elevation ||
+        (sIdx === measured.segments.length - 1 && seg.to.elevation !== 0)
+      ) {
         const elevBadge = this.getPooledBadge(usedBadges++);
         const sign = seg.to.elevation > 0 ? '+' : '';
         elevBadge.text = `${sign}${seg.to.elevation} ${measured.units}`;
@@ -161,28 +207,16 @@ export class RulerLayerRenderer {
     this.graphics.fill({ color: 0xc9b07a, alpha: fullAlpha });
 
     const end = measured.segments[measured.segments.length - 1]!.to;
-    const terrainSuffix = 
+    const terrainSuffix =
       measured.hasDifficultTerrain && extras.difficultTerrainLabel
         ? ` · ${extras.difficultTerrainLabel}`
         : '';
-    const actionSuffix =
-      measured.actionsRequired > 0
-        ? measured.finalBand === 'unreachable'
-          ? ` · >3A`
-          : ` · ${measured.actionsRequired}A`
-        : '';
     const modePrefix = extras.movementActionLabel ? `${extras.movementActionLabel} · ` : '';
-    const stealthSuffix = 
+    const stealthSuffix =
       extras.hiddenRuler && extras.hiddenLabel ? ` (${extras.hiddenLabel})` : '';
-    // The part after the last waypoint, as on the ruler of Foundry v13
-    const { totalDistance, legDistance } = measured;
-    const legSuffix = legDistance > 0 && legDistance !== totalDistance ? ` (+${legDistance})` : '';
-    this.labelText.text = `${modePrefix}${totalDistance} ${measured.units}${legSuffix}${actionSuffix}${terrainSuffix}${stealthSuffix}`;
-    this.labelText.x = end.x;
-    this.labelText.y = end.y - 14 * uiScale;
-    this.labelText.scale.set(uiScale);
+    const text = `${modePrefix}${rulerLabel(measured)}${terrainSuffix}${stealthSuffix}`;
+    this.placeLabel(this.labelText, text, end, uiScale);
     this.labelText.alpha = extras.hiddenRuler ? 0.72 : 1;
-    this.labelText.visible = true;
   }
 
   destroy(): void {

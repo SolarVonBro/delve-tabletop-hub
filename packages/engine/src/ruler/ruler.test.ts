@@ -46,12 +46,30 @@ describe('A* Pathfinder & PF2e 5-10-5 Smart Drag Ruler', () => {
     expect(mudRes.finalBand).toBe('action2');
     expect(mudRes.hasDifficultTerrain).toBe(true);
 
-    // Broadcast payload syncs cleanly to remote players
-    const payload = ruler.toBroadcastPayload(mudRes);
-    const otherRuler = new SmartRuler('u-bob', '#5cc8ff');
-    otherRuler.applyRemoteRuler(payload);
-    expect(otherRuler.getRemoteRulers()).toHaveLength(1);
-    expect(otherRuler.getRemoteRulers()[0]?.totalDistance).toBe(40);
+    // The rules of a system may add to the way instead of multiplying it
+    const added = ruler.measure({
+      grid: GRID,
+      speed: 25,
+      getTerrainCostMultiplier: (pt) => (pt.x >= 300 ? 3 : 1),
+      terrainCost: (distance, difficulty) => distance + (difficulty - 1) * 5,
+    });
+    expect(added.totalDistance).toBe(5 + 5 + 15 + 15);
+    // A ruler that only measures counts no actions
+    const plain = ruler.measure({ grid: GRID, speed: 5, plainColor: '#5cc8ff' });
+    expect(plain).toMatchObject({ totalDistance: 20, actionsRequired: 0 });
+    expect(plain.segments.map(({ color }) => color)).toEqual(['#5cc8ff']);
+    expect(ruler.share(plain).label).toBe('20 фт');
+
+    // The others see the same way and label
+    const shared = ruler.share(mudRes);
+    expect(shared).toMatchObject({ label: '40 фт · 2A', tokenId: null });
+    const otherRuler = new SmartRuler();
+    otherRuler.setRemoteRuler('u-ann', { ...shared, color: '#5cc8ff' });
+    expect(otherRuler.getRemoteRulers()).toEqual([
+      { ...shared, userId: 'u-ann', color: '#5cc8ff' },
+    ]);
+    expect(otherRuler.setRemoteRuler('u-ann', null)).toBe(true);
+    expect(otherRuler.getRemoteRulers()).toEqual([]);
   });
 
   it('goes on from what the token has walked this turn', () => {
@@ -69,11 +87,14 @@ describe('A* Pathfinder & PF2e 5-10-5 Smart Drag Ruler', () => {
     ]);
     expect(res).toMatchObject({ totalDistance: 30, legDistance: 10, actionsRequired: 2 });
     // Others are told the drag, not where the token came from
-    expect(ruler.toBroadcastPayload(res).waypoints).toHaveLength(2);
+    expect(ruler.share(res).waypoints).toHaveLength(2);
 
     ruler.addWaypoint({ x: 750, y: 50 });
     ruler.updateDestination({ x: 850, y: 50 });
-    expect(ruler.measure({ grid: GRID, speed: 25 })).toMatchObject({ totalDistance: 35, legDistance: 5 });
+    expect(ruler.measure({ grid: GRID, speed: 25 })).toMatchObject({
+      totalDistance: 35,
+      legDistance: 5,
+    });
 
     // Moved by something nobody wrote down: the gap is free
     ruler.start(at(950), 0, 'tok-1', passed);

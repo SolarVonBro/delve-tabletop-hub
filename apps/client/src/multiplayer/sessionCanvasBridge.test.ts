@@ -5,8 +5,12 @@ import {
   OWNERSHIP_LEVELS,
   USER_ROLES,
   createDocument,
+  decodeFogRleBase64,
+  fogDocumentId,
   settingDocumentId,
-  type MeasuredTemplateDocument,
+  type DrawingDocument,
+  type RegionDocument,
+  type NoteDocument,
   type SceneDocument,
   type TokenDocument,
   type WallDocument,
@@ -30,7 +34,11 @@ class FakeCanvas implements BridgeCanvas {
     for (const t of scene.tokens) this.docs.set(t.id, structuredClone(t));
     this.walls.clear();
     for (const w of scene.walls) this.walls.set(w.id, w.ds);
-    this.setTemplates(scene.templates);
+    this.setRegions(scene.regions);
+    this.setDrawings(scene.drawings);
+    this.setNotes(scene.notes);
+    this.sceneId = scene.id;
+    this.fog = [];
     this.log.push(`load:${scene.id}`);
   }
 
@@ -73,7 +81,10 @@ class FakeCanvas implements BridgeCanvas {
     },
     getTargetsForUser: (userId: string) => this.targets.get(userId) ?? [],
     setRemoteTargets: (userId: string, color: string, ids: readonly string[]) => {
-      this.targets.set(userId, ids.filter((id) => this.docs.has(id)));
+      this.targets.set(
+        userId,
+        ids.filter((id) => this.docs.has(id)),
+      );
       this.colors.set(userId, color);
     },
     on: ((event: string, handler: Handler) =>
@@ -93,17 +104,50 @@ class FakeCanvas implements BridgeCanvas {
       this.on(event, handler)) as BridgeCanvas['doors']['on'],
   };
 
-  areas: MeasuredTemplateDocument[] = [];
-  getTemplates(): readonly MeasuredTemplateDocument[] {
+  areas: RegionDocument[] = [];
+  getRegions(): readonly RegionDocument[] {
     return this.areas;
   }
-  setTemplates(templates: readonly MeasuredTemplateDocument[]): void {
-    this.areas = structuredClone([...templates]);
+  setRegions(regions: readonly RegionDocument[]): void {
+    this.areas = structuredClone([...regions]);
+  }
+
+  drawings: DrawingDocument[] = [];
+  getDrawings = (): readonly DrawingDocument[] => this.drawings;
+  setDrawings = (docs: readonly DrawingDocument[]): void => {
+    this.drawings = structuredClone([...docs]);
+  };
+  notes: NoteDocument[] = [];
+  getNotes = (): readonly NoteDocument[] => this.notes;
+  setNotes = (docs: readonly NoteDocument[]): void => {
+    this.notes = structuredClone([...docs]);
+  };
+
+  setWalls(walls: readonly WallDocument[]): void {
+    this.walls.clear();
+    for (const wall of walls) this.walls.set(wall.id, wall.ds);
+    this.log.push(`walls:${walls.length}`);
+  }
+  followScene(prev: Readonly<SceneDocument>, next: Readonly<SceneDocument>): void {
+    this.log.push(`follow:${prev.darkness}>${next.darkness}`);
+  }
+
+  sceneId = '';
+  /** Explored cells, by their index. */
+  fog: number[] = [];
+  getFogGrid = () => ({ sceneId: this.sceneId, cols: 125, rows: 94 });
+  setExploredFog(cells: Uint8Array): void {
+    this.fog = [...cells].flatMap((cell, index) => (cell ? [index] : []));
   }
 
   readonly pings = new PingSystem();
   readonly shownPings: string[] = [];
-  showPing({ x, y, style, userId }: Pick<ActivePing, 'x' | 'y' | 'style' | 'userId' | 'color'>): void {
+  showPing({
+    x,
+    y,
+    style,
+    userId,
+  }: Pick<ActivePing, 'x' | 'y' | 'style' | 'userId' | 'color'>): void {
     this.shownPings.push(`${style} ${x},${y}`);
     this.pings.triggerPing({ x, y, style, userId, isGm: true });
   }
@@ -208,12 +252,14 @@ async function setup(permissions?: Partial<WorldPermissionMatrix>) {
   const gmCanvas = new FakeCanvas();
   gmCanvas.load(scene);
   const gmTouched: string[] = [];
+  const otherScenes: string[] = [];
   const hostBridge = bindHostToCanvas({
     host,
     canvas: gmCanvas,
     getSceneId: () => scene.id,
     getViewerId: () => 'gm-here',
     onTokensChanged: (ids) => gmTouched.push(...ids),
+    onOtherScene: (doc) => otherScenes.push(doc.name),
   });
 
   const pair = createMemoryTransportPair('player');
@@ -228,6 +274,7 @@ async function setup(permissions?: Partial<WorldPermissionMatrix>) {
   const playerCanvas = new FakeCanvas();
   const shown: string[] = [];
   const texts: unknown[] = [];
+  const followed: number[] = [];
   const clientBridge = bindClientToCanvas({
     client,
     canvas: playerCanvas,
@@ -237,6 +284,8 @@ async function setup(permissions?: Partial<WorldPermissionMatrix>) {
       playerCanvas.load(s);
     },
     showTokenTexts: (tokenId, entries) => texts.push([tokenId, ...entries]),
+    onSceneFollowed: (_before, after) => followed.push(after.darkness),
+    exploreEveryMs: 20,
   });
 
   const dispose = () => {
@@ -249,12 +298,14 @@ async function setup(permissions?: Partial<WorldPermissionMatrix>) {
     host,
     client,
     texts,
+    followed,
     scene,
     hero,
     foeActor,
     hostBridge,
     clientBridge,
     gmTouched,
+    otherScenes,
     heroToken,
     foe,
     ambush,
@@ -405,18 +456,24 @@ describe('session ↔ canvas bridge', () => {
     dispose();
   });
 
-  it('reloads the player scene when the GM edits walls or shows another scene', async () => {
-    const { host, scene, shown, dispose } = await setup();
-    const current = host.getDocument('Scene', scene.id)!;
-    host.upsertDocument('Scene', {
-      ...current,
-      walls: [...current.walls, createDocument('Wall', { c: [10, 10, 20, 20] })],
-    });
+  it('applies the edits of the GM in place and loads only another scene', async () => {
+    const { host, scene, shown, playerCanvas, followed, dispose } = await setup();
+    const edit = (patch: Partial<SceneDocument>) =>
+      host.upsertDocument('Scene', { ...host.getDocument('Scene', scene.id)!, ...patch });
+    const wall = createDocument('Wall', { c: [10, 10, 20, 20] });
+    edit({ walls: [...scene.walls, wall] });
     await tick();
-    expect(shown).toEqual([scene.id, scene.id]);
+    expect(playerCanvas.log.slice(1)).toEqual(['walls:3']);
+
+    edit({ darkness: 0.5 });
+    edit({ lights: [createDocument('AmbientLight', { x: 5, y: 5 })] });
+    await tick();
+    expect(playerCanvas.log.slice(2)).toEqual(['follow:0>0.5', 'follow:0.5>0.5']);
+    expect(followed).toEqual([0.5, 0.5]);
+    expect(shown).toEqual([scene.id]);
 
     const next = createDocument('Scene', { name: 'Башня', active: true });
-    host.upsertDocument('Scene', { ...host.getDocument('Scene', scene.id)!, active: false });
+    edit({ active: false });
     host.upsertDocument('Scene', next);
     await tick();
     expect(shown.at(-1)).toBe(next.id);
@@ -633,53 +690,174 @@ describe('session ↔ canvas bridge', () => {
   });
 
   it('an area placed by a player appears for the GM and goes when the player removes it', async () => {
-    const { host, client, scene, gmCanvas, playerCanvas, hostBridge, clientBridge, shown, dispose } =
-      await setup();
-    const area = createDocument('MeasuredTemplate', {
-      author: client.getUserId()!,
-      t: 'cone',
-      distance: 15,
+    const {
+      host,
+      client,
+      scene,
+      gmCanvas,
+      playerCanvas,
+      hostBridge,
+      clientBridge,
+      shown,
+      dispose,
+    } = await setup();
+    const own = { default: 0, users: { [client.getUserId()!]: 3 } } as const;
+    const area = createDocument('Region', {
+      visibility: 'always',
+      ownership: own,
+      shapes: [{ type: 'cone', x: 0, y: 0, radius: 300, angle: 90, rotation: 0 }],
       flags: { delve: { messageId: 'spell-card' } },
     });
     playerCanvas.areas.push(area);
-    clientBridge.sendTemplates();
-    clientBridge.sendTemplates();
+    clientBridge.sendPlaced();
+    clientBridge.sendPlaced();
     await tick();
-    expect(host.peekDocument('Scene', scene.id)!.templates).toHaveLength(1);
+    expect(host.peekDocument('Scene', scene.id)!.regions).toHaveLength(1);
     expect(gmCanvas.areas).toMatchObject([
-      { id: area.id, author: client.getUserId(), flags: { delve: { messageId: 'spell-card' } } },
+      { id: area.id, ownership: own, flags: { delve: { messageId: 'spell-card' } } },
     ]);
     // The scene is not loaded anew because of an area
     expect(shown).toEqual([scene.id]);
 
     // An area of the GM comes to the player, who may not remove it
-    const wall = createDocument('MeasuredTemplate', { author: 'gm-here', t: 'ray', distance: 60 });
+    const wall = createDocument('Region', { visibility: 'always', shapes: area.shapes });
     gmCanvas.areas.push(wall);
     hostBridge.publishScene({
       ...host.getDocument('Scene', scene.id)!,
-      templates: [...gmCanvas.areas],
+      regions: [...gmCanvas.areas],
     });
     await tick();
-    expect(playerCanvas.areas.map((tpl) => tpl.id)).toEqual([area.id, wall.id]);
+    expect(playerCanvas.areas.map(({ id }) => id)).toEqual([area.id, wall.id]);
     playerCanvas.areas = [];
-    clientBridge.sendTemplates();
+    clientBridge.sendPlaced();
     await tick();
-    expect(gmCanvas.areas.map((tpl) => tpl.id)).toEqual([wall.id]);
-    expect(playerCanvas.areas.map((tpl) => tpl.id)).toEqual([wall.id]);
+    expect(gmCanvas.areas.map(({ id }) => id)).toEqual([wall.id]);
+    expect(playerCanvas.areas.map(({ id }) => id)).toEqual([wall.id]);
     dispose();
   });
 
   it('an area the host refuses disappears from the canvas of the player', async () => {
     const { client, gmCanvas, playerCanvas, clientBridge, dispose } = await setup({
-      templateCreate: [],
+      regionCreate: [],
     });
     playerCanvas.areas.push(
-      createDocument('MeasuredTemplate', { author: client.getUserId()!, t: 'circle', distance: 20 }),
+      createDocument('Region', {
+        visibility: 'always',
+        ownership: { default: 0, users: { [client.getUserId()!]: 3 } },
+        shapes: [{ type: 'circle', x: 0, y: 0, radius: 200 }],
+      }),
     );
-    clientBridge.sendTemplates();
+    clientBridge.sendPlaced();
     await tick();
     expect(gmCanvas.areas).toEqual([]);
     expect(playerCanvas.areas).toEqual([]);
+    dispose();
+  });
+
+  it('a drawing of a player reaches the GM, survives edits of the GM and stays editable', async () => {
+    const { host, client, scene, gmCanvas, playerCanvas, hostBridge, clientBridge, dispose } =
+      await setup();
+    const author = client.getUserId()!;
+    const drawing = createDocument('Drawing', { author, x: 10, y: 20 });
+    playerCanvas.drawings.push(drawing);
+    clientBridge.sendPlaced();
+    // Moved on before the host has answered: it does not jump back, and the last place is sent too
+    playerCanvas.drawings[0]!.x = 30;
+    clientBridge.sendPlaced();
+    await tick();
+    expect(playerCanvas.drawings).toMatchObject([{ id: drawing.id, x: 30 }]);
+    expect(gmCanvas.drawings).toMatchObject([{ id: drawing.id, author, x: 30, y: 20 }]);
+
+    // The GM publishes the scene from their canvas: the drawing is on it
+    hostBridge.publishScene({
+      ...host.getDocument('Scene', scene.id)!,
+      darkness: 0.4,
+      drawings: [...gmCanvas.drawings],
+    });
+    await tick();
+    expect(playerCanvas.drawings).toMatchObject([{ id: drawing.id, x: 30 }]);
+
+    // What belongs to the GM goes back to where it was
+    const plan = createDocument('Drawing', { author: 'gm-here', x: 1 });
+    host.upsertDocument('Scene', {
+      ...host.getDocument('Scene', scene.id)!,
+      drawings: [...gmCanvas.drawings, plan],
+    });
+    await tick();
+    expect(gmCanvas.drawings).toHaveLength(2);
+    playerCanvas.drawings.find((doc) => doc.id === plan.id)!.x = 99;
+    clientBridge.sendPlaced();
+    await tick();
+    expect(playerCanvas.drawings.find((doc) => doc.id === plan.id)!.x).toBe(1);
+
+    playerCanvas.drawings = playerCanvas.drawings.filter((doc) => doc.id === plan.id);
+    clientBridge.sendPlaced();
+    await tick();
+    expect(gmCanvas.drawings.map((doc) => doc.id)).toEqual([plan.id]);
+    dispose();
+  });
+
+  it('a player places a map pin when the GM lets them', async () => {
+    const { gmCanvas, playerCanvas, clientBridge, dispose } = await setup({
+      noteCreate: [USER_ROLES.PLAYER],
+    });
+    playerCanvas.notes.push(createDocument('Note', { x: 5, y: 5, text: 'Здесь клад' }));
+    clientBridge.sendPlaced();
+    await tick();
+    expect(gmCanvas.notes).toMatchObject([{ text: 'Здесь клад' }]);
+    dispose();
+  });
+
+  it('tells the GM about changes of a scene they do not look at', async () => {
+    const { host, otherScenes, dispose } = await setup();
+    host.upsertDocument('Scene', createDocument('Scene', { name: 'Башня' }));
+    expect(otherScenes).toEqual(['Башня']);
+    dispose();
+  });
+
+  it('keeps what a player explores with the host and forgets it when the GM resets the fog', async () => {
+    const { host, client, scene, playerCanvas, clientBridge, dispose } = await setup();
+    const id = fogDocumentId(scene.id, client.getUserId()!);
+    const seen = (...indexes: number[]): Uint8Array => {
+      const cells = new Uint8Array(125 * 94);
+      for (const index of indexes) cells[index] = 1;
+      return cells;
+    };
+    const stored = (): number[] =>
+      [
+        ...decodeFogRleBase64(host.peekDocument('FogExploration', id)?.explored ?? '', 125 * 94),
+      ].flatMap((cell, index) => (cell ? [index] : []));
+
+    clientBridge.exploreFog(seen(1));
+    clientBridge.exploreFog(seen(2));
+    expect(stored()).toEqual([]);
+    await tick(40);
+    expect(stored()).toEqual([1, 2]);
+    expect(playerCanvas.fog).toEqual([1, 2]);
+
+    // The GM opens a part for everybody and closes another
+    host.upsertDocument(
+      'FogExploration',
+      createDocument('FogExploration', {
+        ...host.getDocument('FogExploration', id)!,
+        id: fogDocumentId(scene.id, null),
+        userId: null,
+        shared: true,
+        explored: host.peekDocument('FogExploration', id)!.explored,
+      }),
+    );
+    clientBridge.exploreFog(seen(7));
+    await tick(40);
+    expect(playerCanvas.fog).toEqual([1, 2, 7]);
+
+    host.deleteDocument('FogExploration', id);
+    host.deleteDocument('FogExploration', fogDocumentId(scene.id, null));
+    await tick(40);
+    expect(playerCanvas.fog).toEqual([]);
+    expect(stored()).toEqual([]);
+    clientBridge.exploreFog(seen(3));
+    await tick(40);
+    expect(stored()).toEqual([3]);
     dispose();
   });
 

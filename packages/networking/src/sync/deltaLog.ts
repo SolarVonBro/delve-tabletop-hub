@@ -13,17 +13,7 @@ import {
 import type { WireDeltaOp } from '../protocol/index.js';
 
 export const EMBEDDED_ARRAY_FIELDS: Partial<Record<CoreDocumentType, readonly string[]>> = {
-  Scene: [
-    'tokens',
-    'walls',
-    'lights',
-    'sounds',
-    'tiles',
-    'drawings',
-    'templates',
-    'notes',
-    'regions',
-  ],
+  Scene: ['tokens', 'walls', 'lights', 'sounds', 'tiles', 'drawings', 'notes', 'regions'],
   JournalEntry: ['pages'],
   RollTable: ['results'],
   Cards: ['cards'],

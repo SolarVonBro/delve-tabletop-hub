@@ -182,6 +182,8 @@ describe('Phase 17 — VttCanvasEngine scene building & object CRUD', () => {
       id: region.id,
     });
     engine.setActiveLayer('tiles');
+    expect(engine.hitTestSceneObject({ x: 200, y: 200 })?.kind).not.toBe('tile');
+    engine.setToolParams({ tileOverhead: true });
     expect(engine.hitTestSceneObject({ x: 200, y: 200 })).toEqual({
       kind: 'tile',
       id: tile.id,

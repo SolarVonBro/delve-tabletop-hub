@@ -10,6 +10,7 @@ import {
 } from '../../documents/index.js';
 import { cloneDefault } from '../../schema/index.js';
 import { parseLinkParams, type TextLinkRef, type TextOrigin } from '../links/index.js';
+import type { EffectArea } from '../regions/index.js';
 import {
   parseChatInput,
   type ChatInputError,
@@ -38,11 +39,7 @@ export type ChatCardActionType =
   | 'systemAction'
   | string;
 
-export interface ChatCardTemplateMeta {
-  t: 'circle' | 'cone' | 'ray' | 'rect';
-  distance: number;
-  width?: number;
-  angle?: number;
+export interface ChatCardAreaMeta extends EffectArea {
   /** What the button that places it says: "cone, 30 ft." */
   label?: string;
 }
@@ -377,7 +374,7 @@ export interface StructuredRollInput {
   raise?: Partial<Record<DegreeOfSuccess, DegreeOfSuccess>>;
   inspect?: RollInspection;
   flanking?: boolean;
-  template?: ChatCardTemplateMeta | null;
+  template?: ChatCardAreaMeta | null;
   actions?: readonly ChatCardFollowUp[];
   notes?: readonly ChatCardOutcomeNote[];
   /** The total is not damage to a creature: no "apply damage" buttons. */
@@ -406,7 +403,7 @@ export interface StructuredChatCardInput {
   rollMode?: RollMode;
   img?: string | null;
   actionCost?: string | number | null;
-  template?: ChatCardTemplateMeta | null;
+  template?: ChatCardAreaMeta | null;
   /** Small print: level, price, "heightened +2". */
   footer?: readonly string[];
   /** An unidentified item: only the GM reads the small print. */
@@ -1045,10 +1042,7 @@ export class ChatController {
         rollMode,
         whisper: [...(input.whisper ?? [])],
         ...cardContent(input),
-        flags: textOriginFlags(
-          { itemId: input.itemId, rank: input.damageRef?.rank },
-          input.item,
-        ),
+        flags: textOriginFlags({ itemId: input.itemId, rank: input.damageRef?.rank }, input.item),
         speaker: {
           scene: ctx.speaker?.scene ?? null,
           actor: ctx.speaker?.actor ?? null,

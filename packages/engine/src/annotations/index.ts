@@ -7,7 +7,9 @@ export { SoundLayerRenderer } from './soundRenderer.js';
 export {
   PingLayerRenderer,
   PingSystem,
+  edgeArrow,
   type ActivePing,
+  type ClearView,
   type PingEventMap,
   type PingStyle,
 } from './pingSystem.js';

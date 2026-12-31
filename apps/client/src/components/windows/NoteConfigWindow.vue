@@ -52,6 +52,7 @@ function patchNote(patch: Partial<NoteDocument>, coalesceKey?: string): void {
     />
 
     <DuiSelect
+      v-if="journalOptions.length > 1"
       :model-value="note.entryId ?? ''"
       :options="journalOptions"
       :label="t('game.windows.note.entry')"
@@ -115,6 +116,7 @@ function patchNote(patch: Partial<NoteDocument>, coalesceKey?: string): void {
     </div>
 
     <DuiSwitch
+      v-if="editor.isGm()"
       :model-value="note.hidden"
       :label="t('game.windows.note.hidden')"
       @update:model-value="patchNote({ hidden: $event })"

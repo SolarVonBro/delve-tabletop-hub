@@ -89,7 +89,9 @@ describe('Group drag', () => {
       a: { x: 100, y: 100, elevation: 0 },
       b: { x: 200, y: 100, elevation: 20 },
     });
-    const drag = (path: Array<{ x: number; y: number; elevation: number }>): TokenCommittedMove[] => {
+    const drag = (
+      path: Array<{ x: number; y: number; elevation: number }>,
+    ): TokenCommittedMove[] => {
       engine.tokens.selectToken('a');
       engine.tokens.selectToken('b', true);
       engine.tokens.beginDrag('a', { x: 150, y: 150 }, true);
@@ -107,7 +109,9 @@ describe('Group drag', () => {
 
   it('sends an empty path for a straight drag and none when it is unknown', () => {
     const { engine } = createEngine({ a: { x: 100, y: 100 } });
-    const drag = (path?: Array<{ x: number; y: number; elevation: number }>): TokenCommittedMove => {
+    const drag = (
+      path?: Array<{ x: number; y: number; elevation: number }>,
+    ): TokenCommittedMove => {
       engine.tokens.beginDrag('a', { x: 150, y: 150 }, false);
       engine.tokens.updateDrag({ x: 350, y: 150 }, false);
       const [move] = engine.tokens.commitDrag(false, { path });
@@ -236,7 +240,12 @@ describe('What players see and can click', () => {
       scene: {
         walls: [wall],
         lights: [
-          createDocument('AmbientLight', { x: 750, y: 150, vision: true, config: { bright: 20, dim: 40 } }),
+          createDocument('AmbientLight', {
+            x: 750,
+            y: 150,
+            vision: true,
+            config: { bright: 20, dim: 40 },
+          }),
         ],
       },
     });
@@ -271,7 +280,8 @@ describe('GM Token Vision Preview', () => {
     );
     engine.setOwnerTokenIds(['hero', 'orc', 'spy']);
     engine.setActiveLayer('tokens');
-    const shown = (id: string): boolean => internals.isTokenShown(engine.tokens.getVisualState(id)!);
+    const shown = (id: string): boolean =>
+      internals.isTokenShown(engine.tokens.getVisualState(id)!);
     await settle(internals);
     expect(shown('orc')).toBe(true);
 

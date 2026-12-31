@@ -73,7 +73,6 @@ export const EMBEDDED_DOCUMENT_TYPES = [
   'Tile',
   'Token',
   'Drawing',
-  'MeasuredTemplate',
   'Note',
   'Region',
   'RegionBehavior',

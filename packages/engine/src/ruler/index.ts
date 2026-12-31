@@ -5,14 +5,17 @@ export {
   SmartRuler,
   classifyActionBand,
   measurePath,
+  rulerLabel,
   type ActionBand,
   type ActionBandColors,
   type MeasuredRulerPath,
   type PassedWaypoint,
-  type RulerBroadcastPayload,
   type RulerMeasureOptions,
   type RulerSegmentMeasurement,
   type RulerWaypoint,
+  type RemoteRuler,
+  type SharedRuler,
+  type TerrainCost,
 } from './smartRuler.js';
 
 export { RulerLayerRenderer } from './rulerRenderer.js';

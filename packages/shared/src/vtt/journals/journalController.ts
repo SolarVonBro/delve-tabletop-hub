@@ -23,6 +23,7 @@ import {
   splitFlavor,
   type LinkParams,
 } from '../links/index.js';
+import { isEffectAreaShape, type EffectArea, type EffectAreaShape } from '../regions/index.js';
 
 export interface JournalTocItem {
   pageId: string;
@@ -69,14 +70,7 @@ export interface ParsedInlineRoll {
   readonly flavor: string;
 }
 
-export interface ParsedTemplateEnricher {
-  /** Normalized MeasuredTemplate type: `circle` (burst/emanation), `cone`, `ray` (line), `rect`. */
-  templateType: 'circle' | 'cone' | 'ray' | 'rect';
-  /** Raw PF2e shape keyword (`burst`, `emanation`, `cone`, `line`, `rect`). */
-  pf2eKind: string;
-  distance: number;
-  width: number;
-  angle: number;
+export interface ParsedTemplateEnricher extends EffectArea {
   label: string;
   raw: string;
 }
@@ -172,33 +166,29 @@ export function parseDamageEnricher(rawExpr: string, label?: string): ParsedDama
   };
 }
 
+/** Other names of the areas: those of the core of Foundry. */
+const AREA_KINDS: Readonly<Record<string, EffectAreaShape>> = {
+  circle: 'burst',
+  ray: 'line',
+  rect: 'square',
+};
+
 /**
- * Parses `@Template[type:cone|distance:15]` or `@Template[burst|distance:20]` into canvas template specs.
+ * Parses `@Template[type:cone|distance:15]` or `@Template[burst|distance:20]` into an area for the canvas.
  */
 export function parseTemplateEnricher(rawParams: string, label?: string): ParsedTemplateEnricher {
   const params = parseLinkParams(rawParams);
   const kind = (params['type'] ?? params['value'] ?? 'burst').trim().toLowerCase();
-  const distRaw = Number(params['distance'] ?? '15');
-  const distance = Number.isFinite(distRaw) && distRaw > 0 ? distRaw : 15;
-  const widthRaw = Number(params['width'] ?? '5');
-  const width = Number.isFinite(widthRaw) && widthRaw > 0 ? widthRaw : 5;
-
-  const templateType: 'circle' | 'cone' | 'ray' | 'rect' =
-    kind === 'cone'
-      ? 'cone'
-      : kind === 'line' || kind === 'ray'
-        ? 'ray'
-        : kind === 'rect' || kind === 'square' || kind === 'cube'
-          ? 'rect'
-          : 'circle';
-  const angle = 90;
-
+  const positive = (key: string, fallback: number): number => {
+    const value = Number(params[key]);
+    return Number.isFinite(value) && value > 0 ? value : fallback;
+  };
+  const distance = positive('distance', 15);
   return {
-    templateType,
-    pf2eKind: kind,
+    shape: AREA_KINDS[kind] ?? (isEffectAreaShape(kind) ? kind : 'burst'),
     distance,
-    width,
-    angle,
+    // Links written before the width was read carry a placeholder of 1
+    width: Math.max(5, positive('width', 5)),
     label: (label ?? `${distance} ft ${kind}`).trim(),
     raw: rawParams,
   };
@@ -450,8 +440,7 @@ export function enrichJournalHtml(
       raw: full,
       label: display,
       payload: {
-        type: parsed.templateType,
-        kind: parsed.pf2eKind,
+        type: parsed.shape,
         distance: String(parsed.distance),
         width: String(parsed.width),
       },

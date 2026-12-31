@@ -226,6 +226,7 @@ function handleLaunchDemo(kind: 'tavern' | 'citadel8k'): void {
         :show-check-dialogs="appPrefs.state.showCheckDialogs"
         :show-damage-dialogs="appPrefs.state.showDamageDialogs"
         :show-dice-panel="appPrefs.state.showDicePanel"
+        :show-tool-clips="appPrefs.state.showToolClips"
         @update:show-check-dialogs="appPrefs.patch({ showCheckDialogs: $event })"
         @update:show-damage-dialogs="appPrefs.patch({ showDamageDialogs: $event })"
         @open-game-menu="gameMenuOpen = true"

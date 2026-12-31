@@ -10,6 +10,7 @@ import type {
 
 export interface SceneEditorContext {
   engine: VttCanvasEngine;
+  isGm: () => boolean;
   /** Bumped on every mutation or undo/redo so open config windows stay live-synced. */
   revision: Readonly<ShallowRef<number>>;
   /** Live actors for TokenConfigWindow actor linking. */
@@ -20,6 +21,8 @@ export interface SceneEditorContext {
   getPlaylists: () => readonly PlaylistDocument[];
   /** Records the current engine scene state into SceneHistoryManager & persists scene changes. */
   commitSceneChange: (label: string, coalesceKey?: string) => void;
+  /** Forgets what everybody has explored of the scene, after a confirmation. */
+  resetFog: () => Promise<void>;
   /** Starts 2-point grid calibration tool on the canvas. */
   startGridCalibration: () => void;
   /** Deletes an object and closes its floating window. */
@@ -28,6 +31,8 @@ export interface SceneEditorContext {
     id: string,
     windowId: string,
   ) => void;
+  /** Opens the permissions of a region (GM). */
+  configureOwnership?: (regionId: string) => void;
   /** Returns current live scene document from the engine. */
   getCurrentScene: () => SceneDocument | null;
   /** Opens the file library as a picker; `onPick` receives an `asset:<hash>` reference. */

@@ -299,7 +299,11 @@ function importFoundryDetectionModes(raw: unknown): TokenDocument['detectionMode
     if (!id) return [];
     const range = asNullableNumber(mode.range);
     return [
-      { id, enabled: asBoolean(mode.enabled, true), range: range === null ? null : Math.max(0, range) },
+      {
+        id,
+        enabled: asBoolean(mode.enabled, true),
+        range: range === null ? null : Math.max(0, range),
+      },
     ];
   });
 }
@@ -338,9 +342,7 @@ function importFoundryTokenBase(tk: JsonRecord, fallbackImg: string) {
   };
   const pf2e = asRecord(asRecord(tk.flags).pf2e);
   const pf2eFlags = {
-    ...(typeof pf2e.linkToActorSize === 'boolean'
-      ? { linkToActorSize: pf2e.linkToActorSize }
-      : {}),
+    ...(typeof pf2e.linkToActorSize === 'boolean' ? { linkToActorSize: pf2e.linkToActorSize } : {}),
     ...(typeof pf2e.autoscale === 'boolean' ? { autoscale: pf2e.autoscale } : {}),
   };
 
@@ -389,7 +391,11 @@ function importFoundryTokenBase(tk: JsonRecord, fallbackImg: string) {
           : marker.mode === 2
             ? ('custom' as const)
             : ('default' as const),
-      animation: pickEnum(['spin', 'pulse', 'spinPulse', 'none'] as const, marker.animation, 'spin'),
+      animation: pickEnum(
+        ['spin', 'pulse', 'spinPulse', 'none'] as const,
+        marker.animation,
+        'spin',
+      ),
       src: asString(marker.src) || null,
       disposition: asBoolean(marker.disposition, false),
     },
@@ -398,7 +404,14 @@ function importFoundryTokenBase(tk: JsonRecord, fallbackImg: string) {
       range: Math.max(0, asNumber(sight.range, 0)),
       angle: clampNumber(sight.angle, 360, 0, 360),
       visionMode: pickEnum(
-        ['basic', 'darkvision', 'monochromatic', 'tremorsense', 'lightAmplification', 'blindness'] as const,
+        [
+          'basic',
+          'darkvision',
+          'monochromatic',
+          'tremorsense',
+          'lightAmplification',
+          'blindness',
+        ] as const,
         sight.visionMode,
         'basic',
       ),
@@ -455,6 +468,47 @@ function importFoundryLightConfig(rawConfig: JsonRecord): AmbientLightDocument['
 export interface FoundrySceneImportResult {
   scene: SceneDocument;
   warnings: string[];
+}
+
+/** Shapes that came with Foundry v14, where regions took the place of measured templates. */
+function importTemplateShape(
+  kind: string,
+  sh: Record<string, unknown>,
+  gridSize: number,
+): RegionShape | null {
+  const at = { x: asNumber(sh.x, 0), y: asNumber(sh.y, 0) };
+  const size = (key: string, fallback = gridSize): number =>
+    Math.max(1, asNumber(sh[key], fallback));
+  const rotation = asNumber(sh.rotation, 0);
+  const hole = asBoolean(sh.hole, false);
+  if (kind === 'circle') return { type: 'circle', ...at, radius: size('radius'), hole };
+  if (kind === 'cone') {
+    const angle = Math.min(360, size('angle', 90));
+    return { type: 'cone', ...at, radius: size('radius'), angle, rotation, hole };
+  }
+  if (kind === 'line') {
+    return { type: 'line', ...at, length: size('length'), width: size('width'), rotation, hole };
+  }
+  if (kind === 'ring') {
+    const innerWidth = Math.max(0, asNumber(sh.innerWidth, 0));
+    const outerWidth = Math.max(0, asNumber(sh.outerWidth, 0));
+    return { type: 'ring', ...at, radius: size('radius'), innerWidth, outerWidth, hole };
+  }
+  if (kind !== 'emanation') return null;
+  const base = asRecord(sh.base);
+  // A token counts its size in squares, the other bases in pixels
+  const unit = base.type === 'token' ? gridSize : 1;
+  return {
+    type: 'emanation',
+    base: {
+      x: asNumber(base.x, 0),
+      y: asNumber(base.y, 0),
+      width: Math.max(1, asNumber(base.width, gridSize / unit) * unit),
+      height: Math.max(1, asNumber(base.height, gridSize / unit) * unit),
+    },
+    radius: size('radius'),
+    hole,
+  };
 }
 
 export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult {
@@ -646,6 +700,13 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
             hole: asBoolean(sh.hole, false),
           });
         }
+      } else {
+        const shape = importTemplateShape(
+          kind,
+          sh,
+          Math.max(1, asNumber(asRecord(raw.grid).size, 100)),
+        );
+        if (shape) shapes.push(shape);
       }
     }
 
@@ -710,8 +771,14 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
     });
 
     const elev = asRecord(r.elevation);
-    const visCode = asNumber(r.visibility, 0);
-    const visibility = visCode >= 2 ? 'always' : visCode === 1 ? 'layer' : 'gm';
+    // CONST.REGION_VISIBILITY
+    const visibility = (['layer', 'gm', 'always', 'observer', 'layerUnlocked'] as const)[
+      asNumber(r.visibility, 0)
+    ];
+    const restriction = asRecord(r.restriction);
+    const restrictionType = (['move', 'sight', 'light', 'sound'] as const).find(
+      (type) => type === restriction.type,
+    );
 
     return createDocument(
       'Region',
@@ -723,7 +790,15 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
           bottom: asNullableNumber(elev.bottom),
           top: asNullableNumber(elev.top),
         },
-        visibility,
+        ...(visibility ? { visibility } : {}),
+        highlightMode: r.highlightMode === 'coverage' ? 'coverage' : 'shapes',
+        displayMeasurements: asBoolean(r.displayMeasurements, false),
+        restriction: {
+          enabled: asBoolean(restriction.enabled, false),
+          type: restrictionType ?? 'move',
+          priority: Math.max(0, Math.trunc(asNumber(restriction.priority, 0))),
+        },
+        attachment: { token: asString(asRecord(r.attachment).token) || null },
         locked: asBoolean(r.locked, false),
         behaviors,
       },

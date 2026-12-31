@@ -143,6 +143,8 @@ export class WallBvh {
   private ordered: WallSegmentEntry[] = [];
   private readonly stackBuf = new Int32Array(128);
 
+  private builds = 0;
+
   constructor(walls: readonly WallDocument[] = []) {
     if (walls.length > 0) {
       this.rebuild(walls);
@@ -162,7 +164,13 @@ export class WallBvh {
     return this.ordered;
   }
 
+  /** Grows with every rebuild: what was computed from the walls is out of date then. */
+  get version(): number {
+    return this.builds;
+  }
+
   rebuild(walls: readonly WallDocument[]): void {
+    this.builds += 1;
     this.revisionId = nextWallBvhRevision++;
     this.nodes = [];
     const entries: WallSegmentEntry[] = [];

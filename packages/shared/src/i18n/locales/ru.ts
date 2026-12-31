@@ -60,7 +60,6 @@ export const ruMessages: MessageDictionary = {
     Tile: 'Тайл',
     Token: 'Токен',
     Drawing: 'Рисунок',
-    MeasuredTemplate: 'Шаблон',
     Note: 'Заметка на карте',
     Region: 'Регион',
     RegionBehavior: 'Поведение региона',

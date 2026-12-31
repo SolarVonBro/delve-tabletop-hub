@@ -2,10 +2,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
 import { nextTick, shallowRef } from 'vue';
-import { createDocument } from '@delve/shared';
-import { VttCanvasEngine, type SceneObjectKind } from '@delve/engine';
+import { createDocument, type WorldPermissionKey } from '@delve/shared';
+import { VttCanvasEngine, type CanvasToolParams, type SceneObjectKind } from '@delve/engine';
 import { createDelveUi, DuiWindowHost } from '@delve/ui';
 import { appMessagesEn, appMessagesRu } from '../i18n/appMessages';
+import { canvasToolMessagesEn, canvasToolMessagesRu } from '../i18n/canvasToolMessages';
 import { phase17MessagesEn, phase17MessagesRu } from '../i18n/phase17Messages';
 import SceneLayersPanel from '../components/game/SceneLayersPanel.vue';
 import ToolParamsBar from '../components/game/ToolParamsBar.vue';
@@ -17,6 +18,8 @@ import {
   type SceneEditorContext,
 } from '../components/windows';
 import { SceneHistoryManager } from '../state/sceneHistory';
+import { defaultDrawingStyle } from '../state/drawingDefaults';
+import { getVisibleSceneLayers, SCENE_LAYERS, type LayerToolAction } from '../state/sceneLayers';
 import { buildCanvasContextMenu } from '../state/canvasContextMenus';
 
 function makeUi() {
@@ -25,8 +28,22 @@ function makeUi() {
   ui.i18n.registerMessages('en', appMessagesEn);
   ui.i18n.registerMessages('ru', phase17MessagesRu);
   ui.i18n.registerMessages('en', phase17MessagesEn);
+  ui.i18n.registerMessages('ru', canvasToolMessagesRu);
+  ui.i18n.registerMessages('en', canvasToolMessagesEn);
   return ui;
 }
+
+const toolParams: CanvasToolParams = {
+  snapToVertices: false,
+  wallPreset: 'normal',
+  fogBrushRadiusPx: 180,
+  drawingStyle: defaultDrawingStyle('#c9b07a'),
+  drawInterface: false,
+  tileOverhead: false,
+  tileSrc: '',
+  regionHole: false,
+  templateMode: false,
+};
 
 function createHostContainer(): HTMLElement {
   const el = document.createElement('div');
@@ -46,35 +63,47 @@ function createHostContainer(): HTMLElement {
 }
 
 describe('Phase 17 — Game screen layers, params bar, players dock, floating windows & context menus', () => {
-  it('shows all 9 layers to GM and restricts players to non-editor layers', async () => {
+  it('shows all 8 layers to GM and restricts players to non-editor layers', async () => {
     const ui = makeUi();
     const gmWrapper = mount(SceneLayersPanel, {
       props: {
-        isGm: true,
+        layers: getVisibleSceneLayers({ isGm: true, may: () => false }),
         activeLayer: 'tokens',
         activeToolMode: 'select',
-        pathfindingEnabled: false,
+        params: toolParams,
       },
       global: { plugins: [ui] },
     });
-    expect(gmWrapper.findAll('[data-layer-id]')).toHaveLength(9);
+    expect(gmWrapper.findAll('[data-layer-id]')).toHaveLength(8);
 
+    const layersOf = (...rights: WorldPermissionKey[]) =>
+      getVisibleSceneLayers({ isGm: false, may: (key) => rights.includes(key) });
     const playerWrapper = mount(SceneLayersPanel, {
       props: {
-        isGm: false,
+        layers: layersOf('drawingCreate', 'regionCreate'),
         activeLayer: 'tokens',
         activeToolMode: 'select',
-        pathfindingEnabled: false,
+        params: toolParams,
       },
       global: { plugins: [ui] },
     });
     const playerLayerIds = playerWrapper
       .findAll('[data-layer-id]')
       .map((el) => el.attributes('data-layer-id'));
-    expect(playerLayerIds).toEqual(['tokens', 'measure', 'drawings', 'notes']);
+    expect(playerLayerIds).toEqual(['tokens', 'drawings', 'regions', 'notes']);
+    const toolsOf = (id: string, ...rights: WorldPermissionKey[]) =>
+      layersOf(...rights)
+        .find((layer) => layer.id === id)
+        ?.tools.map((tool) => tool.id);
+    expect(toolsOf('drawings')).toBeUndefined();
+    expect(toolsOf('regions')).toBeUndefined();
+    expect(toolsOf('drawings', 'drawingCreate')).not.toContain('clearDrawings');
+    expect(toolsOf('notes')).toEqual(['noteSelect', 'toggleMapNotes']);
+    expect(toolsOf('notes', 'noteCreate')).toEqual(['noteSelect', 'notePlace', 'toggleMapNotes']);
 
+    const on = (action: LayerToolAction) => new Set([action]);
     // Phase 23: Foundry layer controls present on notes/walls/tiles/lighting layers
-    await gmWrapper.setProps({ activeLayer: 'notes', showMapNotes: true });
+    await gmWrapper.setProps({ activeLayer: 'notes', toggles: on('toggleMapNotes') });
     const mapNotesBtn = gmWrapper.find('[data-tool-id="toggleMapNotes"]');
     expect(mapNotesBtn.exists()).toBe(true);
     expect(mapNotesBtn.classes()).toContain('active');
@@ -82,10 +111,13 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
     await gmWrapper.setProps({ activeLayer: 'walls' });
     expect(gmWrapper.find('[data-tool-id="closeAllDoors"]').exists()).toBe(true);
 
-    await gmWrapper.setProps({ activeLayer: 'tiles', overheadTilesMode: true });
+    await gmWrapper.setProps({ activeLayer: 'tiles', toggles: on('toggleOverheadTiles') });
     expect(gmWrapper.find('[data-tool-id="toggleOverheadTiles"]').classes()).toContain('active');
 
-    await gmWrapper.setProps({ activeLayer: 'lighting', globalLightEnabled: true });
+    await gmWrapper.setProps({
+      activeLayer: 'lighting',
+      toggles: on('toggleGlobalLight'),
+    });
     expect(gmWrapper.find('[data-tool-id="transitionDay"]').exists()).toBe(true);
     expect(gmWrapper.find('[data-tool-id="transitionNight"]').exists()).toBe(true);
     expect(gmWrapper.find('[data-tool-id="toggleGlobalLight"]').classes()).toContain('active');
@@ -129,56 +161,165 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
     expect(withRealActions.find('[data-testid="persistent-hud-tab-actions"]').exists()).toBe(true);
   });
 
-  it('switches ToolParamsBar controls dynamically based on active layer', async () => {
-    const ui = makeUi();
-    const params = {
-      snapToGrid: true,
-      wallPreset: 'normal' as const,
-      wallDir: 'both' as const,
-      templateType: 'cone' as const,
-      fogBrushRadiusPx: 180,
-      drawStrokeColor: '#e6e4e0',
-      drawFillColor: '#c9b07a',
-      drawFillAlpha: 0.2,
-      drawStrokeWidth: 4,
-      drawOverhead: true,
-      drawText: '',
-      lightBright: 20,
-      lightDim: 40,
-      lightColor: '#f5b864',
-      lightDarknessRank: 2,
-      soundRadius: 25,
-      soundVolume: 0.6,
-      tileOverhead: false,
-      tileOcclusionMode: 'fade' as const,
-      tileSrc: '',
-      regionHole: false,
-      regionColor: '#c9b07a',
-    };
+  it('has the tools of Foundry in its order and those of Delve after a line', async () => {
+    const own = SCENE_LAYERS.map(({ tools }) => tools.map((tool) => Boolean(tool.own)));
+    for (const flags of own)
+      expect(flags).toEqual([...flags].sort((a, b) => Number(a) - Number(b)));
+    const ids = (id: string) =>
+      SCENE_LAYERS.find((layer) => layer.id === id)!
+        .tools.filter((tool) => !tool.own)
+        .map((tool) => tool.id);
+    expect(ids('walls')).toEqual([
+      'wallSelect',
+      'walls',
+      'wallTerrain',
+      'wallInvisible',
+      'wallEthereal',
+      'wallDoor',
+      'wallSecret',
+      'wallWindow',
+      'wallClone',
+      'snap',
+      'closeAllDoors',
+      'clearWalls',
+    ]);
 
-    const wrapper = mount(ToolParamsBar, {
+    const ui = makeUi();
+    for (const locale of ['ru', 'en'] as const) {
+      ui.i18n.setLocale(locale);
+      for (const tool of SCENE_LAYERS.flatMap(({ tools }) => tools)) {
+        expect(ui.i18n.t(tool.labelKey), tool.id).not.toBe(tool.labelKey);
+        for (const item of tool.clip ?? []) {
+          expect(ui.i18n.t(`game.clips.${item}.how`), item).not.toContain('game.clips');
+        }
+      }
+    }
+
+    const wrapper = mount(SceneLayersPanel, {
       props: {
-        isGm: true,
+        layers: getVisibleSceneLayers({ isGm: true, may: () => true }),
         activeLayer: 'walls',
         activeToolMode: 'walls',
-        params,
-        globalDarkness: 0.2,
-        globalLightEnabled: false,
-        fogEnabled: true,
-        dayHour: 12,
-        tokenSpeed: 25,
-        levels: [],
-        activeLevelId: null,
+        params: { ...toolParams, wallPreset: 'terrain' },
       },
       global: { plugins: [ui] },
     });
-    expect(wrapper.text()).toContain(ui.i18n.t('game.params.wallPreset'));
+    const active = () =>
+      wrapper.findAll('.tool-btn.active').map((button) => button.attributes('data-tool-id'));
+    expect(active()).toEqual(['wallTerrain']);
+    await wrapper.find('[data-tool-id="wallWindow"]').trigger('click');
+    expect(wrapper.emitted('select-tool')![0]).toMatchObject([
+      { mode: 'walls', params: { wallPreset: 'window' } },
+    ]);
+    // The clock of the world is there only for those who may see it
+    expect(wrapper.find('[data-tool-id="worldClock"]').exists()).toBe(false);
+  });
 
-    await wrapper.setProps({ activeLayer: 'lighting', activeToolMode: 'lightPlace' });
-    expect(wrapper.text()).toContain(ui.i18n.t('game.params.globalDarkness'));
+  it('offers fewer shapes for areas of effects than for regions', () => {
+    const shapes = (templateMode: boolean) =>
+      getVisibleSceneLayers({ isGm: false, may: () => true, templateMode })
+        .find(({ id }) => id === 'regions')!
+        .tools.map(({ id }) => id);
+    const all = shapes(false);
+    expect(all).toEqual([
+      'regionSelect',
+      'regionRect',
+      'regionCircle',
+      'regionEllipse',
+      'regionCone',
+      'regionRing',
+      'regionLine',
+      'regionEmanation',
+      'regionPolygon',
+      'regionHoles',
+      'snap',
+      'templateMode',
+      'clearRegions',
+      'autoTarget',
+    ]);
+    const plain = ['regionEllipse', 'regionPolygon', 'regionHoles'];
+    expect(shapes(true)).toEqual(all.filter((id) => !plain.includes(id)));
+  });
 
-    await wrapper.setProps({ activeLayer: 'sounds', activeToolMode: 'soundPlace' });
-    expect(wrapper.text()).toContain(ui.i18n.t('game.params.soundRadius'));
+  it('shows what a tool does beside it, unless the person has switched that off', async () => {
+    vi.useFakeTimers();
+    try {
+      const wrapper = mount(SceneLayersPanel, {
+        props: {
+          layers: getVisibleSceneLayers({ isGm: true, may: () => true }),
+          activeLayer: 'drawings',
+          activeToolMode: 'drawSelect',
+          params: toolParams,
+        },
+        global: { plugins: [makeUi()] },
+      });
+      const card = () => wrapper.find('[data-testid="tool-clip"]');
+      await wrapper.find('[data-tool-id="drawPolygon"]').trigger('mouseenter');
+      expect(card().exists()).toBe(false);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(card().text()).toContain('Правый щелчок');
+      await wrapper.find('.tool-col').trigger('mouseleave');
+      expect(card().exists()).toBe(false);
+
+      await wrapper.setProps({ showClips: false });
+      await wrapper.find('[data-tool-id="drawPolygon"]').trigger('mouseenter');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(card().exists()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the bar at the top for the floors and the fog brush', async () => {
+    const wrapper = mount(ToolParamsBar, {
+      props: { activeToolMode: 'walls', params: toolParams, levels: [], activeLevelId: null },
+      global: { plugins: [makeUi()] },
+    });
+    const bar = () => wrapper.find('[data-testid="tool-params"]');
+    expect(bar().exists()).toBe(false);
+    await wrapper.setProps({ activeToolMode: 'fogReveal' });
+    await bar().find('input').setValue('240');
+    expect(wrapper.emitted('patch-params')).toEqual([[{ fogBrushRadiusPx: 240 }]]);
+    await wrapper.setProps({
+      activeToolMode: 'select',
+      levels: [{ id: 'l1', name: 'Cellar', bottom: -10, top: 0, visibleByDefault: true }],
+    });
+    expect(bar().text()).toContain('Cellar');
+  });
+
+  it('edits several walls at once', async () => {
+    const ui = makeUi();
+    const engine = new VttCanvasEngine({ container: createHostContainer(), isGm: true });
+    engine.loadScene(createDocument('Scene', { name: 'Hall' }));
+    await engine.addWalls([
+      createDocument('Wall', { c: [0, 0, 100, 0], elevation: { bottom: 0, top: 10 } }),
+      createDocument('Wall', { c: [0, 50, 100, 50], elevation: { bottom: 10, top: 20 } }),
+    ]);
+    engine.setActiveLayer('walls');
+    engine.selectAllObjects();
+    const commitSceneChange = vi.fn();
+    const editor = {
+      engine,
+      revision: shallowRef(0),
+      commitSceneChange,
+    } as unknown as SceneEditorContext;
+    const host = mount(DuiWindowHost, { global: { plugins: [ui] } });
+    openObjectConfigWindow(ui.windows, editor, engine.getSelectedObject()!, ui.i18n);
+    await nextTick();
+    const window = host.findComponent({ name: 'WallConfigWindow' });
+    expect(window.text()).toContain('Выбрано стен: 2');
+    const { patchWall } = window.vm.$.setupState as {
+      patchWall: (patch: unknown) => void;
+    };
+    patchWall({ door: 'door' });
+    patchWall(({ elevation }: { elevation: object }) => ({ elevation: { ...elevation, top: 30 } }));
+    expect(engine.getWalls().map(({ door, elevation }) => [door, elevation])).toEqual([
+      ['door', { bottom: 0, top: 30 }],
+      ['door', { bottom: 10, top: 30 }],
+    ]);
+    expect(commitSceneChange).toHaveBeenCalledTimes(2);
+    host.unmount();
+    engine.destroy();
   });
 
   it('lists players without a duplicate character card in PlayersDock', async () => {
@@ -245,6 +386,7 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
 
     const editor: SceneEditorContext = {
       engine,
+      isGm: () => true,
       revision,
       getActors: () => [],
       getJournals: () => [],
@@ -254,6 +396,7 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
         if (snap) history.commit(snap, label, { coalesceKey: key });
         revision.value += 1;
       },
+      resetFog: async () => undefined,
       startGridCalibration: () => undefined,
       deleteAndClose: (kind, id, winId) => {
         engine.selectObject({ kind, id });
@@ -360,6 +503,21 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
       expect(entries.some((e) => 'id' in e && e.id === 'ctx-configure')).toBe(true);
       expect(entries.some((e) => 'id' in e && e.id === 'ctx-delete')).toBe(true);
     }
+
+    // A player changes their own drawings and, with the right to it, map pins
+    engine.setViewerIsGm(false);
+    const foreign = engine.addDrawing({ x: 1, y: 1, author: 'somebody-else' });
+    const configurable = (ref: { kind: SceneObjectKind; id: string }) =>
+      buildCanvasContextMenu(
+        { ref, worldPoint: { x: 100, y: 100 }, clientX: 10, clientY: 10 },
+        { ...handlers, isGm: false },
+      ).some((e) => 'id' in e && e.id === 'ctx-configure');
+    expect(configurable({ kind: 'drawing', id: drawing.id })).toBe(true);
+    expect(configurable({ kind: 'drawing', id: foreign.id })).toBe(false);
+    expect(configurable({ kind: 'note', id: note.id })).toBe(false);
+    engine.setNoteRights(() => true);
+    expect(configurable({ kind: 'note', id: note.id })).toBe(true);
+    expect(configurable({ kind: 'light', id: light.id })).toBe(false);
 
     engine.destroy();
   });

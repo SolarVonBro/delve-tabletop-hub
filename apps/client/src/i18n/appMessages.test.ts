@@ -10,6 +10,7 @@ import { hudMessagesEn, hudMessagesRu } from './hudMessages';
 import { hudSidebarMessagesEn, hudSidebarMessagesRu } from './hudSidebarMessages';
 import { itemMessagesEn, itemMessagesRu } from './itemMessages';
 import { tradeMessagesEn, tradeMessagesRu } from './tradeMessages';
+import { canvasToolMessagesEn, canvasToolMessagesRu } from './canvasToolMessages';
 
 function collectKeys(obj: Record<string, unknown>, prefix = ''): string[] {
   const keys: string[] = [];
@@ -37,5 +38,6 @@ describe('application i18n dictionaries', () => {
     expect(collectKeys(hudSidebarMessagesRu)).toEqual(collectKeys(hudSidebarMessagesEn));
     expect(collectKeys(itemMessagesRu)).toEqual(collectKeys(itemMessagesEn));
     expect(collectKeys(tradeMessagesRu)).toEqual(collectKeys(tradeMessagesEn));
+    expect(collectKeys(canvasToolMessagesRu)).toEqual(collectKeys(canvasToolMessagesEn));
   });
 });

@@ -62,7 +62,7 @@ export class SoundLayerRenderer {
     options: {
       isGm: boolean;
       showSoundControls: boolean;
-      selectedSoundId: string | null;
+      selectedIds: ReadonlySet<string>;
       activeElevation?: number | null;
       zoomIndependentScale: number;
     },
@@ -87,7 +87,7 @@ export class SoundLayerRenderer {
         continue;
       }
       activeIds.add(snd.id);
-      const selected = snd.id === options.selectedSoundId;
+      const selected = options.selectedIds.has(snd.id);
       const radiusPx = Math.max(12, snd.radius * pxPerUnit);
       const color = snd.hidden ? 0x9a8fb8 : 0x82aee0;
 

@@ -128,11 +128,6 @@ function removeLevel(idx: number): void {
   patchScene({ levels: scene.value.levels.filter((_, i) => i !== idx) });
 }
 
-function resetFog(): void {
-  props.editor.engine.resetFog();
-  props.editor.commitSceneChange(t('game.tools.fogReset'));
-}
-
 function calibrateGrid(): void {
   props.editor.startGridCalibration();
   void windows.close(props.windowId);
@@ -356,7 +351,7 @@ function calibrateGrid(): void {
           @update:model-value="patchScene({ sharedFog: $event })"
         />
         <div>
-          <DuiButton variant="secondary" icon="refresh-cw" size="sm" @click="resetFog">
+          <DuiButton variant="secondary" icon="refresh-cw" size="sm" @click="editor.resetFog()">
             {{ t('game.windows.scene.resetFog') }}
           </DuiButton>
         </div>

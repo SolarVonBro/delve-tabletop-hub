@@ -345,7 +345,7 @@ export function buildStarterContent(
         ? 'Вы распутываете чужие чары: проверка нейтрализации решает, развеется ли эффект.'
         : 'You unravel the magic behind an effect: a counteract check decides whether it ends.',
     },
- };
+  };
 
   const hero2 = createDocument('Actor', {
     name: isRu ? 'Мира Вечерняя' : 'Mira Duskward',
@@ -937,7 +937,7 @@ export function buildStarterContent(
       ? [
           page(
             'Первые шаги',
-            '<p>Слева — <strong>слои сцены</strong> (токены, стены, свет, звуки, заметки, плитки, рисунки, шаблоны, области) и их инструменты. Справа — <strong>боковая панель</strong>: чат, бой, сцены, персонажи, предметы, журнал, компендиумы и настройки.</p><p>Колесо мыши масштабирует карту, перетаскивание правой кнопкой двигает её. Клавиша <strong>Esc</strong> открывает игровое меню, в нём есть <strong>Справка</strong> со статьями и повтором обучения.</p>',
+            '<p>Слева — <strong>слои сцены</strong> (токены, стены, свет, звуки, заметки, плитки, рисунки, регионы) и их инструменты. Справа — <strong>боковая панель</strong>: чат, бой, сцены, персонажи, предметы, журнал, компендиумы и настройки.</p><p>Колесо мыши масштабирует карту, перетаскивание правой кнопкой двигает её. Клавиша <strong>Esc</strong> открывает игровое меню, в нём есть <strong>Справка</strong> со статьями и повтором обучения.</p>',
           ),
           page(
             'Сцена и токены',
@@ -959,7 +959,7 @@ export function buildStarterContent(
       : [
           page(
             'First steps',
-            '<p>On the left are the <strong>scene layers</strong> (tokens, walls, lights, sounds, notes, tiles, drawings, templates, regions) and their tools. On the right is the <strong>sidebar</strong>: chat, combat, scenes, actors, items, journal, compendiums and settings.</p><p>The mouse wheel zooms the map; drag with the right button to pan. <strong>Esc</strong> opens the game menu, which has <strong>Help</strong> with articles and the tour replay.</p>',
+            '<p>On the left are the <strong>scene layers</strong> (tokens, walls, lights, sounds, notes, tiles, drawings, regions) and their tools. On the right is the <strong>sidebar</strong>: chat, combat, scenes, actors, items, journal, compendiums and settings.</p><p>The mouse wheel zooms the map; drag with the right button to pan. <strong>Esc</strong> opens the game menu, which has <strong>Help</strong> with articles and the tour replay.</p>',
           ),
           page(
             'Scene and tokens',

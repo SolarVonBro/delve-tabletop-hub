@@ -662,6 +662,14 @@ export class ClientStateEngine {
     return scenes.find((s) => s.active) ?? scenes[0] ?? null;
   }
 
+  /** The stored document itself, no copy. Read-only: every update stores a new version. */
+  peekDocument<K extends CoreDocumentType>(
+    collection: K,
+    id: string,
+  ): Readonly<CoreDocumentTypeMap[K]> | null {
+    return (this.collections.get(collection)?.get(id) ?? null) as CoreDocumentTypeMap[K] | null;
+  }
+
   /**
    * The active scene as stored, no copy. Read-only: every update stores a new version that shares its
    * unchanged tokens and walls with the previous one, so a renderer can diff versions by reference.

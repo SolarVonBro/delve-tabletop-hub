@@ -539,6 +539,7 @@ export class PluginManager {
         requirePerm('ui', 'registerSystemTool');
         return track(this.registry.registerSystemTool(pluginId, reg));
       },
+      registerCalendar: (reg) => track(this.registry.registerCalendar(pluginId, reg)),
       registerWorldSettings: (settings) => {
         const cleanups = settings.map((s) => this.registry.registerSetting(pluginId, s));
         return track(() => {

@@ -1,6 +1,6 @@
 import type {
   ChatCardOutcomeNote,
-  ChatCardTemplateMeta,
+  ChatCardAreaMeta,
   ItemDocument,
   RollDamageRef,
   RollInspection,
@@ -74,24 +74,10 @@ const penalties = (traits: readonly string[]): readonly [0, number, number] =>
   traits.includes('agile') ? [0, -4, -8] : [0, -5, -10];
 
 /** Area the player puts on the canvas. An aura goes with its caster and has no button. */
-export function spellTemplate(
-  spell: LoadedSpell,
-  locale: HudLocale,
-): ChatCardTemplateMeta | undefined {
+export function spellTemplate(spell: LoadedSpell, locale: HudLocale): ChatCardAreaMeta | undefined {
   const { area } = spell;
   if (!area || spell.traits.includes('aura')) return undefined;
-  const label = areaLabel(area, locale);
-  const distance = area.value;
-  switch (area.type) {
-    case 'cone':
-      return { t: 'cone', distance, angle: 90, label };
-    case 'line':
-      return { t: 'ray', distance, width: 5, label };
-    case 'square':
-      return { t: 'rect', distance, label };
-    default:
-      return { t: 'circle', distance, label };
-  }
+  return { shape: area.type, distance: area.value, label: areaLabel(area, locale) };
 }
 
 /** The damage button of a spell cast at this rank and in this variant. */

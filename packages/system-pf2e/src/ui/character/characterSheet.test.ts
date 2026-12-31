@@ -6,7 +6,7 @@ import {
   OWNERSHIP_LEVELS,
   createDocument,
   type ActorDocument,
-  type ChatCardTemplateMeta,
+  type ChatCardAreaMeta,
 } from '@delve/shared';
 import type {
   CompendiumBrowserFilter,
@@ -222,7 +222,7 @@ function makeHostCtx(
   const rolls: SheetRollRequest[] = [];
   const cards: SheetChatCardRequest[] = [];
   const compendiumCalls: Array<CompendiumBrowserFilter | undefined> = [];
-  const templatesPlaced: ChatCardTemplateMeta[] = [];
+  const templatesPlaced: ChatCardAreaMeta[] = [];
 
   const ctx: SheetContext<ActorDocument> = {
     documentType: 'Actor',
@@ -652,7 +652,7 @@ describe('PF2e character sheet', () => {
       .trigger('click');
     expect(cards.at(-1)!.damageFormula).toBe('{8d6[fire]}');
     // The card puts its template on the canvas, the sheet does not
-    expect(cards.at(-1)!.template).toMatchObject({ t: 'circle', distance: 20 });
+    expect(cards.at(-1)!.template).toMatchObject({ shape: 'burst', distance: 20 });
     expect(templatesPlaced).toHaveLength(0);
     const arcane = getDoc().items.find((it) => it.id === 'arcane')!;
     expect(arcane.system).toMatchObject({ slots: { '3': { value: 2 }, '4': { value: 0 } } });

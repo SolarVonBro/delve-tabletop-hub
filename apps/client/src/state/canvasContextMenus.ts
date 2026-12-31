@@ -103,7 +103,6 @@ export function buildCanvasContextMenu(
             const created = h.engine.addNote({
               x: Math.round(event.worldPoint.x),
               y: Math.round(event.worldPoint.y),
-              text: `Note ${h.engine.getNotes().length + 1}`,
             });
             h.engine.selectObject({ kind: 'note', id: created.id });
             h.onMutated('add:note');
@@ -155,7 +154,9 @@ export function buildCanvasContextMenu(
 
   const entries: MenuEntry[] = [];
 
-  if (h.isGm || ref.kind === 'drawing') {
+  const editable = h.isGm || h.engine.canEditObject(ref);
+
+  if (editable) {
     entries.push({
       id: 'ctx-configure',
       label: t('game.context.configure'),
@@ -317,7 +318,7 @@ export function buildCanvasContextMenu(
     });
   }
 
-  if (h.isGm || ref.kind === 'drawing') {
+  if (editable) {
     entries.push(
       { separator: true },
       {

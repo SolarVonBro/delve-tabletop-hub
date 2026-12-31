@@ -1,3 +1,4 @@
+import { EFFECT_AREA_SHAPES } from '@delve/shared';
 import {
   ACTION_TYPES,
   ARMOR_ITEM_CATEGORIES,
@@ -397,7 +398,6 @@ function iwrOf(attrs: Raw) {
 // ---------------------------------------------------------------------------
 
 const DIE_SIZES = ['d4', 'd6', 'd8', 'd10', 'd12'] as const;
-const AREA_TYPES = ['burst', 'cone', 'emanation', 'line', 'square'] as const;
 const EFFECT_UNITS = ['rounds', 'minutes', 'hours', 'days', 'encounter', 'unlimited'] as const;
 const EFFECT_EXPIRY = ['turn-start', 'turn-end', 'round-end'] as const;
 const ACTION_CATEGORIES = ['interaction', 'defensive', 'offensive', 'familiar'] as const;
@@ -636,7 +636,7 @@ function kitSystem(sys: Raw): Raw {
 
 const areaOf = (raw: unknown): Raw | null => {
   const area = obj(raw);
-  const type = oneOfOrNull(area.type, AREA_TYPES);
+  const type = oneOfOrNull(area.type, EFFECT_AREA_SHAPES);
   const details = str(area.details);
   return type
     ? { type, value: Math.max(0, num(area.value, 5)), ...(details ? { details } : {}) }

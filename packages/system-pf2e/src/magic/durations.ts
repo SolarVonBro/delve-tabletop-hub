@@ -1,39 +1,9 @@
-import type { SpellArea } from './spellData.js';
-
 /**
- * PF2e Spell Area -> MeasuredTemplate Adapter & Real-Time / Combat-Round Duration Tracker:
- * - Converts PF2e spell areas (`burst`, `cone`, `emanation`, `line`, `square`) into
- *   canvas-ready `MeasuredTemplate` specifications.
+ * Real-Time / Combat-Round Duration Tracker:
  * - Tracks spell & effect durations across BOTH **Combat Tracker rounds/turns** and
  *   **World Time (seconds)** (`1 round = 6 s`, `1 min = 60 s`, `1 hour = 3600 s`, `1 day = 86400 s`).
  * - Tracks **Sustained** spells: automatically expires at end of caster's turn unless `sustainEffect()` was called!
  */
-
-export interface SpellTemplateDescriptor {
-  readonly t: 'circle' | 'cone' | 'ray' | 'rect';
-  readonly distance: number;
-  readonly angle?: number;
-  readonly width?: number;
-  readonly emanation?: boolean;
-}
-
-export function spellAreaToTemplateDescriptor(
-  area: SpellArea | null | undefined,
-): SpellTemplateDescriptor | null {
-  if (!area || area.value <= 0) return null;
-  switch (area.type) {
-    case 'burst':
-      return { t: 'circle', distance: area.value, emanation: false };
-    case 'emanation':
-      return { t: 'circle', distance: area.value, emanation: true };
-    case 'cone':
-      return { t: 'cone', distance: area.value, angle: 90 };
-    case 'line':
-      return { t: 'ray', distance: area.value, width: 5 };
-    case 'square':
-      return { t: 'rect', distance: area.value };
-  }
-}
 
 export type DurationUnit = 'rounds' | 'minutes' | 'hours' | 'days' | 'encounter' | 'unlimited';
 

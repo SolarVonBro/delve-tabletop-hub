@@ -183,6 +183,21 @@ function valueWithoutOverride<T>(
  * - Tracked Bar 1 / Bar 2 attributes (HP, Stamina, Shield, Focus, Resolve, SpecialResources)
  * - Per-action movement speed lookup for Foundry v13 Drag Ruler
  */
+/** Whether an ability lets the creature pass all terrain of this grade as if it were normal. */
+function ignoresTerrain(actor: ActorDocument, grade: 'difficult' | 'greater'): boolean {
+  const prepared =
+    actor.system.derived !== undefined ? actor : preparePf2eActor(actor, livePreparation());
+  const { synthetics } = (prepared.system.derived ?? {}) as Partial<CharacterDerivedData>;
+  return (synthetics?.activeEffectLikes ?? []).some(({ path, value }) => {
+    const { environment, feature } = (value ?? {}) as { environment?: unknown; feature?: unknown };
+    return (
+      path === `system.movement.terrain.${grade}.ignored` &&
+      environment === 'all' &&
+      feature === 'all'
+    );
+  });
+}
+
 export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
   id: 'pf2e-token-sync',
   usesSecretDispositionOnly: true,
@@ -621,6 +636,17 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
     }
 
     return null;
+  },
+
+  /** `TerrainDataPF2e`: difficult terrain adds 5 feet to a square and greater 10, whatever way it is entered. */
+  getTerrainCost(actor, { distance, difficulty, gridDistance }): number {
+    const grade = Math.min(3, Math.max(1, Math.trunc(difficulty)));
+    const added = (grade - 1) * gridDistance;
+    if (added === 0 || !actor) return distance + added;
+    const ignoresDifficult = ignoresTerrain(actor, 'difficult');
+    if (grade === 2) return distance + (ignoresDifficult ? 0 : added);
+    const share = ignoresTerrain(actor, 'greater') ? 0 : ignoresDifficult ? 0.5 : 1;
+    return distance + added * share;
   },
 
   getMovementSpeed(actor: ActorDocument, action: TokenDocument['movementAction']): number {

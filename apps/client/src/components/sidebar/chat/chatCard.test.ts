@@ -33,7 +33,7 @@ const SPELL = {
   damageFormula: '{(3d8)[vitality]}',
   damageKinds: ['damage', 'healing'],
   damageRef: { source: 'spell', item: 'heal' },
-  template: { t: 'circle', distance: 30, label: 'эманация, 30 фт.' },
+  template: { shape: 'emanation', distance: 30, label: 'эманация, 30 фт.' },
   actions: [
     { label: 'Стойкость', actionId: 'save', bySelected: true, dc: 21 },
     { label: 'Атака', actionId: 'a0', row: 'attack' },

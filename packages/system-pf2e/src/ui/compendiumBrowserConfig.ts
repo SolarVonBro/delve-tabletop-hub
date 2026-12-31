@@ -295,8 +295,11 @@ export const SPELL_AREA_LABELS: Readonly<Record<CompendiumSpellArea, { ru: strin
   {
     burst: { ru: 'Взрыв', en: 'Burst' },
     cone: { ru: 'Конус', en: 'Cone' },
+    cube: { ru: 'Куб', en: 'Cube' },
+    cylinder: { ru: 'Цилиндр', en: 'Cylinder' },
     emanation: { ru: 'Эманация', en: 'Emanation' },
     line: { ru: 'Линия', en: 'Line' },
+    ring: { ru: 'Кольцо', en: 'Ring' },
     square: { ru: 'Квадрат', en: 'Square' },
   };
 

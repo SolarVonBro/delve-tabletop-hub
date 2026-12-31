@@ -19,7 +19,6 @@ import {
   AmbientLightSchema,
   AmbientSoundSchema,
   DrawingSchema,
-  MeasuredTemplateSchema,
   NoteSchema,
   RegionSchema,
   TOKEN_DISPLAY_MODES,
@@ -411,7 +410,6 @@ export const SceneSchema = s.object({
   sounds: s.array(AmbientSoundSchema).default(() => []),
   tiles: s.array(TileSchema).default(() => []),
   drawings: s.array(DrawingSchema).default(() => []),
-  templates: s.array(MeasuredTemplateSchema).default(() => []),
   notes: s.array(NoteSchema).default(() => []),
   regions: s.array(RegionSchema).default(() => []),
   gmNotes: s.string().default(''),
@@ -734,6 +732,9 @@ export const FogExplorationSchema = s.object({
   shared: s.boolean().default(false),
   encoding: s.enum(['rle-base64', 'png-base64', 'asset-hash'] as const).default('rle-base64'),
   explored: s.string().default(''),
+  /** Size of the grid of cells `explored` was written for; the scene may have got another one since. */
+  cols: s.number({ int: true, min: 0 }).default(0),
+  rows: s.number({ int: true, min: 0 }).default(0),
   positions: s.record(s.tuple([s.number(), s.number()])).default(() => ({})),
   timestamp: s.number({ int: true, min: 0 }).default(() => Date.now()),
 });

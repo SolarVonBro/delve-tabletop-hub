@@ -54,6 +54,10 @@ const showDamageDialogs = computed({
   set: (v: boolean) => props.appPrefs.patch({ showDamageDialogs: v }),
 });
 
+const showToolClips = computed({
+  get: () => props.appPrefs.state.showToolClips,
+  set: (v: boolean) => props.appPrefs.patch({ showToolClips: v }),
+});
 const showDicePanel = computed({
   get: () => props.appPrefs.state.showDicePanel,
   set: (v: boolean) => props.appPrefs.patch({ showDicePanel: v }),
@@ -155,6 +159,13 @@ function resetWindows(): void {
         inline
       >
         <DuiSwitch v-model="showDicePanel" />
+      </DuiField>
+      <DuiField
+        :label="t('settings.client.showToolClips')"
+        :hint="t('settings.client.showToolClipsHint')"
+        inline
+      >
+        <DuiSwitch v-model="showToolClips" />
       </DuiField>
       <DuiField
         :label="t('settings.client.resetWindows')"

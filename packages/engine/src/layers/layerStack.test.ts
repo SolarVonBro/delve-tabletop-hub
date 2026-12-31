@@ -11,7 +11,6 @@ describe('LayerStack (15-Layer RenderGroup Z-Order)', () => {
       'tilesUnderfoot',
       'drawingsUnder',
       'grid',
-      'templates',
       'auras',
       'tokens',
       'tilesOverhead',
@@ -21,6 +20,7 @@ describe('LayerStack (15-Layer RenderGroup Z-Order)', () => {
       'fog',
       'weather',
       'vfx',
+      'regions',
       'interface',
     ]);
     expect(ordered).toHaveLength(CANVAS_LAYER_ORDER.length);

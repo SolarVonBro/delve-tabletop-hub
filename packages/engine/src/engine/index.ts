@@ -3,6 +3,7 @@ export {
   type CanvasContextMenuEvent,
   type CanvasToolMode,
   type CanvasToolParams,
+  type DrawingStyle,
   type SceneLayerId,
   type SceneObjectKind,
   type SceneObjectRef,

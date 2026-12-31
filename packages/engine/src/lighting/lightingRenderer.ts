@@ -78,7 +78,7 @@ export interface LightingRenderInput {
   dayNight?: DayNightState;
   sources: readonly ResolvedLightSource[];
   ambientLights?: readonly AmbientLightDocument[];
-  selectedLightId?: string | null;
+  selectedIds?: ReadonlySet<string>;
   showLightControls?: boolean;
   zoomIndependentScale?: number;
   polygonsById: ReadonlyMap<string, ComputedLightPolygon>;
@@ -86,6 +86,8 @@ export interface LightingRenderInput {
   timeMs: number;
   isGm: boolean;
   gmVisionPreview?: boolean;
+  /** The GM asked for a lit scene (PF2e "GM Vision"). */
+  gmVision?: boolean;
   viewerVision?: ViewerVisionLightingState;
   /** Layers under the light in drawing order (map, tiles, tokens): coloration techniques react to them. */
   backdropLayers?: readonly Container[];
@@ -558,6 +560,7 @@ export class LightingLayerRenderer {
         effectiveDarkness,
         input.dayNight,
         input.isGm && !input.gmVisionPreview,
+        input.gmVision ?? false,
       );
 
       const { x: tx, y: ty, scale: s } = input.stageTransform;
@@ -591,7 +594,7 @@ export class LightingLayerRenderer {
     ) {
       this.renderLightControls(
         input.ambientLights,
-        input.selectedLightId ?? null,
+        input.selectedIds ?? new Set(),
         input.grid,
         clamp(input.zoomIndependentScale ?? 1, 0.5, 2.5),
       );
@@ -600,14 +603,14 @@ export class LightingLayerRenderer {
 
   private renderLightControls(
     lights: readonly AmbientLightDocument[],
-    selectedLightId: string | null,
+    selectedIds: ReadonlySet<string>,
     grid: GridConfig,
     scale: number,
   ): void {
     const g = this.controlsGraphics;
 
     for (const light of lights) {
-      const selected = light.id === selectedLightId;
+      const selected = selectedIds.has(light.id);
       const color = light.config.negative ? 0x8d6bf2 : parseHexColor(light.config.color, 0xc9b07a);
       const pos = computeLightHandlePositions(light, grid);
 
@@ -682,10 +685,14 @@ export class LightingLayerRenderer {
     darkness: number,
     dayNight: DayNightState | undefined,
     gmOverview: boolean,
+    gmVision: boolean,
   ): [number, number, number] {
-    const floorR = gmOverview ? 0.34 : 0.07;
-    const floorG = gmOverview ? 0.36 : 0.08;
-    const floorB = gmOverview ? 0.44 : 0.14;
+    // PF2e lights the darkness of the GM up to #d1ccff
+    const [floorR, floorG, floorB] = gmVision
+      ? [0.82, 0.8, 1]
+      : gmOverview
+        ? [0.34, 0.36, 0.44]
+        : [0.07, 0.08, 0.14];
 
     let baseR = 1 + (floorR - 1) * darkness;
     let baseG = 1 + (floorG - 1) * darkness;

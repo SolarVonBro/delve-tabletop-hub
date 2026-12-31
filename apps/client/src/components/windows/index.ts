@@ -33,6 +33,11 @@ import RegionConfigWindow from './RegionConfigWindow.vue';
 import TileConfigWindow from './TileConfigWindow.vue';
 import NoteConfigWindow from './NoteConfigWindow.vue';
 import DrawingConfigWindow from './DrawingConfigWindow.vue';
+import DrawingDefaultsWindow, { type DrawingDefaultsHost } from './DrawingDefaultsWindow.vue';
+import WorldClockWindow, { type WorldClockHost } from './WorldClockWindow.vue';
+import WorldClockSettingsWindow, {
+  type WorldClockSettingsHost,
+} from './WorldClockSettingsWindow.vue';
 import OwnershipWindow from './OwnershipWindow.vue';
 import HealthStatusWindow from './HealthStatusWindow.vue';
 import PrototypeOverridesWindow from './PrototypeOverridesWindow.vue';
@@ -118,6 +123,22 @@ export function openObjectConfigWindow(
 ): void {
   const id = `cfg:${ref.kind}:${ref.id}`;
   const props = { editor, objectId: ref.id };
+  const walls = ref.kind === 'wall' ? editor.engine.getSelectedObjects() : [];
+  if (walls.length > 1 && walls.some((wall) => wall.id === ref.id)) {
+    windows.open({
+      id: `cfg:walls:${walls.map((wall) => wall.id).join()}`,
+      memoryKey: 'cfg:wall',
+      title: i18n.t('game.windows.wall.titleSeveral'),
+      icon: 'brick-wall',
+      width: 500,
+      height: 460,
+      minWidth: 400,
+      minHeight: 360,
+      component: WallConfigWindow,
+      props: { ...props, objectIds: walls.map((wall) => wall.id) },
+    });
+    return;
+  }
 
   switch (ref.kind) {
     case 'token': {
@@ -237,6 +258,62 @@ export function openObjectConfigWindow(
       });
       break;
   }
+}
+
+export function openDrawingDefaultsWindow(
+  windows: WindowManager,
+  host: DrawingDefaultsHost,
+  i18n: Pick<DelveI18n, 't'>,
+): void {
+  windows.open({
+    id: 'cfg:drawing-defaults',
+    title: i18n.t('game.windows.drawing.defaultsTitle'),
+    icon: 'pencil',
+    width: 460,
+    height: 440,
+    minWidth: 380,
+    minHeight: 320,
+    component: DrawingDefaultsWindow,
+    props: { host },
+  });
+}
+
+export const WORLD_CLOCK_WINDOW = 'world-clock';
+
+export function openWorldClockWindow(
+  windows: WindowManager,
+  host: WorldClockHost,
+  i18n: Pick<DelveI18n, 't'>,
+): void {
+  windows.open({
+    id: WORLD_CLOCK_WINDOW,
+    title: i18n.t('game.clock.title'),
+    icon: 'clock',
+    width: 400,
+    height: host.isGm ? 296 : 130,
+    minWidth: 320,
+    minHeight: 120,
+    component: WorldClockWindow,
+    props: { host },
+  });
+}
+
+export function openWorldClockSettingsWindow(
+  windows: WindowManager,
+  host: WorldClockSettingsHost,
+  i18n: Pick<DelveI18n, 't'>,
+): void {
+  windows.open({
+    id: 'cfg:world-clock',
+    title: i18n.t('game.clock.settingsTitle'),
+    icon: 'clock',
+    width: 460,
+    height: 500,
+    minWidth: 360,
+    minHeight: 320,
+    component: WorldClockSettingsWindow,
+    props: { host },
+  });
 }
 
 export function openOwnershipWindow(

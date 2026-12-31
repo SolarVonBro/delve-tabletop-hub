@@ -1,4 +1,10 @@
-import { createDocument, s, type Infer, type ItemDocument } from '@delve/shared';
+import {
+  createDocument,
+  EFFECT_AREA_SHAPES,
+  s,
+  type Infer,
+  type ItemDocument,
+} from '@delve/shared';
 import type { ItemTypeDefinition } from '@delve/sdk';
 import {
   ACTION_TYPES,
@@ -321,7 +327,7 @@ export type KitSystemData = Infer<typeof KitSystemSchema>;
 
 const SpellAreaSchema = s
   .object({
-    type: s.enum(['burst', 'cone', 'emanation', 'line', 'square'] as const),
+    type: s.enum(EFFECT_AREA_SHAPES),
     value: s.number({ min: 0 }),
     details: s.string().optional(),
   })

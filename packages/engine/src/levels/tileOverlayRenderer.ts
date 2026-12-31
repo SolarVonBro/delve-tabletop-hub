@@ -30,12 +30,8 @@ export class TileOverlayRenderer {
     this.overheadView.sortableChildren = true;
   }
 
-  sync(
-    evaluatedTiles: readonly EvaluatedTileVisual[],
-    options?: { selectedTileId?: string | null },
-  ): void {
+  sync(evaluatedTiles: readonly EvaluatedTileVisual[]): void {
     const activeIds = new Set<string>();
-    const selectedTileId = options?.selectedTileId ?? null;
 
     for (let i = 0; i < evaluatedTiles.length; i++) {
       const item = evaluatedTiles[i]!;
@@ -61,8 +57,9 @@ export class TileOverlayRenderer {
       node.container.visible = item.visible;
       if (!item.visible) continue;
 
-      node.container.x = tile.x;
-      node.container.y = tile.y;
+      // Turned about the centre
+      node.container.pivot.set(tile.width * 0.5, tile.height * 0.5);
+      node.container.position.set(tile.x + tile.width * 0.5, tile.y + tile.height * 0.5);
       node.container.alpha = item.effectiveAlpha;
       node.container.angle = tile.rotation;
       node.container.zIndex = i;
@@ -96,7 +93,9 @@ export class TileOverlayRenderer {
         // Stylized Delve architectural slab / slate roof rendering
         const g = node.fallbackRect;
         g.clear();
-        const fillColor = parseHexColor(tile.texture.tint, tile.overhead ? 0x382c26 : 0x2a2a2e);
+        // White is the tint of a picture that is left as it is
+        const tint = tile.texture.tint === '#ffffff' ? null : tile.texture.tint;
+        const fillColor = parseHexColor(tint, tile.overhead ? 0x382c26 : 0x2a2a2e);
         g.rect(0, 0, tile.width, tile.height);
         g.fill({ color: fillColor, alpha: 0.92 });
 
@@ -111,12 +110,7 @@ export class TileOverlayRenderer {
         }
 
         g.rect(0, 0, tile.width, tile.height);
-        const isSelected = tile.id === selectedTileId;
-        g.stroke({
-          color: isSelected ? 0xffffff : 0xc9b07a,
-          width: isSelected ? 3.5 : 2,
-          alpha: isSelected ? 0.95 : item.occluded ? 0.35 : 0.7,
-        });
+        g.stroke({ color: 0xc9b07a, width: 2, alpha: item.occluded ? 0.35 : 0.7 });
       }
     }
 

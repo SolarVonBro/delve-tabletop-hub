@@ -80,7 +80,7 @@ describe('card of a spell', () => {
       actionCost: '3',
       damageKinds: ['damage', 'healing'],
       damageRef: { source: 'spell', item: 'heal', rank: 3, variant: 'burst' },
-      template: { t: 'circle', distance: 30, label: '30-foot emanation' },
+      template: { shape: 'emanation', distance: 30, label: '30-foot emanation' },
       footer: ['Base Rank: 1', 'Heightened: +2'],
     });
     expect(chosen.chatCard!.damageFormula).toContain('3d8');

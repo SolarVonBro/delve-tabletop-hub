@@ -65,7 +65,7 @@ export class WallLayerRenderer {
       isGm: boolean;
       showWallEditor: boolean;
       showDoorControls?: boolean;
-      selectedWallId?: string | null;
+      selectedIds?: ReadonlySet<string>;
       zoomIndependentScale: number;
       preview?: WallPreviewState | null;
     },
@@ -76,7 +76,7 @@ export class WallLayerRenderer {
     const scale = 2 ** (Math.round(Math.log2(clamp(options.zoomIndependentScale, 0.5, 3)) * 4) / 4);
     const animating = doorController.hasActiveAnimations;
     const showDoors = options.showDoorControls !== false;
-    const key = `${options.isGm ? 1 : 0}${options.showWallEditor ? 1 : 0}${showDoors ? 1 : 0}${options.selectedWallId ?? ''}${scale}`;
+    const key = `${options.isGm ? 1 : 0}${options.showWallEditor ? 1 : 0}${showDoors ? 1 : 0}${[...(options.selectedIds ?? [])].join()}|${scale}`;
     const hasPreview = Boolean(options.preview && options.preview.points.length > 0);
     if (
       !animating &&
@@ -102,7 +102,7 @@ export class WallLayerRenderer {
     // 1. GM wall lines, one-way arrows, animated door leaves, and vertex nodes
     if (options.isGm && options.showWallEditor) {
       for (const wall of walls) {
-        const selected = wall.id === options.selectedWallId;
+        const selected = options.selectedIds?.has(wall.id) ?? false;
         const color = selected ? 0xffffff : getWallColor(wall);
         const [x1, y1, x2, y2] =
           wall.door !== 'none' ? doorController.getAnimatedDoorSegment(wall) : wall.c;

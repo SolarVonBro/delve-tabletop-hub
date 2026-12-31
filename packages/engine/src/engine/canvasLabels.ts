@@ -17,6 +17,11 @@ export interface CanvasLabels {
   distanceUnit: string;
   /** Title of a map note without a text and a readable journal entry. */
   untitledNote: string;
+  /** What a new text drawing says until it is edited. */
+  newText: string;
+  /** Names of new regions and of new areas, before their number. */
+  newRegion: string;
+  newArea: string;
   diceThemes: Record<Dice3dThemeId, string>;
   ringStyles: Record<RingStylePreset, string>;
   /** Names of `TOKEN_LIGHT_PRESETS`, by preset id. */
@@ -44,6 +49,9 @@ export const DEFAULT_CANVAS_LABELS: Record<'ru' | 'en', CanvasLabels> = {
     },
     distanceUnit: 'фт',
     untitledNote: 'Заметка',
+    newText: 'Текст',
+    newRegion: 'Регион',
+    newArea: 'Область',
     diceThemes: {
       'delve-brass': 'Delve Латунь',
       obsidian: 'Обсидиан',
@@ -88,6 +96,9 @@ export const DEFAULT_CANVAS_LABELS: Record<'ru' | 'en', CanvasLabels> = {
     },
     distanceUnit: 'ft',
     untitledNote: 'Note',
+    newText: 'Text',
+    newRegion: 'Region',
+    newArea: 'Area',
     diceThemes: {
       'delve-brass': 'Delve Brass',
       obsidian: 'Obsidian',

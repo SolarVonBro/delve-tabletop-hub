@@ -1,3 +1,4 @@
+import type { EffectAreaShape } from '@delve/shared';
 import type { MagicTradition, Rarity } from '../constants/index.js';
 import type { Pf2eActorType, Pf2eItemType } from '../schemas/index.js';
 
@@ -14,7 +15,7 @@ export type CompendiumActionCost =
 
 export type CompendiumSpellCategory = 'spell' | 'cantrip' | 'focus' | 'ritual';
 export type CompendiumSpellDefense = 'ac' | 'fortitude' | 'reflex' | 'will' | 'none';
-export type CompendiumSpellArea = 'burst' | 'cone' | 'emanation' | 'line' | 'square';
+export type CompendiumSpellArea = EffectAreaShape;
 
 /**
  * Compact pre-indexed metadata extracted at build time (or from `entry.system`) so all 6 tabs of

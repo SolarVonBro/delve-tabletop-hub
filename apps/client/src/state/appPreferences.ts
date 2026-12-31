@@ -26,6 +26,8 @@ export interface AppPreferences {
   showDamageDialogs: boolean;
   /** Dice to click on above the chat box. */
   showDicePanel: boolean;
+  /** Cards with what a canvas tool does, shown beside it. */
+  showToolClips: boolean;
 }
 
 const STORAGE_KEY = 'delve.app.preferences.v1';
@@ -46,6 +48,7 @@ export const DEFAULT_APP_PREFERENCES: Readonly<AppPreferences> = {
   showCheckDialogs: true,
   showDamageDialogs: true,
   showDicePanel: true,
+  showToolClips: true,
 };
 
 export const HEAVY_WINDOW_LIMIT_RANGE = { min: 1, max: 8 } as const;
@@ -95,6 +98,7 @@ export function parseAppPreferences(raw: string | null): AppPreferences {
     if (typeof data.showCheckDialogs === 'boolean') out.showCheckDialogs = data.showCheckDialogs;
     if (typeof data.showDamageDialogs === 'boolean') out.showDamageDialogs = data.showDamageDialogs;
     if (typeof data.showDicePanel === 'boolean') out.showDicePanel = data.showDicePanel;
+    if (typeof data.showToolClips === 'boolean') out.showToolClips = data.showToolClips;
   } catch {
     // Corrupted localStorage: fall back cleanly to defaults
   }

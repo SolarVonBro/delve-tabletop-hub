@@ -23,6 +23,7 @@ import {
   type TokenAura,
   type TokenDocument,
   type UserDocument,
+  type RegionDocument,
 } from '../documents/index.js';
 import { isGmFlagKey } from './gmFlags.js';
 import { isGamemaster, resolveOwnership, type AclUser } from './permissions.js';
@@ -175,6 +176,36 @@ export function stripSecretHtml(html: string): string {
     result += html.slice(lastIndex);
   }
   return result.trim();
+}
+
+/** Whether a player sees the region at some time: always, or on the layer of the regions. */
+function maySeeRegion({ visibility, ownership }: RegionDocument, user: AclUser): boolean {
+  if (visibility === 'always') return true;
+  return visibility !== 'gm' && resolveOwnership(ownership, user) >= OWNERSHIP_LEVELS.OBSERVER;
+}
+
+/** Behaviors that act on the screen of a player without an event: on their ruler, light and weather. */
+const PASSIVE_BEHAVIORS: ReadonlySet<string> = new Set([
+  'movementCost',
+  'darkness',
+  'suppressWeather',
+]);
+
+/** Of a region the player does not see only what it does to their screen is left. */
+function unseenRegion(region: RegionDocument): RegionDocument[] {
+  const behaviors = region.behaviors.filter((b) => !b.disabled && PASSIVE_BEHAVIORS.has(b.type));
+  if (behaviors.length === 0) return [];
+  return [
+    {
+      ...region,
+      name: '',
+      visibility: 'gm',
+      flags: {},
+      ownership: { default: OWNERSHIP_LEVELS.NONE, users: {} },
+      attachment: { token: null },
+      behaviors: behaviors.map((b) => ({ ...b, name: '', flags: {} })),
+    },
+  ];
 }
 
 export function stripGmFlags(flags: DocumentFlags): DocumentFlags {
@@ -519,13 +550,10 @@ function filterSceneForUser(
     .filter((tile) => !tile.hidden)
     .map((tile) => ({ ...tile, flags: stripGmFlags(tile.flags) }));
 
+  // Hiding a drawing takes it from the others, not from the one who drew it
   cloned.drawings = cloned.drawings
-    .filter((d) => !d.hidden)
+    .filter((d) => !d.hidden || d.author === user.id)
     .map((d) => ({ ...d, flags: stripGmFlags(d.flags) }));
-
-  cloned.templates = cloned.templates
-    .filter((tpl) => !tpl.hidden)
-    .map((tpl) => ({ ...tpl, flags: stripGmFlags(tpl.flags) }));
 
   cloned.notes = cloned.notes
     .filter((note) => {
@@ -540,10 +568,9 @@ function filterSceneForUser(
     })
     .map((note) => ({ ...note, flags: stripGmFlags(note.flags) }));
 
-  // GM-only regions and GM-only trigger internals never leak to players.
-  cloned.regions = cloned.regions
-    .filter((region) => region.visibility !== 'gm')
-    .map((region) => ({
+  cloned.regions = cloned.regions.flatMap((region) => {
+    if (!maySeeRegion(region, user)) return unseenRegion(region);
+    return {
       ...region,
       flags: stripGmFlags(region.flags),
       behaviors: region.behaviors
@@ -555,7 +582,8 @@ function filterSceneForUser(
           }
           return cleanBehavior;
         }),
-    }));
+    };
+  });
 
   return cloned;
 }

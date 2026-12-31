@@ -66,16 +66,31 @@ export interface MeasuredRulerPath {
   hasDifficultTerrain: boolean;
 }
 
-export interface RulerBroadcastPayload {
-  userId: string;
-  userColor: string;
+/** A ruler as the others see it. */
+export interface SharedRuler {
+  waypoints: Point[];
+  label: string;
+  /** The token that is dragged along it. */
   tokenId: string | null;
-  active: boolean;
-  waypoints: RulerWaypoint[];
-  totalDistance: number;
-  units: string;
-  actionsRequired: number;
 }
+
+export interface RemoteRuler extends SharedRuler {
+  userId: string;
+  color: string;
+}
+
+/** Distance, the part after the last waypoint and the actions it takes: the same in every language. */
+export function rulerLabel(measured: MeasuredRulerPath): string {
+  const { totalDistance, legDistance, units, actionsRequired, finalBand } = measured;
+  // The part after the last waypoint, as on the ruler of Foundry v13
+  const leg = legDistance > 0 && legDistance !== totalDistance ? ` (+${legDistance})` : '';
+  const actions =
+    actionsRequired === 0 ? '' : finalBand === 'unreachable' ? ' · >3A' : ` · ${actionsRequired}A`;
+  return `${totalDistance} ${units}${leg}${actions}`;
+}
+
+/** Cost of a step by its length and the difficulty of the terrain (2 = difficult, 3 = greater). */
+export type TerrainCost = (distance: number, difficulty: number) => number;
 
 export interface RulerMeasureOptions {
   grid: GridConfig;
@@ -83,6 +98,10 @@ export interface RulerMeasureOptions {
   speed?: number;
   /** Optional RegionEngine difficult terrain callback. */
   getTerrainCostMultiplier?: (point: Point, elevation: number) => number;
+  /** What a step of this length costs in terrain of this difficulty; multiplied when it is not given. */
+  terrainCost?: TerrainCost;
+  /** Colour of a ruler that only measures: without actions, whatever the distance is. */
+  plainColor?: string;
   /** Optional WallBvh for A* pathfinding around walls/doors. */
   bvh?: WallBvh;
   /** Enable automatic A* wall-avoiding routing between waypoints. */
@@ -112,7 +131,7 @@ function measureLegStepByStep(
   to: RulerWaypoint,
   grid: GridConfig,
   runningDiagonals: number,
-  getTerrainCostMultiplier?: (point: Point, elevation: number) => number,
+  { getTerrainCostMultiplier, terrainCost }: RulerMeasureOptions,
 ): {
   distance: number;
   nextDiagonals: number;
@@ -120,6 +139,8 @@ function measureLegStepByStep(
   elevationDelta: number;
 } {
   const elevDelta = Math.abs(to.elevation - from.elevation);
+  const costOf: TerrainCost = (distance, difficulty) =>
+    difficulty === 1 ? distance : (terrainCost?.(distance, difficulty) ?? distance * difficulty);
 
   if (grid.type === 'gridless') {
     const horiz = measureGridDistance(from, to, grid);
@@ -127,7 +148,7 @@ function measureLegStepByStep(
     const mult = getTerrainCostMultiplier
       ? Math.max(1, getTerrainCostMultiplier(mid, to.elevation))
       : 1;
-    const total = Math.hypot(horiz, elevDelta) * mult;
+    const total = costOf(Math.hypot(horiz, elevDelta), mult);
     return {
       distance: Math.round(total * 100) / 100,
       nextDiagonals: runningDiagonals,
@@ -148,7 +169,7 @@ function measureLegStepByStep(
         ? Math.max(1, getTerrainCostMultiplier(sample, to.elevation))
         : 1;
       if (mult > maxMult) maxMult = mult;
-      total += grid.distance * mult;
+      total += costOf(grid.distance, mult);
     }
     return {
       distance: baseDist === 0 ? elevDelta : total + elevDelta,
@@ -180,7 +201,7 @@ function measureLegStepByStep(
         ? Math.max(1, getTerrainCostMultiplier(c1, to.elevation))
         : 1;
       if (m1 > maxMult) maxMult = m1;
-      dist += grid.distance * m1;
+      dist += costOf(grid.distance, m1);
       continue;
     }
 
@@ -202,7 +223,7 @@ function measureLegStepByStep(
       }
     }
 
-    dist += stepCost * mult;
+    dist += costOf(stepCost, mult);
   }
 
   // Account for vertical ascent/descent (climbing / flying)
@@ -234,12 +255,19 @@ export function measurePath(
   passed: readonly PassedWaypoint[] = [],
   pinned = 0,
 ): MeasuredRulerPath {
-  const { grid, speed = 25, bandColors: colors = PF2E_ACTION_BAND_COLORS } = options;
-  const points: (PassedWaypoint & { passed: boolean })[] = passed.map((p) => ({ ...p, passed: true }));
+  const { grid, speed = 25, bandColors: colors = PF2E_ACTION_BAND_COLORS, plainColor } = options;
+  const classify = (distance: number): ReturnType<typeof classifyActionBand> =>
+    plainColor ? { band: 'action1', actions: 0 } : classifyActionBand(distance, speed);
+  const points: (PassedWaypoint & { passed: boolean })[] = passed.map((p) => ({
+    ...p,
+    passed: true,
+  }));
   const last = points.at(-1);
   const [origin, ...rest] = path;
   const isGap =
-    origin && last && (last.x !== origin.x || last.y !== origin.y || last.elevation !== origin.elevation);
+    origin &&
+    last &&
+    (last.x !== origin.x || last.y !== origin.y || last.elevation !== origin.elevation);
   if (origin && (!last || isGap)) points.push({ ...origin, free: true, passed: true });
   const first = points.length - 1;
   points.push(...rest.map((p) => ({ ...p, passed: false })));
@@ -254,11 +282,11 @@ export function measurePath(
     const [from, to] = [points[i]!, points[i + 1]!];
     const leg = to.free
       ? { distance: 0, nextDiagonals: runningDiagonals, maxTerrainMult: 1, elevationDelta: 0 }
-      : measureLegStepByStep(from, to, grid, runningDiagonals, options.getTerrainCostMultiplier);
+      : measureLegStepByStep(from, to, grid, runningDiagonals, options);
     runningDiagonals = leg.nextDiagonals;
     cumulative = Math.round((cumulative + leg.distance) * 100) / 100;
     if (leg.maxTerrainMult > 1) hasDifficultTerrain = true;
-    const { band, actions } = classifyActionBand(cumulative, speed);
+    const { band, actions } = classify(cumulative);
     segments.push({
       from,
       to,
@@ -268,13 +296,13 @@ export function measurePath(
       elevationDelta: leg.elevationDelta,
       actionBand: band,
       actionCount: actions,
-      color: colors[band],
+      color: plainColor ?? colors[band],
       passed: to.passed,
       free: to.free === true,
     });
   }
 
-  const { band, actions } = classifyActionBand(cumulative, speed);
+  const { band, actions } = classify(cumulative);
   return {
     waypoints: path.map(({ x, y, elevation }) => ({ x, y, elevation })),
     segments,
@@ -290,26 +318,15 @@ export function measurePath(
 }
 
 /**
- * Stateful Smart Ruler (Foundry V13 + Drag Ruler + PF2e 5-10-5 + Waypoints + A* + Multi-User Sync).
+ * Stateful Smart Ruler (Foundry V13 + Drag Ruler + PF2e 5-10-5 + Waypoints + A*) and the rulers of the
+ * others at the table.
  */
 export class SmartRuler {
   private waypoints: RulerWaypoint[] = [];
   private passed: readonly PassedWaypoint[] = [];
   private active = false;
   private tokenId: string | null = null;
-  private userId: string;
-  private userColor: string;
-  private remoteRulers = new Map<string, RulerBroadcastPayload>();
-
-  constructor(userId = 'local-gm', userColor = '#c9b07a') {
-    this.userId = userId;
-    this.userColor = userColor;
-  }
-
-  setUser(userId: string, userColor: string): void {
-    this.userId = userId;
-    this.userColor = userColor;
-  }
+  private readonly remoteRulers = new Map<string, RemoteRuler>();
 
   get isActive(): boolean {
     return this.active && this.waypoints.length >= 2;
@@ -383,7 +400,13 @@ export class SmartRuler {
   }
 
   /** The waypoints with the ways around walls between them; `pinned` = the last one set by hand. */
-  private route({ grid, bvh, usePathfinding, getTerrainCostMultiplier }: RulerMeasureOptions): {
+  private route({
+    grid,
+    bvh,
+    usePathfinding,
+    getTerrainCostMultiplier,
+    terrainCost,
+  }: RulerMeasureOptions): {
     routed: RulerWaypoint[];
     pinned: number;
     usedPathfinding: boolean;
@@ -397,7 +420,13 @@ export class SmartRuler {
       const b = this.waypoints[i + 1]!;
       const path =
         usePathfinding && bvh && bvh.size > 0
-          ? findGridPath(a, b, { grid, bvh, elevation: a.elevation, getTerrainCostMultiplier })
+          ? findGridPath(a, b, {
+              grid,
+              bvh,
+              elevation: a.elevation,
+              getTerrainCostMultiplier,
+              terrainCost,
+            })
           : null;
       if (path?.found && path.worldPoints.length >= 2) {
         usedPathfinding = true;
@@ -412,31 +441,23 @@ export class SmartRuler {
     return { routed, pinned, usedPathfinding };
   }
 
-  /**
-   * Produces a compact ephemeral sync packet to display this ruler to all other players.
-   */
-  toBroadcastPayload(measured: MeasuredRulerPath): RulerBroadcastPayload {
+  /** What to show of this ruler to the others: the drag, not where the token came from before it. */
+  share(measured: MeasuredRulerPath): SharedRuler {
     return {
-      userId: this.userId,
-      userColor: this.userColor,
+      waypoints: measured.waypoints.map(({ x, y }) => ({ x, y })),
+      label: rulerLabel(measured),
       tokenId: this.tokenId,
-      active: this.active,
-      waypoints: measured.waypoints,
-      totalDistance: measured.totalDistance,
-      units: measured.units,
-      actionsRequired: measured.actionsRequired,
     };
   }
 
-  applyRemoteRuler(payload: RulerBroadcastPayload): void {
-    if (!payload.active) {
-      this.remoteRulers.delete(payload.userId);
-    } else {
-      this.remoteRulers.set(payload.userId, structuredClone(payload));
-    }
+  /** The ruler of somebody else; `null` when they have put it away. */
+  setRemoteRuler(userId: string, ruler: Omit<RemoteRuler, 'userId'> | null): boolean {
+    if (!ruler) return this.remoteRulers.delete(userId);
+    this.remoteRulers.set(userId, { ...ruler, userId });
+    return true;
   }
 
-  getRemoteRulers(): RulerBroadcastPayload[] {
+  getRemoteRulers(): RemoteRuler[] {
     return Array.from(this.remoteRulers.values());
   }
 }

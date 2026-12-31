@@ -17,6 +17,8 @@ export interface PathfinderOptions {
   elevation?: number;
   /** Optional difficult terrain multiplier callback (e.g., RegionEngine.getMovementCostMultiplierAt). */
   getTerrainCostMultiplier?: (point: Point, elevation: number) => number;
+  /** What a step costs there; multiplied when it is not given. */
+  terrainCost?: (distance: number, difficulty: number) => number;
   /** Hard node expansion budget to guarantee bounded frame time (< 2 ms). */
   maxExpandedNodes?: number;
   /** Optional scene pixel boundaries to prevent escaping outside the map. */
@@ -160,7 +162,7 @@ export function findGridPath(
   goalWorld: Point,
   options: PathfinderOptions,
 ): PathfinderResult {
-  const { grid, bvh, getTerrainCostMultiplier } = options;
+  const { grid, bvh, getTerrainCostMultiplier, terrainCost } = options;
   const elevation = options.elevation ?? 0;
   const maxExpanded = options.maxExpandedNodes ?? 2500;
 
@@ -303,7 +305,10 @@ export function findGridPath(
       const terrainMult = getTerrainCostMultiplier
         ? Math.max(1, getTerrainCostMultiplier(nextCenter, elevation))
         : 1;
-      const stepCost = baseStep * terrainMult;
+      const stepCost =
+        terrainMult === 1
+          ? baseStep
+          : (terrainCost?.(baseStep, terrainMult) ?? baseStep * terrainMult);
       const tentativeG = curr.g + stepCost;
 
       const prevBest = bestG.get(nextKey);

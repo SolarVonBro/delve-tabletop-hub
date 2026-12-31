@@ -50,7 +50,6 @@ export const enMessages: MessageDictionary = {
     Tile: 'Tile',
     Token: 'Token',
     Drawing: 'Drawing',
-    MeasuredTemplate: 'Measured Template',
     Note: 'Map Note',
     Region: 'Region',
     RegionBehavior: 'Region Behavior',

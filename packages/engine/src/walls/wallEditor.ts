@@ -9,7 +9,8 @@ export interface WallSnapOptions {
   /** Snap to grid intersections/half-grid when no existing vertex is within magnet radius. */
   snapToGrid?: boolean;
   grid?: GridConfig;
-  halfGrid?: boolean;
+  /** Distance between the points the wall keeps to; the size of a square by default. */
+  gridStep?: number;
 }
 
 export interface SnapVertexResult {
@@ -50,7 +51,7 @@ export function snapWallPoint(
   }
 
   if (options.snapToGrid && options.grid && options.grid.type !== 'gridless') {
-    const step = options.halfGrid ? options.grid.size * 0.5 : options.grid.size;
+    const step = options.gridStep ?? options.grid.size;
     return {
       point: {
         x: options.grid.offsetX + Math.round((rawPoint.x - options.grid.offsetX) / step) * step,

@@ -57,7 +57,6 @@ import {
   AmbientLightSchema,
   AmbientSoundSchema,
   DrawingSchema,
-  MeasuredTemplateSchema,
   NoteSchema,
   RegionBehaviorSchema,
   RegionSchema,
@@ -67,7 +66,6 @@ import {
   type AmbientLightDocument,
   type AmbientSoundDocument,
   type DrawingDocument,
-  type MeasuredTemplateDocument,
   type NoteDocument,
   type RegionBehaviorDocument,
   type RegionDocument,
@@ -107,7 +105,6 @@ export interface EmbeddedDocumentTypeMap {
   Tile: TileDocument;
   Token: TokenDocument;
   Drawing: DrawingDocument;
-  MeasuredTemplate: MeasuredTemplateDocument;
   Note: NoteDocument;
   Region: RegionDocument;
   RegionBehavior: RegionBehaviorDocument;
@@ -165,7 +162,6 @@ export const DOCUMENT_MODELS: DocumentModelRegistry = {
   Tile: makeModel('Tile', TileSchema),
   Token: makeModel('Token', TokenSchema),
   Drawing: makeModel('Drawing', DrawingSchema),
-  MeasuredTemplate: makeModel('MeasuredTemplate', MeasuredTemplateSchema),
   Note: makeModel('Note', NoteSchema),
   Region: makeModel('Region', RegionSchema),
   RegionBehavior: makeModel('RegionBehavior', RegionBehaviorSchema),

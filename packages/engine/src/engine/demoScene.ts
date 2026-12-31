@@ -1,9 +1,9 @@
 import {
+  areaFlags,
   createDocument,
   type AmbientLightDocument,
   type DrawingDocument,
   type JournalEntryDocument,
-  type MeasuredTemplateDocument,
   type NoteDocument,
   type PerformanceProfile,
   type RegionDocument,
@@ -394,7 +394,6 @@ export function createMultiStoryTavernScene(): DemoSceneBundle {
       id: 'region-indoors',
       name: 'Внутри таверны',
       color: '#79b882',
-      visibility: 'gm',
       elevation: { bottom: 0, top: 20 },
       shapes: [{ type: 'rectangle', x: 400, y: 400, width: 1000, height: 700 }],
       behaviors: [
@@ -403,6 +402,18 @@ export function createMultiStoryTavernScene(): DemoSceneBundle {
           name: 'Крыша защищает от дождя',
         }),
       ],
+    }),
+    // The area of a spell: a cone of 15 feet
+    createDocument('Region', {
+      id: 'region-cone-demo',
+      name: 'Огненный конус',
+      color: '#ff8a3d',
+      visibility: 'always',
+      highlightMode: 'coverage',
+      displayMeasurements: true,
+      elevation: { bottom: 0, top: 10 },
+      shapes: [{ type: 'cone', x: 800, y: 900, radius: 300, angle: 90, rotation: 315 }],
+      flags: areaFlags({ shape: 'cone' }),
     }),
   ];
 
@@ -474,21 +485,6 @@ export function createMultiStoryTavernScene(): DemoSceneBundle {
       y: 600,
       elevation: 10,
       disposition: 'hostile',
-    }),
-  ];
-
-  const templates: MeasuredTemplateDocument[] = [
-    createDocument('MeasuredTemplate', {
-      id: 'tpl-cone-demo',
-      t: 'cone',
-      x: 800,
-      y: 900,
-      elevation: 0,
-      distance: 15,
-      direction: 45,
-      angle: 90,
-      borderColor: '#e89149',
-      fillColor: '#ff8a3d',
     }),
   ];
 
@@ -610,7 +606,6 @@ export function createMultiStoryTavernScene(): DemoSceneBundle {
     regions,
     lights,
     tokens,
-    templates,
     drawings,
     notes,
   });

@@ -17,7 +17,7 @@ const nobody = { id: 'n', role: USER_ROLES.NONE };
 describe('role permission matrix (phase 20)', () => {
   it('keeps the previous defaults: players draw, trusted players also create actors and journals', () => {
     expect(canCreateDocument('Drawing', player)).toBe(true);
-    expect(canCreateDocument('MeasuredTemplate', player)).toBe(true);
+    expect(canCreateDocument('Region', player)).toBe(true);
     expect(canCreateDocument('Actor', player)).toBe(false);
     expect(canCreateDocument('Actor', trusted)).toBe(true);
     expect(canCreateDocument('JournalEntry', trusted)).toBe(true);

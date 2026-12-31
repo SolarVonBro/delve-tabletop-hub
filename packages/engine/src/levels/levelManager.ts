@@ -6,7 +6,8 @@ import type {
   TokenDocument,
   WallDocument,
 } from '@delve/shared';
-import { clamp, pointInRect, type Point, type Rect } from '../math/index.js';
+import { pointInRect, type Point, type Rect } from '../math/index.js';
+import { pointInBox } from '../objects/objectGeometry.js';
 import { wallAppliesAtElevation } from '../walls/presets.js';
 
 export interface EvaluatedTileVisual {
@@ -134,12 +135,7 @@ export class LevelManager {
             tile.overhead &&
             tile.elevation > viewerElevation &&
             tile.elevation <= targetElevation &&
-            pointInRect(targetPt, {
-              x: tile.x,
-              y: tile.y,
-              width: tile.width,
-              height: tile.height,
-            }),
+            pointInBox(targetPt, tile),
         );
         return !blockedByCeiling;
       }
@@ -159,12 +155,7 @@ export class LevelManager {
           tile.overhead &&
           tile.elevation > targetElevation &&
           tile.elevation <= viewerElevation &&
-          pointInRect(targetPt, {
-            x: tile.x,
-            y: tile.y,
-            width: tile.width,
-            height: tile.height,
-          }),
+          pointInBox(targetPt, tile),
       );
       return !coveredByFloor;
     }
@@ -264,29 +255,14 @@ export class LevelManager {
       }
 
       if (visible && tile.overhead && tile.occlusion.mode !== 'none') {
-        const rect: Rect = {
-          x: tile.x,
-          y: tile.y,
-          width: tile.width,
-          height: tile.height,
-        };
-
         const observerUnderTile = ctx.observerPoints.some((obs) => {
           if (obs.elevation >= tile.elevation) return false;
-          if (pointInRect(obs.point, rect)) return true;
+          if (pointInBox(obs.point, tile)) return true;
           if (tile.occlusion.mode === 'radial') {
-            const margin = obs.occludableRadiusPx || 48;
-            return pointInRect(obs.point, {
-              x: rect.x - margin,
-              y: rect.y - margin,
-              width: rect.width + margin * 2,
-              height: rect.height + margin * 2,
-            });
+            return pointInBox(obs.point, tile, obs.occludableRadiusPx || 48);
           }
           if (tile.occlusion.mode === 'vision' && obs.visionRadiusPx) {
-            const cx = clamp(obs.point.x, rect.x, rect.x + rect.width);
-            const cy = clamp(obs.point.y, rect.y, rect.y + rect.height);
-            return Math.hypot(obs.point.x - cx, obs.point.y - cy) <= obs.visionRadiusPx * 0.35;
+            return pointInBox(obs.point, tile, obs.visionRadiusPx * 0.35);
           }
           return false;
         });

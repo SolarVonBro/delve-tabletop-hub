@@ -16,8 +16,11 @@ type Locale = 'ru' | 'en';
 const AREA_SHAPES: Readonly<Record<SpellArea['type'], readonly [ru: string, en: string]>> = {
   burst: ['взрыв', 'burst'],
   cone: ['конус', 'cone'],
+  cube: ['куб', 'cube'],
+  cylinder: ['цилиндр', 'cylinder'],
   emanation: ['эманация', 'emanation'],
   line: ['линия', 'line'],
+  ring: ['кольцо', 'ring'],
   square: ['квадрат', 'square'],
 };
 const MILES: Readonly<Record<number, readonly [ru: string, en: string]>> = {

@@ -187,10 +187,6 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
         createDocument('Drawing', { hidden: false }),
         createDocument('Drawing', { hidden: true }),
       ],
-      templates: [
-        createDocument('MeasuredTemplate', { hidden: false }),
-        createDocument('MeasuredTemplate', { hidden: true }),
-      ],
       notes: [
         createDocument('Note', { entryId: publicJournal.id, hidden: false }),
         createDocument('Note', { entryId: secretJournal.id, hidden: false }),
@@ -198,6 +194,25 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
       ],
       regions: [
         createDocument('Region', { name: 'Скрытая ловушка', visibility: 'gm' }),
+        createDocument('Region', { name: 'На слое регионов' }),
+        createDocument('Region', {
+          name: 'Область Алисы',
+          visibility: 'observer',
+          ownership: { default: 0, users: { [PLAYER_A.id]: 3 } },
+        }),
+        createDocument('Region', {
+          name: 'Зыбучий песок',
+          visibility: 'gm',
+          flags: { delve: { note: 'secret' } },
+          behaviors: [
+            createDocument('RegionBehavior', {
+              type: 'movementCost',
+              name: 'Песок',
+              multiplier: 3,
+            }),
+            createDocument('RegionBehavior', { type: 'notify', message: 'Вы тонете' }),
+          ],
+        }),
         createDocument('Region', {
           name: 'Болото',
           visibility: 'always',
@@ -225,7 +240,7 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
     // GM sees everything
     expect(forGm.tokens).toHaveLength(2);
     expect(forGm.walls[0]?.door).toBe('secret');
-    expect(forGm.regions).toHaveLength(2);
+    expect(forGm.regions).toHaveLength(5);
     expect(forGm.gmNotes).toBe('Босс появится на 3 раунде');
 
     // Hidden token physically absent for players
@@ -251,14 +266,23 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
     expect(forAlice.sounds).toHaveLength(1);
     expect(forAlice.tiles).toHaveLength(1);
     expect(forAlice.drawings).toHaveLength(1);
-    expect(forAlice.templates).toHaveLength(1);
     expect(forAlice.notes).toHaveLength(1); // Only publicJournal non-hidden note
     expect(forAlice.notes[0]?.entryId).toBe(publicJournal.id);
 
-    // GM region removed; visible region strips gmOnly notify & macro script
-    expect(forAlice.regions).toHaveLength(1);
-    expect(forAlice.regions[0]?.behaviors).toHaveLength(2);
-    const macroBehavior = forAlice.regions[0]?.behaviors.find((b) => b.type === 'executeMacro');
+    // Regions of the GM removed; of one that slows the token down only that is left
+    expect(forAlice.regions.map(({ name }) => name)).toEqual(['Область Алисы', '', 'Болото']);
+    expect(forBob.regions.map(({ name }) => name)).toEqual(['', 'Болото']);
+    expect(forBob.regions[0]).toMatchObject({
+      visibility: 'gm',
+      flags: {},
+      behaviors: [{ type: 'movementCost', multiplier: 3, name: '' }],
+    });
+    expect(JSON.stringify(forBob.regions)).not.toMatch(/тонете|secret|Песок/);
+
+    // A visible region strips gmOnly notify & macro script
+    const swamp = forAlice.regions.find(({ name }) => name === 'Болото');
+    expect(swamp?.behaviors).toHaveLength(2);
+    const macroBehavior = swamp?.behaviors.find((b) => b.type === 'executeMacro');
     expect(macroBehavior?.type === 'executeMacro' ? macroBehavior.script : 'x').toBe('');
 
     // GM notes & GM flags stripped, original scene untouched

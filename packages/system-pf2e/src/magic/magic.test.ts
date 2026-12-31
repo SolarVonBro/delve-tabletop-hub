@@ -18,7 +18,6 @@ import {
   prepareSpellInSlot,
   prepareStaffDaily,
   refocusPool,
-  spellAreaToTemplateDescriptor,
   type CharacterDerivedData,
   type LoadedSpell,
   type SpellSource,
@@ -81,23 +80,6 @@ describe('PF2e Phase 11 — Complete Magic System (4 Traditions, Casting Modes, 
     const arc9 = loadSpell(ELECTRIC_ARC, { actorLevel: 9 });
     expect(arc9.castRank).toBe(5);
     expect(damageOf(arc9)).toBe('{6d4[electricity]}');
-
-    // Area -> MeasuredTemplate conversion
-    expect(spellAreaToTemplateDescriptor(fb5.area)).toEqual({
-      t: 'circle',
-      distance: 20,
-      emanation: false,
-    });
-    expect(spellAreaToTemplateDescriptor({ type: 'cone', value: 30 })).toEqual({
-      t: 'cone',
-      distance: 30,
-      angle: 90,
-    });
-    expect(spellAreaToTemplateDescriptor({ type: 'line', value: 60 })).toEqual({
-      t: 'ray',
-      distance: 60,
-      width: 5,
-    });
   });
 
   it('handles Prepared, Spontaneous (+ Signature), Focus (+ Remaster Refocus), and Innate casting cleanly', () => {

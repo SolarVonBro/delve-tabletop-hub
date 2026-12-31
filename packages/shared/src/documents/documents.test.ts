@@ -180,7 +180,6 @@ describe('Core & Embedded VTT Document Schemas', () => {
       drawings: [
         createDocument('Drawing', { shape: { type: 'polygon', points: [0, 0, 10, 0, 5, 10] } }),
       ],
-      templates: [createDocument('MeasuredTemplate', { t: 'cone', distance: 30, angle: 90 })],
       notes: [createDocument('Note', { x: 50, y: 50, text: 'Вход', delveMarkerId: 'mk-1' })],
       regions: [
         createDocument('Region', {

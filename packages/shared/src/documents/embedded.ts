@@ -1,5 +1,11 @@
 import { s, type Infer } from '../schema/index.js';
-import { ColorHexSchema, ElevationRangeSchema, EmbeddedBaseShape, IdSchema } from './base.js';
+import {
+  ColorHexSchema,
+  ElevationRangeSchema,
+  EmbeddedBaseShape,
+  IdSchema,
+  OwnershipSchema,
+} from './base.js';
 
 // ---------------------------------------------------------------------------
 // Light Config (shared between AmbientLight and Token)
@@ -545,29 +551,10 @@ export const DrawingSchema = s.object({
   hidden: s.boolean().default(false),
   locked: s.boolean().default(false),
   overhead: s.boolean().default(true),
+  /** An "information drawing": drawn above the light and the fog. */
+  interface: s.boolean().default(false),
 });
 export type DrawingDocument = Infer<typeof DrawingSchema>;
-
-// ---------------------------------------------------------------------------
-// MeasuredTemplate
-// ---------------------------------------------------------------------------
-export const MeasuredTemplateSchema = s.object({
-  ...EmbeddedBaseShape,
-  author: IdSchema.nullable().default(null),
-  t: s.enum(['circle', 'cone', 'ray', 'rect'] as const).default('circle'),
-  x: s.number().default(0),
-  y: s.number().default(0),
-  elevation: s.number().default(0),
-  distance: s.number({ min: 0 }).default(20),
-  direction: s.number().default(0),
-  angle: s.number({ min: 1, max: 360 }).default(90),
-  width: s.number({ min: 0 }).default(5),
-  borderColor: ColorHexSchema.default('#c9b07a'),
-  fillColor: ColorHexSchema.default('#c9b07a'),
-  texture: s.string().nullable().default(null),
-  hidden: s.boolean().default(false),
-});
-export type MeasuredTemplateDocument = Infer<typeof MeasuredTemplateSchema>;
 
 // ---------------------------------------------------------------------------
 // Note (Map Pin)
@@ -629,6 +616,53 @@ export const RegionShapeSchema = s.discriminatedUnion('type', {
   polygon: s.object({
     type: s.literal('polygon'),
     points: s.array(s.number(), { minLength: 6 }),
+    hole: s.boolean().default(false),
+  }),
+  circle: s.object({
+    type: s.literal('circle'),
+    x: s.number(),
+    y: s.number(),
+    radius: s.number({ min: 1 }),
+    hole: s.boolean().default(false),
+  }),
+  /** `rotation`: degrees clockwise from the right, as for a line. */
+  cone: s.object({
+    type: s.literal('cone'),
+    x: s.number(),
+    y: s.number(),
+    radius: s.number({ min: 1 }),
+    angle: s.number({ min: 1, max: 360 }).default(90),
+    rotation: s.number().default(0),
+    hole: s.boolean().default(false),
+  }),
+  line: s.object({
+    type: s.literal('line'),
+    x: s.number(),
+    y: s.number(),
+    length: s.number({ min: 1 }),
+    width: s.number({ min: 1 }),
+    rotation: s.number().default(0),
+    hole: s.boolean().default(false),
+  }),
+  ring: s.object({
+    type: s.literal('ring'),
+    x: s.number(),
+    y: s.number(),
+    radius: s.number({ min: 1 }),
+    innerWidth: s.number({ min: 0 }).default(0),
+    outerWidth: s.number({ min: 0 }).default(0),
+    hole: s.boolean().default(false),
+  }),
+  /** Everything within `radius` of a token; `base` is what the token takes up, in pixels. */
+  emanation: s.object({
+    type: s.literal('emanation'),
+    base: s.object({
+      x: s.number(),
+      y: s.number(),
+      width: s.number({ min: 1 }),
+      height: s.number({ min: 1 }),
+    }),
+    radius: s.number({ min: 1 }),
     hole: s.boolean().default(false),
   }),
 });
@@ -708,13 +742,37 @@ export const RegionBehaviorSchema = s.discriminatedUnion('type', {
 });
 export type RegionBehaviorDocument = Infer<typeof RegionBehaviorSchema>;
 
+/**
+ * Who sees a region and when. `layer*` and `observer` need the OBSERVER permission for the region;
+ * `layerUnlocked` also hides a locked region while nobody works with it.
+ */
+export const REGION_VISIBILITIES = ['layerUnlocked', 'layer', 'gm', 'observer', 'always'] as const;
+export const REGION_HIGHLIGHT_MODES = ['shapes', 'coverage'] as const;
+export const REGION_RESTRICTION_TYPES = ['move', 'sight', 'light', 'sound'] as const;
+
 export const RegionSchema = s.object({
   ...EmbeddedBaseShape,
   name: s.string().default('Регион'),
   color: ColorHexSchema.default('#c9b07a'),
   shapes: s.array(RegionShapeSchema).default(() => []),
   elevation: ElevationRangeSchema,
-  visibility: s.enum(['gm', 'layer', 'always'] as const).default('gm'),
+  visibility: s.enum(REGION_VISIBILITIES).default('layerUnlocked'),
+  /** The shape itself, or the squares it covers. */
+  highlightMode: s.enum(REGION_HIGHLIGHT_MODES).default('shapes'),
+  displayMeasurements: s.boolean().default(false),
+  /** Walls of this kind cut off what lies behind them. */
+  restriction: s
+    .object({
+      enabled: s.boolean().default(false),
+      type: s.enum(REGION_RESTRICTION_TYPES).default('move'),
+      priority: s.number({ int: true, min: 0 }).default(0),
+    })
+    .default(() => ({ enabled: false, type: 'move' as const, priority: 0 })),
+  /** The region goes and turns with this token. */
+  attachment: s
+    .object({ token: IdSchema.nullable().default(null) })
+    .default(() => ({ token: null })),
+  ownership: OwnershipSchema,
   locked: s.boolean().default(false),
   behaviors: s.array(RegionBehaviorSchema).default(() => []),
 });

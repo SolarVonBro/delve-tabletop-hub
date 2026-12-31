@@ -359,7 +359,7 @@ describe('session document bridge (phase 19)', () => {
         damageFormula: '6d6',
         damageType: 'fire',
         img: 'https://evil.example/pixel.png',
-        template: { t: 'circle', distance: 99999 },
+        template: { shape: 'burst', distance: 99999 },
         actions: [
           { label: 'Reflex', actionId: 'card:save:reflex', bySelected: true, dc: 17 },
           { label: 'Hack', actionId: 'inc-dying' },
@@ -374,7 +374,7 @@ describe('session document bridge (phase 19)', () => {
       traits: ['fire'],
       damageFormula: '6d6',
       damageType: 'fire',
-      template: { t: 'circle', distance: 1000 },
+      template: { shape: 'burst', distance: 1000 },
       actions: [
         { label: 'Reflex', actionId: 'card:save:reflex', bySelected: true, dc: 17, dcHidden: true },
       ],

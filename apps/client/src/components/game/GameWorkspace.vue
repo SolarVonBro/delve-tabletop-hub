@@ -59,7 +59,11 @@ import {
   type ActorDocument,
   type CardsDocument,
   type ChatBubbleEvent,
-  type ChatCardTemplateMeta,
+  areaOrigin,
+  isEffectAreaShape,
+  type ChatCardAreaMeta,
+  type EffectArea,
+  type RegionDocument,
   type ChatInputError,
   CARD_ACTION_PREFIX,
   type ChatMessageDocument,
@@ -84,7 +88,6 @@ import {
   type RollInspectionPart,
   type RollOutcomeReport,
   type RollTableDocument,
-  type MeasuredTemplateDocument,
   type SceneDocument,
   type SceneLevel,
   type SearchHit,
@@ -97,6 +100,7 @@ import {
   type PostChatContext,
   type RollDamageRef,
   type StructuredRollCard,
+  type WorldPermissionKey,
 } from '@delve/shared';
 import {
   VttCanvasEngine,
@@ -112,6 +116,7 @@ import {
   type CanvasContextMenuEvent,
   type CanvasToolMode,
   type CanvasToolParams,
+  type DrawingStyle,
   type Dice3dThemeId,
   type Dice3dType,
   type DiceRollSpec,
@@ -198,6 +203,7 @@ import {
   type DamagePreview,
   type SheetRollRequest,
   type SidebarTabRegistration,
+  type CalendarRegistration,
   type SystemToolRegistration,
   type SystemToolSpawnTokenInput,
   type SystemHudAction,
@@ -217,6 +223,7 @@ import {
   bindHostToCanvas,
   type SessionCanvasBridge,
 } from '../../multiplayer/sessionCanvasBridge';
+import { Presence, type PresenceOptions, type RemoteCursor } from '../../multiplayer/presence';
 import { createWallMoveValidator } from '../../multiplayer/wallMoveValidator';
 import {
   bindClientDocuments,
@@ -233,9 +240,31 @@ import { watchOpenedFiles } from '../../desktop/openFiles';
 import { checkDesktopUpdate, type DesktopUpdate } from '../../desktop/updater';
 import type { ActivePlayerSession } from '../../state/appRouter';
 import type { PackageHub } from '../../state/packageHub';
-import { getVisibleSceneLayers, type LayerToolAction } from '../../state/sceneLayers';
+import {
+  getVisibleSceneLayers,
+  type LayerToolAction,
+  type SceneLayerToolSpec,
+} from '../../state/sceneLayers';
+import { FogArchive, SceneFog } from '../../state/sceneFog';
 import { SceneHistoryManager } from '../../state/sceneHistory';
+import { AmbientPreview } from '../../state/ambientPreview';
 import { buildCanvasContextMenu } from '../../state/canvasContextMenus';
+import {
+  defaultDrawingStyle,
+  loadDrawingStyle,
+  saveDrawingStyle,
+} from '../../state/drawingDefaults';
+import {
+  calendarOf,
+  clockDate,
+  describeDate,
+  describeTime,
+  EARTH_CALENDAR,
+  parseWorldClock,
+  secondsTo,
+  WORLD_CLOCK,
+  type WorldClockSettings,
+} from '../../state/worldClock';
 import {
   dragPayloadToHotbarBinding,
   readDragPayload,
@@ -363,6 +392,10 @@ import {
   openAvatarEditorWindow,
   openCharacterBuilderWindow,
   openCombatTrackerConfigWindow,
+  openDrawingDefaultsWindow,
+  openWorldClockSettingsWindow,
+  openWorldClockWindow,
+  WORLD_CLOCK_WINDOW,
   openCombatantConfigWindow,
   openCompendiumBrowserWindow,
   openFileBrowserWindow,
@@ -393,6 +426,7 @@ import {
   type SceneEditorContext,
 } from '../windows';
 import GameTopBar from './GameTopBar.vue';
+import CanvasObjectHud from './CanvasObjectHud.vue';
 import SceneLayersPanel from './SceneLayersPanel.vue';
 import ToolParamsBar from './ToolParamsBar.vue';
 import PlayersDock, { type DockPlayerItem } from './PlayersDock.vue';
@@ -436,6 +470,7 @@ import type {
   DamageOutcome,
 } from '../sidebar/chat/chatContext';
 import ChatBubbles, { type PlacedBubble } from './ChatBubbles.vue';
+import RemoteCursors, { type NamedCursor } from './RemoteCursors.vue';
 import { diceOfMessage, resolveWhisperNames } from '../../state/worldChat';
 import { LiveDocumentStore } from '../../state/liveDocumentStore';
 import {
@@ -482,6 +517,16 @@ import ModulesAndImportModal, {
 const SIDEBAR_WIDTH_KEY = 'delve.ui.sidebarWidth';
 const SHOW_MAP_NOTES_KEY = 'delve.ui.showMapNotes';
 
+const GM_VISION_KEY = 'delve.ui.gmVision';
+
+function loadGmVision(): boolean {
+  try {
+    return localStorage.getItem(GM_VISION_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 function loadShowMapNotes(): boolean {
   try {
     return localStorage.getItem(SHOW_MAP_NOTES_KEY) === '1';
@@ -489,6 +534,9 @@ function loadShowMapNotes(): boolean {
     return false;
   }
 }
+
+/** Speed of a token without an actor, in units of the scene. */
+const DEFAULT_TOKEN_SPEED = 25;
 
 const props = withDefaults(
   defineProps<{
@@ -505,6 +553,7 @@ const props = withDefaults(
     showCheckDialogs?: boolean;
     showDamageDialogs?: boolean;
     showDicePanel?: boolean;
+    showToolClips?: boolean;
   }>(),
   {
     devDemo: undefined,
@@ -513,6 +562,7 @@ const props = withDefaults(
     showCheckDialogs: true,
     showDamageDialogs: true,
     showDicePanel: true,
+    showToolClips: true,
   },
 );
 
@@ -542,37 +592,26 @@ const isGm = ref(props.mode !== 'player');
 const activeLayer = ref<SceneLayerId>('tokens');
 const activeToolMode = ref<CanvasToolMode>('select');
 const toolParams = shallowRef<CanvasToolParams>({
-  snapToGrid: true,
+  snapToVertices: false,
   wallPreset: 'normal',
-  wallDir: 'both',
-  templateType: 'cone',
   fogBrushRadiusPx: 180,
-  drawStrokeColor: '#e6e4e0',
-  drawFillColor: '#c9b07a',
-  drawFillAlpha: 0.2,
-  drawStrokeWidth: 4,
-  drawOverhead: true,
-  drawText: '',
-  lightBright: 20,
-  lightDim: 40,
-  lightColor: '#f5b864',
-  lightDarknessRank: 2,
-  soundRadius: 25,
-  soundVolume: 0.6,
+  drawingStyle: defaultDrawingStyle('#c9b07a'),
+  drawInterface: false,
   tileOverhead: false,
-  tileOcclusionMode: 'fade',
   tileSrc: '',
   regionHole: false,
-  regionColor: '#c9b07a',
+  // Players draw areas of effects, the GM regions, until they switch
+  templateMode: props.mode === 'player',
 });
+/** Switches of the tool panel that belong to this screen alone. */
+const darknessAdjusterOpen = ref(false);
+const soundsPreviewed = ref(false);
+const gmVision = ref(loadGmVision());
 const pathfindingEnabled = ref(true);
 const unconstrainedMovement = ref(false);
 const showMapNotes = ref(loadShowMapNotes());
-const tokenSpeed = ref(25);
 const globalDarkness = ref(0.25);
 const globalLightEnabled = ref(false);
-const fogEnabled = ref(false);
-const dayHour = ref(12);
 const showDiagnostics = ref(Boolean(props.devDemo));
 
 // Unified Scene Undo/Redo + Live Editor revision counter
@@ -643,6 +682,9 @@ const worldUsersList = shallowRef<UserDocument[]>([]);
 const hostSessionRef = shallowRef<HostSessionController | null>(null);
 const clientSessionRef = shallowRef<ClientSessionController | null>(null);
 let canvasBridge: SessionCanvasBridge | null = null;
+/** Cursors and rulers of the table, both ways; only while a session is open. */
+let presence: Presence | null = null;
+const remoteCursors = shallowRef<readonly RemoteCursor[]>([]);
 let documentBridge: SessionDocumentBridge | null = null;
 const simulatedPeers: ClientSessionController[] = [];
 
@@ -930,6 +972,7 @@ watch(
   (sceneId) => {
     combatCtrl.setViewedScene(sceneId);
     showEncounters();
+    presence?.sceneChanged();
   },
 );
 let lastCombatantTokens = '';
@@ -1103,6 +1146,46 @@ const dockPlayers = computed<DockPlayerItem[]>(() => {
 // ---------------------------------------------------------------------------
 // Scene Editor Context & Unified Undo/Redo
 // ---------------------------------------------------------------------------
+/** Explored fog of the world, kept by the GM's machine for everybody. */
+const fogArchive = new FogArchive({
+  storage: localWorldStorage,
+  worldId: LOCAL_WORLD_ID,
+  onChanged: (sceneId) => {
+    if (sceneId === currentSceneRef.value?.id) sceneFog.show();
+  },
+});
+const sceneFog = new SceneFog({
+  archive: fogArchive,
+  getCanvas: () => engineRef.value,
+  getScene: () => currentSceneRef.value,
+  getGmId: () =>
+    worldUsersList.value.find((user) => user.role === USER_ROLES.GM)?.id ?? `gm_${LOCAL_WORLD_ID}`,
+});
+/** What the fog on the canvas was laid out for. */
+let shownFogLayout = '';
+
+function followFogLayout({ id, sharedFog, width, height, padding }: SceneDocument): void {
+  const layout = [id, sharedFog, width, height, padding].join(':');
+  if (!isGm.value || layout === shownFogLayout) return;
+  shownFogLayout = layout;
+  sceneFog.show();
+}
+
+/** Resets the explored fog of a scene for everybody, whether or not they are at the table. */
+async function resetSceneFog(sceneId: string | undefined): Promise<void> {
+  const scene = sceneId ? scenesById.get(sceneId) : undefined;
+  if (!scene) return;
+  const confirmed = await confirmDialog({
+    title: t('game.tools.fogReset'),
+    message: t('game.clear.fog', { name: scene.name }),
+    confirmLabel: t('game.clear.fogConfirm'),
+    danger: true,
+  });
+  if (!confirmed) return;
+  sceneFog.reset(scene.id);
+  notify(t('game.topBar.sceneFogReset'), 'info');
+}
+
 function syncSceneMetaFromEngine(): void {
   const engine = engineRef.value;
   if (!engine) return;
@@ -1116,7 +1199,7 @@ function syncSceneMetaFromEngine(): void {
   activeLevelId.value = engine.levels.getActiveLevel()?.id ?? null;
   globalDarkness.value = exported.darkness;
   globalLightEnabled.value = exported.globalLight.enabled;
-  fogEnabled.value = exported.fogExploration;
+  followFogLayout(exported);
   syncSelectedTokenHud();
   editorRevision.value += 1;
 }
@@ -1128,7 +1211,8 @@ function commitSceneMutation(label: string, coalesceKey?: string): void {
   if (!exported) return;
   sceneHistory.commit(exported, label, { coalesceKey });
   syncSceneMetaFromEngine();
-  publishActiveScene();
+  if (remotePlayerClient()) canvasBridge?.sendPlaced();
+  else publishActiveScene();
   if (followCombatants()) showEncounters();
 }
 
@@ -1178,11 +1262,13 @@ function makeEditorContext(): SceneEditorContext | null {
   if (!engine) return null;
   return {
     engine,
+    isGm: () => isGm.value,
     revision: editorRevision,
     getActors: () => actorsList.value,
     getJournals: () => journalsList.value,
     getPlaylists: () => playlistsList.value,
     commitSceneChange: (label, coalesceKey) => commitSceneMutation(label, coalesceKey),
+    resetFog: () => resetSceneFog(currentSceneRef.value?.id),
     startGridCalibration: () => {
       activeLayer.value = 'tokens';
       activeToolMode.value = 'calibrate';
@@ -1191,7 +1277,7 @@ function makeEditorContext(): SceneEditorContext | null {
     },
     deleteAndClose: (kind, id, windowId) => {
       engine.selectObject({ kind, id });
-      engine.deleteSelectedObject();
+      engine.deleteSelectedObject({ includeLocked: true });
       void floatingWindows.close(windowId, { force: true });
     },
     getCurrentScene: () => engine.exportSceneDocument(),
@@ -1206,6 +1292,7 @@ function makeEditorContext(): SceneEditorContext | null {
     isRulesBasedVisionEnabled: () => getSystemSetting('rulesBasedVision') !== false,
     openSystemSettings: () => emit('openSettings'),
     getLocale: () => sheetLocale.value,
+    configureOwnership: (regionId) => openDocumentOwnership('Region', regionId),
     setTokenHp: (tokenId, value) => commitHpForToken(tokenId, `=${value}`),
     getTokenHp: (tokenId) => {
       const hud = buildTokenHudSnapshotForId(tokenId);
@@ -1319,6 +1406,17 @@ function handleCanvasContextMenu(ev: CanvasContextMenuEvent): void {
     return;
   }
   tokenHudTokenId.value = null;
+  const { ref: target } = ev;
+  if (target && !ev.shiftKey && target.kind !== 'token') {
+    // As in Foundry: a HUD around tiles and drawings, a switch for lights and sounds, nothing for the rest
+    const mayEdit = engine.canEditObject(target);
+    if (target.kind === 'light' || target.kind === 'sound') engine.toggleObjects(target, 'hidden');
+    const same = objectHudRef.value?.kind === target.kind && objectHudRef.value.id === target.id;
+    objectHudRef.value =
+      mayEdit && !same && (target.kind === 'tile' || target.kind === 'drawing') ? target : null;
+    return;
+  }
+  objectHudRef.value = null;
   const entries = buildCanvasContextMenu(ev, {
     engine,
     isGm: isGm.value,
@@ -1332,7 +1430,7 @@ function handleCanvasContextMenu(ev: CanvasContextMenuEvent): void {
     onDuplicateObject: (ref) => duplicateObject(ref),
     onDeleteObject: (ref) => {
       engine.selectObject(ref);
-      engine.deleteSelectedObject();
+      engine.deleteSelectedObject({ includeLocked: true });
     },
     onPreviewSound: (soundId) => {
       const snd = engine.getSounds().find((s) => s.id === soundId);
@@ -1350,22 +1448,166 @@ function handleCanvasContextMenu(ev: CanvasContextMenuEvent): void {
 // ---------------------------------------------------------------------------
 function handleSelectLayer(layerId: SceneLayerId): void {
   const engine = engineRef.value;
-  const visible = getVisibleSceneLayers(isGm.value);
-  const spec = visible.find((l) => l.id === layerId);
+  const spec = sceneLayers.value.find((l) => l.id === layerId);
   if (!spec) return;
   tokenHudTokenId.value = null;
+  objectHudRef.value = null;
+  darknessAdjusterOpen.value = false;
   activeLayer.value = layerId;
   engine?.setActiveLayer(layerId);
   const defaultTool = spec.tools.find((tl) => tl.id === spec.defaultToolId) ?? spec.tools[0];
-  if (defaultTool?.mode) {
-    activeToolMode.value = defaultTool.mode;
-    engine?.setToolMode(defaultTool.mode);
+  if (defaultTool) handleSelectTool(defaultTool);
+}
+
+function handleSelectTool({ mode, params }: Pick<SceneLayerToolSpec, 'mode' | 'params'>): void {
+  if (!mode) return;
+  objectHudRef.value = null;
+  if (params) handlePatchToolParams(params);
+  activeToolMode.value = mode;
+  engineRef.value?.setToolMode(mode);
+}
+
+/** The engine has switched a tool or a toggle by itself: a key, or the end of the work with a tool. */
+function followToolState(): void {
+  const engine = engineRef.value;
+  if (!engine) return;
+  activeToolMode.value = engine.getToolMode();
+  unconstrainedMovement.value = engine.getUnconstrainedMovement();
+}
+
+/** Switches of the tool panel that are on. */
+const activeToggles = computed(() => {
+  const { snapToVertices, tileOverhead, drawInterface, regionHole, templateMode } =
+    toolParams.value;
+  const states: Partial<Record<LayerToolAction, boolean>> = {
+    toggleUnconstrainedMovement: unconstrainedMovement.value,
+    togglePathfinding: pathfindingEnabled.value,
+    worldClock: floatingWindows.stack.list().some(({ id }) => id === WORLD_CLOCK_WINDOW),
+    toggleOverheadTiles: tileOverhead,
+    toggleInterfaceDrawings: drawInterface,
+    toggleSnap: snapToVertices,
+    darknessAdjuster: darknessAdjusterOpen.value,
+    gmVision: gmVision.value,
+    toggleGlobalLight: globalLightEnabled.value,
+    previewSounds: soundsPreviewed.value,
+    toggleHoles: regionHole,
+    toggleTemplateMode: templateMode,
+    toggleMapNotes: showMapNotes.value,
+  };
+  return new Set(
+    (Object.keys(states) as LayerToolAction[]).filter((action) => states[action] === true),
+  );
+});
+
+// The HUD of a tile or a drawing
+const objectHudRef = shallowRef<SceneObjectRef | null>(null);
+const objectHud = computed(() => {
+  void editorRevision.value;
+  void tokenHudCameraTick.value;
+  return objectHudRef.value ? (engineRef.value?.getObjectHud(objectHudRef.value) ?? null) : null;
+});
+
+function setObjectElevation(elevation: number): void {
+  const target = objectHudRef.value;
+  if (!target || !engineRef.value) return;
+  if (target.kind === 'tile') engineRef.value.updateTile(target.id, { elevation });
+  else engineRef.value.updateDrawing(target.id, { elevation });
+  commitSceneMutation(t('game.hud.elevation'));
+}
+
+function toggleGmVision(): void {
+  gmVision.value = !gmVision.value;
+  engineRef.value?.setGmVision(gmVision.value);
+  try {
+    localStorage.setItem(GM_VISION_KEY, gmVision.value ? '1' : '0');
+  } catch {
+    // Without storage the choice lasts until the page is closed
   }
 }
 
-function handleSelectTool(mode: CanvasToolMode): void {
-  activeToolMode.value = mode;
-  engineRef.value?.setToolMode(mode);
+// "Preview Ambient Sounds": the GM hears the scene from where the pointer is
+const ambientPreview = markRaw(
+  new AmbientPreview({
+    resolveSrc: resolveMediaUrl,
+    volume: (volume) => audioCtrl.getEffectiveVolume('environment', volume),
+  }),
+);
+const PREVIEW_INTERVAL_MS = 80;
+let previewedAt = 0;
+
+function hearFrom(world: { x: number; y: number }): void {
+  if (!soundsPreviewed.value) return;
+  const now = performance.now();
+  if (now - previewedAt < PREVIEW_INTERVAL_MS) return;
+  previewedAt = now;
+  ambientPreview.hear(engineRef.value?.hearAt(world) ?? []);
+}
+
+watch([soundsPreviewed, () => currentSceneRef.value?.id], () => ambientPreview.stop());
+onUnmounted(() => ambientPreview.stop());
+
+function configureDrawing(): void {
+  const keep = (style: DrawingStyle): void => handlePatchToolParams({ drawingStyle: style });
+  openDrawingDefaultsWindow(
+    floatingWindows,
+    {
+      get look() {
+        return toolParams.value.drawingStyle;
+      },
+      change(patch) {
+        const style = { ...toolParams.value.drawingStyle, ...patch };
+        saveDrawingStyle(viewerUserId.value, style);
+        keep(style);
+      },
+      reset() {
+        saveDrawingStyle(viewerUserId.value, null);
+        keep(defaultDrawingStyle(viewerColor.value));
+      },
+    },
+    { t },
+  );
+}
+
+const CLEAR_ACTIONS = {
+  clearTiles: { field: 'tiles', clear: (engine) => engine.clearTiles() },
+  clearDrawings: { field: 'drawings', clear: (engine) => engine.clearDrawings() },
+  clearWalls: { field: 'walls', clear: (engine) => engine.clearWalls() },
+  clearLights: { field: 'lights', clear: (engine) => engine.clearLights() },
+  clearSounds: { field: 'sounds', clear: (engine) => engine.clearSounds() },
+  clearRegions: {
+    field: 'regions',
+    clear: (engine) => {
+      const ids = new Set(engine.clearableRegions().map(({ id }) => id));
+      engine.removeRegions(({ id }) => ids.has(id));
+    },
+  },
+  clearNotes: { field: 'notes', clear: (engine) => engine.clearNotes() },
+} as const satisfies Partial<
+  Record<LayerToolAction, { field: keyof SceneDocument; clear: (engine: VttCanvasEngine) => void }>
+>;
+
+/** Removes all objects of a layer (a player: their own ones) once the person has confirmed it. */
+async function clearLayer(action: keyof typeof CLEAR_ACTIONS): Promise<void> {
+  const scene = engineRef.value?.exportSceneDocument();
+  if (!scene) return;
+  const { field, clear } = CLEAR_ACTIONS[action];
+  const label = t(`game.tools.${action}`);
+  const count =
+    field === 'regions' ? (engineRef.value?.clearableRegions().length ?? 0) : scene[field].length;
+  if (count === 0) {
+    notify(t('game.clear.nothing'), 'info');
+    return;
+  }
+  const confirmed = await confirmDialog({
+    title: label,
+    message: t(isGm.value ? 'game.clear.count' : 'game.clear.own', { count }),
+    confirmLabel: t('game.clear.confirm'),
+    danger: true,
+  });
+  if (!confirmed || !engineRef.value || currentSceneRef.value?.id !== scene.id) return;
+  clear(engineRef.value);
+  // Regions report their removal themselves
+  if (field !== 'regions') commitSceneMutation(label);
 }
 
 function handleTriggerLayerAction(action: LayerToolAction): void {
@@ -1386,33 +1628,33 @@ function handleTriggerLayerAction(action: LayerToolAction): void {
       engine.setUsePathfinding(pathfindingEnabled.value);
       break;
     case 'autoTarget': {
-      const ids = engine.autoTargetActiveTemplates();
+      const ids = engine.targetTokensInAreas();
       notify(t('game.topBar.autoTargeted', { count: ids.length }), 'info');
       syncSelectedTokenHud();
       break;
     }
-    case 'clearTemplates':
-      engine.removeTemplates();
+    case 'clearTiles':
+    case 'clearDrawings':
+    case 'clearWalls':
+    case 'clearLights':
+    case 'clearSounds':
+    case 'clearRegions':
+    case 'clearNotes':
+      void clearLayer(action);
       break;
     case 'toggleOverheadTiles':
       handlePatchToolParams({ tileOverhead: !toolParams.value.tileOverhead });
+      engine.selectObject(null);
+      objectHudRef.value = null;
       break;
     case 'browseTileAssets':
       openFiles({
         accept: 'image',
         onPick: (ref) => {
           handlePatchToolParams({ tileSrc: ref });
-          handleSelectTool('tilePlace');
+          handleSelectTool({ mode: 'tilePlace' });
         },
       });
-      break;
-    case 'clearTiles':
-      engine.clearTiles();
-      commitSceneMutation(t('game.tools.clearTiles'));
-      break;
-    case 'clearDrawings':
-      engine.clearDrawings();
-      commitSceneMutation(t('game.tools.clearDrawings'));
       break;
     case 'weldWalls': {
       const count = engine.weldAllWalls(8);
@@ -1429,34 +1671,50 @@ function handleTriggerLayerAction(action: LayerToolAction): void {
       });
       break;
     }
-    case 'clearWalls':
-      engine.clearWalls();
-      commitSceneMutation(t('game.tools.clearWalls'));
-      break;
     case 'transitionDay':
       handleSetDarkness(0);
       break;
     case 'transitionNight':
-      handleSetDarkness(0.9);
+      handleSetDarkness(1);
+      break;
+    case 'worldClock':
+      toggleWorldClock();
+      break;
+    case 'toggleInterfaceDrawings':
+      handlePatchToolParams({ drawInterface: !toolParams.value.drawInterface });
+      break;
+    case 'configureDrawing':
+      configureDrawing();
+      break;
+    case 'toggleSnap':
+      handlePatchToolParams({ snapToVertices: !toolParams.value.snapToVertices });
+      break;
+    case 'toggleHoles':
+      handlePatchToolParams({ regionHole: !toolParams.value.regionHole });
+      break;
+    case 'toggleTemplateMode': {
+      handlePatchToolParams({ templateMode: !toolParams.value.templateMode });
+      const tools = sceneLayers.value.find(({ id }) => id === 'regions')?.tools ?? [];
+      // Areas of effects have fewer shapes
+      if (!tools.some(({ mode }) => mode === activeToolMode.value)) {
+        handleSelectTool({ mode: 'regionSelect' });
+      }
+      break;
+    }
+    case 'darknessAdjuster':
+      darknessAdjusterOpen.value = !darknessAdjusterOpen.value;
+      break;
+    case 'gmVision':
+      toggleGmVision();
+      break;
+    case 'previewSounds':
+      soundsPreviewed.value = !soundsPreviewed.value;
       break;
     case 'toggleGlobalLight':
       handleSetGlobalLight(!globalLightEnabled.value);
       break;
     case 'resetFog':
-      engine.resetFog();
-      commitSceneMutation(t('game.tools.fogReset'));
-      break;
-    case 'clearLights':
-      engine.clearLights();
-      commitSceneMutation(t('game.tools.clearLights'));
-      break;
-    case 'clearSounds':
-      engine.clearSounds();
-      commitSceneMutation(t('game.tools.clearSounds'));
-      break;
-    case 'clearRegions':
-      engine.clearRegions();
-      commitSceneMutation(t('game.tools.clearRegions'));
+      void resetSceneFog(currentSceneRef.value?.id);
       break;
     case 'toggleMapNotes':
       showMapNotes.value = !showMapNotes.value;
@@ -1466,10 +1724,6 @@ function handleTriggerLayerAction(action: LayerToolAction): void {
       } catch {
         // ignore storage errors
       }
-      break;
-    case 'clearNotes':
-      engine.clearNotes();
-      commitSceneMutation(t('game.tools.clearNotes'));
       break;
   }
 }
@@ -1485,31 +1739,15 @@ function handleSetDarkness(val: number): void {
   commitSceneMutation(t('game.params.globalDarkness'), 'bar:darkness');
 }
 
+function previewDarkness(level: number): void {
+  globalDarkness.value = level;
+  engineRef.value?.setGlobalDarkness(level);
+}
+
 function handleSetGlobalLight(enabled: boolean): void {
   globalLightEnabled.value = enabled;
   engineRef.value?.setGlobalLightEnabled(enabled);
   commitSceneMutation(t('game.params.globalLight'));
-}
-
-function handleSetFogEnabled(enabled: boolean): void {
-  fogEnabled.value = enabled;
-  engineRef.value?.setFogEnabled(enabled);
-  commitSceneMutation(t('game.params.fogEnabled'));
-}
-
-function handleSetDayHour(hour: number): void {
-  dayHour.value = hour;
-  // Another hour of the same day
-  const seconds = Math.floor(worldTimeSec.value / 86_400) * 86_400 + Math.round(hour * 3600);
-  passWorldTime(seconds);
-  const st = engineRef.value?.setWorldTime(seconds);
-  if (st) globalDarkness.value = st.darknessLevel;
-  commitSceneMutation(t('game.windows.scene.dayTime'), 'bar:daytime');
-}
-
-function handleSetTokenSpeed(speed: number): void {
-  tokenSpeed.value = speed;
-  engineRef.value?.setTokenSpeed(speed);
 }
 
 function handleSelectLevel(levelId: string | null): void {
@@ -1526,6 +1764,8 @@ function loadSceneIntoCanvas(
 ): void {
   const engine = engineRef.value;
   if (!engine) return;
+  sceneFog.flush();
+  shownFogLayout = '';
   const copy = structuredClone(scene);
   scenesById.set(copy.id, copy);
   currentSceneRef.value = copy;
@@ -1665,12 +1905,15 @@ function handleCreateScene(): void {
 
 function handleViewScene(sceneId: string): void {
   if (sceneId === currentSceneRef.value?.id) return;
+  // What players have moved or drawn since the last edit of the GM leaves with the scene
+  syncSceneMetaFromEngine();
   const target = scenesById.get(sceneId);
   if (!target) return;
   loadSceneIntoCanvas(target);
 }
 
 function handleActivateScene(sceneId: string): void {
+  syncSceneMetaFromEngine();
   const target = scenesById.get(sceneId);
   if (!target) return;
   activeSceneId.value = sceneId;
@@ -1714,20 +1957,20 @@ function showSessionScene(scene: SceneDocument): void {
   syncSceneMetaFromEngine();
 }
 
+/** The GM has edited the scene that is on the player's canvas. */
+function followSessionScene(before: SceneDocument, after: SceneDocument): void {
+  syncSceneMetaFromEngine();
+  const picture = ({ background, tilePyramid, width, height, padding }: SceneDocument): string =>
+    JSON.stringify([background, tilePyramid, width, height, padding]);
+  if (picture(before) !== picture(after)) applySceneBackground(after);
+}
+
 function handlePreloadScene(sceneId: string): void {
   const sc = scenesById.get(sceneId);
   if (!sc) return;
   const hash = backgroundHashOf(sc);
   if (hash) void sceneAssets.pyramid(hash);
   notify(t('game.topBar.scenePreloaded'), 'info');
-}
-
-function handleResetSceneFog(sceneId: string): void {
-  if (currentSceneRef.value?.id === sceneId) {
-    engineRef.value?.resetFog();
-    commitSceneMutation(t('game.tools.fogReset'));
-  }
-  notify(t('game.topBar.sceneFogReset'), 'info');
 }
 
 // ---------------------------------------------------------------------------
@@ -3665,6 +3908,39 @@ const hoveredTokenTooltipData = computed<HoveredTokenTooltipData | null>(() => {
     screenBounds: engine.getTokenScreenBounds(tok.id),
   };
 });
+
+/** Cursors of the others with their names, and where the scene lies on the screen. */
+const namedCursors = computed<NamedCursor[]>(() =>
+  remoteCursors.value.map((cursor) => ({
+    ...cursor,
+    name: dockPlayers.value.find((player) => player.id === cursor.userId)?.name ?? '',
+  })),
+);
+const sceneOnScreen = computed(() => {
+  void tokenHudCameraTick.value;
+  void remoteCursors.value;
+  const camera = engineRef.value?.camera;
+  const { x, y } = camera?.worldToScreen(0, 0) ?? { x: 0, y: 0 };
+  return { x, y, scale: camera?.getState().scale ?? 1 };
+});
+
+/** The arrow to a ping outside the view points from the part of the map that no panel covers. */
+function keepPingsClearOfPanels(): void {
+  const stage = canvasHost.value;
+  if (!stage) return;
+  const pane = stage.getBoundingClientRect();
+  const panel = (selector: string) =>
+    stage.parentElement?.querySelector(selector)?.getBoundingClientRect();
+  engineRef.value?.setViewInsets({
+    top: Math.max(
+      0,
+      ...['.game-topbar', '.params-bar'].map((bar) => (panel(bar)?.bottom ?? 0) - pane.top),
+    ),
+    left: Math.max(0, (panel('.layers-dock')?.right ?? pane.left) - pane.left),
+    right: 0,
+    bottom: Math.max(0, pane.bottom - (panel('.game-hotbar')?.top ?? pane.bottom)),
+  });
+}
 
 const placedBubbles = computed<PlacedBubble[]>(() => {
   void tokenHudCameraTick.value;
@@ -5904,25 +6180,54 @@ function openPrototypeTokenForActor(actorId: string): void {
 // Chat Card Combat Actions (IWR / Shield Block / Undo / Hero Point Reroll) &
 // Live Combat Turn-Start / Turn-End Automation
 // ---------------------------------------------------------------------------
-function startInteractiveTemplatePreview(spec: ChatCardTemplateMeta, messageId?: string): void {
-  const engine = engineRef.value;
-  if (!engine) return;
-  engine.beginTemplatePreview({
-    ...spec,
-    ...(messageId ? { flags: { delve: { messageId } } } : {}),
-  });
-  notify(t('game.templatePreview.hint'), 'info');
+/** Whether the person may put a region on the scene now; says why not. */
+function mayDrawRegion(): boolean {
+  if (!viewerMay('regionCreate')) notify(t('game.areaPlacement.noRight'), 'warning');
+  else if (!isGm.value && gamePaused.value) notify(t('game.areaPlacement.paused'), 'warning');
+  else return true;
+  return false;
 }
 
-const isTemplateOf =
+/** The person puts the area of an effect on the scene; an emanation goes around the token of its creature. */
+function startPlacingArea(
+  area: EffectArea,
+  from: {
+    name?: string;
+    messageId?: string;
+    tokenId?: string | null;
+    actorId?: string | null;
+  } = {},
+): void {
+  const engine = engineRef.value;
+  if (!engine) return;
+  if (!mayDrawRegion()) return;
+  const { name, messageId, tokenId, actorId } = from;
+  const known = tokenId && engine.tokens.getToken(tokenId) ? tokenId : null;
+  engine.placeArea(
+    { shape: area.shape, distance: area.distance, width: area.width },
+    {
+      name: name || undefined,
+      messageId,
+      tokenId:
+        area.shape === 'emanation'
+          ? (known ?? (actorId ? hudTokenIdForActor(actorId) : (controlledTokenIds()[0] ?? null)))
+          : null,
+    },
+  );
+  const aimed = area.shape === 'cone' || area.shape === 'line';
+  notify(t(aimed ? 'game.areaPlacement.aimHint' : 'game.areaPlacement.hint'), 'info');
+}
+
+const isAreaOf =
   (message: ChatMessageDocument) =>
-  (tpl: MeasuredTemplateDocument): boolean =>
-    tpl.flags.delve?.messageId === message.id;
+  (region: RegionDocument): boolean =>
+    areaOrigin(region).messageId === message.id;
 
 /** An area of the card that the viewer may remove. */
 function hasTemplateOf(message: ChatMessageDocument): boolean {
-  const areas = engineRef.value?.getTemplates().filter(isTemplateOf(message)) ?? [];
-  return areas.some((tpl) => isGm.value || tpl.author === viewerUserId.value);
+  const engine = engineRef.value;
+  const areas = engine?.getRegions().filter(isAreaOf(message)) ?? [];
+  return areas.some(({ id }) => engine?.canEditObject({ kind: 'region', id }));
 }
 
 /** Targets of the viewer: those of other users never steer the viewer's rolls and buttons. */
@@ -6732,13 +7037,8 @@ function handleEnricherDamage(
   );
 }
 
-function handleEnricherTemplate(tmpl: ParsedTemplateEnricher): void {
-  startInteractiveTemplatePreview({
-    t: tmpl.templateType,
-    distance: tmpl.distance,
-    width: tmpl.width,
-    angle: tmpl.angle,
-  });
+function handleEnricherTemplate({ label, ...area }: ParsedTemplateEnricher): void {
+  startPlacingArea(area, { name: label });
 }
 
 function handleEnricherUuid(uuid: string, label: string): void {
@@ -7137,13 +7437,15 @@ function registerChatCardActionHandlers(): () => void {
     ),
     chatCtrl.registerCardAction('placeTemplate', (_payload, msg) => {
       const first = msg.rolls[0] as Record<string, unknown> | undefined;
-      const tmpl = first?.['template'] as ChatCardTemplateMeta | undefined;
-      if (tmpl && typeof tmpl.distance === 'number') {
-        startInteractiveTemplatePreview(tmpl, msg.id);
-      }
+      const area = first?.['template'] as ChatCardAreaMeta | undefined;
+      if (!area || typeof area.distance !== 'number' || !isEffectAreaShape(area.shape)) return;
+      const { actor: actorId, token: tokenId } = msg.speaker;
+      const title = first?.['title'];
+      const name = typeof title === 'string' ? title : undefined;
+      startPlacingArea(area, { name, messageId: msg.id, tokenId, actorId });
     }),
     chatCtrl.registerCardAction('clearTemplates', (_payload, msg) => {
-      engineRef.value?.removeTemplates(isTemplateOf(msg));
+      engineRef.value?.removeRegions(isAreaOf(msg));
     }),
     chatCtrl.registerCardAction('setInitiative', (_payload, msg) => {
       const session = remotePlayerClient();
@@ -8058,14 +8360,7 @@ function buildActorSheetContext(actorId: string): SheetContext<ActorDocument> {
     },
     toggleActorPanel: (panelId, arg) => toggleActorPanel(actorId, panelId, arg),
     initiativeBlock: () => initiativeBlockOf((c) => c.actorId === actorId),
-    placeTemplate: (tpl) => {
-      engineRef.value?.beginTemplatePreview({
-        t: tpl.t,
-        distance: tpl.distance,
-        width: tpl.width ?? 5,
-        angle: tpl.angle ?? (tpl.t === 'cone' ? 90 : 53),
-      });
-    },
+    placeTemplate: (area) => startPlacingArea(area, { actorId }),
     spawnTokenOnScene: () => spawnActorTokenAt(actorId),
     spawnActorToken: (otherId) => spawnActorTokenAt(otherId),
     openActorSheet: (otherId, tab) => openActorSheet(otherId, tab),
@@ -8205,14 +8500,7 @@ function buildItemSheetContext(
     ...sheetViews,
     richTextEditor: LazySheetRichTextEditor,
     getSystemSetting,
-    placeTemplate: (tpl) => {
-      engineRef.value?.beginTemplatePreview({
-        t: tpl.t,
-        distance: tpl.distance,
-        width: tpl.width ?? 5,
-        angle: tpl.angle ?? (tpl.t === 'cone' ? 90 : 53),
-      });
-    },
+    placeTemplate: (area) => startPlacingArea(area),
     openActorSheet: (otherId) => openActorSheet(otherId),
     getWorldActors: () => actorsList.value,
     getWorldUsers: () => worldUsersList.value,
@@ -8336,7 +8624,7 @@ function openMacroEditor(macroId: string | null, slot?: number): void {
 }
 
 function openDocumentOwnership(
-  docType: 'Scene' | 'Actor' | 'Item' | 'JournalEntry' | 'Playlist' | 'Macro',
+  docType: 'Scene' | 'Actor' | 'Item' | 'JournalEntry' | 'Playlist' | 'Macro' | 'Region',
   docId: string,
 ): void {
   if (!isGm.value) return;
@@ -8354,6 +8642,15 @@ function openDocumentOwnership(
       scenesById.set(docId, updated);
       allScenesList.value = Array.from(scenesById.values());
       if (currentSceneRef.value?.id === docId) currentSceneRef.value = updated;
+    };
+  } else if (docType === 'Region') {
+    const region = engineRef.value?.getRegions().find((r) => r.id === docId);
+    if (!region) return;
+    docName = region.name;
+    ownership = region.ownership;
+    onSave = (next) => {
+      engineRef.value?.updateRegion(docId, { ownership: next });
+      commitSceneMutation(t('game.windows.region.ownership'));
     };
   } else if (docType === 'Actor') {
     const actor = actorsList.value.find((a) => a.id === docId);
@@ -8466,6 +8763,7 @@ function handleDeleteScene(id: string): void {
   scenesById.delete(id);
   allScenesList.value = Array.from(scenesById.values());
   void localWorldStorage.deleteDocument(LOCAL_WORLD_ID, 'Scene', id);
+  sceneFog.reset(id);
   for (const combat of combatCtrl.listAllCombats()) {
     if (combat.sceneId === id) combatCtrl.linkToScene(combat.id, null);
   }
@@ -9086,10 +9384,32 @@ const combatantActor = ({ tokenId, actorId }: CombatantDocument): ActorDocument 
   return actorsList.value.find((actor) => actor.id === id);
 };
 
-const mayPing = computed(() => {
-  void editorRevision.value;
-  const role = isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER;
-  return worldSettings.hasPermission({ id: viewerUserId.value, role }, 'pingMap');
+/** Whether the person at this screen has a right of the world. */
+function viewerMay(key: WorldPermissionKey): boolean {
+  void worldSettings.revision.value;
+  const id = viewerUserId.value;
+  const role = isGm.value
+    ? USER_ROLES.GM
+    : (lobbyPlayers.value.find((player) => player.userId === id)?.role ?? USER_ROLES.PLAYER);
+  return worldSettings.hasPermission({ id, role }, key);
+}
+
+const mayPing = computed(() => viewerMay('pingMap'));
+const worldClock = computed(() => {
+  void worldSettings.revision.value;
+  return parseWorldClock(worldSettings.get(WORLD_CLOCK));
+});
+const sceneLayers = computed(() =>
+  getVisibleSceneLayers({
+    isGm: isGm.value,
+    may: viewerMay,
+    clock: worldClock.value.showButton && (isGm.value || worldClock.value.playersCanView),
+    templateMode: toolParams.value.templateMode,
+  }),
+);
+watch(sceneLayers, (layers) => {
+  // The right to the layer in use has just been taken away
+  if (!layers.some((layer) => layer.id === activeLayer.value)) handleSelectLayer('tokens');
 });
 
 /** Hit points for whoever may see them; for the rest how badly it is hurt, if the world lets it. */
@@ -10152,13 +10472,7 @@ function handleCanvasDrop(ev: DragEvent): void {
   }
 
   // 2. Canvas empty-space drops (GM or TOKEN_CREATE role permission): spawn Actor token (`Alt+Drop` = hidden!) or Journal pin
-  const canCreateTok =
-    isGm.value ||
-    worldSettings.hasPermission(
-      { id: viewerUserId.value, role: isGm.value ? USER_ROLES.GM : USER_ROLES.PLAYER },
-      'tokenCreate',
-    );
-  if (!canCreateTok) return;
+  if (!viewerMay('tokenCreate')) return;
   const worldPt = engine.camera.screenToWorld(localX, localY);
 
   if (payload.kind === 'Actor') {
@@ -10782,10 +11096,18 @@ async function openHostSession(payload: {
         getSceneId: () => currentSceneRef.value?.id ?? null,
         getViewerId: () => viewerUserId.value,
         onTokensChanged: refreshRemoteTokens,
-        onTemplatesChanged: () => (editorRevision.value += 1),
+        onPlacedChanged: syncSceneMetaFromEngine,
+        onOtherScene: (scene) => {
+          if (scene.active) scenesById.set(scene.id, scene);
+        },
         onSceneFollowed: (before, after) => sceneHistory.absorb(after, before),
       });
+      joinPresence({
+        listen: (heard) => controller.state.onEphemeral((_peerId, msg) => heard(msg)),
+        send: (msg) => controller.state.showAsHost(msg),
+      });
     }
+    fogArchive.attach(controller.state);
     const info = await controller.open();
     hostInfo.value = info;
     unsubHostInfo?.();
@@ -10930,15 +11252,7 @@ async function joinMultiplayerSession(payload: {
     engineRef.value?.setViewerIsGm(false);
     attachClientDocuments(client.state);
     if (engineRef.value && !hostSessionRef.value) {
-      canvasBridge = bindClientToCanvas({
-        client: client.state,
-        canvas: engineRef.value,
-        getViewerId: () => viewerUserId.value,
-        showScene: showSessionScene,
-        onTokensChanged: refreshRemoteTokens,
-        onTemplatesChanged: () => (editorRevision.value += 1),
-        showTokenTexts,
-      });
+      joinTable(client.state, engineRef.value);
     }
     notify(t('game.topBar.sessionConnected', { code: status.roomCode }), 'success');
   } catch (err) {
@@ -11080,6 +11394,36 @@ function sendPlayerCommand(
   void askHost(client, action, onRejected);
 }
 
+/** Shows the scene of the table on the canvas of a player and sends the host what they do there. */
+function joinTable(client: ClientSessionController['state'], engine: VttCanvasEngine): void {
+  canvasBridge = bindClientToCanvas({
+    client,
+    canvas: engine,
+    getViewerId: () => viewerUserId.value,
+    showScene: showSessionScene,
+    onTokensChanged: refreshRemoteTokens,
+    onPlacedChanged: syncSceneMetaFromEngine,
+    onSceneFollowed: followSessionScene,
+    showTokenTexts,
+  });
+  joinPresence({
+    listen: (heard) => client.onEphemeral(heard),
+    send: (msg) => void client.sendEphemeral(msg, true),
+  });
+}
+
+function joinPresence(link: Pick<PresenceOptions, 'listen' | 'send'>): void {
+  presence?.dispose();
+  presence = new Presence({
+    canvas: { setRemoteRuler: (userId, ruler) => engineRef.value?.setRemoteRuler(userId, ruler) },
+    getViewer: () => ({ id: viewerUserId.value, color: viewerColor.value }),
+    getSceneId: () => currentSceneRef.value?.id ?? null,
+    may: viewerMay,
+    onCursors: (cursors) => (remoteCursors.value = cursors),
+    ...link,
+  });
+}
+
 function closeActiveSessions(): void {
   for (const sim of simulatedPeers) sim.disconnect();
   simulatedPeers.length = 0;
@@ -11090,6 +11434,9 @@ function closeActiveSessions(): void {
 
   canvasBridge?.dispose();
   canvasBridge = null;
+  presence?.dispose();
+  presence = null;
+  fogArchive.attach(null);
   documentBridge?.dispose();
   documentBridge = null;
 
@@ -11141,14 +11488,7 @@ function attachJoinedPlayerSession(joined: ActivePlayerSession): void {
   });
 
   if (engineRef.value) {
-    canvasBridge = bindClientToCanvas({
-      client: client.state,
-      canvas: engineRef.value,
-      getViewerId: () => viewerUserId.value,
-      showScene: showSessionScene,
-      onTokensChanged: refreshRemoteTokens,
-      showTokenTexts,
-    });
+    joinTable(client.state, engineRef.value);
   }
   refreshWorkspaceState();
 }
@@ -11363,6 +11703,82 @@ function passWorldTime(seconds: number): void {
   if (!keepsTime()) return;
   hostSessionRef.value?.state.setWorldTimeAsHost(worldTimeSec.value);
   trackEffects();
+}
+
+// The clock of the world
+const calendars = (): CalendarRegistration[] => {
+  const known = pluginManager.registry.getCalendars();
+  return known.length > 0 ? known : [EARTH_CALENDAR];
+};
+const setWorldClock = (patch: Partial<WorldClockSettings>): void =>
+  worldSettings.set(WORLD_CLOCK, { ...worldClock.value, ...patch });
+
+/** Time passes for the effects of the world; the light of the scene is not touched. */
+async function moveWorldClock(seconds: number): Promise<void> {
+  passWorldTime(worldTimeSec.value + seconds);
+  if (!delveState.value.boundWorldId) return;
+  await syncCurrentWorkspaceToStorage();
+  await delveClient.notifyLocalChange('World', LOCAL_WORLD_ID);
+}
+
+function toggleWorldClock(): void {
+  if (floatingWindows.stack.list().some(({ id }) => id === WORLD_CLOCK_WINDOW)) {
+    void floatingWindows.close(WORLD_CLOCK_WINDOW);
+    return;
+  }
+  if (isGm.value && !worldClock.value.startedOn) {
+    setWorldClock({ startedOn: new Date().toISOString().slice(0, 10) });
+  }
+  const now = (): Date => clockDate(worldClock.value, worldTimeSec.value);
+  openWorldClockWindow(
+    floatingWindows,
+    {
+      get isGm() {
+        return isGm.value;
+      },
+      get date() {
+        return describeDate(now(), calendarOf(worldClock.value, calendars()), sheetLocale.value);
+      },
+      get time() {
+        return describeTime(now(), worldClock.value.hours, sheetLocale.value);
+      },
+      advance: (seconds) => void moveWorldClock(seconds),
+      advanceTo: (target, back) =>
+        void moveWorldClock(secondsTo(target, now(), worldClock.value, back)),
+      openSettings: configureWorldClock,
+    },
+    { t },
+  );
+}
+
+function configureWorldClock(): void {
+  openWorldClockSettingsWindow(
+    floatingWindows,
+    {
+      get settings() {
+        return worldClock.value;
+      },
+      get calendar() {
+        return calendarOf(worldClock.value, calendars()).id;
+      },
+      get calendars() {
+        return calendars();
+      },
+      get locale() {
+        return sheetLocale.value;
+      },
+      change: setWorldClock,
+      resetTime: () =>
+        void confirmDialog({
+          title: t('game.clock.reset'),
+          message: t('game.clock.resetConfirm'),
+          danger: true,
+        }).then((confirmed) => {
+          if (confirmed) void moveWorldClock(-worldTimeSec.value);
+        }),
+    },
+    { t },
+  );
 }
 
 async function handleAdvanceWorldTime(deltaSec: number): Promise<void> {
@@ -11848,6 +12264,7 @@ async function loadPersistedWorld(): Promise<void> {
   }
   await chatLog.load();
   await encounterStore.load();
+  await fogArchive.load();
 
   journalCtrl.onShowToPlayers((ev) => {
     handlePopoutJournal(ev.entryId, {
@@ -11924,8 +12341,12 @@ const isTypingIn = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement &&
   (/^(?:INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable);
 
+const isModalOpen = (): boolean => document.querySelector('[aria-modal="true"]') !== null;
+
 function onGlobalKeyDown(ev: KeyboardEvent): void {
   if (ev.defaultPrevented) return;
+  // A dialog over the game keeps the keys to itself; the quick search closes with its own
+  if (isModalOpen() && !quickInsertOpen.value) return;
   const isTyping = isTypingIn(ev.target);
 
   if (ev.key === 'Escape' && dismissCanvasUi()) {
@@ -11954,7 +12375,7 @@ function runHotkeyAction(action: string, isTyping: boolean): boolean {
   if (numbered) {
     const index = Number(numbered[2]);
     if (numbered[1] === 'layer') {
-      const chosen = getVisibleSceneLayers(isGm.value)[index - 1];
+      const chosen = sceneLayers.value[index - 1];
       if (!chosen) return false;
       handleSelectLayer(chosen.id);
       return true;
@@ -11997,6 +12418,10 @@ function runHotkeyAction(action: string, isTyping: boolean): boolean {
     case 'canvas.fit':
       engineRef.value?.fitToScene();
       return true;
+    case 'canvas.gmVision':
+      if (!isGm.value) return false;
+      toggleGmVision();
+      return true;
     case 'token.target':
       engineRef.value?.toggleTargetAtCursor(false);
       return true;
@@ -12023,6 +12448,15 @@ function runHotkeyAction(action: string, isTyping: boolean): boolean {
           });
           return true;
         }
+      }
+      const { length: count } = eng.getSelectedObjects();
+      if (eng.getActiveLayer() === 'regions' && count > 0) {
+        void confirmDialog({
+          title: t('game.windows.deleteObject'),
+          message: t('game.clear.count', { count }),
+          danger: true,
+        }).then((ok) => ok && eng.deleteSelectedObject());
+        return true;
       }
       return eng.deleteSelectedObject();
     }
@@ -12081,7 +12515,7 @@ const settingsHost: GameSettingsHost = markRaw({
     return actorsList.value.map((a) => ({ id: a.id, name: a.name }));
   },
   get layerLabelKeys() {
-    return getVisibleSceneLayers(isGm.value).map((layer) => layer.labelKey);
+    return sceneLayers.value.map((layer) => layer.labelKey);
   },
   get onlineUserIds() {
     return new Set(lobbyPlayers.value.filter((p) => p.online).map((p) => p.userId));
@@ -12165,6 +12599,7 @@ let disposed = false;
 async function saveAndClose(): Promise<void> {
   if (disposed) return;
   disposed = true;
+  sceneFog.flush();
   soundPreview.stop();
   for (const win of floatingWindows.stack.list()) {
     await floatingWindows.close(win.id, { force: true });
@@ -12212,8 +12647,13 @@ async function saveAndClose(): Promise<void> {
  */
 function dismissCanvasUi(): boolean {
   const engine = engineRef.value;
-  if (engine?.isTemplatePreviewActive) {
-    engine.cancelTemplatePreview();
+  if (engine?.cancelWorkflow()) return true;
+  if (objectHudRef.value) {
+    objectHudRef.value = null;
+    return true;
+  }
+  if (darknessAdjusterOpen.value) {
+    darknessAdjusterOpen.value = false;
     return true;
   }
   if (clickedHudTokenId.value || tokenHudTokenId.value) {
@@ -12228,7 +12668,7 @@ function dismissCanvasUi(): boolean {
     syncSelectedTokenHud();
     return true;
   }
-  return false;
+  return engine?.releaseObjects() ?? false;
 }
 
 function hasOpenLegacyModal(): boolean {
@@ -12287,7 +12727,6 @@ onMounted(async () => {
         diagnostics.value = stats;
       },
       onGridCalibrated: (res: CalibrationResult) => {
-        activeToolMode.value = 'select';
         notify(t('game.topBar.gridCalibrated', { size: res.size }), 'success');
       },
       onNoteHover: (preview) => {
@@ -12376,14 +12815,14 @@ onMounted(async () => {
             return;
           }
         }
-        if (isGm.value || ref.kind === 'drawing') {
-          openObjectConfig(ref);
-        }
+        if (engine.canEditObject(ref)) openObjectConfig(ref);
       },
       onObjectDoubleRightClick: (ref) => {
+        objectHudRef.value = null;
+        // The first click has switched it: it goes back to what it was
+        if (ref.kind === 'light' || ref.kind === 'sound') engine.toggleObjects(ref, 'hidden');
         if (
-          isGm.value ||
-          ref.kind === 'drawing' ||
+          engine.canEditObject(ref) ||
           (ref.kind === 'token' && engine.tokens.canControlToken(ref.id))
         ) {
           openObjectConfig(ref);
@@ -12391,6 +12830,11 @@ onMounted(async () => {
       },
       onTogglePause: () => {
         if (isGm.value) handleTogglePause();
+      },
+      onToolStateChange: followToolState,
+      areKeysBlocked: isModalOpen,
+      onActiveObjectSelect: (ref) => {
+        if (ref?.id !== objectHudRef.value?.id) objectHudRef.value = null;
       },
       onOpenControlledSheet: (tokenId) => {
         openTokenActorSheet(tokenId);
@@ -12402,22 +12846,38 @@ onMounted(async () => {
         if (actor && syncProv?.getMovementSpeed) {
           return syncProv.getMovementSpeed(actor, action);
         }
-        return tokenSpeed.value;
+        return DEFAULT_TOKEN_SPEED;
       },
       onObjectContextMenu: (ev) => {
         handleCanvasContextMenu(ev);
       },
       onSceneMutated: (reason) => {
         commitSceneMutation(reason);
-        if (reason === 'add:template' || reason === 'delete:template') {
-          canvasBridge?.sendTemplates();
-          editorRevision.value += 1;
-        }
+        // A new pin is named right away
+        const pin = reason === 'add:note' ? engine.getSelectedObject() : null;
+        if (pin?.kind === 'note') openObjectConfig(pin);
+        // So is a new region, but not the area of an effect
+        const region = reason === 'add:region' ? engine.getRegions().at(-1) : undefined;
+        if (region && !areaOrigin(region).shape)
+          openObjectConfig({ kind: 'region', id: region.id });
         if (reason === 'move:token' || reason === 'add:token') runAuraAutomation();
       },
+      onFogExplored: (cells) => {
+        if (remotePlayerClient()) canvasBridge?.exploreFog(cells);
+        else if (isGm.value) sceneFog.explored(cells);
+      },
+      onFogPainted: (mode, cells) => sceneFog.paint(mode, cells),
+      onPointerMoved: (world) => {
+        presence?.pointerMoved(world);
+        hearFrom(world);
+      },
+      onRulerChange: (ruler) => presence?.rulerChanged(ruler),
+      mayDrawRegion,
       onCameraChange: () => {
         if (
+          remoteCursors.value.length > 0 ||
           tokenHudTokenId.value ||
+          objectHudRef.value ||
           selectedTokenHud.value ||
           hoveredTokenId.value ||
           tooltipTokenId.value ||
@@ -12435,6 +12895,18 @@ onMounted(async () => {
   engine.tokens.on('tokens:changed', ({ reason }) => refreshCombatRows(reason));
   // The host writes down the moves of the players
   engine.tokens.recordsMovement = (id) => keepsTime() && tokensInFight().has(id);
+  engine.setTerrainCostResolver((tokenId, distance, difficulty) => {
+    const tok = tokenId ? engine.tokens.getToken(tokenId) : null;
+    const gridDistance = currentSceneRef.value?.grid.distance ?? 5;
+    const { getTerrainCost } = pluginManager.registry.getTokenSyncProvider() ?? {};
+    return (
+      getTerrainCost?.(tok ? getEffectiveActorForToken(tok) : null, {
+        distance,
+        difficulty,
+        gridDistance,
+      }) ?? distance * difficulty
+    );
+  });
   engine.setTokenReachResolver((id) => {
     const provider = pluginManager.registry.getCombatAutomation();
     const tok = engine.tokens.getToken(id);
@@ -12448,6 +12920,14 @@ onMounted(async () => {
   });
   engine.setUsePathfinding(pathfindingEnabled.value);
   engine.setShowMapNotes(showMapNotes.value);
+  engine.setGmVision(isGm.value && gmVision.value);
+  handlePatchToolParams({
+    ...toolParams.value,
+    drawingStyle: loadDrawingStyle(viewerUserId.value, viewerColor.value),
+  });
+  // Journals do not reach players: whether they own the entry of a pin is known only to the host
+  engine.setNoteRights((note) => !note.entryId && viewerMay('noteCreate'));
+  engine.pings.on('ping:created', keepPingsClearOfPanels);
   await localWorldStorage.open();
   await engine.init();
   await activateWorldGameSystem();
@@ -12537,7 +13017,7 @@ onUnmounted(() => {
         @activate-scene="handleActivateScene"
         @preload-scene="handlePreloadScene"
         @duplicate-scene="handleDuplicateScene"
-        @reset-scene-fog="handleResetSceneFog"
+        @reset-scene-fog="resetSceneFog"
         @delete-scene="handleDeleteScene"
         @create-scene="handleCreateScene"
         @create-scene-from-image="handleCreateSceneFromImage"
@@ -12562,38 +13042,38 @@ onUnmounted(() => {
       />
 
       <ToolParamsBar
-        :is-gm="isGm"
-        :active-layer="activeLayer"
         :active-tool-mode="activeToolMode"
         :params="toolParams"
-        :global-darkness="globalDarkness"
-        :global-light-enabled="globalLightEnabled"
-        :fog-enabled="fogEnabled"
-        :day-hour="dayHour"
-        :token-speed="tokenSpeed"
         :levels="levels"
         :active-level-id="activeLevelId"
         @patch-params="handlePatchToolParams"
-        @set-darkness="handleSetDarkness"
-        @set-global-light="handleSetGlobalLight"
-        @set-fog-enabled="handleSetFogEnabled"
-        @set-day-hour="handleSetDayHour"
-        @set-token-speed="handleSetTokenSpeed"
         @select-level="handleSelectLevel"
       />
 
       <SceneLayersPanel
-        :is-gm="isGm"
+        :layers="sceneLayers"
         :active-layer="activeLayer"
         :active-tool-mode="activeToolMode"
-        :pathfinding-enabled="pathfindingEnabled"
-        :unconstrained-movement="unconstrainedMovement"
-        :show-map-notes="showMapNotes"
-        :overhead-tiles-mode="toolParams.tileOverhead"
-        :global-light-enabled="globalLightEnabled"
+        :params="toolParams"
+        :toggles="activeToggles"
+        :darkness="globalDarkness"
+        :show-clips="showToolClips"
         @select-layer="handleSelectLayer"
         @select-tool="handleSelectTool"
         @trigger-action="handleTriggerLayerAction"
+        @preview-darkness="previewDarkness"
+        @set-darkness="handleSetDarkness"
+      />
+
+      <CanvasObjectHud
+        v-if="objectHud && objectHudRef"
+        :key="objectHudRef.id"
+        v-bind="objectHud"
+        :viewport-width="canvasViewportSize.width"
+        :viewport-height="canvasViewportSize.height"
+        @commit-elevation="setObjectElevation"
+        @sort="(toFront) => objectHudRef && engineRef?.sortObjects(objectHudRef, toFront)"
+        @toggle="(field) => objectHudRef && engineRef?.toggleObjects(objectHudRef, field)"
       />
 
       <PlayersDock
@@ -12645,6 +13125,12 @@ onUnmounted(() => {
         </button>
       </div>
 
+      <RemoteCursors
+        v-if="namedCursors.length > 0"
+        :cursors="namedCursors"
+        :view="sceneOnScreen"
+        :smooth="profile !== 'eco'"
+      />
       <ChatBubbles v-if="placedBubbles.length > 0" :bubbles="placedBubbles" />
 
       <CanvasTokenHud
@@ -13258,7 +13744,6 @@ onUnmounted(() => {
 <style scoped>
 .game-workspace {
   --game-topbar-h: 44px;
-  --game-params-h: 38px;
   position: relative;
   display: flex;
   width: 100%;
@@ -13314,7 +13799,7 @@ onUnmounted(() => {
 
 .link-banner {
   position: absolute;
-  top: calc(var(--game-topbar-h) + var(--game-params-h) + 12px);
+  top: calc(var(--game-topbar-h) + 12px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 24;
@@ -13375,7 +13860,7 @@ onUnmounted(() => {
 
 .pause-banner {
   position: absolute;
-  top: calc(var(--game-topbar-h) + var(--game-params-h) + 12px);
+  top: calc(var(--game-topbar-h) + 12px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 23;

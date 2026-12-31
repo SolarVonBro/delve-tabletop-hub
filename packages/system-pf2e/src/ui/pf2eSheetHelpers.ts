@@ -2,7 +2,7 @@ import {
   parseTemplateEnricher,
   shownIconsOf,
   type ActorDocument,
-  type ChatCardTemplateMeta,
+  type ChatCardAreaMeta,
 } from '@delve/shared';
 import type { SheetContext } from '@delve/sdk';
 import {
@@ -186,19 +186,12 @@ export function formatActionCost(time: string | undefined, locale: Pf2eLocale): 
 }
 
 /** Extracts the first `@Template[...]` tag from an entity description into Chat Card template metadata. */
-export function extractTemplateFromText(
-  text: string | undefined | null,
-): ChatCardTemplateMeta | null {
+export function extractTemplateFromText(text: string | undefined | null): ChatCardAreaMeta | null {
   if (!text) return null;
   const match = /@Template\[([^\]]+)\]/i.exec(text);
   if (!match?.[1]) return null;
-  const parsed = parseTemplateEnricher(match[1]);
-  return {
-    t: parsed.templateType,
-    distance: parsed.distance,
-    width: parsed.width,
-    angle: parsed.angle,
-  };
+  const { shape, distance, width } = parseTemplateEnricher(match[1]);
+  return { shape, distance, width };
 }
 
 /** New values of conditions; `null` takes one away. */

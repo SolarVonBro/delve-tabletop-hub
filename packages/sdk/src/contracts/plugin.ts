@@ -6,22 +6,24 @@ import type {
   ChatCardOutcomeNote,
   CombatLifecyclePayload,
   CompendiumPackDocument,
+  DamageRoll,
+  DamageVocabulary,
+  DegreeOfSuccess,
   DocumentFlags,
+  EffectArea,
   InitiativeTieBreaker,
   ItemDocument,
   MessageDictionary,
   MigrationStep,
   OwnershipLevel,
   RollCheckRef,
-  RollInspection,
-  RollInspectionPart,
-  RollResult,
-  DamageRoll,
-  DegreeOfSuccess,
   RollDamageRef,
   RollDcInfo,
   RollEdits,
+  RollInspection,
+  RollInspectionPart,
   RollMode,
+  RollResult,
   Schema,
   SearchableEntry,
   StructuredRollInput,
@@ -30,7 +32,6 @@ import type {
   TokenRemains,
   UserDocument,
   UserRole,
-  DamageVocabulary,
 } from '@delve/shared';
 import type { DelvePluginManifest } from './manifest.js';
 
@@ -864,12 +865,7 @@ export interface SheetChatCardRequest {
   /** A long text starts folded. */
   collapsed?: boolean;
   notes?: readonly ChatCardOutcomeNote[];
-  template?: {
-    t: 'circle' | 'cone' | 'ray' | 'rect';
-    distance: number;
-    width?: number;
-    angle?: number;
-  } | null;
+  template?: EffectArea | null;
   /** Buttons that go on from the card. They run `onHudAction`, ids start with `card:`. */
   actions?: readonly ChatCardFollowUpAction[];
   /** Token the card belongs to: an unlinked one has its own statistics. */
@@ -1006,13 +1002,8 @@ export interface SheetContext<
   toggleActorPanel?(panelId: string, arg: string): void;
   /** Why the actor cannot roll initiative now; `null` = it can. */
   initiativeBlock?(): 'noEncounter' | 'alreadyRolled' | null;
-  /** Starts interactive measured template placement on the active scene canvas. */
-  placeTemplate?(template: {
-    t: 'circle' | 'cone' | 'ray' | 'rect';
-    distance: number;
-    width?: number;
-    angle?: number;
-  }): void;
+  /** The person puts the area on the scene with the mouse; an emanation goes around the actor's token. */
+  placeTemplate?(area: EffectArea): void;
   /** Places a token for this actor on the current scene. */
   spawnTokenOnScene?(): void;
   /** Places a token for any world actor on the current scene (GM only; e.g. Party sheet). */
@@ -1254,6 +1245,22 @@ export interface SystemToolRegistration {
   defaultHeight?: number;
   minWidth?: number;
   minHeight?: number;
+}
+
+/**
+ * The calendar the clock of the world shows. It counts the days of the Earth under other names; without
+ * `era` it is the calendar of the Earth itself.
+ */
+export interface CalendarRegistration {
+  id: string;
+  label: { ru: string; en: string };
+  /** Added to the year of the Earth. */
+  yearOffset: number;
+  era?: { ru: string; en: string };
+  /** Twelve names from January on; the Russian ones in the genitive ("5 abadiya"). */
+  months?: { ru: readonly string[]; en: readonly string[] };
+  /** Seven names from Monday on. */
+  weekdays?: { ru: readonly string[]; en: readonly string[] };
 }
 
 export interface SystemBundleLoadOptions {
@@ -1554,12 +1561,7 @@ export interface TokenHudDrawerItem {
   readonly secondaryAction?: { readonly label: string; readonly actionId: string };
   readonly uses?: { readonly value: number; readonly max: number };
   readonly description?: string;
-  readonly template?: {
-    readonly t: 'circle' | 'cone' | 'ray' | 'rect';
-    readonly distance: number;
-    readonly width?: number;
-    readonly angle?: number;
-  } | null;
+  readonly template?: Readonly<EffectArea> | null;
   /**
    * Window of the game system that a click on the hotbar opens and closes instead of the use of the
    * card (`registerActorPanel`).
@@ -1986,6 +1988,14 @@ export interface TokenSyncProvider {
   } | null;
   /** Returns an actor's effective movement speed in feet for a given TokenMovementAction (used by v13 Drag Ruler). */
   getMovementSpeed?(actor: ActorDocument, action: TokenDocument['movementAction']): number;
+  /**
+   * What a step costs in difficult terrain, in units of the scene. `distance`: what it would cost elsewhere,
+   * `difficulty`: 2 for difficult terrain, 3 for greater. Without it the distance is multiplied.
+   */
+  getTerrainCost?(
+    actor: ActorDocument | null,
+    step: { readonly distance: number; readonly difficulty: number; readonly gridDistance: number },
+  ): number;
 }
 
 export interface GridRulesDefinition {
@@ -2446,6 +2456,7 @@ export interface GameSystemContext extends PluginContext {
   registerCompendiumBrowser(reg: SystemCompendiumBrowserRegistration): Disposable;
   registerCharacterBuilder(reg: CharacterBuilderRegistration): Disposable;
   registerSystemTool(reg: SystemToolRegistration): Disposable;
+  registerCalendar(reg: CalendarRegistration): Disposable;
   registerWorldSettings(settings: ReadonlyArray<SettingDefinition<unknown>>): Disposable;
   registerDelveActorMapper(mapper: DelveActorMapper): Disposable;
   /** What a player who does not own an actor receives of it: the host cuts the rest off before sending. */

@@ -110,7 +110,7 @@ export const phase21MessagesRu: MessageDictionary = {
       },
       gameLayers: {
         title: 'Слои и инструменты',
-        body: 'Токены, стены, свет, звуки, заметки, плитки, рисунки, шаблоны и области. У каждого слоя свои инструменты; параметры инструмента появляются сверху.',
+        body: 'Токены, стены, свет, звуки, заметки, плитки, рисунки и регионы. У каждого слоя свои инструменты; наведите указатель на инструмент, и карточка покажет, что он умеет.',
       },
       gameCanvas: {
         title: 'Карта',
@@ -290,7 +290,7 @@ export const phase21MessagesEn: MessageDictionary = {
       },
       gameLayers: {
         title: 'Layers and tools',
-        body: 'Tokens, walls, lights, sounds, notes, tiles, drawings, templates and regions. Each layer has its own tools; tool options appear at the top.',
+        body: 'Tokens, walls, lights, sounds, notes, tiles, drawings and regions. Each layer has its own tools; point at one, and a card shows what it can do.',
       },
       gameCanvas: {
         title: 'The map',

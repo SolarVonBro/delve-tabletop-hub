@@ -1,3 +1,4 @@
+import { isEffectAreaShape } from '@delve/shared';
 import type {
   CompendiumActionCost,
   CompendiumEntryFacets,
@@ -92,8 +93,8 @@ export function extractEntryFacets(entry: Pf2eCompendiumEntry): CompendiumEntryF
   const sys = (entry.system ?? {}) as Record<string, unknown>;
   const hasRu = Boolean(
     entry.facets?.hasRu ||
-      (entry.nameRu && entry.nameRu !== entry.nameEn) ||
-      (entry.descRu && entry.descRu.trim().length > 0),
+    (entry.nameRu && entry.nameRu !== entry.nameEn) ||
+    (entry.descRu && entry.descRu.trim().length > 0),
   );
   const out: {
     actionCost?: CompendiumActionCost;
@@ -173,13 +174,7 @@ export function extractEntryFacets(entry: Pf2eCompendiumEntry): CompendiumEntryF
       const isCantrip = Boolean(sys.isCantrip) || entry.traits.includes('cantrip');
       const isFocus = Boolean(sys.isFocus) || entry.traits.includes('focus');
       const isRitual = Boolean(sys.isRitual) || entry.traits.includes('ritual');
-      out.spellCategory = isRitual
-        ? 'ritual'
-        : isFocus
-          ? 'focus'
-          : isCantrip
-            ? 'cantrip'
-            : 'spell';
+      out.spellCategory = isRitual ? 'ritual' : isFocus ? 'focus' : isCantrip ? 'cantrip' : 'spell';
       const cost = normalizeActionCost(undefined, undefined, sys.time);
       if (cost) out.actionCost = cost;
       const save = sys.defenseSave;
@@ -191,15 +186,7 @@ export function extractEntryFacets(entry: Pf2eCompendiumEntry): CompendiumEntryF
         out.spellDefense = 'none';
       }
       const area = sys.area as { type?: unknown } | null | undefined;
-      if (
-        area?.type === 'burst' ||
-        area?.type === 'cone' ||
-        area?.type === 'emanation' ||
-        area?.type === 'line' ||
-        area?.type === 'square'
-      ) {
-        out.spellArea = area.type;
-      }
+      if (isEffectAreaShape(area?.type)) out.spellArea = area.type;
       break;
     }
     default:

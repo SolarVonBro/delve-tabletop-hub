@@ -14,6 +14,8 @@ import type { SceneEditorContext } from './editorContext';
 const props = defineProps<{
   editor: SceneEditorContext;
   objectId: string;
+  /** Several walls edited together: the window shows the first of them. */
+  objectIds?: readonly string[];
   windowId: string;
 }>();
 
@@ -50,9 +52,15 @@ const doorStateOptions = computed<SelectOption<WallDocument['ds']>[]>(() => [
   { value: 'locked', label: t('game.windows.wall.doorStates.locked') },
 ]);
 
-function patchWall(patch: Partial<WallDocument>, coalesceKey?: string): void {
-  props.editor.engine.updateWall(props.objectId, patch);
-  props.editor.commitSceneChange(t('game.history.objectEdit'), coalesceKey);
+type WallPatch = Partial<WallDocument> | ((wall: WallDocument) => Partial<WallDocument>);
+
+function patchWall(patch: WallPatch, coalesceKey?: string): void {
+  const { engine, commitSceneChange } = props.editor;
+  const ids = new Set(props.objectIds ?? [props.objectId]);
+  for (const target of engine.getWalls().filter(({ id }) => ids.has(id))) {
+    engine.updateWall(target.id, typeof patch === 'function' ? patch(target) : patch);
+  }
+  commitSceneChange(t('game.history.objectEdit'), coalesceKey);
 }
 
 function patchCoord(index: 0 | 1 | 2 | 3, value: number | null): void {
@@ -65,7 +73,10 @@ function patchCoord(index: 0 | 1 | 2 | 3, value: number | null): void {
 
 <template>
   <div v-if="wall" class="cfg-win">
-    <div class="cfg-grid-2">
+    <p v-if="objectIds" class="cfg-note">
+      {{ t('game.windows.wall.severalHint', { count: objectIds.length }) }}
+    </p>
+    <div v-else class="cfg-grid-2">
       <DuiNumberField
         :model-value="Math.round(wall.c[0])"
         :label="t('game.windows.wall.x1')"
@@ -159,7 +170,9 @@ function patchCoord(index: 0 | 1 | 2 | 3, value: number | null): void {
         :step="5"
         nullable
         size="sm"
-        @update:model-value="patchWall({ elevation: { ...wall.elevation, bottom: $event } })"
+        @update:model-value="
+          patchWall(({ elevation }) => ({ elevation: { ...elevation, bottom: $event } }))
+        "
       />
       <DuiNumberField
         :model-value="wall.elevation.top"
@@ -167,7 +180,9 @@ function patchCoord(index: 0 | 1 | 2 | 3, value: number | null): void {
         :step="5"
         nullable
         size="sm"
-        @update:model-value="patchWall({ elevation: { ...wall.elevation, top: $event } })"
+        @update:model-value="
+          patchWall(({ elevation }) => ({ elevation: { ...elevation, top: $event } }))
+        "
       />
       <DuiNumberField
         :model-value="wall.threshold.sight"
@@ -177,13 +192,16 @@ function patchCoord(index: 0 | 1 | 2 | 3, value: number | null): void {
         nullable
         size="sm"
         @update:model-value="
-          patchWall({ threshold: { ...wall.threshold, sight: $event, light: $event } })
+          patchWall(({ threshold }) => ({
+            threshold: { ...threshold, sight: $event, light: $event },
+          }))
         "
       />
     </div>
 
     <div class="cfg-footer">
       <DuiButton
+        v-if="!objectIds"
         variant="danger"
         icon="trash-2"
         size="sm"

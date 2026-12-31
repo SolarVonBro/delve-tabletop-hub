@@ -1,64 +1,110 @@
 <script setup lang="ts">
-import { computed } from 'vue';
-import type { CanvasToolMode, SceneLayerId } from '@delve/engine';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import type { CanvasToolMode, CanvasToolParams, SceneLayerId } from '@delve/engine';
 import { DuiIcon, useI18n, vTooltip } from '@delve/ui';
 import {
-  getVisibleSceneLayers,
-  getVisibleToolsForLayer,
+  isToolInUse,
   type LayerToolAction,
+  type SceneLayerSpec,
   type SceneLayerToolSpec,
 } from '../../state/sceneLayers';
+import DarknessAdjuster from './DarknessAdjuster.vue';
 
-const props = defineProps<{
-  isGm: boolean;
-  activeLayer: SceneLayerId;
-  activeToolMode: CanvasToolMode;
-  pathfindingEnabled: boolean;
-  unconstrainedMovement?: boolean;
-  showMapNotes?: boolean;
-  overheadTilesMode?: boolean;
-  globalLightEnabled?: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    /** The layers this person may use. */
+    layers: readonly SceneLayerSpec[];
+    activeLayer: SceneLayerId;
+    activeToolMode: CanvasToolMode;
+    params: CanvasToolParams;
+    /** Switches that are on. */
+    toggles?: ReadonlySet<LayerToolAction>;
+    darkness?: number;
+    /** Hint cards with what a tool does; without them only its name is shown. */
+    showClips?: boolean;
+  }>(),
+  { toggles: () => new Set<LayerToolAction>(), darkness: 0, showClips: true },
+);
 
 const emit = defineEmits<{
   'select-layer': [layerId: SceneLayerId];
-  'select-tool': [mode: CanvasToolMode];
+  'select-tool': [tool: SceneLayerToolSpec];
   'trigger-action': [action: LayerToolAction];
+  'preview-darkness': [level: number];
+  'set-darkness': [level: number];
 }>();
 
 const { t } = useI18n();
 
-const visibleLayers = computed(() => getVisibleSceneLayers(props.isGm));
-const visibleTools = computed(() => getVisibleToolsForLayer(props.activeLayer, props.isGm));
+const visibleTools = computed(
+  () => props.layers.find((layer) => layer.id === props.activeLayer)?.tools ?? [],
+);
+/** More rows would reach the list of players below the panel. */
+const MAX_ROWS = 10;
+const toolColumns = computed((): (readonly SceneLayerToolSpec[])[] => {
+  const tools = visibleTools.value;
+  if (tools.length <= MAX_ROWS) return [tools];
+  const own = tools.filter((tool) => tool.own);
+  const foundry = tools.filter((tool) => !tool.own);
+  return foundry.length <= MAX_ROWS
+    ? [foundry, own]
+    : [foundry.slice(0, MAX_ROWS), [...foundry.slice(MAX_ROWS), ...own]];
+});
+/** Tools of Delve stand under a line, unless they have a column to themselves. */
+const isFirstOwn = (column: readonly SceneLayerToolSpec[], index: number): boolean =>
+  index > 0 && column[index]?.own === true && !column[index - 1]?.own;
 
-function isToolActive(tool: SceneLayerToolSpec): boolean {
-  if (tool.mode) return tool.mode === props.activeToolMode;
-  if (tool.action === 'toggleUnconstrainedMovement') return Boolean(props.unconstrainedMovement);
-  if (tool.action === 'togglePathfinding') return props.pathfindingEnabled;
-  if (tool.action === 'toggleMapNotes') return Boolean(props.showMapNotes);
-  if (tool.action === 'toggleOverheadTiles') return Boolean(props.overheadTilesMode);
-  if (tool.action === 'toggleGlobalLight') return Boolean(props.globalLightEnabled);
-  return false;
-}
+const isToolActive = (tool: SceneLayerToolSpec): boolean =>
+  tool.action
+    ? props.toggles.has(tool.action)
+    : isToolInUse(tool, { mode: props.activeToolMode, params: props.params });
 
 function onToolClick(tool: SceneLayerToolSpec): void {
-  if (tool.mode) {
-    emit('select-tool', tool.mode);
-  } else if (tool.action) {
-    emit('trigger-action', tool.action);
-  }
+  hideClip();
+  if (tool.action) emit('trigger-action', tool.action);
+  else emit('select-tool', tool);
 }
 
-function layerTooltip(labelKey: string, hotkey: string): string {
-  return `${t(labelKey)} (${hotkey})`;
+const layerTooltip = (labelKey: string, hotkey: string): string => `${t(labelKey)} (${hotkey})`;
+
+// The hint card of the tool under the pointer
+const CLIP_DELAY_MS = 450;
+const clip = ref<{ tool: SceneLayerToolSpec; top: number } | null>(null);
+let clipTimer: ReturnType<typeof setTimeout> | undefined;
+
+const hasClip = (tool: SceneLayerToolSpec): boolean =>
+  props.showClips && (tool.clip?.length ?? 0) > 0;
+
+function showClip(tool: SceneLayerToolSpec, event: Event): void {
+  clearTimeout(clipTimer);
+  if (!hasClip(tool)) {
+    clip.value = null;
+    return;
+  }
+  const { offsetTop } = event.currentTarget as HTMLElement;
+  clipTimer = setTimeout(
+    () => {
+      clip.value = { tool, top: offsetTop };
+    },
+    // Along the panel the cards follow at once
+    clip.value ? 0 : CLIP_DELAY_MS,
+  );
 }
+
+function hideClip(): void {
+  clearTimeout(clipTimer);
+  clip.value = null;
+}
+
+watch(() => props.activeLayer, hideClip);
+onBeforeUnmount(() => clearTimeout(clipTimer));
 </script>
 
 <template>
   <aside class="layers-dock" :aria-label="t('game.layers.panelLabel')" data-tour="game-layers">
     <nav class="layer-col" :aria-label="t('game.layers.panelLabel')">
       <button
-        v-for="layer in visibleLayers"
+        v-for="layer in layers"
         :key="layer.id"
         v-tooltip="layerTooltip(layer.labelKey, layer.hotkey)"
         type="button"
@@ -74,22 +120,56 @@ function layerTooltip(labelKey: string, hotkey: string): string {
       </button>
     </nav>
 
-    <div class="tool-col" role="toolbar" :aria-label="t('game.layers.toolsLabel')">
-      <button
-        v-for="tool in visibleTools"
-        :key="tool.id"
-        v-tooltip="t(tool.labelKey)"
-        type="button"
-        class="rail-btn tool-btn"
-        :class="{ active: isToolActive(tool), danger: tool.danger }"
-        :aria-label="t(tool.labelKey)"
-        :aria-pressed="isToolActive(tool)"
-        :data-tool-id="tool.id"
-        @click="onToolClick(tool)"
+    <div
+      class="tool-col"
+      role="toolbar"
+      :aria-label="t('game.layers.toolsLabel')"
+      @mouseleave="hideClip"
+      @focusout="hideClip"
+    >
+      <div v-for="(column, at) in toolColumns" :key="at" class="tool-list">
+        <template v-for="(tool, index) in column" :key="tool.id">
+          <hr v-if="isFirstOwn(column, index)" class="own-line" />
+          <button
+            v-tooltip="hasClip(tool) ? '' : t(tool.labelKey)"
+            type="button"
+            class="rail-btn tool-btn"
+            :class="{ active: isToolActive(tool), danger: tool.danger }"
+            :aria-label="t(tool.labelKey)"
+            :aria-pressed="isToolActive(tool)"
+            :data-tool-id="tool.id"
+            @click="onToolClick(tool)"
+            @mouseenter="showClip(tool, $event)"
+            @focus="showClip(tool, $event)"
+          >
+            <DuiIcon :name="tool.icon" :size="14" />
+            <span class="tool-label">{{ t(tool.labelKey) }}</span>
+          </button>
+        </template>
+      </div>
+
+      <DarknessAdjuster
+        v-if="activeLayer === 'lighting' && toggles.has('darknessAdjuster')"
+        class="flyout"
+        :level="darkness"
+        @preview="emit('preview-darkness', $event)"
+        @change="emit('set-darkness', $event)"
+      />
+      <div
+        v-else-if="clip"
+        class="flyout clip"
+        :style="{ top: `${clip.top}px` }"
+        role="tooltip"
+        data-testid="tool-clip"
       >
-        <DuiIcon :name="tool.icon" :size="14" />
-        <span class="tool-label">{{ t(tool.labelKey) }}</span>
-      </button>
+        <strong>{{ t(clip.tool.labelKey) }}</strong>
+        <dl>
+          <div v-for="item in clip.tool.clip" :key="item">
+            <dt>{{ t(`game.clips.${item}.name`) }}</dt>
+            <dd>{{ t(`game.clips.${item}.how`) }}</dd>
+          </div>
+        </dl>
+      </div>
     </div>
   </aside>
 </template>
@@ -97,7 +177,7 @@ function layerTooltip(labelKey: string, hotkey: string): string {
 <style scoped>
 .layers-dock {
   position: absolute;
-  top: calc(var(--game-topbar-h, 44px) + var(--game-params-h, 38px) + 10px);
+  top: calc(var(--game-topbar-h, 44px) + 10px);
   left: 10px;
   z-index: 22;
   display: flex;
@@ -117,6 +197,72 @@ function layerTooltip(labelKey: string, hotkey: string): string {
   border: 1px solid var(--dui-border-brass);
   box-shadow: var(--dui-shadow-2), var(--dui-brass-outline);
   pointer-events: auto;
+}
+
+.tool-col {
+  position: relative;
+  flex-direction: row;
+}
+
+.tool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tool-list + .tool-list {
+  padding-left: 5px;
+  border-left: 1px solid var(--dui-border-brass);
+}
+
+.own-line {
+  width: 100%;
+  margin: 2px 0;
+  border: none;
+  border-top: 1px solid var(--dui-border-brass);
+}
+
+.flyout {
+  position: absolute;
+  left: calc(100% + 8px);
+}
+
+.clip {
+  width: 290px;
+  padding: 10px 12px;
+  border: 1px solid var(--dui-border-brass-strong);
+  border-radius: var(--dui-radius-md);
+  background: var(--dui-surface-grad);
+  box-shadow: var(--dui-shadow-2), var(--dui-brass-outline);
+  color: var(--dui-text);
+  font-size: var(--dui-text-xs);
+  pointer-events: none;
+}
+
+.clip strong {
+  color: var(--dui-accent);
+  font-size: var(--dui-text-sm);
+}
+
+.clip dl {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0 0;
+}
+
+.clip dl > div {
+  display: grid;
+  grid-template-columns: 116px 1fr;
+  gap: 8px;
+}
+
+.clip dt {
+  color: var(--dui-text-muted);
+}
+
+.clip dd {
+  margin: 0;
 }
 
 .rail-btn {

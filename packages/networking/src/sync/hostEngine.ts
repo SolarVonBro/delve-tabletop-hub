@@ -14,6 +14,7 @@ import {
   settingDocumentId,
   DiceEngine,
   OWNERSHIP_LEVELS,
+  carryAttachedRegions,
   USER_ROLES,
   buildCardRolls,
   buildChatCardRecord,
@@ -25,11 +26,18 @@ import {
   canEdit,
   cloneDefault,
   createDocument,
+  addFogCells,
+  decodeFogRleBase64,
+  encodeFogRleBase64,
+  fogDocumentId,
+  fogGridSize,
+  readFogCells,
   filterCollectionForUser,
   generateId,
   hasPlayerOwner,
   isGamemaster,
   resolveChatVoice,
+  isEffectAreaShape,
   resolveOwnership,
   rollInlineFormulas,
   textOriginFlags,
@@ -50,6 +58,7 @@ import {
   type EmbeddedDocumentType,
   type HostFilterContext,
   type JournalEntryDocument,
+  type RegionDocument,
   type SceneDocument,
   type SettingDocument,
   type StorageAdapter,
@@ -98,6 +107,7 @@ import {
   type LobbyCharacterChoice,
   type LobbyPlayerInfo,
   type MoveWaypoint,
+  type PresenceMessage,
   type StateWireMessage,
   type WireDeltaOp,
   type WorldJoinInfo,
@@ -320,7 +330,6 @@ const EMBEDDED_TYPE_BY_FIELD: Record<string, Record<string, EmbeddedDocumentType
     sounds: 'AmbientSound',
     tiles: 'Tile',
     drawings: 'Drawing',
-    templates: 'MeasuredTemplate',
     notes: 'Note',
     regions: 'Region',
   },
@@ -330,6 +339,24 @@ const EMBEDDED_TYPE_BY_FIELD: Record<string, Record<string, EmbeddedDocumentType
   Playlist: { sounds: 'PlaylistSound' },
   Combat: { combatants: 'Combatant' },
 };
+
+/** Regions go with the tokens they are attached to, whoever has moved them. */
+function carryRegions(before: Readonly<SceneDocument>, after: SceneDocument): void {
+  if (before.tokens === after.tokens) return;
+  if (!after.regions.some(({ attachment }) => attachment.token)) return;
+  const old = new Map(before.regions.map((region) => [region.id, region]));
+  after.regions = carryAttachedRegions(
+    after.regions,
+    new Map(before.tokens.map((token) => [token.id, token])),
+    new Map(after.tokens.map((token) => [token.id, token])),
+    after.grid.size,
+    // The canvas of the GM has carried it already, or somebody has changed it in the same step
+    (region) => {
+      const was = old.get(region.id);
+      return was !== region && JSON.stringify(was?.shapes) !== JSON.stringify(region.shapes);
+    },
+  ) as RegionDocument[];
+}
 
 const ALL_COLLECTIONS: readonly CoreDocumentType[] = [
   'World',
@@ -352,6 +379,8 @@ const ALL_COLLECTIONS: readonly CoreDocumentType[] = [
 
 /** More targets than this from one user are not shared. */
 const MAX_TARGETS = 200;
+/** The ruler of one person goes no further than this many points. */
+const MAX_RULER_POINTS = 256;
 const DELVE_PROOF_TIMEOUT_MS = 60_000;
 
 /** More than a drag ruler ever holds: a longer list is not a path somebody drew. */
@@ -627,8 +656,6 @@ function cleanInspection(value: unknown): { inspect?: RollInspection } {
   };
 }
 
-const TEMPLATE_SHAPES = ['circle', 'cone', 'ray', 'rect'] as const;
-
 /** Card of a player without a roll of its own: only known fields, only sane sizes. */
 export function sanitizeChatCard(card: unknown): PlayerCard {
   const raw = (card && typeof card === 'object' ? card : {}) as Record<string, unknown>;
@@ -639,7 +666,7 @@ export function sanitizeChatCard(card: unknown): PlayerCard {
   const notes = cleanNotes(raw['notes']);
   const area = (raw['template'] ?? {}) as Record<string, unknown>;
   const areaLabel = clampText(area['label'], 80);
-  const shape = TEMPLATE_SHAPES.find((t) => t === area['t']);
+  const { shape } = area;
   const size = (key: string): number => {
     const value = Number(area[key]);
     return Number.isFinite(value) ? Math.max(0, Math.min(1000, value)) : 0;
@@ -658,13 +685,12 @@ export function sanitizeChatCard(card: unknown): PlayerCard {
     ...(raw['footerHidden'] === true ? { footerHidden: true } : {}),
     ...(raw['collapsed'] === true ? { collapsed: true } : {}),
     ...(notes.length > 0 ? { notes } : {}),
-    ...(shape && size('distance') > 0
+    ...(isEffectAreaShape(shape) && size('distance') > 0
       ? {
           template: {
-            t: shape,
+            shape,
             distance: size('distance'),
             ...(size('width') > 0 ? { width: size('width') } : {}),
-            ...(size('angle') > 0 ? { angle: Math.min(360, size('angle')) } : {}),
             ...(areaLabel ? { label: areaLabel } : {}),
           },
         }
@@ -1142,6 +1168,9 @@ export class HostStateEngine {
     options?: { broadcast?: boolean; cmdId?: string; originUserId?: string },
   ): number {
     const before = this.peekDocument(collection, doc.id);
+    if (collection === 'Scene' && before) {
+      carryRegions(before as unknown as SceneDocument, doc as unknown as SceneDocument);
+    }
     this.putDocumentInternal(collection, doc, true);
     if (options?.broadcast === false) {
       return this.deltaLog.getSeq();
@@ -1350,6 +1379,7 @@ export class HostStateEngine {
     for (const session of this.peers.values()) {
       if (!session.user) continue;
       const linkState = session.link.getState();
+      if (linkState !== 'connected' && this.isBack(session)) continue;
       const online =
         session.authenticated && (linkState === 'connected' || linkState === 'reconnecting');
       const rttMs = session.rttMs || session.link.getMetrics().rttMs;
@@ -1454,10 +1484,12 @@ export class HostStateEngine {
   pingAsHost(
     ping: Omit<Extract<EphemeralWireMessage, { type: 'ping.map' }>, 'type' | 'userId'>,
   ): void {
-    const encoded = encodeEphemeralMessage({ type: 'ping.map', userId: this.gmUserId, ...ping });
-    for (const peer of this.peers.values()) {
-      if (peer.authenticated && peer.user) peer.link.send('ephemeral', encoded);
-    }
+    this.relayEphemeral({ type: 'ping.map', userId: this.gmUserId, ...ping });
+  }
+
+  /** The cursor or the ruler of the GM. */
+  showAsHost(presence: PresenceMessage): void {
+    this.relayEphemeral({ ...presence, userId: this.gmUserId });
   }
 
   onEphemeral(handler: (peerId: string, msg: EphemeralWireMessage) => void): () => void {
@@ -1911,15 +1943,46 @@ export class HostStateEngine {
     };
   }
 
+  /** The person has another live connection: they came back before the old one was given up. */
+  private isBack(session: ConnectedPeerSession): boolean {
+    return [...this.peers.values()].some(
+      (other) =>
+        other !== session &&
+        other.authenticated &&
+        other.user?.id === session.user?.id &&
+        other.link.getState() === 'connected',
+    );
+  }
+
   private markPeerOffline(session: ConnectedPeerSession): void {
     session.authenticated = false;
-    if (session.user) this.applyTargets(session.user, '', []);
+    if (session.user && this.isBack(session)) {
+      this.broadcastRoster();
+      return;
+    }
+    if (session.user) {
+      this.applyTargets(session.user, '', []);
+      this.dropPresence(session);
+    }
     if (session.user && session.user.active) {
       const updated: UserDocument = { ...session.user, active: false, updatedAt: Date.now() };
       session.user = updated;
       this.upsertDocument('User', updated);
     }
     this.broadcastRoster();
+  }
+
+  /** The cursor and the ruler of somebody who has left go from the screens of the others. */
+  private dropPresence(session: ConnectedPeerSession): void {
+    const gone = { userId: session.user!.id, sceneId: '', color: '' };
+    const messages: PresenceMessage[] = [
+      { type: 'cursor', ...gone, x: 0, y: 0 },
+      { type: 'ruler.preview', ...gone, waypoints: [], label: '' },
+    ];
+    for (const msg of messages) {
+      for (const cb of this.ephemeralHooks) cb(session.peerId, msg);
+      this.relayEphemeral(msg, session.peerId);
+    }
   }
 
   /** A ping has gone unanswered for three intervals although the link says connected. */
@@ -2828,6 +2891,11 @@ export class HostStateEngine {
           return;
         }
 
+        case 'fog.explore': {
+          this.handleFogExplore(session, cmd.cmdId, action);
+          return;
+        }
+
         case 'door.toggle': {
           if (!this.allowed(aclUser, 'doorToggle')) {
             this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Not allowed to open doors.');
@@ -3120,8 +3188,7 @@ export class HostStateEngine {
                   ? this.peekDocument('Actor', combatant.actorId)
                   : null;
                 return Boolean(
-                  actor &&
-                    resolveOwnership(actor.ownership, aclUser) >= OWNERSHIP_LEVELS.OWNER,
+                  actor && resolveOwnership(actor.ownership, aclUser) >= OWNERSHIP_LEVELS.OWNER,
                 );
               })());
           if (!canRunCombatant || (changesTurn && !hasTurn)) {
@@ -3288,9 +3355,11 @@ export class HostStateEngine {
           const allowed =
             gm ||
             ((embeddedType === 'Drawing' ||
-              embeddedType === 'MeasuredTemplate' ||
+              embeddedType === 'Region' ||
+              embeddedType === 'Note' ||
               embeddedType === 'Token') &&
-              canCreateDocument(embeddedType, aclUser, this.permissions()));
+              canCreateDocument(embeddedType, aclUser, this.permissions()) &&
+              (embeddedType !== 'Note' || this.ownsNote(aclUser, action.data)));
           if (!allowed) {
             this.rejectCmd(
               session,
@@ -3330,10 +3399,30 @@ export class HostStateEngine {
             }
             newItem = built.token as unknown as Record<string, unknown>;
           } else {
+            if (embeddedType === 'Region' && !gm) {
+              if (this.peekDocument('World', this.worldId)?.paused) {
+                this.rejectCmd(session, cmd.cmdId, 'PAUSED', 'Game is paused.');
+                return;
+              }
+              // What a region does is up to the GM
+              if (Array.isArray(action.data['behaviors']) && action.data['behaviors'].length > 0) {
+                this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Behaviors belong to the GM.');
+                return;
+              }
+            }
             const parsed = validateDocument(embeddedType, {
               ...cloneDefault(action.data),
               id,
-              author: user.id,
+              ...(embeddedType === 'Region' ? {} : { author: user.id }),
+              ...(embeddedType === 'Region' && !gm
+                ? {
+                    ownership: {
+                      default: OWNERSHIP_LEVELS.NONE,
+                      users: { [user.id]: OWNERSHIP_LEVELS.OWNER },
+                    },
+                    attachment: this.ownAttachment(aclUser, action.parentId, action.data),
+                  }
+                : {}),
             });
             if (!parsed.success) {
               this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', `Invalid ${embeddedType}.`);
@@ -3373,15 +3462,27 @@ export class HostStateEngine {
             this.handleTokenUpdate(session, cmd.cmdId, action.parentId, action.id, action.patch);
             return;
           }
-          const isAuthor = existingItem['author'] === user.id;
-          if (!gm && !isAuthor) {
+          const mayEdit = this.mayEditEmbedded(aclUser, embeddedType, existingItem);
+          let updatedItem = safeDeepMerge(existingItem, action.patch);
+          updatedItem['id'] = action.id;
+          // Nobody links a pin to an entry of somebody else
+          if (!mayEdit || !this.mayEditEmbedded(aclUser, embeddedType, updatedItem)) {
             this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Cannot edit embedded document.');
             return;
           }
-          let updatedItem = safeDeepMerge(existingItem, action.patch);
-          updatedItem['id'] = action.id;
           if (!gm && embeddedType) {
-            updatedItem['author'] = user.id;
+            if ('author' in existingItem) updatedItem['author'] = existingItem['author'];
+            if (embeddedType === 'Region') {
+              updatedItem['ownership'] = existingItem['ownership'];
+              updatedItem['behaviors'] = existingItem['behaviors'];
+              if ('attachment' in action.patch) {
+                updatedItem['attachment'] = this.ownAttachment(
+                  aclUser,
+                  action.parentId,
+                  updatedItem,
+                );
+              }
+            }
             const parsed = validateDocument(embeddedType, updatedItem);
             if (!parsed.success) {
               this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', `Invalid ${embeddedType}.`);
@@ -3429,7 +3530,13 @@ export class HostStateEngine {
               );
               return;
             }
-          } else if (!gm && existingItem['author'] !== user.id) {
+          } else if (
+            !this.mayEditEmbedded(
+              aclUser,
+              EMBEDDED_TYPE_BY_FIELD[action.collection]?.[action.field],
+              existingItem,
+            )
+          ) {
             this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Cannot delete embedded document.');
             return;
           }
@@ -3674,6 +3781,83 @@ export class HostStateEngine {
     );
   }
 
+  /**
+   * Whether a user may change or remove something on a scene: a drawing or an area belongs to its author,
+   * a pin to the owners of its journal entry, or to everybody who may place pins when it has none.
+   */
+  private mayEditEmbedded(
+    user: AclUser,
+    type: EmbeddedDocumentType | undefined,
+    item: Readonly<Record<string, unknown>>,
+  ): boolean {
+    if (isGamemaster(user)) return true;
+    if (type === 'Note') return this.allowed(user, 'noteCreate') && this.ownsNote(user, item);
+    if (type === 'Region') return canEdit(item as Parameters<typeof canEdit>[0], user);
+    return typeof item['author'] === 'string' && item['author'] === user.id;
+  }
+
+  /** A player attaches a region only to a token they control; to another one it is not attached at all. */
+  private ownAttachment(
+    user: AclUser,
+    sceneId: string,
+    region: Readonly<Record<string, unknown>>,
+  ): RegionDocument['attachment'] {
+    const { token: tokenId } = (region['attachment'] ?? {}) as Partial<
+      RegionDocument['attachment']
+    >;
+    const token = this.peekDocument('Scene', sceneId)?.tokens.find(({ id }) => id === tokenId);
+    const actor = token?.actorId ? this.peekDocument('Actor', token.actorId) : null;
+    return { token: token && canControlToken(token, actor, user) ? token.id : null };
+  }
+
+  private ownsNote(user: AclUser, note: Readonly<Record<string, unknown>>): boolean {
+    const entryId = note['entryId'] ?? null;
+    if (entryId === null) return true;
+    const entry = typeof entryId === 'string' ? this.peekDocument('JournalEntry', entryId) : null;
+    return entry !== null && canEdit(entry, user);
+  }
+
+  /** Adds what a player has seen to the fog the host keeps for them, or for the party. */
+  private handleFogExplore(
+    session: ConnectedPeerSession,
+    cmdId: string,
+    action: Extract<ClientCommandAction, { type: 'fog.explore' }>,
+  ): void {
+    const user = session.user!;
+    const scene = this.peekDocument('Scene', action.sceneId);
+    const seen =
+      scene &&
+      (scene.active || resolveOwnership(scene.ownership, user) >= OWNERSHIP_LEVELS.LIMITED);
+    if (!seen) {
+      this.rejectCmd(session, cmdId, 'NOT_FOUND', 'Scene not found.');
+      return;
+    }
+    const size = fogGridSize(scene.width, scene.height);
+    const id = fogDocumentId(scene.id, scene.sharedFog ? null : user.id);
+    const stored = this.peekDocument('FogExploration', id);
+    const fits = action.cols === size.cols && action.rows === size.rows;
+    if (!scene.fogExploration || !fits || (action.continues && !stored)) {
+      this.answerCmd(session, cmdId, null);
+      return;
+    }
+    const cells = stored ? readFogCells(stored, size) : new Uint8Array(size.cols * size.rows);
+    if (!addFogCells(cells, decodeFogRleBase64(String(action.cells), cells.length))) {
+      this.answerCmd(session, cmdId, null);
+      return;
+    }
+    const doc = createDocument('FogExploration', {
+      ...stored,
+      id,
+      sceneId: scene.id,
+      userId: scene.sharedFog ? null : user.id,
+      shared: scene.sharedFog,
+      explored: encodeFogRleBase64(cells),
+      ...size,
+      timestamp: Date.now(),
+    });
+    this.commitDocument('FogExploration', doc, { cmdId, originUserId: user.id });
+  }
+
   private handleEphemeralMessage(session: ConnectedPeerSession, msg: EphemeralWireMessage): void {
     if (!session.authenticated || !session.user) return;
     const aclUser: AclUser = { id: session.user.id, role: session.user.role };
@@ -3684,9 +3868,26 @@ export class HostStateEngine {
 
     if (sanitized.type === 'ping.map' && !this.allowed(aclUser, 'pingMap')) return;
     if (sanitized.type === 'cursor' && !this.allowed(aclUser, 'showCursor')) return;
+    if (sanitized.type === 'ruler.preview') {
+      if (!this.allowed(aclUser, 'showRuler') || !Array.isArray(sanitized.waypoints)) return;
+      sanitized = {
+        ...sanitized,
+        waypoints: sanitized.waypoints
+          .slice(0, MAX_RULER_POINTS)
+          .map(({ x, y }) => ({ x: Number(x), y: Number(y) })),
+        label: String(sanitized.label).slice(0, 80),
+      };
+    }
 
-    if (sanitized.type === 'ping.map' && sanitized.style === 'pull' && !gm) {
-      sanitized = { ...sanitized, style: 'pulse' };
+    if (sanitized.type === 'ping.map') {
+      // Only the GM moves the views of the others
+      const { zoom, ...ping } = sanitized;
+      const pull = ping.style === 'pull' && gm;
+      sanitized = {
+        ...ping,
+        style: ping.style === 'pull' && !gm ? 'pulse' : ping.style,
+        ...(pull && Number.isFinite(zoom) && Number(zoom) > 0 ? { zoom } : {}),
+      };
     }
 
     if (sanitized.type === 'token.drag') {
@@ -3701,17 +3902,20 @@ export class HostStateEngine {
       cb(session.peerId, sanitized);
     }
 
-    const encoded = encodeEphemeralMessage(sanitized);
+    this.relayEphemeral(sanitized, session.peerId);
+  }
+
+  /** Passes on what somebody does right now to everybody else who may know of it. */
+  private relayEphemeral(msg: EphemeralWireMessage, fromPeerId?: string): void {
+    const encoded = encodeEphemeralMessage(msg);
+    // Never leak a hidden token by its drag or by the ruler it leaves
+    const tokenId = msg.type === 'token.drag' || msg.type === 'ruler.preview' ? msg.tokenId : null;
+    const scene = tokenId ? this.peekDocument('Scene', msg.sceneId) : null;
+    const secret =
+      Boolean(tokenId) && (scene?.tokens.find((t) => t.id === tokenId)?.hidden ?? true);
     for (const other of this.peers.values()) {
-      if (!other.authenticated || !other.user || other.peerId === session.peerId) continue;
-      // Never leak hidden token drag previews to non-GM players
-      if (sanitized.type === 'token.drag') {
-        const scene = this.getDocument('Scene', sanitized.sceneId);
-        const token = scene?.tokens.find((t) => t.id === sanitized.tokenId);
-        if (token?.hidden && !isGamemaster({ id: other.user.id, role: other.user.role })) {
-          continue;
-        }
-      }
+      if (!other.authenticated || !other.user || other.peerId === fromPeerId) continue;
+      if (secret && !isGamemaster({ id: other.user.id, role: other.user.role })) continue;
       other.link.send('ephemeral', encoded);
     }
   }

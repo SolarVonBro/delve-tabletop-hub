@@ -30,7 +30,8 @@ export const WORLD_PERMISSION_KEYS = [
   'journalCreate',
   'macroCreate',
   'drawingCreate',
-  'templateCreate',
+  'regionCreate',
+  'noteCreate',
   'tokenCreate',
   'tokenConfigure',
   'tokenDelete',
@@ -38,6 +39,7 @@ export const WORLD_PERMISSION_KEYS = [
   'targetSet',
   'pingMap',
   'showCursor',
+  'showRuler',
 ] as const;
 export type WorldPermissionKey = (typeof WORLD_PERMISSION_KEYS)[number];
 
@@ -54,7 +56,8 @@ export const DEFAULT_WORLD_PERMISSIONS: Readonly<WorldPermissionMatrix> = Object
   journalCreate: [USER_ROLES.TRUSTED],
   macroCreate: [USER_ROLES.TRUSTED],
   drawingCreate: [USER_ROLES.PLAYER, USER_ROLES.TRUSTED],
-  templateCreate: [USER_ROLES.PLAYER, USER_ROLES.TRUSTED],
+  regionCreate: [USER_ROLES.PLAYER, USER_ROLES.TRUSTED],
+  noteCreate: [USER_ROLES.TRUSTED],
   tokenCreate: [],
   tokenConfigure: [USER_ROLES.TRUSTED],
   tokenDelete: [],
@@ -62,6 +65,7 @@ export const DEFAULT_WORLD_PERMISSIONS: Readonly<WorldPermissionMatrix> = Object
   targetSet: [USER_ROLES.PLAYER, USER_ROLES.TRUSTED],
   pingMap: [USER_ROLES.PLAYER, USER_ROLES.TRUSTED],
   showCursor: [USER_ROLES.PLAYER, USER_ROLES.TRUSTED],
+  showRuler: [USER_ROLES.PLAYER, USER_ROLES.TRUSTED],
 }) as Readonly<WorldPermissionMatrix>;
 
 /** Namespace and key of the world setting that holds the matrix. */
@@ -187,7 +191,7 @@ export function canControlToken(
 }
 
 export function canCreateDocument(
-  type: CoreDocumentType | 'Drawing' | 'MeasuredTemplate' | 'Token',
+  type: CoreDocumentType | 'Drawing' | 'Note' | 'Region' | 'Token',
   user: AclUser,
   permissions: Readonly<WorldPermissionMatrix> = DEFAULT_WORLD_PERMISSIONS,
 ): boolean {
@@ -199,8 +203,10 @@ export function canCreateDocument(
       return true;
     case 'Drawing':
       return hasWorldPermission(user, 'drawingCreate', permissions);
-    case 'MeasuredTemplate':
-      return hasWorldPermission(user, 'templateCreate', permissions);
+    case 'Region':
+      return hasWorldPermission(user, 'regionCreate', permissions);
+    case 'Note':
+      return hasWorldPermission(user, 'noteCreate', permissions);
     case 'Token':
       return hasWorldPermission(user, 'tokenCreate', permissions);
     case 'Actor':

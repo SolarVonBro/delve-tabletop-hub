@@ -9,7 +9,6 @@ export const CANVAS_LAYER_ORDER = [
   'tilesUnderfoot',
   'drawingsUnder',
   'grid',
-  'templates',
   'auras',
   'tokens',
   'tilesOverhead',
@@ -19,6 +18,8 @@ export const CANVAS_LAYER_ORDER = [
   'fog',
   'weather',
   'vfx',
+  // Above the fog, as in Foundry: an area for all is seen by all
+  'regions',
   'interface',
 ] as const;
 

@@ -360,6 +360,21 @@ export type ClientCommandAction =
       patch: Record<string, unknown>;
     }
   | {
+      /** Parts of the scene the player has explored since the last such command. */
+      type: 'fog.explore';
+      sceneId: string;
+      /** Size of the grid of cells; cells of a scene that has got another size are of no use. */
+      cols: number;
+      rows: number;
+      /** The cells, run-length encoded (`encodeFogRleBase64`). */
+      cells: string;
+      /**
+       * They add to exploration the host had when they were seen: if it has none now, the GM has reset
+       * the fog meanwhile and they are dropped.
+       */
+      continues: boolean;
+    }
+  | {
       type: 'door.toggle';
       sceneId: string;
       wallId: string;
@@ -672,6 +687,7 @@ export type StateWireMessage =
 
 export type EphemeralWireMessage =
   | {
+      /** A cursor stays where it was until its user moves it, looks at another scene or leaves. */
       type: 'cursor';
       userId: string;
       sceneId: string;
@@ -692,9 +708,12 @@ export type EphemeralWireMessage =
       type: 'ruler.preview';
       userId: string;
       sceneId: string;
+      /** The way as it is drawn; empty when the ruler is put away. */
       waypoints: Array<{ x: number; y: number }>;
       color: string;
       label: string;
+      /** The token that is dragged along the ruler: who does not see it does not see the ruler. */
+      tokenId?: string | null;
     }
   | {
       type: 'ping.map';
@@ -704,4 +723,9 @@ export type EphemeralWireMessage =
       y: number;
       style: 'pulse' | 'alert' | 'pull';
       color: string;
+      /** `pull`: how close the GM looks at the scene. */
+      zoom?: number;
     };
+
+/** Where somebody's cursor is and what they measure. */
+export type PresenceMessage = Extract<EphemeralWireMessage, { type: 'cursor' | 'ruler.preview' }>;
