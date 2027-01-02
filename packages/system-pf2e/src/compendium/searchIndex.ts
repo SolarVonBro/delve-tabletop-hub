@@ -9,6 +9,7 @@ import {
 
 import { withEmbeddedSpells } from '../magic/embeddedSpell.js';
 import { entryUuid } from './itemQuery.js';
+import { normalizeLegacyCompendiumEntry } from './legacyCompat.js';
 import { CompendiumSearchCore } from './searchCore.js';
 import { creatureNotes, spellNameRu, translateStatBlock } from './statBlockTexts.js';
 import type {
@@ -136,9 +137,10 @@ export class Pf2eBilingualCompendium {
    * Makes an `ItemDocument` or an `ActorDocument` of a compendium entry, as it is stored in a world.
    */
   instantiateDocument(
-    entry: Pf2eCompendiumEntry,
+    entryInput: Pf2eCompendiumEntry,
     locale: 'ru' | 'en' = this.locale,
   ): ActorDocument | ItemDocument {
+    const entry = normalizeLegacyCompendiumEntry(entryInput);
     const displayName = this.getDisplayName(entry, locale);
     const desc = this.getDisplayDescription(entry, locale);
 
