@@ -160,6 +160,48 @@ describe('session document bridge (phase 19)', () => {
     ]);
   });
 
+  it('replaces a chat card whose ACL-filtered mechanics changed without a new timestamp', async () => {
+    const { client, gm, host, playerSide, villain } = await setup();
+    const userId = client.getUserId()!;
+    const rollOf = (side: typeof playerSide) =>
+      side.chat.getMessage(message.id)?.rolls[0] as Record<string, unknown> | undefined;
+    host.upsertDocument('Actor', {
+      ...villain,
+      ownership: {
+        default: OWNERSHIP_LEVELS.NONE,
+        users: { [userId]: OWNERSHIP_LEVELS.OBSERVER },
+      },
+    });
+    const message = createDocument('ChatMessage', {
+      author: gm.id,
+      speaker: { scene: null, actor: villain.id, token: null, alias: villain.name },
+      content: '<p>@Damage[(@actor.level)d6[fire]]</p>',
+      flags: { delve: { itemId: 'npc-action', rank: 4 } },
+      rolls: [
+        {
+          cardOnly: true,
+          kind: 'attack',
+          formula: '1d20 + 5',
+          damageFormula: '{5d6[fire]}',
+          damageType: 'fire',
+          damageKinds: ['damage'],
+        },
+      ],
+    });
+    host.upsertDocument('ChatMessage', message);
+    await expect.poll(() => rollOf(playerSide)?.['damageFormula']).toBe('{5d6[fire]}');
+    expect(playerSide.chat.getMessage(message.id)?.flags['delve']).toHaveProperty('rank', 4);
+
+    host.upsertDocument('Actor', villain);
+    await expect.poll(() => rollOf(playerSide)?.['damageFormula']).toBeUndefined();
+    const seen = playerSide.chat.getMessage(message.id)!;
+    expect(seen.updatedAt).toBe(message.updatedAt);
+    expect(rollOf(playerSide)).not.toHaveProperty('damageType');
+    expect(rollOf(playerSide)).not.toHaveProperty('damageKinds');
+    expect(seen.flags['delve']).not.toHaveProperty('rank');
+    expect(seen.content).toContain('@actor.level');
+  });
+
   it('shares the items of the world by their ownership, and takes the edits of their owners', async () => {
     const { client, gmSide, playerSide, host } = await setup();
     const seen = () => playerSide.state.items.map((it) => [it.name, it.system.bulk]);

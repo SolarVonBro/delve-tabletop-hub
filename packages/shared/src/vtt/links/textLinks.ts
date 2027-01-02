@@ -448,8 +448,13 @@ export function hiddenCheckParams(
   return links.every((link) => JSON.stringify(link) === first) ? links[0]! : null;
 }
 
-/** Value at a dotted path of nested data. */
-function valueAt(data: unknown, path: string): unknown {
+interface PathLookup {
+  readonly found: boolean;
+  readonly value: unknown;
+}
+
+/** Value at a dotted path of nested data; `found` tells a real `undefined` from an absent path. */
+function lookupPath(data: unknown, path: string): PathLookup {
   let value = data;
   for (const key of path.split('.')) {
     if (
@@ -457,21 +462,150 @@ function valueAt(data: unknown, path: string): unknown {
       value === null ||
       !Object.prototype.hasOwnProperty.call(value, key)
     ) {
-      return undefined;
+      return { found: false, value: undefined };
     }
     value = (value as Record<string, unknown>)[key];
   }
-  return value;
+  return { found: true, value };
+}
+
+/**
+ * Paths may contain hyphens (`flags.system.my-flag`, `...martial-firearms-crossbows.rank`), while
+ * a hyphen is also subtraction (`@actor.level-1`). The same scanner is used for extraction and
+ * substitution: the exact path in the data wins; without it a hyphenated suffix is arithmetic
+ * only when the suffix is a number/die/function and the split is unambiguous.
+ */
+const FORMULA_PATH =
+  /^[A-Za-z_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?)*$/;
+const FORMULA_REFERENCE =
+  /@([A-Za-z_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?)*)/g;
+const ARITHMETIC_TAIL = /^-(?:\d+(?:\.\d+)?(?:d\d+)?)(?:-\d+(?:\.\d+)?(?:d\d+)?)*$/i;
+const FUNCTION_TAIL = /^-[A-Za-z_][A-Za-z0-9_]*$/;
+
+interface FormulaReference {
+  readonly start: number;
+  readonly end: number;
+  readonly path: string;
+  readonly suffix: string;
+}
+
+function isArithmeticTail(suffix: string, formula: string, end: number): boolean {
+  if (ARITHMETIC_TAIL.test(suffix)) return true;
+  // `@actor.level-floor(...)`: the parenthesised call starts right after the matched name.
+  return FUNCTION_TAIL.test(suffix) && formula[end] === '(';
+}
+
+function chosenReference(
+  formula: string,
+  candidate: string,
+  end: number,
+  data: Readonly<Record<string, unknown>> | null,
+): Pick<FormulaReference, 'path' | 'suffix'> {
+  if (lookupPath(data, candidate).found) return { path: candidate, suffix: '' };
+  const splits: { path: string; suffix: string; found: boolean }[] = [];
+  for (let index = 1; index < candidate.length - 1; index += 1) {
+    if (candidate[index] !== '-') continue;
+    const path = candidate.slice(0, index);
+    const suffix = candidate.slice(index);
+    if (!FORMULA_PATH.test(path) || !isArithmeticTail(suffix, formula, end)) continue;
+    splits.push({ path, suffix, found: lookupPath(data, path).found });
+  }
+  const existing = splits.filter((split) => split.found);
+  const unambiguous =
+    existing.length === 1
+      ? existing[0]
+      : existing.length === 0 && splits.length === 1
+        ? splits[0]
+        : undefined;
+  return unambiguous
+    ? { path: unambiguous.path, suffix: unambiguous.suffix }
+    : { path: candidate, suffix: '' };
+}
+
+function formulaReferences(
+  formula: string,
+  data: Readonly<Record<string, unknown>> | null,
+): FormulaReference[] {
+  const references: FormulaReference[] = [];
+  const pattern = new RegExp(FORMULA_REFERENCE.source, 'g');
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(formula))) {
+    const candidate = match[1]!;
+    const end = match.index + match[0].length;
+    const chosen = chosenReference(formula, candidate, end, data);
+    references.push({ start: match.index, end, ...chosen });
+  }
+  return references;
+}
+
+/** The paths of `@…` in a formula, in the order they stand there. */
+export const formulaVariables = (
+  formula: string,
+  data: Readonly<Record<string, unknown>> | null = null,
+): string[] => {
+  const names: string[] = [];
+  for (const reference of formulaReferences(formula, data)) {
+    const name = `@${reference.path}`;
+    if (!names.includes(name)) names.push(name);
+  }
+  return names;
+};
+
+/**
+ * The formula with its `@…` replaced by what the data really has. Unlike `fillFormulaData`, a path
+ * that is absent, `null`, an empty string or of another kind is never invented as `0`: the result
+ * names every missing path instead, and never returns a partially substituted formula.
+ */
+export type FormulaDataResolution =
+  | { readonly status: 'resolved'; readonly formula: string }
+  | { readonly status: 'missing-context'; readonly missing: readonly string[] };
+
+function resolvedValue(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value < 0 ? `(${value})` : String(value);
+  }
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+export function resolveFormulaData(
+  formula: string,
+  data: Readonly<Record<string, unknown>> | null,
+): FormulaDataResolution {
+  const missing: string[] = [];
+  let resolved = '';
+  let cursor = 0;
+  for (const reference of formulaReferences(formula, data)) {
+    resolved += formula.slice(cursor, reference.start);
+    const { value } = lookupPath(data, reference.path);
+    const replacement = resolvedValue(value);
+    if (replacement !== null) {
+      resolved += replacement + reference.suffix;
+    } else {
+      const name = `@${reference.path}`;
+      if (!missing.includes(name)) missing.push(name);
+      resolved += formula.slice(reference.start, reference.end);
+    }
+    cursor = reference.end;
+  }
+  resolved += formula.slice(cursor);
+  return missing.length > 0
+    ? { status: 'missing-context', missing }
+    : { status: 'resolved', formula: resolved };
 }
 
 /** `1d20 + @abilities.str.mod` with the numbers of the creature; a path nobody knows is worth 0. */
 export const fillFormulaData = (
   formula: string,
   data: Readonly<Record<string, unknown>> | null,
-): string =>
-  formula.replace(/@([a-z_][\w-]*(?:\.[\w-]+)*)/gi, (_full, path: string) => {
-    const value = valueAt(data, path);
-    if (typeof value === 'number' && Number.isFinite(value))
-      return value < 0 ? `(${value})` : String(value);
-    return typeof value === 'string' && value ? value : '0';
-  });
+): string => {
+  let filled = '';
+  let cursor = 0;
+  for (const reference of formulaReferences(formula, data)) {
+    filled += formula.slice(cursor, reference.start);
+    const replacement = resolvedValue(lookupPath(data, reference.path).value);
+    filled += (replacement ?? '0') + reference.suffix;
+    cursor = reference.end;
+  }
+  filled += formula.slice(cursor);
+  return filled;
+};

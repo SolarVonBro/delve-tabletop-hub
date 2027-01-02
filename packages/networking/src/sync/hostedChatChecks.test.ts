@@ -241,6 +241,65 @@ describe('authoritative chat message checks', () => {
     });
   });
 
+  it('hides derived damage mechanics of a closed speaker and restores them on OBSERVER, then revokes', async () => {
+    const { gm, alice, host } = await setup();
+    const closed = createDocument('Actor', {
+      id: 'closed-npc',
+      name: 'Closed NPC',
+      type: 'npc',
+      ownership: { default: OWNERSHIP_LEVELS.NONE, users: {} },
+    });
+    host.upsertDocument('Actor', closed, { broadcast: false });
+    const card = post(host, gm, closed, '<p>@Damage[(@actor.level)d6[fire]]</p>', {
+      flags: { delve: { itemId: 'npc-action', rank: 4 } },
+      rolls: [
+        {
+          cardOnly: true,
+          kind: 'attack',
+          formula: '1d20 + 5',
+          damageFormula: '{5d6[fire]}',
+          damageType: 'fire',
+          damageRef: { source: 'spell', item: 'npc-action', rank: 4 },
+          damageKinds: ['damage'],
+        },
+      ],
+    });
+    const aliceClient = await joinAs(host, 'peer-alice-damage', alice);
+    const read = () => aliceClient.getDocument('ChatMessage', card.id)!;
+    const mechanics = () => read().rolls[0] as Record<string, unknown>;
+    expect(read().content).toBe('<p>@Damage[(@actor.level)d6[fire]]</p>');
+    expect(mechanics()).not.toHaveProperty('damageFormula');
+    expect(mechanics()).not.toHaveProperty('damageRef');
+    expect(mechanics()).not.toHaveProperty('damageType');
+    expect(mechanics()).not.toHaveProperty('damageKinds');
+    expect(mechanics()['formula']).toBe('1d20 + 5');
+    expect(read().flags['delve']).not.toHaveProperty('rank');
+    expect(read().flags['delve']).not.toHaveProperty('item');
+    expect(JSON.stringify(read())).not.toContain('5d6');
+
+    host.upsertDocument('Actor', {
+      ...closed,
+      ownership: {
+        default: OWNERSHIP_LEVELS.NONE,
+        users: { [alice.id]: OWNERSHIP_LEVELS.OBSERVER },
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(mechanics()).toMatchObject({
+      damageFormula: '{5d6[fire]}',
+      damageType: 'fire',
+      damageKinds: ['damage'],
+      damageRef: { source: 'spell', item: 'npc-action', rank: 4 },
+    });
+    expect(read().flags['delve']).toHaveProperty('rank', 4);
+
+    host.upsertDocument('Actor', closed);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(mechanics()).not.toHaveProperty('damageFormula');
+    expect(mechanics()).not.toHaveProperty('damageRef');
+    expect(read().flags['delve']).not.toHaveProperty('rank');
+  });
+
   it('keeps unrelated edits valid, stales changed text and deletion, and restores via one-message refresh', async () => {
     const { gm, alice, host, hero } = await setup();
     const message = post(host, gm, hero, '@Check[type:will|dc:27|showdc:gm]{Will}');
@@ -960,7 +1019,10 @@ describe('authoritative chat message checks', () => {
       id: 'npc-caster',
       name: 'Caster',
       type: 'npc',
-      ownership: { default: OWNERSHIP_LEVELS.NONE, users: {} },
+      ownership: {
+        default: OWNERSHIP_LEVELS.NONE,
+        users: { [bob.id]: OWNERSHIP_LEVELS.OBSERVER },
+      },
       items: [ability],
     });
     const token = createDocument('Token', {

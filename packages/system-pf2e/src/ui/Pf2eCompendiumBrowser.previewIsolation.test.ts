@@ -42,9 +42,22 @@ async function mountIsolatedBrowser(locale: 'ru' | 'en' = 'ru') {
     kind: 'Item' as const,
     doc: createDocument('Item', { name: 'Test Spell', type: 'spell' }),
   }));
+  const localItem = createDocument('Item', {
+    name: 'Test Spell',
+    type: 'spell',
+    system: { rank: 1 },
+  });
+  const localSource = { actor: null, item: localItem, hasPlayerOwner: false };
+  (storeKit.store as unknown as { previewSourceForEntry: () => unknown }).previewSourceForEntry =
+    vi.fn(() => localSource);
   const Host = defineComponent({
     setup() {
-      provideEnricherHandlers({ ...calls, repostLabel: () => 'Repost' });
+      provideEnricherHandlers({
+        ...calls,
+        repostLabel: () => 'Repost',
+        damageLink: (_params, _label, reader) =>
+          reader.source?.item ? { label: '1d6 from local preview' } : null,
+      });
       return () => h(Pf2eCompendiumBrowser, { ctx, store: storeKit.store });
     },
   });
@@ -54,7 +67,10 @@ async function mountIsolatedBrowser(locale: 'ru' | 'en' = 'ru') {
   await settle();
   const row = wrapper
     .findAll('[data-testid="pf2e-compendium-entry"]')
-    .find((candidate) => candidate.text().includes('Тестовое заклинание') || candidate.text().includes('Test Spell'));
+    .find(
+      (candidate) =>
+        candidate.text().includes('Тестовое заклинание') || candidate.text().includes('Test Spell'),
+    );
   if (!row) throw new Error('Test entry row is not rendered');
   await row.trigger('click');
   await settle();
@@ -66,6 +82,8 @@ describe('PF2e Compendium Browser preview isolation (D2)', () => {
     const { wrapper, calls, ctxCalls, storeKit } = await mountIsolatedBrowser();
     const enriched = wrapper.findComponent(DuiEnrichedText);
     expect(enriched.props('preview')).toBe(true);
+    expect(enriched.props('source')).toMatchObject({ actor: null, item: { name: 'Test Spell' } });
+    expect(wrapper.get('.delve-damage-btn').text()).toContain('1d6 from local preview');
     const description = wrapper.get('.pb-desc');
     expect(description.classes()).toContain('is-passive');
     expect(description.attributes('data-passive')).toBe('true');

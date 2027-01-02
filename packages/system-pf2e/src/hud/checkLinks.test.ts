@@ -10,7 +10,7 @@ import { concernsTarget, resolveCheck } from '../actions/index.js';
 import { preparePf2eActor } from '../actors/index.js';
 import { plainDegree } from '../checks/degree.js';
 import { createPf2eActor } from '../index.js';
-import { pf2eCheckLink } from './checkLinks.js';
+import { dcOfLink, pf2eCheckLink } from './checkLinks.js';
 import { PF2E_TOKEN_HUD_PROVIDER } from './pf2eHudProvider.js';
 import { getStatistic } from './stats.js';
 
@@ -165,6 +165,52 @@ describe('links to checks in rules texts', () => {
     expect(resolved).toMatchObject({ type: 'will', dc: '43' });
     const active = run(new URLSearchParams({ ...params, ...resolved }).toString())?.rollRequest;
     expect(active).toMatchObject({ dc: 43, dcHidden: true });
+  });
+
+  it('keeps an unresolved DC formula and resolves it when the creature of the text is known', () => {
+    const caster = preparePf2eActor(
+      createPf2eActor('character', 'Caster', { details: { level: 7 } }),
+    );
+    const viewer = { isGm: true, source: { actor: caster, item: null } };
+    const resolved = pf2eCheckLink({ type: 'will', dc: 'resolve(@actor.level + 5)' }, 'en', viewer);
+    expect(resolved).toMatchObject({
+      label: 'DC 12 Will',
+      params: { dc: '12', immutable: 'true' },
+    });
+
+    const missing = pf2eCheckLink({ type: 'will', dc: 'resolve(@actor.level + 5)' }, 'en', {
+      isGm: true,
+    });
+    expect(missing?.label).toBe('Will');
+    expect(missing?.params?.['dc']).toBe('resolve(@actor.level + 5)');
+    expect(
+      dcOfLink(
+        {
+          actor: caster,
+          item: null,
+          params: { value: 'will', dc: 'resolve(@actor.level + 5)' },
+        },
+        caster,
+        null,
+        'en',
+      ),
+    ).toBe(12);
+
+    const selfLevel = pf2eCheckLink({ type: 'will', dc: '@self.level' }, 'en', viewer);
+    expect(selfLevel?.params?.['dc']).toBe('@self.level');
+    expect(selfLevel?.label).toBe('Will');
+    expect(
+      dcOfLink(
+        { actor: null, item: null, params: { type: 'will', dc: '@self.level' } },
+        caster,
+        null,
+        'en',
+      ),
+    ).toBeGreaterThan(0);
+
+    const selfDc = pf2eCheckLink({ type: 'performance', dc: '@self.dc' }, 'en', viewer);
+    expect(selfDc?.label).toBe('Performance');
+    expect(selfDc?.params?.['dc']).toBe('@self.dc');
   });
 
   it('a secret check is blind for players, unless the world shows such rolls', () => {

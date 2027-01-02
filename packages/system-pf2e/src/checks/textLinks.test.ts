@@ -58,6 +58,17 @@ describe('damage formulas of texts', () => {
     });
     expect(parseTextDamage('2d6 fire')).toBeNull();
     expect(parseTextDamage('(1d4)d6')).toBeNull();
+    // A type written on either factor of a product survives it.
+    expect(parseTextDamage('2*3[bludgeoning]')).toMatchObject({
+      base: [{ damageType: 'bludgeoning', terms: [{ modifier: 6 }] }],
+    });
+    expect(parseTextDamage('(3-2)*2[electricity]')).toMatchObject({
+      base: [{ damageType: 'electricity', terms: [{ modifier: 2 }] }],
+    });
+    expect(parseTextDamage('(1*1[splash])[acid]')).toMatchObject({
+      base: [{ damageType: 'acid', category: 'splash', terms: [{ modifier: 1 }] }],
+    });
+    expect(parseTextDamage('4/0[fire]')).toBeNull();
   });
 });
 

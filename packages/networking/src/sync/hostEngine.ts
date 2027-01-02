@@ -716,6 +716,7 @@ export function sanitizeChatCard(card: unknown, onInvalidCheckSource?: () => voi
   const damageFormula = clampText(raw['damageFormula'], MAX_DAMAGE_FORMULA);
   const damageType = clampText(raw['damageType'], 40);
   const damageRef = cleanDamageRef(raw['damageRef'], onInvalidCheckSource);
+  const cardRank = Math.trunc(Number(raw['rank'] ?? NaN));
   const actions = cleanActions(raw['actions']);
   const notes = cleanNotes(raw['notes']);
   const area = (raw['template'] ?? {}) as Record<string, unknown>;
@@ -731,6 +732,7 @@ export function sanitizeChatCard(card: unknown, onInvalidCheckSource?: () => voi
     ...(damageFormula ? { damageFormula } : {}),
     ...(damageType ? { damageType } : {}),
     ...(damageRef ? { damageRef } : {}),
+    ...(cardRank >= 1 && cardRank <= 10 ? { rank: cardRank } : {}),
     ...cleanKinds(raw['damageKinds']),
     ...cleanLook(raw),
     ...(Array.isArray(raw['footer'])
@@ -3615,6 +3617,7 @@ export class HostStateEngine {
     if (entry.collection === 'Scene') return this.nameVisibilityOps(entry, user, null, ctx);
     let before: HostFilterContext;
     let affected: ((token: TokenDocument) => boolean) | undefined;
+    let refilterChatsForActor: string | null = null;
     if (isTokenPrivacySetting(entry, this.systemId())) {
       const doc = entry.beforeDoc as SettingDocument | null;
       before = { ...ctx, tokenPrivacy: this.tokenPrivacy({ id: entry.id, doc }) };
@@ -3641,6 +3644,7 @@ export class HostStateEngine {
         );
       }
       affected = isOf;
+      if (ownershipChanged(entry, user)) refilterChatsForActor = entry.id;
     } else if (userRoleChanged(entry)) {
       const old = entry.beforeDoc as UserDocument | null;
       const users = (ctx.users ?? []).filter((u) => u.id !== entry.id);
@@ -3652,6 +3656,14 @@ export class HostStateEngine {
     }
     const ops = this.tokenOps(user, before, ctx, affected);
     ops.push(...this.nameVisibilityOps(entry, user, before, ctx));
+    // Cards of this creature gain or lose the mechanics a viewer may see with its ownership.
+    if (refilterChatsForActor) {
+      for (const raw of this.collections.get('ChatMessage')?.values() ?? []) {
+        const message = raw as unknown as ChatMessageDocument;
+        if (message.speaker.actor !== refilterChatsForActor) continue;
+        ops.push(...computeRefilterOps('ChatMessage', message, user, before, ctx));
+      }
+    }
     // Conditions of a creature are on its sheet too
     if (entry.collection === 'Setting') ops.push(...this.actorViewOps(user, before, ctx));
     return ops;
@@ -4812,7 +4824,10 @@ export class HostStateEngine {
             whisper,
             speaker,
             flags: textOriginFlags(
-              { itemId: cleanSlug(action.itemId) || undefined, rank: card?.damageRef?.rank },
+              {
+                itemId: cleanSlug(action.itemId) || undefined,
+                rank: card?.rank ?? card?.damageRef?.rank,
+              },
               card && cleanCardItem(incomingItem),
             ),
           });

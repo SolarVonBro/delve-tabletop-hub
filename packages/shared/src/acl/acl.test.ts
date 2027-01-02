@@ -496,6 +496,102 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
     expect(filterDocumentForUser('ChatMessage', damageReport, GM)).not.toBeNull();
   });
 
+  it('strips derived damage mechanics of a hidden speaker but keeps public results and authored text', () => {
+    const closed = createDocument('Actor', {
+      name: 'Closed NPC',
+      ownership: { default: OWNERSHIP_LEVELS.NONE, users: {} },
+    });
+    const observer = createDocument('Actor', {
+      name: 'Observed NPC',
+      ownership: {
+        default: OWNERSHIP_LEVELS.NONE,
+        users: { [PLAYER_A.id]: OWNERSHIP_LEVELS.OBSERVER },
+      },
+    });
+    const card = (actorId: string, rolls: Record<string, unknown>[]) =>
+      createDocument('ChatMessage', {
+        author: GM.id,
+        rollMode: 'public',
+        speaker: { scene: null, actor: actorId, token: null, alias: 'NPC' },
+        content: '<p>@Damage[(@actor.level)d6[fire]]</p><p>@Damage[2d6[cold]]</p>',
+        flags: {
+          delve: { itemId: 'npc-spell', rank: 4, item: { id: 'npc-spell', type: 'spell' } },
+        },
+        rolls,
+      });
+    const mechanics = {
+      cardOnly: true,
+      kind: 'attack',
+      formula: '1d20 + 5',
+      damageFormula: '{5d6[fire]}',
+      damageType: 'fire',
+      damageRef: {
+        source: 'spell',
+        item: 'npc-spell',
+        rank: 4,
+        link: {
+          params: { value: '(@actor.level)d6[fire]' },
+          actorId: closed.id,
+          itemId: 'npc-spell',
+        },
+      },
+      damageKinds: ['damage'],
+      damageBreakdown: ['5d6 Fire'],
+    };
+    const context = {
+      actorsById: new Map([
+        [closed.id, closed],
+        [observer.id, observer],
+      ]),
+    };
+
+    const hidden = filterDocumentForUser(
+      'ChatMessage',
+      card(closed.id, [mechanics]),
+      PLAYER_A,
+      context,
+    )!;
+    const hiddenRoll = hidden.rolls[0] as Record<string, unknown>;
+    expect(hiddenRoll).not.toHaveProperty('damageFormula');
+    expect(hiddenRoll).not.toHaveProperty('damageType');
+    expect(hiddenRoll).not.toHaveProperty('damageRef');
+    expect(hiddenRoll).not.toHaveProperty('damageKinds');
+    expect(hiddenRoll).not.toHaveProperty('damageBreakdown');
+    expect(hiddenRoll['formula']).toBe('1d20 + 5');
+    expect(hidden.content).toBe('<p>@Damage[(@actor.level)d6[fire]]</p><p>@Damage[2d6[cold]]</p>');
+    expect(hidden.flags['delve']).not.toHaveProperty('rank');
+    expect(hidden.flags['delve']).not.toHaveProperty('item');
+
+    const seen = filterDocumentForUser(
+      'ChatMessage',
+      card(observer.id, [mechanics]),
+      PLAYER_A,
+      context,
+    )!;
+    expect(seen.rolls[0]).toMatchObject({
+      damageFormula: '{5d6[fire]}',
+      damageType: 'fire',
+      damageKinds: ['damage'],
+      damageRef: { source: 'spell', item: 'npc-spell', rank: 4 },
+    });
+    expect(seen.flags['delve']).toHaveProperty('rank', 4);
+    // A performed public damage roll keeps its result and roll formula: only future card mechanics go.
+    const rolled = card(closed.id, [
+      {
+        kind: 'damage',
+        formula: '{(5d6)[fire]}',
+        total: 17,
+        damage: { total: 17, parts: [{ type: 'fire', total: 17, kinds: ['damage'] }] },
+      },
+    ]);
+    const result = filterDocumentForUser('ChatMessage', rolled, PLAYER_A, context)!;
+    expect(result.rolls[0]).toMatchObject({
+      formula: '{(5d6)[fire]}',
+      total: 17,
+      damage: { total: 17, parts: [{ type: 'fire', total: 17, kinds: ['damage'] }] },
+    });
+  });
+
   it('keeps the breakdown, the result and the notes of a roll from those who must not know them', () => {
     const lich = createDocument('Actor', { name: 'Lich', ownership: { default: 0, users: {} } });
     const hero = createDocument('Actor', {

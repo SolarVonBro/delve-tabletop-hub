@@ -92,9 +92,17 @@ class FormulaReader {
     for (;;) {
       if (this.take('*')) {
         const other = this.factor();
-        pieces = isConstant(other) ? scale(pieces, valueOf(other)) : scale(other, valueOf(pieces));
+        // `2*3[fire]` and `(1*1[splash])[acid]`: a tag on either factor belongs to the result.
+        const words = [...new Set([...pieces, ...other].flatMap((piece) => piece.words))];
+        if (isConstant(other)) pieces = scale(pieces, valueOf(other), words);
+        else if (isConstant(pieces)) pieces = scale(other, valueOf(pieces), words);
+        else throw new Error('Dice cannot be multiplied by dice');
       } else if (this.take('/')) {
-        pieces = scale(pieces, 1 / valueOf(this.factor()));
+        const divisor = this.factor();
+        const value = valueOf(divisor);
+        if (!Number.isFinite(value) || value === 0) throw new Error('Division by zero');
+        const words = [...new Set([...pieces, ...divisor].flatMap((piece) => piece.words))];
+        pieces = scale(pieces, 1 / value, words);
       } else return pieces;
     }
   }
@@ -104,8 +112,16 @@ class FormulaReader {
     if (this.take('+')) return this.factor();
     let pieces = this.primary();
     if (this.match(/^d(?=[\d(])/i)) {
-      const faces = this.take('(') ? this.closed(this.sum()) : [constant(Number(this.match(/^\d+/)))];
-      pieces = [{ modifier: 0, dice: { number: Math.trunc(valueOf(pieces)), faces: valueOf(faces) }, words: [] }];
+      const faces = this.take('(')
+        ? this.closed(this.sum())
+        : [constant(Number(this.match(/^\d+/)))];
+      pieces = [
+        {
+          modifier: 0,
+          dice: { number: Math.trunc(valueOf(pieces)), faces: valueOf(faces) },
+          words: [],
+        },
+      ];
     }
     while (this.take('[')) {
       const words = this.match(/^[^\]]*/) ?? '';
@@ -143,18 +159,20 @@ class FormulaReader {
 }
 
 const constant = (modifier: number): Piece => ({ modifier, dice: null, words: [] });
-const isConstant = (pieces: readonly Piece[]): boolean => pieces.every((piece) => piece.dice === null);
+const isConstant = (pieces: readonly Piece[]): boolean =>
+  pieces.every((piece) => piece.dice === null);
 
 function valueOf(pieces: readonly Piece[]): number {
   if (!isConstant(pieces)) throw new Error('Dice where a number is expected');
   return pieces.reduce((sum, piece) => sum + piece.modifier, 0);
 }
 
-const scale = (pieces: readonly Piece[], by: number): Piece[] =>
+const scale = (pieces: readonly Piece[], by: number, words?: readonly string[]): Piece[] =>
   pieces.map((piece) => ({
     ...piece,
     modifier: piece.modifier * by,
     dice: piece.dice && { ...piece.dice, number: Math.trunc(piece.dice.number * by) },
+    ...(words && words.length > 0 ? { words: [...new Set([...piece.words, ...words])] } : {}),
   }));
 
 const find = <T extends string>(list: readonly T[], words: readonly string[]): T | undefined =>
@@ -175,7 +193,9 @@ export function parseTextDamage(formula: string): TextFormula | null {
     for (const { words, dice, modifier } of pieces) {
       const damageType: DamageType = find(DAMAGE_TYPES, words) ?? 'untyped';
       const category = find(CATEGORIES, words) ?? (damageType === 'bleed' ? 'persistent' : null);
-      const materials: DamageMaterial[] = DAMAGE_MATERIALS.filter((material) => words.includes(material));
+      const materials: DamageMaterial[] = DAMAGE_MATERIALS.filter((material) =>
+        words.includes(material),
+      );
       const key = [damageType, category, ...materials].join();
       const part = parts.get(key) ?? { damageType, category, materials, terms: [] };
       parts.set(key, part);
@@ -186,5 +206,8 @@ export function parseTextDamage(formula: string): TextFormula | null {
   const words = instances.map((pieces) => new Set(pieces.flatMap((piece) => piece.words)));
   const heals = words.some((own) => own.has('healing'));
   const hurts = words.some((own) => !own.has('healing') || own.has('damage'));
-  return { base, kinds: [...(hurts ? (['damage'] as const) : []), ...(heals ? (['healing'] as const) : [])] };
+  return {
+    base,
+    kinds: [...(hurts ? (['damage'] as const) : []), ...(heals ? (['healing'] as const) : [])],
+  };
 }

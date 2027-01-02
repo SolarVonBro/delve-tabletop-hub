@@ -4,10 +4,12 @@ import { ChatController, plainChatText } from '../chat/index.js';
 import { enrichJournalHtml } from '../journals/index.js';
 import {
   fillFormulaData,
+  formulaVariables,
   hiddenCheckParams,
   hideCheckDcs,
   mapTextLinks,
   parseLinkParams,
+  resolveFormulaData,
   splitCheckParams,
   splitFlavor,
 } from './textLinks.js';
@@ -159,5 +161,140 @@ describe('links in texts', () => {
     );
     expect(fillFormulaData('1d20 + @constructor.name', data)).toBe('1d20 + 0');
     expect(fillFormulaData('1d20 + @a.b', null)).toBe('1d20 + 0');
+  });
+});
+
+describe('formula variables and strict resolution', () => {
+  const data = {
+    actor: {
+      level: 5,
+      abilities: { str: { mod: -2 }, dex: { mod: 0 } },
+      flags: { system: { 'my-flag': 'fire' } },
+      strikes: { ranged: { variants: [{ mod: 7 }] } },
+    },
+    item: { rank: 4 },
+  };
+
+  it('finds hyphenated paths and adjacent subtraction with one scanner', () => {
+    expect(formulaVariables('@actor.level-1', data)).toEqual(['@actor.level']);
+    expect(formulaVariables('@actor.level - 1', data)).toEqual(['@actor.level']);
+    expect(formulaVariables('@actor.level+1', data)).toEqual(['@actor.level']);
+    expect(formulaVariables('@actor.level*2', data)).toEqual(['@actor.level']);
+    expect(formulaVariables('@actor.level/2', data)).toEqual(['@actor.level']);
+    expect(formulaVariables('(@actor.level-1)d6', data)).toEqual(['@actor.level']);
+    expect(formulaVariables('ceil((@actor.level-1)/2)d6', data)).toEqual(['@actor.level']);
+    expect(formulaVariables('@item.rank-2', data)).toEqual(['@item.rank']);
+    expect(formulaVariables('@actor.level-@item.rank', data)).toEqual([
+      '@actor.level',
+      '@item.rank',
+    ]);
+    expect(formulaVariables('@actor.abilities.str.mod', data)).toEqual([
+      '@actor.abilities.str.mod',
+    ]);
+    expect(formulaVariables('@actor.strikes.ranged.variants.0.mod', data)).toEqual([
+      '@actor.strikes.ranged.variants.0.mod',
+    ]);
+    expect(formulaVariables('@actor.flags.system.my-flag', data)).toEqual([
+      '@actor.flags.system.my-flag',
+    ]);
+    expect(formulaVariables('@actor.level-1')).toEqual(['@actor.level']);
+    expect(formulaVariables('@actor.flags.system.my-flag')).toEqual([
+      '@actor.flags.system.my-flag',
+    ]);
+  });
+
+  it('resolves adjacent subtraction and keeps all other arithmetic intact', () => {
+    const cases: readonly (readonly [string, string])[] = [
+      ['@actor.level-1', '5-1'],
+      ['@actor.level - 1', '5 - 1'],
+      ['@actor.level+1', '5+1'],
+      ['@actor.level*2', '5*2'],
+      ['@actor.level/2', '5/2'],
+      ['(@actor.level-1)d6', '(5-1)d6'],
+      ['ceil((@actor.level-1)/2)d6', 'ceil((5-1)/2)d6'],
+      ['@item.rank-2', '4-2'],
+      ['@actor.level-@item.rank', '5-4'],
+      ['@actor.abilities.str.mod', '(-2)'],
+      ['@actor.abilities.dex.mod', '0'],
+      ['@actor.strikes.ranged.variants.0.mod', '7'],
+      ['@actor.flags.system.my-flag', 'fire'],
+      ['@actor.level-floor(@actor.level/2)', '5-floor(5/2)'],
+    ];
+    for (const [formula, resolved] of cases) {
+      expect(resolveFormulaData(formula, data), formula).toEqual({
+        status: 'resolved',
+        formula: resolved,
+      });
+    }
+  });
+
+  it('prefers an existing exact path, including a real zero and negative/fractional values', () => {
+    const exact = {
+      actor: {
+        level: 5,
+        'level-1': 9,
+        zero: 0,
+        negative: -3,
+        fraction: 2.5,
+        empty: '',
+        nil: null,
+        flag: true,
+        flags: { system: { 'my-2': 11, my: 4 } },
+      },
+    };
+    expect(resolveFormulaData('@actor.level-1', exact)).toEqual({
+      status: 'resolved',
+      formula: '9',
+    });
+    expect(resolveFormulaData('@actor.flags.system.my-2', exact)).toEqual({
+      status: 'resolved',
+      formula: '11',
+    });
+    expect(
+      resolveFormulaData('@actor.flags.system.my-2', {
+        actor: { flags: { system: { my: 4 } } },
+      }),
+    ).toEqual({
+      status: 'resolved',
+      formula: '4-2',
+    });
+    expect(resolveFormulaData('@actor.zero', exact)).toEqual({ status: 'resolved', formula: '0' });
+    expect(resolveFormulaData('@actor.negative', exact)).toEqual({
+      status: 'resolved',
+      formula: '(-3)',
+    });
+    expect(resolveFormulaData('@actor.fraction', exact)).toEqual({
+      status: 'resolved',
+      formula: '2.5',
+    });
+    for (const key of ['empty', 'nil', 'flag', 'missing']) {
+      expect(resolveFormulaData(`@actor.${key}`, exact), key).toEqual({
+        status: 'missing-context',
+        missing: [`@actor.${key}`],
+      });
+    }
+  });
+
+  it('never partially resolves an unknown path and does not guess an ambiguous split', () => {
+    const partial = { actor: { flags: { system: { my: 4 } } } };
+    expect(resolveFormulaData('1d6+@actor.flags.system.my-flag', partial)).toEqual({
+      status: 'missing-context',
+      missing: ['@actor.flags.system.my-flag'],
+    });
+    expect(resolveFormulaData('1d6+@actor.level-1+@nothing', data)).toEqual({
+      status: 'missing-context',
+      missing: ['@nothing'],
+    });
+    expect(resolveFormulaData('@item.rank-2', {})).toEqual({
+      status: 'missing-context',
+      missing: ['@item.rank'],
+    });
+    // Both `level-1` and `level` exist, so `level-1-2` is neither a full path nor one ambiguous split.
+    const ambiguous = { actor: { level: 5, 'level-1': 9 } };
+    expect(resolveFormulaData('@actor.level-1-2', ambiguous)).toEqual({
+      status: 'missing-context',
+      missing: ['@actor.level-1-2'],
+    });
+    expect(fillFormulaData('@actor.flags.system.my-flag', partial)).toBe('0');
   });
 });

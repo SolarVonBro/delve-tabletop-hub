@@ -151,6 +151,8 @@ export function spellCard(ctx: HudActionContext, input: SpellCardInput): SheetCh
     text(sysOf(ctx.prepared.items.find((it) => it.id === stats.entryId) ?? spell).tradition);
   const card: SheetChatCardRequest = {
     itemId: spell.id,
+    // The rank the spell is cast at stays with the message even without a damage button.
+    rank,
     // A scroll is gone with its spell, but the buttons of the card still need it
     ...(ctx.actor.items.some((it) => it.id === spell.id) ? {} : { item: spell }),
     title: loaded.name,

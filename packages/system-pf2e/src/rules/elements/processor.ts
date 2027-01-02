@@ -68,6 +68,13 @@ import {
   type DamageDieSize,
   type RuleValueContext,
 } from './valueResolver.js';
+import {
+  pickRollOptionSelection,
+  rollOptionFlagKey,
+  rollOptionFlagValue,
+  rollOptionSuboptionList,
+  rollOptionSuboptionValue,
+} from './rollOptionSelection.js';
 
 /**
  * PF2e Remaster Rule Elements Processor:
@@ -483,6 +490,25 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
   const actorFlags: Record<string, unknown> = {};
   /** Answers typed in by the player, by the flag of the choice. */
   const labels = new Map<RuleElementSourceBatch, Record<string, string>>();
+  /** A RollOption suboption chosen on the item: `{item|flags.system.rulesSelections.x}` reads it. */
+  const chosenSelections = new Map<RuleElementSourceBatch, Record<string, unknown>>();
+  /**
+   * `#setFlag(false)` of the reference: an inactive rule writes `null` only when the item has no
+   * stored selection (`??= null`) and never overwrites an existing one.
+   */
+  const recordInactiveSelection = (
+    batch: RuleElementSourceBatch,
+    flagKey: string,
+    selection: string | undefined,
+  ): void => {
+    if (!selection) return;
+    const chosen = chosenSelections.get(batch) ?? {};
+    const existing = Object.prototype.hasOwnProperty.call(chosen, flagKey)
+      ? chosen[flagKey]
+      : batch.selections?.[flagKey];
+    if (existing !== undefined && existing !== null) return;
+    chosenSelections.set(batch, { ...chosen, [flagKey]: null });
+  };
   input.ranks?.sync(syn.rollOptions);
   queue.sort((a, b) => a.phase - b.phase || a.priority - b.priority || a.order - b.order);
 
@@ -500,7 +526,11 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
       actorFlags,
       extraData: input.actorData ? { actor: input.actorData } : undefined,
       abilities: input.abilities,
-      selections: { ...syn.choiceSelections, ...entry.selections },
+      selections: {
+        ...syn.choiceSelections,
+        ...entry.selections,
+        ...chosenSelections.get(batch),
+      },
       selectionLabels: labels.get(batch),
     };
 
@@ -536,10 +566,13 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
         key === 'TokenEffectIcon' ||
         key === 'TokenMark';
 
+      const predicatePassed =
+        predicate.length === 0 || evaluatePredicate(predicate, syn.rollOptions);
       if (
         isPrepTimePredicated &&
         predicate.length > 0 &&
-        !evaluatePredicate(predicate, syn.rollOptions)
+        !predicatePassed &&
+        key !== 'RollOption'
       ) {
         continue;
       }
@@ -605,6 +638,23 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
           const domain = resolveRuleString(raw.domain ?? 'all', ctx, 'all');
           const option = resolveRuleString(raw.option ?? slug, ctx, slug);
           const toggleable = Boolean(raw.toggleable);
+          const flagKey = option ? rollOptionFlagKey(option) : '';
+          const rawSuboptions = rollOptionSuboptionList(raw);
+          const rawSuboptionValues = rawSuboptions.map(rollOptionSuboptionValue);
+          // A failed rule predicate does not create a toggle, but `#setFlag(false)` still runs
+          if (!predicatePassed) {
+            if (toggleable && option) {
+              let initialSelection = typeof raw.selection === 'string' ? raw.selection : undefined;
+              if (
+                rawSuboptions.length > 0 &&
+                (initialSelection === undefined || !rawSuboptionValues.includes(initialSelection))
+              ) {
+                initialSelection = rawSuboptionValues[0];
+              }
+              recordInactiveSelection(batch, flagKey, initialSelection);
+            }
+            break;
+          }
           const known = toggleable
             ? syn.rollOptionToggles.find((e) => e.option === option && e.domain === domain)
             : undefined;
@@ -623,10 +673,12 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
                 : (input.toggles?.[option] ?? raw.value === true));
           const family =
             raw.mergeable === true
-              ? queue.filter(
-                  (other) =>
-                    other === entry ||
-                    (other.key === 'RollOption' &&
+              ? [
+                  entry,
+                  ...queue.filter(
+                    (other) =>
+                      other !== entry &&
+                      other.key === 'RollOption' &&
                       other.raw.mergeable === true &&
                       other.raw.option === raw.option &&
                       (other.raw.domain ?? 'all') === (raw.domain ?? 'all') &&
@@ -634,12 +686,12 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
                       evaluatePredicate(
                         interpolatePredicate(asPredicate(other.raw.predicate), ctx),
                         syn.rollOptions,
-                      )),
-                )
+                      ),
+                  ),
+                ]
               : [entry];
           const suboptionsOf = (rule: QueuedRule) =>
-            (Array.isArray(rule.raw.suboptions) ? rule.raw.suboptions : [])
-              .filter((s): s is Record<string, unknown> => typeof s === 'object' && s !== null)
+            rollOptionSuboptionList(rule.raw)
               .filter((s) =>
                 evaluatePredicate(
                   interpolatePredicate(asPredicate(s.predicate), ctx),
@@ -647,26 +699,41 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
                 ),
               )
               .map((s) => {
-                const value = String(s.value ?? '');
+                const value = rollOptionSuboptionValue(s);
                 const own = { ...ctx, itemId: rule.batch.itemId, itemName: rule.batch.itemName };
                 return { value, text: ruleText(s as BaseRuleElementSource, 'label', own, value) };
               });
+          const ownSuboptions = suboptionsOf(entry);
+          // The rule's own suboptions all failed their predicates: the rule is ignored completely
+          if (rawSuboptions.length > 0 && ownSuboptions.length === 0) break;
           const suboptions = [
             ...new Map(family.flatMap(suboptionsOf).map((s) => [s.value, s] as const)).values(),
           ];
-          // Nothing to choose from: there is no toggle either
-          if (
-            Array.isArray(raw.suboptions) &&
-            raw.suboptions.length > 0 &&
-            suboptions.length === 0
-          ) {
-            break;
+          if (suboptions.length === 0 && rawSuboptions.length > 0) break;
+          const existingSelection = Object.prototype.hasOwnProperty.call(
+            chosenSelections.get(batch) ?? {},
+            flagKey,
+          )
+            ? chosenSelections.get(batch)![flagKey]
+            : entry.selections?.[flagKey];
+          const selectedSub = pickRollOptionSelection({
+            available: suboptions.map((s) => s.value),
+            externalSelection: input.suboptionSelections?.[option],
+            ruleSelections: family.map((rule) => rule.raw.selection),
+            storedSelection: existingSelection,
+          });
+          if (toggleable && option) {
+            if (active) {
+              if (selectedSub) {
+                chosenSelections.set(batch, {
+                  ...chosenSelections.get(batch),
+                  [flagKey]: rollOptionFlagValue(selectedSub),
+                });
+              }
+            } else {
+              recordInactiveSelection(batch, flagKey, selectedSub);
+            }
           }
-          const chosen = [
-            input.suboptionSelections?.[option],
-            ...family.map((rule) => rule.raw.selection),
-          ].find((value) => suboptions.some((s) => s.value === value));
-          const selectedSub = typeof chosen === 'string' ? chosen : suboptions[0]?.value;
 
           if (raw.removeAfterRoll === true && option && batch.itemId) {
             syn.spentByRoll.push({ domain, option, itemId: batch.itemId });

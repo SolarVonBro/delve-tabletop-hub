@@ -424,6 +424,8 @@ export interface StructuredChatCardInput {
   whisper?: readonly string[];
   /** Item of the speaker that the text belongs to: the links in it take their numbers from there. */
   itemId?: string;
+  /** Cast rank of a spell card whose links need it. */
+  rank?: number;
   /** The same item when the speaker does not have it any more. */
   item?: ItemDocument;
   actions?: readonly ChatCardFollowUp[];
@@ -1046,7 +1048,7 @@ export class ChatController {
         whisper: [...(input.whisper ?? [])],
         ...cardContent(input),
         flags: textOriginFlags(
-          { itemId: input.itemId, rank: input.damageRef?.rank },
+          { itemId: input.itemId, rank: input.rank ?? input.damageRef?.rank },
           input.item,
         ),
         speaker: {

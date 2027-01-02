@@ -31,7 +31,7 @@ const content = computed(
       v-if="content"
       :content="content"
       :is-gm="ctx.isGm"
-      :origin="{ itemId: spell.id }"
+      :origin="{ itemId: spell.id, rank: loaded.castRank }"
     />
   </div>
 </template>

@@ -1,7 +1,13 @@
-import type { TextDamageLink, TextLink, TextLinkViewer, TextSource } from '@delve/sdk';
+import type {
+  DamageFormulaResolution,
+  TextDamageLink,
+  TextLink,
+  TextLinkViewer,
+  TextSource,
+} from '@delve/sdk';
 import {
   createDocument,
-  fillFormulaData,
+  resolveFormulaData,
   type ActorDocument,
   type ItemDocument,
 } from '@delve/shared';
@@ -31,6 +37,10 @@ import { rollDataOf, slugOfItem } from './rollData.js';
 /** `@Damage[(@actor.level)d6[fire]|traits:…]` of a text (`augmentInlineDamageRoll`). */
 
 type Locale = 'ru' | 'en';
+type Raw = Record<string, unknown>;
+
+const rec = (value: unknown): Raw =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Raw) : {};
 
 /** A text that belongs to nobody still has damage. */
 export const NO_CREATURE: ActorDocument = createDocument('Actor', { name: 'text', type: 'text' });
@@ -50,6 +60,32 @@ function materialEffectsOf(item: ItemDocument | null | undefined): DamageMateria
 
 const DOMAIN = /^[a-z][-a-z0-9]+-damage$/;
 
+/** The damage formula of a link resolved against the creature and item that the text belongs to. */
+export function resolveDamageFormula(
+  link: Pick<TextLink, 'params' | 'item' | 'rank' | 'actorIncomplete' | 'itemIncomplete'>,
+  actor: ActorDocument | null,
+  dataOverride?: Raw,
+): DamageFormulaResolution {
+  const formula = (link.params['value'] ?? '').trim();
+  if (!formula) return { status: 'unsupported', reason: 'empty-formula' };
+  const data =
+    dataOverride ??
+    rollDataOf(
+      link.actorIncomplete ? null : actor,
+      link.itemIncomplete ? null : (link.item ?? null),
+      link.rank,
+    );
+  const resolved = resolveFormulaData(formula, data);
+  if (resolved.status !== 'resolved') {
+    return { status: 'missing-context', missing: resolved.missing };
+  }
+  const read = parseTextDamage(resolved.formula);
+  if (!read || read.base.length === 0) {
+    return { status: 'unsupported', reason: 'unparseable-formula' };
+  }
+  return { status: 'resolved', formula: resolved.formula };
+}
+
 export interface TextDamage {
   readonly name: string;
   readonly domains: readonly string[];
@@ -60,16 +96,21 @@ export interface TextDamage {
   readonly parts: (given: Iterable<string>, target?: unknown) => DamageParts;
 }
 
-export function textDamage(
+function damageOf(
   link: TextLink,
   actor: ActorDocument | null,
   locale: Locale,
+  dataOverride?: Raw,
 ): TextDamage | null {
-  const { params, item, rank } = link;
-  const formula = params['value'] ?? '';
-  const read = parseTextDamage(fillFormulaData(formula, rollDataOf(actor, item, rank)));
+  const { params } = link;
+  const resolution = resolveDamageFormula(link, actor, dataOverride);
+  if (resolution.status !== 'resolved') return null;
+  const read = parseTextDamage(resolution.formula);
   if (!read || read.base.length === 0) return null;
   const { kinds } = read;
+  const effectiveActor = link.actorIncomplete ? null : actor;
+  const item = link.itemIncomplete ? null : link.item;
+  const namedItem = link.item;
   const isFixed = params['immutable'] === 'true';
   const traits = mergedTraits(params, item);
   const slug = item && slugOfItem(item);
@@ -93,14 +134,14 @@ export function textDamage(
     ),
   ];
   return {
-    name: params['name'] ?? item?.name ?? '',
+    name: params['name'] ?? namedItem?.name ?? '',
     domains,
     options: own,
     itemOptions: about,
     traits,
     isAttack: traits.includes('attack'),
     parts: (given, target) => {
-      const { synthetics, domainModifiers, adjustment } = (actor?.system.derived ??
+      const { synthetics, domainModifiers, adjustment } = (effectiveActor?.system.derived ??
         {}) as Partial<NpcDerivedData>;
       const options = new Set([...given, ...own, ...about]);
       const rules: DamageRules = { synthetics, domains, options, roll: { target }, locale };
@@ -125,14 +166,14 @@ export function textDamage(
         domains.flatMap((domain) => domainModifiers?.get(domain) ?? []),
         rules.roll,
       );
-      const byRules = actor
+      const byRules = effectiveActor
         ? applyDamageRules(
             { base, dice: [], modifiers: [], bonuses: adjustDamage(rules, bonuses) },
             rules,
           )
         : { dice: [], modifiers: [] };
       return {
-        base: actor && item ? alterBase(base, rules) : base,
+        base: effectiveActor && item ? alterBase(base, rules) : base,
         ...byRules,
         materials: [...new Set(base.flatMap((part) => part.materials ?? []))],
         notes: [],
@@ -144,11 +185,26 @@ export function textDamage(
   };
 }
 
+export function textDamage(
+  link: TextLink,
+  actor: ActorDocument | null,
+  locale: Locale,
+  dataOverride?: Raw,
+): TextDamage | null {
+  return damageOf(link, actor, locale, dataOverride);
+}
+
 /** The formula as the creature deals it, typed: `{(2d6 + 2)[fire]}`. */
-function formulaOf(link: TextLink, actor: ActorDocument | null, locale: Locale): string | null {
-  const damage = textDamage(link, actor, locale);
+function formulaOf(
+  link: TextLink,
+  actor: ActorDocument | null,
+  locale: Locale,
+  dataOverride?: Raw,
+): string | null {
+  const damage = damageOf(link, actor, locale, dataOverride);
   if (!damage) return null;
-  const parts = damage.parts(actor ? (derivedOf(actor).rollOptions ?? []) : []);
+  const effectiveActor = link.actorIncomplete ? null : actor;
+  const parts = damage.parts(effectiveActor ? (derivedOf(effectiveActor).rollOptions ?? []) : []);
   const modifiers = parts.modifiers.map((mod) => damageModifierOf(mod, locale));
   return createDamageFormula({ ...parts, modifiers }, { locale })?.formula ?? null;
 }
@@ -181,17 +237,84 @@ function persistentItemOf(formula: string, locale: Locale): ItemDocument | null 
 
 const NOBODY: TextSource = { actor: null, item: null };
 
+function missingContextLink(
+  params: Readonly<Record<string, string>>,
+  locale: Locale,
+  label: string | undefined,
+  missing: readonly string[],
+): TextDamageLink {
+  const original = (params['value'] ?? '').trim();
+  const resolution: DamageFormulaResolution = { status: 'missing-context', missing };
+  const why = missing.join(', ');
+  const suffix = locale === 'ru' ? ' — нужен контекст' : ' — context required';
+  return {
+    label: `${label ?? original}${suffix}`,
+    icon: 'dices',
+    title:
+      locale === 'ru' ? `Нет данных для формулы: ${why}` : `Missing context for formula: ${why}`,
+    resolution,
+  };
+}
+
+function unsupportedLink(
+  params: Readonly<Record<string, string>>,
+  locale: Locale,
+  label: string | undefined,
+  reason: string,
+): TextDamageLink {
+  const original = (params['value'] ?? '').trim();
+  const resolution: DamageFormulaResolution = { status: 'unsupported', reason };
+  const suffix = locale === 'ru' ? ' — формула не поддерживается' : ' — unsupported formula';
+  return {
+    label: `${label ?? original}${suffix}`,
+    icon: 'dices',
+    title:
+      locale === 'ru' ? `Формула не поддерживается: ${reason}` : `Unsupported formula: ${reason}`,
+    resolution,
+  };
+}
+
+/** The numbers the display of a base (not yet changed by the creature) formula uses. */
+function itemLevelForBase(item: ItemDocument | null): number {
+  if (!item) return 1;
+  if (item.type === 'spell') {
+    const system = rec(item.system);
+    const rank = Number(system.rank);
+    if (Number.isFinite(rank) && rank > 0) return rank;
+    const heightened = Number(system.heightenedRank);
+    return Number.isFinite(heightened) && heightened > 0 ? heightened : 1;
+  }
+  const system = rec(item.system);
+  const level = Number(system.level ?? rec(system.level).value);
+  return Number.isFinite(level) && level > 0 ? level : 1;
+}
+
+function baseFormulaOf(link: TextLink, item: ItemDocument | null, locale: Locale): string | null {
+  const data = rollDataOf(null, link.itemIncomplete ? null : item, link.rank);
+  const baseData = { ...data, actor: { level: itemLevelForBase(item) } };
+  return formulaOf({ ...link, item, actor: null }, null, locale, baseData);
+}
+
 export function pf2eDamageLink(
   params: Readonly<Record<string, string>>,
   locale: Locale,
   { source = NOBODY }: TextLinkViewer,
   label?: string,
 ): TextDamageLink | null {
-  const formula = formulaOf({ ...source, params }, source.actor, locale);
-  if (!formula) return null;
+  const link: TextLink = { ...source, params };
+  const resolution = resolveDamageFormula(link, source.actor);
+  if (resolution.status === 'missing-context') {
+    return missingContextLink(params, locale, label, resolution.missing);
+  }
+  if (resolution.status === 'unsupported') {
+    return unsupportedLink(params, locale, label, resolution.reason);
+  }
+  const formula = formulaOf(link, source.actor, locale);
+  if (!formula) return unsupportedLink(params, locale, label, 'empty-damage-formula');
   const said = describeDamage(formula, locale);
   // What the text gives to a creature of the item's level, before its rules
-  const plain = source.actor ? formulaOf({ ...source, actor: null, params }, null, locale) : null;
+  const plain =
+    source.actor && !link.actorIncomplete ? baseFormulaOf(link, source.item, locale) : null;
   const altered = plain !== null && plain !== formula;
   const faces = /d(4|6|8|10|12)\b/.exec(formula)?.[1];
   const title = label
@@ -210,5 +333,6 @@ export function pf2eDamageLink(
     icon: faces ? `dice-d${faces}` : 'dices',
     ...(title ? { title } : {}),
     ...(altered ? { altered } : {}),
+    resolution: { status: 'resolved', formula: resolution.formula },
   };
 }

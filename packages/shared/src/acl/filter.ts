@@ -1671,6 +1671,17 @@ function ownsSpeaker(
   return !!actor && resolveOwnership(actor.ownership, user) >= OWNERSHIP_LEVELS.OWNER;
 }
 
+/** A card speaks for a creature whose mechanics the viewer may read; no speaker needs no actor. */
+function readsSpeaker(
+  { speaker }: ChatMessageDocument,
+  user: AclUser,
+  context: HostFilterContext | undefined,
+): boolean {
+  if (!speaker.actor) return true;
+  const actor = context?.actorsById?.get(speaker.actor);
+  return !!actor && resolveOwnership(actor.ownership, user) >= OWNERSHIP_LEVELS.OBSERVER;
+}
+
 /**
  * Takes out of a message what this player must not learn: names of creatures whose nameplate they cannot
  * see, their weaknesses, and what a damage report keeps for its Undo button.
@@ -1683,10 +1694,26 @@ function hideCreatureData(
   if (msg.speaker.alias && isCreatureNameHidden(msg.speaker.token, msg.speaker.actor, context)) {
     msg.speaker.alias = context?.users?.find((u) => u.id === msg.author)?.name ?? '';
   }
+  const readsMechanics = readsSpeaker(msg, user, context);
   msg.rolls = msg.rolls.map((raw) => {
     const roll = { ...asRecord(raw) };
     const wasDcHidden = roll['dcHidden'] === true;
     const owns = ownsSpeaker(msg, user, context);
+    // A card of a creature the viewer cannot read never carries its derived damage formula,
+    // source reference or damage kinds. A completed public roll keeps its own result and formula.
+    if (!readsMechanics) {
+      for (const key of [
+        'damageFormula',
+        'damageType',
+        'damageRef',
+        'damageKinds',
+        'damageBreakdown',
+        'damageBypass',
+        'damageOptions',
+      ]) {
+        delete roll[key];
+      }
+    }
     if (roll['targetName'] && isCreatureNameHidden(asId(roll['targetTokenId']), null, context)) {
       delete roll['targetName'];
     }
@@ -1990,12 +2017,20 @@ function filterChatMessageForUser(
     cloned.gmNotes = '';
     cloned.flags = stripGmFlags(cloned.flags);
     const owner = ownsSpeaker(cloned, user, context);
+    const readsMechanics = readsSpeaker(cloned, user, context);
     stripChatHtmlForViewer(cloned, { isGm: false, viewerIsOwner: owner }, owner, user, context);
     if (!isAuthor) {
       // Only who presses the buttons of the card needs what it was made of
       const own = cloned.flags['delve'];
       if (own?.['item'] && !owner) {
         const { item: _, ...rest } = own;
+        cloned.flags = { ...cloned.flags, delve: rest };
+      }
+    }
+    if (!readsMechanics) {
+      const own = asRecord(cloned.flags['delve']);
+      if ('rank' in own) {
+        const { rank: _rank, ...rest } = own;
         cloned.flags = { ...cloned.flags, delve: rest };
       }
     }

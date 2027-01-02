@@ -855,6 +855,8 @@ export interface SheetChatCardRequest {
   speakerAlias?: string;
   /** The item the text belongs to: its links take their numbers from there. */
   itemId?: string;
+  /** The rank a spell card was cast at, also for a card without a damage button. */
+  rank?: number;
   /** The same item when the actor has it no more or never had it: the message keeps it for the buttons. */
   item?: ItemDocument;
   img?: string | null;
@@ -1882,6 +1884,10 @@ export interface TextSource {
   /** The rank a spell was cast at. */
   readonly rank?: number;
   readonly hasPlayerOwner?: boolean;
+  /** The viewer has only a limited view: its statistics are not part of the text's context. */
+  readonly actorIncomplete?: boolean;
+  /** The item is not readable: its fields must not fill a formula. */
+  readonly itemIncomplete?: boolean;
 }
 
 /** A link that is rolled, with the creature and the item of its text. */
@@ -1904,6 +1910,12 @@ export interface TextCheckLink {
   readonly name?: string;
 }
 
+/** How a formula of a text was resolved against its creature and item. */
+export type DamageFormulaResolution =
+  | { readonly status: 'resolved'; readonly formula: string }
+  | { readonly status: 'missing-context'; readonly missing: readonly string[] }
+  | { readonly status: 'unsupported'; readonly reason: string };
+
 /** How a link to damage (`@Damage[(@actor.level)d6[fire]]`) looks. */
 export interface TextDamageLink {
   readonly label: string;
@@ -1913,6 +1925,8 @@ export interface TextDamageLink {
   readonly altered?: boolean;
   /** What a creature gets when the link is dropped on it: persistent damage. */
   readonly dragItem?: ItemDocument;
+  /** What happened to the formula: a click that cannot resolve it never rolls a made-up number. */
+  readonly resolution?: DamageFormulaResolution;
 }
 
 /** How a link to an area (`@Template[cone|distance:15]`) looks. */

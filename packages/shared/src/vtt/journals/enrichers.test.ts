@@ -11,6 +11,16 @@ import {
 } from './journalController.js';
 
 describe('Phase 26 — Universal Enrichers & Rich Chat Card Metadata', () => {
+  it('keeps a condition value written after its UUID link in the label', () => {
+    const { html } = enrichJournalHtml(
+      '<p>@UUID[Compendium.pf2e.conditionitems.Item.TBSHQspnbcqvEARn]{Frightened} 2.</p>',
+      { isGm: true },
+    );
+    expect(html).toContain('data-label="Frightened 2"');
+    expect(html).toContain('>Frightened 2</a>.');
+    expect(html).not.toContain('>Frightened</a> 2');
+  });
+
   it('parses @Check, @Damage, @Template, @UUID, @Localize, and [[/r ...]] cleanly', () => {
     const check = parseCheckEnricher('type:reflex|dc:24|basic:true|traits:fire,evocation');
     expect(check.type).toBe('reflex');
@@ -123,7 +133,12 @@ describe('Phase 26 — Universal Enrichers & Rich Chat Card Metadata', () => {
         title: 'Применение урона',
         content: '',
         template: { t: 'circle', distance: 20 },
-        damageReport: { tokenId: 'tok-1', actorId: 'act-1', name: 'Гоблин', text: '{actor} получает 10 урона.' },
+        damageReport: {
+          tokenId: 'tok-1',
+          actorId: 'act-1',
+          name: 'Гоблин',
+          text: '{actor} получает 10 урона.',
+        },
         damageUndo: { hp: 10 },
       },
       { author: gm },

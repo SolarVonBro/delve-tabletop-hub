@@ -214,6 +214,7 @@ import {
   type SystemToolSpawnTokenInput,
   type SystemHudAction,
   type TextLinkViewer,
+  type TextSource,
   type TokenHudDrawerItem,
   type TokenHudModel,
   type TokenHudStatPill,
@@ -298,8 +299,11 @@ import {
   type RollPlan,
 } from '../../state/checkRolls';
 import {
+  actorSourceIsIncomplete,
   fillFormula,
+  itemSourceIsIncomplete,
   legacyChatCheckParams,
+  resolveFormula,
   settleLinks,
   settleTyped,
   sourceOfText,
@@ -6922,7 +6926,21 @@ function undoMessageOutcome(messageId: string): boolean {
  * A link that a player rolls: it must stand in a text the player can read, and says about somebody else's
  * creature no more than the GM lets it.
  */
-function linkOfPlayer(link: TextLinkRef, user: PlayerRoll['user']): TextLinkRef {
+function linkOfPlayer(
+  link: TextLinkRef,
+  user: PlayerRoll['user'],
+  kind: 'check' | 'damage' = 'check',
+): TextLinkRef {
+  if (kind === 'damage') {
+    // A damage link keeps its origin: the host resolves the creature/item itself, never with
+    // check-reference legacy rules that only apply to @Check parameters.
+    if (link.messageId) {
+      const message = chatCtrl.getMessage(link.messageId);
+      const seen = message && filterDocumentForUser('ChatMessage', message, user);
+      if (!message || !seen) throw new HostedCheckUnavailableError();
+    }
+    return link;
+  }
   if (link.checkSource) {
     const resolved = resolveJournalCheckLink(link, user, hostSessionRef.value?.state ?? null);
     // Settle the restored original exactly as the text window does with a visible link.
@@ -6978,9 +6996,91 @@ function cardWithCheckedLinks(
     ...card,
     ...(check?.link ? { check: { ...check, link: linkOfPlayer(check.link, user) } } : {}),
     ...(damageRef?.link
-      ? { damageRef: { ...damageRef, link: linkOfPlayer(damageRef.link, user) } }
+      ? { damageRef: { ...damageRef, link: linkOfPlayer(damageRef.link, user, 'damage') } }
       : {}),
   };
+}
+
+function rollFilterContext() {
+  return {
+    actorsById: new Map(actorsList.value.map((actor) => [actor.id, actor] as const)),
+    users: worldUsersList.value,
+  };
+}
+
+/**
+ * The GM's world as one player may see it. Dynamic formulas and card mechanics only resolve from
+ * actors and items the viewer has at least OBSERVER access to; a static public formula still works.
+ */
+function rollWorldForUser(user: PlayerRoll['user']): CheckWorld {
+  const acl = { id: user.id, role: user.role };
+  const actorReadable = (actor: ActorDocument | null | undefined): boolean =>
+    actor !== null &&
+    actor !== undefined &&
+    resolveOwnership(actor.ownership, acl) >= OWNERSHIP_LEVELS.OBSERVER;
+  const itemReadable = (item: ItemDocument | null | undefined): boolean =>
+    item !== null &&
+    item !== undefined &&
+    resolveOwnership(item.ownership, acl) >= OWNERSHIP_LEVELS.OBSERVER;
+  const baseActorOf = (token: TokenDocument): ActorDocument | null =>
+    token.actorId ? (actorsList.value.find((actor) => actor.id === token.actorId) ?? null) : null;
+  return {
+    ...checkWorld,
+    actor(id) {
+      const actor = actorsList.value.find((candidate) => candidate.id === id);
+      return actor && actorReadable(actor) ? getPreparedActorById(id) : null;
+    },
+    source(id) {
+      const actor = actorsList.value.find((candidate) => candidate.id === id);
+      return actor && actorReadable(actor) ? actor : null;
+    },
+    sourceOfToken(token) {
+      const base = baseActorOf(token);
+      return base && actorReadable(base) ? checkWorld.sourceOfToken(token) : null;
+    },
+    actorOfToken(token) {
+      const base = baseActorOf(token);
+      return base && actorReadable(base) ? checkWorld.actorOfToken(token) : null;
+    },
+    item(id) {
+      const item = itemsList.value.find((candidate) => candidate.id === id);
+      return item && itemReadable(item) ? item : null;
+    },
+    message(id) {
+      const message = chatCtrl.getMessage(id);
+      return message
+        ? filterDocumentForUser('ChatMessage', message, acl, rollFilterContext())
+        : null;
+    },
+  };
+}
+
+function damageLinkUnavailable(
+  link: TextLinkRef | undefined,
+  user: PlayerRoll['user'],
+  world: CheckWorld,
+): boolean {
+  if (!link) return false;
+  const acl = { id: user.id, role: user.role };
+  if (link.messageId) {
+    const message = chatCtrl.getMessage(link.messageId);
+    const seen = message && filterDocumentForUser('ChatMessage', message, acl, rollFilterContext());
+    if (!message || !seen || seen.blindRedacted) return true;
+  }
+  const formula = link.params['value'] ?? '';
+  if (!formula.includes('@')) return false;
+  return resolveFormula(formula, sourceOfText(world, link), linkRules()).status !== 'resolved';
+}
+
+function damageRefUnavailable(
+  damage: RollDamageRef | undefined,
+  user: PlayerRoll['user'],
+  world: CheckWorld,
+): boolean {
+  if (!damage?.link) return false;
+  if (damageLinkUnavailable(damage.link, user, world)) return true;
+  if (damage.source === 'text') return false;
+  return sourceOfText(world, damage.link).actor === null;
 }
 
 /** A roll of a player as the host sees it: only the owner of a creature makes something happen with it. */
@@ -7048,12 +7148,16 @@ const playerRollResolver: PlayerRollResolver = {
   prepare(roll) {
     const { formula } = roll;
     const { owns, subject, target } = hostedRoll(roll);
+    const world = rollWorldForUser(roll.user);
     if (!owns && hasCheckSource(roll.card)) throw new HostedCheckUnavailableError();
+    if (damageRefUnavailable(roll.card.damageRef, roll.user, world)) {
+      throw new HostedCheckUnavailableError();
+    }
     const card = cardWithCheckedLinks(roll.card, roll.user);
     const request = requestOfCard({ ...card, check: owns ? card.check : undefined }, formula);
-    // Damage of a text comes from its creature, whoever clicks on it
-    const dealer = card.damageRef?.link && subjectOfLink(checkWorld, card.damageRef.link);
-    return when(planRoll(checkWorld, request, subject, target, card.edits), (plan) => ({
+    // Damage of a text comes from its creature, whoever clicks on it; a hidden creature stays hidden
+    const dealer = card.damageRef?.link && subjectOfLink(world, card.damageRef.link);
+    return when(planRoll(world, request, subject, target, card.edits), (plan) => ({
       formula: plan.request.formula,
       card: cardOfRequest(plan.request),
       ...(plan.request.check?.initiative && isHiddenCombatant(subject.token)
@@ -7073,6 +7177,10 @@ const playerRollResolver: PlayerRollResolver = {
   },
   preview(roll) {
     const { owns, subject, target } = hostedRoll(roll);
+    const world = rollWorldForUser(roll.user);
+    if (damageRefUnavailable(roll.card.damageRef, roll.user, world)) {
+      return { error: 'checkUnavailable' };
+    }
     if (!owns) {
       return hasCheckSource(roll.card) ? { error: 'checkUnavailable' } : null;
     }
@@ -7086,7 +7194,7 @@ const playerRollResolver: PlayerRollResolver = {
       if (err instanceof HostedCheckUnavailableError) return { error: 'checkUnavailable' };
       throw err;
     }
-    return previewForPlayer(checkWorld, requestOfCard(card, '1d20'), subject, target, card.edits);
+    return previewForPlayer(world, requestOfCard(card, '1d20'), subject, target, card.edits);
   },
   rolled: settleRolled,
   applyDamage: ({ user, message, ...request }) =>
@@ -7123,6 +7231,7 @@ const linkRules = (): LinkRules => ({
   rollData: (source) => checkWorld.automation()?.rollData?.(source) ?? {},
   locale: sheetLocale.value,
   getSetting: getSystemSetting,
+  deferDamageLabels: true,
 });
 
 /** Formulas and links that the viewer typed take their numbers from the creature that speaks. */
@@ -7133,6 +7242,70 @@ function withSpeakerNumbers(input: string, { actor, token }: ChatSpeaker): strin
     tokenId: token ?? undefined,
   });
   return settleTyped(input, source, linkRules());
+}
+
+/** The prepared document context of an open sheet, including a temporary preview document. */
+function textSourceOfSheet(sheet: SheetContext): TextSource | null {
+  let doc: ActorDocument | ItemDocument | null;
+  try {
+    doc = sheet.getDocument();
+  } catch {
+    doc = null;
+  }
+  const token = sheet.tokenId ? tokenOnAnyScene(sheet.tokenId) : null;
+  let raw: ActorDocument | ItemDocument | null;
+  try {
+    raw = sheet.getRawDocument();
+  } catch {
+    raw = null;
+  }
+  if (sheet.documentType === 'Actor') {
+    const actor = doc as ActorDocument | null;
+    if (!actor) return null;
+    return {
+      actor,
+      ...(token ? { token } : {}),
+      item: null,
+      hasPlayerOwner: sheet.isCompendiumPreview ? false : checkWorld.hasPlayerOwner(actor),
+      ...(actorSourceIsIncomplete(raw as ActorDocument | null) ? { actorIncomplete: true } : {}),
+    };
+  }
+  const item = doc as ItemDocument | null;
+  let parent: ActorDocument | null = null;
+  let rawParent: ActorDocument | null = null;
+  const owner = sheet.ownerSheet?.();
+  if (owner) {
+    try {
+      parent = owner.getDocument();
+      rawParent = owner.getRawDocument();
+    } catch {
+      parent = null;
+    }
+  }
+  if (!item && !parent) return null;
+  return {
+    actor: parent,
+    ...(token ? { token } : {}),
+    item,
+    hasPlayerOwner:
+      parent !== null && !sheet.isCompendiumPreview ? checkWorld.hasPlayerOwner(parent) : false,
+    ...(actorSourceIsIncomplete(rawParent) ? { actorIncomplete: true } : {}),
+    ...(itemSourceIsIncomplete(raw as ItemDocument | null) ? { itemIncomplete: true } : {}),
+  };
+}
+
+/**
+ * The one way a link gets its creature and item: the local document of the open sheet or preview,
+ * otherwise the world and chat source. A deleted embedded item is never replaced by a world item.
+ */
+function sourceOfOrigin(origin: EnricherOrigin, own?: TextSource): TextSource {
+  if (own) return sourceOfText(checkWorld, textOriginOf(origin), own);
+  const sheet = origin['sheet'] as SheetContext | undefined;
+  const local =
+    sheet && typeof sheet.getDocument === 'function'
+      ? (textSourceOfSheet(sheet) ?? undefined)
+      : undefined;
+  return sourceOfText(checkWorld, textOriginOf(origin), local);
 }
 
 /** Whose text a link stands in: what the window or the message says about itself. */
@@ -7190,7 +7363,7 @@ const viewerAcl = (): { id: string; role: UserRole } =>
   };
 
 function linkViewer(reader: EnricherReader): TextLinkViewer {
-  const source = sourceOfText(checkWorld, textOriginOf(reader.origin));
+  const source = sourceOfOrigin(reader.origin, reader.source as TextSource | undefined);
   return {
     isGm: reader.isGm,
     knowsDc: reader.knowsDc,
@@ -7272,7 +7445,8 @@ function repostLinks(posts: readonly EnricherPost[], from: EnricherOrigin): void
       : linkText,
   );
   const sourceMessage = origin.messageId ? chatCtrl.getMessage(origin.messageId) : null;
-  const { itemId } = origin.messageId && sourceMessage ? originOfMessage(sourceMessage) : origin;
+  const sourceOrigin = sourceMessage ? originOfMessage(sourceMessage) : origin;
+  const sourceItem = sourceMessage ? itemOfMessage(sourceMessage) : null;
   const inheritsPrivacy =
     sourceMessage !== null &&
     (sourceMessage.rollMode !== 'public' ||
@@ -7282,7 +7456,9 @@ function repostLinks(posts: readonly EnricherPost[], from: EnricherOrigin): void
     {
       title: '',
       content: `<p>${links.length > 1 ? checkGroup(links) : links.join('')}</p>`,
-      itemId,
+      itemId: sourceOrigin.itemId,
+      ...(sourceOrigin.rank !== undefined ? { rank: sourceOrigin.rank } : {}),
+      ...(sourceItem ? { item: sourceItem } : {}),
       rollMode: inheritsPrivacy ? sourceMessage.rollMode : chatRollMode.value,
       ...(inheritsPrivacy ? { whisper: [...sourceMessage.whisper] } : {}),
       speakerTokenId: speaker.token ?? undefined,
@@ -7313,7 +7489,7 @@ function enricherRollers(
     actor && isOwnedByViewer(actor)
       ? [{ actor, roll: (req) => handleSheetRoll({ ...req, speakerTokenId: tokenId }, actor.id) }]
       : [];
-  const { actor: owner, token } = sourceOfText(checkWorld, textOriginOf(from));
+  const { actor: owner, token } = sourceOfOrigin(from);
   if (params['roller'] === 'self') return byActor(owner, token?.id);
   if (params['roller'] === 'party') {
     return byActor(
@@ -7385,8 +7561,48 @@ function handleEnricherDamage(
   from: EnricherOrigin,
 ): void {
   const origin = textOriginOf(from);
-  const source = sourceOfText(checkWorld, origin);
+  const source = sourceOfOrigin(from);
   const { actor, token, item } = source;
+  const rawFormula = damage.params['value'] ?? damage.formula;
+  const resolved = resolveFormula(rawFormula, source, linkRules());
+  if (resolved.status !== 'resolved') {
+    if (resolved.status === 'missing-context') {
+      notify(
+        t('docs.checks.damageContextMissing', { vars: resolved.missing.join(', ') }),
+        'warning',
+      );
+    } else {
+      notify(t('docs.checks.damageUnsupported'), 'warning');
+    }
+    return;
+  }
+  // The system parser is the same one that chose the label: an unsupported formula is never rolled.
+  const provider = linkRules().provider;
+  if (provider?.damageLink) {
+    const checked = provider.damageLink(
+      damage.params,
+      sheetLocale.value,
+      {
+        isGm: isGm.value,
+        source,
+        mayAct: actor !== null && isOwnedByViewer(actor),
+        getSetting: getSystemSetting,
+      },
+      undefined,
+    );
+    if (checked?.resolution && checked.resolution.status !== 'resolved') {
+      if (checked.resolution.status === 'missing-context') {
+        notify(
+          t('docs.checks.damageContextMissing', { vars: checked.resolution.missing.join(', ') }),
+          'warning',
+        );
+      } else {
+        notify(t('docs.checks.damageUnsupported'), 'warning');
+      }
+      return;
+    }
+  }
+  const stripped = resolveFormula(damage.formula, source, linkRules());
   const known = checkWorld.automation()?.prepareDamage !== undefined;
   const owner = origin.messageId
     ? chatCtrl.getMessage(origin.messageId)?.speaker.actor
@@ -7396,7 +7612,7 @@ function handleEnricherDamage(
     {
       kind: 'damage',
       label: damage.params['name'] ?? item?.name ?? t('sheets.chat.damage'),
-      formula: fillFormula(damage.formula, source, linkRules()),
+      formula: stripped.status === 'resolved' ? stripped.formula : damage.formula,
       ...(known
         ? {
             damageRef: {
@@ -7527,8 +7743,8 @@ provideEnricherHandlers({
     pluginManager.registry
       .getTokenHudProvider()
       ?.areaLink?.(params, sheetLocale.value, linkViewer(reader)) ?? null,
-  fillFormula: (formula, from) =>
-    fillFormula(formula, sourceOfText(checkWorld, textOriginOf(from)), linkRules()),
+  fillFormula: (formula, from, source) =>
+    fillFormula(formula, sourceOfOrigin(from, source as TextSource | undefined), linkRules()),
   actionLink: (slug, params, isGm) =>
     pluginManager.registry
       .getTokenHudProvider()
@@ -8081,7 +8297,7 @@ function handleSheetChatCard(req: SheetChatCardRequest, actorId?: string, replac
   const { title, subtitle, itemId, item } = req;
   const rollMode = req.rollMode ?? chatRollMode.value;
   const token = actorId ? speakingToken(actorId, req.speakerTokenId) : null;
-  const rank = req.damageRef?.rank;
+  const rank = req.rank ?? req.damageRef?.rank;
   const known = sourceOfText(checkWorld, { actorId, tokenId: token?.id, itemId, rank });
   const source = item ? { ...known, item } : known;
   const content = settleLinks(req.content, source, linkRules());
@@ -8091,6 +8307,7 @@ function handleSheetChatCard(req: SheetChatCardRequest, actorId?: string, replac
     damageFormula: req.damageFormula,
     damageType: req.damageType,
     damageRef: req.damageRef,
+    ...(rank !== undefined ? { rank } : {}),
     damageKinds: req.damageKinds,
     img: req.img,
     actionCost: req.actionCost,

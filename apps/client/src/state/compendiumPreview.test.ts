@@ -305,6 +305,10 @@ describe('compendium preview controller and isolated SheetContext', () => {
     expect(embeddedCtx.getDocument()?.system['preparedFor']).toBe(tempActor.id);
     expect(harness.prepareItemData).toHaveBeenCalledWith(tempActor.items[0], tempActor);
     expect(embeddedCtx.getWorldActors()).toEqual([]);
+    expect(embeddedCtx.ownerSheet).toBeTypeOf('function');
+    expect(embeddedCtx.ownerSheet?.().isCompendiumPreview).toBe(true);
+    expect(embeddedCtx.ownerSheet?.().getRawDocument()).toBe(tempActor);
+    expect(embeddedCtx.ownerSheet?.().getDocument()?.system['prepared']).toBe(true);
   });
 
   it('builds explicit read-only contexts whose forbidden operations never touch documents or the world', () => {

@@ -273,7 +273,9 @@ export function bindClientDocuments(
   client: ClientStateEngine,
   sink: SessionDocumentSink,
 ): SessionDocumentBridge {
-  const known = new Map(sink.chat.getAllMessages().map((m) => [m.id, m.updatedAt]));
+  // A host ACL re-filter can change a message without moving its `updatedAt`: compare content too.
+  const fingerprint = (m: ChatMessageDocument): string => `${m.updatedAt}:${JSON.stringify(m)}`;
+  const known = new Map(sink.chat.getAllMessages().map((m) => [m.id, fingerprint(m)]));
 
   /** `actorIds`: the actors to refresh, or `'all'` for a whole new list. */
   const pull = (actorIds: readonly string[] | 'all', chat: boolean, history = false): void => {
@@ -295,12 +297,13 @@ export function bindClientDocuments(
         chatChanged = sink.chat.removeMessages(gone).length > 0;
       }
       const incoming = all
-        // New messages, and those the host changed since: the result of a check, an undone card
-        .filter((m) => known.get(m.id) !== m.updatedAt)
+        // New messages, those the host changed since (a check result, an undone card) and those
+        // re-filtered after ownership changed without a new timestamp.
+        .filter((m) => known.get(m.id) !== fingerprint(m))
         .sort((a, b) => a.timestamp - b.timestamp);
       for (const msg of incoming) {
         const seen = known.has(msg.id);
-        known.set(msg.id, msg.updatedAt);
+        known.set(msg.id, fingerprint(msg));
         if (!seen || !sink.chat.replaceMessage(msg)) sink.chat.appendMessage(msg, { history });
         chatChanged = true;
       }

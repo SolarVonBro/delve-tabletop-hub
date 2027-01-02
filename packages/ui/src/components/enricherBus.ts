@@ -1,13 +1,27 @@
 import { getCurrentScope, inject, onScopeDispose, provide, type InjectionKey } from 'vue';
 import type {
+  ActorDocument,
   EnrichedCheck,
   EnrichedDamage,
+  ItemDocument,
   LinkParams,
   ParsedCheckEnricher,
   ParsedDamageEnricher,
   ParsedInlineRoll,
   ParsedTemplateEnricher,
+  TokenDocument,
 } from '@delve/shared';
+
+/** A prepared document context of a text (the same shape as `TextSource` of the SDK). */
+export interface EnricherSource {
+  readonly actor: ActorDocument | null;
+  readonly token?: TokenDocument | null;
+  readonly item: ItemDocument | null;
+  readonly rank?: number;
+  readonly hasPlayerOwner?: boolean;
+  readonly actorIncomplete?: boolean;
+  readonly itemIncomplete?: boolean;
+}
 
 /** Whose text it is, in the words of the screen: a sheet, an item, a message. */
 export type EnricherOrigin = Readonly<Record<string, unknown>>;
@@ -19,6 +33,8 @@ export interface EnricherReader {
   /** The viewer owns the source document: `data-visibility="owner"` stays visible. */
   readonly viewerIsOwner?: boolean;
   readonly origin: EnricherOrigin;
+  /** A local preview document (or another already prepared source) that is not in the world. */
+  readonly source?: EnricherSource;
 }
 
 /** A link on its way to the chat. */
@@ -44,13 +60,17 @@ export interface EnricherActionHandlers {
   repostLabel?: (origin: EnricherOrigin) => string | null;
   damageTypeLabel?: (slug: string) => string;
   checkLink?: (params: LinkParams, reader: EnricherReader) => EnrichedCheck | null;
-  damageLink?: (params: LinkParams, label: string | undefined, reader: EnricherReader) => EnrichedDamage | null;
+  damageLink?: (
+    params: LinkParams,
+    label: string | undefined,
+    reader: EnricherReader,
+  ) => EnrichedDamage | null;
   areaLink?: (
     params: LinkParams,
     reader: EnricherReader,
   ) => { label: string; icon?: string; distance: number } | null;
   /** The formula with the numbers of the creature. */
-  fillFormula?: (formula: string, origin: EnricherOrigin) => string;
+  fillFormula?: (formula: string, origin: EnricherOrigin, source?: EnricherSource) => string;
   actionLink?: (
     slug: string,
     params: LinkParams,

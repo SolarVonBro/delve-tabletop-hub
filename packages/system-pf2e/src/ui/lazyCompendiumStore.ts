@@ -3,7 +3,9 @@ import type {
   CompendiumBackendRecord,
   CompendiumSearchBackend,
   CompendiumUuidResolution,
+  TextSource,
 } from '@delve/sdk';
+import { preparePf2eActor, preparePf2eItem } from '../actors/index.js';
 import {
   CORE_TRAIT_LABELS_RU,
   PF2E_CORE_COMPENDIUM_ENTRIES,
@@ -475,6 +477,39 @@ export class LazyPf2eCompendiumStore {
       if (oldest === undefined) break;
       this.hydrated.delete(oldest);
     }
+  }
+
+  /**
+   * The prepared temporary document of an already loaded entry for interactive text preview.
+   * It is never put into the world and is not looked up by id afterwards.
+   */
+  previewSourceForEntry(
+    entry: Pf2eCompendiumEntry,
+    locale: 'ru' | 'en' = 'ru',
+  ): TextSource | undefined {
+    let doc: ActorDocument | ItemDocument;
+    try {
+      doc = this.compendium.instantiateDocument(entry, locale);
+    } catch {
+      // An entry with an incomplete schema still shows its plain text without formula context.
+      return undefined;
+    }
+    if (entry.documentType === 'Actor') {
+      let actor = doc as ActorDocument;
+      try {
+        actor = preparePf2eActor(actor);
+      } catch {
+        // A document with a schema warning still shows its prepared text.
+      }
+      return { actor, item: null };
+    }
+    let item = doc as ItemDocument;
+    try {
+      item = preparePf2eItem(item, null);
+    } catch {
+      // A document with a schema warning still shows its prepared text.
+    }
+    return { actor: null, item };
   }
 
   async instantiateEntry(

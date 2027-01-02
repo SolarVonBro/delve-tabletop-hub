@@ -17,6 +17,7 @@ import {
   type EnricherOrigin,
   type EnricherPost,
   type EnricherReader,
+  type EnricherSource,
 } from './enricherBus';
 import { sanitizeHtml } from './sanitizeHtml';
 
@@ -32,6 +33,8 @@ const props = withDefaults(
     viewerIsOwner?: boolean;
     /** Whose text it is, when the window that holds it does not know: an item on a sheet, a message. */
     origin?: EnricherOrigin;
+    /** Already prepared local source for a read-only preview or a browser card (never serialized). */
+    source?: EnricherSource;
     /** Rolls made when the text was posted; it refers to them with `[[#0]]`. */
     inlineRolls?: readonly Readonly<Record<string, unknown>>[];
     /** Renders inline `<span>` instead of block `<div>`. */
@@ -44,6 +47,7 @@ const props = withDefaults(
     knowsDc: false,
     viewerIsOwner: false,
     origin: undefined,
+    source: undefined,
     inlineRolls: undefined,
     inline: false,
     preview: false,
@@ -82,6 +86,7 @@ const readerNow = (): EnricherReader => ({
   knowsDc: props.knowsDc || holder?.knowsDc() === true,
   viewerIsOwner: props.viewerIsOwner || holder?.viewerIsOwner?.() === true,
   origin: origin.value,
+  ...(props.source ? { source: props.source } : {}),
 });
 const enrichedHtml = computed(() => {
   const src = props.content ?? '';
@@ -99,7 +104,7 @@ const enrichedHtml = computed(() => {
     checkLink: (params) => bus?.checkLink?.(params, reader) ?? null,
     damageLink: (params, label) => bus?.damageLink?.(params, label, reader) ?? null,
     areaLink: (params) => bus?.areaLink?.(params, reader) ?? null,
-    fillFormula: (formula) => bus?.fillFormula?.(formula, reader.origin) ?? formula,
+    fillFormula: (formula) => bus?.fillFormula?.(formula, reader.origin, reader.source) ?? formula,
     repostLabel: bus?.repostLabel?.(reader.origin) ?? undefined,
     actionLink: bus?.actionLink,
   });
@@ -193,6 +198,7 @@ function onDragStart(ev: DragEvent): void {
     'button.delve-damage-btn[draggable]',
   );
   if (damage) {
+    if (passive.value) return;
     const { params } = parseDamageEnricher(damage.dataset.damage ?? '');
     const item = bus?.damageLink?.(params, damage.dataset.label, readerNow())?.dragItem;
     if (!item) return;
@@ -213,6 +219,7 @@ function onDragStart(ev: DragEvent): void {
     '.delve-inline-ref[data-ref]',
   );
   if (refEl) {
+    if (passive.value) return;
     const rawRef = refEl.dataset.ref ?? '';
     const label = refEl.dataset.label || refEl.textContent || rawRef;
     const [prefix, rest] = rawRef.includes(':') ? rawRef.split(':', 2) : ['condition', rawRef];

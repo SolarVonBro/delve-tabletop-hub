@@ -170,6 +170,8 @@ export const phase18MessagesRu = {
         'Нельзя опубликовать проверку: у закрытого сообщения не осталось доступных получателей.',
       fieldLocked:
         'Текст с проверками Мастера нельзя изменить здесь, чтобы сохранить исходные параметры проверок.',
+      damageContextMissing: 'Невозможно бросить урон: не хватает данных формулы ({vars}).',
+      damageUnsupported: 'Невозможно бросить урон: формула не поддерживается.',
     },
     compendium: {
       heading: 'Пакеты компендиумов',
@@ -664,6 +666,8 @@ export const phase18MessagesEn: typeof phase18MessagesRu = {
         'The check cannot be reposted: the private message has no available recipients left.',
       fieldLocked:
         'Text with GM checks cannot be edited here so the original check parameters are preserved.',
+      damageContextMissing: 'Cannot roll the damage: the formula is missing context ({vars}).',
+      damageUnsupported: 'Cannot roll the damage: the formula is unsupported.',
     },
     compendium: {
       heading: 'Compendium Packs',

@@ -124,7 +124,13 @@ export function buildCompendiumItemPreviewContext(
   options: CompendiumPreviewContextOptions,
 ): SheetContext<ItemDocument> {
   let raw: ItemDocument | null = initial;
-  let parent: ActorDocument | null = options.parentActor ?? null;
+  const owner: ActorDocument | null = options.parentActor ?? null;
+  let parent: ActorDocument | null = owner;
+  let parentContext: SheetContext<ActorDocument> | null = null;
+  const parentSheet = (): SheetContext<ActorDocument> => {
+    parentContext ??= buildCompendiumActorPreviewContext(owner!, options);
+    return parentContext;
+  };
   const ctx: SheetContext<ItemDocument> = {
     documentType: 'Item',
     parentActorId: parent?.id ?? null,
@@ -160,6 +166,7 @@ export function buildCompendiumItemPreviewContext(
     assignCharacterToUser: noop,
     handleDrop: noop,
     getExtraTabs: () => options.registry.getSheetTabs('Item'),
+    ...(owner ? { ownerSheet: parentSheet } : {}),
     ...(options.imageUrl ? { imageUrl: options.imageUrl } : {}),
     ...(options.showImage ? { showImage: options.showImage } : {}),
     ...(options.getWorldTime ? { getWorldTime: options.getWorldTime } : {}),
@@ -168,6 +175,8 @@ export function buildCompendiumItemPreviewContext(
   releases.set(ctx, () => {
     raw = null;
     parent = null;
+    if (parentContext) releaseCompendiumPreviewContext(parentContext);
+    parentContext = null;
   });
   return ctx;
 }
@@ -309,10 +318,7 @@ export class CompendiumPreviewController {
     return this.disposed;
   }
 
-  openEntryPreview(
-    entryId: string,
-    deps: CompendiumPreviewDeps,
-  ): Promise<CompendiumPreviewResult> {
+  openEntryPreview(entryId: string, deps: CompendiumPreviewDeps): Promise<CompendiumPreviewResult> {
     if (this.disposed) return Promise.resolve({ status: 'cancelled' });
     const browser = deps.registry.getCompendiumBrowser();
     if (!browser || typeof browser.instantiateEntry !== 'function') {

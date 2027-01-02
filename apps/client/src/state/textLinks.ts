@@ -6,8 +6,11 @@ import {
   legacyCheckMatches,
   mapTextLinks,
   originOfMessage,
+  resolveFormulaData,
   splitFlavor,
   visibleJournalChecks,
+  type ActorDocument,
+  type FormulaDataResolution,
   type ItemDocument,
   type LinkParams,
   type TextLinkRef,
@@ -21,27 +24,106 @@ import type { CheckSubject, CheckWorld } from './checkOutcomes';
 export type LinkWorld = Pick<
   CheckWorld,
   'message' | 'token' | 'actorOfToken' | 'actor' | 'hasPlayerOwner' | 'item' | 'nestedItem'
->;
+> &
+  Partial<Pick<CheckWorld, 'source' | 'sourceOfToken'>>;
+
+/** A limited NPC/character view has no attributes or abilities; its defaults are not real numbers. */
+export function actorSourceIsIncomplete(actor: ActorDocument | null | undefined): boolean {
+  if (!actor) return false;
+  const system = actor.system as Record<string, unknown> | undefined;
+  if (!system || typeof system !== 'object') return true;
+  if (Object.keys(system).length === 0) return true;
+  if (
+    actor.type === 'character' ||
+    actor.type === 'npc' ||
+    actor.type === 'hazard' ||
+    actor.type === 'vehicle'
+  ) {
+    return system['attributes'] === undefined && system['abilities'] === undefined;
+  }
+  return false;
+}
+
+/** An item the viewer may not read has no fields; a formula never invents them. */
+export function itemSourceIsIncomplete(item: ItemDocument | null | undefined): boolean {
+  if (!item) return false;
+  const system = item.system as Record<string, unknown> | undefined;
+  return !system || typeof system !== 'object' || Object.keys(system).length === 0;
+}
 
 /** The creature and the item a text belongs to. */
-export function sourceOfText(world: LinkWorld, origin: TextOrigin): TextSource {
+export function sourceOfText(
+  world: LinkWorld,
+  origin: TextOrigin,
+  /** A temporary document of a preview, or the prepared document of the open sheet. */
+  local?: TextSource,
+): TextSource {
   const message = origin.messageId ? world.message(origin.messageId) : null;
   const { actorId, tokenId, itemId, rank } = message ? originOfMessage(message) : origin;
-  const token = tokenId ? world.token(tokenId) : null;
-  const actor = token ? world.actorOfToken(token) : actorId ? world.actor(actorId) : null;
-  const item: ItemDocument | null = itemId
-    ? (itemOfMessage(message) ??
-      actor?.items.find((it) => it.id === itemId) ??
-      (actor && world.nestedItem?.(actor, itemId)) ??
-      world.item?.(itemId) ??
+  const localApplies = local !== undefined && !message;
+  const token = localApplies
+    ? (local.token ?? (tokenId ? world.token(tokenId) : null))
+    : tokenId
+      ? world.token(tokenId)
+      : null;
+  const actor = localApplies
+    ? (local.actor ?? (token ? world.actorOfToken(token) : actorId ? world.actor(actorId) : null))
+    : token
+      ? world.actorOfToken(token)
+      : actorId
+        ? world.actor(actorId)
+        : null;
+  const snapshot = message ? itemOfMessage(message) : null;
+  const rawActor = localApplies
+    ? null
+    : token
+      ? (world.sourceOfToken?.(token) ??
+        (token.actorId ? world.source?.(token.actorId) : null) ??
+        null)
+      : actorId
+        ? (world.source?.(actorId) ?? null)
+        : null;
+  let item: ItemDocument | null = null;
+  if (itemId) {
+    if (snapshot && snapshot.id === itemId) item = snapshot;
+    else if (localApplies && local.item && local.item.id === itemId) item = local.item;
+    else if (actor) {
+      item =
+        actor.items.find((it) => it.id === itemId) ?? world.nestedItem?.(actor, itemId) ?? null;
+    } else if (!actorId && !tokenId) {
+      // A world item of its own; an embedded item of a missing actor is never replaced by one
+      // that happens to have the same id.
+      item = world.item?.(itemId) ?? null;
+    }
+  } else if (localApplies) {
+    item = local.item ?? null;
+  }
+  const rawItem = item
+    ? (rawActor?.items.find((it) => it.id === item.id) ??
+      (rawActor ? world.nestedItem?.(rawActor, item.id) : null) ??
       null)
     : null;
+  const actorIncomplete = localApplies
+    ? local.actorIncomplete === true
+    : actor !== null && actorSourceIsIncomplete(rawActor);
+  const itemIncomplete = localApplies
+    ? local.itemIncomplete === true
+    : item !== null &&
+      (snapshot && snapshot.id === item.id
+        ? itemSourceIsIncomplete(snapshot)
+        : itemSourceIsIncomplete(rawItem ?? item));
+  const finalRank = rank ?? local?.rank;
   return {
     actor,
     token,
     item,
-    ...(rank ? { rank } : {}),
-    hasPlayerOwner: actor !== null && world.hasPlayerOwner(actor),
+    ...(finalRank !== undefined ? { rank: finalRank } : {}),
+    hasPlayerOwner:
+      localApplies && local.hasPlayerOwner !== undefined
+        ? local.hasPlayerOwner
+        : actor !== null && world.hasPlayerOwner(actor),
+    ...(actorIncomplete ? { actorIncomplete: true } : {}),
+    ...(itemIncomplete ? { itemIncomplete: true } : {}),
   };
 }
 
@@ -112,32 +194,71 @@ export interface LinkRules {
   readonly rollData?: (source: TextSource) => Readonly<Record<string, unknown>>;
   readonly locale: 'ru' | 'en';
   readonly getSetting?: (key: string) => unknown;
+  /**
+   * Chat publication: do not bake an automatically calculated damage label into the message.
+   * Every reader resolves it from what ACL lets them see; an authored label is kept as written.
+   */
+  readonly deferDamageLabels?: boolean;
 }
 
 const NO_DATA = {};
 
-/** The formula with the numbers of the creature of the text. */
+/** Incomplete views (limited actors, unreadable items) never give a formula their defaults. */
+const formulaSource = (source: TextSource): TextSource =>
+  source.actorIncomplete || source.itemIncomplete
+    ? {
+        ...source,
+        actor: source.actorIncomplete ? null : source.actor,
+        item: source.itemIncomplete ? null : source.item,
+      }
+    : source;
+
+/** The formula with the numbers of the creature of the text, or the context it is missing. */
+export const resolveFormula = (
+  formula: string,
+  source: TextSource,
+  { rollData }: Pick<LinkRules, 'rollData'>,
+): FormulaDataResolution => {
+  if (!formula.includes('@')) return { status: 'resolved', formula };
+  const data = rollData?.(formulaSource(source)) ?? NO_DATA;
+  return resolveFormulaData(formula, data);
+};
+
+/** The formula with the numbers of the creature of the text; a formula without context stays as written. */
 export const fillFormula = (
   formula: string,
   source: TextSource,
-  { rollData }: LinkRules,
-): string =>
-  formula.includes('@') ? fillFormulaData(formula, rollData?.(source) ?? NO_DATA) : formula;
+  rules: Pick<LinkRules, 'rollData'>,
+): string => {
+  const resolved = resolveFormula(formula, source, rules);
+  return resolved.status === 'resolved' ? resolved.formula : formula;
+};
 
 /**
  * A text on its way to the chat: its readers may know nothing about the creature, so its numbers go along
  * (`TextEditorPF2e` does the same when a card is made).
  */
 export function settleLinks(text: string, source: TextSource, rules: LinkRules): string {
-  const { provider, locale, getSetting } = rules;
+  const { provider, locale, getSetting, deferDamageLabels } = rules;
   const viewer = { isGm: true, source, getSetting };
   return mapTextLinks(text, {
     check: (params) => provider?.checkLink?.(params, locale, viewer)?.params ?? null,
     damage: (raw, label) => {
-      const known = label ?? provider?.damageLink?.(damageParams(raw), locale, viewer)?.label;
+      // A published chat card keeps only what its author wrote: an automatic label would carry
+      // numbers derived from the creature into every reader's copy, including those denied the
+      // creature. Each client resolves it from its own ACL-filtered source instead.
+      if (deferDamageLabels) return label ? { label } : null;
+      const link = provider?.damageLink?.(damageParams(raw), locale, viewer);
+      // A formula whose context is missing is left for the reader who has the creature.
+      if (!label && link?.resolution && link.resolution.status !== 'resolved') return null;
+      const known = label ?? link?.label;
       return known === undefined ? null : { label: known, name: source.item?.name };
     },
-    roll: (formula) => (formula.includes('@') ? fillFormula(formula, source, rules) : null),
+    roll: (formula) => {
+      if (!formula.includes('@')) return null;
+      const resolved = resolveFormula(formula, source, rules);
+      return resolved.status === 'resolved' ? resolved.formula : null;
+    },
   });
 }
 
@@ -166,5 +287,7 @@ export function settleTyped(input: string, source: TextSource, rules: LinkRules)
   if (!command || !body) return settleLinks(input, source, rules);
   if (!body.includes('@')) return input;
   const { formula, flavor } = splitFlavor(body);
-  return `${command}${fillFormula(formula, source, rules)}${flavor ? ` # ${flavor}` : ''}`;
+  // What a user typed by hand keeps the Foundry `replaceFormulaData` rule (a missing path is 0).
+  const filled = fillFormulaData(formula, rules.rollData?.(formulaSource(source)) ?? NO_DATA);
+  return `${command}${filled}${flavor ? ` # ${flavor}` : ''}`;
 }

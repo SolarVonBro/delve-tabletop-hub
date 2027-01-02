@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import type { ItemDocument } from '@delve/shared';
-import type { CompendiumBrowserContext, CompendiumBrowserFilter } from '@delve/sdk';
+import type { CompendiumBrowserContext, CompendiumBrowserFilter, TextSource } from '@delve/sdk';
 import {
   DuiBadge,
   DuiButton,
@@ -247,9 +247,7 @@ function castingTimeLabel(key: string): string {
     return t(`pf2e.browser.castingTime.${parsed.special}`);
   }
   if (parsed.kind === 'duration') {
-    const unit = t(
-      `pf2e.browser.castingTime.units.${parsed.unit}.${pluralForm(parsed.to)}`,
-    );
+    const unit = t(`pf2e.browser.castingTime.units.${parsed.unit}.${pluralForm(parsed.to)}`);
     if (parsed.connector === 'to') {
       return t('pf2e.browser.castingTime.rangeTo', {
         from: parsed.from,
@@ -428,11 +426,7 @@ const weaponGroupOptions = computed<EquipmentFilterOption[]>(() =>
 );
 
 const armorCategoryOptions = computed<EquipmentFilterOption[]>(() =>
-  buildCatalogOptions(
-    ARMOR_CATEGORY_LIST,
-    tabCatalog.value.armorCategories,
-    ARMOR_CATEGORY_LABELS,
-  ),
+  buildCatalogOptions(ARMOR_CATEGORY_LIST, tabCatalog.value.armorCategories, ARMOR_CATEGORY_LABELS),
 );
 
 const armorGroupOptions = computed<EquipmentFilterOption[]>(() =>
@@ -453,11 +447,7 @@ const armorSelectedCount = computed(
   () => selectedArmorCategories.value.length + selectedArmorGroups.value.length,
 );
 
-type EquipmentFilterKind =
-  | 'weaponCategory'
-  | 'weaponGroup'
-  | 'armorCategory'
-  | 'armorGroup';
+type EquipmentFilterKind = 'weaponCategory' | 'weaponGroup' | 'armorCategory' | 'armorGroup';
 
 interface ActiveEquipmentFilterChip {
   readonly key: string;
@@ -513,10 +503,7 @@ const activeEquipmentFilterChips = computed<ActiveEquipmentFilterChip[]>(() => {
 });
 
 function ensureEquipmentTypeSelected(type: 'weapon' | 'armor'): void {
-  if (
-    selectedEquipmentCats.value.length > 0 &&
-    !selectedEquipmentCats.value.includes(type)
-  ) {
+  if (selectedEquipmentCats.value.length > 0 && !selectedEquipmentCats.value.includes(type)) {
     selectedEquipmentCats.value = [...selectedEquipmentCats.value, type];
   }
 }
@@ -762,7 +749,9 @@ function applyDeepLink(req: CompendiumBrowserFilter | null | undefined): void {
     const rawCategories: string[] = [];
     if (typeof f?.actionCategory === 'string') rawCategories.push(f.actionCategory);
     if (Array.isArray(f?.actionCategories)) {
-      rawCategories.push(...f.actionCategories.filter((item): item is string => typeof item === 'string'));
+      rawCategories.push(
+        ...f.actionCategories.filter((item): item is string => typeof item === 'string'),
+      );
     }
     if (rawCategories.length === 0 && targetCat && targetCat !== 'action') {
       rawCategories.push(targetCat);
@@ -801,14 +790,10 @@ function applyDeepLink(req: CompendiumBrowserFilter | null | undefined): void {
       (RARITIES as readonly string[]).includes(r),
     );
   }
-  const omitted = new Set(
-    f?.omitTraits?.length ? f.omitTraits.map((tr) => tr.toLowerCase()) : [],
-  );
+  const omitted = new Set(f?.omitTraits?.length ? f.omitTraits.map((tr) => tr.toLowerCase()) : []);
   if (f?.traits?.length) {
     selectedTraits.value = [
-      ...new Set(
-        f.traits.map((tr) => tr.toLowerCase()).filter((tr) => !omitted.has(tr)),
-      ),
+      ...new Set(f.traits.map((tr) => tr.toLowerCase()).filter((tr) => !omitted.has(tr))),
     ];
   }
   if (omitted.size > 0) {
@@ -916,12 +901,10 @@ function buildSearchQuery(offset = 0, limit = PAGE_SIZE): CompendiumSearchQuery 
   const equipmentTab = activeTab.value === 'equipment';
   const equipmentAllowsWeapon =
     equipmentTab &&
-    (selectedEquipmentCats.value.length === 0 ||
-      selectedEquipmentCats.value.includes('weapon'));
+    (selectedEquipmentCats.value.length === 0 || selectedEquipmentCats.value.includes('weapon'));
   const equipmentAllowsArmor =
     equipmentTab &&
-    (selectedEquipmentCats.value.length === 0 ||
-      selectedEquipmentCats.value.includes('armor'));
+    (selectedEquipmentCats.value.length === 0 || selectedEquipmentCats.value.includes('armor'));
 
   const combinedTraits = [...selectedTraits.value];
   if (
@@ -1084,12 +1067,7 @@ function loadNextPage(): Promise<void> {
 }
 
 function retryNextPage(): void {
-  if (
-    disposed ||
-    loading.value ||
-    loadingMore.value ||
-    !nextPageError.value
-  ) return;
+  if (disposed || loading.value || loadingMore.value || !nextPageError.value) return;
 
   nextPageError.value = false;
   void loadNextPage();
@@ -1139,6 +1117,13 @@ const selectedEntry = computed<Pf2eCompendiumEntry | null>(() => {
   const summary = selectedSummary.value;
   if (!summary) return null;
   return selectedFull.value?.id === summary.id ? selectedFull.value : summary;
+});
+
+/** Prepared temporary document of the open description: resolves formulas, never enters the world. */
+const previewSource = computed<TextSource | undefined>(() => {
+  const entry = selectedEntry.value;
+  if (!entry || entry.partial) return undefined;
+  return props.store.previewSourceForEntry?.(entry, contentLocale.value);
 });
 
 let detailsToken = 0;
@@ -1233,9 +1218,7 @@ async function applyDeepLinkAndSearch(
     const exact = availableCastingTimes.value;
     const exactSet = new Set(exact);
     const next =
-      exact.length > 0
-        ? selectedCastingTimes.value.filter((key) => exactSet.has(key))
-        : [];
+      exact.length > 0 ? selectedCastingTimes.value.filter((key) => exactSet.has(key)) : [];
     if (next.length !== selectedCastingTimes.value.length) {
       suppressWatchers++;
       selectedCastingTimes.value = next;
@@ -1265,10 +1248,7 @@ async function applyDeepLinkAndSearch(
       selectedArmorCategories.value,
       tabCatalog.value.armorCategories,
     );
-    const nextArmorGroups = pruneToCatalog(
-      selectedArmorGroups.value,
-      tabCatalog.value.armorGroups,
-    );
+    const nextArmorGroups = pruneToCatalog(selectedArmorGroups.value, tabCatalog.value.armorGroups);
     if (
       nextWeaponCategories.length !== selectedWeaponCategories.value.length ||
       nextWeaponGroups.length !== selectedWeaponGroups.value.length ||
@@ -1975,11 +1955,7 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
                   @click="onTraitClick(tr)"
                   @contextmenu.prevent="onTraitContextMenu(tr)"
                 >
-                  <DuiIcon
-                    v-if="traitFilterState(tr) === 'exclude'"
-                    name="circle-x"
-                    :size="11"
-                  />
+                  <DuiIcon v-if="traitFilterState(tr) === 'exclude'" name="circle-x" :size="11" />
                   <DuiIcon v-else-if="traitFilterState(tr) === 'include'" name="check" :size="11" />
                   <span>{{ traitText(tr) }}</span>
                 </button>
@@ -2057,10 +2033,7 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
               <div class="pb-subgroup" data-testid="pf2e-weapon-filters">
                 <div class="pb-filter-section-head">
                   <span class="pb-sublabel">{{ t('pf2e.browser.weaponFilters') }}</span>
-                  <span
-                    class="pb-filter-count"
-                    data-testid="pf2e-weapon-selected-count"
-                  >
+                  <span class="pb-filter-count" data-testid="pf2e-weapon-selected-count">
                     {{ t('pf2e.browser.sourceSelected', { count: weaponSelectedCount }) }}
                   </span>
                   <button
@@ -2097,10 +2070,7 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
                   size="sm"
                   data-testid="pf2e-weapon-group-search"
                 />
-                <div
-                  class="pb-chip-wrap pb-group-chip-list"
-                  data-testid="pf2e-weapon-group-list"
-                >
+                <div class="pb-chip-wrap pb-group-chip-list" data-testid="pf2e-weapon-group-list">
                   <button
                     v-for="opt in filteredWeaponGroupOptions"
                     :key="opt.value"
@@ -2126,10 +2096,7 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
               <div class="pb-subgroup" data-testid="pf2e-armor-filters">
                 <div class="pb-filter-section-head">
                   <span class="pb-sublabel">{{ t('pf2e.browser.armorFilters') }}</span>
-                  <span
-                    class="pb-filter-count"
-                    data-testid="pf2e-armor-selected-count"
-                  >
+                  <span class="pb-filter-count" data-testid="pf2e-armor-selected-count">
                     {{ t('pf2e.browser.sourceSelected', { count: armorSelectedCount }) }}
                   </span>
                   <button
@@ -2166,10 +2133,7 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
                   size="sm"
                   data-testid="pf2e-armor-group-search"
                 />
-                <div
-                  class="pb-chip-wrap pb-group-chip-list"
-                  data-testid="pf2e-armor-group-list"
-                >
+                <div class="pb-chip-wrap pb-group-chip-list" data-testid="pf2e-armor-group-list">
                   <button
                     v-for="opt in filteredArmorGroupOptions"
                     :key="opt.value"
@@ -2764,6 +2728,7 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
             v-else
             :content="displayDescHtml(selectedEntry)"
             :is-gm="ctx.isGm"
+            :source="previewSource"
             :preview="true"
             class="pb-desc"
           />

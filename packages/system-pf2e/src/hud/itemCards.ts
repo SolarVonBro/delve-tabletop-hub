@@ -204,6 +204,7 @@ export function itemCard(
     const loaded = loadSpell(item, { rank: spellBaseRank(item) });
     return {
       ...base,
+      rank: loaded.castRank,
       content: spellPreamble(loaded, locale, { traditions: !isOwned }) + descriptionOf(item),
       traits: loaded.traits,
       actionCost: isCastInActions(loaded.time) ? loaded.time : null,

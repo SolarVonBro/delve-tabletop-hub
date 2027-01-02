@@ -419,6 +419,25 @@ export function enrichJournalHtml(
     return `<a class="delve-uuid-link" draggable="true" data-uuid="${escapeAttr(cleanUuid)}" data-label="${escapeAttr(display)}">${escapeAttr(display)}</a>`;
   });
 
+  // A condition value written after the link (`{Frightened} 2`) belongs to its label: a drop and
+  // a click need the whole `Frightened 2`, not `Frightened` alone.
+  html = html.replace(
+    /(<a class="delve-uuid-link"[^>]*data-uuid="[^"]*(?:conditionitems|conditions)[^"]*"[^>]*data-label=")([^"]*)("[^>]*>)([^<]*)(<\/a>)(\s+)(\d+)\b/g,
+    (
+      full,
+      open: string,
+      label: string,
+      rest: string,
+      text: string,
+      close: string,
+      _space,
+      value,
+    ) => {
+      if (/\d\s*$/.test(label)) return full;
+      return `${open}${label} ${value}${rest}${text} ${value}${close}`;
+    },
+  );
+
   html = html.replace(CHECK_TAG, (full, allParams: string, label: string | undefined) => {
     const links = splitCheckParams(parseLinkParams(allParams)).map((params) => {
       const link = options?.checkLink?.(params, label);

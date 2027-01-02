@@ -7,7 +7,12 @@ import type {
   TextSource,
   TokenHudInteractionResult,
 } from '@delve/sdk';
-import { fillFormulaData, isDcHidden, type ActorDocument, type ItemDocument } from '@delve/shared';
+import {
+  isDcHidden,
+  resolveFormulaData,
+  type ActorDocument,
+  type ItemDocument,
+} from '@delve/shared';
 import { calculateLevelBasedDC, livePreparation } from '../actors/index.js';
 import { levelOf } from '../checks/context.js';
 import { rollDataOf, slugOfItem } from '../checks/rollData.js';
@@ -87,8 +92,10 @@ const whole = (text: string | undefined): number | null =>
 function resolved(text: string, source: TextSource | undefined): number | null {
   const formula = /^resolve\((.+)\)$/.exec(text)?.[1];
   if (!formula || !source || (!source.actor && !source.item)) return null;
-  const filled = fillFormulaData(formula, rollDataOf(source.actor, source.item, source.rank));
-  const term = parseTextDamage(filled)?.base[0]?.terms;
+  const data = rollDataOf(source.actor, source.item, source.rank);
+  const filled = resolveFormulaData(formula, data);
+  if (filled.status !== 'resolved') return null;
+  const term = parseTextDamage(filled.formula)?.base[0]?.terms;
   return term?.every(({ dice }) => !dice)
     ? term.reduce((sum, { modifier }) => sum + modifier, 0)
     : null;
@@ -192,7 +199,9 @@ function settled(params: Params, viewer: TextLinkViewer): Record<string, string>
     ...(dc !== null
       ? { dc: String(dc), immutable: 'true' }
       : {
-          ...(text === '@self.level' || isDcHidden(params) ? { dc: text! } : {}),
+          // An unresolved formula stays in the link: the creature of the roll may still resolve
+          // it, and a reader without its context is never shown an invented number.
+          ...(text ? { dc: text } : {}),
           ...(by ? { adjustment: String(by) } : {}),
         }),
     ...(against ? { against } : {}),
@@ -284,7 +293,7 @@ export function pf2eAreaLink(
 
 /** The DC of a link; the creature of its text is the other side, or nobody is. */
 export function dcOfLink(
-  { params, actor, item }: TextLink,
+  { params, actor, item, rank }: TextLink,
   roller: ActorDocument,
   opposer: ActorDocument | null,
   locale: HudLocale,
@@ -295,6 +304,11 @@ export function dcOfLink(
   if (params['dc'] === '@self.level') {
     const { proficiencyWithoutLevel } = livePreparation();
     return calculateLevelBasedDC(levelOf(roller), { proficiencyWithoutLevel }) + by;
+  }
+  const dcText = params['dc'] ?? '';
+  if (dcText.startsWith('resolve(')) {
+    const value = resolved(dcText, { actor, item, ...(rank !== undefined ? { rank } : {}) });
+    return value === null ? null : value + by;
   }
   const against = againstOf(params);
   const creature = opposer ?? actor;

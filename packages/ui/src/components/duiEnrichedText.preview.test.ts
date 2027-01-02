@@ -86,6 +86,76 @@ describe('DuiEnrichedText in a read-only preview', () => {
     wrapper.unmount();
   });
 
+  it('passes the local preview source to label handlers without touching the world', async () => {
+    const calls = spies();
+    const seen: Array<unknown> = [];
+    const formulaSource: unknown[] = [];
+    const item = { id: 'preview-item', name: 'Preview', type: 'spell' } as never;
+    const Host = defineComponent({
+      setup() {
+        provideEnricherHandlers(
+          handlers({
+            ...calls,
+            damageLink: (_params, _label, reader) => {
+              seen.push(reader.source);
+              return { label: reader.source?.item ? '1d6 from local' : 'raw' };
+            },
+            fillFormula: (_formula, _origin, source) => {
+              formulaSource.push(source);
+              return '3d6[fire]';
+            },
+          }),
+        );
+        return () =>
+          h(DuiEnrichedText, {
+            content: '@Damage[(@item.rank)d6[fire]] [[/r (@actor.level)d6]]',
+            preview: true,
+            source: { actor: null, item, hasPlayerOwner: false },
+          });
+      },
+    });
+    const wrapper = mount(Host);
+    expect(wrapper.get('.delve-damage-btn').text()).toContain('1d6 from local');
+    expect(wrapper.get('.delve-inline-roll').text()).toContain('3d6[fire]');
+    expect(seen[0]).toMatchObject({ actor: null, item });
+    expect(formulaSource[0]).toMatchObject({ actor: null, item });
+    wrapper.unmount();
+  });
+
+  it('does not start an item drop by dragging a damage link in preview', async () => {
+    const calls = spies();
+    let dragged = false;
+    const item = { id: 'persistent', name: 'Persistent', type: 'condition' } as never;
+    const Host = defineComponent({
+      setup() {
+        provideEnricherHandlers(
+          handlers({
+            ...calls,
+            damageLink: () => ({ label: '1d6 persistent fire', dragItem: item }),
+          }),
+        );
+        return () =>
+          h(DuiEnrichedText, {
+            content: '@Damage[1d6[persistent,fire]]',
+            preview: true,
+          });
+      },
+    });
+    const wrapper = mount(Host);
+    const button = wrapper.get('.delve-damage-btn');
+    expect(button.attributes('draggable')).toBe('true');
+    await button.trigger('dragstart', {
+      dataTransfer: {
+        setData: () => {
+          dragged = true;
+        },
+        effectAllowed: '',
+      },
+    });
+    expect(dragged).toBe(false);
+    wrapper.unmount();
+  });
+
   it('removes a hidden DC from serialized preview attributes while keeping preview passive', async () => {
     const calls = spies();
     const Host = defineComponent({
