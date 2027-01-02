@@ -1,104 +1,45 @@
 import { shallowRef, type ShallowRef } from 'vue';
+import type { SoundEffect } from '@delve/shared';
+import { gameAudio, SoundVoice } from './gameAudio';
 
-/**
- * Lightweight positional sound preview player for `SoundConfigWindow` and sound context menus.
- * Plays an HTMLAudioElement when `path` is a valid URL, or a gentle WebAudio acoustic chime
- * when no external file is attached yet, so the GM can verify volume immediately.
- */
+/** Lets the GM listen to the file of a sound once, from its window or its menu. */
 export class SoundPreviewPlayer {
-  public readonly playingId: ShallowRef<string | null> = shallowRef(null);
-  private audio: HTMLAudioElement | null = null;
-  private ctx: AudioContext | null = null;
-  private osc: OscillatorNode | null = null;
-  private stopTimer: ReturnType<typeof setTimeout> | null = null;
+  readonly playingId: ShallowRef<string | null> = shallowRef(null);
+  private voice: SoundVoice | null = null;
 
-  play(soundId: string, path: string, volume: number): void {
+  play(
+    sound: { id: string; path: string; volume: number; effects: { base: SoundEffect } },
+    onFail: () => void,
+  ): void {
     this.stop();
-    this.playingId.value = soundId;
-    const clampedVol = Math.max(0, Math.min(1, volume));
-
-    if (path.trim() && typeof Audio !== 'undefined') {
-      try {
-        const el = new Audio(path.trim());
-        el.volume = clampedVol;
-        el.onended = () => {
-          if (this.playingId.value === soundId) this.stop();
-        };
-        el.onerror = () => {
-          this.playFallbackTone(soundId, clampedVol);
-        };
-        this.audio = el;
-        void el.play().catch(() => {
-          this.playFallbackTone(soundId, clampedVol);
-        });
-        return;
-      } catch {
-        // Fallback to synthesized preview
-      }
-    }
-
-    this.playFallbackTone(soundId, clampedVol);
+    this.playingId.value = sound.id;
+    const voice = new SoundVoice(gameAudio, sound.path, {
+      onEnd: () => this.forget(voice),
+      onFail: () => {
+        this.forget(voice);
+        onFail();
+      },
+    });
+    this.voice = voice;
+    this.tune(sound);
   }
 
-  private playFallbackTone(soundId: string, volume: number): void {
-    if (typeof window === 'undefined') return;
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) {
-      this.stopTimer = setTimeout(() => {
-        if (this.playingId.value === soundId) this.stop();
-      }, 900);
-      return;
-    }
-
-    try {
-      const ctx = new AudioCtx();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(330, ctx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(440, ctx.currentTime + 0.45);
-      gain.gain.setValueAtTime(Math.max(0.02, volume * 0.2), ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.85);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      this.ctx = ctx;
-      this.osc = osc;
-      this.stopTimer = setTimeout(() => {
-        if (this.playingId.value === soundId) this.stop();
-      }, 900);
-    } catch {
-      this.stop();
-    }
+  /** The volume or the effect has been changed while it plays. */
+  tune(sound: { id: string; volume: number; effects: { base: SoundEffect } }): void {
+    if (this.playingId.value !== sound.id) return;
+    this.voice?.setEffect(sound.effects.base);
+    this.voice?.setVolume(sound.volume);
   }
 
   stop(): void {
-    if (this.stopTimer) {
-      clearTimeout(this.stopTimer);
-      this.stopTimer = null;
-    }
-    if (this.audio) {
-      try {
-        this.audio.pause();
-      } catch {
-        // ignore
-      }
-      this.audio = null;
-    }
-    if (this.osc) {
-      try {
-        this.osc.stop();
-      } catch {
-        // ignore
-      }
-      this.osc = null;
-    }
-    if (this.ctx) {
-      void this.ctx.close().catch(() => undefined);
-      this.ctx = null;
-    }
+    const { voice } = this;
+    this.forget(voice);
+    voice?.stop();
+  }
+
+  private forget(voice: SoundVoice | null): void {
+    if (voice !== this.voice) return;
+    this.voice = null;
     this.playingId.value = null;
   }
 }

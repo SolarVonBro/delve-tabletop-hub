@@ -49,20 +49,23 @@ describe('WeatherLayerRenderer (Phase 30)', () => {
     renderer.destroy();
   });
 
-  it('masks weather particles under overhead roof tiles and suppressWeather regions', () => {
-    const roofTile = createDocument('Tile', {
+  it('keeps the rain out of open roofs and suppressWeather regions', () => {
+    const tile = createDocument('Tile', {
       x: 0,
       y: 0,
       width: 500,
       height: 1000,
       elevation: 10,
-      overhead: true,
-      hidden: false,
+      restrictions: { light: false, weather: true },
     });
+    const closed = { tile, visible: true, effectiveAlpha: 1, occluded: false, holes: null };
+    const roofTile = { ...closed, occluded: true };
 
     const suppressRegion = createDocument('Region', {
       name: 'Indoor Hall',
-      shapes: [{ type: 'rectangle', x: 500, y: 0, width: 250, height: 1000, rotation: 0, hole: false }],
+      shapes: [
+        { type: 'rectangle', x: 500, y: 0, width: 250, height: 1000, rotation: 0, hole: false },
+      ],
       behaviors: [{ id: 'beh-suppress-1', type: 'suppressWeather', disabled: false }],
     });
 
@@ -76,6 +79,14 @@ describe('WeatherLayerRenderer (Phase 30)', () => {
     expect(isPointUnderWeatherCover({ x: 900, y: 400 }, 0, [roofTile], regionEngine)).toBe(false);
     // Above the roof tile (viewer on rooftop elevation 20) -> NOT covered by roof below!
     expect(isPointUnderWeatherCover({ x: 200, y: 400 }, 20, [roofTile], regionEngine)).toBe(false);
+
+    // It rains on a closed roof, and through an opening the floor below stays dry
+    expect(isPointUnderWeatherCover({ x: 200, y: 400 }, 0, [closed], regionEngine)).toBe(false);
+    const torn = { ...closed, holes: { circles: [{ x: 200, y: 400, radius: 60 }], outlines: [] } };
+    expect(isPointUnderWeatherCover({ x: 210, y: 410 }, 0, [torn], regionEngine)).toBe(true);
+    expect(isPointUnderWeatherCover({ x: 300, y: 400 }, 0, [torn], regionEngine)).toBe(false);
+    const thin = { ...roofTile, tile: { ...tile, restrictions: { light: true, weather: false } } };
+    expect(isPointUnderWeatherCover({ x: 200, y: 400 }, 0, [thin], regionEngine)).toBe(false);
 
     const renderer = new WeatherLayerRenderer();
     renderer.setConfig('rain', 0.8);

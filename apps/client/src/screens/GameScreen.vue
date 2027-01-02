@@ -12,7 +12,7 @@ import { WorldRepository } from '../state/worldRepository';
 import GameMenuDialog from '../components/game/GameMenuDialog.vue';
 import InvitePlayersDialog from '../components/game/InvitePlayersDialog.vue';
 import HelpSection from '../components/menu/HelpSection.vue';
-import SettingsDialog from '../components/settings/SettingsDialog.vue';
+import SettingsDialog, { type SettingsTabId } from '../components/settings/SettingsDialog.vue';
 import GameWorkspace from '../components/game/GameWorkspace.vue';
 import GuidedTour from '../components/tour/GuidedTour.vue';
 import { GAME_TOUR_STEPS, tourStepsFor } from '../state/tourSteps';
@@ -42,6 +42,12 @@ const workspaceRef = ref<InstanceType<typeof GameWorkspace> | null>(null);
 const gameMenuOpen = ref(false);
 const inviteOpen = ref(false);
 const settingsOpen = ref(false);
+/** The tab the settings open on; `undefined`: the first one. */
+const settingsTab = ref<SettingsTabId>();
+function openSettings(tab?: SettingsTabId): void {
+  settingsTab.value = tab;
+  settingsOpen.value = true;
+}
 const helpOpen = ref(false);
 const leaving = ref(false);
 
@@ -231,7 +237,7 @@ function handleLaunchDemo(kind: 'tavern' | 'citadel8k'): void {
         @update:show-damage-dialogs="appPrefs.patch({ showDamageDialogs: $event })"
         @open-game-menu="gameMenuOpen = true"
         @open-invite="inviteOpen = true"
-        @open-settings="settingsOpen = true"
+        @open-settings="openSettings"
       />
     </div>
 
@@ -243,7 +249,7 @@ function handleLaunchDemo(kind: 'tavern' | 'citadel8k'): void {
       :is-desktop="Boolean(desktop)"
       :leaving="leaving"
       @invite="inviteOpen = true"
-      @settings="settingsOpen = true"
+      @settings="openSettings()"
       @help="helpOpen = true"
       @return-to-menu="handleReturnToMenu"
       @exit-app="handleExitApp"
@@ -265,6 +271,7 @@ function handleLaunchDemo(kind: 'tavern' | 'citadel8k'): void {
 
     <SettingsDialog
       v-model:open="settingsOpen"
+      :initial-tab="settingsTab"
       :host="settingsHost"
       :world="world"
       :system-name="systemName"

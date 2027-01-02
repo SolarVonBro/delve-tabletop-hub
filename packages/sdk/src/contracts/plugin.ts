@@ -1,4 +1,5 @@
 import type {
+  RegionEvent,
   ActorDocument,
   ActorViewFilter,
   ChatCardActionHandler,
@@ -80,16 +81,72 @@ export interface ChatCardActionRegistration {
   handler: ChatCardActionHandler;
 }
 
+/** A text in both languages of the interface. */
+export interface BilingualText {
+  readonly ru: string;
+  readonly en: string;
+}
+
+/** A field of a behavior in the window of the region; its value is kept in the `config` under `key`. */
+export interface RegionBehaviorField {
+  /** May lead inside: `terrain.difficult`. */
+  readonly key: string;
+  readonly label: string | BilingualText;
+  readonly hint?: string | BilingualText;
+  /** `choices`: several of the options at once. */
+  readonly type: 'text' | 'number' | 'boolean' | 'choice' | 'choices';
+  readonly options?: readonly {
+    readonly value: string | number | boolean | null;
+    readonly label: string | BilingualText;
+  }[];
+  readonly default: unknown;
+  /** Of a number. With a `step`, what is between two steps goes up to the next one. */
+  readonly min?: number;
+  readonly max?: number;
+  readonly step?: number;
+  /** A number may be left out (`null`), and this is what the empty field stands for. */
+  readonly whenEmpty?: string | BilingualText;
+  /** A setting of the world decides unless this field does: the window offers to open the settings. */
+  readonly overridesSetting?: boolean;
+}
+
+export interface RegionBehaviorContext {
+  readonly event: RegionEvent;
+  readonly sceneId: string;
+  readonly regionId: string;
+  /** `null`: it has happened to the region or to the behavior itself. */
+  readonly tokenId: string | null;
+  readonly config: Record<string, unknown>;
+}
+
+/** What a region does, by the rules of a game system or a module. It runs on the GM's side. */
 export interface RegionBehaviorHandler {
   type: string;
-  label: string;
-  onEvent: (ctx: {
-    event: string;
-    regionId: string;
-    tokenId: string;
-    config: Record<string, unknown>;
-  }) => void | Promise<void>;
+  label: string | BilingualText;
+  /** An icon of `@delve/ui`. */
+  icon?: string;
+  /** It tells what the place is like, and players get it with the scene. */
+  isPublic?: boolean;
+  fields?: readonly RegionBehaviorField[];
+  onEvent?: (ctx: RegionBehaviorContext) => void | Promise<void>;
 }
+
+/** Where a creature stands, as far as the rules are interested in it. */
+export interface PlaceView {
+  /** What the game system keeps in the flags of the scene. */
+  readonly scene: Readonly<Record<string, unknown>>;
+  /** Behaviors with `isPublic` of the regions it is in. */
+  readonly behaviors: readonly {
+    readonly type: string;
+    readonly config: Record<string, unknown>;
+  }[];
+}
+
+/** What the whole scene is like by the rules of the system; kept in its flags under the id of the system. */
+export type SceneFeatureField = RegionBehaviorField & {
+  /** It belongs to what regions are about, and the list of the regions offers it, too. */
+  readonly withRegions?: boolean;
+};
 
 export interface DiceThemeRegistration {
   id: string;
@@ -1268,6 +1325,8 @@ export interface SystemBundleLoadOptions {
   systemIdOverride?: string;
   getWorldActors?: () => ReadonlyMap<string, ActorDocument> | readonly ActorDocument[];
   getEncounter?: () => EncounterView | null;
+  /** Where the creature is: its token, or the first one of the actor in the scene on the canvas. */
+  getPlace?: (actorId: string, tokenId?: string) => PlaceView | null;
   compendiumBackend?: CompendiumSearchBackend | null;
   compendiumUrl?: string;
   fetchImpl?: typeof fetch;
@@ -1924,8 +1983,17 @@ export interface TokenHudModelProvider {
 // ---------------------------------------------------------------------------
 // System-Agnostic Token <-> Actor Synchronization Contract (Foundry v13 / PF2e RBV, Size, Bars, Auras)
 // ---------------------------------------------------------------------------
+/** A scene, as far as its rules for senses are concerned. */
+export interface SceneRulesView {
+  readonly tokenVision: boolean;
+  /** What the game system keeps in the flags of the scene. */
+  readonly flags: Readonly<Record<string, unknown>>;
+}
+
 export interface TokenSyncContext {
   readonly rulesBasedVision?: boolean;
+  /** The scene the token stands in; it may have rules of its own. */
+  readonly scene?: SceneRulesView;
   readonly autoscale?: boolean;
   readonly isCreate?: boolean;
   /** Colour of the user who plays the actor: that of the character's player, else of the game master. */
@@ -1996,6 +2064,20 @@ export interface TokenSyncProvider {
     actor: ActorDocument | null,
     step: { readonly distance: number; readonly difficulty: number; readonly gridDistance: number },
   ): number;
+  /** Rules of vision that decide about the global light instead of each scene. */
+  readonly globalLight?: {
+    /** Whether the world or this scene asks for it. */
+    isManaged(scene: SceneRulesView): boolean;
+    /** Up to this darkness the whole scene is lit. */
+    readonly darknessMax: number;
+  };
+  /** Players open only the doors that a creature of theirs reaches. Without it they open all they see. */
+  readonly doorReach?: {
+    /** Whether the world asks for it. */
+    isChecked(): boolean;
+    /** How far the creature reaches, in units of the scene; `null` = it opens no doors. */
+    of(actor: ActorDocument, token: TokenDocument): number | null;
+  };
 }
 
 export interface GridRulesDefinition {
@@ -2450,6 +2532,8 @@ export interface GameSystemContext extends PluginContext {
   registerHudProvider(provider: HudActionProvider): Disposable;
   registerTokenHudProvider(provider: TokenHudModelProvider): Disposable;
   registerTokenSyncProvider(provider: TokenSyncProvider): Disposable;
+  /** What a whole scene is like by these rules; the GM sets it in the list of regions. */
+  registerSceneFields(fields: readonly SceneFeatureField[]): Disposable;
   registerGridRules(rules: GridRulesDefinition): Disposable;
   registerCombatHooks(hooks: CombatHooksDefinition): Disposable;
   registerCompendiumPack(reg: CompendiumPackRegistration): Disposable;

@@ -115,6 +115,30 @@ describe('items of an actor', () => {
     expect(damage.names()).toEqual([]);
   });
 
+  it('makes what an actor would get without giving it', async () => {
+    const t = table(asking);
+    const actor = t.holder.read()!;
+    const made = t.make(actor, item('Bless'));
+    await flush();
+    for (let i = 0; i < 2; i++) {
+      t.questions.value[0]!.answer({ kind: 'value', value: 1 });
+      await flush();
+    }
+    expect((await made).map(({ name }) => name)).toEqual(['Bless', 'Granted']);
+    expect(t.names()).toEqual([]);
+    expect(t.questions.value).toEqual([]);
+
+    const refused = t.make(actor, item('Bless'));
+    await flush();
+    t.questions.value[0]!.answer(null);
+    expect(await refused).toEqual([]);
+
+    const source = item('Rock');
+    const [plain] = await table(null).make(actor, source);
+    expect(plain).toMatchObject({ name: 'Rock' });
+    expect(plain!.id).not.toBe(source.id);
+  });
+
   it('adds and removes as is without a game system', async () => {
     const t = table(null);
     const source = item('Rock');

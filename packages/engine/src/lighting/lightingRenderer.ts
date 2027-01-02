@@ -1,16 +1,26 @@
 import {
+  ColorMatrixFilter,
   Container,
   Graphics,
+  GraphicsContext,
   Matrix,
   Mesh,
   MeshGeometry,
   RenderTexture,
   Sprite,
   State,
+  type ColorMatrix,
   type Renderer,
   type Shader,
 } from 'pixi.js';
-import type { AmbientLightDocument, PerformanceProfile } from '@delve/shared';
+import type {
+  AmbientLightDocument,
+  PerformanceProfile,
+  SceneAmbience,
+  SceneDocument,
+} from '@delve/shared';
+import { releaseTexture } from '../assets/releaseTexture.js';
+import type { SeenAreas } from '../fog/index.js';
 import type { GridConfig } from '../grid/index.js';
 import { clamp, parseHexColor, type Bounds, type Point } from '../math/index.js';
 import { headingDegToMathRad, type ComputedLightPolygon } from '../vision/index.js';
@@ -25,7 +35,14 @@ import {
   triangulateVisibilityFan,
   type LightShaderInstance,
 } from './lightShaders.js';
-import type { DayNightState, ResolvedLightSource } from './lightingSystem.js';
+import {
+  ambienceAt,
+  ambientColor,
+  sceneColorMatrix,
+  type GlobalLight,
+  type Rgb,
+} from './ambience.js';
+import { stepSoundPulse, type ResolvedLightSource, type SoundLevels } from './lightingSystem.js';
 
 export type LightHandleKind = 'dim' | 'bright' | 'rotation';
 
@@ -58,6 +75,7 @@ export interface ViewerVisionLightingState {
   /** Live vision polygons of darkvision-capable observer token(s). */
   darkvisionPolygons: ReadonlyArray<{
     origin: Point;
+    elevation: number;
     radiusPx: number;
     polygon: Float32Array;
     appearance?: DarkvisionAppearance;
@@ -74,8 +92,11 @@ export interface LightingRenderInput {
   grid: GridConfig;
   visibleBounds: Bounds;
   globalDarkness: number;
-  globalLightEnabled: boolean;
-  dayNight?: DayNightState;
+  /** The light over the whole scene; `null` while it does not shine. */
+  globalLight: GlobalLight | null;
+  environment: SceneDocument['environment'];
+  /** Regions that are lighter or darker than the scene; the later one covers the earlier. */
+  darkAreas?: readonly DarkArea[];
   sources: readonly ResolvedLightSource[];
   ambientLights?: readonly AmbientLightDocument[];
   selectedIds?: ReadonlySet<string>;
@@ -84,15 +105,37 @@ export interface LightingRenderInput {
   polygonsById: ReadonlyMap<string, ComputedLightPolygon>;
   profile: PerformanceProfile;
   timeMs: number;
+  /** What the lights that beat with the sound hear; `null` in silence. */
+  soundLevels?: SoundLevels | null;
   isGm: boolean;
   gmVisionPreview?: boolean;
   /** The GM asked for a lit scene (PF2e "GM Vision"). */
   gmVision?: boolean;
+  /** What the viewer sees now: no light shows outside of it. `null` when the whole scene is seen. */
+  seen?: SeenAreas | null;
   viewerVision?: ViewerVisionLightingState;
   /** Layers under the light in drawing order (map, tiles, tokens): coloration techniques react to them. */
   backdropLayers?: readonly Container[];
   /** False when nothing on those layers changed since the last frame (only light animations advance). */
   backdropChanged?: boolean;
+  /** Roofs that light from below does not reach. */
+  roofs?: LightCover | null;
+}
+
+export interface DarkArea {
+  /** Another object whenever the region or the walls around it change. */
+  key: object;
+  darkness: number;
+  /** The light over the whole scene, if it shines at this darkness. */
+  globalLight: GlobalLight | null;
+  /** The area in plain white. */
+  paint: () => Container;
+}
+
+/** Closed roofs in the view, the lowest first: each is drawn in the red of its number, from 1 on. */
+export interface LightCover {
+  stage: Container;
+  elevations: readonly number[];
 }
 
 interface LightMeshEntry {
@@ -108,6 +151,9 @@ interface LightMeshEntry {
   illumMesh: Mesh<MeshGeometry, Shader>;
   colorMesh: Mesh<MeshGeometry, Shader>;
   seed: number;
+  /** Where a light that beats with the sound is now (0..1), and since when. */
+  pulse: number;
+  pulseAt: number;
 }
 
 interface DarkvisionMeshEntry {
@@ -116,6 +162,8 @@ interface DarkvisionMeshEntry {
   shader: LightShaderInstance;
   mesh: Mesh<MeshGeometry, Shader>;
 }
+
+const SILENCE: SoundLevels = { low: 0, mid: 0, high: 0 };
 
 function hexToRgb01(hex: string, fallback = 0xffcf86): [number, number, number] {
   const n = parseHexColor(hex, fallback);
@@ -159,6 +207,15 @@ function unitsToPx(units: number, grid: GridConfig): number {
 function lightmapScale(profile: PerformanceProfile): number {
   return profile === 'ultra' ? 1.0 : profile === 'balanced' ? 0.65 : 0.5;
 }
+
+const GLOBAL_LIGHT_ID = 'global-light';
+
+/** Full darkness as a player sees it, as the GM does, and with "GM Vision" (PF2e: `#d1ccff`). */
+const NIGHT: Record<'player' | 'gm' | 'gmVision', Rgb> = {
+  player: [0.093, 0.107, 0.187],
+  gm: [0.45, 0.48, 0.587],
+  gmVision: [1, 1, 1],
+};
 
 function hashIdSeed(id: string): number {
   let h = 2166136261;
@@ -238,8 +295,41 @@ export class LightingLayerRenderer {
   private backdropStale = true;
   private readonly backdropMatrix = new Matrix();
 
+  /** The roofs in the view. It keeps its source, so the shaders stay bound to it. */
+  private readonly coverRT = RenderTexture.create({
+    width: 2,
+    height: 2,
+    resolution: 1,
+    dynamic: true,
+  });
+  private readonly coverMatrix = new Matrix();
+
+  /** The lights in the lightmap and their colours; the darkness lies beside them, as it is always shown. */
+  private readonly lights = new Container({
+    label: 'delve-illumination-lights',
+    sortableChildren: true,
+    zIndex: -1,
+  });
+  private readonly lightColors = new Container({
+    label: 'delve-coloration-lights',
+    sortableChildren: true,
+    zIndex: -1,
+  });
+  private readonly darkAreas = new Container({ label: 'delve-dark-areas', zIndex: -2 });
+  private darkAreaNodes = new Map<object, Container>();
+  private readonly seenContext = new GraphicsContext();
+  private readonly seenMasks = new Map([
+    [this.lights, new Graphics(this.seenContext)],
+    [this.lightColors, new Graphics(this.seenContext)],
+  ]);
+  private lastSeen: SeenAreas | null = null;
+
   private readonly entries = new Map<string, LightMeshEntry>();
   private readonly darkvisionEntries: DarkvisionMeshEntry[] = [];
+  /** The scene as the area of the global light. */
+  private wholeScene: ComputedLightPolygon | null = null;
+  private sceneFilter: ColorMatrixFilter | null = null;
+  private sceneFilterKey = '';
 
   constructor() {
     this.view = new Container();
@@ -258,6 +348,8 @@ export class LightingLayerRenderer {
     this.colorationView.label = 'delve-coloration-layer';
     this.colorationView.sortableChildren = true;
 
+    this.illuminationStage.addChild(this.darkAreas, this.lights, this.seenMasks.get(this.lights)!);
+    this.colorationView.addChild(this.lightColors, this.seenMasks.get(this.lightColors)!);
     this.view.addChild(this.illuminationSprite, this.colorationView);
 
     this.controlsView = new Container();
@@ -315,6 +407,41 @@ export class LightingLayerRenderer {
     return null;
   }
 
+  /** Painted once for each version of a region; its colour follows the darkness of the scene. */
+  private paintDarkAreas(
+    areas: readonly DarkArea[],
+    colorAt: (darkness: number, globalLight: GlobalLight | null) => Rgb,
+  ): void {
+    const known = this.darkAreaNodes;
+    this.darkAreaNodes = new Map();
+    this.darkAreas.removeChildren();
+    for (const { key, darkness, globalLight, paint } of areas) {
+      const node = known.get(key) ?? paint();
+      known.delete(key);
+      const [r, g, b] = colorAt(clamp(darkness, 0, 1), globalLight);
+      const channel = (value: number): number => Math.round(value * 255);
+      node.tint = (channel(r) << 16) | (channel(g) << 8) | channel(b);
+      this.darkAreaNodes.set(key, node);
+      this.darkAreas.addChild(node);
+    }
+    for (const gone of known.values()) gone.destroy({ children: true });
+  }
+
+  /** Somebody with a torch behind a wall must not give themselves away in the explored part of the map. */
+  private keepLightsWithin(seen: SeenAreas | null): void {
+    if (seen === this.lastSeen) return;
+    this.lastSeen = seen;
+    const outlines = seen ? [...seen.open, ...seen.lit.flatMap(({ sight }) => sight)] : [];
+    this.seenContext.clear();
+    for (const outline of outlines) {
+      if (outline.length >= 6) this.seenContext.poly(Array.from(outline)).fill(0xffffff);
+    }
+    for (const [container, mask] of this.seenMasks) {
+      container.visible = !seen || outlines.length > 0;
+      container.mask = outlines.length > 0 ? mask : null;
+    }
+  }
+
   render(input: LightingRenderInput): void {
     this.controlsGraphics.clear();
 
@@ -333,7 +460,25 @@ export class LightingLayerRenderer {
     if (!canSampleBackdrop) this.releaseBackdrop();
     if (input.backdropChanged !== false) this.backdropStale = true;
     let backdropNeeded = false;
-    let order = 10;
+    let order = 0;
+    const ambience = ambienceAt(input.environment, darknessLevel);
+    this.colorScene(input, ambience);
+    this.keepLightsWithin(input.seen ?? null);
+    const globalLight = this.globalLightSource(input);
+    const sources = globalLight ? [globalLight, ...input.sources] : input.sources;
+    const roofs = this.renderCover(input);
+    const { x: viewX, y: viewY, scale: viewScale } = input.stageTransform;
+    const view = [
+      Math.max(0.01, viewScale) / input.viewportWidth,
+      Math.max(0.01, viewScale) / input.viewportHeight,
+      viewX / input.viewportWidth,
+      viewY / input.viewportHeight,
+    ];
+    /** How many roofs the light of this elevation reaches, and whether there are any. */
+    const coverOf = (elevation: number): [number, number] => [
+      roofs.filter((roof) => roof <= elevation).length,
+      roofs.length > 0 ? 1 : 0,
+    ];
 
     // 1. Update Darkvision moonlight meshes (drawn onto Illumination RT before regular lights)
     const dvList = input.viewerVision?.hasDarkvision ? input.viewerVision.darkvisionPolygons : [];
@@ -357,20 +502,20 @@ export class LightingLayerRenderer {
       entry.shader.uLightAnim.set([0, 0, 0, 0]);
       entry.shader.uLightAnimExtra.set([1, 0, 0, 1]);
       entry.shader.uLightCone.set([-1, 0, -1, 0]);
+      entry.shader.uLightTechnique.set([0, 0, ...coverOf(dv.elevation)]);
+      entry.shader.uLightView.set(view);
       entry.shader.uniforms.update();
       entry.mesh.visible = true;
       entry.mesh.zIndex = i;
-      if (entry.mesh.parent !== this.illuminationStage) {
-        this.illuminationStage.addChild(entry.mesh);
-      }
+      if (entry.mesh.parent !== this.lights) this.lights.addChild(entry.mesh);
     }
     for (let i = dvList.length; i < this.darkvisionEntries.length; i++) {
       this.darkvisionEntries[i]!.mesh.visible = false;
     }
 
     // 2. Sync per-light GPU Meshes & Uniforms (only visible sources inside camera viewport)
-    for (const src of input.sources) {
-      const computed = input.polygonsById.get(src.id);
+    for (const src of sources) {
+      const computed = src === globalLight ? this.wholeScene : input.polygonsById.get(src.id);
       if (!computed || computed.polygon.length < 6) continue;
 
       if (
@@ -421,20 +566,38 @@ export class LightingLayerRenderer {
 
       const animId = LIGHT_ANIMATION_IDS[src.animation.type] ?? 0;
       const dirSign = src.animation.reverse ? -1 : 1;
+      let anim: [number, number, number, number] = [
+        timeSec,
+        animId,
+        src.animation.speed,
+        src.animation.intensity,
+      ];
+      if (src.animation.type === 'reactivepulse') {
+        const step = Math.min(0.25, timeSec - entry.pulseAt);
+        entry.pulse = stepSoundPulse(
+          entry.pulse,
+          input.soundLevels ?? SILENCE,
+          src.animation,
+          // In silence no more frames come, so it goes to rest at once
+          input.soundLevels ? step : Infinity,
+        );
+        entry.pulseAt = timeSec;
+        anim = [entry.pulse, animId, 1, 1];
+      }
 
-      const sortKey =
-        src.priority * 10000 +
-        (src.negative ? 5000 + src.darknessRank * 100 : src.darknessRank * 100) +
-        order;
+      const cover = coverOf(src === globalLight ? Infinity : src.elevation);
+
+      // The sources come sorted, the strongest last
+      const sortKey = dvList.length + order;
 
       // Update Illumination / Darkness pass mesh
       const illumPassMode = src.negative ? 2 : 0;
       entry.illumMesh.blendMode = src.negative ? 'normal' : 'screen';
       entry.illumMesh.zIndex = sortKey;
-      entry.illumMesh.visible = true;
-      if (entry.illumMesh.parent !== this.illuminationStage) {
-        this.illuminationStage.addChild(entry.illumMesh);
-      }
+      // What the global light gives is in the colour the lightmap is cleared with
+      entry.illumMesh.visible = src !== globalLight;
+      const illumParent = src.negative ? this.illuminationStage : this.lights;
+      if (entry.illumMesh.parent !== illumParent) illumParent.addChild(entry.illumMesh);
 
       entry.illumShader.uLightColor.set([
         r,
@@ -451,14 +614,11 @@ export class LightingLayerRenderer {
         src.shadows,
       ]);
       entry.illumShader.uLightColorMod.set([src.saturation, src.contrast, illumPassMode, quality]);
-      entry.illumShader.uLightAnim.set([
-        timeSec,
-        animId,
-        src.animation.speed,
-        src.animation.intensity,
-      ]);
+      entry.illumShader.uLightAnim.set(anim);
       entry.illumShader.uLightAnimExtra.set([dirSign, src.negative ? 1 : 0, entry.seed, 0]);
       entry.illumShader.uLightCone.set([coneCos, dirX, dirY, isCone ? 1 : 0]);
+      entry.illumShader.uLightTechnique.set([0, 0, ...cover]);
+      entry.illumShader.uLightView.set(view);
       entry.illumShader.uniforms.update();
 
       // Update Coloration pass mesh (animated color patterns & glowing aura on scene)
@@ -477,9 +637,8 @@ export class LightingLayerRenderer {
       if (entry.colorMesh.shader !== colorShader.shader) {
         entry.colorMesh.shader = colorShader.shader;
       }
-      if (entry.colorMesh.parent !== this.colorationView) {
-        this.colorationView.addChild(entry.colorMesh);
-      }
+      const colorParent = src.negative ? this.colorationView : this.lightColors;
+      if (entry.colorMesh.parent !== colorParent) colorParent.addChild(entry.colorMesh);
 
       colorShader.uLightColor.set([
         r,
@@ -496,10 +655,11 @@ export class LightingLayerRenderer {
         src.shadows,
       ]);
       colorShader.uLightColorMod.set([src.saturation, src.contrast, colorPassMode, quality]);
-      colorShader.uLightAnim.set([timeSec, animId, src.animation.speed, src.animation.intensity]);
+      colorShader.uLightAnim.set(anim);
       colorShader.uLightAnimExtra.set([dirSign, src.negative ? 1 : 0, entry.seed, 0]);
       colorShader.uLightCone.set([coneCos, dirX, dirY, isCone ? 1 : 0]);
-      colorShader.uLightTechnique.set([technique, darknessLevel, 0, 0]);
+      colorShader.uLightTechnique.set([technique, darknessLevel, ...cover]);
+      colorShader.uLightView.set(view);
       colorShader.uniforms.update();
 
       order += 1;
@@ -508,7 +668,7 @@ export class LightingLayerRenderer {
     if (backdropNeeded) this.renderBackdrop(input);
 
     // Hide off-screen cached lights and prune deleted ones
-    const knownSourceIds = new Set(input.sources.map((s) => s.id));
+    const knownSourceIds = new Set(sources.map((s) => s.id));
     for (const [id, entry] of this.entries.entries()) {
       if (!knownSourceIds.has(id)) {
         entry.illumMesh.parent?.removeChild(entry.illumMesh);
@@ -525,15 +685,30 @@ export class LightingLayerRenderer {
     }
 
     // 3. Render Illumination Lightmap RenderTexture & position multiply sprite over camera viewport
-    const effectiveDarkness = input.globalLightEnabled
-      ? clamp(input.globalDarkness * 0.25, 0, 0.35)
-      : clamp(input.globalDarkness, 0, 0.96);
+    const gmOverview = input.isGm && !input.gmVisionPreview;
+    const night = input.gmVision ? 'gmVision' : gmOverview ? 'gm' : 'player';
+    const ambientAt = (darkness: number, globalLight: GlobalLight | null): Rgb => {
+      const look = ambienceAt(input.environment, darkness);
+      return ambientColor({
+        darkness,
+        globalLight,
+        ambience:
+          night === 'gmVision' ? { ...look, luminosity: Math.max(0, look.luminosity) } : look,
+        night: NIGHT[night],
+      });
+    };
+    const ambient = ambientAt(darknessLevel, input.globalLight);
+    const darkAreas = input.darkAreas ?? [];
+    this.paintDarkAreas(darkAreas, ambientAt);
 
     const needsIlluminationPass =
       Boolean(input.renderer) &&
       input.viewportWidth > 0 &&
       input.viewportHeight > 0 &&
-      (effectiveDarkness > 0.005 || hasNegativeVisible || dvList.length > 0);
+      (ambient.some((channel) => channel < 0.995) ||
+        hasNegativeVisible ||
+        dvList.length > 0 ||
+        darkAreas.length > 0);
 
     if (needsIlluminationPass && input.renderer) {
       const rtScale = lightmapScale(input.profile);
@@ -549,19 +724,14 @@ export class LightingLayerRenderer {
             width: targetW,
             height: targetH,
             resolution: 1,
+            // Without it the texture keeps the frame of its first size
+            dynamic: true,
           });
           this.illuminationSprite.texture = this.illuminationRT;
         }
         this.rtWidth = targetW;
         this.rtHeight = targetH;
       }
-
-      const [ambR, ambG, ambB] = this.computeAmbientRgb(
-        effectiveDarkness,
-        input.dayNight,
-        input.isGm && !input.gmVisionPreview,
-        input.gmVision ?? false,
-      );
 
       const { x: tx, y: ty, scale: s } = input.stageTransform;
       const safeScale = Math.max(0.01, s);
@@ -571,7 +741,7 @@ export class LightingLayerRenderer {
         container: this.illuminationStage,
         target: this.illuminationRT,
         clear: true,
-        clearColor: [ambR, ambG, ambB, 1],
+        clearColor: [...ambient, 1],
         transform: this.rtMatrix,
       });
 
@@ -681,32 +851,75 @@ export class LightingLayerRenderer {
     }
   }
 
-  private computeAmbientRgb(
-    darkness: number,
-    dayNight: DayNightState | undefined,
-    gmOverview: boolean,
-    gmVision: boolean,
-  ): [number, number, number] {
-    // PF2e lights the darkness of the GM up to #d1ccff
-    const [floorR, floorG, floorB] = gmVision
-      ? [0.82, 0.8, 1]
-      : gmOverview
-        ? [0.34, 0.36, 0.44]
-        : [0.07, 0.08, 0.14];
-
-    let baseR = 1 + (floorR - 1) * darkness;
-    let baseG = 1 + (floorG - 1) * darkness;
-    let baseB = 1 + (floorB - 1) * darkness;
-
-    if (dayNight && dayNight.phase !== 'day') {
-      const [tr, tg, tb] = hexToRgb01(dayNight.ambientTintHex, 0x2c3558);
-      const tintAmt = dayNight.phase === 'night' ? 0.25 * darkness : 0.35 * darkness;
-      baseR = baseR * (1 - tintAmt) + baseR * tr * tintAmt;
-      baseG = baseG * (1 - tintAmt) + baseG * tg * tintAmt;
-      baseB = baseB * (1 - tintAmt) + baseB * tb * tintAmt;
+  /** Saturation, contrast and shadows of the map; without any the filter costs nothing. */
+  private colorScene(input: LightingRenderInput, ambience: SceneAmbience): void {
+    const { globalLight, backdropLayers = [] } = input;
+    const look = {
+      saturation: ambience.saturation + (globalLight?.saturation ?? 0),
+      contrast: globalLight?.contrast ?? 0,
+      shadows: ambience.shadows + (globalLight?.shadows ?? 0),
+    };
+    const matrix = sceneColorMatrix(look);
+    const key = matrix?.map((value) => value.toFixed(3)).join() ?? '';
+    if (key === this.sceneFilterKey) return;
+    this.sceneFilterKey = key;
+    this.backdropStale = true;
+    if (matrix) {
+      this.sceneFilter ??= new ColorMatrixFilter();
+      this.sceneFilter.matrix = matrix as unknown as ColorMatrix;
     }
+    for (const layer of backdropLayers) {
+      layer.filters = matrix && this.sceneFilter ? [this.sceneFilter] : [];
+    }
+  }
 
-    return [clamp(baseR, 0.04, 1), clamp(baseG, 0.04, 1), clamp(baseB, 0.06, 1)];
+  /** The global light as a lamp so far-reaching that the scene is all in its middle: only its colour counts. */
+  private globalLightSource(input: LightingRenderInput): ResolvedLightSource | null {
+    const { globalLight: light, sceneWidth, sceneHeight } = input;
+    if (!light?.color || light.alpha <= 0) return null;
+    const origin = { x: sceneWidth / 2, y: sceneHeight / 2 };
+    const radius = Math.hypot(sceneWidth, sceneHeight) * 16;
+    if (
+      this.wholeScene?.bounds.maxX !== sceneWidth ||
+      this.wholeScene.bounds.maxY !== sceneHeight
+    ) {
+      this.wholeScene = {
+        id: GLOBAL_LIGHT_ID,
+        polygon: new Float32Array([0, 0, sceneWidth, 0, sceneWidth, sceneHeight, 0, sceneHeight]),
+        bounds: { minX: 0, minY: 0, maxX: sceneWidth, maxY: sceneHeight },
+        origin,
+        radius,
+        fromCache: true,
+      };
+    }
+    return {
+      ...origin,
+      id: GLOBAL_LIGHT_ID,
+      sourceKind: 'ambient',
+      elevation: 0,
+      radius,
+      brightRadius: radius,
+      dimPx: radius,
+      brightPx: radius,
+      angle: 360,
+      rotation: 0,
+      walls: false,
+      negative: false,
+      priority: 0,
+      darknessRank: 0,
+      hidden: false,
+      isStatic: true,
+      color: light.color,
+      alpha: light.alpha,
+      attenuation: 0,
+      luminosity: light.luminosity,
+      saturation: light.saturation,
+      contrast: light.contrast,
+      shadows: 0,
+      coloration: light.coloration,
+      vision: false,
+      animation: { type: 'none', speed: 0, intensity: 0, reverse: false },
+    };
   }
 
   private getOrCreateLightEntry(id: string): LightMeshEntry {
@@ -718,8 +931,8 @@ export class LightingLayerRenderer {
       uvs: new Float32Array([0, 0, 1, 0, 0, 1]),
       indices: new Uint32Array([0, 1, 2]),
     });
-    const illumShader = createLightShaderInstance();
-    const colorShader = createLightShaderInstance();
+    const illumShader = createLightShaderInstance(this.coverRT.source);
+    const colorShader = createLightShaderInstance(this.coverRT.source);
 
     const illumState = State.for2d();
     illumState.blendMode = 'screen';
@@ -745,6 +958,8 @@ export class LightingLayerRenderer {
       illumMesh,
       colorMesh,
       seed: hashIdSeed(id),
+      pulse: 0,
+      pulseAt: 0,
     };
     this.entries.set(id, entry);
     return entry;
@@ -754,16 +969,37 @@ export class LightingLayerRenderer {
     entry: LightMeshEntry,
     input: LightingRenderInput,
   ): LightShaderInstance {
-    entry.backdropShader ??= createBackdropLightShaderInstance(this.ensureBackdropRT(input).source);
-    const { x, y, scale } = input.stageTransform;
-    const s = Math.max(0.01, scale);
-    entry.backdropShader.uLightBackdrop.set([
-      s / input.viewportWidth,
-      s / input.viewportHeight,
-      x / input.viewportWidth,
-      y / input.viewportHeight,
-    ]);
+    entry.backdropShader ??= createBackdropLightShaderInstance(
+      this.ensureBackdropRT(input).source,
+      this.coverRT.source,
+    );
     return entry.backdropShader;
+  }
+
+  /** Draws the roofs that keep light out. Returns their elevations: none, and the shaders do not look. */
+  private renderCover(input: LightingRenderInput): readonly number[] {
+    const { renderer, roofs, viewportWidth, viewportHeight } = input;
+    if (!renderer || !roofs || viewportWidth <= 0 || viewportHeight <= 0) return [];
+    const scale = lightmapScale(input.profile);
+    const width = Math.max(2, Math.round(viewportWidth * scale));
+    const height = Math.max(2, Math.round(viewportHeight * scale));
+    const m = this.coverMatrix;
+    const s = Math.max(0.01, input.stageTransform.scale) * scale;
+    const [x, y] = [input.stageTransform.x * scale, input.stageTransform.y * scale];
+    const isResized = this.coverRT.source.width !== width || this.coverRT.source.height !== height;
+    if (isResized) this.coverRT.resize(width, height, 1);
+    else if (input.backdropChanged === false && m.a === s && m.tx === x && m.ty === y) {
+      return roofs.elevations;
+    }
+    m.set(s, 0, 0, s, x, y);
+    renderer.render({
+      container: roofs.stage,
+      target: this.coverRT,
+      clear: true,
+      clearColor: [0, 0, 0, 1],
+      transform: m,
+    });
+    return roofs.elevations;
   }
 
   /** The texture keeps its source when the viewport changes, so shaders stay bound to it. */
@@ -814,7 +1050,7 @@ export class LightingLayerRenderer {
       entry.backdropShader.shader.destroy();
       entry.backdropShader = null;
     }
-    this.backdropRT.destroy(true);
+    releaseTexture(this.backdropRT);
     this.backdropRT = null;
     this.backdropStale = true;
   }
@@ -828,7 +1064,7 @@ export class LightingLayerRenderer {
       uvs: new Float32Array([0, 0, 1, 0, 0, 1]),
       indices: new Uint32Array([0, 1, 2]),
     });
-    const shader = createLightShaderInstance();
+    const shader = createLightShaderInstance(this.coverRT.source);
     const state = State.for2d();
     state.blendMode = 'screen';
     const mesh = new Mesh({ geometry, shader: shader.shader, state });
@@ -868,10 +1104,13 @@ export class LightingLayerRenderer {
       dv.geometry.destroy(true);
     }
     this.darkvisionEntries.length = 0;
-    this.illuminationRT?.destroy(true);
+    if (this.illuminationRT) releaseTexture(this.illuminationRT);
     this.illuminationRT = null;
+    releaseTexture(this.coverRT);
+    this.sceneFilter?.destroy();
     this.illuminationStage.destroy({ children: true });
     this.view.destroy({ children: true });
     this.controlsView.destroy({ children: true });
+    this.seenContext.destroy();
   }
 }

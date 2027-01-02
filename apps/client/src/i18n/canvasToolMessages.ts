@@ -3,6 +3,17 @@ import type { MessageDictionary } from '@delve/shared';
 /** Hint cards of the canvas tools, the HUD of tiles and drawings, and the clock of the world. */
 export const canvasToolMessagesRu: MessageDictionary = {
   game: {
+    newNote: {
+      title: 'Новая заметка',
+      name: 'Название',
+      namePlaceholder: 'Что здесь?',
+      makeEntry: 'Создать запись в журнале',
+      folder: 'Папка',
+      noFolder: 'Без папки',
+      create: 'Создать',
+      cancel: 'Отмена',
+      notYours: 'На карту можно положить только свою запись журнала',
+    },
     clips: {
       select: { name: 'Выбрать', how: 'Щелчок' },
       selectMany: { name: 'Выбрать несколько', how: 'Shift + щелчок или рамка' },
@@ -27,8 +38,18 @@ export const canvasToolMessagesRu: MessageDictionary = {
       corner: { name: 'Поставить вершину', how: 'Щелчок' },
       cornerUndo: { name: 'Убрать последнюю', how: 'Правый щелчок' },
       cornerDone: { name: 'Завершить', how: 'Двойной щелчок, Enter или первая вершина' },
-      chain: { name: 'Вести цепочку', how: 'Щелчок за щелчком' },
+      textFrame: { name: 'Новая надпись', how: 'Протянуть рамку' },
+      textAgain: { name: 'Изменить текст', how: 'Щелчок по рисунку' },
+      textDone: { name: 'Закончить', how: 'Enter; Shift + Enter — новая строка' },
+      dragFile: { name: 'Положить на карту', how: 'Перетащить файл из окна' },
+      placeFile: { name: 'В центр карты', how: 'Двойной щелчок по файлу' },
+      foreground: { name: 'Крыши и кроны', how: 'Новые тайлы лягут над токенами' },
+      chain: { name: 'Вести цепочку', how: 'Ctrl: тянуть, затем щёлкать' },
       chainEnd: { name: 'Прервать цепочку', how: 'Правый щелчок' },
+      joinWall: { name: 'Сдвинуть угол', how: 'Alt + перетащить конец стены' },
+      selectChain: { name: 'Выбрать цепочку', how: 'Alt + щелчок' },
+      door: { name: 'Открыть и закрыть дверь', how: 'Щелчок по значку; Alt — без звука' },
+      doorLock: { name: 'Запереть и отпереть', how: 'Правый щелчок по значку' },
       target: { name: 'Выбрать цель', how: 'Щелчок' },
       targetMany: { name: 'Несколько целей', how: 'Shift + щелчок или рамка' },
       measure: { name: 'Измерить', how: 'Щелчок и движение мыши' },
@@ -48,6 +69,12 @@ export const canvasToolMessagesRu: MessageDictionary = {
     objectHud: {
       lock: 'Закрепить на месте',
       unlock: 'Снять закрепление',
+      play: 'Запустить видео',
+      pause: 'Остановить видео',
+    },
+    textEditor: {
+      label: 'Текст рисунка',
+      placeholder: 'Новый текст',
     },
     clock: {
       title: 'Часы мира',
@@ -93,6 +120,8 @@ export const canvasToolMessagesRu: MessageDictionary = {
       playersCanViewHint: 'Игроки могут открыть часы мира, но не переводить их.',
       showButton: 'Кнопка часов',
       showButtonHint: 'Показывать часы среди инструментов слоя «Токены».',
+      syncDarkness: 'Синхронизировать темноту',
+      syncDarknessHint: 'Темнота сцен следует за временем суток, если у сцены не выбрано иное.',
       dawn: 'Рассвет',
       dawnHint: 'Начало утренних сумерек.',
       dusk: 'Закат',
@@ -106,6 +135,17 @@ export const canvasToolMessagesRu: MessageDictionary = {
 
 export const canvasToolMessagesEn: MessageDictionary = {
   game: {
+    newNote: {
+      title: 'New note',
+      name: 'Name',
+      namePlaceholder: 'What is here?',
+      makeEntry: 'Create a journal entry for it',
+      folder: 'Folder',
+      noFolder: 'Without a folder',
+      create: 'Create',
+      cancel: 'Cancel',
+      notYours: 'Only your own journal entries can be put on the map',
+    },
     clips: {
       select: { name: 'Select', how: 'Click' },
       selectMany: { name: 'Select several', how: 'Shift + click, or drag a frame' },
@@ -130,8 +170,18 @@ export const canvasToolMessagesEn: MessageDictionary = {
       corner: { name: 'Add a corner', how: 'Click' },
       cornerUndo: { name: 'Remove the last one', how: 'Right click' },
       cornerDone: { name: 'Finish', how: 'Double click, Enter or the first corner' },
-      chain: { name: 'Draw a chain', how: 'Click after click' },
+      textFrame: { name: 'New text', how: 'Drag a frame' },
+      textAgain: { name: 'Change a text', how: 'Click its drawing' },
+      textDone: { name: 'Finish', how: 'Enter; Shift + Enter: new line' },
+      dragFile: { name: 'Put on the map', how: 'Drag a file from the window' },
+      placeFile: { name: 'To the map centre', how: 'Double click a file' },
+      foreground: { name: 'Roofs and treetops', how: 'New tiles lie above the tokens' },
+      chain: { name: 'Draw a chain', how: 'Ctrl: drag, then click' },
       chainEnd: { name: 'End the chain', how: 'Right click' },
+      joinWall: { name: 'Move a corner', how: 'Alt + drag the end of a wall' },
+      selectChain: { name: 'Select the chain', how: 'Alt + click' },
+      door: { name: 'Open and close a door', how: 'Click its icon; Alt for no sound' },
+      doorLock: { name: 'Lock and unlock', how: 'Right click its icon' },
       target: { name: 'Target', how: 'Click' },
       targetMany: { name: 'Several targets', how: 'Shift + click, or drag a frame' },
       measure: { name: 'Measure', how: 'Click and move the mouse' },
@@ -151,6 +201,12 @@ export const canvasToolMessagesEn: MessageDictionary = {
     objectHud: {
       lock: 'Lock in place',
       unlock: 'Unlock',
+      play: 'Play video',
+      pause: 'Pause video',
+    },
+    textEditor: {
+      label: 'Text of the drawing',
+      placeholder: 'New text',
     },
     clock: {
       title: 'World Clock',
@@ -196,6 +252,9 @@ export const canvasToolMessagesEn: MessageDictionary = {
       playersCanViewHint: 'Players can open the clock but not change it.',
       showButton: 'Clock Button',
       showButtonHint: 'Show the clock among the tools of the Tokens layer.',
+      syncDarkness: 'Synchronize Darkness',
+      syncDarknessHint:
+        'The darkness of scenes reflects the time of day, unless a scene is set otherwise.',
       dawn: 'Time of Dawn',
       dawnHint: 'The start of the morning twilight.',
       dusk: 'Time of Dusk',

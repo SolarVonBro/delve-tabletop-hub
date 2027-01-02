@@ -216,6 +216,23 @@ describe('PF2e token bars typed on the canvas', () => {
     expect(focusAfter('set-focus:-4')).toBe(0);
   });
 
+  it('sees in the dark only with darkvision, and as far as that reaches', () => {
+    const token = createDocument('Token', { sight: { enabled: true, range: 60 } });
+    const rangeWith = (senses: unknown[]): Array<number | null | undefined> => {
+      const { sight, detectionModes } = sync(token, npc({ senses }), { isCreate: true });
+      return [sight.range, detectionModes.find((mode) => mode.id === 'basicSight')?.range];
+    };
+    expect(rangeWith([])).toEqual([0, 0]);
+    expect(rangeWith([{ type: 'low-light-vision', acuity: 'precise', range: null }])).toEqual([
+      0, 0,
+    ]);
+    expect(rangeWith([{ type: 'darkvision', acuity: 'precise', range: null }])).toEqual([
+      null,
+      null,
+    ]);
+    expect(rangeWith([{ type: 'darkvision', acuity: 'precise', range: 30 }])).toEqual([30, 30]);
+  });
+
   it('syncs familiar size, RBV senses, TokenLight and fly movement speed', () => {
     const master = createPf2eActor('character', 'Mira', { details: { level: 3 } }, [], {
       id: 'mira-tok',

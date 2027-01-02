@@ -1,36 +1,13 @@
 import {
+  RegionWatch,
   WallBvh,
   findGridPath,
   getEffectiveWallRestriction,
-  pointInRegion,
+  type PathPoint,
   type Point,
 } from '@delve/engine';
 import type { TokenMoveValidator } from '@delve/networking';
-import { isGamemaster, type SceneDocument, type TokenDocument } from '@delve/shared';
-
-/** How far from its destination a teleported token may land and still count as teleported. */
-const TELEPORT_TOLERANCE_PX = 1;
-
-function isTeleport(
-  scene: SceneDocument,
-  token: TokenDocument,
-  center: Point,
-  x: number,
-  y: number,
-): boolean {
-  return scene.regions.some(
-    (region) =>
-      region.behaviors.some(
-        (b) =>
-          b.type === 'teleport' &&
-          (b.destinationSceneId === null || b.destinationSceneId === scene.id) &&
-          b.destinationX !== null &&
-          b.destinationY !== null &&
-          Math.abs(b.destinationX - x) <= TELEPORT_TOLERANCE_PX &&
-          Math.abs(b.destinationY - y) <= TELEPORT_TOLERANCE_PX,
-      ) && pointInRegion(center, token.elevation, region),
-  );
-}
+import { isGamemaster, type SceneDocument } from '@delve/shared';
 
 /**
  * The host's own wall check for players' moves: the player's canvas checks too, but it can be skipped
@@ -40,11 +17,15 @@ function isTeleport(
  * - Without them the peer only said where the token ended up. A straight line through a wall is then
  *   accepted only if a walkable way around exists, so a drag around a corner is not refused, while a
  *   closed room stays closed.
- * - A region teleport is free to cross walls; game masters are not checked.
+ * - A region that does something with the token keeps it on its way: the move ends there, and the region
+ *   works from there. Players do not know such regions, so their canvas cannot do it.
+ *
+ * Game masters are not checked.
  */
 export function createWallMoveValidator(): TokenMoveValidator {
   // Versions of a scene share an unchanged wall list, so the index is rebuilt only when walls change.
   const indexes = new WeakMap<SceneDocument['walls'], WallBvh>();
+  const regions = new RegionWatch();
   const indexOf = (scene: SceneDocument): WallBvh => {
     let bvh = indexes.get(scene.walls);
     if (!bvh) {
@@ -54,10 +35,11 @@ export function createWallMoveValidator(): TokenMoveValidator {
     return bvh;
   };
 
-  return ({ scene, token, x, y, waypoints, user }) => {
-    if (isGamemaster(user) || (token.x === x && token.y === y)) return { allowed: true };
+  return ({ scene, token, x, y, elevation, movementAction, waypoints, user }) => {
+    const height = elevation ?? token.elevation;
+    if (isGamemaster(user)) return { allowed: true };
+    if (token.x === x && token.y === y && height === token.elevation) return { allowed: true };
     const bvh = indexOf(scene);
-    if (bvh.size === 0) return { allowed: true };
 
     const halfW = token.width * scene.grid.size * 0.5;
     const halfH = token.height * scene.grid.size * 0.5;
@@ -68,24 +50,47 @@ export function createWallMoveValidator(): TokenMoveValidator {
     const isFree = (points: readonly (Point & { elevation?: number })[]): boolean =>
       points.every((point, i) => {
         const start = points[i - 1];
-        const elevation = start?.elevation ?? token.elevation;
+        const at = start?.elevation ?? token.elevation;
         return (
           !start ||
           !bvh.checkMovementCollision(
             start,
             point,
-            (entry) => getEffectiveWallRestriction(entry.wall, 'move', start, elevation) !== 'none',
+            (entry) => getEffectiveWallRestriction(entry.wall, 'move', start, at) !== 'none',
           ).blocked
         );
       });
-
-    if (isFree([from, ...(waypoints ?? []).map((p) => ({ ...p, ...centerAt(p) })), to]))
-      return { allowed: true };
-    if (isTeleport(scene, token, from, x, y)) return { allowed: true };
-    if (!waypoints) {
+    /** The corners of the way around the walls, when the peer did not tell the path. */
+    let around: readonly Point[] = [];
+    const isReachable = (): boolean => {
+      if (bvh.size === 0) return true;
+      if (isFree([from, ...(waypoints ?? []).map((p) => ({ ...p, ...centerAt(p) })), to])) {
+        return true;
+      }
+      if (waypoints) return false;
       const path = findGridPath(from, to, { grid: scene.grid, bvh, elevation: token.elevation });
-      if (path.found && isFree([from, ...path.worldPoints, to])) return { allowed: true };
+      if (!path.found || !isFree([from, ...path.worldPoints, to])) return false;
+      around = path.worldPoints.slice(1, -1).map((p) => ({ x: p.x - halfW, y: p.y - halfH }));
+      return true;
+    };
+    if (!isReachable()) return { allowed: false, reason: 'A wall blocks this move.' };
+
+    let last = token.elevation;
+    const corners = (waypoints ?? around).map((p: Point & { elevation?: number }): PathPoint => {
+      last = p.elevation ?? last;
+      return { x: p.x, y: p.y, elevation: last };
+    });
+    const start = { x: token.x, y: token.y, elevation: token.elevation };
+    const stop = regions.stopOnTheWay(
+      scene,
+      token,
+      [start, ...corners, { x, y, elevation: height }],
+      { action: movementAction ?? token.movementAction, isGm: false },
+    );
+    if (stop) {
+      const { x, y, elevation, waypoints } = stop;
+      return { allowed: true, x, y, elevation, waypoints };
     }
-    return { allowed: false, reason: 'A wall blocks this move.' };
+    return corners.length > 0 ? { allowed: true, waypoints: corners } : { allowed: true };
   };
 }

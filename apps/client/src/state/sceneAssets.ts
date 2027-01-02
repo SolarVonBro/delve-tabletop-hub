@@ -63,15 +63,22 @@ export async function requestAssetFromHost(
   }
 }
 
+/** Hash of a picture: an `asset:<hash>` source or a resolved Delve image. */
+export function pictureHash(
+  src: string | null,
+  resolveExternal?: (src: string) => string | null,
+): string | null {
+  if (!src) return null;
+  if (isAssetSrc(src)) return src.slice(ASSET_SRC_PREFIX.length) || null;
+  return resolveExternal?.(src) ?? null;
+}
+
 /** Hash of a scene background: `assetHash`, an `asset:<hash>` source or a resolved Delve image. */
 export function sceneBackgroundHash(
   scene: Pick<SceneDocument, 'background'>,
   resolveExternal?: (src: string) => string | null,
 ): string | null {
-  if (scene.background.assetHash) return scene.background.assetHash;
-  const src = scene.background.src;
-  if (isAssetSrc(src)) return src.slice(ASSET_SRC_PREFIX.length) || null;
-  return src && resolveExternal ? resolveExternal(src) : null;
+  return scene.background.assetHash || pictureHash(scene.background.src, resolveExternal);
 }
 
 export interface SceneAssetCacheOptions {
@@ -140,7 +147,9 @@ export class SceneAssetCache {
         // Avoid unnecessary lossy WebP re-encoding for maps that fit directly within GPU texture budget (<= 2048px)
         if (!this.options.slice && typeof createImageBitmap === 'function') {
           try {
-            const blob = new Blob([asset.data as Uint8Array<ArrayBuffer>], { type: asset.mimeType });
+            const blob = new Blob([asset.data as Uint8Array<ArrayBuffer>], {
+              type: asset.mimeType,
+            });
             const bmp = await createImageBitmap(blob);
             const w = bmp.width;
             const h = bmp.height;

@@ -134,6 +134,12 @@ export function describeTokenText(
       },
     };
   }
+  if (entry.kind === 'text') {
+    return {
+      text: entry.text,
+      style: { color: Number.parseInt(entry.color.slice(1, 7), 16), fontSize: 28, direction: 'up' },
+    };
+  }
   const name = entry.slug ? conditionName(entry.slug) : entry.name;
   const value = entry.value && !/ \d+$/.test(name) ? ` ${entry.value}` : '';
   return {

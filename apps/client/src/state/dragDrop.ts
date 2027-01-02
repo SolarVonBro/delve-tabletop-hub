@@ -15,7 +15,9 @@ export type DragDocumentKind =
   | 'Macro'
   | 'RollTable'
   | 'Cards'
-  | 'CompendiumEntry';
+  | 'CompendiumEntry'
+  /** A picture or a video of the library: on the map it becomes a tile. */
+  | 'File';
 
 export interface DelveDragPayload {
   kind: DragDocumentKind;
@@ -33,6 +35,8 @@ export interface DelveDragPayload {
   fromSlot?: number;
   /** Slot of the Persistent HUD this shortcut was dragged from. */
   fromShortcut?: number;
+  /** Page of a journal entry. */
+  pageId?: string;
   actorId?: string;
   itemId?: string;
   actionKind?: 'strike' | 'spell' | 'skill' | 'save' | 'item' | 'action';
@@ -41,6 +45,8 @@ export interface DelveDragPayload {
   hud?: HudShortcutSource;
   /** Token whose HUD the drag started in. */
   tokenId?: string;
+  /** How many pixels of a picture go for a square of the map (the tile browser). */
+  tileSize?: number;
 }
 
 const CARD_KINDS = ['strike', 'spell', 'skill', 'save', 'item'] as const;
@@ -115,6 +121,7 @@ export function readDragPayload(ev: DragEvent): DelveDragPayload | null {
       name: typeof parsed.name === 'string' ? parsed.name : parsed.id,
       img: parsed.img ?? null,
     };
+    if (typeof parsed.tileSize === 'number') result.tileSize = parsed.tileSize;
     if (parsed.packId !== undefined) result.packId = parsed.packId;
     if (parsed.documentType !== undefined) result.documentType = parsed.documentType;
     if (parsed.itemType !== undefined) result.itemType = parsed.itemType;
@@ -124,6 +131,7 @@ export function readDragPayload(ev: DragEvent): DelveDragPayload | null {
     if (parsed.rawDocument !== undefined) result.rawDocument = parsed.rawDocument;
     if (parsed.fromSlot !== undefined) result.fromSlot = parsed.fromSlot;
     if (typeof parsed.fromShortcut === 'number') result.fromShortcut = parsed.fromShortcut;
+    if (typeof parsed.pageId === 'string') result.pageId = parsed.pageId;
     if (parsed.actorId !== undefined) result.actorId = parsed.actorId;
     if (parsed.itemId !== undefined) result.itemId = parsed.itemId;
     if (parsed.actionKind !== undefined) result.actionKind = parsed.actionKind;
@@ -177,6 +185,7 @@ export function dragPayloadToHotbarBinding(
     Scene: 'scene',
     Playlist: 'playlist',
     Cards: null,
+    File: null,
     CompendiumEntry: payload.documentType === 'Actor' ? 'actor' : 'item',
   };
   const mapped = kindMap[payload.kind];

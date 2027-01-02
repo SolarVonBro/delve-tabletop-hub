@@ -36,4 +36,11 @@ export {
   createStorageTileLoader,
 } from './tileRenderer.js';
 
+export {
+  ScenePicture,
+  boundsInPicture,
+  placeOfPicture,
+  type PicturePlace,
+} from './scenePicture.js';
+
 export { sliceImageAssetToPyramid, type SliceImageAssetOptions } from './tileSlicerClient.js';

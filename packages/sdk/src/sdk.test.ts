@@ -445,6 +445,7 @@ describe('Phase 8 — PluginManager, No-Restart Toggle, Fault Isolation & GameSy
           ],
         });
         ctx.registerGridRules({
+          style: 'solidLines',
           diagonals: '5-10-5',
           defaultDistance: 5,
           defaultUnits: 'фт',
@@ -560,7 +561,7 @@ describe('Phase 8 — Universal VTT (.dd2vtt / .uvtt) 1-Click Scene Importer', (
     expect(result.scene.lights[0]?.config.color).toBe('#ffb050');
     expect(result.scene.lights[0]?.config.dim).toBe(25);
     expect(result.scene.lights[0]?.config.bright).toBe(12.5);
-    expect(result.scene.lights[0]?.config.animation.type).toBe('torch');
+    expect(result.scene.lights[0]?.config.animation.type).toBe('flame');
     expect(result.scene.darkness).toBeGreaterThan(0.75);
 
     // Embedded PNG decoded and persisted into StorageAdapter with matching SHA-256
@@ -589,6 +590,67 @@ describe('Phase 8 — Foundry VTT JSON Importer (v10–v13)', () => {
     expect(split.secretHtml).toContain('@UUID[JournalEntry.j9]{Ловушка}');
   });
 
+  it('imports tiles of every Foundry generation and the look of drawings', () => {
+    const at = { x: 0, y: 0, width: 100, height: 100 };
+    const tilesOf = (tiles: object[], coreVersion: string) =>
+      importFoundryScene({ name: 'Двор', tiles, _stats: { coreVersion } }).scene.tiles;
+
+    const [flagged, video] = tilesOf(
+      [
+        { ...at, overhead: true, roof: true, occlusion: { mode: 1 } },
+        {
+          ...at,
+          texture: { src: 'fire.webm', scaleX: -1, alphaThreshold: 0.5 },
+          occlusion: { mode: 4 },
+          video: { loop: false, autoplay: false, volume: 0.3 },
+        },
+      ],
+      '11.315',
+    );
+    expect(flagged).toMatchObject({ elevation: 20, restrictions: { light: true, weather: true } });
+    expect(video).toMatchObject({
+      elevation: 0,
+      texture: { scaleX: -1, alphaThreshold: 0.5 },
+      occlusion: { mode: 'vision' },
+      video: { loop: false, autoplay: false, volume: 0.3, playback: null },
+    });
+    const bits = tilesOf(
+      [
+        { ...at, occlusion: { mode: 4 } },
+        { ...at, occlusion: { mode: 8 } },
+      ],
+      '14.1',
+    );
+    expect(bits.map(({ occlusion }) => occlusion.mode)).toEqual(['radial', 'vision']);
+
+    const { scene } = importFoundryScene({
+      name: 'Двор',
+      _stats: { coreVersion: '12.331' },
+      drawings: [
+        {
+          ...at,
+          shape: { type: 'p', width: 10, height: 10, points: [0, 0, 10, 10, 0, 10] },
+          bezierFactor: 0.5,
+          fillType: 2,
+          texture: 'tiles/brick.webp',
+          fontFamily: 'Signika',
+          textAlpha: 0.4,
+          sort: 7,
+          interface: true,
+        },
+      ],
+    });
+    expect(scene.drawings[0]).toMatchObject({
+      bezierFactor: 1,
+      fillType: 'pattern',
+      texture: 'tiles/brick.webp',
+      fontFamily: 'Signika',
+      textAlpha: 0.4,
+      sort: 7,
+      interface: true,
+    });
+  });
+
   it('imports a Foundry v12/v13 Scene with wall-height, negative light, overhead tile, and Region', () => {
     const { scene, warnings } = importFoundryScene({
       _id: 'fvtt_scene_01',
@@ -597,7 +659,17 @@ describe('Phase 8 — Foundry VTT JSON Importer (v10–v13)', () => {
       height: 1800,
       grid: { type: 2, size: 100, distance: 5, units: 'ft', color: '#c9b07a', alpha: 0.3 },
       background: { src: 'worlds/dark/castle.webp' },
-      environment: { darknessLevel: 0.65, globalLight: { enabled: false } },
+      environment: {
+        darknessLevel: 0.65,
+        darknessLock: true,
+        globalLight: { enabled: false, bright: true, darkness: { min: 0, max: 0.5 } },
+        dark: { hue: 0.5, intensity: 0.2, luminosity: -0.4 },
+      },
+      fog: {
+        exploration: true,
+        overlay: 'https://example.com/fog.webp',
+        colors: { explored: '#112233' },
+      },
       walls: [
         {
           _id: 'w1',
@@ -608,6 +680,8 @@ describe('Phase 8 — Foundry VTT JSON Importer (v10–v13)', () => {
           sound: 20,
           door: 1,
           ds: 2,
+          doorSound: 'jail',
+          animation: { type: 'slide', texture: 'gate.webp', duration: 600, direction: -1 },
           flags: { 'wall-height': { bottom: 0, top: 15 } },
         },
       ],
@@ -648,21 +722,82 @@ describe('Phase 8 — Foundry VTT JSON Importer (v10–v13)', () => {
           ],
         },
       ],
-      notes: [{ _id: 'n1', x: 250, y: 250, text: 'Вход', entryId: 'j1' }],
+      notes: [
+        { _id: 'n1', x: 250, y: 250, text: 'Вход', entryId: 'j1' },
+        {
+          _id: 'n2',
+          texture: { src: 'icons/svg/castle.svg', tint: '#ff0000' },
+          iconSize: 20,
+          fontFamily: 'Signika',
+          fontSize: 48,
+          textAnchor: 4,
+          global: true,
+        },
+        { _id: 'n3', texture: { src: 'worlds/mine/pin.webp' } },
+      ],
+      sounds: [
+        {
+          _id: 's1',
+          path: 'rain.ogg',
+          radius: 30,
+          walls: false,
+          effects: { base: {}, muffled: { type: 'lowpass', intensity: 7 } },
+        },
+      ],
     });
 
     expect(scene.id).toBe('fvtt_scene_01');
     expect(scene.grid.type).toBe('hex-odd-r');
-    expect(scene.darkness).toBe(0.65);
+    expect(scene).toMatchObject({
+      darkness: 0.65,
+      darknessLock: true,
+      globalLight: { enabled: false, bright: true, darknessMax: 0.5 },
+      environment: { cycle: true, dark: { hue: 180, intensity: 0.2, luminosity: -0.4 } },
+      fogOverlay: 'https://example.com/fog.webp',
+      fogColors: { unexplored: null, explored: '#112233' },
+    });
     expect(scene.walls[0]?.door).toBe('door');
     expect(scene.walls[0]?.ds).toBe('locked');
+    expect(scene.walls[0]?.doorSound).toBe('jail');
+    expect(scene.walls[0]?.animation).toEqual({
+      type: 'slide',
+      texture: 'gate.webp',
+      flip: false,
+      double: false,
+      direction: -1,
+      durationMs: 600,
+      strength: 1,
+    });
     expect(scene.walls[0]?.elevation).toEqual({ bottom: 0, top: 15 });
     expect(scene.lights[0]?.config.negative).toBe(true);
     expect(scene.lights[0]?.config.darknessRank).toBe(4);
-    expect(scene.tiles[0]?.overhead).toBe(true);
-    expect(scene.tiles[0]?.occlusion.mode).toBe('roof');
+    expect(scene.tiles[0]).toMatchObject({
+      elevation: 15,
+      restrictions: { light: true, weather: true },
+      occlusion: { mode: 'fade', alpha: 0.1 },
+    });
     expect(scene.regions[0]?.behaviors[0]?.type).toBe('teleport');
-    expect(scene.notes).toHaveLength(1);
+    expect(scene.notes).toMatchObject([
+      { text: 'Вход', icon: 'book', textAnchor: 'bottom', fontSize: 32, global: false },
+      {
+        icon: 'castle',
+        iconTint: '#ff0000',
+        iconSize: 32,
+        fontFamily: '',
+        fontSize: 48,
+        textAnchor: 'right',
+        global: true,
+      },
+      { icon: 'worlds/mine/pin.webp' },
+    ]);
+    expect(scene.sounds[0]).toMatchObject({
+      path: 'rain.ogg',
+      walls: false,
+      effects: {
+        base: { type: 'none', intensity: 5 },
+        muffled: { type: 'lowpass', intensity: 7 },
+      },
+    });
     expect(warnings).toHaveLength(1); // local Foundry background path notice
   });
 
@@ -834,6 +969,41 @@ describe('Phase 8 — Portable World Backup & Restore (.delveworld.zip)', () => 
       onlyReferencedAssets: true,
     });
     expect(trimmedExport.manifest.assetCount).toBe(1);
+  });
+
+  it('switches the scripts of regions off in an archive, and leaves their other behaviours on', async () => {
+    const [from, to] = [new MemoryStorageAdapter(), new MemoryStorageAdapter()];
+    await Promise.all([from.open(), to.open()]);
+    const worldId = 'world_scripts';
+    const on = { name: '', disabled: false };
+    const scene = createDocument('Scene', {
+      name: 'Trap',
+      regions: [
+        createDocument('Region', {
+          name: 'Pit',
+          behaviors: [
+            { ...on, id: 's', type: 'executeScript', source: "api.notify('hi')", trusted: true },
+            { ...on, id: 'p', type: 'pauseGame', once: true },
+          ],
+        }),
+      ],
+    });
+    await from.putDocument(
+      worldId,
+      'World',
+      createDocument('World', { title: 'W' }, { id: worldId }),
+    );
+    await from.putDocument(worldId, 'Scene', scene);
+    const { bytes } = await exportWorldBackupZip(from, worldId, {
+      coreVersion: SDK_PACKAGE_VERSION,
+    });
+    await importWorldBackupZip(to, bytes, { overwrite: true });
+
+    const restored = await to.getDocument(worldId, 'Scene', scene.id);
+    expect(restored?.regions[0]?.behaviors).toMatchObject([
+      { id: 's', disabled: true, trusted: false, source: "api.notify('hi')" },
+      { id: 'p', disabled: false },
+    ]);
   });
 });
 

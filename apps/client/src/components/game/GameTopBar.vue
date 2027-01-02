@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import type { ConnectionQuality, ConnectionRoute, ConnectionState } from '@delve/networking';
-import type { SceneDocument } from '@delve/shared';
+import { OWNERSHIP_LEVELS, type SceneDocument } from '@delve/shared';
 import {
   DuiBadge,
   DuiIcon,
@@ -19,6 +19,8 @@ const props = defineProps<{
   viewedSceneId: string;
   activeSceneId: string;
   isGm: boolean;
+  /** The scene has a journal the viewer may read. */
+  hasNotes: (scene: SceneDocument) => boolean;
   paused: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -45,6 +47,9 @@ const emit = defineEmits<{
   'view-scene': [sceneId: string];
   'activate-scene': [sceneId: string];
   'preload-scene': [sceneId: string];
+  'open-scene-notes': [sceneId: string];
+  'toggle-scene-navigation': [sceneId: string];
+  'sort-scenes': [sceneIds: string[]];
   'duplicate-scene': [sceneId: string];
   'reset-scene-fog': [sceneId: string];
   'delete-scene': [sceneId: string];
@@ -66,16 +71,52 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
+/** As in Foundry the GM has the scenes of the bar and the two in use; the others are in the directory. */
 const visibleScenes = computed(() =>
-  props.scenes.filter((s) => props.isGm || s.navigation || s.id === props.viewedSceneId),
+  props.scenes
+    .filter(
+      ({ id, navigation }) =>
+        navigation || id === props.viewedSceneId || id === props.activeSceneId,
+    )
+    .sort((a, b) => a.navOrder - b.navOrder || a.sort - b.sort || a.createdAt - b.createdAt),
 );
+
+// The GM puts the bar in order by dragging
+const dragged = ref<string | null>(null);
+const dropAt = ref<string | null>(null);
+function dropScene(): void {
+  const [from, to] = [dragged.value, dropAt.value];
+  dragged.value = null;
+  dropAt.value = null;
+  if (!from || !to || from === to) return;
+  const ids = visibleScenes.value.map(({ id }) => id);
+  const place = ids.indexOf(to);
+  ids.splice(ids.indexOf(from), 1);
+  ids.splice(place, 0, from);
+  emit('sort-scenes', ids);
+}
 
 function sceneLabel(scene: SceneDocument): string {
   return scene.navName?.trim() || scene.name;
 }
 
+const isForGmOnly = ({ ownership }: SceneDocument): boolean =>
+  ![ownership.default, ...Object.values(ownership.users)].some(
+    (level) => level >= OWNERSHIP_LEVELS.LIMITED,
+  );
+
 function onSceneContextMenu(ev: MouseEvent, scene: SceneDocument): void {
-  if (!props.isGm) return;
+  const notes: MenuEntry = {
+    id: 'notes',
+    label: t('game.topBar.sceneNotes'),
+    icon: 'scroll-text',
+    onSelect: () => emit('open-scene-notes', scene.id),
+  };
+  const ownNotes = props.hasNotes(scene) ? [notes] : [];
+  if (!props.isGm) {
+    if (ownNotes.length > 0) openContextMenu(ev, ownNotes);
+    return;
+  }
   const entries: MenuEntry[] = [
     {
       id: 'activate',
@@ -97,11 +138,19 @@ function onSceneContextMenu(ev: MouseEvent, scene: SceneDocument): void {
       icon: 'settings',
       onSelect: () => emit('configure-scene', scene.id),
     },
+    ...ownNotes,
     {
       id: 'preload',
       label: t('game.topBar.preloadScene'),
       icon: 'download',
       onSelect: () => emit('preload-scene', scene.id),
+    },
+    {
+      id: 'navigation',
+      label: t('game.topBar.toggleNavigation'),
+      icon: scene.navigation ? 'eye-off' : 'eye',
+      disabled: scene.id === props.activeSceneId,
+      onSelect: () => emit('toggle-scene-navigation', scene.id),
     },
     { separator: true },
     {
@@ -154,12 +203,25 @@ function onSceneContextMenu(ev: MouseEvent, scene: SceneDocument): void {
           :class="{
             viewed: scene.id === viewedSceneId,
             active: scene.id === activeSceneId,
+            'drop-at': dragged !== null && dropAt === scene.id && dragged !== scene.id,
           }"
+          :draggable="isGm"
+          @dragstart="dragged = scene.id"
+          @dragover="dragged !== null && ($event.preventDefault(), (dropAt = scene.id))"
+          @dragend="((dragged = null), (dropAt = null))"
+          @drop.prevent.stop="dropScene"
           @click="emit('view-scene', scene.id)"
           @dblclick="isGm && emit('configure-scene', scene.id)"
           @contextmenu="onSceneContextMenu($event, scene)"
         >
           <span v-if="scene.id === activeSceneId" class="active-dot" aria-hidden="true" />
+          <DuiIcon
+            v-if="isGm && isForGmOnly(scene)"
+            v-tooltip="t('game.topBar.onlyGmSees')"
+            name="lock"
+            :size="11"
+            :aria-label="t('game.topBar.onlyGmSees')"
+          />
           <span class="scene-name">{{ sceneLabel(scene) }}</span>
         </button>
 
@@ -389,6 +451,11 @@ function onSceneContextMenu(ev: MouseEvent, scene: SceneDocument): void {
   color: var(--dui-accent);
   border-color: var(--dui-accent);
   font-weight: 600;
+}
+
+.scene-pill.drop-at {
+  border-color: var(--dui-accent);
+  border-style: dashed;
 }
 
 .active-dot {

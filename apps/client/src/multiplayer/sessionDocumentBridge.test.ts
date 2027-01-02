@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ChatController,
   CombatTrackerEngine,
+  JournalController,
   MemoryStorageAdapter,
   OWNERSHIP_LEVELS,
   USER_ROLES,
@@ -36,15 +37,23 @@ function makeSink(initialActors: ActorDocument[] = []) {
     actorIds: [] as string[],
     paused: false,
     items: [] as ItemDocument[],
+    journals: 0,
   };
   let itemsChanged = (): void => undefined;
   const chat = new ChatController();
   const tracker = new CombatTrackerEngine();
+  const journalCtrl = new JournalController();
   const sink: SessionDocumentSink = {
     combats: {
       tracker,
       onRemote: () => {
         state.combats += 1;
+      },
+    },
+    journals: {
+      controller: journalCtrl,
+      onRemote: () => {
+        state.journals += 1;
       },
     },
     items: {
@@ -80,7 +89,7 @@ function makeSink(initialActors: ActorDocument[] = []) {
       },
     },
   };
-  return { state, chat, tracker, sink };
+  return { state, chat, tracker, journalCtrl, sink };
 }
 
 async function setup(rollResolver?: PlayerRollResolver) {
@@ -190,6 +199,40 @@ describe('session document bridge (phase 19)', () => {
     gmSide.sink.items!.set([secret]);
     await expect.poll(seen).toEqual([]);
     expect(host.listDocuments('Item')).toHaveLength(1);
+  });
+
+  it('shares the journal by its access, and a text that is being written in parts', async () => {
+    const { gmSide, playerSide, host } = await setup();
+    const gm = gmSide.journalCtrl;
+    const seen = () => playerSide.journalCtrl.listEntries().map(({ name }) => name);
+    const make = (name: string, level: number) =>
+      gm.createEntry({ name, ownership: { default: level as never, users: {} } });
+    make('Plot', OWNERSHIP_LEVELS.NONE);
+    const inn = make('Inn', OWNERSHIP_LEVELS.OBSERVER);
+    await expect.poll(seen).toEqual(['Inn']);
+
+    const sent: string[] = [];
+    host.onMutation(({ collection }) => sent.push(collection));
+    const page = gm.addPage(inn.id, { type: 'text', name: 'Bar', content: '' });
+    for (const content of ['A', 'Al', 'Ale']) gm.updateTextPage(inn.id, page.id, { content });
+    const text = () => playerSide.journalCtrl.getEntry(inn.id)?.pages.at(-1);
+    await expect.poll(text).toMatchObject({ name: 'Bar', content: 'Ale' });
+    expect(sent.filter((collection) => collection === 'JournalEntry')).toHaveLength(1);
+
+    gm.updateEntry(inn.id, { ownership: { default: OWNERSHIP_LEVELS.NONE, users: {} } });
+    await expect.poll(seen).toEqual([]);
+    gm.deleteEntry(inn.id);
+    await expect.poll(() => host.listDocuments('JournalEntry').length).toBe(1);
+  });
+
+  it('gives the GM an entry that came to the host from elsewhere, once', async () => {
+    const { gmSide, host } = await setup();
+    const sent: string[] = [];
+    host.upsertDocument('JournalEntry', createDocument('JournalEntry', { name: 'Diary' }));
+    expect(gmSide.journalCtrl.listEntries().map(({ name }) => name)).toEqual(['Diary']);
+    host.onMutation(({ collection }) => sent.push(collection));
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(sent).toEqual([]);
   });
 
   it('both sides know who is in the world', async () => {

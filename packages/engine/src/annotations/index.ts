@@ -1,6 +1,13 @@
-export { DrawingLayerRenderer } from './drawingRenderer.js';
+export { DrawingLayerRenderer, drawingTextStyle } from './drawingRenderer.js';
+export { isClosedLine, smoothLine } from './drawingPath.js';
 
-export { NoteLayerRenderer, buildNotePreview, type NoteHoverPreview } from './noteManager.js';
+export {
+  NoteLayerRenderer,
+  buildNotePreview,
+  notePicture,
+  noteTitle,
+  type NoteHoverPreview,
+} from './noteManager.js';
 
 export { SoundLayerRenderer } from './soundRenderer.js';
 

@@ -46,6 +46,7 @@ export function createSystemPlugin(options: SystemBundleLoadOptions = {}): GameS
   const basePlugin = createPf2eSystemPlugin({
     getWorldActors: options.getWorldActors,
     getEncounter: options.getEncounter,
+    getPlace: options.getPlace,
   });
 
   const store = new LazyPf2eCompendiumStore({

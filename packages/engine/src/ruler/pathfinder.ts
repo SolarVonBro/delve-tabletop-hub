@@ -15,7 +15,7 @@ export interface PathfinderOptions {
   grid: GridConfig;
   bvh?: WallBvh;
   elevation?: number;
-  /** Optional difficult terrain multiplier callback (e.g., RegionEngine.getMovementCostMultiplierAt). */
+  /** Optional difficult terrain multiplier callback (e.g., RegionEngine.getMovementDifficultyAt); `Infinity` = no way. */
   getTerrainCostMultiplier?: (point: Point, elevation: number) => number;
   /** What a step costs there; multiplied when it is not given. */
   terrainCost?: (distance: number, difficulty: number) => number;
@@ -305,6 +305,7 @@ export function findGridPath(
       const terrainMult = getTerrainCostMultiplier
         ? Math.max(1, getTerrainCostMultiplier(nextCenter, elevation))
         : 1;
+      if (terrainMult === Infinity) continue;
       const stepCost =
         terrainMult === 1
           ? baseStep

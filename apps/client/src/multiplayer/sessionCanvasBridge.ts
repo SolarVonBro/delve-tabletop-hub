@@ -1,11 +1,13 @@
 import type { ActivePing, DoorController, PingSystem, TokenManager } from '@delve/engine';
 import type {
+  DoorSoundMessage,
   EphemeralWireMessage,
   MoveWaypoint,
   TokenMoveFields,
   TokenRights,
   TokenTextEntry,
   TokenTexts,
+  TokenWay,
   UserTargets,
 } from '@delve/networking';
 import {
@@ -14,6 +16,7 @@ import {
   type TokenDocument,
   type WallDocument,
 } from '@delve/shared';
+import { hasJumped } from '../state/regionRuntime';
 import { PlayerFog, type FogCanvas, type FogClient } from './fogSync';
 import { PLACED_FIELDS, PlacedObjects, writePlaced, type PlacedCanvas } from './placedObjects';
 
@@ -34,7 +37,7 @@ import { PLACED_FIELDS, PlacedObjects, writePlaced, type PlacedCanvas } from './
  * Targets go both ways too: everybody sees what the others target, and the host needs a player's targets
  * for their rolls.
  *
- * Pings are shown to everybody who looks at the same scene.
+ * Pings are shown to everybody who looks at the same scene, and doors are heard by those close to them.
  *
  * Diffs rely on the session's structural sharing: an unchanged token or wall is the same object in the
  * next version of the scene, so the work per update is proportional to what changed.
@@ -74,8 +77,10 @@ export interface BridgeHost {
   patchTokensAsHost(
     sceneId: string,
     patches: ReadonlyArray<{ id: string; patch: Partial<TokenDocument> }>,
+    ways?: ReadonlyMap<string, TokenWay>,
   ): number;
   setDoorStateAsHost(sceneId: string, wallId: string, ds: WallDocument['ds']): boolean;
+  soundDoorAsHost(sceneId: string, wallId: string, kind: DoorSoundMessage['kind']): void;
   upsertDocument(collection: 'Scene', doc: SceneDocument): number;
   setTargetsAsHost(sceneId: string, tokenIds: readonly string[]): void;
   pingAsHost(ping: Omit<MapPing, 'type' | 'userId'>): void;
@@ -270,6 +275,7 @@ function followTokens(canvas: BridgeCanvas, prev: SceneDocument, next: SceneDocu
       current !== null && old !== undefined && onlyFieldsDiffer(old, token, POSITION);
     const moved =
       current !== null &&
+      !hasJumped(old, token) &&
       (current.x !== token.x || current.y !== token.y) &&
       moveOnCanvas(canvas, token);
     if (positional && (moved || (current.x === token.x && current.y === token.y))) continue;
@@ -308,6 +314,7 @@ function mergeTokens(canvas: BridgeCanvas, prev: SceneDocument, next: SceneDocum
     const incoming = keys.filter((key) => tokenFieldChanged(current[key], token[key]));
     if (incoming.length === 0) continue;
     const moved =
+      !hasJumped(old, token) &&
       incoming.some((key) => POSITION.has(key)) &&
       moveOnCanvas(canvas, { ...current, x: token.x, y: token.y });
     if (moved && incoming.every((key) => POSITION.has(key))) continue;
@@ -398,6 +405,28 @@ function bindPings(options: {
   return () => offs.forEach((off) => off());
 }
 
+/** The door sounds of the GM at this canvas go to the others, those of the others are heard here. */
+function bindDoorSounds(options: {
+  canvas: BridgeCanvas;
+  getSceneId: () => string | null;
+  listen: (hear: (msg: EphemeralWireMessage) => void) => () => void;
+  send: (sceneId: string, wallId: string, kind: DoorSoundMessage['kind']) => void;
+  onDoorSound?: (sound: DoorSoundMessage) => void;
+}): () => void {
+  const { canvas, getSceneId, listen, send, onDoorSound } = options;
+  const offs = [
+    listen((msg) => {
+      if (msg.type === 'door.sound' && msg.sceneId === getSceneId()) onDoorSound?.(msg);
+    }),
+    canvas.doors.on('door:sound', ({ wallId, kind }) => {
+      const sceneId = getSceneId();
+      // Only the one who tries a locked door hears that it does not open
+      if (sceneId && kind !== 'test') send(sceneId, wallId, kind);
+    }),
+  ];
+  return () => offs.forEach((off) => off());
+}
+
 /**
  * GM side: players' moves and door use show up on the GM's canvas; the GM's own moves, door use and
  * token visibility go to the host, which filters and broadcasts them.
@@ -416,6 +445,8 @@ export function bindHostToCanvas(options: {
   onOtherScene?: (scene: SceneDocument) => void;
   /** The shown scene has changed, and not by the GM's hand on this canvas. */
   onSceneFollowed?: (before: SceneDocument, after: SceneDocument) => void;
+  /** Somebody else has used a door. */
+  onDoorSound?: (sound: DoorSoundMessage) => void;
 }): SessionCanvasBridge {
   const { host, canvas, getSceneId, getViewerId, onTokensChanged, onPlacedChanged } = options;
   let shown: SceneDocument | null = null;
@@ -476,11 +507,15 @@ export function bindHostToCanvas(options: {
   const offMoved = canvas.tokens.on('tokens:moved', ({ moves }) => {
     const id = getSceneId();
     if (applying || !id || moves.length === 0) return;
+    // All at once: regions have to know how high a token was and how it moved
     const patches = moves.map(({ id: tokenId, toX: x, toY: y }) => {
-      const { movementHistory } = canvas.tokens.getToken(tokenId) ?? {};
-      return { id: tokenId, patch: { x, y, ...(movementHistory ? { movementHistory } : {}) } };
+      const token = canvas.tokens.getToken(tokenId);
+      if (!token) return { id: tokenId, patch: { x, y } };
+      const { elevation, movementAction, movementHistory } = token;
+      return { id: tokenId, patch: { x, y, elevation, movementAction, movementHistory } };
     });
-    send(() => host.patchTokensAsHost(id, patches));
+    const ways = new Map(moves.map(({ id: tokenId, waypoints }) => [tokenId, { waypoints }]));
+    send(() => host.patchTokensAsHost(id, patches, ways));
   });
 
   const offChanged = canvas.tokens.on('tokens:changed', ({ reason }) => {
@@ -518,6 +553,13 @@ export function bindHostToCanvas(options: {
     listen: (show) => host.onEphemeral((_peerId, msg) => show(msg)),
     send: (ping) => host.pingAsHost(ping),
   });
+  const offDoorSounds = bindDoorSounds({
+    canvas,
+    getSceneId,
+    listen: (hear) => host.onEphemeral((_peerId, msg) => hear(msg)),
+    send: (...sound) => host.soundDoorAsHost(...sound),
+    onDoorSound: options.onDoorSound,
+  });
 
   return {
     resync: peekShown,
@@ -536,6 +578,7 @@ export function bindHostToCanvas(options: {
       offDoor();
       offTargets();
       offPings();
+      offDoorSounds();
     },
   };
 }
@@ -560,10 +603,14 @@ export function bindClientToCanvas(options: {
   onSceneFollowed?: (before: SceneDocument, after: SceneDocument) => void;
   /** Damage or an effect to show over a token of the scene on the canvas. */
   showTokenTexts?: (tokenId: string, entries: readonly TokenTextEntry[]) => void;
+  /** Somebody else has used a door. */
+  onDoorSound?: (sound: DoorSoundMessage) => void;
+  /** The host has not let the door be used; `code` says why. */
+  onDoorRefused?: (door: WallDocument, code: string) => void;
   /** How often at most the player's exploration goes to the host. */
   exploreEveryMs?: number;
 }): SessionCanvasBridge {
-  const { client, canvas, getViewerId, showScene, onTokensChanged } = options;
+  const { client, canvas, getViewerId, showScene, onTokensChanged, onDoorRefused } = options;
   let shown: SceneDocument | null = null;
   let applying = false;
   let disposed = false;
@@ -788,16 +835,25 @@ export function bindClientToCanvas(options: {
     queueMicrotask(flushEdits);
   });
 
-  const offDoor = canvas.doors.on('door:stateChanged', ({ wallId, nextState }) => {
+  const useDoor = (wallId: string, state: WallDocument['ds']): void => {
     if (applying || !shown) return;
+    const sceneId = shown.id;
     void client
-      .sendCommand({ type: 'door.toggle', sceneId: shown.id, wallId, state: nextState })
-      .catch(() => {
-        // Refused (locked door, paused game): show the door as the host has it.
+      .sendCommand({ type: 'door.toggle', sceneId, wallId, state })
+      .catch((error: unknown) => {
+        // Refused (locked, too far, paused game): the door stays as the host has it
         const wall = client.peekActiveScene()?.walls.find((w) => w.id === wallId);
-        if (wall) void canvas.setDoorState(wall.id, wall.ds);
+        if (!wall) return;
+        void canvas.setDoorState(wall.id, wall.ds);
+        const [code] = (error instanceof Error ? error.message : '').split(':', 1);
+        onDoorRefused?.(wall, code ?? '');
       });
-  });
+  };
+  // A GM changes doors at once, a player waits for the host: what is behind a locked door stays unseen
+  const offDoors = [
+    canvas.doors.on('door:stateChanged', ({ wallId, nextState }) => useDoor(wallId, nextState)),
+    canvas.doors.on('door:requested', ({ wallId, state }) => useDoor(wallId, state)),
+  ];
 
   sync();
   const offTargets = bindTargets({
@@ -813,6 +869,23 @@ export function bindClientToCanvas(options: {
     getSceneId: () => shown?.id ?? null,
     listen: (show) => client.onEphemeral(show),
     send: (ping) => client.sendEphemeral({ type: 'ping.map', userId: getViewerId(), ...ping }),
+  });
+  const offDoorSounds = bindDoorSounds({
+    canvas,
+    getSceneId: () => shown?.id ?? null,
+    listen: (hear) => client.onEphemeral(hear),
+    // The host fills in how it sounds and for whom
+    send: (sceneId, wallId, kind) =>
+      client.sendEphemeral({
+        type: 'door.sound',
+        userId: getViewerId(),
+        sceneId,
+        wallId,
+        kind,
+        sound: null,
+        volume: 1,
+      }),
+    onDoorSound: options.onDoorSound,
   });
   const offTexts = client.onTokenTexts(({ sceneId, tokenId, entries }) => {
     if (sceneId === shown?.id) options.showTokenTexts?.(tokenId, entries);
@@ -857,7 +930,8 @@ export function bindClientToCanvas(options: {
       offSnapshot();
       offMoved();
       offChanged();
-      offDoor();
+      offDoors.forEach((off) => off());
+      offDoorSounds();
       offTargets();
       offPings();
       offTexts();

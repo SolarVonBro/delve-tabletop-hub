@@ -145,7 +145,11 @@ export class WallBvh {
 
   private builds = 0;
 
-  constructor(walls: readonly WallDocument[] = []) {
+  constructor(
+    walls: readonly WallDocument[] = [],
+    /** Pixels in a unit of the scene: thresholds of walls are kept in units. */
+    private pixelsPerUnit = 1,
+  ) {
     if (walls.length > 0) {
       this.rebuild(walls);
     }
@@ -160,6 +164,10 @@ export class WallBvh {
     return this.revisionId;
   }
 
+  get unitPx(): number {
+    return this.pixelsPerUnit;
+  }
+
   getAllEntries(): readonly WallSegmentEntry[] {
     return this.ordered;
   }
@@ -169,7 +177,8 @@ export class WallBvh {
     return this.builds;
   }
 
-  rebuild(walls: readonly WallDocument[]): void {
+  rebuild(walls: readonly WallDocument[], unitPx = this.pixelsPerUnit): void {
+    this.pixelsPerUnit = unitPx;
     this.builds += 1;
     this.revisionId = nextWallBvhRevision++;
     this.nodes = [];

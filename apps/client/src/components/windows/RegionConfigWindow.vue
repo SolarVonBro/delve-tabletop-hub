@@ -3,11 +3,13 @@ import { computed, ref } from 'vue';
 import {
   DuiButton,
   DuiColorPicker,
+  DuiIconButton,
   DuiNumberField,
   DuiSelect,
   DuiSwitch,
   DuiTabs,
   DuiTextField,
+  pushToast,
   useI18n,
   useWindows,
   type SelectOption,
@@ -16,22 +18,12 @@ import {
 import {
   REGION_RESTRICTION_TYPES,
   REGION_VISIBILITIES,
-  type RegionBehaviorDocument,
+  wallContours,
   type RegionDocument,
   type RegionShape,
 } from '@delve/shared';
 import type { SceneEditorContext } from './editorContext';
-
-type BuiltinBehaviorKind =
-  | 'teleport'
-  | 'elevation'
-  | 'movementCost'
-  | 'darkness'
-  | 'suppressWeather'
-  | 'pauseGame'
-  | 'notify'
-  | 'applyEffect'
-  | 'executeMacro';
+import RegionBehaviors from './RegionBehaviors.vue';
 
 const props = defineProps<{
   editor: SceneEditorContext;
@@ -41,7 +33,6 @@ const props = defineProps<{
 
 const { t } = useI18n();
 const windows = useWindows();
-const nextBehaviorType = ref<BuiltinBehaviorKind>('notify');
 
 const region = computed<RegionDocument | null>(() => {
   void props.editor.revision.value;
@@ -133,18 +124,6 @@ function setShapeValue(index: number, field: ShapeField, value: number | null): 
   patchRegion({ shapes }, `reg:shape:${index}:${field}`);
 }
 
-const behaviorTypeOptions = computed<SelectOption<BuiltinBehaviorKind>[]>(() => [
-  { value: 'teleport', label: t('game.windows.region.behaviorTypes.teleport') },
-  { value: 'elevation', label: t('game.windows.region.behaviorTypes.elevation') },
-  { value: 'movementCost', label: t('game.windows.region.behaviorTypes.terrainDifficulty') },
-  { value: 'darkness', label: t('game.windows.region.behaviorTypes.darkness') },
-  { value: 'suppressWeather', label: t('game.windows.region.behaviorTypes.suppressWeather') },
-  { value: 'pauseGame', label: t('game.windows.region.behaviorTypes.pauseGame') },
-  { value: 'notify', label: t('game.windows.region.behaviorTypes.notify') },
-  { value: 'applyEffect', label: t('game.windows.region.behaviorTypes.applyEffect') },
-  { value: 'executeMacro', label: t('game.windows.region.behaviorTypes.executeMacro') },
-]);
-
 function patchRegion(patch: Partial<RegionDocument>, coalesceKey?: string): void {
   props.editor.engine.updateRegion(props.objectId, patch);
   props.editor.commitSceneChange(t('game.history.objectEdit'), coalesceKey);
@@ -161,69 +140,48 @@ function removeShape(idx: number): void {
   patchRegion({ shapes: region.value.shapes.filter((_, i) => i !== idx) });
 }
 
-function createBehavior(kind: BuiltinBehaviorKind): RegionBehaviorDocument {
-  const base = {
-    id: `beh-${Date.now().toString(36)}`,
-    schemaVersion: 1,
-    name: behaviorTypeOptions.value.find((o) => o.value === kind)?.label ?? kind,
-    disabled: false,
-    events: ['tokenEnter' as const],
-    flags: {},
-  };
-  switch (kind) {
-    case 'teleport':
-      return {
-        ...base,
-        type: 'teleport',
-        destinationRegionUuid: null,
-        destinationSceneId: null,
-        destinationX: 300,
-        destinationY: 300,
-        destinationElevation: 0,
-        confirm: false,
-      };
-    case 'elevation':
-      return { ...base, type: 'elevation', targetElevation: 10, mode: 'set' };
-    case 'movementCost':
-      return { ...base, type: 'movementCost', multiplier: 2, terrainTag: 'difficult' };
-    case 'darkness':
-      return { ...base, type: 'darkness', darknessLevel: 1, darknessRank: 2 };
-    case 'suppressWeather':
-      return { ...base, type: 'suppressWeather' };
-    case 'pauseGame':
-      return { ...base, type: 'pauseGame', once: true };
-    case 'notify':
-      return {
-        ...base,
-        type: 'notify',
-        message: region.value?.name ?? '',
-        journalEntryId: null,
-        journalPageId: null,
-        gmOnly: false,
-      };
-    case 'applyEffect':
-      return { ...base, type: 'applyEffect', effectUuid: '', removeOnExit: true };
-    case 'executeMacro':
-      return { ...base, type: 'executeMacro', macroId: null, script: '' };
+function moveShape(idx: number, by: -1 | 1): void {
+  const shapes = [...(region.value?.shapes ?? [])];
+  const [moved] = shapes.splice(idx, 1);
+  if (!moved) return;
+  shapes.splice(idx + by, 0, moved);
+  patchRegion({ shapes });
+}
+
+const selectedWalls = computed(() => {
+  void props.editor.revision.value;
+  const ids = new Set(
+    props.editor.engine
+      .getSelectedObjects()
+      .filter(({ kind }) => kind === 'wall')
+      .map(({ id }) => id),
+  );
+  return props.editor.engine.getWalls().filter(({ id }) => ids.has(id));
+});
+/** "Create Shapes from Controlled Walls": every room they enclose. */
+function shapesFromWalls(): void {
+  if (!region.value) return;
+  const contours = wallContours(selectedWalls.value.map(({ c }) => c));
+  if (contours.length === 0) {
+    pushToast({ title: t('game.regions.shapes.noContour'), tone: 'warning' });
+    return;
   }
+  patchRegion({
+    shapes: [
+      ...region.value.shapes,
+      ...contours.map((points): RegionShape => ({ type: 'polygon', points, hole: false })),
+    ],
+  });
 }
 
-function addBehavior(): void {
-  if (!region.value) return;
-  const created = createBehavior(nextBehaviorType.value);
-  patchRegion({ behaviors: [...region.value.behaviors, created] });
-}
-
-function toggleBehaviorEnabled(idx: number, enabled: boolean): void {
-  if (!region.value) return;
-  const next = region.value.behaviors.map((b, i) => (i === idx ? { ...b, disabled: !enabled } : b));
-  patchRegion({ behaviors: next });
-}
-
-function removeBehavior(idx: number): void {
-  if (!region.value) return;
-  patchRegion({ behaviors: region.value.behaviors.filter((_, i) => i !== idx) });
-}
+const sceneId = computed(() => {
+  void props.editor.revision.value;
+  return props.editor.getCurrentScene()?.id ?? '';
+});
+const allRegions = computed(() => {
+  void props.editor.revision.value;
+  return props.editor.engine.getRegions();
+});
 </script>
 
 <template>
@@ -280,6 +238,24 @@ function removeBehavior(idx: number): void {
       </div>
 
       <div v-else-if="activeTab === 'shapes'" class="cfg-stack">
+        <div v-if="isGm" class="cfg-row">
+          <DuiButton
+            variant="secondary"
+            size="sm"
+            icon="brick-wall"
+            :disabled="selectedWalls.length === 0"
+            data-testid="shapes-from-walls"
+            @click="shapesFromWalls"
+          >
+            {{ t('game.regions.shapes.fromWalls') }}
+          </DuiButton>
+          <span v-if="selectedWalls.length === 0" class="cfg-hint">
+            {{ t('game.regions.shapes.fromWallsHint') }}
+          </span>
+        </div>
+        <p v-if="region.shapes.length === 0" class="cfg-hint">
+          {{ t('game.regions.shapes.empty') }}
+        </p>
         <div v-for="(shape, idx) in region.shapes" :key="idx" class="cfg-card">
           <div class="cfg-section-head">
             <span>{{ t(`game.windows.region.shapes.${shape.type}`) }}</span>
@@ -291,15 +267,27 @@ function removeBehavior(idx: number): void {
                     : t('game.windows.region.shapeSolid')
                 }}
               </DuiButton>
-              <DuiButton
-                variant="ghost"
+              <DuiIconButton
+                icon="chevron-up"
+                size="sm"
+                :label="t('game.regions.shapes.up')"
+                :disabled="idx === 0"
+                @click="moveShape(idx, -1)"
+              />
+              <DuiIconButton
+                icon="chevron-down"
+                size="sm"
+                :label="t('game.regions.shapes.down')"
+                :disabled="idx === region.shapes.length - 1"
+                @click="moveShape(idx, 1)"
+              />
+              <DuiIconButton
                 icon="trash-2"
                 size="sm"
+                :label="t('game.windows.remove')"
                 :disabled="region.shapes.length === 1"
                 @click="removeShape(idx)"
-              >
-                {{ t('game.windows.remove') }}
-              </DuiButton>
+              />
             </div>
           </div>
           <div v-if="SHAPE_FIELDS[shape.type].length > 0" class="cfg-grid-3">
@@ -374,30 +362,14 @@ function removeBehavior(idx: number): void {
         />
       </div>
 
-      <div v-else class="cfg-stack">
-        <div class="cfg-section-head">
-          <span>{{ t('game.windows.region.behaviorsHeading') }}</span>
-          <div class="cfg-row">
-            <DuiSelect v-model="nextBehaviorType" :options="behaviorTypeOptions" size="sm" />
-            <DuiButton variant="secondary" icon="plus" size="sm" @click="addBehavior">
-              {{ t('game.windows.region.addBehavior') }}
-            </DuiButton>
-          </div>
-        </div>
-        <div v-for="(beh, idx) in region.behaviors" :key="beh.id" class="cfg-list-item">
-          <span>{{ beh.name }}</span>
-          <div class="cfg-row">
-            <DuiSwitch
-              :model-value="!beh.disabled"
-              :label="t('game.windows.region.behaviorEnabled')"
-              @update:model-value="toggleBehaviorEnabled(idx, $event)"
-            />
-            <DuiButton variant="ghost" icon="trash-2" size="sm" @click="removeBehavior(idx)">
-              {{ t('game.windows.remove') }}
-            </DuiButton>
-          </div>
-        </div>
-      </div>
+      <RegionBehaviors
+        v-else-if="editor.regions"
+        :region="region"
+        :scene-id="sceneId"
+        :regions="allRegions"
+        :tools="editor.regions"
+        @change="(behaviors, key) => patchRegion({ behaviors }, key)"
+      />
     </DuiTabs>
 
     <div class="cfg-footer">

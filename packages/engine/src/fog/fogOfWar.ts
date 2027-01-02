@@ -13,6 +13,14 @@ export interface FogGridConfig {
   cellSize?: number;
 }
 
+/** What is seen at the moment. */
+export interface SeenAreas {
+  /** Seen in any light. */
+  open: readonly Float32Array[];
+  /** Lit places, seen where a line of sight reaches them. */
+  lit: ReadonlyArray<{ areas: readonly Float32Array[]; sight: readonly Float32Array[] }>;
+}
+
 /** Whose fog the GM sees when no token is selected: everything the players have explored. */
 export const PARTY_FOG = '__party__';
 
@@ -98,13 +106,47 @@ export class FogOfWarManager {
   }
 
   /**
-   * Reveals all fog cells whose centers fall inside a visibility polygon (`Float32Array`).
-   * Uses fast AABB-bounded scanline intersection rasterization. Returns number of newly revealed cells,
-   * which are also marked in `found`.
+   * Marks what is seen now as explored. Returns the number of newly revealed cells, which are also marked
+   * in `found`.
    */
-  revealPolygon(userId: string, polygon: Float32Array, found?: Uint8Array): number {
+  revealSeen(userId: string, seen: SeenAreas, found?: Uint8Array): number {
+    let changed = 0;
+    for (const polygon of seen.open) changed += this.revealPolygon(userId, polygon, found);
+    for (const { areas, sight } of seen.lit) {
+      if (areas.length === 0 || sight.length === 0) continue;
+      const inSight = new Uint8Array(this.cols * this.rows);
+      for (const polygon of sight) this.scan(polygon, (cell) => (inSight[cell] = 1));
+      for (const polygon of areas) changed += this.revealPolygon(userId, polygon, found, inSight);
+    }
+    return changed;
+  }
+
+  /**
+   * Reveals all fog cells whose centers fall inside a visibility polygon, of those in `within`.
+   * Returns the number of newly revealed cells, which are also marked in `found`.
+   */
+  revealPolygon(
+    userId: string,
+    polygon: Float32Array,
+    found?: Uint8Array,
+    within?: Uint8Array,
+  ): number {
+    const grid = this.getOrCreateGrid(userId);
+    let changed = 0;
+    this.scan(polygon, (cell) => {
+      if (grid[cell] !== 0 || (within && !within[cell])) return;
+      grid[cell] = 1;
+      if (found) found[cell] = 1;
+      changed += 1;
+    });
+    if (changed > 0) this.revision += 1;
+    return changed;
+  }
+
+  /** Visits the cells whose centers fall inside the polygon: a fast AABB-bounded scanline. */
+  private scan(polygon: Float32Array, visit: (cell: number) => void): void {
     const vertexCount = polygon.length >>> 1;
-    if (vertexCount < 3) return 0;
+    if (vertexCount < 3) return;
 
     let minX = Infinity;
     let minY = Infinity;
@@ -121,12 +163,9 @@ export class FogOfWarManager {
 
     const minRow = clamp(Math.floor(minY / this.cellSize), 0, this.rows - 1);
     const maxRow = clamp(Math.floor(maxY / this.cellSize), 0, this.rows - 1);
-    if (maxX < 0 || minX > this.sceneWidth) return 0;
+    if (maxX < 0 || minX > this.sceneWidth) return;
 
-    const grid = this.getOrCreateGrid(userId);
     const intersections: number[] = [];
-    let changed = 0;
-
     for (let row = minRow; row <= maxRow; row++) {
       const cy = (row + 0.5) * this.cellSize;
       intersections.length = 0;
@@ -150,21 +189,9 @@ export class FogOfWarManager {
       for (let k = 0; k + 1 < intersections.length; k += 2) {
         const startCol = clamp(Math.floor(intersections[k]! / this.cellSize), 0, this.cols - 1);
         const endCol = clamp(Math.floor(intersections[k + 1]! / this.cellSize), 0, this.cols - 1);
-        for (let col = startCol; col <= endCol; col++) {
-          const idx = rowOffset + col;
-          if (grid[idx] === 0) {
-            grid[idx] = 1;
-            if (found) found[idx] = 1;
-            changed += 1;
-          }
-        }
+        for (let col = startCol; col <= endCol; col++) visit(rowOffset + col);
       }
     }
-
-    if (changed > 0) {
-      this.revision += 1;
-    }
-    return changed;
   }
 
   /**

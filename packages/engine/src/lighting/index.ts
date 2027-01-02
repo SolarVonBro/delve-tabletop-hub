@@ -1,14 +1,22 @@
 export {
+  ambienceAt,
+  ambientColor,
+  ambientLightLevel,
+  isGlobalLightOn,
+  sceneColorMatrix,
+  shinesAt,
+  type GlobalLight,
+  type Rgb,
+} from './ambience.js';
+
+export {
   TOKEN_LIGHT_PRESETS,
   collectActiveLightSources,
-  computeDayNightState,
-  evaluateLightAnimation,
   evaluatePointIllumination,
   hasAnyAnimatedLight,
-  type DayNightPhase,
-  type DayNightState,
-  type EvaluatedLightAnimation,
+  stepSoundPulse,
   type ResolvedLightSource,
+  type SoundLevels,
   type TokenLightPreset,
 } from './lightingSystem.js';
 
@@ -40,6 +48,8 @@ export {
   type DarkvisionAppearance,
   type LightHandleHit,
   type LightHandleKind,
+  type DarkArea,
+  type LightCover,
   type LightHandlePositions,
   type LightingRenderInput,
   type ViewerVisionLightingState,

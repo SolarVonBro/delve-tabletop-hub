@@ -28,6 +28,7 @@ import type { ExtensionRegistry, SettingChange, SettingDefinition } from '@delve
 import { COMBAT_RESOURCE, COMBAT_SOUNDS, COMBAT_TURN_MARKER } from './combatSettings';
 import { healthStatusTiers, parseHealthStatus, type HealthStatusData } from './healthStatus';
 import { HUD_SETTINGS } from './hudSettings';
+import { NOW_PLAYING } from './playlistPlayer';
 import { WORLD_CLOCK } from './worldClock';
 
 /**
@@ -115,6 +116,14 @@ export const CORE_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
   {
     key: WORLD_CLOCK,
     name: 'game.clock.settingsTitle',
+    scope: 'world',
+    type: 'object',
+    default: null,
+    hidden: true,
+  },
+  {
+    key: NOW_PLAYING,
+    name: 'docs.playlists.nowPlaying',
     scope: 'world',
     type: 'object',
     default: null,

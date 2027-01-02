@@ -65,6 +65,12 @@ export function boxBounds(box: PlacedBox): Rect {
   return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
 }
 
+/** Where a point lies in the box, from 0 to 1 along its sides. */
+export function boxShare(point: Point, box: PlacedBox): { u: number; v: number } {
+  const { x, y } = rotatePoint(point, centerOf(box), -box.rotation);
+  return { u: (x - box.x) / box.width, v: (y - box.y) / box.height };
+}
+
 export function pointInBox(point: Point, box: PlacedBox, margin = 0): boolean {
   const { x, y } = rotatePoint(point, centerOf(box), -box.rotation);
   return (
@@ -120,6 +126,16 @@ export function objectBox(kind: PlaceableKind, doc: PlaceableDoc): PlacedBox | n
 }
 
 /** Changes that give a tile or a drawing this box; the points of a drawing are stretched with it. */
+export function boxPatch(
+  kind: 'drawing',
+  doc: DrawingDocument,
+  box: PlacedBox,
+): Partial<DrawingDocument>;
+export function boxPatch(
+  kind: 'tile' | 'drawing',
+  doc: TileDocument | DrawingDocument,
+  box: PlacedBox,
+): Partial<TileDocument> | Partial<DrawingDocument>;
 export function boxPatch(
   kind: 'tile' | 'drawing',
   doc: TileDocument | DrawingDocument,

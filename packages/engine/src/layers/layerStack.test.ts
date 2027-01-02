@@ -1,20 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { CANVAS_LAYER_ORDER, LayerStack } from './index.js';
 
-describe('LayerStack (15-Layer RenderGroup Z-Order)', () => {
+describe('LayerStack (12-Layer RenderGroup Z-Order)', () => {
   it('enforces exact canonical z-order and enables PixiJS v8 RenderGroup isolation on every layer', () => {
     const stack = new LayerStack();
     const ordered = stack.getOrderedLayers();
 
     expect(ordered.map((l) => l.name)).toEqual([
       'background',
-      'tilesUnderfoot',
-      'drawingsUnder',
+      'ground',
       'grid',
       'auras',
       'tokens',
-      'tilesOverhead',
-      'drawingsOver',
       'walls',
       'lighting',
       'fog',

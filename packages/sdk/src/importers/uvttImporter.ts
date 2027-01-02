@@ -353,7 +353,7 @@ export async function importUvttScene(
             alpha,
             color,
             animation: options.animateLights
-              ? { type: 'torch', speed: 4, intensity: 3, reverse: false }
+              ? { type: 'flame', speed: 4, intensity: 3, reverse: false }
               : { type: 'none', speed: 5, intensity: 5, reverse: false },
           },
         }),

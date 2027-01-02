@@ -389,6 +389,18 @@ describe('PF2e Phase 10 — 42 Conditions, IWR, Shield Block, Strikes, Flanking,
     expect(syncedGnome.tokenPatch?.sight?.visionMode).toBe('darkvision');
     expect(syncedGnome.tokenPatch?.detectionModes?.some((m) => m.id === 'darkvision')).toBe(true);
 
+    // A scene may have rules of its own for what creatures see and hear
+    const onScene = (flags: Record<string, unknown>, tokenVision = true) =>
+      PF2E_TOKEN_SYNC_PROVIDER.syncTokenFromActor(gnomeTok, gnome, {
+        rulesBasedVision: true,
+        scene: { tokenVision, flags },
+      }).tokenPatch;
+    const hearing = onScene({ hearingRange: 30 })?.detectionModes?.find((m) => m.id === 'hearing');
+    expect(hearing?.range).toBe(30);
+    expect(onScene({ rulesBasedVision: null })?.sight?.visionMode).toBe('darkvision');
+    expect(onScene({ rulesBasedVision: false })?.sight).toBeUndefined();
+    expect(onScene({ rulesBasedVision: true }, false)?.sight).toBeUndefined();
+
     const emptyChest = createPf2eActor('loot', 'Пустой сундук', { hiddenWhenEmpty: true });
     const chestTok = createDocument('Token', {
       actorId: emptyChest.id,

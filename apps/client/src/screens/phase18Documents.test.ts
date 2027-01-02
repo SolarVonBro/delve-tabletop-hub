@@ -228,6 +228,16 @@ describe('Phase 18 — Right sidebar, directories, ownership, TipTap journal, dr
     writeDragPayload(dragEvent, payload);
     expect(dt.getData(DELVE_DRAG_MIME)).toContain('act-1');
     expect(readDragPayload(dragEvent)).toEqual(payload);
+    const page: DelveDragPayload = {
+      kind: 'JournalEntry',
+      id: 'inn',
+      name: 'Bar',
+      img: null,
+      pageId: 'bar',
+    };
+    writeDragPayload(dragEvent, page);
+    expect(readDragPayload(dragEvent)).toEqual(page);
+    writeDragPayload(dragEvent, payload);
     expect(dragPayloadToHotbarBinding(payload)).toEqual({
       kind: 'actor',
       targetId: 'act-1',

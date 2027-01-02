@@ -90,6 +90,7 @@ export function createActorItems(options: ActorItemsOptions): {
     receiver: ItemHolder,
     options?: MoveOptions,
   ) => Promise<ItemDocument | null>;
+  make: (actor: ActorDocument, item: ItemDocument) => Promise<readonly ItemDocument[]>;
   remove: (holder: ItemHolder, ids: readonly string[]) => boolean;
   refresh: (holder: ItemHolder) => Promise<void>;
 } {
@@ -165,6 +166,28 @@ export function createActorItems(options: ActorItemsOptions): {
       const added = change.create[0] ?? change.update[0] ?? (change.system ? item : null);
       if (added && change.notices.length === 0) announce?.(added);
       return added;
+    } finally {
+      close(id);
+    }
+  }
+
+  /**
+   * What the actor would get with this item: the item as the system makes it, then what it grants.
+   * Nothing is changed yet; empty when a question was closed.
+   */
+  async function make(actor: ActorDocument, item: ItemDocument): Promise<readonly ItemDocument[]> {
+    const system = provider();
+    if (!system) return [createDocument('Item', { ...structuredClone(item), id: undefined })];
+    const id = ++lastId;
+    try {
+      const change = await system.addItem({
+        actor,
+        item,
+        locale: locale(),
+        worldItems: worldItems(),
+        choose: (question) => ask(id, question),
+      });
+      return change?.create ?? [];
     } finally {
       close(id);
     }
@@ -255,5 +278,5 @@ export function createActorItems(options: ActorItemsOptions): {
     }
   }
 
-  return { questions, add, move, remove, refresh };
+  return { questions, add, move, make, remove, refresh };
 }

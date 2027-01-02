@@ -81,15 +81,16 @@ export class VisibilityWorkerClient {
     return this.lastComputeMs;
   }
 
-  async syncWalls(walls: readonly WallDocument[]): Promise<number> {
+  async syncWalls(walls: readonly WallDocument[], unitPx = 1): Promise<number> {
     if (this.inlineEngine) {
-      this.inlineEngine.syncWalls(walls);
+      this.inlineEngine.syncWalls(walls, unitPx);
       return this.inlineEngine.wallCount;
     }
     const res = await this.send({
       id: this.nextRequestId++,
       type: 'syncWalls',
       walls: walls.map((w) => structuredClone(w)),
+      unitPx,
     });
     return res.type === 'syncWalls:ok' ? res.wallCount : 0;
   }

@@ -27,9 +27,12 @@ import {
   type ClientCommand,
   type ClientCommandAction,
   type EphemeralWireMessage,
+  type ScenePictures,
   type SharedImage,
   type SharedSheet,
   type TokenTexts,
+  type RegionNotice,
+  type RegionQuestion,
   type TradeEvent,
   type UserTargets,
   type LobbyCharacterChoice,
@@ -221,9 +224,15 @@ export class ClientStateEngine {
   private readonly rosterHooks = new Set<(players: LobbyPlayerInfo[]) => void>();
   private readonly targetHooks = new Set<(targets: UserTargets) => void>();
   private readonly textHooks = new Set<(texts: TokenTexts) => void>();
+  private clockOffset = 0;
+  private readonly preloadHooks = new Set<(pictures: ScenePictures) => void>();
   private readonly imageHooks = new Set<(image: SharedImage) => void>();
   private readonly sheetHooks = new Set<(sheet: SharedSheet) => void>();
   private readonly tradeHooks = new Set<(event: TradeEvent) => void>();
+  private readonly questionHooks = new Set<(question: RegionQuestion) => void>();
+  private readonly noticeHooks = new Set<(notice: RegionNotice) => void>();
+  /** The scene the host shows this user instead of the active one. */
+  private shownSceneId: string | null = null;
   /** What the other users at the table target. */
   private readonly targets = new Map<string, UserTargets>();
   private ownTargets: { sceneId: string; tokenIds: string[] } | null = null;
@@ -607,6 +616,12 @@ export class ClientStateEngine {
     return () => this.textHooks.delete(handler);
   }
 
+  /** The GM is about to show a scene with these files. */
+  onPreload(handler: (pictures: ScenePictures) => void): () => void {
+    this.preloadHooks.add(handler);
+    return () => this.preloadHooks.delete(handler);
+  }
+
   onImageShown(handler: (image: SharedImage) => void): () => void {
     this.imageHooks.add(handler);
     return () => this.imageHooks.delete(handler);
@@ -620,6 +635,21 @@ export class ClientStateEngine {
   onTradeEvent(handler: (event: TradeEvent) => void): () => void {
     this.tradeHooks.add(handler);
     return () => this.tradeHooks.delete(handler);
+  }
+
+  /** A region asks where a token of this user goes; `answerRegion` tells it. */
+  onRegionQuestion(handler: (question: RegionQuestion) => void): () => void {
+    this.questionHooks.add(handler);
+    return () => this.questionHooks.delete(handler);
+  }
+
+  answerRegion(questionId: string, optionId: string | null): Promise<unknown> {
+    return this.sendCommand({ type: 'region.answer', questionId, optionId });
+  }
+
+  onRegionNotice(handler: (notice: RegionNotice) => void): () => void {
+    this.noticeHooks.add(handler);
+    return () => this.noticeHooks.delete(handler);
   }
 
   onDelta(handler: (ops: WireDeltaOp[], seq: number) => void): () => void {
@@ -658,8 +688,8 @@ export class ClientStateEngine {
   }
 
   getActiveScene(): SceneDocument | null {
-    const scenes = this.listDocuments('Scene');
-    return scenes.find((s) => s.active) ?? scenes[0] ?? null;
+    const scene = this.peekActiveScene();
+    return scene && this.getDocument('Scene', scene.id);
   }
 
   /** The stored document itself, no copy. Read-only: every update stores a new version. */
@@ -670,13 +700,25 @@ export class ClientStateEngine {
     return (this.collections.get(collection)?.get(id) ?? null) as CoreDocumentTypeMap[K] | null;
   }
 
+  /** Every scene this user may look at, as stored, no copies. Read-only. */
+  peekScenes(): Readonly<SceneDocument>[] {
+    return [...(this.collections.get('Scene')?.values() ?? [])] as SceneDocument[];
+  }
+
+  /** What the clock of the host shows now: both computers may keep different time. */
+  hostNow(): number {
+    return Date.now() + this.clockOffset;
+  }
+
   /**
-   * The active scene as stored, no copy. Read-only: every update stores a new version that shares its
+   * The scene this user looks at, as stored, no copy: the active one unless the host shows them another. Read-only: every update stores a new version that shares its
    * unchanged tokens and walls with the previous one, so a renderer can diff versions by reference.
    */
   peekActiveScene(): Readonly<SceneDocument> | null {
     const scenes = this.collections.get('Scene');
     if (!scenes) return null;
+    const shown = this.shownSceneId ? scenes.get(this.shownSceneId) : undefined;
+    if (shown) return shown as SceneDocument;
     let first: SceneDocument | null = null;
     for (const doc of scenes.values()) {
       const scene = doc as SceneDocument;
@@ -767,6 +809,7 @@ export class ClientStateEngine {
     switch (msg.type) {
       case 'pong':
         this.rttMs = Math.max(0, Math.round(Date.now() - msg.t));
+        this.clockOffset = Math.round(msg.serverTime - (Date.now() + msg.t) / 2);
         return;
 
       case 'ping':
@@ -790,6 +833,8 @@ export class ClientStateEngine {
         this.resumedLastReconnect = msg.resumed;
         this.players = msg.players;
         this.availableCharacters = msg.availableCharacters;
+        // Without waiting for the next one: what plays needs to know the clock of the host
+        if (this.pingIntervalMs > 0) this.sendPing();
         if (this.welcomeResolver) {
           const r = this.welcomeResolver;
           this.welcomeResolver = null;
@@ -835,6 +880,25 @@ export class ClientStateEngine {
 
       case 'trade.event':
         for (const cb of this.tradeHooks) cb(msg.event);
+        return;
+
+      case 'scene.show':
+        this.shownSceneId = typeof msg.sceneId === 'string' ? msg.sceneId : null;
+        for (const cb of this.deltaHooks) cb([], this.lastSeq);
+        return;
+
+      case 'scene.preload': {
+        const list = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
+        for (const cb of this.preloadHooks) cb({ maps: list(msg.maps), files: list(msg.files) });
+        return;
+      }
+
+      case 'region.question':
+        for (const cb of this.questionHooks) cb(msg.question);
+        return;
+
+      case 'region.notice':
+        for (const cb of this.noticeHooks) cb(msg.notice);
         return;
 
       case 'auth.error':

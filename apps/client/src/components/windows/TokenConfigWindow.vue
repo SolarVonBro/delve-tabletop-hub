@@ -24,7 +24,7 @@ import {
 } from '@delve/engine';
 import {
   DETECTION_MODE_IDS,
-  LIGHT_ANIMATION_TYPES,
+  lightAnimationsFor,
   TOKEN_SHAPES,
   TOKEN_TEXTURE_FIT_MODES,
   TOKEN_TURN_MARKER_MODES,
@@ -36,6 +36,7 @@ import {
   type TokenAura,
   type TokenDocument,
   type TokenSelectionShape,
+  type LightAnimationType,
   type TokenVariant,
 } from '@delve/shared';
 import type { SceneEditorContext } from './editorContext';
@@ -262,26 +263,40 @@ const colorationOptions = computed<SelectOption<number>[]>(() =>
   })),
 );
 
-const lightAnimOptions = computed<SelectOption<(typeof LIGHT_ANIMATION_TYPES)[number]>[]>(() =>
-  LIGHT_ANIMATION_TYPES.map((type) => ({
+/** A light and a darkness have animations of their own. */
+function setLightNegative(negative: boolean): void {
+  if (!token.value) return;
+  const { light } = token.value;
+  const { type } = light.animation;
+  const animation = lightAnimationsFor(negative).includes(type)
+    ? light.animation
+    : { ...light.animation, type: 'none' as const };
+  patchToken({ light: { ...light, negative, animation } });
+}
+
+const lightAnimOptions = computed<SelectOption<LightAnimationType>[]>(() =>
+  lightAnimationsFor(token.value?.light.negative === true).map((type) => ({
     value: type,
     label: t(`game.windows.light.animations.${type}`),
   })),
 );
 
-const turnMarkerModeOptions = computed<SelectOption<(typeof TOKEN_TURN_MARKER_MODES)[number]>[]>(() =>
-  TOKEN_TURN_MARKER_MODES.map((m) => ({
-    value: m,
-    label: t(`game.windows.token.turnMarkerModes.${m}`),
-  })),
+const turnMarkerModeOptions = computed<SelectOption<(typeof TOKEN_TURN_MARKER_MODES)[number]>[]>(
+  () =>
+    TOKEN_TURN_MARKER_MODES.map((m) => ({
+      value: m,
+      label: t(`game.windows.token.turnMarkerModes.${m}`),
+    })),
 );
 
-const turnMarkerAnimOptions = computed<SelectOption<TokenDocument['turnMarker']['animation']>[]>(() => [
-  { value: 'spin', label: t('game.windows.token.turnMarkerAnims.spin') },
-  { value: 'pulse', label: t('game.windows.token.turnMarkerAnims.pulse') },
-  { value: 'spinPulse', label: t('game.windows.token.turnMarkerAnims.spinPulse') },
-  { value: 'none', label: t('game.windows.token.turnMarkerAnims.none') },
-]);
+const turnMarkerAnimOptions = computed<SelectOption<TokenDocument['turnMarker']['animation']>[]>(
+  () => [
+    { value: 'spin', label: t('game.windows.token.turnMarkerAnims.spin') },
+    { value: 'pulse', label: t('game.windows.token.turnMarkerAnims.pulse') },
+    { value: 'spinPulse', label: t('game.windows.token.turnMarkerAnims.spinPulse') },
+    { value: 'none', label: t('game.windows.token.turnMarkerAnims.none') },
+  ],
+);
 
 const trackedBarOptions = computed<SelectOption<string>[]>(() => {
   const loc = props.editor.getLocale?.() ?? 'ru';
@@ -323,8 +338,8 @@ const currentAltIndex = computed(() => {
   return idx >= 0 ? idx : 0;
 });
 
-const scaleMagnitude = computed(() =>
-  Math.round(Math.abs(token.value?.texture.scaleX ?? 1) * 100) / 100,
+const scaleMagnitude = computed(
+  () => Math.round(Math.abs(token.value?.texture.scaleX ?? 1) * 100) / 100,
 );
 
 function patchToken(
@@ -859,9 +874,19 @@ function cancelAndRevert(): void {
         />
 
         <div v-if="alternateImages.length > 1" class="cfg-row alt-cycler">
-          <DuiButton size="sm" variant="secondary" icon="chevron-left" @click="cycleAlternateImage(-1)" />
+          <DuiButton
+            size="sm"
+            variant="secondary"
+            icon="chevron-left"
+            @click="cycleAlternateImage(-1)"
+          />
           <span class="alt-count">{{ `${currentAltIndex + 1} / ${alternateImages.length}` }}</span>
-          <DuiButton size="sm" variant="secondary" icon="chevron-right" @click="cycleAlternateImage(1)" />
+          <DuiButton
+            size="sm"
+            variant="secondary"
+            icon="chevron-right"
+            @click="cycleAlternateImage(1)"
+          />
         </div>
 
         <div class="cfg-grid-2">
@@ -1202,9 +1227,7 @@ function cancelAndRevert(): void {
                   size="sm"
                   variant="secondary"
                   icon="folder-open"
-                  @click="
-                    editor.pickAsset('image', (ref) => updateVariant(idx, { src: ref }))
-                  "
+                  @click="editor.pickAsset('image', (ref) => updateVariant(idx, { src: ref }))"
                 />
               </div>
             </div>
@@ -1284,13 +1307,14 @@ function cancelAndRevert(): void {
             :model-value="token.sight.range"
             :disabled="rbvActive || !token.sight.enabled"
             :label="t('game.windows.token.sightRange')"
+            :hint="t('game.windows.token.sightRangeHint')"
+            :placeholder="t('game.windows.token.sightRangeNone')"
+            nullable
             :min="0"
             :max="500"
             :step="5"
             size="sm"
-            @update:model-value="
-              $event !== null && patchToken({ sight: { ...token.sight, range: $event } }, 'tok:sr')
-            "
+            @update:model-value="patchToken({ sight: { ...token.sight, range: $event } }, 'tok:sr')"
           />
           <DuiNumberField
             :model-value="token.sight.angle"
@@ -1430,7 +1454,8 @@ function cancelAndRevert(): void {
               :step="5"
               size="sm"
               @update:model-value="
-                $event !== null && patchToken({ light: { ...token.light, bright: $event } }, 'tok:lb')
+                $event !== null &&
+                patchToken({ light: { ...token.light, bright: $event } }, 'tok:lb')
               "
             />
             <DuiNumberField
@@ -1452,7 +1477,8 @@ function cancelAndRevert(): void {
               :step="15"
               size="sm"
               @update:model-value="
-                $event !== null && patchToken({ light: { ...token.light, angle: $event } }, 'tok:la')
+                $event !== null &&
+                patchToken({ light: { ...token.light, angle: $event } }, 'tok:la')
               "
             />
           </div>
@@ -1479,7 +1505,7 @@ function cancelAndRevert(): void {
             <DuiSwitch
               :model-value="token.light.negative"
               :label="t('game.windows.token.lightNegative')"
-              @update:model-value="patchToken({ light: { ...token.light, negative: $event } })"
+              @update:model-value="setLightNegative"
             />
             <DuiNumberField
               v-if="token.light.negative"
@@ -1561,6 +1587,7 @@ function cancelAndRevert(): void {
             <DuiNumberField
               :model-value="token.light.priority ?? 0"
               :label="t('game.windows.token.lightPriority')"
+              :min="0"
               :step="1"
               size="sm"
               @update:model-value="
@@ -1572,7 +1599,7 @@ function cancelAndRevert(): void {
             <DuiSlider
               :model-value="token.light.luminosity"
               :label="t('game.windows.token.lightLuminosity')"
-              :min="-1"
+              :min="0"
               :max="1"
               :step="0.05"
               @update:model-value="patchToken({ light: { ...token.light, luminosity: $event } })"
@@ -1738,7 +1765,10 @@ function cancelAndRevert(): void {
               size="sm"
               data-testid="turn-marker-src"
               @update:model-value="
-                patchToken({ turnMarker: { ...token.turnMarker, src: $event || null } }, 'tok:marker')
+                patchToken(
+                  { turnMarker: { ...token.turnMarker, src: $event || null } },
+                  'tok:marker',
+                )
               "
             />
             <DuiButton
@@ -1829,8 +1859,18 @@ function cancelAndRevert(): void {
         <DuiButton variant="ghost" size="sm" @click="cancelAndRevert">
           {{ t('game.windows.token.cancel') }}
         </DuiButton>
-        <DuiButton variant="primary" icon="check" size="sm" data-testid="token-submit-btn" @click="submitAndClose">
-          {{ prototypeMode ? t('game.windows.token.updatePrototype') : t('game.windows.token.updateToken') }}
+        <DuiButton
+          variant="primary"
+          icon="check"
+          size="sm"
+          data-testid="token-submit-btn"
+          @click="submitAndClose"
+        >
+          {{
+            prototypeMode
+              ? t('game.windows.token.updatePrototype')
+              : t('game.windows.token.updateToken')
+          }}
         </DuiButton>
       </div>
     </div>

@@ -27,6 +27,8 @@ export type LayerToolAction =
   | 'clearSounds'
   | 'toggleHoles'
   | 'toggleTemplateMode'
+  | 'regionPalette'
+  | 'regionList'
   | 'clearRegions'
   | 'toggleMapNotes'
   | 'clearNotes';
@@ -56,8 +58,18 @@ export type ToolClipItem =
   | 'corner'
   | 'cornerUndo'
   | 'cornerDone'
+  | 'textFrame'
+  | 'textAgain'
+  | 'textDone'
+  | 'dragFile'
+  | 'placeFile'
+  | 'foreground'
   | 'chain'
   | 'chainEnd'
+  | 'joinWall'
+  | 'selectChain'
+  | 'door'
+  | 'doorLock'
   | 'target'
   | 'targetMany'
   | 'measure'
@@ -124,7 +136,7 @@ const SNAP_TOOL = tool('snap', 'magnet', { action: 'toggleSnap' });
 const EDIT_CLIP = ['select', 'selectMany', 'selectAll', 'move', 'moveFree'] as const;
 const DRAW_CLIP = ['create', 'createFree'] as const;
 const POLYGON_CLIP = ['corner', 'cornerUndo', 'cornerDone'] as const;
-const WALL_CLIP = ['chain', 'chainEnd', 'createFree'] as const;
+const WALL_CLIP = ['create', 'chain', 'chainEnd', 'createFree', 'joinWall'] as const;
 
 const wallTool = (
   id: string,
@@ -182,8 +194,14 @@ export const SCENE_LAYERS: readonly SceneLayerSpec[] = [
         clip: [...EDIT_CLIP, 'resize', 'rotate', 'copy', 'hud', 'edit', 'remove'],
       }),
       tool('tilePlace', 'image', { mode: 'tilePlace', clip: DRAW_CLIP }),
-      tool('browseTileAssets', 'folder-open', { action: 'browseTileAssets' }),
-      tool('toggleOverheadTiles', 'house', { action: 'toggleOverheadTiles' }),
+      tool('browseTileAssets', 'folder-open', {
+        action: 'browseTileAssets',
+        clip: ['dragFile', 'createFree', 'placeFile'],
+      }),
+      tool('toggleOverheadTiles', 'house', {
+        action: 'toggleOverheadTiles',
+        clip: ['foreground'],
+      }),
       SNAP_TOOL,
       tool('clearTiles', 'trash-2', { action: 'clearTiles', danger: true, own: true }),
     ],
@@ -205,7 +223,10 @@ export const SCENE_LAYERS: readonly SceneLayerSpec[] = [
       tool('drawEllipse', 'ellipse', { mode: 'drawEllipse', clip: DRAW_CLIP }),
       tool('drawPolygon', 'pentagon', { mode: 'drawPolygon', clip: POLYGON_CLIP }),
       tool('drawFreehand', 'brush', { mode: 'draw', clip: ['create'] }),
-      tool('drawText', 'type', { mode: 'drawText', clip: ['place'] }),
+      tool('drawText', 'type', {
+        mode: 'drawText',
+        clip: ['textFrame', 'textAgain', 'textDone'],
+      }),
       tool('interfaceDrawings', 'info', { action: 'toggleInterfaceDrawings' }),
       SNAP_TOOL,
       tool('configureDrawing', 'settings', { action: 'configureDrawing' }),
@@ -222,7 +243,16 @@ export const SCENE_LAYERS: readonly SceneLayerSpec[] = [
     tools: [
       tool('wallSelect', 'mouse-pointer-2', {
         mode: 'wallSelect',
-        clip: [...EDIT_CLIP, 'movePoint', 'copy', 'edit', 'remove'],
+        clip: [
+          ...EDIT_CLIP,
+          'selectChain',
+          'movePoint',
+          'copy',
+          'edit',
+          'remove',
+          'door',
+          'doorLock',
+        ],
       }),
       wallTool('walls', 'brick-wall', 'normal'),
       wallTool('wallTerrain', 'mountain', 'terrain'),
@@ -317,6 +347,8 @@ export const SCENE_LAYERS: readonly SceneLayerSpec[] = [
       }),
       tool('regionHoles', 'eraser', { action: 'toggleHoles', plainOnly: true }),
       SNAP_TOOL,
+      tool('regionPalette', 'palette', { action: 'regionPalette', plainOnly: true }),
+      tool('regionList', 'list', { action: 'regionList', gmOnly: true }),
       tool('templateMode', 'ruler', { action: 'toggleTemplateMode' }),
       tool('clearRegions', 'trash-2', { action: 'clearRegions', danger: true }),
       tool('autoTarget', 'target', { action: 'autoTarget', own: true }),
@@ -332,7 +364,7 @@ export const SCENE_LAYERS: readonly SceneLayerSpec[] = [
     tools: [
       tool('noteSelect', 'mouse-pointer-2', {
         mode: 'noteSelect',
-        clip: [...EDIT_CLIP, 'copy', 'openNote', 'remove'],
+        clip: [...EDIT_CLIP, 'copy', 'openNote', 'editToken', 'remove'],
       }),
       tool('notePlace', 'map-pin', {
         mode: 'notePlace',
@@ -353,15 +385,26 @@ export function getVisibleSceneLayers(viewer: {
   clock?: boolean;
   /** New regions are areas of effects (`CanvasToolParams.templateMode`). */
   templateMode?: boolean;
+  /** The darkness of the scene is locked or goes with the time of day. */
+  darknessFixed?: boolean;
+  /** A rule of the game system decides about the global light. */
+  globalLightManaged?: boolean;
 }): SceneLayerSpec[] {
   const shown = ({ gmOnly, permission }: Pick<SceneLayerToolSpec, 'gmOnly' | 'permission'>) =>
     viewer.isGm || (!gmOnly && (!permission || viewer.may(permission)));
+  const taken = new Set<LayerToolAction>([
+    ...(viewer.clock ? [] : (['worldClock'] as const)),
+    ...(viewer.darknessFixed
+      ? (['darknessAdjuster', 'transitionDay', 'transitionNight'] as const)
+      : []),
+    ...(viewer.globalLightManaged ? (['toggleGlobalLight'] as const) : []),
+  ]);
   return SCENE_LAYERS.filter(shown).map((layer) => ({
     ...layer,
     tools: layer.tools.filter(
       (item) =>
         shown(item) &&
-        (item.action !== 'worldClock' || viewer.clock === true) &&
+        !(item.action && taken.has(item.action)) &&
         !(item.plainOnly && viewer.templateMode),
     ),
   }));

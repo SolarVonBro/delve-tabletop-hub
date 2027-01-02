@@ -64,6 +64,9 @@ export class SoundLayerRenderer {
       showSoundControls: boolean;
       selectedIds: ReadonlySet<string>;
       activeElevation?: number | null;
+      /** How far the sounds that walls hold back reach. */
+      fields: ReadonlyMap<string, Float32Array>;
+      isOn: (sound: AmbientSoundDocument) => boolean;
       zoomIndependentScale: number;
     },
   ): void {
@@ -89,10 +92,13 @@ export class SoundLayerRenderer {
       activeIds.add(snd.id);
       const selected = options.selectedIds.has(snd.id);
       const radiusPx = Math.max(12, snd.radius * pxPerUnit);
-      const color = snd.hidden ? 0x9a8fb8 : 0x82aee0;
+      // Switched off, or with nothing to play
+      const silent = snd.hidden || !snd.path;
+      const color = silent ? 0xd0685c : 0x82aee0;
 
-      // Attenuation radius circle
-      this.graphics.circle(snd.x, snd.y, radiusPx);
+      const field = snd.walls ? options.fields.get(snd.id) : undefined;
+      if (field) this.graphics.poly([...field], true);
+      else this.graphics.circle(snd.x, snd.y, radiusPx);
       this.graphics.fill({ color, alpha: selected ? 0.14 : 0.07 });
       this.graphics.stroke({
         color,
@@ -118,9 +124,7 @@ export class SoundLayerRenderer {
         alpha: 0.95,
       });
 
-      // Inner acoustic waves
-      this.graphics.circle(snd.x, snd.y, pinR * 0.42);
-      this.graphics.fill({ color: selected ? 0xc9b07a : color, alpha: 0.9 });
+      this.drawSpeaker(snd, pinR, selected && !silent ? 0xc9b07a : color, options.isOn(snd));
 
       const caption = snd.path ? snd.path.split('/').pop() || `${snd.radius}` : `${snd.radius}`;
       let label = this.labels.get(snd.id);
@@ -152,6 +156,40 @@ export class SoundLayerRenderer {
         label.destroy();
         this.labels.delete(id);
       }
+    }
+  }
+
+  /** A loudspeaker; crossed out while the sound does not play. */
+  private drawSpeaker({ x, y }: Point, pinR: number, color: number, on: boolean): void {
+    const at = (dx: number, dy: number): [number, number] => [x + dx * pinR, y + dy * pinR];
+    const line = { color, width: pinR * 0.14, cap: 'round' as const };
+    this.graphics
+      .poly(
+        [
+          ...at(-0.62, -0.2),
+          ...at(-0.36, -0.2),
+          ...at(-0.02, -0.5),
+          ...at(-0.02, 0.5),
+          ...at(-0.36, 0.2),
+          ...at(-0.62, 0.2),
+        ],
+        true,
+      )
+      .fill({ color });
+    if (on) {
+      for (const radius of [0.3, 0.58]) {
+        this.graphics
+          .moveTo(...at(0.06 + radius * Math.cos(0.8), -radius * Math.sin(0.8)))
+          .arc(...at(0.06, 0), radius * pinR, -0.8, 0.8)
+          .stroke(line);
+      }
+    } else {
+      this.graphics
+        .moveTo(...at(0.22, -0.2))
+        .lineTo(...at(0.62, 0.2))
+        .moveTo(...at(0.62, -0.2))
+        .lineTo(...at(0.22, 0.2))
+        .stroke(line);
     }
   }
 

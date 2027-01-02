@@ -82,6 +82,8 @@ export interface RemoteRuler extends SharedRuler {
 /** Distance, the part after the last waypoint and the actions it takes: the same in every language. */
 export function rulerLabel(measured: MeasuredRulerPath): string {
   const { totalDistance, legDistance, units, actionsRequired, finalBand } = measured;
+  // Nobody passes there
+  if (totalDistance === Infinity) return '∞';
   // The part after the last waypoint, as on the ruler of Foundry v13
   const leg = legDistance > 0 && legDistance !== totalDistance ? ` (+${legDistance})` : '';
   const actions =
@@ -96,7 +98,7 @@ export interface RulerMeasureOptions {
   grid: GridConfig;
   /** Creature movement speed per Stride action in grid units (PF2e default: 25 ft). */
   speed?: number;
-  /** Optional RegionEngine difficult terrain callback. */
+  /** Optional RegionEngine difficult terrain callback; `Infinity` = nobody passes. */
   getTerrainCostMultiplier?: (point: Point, elevation: number) => number;
   /** What a step of this length costs in terrain of this difficulty; multiplied when it is not given. */
   terrainCost?: TerrainCost;
@@ -140,7 +142,11 @@ function measureLegStepByStep(
 } {
   const elevDelta = Math.abs(to.elevation - from.elevation);
   const costOf: TerrainCost = (distance, difficulty) =>
-    difficulty === 1 ? distance : (terrainCost?.(distance, difficulty) ?? distance * difficulty);
+    difficulty === 1
+      ? distance
+      : difficulty === Infinity
+        ? Infinity
+        : (terrainCost?.(distance, difficulty) ?? distance * difficulty);
 
   if (grid.type === 'gridless') {
     const horiz = measureGridDistance(from, to, grid);
@@ -307,7 +313,7 @@ export function measurePath(
     waypoints: path.map(({ x, y, elevation }) => ({ x, y, elevation })),
     segments,
     totalDistance: cumulative,
-    legDistance: Math.round((cumulative - beforeLeg) * 100) / 100,
+    legDistance: cumulative === Infinity ? 0 : Math.round((cumulative - beforeLeg) * 100) / 100,
     units: grid.units,
     speed,
     actionsRequired: actions,

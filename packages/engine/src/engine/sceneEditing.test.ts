@@ -42,6 +42,7 @@ describe('Phase 17 — VttCanvasEngine scene building & object CRUD', () => {
         offsetX: 0,
         offsetY: 0,
         thickness: 1,
+        style: 'solidLines',
         diagonals: '5-10-5',
       },
     });
@@ -137,7 +138,7 @@ describe('Phase 17 — VttCanvasEngine scene building & object CRUD', () => {
     expect(engine.getRegions()[0]!.name).toBe('Difficult Moss');
 
     // 6. Tiles (overhead roof)
-    const tile = engine.addTile({ x: 180, y: 180, width: 420, height: 420, overhead: true });
+    const tile = engine.addTile({ x: 180, y: 180, width: 420, height: 420, elevation: 20 });
     expect(engine.getTiles()).toHaveLength(1);
     engine.updateTile(tile.id, { alpha: 0.8 });
     expect(engine.getTiles()[0]!.alpha).toBe(0.8);
@@ -183,7 +184,7 @@ describe('Phase 17 — VttCanvasEngine scene building & object CRUD', () => {
     });
     engine.setActiveLayer('tiles');
     expect(engine.hitTestSceneObject({ x: 200, y: 200 })?.kind).not.toBe('tile');
-    engine.setToolParams({ tileOverhead: true });
+    engine.setToolParams({ tileForeground: true });
     expect(engine.hitTestSceneObject({ x: 200, y: 200 })).toEqual({
       kind: 'tile',
       id: tile.id,
@@ -250,15 +251,13 @@ describe('Phase 17 — VttCanvasEngine scene building & object CRUD', () => {
     const locked = createDocument('Wall', { c: [600, 200, 700, 200], door: 'door', ds: 'locked' });
     await engine.addWalls([door1, door2, locked]);
 
-    // Map notes are hidden and not hit-tested on Tokens layer unless showMapNotes is enabled
+    // Map notes show on every layer until they are switched off
     engine.setActiveLayer('tokens');
-    expect(engine.getShowMapNotes()).toBe(false);
-    expect(engine.hitTestSceneObject({ x: 300, y: 300 })).toBeNull();
-
-    engine.setShowMapNotes(true);
+    expect(engine.getShowMapNotes()).toBe(true);
     expect(engine.hitTestSceneObject({ x: 300, y: 300 })).toEqual({ kind: 'note', id: note.id });
 
     engine.setShowMapNotes(false);
+    expect(engine.hitTestSceneObject({ x: 300, y: 300 })).toBeNull();
     engine.setActiveLayer('notes');
     expect(engine.hitTestSceneObject({ x: 300, y: 300 })).toEqual({ kind: 'note', id: note.id });
 

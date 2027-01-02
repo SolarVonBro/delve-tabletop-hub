@@ -14,6 +14,8 @@ export interface CanvasContextMenuHandlers {
   onDuplicateObject: (ref: SceneObjectRef) => void;
   onDeleteObject: (ref: SceneObjectRef) => void;
   onPreviewSound: (soundId: string) => void;
+  /** Asks for the name of a new map note and places it here. */
+  onAddNote: (at: { x: number; y: number }) => void;
   onUndo: () => void;
   onRedo: () => void;
   onMutated: (label: string) => void;
@@ -99,14 +101,7 @@ export function buildCanvasContextMenu(
           id: 'ctx-add-note',
           label: t('game.context.addNoteHere'),
           icon: 'map-pin',
-          onSelect: () => {
-            const created = h.engine.addNote({
-              x: Math.round(event.worldPoint.x),
-              y: Math.round(event.worldPoint.y),
-            });
-            h.engine.selectObject({ kind: 'note', id: created.id });
-            h.onMutated('add:note');
-          },
+          onSelect: () => h.onAddNote(event.worldPoint),
         },
         { separator: true },
       );
@@ -216,7 +211,7 @@ export function buildCanvasContextMenu(
           label: t('game.context.toggleDoor'),
           icon: 'door-open',
           onSelect: () => {
-            void h.engine.toggleDoor(ref.id, false).then((changed) => {
+            void h.engine.toggleDoor(ref.id).then((changed) => {
               if (changed) h.onMutated('door:toggle');
             });
           },
@@ -225,8 +220,9 @@ export function buildCanvasContextMenu(
           id: 'ctx-door-lock',
           label: t('game.context.toggleLock'),
           icon: 'lock',
+          disabled: wall.ds === 'open',
           onSelect: () => {
-            void h.engine.toggleDoor(ref.id, true).then((changed) => {
+            void h.engine.toggleDoor(ref.id, { lock: true }).then((changed) => {
               if (changed) h.onMutated('door:lock');
             });
           },

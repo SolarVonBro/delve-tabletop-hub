@@ -12,6 +12,8 @@ export type VisibilityWorkerRequest =
       id: number;
       type: 'syncWalls';
       walls: WallDocument[];
+      /** Pixels in a unit of the scene. */
+      unitPx: number;
     }
   | {
       id: number;

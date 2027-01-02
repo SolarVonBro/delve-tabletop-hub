@@ -6,6 +6,7 @@ import {
   DEFAULT_WORLD_PERMISSIONS,
   USER_ROLES,
   WORLD_PERMISSION_KEYS,
+  isGrantable,
   type ConfigurableRole,
   type WorldPermissionKey,
   type WorldPermissionMatrix,
@@ -26,10 +27,13 @@ const matrix = computed<WorldPermissionMatrix>(() => {
 });
 
 function roleLabel(role: ConfigurableRole): string {
+  if (role === USER_ROLES.ASSISTANT) return t('app.common.assistantRole');
   return role === USER_ROLES.TRUSTED ? t('app.common.trustedRole') : t('app.common.playerRole');
 }
 
+/** What cannot be changed is as it is for the role: assistants may do everything else, players do not run scripts. */
 function allowed(key: WorldPermissionKey, role: ConfigurableRole): boolean {
+  if (!isGrantable(key, role)) return role === USER_ROLES.ASSISTANT;
   return matrix.value[key].includes(role);
 }
 
@@ -59,7 +63,6 @@ function resetAll(): void {
         <tr>
           <th scope="col" class="action-col">{{ t('settings.permissions.action') }}</th>
           <th v-for="role in CONFIGURABLE_ROLES" :key="role" scope="col">{{ roleLabel(role) }}</th>
-          <th scope="col">{{ t('app.common.assistantRole') }}</th>
           <th scope="col">{{ t('app.common.gmRole') }}</th>
         </tr>
       </thead>
@@ -69,19 +72,11 @@ function resetAll(): void {
           <td v-for="role in CONFIGURABLE_ROLES" :key="role">
             <DuiCheckbox
               :model-value="allowed(key, role)"
-              :disabled="readonly"
+              :disabled="readonly || !isGrantable(key, role)"
               :label="`${t(`settings.permissions.keys.${key}`)}: ${roleLabel(role)}`"
               class="cell-check"
               :data-role="role"
               @update:model-value="toggle(key, role, $event)"
-            />
-          </td>
-          <td>
-            <DuiCheckbox
-              :model-value="true"
-              disabled
-              class="cell-check"
-              :label="`${t(`settings.permissions.keys.${key}`)}: ${t('app.common.assistantRole')}`"
             />
           </td>
           <td>

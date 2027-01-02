@@ -2,12 +2,10 @@
 import { mount } from '@vue/test-utils';
 import { nextTick, reactive } from 'vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { EvaluatedAmbientSound } from '@delve/shared';
 import type { CalendarRegistration } from '@delve/sdk';
 import { createDelveUi } from '@delve/ui';
 import WorldClockWindow, { type WorldClockHost } from '../components/windows/WorldClockWindow.vue';
 import { canvasToolMessagesRu } from '../i18n/canvasToolMessages';
-import { AmbientPreview } from './ambientPreview';
 import { defaultDrawingStyle, loadDrawingStyle, saveDrawingStyle } from './drawingDefaults';
 import {
   calendarOf,
@@ -45,6 +43,7 @@ describe('the clock of the world', () => {
       dusk: [18, 34],
       playersCanView: false,
       showButton: true,
+      syncDarkness: false,
       startedOn: null,
     });
     expect(
@@ -139,45 +138,5 @@ describe('what a person keeps on their device', () => {
     expect(loadDrawingStyle('bob', '#ffffff')).toEqual(defaultDrawingStyle('#ffffff'));
     saveDrawingStyle('ann', null);
     expect(loadDrawingStyle('ann', '#336699')).toEqual(style);
-  });
-});
-
-describe('listening to the scene', () => {
-  it('starts, turns down and stops the sounds as the pointer moves', () => {
-    const made: { src: string; volume: number; paused: boolean; loop: boolean }[] = [];
-    class FakeAudio {
-      volume = 1;
-      paused = false;
-      loop = false;
-      constructor(readonly src: string) {
-        made.push(this);
-      }
-      play = () => Promise.resolve();
-      pause = () => {
-        this.paused = true;
-      };
-    }
-    vi.stubGlobal('Audio', FakeAudio);
-    try {
-      const preview = new AmbientPreview({
-        resolveSrc: (path) => (path ? `url:${path}` : ''),
-        volume: (volume) => volume / 2,
-      });
-      const heard = (soundId: string, effectiveVolume: number, path = soundId) =>
-        ({ soundId, path, audible: effectiveVolume > 0, effectiveVolume }) as EvaluatedAmbientSound;
-      preview.hear([heard('fire', 0.8), heard('rain', 0), heard('mute', 1, '')]);
-      expect(made).toMatchObject([{ src: 'url:fire', volume: 0.4, loop: true }]);
-      preview.hear([heard('fire', 0.2), heard('rain', 1)]);
-      expect(made.map(({ src, volume }) => [src, volume])).toEqual([
-        ['url:fire', 0.1],
-        ['url:rain', 0.5],
-      ]);
-      preview.hear([heard('fire', 0), heard('rain', 1)]);
-      expect(made.map(({ paused }) => paused)).toEqual([true, false]);
-      preview.stop();
-      expect(made[1]!.paused).toBe(true);
-    } finally {
-      vi.unstubAllGlobals();
-    }
   });
 });

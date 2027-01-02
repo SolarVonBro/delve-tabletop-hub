@@ -57,6 +57,12 @@ function setTime(key: 'dawn' | 'dusk', event: Event): void {
       :description="t('game.clock.showButtonHint')"
       @update:model-value="host.change({ showButton: $event })"
     />
+    <DuiSwitch
+      :model-value="host.settings.syncDarkness"
+      :label="t('game.clock.syncDarkness')"
+      :description="t('game.clock.syncDarknessHint')"
+      @update:model-value="host.change({ syncDarkness: $event })"
+    />
     <DuiField :label="t('game.clock.dawn')" :hint="t('game.clock.dawnHint')" inline>
       <input
         type="time"

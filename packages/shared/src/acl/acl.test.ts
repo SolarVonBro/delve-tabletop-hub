@@ -125,6 +125,11 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
   });
 
   it('isolates Scene secrets: hidden tokens, closed secret doors, hidden lights/notes, and GM regions', () => {
+    const pictured = {
+      ...createDocument('Wall').animation,
+      type: 'slide' as const,
+      texture: 'shelf.webp',
+    };
     const secretJournal = createDocument('JournalEntry', {
       name: 'Секрет мастера',
       ownership: { default: OWNERSHIP_LEVELS.NONE, users: {} },
@@ -171,8 +176,9 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
       ],
       walls: [
         createDocument('Wall', { door: 'secret', ds: 'closed', doorSound: 'stone-grind.ogg' }),
-        createDocument('Wall', { door: 'secret', ds: 'open' }),
-        createDocument('Wall', { door: 'door', ds: 'locked' }),
+        createDocument('Wall', { door: 'secret', ds: 'open', animation: pictured }),
+        createDocument('Wall', { door: 'door', ds: 'locked', doorSound: 'jail' }),
+        createDocument('Wall', { door: 'none', ds: 'locked', animation: pictured }),
       ],
       lights: [
         createDocument('AmbientLight', { hidden: false }),
@@ -208,7 +214,7 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
             createDocument('RegionBehavior', {
               type: 'movementCost',
               name: 'Песок',
-              multiplier: 3,
+              difficulties: { walk: 3 },
             }),
             createDocument('RegionBehavior', { type: 'notify', message: 'Вы тонете' }),
           ],
@@ -217,9 +223,16 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
           name: 'Болото',
           visibility: 'always',
           behaviors: [
-            createDocument('RegionBehavior', { type: 'movementCost', multiplier: 2 }),
-            createDocument('RegionBehavior', { type: 'notify', message: 'GM alert', gmOnly: true }),
-            createDocument('RegionBehavior', { type: 'executeMacro', script: 'secretApi()' }),
+            createDocument('RegionBehavior', { type: 'movementCost', difficulties: { walk: 2 } }),
+            createDocument('RegionBehavior', { type: 'pauseGame' }),
+            createDocument('RegionBehavior', { type: 'darkness', modifier: 1, disabled: true }),
+            createDocument('RegionBehavior', { type: 'executeScript', source: 'secretApi()' }),
+            createDocument('RegionBehavior', {
+              type: 'custom',
+              handlerId: 'pf2e.environment',
+              isPublic: true,
+            }),
+            createDocument('RegionBehavior', { type: 'custom', handlerId: 'pf2e.trap' }),
           ],
         }),
       ],
@@ -255,11 +268,19 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
     expect(picture.look).toMatchObject({ border: null, texture: { src: 'dread.webp' } });
     expect(JSON.stringify(picture)).not.toMatch(/Ужас|fear|dread(?!\.webp)|ff0000/);
 
-    // Closed secret door disguised as ordinary wall; open secret door remains visible
+    // A secret door is a wall for the players, open or not; only its picture stays on the map
     expect(forAlice.walls[0]?.door).toBe('none');
     expect(forAlice.walls[0]?.doorSound).toBeNull();
-    expect(forAlice.walls[1]?.door).toBe('secret');
-    expect(forAlice.walls[2]?.door).toBe('door');
+    expect(forAlice.walls[1]).toMatchObject({
+      door: 'none',
+      ds: 'open',
+      move: 'none',
+      sight: 'none',
+      animation: pictured,
+    });
+    // Nobody tells them that a door is locked until they try it
+    expect(forAlice.walls[2]).toMatchObject({ door: 'door', ds: 'closed', doorSound: 'jail' });
+    expect(forAlice.walls[3]).toMatchObject({ ds: 'closed', animation: { texture: null } });
 
     // Hidden embedded docs stripped
     expect(forAlice.lights).toHaveLength(1);
@@ -275,15 +296,16 @@ describe('ACL Permissions & Host-Side Secret Filtering', () => {
     expect(forBob.regions[0]).toMatchObject({
       visibility: 'gm',
       flags: {},
-      behaviors: [{ type: 'movementCost', multiplier: 3, name: '' }],
+      behaviors: [{ type: 'movementCost', difficulties: { walk: 3 }, name: '' }],
     });
     expect(JSON.stringify(forBob.regions)).not.toMatch(/тонете|secret|Песок/);
 
-    // A visible region strips gmOnly notify & macro script
+    // What waits in a region they see is a secret: they get only what changes the place itself
     const swamp = forAlice.regions.find(({ name }) => name === 'Болото');
-    expect(swamp?.behaviors).toHaveLength(2);
-    const macroBehavior = swamp?.behaviors.find((b) => b.type === 'executeMacro');
-    expect(macroBehavior?.type === 'executeMacro' ? macroBehavior.script : 'x').toBe('');
+    expect(swamp?.behaviors.map((b) => (b.type === 'custom' ? b.handlerId : b.type))).toEqual([
+      'movementCost',
+      'pf2e.environment',
+    ]);
 
     // GM notes & GM flags stripped, original scene untouched
     expect(forAlice.gmNotes).toBe('');

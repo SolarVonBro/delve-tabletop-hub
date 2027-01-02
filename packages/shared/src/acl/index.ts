@@ -1,5 +1,6 @@
 export {
   CONFIGURABLE_ROLES,
+  isGrantable,
   CORE_PERMISSIONS_SETTING,
   DEFAULT_WORLD_PERMISSIONS,
   WORLD_PERMISSION_KEYS,
@@ -26,12 +27,15 @@ export {
 export {
   filterCollectionForUser,
   filterDocumentForUser,
+  mayBrowseScene,
+  PIN_PICTURE_FLAG,
   stripGmFlags,
   stripSecretHtml,
   type ActorView,
   type ActorViewFilter,
   type ActorViewOptions,
   type HostFilterContext,
+  type PinPicture,
   type TokenRemainsReader,
 } from './filter.js';
 

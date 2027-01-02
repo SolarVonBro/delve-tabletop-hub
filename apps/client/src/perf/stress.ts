@@ -87,7 +87,7 @@ function extraLights(count: number, size: number): AmbientLightDocument[] {
         alpha: 0.45,
         animation:
           i % 3 === 0
-            ? { type: 'torch', speed: 5, intensity: 4, reverse: false }
+            ? { type: 'flame', speed: 5, intensity: 4, reverse: false }
             : { type: 'none', speed: 5, intensity: 5, reverse: false },
       },
     }),

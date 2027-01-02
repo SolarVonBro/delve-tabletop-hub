@@ -11,11 +11,12 @@ export const defaultDrawingStyle = (userColor: string): DrawingStyle => ({
   fillType: 'none',
   fillColor: userColor,
   fillAlpha: 0.5,
-  fontFamily: 'Inter',
+  fontFamily: '',
   fontSize: 48,
   textColor: '#ffffff',
   textAlpha: 1,
-  overhead: true,
+  bezierFactor: 1,
+  texture: null,
 });
 
 export function loadDrawingStyle(userId: string, userColor: string): DrawingStyle {
@@ -25,8 +26,8 @@ export function loadDrawingStyle(userId: string, userColor: string): DrawingStyl
       string,
       unknown
     >;
-    const known = Object.entries(style).filter(
-      ([key, value]) => typeof saved[key] === typeof value,
+    const known = Object.entries(style).filter(([key, value]) =>
+      key === 'texture' ? typeof saved[key] === 'string' : typeof saved[key] === typeof value,
     );
     return { ...style, ...Object.fromEntries(known.map(([key]) => [key, saved[key]])) };
   } catch {

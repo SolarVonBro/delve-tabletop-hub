@@ -1,9 +1,14 @@
+export { RegionEngine, pointInRegion } from './regionEngine.js';
+
+export { landingPlace, type LandingOptions } from './regionLanding.js';
+
 export {
-  RegionEngine,
-  pointInRegion,
-  type RegionActionResult,
-  type RegionEventMap,
-} from './regionEngine.js';
+  RegionWatch,
+  type PathPoint,
+  type RegionGround,
+  type RegionOccurrence,
+  type TokenPath,
+} from './regionEvents.js';
 
 export {
   aimStep,
@@ -17,7 +22,12 @@ export {
   type WallTest,
 } from './regionCoverage.js';
 
-export { RegionLayerRenderer, shapeMeasure, type RegionRenderOptions } from './regionRenderer.js';
+export {
+  RegionLayerRenderer,
+  paintRegionArea,
+  shapeMeasure,
+  type RegionRenderOptions,
+} from './regionRenderer.js';
 
 export {
   AREA_OF_SHAPE,

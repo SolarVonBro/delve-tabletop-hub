@@ -1,3 +1,4 @@
+import type { WallDocument } from '@delve/shared';
 import { describe, expect, it } from 'vitest';
 import {
   DoorController,
@@ -6,11 +7,14 @@ import {
   createRectangleWalls,
   createWallChain,
   createWallFromPreset,
+  doorLeaves,
   dragSharedVertex,
   extractWallsFromUvtt,
   getEffectiveWallRestriction,
+  linkedWalls,
   snapWallPoint,
   splitWallSegment,
+  thresholdReach,
   traceWallsFromMask,
   wallAppliesAtElevation,
   wallBlocksFromSide,
@@ -43,10 +47,10 @@ describe('Walls, 2D BVH, Smart Wall Editor, UVTT/Mask Tracer, and DoorController
     expect(wallAppliesAtElevation(groundWall, 10)).toBe(false);
     expect(wallAppliesAtElevation(groundWall, -5)).toBe(false);
 
-    // One-way wall: left blocks +Y side (cross > 0), allows -Y side (cross < 0)
+    // Foundry: a wall from left to right with `LEFT` stops what comes from above, its left side
     const oneWay = createWallFromPreset('normal', [0, 0, 100, 0], { dir: 'left' });
-    expect(wallBlocksFromSide(oneWay, { x: 50, y: 40 })).toBe(true);
-    expect(wallBlocksFromSide(oneWay, { x: 50, y: -40 })).toBe(false);
+    expect(wallBlocksFromSide(oneWay, { x: 50, y: -40 })).toBe(true);
+    expect(wallBlocksFromSide(oneWay, { x: 50, y: 40 })).toBe(false);
     expect(normal.dir).toBe('both');
   });
 
@@ -155,52 +159,172 @@ describe('Walls, 2D BVH, Smart Wall Editor, UVTT/Mask Tracer, and DoorController
     expect(traced).toHaveLength(4); // Simplified cleanly to 4 walls of the 200x200 pillar!
   });
 
-  it('animates door opening/closing, enforces secret/locked door permissions, and emits sound events', () => {
-    const controller = new DoorController();
-    const sounds: string[] = [];
-    controller.on('door:sound', (e) => sounds.push(e.kind));
+  it('sets the walls of the tools as Foundry does', () => {
+    const at = [0, 0, 100, 0] as [number, number, number, number];
+    const channels = ({ move, sight, light, sound }: WallDocument) => [move, sight, light, sound];
+    expect(channels(createWallFromPreset('terrain', at))).toEqual([
+      'normal',
+      'limited',
+      'limited',
+      'limited',
+    ]);
+    expect(channels(createWallFromPreset('ethereal', at))).toEqual([
+      'none',
+      'normal',
+      'normal',
+      'none',
+    ]);
+    const pane = createWallFromPreset('window', at, {}, 10);
+    expect(channels(pane)).toEqual(['normal', 'proximity', 'proximity', 'normal']);
+    expect(pane.threshold).toEqual({ light: 20, sight: 20, sound: null, attenuation: true });
+  });
 
-    const regularDoor = createWallFromPreset('door', [0, 0, 100, 0], {
-      animation: { type: 'swing', durationMs: 400, flip: false },
+  it('lets through a threshold wall only from the right distance', () => {
+    const wall = (
+      sight: WallDocument['sight'],
+      attenuation = false,
+      threshold: number | null = 10,
+    ) =>
+      createWallFromPreset('normal', [0, 0, 100, 0], {
+        sight,
+        threshold: { light: null, sight: threshold, sound: null, attenuation },
+      });
+    // 20 px in a unit: the threshold of 10 units is 200 px
+    const reach = (doc: WallDocument, away: number, radius = 0) =>
+      thresholdReach(doc, 'sight', { x: 50, y: away }, 20, radius);
+
+    expect(reach(wall('proximity'), 190)).toBe(Infinity);
+    expect(reach(wall('proximity'), 210)).toBe(0);
+    expect(reach(wall('distance'), 190)).toBe(0);
+    expect(reach(wall('distance'), 210)).toBe(Infinity);
+    // Distances count from the edge of the token
+    expect(reach(wall('proximity'), 240, 50)).toBe(Infinity);
+    expect(reach(wall('distance'), 160, 50)).toBe(Infinity);
+    // Without a threshold such a wall is an ordinary one
+    expect(reach(wall('proximity', false, null), 10)).toBe(0);
+
+    // Attenuation: halfway to the threshold the view goes 100 px past the wall, and less from afar
+    expect(reach(wall('proximity', true), 100)).toBeCloseTo(200);
+    expect(reach(wall('proximity', true), 150)).toBeCloseTo(150 + 200 / 6);
+    expect(reach(wall('proximity', true), 0)).toBe(Infinity);
+    expect(reach(wall('distance', true), 100)).toBeCloseTo(200);
+    expect(reach(wall('distance', true), 220)).toBe(Infinity);
+  });
+
+  it('finds the whole chain a wall belongs to', () => {
+    const chain = createWallChain(
+      [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+        { x: 100, y: 100 },
+        { x: 200, y: 100 },
+      ],
+      'normal',
+    );
+    const apart = createWallFromPreset('normal', [500, 0, 600, 0]);
+    const ids = linkedWalls([...chain, apart], chain[1]!.id);
+    expect(ids.sort()).toEqual(chain.map(({ id }) => id).sort());
+    expect(linkedWalls([...chain, apart], apart.id)).toEqual([apart.id]);
+  });
+
+  describe('doors', () => {
+    const animation = {
+      type: 'swing',
+      texture: 'door.svg',
+      flip: false,
+      double: false,
+      direction: 1,
+      durationMs: 400,
+      strength: 1,
+    } as const satisfies WallDocument['animation'];
+    const makeDoor = (patch: Partial<WallDocument> = {}) =>
+      createWallFromPreset('door', [0, 0, 100, 0], { doorSound: 'woodBasic', ...patch });
+    const listen = (controller: DoorController) => {
+      const heard: string[] = [];
+      controller.on('door:sound', ({ kind }) => heard.push(kind));
+      controller.on('door:requested', ({ state }) => heard.push(`ask:${state}`));
+      controller.on('door:stateChanged', ({ nextState }) => heard.push(`is:${nextState}`));
+      return heard;
+    };
+
+    it('open, close and lock for the GM, with a sound unless they do it silently', () => {
+      const controller = new DoorController();
+      const heard = listen(controller);
+      const gm = { isGm: true };
+      const door = makeDoor();
+      const open = controller.interactWithDoor(door, gm).wall!;
+      expect(open.ds).toBe('open');
+      expect(controller.interactWithDoor(open, { ...gm, lock: true }).changed).toBe(false);
+      const closed = controller.interactWithDoor(open, { ...gm, silent: true }).wall!;
+      const locked = controller.interactWithDoor(closed, { ...gm, lock: true }).wall!;
+      expect(controller.interactWithDoor(locked, gm).changed).toBe(false);
+      expect(controller.interactWithDoor(locked, { ...gm, lock: true }).wall!.ds).toBe('closed');
+      expect(controller.interactWithDoor(makeDoor({ door: 'secret' }), gm).wall!.ds).toBe('open');
+      expect(heard).toEqual([
+        'is:open',
+        'open',
+        'is:closed',
+        'is:locked',
+        'lock',
+        'test',
+        'is:closed',
+        'unlock',
+        'is:open',
+        'open',
+      ]);
     });
-    const lockedDoor = createWallFromPreset('lockedDoor', [0, 100, 100, 100]);
-    const secretDoor = createWallFromPreset('secretDoor', [0, 200, 100, 200]);
-    controller.syncWalls([regularDoor, lockedDoor, secretDoor]);
 
-    // Player cannot interact with closed secret door
-    expect(controller.interactWithDoor(secretDoor, { isGm: false }).handled).toBe(false);
-    // GM opens secret door
-    const openedSecret = controller.interactWithDoor(secretDoor, { isGm: true });
-    expect(openedSecret.changed).toBe(true);
-    expect(openedSecret.wall?.ds).toBe('open');
+    it('wait for the host when a player uses them; secret ones stay walls', () => {
+      const controller = new DoorController();
+      const heard = listen(controller);
+      const player = { isGm: false };
+      expect(controller.interactWithDoor(makeDoor(), player).changed).toBe(false);
+      controller.interactWithDoor(makeDoor({ ds: 'open' }), player);
+      const secret = makeDoor({ door: 'secret', ds: 'open' });
+      expect(controller.interactWithDoor(secret, player).handled).toBe(false);
+      expect(controller.interactWithDoor(makeDoor(), { ...player, lock: true }).handled).toBe(
+        false,
+      );
+      expect(heard).toEqual(['ask:open', 'ask:closed']);
+    });
 
-    // Player clicking locked door triggers locked-knock sound without opening
-    const knock = controller.interactWithDoor(lockedDoor, { isGm: false });
-    expect(knock.changed).toBe(false);
-    expect(knock.soundEvent).toBe('locked-knock');
+    it('move only when there is a picture to move', () => {
+      const controller = new DoorController();
+      const door = makeDoor({ animation });
+      const plain = makeDoor({ animation: { ...animation, texture: null } });
+      controller.syncWalls([door, plain]);
+      const opened = [door, plain].map((wall) => ({ ...wall, ds: 'open' as const }));
+      controller.syncWalls(opened);
+      expect(controller.getDoorProgress(opened[1]!)).toBe(1);
+      expect(controller.hasActiveAnimations).toBe(true);
+      expect(controller.update(200)).toBe(true);
+      expect(controller.getDoorProgress(opened[0]!)).toBeCloseTo(0.5);
+      expect(controller.update(250)).toBe(false);
+      expect(controller.getDoorProgress(opened[0]!)).toBe(1);
+    });
 
-    // GM unlocks locked door
-    const unlocked = controller.interactWithDoor(lockedDoor, { isGm: true, toggleLock: true });
-    expect(unlocked.changed).toBe(true);
-    expect(unlocked.wall?.ds).toBe('closed');
-
-    // Open regular door and step swing animation
-    const openRes = controller.interactWithDoor(regularDoor, { isGm: false });
-    expect(openRes.changed).toBe(true);
-    expect(controller.hasActiveAnimations).toBe(true);
-
-    expect(controller.update(200)).toBe(true);
-    const midSeg = controller.getAnimatedDoorSegment(openRes.wall!);
-    expect(midSeg[3]).toBeGreaterThan(20); // Swung into +Y
-
-    expect(controller.update(250)).toBe(false);
-    expect(controller.hasActiveAnimations).toBe(false);
-    const endSeg = controller.getAnimatedDoorSegment(openRes.wall!);
-    expect(endSeg[2]).toBeCloseTo(0, 1);
-    expect(endSeg[3]).toBeCloseTo(100, 1);
-
-    expect(sounds).toContain('locked-knock');
-    expect(sounds).toContain('unlock');
-    expect(sounds).toContain('open');
+    it('stand where their animation takes them', () => {
+      const leaf = (patch: Partial<WallDocument['animation']>, progress = 1) =>
+        doorLeaves(makeDoor({ animation: { ...animation, ...patch } }), progress).map(
+          ({ x, y, rotation, width, scale }) =>
+            [x, y, (rotation * 180) / Math.PI, width, scale].map(
+              (n) => Math.round(n * 100) / 100 + 0,
+            ),
+        );
+      expect(leaf({}, 0)).toEqual([[50, 0, 0, 100, 1]]);
+      expect(leaf({})).toEqual([[0, 50, 90, 100, 1]]);
+      expect(leaf({ direction: -1, strength: 0.5 })[0]![2]).toBe(-45);
+      expect(leaf({ type: 'swivel' })).toEqual([[50, 0, 90, 100, 1]]);
+      expect(leaf({ type: 'slide', direction: -1 })).toEqual([[-50, 0, 0, 100, 1]]);
+      expect(leaf({ type: 'ascend' })).toEqual([[50, 0, 0, 100, 1.1]]);
+      expect(leaf({ double: true })).toEqual([
+        [0, 25, 90, 50, 1],
+        [100, 25, -90, 50, 1],
+      ]);
+      expect(leaf({ type: 'slide', double: true })).toEqual([
+        [-25, 0, 0, 50, 1],
+        [125, 0, 0, 50, 1],
+      ]);
+    });
   });
 });

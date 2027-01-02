@@ -10,40 +10,74 @@ import { pointInRect, type Point, type Rect } from '../math/index.js';
 import { pointInBox } from '../objects/objectGeometry.js';
 import { wallAppliesAtElevation } from '../walls/presets.js';
 
+/** Where a tile opens: the surroundings of the tokens below it, or what they see. */
+export interface TileHoles {
+  circles: ReadonlyArray<Point & { radius: number }>;
+  outlines: readonly Float32Array[];
+}
+
 export interface EvaluatedTileVisual {
   tile: TileDocument;
   visible: boolean;
+  /** Of the tile as a whole. */
   effectiveAlpha: number;
+  /** The whole tile has faded: somebody is under it. */
   occluded: boolean;
-  layer: 'underfoot' | 'overhead';
+  /** The parts that have faded to `occlusion.alpha`; the rest of the tile is as it was. */
+  holes: TileHoles | null;
+}
+
+/** A token that opens the tiles above it. */
+export interface OccludingToken {
+  /** The square it takes up. */
+  rect: Rect;
+  elevation: number;
+  /** How far a `radial` tile opens around its middle. */
+  radiusPx: number;
+  /** The outline of what it sees, for the tiles with `vision`. */
+  sight?: Float32Array | null;
 }
 
 export interface RoofOcclusionContext {
-  /** World-space centers of controlled/observed tokens on the scene. */
-  observerPoints: ReadonlyArray<{
-    point: Point;
-    elevation: number;
-    visionRadiusPx?: number;
-    /** Token `occludable.radius`: how far a `radial` roof opens around the token (0 = default). */
-    occludableRadiusPx?: number;
-  }>;
+  tokens: readonly OccludingToken[];
   /** Active camera/viewer elevation band (null = show all floors, e.g. overview). */
   activeLevel: SceneLevel | null;
   isGm: boolean;
-  /** Optional transparent floor-opening rects (balconies/atriums/stairwells) allowing sight down. */
-  lookThroughHoles?: readonly Rect[];
 }
+
+/** Whether a tile is solid at a point of the map; a picture may be clear in places. */
+export type TileCoverTest = (point: Point, tile: TileDocument) => boolean;
+
+/** A tile that restricts both the light and the weather is what Foundry once called a roof. */
+const isRoof = ({ restrictions }: TileDocument): boolean =>
+  restrictions.light && restrictions.weather;
+
+/** The middle of a token, its corners and the middles of its sides. */
+function tokenPoints({ x, y, width, height }: Rect): Point[] {
+  const pad = 2;
+  const across = [pad, width / 2, width - pad];
+  const down = [pad, height / 2, height - pad];
+  return across.flatMap((dx) => down.map((dy) => ({ x: x + dx, y: y + dy })));
+}
+
+const middleOf = ({ x, y, width, height }: Rect): Point => ({
+  x: x + width / 2,
+  y: y + height / 2,
+});
 
 /**
  * Built-in multi-level elevation manager (native Levels + Better Roofs parity).
  * Handles scene floor bands, automatic elevation filtering of walls/lights/sounds/tokens,
- * look-down/look-up through holes/balconies, and all 5 Overhead Roof Occlusion modes.
+ * look-down/look-up through holes/balconies, and the occlusion of tiles above tokens.
  */
 export class LevelManager {
   private levels: SceneLevel[] = [];
   private activeLevelId: string | null = null;
 
-  constructor(levels: readonly SceneLevel[] = []) {
+  constructor(
+    levels: readonly SceneLevel[] = [],
+    private readonly covers: TileCoverTest = (point, tile) => pointInBox(point, tile),
+  ) {
     this.setLevels(levels);
   }
 
@@ -132,10 +166,9 @@ export class LevelManager {
         const blockedByCeiling = options.overheadTiles.some(
           (tile) =>
             !tile.hidden &&
-            tile.overhead &&
             tile.elevation > viewerElevation &&
             tile.elevation <= targetElevation &&
-            pointInBox(targetPt, tile),
+            this.covers(targetPt, tile),
         );
         return !blockedByCeiling;
       }
@@ -152,10 +185,9 @@ export class LevelManager {
       const coveredByFloor = options.overheadTiles.some(
         (tile) =>
           !tile.hidden &&
-          tile.overhead &&
           tile.elevation > targetElevation &&
           tile.elevation <= viewerElevation &&
-          pointInBox(targetPt, tile),
+          this.covers(targetPt, tile),
       );
       return !coveredByFloor;
     }
@@ -209,86 +241,61 @@ export class LevelManager {
   }
 
   /**
-   * Evaluates visibility & occlusion alpha for every scene tile (underfoot and overhead roofs).
-   * Supports all 5 Foundry/Better Roofs occlusion modes:
-   * - `none`: always opaque at `tile.alpha`.
-   * - `fade`: fades entire overhead tile to `occlusion.alpha` when any controlled token is beneath it.
-   * - `roof`: hides roof completely (`occlusion.alpha`, typically 0) when token enters beneath it;
-   *           also blocks outdoor weather underneath!
-   * - `radial`: dims overhead tile when a token is within or near its footprint (radial reveal cue).
-   * - `vision`: reveals underneath when an observer has line-of-sight/proximity beneath the roof elevation.
+   * Which tiles are drawn and how far they open over the tokens below them:
+   * - `none`: never;
+   * - `fade`: the whole tile fades to `occlusion.alpha` once a token is under it; a roof does so already when
+   *   a corner of the token is, any other tile when its middle is;
+   * - `radial`: a circle around each token opens;
+   * - `vision`: what the tokens see opens, wherever they stand.
    */
   evaluateTiles(tiles: readonly TileDocument[], ctx: RoofOcclusionContext): EvaluatedTileVisual[] {
-    const result: EvaluatedTileVisual[] = [];
-    const activeLevel = ctx.activeLevel !== undefined ? ctx.activeLevel : this.getActiveLevel();
+    return tiles
+      .map((tile) => this.evaluateTile(tile, ctx))
+      .sort((a, b) => a.tile.elevation - b.tile.elevation || a.tile.sort - b.tile.sort);
+  }
 
-    for (const tile of tiles) {
-      if (tile.hidden && !ctx.isGm) {
-        result.push({
-          tile,
-          visible: false,
-          effectiveAlpha: 0,
-          occluded: false,
-          layer: tile.overhead ? 'overhead' : 'underfoot',
-        });
-        continue;
-      }
-
-      const layer: 'underfoot' | 'overhead' = tile.overhead ? 'overhead' : 'underfoot';
-      let visible = true;
-      let effectiveAlpha = tile.hidden ? tile.alpha * 0.45 : tile.alpha;
-      let occluded = false;
-
-      // Floor-band culling when an explicit level is active:
-      // Hide underfoot tiles on higher floors and non-roof overhead decks strictly above the active floor.
-      // Roof tiles (`occlusion.mode === 'roof'`) remain visible from lower floors when outside and auto-hide on entry!
-      if (activeLevel) {
-        if (!tile.overhead && tile.elevation >= activeLevel.top) {
-          visible = false;
-        } else if (
-          tile.overhead &&
-          tile.occlusion.mode !== 'roof' &&
-          tile.elevation > activeLevel.top
-        ) {
-          visible = false;
-        }
-      }
-
-      if (visible && tile.overhead && tile.occlusion.mode !== 'none') {
-        const observerUnderTile = ctx.observerPoints.some((obs) => {
-          if (obs.elevation >= tile.elevation) return false;
-          if (pointInBox(obs.point, tile)) return true;
-          if (tile.occlusion.mode === 'radial') {
-            return pointInBox(obs.point, tile, obs.occludableRadiusPx || 48);
-          }
-          if (tile.occlusion.mode === 'vision' && obs.visionRadiusPx) {
-            return pointInBox(obs.point, tile, obs.visionRadiusPx * 0.35);
-          }
-          return false;
-        });
-
-        if (observerUnderTile) {
-          occluded = true;
-          const targetAlpha =
-            tile.occlusion.mode === 'radial'
-              ? Math.max(0.2, tile.occlusion.alpha)
-              : tile.occlusion.alpha;
-          effectiveAlpha = ctx.isGm ? Math.max(0.18, targetAlpha) : targetAlpha;
-          if (effectiveAlpha <= 0.01) {
-            visible = false;
-          }
-        }
-      }
-
-      result.push({ tile, visible, effectiveAlpha, occluded, layer });
+  private evaluateTile(tile: TileDocument, ctx: RoofOcclusionContext): EvaluatedTileVisual {
+    const closed = {
+      tile,
+      visible: true,
+      effectiveAlpha: tile.hidden ? tile.alpha * 0.45 : tile.alpha,
+      occluded: false,
+      holes: null,
+    };
+    if ((tile.hidden && !ctx.isGm) || this.isOfHigherFloor(tile, ctx.activeLevel)) {
+      return { ...closed, visible: false };
     }
+    const { mode, alpha } = tile.occlusion;
+    const below = ctx.tokens.filter((token) => token.elevation < tile.elevation);
+    if (mode === 'none' || below.length === 0) return closed;
+    if (mode === 'fade') {
+      const occluded = below.some(({ rect }) =>
+        (isRoof(tile) ? tokenPoints(rect) : [middleOf(rect)]).some((at) => this.covers(at, tile)),
+      );
+      return occluded
+        ? { ...closed, occluded, effectiveAlpha: alpha, visible: alpha > 0.01 }
+        : closed;
+    }
+    return {
+      ...closed,
+      holes: {
+        circles: below
+          // A token that sees nothing opens its surroundings, as with `radial`
+          .filter(({ sight }) => mode === 'radial' || !sight)
+          .map(({ rect, radiusPx }) => ({ ...middleOf(rect), radius: radiusPx })),
+        outlines: mode === 'vision' ? below.flatMap(({ sight }) => (sight ? [sight] : [])) : [],
+      },
+    };
+  }
 
-    // Sort by elevation ascending, then sort ascending
-    result.sort((a, b) => {
-      if (a.tile.elevation !== b.tile.elevation) return a.tile.elevation - b.tile.elevation;
-      return a.tile.sort - b.tile.sort;
-    });
-
-    return result;
+  /**
+   * With a floor chosen, what stands on the floors above is not drawn: its own ceiling is, if it opens over
+   * the tokens, and so are the roofs.
+   */
+  private isOfHigherFloor(tile: TileDocument, level: SceneLevel | null): boolean {
+    if (!level || tile.elevation < level.top) return false;
+    const { light, weather } = tile.restrictions;
+    if (light || weather) return false;
+    return tile.elevation > level.top || tile.occlusion.mode === 'none';
   }
 }

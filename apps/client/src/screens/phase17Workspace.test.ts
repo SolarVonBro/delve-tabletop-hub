@@ -39,10 +39,10 @@ const toolParams: CanvasToolParams = {
   fogBrushRadiusPx: 180,
   drawingStyle: defaultDrawingStyle('#c9b07a'),
   drawInterface: false,
-  tileOverhead: false,
-  tileSrc: '',
+  tileForeground: false,
   regionHole: false,
   templateMode: false,
+  regionStyle: {},
 };
 
 function createHostContainer(): HTMLElement {
@@ -61,6 +61,22 @@ function createHostContainer(): HTMLElement {
     }) as DOMRect;
   return el;
 }
+
+describe('Tools of the light', () => {
+  const lightTools = (viewer: Partial<Parameters<typeof getVisibleSceneLayers>[0]>) =>
+    getVisibleSceneLayers({ isGm: true, may: () => true, ...viewer })
+      .find(({ id }) => id === 'lighting')!
+      .tools.map(({ id }) => id);
+  const darkness = ['darknessAdjuster', 'transitionDay', 'transitionNight'];
+
+  it('are gone while something else decides about the darkness or the global light', () => {
+    expect(lightTools({})).toEqual(expect.arrayContaining([...darkness, 'toggleGlobalLight']));
+    const fixed = lightTools({ darknessFixed: true });
+    expect(fixed.filter((id) => darkness.includes(id))).toEqual([]);
+    expect(fixed).toContain('toggleGlobalLight');
+    expect(lightTools({ globalLightManaged: true })).not.toContain('toggleGlobalLight');
+  });
+});
 
 describe('Phase 17 — Game screen layers, params bar, players dock, floating windows & context menus', () => {
   it('shows all 8 layers to GM and restricts players to non-editor layers', async () => {
@@ -233,11 +249,12 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
       'regionPolygon',
       'regionHoles',
       'snap',
+      'regionPalette',
       'templateMode',
       'clearRegions',
       'autoTarget',
     ]);
-    const plain = ['regionEllipse', 'regionPolygon', 'regionHoles'];
+    const plain = ['regionEllipse', 'regionPolygon', 'regionHoles', 'regionPalette'];
     expect(shapes(true)).toEqual(all.filter((id) => !plain.includes(id)));
   });
 
@@ -302,6 +319,7 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
       engine,
       revision: shallowRef(0),
       commitSceneChange,
+      getCurrentScene: () => null,
     } as unknown as SceneEditorContext;
     const host = mount(DuiWindowHost, { global: { plugins: [ui] } });
     openObjectConfigWindow(ui.windows, editor, engine.getSelectedObject()!, ui.i18n);
@@ -389,7 +407,8 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
       isGm: () => true,
       revision,
       getActors: () => [],
-      getJournals: () => [],
+      discardNew: vi.fn(),
+      getOwnJournals: () => [],
       getPlaylists: () => [],
       commitSceneChange: (label, key) => {
         const snap = engine.exportSceneDocument();
@@ -472,6 +491,7 @@ describe('Phase 17 — Game screen layers, params bar, players dock, floating wi
       onDuplicateObject: vi.fn(),
       onDeleteObject: vi.fn(),
       onPreviewSound: vi.fn(),
+      onAddNote: vi.fn(),
       onUndo: vi.fn(),
       onRedo: vi.fn(),
       onMutated: vi.fn(),

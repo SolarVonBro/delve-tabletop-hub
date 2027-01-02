@@ -15,6 +15,13 @@ import {
  * backup still carries the referenced files because the index holds their hashes.
  */
 export type MediaKind = 'image' | 'audio' | 'video' | 'other';
+/** What a place takes from the library; `picture`: an image or a video. */
+export type AcceptedMedia = MediaKind | 'picture' | 'all';
+
+export const acceptsMedia = (accept: AcceptedMedia, kind: MediaKind): boolean =>
+  accept === 'all' ||
+  accept === kind ||
+  (accept === 'picture' && (kind === 'image' || kind === 'video'));
 
 export interface LibraryFolder {
   id: string;
@@ -145,9 +152,11 @@ export class AssetLibrary {
   async addFiles(
     uploads: readonly LibraryUpload[],
     folderId: string | null,
-  ): Promise<{ added: LibraryFile[]; rejected: string[] }> {
+  ): Promise<{ added: LibraryFile[]; rejected: string[]; files: LibraryFile[] }> {
     await this.load();
     const added: LibraryFile[] = [];
+    /** Those that were there before, too. */
+    const taken: LibraryFile[] = [];
     const rejected: string[] = [];
     const files = [...this.index.files];
     for (const up of uploads) {
@@ -157,7 +166,10 @@ export class AssetLibrary {
       }
       const meta = await this.storage.putAsset(up.bytes, { mimeType: up.type, filename: up.name });
       const existing = files.find((f) => f.hash === meta.hash && f.folderId === folderId);
-      if (existing) continue;
+      if (existing) {
+        taken.push(existing);
+        continue;
+      }
       const entry: LibraryFile = {
         hash: meta.hash,
         name: up.name,
@@ -169,9 +181,10 @@ export class AssetLibrary {
       };
       files.push(entry);
       added.push(entry);
+      taken.push(entry);
     }
     if (added.length > 0) await this.commit({ ...this.index, files });
-    return { added, rejected };
+    return { added, rejected, files: taken };
   }
 
   async createFolder(name: string, parentId: string | null): Promise<LibraryFolder> {
@@ -243,16 +256,12 @@ export class AssetLibrary {
   }
 
   /** Files of one folder (or everywhere when `query` is set), filtered by media kind. */
-  list(options: {
-    folderId: string | null;
-    kind?: MediaKind | 'all';
-    query?: string;
-  }): LibraryFile[] {
+  list(options: { folderId: string | null; kind?: AcceptedMedia; query?: string }): LibraryFile[] {
     const q = options.query?.trim().toLocaleLowerCase() ?? '';
     const kind = options.kind ?? 'all';
     return this.index.files
       .filter((f) => (q ? f.name.toLocaleLowerCase().includes(q) : f.folderId === options.folderId))
-      .filter((f) => kind === 'all' || mediaKindOf(f.mimeType) === kind)
+      .filter((f) => acceptsMedia(kind, mediaKindOf(f.mimeType)))
       .sort((a, b) => a.name.localeCompare(b.name));
   }
 

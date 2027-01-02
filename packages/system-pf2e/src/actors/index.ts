@@ -1,5 +1,6 @@
 export * from './attributeBuild.js';
 import type { ActorDocument } from '@delve/shared';
+import { placeRollOptions } from '../scene/environment.js';
 import { encounterRollOptions } from './encounterOptions.js';
 import { prepareCharacterData, type Pf2ePrepareOptions } from './prepareCharacter.js';
 import { prepareNpcData } from './prepareNpc.js';
@@ -35,10 +36,13 @@ export function preparePf2eActor(
   actor: ActorDocument,
   given: Pf2ePrepareOptions = {},
 ): ActorDocument {
-  const encounter = encounterRollOptions(actor, given.encounter, given.tokenId);
+  const situation = [
+    ...encounterRollOptions(actor, given.encounter, given.tokenId),
+    ...placeRollOptions(given.getPlace?.(actor.id, given.tokenId ?? undefined)),
+  ];
   const options =
-    encounter.length > 0
-      ? { ...given, extraRollOptions: [...(given.extraRollOptions ?? []), ...encounter] }
+    situation.length > 0
+      ? { ...given, extraRollOptions: [...(given.extraRollOptions ?? []), ...situation] }
       : given;
   switch (actor.type) {
     case 'character':

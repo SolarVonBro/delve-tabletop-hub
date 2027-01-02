@@ -12,8 +12,10 @@ import {
 // ---------------------------------------------------------------------------
 export const LIGHT_ANIMATION_TYPES = [
   'none',
+  'flame',
   'torch',
   'pulse',
+  'reactivepulse',
   'chroma',
   'wave',
   'fog',
@@ -35,7 +37,26 @@ export const LIGHT_ANIMATION_TYPES = [
   'revolving',
   'siren',
   'smokepatch',
+  'magicalGloom',
+  'denseSmoke',
 ] as const;
+export type LightAnimationType = (typeof LIGHT_ANIMATION_TYPES)[number];
+
+/** Animations of darkness sources; all the others belong to lights. */
+export const DARKNESS_ANIMATION_TYPES = [
+  'magicalGloom',
+  'roiling',
+  'hole',
+  'denseSmoke',
+] as const satisfies readonly LightAnimationType[];
+
+/** The animations a light, or a source of darkness, can have. */
+export function lightAnimationsFor(negative: boolean): LightAnimationType[] {
+  const dark: readonly LightAnimationType[] = DARKNESS_ANIMATION_TYPES;
+  return LIGHT_ANIMATION_TYPES.filter(
+    (type) => type === 'none' || dark.includes(type) === negative,
+  );
+}
 
 export const LightConfigSchema = s
   .object({
@@ -111,6 +132,18 @@ export type AmbientLightDocument = Infer<typeof AmbientLightSchema>;
 // ---------------------------------------------------------------------------
 // AmbientSound
 // ---------------------------------------------------------------------------
+/** What a sound goes through before it is heard (`CONFIG.soundEffects` of Foundry). */
+export const SOUND_EFFECT_TYPES = ['none', 'lowpass', 'highpass', 'reverb'] as const;
+export type SoundEffectType = (typeof SOUND_EFFECT_TYPES)[number];
+
+const SoundEffectSchema = s
+  .object({
+    type: s.enum(SOUND_EFFECT_TYPES).default('none'),
+    intensity: s.number({ int: true, min: 1, max: 10 }).default(5),
+  })
+  .default(() => ({ type: 'none' as const, intensity: 5 }));
+export type SoundEffect = Infer<typeof SoundEffectSchema>;
+
 export const AmbientSoundSchema = s.object({
   ...EmbeddedBaseShape,
   x: s.number().default(0),
@@ -129,35 +162,68 @@ export const AmbientSoundSchema = s.object({
       max: s.number({ min: 0, max: 1 }).default(1),
     })
     .default(() => ({ min: 0, max: 1 })),
+  effects: s
+    .object({
+      base: SoundEffectSchema,
+      /** Instead of the base one, while a wall stands between the sound and the listener. */
+      muffled: SoundEffectSchema,
+    })
+    .default(() => ({
+      base: { type: 'none' as const, intensity: 5 },
+      muffled: { type: 'none' as const, intensity: 5 },
+    })),
 });
 export type AmbientSoundDocument = Infer<typeof AmbientSoundSchema>;
 
 // ---------------------------------------------------------------------------
 // Wall (all Foundry wall types + doors + multi-level wall height)
 // ---------------------------------------------------------------------------
-export const WALL_RESTRICTIONS = ['none', 'normal', 'limited', 'proximity'] as const;
+/** `proximity` stops what comes from far away, `distance` what comes from near ("Reverse Proximity"). */
+export const WALL_RESTRICTIONS = ['none', 'limited', 'normal', 'proximity', 'distance'] as const;
+export const WALL_MOVE_RESTRICTIONS = ['none', 'normal'] as const;
 export const WALL_DIRECTIONS = ['both', 'left', 'right'] as const;
 export const DOOR_TYPES = ['none', 'door', 'secret'] as const;
 export const DOOR_STATES = ['closed', 'open', 'locked'] as const;
+export const DOOR_ANIMATIONS = ['none', 'ascend', 'descend', 'slide', 'swing', 'swivel'] as const;
+/** How far a door is heard, in units of the scene. */
+export const DOOR_SOUND_RADIUS = 60;
 
 export const WallSchema = s.object({
   ...EmbeddedBaseShape,
   c: s.tuple([s.number(), s.number(), s.number(), s.number()]).default([0, 0, 100, 0]),
-  move: s.enum(WALL_RESTRICTIONS).default('normal'),
+  move: s.enum(WALL_MOVE_RESTRICTIONS).default('normal'),
   sight: s.enum(WALL_RESTRICTIONS).default('normal'),
   light: s.enum(WALL_RESTRICTIONS).default('normal'),
   sound: s.enum(WALL_RESTRICTIONS).default('normal'),
   dir: s.enum(WALL_DIRECTIONS).default('both'),
   door: s.enum(DOOR_TYPES).default('none'),
   ds: s.enum(DOOR_STATES).default('closed'),
+  /** A set of sounds by its name; without one the door is silent. */
   doorSound: s.string().nullable().default(null),
   animation: s
     .object({
-      type: s.enum(['none', 'swing', 'slide', 'ascend', 'descend'] as const).default('swing'),
-      durationMs: s.number({ int: true, min: 0, max: 5000 }).default(450),
+      type: s.enum(DOOR_ANIMATIONS).default('none'),
+      /** Picture of the door; it moves only together with an animation. */
+      texture: s.string().nullable().default(null),
+      /** The picture is mirrored: its other side looks into the room. */
       flip: s.boolean().default(false),
+      /** Two leaves, each with half of the picture. */
+      double: s.boolean().default(false),
+      direction: s.enum([1, -1] as const).default(1),
+      durationMs: s.number({ int: true, min: 0, max: 60_000 }).default(1000),
+      /** 1 opens by a right angle or by the length of the door, 2 twice as far. */
+      strength: s.number({ min: 0, max: 2 }).default(1),
     })
-    .default(() => ({ type: 'swing' as const, durationMs: 450, flip: false })),
+    .default(() => ({
+      type: 'none' as const,
+      texture: null,
+      flip: false,
+      double: false,
+      direction: 1 as const,
+      durationMs: 1000,
+      strength: 1,
+    })),
+  /** Distances in units of the scene for `proximity` and `distance`. */
   threshold: s
     .object({
       light: s.number({ min: 0 }).nullable().default(null),
@@ -171,9 +237,9 @@ export const WallSchema = s.object({
 export type WallDocument = Infer<typeof WallSchema>;
 
 // ---------------------------------------------------------------------------
-// Tile (Background + Overhead Roof Tiles with Occlusion)
+// Tile (as in Foundry v13, what it covers follows from its elevation)
 // ---------------------------------------------------------------------------
-export const ROOF_OCCLUSION_MODES = ['none', 'fade', 'roof', 'radial', 'vision'] as const;
+export const TILE_OCCLUSION_MODES = ['none', 'fade', 'radial', 'vision'] as const;
 
 export const TileSchema = s.object({
   ...EmbeddedBaseShape,
@@ -184,8 +250,17 @@ export const TileSchema = s.object({
       scaleX: s.number().default(1),
       scaleY: s.number().default(1),
       tint: ColorHexSchema.nullable().default(null),
+      /** Parts of the picture less opaque than this cover nothing: no token, no light, no rain. */
+      alphaThreshold: s.number({ min: 0, max: 1 }).default(0.75),
     })
-    .default(() => ({ src: '', assetHash: null, scaleX: 1, scaleY: 1, tint: null })),
+    .default(() => ({
+      src: '',
+      assetHash: null,
+      scaleX: 1,
+      scaleY: 1,
+      tint: null,
+      alphaThreshold: 0.75,
+    })),
   x: s.number().default(0),
   y: s.number().default(0),
   width: s.number({ min: 1 }).default(100),
@@ -196,7 +271,7 @@ export const TileSchema = s.object({
   alpha: s.number({ min: 0, max: 1 }).default(1),
   hidden: s.boolean().default(false),
   locked: s.boolean().default(false),
-  overhead: s.boolean().default(false),
+  /** A roof: the light of what is below does not fall on it, and no rain falls through where it opens. */
   restrictions: s
     .object({
       light: s.boolean().default(false),
@@ -205,17 +280,19 @@ export const TileSchema = s.object({
     .default(() => ({ light: false, weather: false })),
   occlusion: s
     .object({
-      mode: s.enum(ROOF_OCCLUSION_MODES).default('fade'),
+      mode: s.enum(TILE_OCCLUSION_MODES).default('none'),
       alpha: s.number({ min: 0, max: 1 }).default(0),
     })
-    .default(() => ({ mode: 'fade' as const, alpha: 0 })),
+    .default(() => ({ mode: 'none' as const, alpha: 0 })),
   video: s
     .object({
       loop: s.boolean().default(true),
       autoplay: s.boolean().default(true),
       volume: s.number({ min: 0, max: 1 }).default(0),
+      /** The GM has started or stopped it by hand (the HUD of the tile); `null`: as `autoplay` says. */
+      playback: s.object({ playing: s.boolean(), changedAt: s.number() }).nullable().default(null),
     })
-    .default(() => ({ loop: true, autoplay: true, volume: 0 })),
+    .default(() => ({ loop: true, autoplay: true, volume: 0, playback: null })),
 });
 export type TileDocument = Infer<typeof TileSchema>;
 
@@ -368,7 +445,8 @@ export const TokenDynamicRingSchema = s
 export const TokenSightSchema = s
   .object({
     enabled: s.boolean().default(true),
-    range: s.number({ min: 0 }).default(0),
+    /** How far the token sees without light: 0 only what is lit, `null` without limit. */
+    range: s.number({ min: 0 }).nullable().default(0),
     angle: s.number({ min: 0, max: 360 }).default(360),
     visionMode: s
       .enum([
@@ -529,6 +607,7 @@ export const DrawingSchema = s.object({
   elevation: s.number().default(0),
   sort: s.number({ int: true }).default(0),
   rotation: s.number().default(0),
+  /** How smooth the corners of a polygon or a freehand line are. */
   bezierFactor: s.number({ min: 0, max: 1 }).default(0),
   shape: DrawingShapeSchema.default(() => ({
     type: 'rect' as const,
@@ -544,13 +623,13 @@ export const DrawingSchema = s.object({
   strokeAlpha: s.number({ min: 0, max: 1 }).default(1),
   texture: s.string().nullable().default(null),
   text: s.string().default(''),
-  fontFamily: s.string().default('Inter'),
+  /** Empty: the font of the program. */
+  fontFamily: s.string().default(''),
   fontSize: s.number({ min: 6, max: 256 }).default(24),
   textColor: ColorHexSchema.default('#e6e4e0'),
   textAlpha: s.number({ min: 0, max: 1 }).default(1),
   hidden: s.boolean().default(false),
   locked: s.boolean().default(false),
-  overhead: s.boolean().default(true),
   /** An "information drawing": drawn above the light and the fog. */
   interface: s.boolean().default(false),
 });
@@ -559,6 +638,44 @@ export type DrawingDocument = Infer<typeof DrawingSchema>;
 // ---------------------------------------------------------------------------
 // Note (Map Pin)
 // ---------------------------------------------------------------------------
+/** Pictures of pins that come with the program (`CONFIG.JournalEntry.noteIcons` of Foundry). */
+export const NOTE_ICONS = [
+  'anchor',
+  'barrel',
+  'book',
+  'bridge',
+  'cave',
+  'castle',
+  'chest',
+  'city',
+  'coins',
+  'fire',
+  'hanging-sign',
+  'house',
+  'mountain',
+  'oak',
+  'obelisk',
+  'pawprint',
+  'ruins',
+  'skull',
+  'statue',
+  'sword',
+  'tankard',
+  'temple',
+  'tower',
+  'trap',
+  'village',
+  'waterfall',
+  'windmill',
+  /** Not in Foundry: the usual marker of the maps of Delve. */
+  'map-pin',
+] as const;
+export type NoteIcon = (typeof NOTE_ICONS)[number];
+
+/** Where the text stands beside the picture of a pin. */
+export const TEXT_ANCHORS = ['center', 'bottom', 'top', 'left', 'right'] as const;
+export type TextAnchor = (typeof TEXT_ANCHORS)[number];
+
 export const NoteSchema = s.object({
   ...EmbeddedBaseShape,
   entryId: IdSchema.nullable().default(null),
@@ -566,12 +683,20 @@ export const NoteSchema = s.object({
   x: s.number().default(0),
   y: s.number().default(0),
   elevation: s.number().default(0),
+  sort: s.number({ int: true }).default(0),
+  /** One of `NOTE_ICONS`, or the address of a picture. */
   icon: s.string().default('book'),
-  iconSize: s.number({ min: 12, max: 128 }).default(36),
+  /** In pixels of the scene. */
+  iconSize: s.number({ min: 12, max: 1000 }).default(40),
   iconTint: ColorHexSchema.nullable().default(null),
+  /** Without it the pin is called after its page or entry. */
   text: s.string().default(''),
-  fontSize: s.number({ min: 8, max: 96 }).default(18),
-  textColor: ColorHexSchema.default('#e6e4e0'),
+  /** Empty: the font of the program. */
+  fontFamily: s.string().default(''),
+  fontSize: s.number({ min: 8, max: 128 }).default(32),
+  textAnchor: s.enum(TEXT_ANCHORS).default('bottom'),
+  textColor: ColorHexSchema.default('#ffffff'),
+  /** Seen wherever the tokens look. */
   global: s.boolean().default(false),
   hidden: s.boolean().default(false),
   delveMarkerId: s.string().nullable().default(null),
@@ -579,18 +704,26 @@ export const NoteSchema = s.object({
 export type NoteDocument = Infer<typeof NoteSchema>;
 
 // ---------------------------------------------------------------------------
-// Region & RegionBehavior (Foundry V12/V13 parity + built-in Levels/Movement)
+// Region & RegionBehavior (Foundry v14, with a few behaviors of our own)
 // ---------------------------------------------------------------------------
+/** `CONST.REGION_EVENTS`, without the animation of a region: regions do not move by themselves here. */
 export const REGION_EVENTS = [
   'tokenEnter',
   'tokenExit',
   'tokenMoveIn',
   'tokenMoveOut',
+  'tokenMoveWithin',
+  'tokenAnimateIn',
+  'tokenAnimateOut',
   'tokenTurnStart',
   'tokenTurnEnd',
   'tokenRoundStart',
   'tokenRoundEnd',
-  'sceneActivate',
+  'regionBoundary',
+  'behaviorActivated',
+  'behaviorDeactivated',
+  'behaviorViewed',
+  'behaviorUnviewed',
 ] as const;
 export type RegionEvent = (typeof REGION_EVENTS)[number];
 
@@ -670,21 +803,37 @@ export type RegionShape = Infer<typeof RegionShapeSchema>;
 
 const RegionBehaviorBase = {
   ...EmbeddedBaseShape,
-  name: s.string().default('Поведение региона'),
+  /** Empty: it is called by its type. */
+  name: s.string().default(''),
   disabled: s.boolean().default(false),
-  events: s.array(s.enum(REGION_EVENTS)).default(() => ['tokenEnter']),
 };
+/** Only behaviors that can answer to different events let the GM choose them. */
+const SubscribedEvents = s.array(s.enum(REGION_EVENTS)).default(() => ['tokenEnter' as const]);
+
+export const TELEPORT_PLACEMENTS = ['random', 'center', 'relative'] as const;
+export const DARKNESS_MODES = ['override', 'brighten', 'darken'] as const;
+export const REGION_TEXT_AUDIENCES = ['gm', 'observer', 'anyone'] as const;
+export type RegionTextAudience = (typeof REGION_TEXT_AUDIENCES)[number];
 
 export const RegionBehaviorSchema = s.discriminatedUnion('type', {
   teleport: s.object({
     ...RegionBehaviorBase,
     type: s.literal('teleport'),
-    destinationRegionUuid: s.string().nullable().default(null),
-    destinationSceneId: IdSchema.nullable().default(null),
-    destinationX: s.number().nullable().default(null),
-    destinationY: s.number().nullable().default(null),
-    destinationElevation: s.number().nullable().default(null),
-    confirm: s.boolean().default(false),
+    /** Regions of this scene or of others; of several the one who moves the token picks. */
+    destinations: s.array(s.object({ sceneId: IdSchema, regionId: IdSchema })).default(() => []),
+    /** Ask before the token goes. */
+    choice: s.boolean().default(false),
+    /** The question tells where it leads. */
+    revealed: s.boolean().default(false),
+    placement: s.enum(TELEPORT_PLACEMENTS).default('random'),
+    snap: s.boolean().default(true),
+  }),
+  /** Asks which floor of the region the token goes to. */
+  changeLevel: s.object({
+    ...RegionBehaviorBase,
+    type: s.literal('changeLevel'),
+    /** Only tokens that move in this way; empty = all. */
+    movementActions: s.array(s.enum(TOKEN_MOVEMENT_ACTIONS)).default(() => []),
   }),
   elevation: s.object({
     ...RegionBehaviorBase,
@@ -695,14 +844,14 @@ export const RegionBehaviorSchema = s.discriminatedUnion('type', {
   movementCost: s.object({
     ...RegionBehaviorBase,
     type: s.literal('movementCost'),
-    multiplier: s.number({ min: 0.25, max: 10 }).default(2),
-    terrainTag: s.string().default('difficult'),
+    /** By the way of moving: what a step costs there (1 if it is not here), `null` = nobody passes. */
+    difficulties: s.record(s.number({ min: 0, max: 100 }).nullable()).default(() => ({})),
   }),
   darkness: s.object({
     ...RegionBehaviorBase,
     type: s.literal('darkness'),
-    darknessLevel: s.number({ min: 0, max: 1 }).default(1),
-    darknessRank: s.number({ int: true, min: 0, max: 10 }).default(2),
+    mode: s.enum(DARKNESS_MODES).default('override'),
+    modifier: s.number({ min: 0, max: 1 }).default(0),
   }),
   suppressWeather: s.object({
     ...RegionBehaviorBase,
@@ -711,11 +860,22 @@ export const RegionBehaviorSchema = s.discriminatedUnion('type', {
   pauseGame: s.object({
     ...RegionBehaviorBase,
     type: s.literal('pauseGame'),
-    once: s.boolean().default(true),
+    /** Turns itself off when it has worked. */
+    once: s.boolean().default(false),
+  }),
+  scrollingText: s.object({
+    ...RegionBehaviorBase,
+    type: s.literal('scrollingText'),
+    events: SubscribedEvents,
+    text: s.string({ maxLength: 500 }).default(''),
+    color: ColorHexSchema.default('#ffffff'),
+    visibility: s.enum(REGION_TEXT_AUDIENCES).default('anyone'),
+    once: s.boolean().default(false),
   }),
   notify: s.object({
     ...RegionBehaviorBase,
     type: s.literal('notify'),
+    events: SubscribedEvents,
     message: s.string().default(''),
     journalEntryId: IdSchema.nullable().default(null),
     journalPageId: IdSchema.nullable().default(null),
@@ -724,19 +884,41 @@ export const RegionBehaviorSchema = s.discriminatedUnion('type', {
   applyEffect: s.object({
     ...RegionBehaviorBase,
     type: s.literal('applyEffect'),
-    effectUuid: s.string().default(''),
+    /** References of items: `Compendium.<pack>.Item.<id>` or `Item.<id>`. */
+    effects: s.array(s.string({ nonEmpty: true })).default(() => []),
     removeOnExit: s.boolean().default(true),
   }),
   executeMacro: s.object({
     ...RegionBehaviorBase,
     type: s.literal('executeMacro'),
+    events: SubscribedEvents,
     macroId: IdSchema.nullable().default(null),
-    script: s.string().default(''),
+    /** The text of the macro when the GM allowed it to run here: one that was changed later does not. */
+    approved: s.string().nullable().default(null),
   }),
+  executeScript: s.object({
+    ...RegionBehaviorBase,
+    type: s.literal('executeScript'),
+    events: SubscribedEvents,
+    source: s.string().default(''),
+    /** The GM of this world has allowed it: what came with an imported scene does not run by itself. */
+    trusted: s.boolean().default(false),
+  }),
+  toggleBehavior: s.object({
+    ...RegionBehaviorBase,
+    type: s.literal('toggleBehavior'),
+    events: SubscribedEvents,
+    /** Ids of behaviors of any region of the scene. */
+    enable: s.array(IdSchema).default(() => []),
+    disable: s.array(IdSchema).default(() => []),
+  }),
+  /** One that the game system or a module brings (`registerRegionBehavior` of the SDK). */
   custom: s.object({
     ...RegionBehaviorBase,
     type: s.literal('custom'),
     handlerId: s.string({ nonEmpty: true }),
+    /** It tells what the place is like: the rules of every player need it. */
+    isPublic: s.boolean().default(false),
     config: s.record(s.unknown()).default(() => ({})),
   }),
 });

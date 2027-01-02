@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDocument } from '@delve/shared';
 import { createWallFromPreset } from '../walls/index.js';
-import { LevelManager } from './index.js';
+import { LevelManager, stackAmongTokens } from './index.js';
 
 describe('LevelManager (Multi-Level Floors, Look-Through Balconies, Overhead Roof Occlusion)', () => {
   const levels = [
@@ -42,7 +42,6 @@ describe('LevelManager (Multi-Level Floors, Look-Through Balconies, Overhead Roo
       width: 500,
       height: 500,
       elevation: 10,
-      overhead: true,
     });
     const underDeck = createDocument('Token', { id: 'under', x: 200, y: 200, elevation: 0 });
     const inAtrium = createDocument('Token', { id: 'atrium', x: 700, y: 200, elevation: 0 });
@@ -56,61 +55,127 @@ describe('LevelManager (Multi-Level Floors, Look-Through Balconies, Overhead Roo
     expect(seenFromF2.map((t) => t.id).sort()).toEqual(['atrium', 'top']);
   });
 
-  it('auto-occludes Overhead Roof tiles across Roof, Fade, Radial, Vision, and None modes', () => {
-    const mgr = new LevelManager(levels);
-    const roofTile = createDocument('Tile', {
-      id: 'roof-1',
-      x: 100,
-      y: 100,
-      width: 400,
-      height: 400,
-      elevation: 20,
-      overhead: true,
-      alpha: 1,
-      occlusion: { mode: 'roof', alpha: 0 },
+  describe('tiles above tokens', () => {
+    const roofTile = (occlusion: object, extra: object = {}) =>
+      createDocument('Tile', {
+        x: 100,
+        y: 100,
+        width: 400,
+        height: 400,
+        elevation: 20,
+        occlusion,
+        ...extra,
+      });
+    const token = (x: number, y: number, extra: object = {}) => ({
+      rect: { x, y, width: 100, height: 100 },
+      elevation: 0,
+      radiusPx: 50,
+      ...extra,
     });
-    const fadeTile = createDocument('Tile', {
-      id: 'fade-1',
-      x: 100,
-      y: 100,
-      width: 400,
-      height: 400,
-      elevation: 20,
-      overhead: true,
-      alpha: 1,
-      occlusion: { mode: 'fade', alpha: 0.25 },
+    const look = (
+      tile: ReturnType<typeof roofTile>,
+      tokens: ReturnType<typeof token>[],
+      { level = null as string | null, isGm = false } = {},
+    ) => {
+      const mgr = new LevelManager(levels);
+      const activeLevel = mgr.setActiveLevel(level);
+      return mgr.evaluateTiles([tile], { tokens, activeLevel, isGm })[0]!;
+    };
+    const roof = { restrictions: { light: true, weather: true } };
+
+    it('fades as a whole once a token is under it', () => {
+      const tile = roofTile({ mode: 'fade', alpha: 0.25 });
+      expect(look(tile, [token(200, 200)])).toMatchObject({ occluded: true, effectiveAlpha: 0.25 });
+      // The middle of the token is outside
+      expect(look(tile, [token(40, 200)])).toMatchObject({ occluded: false, effectiveAlpha: 1 });
+      expect(look(tile, [token(200, 200, { elevation: 20 })]).occluded).toBe(false);
+      expect(look(roofTile({ mode: 'none', alpha: 0 }), [token(200, 200)]).occluded).toBe(false);
+      // A roof opens already when a corner of the token is under it
+      expect(look(roofTile({ mode: 'fade', alpha: 0 }, roof), [token(40, 200)])).toMatchObject({
+        occluded: true,
+        visible: false,
+      });
     });
 
-    // Observer OUTSIDE building -> roof stays opaque
-    const outside = mgr.evaluateTiles([roofTile, fadeTile], {
-      observerPoints: [{ point: { x: 20, y: 20 }, elevation: 0 }],
-      activeLevel: null,
-      isGm: false,
+    it('does not count the clear parts of a picture', () => {
+      const mgr = new LevelManager(levels, () => false);
+      const [seen] = mgr.evaluateTiles([roofTile({ mode: 'fade', alpha: 0 })], {
+        tokens: [token(200, 200)],
+        activeLevel: null,
+        isGm: false,
+      });
+      expect(seen!.occluded).toBe(false);
     });
-    expect(outside[0]?.visible).toBe(true);
-    expect(outside[0]?.occluded).toBe(false);
-    expect(outside[0]?.effectiveAlpha).toBe(1);
 
-    // Observer INSIDE building underneath roof -> roof hides for player, fade tile dims to 0.25!
-    const insidePlayer = mgr.evaluateTiles([roofTile, fadeTile], {
-      observerPoints: [{ point: { x: 250, y: 250 }, elevation: 0 }],
-      activeLevel: null,
-      isGm: false,
+    it('opens around the tokens, or where they see', () => {
+      const sight = new Float32Array([0, 0, 900, 0, 900, 900]);
+      const radial = look(roofTile({ mode: 'radial', alpha: 0 }), [token(200, 200, { sight })]);
+      expect(radial).toMatchObject({
+        occluded: false,
+        effectiveAlpha: 1,
+        holes: { circles: [{ x: 250, y: 250, radius: 50 }], outlines: [] },
+      });
+      const tile = roofTile({ mode: 'vision', alpha: 0 });
+      expect(look(tile, [token(900, 900, { sight })]).holes).toEqual({
+        circles: [],
+        outlines: [sight],
+      });
+      expect(look(tile, [token(200, 200)]).holes?.circles).toHaveLength(1);
     });
-    const evalRoof = insidePlayer.find((t) => t.tile.id === 'roof-1')!;
-    const evalFade = insidePlayer.find((t) => t.tile.id === 'fade-1')!;
-    expect(evalRoof.occluded).toBe(true);
-    expect(evalRoof.visible).toBe(false);
-    expect(evalFade.occluded).toBe(true);
-    expect(evalFade.effectiveAlpha).toBeCloseTo(0.25, 3);
 
-    // GM keeps translucent ghost preview (0.18) of occluded roofs
-    const insideGm = mgr.evaluateTiles([roofTile], {
-      observerPoints: [{ point: { x: 250, y: 250 }, elevation: 0 }],
-      activeLevel: null,
-      isGm: true,
+    it('hides what stands on the floors above, but not the roofs', () => {
+      const plain = { mode: 'none', alpha: 0 };
+      expect(look(roofTile(plain), [], { level: 'f1' }).visible).toBe(false);
+      expect(look(roofTile(plain, roof), [], { level: 'f1' }).visible).toBe(true);
+      expect(look(roofTile(plain, { elevation: 10 }), [], { level: 'f1' }).visible).toBe(false);
+      const ceiling = roofTile({ mode: 'fade', alpha: 0 }, { elevation: 10 });
+      expect(look(ceiling, [], { level: 'f1' }).visible).toBe(true);
+      expect(look(roofTile(plain, { elevation: 10 }), [], { level: 'f2' }).visible).toBe(true);
     });
-    expect(insideGm[0]?.visible).toBe(true);
-    expect(insideGm[0]?.effectiveAlpha).toBeGreaterThan(0.15);
+
+    it('shows a hidden tile to the GM only', () => {
+      const tile = roofTile({ mode: 'none', alpha: 0 }, { hidden: true });
+      expect(look(tile, []).visible).toBe(false);
+      expect(look(tile, [], { isGm: true })).toMatchObject({ visible: true, effectiveAlpha: 0.45 });
+    });
+  });
+});
+
+describe('tiles and drawings among the tokens', () => {
+  const thing = (id: string, kind: 'tile' | 'drawing', elevation: number, sort = 0) => ({
+    id,
+    kind,
+    elevation,
+    sort,
+  });
+
+  it('leaves on the ground what covers nobody and lifts the rest by elevation', () => {
+    const { places, lowestRaised } = stackAmongTokens(
+      [
+        thing('roof', 'tile', 20),
+        thing('note', 'drawing', 0),
+        thing('rug', 'tile', 0, 5),
+        thing('bridge', 'tile', 10),
+        thing('chalk', 'drawing', 10),
+      ],
+      [0, 0, 10],
+    );
+    expect(places.get('tile:rug')).toMatchObject({ raised: false });
+    expect(places.get('drawing:note')!.zIndex).toBeGreaterThan(places.get('tile:rug')!.zIndex);
+    // Above the tokens 0 and 1 on the ground, below the token 2 that stands on it
+    const bridge = places.get('tile:bridge')!;
+    expect(bridge).toEqual({ raised: true, zIndex: lowestRaised });
+    expect(bridge.zIndex).toBeGreaterThan(1);
+    const chalk = places.get('drawing:chalk')!.zIndex;
+    expect(chalk).toBeGreaterThan(bridge.zIndex);
+    expect(chalk).toBeLessThan(2);
+    expect(places.get('tile:roof')!.zIndex).toBeGreaterThan(2);
+  });
+
+  it('puts the floor above those who are in the basement', () => {
+    const { places } = stackAmongTokens([thing('floor', 'tile', 0)], [-10, 0]);
+    expect(places.get('tile:floor')!).toMatchObject({ raised: true });
+    expect(places.get('tile:floor')!.zIndex).toBeGreaterThan(0);
+    expect(places.get('tile:floor')!.zIndex).toBeLessThan(1);
   });
 });

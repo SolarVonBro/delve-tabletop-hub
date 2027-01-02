@@ -6,29 +6,16 @@ import type {
 } from '@delve/shared';
 import type { GridConfig } from '../grid/index.js';
 import { clamp, type Bounds, type Point } from '../math/index.js';
+import { shinesAt } from './ambience.js';
 import {
+  compareStrength,
+  overpowers,
   pointInVisibilityPolygon,
+  tokenRadius,
   type ComputedLightPolygon,
   type IlluminatedPointState,
   type LightSourceInput,
 } from '../vision/index.js';
-
-export type DayNightPhase = 'night' | 'dawn' | 'day' | 'dusk';
-
-export interface DayNightState {
-  hourOfDay: number;
-  /** 0 = bright noon daylight, 1 = pitch black midnight. */
-  darknessLevel: number;
-  ambientTintHex: string;
-  phase: DayNightPhase;
-}
-
-export interface EvaluatedLightAnimation {
-  alphaMultiplier: number;
-  radiusMultiplier: number;
-  hueShiftDeg: number;
-  isAnimated: boolean;
-}
 
 export interface ResolvedLightSource extends LightSourceInput {
   sourceKind: 'ambient' | 'token';
@@ -44,7 +31,6 @@ export interface ResolvedLightSource extends LightSourceInput {
   shadows: number;
   /** Foundry coloration technique, 0..10. */
   coloration: number;
-  priority: number;
   /** Light "provides vision": everybody sees the area it lights. */
   vision: boolean;
   animation: LightConfig['animation'];
@@ -71,7 +57,7 @@ export const TOKEN_LIGHT_PRESETS: Readonly<Record<string, TokenLightPreset>> = {
       alpha: 0.55,
       negative: false,
       darknessRank: 0,
-      animation: { type: 'torch', speed: 5, intensity: 5, reverse: false },
+      animation: { type: 'flame', speed: 5, intensity: 5, reverse: false },
     },
   },
   spellLight: {
@@ -97,7 +83,7 @@ export const TOKEN_LIGHT_PRESETS: Readonly<Record<string, TokenLightPreset>> = {
       alpha: 0.6,
       negative: false,
       darknessRank: 0,
-      animation: { type: 'torch', speed: 3, intensity: 2, reverse: false },
+      animation: { type: 'flame', speed: 3, intensity: 2, reverse: false },
     },
   },
   darknessRank2: {
@@ -128,156 +114,6 @@ export const TOKEN_LIGHT_PRESETS: Readonly<Record<string, TokenLightPreset>> = {
   },
 };
 
-const SECONDS_PER_DAY = 86400;
-
-/**
- * Smooth Day/Night cycle mapping in-game calendar seconds (`WorldDocument.worldTime`)
- * to global scene darkness [0..1] and atmospheric ambient tint.
- */
-export function computeDayNightState(
-  worldTimeSeconds: number,
-  options: { maxNightDarkness?: number } = {},
-): DayNightState {
-  const maxNight = clamp(options.maxNightDarkness ?? 0.92, 0.2, 1);
-  const modSec = ((worldTimeSeconds % SECONDS_PER_DAY) + SECONDS_PER_DAY) % SECONDS_PER_DAY;
-  const hour = modSec / 3600;
-
-  // 05:00 -> 07:30 Dawn transition
-  if (hour >= 5 && hour < 7.5) {
-    const t = (hour - 5) / 2.5;
-    const smooth = t * t * (3 - 2 * t);
-    return {
-      hourOfDay: hour,
-      darknessLevel: clamp(maxNight * (1 - smooth), 0, 1),
-      ambientTintHex: '#d99666',
-      phase: 'dawn',
-    };
-  }
-  // 07:30 -> 18:30 Full Day
-  if (hour >= 7.5 && hour < 18.5) {
-    return {
-      hourOfDay: hour,
-      darknessLevel: 0,
-      ambientTintHex: '#ffffff',
-      phase: 'day',
-    };
-  }
-  // 18:30 -> 21:00 Dusk transition
-  if (hour >= 18.5 && hour < 21) {
-    const t = (hour - 18.5) / 2.5;
-    const smooth = t * t * (3 - 2 * t);
-    return {
-      hourOfDay: hour,
-      darknessLevel: clamp(maxNight * smooth, 0, 1),
-      ambientTintHex: '#b8745c',
-      phase: 'dusk',
-    };
-  }
-  // 21:00 -> 05:00 Night
-  return {
-    hourOfDay: hour,
-    darknessLevel: maxNight,
-    ambientTintHex: '#2c3558',
-    phase: 'night',
-  };
-}
-
-/**
- * Evaluates all 23 Foundry-compatible procedural light animations at `timeMs`.
- * Strictly enforces `eco` invariant: returns static multipliers with `isAnimated: false` in eco!
- */
-export function evaluateLightAnimation(
-  animation: LightConfig['animation'],
-  timeMs: number,
-  profile: PerformanceProfile,
-): EvaluatedLightAnimation {
-  if (
-    profile === 'eco' ||
-    animation.type === 'none' ||
-    animation.speed <= 0 ||
-    animation.intensity <= 0
-  ) {
-    return { alphaMultiplier: 1, radiusMultiplier: 1, hueShiftDeg: 0, isAnimated: false };
-  }
-
-  const dir = animation.reverse ? -1 : 1;
-  const t = (timeMs / 1000) * (animation.speed * 0.65) * dir;
-  const amp = clamp(animation.intensity / 10, 0.05, 1);
-
-  switch (animation.type) {
-    case 'torch': {
-      const flicker = Math.sin(t * 7.3) * 0.5 + Math.sin(t * 17.1) * 0.3 + Math.cos(t * 11.7) * 0.2;
-      return {
-        alphaMultiplier: clamp(1 + flicker * 0.14 * amp, 0.65, 1.25),
-        radiusMultiplier: clamp(1 + flicker * 0.045 * amp, 0.9, 1.1),
-        hueShiftDeg: flicker * 6 * amp,
-        isAnimated: true,
-      };
-    }
-    case 'pulse':
-    case 'emanation':
-    case 'dome': {
-      const wave = Math.sin(t * 2.2);
-      return {
-        alphaMultiplier: clamp(1 + wave * 0.22 * amp, 0.55, 1.25),
-        radiusMultiplier: clamp(1 + wave * 0.06 * amp, 0.88, 1.12),
-        hueShiftDeg: 0,
-        isAnimated: true,
-      };
-    }
-    case 'chroma':
-    case 'rainbowswirl':
-    case 'radialrainbow': {
-      return {
-        alphaMultiplier: 1,
-        radiusMultiplier: 1,
-        hueShiftDeg: (((t * 45) % 360) + 360) % 360,
-        isAnimated: true,
-      };
-    }
-    case 'wave':
-    case 'witchwave':
-    case 'fog':
-    case 'smokepatch':
-    case 'roiling': {
-      const w = Math.sin(t * 1.8) * 0.65 + Math.cos(t * 3.1) * 0.35;
-      return {
-        alphaMultiplier: clamp(1 + w * 0.18 * amp, 0.6, 1.2),
-        radiusMultiplier: clamp(1 + w * 0.05 * amp, 0.9, 1.1),
-        hueShiftDeg: 0,
-        isAnimated: true,
-      };
-    }
-    case 'energy':
-    case 'siren':
-    case 'revolving': {
-      const sharp = Math.sin(t * 6.0);
-      return {
-        alphaMultiplier: clamp(1 + sharp * 0.3 * amp, 0.45, 1.35),
-        radiusMultiplier: clamp(1 + Math.abs(sharp) * 0.05 * amp, 0.95, 1.12),
-        hueShiftDeg: animation.type === 'siren' ? (sharp > 0 ? 180 : 0) : 0,
-        isAnimated: true,
-      };
-    }
-    case 'ghost':
-    case 'fairy':
-    case 'starlight':
-    case 'sunburst':
-    case 'hexa':
-    case 'grid':
-    case 'hole':
-    case 'vortex': {
-      const shimmer = Math.sin(t * 3.4) * Math.cos(t * 2.1);
-      return {
-        alphaMultiplier: clamp(1 + shimmer * 0.2 * amp, 0.6, 1.2),
-        radiusMultiplier: clamp(1 + shimmer * 0.03 * amp, 0.92, 1.08),
-        hueShiftDeg: animation.type === 'fairy' ? shimmer * 20 * amp : 0,
-        isAnimated: true,
-      };
-    }
-  }
-}
-
 function unitsToPx(units: number, grid: GridConfig): number {
   if (units <= 0) return 0;
   return (units / Math.max(0.1, grid.distance)) * grid.size;
@@ -291,16 +127,15 @@ export function collectActiveLightSources(
   sceneLights: readonly AmbientLightDocument[],
   tokens: readonly TokenDocument[],
   grid: GridConfig,
-  globalDarkness: number,
+  /** Darkness of the scene at a place: regions make it lighter or darker. */
+  darknessAt: (point: Point, elevation: number) => number,
   isGm = true,
 ): ResolvedLightSource[] {
   const out: ResolvedLightSource[] = [];
 
   for (const light of sceneLights) {
     if (light.hidden) continue;
-    if (globalDarkness < light.config.darkness.min || globalDarkness > light.config.darkness.max) {
-      continue;
-    }
+    if (!shinesAt(light.config.darkness, darknessAt(light, light.elevation))) continue;
     const dimPx = unitsToPx(light.config.dim, grid);
     const brightPx = unitsToPx(light.config.bright, grid);
     const radius = Math.max(dimPx, brightPx);
@@ -340,9 +175,6 @@ export function collectActiveLightSources(
   for (const token of tokens) {
     if (!isGm && token.hidden) continue;
     const cfg = token.light;
-    if (globalDarkness < cfg.darkness.min || globalDarkness > cfg.darkness.max) {
-      continue;
-    }
     const dimPx = unitsToPx(cfg.dim, grid);
     const brightPx = unitsToPx(cfg.bright, grid);
     const radius = Math.max(dimPx, brightPx);
@@ -350,11 +182,13 @@ export function collectActiveLightSources(
 
     const cx = token.x + token.width * grid.size * 0.5;
     const cy = token.y + token.height * grid.size * 0.5;
+    if (!shinesAt(cfg.darkness, darknessAt({ x: cx, y: cy }, token.elevation))) continue;
 
     out.push({
       id: `token-light:${token.id}`,
       sourceKind: 'token',
       tokenId: token.id,
+      externalRadius: tokenRadius(token, grid.size),
       x: cx,
       y: cy,
       elevation: token.elevation,
@@ -383,23 +217,50 @@ export function collectActiveLightSources(
     });
   }
 
-  // Sort by priority ascending (higher priority draws on top), darkness sources ordered by rank
-  out.sort((a, b) => {
-    if (a.priority !== b.priority) return a.priority - b.priority;
-    return a.darknessRank - b.darknessRank;
-  });
+  // The stronger ones are drawn on top; of equals darkness
+  return out.sort((a, b) => compareStrength(a, b) || Number(a.negative) - Number(b.negative));
+}
 
-  return out;
+/** How loud the bass, the middle and the treble of what plays now are (0..1). */
+export interface SoundLevels {
+  readonly low: number;
+  readonly mid: number;
+  readonly high: number;
+}
+
+/**
+ * The next step of a light that beats with the sound (`animateSoundPulse` of Foundry v13). Its intensity
+ * says what it listens to, from the bass (0) through the middle (5) to the treble (10), and its speed how
+ * soon it follows.
+ */
+export function stepSoundPulse(
+  previous: number,
+  { low, mid, high }: SoundLevels,
+  { speed, intensity, reverse }: ResolvedLightSource['animation'],
+  deltaSec: number,
+): number {
+  const at = clamp(intensity, 0, 10) / 5;
+  const heard = at <= 1 ? low + (mid - low) * at : mid + (high - mid) * (at - 1);
+  const target = reverse ? 1 - heard : heard;
+  return previous + (target - previous) * (1 - Math.exp(-deltaSec * (2 + speed * 2.5)));
 }
 
 export function hasAnyAnimatedLight(
   sources: readonly ResolvedLightSource[],
   profile: PerformanceProfile,
   visibleBounds?: Bounds,
+  /** Something plays that lights can beat with. */
+  sounding = false,
 ): boolean {
   if (profile === 'eco') return false;
   return sources.some((s) => {
-    if (s.animation.type === 'none' || s.animation.speed <= 0 || s.animation.intensity <= 0) {
+    if (s.animation.type === 'reactivepulse') {
+      if (!sounding) return false;
+    } else if (
+      s.animation.type === 'none' ||
+      s.animation.speed <= 0 ||
+      s.animation.intensity <= 0
+    ) {
       return false;
     }
     if (!visibleBounds) return true;
@@ -412,86 +273,37 @@ export function hasAnyAnimatedLight(
   });
 }
 
-/**
- * Evaluates illumination and True Darkness rank at any world point against computed light polygons.
- * Enforces PF2e / Foundry V12/V13 darkness rank hierarchy:
- * - A True Darkness source of rank R suppresses all regular light of rank <= R (when priority >=).
- * - Higher-rank magical light (rank > R) pierces lower-rank True Darkness!
- */
+/** The light at a point of the scene, and the darkness that covers it. */
 export function evaluatePointIllumination(
   point: Point,
   elevation: number,
   sources: readonly ResolvedLightSource[],
   polygonsById: ReadonlyMap<string, ComputedLightPolygon>,
-  globalDarkness: number,
-  globalLightEnabled: boolean,
+  /** Light everywhere in the scene (`ambientLightLevel`). */
+  ambientLevel: number,
 ): IlluminatedPointState {
-  let highestDarknessRank = -1;
-  let highestDarknessPriority = -Infinity;
-  let inDarknessSource = false;
-
-  let bestLightLevel = globalLightEnabled
-    ? clamp(1 - globalDarkness, 0, 1)
-    : clamp(1 - globalDarkness * 1.4, 0, 1);
-  let highestLightRank = -1;
-  let highestLightPriority = -Infinity;
-
-  for (const src of sources) {
-    if (Math.abs(src.elevation - elevation) > 15) continue;
+  const covers = (src: ResolvedLightSource): boolean => {
+    if (Math.abs(src.elevation - elevation) > 15) return false;
     const poly = polygonsById.get(src.id);
-    if (!poly) continue;
-
-    // Fast AABB + radius reject before point-in-polygon
-    if (
-      point.x < poly.bounds.minX ||
-      point.x > poly.bounds.maxX ||
-      point.y < poly.bounds.minY ||
-      point.y > poly.bounds.maxY
-    ) {
-      continue;
-    }
-    const dist = Math.hypot(point.x - src.x, point.y - src.y);
-    if (dist > src.radius + 1) continue;
-    if (!pointInVisibilityPolygon(point, poly.polygon)) continue;
-
-    if (src.negative) {
-      inDarknessSource = true;
-      if (
-        src.darknessRank > highestDarknessRank ||
-        (src.darknessRank === highestDarknessRank && src.priority >= highestDarknessPriority)
-      ) {
-        highestDarknessRank = src.darknessRank;
-        highestDarknessPriority = src.priority;
-      }
-    } else {
-      const level = dist <= src.brightPx ? 1.0 : 0.5;
-      if (
-        src.darknessRank > highestLightRank ||
-        (src.darknessRank === highestLightRank && src.priority > highestLightPriority) ||
-        (src.darknessRank === highestLightRank && level > bestLightLevel)
-      ) {
-        bestLightLevel = Math.max(bestLightLevel, level);
-        highestLightRank = src.darknessRank;
-        highestLightPriority = src.priority;
-      }
-    }
+    if (!poly) return false;
+    const { minX, minY, maxX, maxY } = poly.bounds;
+    if (point.x < minX || point.x > maxX || point.y < minY || point.y > maxY) return false;
+    return (
+      Math.hypot(point.x - src.x, point.y - src.y) <= src.radius + 1 &&
+      pointInVisibilityPolygon(point, poly.polygon)
+    );
+  };
+  const covering = sources.filter(covers);
+  // They come sorted by strength
+  const darkness = covering.filter((src) => src.negative).at(-1);
+  const levels = covering
+    .filter((src) => !src.negative && (!darkness || overpowers(src, darkness)))
+    .map((src) => (Math.hypot(point.x - src.x, point.y - src.y) <= src.brightPx ? 1 : 0.5));
+  if (darkness && levels.length === 0) {
+    return { lightLevel: 0, darknessRank: darkness.darknessRank, inDarknessSource: true };
   }
-
-  if (inDarknessSource) {
-    const lightOverpowersDarkness =
-      highestLightRank > highestDarknessRank ||
-      (highestLightRank === highestDarknessRank && highestLightPriority > highestDarknessPriority);
-    if (!lightOverpowersDarkness) {
-      return {
-        lightLevel: 0,
-        darknessRank: Math.max(0, highestDarknessRank),
-        inDarknessSource: true,
-      };
-    }
-  }
-
   return {
-    lightLevel: bestLightLevel,
+    lightLevel: Math.max(darkness ? 0 : ambientLevel, ...levels),
     darknessRank: 0,
     inDarknessSource: false,
   };

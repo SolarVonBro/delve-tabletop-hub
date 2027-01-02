@@ -534,7 +534,8 @@ export function processRuleElements(input: ProcessRuleElementsInput): RuleElemen
         key === 'TokenName' ||
         key === 'TokenLight' ||
         key === 'TokenEffectIcon' ||
-        key === 'TokenMark';
+        key === 'TokenMark' ||
+        key === 'Aura';
 
       if (
         isPrepTimePredicated &&

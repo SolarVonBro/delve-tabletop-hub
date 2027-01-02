@@ -30,6 +30,8 @@ import WallConfigWindow from './WallConfigWindow.vue';
 import LightConfigWindow from './LightConfigWindow.vue';
 import SoundConfigWindow from './SoundConfigWindow.vue';
 import RegionConfigWindow from './RegionConfigWindow.vue';
+import RegionListWindow from './RegionListWindow.vue';
+import RegionPaletteWindow, { type RegionPaletteHost } from './RegionPaletteWindow.vue';
 import TileConfigWindow from './TileConfigWindow.vue';
 import NoteConfigWindow from './NoteConfigWindow.vue';
 import DrawingConfigWindow from './DrawingConfigWindow.vue';
@@ -64,12 +66,15 @@ import DocumentSheetWindow from './DocumentSheetWindow.vue';
 import SystemBrowserWindow from './SystemBrowserWindow.vue';
 import CharacterBuilderWindow from './CharacterBuilderWindow.vue';
 import SystemToolWindow from './SystemToolWindow.vue';
-import FileBrowserWindow, { type FileBrowserHostApi } from './FileBrowserWindow.vue';
+import FileBrowserWindow, {
+  type FileBrowserHostApi,
+  type TileBrowserApi,
+} from './FileBrowserWindow.vue';
 import SceneFromImageWindow, {
   type SceneFromImageHostApi,
   type SceneFromImageRequest,
 } from './SceneFromImageWindow.vue';
-import type { LibraryFile, MediaKind } from '../../state/assetLibrary';
+import type { AcceptedMedia, LibraryFile } from '../../state/assetLibrary';
 
 export type { SceneEditorContext } from './editorContext';
 export type { FileBrowserHostApi, SceneFromImageHostApi, SceneFromImageRequest };
@@ -106,8 +111,8 @@ export function openSceneConfigWindow(
     memoryKey: 'cfg:scene',
     title: i18n.t('game.windows.scene.title', { name: scene.name }),
     icon: 'map',
-    width: 620,
-    height: 540,
+    width: 780,
+    height: 580,
     minWidth: 480,
     minHeight: 400,
     component: SceneConfigWindow,
@@ -120,6 +125,8 @@ export function openObjectConfigWindow(
   editor: SceneEditorContext,
   ref: SceneObjectRef,
   i18n: Pick<DelveI18n, 't'>,
+  /** The object has just been placed: a sound that gets no file goes away with its window. */
+  isNew = false,
 ): void {
   const id = `cfg:${ref.kind}:${ref.id}`;
   const props = { editor, objectId: ref.id };
@@ -131,7 +138,7 @@ export function openObjectConfigWindow(
       title: i18n.t('game.windows.wall.titleSeveral'),
       icon: 'brick-wall',
       width: 500,
-      height: 460,
+      height: 580,
       minWidth: 400,
       minHeight: 360,
       component: WallConfigWindow,
@@ -164,7 +171,7 @@ export function openObjectConfigWindow(
         title: i18n.t('game.windows.wall.title'),
         icon: 'brick-wall',
         width: 500,
-        height: 460,
+        height: 580,
         minWidth: 400,
         minHeight: 360,
         component: WallConfigWindow,
@@ -192,11 +199,16 @@ export function openObjectConfigWindow(
         title: i18n.t('game.windows.sound.title'),
         icon: 'volume-2',
         width: 480,
-        height: 480,
-        minWidth: 380,
+        height: 600,
+        minWidth: 400,
         minHeight: 360,
         component: SoundConfigWindow,
         props,
+        beforeClose: () => {
+          const sound = editor.engine.getSounds().find((it) => it.id === ref.id);
+          if (isNew && sound?.path === '') editor.discardNew('sound', ref.id);
+          return true;
+        },
       });
       break;
     case 'region': {
@@ -221,12 +233,17 @@ export function openObjectConfigWindow(
         memoryKey: 'cfg:tile',
         title: i18n.t('game.windows.tile.title'),
         icon: 'layers',
-        width: 520,
-        height: 480,
-        minWidth: 420,
+        width: 500,
+        height: 470,
+        minWidth: 400,
         minHeight: 360,
         component: TileConfigWindow,
         props,
+        beforeClose: () => {
+          const tile = editor.engine.getTiles().find((it) => it.id === ref.id);
+          if (isNew && tile?.texture.src === '') editor.discardNew('tile', ref.id);
+          return true;
+        },
       });
       break;
     case 'note':
@@ -235,9 +252,9 @@ export function openObjectConfigWindow(
         memoryKey: 'cfg:note',
         title: i18n.t('game.windows.note.title'),
         icon: 'map-pin',
-        width: 480,
-        height: 460,
-        minWidth: 380,
+        width: 500,
+        height: 600,
+        minWidth: 420,
         minHeight: 340,
         component: NoteConfigWindow,
         props,
@@ -249,10 +266,10 @@ export function openObjectConfigWindow(
         memoryKey: 'cfg:drawing',
         title: i18n.t('game.windows.drawing.title'),
         icon: 'pencil',
-        width: 520,
-        height: 520,
-        minWidth: 420,
-        minHeight: 380,
+        width: 500,
+        height: 470,
+        minWidth: 400,
+        minHeight: 360,
         component: DrawingConfigWindow,
         props,
       });
@@ -275,6 +292,45 @@ export function openDrawingDefaultsWindow(
     minHeight: 320,
     component: DrawingDefaultsWindow,
     props: { host },
+  });
+}
+
+export function openRegionListWindow(
+  windows: WindowManager,
+  editor: SceneEditorContext,
+  i18n: Pick<DelveI18n, 't'>,
+): void {
+  const tools = editor.regions;
+  if (!tools) return;
+  windows.open({
+    id: 'region-list',
+    title: i18n.t('game.regions.list.title'),
+    icon: 'list',
+    width: 440,
+    height: 520,
+    minWidth: 360,
+    minHeight: 320,
+    component: RegionListWindow,
+    props: { editor, tools },
+  });
+}
+
+export function openRegionPaletteWindow(
+  windows: WindowManager,
+  editor: SceneEditorContext,
+  host: RegionPaletteHost,
+  i18n: Pick<DelveI18n, 't'>,
+): void {
+  windows.open({
+    id: 'region-palette',
+    title: i18n.t('game.regions.palette.title'),
+    icon: 'palette',
+    width: 420,
+    height: 470,
+    minWidth: 360,
+    minHeight: 320,
+    component: RegionPaletteWindow,
+    props: { editor, host },
   });
 }
 
@@ -855,16 +911,22 @@ export function openFileBrowserWindow(
   windows: WindowManager,
   host: FileBrowserHostApi,
   i18n: Pick<DelveI18n, 't'>,
-  options: { accept?: MediaKind | 'all'; onPick?: (ref: string, file: LibraryFile) => void } = {},
+  options: {
+    accept?: AcceptedMedia;
+    onPick?: (ref: string, file: LibraryFile) => void;
+    tiles?: TileBrowserApi;
+  } = {},
 ): void {
-  const picking = Boolean(options.onPick);
+  const mode = options.tiles ? 'tiles' : options.onPick ? 'picker' : 'browser';
+  const titles = { tiles: 'files.tilesTitle', picker: 'files.pickerTitle', browser: 'files.title' };
   windows.open({
-    id: picking ? 'files:picker' : 'files:browser',
-    memoryKey: 'files:browser',
-    title: i18n.t(picking ? 'files.pickerTitle' : 'files.title'),
+    id: `files:${mode}`,
+    // Beside the tile browser the map has to be seen
+    memoryKey: mode === 'tiles' ? 'files:tiles' : 'files:browser',
+    title: i18n.t(titles[mode]),
     icon: 'folder-open',
-    width: 820,
-    height: 560,
+    width: mode === 'tiles' ? 600 : 820,
+    height: mode === 'tiles' ? 480 : 560,
     minWidth: 560,
     minHeight: 380,
     component: FileBrowserWindow,
@@ -872,6 +934,7 @@ export function openFileBrowserWindow(
       host,
       accept: options.accept ?? 'all',
       onPick: options.onPick ?? null,
+      tiles: options.tiles ?? null,
     },
   });
 }

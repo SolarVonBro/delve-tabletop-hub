@@ -1,4 +1,4 @@
-import type { GridType } from '@delve/shared';
+import type { GridStyle, GridType } from '@delve/shared';
 import type { Bounds, Point, Rect } from '../math/index.js';
 
 export type DiagonalRule = '5-10-5' | '5-5-5' | 'euclidean' | 'manhattan';
@@ -13,6 +13,7 @@ export interface GridConfig {
   offsetX: number;
   offsetY: number;
   thickness: number;
+  style: GridStyle;
   diagonals: DiagonalRule;
 }
 

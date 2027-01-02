@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { createDocument, type SceneDocument, type TokenDocument } from '@delve/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SeenAreas } from '../fog/index.js';
 import type { GridConfig } from '../grid/index.js';
 import { stopAtWall, type TokenCommittedMove, type TokenVisualState } from '../tokens/index.js';
 import type { WallBvh } from '../walls/index.js';
@@ -16,7 +17,7 @@ interface EngineInternals {
   isTokenShown(state: TokenVisualState): boolean;
   syncAnimationLeases(): void;
   scheduler: { hasLease(name: string): boolean };
-  liveVisionPolygons: Float32Array[];
+  seenAreas: SeenAreas;
 }
 
 const engines: VttCanvasEngine[] = [];
@@ -47,6 +48,8 @@ function createEngine(
       width: 2000,
       height: 1000,
       padding: 0,
+      // Everything in sight is seen; what only light shows has tests of its own
+      globalLight: { enabled: true },
       ...options.scene,
       tokens: Object.entries(tokens).map(([id, t]) => createDocument('Token', t, { id })),
     }),
@@ -170,7 +173,7 @@ describe('Group drag', () => {
     engine.tokens.beginDrag('hero', { x: 150, y: 150 });
     engine.tokens.updateDrag({ x: 650, y: 150 });
     await settle(internals);
-    const xs = internals.liveVisionPolygons.flatMap((p) => [...p].filter((_, i) => i % 2 === 0));
+    const xs = internals.seenAreas.open.flatMap((p) => [...p].filter((_, i) => i % 2 === 0));
     // The wall itself is seen, the room behind it is not
     expect(Math.max(...xs)).toBeLessThan(550);
     expect(engine.tokens.hitTestToken({ x: 750, y: 150 })?.id).toBeUndefined();
@@ -251,7 +254,8 @@ describe('What players see and can click', () => {
     });
     engine.setOwnerTokenIds(['hero']);
     await settle(internals);
-    expect(internals.liveVisionPolygons).toHaveLength(2);
+    // Its own space, what it sees from there, and the light
+    expect(internals.seenAreas.open).toHaveLength(3);
     expect(hit(engine, 750)).toBe('orc');
   });
 
@@ -263,7 +267,7 @@ describe('What players see and can click', () => {
     engine.setOwnerTokenIds(['hero']);
     await settle(internals);
     expect(hit(engine, 350)).toBeUndefined();
-    const xs = [...internals.liveVisionPolygons[0]!].filter((_, i) => i % 2 === 0);
+    const xs = internals.seenAreas.open.flatMap((p) => [...p]).filter((_, i) => i % 2 === 0);
     expect(Math.max(...xs)).toBeLessThanOrEqual(201);
   });
 });

@@ -1,5 +1,5 @@
 import { createDocument, type WallDocument } from '@delve/shared';
-import type { Point } from '../math/index.js';
+import { clamp, type Point } from '../math/index.js';
 
 export type WallPresetType =
   'normal' | 'invisible' | 'ethereal' | 'terrain' | 'window' | 'door' | 'secretDoor' | 'lockedDoor';
@@ -18,6 +18,8 @@ export function createWallFromPreset(
   preset: WallPresetType,
   coords: [number, number, number, number],
   overrides: Partial<WallDocument> = {},
+  /** Units of the scene in a square: a window is seen through from two squares. */
+  gridDistance = 5,
 ): WallDocument {
   const base: Partial<WallDocument> = { c: coords };
 
@@ -43,19 +45,19 @@ export function createWallFromPreset(
       });
       break;
     case 'ethereal':
-      // Allows movement, blocks sight/light/sound
+      // Allows movement and sound, blocks sight and light
       Object.assign(base, {
         move: 'none',
         sight: 'normal',
         light: 'normal',
-        sound: 'normal',
+        sound: 'none',
         door: 'none',
       });
       break;
     case 'terrain':
-      // Allows seeing past 1st terrain wall, blocks 2nd terrain wall
+      // Allows seeing past 1st terrain wall, blocks 2nd terrain wall and movement
       Object.assign(base, {
-        move: 'none',
+        move: 'normal',
         sight: 'limited',
         light: 'limited',
         sound: 'limited',
@@ -70,7 +72,12 @@ export function createWallFromPreset(
         light: 'proximity',
         sound: 'normal',
         door: 'none',
-        threshold: { light: 150, sight: 150, sound: null, attenuation: true },
+        threshold: {
+          light: gridDistance * 2,
+          sight: gridDistance * 2,
+          sound: null,
+          attenuation: true,
+        },
       });
       break;
     case 'door':
@@ -121,7 +128,8 @@ export function wallAppliesAtElevation(wall: WallDocument, elevation: number): b
 
 /**
  * Evaluates which side of a directed wall segment (x1,y1 -> x2,y2) an observer point lies on.
- * Returns > 0 for left side (in screen-down Y coordinates: cross product), < 0 for right side, 0 on line.
+ * On the screen, for one who looks from the start of the wall to its end: < 0 to the left, > 0 to the
+ * right, 0 on the line.
  */
 export function wallPointSide(wall: WallDocument, point: Point): number {
   const [x1, y1, x2, y2] = wall.c;
@@ -131,14 +139,14 @@ export function wallPointSide(wall: WallDocument, point: Point): number {
 /**
  * Checks whether a one-way wall blocks rays originating from `origin`.
  * - `dir === 'both'`: always blocks from either side.
- * - `dir === 'left'`: blocks ONLY when observer is on the left side (`side > 0`).
- * - `dir === 'right'`: blocks ONLY when observer is on the right side (`side < 0`).
+ * - `dir === 'left'`: blocks ONLY rays that strike its left side.
+ * - `dir === 'right'`: blocks ONLY rays that strike its right side.
  */
 export function wallBlocksFromSide(wall: WallDocument, origin: Point): boolean {
   if (wall.dir === 'both') return true;
   const side = wallPointSide(wall, origin);
   if (Math.abs(side) < 1e-6) return false;
-  return wall.dir === 'left' ? side > 0 : side < 0;
+  return wall.dir === 'left' ? side < 0 : side > 0;
 }
 
 /**
@@ -150,7 +158,7 @@ export function getEffectiveWallRestriction(
   channel: SenseChannel,
   origin: Point,
   elevation = 0,
-): 'none' | 'normal' | 'limited' | 'proximity' {
+): WallDocument['sight'] {
   if (wall.door !== 'none' && wall.ds === 'open') {
     return 'none';
   }
@@ -162,20 +170,42 @@ export function getEffectiveWallRestriction(
 }
 
 /**
- * Evaluates whether a proximity/window wall blocks a channel at a given distance from origin to hit point.
- * In Foundry V12/V13: proximity walls block when observer is FARTHER than threshold (or closer if negative).
+ * How far from its origin a look, a light or a sound gets when its way crosses this wall with a
+ * threshold: 0 = the wall stops it, `Infinity` = the wall does not hinder it.
+ *
+ * With "Threshold Attenuation" the wall lets through the more, the better the source stands: close to
+ * a `proximity` wall, far from a `distance` one.
  */
-export function proximityWallBlocksAtDistance(
+export function thresholdReach(
   wall: WallDocument,
   channel: SenseChannel,
-  hitDistancePx: number,
-): boolean {
-  if (channel === 'move') return true;
-  const threshold = wall.threshold[channel];
-  if (threshold === null || threshold <= 0) {
-    return true;
-  }
-  return hitDistancePx > threshold;
+  origin: Point,
+  /** Pixels in a unit of the scene. */
+  unitPx: number,
+  /** Radius of the token that looks or shines: distances count from its edge. */
+  externalRadius = 0,
+): number {
+  if (channel === 'move') return 0;
+  const threshold = (wall.threshold[channel] ?? 0) * unitPx;
+  if (threshold <= 0) return 0;
+  const near = wall[channel] === 'proximity';
+  const inside = distanceToWall(wall, origin);
+  const away = near ? Math.max(inside - externalRadius, 0) : inside + externalRadius;
+  const share = away / threshold;
+  if (!wall.threshold.attenuation) return (near ? share < 1 : share > 1) ? Infinity : 0;
+  const open = near ? 1 - share : share;
+  if (open <= 0) return 0;
+  return open >= 1 ? Infinity : inside + (open / (2 * (1 - open))) * threshold;
+}
+
+/** From a point to the nearest point of the wall, in pixels. */
+export function distanceToWall(wall: WallDocument, point: Point): number {
+  const [x1, y1, x2, y2] = wall.c;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const length = dx * dx + dy * dy;
+  const t = length > 0 ? clamp(((point.x - x1) * dx + (point.y - y1) * dy) / length, 0, 1) : 0;
+  return Math.hypot(point.x - x1 - dx * t, point.y - y1 - dy * t);
 }
 
 export function getWallMidpoint(wall: WallDocument): Point {

@@ -18,7 +18,6 @@ import {
   WindowManager,
   buildJournalToc,
   enrichJournalHtml,
-  evaluateAmbientSounds,
   type ChatBubbleEvent,
   type SearchableEntry,
 } from './index.js';
@@ -60,19 +59,29 @@ describe('Phase 6 — Core VTT Tools (Combat, Chat, Journals, Tables, Cards, Mac
     expect(chat.getMessagesForUser(p2)).toHaveLength(1);
 
     // The page of a player goes through the messages once more: the owner keeps the buttons and own notes
-    const own = createDocument('Actor', { name: 'Hero', ownership: { default: 0, users: { [p1.id]: 3 } } });
+    const own = createDocument('Actor', {
+      name: 'Hero',
+      ownership: { default: 0, users: { [p1.id]: 3 } },
+    });
     const rolled = chat.appendMessage(
       createDocument('ChatMessage', {
         author: gm.id,
         speaker: { scene: null, actor: own.id, token: null, alias: 'Hero' },
         rolls: [
-          { total: 4, actions: [{ label: 'Recover', actionId: 'x' }], notes: [{ text: 'mine', visibility: 'owner' }] },
+          {
+            total: 4,
+            actions: [{ label: 'Recover', actionId: 'x' }],
+            notes: [{ text: 'mine', visibility: 'owner' }],
+          },
         ],
       }),
     );
     const context = { actorsById: new Map([[own.id, own]]) };
     const seenBy = (user: typeof p1) => chat.getMessagesForUser(user, context).at(-1)!.rolls[0]!;
-    expect(seenBy(p1)).toMatchObject({ actions: [{ label: 'Recover' }], notes: [{ text: 'mine' }] });
+    expect(seenBy(p1)).toMatchObject({
+      actions: [{ label: 'Recover' }],
+      notes: [{ text: 'mine' }],
+    });
     expect(seenBy(p2)).toMatchObject({ actions: [], notes: [] });
     chat.removeMessages([rolled.id]);
 
@@ -80,10 +89,14 @@ describe('Phase 6 — Core VTT Tools (Combat, Chat, Journals, Tables, Cards, Mac
     chat.postInput('/gm Я ищу ловушки на сундуке', { author: p1, users });
     expect(chat.getMessagesForUser(gm)).toHaveLength(3);
     expect(chat.getMessagesForUser(p2)).toHaveLength(1);
-    expect(chat.postInput('/reply Там игла', { author: gm, users }).message?.whisper).toEqual([p1.id]);
+    expect(chat.postInput('/reply Там игла', { author: gm, users }).message?.whisper).toEqual([
+      p1.id,
+    ]);
     // A mistyped whisper or name is not read out to the table
     expect(chat.postInput('/gmm секрет', { author: p1, users }).error?.code).toBe('unknownCommand');
-    expect(chat.postInput('/w Никто секрет', { author: p1, users }).error?.code).toBe('noRecipient');
+    expect(chat.postInput('/w Никто секрет', { author: p1, users }).error?.code).toBe(
+      'noRecipient',
+    );
     expect(chat.postInput('/r 2d6+', { author: p1, users }).error).toEqual({
       code: 'badFormula',
       detail: '2d6+',
@@ -296,6 +309,12 @@ describe('Phase 6 — Core VTT Tools (Combat, Chat, Journals, Tables, Cards, Mac
     const unsafeRes = await macros.execute(mUnsafe.id, api);
     expect(unsafeRes.ok).toBe(false);
 
+    // A script that is in no list, and what has started it
+    const own = { id: 'r', name: 'Region', type: 'script', command: 'return api.event' } as const;
+    const event = { name: 'tokenEnter', tokenName: 'Ронан' };
+    expect((await macros.run(own, { ...api, event })).output).toEqual(event);
+    expect((await macros.run(own, api)).output).toBeNull();
+
     // 5x10 Hotbar pages & hotkey '0' -> slot 10 / slot 20 on page 2
     hotbar.bindSlot(10, { kind: 'macro', targetId: mVisual.id, label: 'Слот 10' });
     hotbar.bindSlot(11, { kind: 'macro', targetId: mScript.id, label: 'Слот 11' });
@@ -382,40 +401,6 @@ describe('Phase 6 — Core VTT Tools (Combat, Chat, Journals, Tables, Cards, Mac
     audio.setMasterVolume(0.8);
     expect(audio.getEffectiveVolume('music', 0.5)).toBeCloseTo(0.2, 5);
 
-    // 2. Spatial AmbientSound with wall occlusion + darkness + elevation
-    const hearthSound = createDocument('AmbientSound', {
-      x: 100,
-      y: 100,
-      elevation: 0,
-      radius: 20, // 20 ft
-      volume: 1,
-      walls: true,
-      easing: true,
-      darkness: { min: 0, max: 0.8 },
-    });
-    const clear = evaluateAmbientSounds(
-      [hearthSound],
-      { x: 200, y: 100, elevation: 0 },
-      {
-        pixelsPerDistanceUnit: 20, // 5 ft away
-        sceneDarkness: 0.3,
-        checkWallOcclusion: () => 'none',
-      },
-    );
-    expect(clear[0]?.audible).toBe(true);
-    expect(clear[0]?.effectiveVolume).toBeCloseTo(0.5625, 3); // (1 - 5/20)^2
-
-    const blocked = evaluateAmbientSounds(
-      [hearthSound],
-      { x: 200, y: 100, elevation: 0 },
-      {
-        pixelsPerDistanceUnit: 20,
-        sceneDarkness: 0.3,
-        checkWallOcclusion: () => 'blocked',
-      },
-    );
-    expect(blocked[0]?.audible).toBe(false);
-
     // 3. Delve Music Room synchronized YouTube playback + parallel ambient layers
     const room = new DelveMusicRoomController();
     room.bindRoom('room_1', 'Таверна', [
@@ -469,7 +454,9 @@ describe('a key that works while it is held', () => {
     expect(keys.isHeldBy('combat.alternate', ctrl)).toBe(true);
     // Letting go of it: the modifier is no longer there
     expect(keys.isHeldBy('combat.alternate', { ...ctrl, ctrlKey: false })).toBe(true);
-    expect(keys.resolveActions({ key: 'k', code: 'KeyK', ctrlKey: true })).toEqual(['search.quickInsert']);
+    expect(keys.resolveActions({ key: 'k', code: 'KeyK', ctrlKey: true })).toEqual([
+      'search.quickInsert',
+    ]);
     keys.rebind('combat.alternate', 'Q');
     expect(keys.isHeldBy('combat.alternate', { key: 'q', code: 'KeyQ' })).toBe(true);
     expect(keys.isHeldBy('combat.alternate', ctrl)).toBe(false);

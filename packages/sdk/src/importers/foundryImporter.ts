@@ -1,9 +1,20 @@
 import {
+  DARKNESS_MODES,
   DETECTION_MODE_IDS,
+  DOOR_ANIMATIONS,
+  GRID_STYLES,
+  LIGHT_ANIMATION_TYPES,
+  NOTE_ICONS,
+  OWNERSHIP_LEVELS,
+  REGION_EVENTS,
+  REGION_TEXT_AUDIENCES,
+  SCENE_WEATHER,
+  TELEPORT_PLACEMENTS,
   TOKEN_MOVEMENT_ACTIONS,
   TOKEN_SHAPES,
   TOKEN_TEXTURE_FIT_MODES,
   createDocument,
+  shiftShape,
   type ActorDocument,
   type AmbientLightDocument,
   type AmbientSoundDocument,
@@ -19,10 +30,12 @@ import {
   type PlaylistSoundDocument,
   type RegionBehaviorDocument,
   type RegionDocument,
+  type RegionEvent,
   type RegionShape,
   type RollTableDocument,
   type SceneDocument,
   type SearchableEntry,
+  type SoundEffect,
   type TableResultDocument,
   type TileDocument,
   type TokenDocument,
@@ -56,6 +69,31 @@ function asNullableNumber(value: unknown): number | null {
 
 function asBoolean(value: unknown, fallback = false): boolean {
   return typeof value === 'boolean' ? value : fallback;
+}
+
+/** `CONST.TEXT_ANCHOR_POINTS` of Foundry by their numbers. */
+const FOUNDRY_TEXT_ANCHORS: readonly NoteDocument['textAnchor'][] = [
+  'center',
+  'bottom',
+  'top',
+  'left',
+  'right',
+];
+
+/** A pin picture that comes with Foundry (`icons/svg/castle.svg`) becomes ours of the same name. */
+function notePictureOf(src: string): string {
+  const name = /^icons\/svg\/([a-z-]+)\.svg$/.exec(src)?.[1];
+  const own = NOTE_ICONS.find((icon) => icon === name);
+  return own ?? (src && !name ? src : 'book');
+}
+
+function soundEffect(value: unknown): SoundEffect {
+  const { type, intensity } = asRecord(value);
+  const known = { lowpass: 'lowpass', highpass: 'highpass', reverb: 'reverb' } as const;
+  return {
+    type: known[asString(type) as keyof typeof known] ?? 'none',
+    intensity: Math.max(1, Math.min(10, Math.round(asNumber(intensity, 5)))),
+  };
 }
 
 function normalizeHex(value: unknown, fallback: string): string;
@@ -150,8 +188,24 @@ function mapFoundryWallRestriction(code: unknown): WallDocument['sight'] {
   const n = asNumber(code, 20);
   if (n <= 0) return 'none';
   if (n === 10) return 'limited';
-  if (n >= 30) return 'proximity';
+  if (n === 30) return 'proximity';
+  if (n >= 40) return 'distance';
   return 'normal';
+}
+
+function mapFoundryDoorAnimation(raw: unknown): WallDocument['animation'] {
+  const anim = asRecord(raw);
+  const base = createDocument('Wall').animation;
+  const type = DOOR_ANIMATIONS.find((name) => name === anim.type) ?? 'none';
+  return {
+    type,
+    texture: asString(anim.texture, '') || null,
+    flip: asBoolean(anim.flip, false),
+    double: asBoolean(anim.double, false),
+    direction: asNumber(anim.direction, 1) < 0 ? -1 : 1,
+    durationMs: Math.max(0, Math.min(60_000, Math.round(asNumber(anim.duration, base.durationMs)))),
+    strength: Math.max(0, Math.min(2, asNumber(anim.strength, 1))),
+  };
 }
 
 function mapFoundryWallDirection(code: unknown): WallDocument['dir'] {
@@ -175,21 +229,25 @@ function mapFoundryDoorState(code: unknown): WallDocument['ds'] {
   return 'closed';
 }
 
-function mapFoundryOcclusionMode(code: unknown): TileDocument['occlusion']['mode'] {
+/** Foundry v10-13: 1 fade, 2 roof, 3 radial, 4 vision; v14 keeps the modes as bits: 4 radial, 8 vision. */
+function mapFoundryOcclusionMode(code: unknown, core: number): TileDocument['occlusion']['mode'] {
   switch (asNumber(code, 1)) {
     case 0:
       return 'none';
-    case 1:
-      return 'fade';
-    case 2:
-      return 'roof';
     case 3:
       return 'radial';
     case 4:
+      return core >= 14 ? 'radial' : 'vision';
+    case 8:
       return 'vision';
     default:
       return 'fade';
   }
+}
+
+/** Generation of the core a document was last saved with; the newest if it does not say. */
+function foundryGeneration(raw: JsonRecord): number {
+  return Number.parseInt(asString(asRecord(raw._stats).coreVersion), 10) || 13;
 }
 
 function mapFoundryDisposition(code: unknown): TokenDocument['disposition'] {
@@ -401,7 +459,7 @@ function importFoundryTokenBase(tk: JsonRecord, fallbackImg: string) {
     },
     sight: {
       enabled: asBoolean(sight.enabled, true),
-      range: Math.max(0, asNumber(sight.range, 0)),
+      range: sight.range === null ? null : Math.max(0, asNumber(sight.range, 0)),
       angle: clampNumber(sight.angle, 360, 0, 360),
       visionMode: pickEnum(
         [
@@ -430,9 +488,11 @@ function importFoundryTokenBase(tk: JsonRecord, fallbackImg: string) {
 function importFoundryLightConfig(rawConfig: JsonRecord): AmbientLightDocument['config'] {
   const anim = asRecord(rawConfig.animation);
   const darkness = asRecord(rawConfig.darkness);
+  const negative = asBoolean(rawConfig.negative, false);
   return {
-    negative: asBoolean(rawConfig.negative, false),
-    darknessRank: Math.max(0, Math.min(10, Math.round(asNumber(rawConfig.priority, 0)))),
+    negative,
+    // Foundry has no rank of the magic; what darkness it covers its priority says
+    darknessRank: negative ? clampNumber(Math.round(asNumber(rawConfig.priority, 0)), 0, 0, 10) : 0,
     priority: Math.round(asNumber(rawConfig.priority, 0)),
     alpha: Math.max(0, Math.min(1, asNumber(rawConfig.alpha, 0.5))),
     angle: Math.max(0, Math.min(360, asNumber(rawConfig.angle, 360))),
@@ -448,8 +508,7 @@ function importFoundryLightConfig(rawConfig: JsonRecord): AmbientLightDocument['
     contrast: Math.max(-1, Math.min(1, asNumber(rawConfig.contrast, 0))),
     shadows: Math.max(0, Math.min(1, asNumber(rawConfig.shadows, 0))),
     animation: {
-      type: (asString(anim.type, 'none') ||
-        'none') as AmbientLightDocument['config']['animation']['type'],
+      type: pickEnum(LIGHT_ANIMATION_TYPES, anim.type, 'none'),
       speed: Math.max(0, Math.min(10, asNumber(anim.speed, 5))),
       intensity: Math.max(0, Math.min(10, asNumber(anim.intensity, 5))),
       reverse: asBoolean(anim.reverse, false),
@@ -511,6 +570,222 @@ function importTemplateShape(
   };
 }
 
+/** Light, darkness and fog of a scene: v12+ keeps them in `environment` and `fog`, v11 in the scene itself. */
+function importFoundryAtmosphere(raw: JsonRecord) {
+  const env = asRecord(raw.environment);
+  const light = asRecord(env.globalLight);
+  const range = asRecord(light.darkness);
+  const fog = asRecord(raw.fog);
+  const colors = asRecord(fog.colors);
+  const share = (value: unknown, fallback: number): number => clampNumber(value, fallback, 0, 1);
+  const shift = (value: unknown, fallback = 0): number => clampNumber(value, fallback, -1, 1);
+  const ambience = (value: unknown, hue: number, luminosity: number) => {
+    const look = asRecord(value);
+    return {
+      hue: share(look.hue, hue / 360) * 360,
+      intensity: share(look.intensity, 0),
+      luminosity: shift(look.luminosity, luminosity),
+      saturation: shift(look.saturation),
+      shadows: share(look.shadows, 0),
+    };
+  };
+  return {
+    fogExploration: asBoolean(fog.exploration ?? raw.fogExploration, true),
+    fogOverlay: asString(fog.overlay || raw.fogOverlay) || null,
+    fogColors: {
+      unexplored: normalizeHex(colors.unexplored ?? raw.fogUnexploredColor, null),
+      explored: normalizeHex(colors.explored ?? raw.fogExploredColor, null),
+    },
+    globalLight: {
+      enabled: asBoolean(light.enabled ?? raw.globalLight, false),
+      darknessMin: share(range.min, 0),
+      darknessMax: share(range.max ?? raw.globalLightThreshold, 1),
+      bright: asBoolean(light.bright, false),
+      color: normalizeHex(light.color, null),
+      alpha: share(light.alpha, 0.5),
+      coloration: Math.round(clampNumber(light.coloration, 1, 0, 10)),
+      luminosity: share(light.luminosity, 0),
+      saturation: shift(light.saturation),
+      contrast: shift(light.contrast),
+      shadows: share(light.shadows, 0),
+    },
+    darkness: share(env.darknessLevel ?? raw.darkness, 0),
+    darknessLock: asBoolean(env.darknessLock, false),
+    syncDarkness: pickEnum(
+      ['default', 'enabled', 'disabled'] as const,
+      asRecord(asRecord(raw.flags).pf2e).syncDarkness,
+      'default',
+    ),
+    environment: {
+      cycle: asBoolean(env.cycle, true),
+      base: ambience(env.base, 0, 0),
+      dark: ambience(env.dark, 257, -0.25),
+    },
+  };
+}
+
+/** The last id of a reference: `Scene.a.Region.b` is about `b`. */
+const lastIdOf = (uuid: unknown): string => asString(uuid).split('.').at(-1) ?? '';
+
+/** Behaviors of `foundryvtt/pf2e` that tell what a place is like. */
+const PLACE_BEHAVIOR_TYPES = new Set(['environment', 'environmentFeature']);
+
+/** A region behavior of Foundry v12 to v14. Scripts come switched off: nobody here has read them yet. */
+function importRegionBehavior(item: unknown): RegionBehaviorDocument {
+  const raw = asRecord(item);
+  const type = asString(raw.type);
+  const system = asRecord(raw.system);
+  const base = {
+    ...preserveFoundryId(raw),
+    name: asString(raw.name),
+    disabled: asBoolean(raw.disabled, false),
+  };
+  const known = asArray(system.events).filter((event): event is RegionEvent =>
+    (REGION_EVENTS as readonly unknown[]).includes(event),
+  );
+  const events = system.events === undefined ? {} : { events: known };
+  const idsOf = (list: unknown): string[] => asArray(list).map(lastIdOf).filter(Boolean);
+
+  switch (type) {
+    case 'teleportToken': {
+      const places = [...asArray(system.destinations), system.destination];
+      const placement = TELEPORT_PLACEMENTS.find((it) => it === system.placement);
+      return createDocument('RegionBehavior', {
+        ...base,
+        type: 'teleport',
+        destinations: places.flatMap((uuid) => {
+          const [, sceneId, kind, regionId] = asString(uuid).split('.');
+          return sceneId && kind === 'Region' && regionId ? [{ sceneId, regionId }] : [];
+        }),
+        choice: asBoolean(system.choice, false),
+        revealed: asBoolean(system.revealed, false),
+        ...(placement ? { placement } : {}),
+        snap: asBoolean(system.snap, true),
+      });
+    }
+    case 'changeLevel': {
+      const given = asArray(system.movementActions);
+      return createDocument('RegionBehavior', {
+        ...base,
+        type: 'changeLevel',
+        movementActions: TOKEN_MOVEMENT_ACTIONS.filter((action) => given.includes(action)),
+      });
+    }
+    case 'adjustDarknessLevel':
+      return createDocument('RegionBehavior', {
+        ...base,
+        type: 'darkness',
+        mode: DARKNESS_MODES[asNumber(system.mode, 0)] ?? 'override',
+        modifier: Math.max(0, Math.min(1, asNumber(system.modifier, 0))),
+      });
+    case 'suppressWeather':
+      return createDocument('RegionBehavior', { ...base, type: 'suppressWeather' });
+    case 'pauseGame':
+      return createDocument('RegionBehavior', {
+        ...base,
+        type: 'pauseGame',
+        once: asBoolean(system.once, false),
+      });
+    case 'displayScrollingText':
+      return createDocument('RegionBehavior', {
+        ...base,
+        ...events,
+        type: 'scrollingText',
+        text: asString(system.text).slice(0, 500),
+        color: normalizeHex(system.color, '#ffffff'),
+        visibility: REGION_TEXT_AUDIENCES[asNumber(system.visibility, 2)] ?? 'anyone',
+        once: asBoolean(system.once, false),
+      });
+    case 'applyActiveEffect':
+      return createDocument('RegionBehavior', {
+        ...base,
+        type: 'applyEffect',
+        // The effect of an item here is the item itself
+        effects: asArray(system.effects)
+          .map((uuid) => asString(uuid).replace(/\.ActiveEffect\.[^.]+$/, ''))
+          .filter(Boolean),
+      });
+    case 'executeMacro':
+      return createDocument('RegionBehavior', {
+        ...base,
+        ...events,
+        type: 'executeMacro',
+        disabled: true,
+        macroId: lastIdOf(system.uuid) || null,
+      });
+    case 'executeScript':
+      return createDocument('RegionBehavior', {
+        ...base,
+        ...events,
+        type: 'executeScript',
+        disabled: true,
+        source: asString(system.source),
+      });
+    case 'toggleBehavior':
+      return createDocument('RegionBehavior', {
+        ...base,
+        ...events,
+        type: 'toggleBehavior',
+        enable: idsOf(system.enable),
+        disable: idsOf(system.disable),
+      });
+    case 'modifyMovementCost': {
+      const given = asRecord(system.difficulties);
+      return createDocument('RegionBehavior', {
+        ...base,
+        type: 'movementCost',
+        difficulties: Object.fromEntries(
+          TOKEN_MOVEMENT_ACTIONS.flatMap((action) => {
+            const value = given[action];
+            if (value === undefined) return [];
+            return [
+              [action, value === null ? null : Math.max(0, Math.min(100, asNumber(value, 1)))],
+            ];
+          }),
+        ),
+      });
+    }
+    default:
+      return createDocument('RegionBehavior', {
+        ...base,
+        type: 'custom',
+        handlerId: type || 'foundry.behavior',
+        isPublic: PLACE_BEHAVIOR_TYPES.has(type),
+        config: system,
+      });
+  }
+}
+
+const roundPx = (value: number): number => Math.round(value * 100) / 100;
+const fromCorner = (value: unknown, corner: number): number => roundPx(asNumber(value, 0) - corner);
+
+/**
+ * Where the map begins on the canvas of Foundry: after the padding, which is a whole number of cells, and
+ * moved against the offset of the background (`calculateDimensions` of its grids, `Scene#getDimensions`).
+ */
+function pictureCorner(
+  raw: JsonRecord,
+  type: GridType,
+  size: number,
+  scene: { width: number; height: number },
+): { x: number; y: number } {
+  const padding = clampNumber(raw.padding, 0.25, 0, 0.5);
+  const [inRows, inColumns] = [type.endsWith('-r'), type.endsWith('-q')];
+  // Rows of hexagons go into each other
+  const row = (size * Math.sqrt(3)) / 2;
+  const cells = (side: number, step: number): number => Math.ceil((padding * side) / step);
+  const columns = cells(scene.width, inColumns ? row : size);
+  const rows = cells(scene.height, inRows ? row : size);
+  const bg = asRecord(raw.background);
+  // After an odd number of rows the map would begin with the other half of a hexagon
+  const x = columns * (inColumns ? row : size) + (inRows && rows % 2 === 1 ? size / 2 : 0);
+  const y = rows * (inRows ? row : size) + (inColumns && columns % 2 === 1 ? size / 2 : 0);
+  return {
+    x: x - asNumber(bg.offsetX ?? raw.shiftX, 0),
+    y: y - asNumber(bg.offsetY ?? raw.shiftY, 0),
+  };
+}
+
 export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult {
   const raw = asRecord(rawInput);
   const warnings: string[] = [];
@@ -528,8 +803,14 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
   );
 
   const bg = asRecord(raw.background);
-  const env = asRecord(raw.environment);
-  const globalLightObj = asRecord(env.globalLight ?? raw.globalLight);
+  const width = Math.max(100, Math.round(asNumber(raw.width, 4000)));
+  const height = Math.max(100, Math.round(asNumber(raw.height, 3000)));
+  const corner = pictureCorner(raw, gridType, gridSize, { width, height });
+  /** Here everything is counted from the corner of the map, there from the corner of its padding. */
+  const placeOf = (doc: JsonRecord) => ({
+    x: fromCorner(doc.x, corner.x),
+    y: fromCorner(doc.y, corner.y),
+  });
 
   // Walls (including `wall-height` module flags)
   const walls: WallDocument[] = asArray(raw.walls).map((item) => {
@@ -545,12 +826,12 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
       'Wall',
       {
         c: [
-          asNumber(coords[0], 0),
-          asNumber(coords[1], 0),
-          asNumber(coords[2], 100),
-          asNumber(coords[3], 0),
+          fromCorner(coords[0], corner.x),
+          fromCorner(coords[1], corner.y),
+          fromCorner(coords[2], corner.x),
+          fromCorner(coords[3], corner.y),
         ],
-        move: mapFoundryWallRestriction(w.move),
+        move: asNumber(w.move, 20) <= 0 ? 'none' : 'normal',
         sight: mapFoundryWallRestriction(w.sight),
         light: mapFoundryWallRestriction(w.light),
         sound: mapFoundryWallRestriction(w.sound),
@@ -558,6 +839,7 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
         door: mapFoundryDoorType(w.door),
         ds: mapFoundryDoorState(w.ds),
         doorSound: asString(w.doorSound) || null,
+        animation: mapFoundryDoorAnimation(w.animation),
         threshold: {
           light: asNullableNumber(threshold.light),
           sight: asNullableNumber(threshold.sight),
@@ -580,8 +862,7 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
     return createDocument(
       'AmbientLight',
       {
-        x: asNumber(l.x, 0),
-        y: asNumber(l.y, 0),
+        ...placeOf(l),
         elevation: asNumber(l.elevation, 0),
         rotation: asNumber(l.rotation, 0),
         walls: asBoolean(l.walls, true),
@@ -597,11 +878,11 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
   const sounds: AmbientSoundDocument[] = asArray(raw.sounds).map((item) => {
     const snd = asRecord(item);
     const d = asRecord(snd.darkness);
+    const effects = asRecord(snd.effects);
     return createDocument(
       'AmbientSound',
       {
-        x: asNumber(snd.x, 0),
-        y: asNumber(snd.y, 0),
+        ...placeOf(snd),
         elevation: asNumber(snd.elevation, 0),
         radius: Math.max(0, asNumber(snd.radius, 20)),
         path: asString(snd.path),
@@ -614,12 +895,15 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
           min: Math.max(0, Math.min(1, asNumber(d.min, 0))),
           max: Math.max(0, Math.min(1, asNumber(d.max, 1))),
         },
+        effects: { base: soundEffect(effects.base), muffled: soundEffect(effects.muffled) },
       },
       preserveFoundryId(snd),
     );
   });
 
-  // Tiles (Background + Overhead Roof Tiles + Levels flags)
+  // Tiles (those of the foreground by elevation, with the flags of Levels)
+  const core = foundryGeneration(raw);
+  const foregroundElevation = asNumber(raw.foregroundElevation, 20);
   const tiles: TileDocument[] = asArray(raw.tiles).map((item) => {
     const t = asRecord(item);
     const tex = asRecord(t.texture);
@@ -627,8 +911,13 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
     const rest = asRecord(t.restrictions);
     const flags = asRecord(t.flags);
     const levelsFlags = asRecord(flags.levels);
+    const video = asRecord(t.video);
+    const isRoof = asBoolean(t.roof, false) || asNumber(occ.mode, 1) === 2;
     const elevation =
-      asNullableNumber(t.elevation) ?? asNullableNumber(levelsFlags.rangeBottom) ?? 0;
+      asNullableNumber(levelsFlags.rangeBottom) ??
+      // Before v12 a tile above the tokens had a flag and no elevation
+      (asNumber(t.elevation, 0) ||
+        (isRoof || asBoolean(t.overhead, false) ? foregroundElevation : 0));
 
     return createDocument(
       'Tile',
@@ -639,9 +928,9 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
           scaleX: asNumber(tex.scaleX, 1),
           scaleY: asNumber(tex.scaleY, 1),
           tint: normalizeHex(tex.tint, null),
+          alphaThreshold: Math.max(0, Math.min(1, asNumber(tex.alphaThreshold, 0.75))),
         },
-        x: asNumber(t.x, 0),
-        y: asNumber(t.y, 0),
+        ...placeOf(t),
         width: Math.max(1, asNumber(t.width, 100)),
         height: Math.max(1, asNumber(t.height, 100)),
         elevation,
@@ -650,14 +939,18 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
         alpha: Math.max(0, Math.min(1, asNumber(t.alpha, 1))),
         hidden: asBoolean(t.hidden, false),
         locked: asBoolean(t.locked, false),
-        overhead: asBoolean(t.overhead, Boolean(t.roof) || elevation > 0),
         restrictions: {
-          light: asBoolean(rest.light, false),
-          weather: asBoolean(rest.weather, false),
+          light: asBoolean(rest.light, isRoof),
+          weather: asBoolean(rest.weather, isRoof),
         },
         occlusion: {
-          mode: mapFoundryOcclusionMode(occ.mode),
+          mode: mapFoundryOcclusionMode(occ.mode, core),
           alpha: Math.max(0, Math.min(1, asNumber(occ.alpha, 0))),
+        },
+        video: {
+          loop: asBoolean(video.loop, true),
+          autoplay: asBoolean(video.autoplay, true),
+          volume: Math.max(0, Math.min(1, asNumber(video.volume, 0))),
         },
       },
       preserveFoundryId(t),
@@ -710,65 +1003,7 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
       }
     }
 
-    const behaviors: RegionBehaviorDocument[] = asArray(r.behaviors).map((bItem) => {
-      const b = asRecord(bItem);
-      const bType = asString(b.type);
-      const bSys = asRecord(b.system);
-      const name = asString(b.name, 'Поведение региона') || 'Поведение региона';
-      const disabled = asBoolean(b.disabled, false);
-
-      if (bType === 'teleportToken' || bType === 'teleport') {
-        return createDocument('RegionBehavior', {
-          type: 'teleport',
-          name,
-          disabled,
-          destinationRegionUuid: asString(bSys.destination) || null,
-          confirm: asBoolean(bSys.choice, false),
-        });
-      }
-      if (bType === 'adjustDarknessLevel' || bType === 'darkness') {
-        return createDocument('RegionBehavior', {
-          type: 'darkness',
-          name,
-          disabled,
-          darknessLevel: Math.max(0, Math.min(1, asNumber(bSys.modifier, 1))),
-        });
-      }
-      if (bType === 'suppressWeather') {
-        return createDocument('RegionBehavior', { type: 'suppressWeather', name, disabled });
-      }
-      if (bType === 'pauseGame') {
-        return createDocument('RegionBehavior', {
-          type: 'pauseGame',
-          name,
-          disabled,
-          once: asBoolean(bSys.once, true),
-        });
-      }
-      if (bType === 'executeMacro') {
-        return createDocument('RegionBehavior', {
-          type: 'executeMacro',
-          name,
-          disabled,
-          macroId: asString(bSys.uuid) || null,
-        });
-      }
-      if (bType === 'modifyMovementCost' || bType === 'movementCost') {
-        return createDocument('RegionBehavior', {
-          type: 'movementCost',
-          name,
-          disabled,
-          multiplier: Math.max(0.25, Math.min(10, asNumber(bSys.multiplier, 2))),
-        });
-      }
-      return createDocument('RegionBehavior', {
-        type: 'custom',
-        name,
-        disabled,
-        handlerId: bType || 'foundry.behavior',
-        config: bSys,
-      });
-    });
+    const behaviors = asArray(r.behaviors).map(importRegionBehavior);
 
     const elev = asRecord(r.elevation);
     // CONST.REGION_VISIBILITY
@@ -785,7 +1020,7 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
       {
         name: asString(r.name, 'Регион') || 'Регион',
         color: normalizeHex(r.color, '#c9b07a'),
-        shapes,
+        shapes: shapes.map((shape) => shiftShape(shape, -corner.x, -corner.y)),
         elevation: {
           bottom: asNullableNumber(elev.bottom),
           top: asNullableNumber(elev.top),
@@ -814,13 +1049,17 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
       {
         entryId: asString(n.entryId) || null,
         pageId: asString(n.pageId) || null,
-        x: asNumber(n.x, 0),
-        y: asNumber(n.y, 0),
+        ...placeOf(n),
         elevation: asNumber(n.elevation, 0),
-        iconSize: Math.max(12, Math.min(128, asNumber(n.iconSize, 36))),
+        sort: Math.round(asNumber(n.sort, 0)),
+        icon: notePictureOf(asString(asRecord(n.texture).src) || asString(n.icon)),
+        iconSize: Math.max(32, Math.min(1000, asNumber(n.iconSize, 40))),
+        iconTint: normalizeHex(asRecord(n.texture).tint ?? n.iconTint, null),
         text: asString(n.text),
-        fontSize: Math.max(8, Math.min(96, asNumber(n.fontSize, 18))),
-        textColor: normalizeHex(n.textColor, '#e6e4e0'),
+        fontFamily: asString(n.fontFamily) === 'Signika' ? '' : asString(n.fontFamily),
+        fontSize: Math.max(8, Math.min(128, asNumber(n.fontSize, 32))),
+        textAnchor: FOUNDRY_TEXT_ANCHORS[asNumber(n.textAnchor, 1)] ?? 'bottom',
+        textColor: normalizeHex(n.textColor, '#ffffff'),
         global: asBoolean(n.global, false),
       },
       preserveFoundryId(n),
@@ -843,25 +1082,31 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
     return createDocument(
       'Drawing',
       {
-        x: asNumber(d.x, 0),
-        y: asNumber(d.y, 0),
+        ...placeOf(d),
         elevation: asNumber(d.elevation, 0),
+        sort: Math.round(asNumber(d.sort ?? d.z, 0)),
         rotation: asNumber(d.rotation, 0),
+        // Before v13 the factor was doubled when the line was drawn
+        bezierFactor: Math.max(0, Math.min(1, asNumber(d.bezierFactor, 0) * (core < 13 ? 2 : 1))),
+        interface: asBoolean(d.interface, false),
         shape: {
           type: shapeType,
           width: Math.max(0, asNumber(sh.width, 100)),
           height: Math.max(0, asNumber(sh.height, 100)),
           points: asArray(sh.points).map((p) => asNumber(p, 0)),
         },
-        fillType: asNumber(d.fillType, 0) === 0 ? 'none' : 'solid',
+        fillType: (['none', 'solid', 'pattern'] as const)[asNumber(d.fillType, 0)] ?? 'none',
+        texture: asString(d.texture) || null,
         fillColor: normalizeHex(d.fillColor, '#c9b07a'),
         fillAlpha: Math.max(0, Math.min(1, asNumber(d.fillAlpha, 0.3))),
         strokeWidth: Math.max(0, asNumber(d.strokeWidth, 4)),
         strokeColor: normalizeHex(d.strokeColor, '#e6e4e0'),
         strokeAlpha: Math.max(0, Math.min(1, asNumber(d.strokeAlpha, 1))),
         text: asString(d.text),
+        fontFamily: asString(d.fontFamily, ''),
         fontSize: Math.max(6, Math.min(256, asNumber(d.fontSize, 24))),
         textColor: normalizeHex(d.textColor, '#e6e4e0'),
+        textAlpha: Math.max(0, Math.min(1, asNumber(d.textAlpha, 1))),
         hidden: asBoolean(d.hidden, false),
         locked: asBoolean(d.locked, false),
       },
@@ -879,8 +1124,7 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
         name: asString(tk.name, 'Токен') || 'Токен',
         actorId: asString(tk.actorId) || null,
         actorLink: asBoolean(tk.actorLink, false),
-        x: asNumber(tk.x, 0),
-        y: asNumber(tk.y, 0),
+        ...placeOf(tk),
         elevation: asNumber(tk.elevation, 0),
         hidden: asBoolean(tk.hidden, false),
         locked: asBoolean(tk.locked, false),
@@ -902,7 +1146,17 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
     );
   }
 
-  const darkness = Math.max(0, Math.min(1, asNumber(env.darknessLevel ?? raw.darkness, 0)));
+  const initial = asRecord(raw.initial);
+  const systemId = asString(asRecord(raw._stats).systemId) || 'pf2e';
+  const system = asRecord(raw.flags)[systemId];
+  const level = asNumber(asRecord(raw.ownership).default, OWNERSHIP_LEVELS.NONE);
+  const { NONE, LIMITED, OBSERVER, OWNER } = OWNERSHIP_LEVELS;
+  // The grid begins at the corner of the padding; rows of hexagons repeat after two
+  const row = gridSize * Math.sqrt(3);
+  const periodX = gridType.endsWith('-q') ? row : gridSize;
+  const periodY = gridType.endsWith('-r') ? row : gridSize;
+  const gridShift = (at: number, period: number): number =>
+    roundPx((((-at % period) + period) % period) % period);
 
   const scene = createDocument(
     'Scene',
@@ -916,16 +1170,14 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
         src: bgSrc,
         assetHash: null,
         color: normalizeHex(raw.backgroundColor, '#1c1c1e'),
-        offsetX: asNumber(bg.offsetX, 0),
-        offsetY: asNumber(bg.offsetY, 0),
         scaleX: asNumber(bg.scaleX, 1),
         scaleY: asNumber(bg.scaleY, 1),
         rotation: asNumber(bg.rotation, 0),
       },
       foreground: asString(raw.foreground) || null,
-      foregroundElevation: asNumber(raw.foregroundElevation, 20),
-      width: Math.max(100, Math.round(asNumber(raw.width, 4000))),
-      height: Math.max(100, Math.round(asNumber(raw.height, 3000))),
+      foregroundElevation,
+      width,
+      height,
       padding: Math.max(0, Math.min(1, asNumber(raw.padding, 0.25))),
       grid: {
         type: gridType,
@@ -934,13 +1186,29 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
         units: gridUnits,
         color: gridColor,
         alpha: gridAlpha,
+        offsetX: gridShift(corner.x, periodX),
+        offsetY: gridShift(corner.y, periodY),
+        style: pickEnum(GRID_STYLES, gridObj?.style, 'solidLines'),
+        thickness: clampNumber(gridObj?.thickness, 1, 0.5, 10),
+      },
+      ...(asNullableNumber(initial.x) !== null && asNullableNumber(initial.y) !== null
+        ? { initialView: { ...placeOf(initial), scale: clampNumber(initial.scale, 1, 0.05, 10) } }
+        : {}),
+      journalId: asString(raw.journal) || null,
+      journalPageId: asString(raw.journalEntryPage) || null,
+      playlistId: asString(raw.playlist) || null,
+      playlistSoundId: asString(raw.playlistSound) || null,
+      weather: pickEnum(
+        SCENE_WEATHER,
+        raw.weather === 'autumnLeaves' ? 'leaves' : raw.weather,
+        'none',
+      ),
+      ownership: {
+        default: [LIMITED, OBSERVER, OWNER].find((it) => it === level) ?? NONE,
+        users: {},
       },
       tokenVision: asBoolean(raw.tokenVision, true),
-      fogExploration: asBoolean(raw.fogExploration, true),
-      globalLight: {
-        enabled: asBoolean(globalLightObj.enabled ?? raw.globalLight, false),
-      },
-      darkness,
+      ...importFoundryAtmosphere(raw),
       walls,
       lights,
       sounds,
@@ -949,7 +1217,11 @@ export function importFoundryScene(rawInput: unknown): FoundrySceneImportResult 
       notes,
       drawings,
       tokens,
-      flags: { foundry: { sourceId: asString(raw._id) } },
+      flags: {
+        foundry: { sourceId: asString(raw._id) },
+        // What the game system keeps about the scene
+        ...(system ? { [systemId]: asRecord(system) } : {}),
+      },
     },
     preserveFoundryId(raw),
   );

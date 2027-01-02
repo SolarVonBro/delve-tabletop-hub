@@ -18,6 +18,7 @@ import {
 } from '@delve/shared';
 import { PingSystem, type ActivePing } from '@delve/engine';
 import { ClientStateEngine, HostStateEngine, createMemoryTransportPair } from '@delve/networking';
+import { JUMP_FLAG } from '../state/regionRuntime';
 import { bindClientToCanvas, bindHostToCanvas, type BridgeCanvas } from './sessionCanvasBridge';
 
 type Handler = (payload: never) => void;
@@ -171,9 +172,15 @@ class FakeCanvas implements BridgeCanvas {
     this.emit('tokens:changed', { reason: 'elevation' });
   }
 
-  useDoor(wallId: string, ds: WallDocument['ds']): void {
+  useDoor(wallId: string, ds: WallDocument['ds'], sound?: string): void {
     this.walls.set(wallId, ds);
     this.emit('door:stateChanged', { wallId, previousState: 'closed', nextState: ds });
+    if (sound) this.emit('door:sound', { wallId, kind: sound });
+  }
+
+  /** A player clicks a door: nothing moves until the host answers. */
+  askDoor(wallId: string, state: 'open' | 'closed'): void {
+    this.emit('door:requested', { wallId, state });
   }
 
   /** An edit from the token HUD or its window. */
@@ -214,7 +221,12 @@ async function setup(permissions?: Partial<WorldPermissionMatrix>) {
     y: 100,
     hidden: true,
   });
-  const door = createDocument('Wall', { c: [300, 0, 300, 200], door: 'door', ds: 'closed' });
+  const door = createDocument('Wall', {
+    c: [300, 0, 300, 200],
+    door: 'door',
+    ds: 'closed',
+    doorSound: 'jail',
+  });
   const wall = createDocument('Wall', { c: [0, 0, 0, 200] });
   const scene = createDocument('Scene', {
     name: 'Склеп',
@@ -223,6 +235,8 @@ async function setup(permissions?: Partial<WorldPermissionMatrix>) {
     walls: [door, wall],
   });
 
+  /** Doors no creature of the player reaches. */
+  const farFrom = new Set<string>();
   const storage = new MemoryStorageAdapter();
   await storage.open();
   const host = new HostStateEngine({
@@ -230,6 +244,7 @@ async function setup(permissions?: Partial<WorldPermissionMatrix>) {
     gmUser: createDocument('User', { name: 'Мастер', role: USER_ROLES.GM, color: '#c9b07a' }),
     storage,
     batchWindowMs: 0,
+    doorUseValidator: ({ wall }) => !farFrom.has(wall.id),
   });
   host.upsertDocument('Actor', hero, { broadcast: false });
   host.upsertDocument('Actor', foeActor, { broadcast: false });
@@ -253,6 +268,7 @@ async function setup(permissions?: Partial<WorldPermissionMatrix>) {
   gmCanvas.load(scene);
   const gmTouched: string[] = [];
   const otherScenes: string[] = [];
+  const gmHeard: string[] = [];
   const hostBridge = bindHostToCanvas({
     host,
     canvas: gmCanvas,
@@ -260,6 +276,7 @@ async function setup(permissions?: Partial<WorldPermissionMatrix>) {
     getViewerId: () => 'gm-here',
     onTokensChanged: (ids) => gmTouched.push(...ids),
     onOtherScene: (doc) => otherScenes.push(doc.name),
+    onDoorSound: ({ kind, wallId }) => gmHeard.push(`${kind}:${wallId}`),
   });
 
   const pair = createMemoryTransportPair('player');
@@ -275,6 +292,7 @@ async function setup(permissions?: Partial<WorldPermissionMatrix>) {
   const shown: string[] = [];
   const texts: unknown[] = [];
   const followed: number[] = [];
+  const heard: unknown[] = [];
   const clientBridge = bindClientToCanvas({
     client,
     canvas: playerCanvas,
@@ -285,6 +303,9 @@ async function setup(permissions?: Partial<WorldPermissionMatrix>) {
     },
     showTokenTexts: (tokenId, entries) => texts.push([tokenId, ...entries]),
     onSceneFollowed: (_before, after) => followed.push(after.darkness),
+    onDoorSound: ({ kind, wallId, sound, volume }) =>
+      heard.push([kind, wallId, sound, Math.round(volume * 100) / 100]),
+    onDoorRefused: (refused, code) => heard.push([code, refused.id]),
     exploreEveryMs: 20,
   });
 
@@ -299,6 +320,9 @@ async function setup(permissions?: Partial<WorldPermissionMatrix>) {
     client,
     texts,
     followed,
+    heard,
+    gmHeard,
+    farFrom,
     scene,
     hero,
     foeActor,
@@ -410,6 +434,32 @@ describe('session ↔ canvas bridge', () => {
     dispose();
   });
 
+  it('a token put elsewhere by a region stands there at once, for everybody', async () => {
+    const { host, scene, heroToken, gmCanvas, playerCanvas, dispose } = await setup();
+    const flags = { ...heroToken.flags, delve: { [JUMP_FLAG]: 1 } };
+    host.patchTokensAsHost(scene.id, [{ id: heroToken.id, patch: { x: 900, y: 300, flags } }]);
+    await tick();
+    for (const canvas of [gmCanvas, playerCanvas]) {
+      expect(canvas.docs.get(heroToken.id)).toMatchObject({ x: 900, y: 300 });
+      expect(canvas.log.filter((line) => line.startsWith('move:hero'))).toEqual([]);
+    }
+
+    // The next step is a walk again
+    host.patchTokensAsHost(scene.id, [{ id: heroToken.id, patch: { x: 1000 } }]);
+    await tick();
+    expect(playerCanvas.log).toContain('move:hero:1000,300:animated');
+    dispose();
+  });
+
+  it('tells the host by which way the GM has led a token', async () => {
+    const { host, foe, gmCanvas, dispose } = await setup();
+    const sent = vi.spyOn(host, 'patchTokensAsHost');
+    gmCanvas.drag(foe.id, 600, 100);
+    await tick();
+    expect([...sent.mock.calls[0]![2]!.keys()]).toEqual([foe.id]);
+    dispose();
+  });
+
   it('a GM drag reaches the player, a refused player drag snaps back', async () => {
     const { host, scene, foe, gmCanvas, playerCanvas, dispose } = await setup();
     gmCanvas.drag(foe.id, 600, 100);
@@ -437,22 +487,69 @@ describe('session ↔ canvas bridge', () => {
     dispose();
   });
 
-  it('doors used on either side open for everyone; GM locks are respected', async () => {
-    const { host, scene, door, gmCanvas, playerCanvas, shown, dispose } = await setup();
-    playerCanvas.useDoor(door.id, 'open');
+  it('a player opens a door through the host, which may refuse', async () => {
+    const { host, scene, door, gmCanvas, playerCanvas, shown, heard, gmHeard, farFrom, dispose } =
+      await setup();
+    playerCanvas.askDoor(door.id, 'open');
     await tick();
     expect(host.getDocument('Scene', scene.id)!.walls[0]!.ds).toBe('open');
     expect(gmCanvas.walls.get(door.id)).toBe('open');
+    expect(playerCanvas.walls.get(door.id)).toBe('open');
     expect(shown).toEqual([scene.id]); // a door is not a reason to reload the scene
+    expect(gmHeard).toEqual([`open:${door.id}`]);
+    expect(heard.splice(0)).toEqual([['open', door.id, 'jail', 0.96]]);
 
-    gmCanvas.useDoor(door.id, 'locked');
+    // For the player a locked door looks closed until they try it
+    gmCanvas.useDoor(door.id, 'locked', 'lock');
     await tick();
-    expect(playerCanvas.walls.get(door.id)).toBe('locked');
-
-    playerCanvas.useDoor(door.id, 'open'); // locked: the host refuses
+    expect(playerCanvas.walls.get(door.id)).toBe('closed');
+    playerCanvas.askDoor(door.id, 'open');
     await tick(20);
     expect(host.getDocument('Scene', scene.id)!.walls[0]!.ds).toBe('locked');
-    expect(playerCanvas.walls.get(door.id)).toBe('locked');
+    expect(playerCanvas.walls.get(door.id)).toBe('closed');
+    expect(heard.splice(0)).toEqual([
+      ['lock', door.id, 'jail', 0.96],
+      ['LOCKED', door.id],
+    ]);
+    farFrom.add(door.id);
+    playerCanvas.askDoor(door.id, 'open');
+    await tick(20);
+    expect(heard).toEqual([['OUT_OF_REACH', door.id]]);
+    expect(gmHeard).toHaveLength(1);
+    dispose();
+  });
+
+  it('a secret door is heard, but does not tell where it is', async () => {
+    const { host, client, scene, door, gmCanvas, playerCanvas, heard, dispose } = await setup();
+    const walls = scene.walls.map((w) =>
+      w.id === door.id ? { ...w, door: 'secret' as const } : w,
+    );
+    host.upsertDocument('Scene', { ...scene, walls });
+    await tick();
+    gmCanvas.useDoor(door.id, 'open', 'open');
+    await tick();
+    expect(heard.splice(0)).toEqual([['open', null, 'jail', 0.96]]);
+    expect(client.peekActiveScene()!.walls[0]).toMatchObject({ door: 'none', sight: 'none' });
+
+    // Nobody but the GM makes sounds, and a door far away is not heard
+    client.sendEphemeral({
+      type: 'door.sound',
+      userId: 'x',
+      sceneId: scene.id,
+      wallId: door.id,
+      kind: 'lock',
+      sound: null,
+      volume: 1,
+    });
+    const far = walls.map((w) => ({
+      ...w,
+      c: [3000, 0, 3000, 200] as [number, number, number, number],
+    }));
+    host.upsertDocument('Scene', { ...scene, walls: far });
+    host.soundDoorAsHost(scene.id, door.id, 'close');
+    await tick();
+    expect(heard).toEqual([]);
+    expect(playerCanvas.walls.get(door.id)).toBe('closed');
     dispose();
   });
 

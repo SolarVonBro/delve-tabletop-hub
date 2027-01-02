@@ -14,7 +14,11 @@ import {
   type TabItem,
 } from '@delve/ui';
 import { LIGHT_COLORATION_TECHNIQUES } from '@delve/engine';
-import { LIGHT_ANIMATION_TYPES, type AmbientLightDocument } from '@delve/shared';
+import {
+  lightAnimationsFor,
+  type AmbientLightDocument,
+  type LightAnimationType,
+} from '@delve/shared';
 import type { SceneEditorContext } from './editorContext';
 
 const props = defineProps<{
@@ -45,8 +49,8 @@ const colorationOptions = computed<SelectOption<number>[]>(() =>
   })),
 );
 
-const animOptions = computed<SelectOption<(typeof LIGHT_ANIMATION_TYPES)[number]>[]>(() =>
-  LIGHT_ANIMATION_TYPES.map((type) => ({
+const animOptions = computed<SelectOption<LightAnimationType>[]>(() =>
+  lightAnimationsFor(light.value?.config.negative === true).map((type) => ({
     value: type,
     label: t(`game.windows.light.animations.${type}`),
   })),
@@ -58,6 +62,14 @@ function patchLight(
 ): void {
   props.editor.engine.updateLight(props.objectId, patch);
   props.editor.commitSceneChange(t('game.history.objectEdit'), coalesceKey);
+}
+
+/** A light and a darkness have animations of their own. */
+function setNegative(negative: boolean): void {
+  if (!light.value) return;
+  const { animation } = light.value.config;
+  const type = lightAnimationsFor(negative).includes(animation.type) ? animation.type : 'none';
+  patchLight({ config: { negative, animation: { ...animation, type } } });
 }
 </script>
 
@@ -152,7 +164,24 @@ function patchLight(
           <DuiSwitch
             :model-value="light.config.negative"
             :label="t('game.windows.light.negative')"
-            @update:model-value="patchLight({ config: { negative: $event } })"
+            @update:model-value="setNegative"
+          />
+          <DuiSwitch
+            :model-value="light.walls"
+            :label="t('game.windows.light.walls')"
+            @update:model-value="patchLight({ walls: $event })"
+          />
+          <DuiNumberField
+            :model-value="light.config.priority"
+            :label="t('game.windows.light.priority')"
+            :hint="t('game.windows.light.priorityHint')"
+            :min="0"
+            :step="1"
+            size="sm"
+            data-testid="light-priority"
+            @update:model-value="
+              $event !== null && patchLight({ config: { priority: Math.round($event) } }, 'lt:pri')
+            "
           />
           <DuiNumberField
             :model-value="light.config.darknessRank"
@@ -163,6 +192,34 @@ function patchLight(
             size="sm"
             @update:model-value="
               $event !== null && patchLight({ config: { darknessRank: $event } })
+            "
+          />
+        </div>
+        <div class="cfg-grid-2">
+          <DuiSlider
+            :model-value="light.config.darkness.min"
+            :label="t('game.windows.light.darknessMin')"
+            :min="0"
+            :max="1"
+            :step="0.05"
+            @update:model-value="
+              patchLight(
+                { config: { darkness: { ...light.config.darkness, min: $event } } },
+                'lt:dmin',
+              )
+            "
+          />
+          <DuiSlider
+            :model-value="light.config.darkness.max"
+            :label="t('game.windows.light.darknessMax')"
+            :min="0"
+            :max="1"
+            :step="0.05"
+            @update:model-value="
+              patchLight(
+                { config: { darkness: { ...light.config.darkness, max: $event } } },
+                'lt:dmax',
+              )
             "
           />
         </div>
@@ -183,6 +240,9 @@ function patchLight(
             patchLight({ config: { animation: { ...light.config.animation, type: $event } } })
           "
         />
+        <p v-if="light.config.animation.type === 'reactivepulse'" class="cfg-hint">
+          {{ t('game.windows.light.animSoundHint') }}
+        </p>
         <DuiSlider
           :model-value="light.config.animation.speed"
           :label="t('game.windows.light.animSpeed')"
@@ -220,9 +280,11 @@ function patchLight(
 
       <div v-else-if="activeTab === 'advanced'" class="cfg-stack">
         <DuiSwitch
-          :model-value="light.walls"
-          :label="t('game.windows.light.walls')"
-          @update:model-value="patchLight({ walls: $event })"
+          :model-value="light.vision"
+          :label="t('game.windows.light.vision')"
+          :description="t('game.windows.light.visionHint')"
+          :disabled="light.config.negative"
+          @update:model-value="patchLight({ vision: $event })"
         />
         <DuiSelect
           :model-value="light.config.coloration"
@@ -242,7 +304,7 @@ function patchLight(
         <DuiSlider
           :model-value="light.config.luminosity"
           :label="t('game.windows.light.luminosity')"
-          :min="-1"
+          :min="0"
           :max="1"
           :step="0.05"
           @update:model-value="patchLight({ config: { luminosity: $event } }, 'lt:lum')"
@@ -271,34 +333,6 @@ function patchLight(
           :step="0.05"
           @update:model-value="patchLight({ config: { shadows: $event } }, 'lt:shd')"
         />
-        <div class="cfg-grid-2">
-          <DuiSlider
-            :model-value="light.config.darkness.min"
-            :label="t('game.windows.light.darknessMin')"
-            :min="0"
-            :max="1"
-            :step="0.05"
-            @update:model-value="
-              patchLight(
-                { config: { darkness: { ...light.config.darkness, min: $event } } },
-                'lt:dmin',
-              )
-            "
-          />
-          <DuiSlider
-            :model-value="light.config.darkness.max"
-            :label="t('game.windows.light.darknessMax')"
-            :min="0"
-            :max="1"
-            :step="0.05"
-            @update:model-value="
-              patchLight(
-                { config: { darkness: { ...light.config.darkness, max: $event } } },
-                'lt:dmax',
-              )
-            "
-          />
-        </div>
       </div>
     </DuiTabs>
 

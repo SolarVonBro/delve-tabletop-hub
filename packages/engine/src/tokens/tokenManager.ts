@@ -6,6 +6,7 @@ import {
   type TokenDocument,
   type Unsubscribe,
 } from '@delve/shared';
+import { isVideoFile } from '../assets/pictureShape.js';
 import {
   getTokenFootprint,
   snapTokenPosition,
@@ -153,10 +154,8 @@ export interface TokenManagerEvents {
   [key: string]: unknown;
 }
 
-const VIDEO_EXT_REGEX = /\.(?:webm|mp4|ogv|m4v)(?:\?.*)?$/i;
-
 export function isVideoTokenSource(src: string | null | undefined): boolean {
-  return typeof src === 'string' && VIDEO_EXT_REGEX.test(src.trim());
+  return typeof src === 'string' && isVideoFile(src);
 }
 
 export function resolveTokenVideoPolicy(profile: PerformanceProfile): TokenVideoPolicy {
@@ -506,7 +505,10 @@ export class TokenManager {
 
   upsertToken(doc: TokenDocument): void {
     this.tokens.set(doc.id, structuredClone(doc));
-    if (!this.tweens.has(doc.id)) {
+    const tween = this.tweens.get(doc.id);
+    // On its way to somewhere else: it has been put here instead
+    if (!tween || tween.targetX !== doc.x || tween.targetY !== doc.y) {
+      this.tweens.delete(doc.id);
       this.renderPositions.set(doc.id, { x: doc.x, y: doc.y, rotation: doc.rotation });
     }
     this.bus.emit('tokens:changed', { reason: 'upsert' });

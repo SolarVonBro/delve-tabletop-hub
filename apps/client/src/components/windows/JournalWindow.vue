@@ -22,10 +22,13 @@ import {
   DuiSpinner,
   DuiSwitch,
   DuiTextField,
+  openContextMenu,
   pushToast,
   useEnricherHandlers,
   useI18n,
 } from '@delve/ui';
+
+import { writeDragPayload } from '../../state/dragDrop';
 
 const LazyTipTapEditor = defineAsyncComponent({
   loader: () => import('./TipTapJournalEditor.vue'),
@@ -44,6 +47,9 @@ export interface JournalWindowHostApi {
   onUuidClick?: (uuid: string) => void;
   onOpenOwnership: (entryId: string) => void;
   onPublishToDelve?: (entryId: string) => void;
+  /** Whether the scene on the canvas has a pin of this page, and the way to it. */
+  hasPin?: (entryId: string, pageId: string) => boolean;
+  onJumpToPin?: (entryId: string, pageId: string) => void;
 }
 
 const props = withDefaults(
@@ -65,6 +71,14 @@ const enricherBus = useEnricherHandlers();
 
 const mode = ref<'read' | 'edit'>('read');
 const activePageId = ref<string | null>(props.initialPageId ?? null);
+
+// The window is open already and another page of the entry is asked for
+watch(
+  () => props.initialPageId,
+  (pageId) => {
+    if (pageId) activePageId.value = pageId;
+  },
+);
 
 const viewer = computed(() => ({
   id: props.host.viewerUserId,
@@ -135,6 +149,24 @@ function pageIcon(type: JournalPageDocument['type']): string {
     default:
       return 'file-text';
   }
+}
+
+function dragPage(ev: DragEvent, pageId: string, name: string): void {
+  if (!entry.value) return;
+  writeDragPayload(ev, { kind: 'JournalEntry', id: entry.value.id, name, pageId });
+}
+
+function openPageMenu(ev: MouseEvent, pageId: string): void {
+  if (!entry.value || !props.host.hasPin?.(entry.value.id, pageId)) return;
+  const entryId = entry.value.id;
+  openContextMenu(ev, [
+    {
+      id: 'jump-to-pin',
+      label: t('docs.journal.jumpToPin'),
+      icon: 'map-pin',
+      onSelect: () => props.host.onJumpToPin?.(entryId, pageId),
+    },
+  ]);
 }
 
 function addPage(type: JournalPageDocument['type']): void {
@@ -292,6 +324,10 @@ function onFallbackUuid(uuid: string): void {
             class="toc-item"
             :class="{ active: item.pageId === activePageId }"
             :style="{ paddingLeft: `${8 + (item.level - 1) * 12}px` }"
+            draggable="true"
+            :data-page-id="item.pageId"
+            @dragstart="dragPage($event, item.pageId, item.name)"
+            @contextmenu.prevent="openPageMenu($event, item.pageId)"
             @click="activePageId = item.pageId"
           >
             <DuiIcon :name="pageIcon(item.type)" :size="14" />

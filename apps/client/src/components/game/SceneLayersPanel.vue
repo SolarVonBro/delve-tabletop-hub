@@ -22,8 +22,15 @@ const props = withDefaults(
     darkness?: number;
     /** Hint cards with what a tool does; without them only its name is shown. */
     showClips?: boolean;
+    /** The scene has map pins for this person: the button of their layer says so. */
+    hasPins?: boolean;
   }>(),
-  { toggles: () => new Set<LayerToolAction>(), darkness: 0, showClips: true },
+  {
+    toggles: () => new Set<LayerToolAction>(),
+    darkness: 0,
+    showClips: true,
+    hasPins: false,
+  },
 );
 
 const emit = defineEmits<{
@@ -65,7 +72,9 @@ function onToolClick(tool: SceneLayerToolSpec): void {
   else emit('select-tool', tool);
 }
 
-const layerTooltip = (labelKey: string, hotkey: string): string => `${t(labelKey)} (${hotkey})`;
+const isHinted = (layer: SceneLayerSpec): boolean => layer.id === 'notes' && props.hasPins;
+const layerTooltip = (layer: SceneLayerSpec): string =>
+  `${t(layer.labelKey)} (${layer.hotkey})${isHinted(layer) ? `. ${t('game.layers.hasPins')}` : ''}`;
 
 // The hint card of the tool under the pointer
 const CLIP_DELAY_MS = 450;
@@ -106,10 +115,10 @@ onBeforeUnmount(() => clearTimeout(clipTimer));
       <button
         v-for="layer in layers"
         :key="layer.id"
-        v-tooltip="layerTooltip(layer.labelKey, layer.hotkey)"
+        v-tooltip="layerTooltip(layer)"
         type="button"
         class="rail-btn"
-        :class="{ active: activeLayer === layer.id }"
+        :class="{ active: activeLayer === layer.id, hinted: isHinted(layer) }"
         :aria-label="t(layer.labelKey)"
         :aria-pressed="activeLayer === layer.id"
         :data-layer-id="layer.id"
@@ -175,6 +184,18 @@ onBeforeUnmount(() => clearTimeout(clipTimer));
 </template>
 
 <style scoped>
+.rail-btn.hinted::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dui-accent);
+  box-shadow: 0 0 0 2px var(--dui-panel);
+}
+
 .layers-dock {
   position: absolute;
   top: calc(var(--game-topbar-h, 44px) + 10px);
@@ -266,6 +287,7 @@ onBeforeUnmount(() => clearTimeout(clipTimer));
 }
 
 .rail-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: flex-start;

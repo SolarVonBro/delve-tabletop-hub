@@ -4,6 +4,7 @@ import { USER_ROLES, createDocument, type ActorDocument, type ItemDocument } fro
 import type {
   DelvePluginManifest,
   EncounterView,
+  PlaceView,
   GameSystemContext,
   GameSystemPlugin,
   SettingDefinition,
@@ -40,7 +41,12 @@ import {
   resolvePf2eIcon,
 } from '../icons/index.js';
 import { PF2E_TOKEN_HUD_PROVIDER } from '../hud/pf2eHudProvider.js';
-import { PF2E_TOKEN_SYNC_PROVIDER } from '../tokens/pf2eTokenSync.js';
+import {
+  PF2E_REGION_BEHAVIORS,
+  PF2E_SCENE_FIELDS,
+  followsVisionRules,
+} from '../scene/environment.js';
+import { PF2E_TOKEN_SYNC_PROVIDER, doorReachFt } from '../tokens/pf2eTokenSync.js';
 
 export const PF2E_SYSTEM_ID = 'delve.system.pf2e';
 export const SYSTEM_PF2E_PACKAGE_VERSION = '1.16.0';
@@ -344,9 +350,10 @@ export const PF2E_WORLD_SETTINGS: readonly SettingDefinition<unknown>[] = [
     hint: 'pf2e.settings.reachEnforcement.hint',
     scope: 'world',
     type: 'set',
-    default: [],
+    default: ['doors'],
     choices: {
       corpses: 'pf2e.settings.reachEnforcement.choices.corpses',
+      doors: 'pf2e.settings.reachEnforcement.choices.doors',
       loot: 'pf2e.settings.reachEnforcement.choices.loot',
       merchants: 'pf2e.settings.reachEnforcement.choices.merchants',
     },
@@ -428,6 +435,7 @@ export interface CreatePf2ePluginOptions {
   /** Optional provider for resolving cross-actor references (Familiar -> Master, Party -> Members). */
   getWorldActors?: () => ReadonlyMap<string, ActorDocument> | readonly ActorDocument[];
   getEncounter?: () => EncounterView | null;
+  getPlace?: (actorId: string, tokenId?: string) => PlaceView | null;
   /** Optional extra PF2e compendium entries (e.g., full compiled Delve Wiki or Foundry JSON pack). */
   extraCompendiumEntries?: readonly Pf2eCompendiumEntry[];
 }
@@ -469,6 +477,7 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
         encumbrance: Boolean(ctx.getSetting<boolean>('encumbrance')),
         worldActors: options.getWorldActors?.(),
         encounter: options.getEncounter?.(),
+        getPlace: options.getPlace,
       }));
       const prepareActor = (actor: ActorDocument, tokenId?: string | null): ActorDocument =>
         preparePf2eActor(actor, { ...livePreparation(), tokenId });
@@ -528,7 +537,21 @@ export function createPf2eSystemPlugin(options: CreatePf2ePluginOptions = {}): G
 
       // 9. HUD of a token
       ctx.registerTokenHudProvider(PF2E_TOKEN_HUD_PROVIDER);
-      ctx.registerTokenSyncProvider(PF2E_TOKEN_SYNC_PROVIDER);
+      for (const behavior of PF2E_REGION_BEHAVIORS) ctx.registerRegionBehavior(behavior);
+      ctx.registerSceneFields(PF2E_SCENE_FIELDS);
+      ctx.registerTokenSyncProvider({
+        ...PF2E_TOKEN_SYNC_PROVIDER,
+        globalLight: {
+          isManaged: (scene) =>
+            followsVisionRules(scene, ctx.getSetting<boolean>('rulesBasedVision') !== false),
+          // Darker than dim light
+          darknessMax: 0.749,
+        },
+        doorReach: {
+          isChecked: () => ctx.getSetting<string[]>('reachEnforcement')?.includes('doors') === true,
+          of: doorReachFt,
+        },
+      });
 
       // 9b. Official foundryvtt/pf2e color icons & all 42 condition visuals (Phase 25)
       ctx.registerConditionVisuals([...PF2E_CONDITION_VISUALS, PF2E_DEAD_OVERLAY_VISUAL]);

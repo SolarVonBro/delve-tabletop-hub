@@ -55,6 +55,7 @@ function table(
     engine,
     canvas,
     reasons,
+    fire,
     drag(from: [number, number], to: [number, number], keys: Keys = {}): void {
       fire('pointerdown', ...from, 0, keys);
       fire('pointermove', ...to, 0, keys);
@@ -90,7 +91,7 @@ describe('several objects of a layer', () => {
 
   it('selects with a frame, with Shift and with Ctrl+A', () => {
     const t = table('tiles', 'tileSelect', {
-      tiles: [...tiles, tile('roof', 0, 0, { overhead: true })],
+      tiles: [...tiles, tile('roof', 0, 0, { elevation: 20 })],
     });
     t.drag([50, 50], [350, 250]);
     expect(t.selected()).toEqual(['a', 'b']);
@@ -105,7 +106,7 @@ describe('several objects of a layer', () => {
     // Roofs belong to the foreground mode
     t.key('KeyA', { ctrlKey: true });
     expect(t.selected()).toEqual(['a', 'b', 'c']);
-    t.engine.setToolParams({ tileOverhead: true });
+    t.engine.setToolParams({ tileForeground: true });
     t.key('KeyA', { ctrlKey: true });
     expect(t.selected()).toEqual(['roof']);
     expect(t.reasons).toEqual([]);
@@ -255,7 +256,7 @@ describe('drawing on the layers', () => {
     t.rightClick(600, 600);
     t.click(100, 100);
     expect(t.engine.getDrawings()).toMatchObject([
-      { x: 100, y: 100, shape: { type: 'polygon', points: [0, 0, 200, 0, 200, 200] } },
+      { x: 100, y: 100, shape: { type: 'polygon', points: [0, 0, 200, 0, 200, 200, 0, 0] } },
     ]);
 
     t.click(100, 100);
@@ -275,6 +276,57 @@ describe('drawing on the layers', () => {
     expect(menus).toHaveLength(0);
     other.rightClick(600, 600);
     expect(menus).toHaveLength(1);
+  });
+
+  it('makes no tile of a click, and puts a new one on the floor or in the foreground', () => {
+    const t = table('tiles', 'tilePlace', { foregroundElevation: 30 });
+    t.click(300, 300);
+    expect(t.engine.getTiles()).toHaveLength(0);
+    t.drag([100, 100], [300, 300]);
+    t.engine.setToolMode('tilePlace');
+    t.engine.setToolParams({ tileForeground: true });
+    t.drag([500, 100], [700, 300]);
+    expect(t.engine.getTiles()).toMatchObject([
+      { elevation: 0, sort: 0, width: 200, occlusion: { mode: 'none' } },
+      { elevation: 30, width: 200, occlusion: { mode: 'fade' } },
+    ]);
+    expect(t.reasons).toEqual(['add:tile', 'add:tile']);
+  });
+
+  it('keeps a video of a tile and the limits of a roof when only a part of them changes', () => {
+    const { engine } = table('tiles', 'tileSelect');
+    const { id } = engine.addTile({ x: 0, y: 0, width: 100, height: 100 });
+    engine.updateTile(id, { restrictions: { light: true, weather: false } });
+    engine.updateTile(id, { video: { loop: false } } as never);
+    expect(engine.getTiles()[0]).toMatchObject({
+      restrictions: { light: true, weather: false },
+      video: { loop: false, autoplay: true, playback: null },
+    });
+  });
+
+  it('asks for the text of a new frame, and for the one of a drawing that is there', () => {
+    const written: [string, boolean][] = [];
+    const t = table(
+      'drawings',
+      'drawText',
+      {},
+      {
+        onWriteDrawing: (id, isNew) => written.push([id, isNew]),
+      },
+    );
+    t.drag([100, 100], [300, 200]);
+    const [frame] = t.engine.getDrawings();
+    expect(frame).toMatchObject({ text: '', shape: { type: 'rect', width: 200 } });
+    t.engine.updateDrawing(frame!.id, { text: 'Inn' });
+    t.click(200, 150);
+    expect(written).toEqual([
+      [frame!.id, true],
+      [frame!.id, false],
+    ]);
+    expect(t.engine.getDrawingText(frame!.id)).toMatchObject({
+      center: t.engine.camera.worldToScreen(200, 150),
+    });
+    expect(t.engine.getDrawings()).toHaveLength(1);
   });
 
   it('adds a shape to the selected region and cuts holes', () => {
@@ -328,8 +380,7 @@ describe('drawing on the layers', () => {
     });
     t.engine.updateWall('w', { sight: 'limited', move: 'none', doorSound: 'jail' });
     t.engine.setToolParams({ wallPreset: 'clone' });
-    t.click(100, 300);
-    t.click(300, 300);
+    t.drag([100, 300], [300, 300]);
     await vi.waitFor(() => expect(t.reasons).toEqual(['add:wall']));
     const [, copy] = t.engine.getWalls();
     expect(copy).toMatchObject({
@@ -605,5 +656,148 @@ describe('regions and areas of effects', () => {
     const scene = t.engine.exportSceneDocument()!;
     t.engine.tokens.setTokens([{ ...scene.tokens[0]!, x: 100 }, scene.tokens[1]!]);
     expect(t.engine.getRegions()[0]!.shapes[0]).toMatchObject({ base: { x: 400, y: 200 } });
+  });
+});
+
+describe('walls and doors', () => {
+  const wall = (id: string, c: [number, number, number, number], extra: object = {}) =>
+    createDocument('Wall', { c, ...extra }, { id });
+  const coords = (t: ReturnType<typeof table>) => t.engine.getWalls().map(({ c }) => c);
+
+  it('draws one wall by dragging and a chain with Ctrl', () => {
+    const t = table('walls', 'walls');
+    t.click(100, 100);
+    expect(coords(t)).toEqual([]);
+    t.drag([100, 100], [300, 100]);
+    expect(coords(t)).toEqual([[100, 100, 300, 100]]);
+    // Ctrl: from the end of the last wall, then on and on until the right button
+    const ctrl = { ctrlKey: true };
+    t.click(300, 300, ctrl);
+    t.click(500, 300, ctrl);
+    t.rightClick(600, 600);
+    t.click(700, 700);
+    expect(coords(t).slice(1)).toEqual([
+      [300, 100, 300, 300],
+      [300, 300, 500, 300],
+    ]);
+    // Ctrl over a wall goes on from the end that is closer
+    t.drag([120, 100], [100, 300], ctrl);
+    t.key('Escape');
+    expect(coords(t)[3]).toEqual([100, 100, 100, 300]);
+  });
+
+  it('gives a window the threshold of two squares of the scene', () => {
+    const t = table('walls', 'walls');
+    t.engine.setGrid({ distance: 10 });
+    t.engine.setWallPreset('window');
+    t.drag([100, 100], [300, 100]);
+    expect(t.engine.getWalls()[0]!.threshold).toMatchObject({ sight: 20, light: 20 });
+  });
+
+  it('drags the corner of a room and leaves the corners it passes alone', () => {
+    const walls = [
+      wall('a', [100, 100, 300, 100]),
+      wall('b', [300, 100, 300, 300]),
+      wall('c', [500, 100, 700, 100]),
+    ];
+    const t = table('walls', 'wallSelect', { walls });
+    t.fire('pointerdown', 300, 100);
+    t.fire('pointermove', 500, 100);
+    t.fire('pointermove', 500, 200);
+    t.fire('pointerup', 500, 200);
+    expect(coords(t)).toEqual([
+      [100, 100, 500, 200],
+      [500, 200, 300, 300],
+      [500, 100, 700, 100],
+    ]);
+    expect(t.reasons).toEqual(['move:wall']);
+
+    t.fire('pointerdown', 500, 200);
+    t.fire('pointermove', 600, 600);
+    t.key('Escape');
+    t.fire('pointerup', 600, 600);
+    expect(coords(t)[0]).toEqual([100, 100, 500, 200]);
+    expect(t.reasons).toEqual(['move:wall']);
+  });
+
+  it('selects the whole chain with Alt', () => {
+    const t = table('walls', 'wallSelect', {
+      walls: [
+        wall('a', [100, 100, 300, 100]),
+        wall('b', [300, 100, 300, 300]),
+        wall('c', [500, 100, 700, 100]),
+      ],
+    });
+    t.click(200, 100, { altKey: true });
+    expect(t.selected().sort()).toEqual(['a', 'b']);
+    t.click(600, 100);
+    expect(t.selected()).toEqual(['c']);
+  });
+
+  it('opens and locks doors by their icons on every layer', async () => {
+    const door = wall('door', [300, 100, 300, 300], { door: 'door', doorSound: 'jail' });
+    const secret = wall('secret', [500, 100, 500, 300], { door: 'secret' });
+    const t = table('lights', 'lightSelect', { walls: [door, secret] });
+    const heard: string[] = [];
+    t.engine.doors.on('door:sound', ({ wallId, kind }) => heard.push(`${wallId}:${kind}`));
+    const states = () => t.engine.getWalls().map(({ ds }) => ds);
+    t.click(300, 200);
+    t.click(500, 200, { altKey: true });
+    await vi.waitFor(() => expect(states()).toEqual(['open', 'open']));
+    // An open door is not locked
+    t.rightClick(300, 200);
+    t.click(300, 200);
+    await vi.waitFor(() => expect(states()[0]).toBe('closed'));
+    t.rightClick(300, 200);
+    await vi.waitFor(() => expect(states()[0]).toBe('locked'));
+    t.click(300, 200);
+    expect(states()[0]).toBe('locked');
+    expect(heard).toEqual(['door:open', 'door:close', 'door:lock', 'door:test']);
+    await vi.waitFor(() =>
+      expect(t.reasons).toEqual(['door:toggle', 'door:toggle', 'door:toggle', 'door:lock']),
+    );
+  });
+
+  it('shows a player only the doors their token sees, and asks before they are used', async () => {
+    const doors = [
+      wall('near', [300, 100, 300, 200], { door: 'door' }),
+      wall('behind', [600, 100, 600, 200], { door: 'door' }),
+      wall('secret', [100, 300, 200, 300], { door: 'secret' }),
+    ];
+    const hero = createDocument('Token', { name: 'Hero', x: 100, y: 100 }, { id: 'hero' });
+    const asked: string[] = [];
+    let mayUse = false;
+    const t = table(
+      'tokens',
+      'select',
+      {
+        globalLight: { enabled: true },
+        walls: [...doors, wall('side', [300, 0, 300, 100]), wall('low', [300, 200, 300, 720])],
+        tokens: [hero],
+      },
+      {
+        isGm: false,
+        mayUseDoor: ({ id }) => {
+          asked.push(`may:${id}`);
+          return mayUse;
+        },
+      },
+    );
+    t.engine.setOwnerTokenIds(['hero']);
+    t.engine.doors.on('door:requested', ({ wallId, state }) => asked.push(`${wallId}:${state}`));
+    const shown = () =>
+      (t.engine as unknown as { shownDoors(): { id: string }[] }).shownDoors().map(({ id }) => id);
+    await vi.waitFor(() => expect(shown()).toEqual(['near']));
+    t.click(600, 150);
+    t.click(150, 300);
+    t.click(300, 150);
+    mayUse = true;
+    t.click(300, 150);
+    expect(asked).toEqual(['may:near', 'may:near', 'near:open']);
+    expect(t.engine.getWalls()[0]!.ds).toBe('closed');
+
+    // Through the open door the token sees the next one
+    await t.engine.setDoorState('near', 'open');
+    await vi.waitFor(() => expect(shown()).toEqual(['near', 'behind']));
   });
 });

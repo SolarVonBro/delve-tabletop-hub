@@ -118,7 +118,7 @@ export function createBenchmark8kScene(tokenCount = 50): DemoSceneBundle {
               dim: 40,
               color: '#ff9d47',
               alpha: 0.55,
-              animation: { type: 'torch', speed: 5, intensity: 4, reverse: false },
+              animation: { type: 'flame', speed: 5, intensity: 4, reverse: false },
             }
           : undefined,
       statusEffects,
@@ -184,7 +184,7 @@ export function createBenchmark8kScene(tokenCount = 50): DemoSceneBundle {
         dim: 50,
         color: '#ffb05c',
         alpha: 0.55,
-        animation: { type: 'torch', speed: 5, intensity: 4, reverse: false },
+        animation: { type: 'flame', speed: 5, intensity: 4, reverse: false },
       },
     }),
     createDocument('AmbientLight', {
@@ -234,6 +234,7 @@ export function createBenchmark8kScene(tokenCount = 50): DemoSceneBundle {
       offsetX: 0,
       offsetY: 0,
       thickness: 1,
+      style: 'solidLines',
       diagonals: '5-10-5',
     },
     tilePyramid: {
@@ -310,7 +311,6 @@ export function createMultiStoryTavernScene(): DemoSceneBundle {
       width: 500,
       height: 700,
       elevation: 10,
-      overhead: true,
       texture: { tint: '#3b332b' },
       occlusion: { mode: 'fade', alpha: 0.12 },
     }),
@@ -322,10 +322,9 @@ export function createMultiStoryTavernScene(): DemoSceneBundle {
       width: 1040,
       height: 740,
       elevation: 20,
-      overhead: true,
       texture: { tint: '#4a3228' },
       restrictions: { light: true, weather: true },
-      occlusion: { mode: 'roof', alpha: 0 },
+      occlusion: { mode: 'fade', alpha: 0 },
     }),
   ];
 
@@ -344,7 +343,6 @@ export function createMultiStoryTavernScene(): DemoSceneBundle {
           name: 'Подъём на 2 этаж',
           targetElevation: 10,
           mode: 'set',
-          events: ['tokenEnter'],
         }),
         createDocument('RegionBehavior', {
           type: 'notify',
@@ -368,7 +366,6 @@ export function createMultiStoryTavernScene(): DemoSceneBundle {
           name: 'Спуск на 1 этаж',
           targetElevation: 0,
           mode: 'set',
-          events: ['tokenEnter'],
         }),
       ],
     }),
@@ -384,8 +381,7 @@ export function createMultiStoryTavernScene(): DemoSceneBundle {
         createDocument('RegionBehavior', {
           type: 'movementCost',
           name: 'Труднопроходимая местность ×2',
-          multiplier: 2,
-          terrainTag: 'difficult',
+          difficulties: { walk: 2, crawl: 2 },
         }),
       ],
     }),
@@ -428,7 +424,7 @@ export function createMultiStoryTavernScene(): DemoSceneBundle {
         dim: 45,
         color: '#ff9d47',
         alpha: 0.55,
-        animation: { type: 'torch', speed: 5, intensity: 4, reverse: false },
+        animation: { type: 'flame', speed: 5, intensity: 4, reverse: false },
       },
     }),
     createDocument('AmbientLight', {
@@ -503,7 +499,6 @@ export function createMultiStoryTavernScene(): DemoSceneBundle {
       text: 'Таверна «Золотая Латунь»',
       fontSize: 22,
       textColor: '#c9b07a',
-      overhead: true,
     }),
   ];
 
@@ -587,6 +582,7 @@ export function createMultiStoryTavernScene(): DemoSceneBundle {
       offsetX: 0,
       offsetY: 0,
       thickness: 1,
+      style: 'solidLines',
       diagonals: '5-10-5',
     },
     levels: [

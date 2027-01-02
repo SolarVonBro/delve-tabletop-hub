@@ -211,7 +211,7 @@ export const phase20MessagesRu: MessageDictionary = {
       invite: 'Пригласить игроков',
     },
     permissions: {
-      hint: 'Мастер и помощник могут всё. Хост проверяет права при каждой команде игрока — скрыть кнопку недостаточно.',
+      hint: 'Мастер может всё, помощник — всё, кроме скриптов в регионах, если мастер их не разрешит. Хост проверяет права при каждой команде игрока — скрыть кнопку недостаточно.',
       action: 'Действие',
       resetAll: 'Права по умолчанию',
       resetDone: 'Права возвращены по умолчанию',
@@ -223,6 +223,7 @@ export const phase20MessagesRu: MessageDictionary = {
         macroCreate: 'Создавать макросы',
         drawingCreate: 'Рисовать на сцене',
         regionCreate: 'Ставить области и регионы',
+        regionScript: 'Запускать скрипты в регионах',
         noteCreate: 'Ставить заметки на карту',
         tokenCreate: 'Ставить токены на сцену',
         tokenConfigure: 'Настраивать свои токены',
@@ -467,7 +468,7 @@ export const phase20MessagesEn: MessageDictionary = {
       invite: 'Invite players',
     },
     permissions: {
-      hint: 'GMs and assistants can do everything. The host checks permissions on every player command; hiding a button is not enough.',
+      hint: 'The GM can do everything; so can assistants, except for scripts in regions unless the GM allows them. The host checks permissions on every player command; hiding a button is not enough.',
       action: 'Action',
       resetAll: 'Default permissions',
       resetDone: 'Permissions restored to defaults',
@@ -479,6 +480,7 @@ export const phase20MessagesEn: MessageDictionary = {
         macroCreate: 'Create macros',
         drawingCreate: 'Draw on the scene',
         regionCreate: 'Place areas and regions',
+        regionScript: 'Run scripts in regions',
         noteCreate: 'Place map notes',
         tokenCreate: 'Place tokens on the scene',
         tokenConfigure: 'Configure owned tokens',

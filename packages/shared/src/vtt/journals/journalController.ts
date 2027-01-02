@@ -517,20 +517,40 @@ export function buildJournalToc(entry: JournalEntryDocument): JournalTocItem[] {
     }));
 }
 
+/** An entry was added or changed; `null`: it was deleted. */
+export type JournalChangeListener = (id: string, entry: JournalEntryDocument | null) => void;
+
 /**
  * Multi-Page Journal controller (TipTap HTML, images, PDF, video, TOC, secret isolation, «Показать игрокам»).
  */
 export class JournalController {
   private readonly entries = new Map<string, JournalEntryDocument>();
   private readonly showListeners = new Set<(ev: JournalShowEvent) => void>();
+  private readonly changeListeners = new Set<JournalChangeListener>();
 
   onShowToPlayers(handler: (ev: JournalShowEvent) => void): () => void {
     this.showListeners.add(handler);
     return () => this.showListeners.delete(handler);
   }
 
+  onChange(listener: JournalChangeListener): () => void {
+    this.changeListeners.add(listener);
+    return () => this.changeListeners.delete(listener);
+  }
+
+  private changed(id: string): void {
+    for (const listener of this.changeListeners) listener(id, this.getEntry(id));
+  }
+
   loadEntry(doc: JournalEntryDocument): void {
     this.entries.set(doc.id, cloneDefault(doc));
+    this.changed(doc.id);
+  }
+
+  /** On a player's side: the entries are what the host has sent. */
+  applyRemote(docs: readonly JournalEntryDocument[]): void {
+    this.entries.clear();
+    for (const doc of docs) this.entries.set(doc.id, cloneDefault(doc));
   }
 
   createEntry(input: {
@@ -559,11 +579,14 @@ export class JournalController {
       input.id ? { id: input.id } : undefined,
     );
     this.entries.set(entry.id, entry);
+    this.changed(entry.id);
     return cloneDefault(entry);
   }
 
   deleteEntry(entryId: string): boolean {
-    return this.entries.delete(entryId);
+    const known = this.entries.delete(entryId);
+    if (known) this.changed(entryId);
+    return known;
   }
 
   updateEntry(
@@ -577,8 +600,13 @@ export class JournalController {
     if (patch.img !== undefined) entry.img = patch.img;
     if (patch.ownership !== undefined) entry.ownership = cloneDefault(patch.ownership);
     if (patch.sort !== undefined) entry.sort = patch.sort;
-    entry.updatedAt = Date.now();
+    this.touch(entry);
     return cloneDefault(entry);
+  }
+
+  private touch(entry: JournalEntryDocument): void {
+    entry.updatedAt = Date.now();
+    this.changed(entry.id);
   }
 
   getEntry(entryId: string, viewer?: AclUser): JournalEntryDocument | null {
@@ -651,7 +679,7 @@ export class JournalController {
     }
 
     entry.pages.push(page);
-    entry.updatedAt = Date.now();
+    this.touch(entry);
     return cloneDefault(page);
   }
 
@@ -672,7 +700,7 @@ export class JournalController {
     if (patch.level !== undefined) {
       page.title = { ...page.title, level: Math.max(1, Math.min(4, patch.level)) };
     }
-    entry.updatedAt = Date.now();
+    this.touch(entry);
     return cloneDefault(page);
   }
 
@@ -702,7 +730,7 @@ export class JournalController {
     if (page.type === 'image' && patch.caption !== undefined) page.caption = patch.caption;
     if (page.type === 'pdf' && patch.pageNumber !== undefined) page.pageNumber = patch.pageNumber;
     if (page.type === 'video' && patch.loop !== undefined) page.loop = patch.loop;
-    entry.updatedAt = Date.now();
+    this.touch(entry);
     return cloneDefault(page);
   }
 
@@ -712,7 +740,7 @@ export class JournalController {
     const before = entry.pages.length;
     entry.pages = entry.pages.filter((p) => p.id !== pageId);
     if (entry.pages.length !== before) {
-      entry.updatedAt = Date.now();
+      this.touch(entry);
       return true;
     }
     return false;
@@ -730,7 +758,7 @@ export class JournalController {
     entry.pages.forEach((p, idx) => {
       p.sort = idx * 10;
     });
-    entry.updatedAt = Date.now();
+    this.touch(entry);
     return buildJournalToc(entry);
   }
 

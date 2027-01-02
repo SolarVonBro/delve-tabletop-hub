@@ -5,6 +5,11 @@ export const phase21MessagesRu: MessageDictionary = {
   files: {
     title: 'Библиотека файлов',
     pickerTitle: 'Выбор файла',
+    tilesTitle: 'Браузер тайлов',
+    tileSize: 'Клетка на картинке, px',
+    tileHint:
+      'Перетащите картинку или видео на карту. Shift — без привязки к сетке, Alt — скрыть от игроков.',
+    placeTile: 'В центр карты',
     sceneFromImage: 'Сцена из изображения',
     pickFromLibrary: 'Из библиотеки',
     kindLabel: 'Тип файлов',
@@ -161,6 +166,16 @@ export const phase21MessagesRu: MessageDictionary = {
           tags: 'файлы, картинки, музыка, видео, папки, загрузка, сцена, сетка, калибровка, фон',
           body: 'Библиотека файлов открывается кнопкой с папкой на верхней панели. Перетащите в окно картинки, музыку или видео, разложите по папкам и выбирайте файлы кнопкой «Из библиотеки» в настройках токена, плитки и сцены. Кнопка «Сцена из изображения» создаёт сцену из карты: задайте число клеток по ширине или отметьте на карте две границы клеток — сетка выровняется по рисунку. Большие карты нарезаются на тайлы в фоне, игроки получают файлы от мастера автоматически.',
         },
+        sceneWindow: {
+          title: 'Сцены: окно, панель и атмосфера',
+          tags: 'сцена, фон, передний план, крыша, начальный вид, музыка, плейлист, погода, журнал, заметки, права, навигация, активация, слух',
+          body: 'Окно сцены открывается двойным щелчком по её вкладке. «Основное» — картинки карты и переднего плана, размер, сдвиг и поворот карты, начальный вид и кому сцена видна. Передний план закрывает токены, которые стоят ниже него. «Атмосфера» — журнал, музыка и погода: музыка включается у всех, когда мастер делает сцену активной. «Правила» — зрение по правилам, дальность слуха и среда. Игрок сам открывает сцены, которые есть в панели и видны ему; сцены с замком видит только мастер. Активация переводит к сцене всех. Правая кнопка по вкладке открывает заметки сцены, заранее загружает её картинки всем за столом и убирает её из панели, а порядок вкладок меняется перетаскиванием.',
+        },
+        regions: {
+          title: 'Регионы: ловушки, порталы и местность',
+          tags: 'регион, область, ловушка, телепорт, портал, лестница, пауза, эффект, скрипт, макрос, темнота, труднопроходимая местность, событие',
+          body: 'Регион — часть карты, в которой что-то происходит. Нарисуйте его на слое «Регионы», откройте двойным щелчком и добавьте поведения: пауза, сообщение, надпись над токеном, телепорт, смена этажа, эффект, темнота, труднопроходимая местность, макрос или скрипт. Поведения срабатывают, кто бы ни двигал токен, а сами скрытые регионы игрокам не отправляются. Паузу, телепорт и смену этажа вызывает только ход своими ногами, а не перенос мастером. Кнопка «Список регионов» показывает все регионы сцены и её местность, «Палитра» задаёт вид следующих регионов и меняет сразу несколько выбранных. Комнату можно обвести по выбранным стенам на вкладке «Фигуры». Скрипты и макросы работают только у мастера; в импортированных сценах они выключены, пока мастер не прочитает и не разрешит их.',
+        },
         compendium: {
           title: 'Компендиум Pathfinder 2e',
           tags: 'компендиум, заклинания, черты, предметы, существа, поиск, импорт',
@@ -174,7 +189,7 @@ export const phase21MessagesRu: MessageDictionary = {
         starterWorld: {
           title: 'Стартовый мир',
           tags: 'старт, карта, герои, пример, постоялый двор, мост, журнал',
-          body: 'Новый мир со стартовыми материалами содержит карту «Постоялый двор у Старого моста» с текстурами, стенами, дверями и светом, трёх героев первого уровня, мастеровых персонажей, журнал «Как играть в Delve Tabletop Hub» и подготовленный бой «Засада у моста». Все персонажи и карта созданы для Delve и свободны для использования.',
+          body: 'Новый мир со стартовыми материалами содержит карту «Постоялый двор у Старого моста» с текстурами, стенами, дверями, светом и музыкой, трёх героев первого уровня, мастеровых персонажей, журнал «Как играть в Delve Tabletop Hub» и подготовленный бой «Засада у моста». Все персонажи и карта созданы для Delve и свободны для использования.',
         },
       },
     },
@@ -185,6 +200,11 @@ export const phase21MessagesEn: MessageDictionary = {
   files: {
     title: 'File library',
     pickerTitle: 'Pick a file',
+    tilesTitle: 'Tile Browser',
+    tileSize: 'Asset Grid Size, px',
+    tileHint:
+      'Drag a picture or a video onto the map. Shift: no snapping, Alt: hidden from players.',
+    placeTile: 'To the map centre',
     sceneFromImage: 'Scene from image',
     pickFromLibrary: 'From library',
     kindLabel: 'File type',
@@ -341,6 +361,16 @@ export const phase21MessagesEn: MessageDictionary = {
           tags: 'files, images, music, video, folders, upload, scene, grid, calibration, background',
           body: 'Open the file library with the folder button in the top bar. Drop images, music or video into the window, sort them into folders and pick files with "From library" in token, tile and scene settings. "Scene from image" turns a map into a scene: set the number of squares across or mark two square edges on the map and the grid lines up with the drawing. Large maps are sliced into tiles in the background; players get the files from the GM automatically.',
         },
+        sceneWindow: {
+          title: 'Scenes: window, navigation and mood',
+          tags: 'scene, background, foreground, roof, initial view, music, playlist, weather, journal, notes, permissions, navigation, activate, hearing',
+          body: 'Double-click the tab of a scene to open its window. "Basic" has the map and foreground images, size, offset and rotation of the map, the initial view and who may see the scene. The foreground covers the tokens that stand below it. "Ambience" has the journal, music and weather: the music starts for everybody when the GM activates the scene. "Rules" has rules-based vision, hearing range and environment. Players open on their own the scenes that are in the navigation and visible to them; only the GM sees scenes with a lock. Activation takes everybody to the scene. Right-click a tab to open the scene notes, to load its images ahead for everybody at the table or to take it out of the navigation; drag the tabs to change their order.',
+        },
+        regions: {
+          title: 'Regions: traps, portals and terrain',
+          tags: 'region, area, trap, teleport, portal, stairs, pause, effect, script, macro, darkness, difficult terrain, event',
+          body: 'A region is a part of the map where something happens. Draw it on the Regions layer, double-click to open it and add behaviors: pause, message, text above the token, teleport, change of floor, effect, darkness, difficult terrain, macro or script. Behaviors work no matter who moves the token, while hidden regions themselves are never sent to players. Pause, teleport and change of floor answer only to walking, not to a token the GM puts there. "Region list" shows all regions of the scene and its terrain, "Palette" sets the look of the next regions and changes several selected ones at once. A room can be outlined by its selected walls on the Shapes tab. Scripts and macros run only on the side of the GM; in imported scenes they are off until the GM has read and allowed them.',
+        },
         compendium: {
           title: 'Pathfinder 2e compendium',
           tags: 'compendium, spells, feats, items, creatures, search, import',
@@ -354,7 +384,7 @@ export const phase21MessagesEn: MessageDictionary = {
         starterWorld: {
           title: 'The starter world',
           tags: 'starter, map, heroes, example, wayhouse, bridge, journal',
-          body: 'A new world with starter materials contains the "Old Bridge Wayhouse" map with textures, walls, doors and lights, three level 1 heroes, non-player characters, the "How to play Delve Tabletop Hub" journal and the prepared "Ambush at the bridge" fight. All characters and the map were made for Delve and are free to use.',
+          body: 'A new world with starter materials contains the "Old Bridge Wayhouse" map with textures, walls, doors, lights and music, three level 1 heroes, non-player characters, the "How to play Delve Tabletop Hub" journal and the prepared "Ambush at the bridge" fight. All characters and the map were made for Delve and are free to use.',
         },
       },
     },

@@ -47,6 +47,18 @@ const fromCatalogue = (id: string): ItemDocument['flags'] => ({
   core: { sourceId: `Compendium.pf2e.equipment-srd.Item.${id}` },
 });
 
+/** The doors of the tavern: what they look like, how they open and sound. */
+const WOODEN_DOOR = {
+  door: 'door' as const,
+  doorSound: 'woodBasic',
+  animation: {
+    ...createDocument('Wall').animation,
+    type: 'swing' as const,
+    texture: 'canvas/doors/wood.svg',
+    durationMs: 750,
+  },
+};
+
 /**
  * Original starter materials for a newly created world (no third-party / Paizo characters):
  * a procedural textured map, three heroes, NPCs, a «How to play» journal and an example fight.
@@ -92,7 +104,7 @@ export function buildStarterContent(
       ],
       sight: {
         enabled: true,
-        range: 60,
+        range: 0,
         angle: 360,
         visionMode: 'basic',
         color: null,
@@ -116,7 +128,7 @@ export function buildStarterContent(
         saturation: 0,
         contrast: 0,
         shadows: 0,
-        animation: { type: 'torch', speed: 5, intensity: 4, reverse: false },
+        animation: { type: 'flame', speed: 5, intensity: 4, reverse: false },
         darkness: { min: 0, max: 1 },
       },
       auras: [],
@@ -377,7 +389,7 @@ export function buildStarterContent(
       ],
       sight: {
         enabled: true,
-        range: 60,
+        range: 0,
         angle: 360,
         visionMode: 'lightAmplification',
         color: null,
@@ -643,7 +655,7 @@ export function buildStarterContent(
           showValues: 'all',
         },
       ],
-      sight: { enabled: true, range: 60, angle: 360, visionMode: 'basic' },
+      sight: { enabled: true, range: 0, angle: 360, visionMode: 'basic' },
     },
     items: [
       createDocument('Item', {
@@ -926,8 +938,15 @@ export function buildStarterContent(
     ],
   });
 
+  let pageSort = 0;
   const page = (name: string, content: string) =>
-    createDocument('JournalPage', { type: 'text', name, title: { show: true, level: 1 }, content });
+    createDocument('JournalPage', {
+      type: 'text',
+      name,
+      title: { show: true, level: 1 },
+      content,
+      sort: (pageSort += 10),
+    });
 
   const howToJournal = createDocument('JournalEntry', {
     name: isRu ? 'Как играть в Delve Tabletop Hub' : 'How to play Delve Tabletop Hub',
@@ -1051,11 +1070,28 @@ export function buildStarterContent(
     bars: cutthroatBars,
   });
 
+  const playlist = createDocument('Playlist', {
+    name: isRu ? 'Музыка таверны' : 'Wayhouse Music',
+    channel: 'music',
+    mode: 'sequential',
+    sounds: [
+      createDocument('PlaylistSound', {
+        name: isRu ? 'Лютня у очага' : 'Lute by the Hearth',
+        path: 'sounds/music/wayhouse-lute.wav',
+        volume: 0.5,
+        repeat: true,
+      }),
+    ],
+  });
+
   const scene = createDocument('Scene', {
     name: isRu ? 'Постоялый двор у Старого моста' : 'Old Bridge Wayhouse',
     active: true,
     navigation: true,
     navOrder: 1,
+    ownership: { default: OWNERSHIP_LEVELS.OBSERVER, users: {} },
+    playlistId: playlist.id,
+    journalId: howToJournal.id,
     width: 1800,
     height: 1200,
     padding: 0.15,
@@ -1070,7 +1106,7 @@ export function buildStarterContent(
       rotation: 0,
     },
     darkness: 0.25,
-    globalLight: { enabled: false, darknessMin: 0, darknessMax: 1 },
+    globalLight: { enabled: true, darknessMin: 0, darknessMax: 0.749 },
     fogExploration: true,
     sharedFog: true,
     grid: {
@@ -1078,6 +1114,7 @@ export function buildStarterContent(
       size: 100,
       distance: 5,
       units: isRu ? 'фт' : 'ft',
+      style: 'solidLines',
       diagonals: '5-10-5',
       color: '#c9b07a',
       alpha: 0.16,
@@ -1088,17 +1125,32 @@ export function buildStarterContent(
     walls: [
       // Outer stone hall perimeter (400,200) -> (1400,1000)
       createDocument('Wall', { c: [400, 200, 900, 200] }),
-      createDocument('Wall', { c: [900, 200, 1000, 200], door: 'door', ds: 'closed' }),
+      createDocument('Wall', { c: [900, 200, 1000, 200], ds: 'closed', ...WOODEN_DOOR }),
       createDocument('Wall', { c: [1000, 200, 1400, 200] }),
       createDocument('Wall', { c: [1400, 200, 1400, 1000] }),
       createDocument('Wall', { c: [1400, 1000, 900, 1000] }),
-      createDocument('Wall', { c: [900, 1000, 800, 1000], door: 'door', ds: 'open' }),
+      createDocument('Wall', { c: [900, 1000, 800, 1000], ds: 'open', ...WOODEN_DOOR }),
       createDocument('Wall', { c: [800, 1000, 400, 1000] }),
       createDocument('Wall', { c: [400, 1000, 400, 200] }),
       // Inner partition separating the hearth room and storage room
       createDocument('Wall', { c: [900, 200, 900, 500] }),
-      createDocument('Wall', { c: [900, 500, 900, 600], door: 'door', ds: 'closed' }),
+      createDocument('Wall', { c: [900, 500, 900, 600], ds: 'closed', ...WOODEN_DOOR }),
       createDocument('Wall', { c: [900, 600, 900, 1000] }),
+    ],
+    sounds: [
+      createDocument('AmbientSound', {
+        x: 447,
+        y: 600,
+        radius: 45,
+        path: 'sounds/ambient/hearth.wav',
+        volume: 0.6,
+        // Behind the walls of the common room the fire is still heard, but dully
+        walls: false,
+        effects: {
+          base: { type: 'none', intensity: 5 },
+          muffled: { type: 'lowpass', intensity: 7 },
+        },
+      }),
     ],
     lights: [
       createDocument('AmbientLight', {
@@ -1109,7 +1161,7 @@ export function buildStarterContent(
           dim: 45,
           color: '#f5b864',
           alpha: 0.45,
-          animation: { type: 'torch', speed: 4, intensity: 4, reverse: false },
+          animation: { type: 'flame', speed: 4, intensity: 4, reverse: false },
         },
       }),
       createDocument('AmbientLight', {
@@ -1131,7 +1183,7 @@ export function buildStarterContent(
           dim: 15,
           color: '#f2c879',
           alpha: 0.4,
-          animation: { type: 'torch', speed: 3, intensity: 3, reverse: false },
+          animation: { type: 'flame', speed: 3, intensity: 3, reverse: false },
         },
       }),
     ],
@@ -1203,8 +1255,39 @@ export function buildStarterContent(
       createDocument('Note', {
         entryId: guideJournal.id,
         x: 650,
-        y: 500,
+        y: 600,
         text: isRu ? 'Заметки о постоялом дворе' : 'Wayhouse notes',
+      }),
+    ],
+    regions: [
+      createDocument('Region', {
+        name: isRu ? 'Кладовая: скрипучий пол' : 'Storage room: creaking floor',
+        color: '#c9b07a',
+        visibility: 'gm',
+        shapes: [{ type: 'rectangle', x: 900, y: 500, width: 200, height: 100 }],
+        behaviors: [
+          createDocument('RegionBehavior', {
+            type: 'scrollingText',
+            name: isRu ? 'Половицы скрипят' : 'The boards creak',
+            text: isRu ? 'Скрип!' : 'Creak!',
+            color: '#f5d58a',
+            once: true,
+            events: ['tokenMoveIn'],
+          }),
+        ],
+      }),
+      createDocument('Region', {
+        name: isRu ? 'Заросли у дороги' : 'Thicket by the road',
+        color: '#79b882',
+        visibility: 'layer',
+        shapes: [{ type: 'rectangle', x: 1500, y: 800, width: 200, height: 200 }],
+        behaviors: [
+          createDocument('RegionBehavior', {
+            type: 'movementCost',
+            name: isRu ? 'Труднопроходимая местность' : 'Difficult terrain',
+            difficulties: { walk: 2, crawl: 2 },
+          }),
+        ],
       }),
     ],
   });
@@ -1236,13 +1319,6 @@ export function buildStarterContent(
       combatant(tokenHero2, 15, false),
       combatant(tokenCutthroat2, 12, true),
     ],
-  });
-
-  const playlist = createDocument('Playlist', {
-    name: isRu ? 'Атмосфера таверны' : 'Wayhouse Ambience',
-    channel: 'environment',
-    mode: 'sequential',
-    sounds: [],
   });
 
   const starterParty = createDocument('Actor', {

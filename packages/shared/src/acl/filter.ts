@@ -15,6 +15,7 @@ import {
   type ItemDocument,
   type JournalEntryDocument,
   type JournalPageDocument,
+  type NoteDocument,
   type MacroDocument,
   type PlaylistDocument,
   type RollTableDocument,
@@ -24,7 +25,9 @@ import {
   type TokenDocument,
   type UserDocument,
   type RegionDocument,
+  type WallDocument,
 } from '../documents/index.js';
+import { isSharedBehavior } from '../vtt/regions/index.js';
 import { isGmFlagKey } from './gmFlags.js';
 import { isGamemaster, resolveOwnership, type AclUser } from './permissions.js';
 import { hasPlayerOwner, withPlayerOwnedMark } from './playerOwner.js';
@@ -47,6 +50,8 @@ export interface HostFilterContext {
   tokenRemains?: TokenRemainsReader;
   /** World settings of the game system. */
   systemSetting?: (key: string) => unknown;
+  /** Users whose token went to a scene that is not the active one: they see that scene. */
+  sentTo?: ReadonlyMap<string, string>;
 }
 
 /** `actor` is the stored one; the token may have changed it. `null` = there is nothing to take. */
@@ -184,16 +189,13 @@ function maySeeRegion({ visibility, ownership }: RegionDocument, user: AclUser):
   return visibility !== 'gm' && resolveOwnership(ownership, user) >= OWNERSHIP_LEVELS.OBSERVER;
 }
 
-/** Behaviors that act on the screen of a player without an event: on their ruler, light and weather. */
-const PASSIVE_BEHAVIORS: ReadonlySet<string> = new Set([
-  'movementCost',
-  'darkness',
-  'suppressWeather',
-]);
+/** A player gets only the behaviors that change the place itself; what waits for somebody there is a secret. */
+const sharedBehaviors = (region: RegionDocument): RegionDocument['behaviors'] =>
+  region.behaviors.filter(isSharedBehavior).map((b) => ({ ...b, name: '', flags: {} }));
 
 /** Of a region the player does not see only what it does to their screen is left. */
 function unseenRegion(region: RegionDocument): RegionDocument[] {
-  const behaviors = region.behaviors.filter((b) => !b.disabled && PASSIVE_BEHAVIORS.has(b.type));
+  const behaviors = sharedBehaviors(region);
   if (behaviors.length === 0) return [];
   return [
     {
@@ -203,7 +205,7 @@ function unseenRegion(region: RegionDocument): RegionDocument[] {
       flags: {},
       ownership: { default: OWNERSHIP_LEVELS.NONE, users: {} },
       attachment: { token: null },
-      behaviors: behaviors.map((b) => ({ ...b, name: '', flags: {} })),
+      behaviors,
     },
   ];
 }
@@ -291,29 +293,50 @@ function filterJournalForUser(
   user: AclUser,
 ): JournalEntryDocument | null {
   if (isGamemaster(user)) return cloneDefault(doc);
-  const level = resolveOwnership(doc.ownership, user);
-  if (level < OWNERSHIP_LEVELS.LIMITED) return null;
-
-  const cloned = cloneDefault(doc);
+  const pages = doc.pages.flatMap((page) => filterJournalPageForUser(page, doc, user) ?? []);
+  // Pages granted on their own open even when the entry itself does not
+  if (resolveOwnership(doc.ownership, user) < OWNERSHIP_LEVELS.LIMITED && pages.length === 0) {
+    return null;
+  }
+  const cloned = cloneDefault({ ...doc, pages });
   cloned.gmNotes = '';
   cloned.flags = stripGmFlags(cloned.flags);
-
-  if (level === OWNERSHIP_LEVELS.LIMITED) {
-    // Allow explicitly granted pages even if the journal itself is LIMITED, otherwise empty.
-    cloned.pages = cloned.pages
-      .filter(
-        (page) =>
-          resolveOwnership(page.ownership, user, doc.ownership) >= OWNERSHIP_LEVELS.OBSERVER,
-      )
-      .map((page) => filterJournalPageForUser(page, doc, user))
-      .filter((p): p is JournalPageDocument => p !== null);
-    return cloned;
-  }
-
-  cloned.pages = cloned.pages
-    .map((page) => filterJournalPageForUser(page, doc, user))
-    .filter((p): p is JournalPageDocument => p !== null);
   return cloned;
+}
+
+/** Flag of a pin for a player: the picture they may look at although its page is closed to them. */
+export const PIN_PICTURE_FLAG = 'delvePinPicture';
+
+export type PinPicture = { readonly src: string; readonly title: string };
+
+/**
+ * A pin as this player has it (`Note#isVisible` and `#_canView` of Foundry), `null` when they have no access
+ * to its page or entry. What they see of a page that stays closed comes with the pin: its name, and the
+ * picture when it is a page with a picture.
+ */
+function filterNoteForUser(
+  note: NoteDocument,
+  user: AclUser,
+  journals: HostFilterContext['journalsById'],
+): NoteDocument | null {
+  if (note.hidden) return null;
+  const shown = { ...note, flags: stripGmFlags(note.flags) };
+  if (!note.entryId || !journals) return shown;
+  const entry = journals.get(note.entryId);
+  // The entry is gone, and nobody can tell any more who might know of it
+  if (!entry) return null;
+  const page = entry.pages.find(({ id }) => id === note.pageId);
+  const level = page
+    ? resolveOwnership(page.ownership, user, entry.ownership)
+    : resolveOwnership(entry.ownership, user);
+  if (level < OWNERSHIP_LEVELS.LIMITED) return null;
+  if (!page || level >= OWNERSHIP_LEVELS.OBSERVER) return shown;
+  shown.text ||= page.name;
+  if (page.type === 'image') {
+    const picture: PinPicture = { src: page.src, title: page.caption || page.name };
+    shown.flags = { ...shown.flags, [PIN_PICTURE_FLAG]: picture };
+  }
+  return shown;
 }
 
 /** HP of a token as a non-owner may know it: exact, as a percentage, or nothing. */
@@ -505,16 +528,45 @@ function filterTokenForUser(
   return clean;
 }
 
+const STILL: WallDocument['animation'] = createDocument('Wall').animation;
+
+/**
+ * A wall as the players know it. A secret door is a plain wall for them, open or not: only its picture
+ * stays, since it is drawn on the map. A locked door looks closed until somebody tries it.
+ */
+function wallForPlayers(wall: WallDocument): WallDocument {
+  const flags = stripGmFlags(wall.flags);
+  const isOpen = wall.door !== 'none' && wall.ds === 'open';
+  const ds = isOpen ? 'open' : 'closed';
+  if (wall.door === 'door') return { ...wall, flags, ds };
+  const pictured = wall.door === 'secret' && Boolean(wall.animation.texture);
+  return {
+    ...wall,
+    flags,
+    ds: pictured ? ds : 'closed',
+    door: 'none',
+    doorSound: null,
+    animation: pictured ? wall.animation : STILL,
+    ...(isOpen ? { move: 'none', sight: 'none', light: 'none', sound: 'none' } : {}),
+  };
+}
+
+/** Whether a player may look at a scene on their own: it is in the navigation bar, and not only for the GM. */
+export const mayBrowseScene = (
+  { navigation, ownership }: Pick<SceneDocument, 'navigation' | 'ownership'>,
+  user: AclUser,
+): boolean =>
+  isGamemaster(user) ||
+  (navigation && resolveOwnership(ownership, user) >= OWNERSHIP_LEVELS.LIMITED);
+
 function filterSceneForUser(
   doc: SceneDocument,
   user: AclUser,
   context?: HostFilterContext,
 ): SceneDocument | null {
   if (isGamemaster(user)) return cloneDefault(doc);
-  const level = resolveOwnership(doc.ownership, user);
-  if (!doc.active && !doc.navigation && level < OWNERSHIP_LEVELS.LIMITED) {
-    return null;
-  }
+  const isHere = doc.active || context?.sentTo?.get(user.id) === doc.id;
+  if (!isHere && !mayBrowseScene(doc, user)) return null;
 
   const cloned = cloneDefault(doc);
   cloned.gmNotes = '';
@@ -524,19 +576,7 @@ function filterSceneForUser(
     .map((token) => filterTokenForUser(token, user, context))
     .filter((token): token is TokenDocument => token !== null);
 
-  // Closed or locked secret doors are disguised as ordinary walls so players cannot inspect JSON.
-  cloned.walls = cloned.walls.map((w) => {
-    const cleanWall = { ...w, flags: stripGmFlags(w.flags) };
-    if (cleanWall.door === 'secret' && cleanWall.ds !== 'open') {
-      return {
-        ...cleanWall,
-        door: 'none' as const,
-        ds: 'closed' as const,
-        doorSound: null,
-      };
-    }
-    return cleanWall;
-  });
+  cloned.walls = cloned.walls.map(wallForPlayers);
 
   cloned.lights = cloned.lights
     .filter((l) => !l.hidden)
@@ -555,33 +595,16 @@ function filterSceneForUser(
     .filter((d) => !d.hidden || d.author === user.id)
     .map((d) => ({ ...d, flags: stripGmFlags(d.flags) }));
 
-  cloned.notes = cloned.notes
-    .filter((note) => {
-      if (note.hidden) return false;
-      if (note.entryId && context?.journalsById) {
-        const entry = context.journalsById.get(note.entryId);
-        if (entry && resolveOwnership(entry.ownership, user) < OWNERSHIP_LEVELS.LIMITED) {
-          return false;
-        }
-      }
-      return true;
-    })
-    .map((note) => ({ ...note, flags: stripGmFlags(note.flags) }));
+  cloned.notes = cloned.notes.flatMap(
+    (note) => filterNoteForUser(note, user, context?.journalsById) ?? [],
+  );
 
   cloned.regions = cloned.regions.flatMap((region) => {
     if (!maySeeRegion(region, user)) return unseenRegion(region);
     return {
       ...region,
       flags: stripGmFlags(region.flags),
-      behaviors: region.behaviors
-        .filter((b) => !(b.type === 'notify' && b.gmOnly))
-        .map((b) => {
-          const cleanBehavior = { ...b, flags: stripGmFlags(b.flags) };
-          if (cleanBehavior.type === 'executeMacro') {
-            return { ...cleanBehavior, script: '' };
-          }
-          return cleanBehavior;
-        }),
+      behaviors: sharedBehaviors(region),
     };
   });
 

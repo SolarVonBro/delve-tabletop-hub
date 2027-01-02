@@ -22,7 +22,7 @@ export interface OwnedLike {
 /**
  * What players may do in a world besides owning documents (phase 20). The GM edits the matrix in
  * Settings -> Permissions; it travels as the world setting `core.permissions` and the host checks it on
- * every command. Assistants and the GM are game masters: they are always allowed.
+ * every command. Assistants and the GM are game masters: what players may be given, they always have.
  */
 export const WORLD_PERMISSION_KEYS = [
   'actorCreate',
@@ -31,6 +31,7 @@ export const WORLD_PERMISSION_KEYS = [
   'macroCreate',
   'drawingCreate',
   'regionCreate',
+  'regionScript',
   'noteCreate',
   'tokenCreate',
   'tokenConfigure',
@@ -43,9 +44,20 @@ export const WORLD_PERMISSION_KEYS = [
 ] as const;
 export type WorldPermissionKey = (typeof WORLD_PERMISSION_KEYS)[number];
 
-/** Roles that can be granted a permission in the matrix (game masters always have all of them). */
-export const CONFIGURABLE_ROLES = [USER_ROLES.PLAYER, USER_ROLES.TRUSTED] as const;
+/** Roles whose permissions the GM sets; the GM always has all of them. */
+export const CONFIGURABLE_ROLES = [
+  USER_ROLES.PLAYER,
+  USER_ROLES.TRUSTED,
+  USER_ROLES.ASSISTANT,
+] as const;
 export type ConfigurableRole = (typeof CONFIGURABLE_ROLES)[number];
+
+/**
+ * Whether the GM may give or take this permission. Assistants may do everything but run code on the GM's
+ * machine (scripts of regions), which is no business of players at all.
+ */
+export const isGrantable = (key: WorldPermissionKey, role: ConfigurableRole): boolean =>
+  (role === USER_ROLES.ASSISTANT) === (key === 'regionScript');
 
 /** Permission -> roles that have it. */
 export type WorldPermissionMatrix = Record<WorldPermissionKey, ConfigurableRole[]>;
@@ -57,6 +69,7 @@ export const DEFAULT_WORLD_PERMISSIONS: Readonly<WorldPermissionMatrix> = Object
   macroCreate: [USER_ROLES.TRUSTED],
   drawingCreate: [USER_ROLES.PLAYER, USER_ROLES.TRUSTED],
   regionCreate: [USER_ROLES.PLAYER, USER_ROLES.TRUSTED],
+  regionScript: [],
   noteCreate: [USER_ROLES.TRUSTED],
   tokenCreate: [],
   tokenConfigure: [USER_ROLES.TRUSTED],
@@ -81,7 +94,9 @@ export function normalizeWorldPermissions(raw: unknown): WorldPermissionMatrix {
   for (const key of WORLD_PERMISSION_KEYS) {
     const value = data[key];
     if (Array.isArray(value)) {
-      const roles = CONFIGURABLE_ROLES.filter((role) => value.includes(role));
+      const roles = CONFIGURABLE_ROLES.filter(
+        (role) => value.includes(role) && isGrantable(key, role),
+      );
       out[key] = [...roles];
     } else {
       out[key] = [...DEFAULT_WORLD_PERMISSIONS[key]];
@@ -90,13 +105,14 @@ export function normalizeWorldPermissions(raw: unknown): WorldPermissionMatrix {
   return out;
 }
 
-/** Whether a user may do `key` under `matrix`. Game masters always may; users without a role never. */
+/** Whether a user may do `key` under `matrix`. The GM always may; users without a role never. */
 export function hasWorldPermission(
   user: AclUser,
   key: WorldPermissionKey,
   matrix: Readonly<WorldPermissionMatrix> = DEFAULT_WORLD_PERMISSIONS,
 ): boolean {
-  if (isGamemaster(user)) return true;
+  if (isPrimaryGamemaster(user)) return true;
+  if (isGamemaster(user) && !isGrantable(key, USER_ROLES.ASSISTANT)) return true;
   if (user.role === USER_ROLES.NONE) return false;
   return (matrix[key] as readonly number[]).includes(user.role);
 }

@@ -1,31 +1,27 @@
 import { EventBus, type Unsubscribe, type WallDocument } from '@delve/shared';
-import { clamp, easeOutCubic, type Point } from '../math/index.js';
+import { clamp, type Point } from '../math/index.js';
+import { hasDoorPicture } from './doorPose.js';
 import { getWallMidpoint } from './presets.js';
 
-export type DoorSoundEventKind = 'open' | 'close' | 'lock' | 'unlock' | 'locked-knock';
+type DoorState = WallDocument['ds'];
 
-export interface DoorAnimationState {
+/** What happens to a door; `test` = somebody tries a locked one. */
+export type DoorSoundKind = 'open' | 'close' | 'lock' | 'unlock' | 'test';
+
+export interface DoorSound {
   wallId: string;
-  /** 0 = fully closed, 1 = fully open. */
-  progress: number;
-  target: number;
-  durationMs: number;
-  type: WallDocument['animation']['type'];
-  flip: boolean;
+  kind: DoorSoundKind;
+  /** Set of sounds of the door. */
+  sound: string | null;
+  position: Point;
 }
 
 export interface DoorEventMap {
-  'door:stateChanged': {
-    wallId: string;
-    previousState: WallDocument['ds'];
-    nextState: WallDocument['ds'];
-  };
-  'door:sound': {
-    wallId: string;
-    kind: DoorSoundEventKind;
-    soundPath: string | null;
-    position: Point;
-  };
+  /** The GM has opened, closed or locked a door on this canvas. */
+  'door:stateChanged': { wallId: string; previousState: DoorState; nextState: DoorState };
+  /** A player wants to open or close a door: the host decides. */
+  'door:requested': { wallId: string; state: 'open' | 'closed' };
+  'door:sound': DoorSound;
   [key: string]: unknown;
 }
 
@@ -33,15 +29,30 @@ export interface DoorInteractionResult {
   handled: boolean;
   changed: boolean;
   wall: WallDocument | null;
-  soundEvent?: DoorSoundEventKind;
 }
 
-/**
- * Manages door interactions (open/close/lock/unlock, secret doors, click/double-click),
- * smooth opening/closing animation state (0..1), and door sound notifications.
- */
+interface DoorMotion {
+  /** 0 = closed, 1 = open. */
+  progress: number;
+  target: number;
+  durationMs: number;
+}
+
+/** A door that has nothing to show opens at once. */
+const durationOf = (wall: WallDocument): number =>
+  hasDoorPicture(wall) ? wall.animation.durationMs : 0;
+
+const openness = (wall: WallDocument): number => (wall.ds === 'open' ? 1 : 0);
+
+function soundOfChange(from: DoorState, to: DoorState): DoorSoundKind {
+  if (to === 'locked') return 'lock';
+  if (to === 'open') return 'open';
+  return from === 'open' ? 'close' : 'unlock';
+}
+
+/** Opens, closes and locks doors, moves them smoothly and tells what is heard. */
 export class DoorController {
-  private readonly animations = new Map<string, DoorAnimationState>();
+  private readonly motions = new Map<string, DoorMotion>();
   private readonly bus = new EventBus<DoorEventMap>();
 
   on<K extends keyof DoorEventMap & string>(
@@ -52,188 +63,94 @@ export class DoorController {
   }
 
   get hasActiveAnimations(): boolean {
-    for (const anim of this.animations.values()) {
-      if (Math.abs(anim.progress - anim.target) > 1e-3) return true;
-    }
+    for (const { progress, target } of this.motions.values()) if (progress !== target) return true;
     return false;
   }
 
+  /** How far the door is open right now, eased for the eye. */
   getDoorProgress(wall: WallDocument): number {
-    const anim = this.animations.get(wall.id);
-    if (anim) return anim.progress;
-    return wall.ds === 'open' ? 1 : 0;
+    const progress = this.motions.get(wall.id)?.progress ?? openness(wall);
+    return (1 - Math.cos(Math.PI * progress)) / 2;
   }
 
+  /** Doors that stand differently from now on move there. */
   syncWalls(walls: readonly WallDocument[]): void {
-    const liveIds = new Set<string>();
+    const alive = new Set<string>();
     for (const wall of walls) {
-      if (wall.door === 'none') continue;
-      liveIds.add(wall.id);
-      const target = wall.ds === 'open' ? 1 : 0;
-      const existing = this.animations.get(wall.id);
-      if (!existing) {
-        this.animations.set(wall.id, {
-          wallId: wall.id,
-          progress: target,
-          target,
-          durationMs: wall.animation.durationMs,
-          type: wall.animation.type,
-          flip: wall.animation.flip,
-        });
-      } else if (existing.target !== target) {
-        existing.target = target;
-        existing.durationMs = wall.animation.durationMs;
-        existing.type = wall.animation.type;
-        existing.flip = wall.animation.flip;
-      }
+      // A secret door reaches the players as a wall that has only the picture of a door
+      if (wall.door === 'none' && !hasDoorPicture(wall)) continue;
+      alive.add(wall.id);
+      const target = openness(wall);
+      const durationMs = durationOf(wall);
+      const motion = this.motions.get(wall.id);
+      const progress = motion && durationMs > 0 ? motion.progress : target;
+      this.motions.set(wall.id, { progress, target, durationMs });
     }
-    for (const id of Array.from(this.animations.keys())) {
-      if (!liveIds.has(id)) {
-        this.animations.delete(id);
-      }
-    }
+    for (const id of [...this.motions.keys()]) if (!alive.has(id)) this.motions.delete(id);
   }
 
   /**
-   * Handles clicking a door icon:
-   * - Single click (`toggleLock = false`): opens/closes unlocked doors; plays locked knock sound on locked doors.
-   * - Right-click / GM lock toggle (`toggleLock = true`): toggles locked/closed state (GM only).
-   * - Secret doors are non-interactive to players while closed/locked.
+   * A click on the icon of a door: the left button opens and closes, the right one (`lock`, only the
+   * GM) locks and unlocks a closed door. A player cannot use a secret door and only asks for the rest.
    */
   interactWithDoor(
     wall: WallDocument,
-    options: { isGm: boolean; toggleLock?: boolean; instant?: boolean },
+    options: { isGm: boolean; lock?: boolean; silent?: boolean },
   ): DoorInteractionResult {
-    if (wall.door === 'none') {
+    const { isGm, lock = false, silent = false } = options;
+    if (wall.door === 'none' || (!isGm && (lock || wall.door === 'secret'))) {
       return { handled: false, changed: false, wall: null };
     }
-    if (wall.door === 'secret' && wall.ds !== 'open' && !options.isGm) {
-      return { handled: false, changed: false, wall: null };
+    const same: DoorInteractionResult = { handled: true, changed: false, wall };
+    if (!isGm) {
+      const state = wall.ds === 'open' ? 'closed' : 'open';
+      this.bus.emit('door:requested', { wallId: wall.id, state });
+      return same;
     }
-
-    const pos = getWallMidpoint(wall);
-    const prev = wall.ds;
-
-    if (options.toggleLock) {
-      if (!options.isGm) {
-        return { handled: true, changed: false, wall };
-      }
-      const next: WallDocument['ds'] = prev === 'locked' ? 'closed' : 'locked';
-      const updated: WallDocument = { ...structuredClone(wall), ds: next };
-      const soundKind: DoorSoundEventKind = next === 'locked' ? 'lock' : 'unlock';
-      this.startAnimation(updated, 0, options.instant);
-      this.bus.emit('door:stateChanged', { wallId: wall.id, previousState: prev, nextState: next });
-      this.bus.emit('door:sound', {
-        wallId: wall.id,
-        kind: soundKind,
-        soundPath: wall.doorSound,
-        position: pos,
-      });
-      return { handled: true, changed: true, wall: updated, soundEvent: soundKind };
+    if (lock && wall.ds === 'open') return same;
+    if (!lock && wall.ds === 'locked') {
+      if (!silent) this.sound(wall, 'test');
+      return same;
     }
-
-    if (prev === 'locked') {
-      this.bus.emit('door:sound', {
-        wallId: wall.id,
-        kind: 'locked-knock',
-        soundPath: wall.doorSound,
-        position: pos,
-      });
-      return { handled: true, changed: false, wall, soundEvent: 'locked-knock' };
-    }
-
-    const next: WallDocument['ds'] = prev === 'open' ? 'closed' : 'open';
-    const updated: WallDocument = { ...structuredClone(wall), ds: next };
-    const soundKind: DoorSoundEventKind = next === 'open' ? 'open' : 'close';
-    this.startAnimation(updated, next === 'open' ? 1 : 0, options.instant);
-
-    this.bus.emit('door:stateChanged', { wallId: wall.id, previousState: prev, nextState: next });
-    this.bus.emit('door:sound', {
+    const changed: WallDocument = {
+      ...structuredClone(wall),
+      ds: lock
+        ? wall.ds === 'locked'
+          ? 'closed'
+          : 'locked'
+        : wall.ds === 'open'
+          ? 'closed'
+          : 'open',
+    };
+    this.bus.emit('door:stateChanged', {
       wallId: wall.id,
-      kind: soundKind,
-      soundPath: wall.doorSound,
-      position: pos,
+      previousState: wall.ds,
+      nextState: changed.ds,
     });
-    return { handled: true, changed: true, wall: updated, soundEvent: soundKind };
+    if (!silent) this.soundOf(wall.ds, changed);
+    return { handled: true, changed: true, wall: changed };
   }
 
-  /**
-   * Advances smooth door opening/closing animations. Returns true while any door is still moving.
-   */
+  /** The sound of a door that stood otherwise before. */
+  soundOf(before: DoorState, wall: WallDocument): void {
+    if (wall.door !== 'none' && wall.ds !== before)
+      this.sound(wall, soundOfChange(before, wall.ds));
+  }
+
+  sound(wall: WallDocument, kind: DoorSoundKind): void {
+    const position = getWallMidpoint(wall);
+    this.bus.emit('door:sound', { wallId: wall.id, kind, sound: wall.doorSound, position });
+  }
+
+  /** Moves the doors on; `true` while one of them is still on its way. */
   update(deltaMs: number): boolean {
-    const dt = Math.max(0, deltaMs);
-    let anyActive = false;
-
-    for (const anim of this.animations.values()) {
-      if (Math.abs(anim.progress - anim.target) <= 1e-3) {
-        anim.progress = anim.target;
-        continue;
-      }
-      if (anim.durationMs <= 0 || anim.type === 'none') {
-        anim.progress = anim.target;
-        continue;
-      }
-
-      const step = dt / anim.durationMs;
-      if (anim.progress < anim.target) {
-        anim.progress = clamp(anim.progress + step, 0, anim.target);
-      } else {
-        anim.progress = clamp(anim.progress - step, anim.target, 1);
-      }
-      if (Math.abs(anim.progress - anim.target) > 1e-3) {
-        anyActive = true;
-      } else {
-        anim.progress = anim.target;
-      }
+    for (const motion of this.motions.values()) {
+      const { progress, target, durationMs } = motion;
+      if (progress === target) continue;
+      const step = durationMs > 0 ? Math.max(0, deltaMs) / durationMs : 1;
+      motion.progress =
+        target > progress ? clamp(progress + step, 0, 1) : clamp(progress - step, 0, 1);
     }
-
-    return anyActive;
-  }
-
-  /**
-   * Computes eased visual endpoints of a door leaf during swing or slide animation.
-   */
-  getAnimatedDoorSegment(wall: WallDocument): [number, number, number, number] {
-    const [x1, y1, x2, y2] = wall.c;
-    const raw = this.getDoorProgress(wall);
-    if (raw <= 1e-3 || wall.animation.type === 'none') {
-      return [x1, y1, x2, y2];
-    }
-
-    const t = easeOutCubic(raw);
-    const dx = x2 - x1;
-    const dy = y2 - y1;
-
-    if (wall.animation.type === 'slide') {
-      const sign = wall.animation.flip ? -1 : 1;
-      const shiftX = dx * 0.9 * t * sign;
-      const shiftY = dy * 0.9 * t * sign;
-      return [x1 + shiftX, y1 + shiftY, x2 + shiftX, y2 + shiftY];
-    }
-
-    if (wall.animation.type === 'swing') {
-      const angle = (wall.animation.flip ? -1 : 1) * (Math.PI * 0.5) * t;
-      const cos = Math.cos(angle);
-      const sin = Math.sin(angle);
-      return [x1, y1, x1 + dx * cos - dy * sin, y1 + dx * sin + dy * cos];
-    }
-
-    // ascend / descend: shrinks leaf thickness visually
-    const scale = 1 - 0.85 * t;
-    return [x1, y1, x1 + dx * scale, y1 + dy * scale];
-  }
-
-  private startAnimation(wall: WallDocument, target: number, instant = false): void {
-    const existing = this.animations.get(wall.id);
-    const startProgress =
-      instant || wall.animation.durationMs <= 0 ? target : (existing?.progress ?? 1 - target);
-    this.animations.set(wall.id, {
-      wallId: wall.id,
-      progress: startProgress,
-      target,
-      durationMs: wall.animation.durationMs,
-      type: wall.animation.type,
-      flip: wall.animation.flip,
-    });
+    return this.hasActiveAnimations;
   }
 }

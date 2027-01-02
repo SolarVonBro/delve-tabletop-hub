@@ -1,20 +1,21 @@
 import { Graphics } from 'pixi.js';
-import type { PerformanceProfile, SceneDocument, TileDocument } from '@delve/shared';
+import { SCENE_WEATHER, type PerformanceProfile, type SceneDocument } from '@delve/shared';
+import type { EvaluatedTileVisual, TileCoverTest, TileHoles } from '../levels/index.js';
 import { clamp, type Bounds, type Point } from '../math/index.js';
 import { pointInBox } from '../objects/objectGeometry.js';
 import { PERFORMANCE_PRESET_CONFIGS } from '../preferences/index.js';
 import type { RegionEngine } from '../regions/index.js';
+import { pointInVisibilityPolygon } from '../vision/index.js';
 
 export type WeatherPreset = SceneDocument['weather'];
 
-export const WEATHER_PRESETS: readonly WeatherPreset[] = [
-  'none',
-  'rain',
-  'snow',
-  'fog',
-  'leaves',
-  'embers',
-] as const;
+export const WEATHER_PRESETS: readonly WeatherPreset[] = SCENE_WEATHER;
+
+/** In a storm every so many particles is a wisp of haze. */
+const HAZE_EVERY = 14;
+const isHaze = (preset: WeatherPreset, index: number): boolean =>
+  preset === 'fog' ||
+  ((preset === 'rainStorm' || preset === 'blizzard') && index % HAZE_EVERY === 0);
 
 export interface WeatherParticle {
   /** Normalized viewport position in [0, 1) so particles stay dense in any viewport at O(N) cost. */
@@ -47,28 +48,30 @@ function deterministicHash(seed: number): number {
   return ((x ^ (x >>> 16)) >>> 0) / 0xffffffff;
 }
 
+const isInHole = (point: Point, { circles, outlines }: TileHoles): boolean =>
+  circles.some(({ x, y, radius }) => Math.hypot(point.x - x, point.y - y) <= radius) ||
+  outlines.some((outline) => pointInVisibilityPolygon(point, outline));
+
 /**
- * Tests whether a world point lies inside an overhead roof tile or a `suppressWeather` Region.
- * Used by `WeatherLayerRenderer` so rain/snow/leaves/embers never fall through indoor roofs!
+ * Whether no rain falls at a point of the map: in a `suppressWeather` region, or under a roof that stands
+ * open there. On a closed roof it rains as everywhere.
  */
 export function isPointUnderWeatherCover(
   point: Point,
   activeElevation: number,
-  tiles: readonly TileDocument[],
+  tiles: readonly EvaluatedTileVisual[],
   regions: Pick<RegionEngine, 'isWeatherSuppressedAt'> | null,
+  covers: TileCoverTest = (at, tile) => pointInBox(at, tile),
 ): boolean {
-  if (regions?.isWeatherSuppressedAt(point, activeElevation)) {
-    return true;
-  }
-
-  for (let i = 0; i < tiles.length; i++) {
-    const tile = tiles[i]!;
-    if (!tile.overhead || tile.hidden) continue;
-    // Roof tiles sit at or above the viewed floor level and shield everything underneath
-    if (tile.elevation < activeElevation) continue;
-    if (pointInBox(point, tile)) return true;
-  }
-  return false;
+  if (regions?.isWeatherSuppressedAt(point, activeElevation)) return true;
+  return tiles.some(
+    ({ tile, occluded, holes }) =>
+      tile.restrictions.weather &&
+      !tile.hidden &&
+      tile.elevation >= activeElevation &&
+      (occluded || (holes !== null && isInHole(point, holes))) &&
+      covers(point, tile),
+  );
 }
 
 /**
@@ -78,7 +81,7 @@ export function isPointUnderWeatherCover(
  * - Renders ALL active particles into ONE batched `Graphics` geometry (zero textures, zero shader passes).
  * - Automatically disabled in `eco` performance profile (`weatherEnabled === false`) — releases its
  *   `OnDemandRenderScheduler` lease so idle GPU/CPU drops to 0%.
- * - Respects overhead roof tiles and `suppressWeather` Scene Regions per particle.
+ * - Respects open roofs and `suppressWeather` Scene Regions per particle.
  */
 export class WeatherLayerRenderer {
   public readonly view: Graphics;
@@ -163,7 +166,18 @@ export class WeatherLayerRenderer {
     const speedFactor = 0.75 + this.intensity * 0.5;
     for (let i = 0; i < this.particles.length; i++) {
       const p = this.particles[i]!;
-      switch (this.preset) {
+      switch (isHaze(this.preset, i) ? 'fog' : this.preset) {
+        case 'rainStorm': {
+          p.u -= dt * 0.72 * p.scale * speedFactor;
+          p.v += dt * 2.1 * p.scale * speedFactor;
+          break;
+        }
+        case 'blizzard': {
+          const gust = Math.sin(this.elapsedSec * 2.3 + p.phase) * 0.18;
+          p.u += dt * (0.95 + gust) * p.scale * speedFactor;
+          p.v += dt * 0.42 * p.scale * speedFactor;
+          break;
+        }
         case 'rain': {
           p.u -= dt * 0.24 * p.scale * speedFactor;
           p.v += dt * 1.45 * p.scale * speedFactor;
@@ -246,7 +260,29 @@ export class WeatherLayerRenderer {
       drawn += 1;
       const s = p.scale * scaleRef;
 
-      switch (this.preset) {
+      switch (isHaze(this.preset, i) ? 'fog' : this.preset) {
+        case 'rainStorm': {
+          const len = (30 + 18 * this.intensity) * s;
+          g.moveTo(wx, wy).lineTo(wx - len * 0.34, wy + len);
+          g.stroke({
+            color: p.variant === 0 ? 0xdbeaff : 0x8fb4e0,
+            width: Math.max(1, 1.5 * s),
+            alpha: clamp(0.3 + 0.36 * this.intensity, 0.2, 0.7),
+          });
+          break;
+        }
+        case 'blizzard': {
+          const radius = (1.9 + 1.7 * this.intensity) * s;
+          // Driven by the wind, a flake leaves a trace
+          g.moveTo(wx, wy).lineTo(wx - radius * 5, wy - radius * 2.2);
+          g.stroke({ color: 0xf0f6ff, width: radius, alpha: 0.22, cap: 'round' });
+          g.circle(wx, wy, radius);
+          g.fill({
+            color: 0xf0f6ff,
+            alpha: clamp(0.4 + 0.45 * p.scale * this.intensity, 0.25, 0.9),
+          });
+          break;
+        }
         case 'rain': {
           const len = (18 + 14 * this.intensity) * s;
           const dx = -len * 0.22;
@@ -366,8 +402,14 @@ export class WeatherLayerRenderer {
       case 'rain':
         base = 110;
         break;
+      case 'rainStorm':
+        base = 210;
+        break;
       case 'snow':
         base = 85;
+        break;
+      case 'blizzard':
+        base = 190;
         break;
       case 'fog':
         base = 22;

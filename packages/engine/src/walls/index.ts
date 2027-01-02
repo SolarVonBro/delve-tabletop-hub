@@ -1,9 +1,10 @@
 export {
   createWallFromPreset,
+  distanceToWall,
   getEffectiveWallRestriction,
   getWallLength,
   getWallMidpoint,
-  proximityWallBlocksAtDistance,
+  thresholdReach,
   wallAppliesAtElevation,
   wallBlocksFromSide,
   wallPointSide,
@@ -26,6 +27,7 @@ export {
   createWallChain,
   dragSharedVertex,
   extractWallsFromUvtt,
+  linkedWalls,
   simplifyPolyline,
   snapWallPoint,
   splitWallSegment,
@@ -41,10 +43,13 @@ export {
 
 export {
   DoorController,
-  type DoorAnimationState,
   type DoorEventMap,
   type DoorInteractionResult,
-  type DoorSoundEventKind,
+  type DoorSound,
+  type DoorSoundKind,
 } from './doorController.js';
+
+export { doorLeaves, hasDoorPicture, type DoorLeaf } from './doorPose.js';
+export { DoorPictureRenderer } from './doorPictures.js';
 
 export { WallLayerRenderer, type WallPreviewState } from './wallRenderer.js';

@@ -8,6 +8,8 @@ const props = defineProps<{
   elevation: number;
   hidden: boolean;
   locked: boolean;
+  /** Whether the video of the tile runs; `null` if it has none. */
+  playing: boolean | null;
   viewportWidth: number;
   viewportHeight: number;
 }>();
@@ -16,6 +18,7 @@ const emit = defineEmits<{
   'commit-elevation': [elevation: number];
   sort: [toFront: boolean];
   toggle: [field: 'hidden' | 'locked'];
+  play: [on: boolean];
 }>();
 
 const { t } = useI18n();
@@ -122,6 +125,19 @@ const place = computed(() => {
         @click="emit('toggle', 'locked')"
       >
         <DuiIcon :name="locked ? 'lock' : 'lock-open'" :size="16" />
+      </button>
+      <button
+        v-if="playing !== null"
+        v-tooltip="t(playing ? 'game.objectHud.pause' : 'game.objectHud.play')"
+        type="button"
+        class="hud-btn"
+        :class="{ active: playing }"
+        :aria-pressed="playing"
+        :aria-label="t(playing ? 'game.objectHud.pause' : 'game.objectHud.play')"
+        data-testid="object-hud-play"
+        @click="emit('play', !playing)"
+      >
+        <DuiIcon :name="playing ? 'pause' : 'play'" :size="16" />
       </button>
     </div>
   </div>

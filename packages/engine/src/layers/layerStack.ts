@@ -1,18 +1,17 @@
 import { Container } from 'pixi.js';
 
 /**
- * Strict 15-layer VTT Canvas z-order (from bottom to top).
+ * Strict 12-layer VTT Canvas z-order (from bottom to top).
  * Each layer is isolated as an independent PixiJS v8 RenderGroup for minimal GPU rebuilds.
  */
 export const CANVAS_LAYER_ORDER = [
   'background',
-  'tilesUnderfoot',
-  'drawingsUnder',
+  // Tiles and drawings that cover no token
+  'ground',
   'grid',
   'auras',
+  // The tokens and, between them by elevation, the other tiles and drawings
   'tokens',
-  'tilesOverhead',
-  'drawingsOver',
   'walls',
   'lighting',
   'fog',
@@ -42,7 +41,7 @@ export const CANVAS_LAYER_DESCRIPTORS: ReadonlyArray<LayerDescriptor> = CANVAS_L
 );
 
 /**
- * Manages the canonical 15 PixiJS v8 RenderGroup containers in strict z-order.
+ * Manages the canonical 12 PixiJS v8 RenderGroup containers in strict z-order.
  */
 export class LayerStack {
   public readonly worldRoot: Container;

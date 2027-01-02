@@ -318,6 +318,29 @@ export const TilePyramidSchema = s.object({
 });
 export type TilePyramidMetadata = Infer<typeof TilePyramidSchema>;
 
+/** How the lines of the grid are drawn (`CONFIG.Canvas.gridStyles`). */
+export const GRID_STYLES = [
+  'solidLines',
+  'dashedLines',
+  'dottedLines',
+  'squarePoints',
+  'diamondPoints',
+  'roundPoints',
+] as const;
+export type GridStyle = (typeof GRID_STYLES)[number];
+
+/** `embers` is our own, the others are those of Foundry. */
+export const SCENE_WEATHER = [
+  'none',
+  'rain',
+  'rainStorm',
+  'snow',
+  'blizzard',
+  'leaves',
+  'fog',
+  'embers',
+] as const;
+
 export const SceneGridSchema = s
   .object({
     type: s.enum(GRID_TYPES).default('square'),
@@ -329,6 +352,7 @@ export const SceneGridSchema = s
     offsetX: s.number().default(0),
     offsetY: s.number().default(0),
     thickness: s.number({ min: 0.5, max: 10 }).default(1),
+    style: s.enum(GRID_STYLES).default('solidLines'),
     diagonals: s.enum(['5-10-5', '5-5-5', 'euclidean', 'manhattan'] as const).default('5-10-5'),
   })
   .default(() => ({
@@ -341,8 +365,27 @@ export const SceneGridSchema = s
     offsetX: 0,
     offsetY: 0,
     thickness: 1,
+    style: 'solidLines' as const,
     diagonals: '5-10-5' as const,
   }));
+
+/** Colours of the scene at some hour (Foundry `environment.base` and `environment.dark`). */
+const ambienceSchema = (defaults: { hue: number; luminosity: number }) => {
+  const initial = { ...defaults, intensity: 0, saturation: 0, shadows: 0 };
+  return s
+    .object({
+      /** Degrees of the colour circle. */
+      hue: s.number({ min: 0, max: 360 }).default(initial.hue),
+      /** How strongly the hue colours the scene. */
+      intensity: s.number({ min: 0, max: 1 }).default(initial.intensity),
+      luminosity: s.number({ min: -1, max: 1 }).default(initial.luminosity),
+      saturation: s.number({ min: -1, max: 1 }).default(initial.saturation),
+      shadows: s.number({ min: 0, max: 1 }).default(initial.shadows),
+    })
+    .default(() => ({ ...initial }));
+};
+const DAY_AMBIENCE = { hue: 0, luminosity: 0 };
+const NIGHT_AMBIENCE = { hue: 257, luminosity: -0.25 };
 
 export const SceneSchema = s.object({
   ...OwnedDocumentShape,
@@ -384,19 +427,69 @@ export const SceneSchema = s.object({
   tokenVision: s.boolean().default(true),
   fogExploration: s.boolean().default(true),
   sharedFog: s.boolean().default(false),
+  /** Picture in place of what is not explored yet. */
+  fogOverlay: s.string().nullable().default(null),
+  fogColors: s
+    .object({
+      unexplored: ColorHexSchema.nullable().default(null),
+      explored: ColorHexSchema.nullable().default(null),
+    })
+    .default(() => ({ unexplored: null, explored: null })),
+  /** Light that falls on the whole scene while its darkness is within the range. */
   globalLight: s
     .object({
       enabled: s.boolean().default(false),
       darknessMin: s.number({ min: 0, max: 1 }).default(0),
       darknessMax: s.number({ min: 0, max: 1 }).default(1),
+      /** Bright light; else dim. */
+      bright: s.boolean().default(false),
+      color: ColorHexSchema.nullable().default(null),
+      alpha: s.number({ min: 0, max: 1 }).default(0.5),
+      coloration: s.number({ int: true, min: 0, max: 10 }).default(1),
+      luminosity: s.number({ min: 0, max: 1 }).default(0),
+      saturation: s.number({ min: -1, max: 1 }).default(0),
+      contrast: s.number({ min: -1, max: 1 }).default(0),
+      shadows: s.number({ min: 0, max: 1 }).default(0),
     })
-    .default(() => ({ enabled: false, darknessMin: 0, darknessMax: 1 })),
+    .default(() => ({
+      enabled: false,
+      darknessMin: 0,
+      darknessMax: 1,
+      bright: false,
+      color: null,
+      alpha: 0.5,
+      coloration: 1,
+      luminosity: 0,
+      saturation: 0,
+      contrast: 0,
+      shadows: 0,
+    })),
   darkness: s.number({ min: 0, max: 1 }).default(0),
-  weather: s.enum(['none', 'rain', 'snow', 'fog', 'leaves', 'embers'] as const).default('none'),
+  /** In how many milliseconds everybody sees the last change of the darkness. */
+  darknessFadeMs: s.number({ int: true, min: 0, max: 60_000 }).default(0),
+  /** The darkness stays as it is, whatever asks to change it. */
+  darknessLock: s.boolean().default(false),
+  /** Whether the darkness goes with the time of day; `default`: as the clock of the world is set. */
+  syncDarkness: s.enum(['default', 'enabled', 'disabled'] as const).default('default'),
+  environment: s
+    .object({
+      /** Go from `base` to `dark` as the scene gets darker; else always `base`. */
+      cycle: s.boolean().default(true),
+      base: ambienceSchema(DAY_AMBIENCE),
+      dark: ambienceSchema(NIGHT_AMBIENCE),
+    })
+    .default(() => ({
+      cycle: true,
+      base: { ...DAY_AMBIENCE, intensity: 0, saturation: 0, shadows: 0 },
+      dark: { ...NIGHT_AMBIENCE, intensity: 0, saturation: 0, shadows: 0 },
+    })),
+  weather: s.enum(SCENE_WEATHER).default('none'),
   weatherIntensity: s.number({ min: 0.1, max: 1 }).default(0.6),
   playlistId: IdSchema.nullable().default(null),
   playlistSoundId: IdSchema.nullable().default(null),
   journalId: IdSchema.nullable().default(null),
+  journalPageId: IdSchema.nullable().default(null),
+  /** Where everybody begins who has no token here; without a place the whole scene is shown. */
   initialView: s
     .object({
       x: s.number().nullable().default(null),
@@ -415,6 +508,7 @@ export const SceneSchema = s.object({
   gmNotes: s.string().default(''),
 });
 export type SceneDocument = Infer<typeof SceneSchema>;
+export type SceneAmbience = SceneDocument['environment']['base'];
 
 // ---------------------------------------------------------------------------
 // JournalEntry & JournalPage (Multi-Page Journals + TipTap HTML + Secret Isolation)
@@ -570,6 +664,8 @@ export const PlaylistSoundSchema = s.object({
   path: s.string().default(''),
   assetHash: s.string().nullable().default(null),
   playing: s.boolean().default(false),
+  /** When it has begun (Unix time in ms): whoever comes later hears the same place of it. */
+  startedAt: s.number({ min: 0 }).nullable().default(null),
   pausedTime: s.number({ min: 0 }).nullable().default(null),
   repeat: s.boolean().default(false),
   volume: s.number({ min: 0, max: 1 }).default(0.5),

@@ -41,7 +41,7 @@ export interface RegionCoverage {
   blocked: GridCell[];
 }
 
-const cellKey = ({ col, row }: GridCell): string => `${col},${row}`;
+export const cellKey = ({ col, row }: GridCell): string => `${col},${row}`;
 
 /** Distance by the rule of the grid, where a part of a square counts as a whole one (PF2e `measureDistance`). */
 function countDistance(from: Point, to: Point, { size, distance, diagonals }: GridConfig): number {
@@ -183,6 +183,15 @@ export function coverRegion(
   return coverage;
 }
 
+/** Whether the region reaches this height: its top belongs to the floor above, unless it is flat. */
+export function isAtHeight(
+  { elevation: { bottom, top } }: RegionDocument,
+  elevation: number,
+): boolean {
+  if (bottom !== null && elevation < bottom) return false;
+  return top === null || elevation < top || (elevation === top && bottom === top);
+}
+
 /** Tokens that stand on the covered squares, or in the shape itself where there are no squares. */
 export function tokensInRegion(
   region: RegionDocument,
@@ -191,9 +200,8 @@ export function tokensInRegion(
   isBlocked: WallTest,
 ): TokenDocument[] {
   const cells = new Set(coverRegion(region, grid, isBlocked).covered.map(cellKey));
-  const { bottom, top } = region.elevation;
   return tokens.filter(({ x, y, width, height, elevation }) => {
-    if ((bottom !== null && elevation < bottom) || (top !== null && elevation > top)) return false;
+    if (!isAtHeight(region, elevation)) return false;
     const { occupiedCells, boundingRect } = getTokenFootprint(x, y, width, height, grid);
     if (grid.type !== 'gridless') return occupiedCells.some((cell) => cells.has(cellKey(cell)));
     const center = {

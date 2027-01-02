@@ -15,6 +15,8 @@ import {
   type ChatMessageDocument,
   type CombatTrackerEngine,
   type ItemDocument,
+  type JournalController,
+  type JournalEntryDocument,
   type ParsedChatCommand,
   type RollMode,
   type SettingDocument,
@@ -89,6 +91,15 @@ export interface SessionDocumentSink {
     /** After the encounters came from the host. */
     onRemote(): void;
   };
+  /** Journal entries of the world. Host: every change goes out. Player: those that are shared with them. */
+  journals?: {
+    controller: Pick<
+      JournalController,
+      'listEntries' | 'onChange' | 'applyRemote' | 'loadEntry' | 'deleteEntry' | 'getEntry'
+    >;
+    /** After entries came from the other side. */
+    onRemote(): void;
+  };
   /** Items of the world. Host: every change goes out. Player: those that are shared with them. */
   items?: {
     get(): readonly ItemDocument[];
@@ -97,6 +108,8 @@ export interface SessionDocumentSink {
     onChange(listener: () => void): () => void;
   };
 }
+
+const JOURNAL_PAUSE_MS = 300;
 
 export interface SessionDocumentBridge {
   dispose(): void;
@@ -126,6 +139,30 @@ export function bindHostDocuments(
   const offCombats = sink.combats?.tracker.onChange((id, combat) => {
     if (combat) host.upsertDocument('Combat', combat);
     else host.deleteDocument('Combat', id);
+  });
+
+  const { journals } = sink;
+  for (const entry of journals?.controller.listEntries() ?? []) {
+    host.upsertDocument('JournalEntry', entry, { broadcast: false });
+  }
+  /** Entries that have changed since they went out: a text being written does not go letter by letter. */
+  const unsent = new Set<string>();
+  let journalTimer: ReturnType<typeof setTimeout> | null = null;
+  let receivingJournal = false;
+  const sendJournals = (): void => {
+    if (journalTimer) clearTimeout(journalTimer);
+    journalTimer = null;
+    for (const id of unsent) {
+      const entry = journals?.controller.getEntry(id);
+      if (entry) host.upsertDocument('JournalEntry', entry);
+      else host.deleteDocument('JournalEntry', id);
+    }
+    unsent.clear();
+  };
+  const offJournals = journals?.controller.onChange((id) => {
+    if (receivingJournal) return;
+    unsent.add(id);
+    journalTimer ??= setTimeout(sendJournals, JOURNAL_PAUSE_MS);
   });
 
   const { items } = sink;
@@ -201,6 +238,19 @@ export function bindHostDocuments(
       }
       return;
     }
+    if (ev.collection === 'JournalEntry') {
+      const incoming = ev.doc as JournalEntryDocument | null;
+      const own = journals?.controller.getEntry(ev.id);
+      if (!journals || (own?.updatedAt ?? null) === (incoming?.updatedAt ?? null)) return;
+      // What the GM is writing at this moment is newer than what comes back
+      if (unsent.has(ev.id)) return;
+      receivingJournal = true;
+      if (incoming) journals.controller.loadEntry(incoming);
+      else journals.controller.deleteEntry(ev.id);
+      receivingJournal = false;
+      journals.onRemote();
+      return;
+    }
     if (ev.collection === 'Item') {
       const incoming = ev.doc as ItemDocument | null;
       const own = published.get(ev.id);
@@ -240,6 +290,8 @@ export function bindHostDocuments(
       offLocal();
       offRemoved();
       offCombats?.();
+      offJournals?.();
+      if (journalTimer) clearTimeout(journalTimer);
       offItems?.();
       offMutation();
     },
@@ -311,6 +363,11 @@ export function bindClientDocuments(
 
   const pullItems = (): void => sink.items?.set(client.listDocuments('Item'));
 
+  const pullJournals = (): void => {
+    sink.journals?.controller.applyRemote(client.listDocuments('JournalEntry'));
+    sink.journals?.onRemote();
+  };
+
   const pullCombats = (): void => {
     sink.combats?.tracker.applyRemote(client.listDocuments('Combat'));
     sink.combats?.onRemote();
@@ -329,6 +386,7 @@ export function bindClientDocuments(
     pullUsers();
     pullWorld();
     pullItems();
+    pullJournals();
     pull('all', true, true);
     pullCombats();
   });
@@ -338,6 +396,7 @@ export function bindClientDocuments(
     if (touched.has('User')) pullUsers();
     if (touched.has('World')) pullWorld();
     if (touched.has('Item')) pullItems();
+    if (touched.has('JournalEntry')) pullJournals();
     const actorIds = changedActorIds(ops);
     const chat = touched.has('ChatMessage');
     if (actorIds.length > 0 || chat) pull(actorIds, chat);
@@ -347,6 +406,7 @@ export function bindClientDocuments(
   pullUsers();
   pullWorld();
   pullItems();
+  pullJournals();
   pull('all', true, true);
   pullCombats();
 

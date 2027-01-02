@@ -71,7 +71,12 @@ export function snapWallPoint(
 export function createWallChain(
   points: readonly Point[],
   preset: WallPresetType = 'normal',
-  options: { closed?: boolean; overrides?: Partial<WallDocument> } = {},
+  options: {
+    closed?: boolean;
+    overrides?: Partial<WallDocument>;
+    /** Units of the scene in a square. */
+    gridDistance?: number;
+  } = {},
 ): WallDocument[] {
   if (points.length < 2) return [];
   const walls: WallDocument[] = [];
@@ -79,14 +84,21 @@ export function createWallChain(
     const a = points[i]!;
     const b = points[i + 1]!;
     if (distance(a, b) < 1) continue;
-    walls.push(createWallFromPreset(preset, [a.x, a.y, b.x, b.y], options.overrides));
+    walls.push(
+      createWallFromPreset(preset, [a.x, a.y, b.x, b.y], options.overrides, options.gridDistance),
+    );
   }
   if (options.closed && points.length >= 3) {
     const last = points[points.length - 1]!;
     const first = points[0]!;
     if (distance(last, first) >= 1) {
       walls.push(
-        createWallFromPreset(preset, [last.x, last.y, first.x, first.y], options.overrides),
+        createWallFromPreset(
+          preset,
+          [last.x, last.y, first.x, first.y],
+          options.overrides,
+          options.gridDistance,
+        ),
       );
     }
   }
@@ -214,6 +226,29 @@ export function dragSharedVertex(
   });
 
   return { walls: updated, movedCount };
+}
+
+/** The wall and all those that hang together with it end to end ("Select Chained Segments"). */
+export function linkedWalls(walls: readonly WallDocument[], wallId: string): string[] {
+  const near = 1;
+  const rest = new Set(walls.filter(({ id }) => id !== wallId));
+  const found = walls.filter(({ id }) => id === wallId);
+  for (const { c } of found) {
+    for (const wall of rest) {
+      const [x1, y1, x2, y2] = wall.c;
+      const touches = [
+        [x1, y1],
+        [x2, y2],
+      ].some(
+        ([x, y]) =>
+          Math.hypot(x! - c[0], y! - c[1]) <= near || Math.hypot(x! - c[2], y! - c[3]) <= near,
+      );
+      if (!touches) continue;
+      rest.delete(wall);
+      found.push(wall);
+    }
+  }
+  return found.map(({ id }) => id);
 }
 
 /**

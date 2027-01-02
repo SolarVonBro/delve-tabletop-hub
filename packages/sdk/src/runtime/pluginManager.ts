@@ -511,6 +511,10 @@ export class PluginManager {
         requirePerm('ui', 'registerTokenHudProvider');
         return track(this.registry.registerTokenHudProvider(pluginId, provider));
       },
+      registerSceneFields: (fields) => {
+        requirePerm('canvas', 'registerSceneFields');
+        return track(this.registry.registerSceneFields(pluginId, fields));
+      },
       registerTokenSyncProvider: (provider) => {
         requirePerm('canvas', 'registerTokenSyncProvider');
         return track(this.registry.registerTokenSyncProvider(pluginId, provider));

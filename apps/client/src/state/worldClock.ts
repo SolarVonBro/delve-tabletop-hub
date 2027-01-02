@@ -14,6 +14,8 @@ export interface WorldClockSettings {
   dusk: ClockTime;
   playersCanView: boolean;
   showButton: boolean;
+  /** The darkness of scenes goes with the time of day, unless a scene says otherwise. */
+  syncDarkness: boolean;
   /** The day the count of the world time starts from, `YYYY-MM-DD`; set when the GM first opens the clock. */
   startedOn: string | null;
 }
@@ -30,6 +32,7 @@ const DEFAULTS: WorldClockSettings = {
   dusk: [18, 34],
   playersCanView: false,
   showButton: true,
+  syncDarkness: false,
   startedOn: null,
 };
 
@@ -50,7 +53,7 @@ const readTime = (raw: unknown, fallback: ClockTime): ClockTime => {
 
 export function parseWorldClock(raw: unknown): WorldClockSettings {
   const data = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const flag = (key: 'playersCanView' | 'showButton'): boolean =>
+  const flag = (key: 'playersCanView' | 'showButton' | 'syncDarkness'): boolean =>
     typeof data[key] === 'boolean' ? data[key] : DEFAULTS[key];
   return {
     calendar: typeof data.calendar === 'string' ? data.calendar : null,
@@ -59,6 +62,7 @@ export function parseWorldClock(raw: unknown): WorldClockSettings {
     dusk: readTime(data.dusk, DEFAULTS.dusk),
     playersCanView: flag('playersCanView'),
     showButton: flag('showButton'),
+    syncDarkness: flag('syncDarkness'),
     startedOn:
       typeof data.startedOn === 'string' && !Number.isNaN(Date.parse(data.startedOn))
         ? data.startedOn

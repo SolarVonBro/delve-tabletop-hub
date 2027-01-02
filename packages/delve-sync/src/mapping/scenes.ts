@@ -2,6 +2,7 @@ import {
   createDocument,
   type DelveSyncMetadata,
   type NoteDocument,
+  type NoteIcon,
   type OwnershipConfig,
   type SceneDocument,
   type TileDocument,
@@ -115,6 +116,35 @@ export const isMovableMarker = (m: DelveMapMarker): boolean =>
 const HEX = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const hexOr = (v: string, fallback: string | null): string | null => (HEX.test(v) ? v : fallback);
 
+/** Icons of Delve (by their Lucide names) and the pins nearest to them. */
+const PIN_BY_MARKER_ICON: Readonly<Record<string, NoteIcon>> = {
+  anchor: 'anchor',
+  beer: 'tankard',
+  'book-open': 'book',
+  building2: 'city',
+  castle: 'castle',
+  church: 'temple',
+  coins: 'coins',
+  flame: 'fire',
+  gem: 'coins',
+  home: 'house',
+  landmark: 'temple',
+  library: 'book',
+  mountain: 'mountain',
+  'paw-print': 'pawprint',
+  scroll: 'book',
+  ship: 'anchor',
+  skull: 'skull',
+  store: 'hanging-sign',
+  sword: 'sword',
+  swords: 'sword',
+  tent: 'village',
+  'tree-pine': 'oak',
+  'triangle-alert': 'trap',
+  utensils: 'tankard',
+  waves: 'waterfall',
+};
+
 export function noteFromMarker(
   existing: NoteDocument | null,
   m: DelveMapMarker,
@@ -123,13 +153,13 @@ export function noteFromMarker(
   entryId: string | null,
 ): NoteDocument {
   const pos = markerToScenePoint(payload.lat, payload.lng, geom);
-  const base = existing ?? createDocument('Note', { icon: m.icon || 'map-pin' });
+  const base = existing ?? createDocument('Note', {});
   return {
     ...base,
     x: pos.x,
     y: pos.y,
     text: payload.name,
-    icon: m.icon || base.icon,
+    icon: PIN_BY_MARKER_ICON[m.icon] ?? 'map-pin',
     iconSize: Math.max(12, Math.min(128, Math.round(m.size || 32))),
     iconTint: hexOr(m.colour, base.iconTint),
     textColor: hexOr(m.fontColour, base.textColor) ?? '#e6e4e0',

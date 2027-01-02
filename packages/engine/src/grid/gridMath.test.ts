@@ -25,6 +25,7 @@ function makeGrid(type: GridType, overrides: Partial<GridConfig> = {}): GridConf
     offsetX: 0,
     offsetY: 0,
     thickness: 1,
+    style: 'solidLines',
     diagonals: '5-10-5',
     ...overrides,
   };

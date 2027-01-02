@@ -10,7 +10,7 @@ function handleRequest(req: VisibilityWorkerRequest): {
   try {
     switch (req.type) {
       case 'syncWalls': {
-        engine.syncWalls(req.walls);
+        engine.syncWalls(req.walls, req.unitPx);
         return {
           response: { id: req.id, type: 'syncWalls:ok', wallCount: engine.wallCount },
           transfer: [],

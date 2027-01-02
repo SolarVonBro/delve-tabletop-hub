@@ -73,22 +73,35 @@ describe('host wall check for player moves', () => {
     expect(move(scene, 300, 100, { waypoints: [{ x: 0, y: 100 }] })).toBe(false);
   });
 
-  it('lets a region teleport cross walls, but only from inside the region', () => {
-    const region = createDocument('Region', {
-      name: 'Portal',
-      shapes: [{ type: 'rectangle', x: 100, y: 100, width: 100, height: 100 }],
-      behaviors: [
-        createDocument('RegionBehavior', {
-          type: 'teleport',
-          destinationX: 300,
-          destinationY: 100,
-        } as never),
-      ],
-    } as never);
-    const scene = sceneWith(closedRoom(), { regions: [region] });
-    expect(move(scene, 300, 100)).toBe(true);
-    expect(move(scene, 200, 100)).toBe(false);
-    expect(move(scene, 300, 100, { token: { ...token, x: 0 } })).toBe(false);
+  it('ends the move in a region that does something with the token', () => {
+    const region = (behavior: object, x = 300): SceneDocument['regions'][number] =>
+      createDocument('Region', {
+        shapes: [{ type: 'rectangle', x, y: 100, width: 100, height: 100 }],
+        behaviors: [createDocument('RegionBehavior', behavior as never)],
+      });
+    const walk = (behavior: object, waypoints?: MoveWaypoint[], user = PLAYER) =>
+      validate({
+        scene: sceneWith([], { regions: [region(behavior)] }),
+        token,
+        x: 600,
+        y: 100,
+        elevation: 0,
+        user,
+        ...(waypoints ? { waypoints } : {}),
+      });
+    const portal = { type: 'teleport', destinations: [{ sceneId: 's', regionId: 'r' }] };
+    expect(walk(portal)).toMatchObject({ allowed: true, x: 300, y: 100, waypoints: [] });
+    expect(walk({ ...portal, disabled: true })).toEqual({ allowed: true });
+    expect(walk({ type: 'pauseGame' })).toMatchObject({ x: 300, y: 100 });
+    expect(walk({ type: 'scrollingText', text: 'Бум' })).toEqual({ allowed: true });
+    // Nobody walks over an abyss, and the way around it is free
+    const abyss = { type: 'movementCost', difficulties: { walk: null } };
+    expect(walk(abyss)).toMatchObject({ x: 200, y: 100 });
+    const corners = [
+      { x: 100, y: 300, elevation: 0 },
+      { x: 600, y: 300, elevation: 0 },
+    ];
+    expect(walk(abyss, corners)).toEqual({ allowed: true, waypoints: corners });
   });
 
   it('does not check game masters', () => {

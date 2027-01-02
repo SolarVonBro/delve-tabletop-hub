@@ -6,6 +6,7 @@ import {
   VisibilityWorkerClient,
   computeVisibilityPolygon,
   evaluateTokenDetection,
+  hasLineOfSense,
   pointInVisibilityPolygon,
   type LightSourceInput,
 } from './index.js';
@@ -41,7 +42,7 @@ describe('Visibility Polygon (Sweep-Line + BVH), Detection Modes, and Phase 3 Be
     // 3. Window (proximity threshold 150px): transparent when close (80px), blocks when far (250px)
     const winBvh = new WallBvh([
       createWallFromPreset('window', [300, 0, 300, 600], {
-        threshold: { sight: 150, light: 150, sound: null, attenuation: true },
+        threshold: { sight: 150, light: 150, sound: null, attenuation: false },
       }),
     ]);
     const closeVis = computeVisibilityPolygon(winBvh, {
@@ -57,6 +58,30 @@ describe('Visibility Polygon (Sweep-Line + BVH), Detection Modes, and Phase 3 Be
       channel: 'sight',
     });
     expect(pointInVisibilityPolygon({ x: 450, y: 300 }, farVis.points)).toBe(false);
+
+    // Attenuation: from 80 px the view goes about 66 px past the window; thresholds are in units
+    const softPane = createWallFromPreset('window', [300, 0, 300, 600], {
+      threshold: { sight: 30, light: 30, sound: null, attenuation: true },
+    });
+    const softVis = computeVisibilityPolygon(new WallBvh([softPane], 5), {
+      origin: { x: 220, y: 300 },
+      radius: 600,
+      channel: 'sight',
+    });
+    expect(pointInVisibilityPolygon({ x: 350, y: 300 }, softVis.points)).toBe(true);
+    expect(pointInVisibilityPolygon({ x: 380, y: 300 }, softVis.points)).toBe(false);
+    const pane = new WallBvh([softPane], 5);
+    const from = { x: 220, y: 300 };
+    expect(hasLineOfSense(pane, from, { x: 350, y: 300 }, 'sight')).toBe(true);
+    expect(hasLineOfSense(pane, from, { x: 380, y: 300 }, 'sight')).toBe(false);
+    // A wall behind the window still stops the view
+    const walled = new WallBvh([softPane, createWallFromPreset('normal', [320, 0, 320, 600])], 5);
+    const walledVis = computeVisibilityPolygon(walled, {
+      origin: from,
+      radius: 600,
+      channel: 'sight',
+    });
+    expect(pointInVisibilityPolygon({ x: 340, y: 300 }, walledVis.points)).toBe(false);
 
     // 4. Elevation wall height: ground wall (0..10) does not block flying observer at elevation 20
     const lowWallBvh = new WallBvh([
@@ -91,6 +116,42 @@ describe('Visibility Polygon (Sweep-Line + BVH), Detection Modes, and Phase 3 Be
     });
     expect(pointInVisibilityPolygon({ x: 400, y: 200 }, eastCone.points)).toBe(true); // East (+X)
     expect(pointInVisibilityPolygon({ x: 50, y: 200 }, eastCone.points)).toBe(false); // West (behind)
+  });
+
+  it('ends every ray at the nearest of many walls', () => {
+    let seed = 11;
+    const random = (steps: number): number => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed % steps) * 50;
+    };
+    const walls = Array.from({ length: 160 }, () => {
+      const [x, y] = [random(40), random(40)];
+      return createWallFromPreset('normal', [x, y, x + random(5) - 100, y + 50 + random(4)]);
+    });
+    const origin = { x: 1013, y: 987 };
+    const radius = 1400;
+    const { points } = computeVisibilityPolygon(new WallBvh(walls), {
+      origin,
+      radius,
+      channel: 'sight',
+    });
+    expect(points.length).toBeGreaterThan(100);
+    for (let i = 0; i < points.length; i += 2) {
+      const dx = points[i]! - origin.x;
+      const dy = points[i + 1]! - origin.y;
+      // Where the walls cross the whole ray, as parts of the way to its end
+      const reach = radius / Math.hypot(dx, dy);
+      let nearest = reach;
+      for (const { c } of walls) {
+        const [sx, sy] = [c[2] - c[0], c[3] - c[1]];
+        const across = dx * sy - dy * sx;
+        const u = ((c[0] - origin.x) * dy - (c[1] - origin.y) * dx) / across;
+        const t = ((c[0] - origin.x) * sy - (c[1] - origin.y) * sx) / across;
+        // Past the very end of a wall the ray may go either way
+        if (u > 0.001 && u < 0.999 && t > 0) nearest = Math.min(nearest, t);
+      }
+      expect(nearest).toBeGreaterThan(0.99);
+    }
   });
 
   it('caches static lights and incrementally invalidates ONLY lights intersecting patched walls', () => {
@@ -180,8 +241,7 @@ describe('Visibility Polygon (Sweep-Line + BVH), Detection Modes, and Phase 3 Be
       bvh,
       gridSize: 100,
       gridDistance: 5,
-      globalDarkness: 1.0,
-      globalLightEnabled: false,
+      ambientLevel: 0,
       darknessZones: [],
     };
 
@@ -190,7 +250,7 @@ describe('Visibility Polygon (Sweep-Line + BVH), Detection Modes, and Phase 3 Be
       id: 'obs-human',
       x: 50,
       y: 150,
-      sight: { enabled: true, range: 60 },
+      sight: { enabled: true, range: 0 },
     });
     expect(evaluateTokenDetection(human, targetInDark, baseCtx).visible).toBe(false);
 
@@ -243,7 +303,7 @@ describe('Visibility Polygon (Sweep-Line + BVH), Detection Modes, and Phase 3 Be
       y: 150,
       detectionModes: [{ id: 'seeInvisibility', enabled: true, range: 60 }],
     });
-    const brightCtx = { ...baseCtx, globalDarkness: 0, globalLightEnabled: true };
+    const brightCtx = { ...baseCtx, ambientLevel: 1 };
     expect(evaluateTokenDetection(human, targetInvisible, brightCtx).visible).toBe(false);
     expect(evaluateTokenDetection(mage, targetInvisible, brightCtx).visible).toBe(true);
 
@@ -289,6 +349,7 @@ describe('Visibility Polygon (Sweep-Line + BVH), Detection Modes, and Phase 3 Be
       rotation: 0,
       walls: true,
       negative: i % 10 === 9,
+      priority: 0,
       darknessRank: i % 10 === 9 ? 2 : 0,
       hidden: false,
       isStatic: true,

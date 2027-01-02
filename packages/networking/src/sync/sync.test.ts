@@ -144,7 +144,7 @@ describe('@delve/networking — Host-Authoritative Delta Sync, ACL & Reconnect',
     expect(clientWall.door).toBe('none');
     await expect(
       client.sendCommand({ type: 'door.toggle', sceneId: scene.id, wallId: secretDoor.id }),
-    ).rejects.toThrow(/FORBIDDEN/);
+    ).rejects.toThrow(/VALIDATION_FAILED/);
 
     // Journal secrets stripped
     const clientJournal = client.getDocument('JournalEntry', journal.id)!;

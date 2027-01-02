@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="56" viewBox="0 0 400 56">
+<defs><linearGradient id="w" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a06a3a"/><stop offset=".5" stop-color="#8a5830"/><stop offset="1" stop-color="#6d4424"/></linearGradient></defs>
+<rect x="2" y="12" width="396" height="32" rx="3" fill="url(#w)" stroke="#2b1a0e" stroke-width="3"/>
+<path d="M14 19L134 20" stroke="#4a2d17" stroke-width="1.5" stroke-opacity="0.55" stroke-linecap="round"/>
+<path d="M150 17L240 17" stroke="#4a2d17" stroke-width="1.5" stroke-opacity="0.55" stroke-linecap="round"/>
+<path d="M262 20L372 19" stroke="#4a2d17" stroke-width="1.5" stroke-opacity="0.55" stroke-linecap="round"/>
+<path d="M30 27L100 27" stroke="#4a2d17" stroke-width="1.5" stroke-opacity="0.55" stroke-linecap="round"/>
+<path d="M120 28L270 29" stroke="#4a2d17" stroke-width="1.5" stroke-opacity="0.55" stroke-linecap="round"/>
+<path d="M300 28L380 28" stroke="#4a2d17" stroke-width="1.5" stroke-opacity="0.55" stroke-linecap="round"/>
+<path d="M18 36L158 35" stroke="#4a2d17" stroke-width="1.5" stroke-opacity="0.55" stroke-linecap="round"/>
+<path d="M180 37L250 37" stroke="#4a2d17" stroke-width="1.5" stroke-opacity="0.55" stroke-linecap="round"/>
+<path d="M270 36L382 37" stroke="#4a2d17" stroke-width="1.5" stroke-opacity="0.55" stroke-linecap="round"/>
+<rect x="6" y="10" width="14" height="36" rx="2" fill="#5b5e66" stroke="#23252a" stroke-width="2"/>
+<rect x="188" y="10" width="10" height="36" rx="2" fill="#5b5e66" stroke="#23252a" stroke-width="2"/>
+<circle cx="376" cy="7" r="6" fill="#c9b07a" stroke="#4b3f24" stroke-width="2"/>
+<circle cx="376" cy="49" r="6" fill="#c9b07a" stroke="#4b3f24" stroke-width="2"/>
+</svg>

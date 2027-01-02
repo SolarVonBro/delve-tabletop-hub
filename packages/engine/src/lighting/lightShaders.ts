@@ -1,4 +1,4 @@
-import { GlProgram, GpuProgram, Shader, UniformGroup, type TextureSource } from 'pixi.js';
+import { GlProgram, GpuProgram, Shader, Texture, UniformGroup, type TextureSource } from 'pixi.js';
 import type { LightConfig, PerformanceProfile } from '@delve/shared';
 
 export type LightAnimationType = LightConfig['animation']['type'];
@@ -8,7 +8,7 @@ export type LightAnimationType = LightConfig['animation']['type'];
  */
 export const LIGHT_ANIMATION_IDS: Readonly<Record<LightAnimationType, number>> = {
   none: 0,
-  torch: 1,
+  flame: 1,
   pulse: 2,
   chroma: 3,
   wave: 4,
@@ -31,6 +31,10 @@ export const LIGHT_ANIMATION_IDS: Readonly<Record<LightAnimationType, number>> =
   revolving: 21,
   siren: 22,
   smokepatch: 23,
+  torch: 24,
+  magicalGloom: 25,
+  denseSmoke: 26,
+  reactivepulse: 27,
 };
 
 /**
@@ -157,9 +161,9 @@ export function profileToShaderQuality(profile: PerformanceProfile): number {
 }
 
 // ---------------------------------------------------------------------------
-// Shared WebGL2 / WebGL1 GLSL Vertex & Fragment Shader (All 23 Foundry Lights)
+// Shared WebGL2 / WebGL1 GLSL Vertex & Fragment Shader (all Foundry animations)
 // ---------------------------------------------------------------------------
-const lightVertexGlsl = (backdrop: boolean): string => `
+const LIGHT_VERTEX_GLSL = `
 precision highp float;
 
 attribute vec2 aPosition;
@@ -169,12 +173,14 @@ uniform mat3 uProjectionMatrix;
 uniform mat3 uWorldTransformMatrix;
 uniform mat3 uTransformMatrix;
 
+uniform vec4 uLightView;
+
 varying vec2 vUV;
-${backdrop ? 'uniform vec4 uLightBackdrop;\nvarying vec2 vBackdrop;' : ''}
+varying vec2 vView;
 
 void main() {
   vUV = aUV;
-${backdrop ? '  vBackdrop = aPosition * uLightBackdrop.xy + uLightBackdrop.zw;' : ''}
+  vView = aPosition * uLightView.xy + uLightView.zw;
   mat3 mvp = uProjectionMatrix * uWorldTransformMatrix * uTransformMatrix;
   gl_Position = vec4((mvp * vec3(aPosition, 1.0)).xy, 0.0, 1.0);
 }
@@ -189,11 +195,13 @@ varying vec2 vUV;
 uniform vec4 uLightColor;     // (r, g, b, alpha)
 uniform vec4 uLightRadii;     // (brightRatio, attenuation, luminosity, shadows)
 uniform vec4 uLightColorMod;  // (saturation, contrast, passMode [0=illum,1=color,2=dark], quality [0=eco,1=bal,2=ultra])
-uniform vec4 uLightAnim;      // (timeSec, animId [0..23], speed [0..10], intensity [0..10])
+uniform vec4 uLightAnim;      // (timeSec, animId [0..26], speed [0..10], intensity [0..10])
 uniform vec4 uLightAnimExtra; // (reverse [+1/-1], isNegative [0/1], seed, darkvisionLift)
 uniform vec4 uLightCone;      // (cosHalfCone, dirX, dirY, isCone [0/1])
-uniform vec4 uLightTechnique; // (coloration technique [0..10], scene darkness [0..1], 0, 0)
-${backdrop ? 'uniform sampler2D uLightBackdropTexture;\nvarying vec2 vBackdrop;' : ''}
+uniform vec4 uLightTechnique; // (coloration technique [0..10], scene darkness [0..1], roofs not above the light, roofs [0/1])
+uniform sampler2D uLightCoverTexture;
+varying vec2 vView;
+${backdrop ? 'uniform sampler2D uLightBackdropTexture;' : ''}
 
 const float PI = 3.14159265359;
 const float TAU = 6.28318530718;
@@ -303,6 +311,9 @@ vec4 encodeSceneMultiplier(vec3 m) {
 void main() {
   float dist = length(vUV);
   if (dist > 1.005) discard;
+  // A roof above the light stays dark
+  if (uLightTechnique.w > 0.5
+    && texture2D(uLightCoverTexture, vView).r * 255.0 > uLightTechnique.z + 0.5) discard;
 
   float brightRatio = clamp(uLightRadii.x, 0.0, 1.0);
   float attenuation = clamp(uLightRadii.y, 0.0, 1.0);
@@ -341,7 +352,7 @@ void main() {
 
   if (animated > 0.5) {
     if (animId == 1) {
-      // 1. torch — warm organic flickering flame + subtle radius breath
+      // 1. flame — warm organic flickering flame + subtle radius breath
       float f1 = sin(t * 6.7) * 0.5 + sin(t * 14.3 + 1.2) * 0.3 + cos(t * 9.9) * 0.2;
       float n = fbm(vUV * 4.5 + vec2(t * 0.9, -t * 1.3), quality);
       distMod = dist * (1.0 - f1 * 0.04 * amp);
@@ -492,6 +503,31 @@ void main() {
       float smoke = smoothstep(0.28, 0.76, mix(s1, s2, 0.45));
       animBoost = mix(1.0, 0.55 + 0.65 * smoke, amp);
       pattern = (smoke - 0.3) * 0.5 * amp;
+    } else if (animId == 24) {
+      // 24. torch — unreliable light: uneven gusts that dim and shrink it
+      float gust = smoothstep(0.2, 0.8, vnoise(vec2(t * 1.6, seed * 0.37)));
+      float shiver = vnoise(vec2(t * 7.0, seed * 0.61 + 9.0)) - 0.5;
+      distMod = dist * (1.0 + (1.0 - gust) * 0.16 * amp);
+      animBoost = 1.0 + ((gust - 0.75) * 0.6 + shiver * 0.18) * amp;
+    } else if (animId == 25) {
+      // 25. magicalGloom — slow swirls of gloom around the middle
+      float swirl = angle + (1.0 - dist) * 2.4 - t * 0.35;
+      vec2 at = vec2(cos(swirl), sin(swirl)) * dist * 3.4;
+      float g = fbm(at + fbm(at * 1.4 + t * 0.2, quality) * 1.6, quality);
+      float wisp = smoothstep(0.3, 0.75, g) * (0.35 + 0.65 * dist);
+      animBoost = mix(1.0, 0.7 + 0.5 * wisp, amp);
+      pattern = (wisp - 0.25) * 0.8 * amp;
+    } else if (animId == 26) {
+      // 26. denseSmoke — heavy smoke rolling over the area
+      float s1 = fbm(vUV * 2.6 + vec2(t * 0.16, -t * 0.1), quality);
+      float s2 = fbm(vUV * 5.2 + vec2(s1 * 1.5 - t * 0.12, t * 0.14), quality);
+      float smoke = smoothstep(0.22, 0.8, mix(s1, s2, 0.5));
+      animBoost = mix(1.0, 0.7 + 0.45 * smoke, amp);
+      pattern = (smoke - 0.4) * 0.95 * amp;
+    } else if (animId == 27) {
+      // 27. reactivepulse: instead of the time comes how loud it is now (0..1)
+      distMod = dist * (1.08 - timeSec * 0.16);
+      animBoost = 0.7 + timeSec * 0.5;
     }
   }
 
@@ -519,7 +555,7 @@ void main() {
 ${
   backdrop
     ? `
-    vec3 base = texture2D(uLightBackdropTexture, vBackdrop).rgb;
+    vec3 base = texture2D(uLightBackdropTexture, vView).rgb;
     float lum = sqrt(dot(base * base, vec3(0.299, 0.587, 0.114)));
     if (burn) {
       vec3 burned = vec3(1.0) - min(vec3(1.0), (vec3(1.0) - base) / clamp(adj * 0.85, vec3(0.2), vec3(1.0)));
@@ -584,22 +620,24 @@ struct LightUniforms {
   uLightAnimExtra: vec4<f32>,
   uLightCone: vec4<f32>,
   uLightTechnique: vec4<f32>,
-  uLightBackdrop: vec4<f32>,
+  uLightView: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globalUniforms : GlobalUniforms;
 @group(1) @binding(0) var<uniform> localUniforms : LocalUniforms;
 @group(2) @binding(0) var<uniform> lightUniforms : LightUniforms;
+@group(2) @binding(1) var uLightCoverTexture : texture_2d<f32>;
+@group(2) @binding(2) var uLightCoverSampler : sampler;
 ${
   backdrop
-    ? '@group(2) @binding(1) var uLightBackdropTexture : texture_2d<f32>;\n@group(2) @binding(2) var uLightBackdropSampler : sampler;'
+    ? '@group(2) @binding(3) var uLightBackdropTexture : texture_2d<f32>;\n@group(2) @binding(4) var uLightBackdropSampler : sampler;'
     : ''
 }
 
 struct VSOutput {
   @builtin(position) position: vec4<f32>,
   @location(0) vUV: vec2<f32>,
-${backdrop ? '  @location(1) vBackdrop: vec2<f32>,' : ''}
+  @location(1) vView: vec2<f32>,
 };
 
 @vertex
@@ -609,11 +647,7 @@ fn mainVert(
 ) -> VSOutput {
   var out: VSOutput;
   out.vUV = aUV;
-${
-  backdrop
-    ? '  out.vBackdrop = aPosition * lightUniforms.uLightBackdrop.xy + lightUniforms.uLightBackdrop.zw;'
-    : ''
-}
+  out.vView = aPosition * lightUniforms.uLightView.xy + lightUniforms.uLightView.zw;
   let mvp = globalUniforms.uProjectionMatrix * globalUniforms.uWorldTransformMatrix * localUniforms.uTransformMatrix;
   let clip = (mvp * vec3<f32>(aPosition, 1.0)).xy;
   out.position = vec4<f32>(clip, 0.0, 1.0);
@@ -724,10 +758,13 @@ fn encodeSceneMultiplier(m: vec3<f32>) -> vec4<f32> {
 @fragment
 fn mainFrag(
   @location(0) vUV: vec2<f32>,
-${backdrop ? '  @location(1) vBackdrop: vec2<f32>,' : ''}
+  @location(1) vView: vec2<f32>,
 ) -> @location(0) vec4<f32> {
   let dist = length(vUV);
   if (dist > 1.005) { discard; }
+  if (lightUniforms.uLightTechnique.w > 0.5
+    && textureSampleLevel(uLightCoverTexture, uLightCoverSampler, vView, 0.0).r * 255.0
+      > lightUniforms.uLightTechnique.z + 0.5) { discard; }
 
   let brightRatio = clamp(lightUniforms.uLightRadii.x, 0.0, 1.0);
   let attenuation = clamp(lightUniforms.uLightRadii.y, 0.0, 1.0);
@@ -917,6 +954,31 @@ ${backdrop ? '  @location(1) vBackdrop: vec2<f32>,' : ''}
         animBoost = mix(1.0, 0.55 + 0.65 * smoke, amp);
         pattern = (smoke - 0.3) * 0.5 * amp;
       }
+      case 24: {
+        let gust = smoothstep(0.2, 0.8, vnoise(vec2<f32>(t * 1.6, seed * 0.37)));
+        let shiver = vnoise(vec2<f32>(t * 7.0, seed * 0.61 + 9.0)) - 0.5;
+        distMod = dist * (1.0 + (1.0 - gust) * 0.16 * amp);
+        animBoost = 1.0 + ((gust - 0.75) * 0.6 + shiver * 0.18) * amp;
+      }
+      case 25: {
+        let swirl = angle + (1.0 - dist) * 2.4 - t * 0.35;
+        let at = vec2<f32>(cos(swirl), sin(swirl)) * dist * 3.4;
+        let g = fbm(at + vec2<f32>(fbm(at * 1.4 + vec2<f32>(t * 0.2), quality) * 1.6), quality);
+        let wisp = smoothstep(0.3, 0.75, g) * (0.35 + 0.65 * dist);
+        animBoost = mix(1.0, 0.7 + 0.5 * wisp, amp);
+        pattern = (wisp - 0.25) * 0.8 * amp;
+      }
+      case 26: {
+        let s1 = fbm(vUV * 2.6 + vec2<f32>(t * 0.16, -t * 0.1), quality);
+        let s2 = fbm(vUV * 5.2 + vec2<f32>(s1 * 1.5 - t * 0.12, t * 0.14), quality);
+        let smoke = smoothstep(0.22, 0.8, mix(s1, s2, 0.5));
+        animBoost = mix(1.0, 0.7 + 0.45 * smoke, amp);
+        pattern = (smoke - 0.4) * 0.95 * amp;
+      }
+      case 27: {
+        distMod = dist * (1.08 - timeSec * 0.16);
+        animBoost = 0.7 + timeSec * 0.5;
+      }
       default: {}
     }
   }
@@ -943,7 +1005,7 @@ ${backdrop ? '  @location(1) vBackdrop: vec2<f32>,' : ''}
 ${
   backdrop
     ? `
-    let base = textureSampleLevel(uLightBackdropTexture, uLightBackdropSampler, vBackdrop, 0.0).rgb;
+    let base = textureSampleLevel(uLightBackdropTexture, uLightBackdropSampler, vView, 0.0).rgb;
     let lum = sqrt(dot(base * base, vec3<f32>(0.299, 0.587, 0.114)));
     if (burn) {
       let burned = one - min(one, (one - base) / clamp(adj * 0.85, vec3<f32>(0.2), one));
@@ -982,11 +1044,9 @@ ${
 }
 `;
 
-const LIGHT_VERTEX_GLSL = lightVertexGlsl(false);
 const LIGHT_FRAGMENT_GLSL = lightFragmentGlsl(false);
 const LIGHT_SHADER_WGSL = lightShaderWgsl(false);
 /** The same shaders reading the picture under the light (coloration techniques; never used in `eco`). */
-const BACKDROP_VERTEX_GLSL = lightVertexGlsl(true);
 const BACKDROP_FRAGMENT_GLSL = lightFragmentGlsl(true);
 const BACKDROP_SHADER_WGSL = lightShaderWgsl(true);
 
@@ -1027,7 +1087,7 @@ let sharedBackdropGpuProgram: GpuProgram | null = null;
 function getSharedBackdropGlProgram(): GlProgram {
   sharedBackdropGlProgram ??= GlProgram.from({
     name: 'delve-light-backdrop-gl',
-    vertex: BACKDROP_VERTEX_GLSL,
+    vertex: LIGHT_VERTEX_GLSL,
     fragment: BACKDROP_FRAGMENT_GLSL,
   });
   return sharedBackdropGlProgram;
@@ -1046,7 +1106,6 @@ export const LIGHT_SHADER_SOURCES = {
   vertexGlsl: LIGHT_VERTEX_GLSL,
   fragmentGlsl: LIGHT_FRAGMENT_GLSL,
   wgsl: LIGHT_SHADER_WGSL,
-  backdropVertexGlsl: BACKDROP_VERTEX_GLSL,
   backdropFragmentGlsl: BACKDROP_FRAGMENT_GLSL,
   backdropWgsl: BACKDROP_SHADER_WGSL,
 } as const;
@@ -1060,8 +1119,8 @@ export interface LightUniformBundle {
   uLightAnimExtra: Float32Array;
   uLightCone: Float32Array;
   uLightTechnique: Float32Array;
-  /** World to backdrop texture: (scaleX, scaleY, offsetX, offsetY). */
-  uLightBackdrop: Float32Array;
+  /** World to the textures of the size of the viewport: (scaleX, scaleY, offsetX, offsetY). */
+  uLightView: Float32Array;
 }
 
 export interface LightShaderInstance extends LightUniformBundle {
@@ -1079,7 +1138,7 @@ export function createLightUniformGroup(): LightUniformBundle {
   const uLightAnimExtra = new Float32Array([1, 0, 0, 0]);
   const uLightCone = new Float32Array([-1, 0, -1, 0]);
   const uLightTechnique = new Float32Array([0, 0, 0, 0]);
-  const uLightBackdrop = new Float32Array([0, 0, 0, 0]);
+  const uLightView = new Float32Array([0, 0, 0, 0]);
 
   const uniforms = new UniformGroup({
     uLightColor: { value: uLightColor, type: 'vec4<f32>' },
@@ -1089,7 +1148,7 @@ export function createLightUniformGroup(): LightUniformBundle {
     uLightAnimExtra: { value: uLightAnimExtra, type: 'vec4<f32>' },
     uLightCone: { value: uLightCone, type: 'vec4<f32>' },
     uLightTechnique: { value: uLightTechnique, type: 'vec4<f32>' },
-    uLightBackdrop: { value: uLightBackdrop, type: 'vec4<f32>' },
+    uLightView: { value: uLightView, type: 'vec4<f32>' },
   });
 
   return {
@@ -1101,14 +1160,17 @@ export function createLightUniformGroup(): LightUniformBundle {
     uLightAnimExtra,
     uLightCone,
     uLightTechnique,
-    uLightBackdrop,
+    uLightView,
   };
 }
 
 /**
- * Creates a per-light PixiJS v8 Shader sharing the single precompiled GLSL + WGSL program.
+ * Creates a per-light PixiJS v8 Shader sharing the single precompiled GLSL + WGSL program. `cover` holds the
+ * roofs that lights below them do not reach.
  */
-export function createLightShaderInstance(): LightShaderInstance {
+export function createLightShaderInstance(
+  cover: TextureSource = Texture.WHITE.source,
+): LightShaderInstance {
   const bundle = createLightUniformGroup();
 
   const shader = new Shader({
@@ -1116,6 +1178,8 @@ export function createLightShaderInstance(): LightShaderInstance {
     gpuProgram: getSharedLightGpuProgram(),
     resources: {
       lightUniforms: bundle.uniforms,
+      uLightCoverTexture: cover,
+      uLightCoverSampler: cover.style,
     },
   });
 
@@ -1126,13 +1190,18 @@ export function createLightShaderInstance(): LightShaderInstance {
 }
 
 /** Coloration shader that also samples the scene under the light (`backdrop`, same size as the viewport). */
-export function createBackdropLightShaderInstance(backdrop: TextureSource): LightShaderInstance {
+export function createBackdropLightShaderInstance(
+  backdrop: TextureSource,
+  cover: TextureSource = Texture.WHITE.source,
+): LightShaderInstance {
   const bundle = createLightUniformGroup();
   const shader = new Shader({
     glProgram: getSharedBackdropGlProgram(),
     gpuProgram: getSharedBackdropGpuProgram(),
     resources: {
       lightUniforms: bundle.uniforms,
+      uLightCoverTexture: cover,
+      uLightCoverSampler: cover.style,
       uLightBackdropTexture: backdrop,
       uLightBackdropSampler: backdrop.style,
     },

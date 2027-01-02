@@ -4,6 +4,8 @@ export {
   type CanvasToolMode,
   type CanvasToolParams,
   type DrawingStyle,
+  type RegionStyle,
+  type DrawingTextPlace,
   type SceneLayerId,
   type SceneObjectKind,
   type SceneObjectRef,

@@ -18,6 +18,8 @@ export interface MacroExecutionApi {
   notify: (message: string) => void;
   drawTable?: (tableId: string) => void | Promise<void>;
   togglePause?: (paused?: boolean) => void;
+  /** What has started it, when that was not a click: an event of a region. */
+  event?: Readonly<Record<string, unknown>>;
 }
 
 export interface MacroExecutionResult {
@@ -135,7 +137,14 @@ export class MacroController {
     if (!macro) {
       return { ok: false, macroId, macroName: '', error: `Macro ${macroId} not found.` };
     }
+    return this.run(macro, api);
+  }
 
+  /** Runs a macro that may not be in the list: the script of a region. */
+  async run(
+    macro: Pick<MacroDocument, 'id' | 'name' | 'type' | 'command'>,
+    api: MacroExecutionApi,
+  ): Promise<MacroExecutionResult> {
     try {
       if (macro.type === 'chat') {
         const lines = macro.command
@@ -196,6 +205,7 @@ export class MacroController {
         actorId: api.actorId ?? null,
         tokenId: api.tokenId ?? null,
         sceneId: api.sceneId ?? null,
+        event: api.event ? Object.freeze({ ...api.event }) : null,
         chat: api.chat,
         roll: api.roll,
         notify: api.notify,
@@ -269,7 +279,18 @@ export interface HudShortcutSource {
 
 export interface HotbarSlotBinding {
   slot: number; // 1..50
-  kind: 'hud' | 'condition' | 'effect' | 'macro' | 'rollTable' | 'item' | 'action' | 'journal' | 'actor' | 'scene' | 'playlist';
+  kind:
+    | 'hud'
+    | 'condition'
+    | 'effect'
+    | 'macro'
+    | 'rollTable'
+    | 'item'
+    | 'action'
+    | 'journal'
+    | 'actor'
+    | 'scene'
+    | 'playlist';
   targetId: string;
   label: string;
   img?: string;

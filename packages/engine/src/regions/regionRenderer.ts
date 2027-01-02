@@ -53,6 +53,45 @@ export function shapeMeasure(shape: RegionShape, grid: GridConfig, units: string
   }
 }
 
+function tracePath(g: Graphics, shape: RegionShape): void {
+  if (shape.type === 'circle') g.circle(shape.x, shape.y, shape.radius);
+  else {
+    g.poly(
+      shapeOutline(shape).flatMap(({ x, y }) => [x, y]),
+      true,
+    );
+  }
+  if (shape.type !== 'ring') return;
+  const inner = shape.radius - shape.innerWidth;
+  if (inner > 0) g.circle(shape.x, shape.y, inner);
+}
+
+/** The area of a region in plain white, without its holes and what walls cut off. */
+export function paintRegionArea(
+  region: RegionDocument,
+  reachOf: RegionRenderOptions['reachOf'],
+): Container {
+  const node = new Container();
+  const g = new Graphics();
+  node.addChild(g);
+  for (const shape of region.shapes) if (!shape.hole) tracePath(g, shape);
+  g.fill(0xffffff);
+  for (const shape of region.shapes) {
+    if (!shape.hole) continue;
+    tracePath(g, shape);
+    g.cut();
+  }
+  if (region.restriction.enabled) {
+    const mask = new Graphics();
+    for (const polygon of reachOf(region)) {
+      if (polygon.length >= 6) mask.poly([...polygon], true).fill(0xffffff);
+    }
+    node.addChild(mask);
+    g.mask = mask;
+  }
+  return node;
+}
+
 /** Regions of the scene: the shapes themselves or the squares they cover, their sizes and handles. */
 export class RegionLayerRenderer {
   public readonly view = new Container();
@@ -179,17 +218,17 @@ export class RegionLayerRenderer {
         g.moveTo(x1, y1).lineTo(x2, y2).stroke({ color: 0x000000, width: scale, alpha: 0.5 });
       }
     } else {
-      for (const shape of solids) this.tracePath(g, shape);
+      for (const shape of solids) tracePath(g, shape);
       if (solids.length > 0) g.fill({ color, alpha: selected ? 0.28 : 0.16 });
       for (const shape of region.shapes) {
         if (!shape.hole) continue;
-        this.tracePath(g, shape);
+        tracePath(g, shape);
         g.cut();
       }
     }
 
     for (const shape of region.shapes) {
-      this.tracePath(g, shape);
+      tracePath(g, shape);
       g.stroke({
         color: selected ? 0xffffff : color,
         width: (selected ? 2.8 : 2) * scale,
@@ -207,19 +246,6 @@ export class RegionLayerRenderer {
       g.mask = mask;
     }
     return node;
-  }
-
-  private tracePath(g: Graphics, shape: RegionShape): void {
-    if (shape.type === 'circle') g.circle(shape.x, shape.y, shape.radius);
-    else {
-      g.poly(
-        shapeOutline(shape).flatMap(({ x, y }) => [x, y]),
-        true,
-      );
-    }
-    if (shape.type !== 'ring') return;
-    const inner = shape.radius - shape.innerWidth;
-    if (inner > 0) g.circle(shape.x, shape.y, inner);
   }
 
   private placeLabel(index: number, text: string, shape: RegionShape, scale: number): Text {

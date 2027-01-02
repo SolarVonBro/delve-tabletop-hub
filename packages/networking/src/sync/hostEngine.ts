@@ -1,4 +1,5 @@
 import {
+  DOOR_SOUND_RADIUS,
   TOKEN_PRIVACY_NAMESPACE,
   TOKEN_PRIVACY_SETTING_KEYS,
   applyPlayerTokenPatch,
@@ -24,10 +25,12 @@ import {
   canCreateDocument,
   canDelete,
   canEdit,
+  canObserve,
   cloneDefault,
   createDocument,
   addFogCells,
   decodeFogRleBase64,
+  volumeAt,
   encodeFogRleBase64,
   fogDocumentId,
   fogGridSize,
@@ -36,8 +39,10 @@ import {
   generateId,
   hasPlayerOwner,
   isGamemaster,
+  isPrimaryGamemaster,
   resolveChatVoice,
   isEffectAreaShape,
+  mayBrowseScene,
   resolveOwnership,
   rollInlineFormulas,
   textOriginFlags,
@@ -48,6 +53,7 @@ import {
   validateDocument,
   verifyUserPasswordProof,
   type AclUser,
+  withholdScripts,
   type ActorDocument,
   type ChatMessageDocument,
   fightingTokens,
@@ -69,6 +75,7 @@ import {
   type RollCheckRef,
   type RollDamageRef,
   type RollEdits,
+  type RegionTextAudience,
   type RerollKeep,
   type RollInspection,
   type StructuredChatCardInput,
@@ -94,12 +101,16 @@ import {
   type ClientCommand,
   type ClientCommandAction,
   type CombatantAct,
+  type DoorSoundMessage,
   type EphemeralWireMessage,
+  type ScenePictures,
   type SharedImage,
   type SharedSheet,
   type TokenTexts,
   type ItemTransfer,
   type TradeAct,
+  type RegionNotice,
+  type RegionQuestion,
   type TradeEvent,
   type TradeParty,
   type UserTargets,
@@ -117,8 +128,8 @@ import {
   DeltaRingBuffer,
   computeFilteredOpsForUser,
   computeRefilterOps,
-  computeTokenVisibilityOps,
-  filterTokensForUser,
+  computeVisibilityOps,
+  filterItemsForUser,
   type DeltaLogEntry,
 } from './deltaLog.js';
 
@@ -128,10 +139,33 @@ export type TokenMoveValidator = (params: {
   x: number;
   y: number;
   elevation: number;
+  /** How it moves from now on, when the move changes that. */
+  movementAction?: TokenDocument['movementAction'];
   /** Token positions between the start and (x, y); absent when the peer did not say how it moved. */
   waypoints?: readonly MoveWaypoint[];
   user: AclUser;
-}) => { allowed: boolean; x?: number; y?: number; elevation?: number; reason?: string };
+}) => {
+  allowed: boolean;
+  /** Where the token gets, when something on the way keeps it, and the points it has passed. */
+  x?: number;
+  y?: number;
+  elevation?: number;
+  waypoints?: readonly MoveWaypoint[];
+  reason?: string;
+};
+
+/** How a token got to its new place. */
+export interface TokenWay {
+  /** Points between the start and the end. */
+  readonly waypoints?: readonly MoveWaypoint[];
+}
+
+/** Whether the creatures of a player are close enough to use a door. */
+export type DoorUseValidator = (params: {
+  scene: SceneDocument;
+  wall: WallDocument;
+  user: AclUser;
+}) => boolean;
 
 /**
  * Verifies that a joining peer controls the Delve account it claims (`auth.join.delveUid`). The host issues a
@@ -200,6 +234,12 @@ export interface PlayerRollResolver {
   }): unknown;
   /** A trade between two users; the answer is a `TradeNote` when it cannot be done. */
   trade?(request: { readonly user: UserDocument; readonly act: TradeAct }): unknown;
+  /** The answer to a question of a region (`askAboutRegion`). */
+  answerRegion?(request: {
+    readonly user: UserDocument;
+    readonly questionId: string;
+    readonly optionId: string | null;
+  }): unknown;
   /** Loot: the resolver checks what the player may take; the answer says why it was not possible. */
   transferItem?(request: { readonly user: UserDocument; readonly transfer: ItemTransfer }): unknown;
 }
@@ -260,6 +300,7 @@ export interface HostStateEngineOptions {
   maxDeltaHistory?: number;
   maxPeers?: number;
   tokenMoveValidator?: TokenMoveValidator;
+  doorUseValidator?: DoorUseValidator;
   rollResolver?: PlayerRollResolver;
   /** What the game system shows of an actor to a player who does not own it. */
   actorView?: ActorViewFilter;
@@ -971,6 +1012,17 @@ export interface HostMutationEvent {
    * engine's immutable store — read it, never modify it (copy with `getDocument` to edit).
    */
   doc: Readonly<CoreDocumentTypeMap[CoreDocumentType]> | null;
+  /** Who did it, when it was a player. */
+  originUserId?: string;
+  /** Tokens that have walked, by their id; those that only stand elsewhere were put there. */
+  ways?: ReadonlyMap<string, TokenWay>;
+}
+
+interface CommitOptions {
+  broadcast?: boolean;
+  cmdId?: string;
+  originUserId?: string;
+  ways?: ReadonlyMap<string, TokenWay>;
 }
 
 export class HostStateEngine {
@@ -981,6 +1033,9 @@ export class HostStateEngine {
   private readonly batchWindowMs: number;
   private readonly maxPeers: number;
   private readonly tokenMoveValidator?: TokenMoveValidator;
+  private readonly doorUseValidator?: DoorUseValidator;
+  /** Users whose token is in a scene that is not the active one; everybody meets in the next active one. */
+  private readonly sentTo = new Map<string, string>();
   /** Moves of every user since they came to the table. */
   private readonly moves = new Map<string, Map<string, RememberedMove>>();
   private readonly rollResolver?: PlayerRollResolver;
@@ -1027,6 +1082,7 @@ export class HostStateEngine {
       this.pingTimer = setInterval(() => void this.pingPeers(), this.peerPingIntervalMs);
     }
     this.tokenMoveValidator = options.tokenMoveValidator;
+    this.doorUseValidator = options.doorUseValidator;
     this.rollResolver = options.rollResolver;
     this.actorView = options.actorView;
     this.tokenRemains = options.tokenRemains;
@@ -1069,6 +1125,18 @@ export class HostStateEngine {
 
   private allowed(user: AclUser, key: WorldPermissionKey): boolean {
     return hasWorldPermission(user, key, this.permissions());
+  }
+
+  /** An assistant may edit anything but what would make them more than an assistant. */
+  private raisesOwnRights(user: AclUser, collection: CoreDocumentType, doc: unknown): boolean {
+    if (isPrimaryGamemaster(user)) return false;
+    if (collection === 'User') return (doc as UserDocument).role > user.role;
+    if (collection !== 'Setting') return false;
+    const { id, value } = doc as SettingDocument;
+    const { namespace, key } = CORE_PERMISSIONS_SETTING;
+    if (id !== settingDocumentId(namespace, key)) return false;
+    const [now, next] = [this.permissions(), normalizeWorldPermissions(value)];
+    return next.regionScript.join() !== now.regionScript.join();
   }
 
   getSeq(): number {
@@ -1165,28 +1233,43 @@ export class HostStateEngine {
   private commitDocument<K extends CoreDocumentType>(
     collection: K,
     doc: CoreDocumentTypeMap[K],
-    options?: { broadcast?: boolean; cmdId?: string; originUserId?: string },
+    options?: CommitOptions,
   ): number {
     const before = this.peekDocument(collection, doc.id);
-    if (collection === 'Scene' && before) {
-      carryRegions(before as unknown as SceneDocument, doc as unknown as SceneDocument);
+    if (collection === 'Scene') {
+      const [old, next] = [before, doc] as unknown as [SceneDocument | null, SceneDocument];
+      if (old) carryRegions(old, next);
+      // A script runs on the machine of the GM: an assistant needs a right for it
+      const author = options?.originUserId
+        ? this.peekDocument('User', options.originUserId)
+        : this.gmUser;
+      if (next.regions !== old?.regions && !(author && this.allowed(author, 'regionScript'))) {
+        next.regions = withholdScripts(old?.regions ?? [], next.regions);
+      }
     }
     this.putDocumentInternal(collection, doc, true);
+    const gathers =
+      collection === 'Scene' &&
+      (doc as unknown as SceneDocument).active &&
+      !(before as unknown as SceneDocument | null)?.active;
     if (options?.broadcast === false) {
       return this.deltaLog.getSeq();
     }
-    return this.recordAndQueueMutation(collection, doc.id, before, doc, options);
+    const seq = this.recordAndQueueMutation(collection, doc.id, before, doc, options);
+    if (gathers) for (const userId of [...this.sentTo.keys()]) this.sendUserToScene(userId, null);
+    return seq;
   }
 
   /**
    * Token changes made on the GM's own canvas (moves, hiding, rotation, elevation): one commit for the
    * whole batch, through the same path as a player's `token.move` (shallow copies, broadcast as embedded
    * patches, hidden tokens filtered per player) but without ACL checks, since the host is the GM.
-   * Returns how many tokens actually changed.
+   * Returns how many tokens actually changed. `ways`: those the GM has walked, not just put elsewhere.
    */
   patchTokensAsHost(
     sceneId: string,
     patches: ReadonlyArray<{ id: string; patch: Partial<TokenDocument> }>,
+    ways?: ReadonlyMap<string, TokenWay>,
   ): number {
     const scene = this.peekDocument('Scene', sceneId);
     if (!scene) return 0;
@@ -1203,7 +1286,9 @@ export class HostStateEngine {
       tokens[idx] = { ...token, ...patch, id: token.id };
       changed++;
     }
-    if (tokens) this.commitDocument('Scene', { ...scene, tokens, updatedAt: Date.now() });
+    if (tokens) {
+      this.commitDocument('Scene', { ...scene, tokens, updatedAt: Date.now() }, { ways });
+    }
     return changed;
   }
 
@@ -1492,6 +1577,11 @@ export class HostStateEngine {
     this.relayEphemeral({ ...presence, userId: this.gmUserId });
   }
 
+  /** The GM has used a door: those who are close hear it. */
+  soundDoorAsHost(sceneId: string, wallId: string, kind: DoorSoundMessage['kind']): void {
+    this.soundDoor({ sceneId, wallId, kind, userId: this.gmUserId });
+  }
+
   onEphemeral(handler: (peerId: string, msg: EphemeralWireMessage) => void): () => void {
     this.ephemeralHooks.add(handler);
     return () => this.ephemeralHooks.delete(handler);
@@ -1539,8 +1629,8 @@ export class HostStateEngine {
     const ids = new Set(targets.tokenIds.slice(0, MAX_TARGETS));
     const chosen = scene?.tokens.filter((token) => ids.has(token.id)) ?? [];
     const seen =
-      scene && chosen.length > 0 && (scene.active || isGamemaster(user))
-        ? filterTokensForUser(scene, chosen, user, this.buildHostFilterContext())
+      scene && chosen.length > 0 && (this.isShownTo(user, scene) || isGamemaster(user))
+        ? filterItemsForUser(scene, 'tokens', chosen, user, this.buildHostFilterContext())
         : [];
     return { ...targets, tokenIds: (seen ?? []).map((token) => token.id) };
   }
@@ -1554,15 +1644,109 @@ export class HostStateEngine {
     );
   }
 
-  /** Shows text over a token to every player who can see it. The caller leaves out what is for the GM only. */
-  announceTokenTexts(texts: TokenTexts): void {
-    const scene = this.peekDocument('Scene', texts.sceneId);
-    const token = scene?.tokens.find((t) => t.id === texts.tokenId);
-    if (!scene?.active || !token || texts.entries.length === 0) return;
+  /** The scene on the screen of this user: the active one, or the one their token went to. */
+  private isShownTo(user: AclUser, scene: Readonly<SceneDocument>): boolean {
+    const sent = this.sentTo.get(user.id);
+    return sent ? sent === scene.id : scene.active;
+  }
+
+  /** Where this user is, if it is not the active scene. */
+  sceneOfUser(userId: string): string | null {
+    return this.sentTo.get(userId) ?? null;
+  }
+
+  /**
+   * Shows a user a scene that is not the active one: their token has gone there. `null` brings them back.
+   * They see the whole scene, as far as players may.
+   */
+  sendUserToScene(userId: string, sceneId: string | null): void {
+    const target = sceneId ? this.peekDocument('Scene', sceneId) : null;
+    const next = target && !target.active ? target.id : null;
+    const last = this.sentTo.get(userId) ?? null;
+    if (next === last) return;
+    const before = this.buildHostFilterContext();
+    if (next) this.sentTo.set(userId, next);
+    else this.sentTo.delete(userId);
+    const after = this.buildHostFilterContext();
+    const session = [...this.peers.values()].find(
+      (it) => it.authenticated && it.user?.id === userId,
+    );
+    if (!session?.user) return;
+    const user: AclUser = { id: session.user.id, role: session.user.role };
+    const opsFor = (id: string | null): WireDeltaOp[] => {
+      const scene = id && this.peekDocument('Scene', id);
+      return scene ? computeRefilterOps('Scene', scene, user, before, after) : [];
+    };
+    // The new scene is there before they look at it, the old one goes after
+    this.flushNow();
+    this.sendOps(session, opsFor(next));
+    this.sendSceneShown(session);
+    this.sendOps(session, opsFor(last));
+  }
+
+  private sendOps(session: ConnectedPeerSession, ops: WireDeltaOp[]): void {
+    if (ops.length === 0) return;
+    session.pendingFromSeq ??= this.deltaLog.getSeq();
+    session.pendingToSeq = this.deltaLog.getSeq();
+    session.pendingOps.push(...ops);
+    this.flushNow();
+  }
+
+  private sendSceneShown(session: ConnectedPeerSession): void {
+    const sceneId = this.sentTo.get(session.user!.id) ?? null;
+    session.link.send('state', encodeStateMessage({ type: 'scene.show', sceneId }));
+  }
+
+  /** Whether a region may speak to this user about a token: `gm`, `observer` of its actor, or `anyone`. */
+  private isAudience(user: AclUser, token: TokenDocument, audience: RegionTextAudience): boolean {
+    if (audience === 'anyone' || isGamemaster(user)) return true;
+    const actor = token.actorId ? this.peekDocument('Actor', token.actorId) : null;
+    return (
+      audience === 'observer' &&
+      actor !== null &&
+      resolveOwnership(actor.ownership, user) >= OWNERSHIP_LEVELS.OBSERVER
+    );
+  }
+
+  /** Asks a user where their token goes; `false` when they are not at the table. */
+  askAboutRegion(userId: string, question: RegionQuestion): boolean {
+    const session = [...this.peers.values()].find(
+      (it) => it.authenticated && it.user?.id === userId,
+    );
+    return (
+      session?.link.send('state', encodeStateMessage({ type: 'region.question', question })) ??
+      false
+    );
+  }
+
+  /** Shows the message of a region to those who look at its scene, or only to the other game masters. */
+  announceRegion(sceneId: string, notice: RegionNotice, gmOnly = false): void {
+    const scene = this.peekDocument('Scene', sceneId);
+    if (!scene) return;
     for (const session of this.peers.values()) {
       if (!session.authenticated || !session.user) continue;
       const user: AclUser = { id: session.user.id, role: session.user.role };
-      const seen = filterTokensForUser(scene, [token], user, this.buildHostFilterContext());
+      if (!isGamemaster(user) && (gmOnly || !this.isShownTo(user, scene))) continue;
+      session.link.send('state', encodeStateMessage({ type: 'region.notice', notice }));
+    }
+  }
+
+  /** Shows text over a token to every player who can see it. The caller leaves out what is for the GM only. */
+  announceTokenTexts(texts: TokenTexts, audience: RegionTextAudience = 'anyone'): void {
+    const scene = this.peekDocument('Scene', texts.sceneId);
+    const token = scene?.tokens.find((t) => t.id === texts.tokenId);
+    if (!scene || !token || texts.entries.length === 0) return;
+    for (const session of this.peers.values()) {
+      if (!session.authenticated || !session.user) continue;
+      const user: AclUser = { id: session.user.id, role: session.user.role };
+      if (!this.isShownTo(user, scene) || !this.isAudience(user, token, audience)) continue;
+      const seen = filterItemsForUser(
+        scene,
+        'tokens',
+        [token],
+        user,
+        this.buildHostFilterContext(),
+      );
       if (!seen?.length) continue;
       session.link.send('state', encodeStateMessage({ type: 'token.texts', ...texts }));
     }
@@ -1574,6 +1758,14 @@ export class HostStateEngine {
     const frame = encodeStateMessage({ type: 'image.show', src, title });
     for (const session of sessions) session.link.send('state', frame);
     return sessions.length;
+  }
+
+  /** Asks everybody at the table to load the files of a scene that is not shown yet. */
+  preloadScene({ maps, files }: ScenePictures): void {
+    const frame = encodeStateMessage({ type: 'scene.preload', maps, files });
+    for (const session of this.peers.values()) {
+      if (session.authenticated && session.user) session.link.send('state', frame);
+    }
   }
 
   /** Opens a document sheet for every connected player who may view it; returns how many received it. */
@@ -1688,6 +1880,7 @@ export class HostStateEngine {
       actorView: this.actorView,
       tokenRemains: this.tokenRemains,
       systemSetting: this.systemSetting(),
+      sentTo: new Map(this.sentTo),
     };
   }
 
@@ -1791,6 +1984,7 @@ export class HostStateEngine {
   ): WireDeltaOp[] {
     if (isGamemaster(user)) return [];
     if (entry.collection === 'Scene') return this.nameVisibilityOps(entry, user, null, ctx);
+    if (entry.collection === 'JournalEntry') return this.pinOps(entry, user, ctx);
     let before: HostFilterContext;
     let affected: ((token: TokenDocument) => boolean) | undefined;
     if (isTokenPrivacySetting(entry, this.systemId())) {
@@ -1835,6 +2029,23 @@ export class HostStateEngine {
     return ops;
   }
 
+  /** Pins of a journal entry that has changed: others may see them now, or under another name. */
+  private pinOps(entry: LoggedChange, user: AclUser, ctx: HostFilterContext): WireDeltaOp[] {
+    const journalsById = new Map(ctx.journalsById);
+    if (entry.beforeDoc) journalsById.set(entry.id, entry.beforeDoc as JournalEntryDocument);
+    else journalsById.delete(entry.id);
+    return [...this.collections.get('Scene')!.values()].flatMap((raw) =>
+      computeVisibilityOps(
+        raw as unknown as SceneDocument,
+        'notes',
+        user,
+        { ...ctx, journalsById },
+        ctx,
+        ({ entryId }) => entryId === entry.id,
+      ),
+    );
+  }
+
   /** Tokens of every scene that look different to a player by the rules of `after`. */
   private tokenOps(
     user: AclUser,
@@ -1843,7 +2054,14 @@ export class HostStateEngine {
     affected?: (token: TokenDocument) => boolean,
   ): WireDeltaOp[] {
     return [...this.collections.get('Scene')!.values()].flatMap((raw) =>
-      computeTokenVisibilityOps(raw as unknown as SceneDocument, user, before, after, affected),
+      computeVisibilityOps(
+        raw as unknown as SceneDocument,
+        'tokens',
+        user,
+        before,
+        after,
+        affected,
+      ),
     );
   }
 
@@ -1853,7 +2071,13 @@ export class HostStateEngine {
     scene: SceneDocument,
     token: TokenDocument,
   ): WireDeltaOp | undefined {
-    const visible = filterTokensForUser(scene, [token], user, this.buildHostFilterContext())?.[0];
+    const visible = filterItemsForUser(
+      scene,
+      'tokens',
+      [token],
+      user,
+      this.buildHostFilterContext(),
+    )?.[0];
     if (!visible) return undefined;
     return {
       kind: 'embedded.put',
@@ -1870,7 +2094,7 @@ export class HostStateEngine {
     id: string,
     beforeDoc: CoreDocumentTypeMap[K] | null,
     afterDoc: CoreDocumentTypeMap[K] | null,
-    options?: { cmdId?: string; originUserId?: string },
+    options?: CommitOptions,
   ): number {
     const entry = this.deltaLog.append({
       timestamp: Date.now(),
@@ -1904,7 +2128,14 @@ export class HostStateEngine {
     }
 
     for (const cb of this.mutationHooks) {
-      cb({ seq: entry.seq, collection, id, doc: afterDoc });
+      cb({
+        seq: entry.seq,
+        collection,
+        id,
+        doc: afterDoc,
+        originUserId: options?.originUserId,
+        ways: options?.ways,
+      });
     }
 
     if (this.batchWindowMs <= 0) {
@@ -2470,6 +2701,7 @@ export class HostStateEngine {
     }
     session.deliveredSeq = this.deltaLog.getSeq();
     session.missedDeltas = false;
+    this.sendSceneShown(session);
 
     this.broadcastRoster();
     for (const targets of this.targets.values()) {
@@ -2557,7 +2789,7 @@ export class HostStateEngine {
         const scene = raw as unknown as SceneDocument;
         const tokens = scene.tokens.filter(looksNew);
         if (tokens.length === 0) continue;
-        for (const token of filterTokensForUser(scene, tokens, aclUser, ctx) ?? []) {
+        for (const token of filterItemsForUser(scene, 'tokens', tokens, aclUser, ctx) ?? []) {
           ops.push({
             kind: 'embedded.put',
             collection: 'Scene',
@@ -2718,6 +2950,17 @@ export class HostStateEngine {
           return;
         }
 
+        case 'scene.view': {
+          const target = this.peekDocument('Scene', String(action.sceneId));
+          if (!target || !(target.active || mayBrowseScene(target, aclUser))) {
+            this.rejectCmd(session, cmd.cmdId, 'NOT_FOUND', 'Scene not found.');
+            return;
+          }
+          this.sendUserToScene(user.id, target.id);
+          this.answerCmd(session, cmd.cmdId, null);
+          return;
+        }
+
         case 'user.selectCharacter': {
           if (action.actorId !== null) {
             const actor = this.getDocument('Actor', action.actorId);
@@ -2799,9 +3042,10 @@ export class HostStateEngine {
           let nextY = action.y;
           let nextElev = action.elevation ?? token.elevation;
           const nextRotation = action.rotation ?? token.rotation;
-          const waypoints = readWaypoints(action.waypoints);
+          const given = readWaypoints(action.waypoints);
+          let waypoints: readonly MoveWaypoint[] | undefined = given ?? undefined;
           if (
-            waypoints === null ||
+            given === null ||
             ![nextX, nextY, nextElev, nextRotation].every((n) => Number.isFinite(n))
           ) {
             this.rejectCmd(
@@ -2820,6 +3064,7 @@ export class HostStateEngine {
               x: nextX,
               y: nextY,
               elevation: nextElev,
+              ...(action.movementAction ? { movementAction: action.movementAction } : {}),
               ...(waypoints ? { waypoints } : {}),
               user: aclUser,
             });
@@ -2836,6 +3081,7 @@ export class HostStateEngine {
             nextX = check.x ?? nextX;
             nextY = check.y ?? nextY;
             nextElev = check.elevation ?? nextElev;
+            waypoints = check.waypoints ?? waypoints;
           }
 
           // Fields chosen with the drag follow the same rules as `token.update`; nothing else of the
@@ -2875,7 +3121,11 @@ export class HostStateEngine {
           this.commitDocument(
             'Scene',
             { ...scene, tokens: updatedTokens, updatedAt: Date.now() },
-            { cmdId: cmd.cmdId, originUserId: user.id },
+            {
+              cmdId: cmd.cmdId,
+              originUserId: user.id,
+              ways: new Map([[token.id, waypoints ? { waypoints } : {}]]),
+            },
           );
           this.rememberMove(user.id, cmd.cmdId, scene.id, token, updatedTokens[idx]!);
           return;
@@ -2916,12 +3166,17 @@ export class HostStateEngine {
             return;
           }
           const wall = scene.walls[idx]!;
-          if (wall.door === 'none') {
+          // For the players a secret door is a wall like any other
+          if (wall.door === 'none' || (wall.door === 'secret' && !gm)) {
             this.rejectCmd(session, cmd.cmdId, 'VALIDATION_FAILED', 'Wall is not a door.');
             return;
           }
-          if (!gm && (wall.ds === 'locked' || (wall.door === 'secret' && wall.ds !== 'open'))) {
-            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Door is locked or secret.');
+          if (!gm && this.doorUseValidator?.({ scene, wall, user: aclUser }) === false) {
+            this.rejectCmd(session, cmd.cmdId, 'OUT_OF_REACH', 'The door is out of reach.');
+            return;
+          }
+          if (!gm && wall.ds === 'locked') {
+            this.rejectCmd(session, cmd.cmdId, 'LOCKED', 'The door is locked.');
             return;
           }
           const nextState =
@@ -2938,6 +3193,11 @@ export class HostStateEngine {
             { ...scene, walls: updatedWalls, updatedAt: Date.now() },
             { cmdId: cmd.cmdId, originUserId: user.id },
           );
+          // A GM says themselves what is heard: they may open a door silently
+          if (!gm && nextState !== wall.ds) {
+            const kind = nextState === 'open' ? 'open' : 'close';
+            this.soundDoor({ sceneId: scene.id, wallId: wall.id, kind, userId: user.id });
+          }
           return;
         }
 
@@ -3213,6 +3473,20 @@ export class HostStateEngine {
           return;
         }
 
+        case 'region.answer': {
+          const { questionId, optionId } = action;
+          this.answerCmd(
+            session,
+            cmd.cmdId,
+            this.rollResolver?.answerRegion?.({
+              user,
+              questionId: String(questionId),
+              optionId: typeof optionId === 'string' ? optionId : null,
+            }),
+          );
+          return;
+        }
+
         case 'item.transfer': {
           const transfer = sanitizeItemTransfer(action.transfer);
           if (!transfer) {
@@ -3267,6 +3541,10 @@ export class HostStateEngine {
             return;
           }
           const created = createDocument(action.collection, action.data as Record<string, unknown>);
+          if (this.raisesOwnRights(aclUser, action.collection, created)) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Only the GM grants these rights.');
+            return;
+          }
           this.upsertDocument(action.collection, created, {
             cmdId: cmd.cmdId,
             originUserId: user.id,
@@ -3303,6 +3581,10 @@ export class HostStateEngine {
             if ('ownership' in existing) {
               merged['ownership'] = (existing as Record<string, unknown>)['ownership'];
             }
+          }
+          if (this.raisesOwnRights(aclUser, action.collection, merged)) {
+            this.rejectCmd(session, cmd.cmdId, 'FORBIDDEN', 'Only the GM grants these rights.');
+            return;
           }
           this.upsertDocument(
             action.collection,
@@ -3827,7 +4109,8 @@ export class HostStateEngine {
     const scene = this.peekDocument('Scene', action.sceneId);
     const seen =
       scene &&
-      (scene.active || resolveOwnership(scene.ownership, user) >= OWNERSHIP_LEVELS.LIMITED);
+      (this.isShownTo(user, scene) ||
+        resolveOwnership(scene.ownership, user) >= OWNERSHIP_LEVELS.LIMITED);
     if (!seen) {
       this.rejectCmd(session, cmdId, 'NOT_FOUND', 'Scene not found.');
       return;
@@ -3898,11 +4181,70 @@ export class HostStateEngine {
       if (!canControlToken(token, actor, aclUser)) return;
     }
 
+    if (sanitized.type === 'door.sound') {
+      if (gm) this.soundDoor(sanitized, session.peerId);
+      return;
+    }
+
     for (const cb of this.ephemeralHooks) {
       cb(session.peerId, sanitized);
     }
 
     this.relayEphemeral(sanitized, session.peerId);
+  }
+
+  /**
+   * Lets everybody hear a door who has a creature close to it. Players are not told where a secret door
+   * is, only how loud it sounds to them.
+   */
+  private soundDoor(
+    {
+      sceneId,
+      wallId,
+      kind,
+      userId,
+    }: Pick<DoorSoundMessage, 'sceneId' | 'wallId' | 'kind' | 'userId'>,
+    fromPeerId?: string,
+  ): void {
+    const scene = this.peekDocument('Scene', sceneId);
+    const wall = scene?.walls.find(({ id }) => id === wallId);
+    if (!scene || !wall || wall.door === 'none') return;
+    const sound: DoorSoundMessage = {
+      type: 'door.sound',
+      userId,
+      sceneId,
+      kind,
+      wallId,
+      sound: wall.doorSound,
+      volume: 1,
+    };
+    // The one at the screen of the host hears what the others do
+    if (userId !== this.gmUserId) for (const cb of this.ephemeralHooks) cb(fromPeerId ?? '', sound);
+
+    const { size, distance } = scene.grid;
+    const [x1, y1, x2, y2] = wall.c;
+    const at = { x: (x1 + x2) / 2, y: (y1 + y2) / 2 };
+    for (const { authenticated, user, peerId, link } of this.peers.values()) {
+      if (!authenticated || !user || peerId === fromPeerId) continue;
+      const aclUser: AclUser = { id: user.id, role: user.role };
+      if (isGamemaster(aclUser)) {
+        link.send('ephemeral', encodeEphemeralMessage(sound));
+        continue;
+      }
+      const ears = scene.tokens
+        .filter(({ hidden, actorId }) => {
+          const actor = !hidden && actorId ? this.peekDocument('Actor', actorId) : null;
+          return actor !== null && canObserve(actor, aclUser);
+        })
+        .map(({ x, y, width, height }) => ({
+          x: x + (width * size) / 2,
+          y: y + (height * size) / 2,
+        }));
+      const volume = volumeAt(at, ears, DOOR_SOUND_RADIUS, size / distance);
+      if (volume <= 0) continue;
+      const known = wall.door === 'secret' ? null : wallId;
+      link.send('ephemeral', encodeEphemeralMessage({ ...sound, wallId: known, volume }));
+    }
   }
 
   /** Passes on what somebody does right now to everybody else who may know of it. */

@@ -8,7 +8,6 @@ import {
   type CoreDocumentTypeMap,
   type HostFilterContext,
   type SceneDocument,
-  type TokenDocument,
 } from '@delve/shared';
 import type { WireDeltaOp } from '../protocol/index.js';
 
@@ -360,58 +359,58 @@ export function computeRefilterOps<K extends CoreDocumentType>(
   );
 }
 
+/** What a scene holds that looks different to players because of documents elsewhere. */
+type LinkedField = 'tokens' | 'notes';
+
 /**
- * Tokens of an unchanged scene can look different to a player after the filter rules changed: the GM
- * switched a privacy setting or gave away an actor. Compares how the user saw `scene` under `before`
- * with how they see it under `after`. `tokenFilter` narrows the work to the tokens that can differ.
+ * Tokens or pins of a scene that did not change itself, but look different to the user after something
+ * they depend on has changed: a setting, an actor, a journal entry.
  */
-export function computeTokenVisibilityOps(
+export function computeVisibilityOps<F extends LinkedField>(
   scene: SceneDocument,
+  field: F,
   user: AclUser,
   before: HostFilterContext,
   after: HostFilterContext,
-  tokenFilter?: (token: TokenDocument) => boolean,
+  affected?: (item: SceneDocument[F][number]) => boolean,
 ): WireDeltaOp[] {
-  const tokens = tokenFilter ? scene.tokens.filter(tokenFilter) : scene.tokens;
-  if (tokens.length === 0) return [];
-  const old = filterTokensForUser(scene, tokens, user, before);
-  const next = filterTokensForUser(scene, tokens, user, after);
+  const all: readonly SceneDocument[F][number][] = scene[field];
+  const items = affected ? all.filter(affected) : all;
+  if (items.length === 0) return [];
+  const old = filterItemsForUser(scene, field, items, user, before);
+  const next = filterItemsForUser(scene, field, items, user, after);
   if (!old || !next) return [];
-  const oldById = new Map(old.map((t) => [t.id, t]));
+  const oldById = new Map(old.map((item) => [item.id, item]));
   const ops: WireDeltaOp[] = [];
-  for (const token of next) {
-    const prev = oldById.get(token.id);
-    const base = {
-      collection: 'Scene' as const,
-      parentId: scene.id,
-      field: 'tokens',
-      id: token.id,
-    };
+  const at = (id: string) => ({ collection: 'Scene' as const, parentId: scene.id, field, id });
+  for (const item of next) {
+    const doc = item as unknown as Record<string, unknown>;
+    const prev = oldById.get(item.id);
+    oldById.delete(item.id);
     if (!prev) {
-      ops.push({ kind: 'embedded.put', ...base, doc: token as unknown as Record<string, unknown> });
+      ops.push({ kind: 'embedded.put', ...at(item.id), doc });
       continue;
     }
-    const diff = computeDiff(
-      prev as unknown as Record<string, unknown>,
-      token as unknown as Record<string, unknown>,
-    );
-    if (Object.keys(diff).length > 0) ops.push({ kind: 'embedded.patch', ...base, diff });
+    const diff = computeDiff(prev as unknown as Record<string, unknown>, doc);
+    if (Object.keys(diff).length > 0) ops.push({ kind: 'embedded.patch', ...at(item.id), diff });
   }
+  for (const id of oldById.keys()) ops.push({ kind: 'embedded.delete', ...at(id) });
   return ops;
 }
 
-/** The given tokens of `scene` as the user may see them; `null` when the scene itself is not visible. */
-export function filterTokensForUser(
+/** The given tokens or pins as the user may see them; `null` when the scene itself is not visible. */
+export function filterItemsForUser<F extends LinkedField>(
   scene: SceneDocument,
-  tokens: readonly TokenDocument[],
+  field: F,
+  items: readonly SceneDocument[F][number][],
   user: AclUser,
   context: HostFilterContext,
-): TokenDocument[] | null {
+): SceneDocument[F] | null {
   const bare: Record<string, unknown> = { ...scene };
-  for (const field of EMBEDDED_ARRAY_FIELDS.Scene!) bare[field] = [];
-  bare['tokens'] = tokens;
+  for (const name of EMBEDDED_ARRAY_FIELDS.Scene!) bare[name] = [];
+  bare[field] = items;
   return (
-    filterDocumentForUser('Scene', bare as unknown as SceneDocument, user, context)?.tokens ?? null
+    filterDocumentForUser('Scene', bare as unknown as SceneDocument, user, context)?.[field] ?? null
   );
 }
 

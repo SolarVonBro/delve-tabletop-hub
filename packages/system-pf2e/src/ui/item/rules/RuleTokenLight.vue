@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { LIGHT_ANIMATION_TYPES } from '@delve/shared';
+import { lightAnimationsFor } from '@delve/shared';
 import { DuiCheckbox, DuiSelect, DuiTabs, useI18n } from '@delve/ui';
 import { fieldValue } from '../../../rules/elements/index.js';
 import Pf2eRuleField from './Pf2eRuleField.vue';
@@ -19,7 +19,10 @@ const tabs = computed(() => [
   { id: 'advanced', label: light('tabs.advanced'), icon: 'sliders-horizontal' },
 ]);
 const animations = computed(() =>
-  LIGHT_ANIMATION_TYPES.map((value) => ({ value, label: light(`animations.${value}`) })),
+  lightAnimationsFor(fieldValue(props.rule, 'value.negative') === true).map((value) => ({
+    value,
+    label: light(`animations.${value}`),
+  })),
 );
 /** `AdaptiveLightingShader.SHADER_TECHNIQUES`, in the order of their ids. */
 const TECHNIQUES = [

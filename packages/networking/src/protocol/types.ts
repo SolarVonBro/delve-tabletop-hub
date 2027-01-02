@@ -73,7 +73,9 @@ export type TokenTextEntry =
   /** `share` is the part of the maximum Hit Points: the bigger, the larger the text. */
   | { kind: 'hp'; amount: number; share: number }
   /** Conditions come with their `slug`, so that everyone reads them in their own language. */
-  | { kind: 'effect'; added: boolean; name: string; slug?: string; value?: number };
+  | { kind: 'effect'; added: boolean; name: string; slug?: string; value?: number }
+  /** What a region says over the token that is in it. */
+  | { kind: 'text'; text: string; color: string };
 
 export interface TokenTexts {
   sceneId: string;
@@ -81,7 +83,30 @@ export interface TokenTexts {
   entries: TokenTextEntry[];
 }
 
+/** Asks the one who plays a token where it goes from here: a region has stopped it. */
+export interface RegionQuestion {
+  id: string;
+  kind: 'teleport' | 'changeLevel';
+  sceneId: string;
+  tokenId: string;
+  /** Places to go; without a name the region keeps it to itself. */
+  options: { id: string; label: string }[];
+}
+
+/** A message of a region to everybody in its scene, with the page of a journal to open. */
+export interface RegionNotice {
+  text: string;
+  journalEntryId: string | null;
+  journalPageId: string | null;
+}
+
 /** A picture the GM shows to everyone: a portrait, a handout. */
+/** Files of the library by their hash: the large pictures of a map, and all the others on it. */
+export interface ScenePictures {
+  maps: string[];
+  files: string[];
+}
+
 export interface SharedImage {
   src: string;
   title: string;
@@ -477,12 +502,23 @@ export type ClientCommandAction =
       act: TradeAct;
     }
   | {
+      /** The answer to `region.question`; `null` = the token stays where it is. */
+      type: 'region.answer';
+      questionId: string;
+      optionId: string | null;
+    }
+  | {
       /** `cmd.ack` carries the reason when the thing stays where it is. */
       type: 'item.transfer';
       transfer: ItemTransfer;
     }
   | {
       type: 'scene.activate';
+      sceneId: string;
+    }
+  | {
+      /** The user wants to look at another scene, as far as they may; the others stay where they are. */
+      type: 'scene.view';
       sceneId: string;
     }
   | {
@@ -606,6 +642,24 @@ export type StateWireMessage =
       event: TradeEvent;
     }
   | {
+      /** Host to one user: which scene they look at; `null` = the active one. */
+      type: 'scene.show';
+      sceneId: string | null;
+    }
+  | ({
+      /** Host to clients: load these files now, a scene with them is about to be shown. */
+      type: 'scene.preload';
+    } & ScenePictures)
+  | {
+      /** Host to one user; they answer with `region.answer`. */
+      type: 'region.question';
+      question: RegionQuestion;
+    }
+  | {
+      type: 'region.notice';
+      notice: RegionNotice;
+    }
+  | {
       type: 'snapshot';
       seq: number;
       worldId: string;
@@ -638,6 +692,10 @@ export type StateWireMessage =
         | 'VALIDATION_FAILED'
         | 'PAUSED'
         | 'COLLISION_BLOCKED'
+        /** The door is locked. */
+        | 'LOCKED'
+        /** No creature of the player is close enough. */
+        | 'OUT_OF_REACH'
         | 'INTERNAL_ERROR';
       message: string;
       correction?: WireDeltaOp;
@@ -725,7 +783,22 @@ export type EphemeralWireMessage =
       color: string;
       /** `pull`: how close the GM looks at the scene. */
       zoom?: number;
+    }
+  | {
+      /** Somebody has opened, closed or locked a door: those who are close hear it. */
+      type: 'door.sound';
+      userId: string;
+      sceneId: string;
+      kind: 'open' | 'close' | 'lock' | 'unlock';
+      /** The door; `null` for players who must not know of it. */
+      wallId: string | null;
+      /** Its set of sounds. */
+      sound: string | null;
+      /** How loud it is for the one who gets the message, when they do not know where the door is. */
+      volume: number;
     };
+
+export type DoorSoundMessage = Extract<EphemeralWireMessage, { type: 'door.sound' }>;
 
 /** Where somebody's cursor is and what they measure. */
 export type PresenceMessage = Extract<EphemeralWireMessage, { type: 'cursor' | 'ruler.preview' }>;

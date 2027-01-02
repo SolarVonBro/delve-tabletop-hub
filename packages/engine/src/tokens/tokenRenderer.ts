@@ -320,6 +320,8 @@ export function shownTokenEffects(
  */
 export class TokenLayerRenderer {
   public readonly tokensLayer: Container;
+  /** Tokens that are sensed without being seen: neither the fog nor the darkness covers them. */
+  public readonly sensedLayer: Container;
   /**
    * What Foundry draws in its interface group (`Token` itself, while `token.mesh` is in the primary group):
    * a neighbouring token, a roof or darkness never covers a bar or a name.
@@ -336,6 +338,10 @@ export class TokenLayerRenderer {
     this.tokensLayer.label = 'delve-tokens-container';
     this.tokensLayer.sortableChildren = true;
 
+    this.sensedLayer = new Container();
+    this.sensedLayer.label = 'delve-tokens-sensed';
+    this.sensedLayer.sortableChildren = true;
+
     this.tokensInterface = new Container();
     this.tokensInterface.label = 'delve-tokens-interface';
     this.tokensInterface.sortableChildren = true;
@@ -351,17 +357,20 @@ export class TokenLayerRenderer {
   sync(opts: TokenRendererSyncOptions): void {
     const activeIds = new Set<string>();
     let visibleCount = 0;
-    let zIndex = 0;
 
-    for (const state of opts.tokens) {
+    // Tiles and drawings stand between the tokens by these numbers (`stackAmongTokens`)
+    for (const [zIndex, state] of opts.tokens.entries()) {
       activeIds.add(state.id);
       let node = this.nodes.get(state.id);
       if (!node) {
         node = this.createNode(state);
         this.nodes.set(state.id, node);
-        this.tokensLayer.addChild(node.root);
         this.tokensInterface.addChild(node.overlay, node.ui);
       }
+
+      const isImprecise = opts.impreciseTokenIds?.has(state.id) ?? false;
+      const layer = isImprecise ? this.sensedLayer : this.tokensLayer;
+      if (node.root.parent !== layer) layer.addChild(node.root);
 
       const inViewport = boundsIntersectsRect(opts.visibleBounds, state.footprint.boundingRect);
       node.root.visible = inViewport;
@@ -382,11 +391,9 @@ export class TokenLayerRenderer {
       node.overlay.zIndex = zIndex;
       node.ui.position.set(state.renderX, state.renderY);
       node.ui.zIndex = opts.tokens.length + zIndex;
-      zIndex += 1;
 
       const isOwner = opts.ownerTokenIds?.has(state.id) ?? false;
       const isSecretHidden = state.document.disposition === 'secret' && !opts.isGm && !isOwner;
-      const isImprecise = opts.impreciseTokenIds?.has(state.id) ?? false;
       const isMonochrome = opts.monochromeTokenIds?.has(state.id) ?? false;
 
       const dispColor = this.resolveDispositionColor(state.document, isOwner);

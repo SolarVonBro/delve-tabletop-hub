@@ -24,6 +24,8 @@ import { conditionIcons, type LinkedCondition } from '../actors/conditionState.j
 import { specialResources } from '../crafting/resources.js';
 import { focusPoolOf } from '../spells/index.js';
 import { pf2eAuraToTokenAura } from '../combat/auras.js';
+import { baseReachFt } from '../combat/tokenGeometry.js';
+import { followsVisionRules, hearingRangeOf } from '../scene/environment.js';
 import type { Pf2eAuraDefinition, TokenOverridesState } from '../rules/elements/index.js';
 
 const SIZE_LINKABLE_TYPES = new Set(['character', 'npc', 'familiar', 'vehicle']);
@@ -332,7 +334,7 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
     // 3. Rules-Based Vision (RBV): sync Actor senses & blinded/deafened -> sight & detectionModes
     //    Like the system, only for tokens whose vision is enabled: switching it off is the GM's choice
     if (
-      ctx.rulesBasedVision !== false &&
+      followsVisionRules(ctx.scene, ctx.rulesBasedVision !== false) &&
       token.sight.enabled &&
       (prepared.type === 'character' || prepared.type === 'npc' || prepared.type === 'familiar')
     ) {
@@ -356,6 +358,8 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
       const trueSense = senses.find((s) => s.type === 'truesight' || s.type === 'true-seeing');
       const blindSense = senses.find((s) => s.type === 'blindsight' || s.type === 'thoughtsense');
 
+      /** How far it sees in the dark; `null` without limit. */
+      const darkRange = hasGreaterDv ? null : dvSense ? (dvSense.range ?? null) : 0;
       const nextSight = { ...token.sight };
       if (isBlinded) {
         nextSight.visionMode = 'blindness';
@@ -363,7 +367,7 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
         nextSight.saturation = -1;
       } else if (hasGreaterDv || dvSense) {
         nextSight.visionMode = 'darkvision';
-        nextSight.range = dvSense?.range ?? 0;
+        nextSight.range = darkRange;
         nextSight.saturation = -1;
       } else if (hasLlv) {
         nextSight.visionMode = 'lightAmplification';
@@ -379,7 +383,7 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
       const detModes: TokenDocument['detectionModes'] = [];
       if (!isBlinded) {
         detModes.push({ id: 'lightPerception', enabled: true, range: null });
-        detModes.push({ id: 'basicSight', enabled: true, range: null });
+        detModes.push({ id: 'basicSight', enabled: true, range: darkRange });
         if (hasLlv) detModes.push({ id: 'lowLightVision', enabled: true, range: null });
         if (dvSense) detModes.push({ id: 'darkvision', enabled: true, range: dvSense.range });
         if (hasGreaterDv) detModes.push({ id: 'greaterDarkvision', enabled: true, range: null });
@@ -389,7 +393,7 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
           detModes.push({ id: 'truesight', enabled: true, range: trueSense.range ?? 60 });
       }
       if (!isDeafened) {
-        detModes.push({ id: 'hearing', enabled: true, range: null });
+        detModes.push({ id: 'hearing', enabled: true, range: hearingRangeOf(ctx.scene) });
       }
       if (tremorSense) {
         detModes.push({ id: 'feelTremor', enabled: true, range: tremorSense.range ?? 30 });
@@ -683,3 +687,16 @@ export const PF2E_TOKEN_SYNC_PROVIDER: TokenSyncProvider = {
     return Math.max(5, Number(speeds.land ?? 25) || 25);
   },
 };
+
+/** Creatures and parties that open doors. */
+const DOOR_USERS: ReadonlySet<string> = new Set(['character', 'npc', 'familiar', 'party']);
+
+/**
+ * `DoorControlPF2e`: how far a creature reaches to a door. One without any reach still opens the doors
+ * of the squares next to it.
+ */
+export function doorReachFt(actor: ActorDocument, token: TokenDocument): number | null {
+  if (!DOOR_USERS.has(actor.type)) return null;
+  const prepared = actor.system.derived ? actor : preparePf2eActor(actor, livePreparation());
+  return Math.max(5, baseReachFt(token, prepared, 'manipulate'));
+}

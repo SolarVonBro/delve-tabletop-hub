@@ -14,6 +14,7 @@ const grid: GridConfig = {
   offsetX: 0,
   offsetY: 0,
   thickness: 1,
+  style: 'solidLines',
   diagonals: '5-10-5',
 };
 

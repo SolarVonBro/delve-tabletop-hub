@@ -1,10 +1,10 @@
 import { shallowRef, type ShallowRef } from 'vue';
 import type { SceneDocument } from '@delve/shared';
 
-export interface SceneHistoryEntry {
+export interface SceneHistoryEntry<T = SceneDocument> {
   label: string;
-  before: SceneDocument;
-  after: SceneDocument;
+  before: T;
+  after: T;
   coalesceKey?: string;
   timestamp: number;
 }
@@ -18,7 +18,8 @@ export interface SceneHistoryState {
   redoLabel: string | null;
 }
 
-const same = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
+const same = (a: unknown, b: unknown): boolean =>
+  a === b || JSON.stringify(a) === JSON.stringify(b);
 
 type Entry = { readonly id: string };
 const isList = (value: unknown): value is Entry[] =>
@@ -59,12 +60,12 @@ function applyToList(from: Entry[], to: Entry[], current: Entry[]): Entry[] {
  * Coalesces rapid live-edit updates (e.g. slider drags inside a config window)
  * sharing the same `coalesceKey` within `coalesceWindowMs` into a single Ctrl+Z step.
  */
-export class SceneHistoryManager {
+export class SceneHistoryManager<T extends object = SceneDocument> {
   private readonly maxEntries: number;
   private readonly coalesceWindowMs: number;
-  private baseline: SceneDocument | null = null;
-  private undoStack: SceneHistoryEntry[] = [];
-  private redoStack: SceneHistoryEntry[] = [];
+  private baseline: T | null = null;
+  private undoStack: SceneHistoryEntry<T>[] = [];
+  private redoStack: SceneHistoryEntry<T>[] = [];
 
   public readonly state: ShallowRef<SceneHistoryState> = shallowRef({
     canUndo: false,
@@ -80,14 +81,14 @@ export class SceneHistoryManager {
     this.coalesceWindowMs = options.coalesceWindowMs ?? 600;
   }
 
-  reset(initialScene: SceneDocument | null): void {
+  reset(initialScene: T | null): void {
     this.baseline = initialScene ? structuredClone(initialScene) : null;
     this.undoStack = [];
     this.redoStack = [];
     this.syncState();
   }
 
-  getBaseline(): SceneDocument | null {
+  getBaseline(): T | null {
     return this.baseline ? structuredClone(this.baseline) : null;
   }
 
@@ -96,7 +97,7 @@ export class SceneHistoryManager {
    * Returns true if a history entry was recorded or coalesced.
    */
   commit(
-    nextScene: SceneDocument,
+    nextScene: T,
     label: string,
     options: { coalesceKey?: string; now?: number } = {},
   ): boolean {
@@ -146,19 +147,31 @@ export class SceneHistoryManager {
   }
 
   /** The scene has changed from `before` to `after` by itself (a player's move): that is no step to undo. */
-  absorb(after: SceneDocument, before: SceneDocument | null = this.baseline): void {
+  absorb(after: T, before: T | null = this.baseline): void {
     if (this.baseline && before) this.baseline = applyChange(before, after, this.baseline);
   }
 
+  /** Forgets the steps about nothing but this object: it was given up before it was anything. */
+  forgetObject(list: keyof T, id: string): void {
+    const rest = (scene: T): string =>
+      JSON.stringify({
+        ...scene,
+        updatedAt: 0,
+        [list]: (scene[list] as readonly Entry[]).filter((it) => it.id !== id),
+      });
+    this.undoStack = this.undoStack.filter(({ before, after }) => rest(before) !== rest(after));
+    this.syncState();
+  }
+
   /** Takes back what the last step changed in `current`; what others have done since stays. */
-  undo(current?: SceneDocument | null): { scene: SceneDocument; label: string } | null {
+  undo(current?: T | null): { scene: T; label: string } | null {
     const entry = this.undoStack.pop();
     if (!entry) return null;
     this.redoStack.push(entry);
     return this.step(entry.after, entry.before, current, entry.label);
   }
 
-  redo(current?: SceneDocument | null): { scene: SceneDocument; label: string } | null {
+  redo(current?: T | null): { scene: T; label: string } | null {
     const entry = this.redoStack.pop();
     if (!entry) return null;
     this.undoStack.push(entry);
@@ -166,11 +179,11 @@ export class SceneHistoryManager {
   }
 
   private step(
-    from: SceneDocument,
-    to: SceneDocument,
-    current: SceneDocument | null | undefined,
+    from: T,
+    to: T,
+    current: T | null | undefined,
     label: string,
-  ): { scene: SceneDocument; label: string } {
+  ): { scene: T; label: string } {
     const scene = structuredClone(applyChange(from, to, current ?? from));
     this.baseline = structuredClone(scene);
     this.syncState();
@@ -189,4 +202,47 @@ export class SceneHistoryManager {
       redoLabel: topRedo?.label ?? null,
     };
   }
+}
+
+const STEP_ACTIONS = [
+  'add',
+  'delete',
+  'move',
+  'rotate',
+  'resize',
+  'paste',
+  'sort',
+  'split',
+  'toggle',
+  'update',
+  'door',
+];
+const STEP_OBJECTS = [
+  'token',
+  'tile',
+  'drawing',
+  'wall',
+  'light',
+  'darkness',
+  'sound',
+  'region',
+  'note',
+  'toggle',
+  'lock',
+];
+
+/** What the canvas did (`move:wall`) in words; a label that is already text stays as it is. */
+export function sceneStepLabel(
+  reason: string,
+  t: (key: string, values?: Record<string, string>) => string,
+): string {
+  const [, action = '', object = ''] =
+    /^([a-z]+):([a-z]+?)(?:Hidden)?(?::.*)?$/i.exec(reason) ?? [];
+  if (!action) return reason;
+  if (!STEP_ACTIONS.includes(action) || !STEP_OBJECTS.includes(object))
+    return t('game.history.canvasEdit');
+  return t('game.history.step', {
+    action: t(`game.history.action.${action}`),
+    object: t(`game.history.object.${object}`),
+  });
 }

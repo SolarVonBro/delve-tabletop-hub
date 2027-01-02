@@ -18,12 +18,11 @@ const grid: GridConfig = {
   offsetX: 0,
   offsetY: 0,
   thickness: 1,
+  style: 'solidLines',
   diagonals: '5-10-5',
 };
 
-function place(
-  tokens: Record<string, Partial<TokenDocument>>,
-): Record<string, TokenVisualState> {
+function place(tokens: Record<string, Partial<TokenDocument>>): Record<string, TokenVisualState> {
   const manager = new TokenManager({ grid, isGm: true, profile: 'balanced' });
   manager.setTokens(Object.entries(tokens).map(([id, t]) => createDocument('Token', t, { id })));
   return Object.fromEntries(Object.keys(tokens).map((id) => [id, manager.getVisualState(id)!]));

@@ -15,6 +15,7 @@ import { hudSidebarMessagesEn, hudSidebarMessagesRu } from './i18n/hudSidebarMes
 import { itemMessagesEn, itemMessagesRu } from './i18n/itemMessages';
 import { tradeMessagesEn, tradeMessagesRu } from './i18n/tradeMessages';
 import { canvasToolMessagesEn, canvasToolMessagesRu } from './i18n/canvasToolMessages';
+import { regionMessagesEn, regionMessagesRu } from './i18n/regionMessages';
 
 async function boot(): Promise<void> {
   const params = new URLSearchParams(window.location.search);
@@ -64,8 +65,10 @@ async function boot(): Promise<void> {
   ui.i18n.registerMessages('en', itemMessagesEn);
   ui.i18n.registerMessages('ru', tradeMessagesRu);
   ui.i18n.registerMessages('ru', canvasToolMessagesRu);
+  ui.i18n.registerMessages('ru', regionMessagesRu);
   ui.i18n.registerMessages('en', tradeMessagesEn);
   ui.i18n.registerMessages('en', canvasToolMessagesEn);
+  ui.i18n.registerMessages('en', regionMessagesEn);
   createApp(App).use(ui).mount('#app');
 }
 

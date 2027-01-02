@@ -5,6 +5,7 @@ import {
   DuiEmptyState,
   DuiIcon,
   DuiIconButton,
+  DuiNumberField,
   DuiSegmented,
   DuiTextField,
   pushToast,
@@ -12,15 +13,17 @@ import {
   useWindows,
 } from '@delve/ui';
 import {
+  acceptsMedia,
   assetRef,
   mediaKindOf,
+  type AcceptedMedia,
   type AssetLibrary,
   type AssetLibraryIndex,
   type LibraryFile,
   type LibraryFolder,
-  type LibraryUpload,
-  type MediaKind,
 } from '../../state/assetLibrary';
+import { writeDragPayload } from '../../state/dragDrop';
+import { readUpload } from '../../state/mediaFiles';
 
 export interface FileBrowserHostApi {
   library: AssetLibrary;
@@ -30,16 +33,27 @@ export interface FileBrowserHostApi {
   onCreateScene: (file: LibraryFile) => void;
 }
 
+/** Foundry `TilesLayer` browser: a picker with the size of a square in the pictures. */
+export interface TileBrowserApi {
+  /** How many pixels of a picture go for a square of the map. */
+  readonly tileSize: number;
+  setTileSize(size: number): void;
+  /** Puts the file in the middle of the view. */
+  place(file: LibraryFile): void;
+}
+
 const props = withDefaults(
   defineProps<{
     host: FileBrowserHostApi;
     windowId: string;
     /** Media kinds the picker offers; `all` in plain browsing. */
-    accept?: MediaKind | 'all';
+    accept?: AcceptedMedia;
     /** Pick mode: called with `asset:<hash>` when the user confirms a file. */
     onPick?: ((ref: string, file: LibraryFile) => void) | null;
+    /** The tile browser: files are dragged to the map as tiles. */
+    tiles?: TileBrowserApi | null;
   }>(),
-  { accept: 'all', onPick: null },
+  { accept: 'all', onPick: null, tiles: null },
 );
 
 const { t } = useI18n();
@@ -48,7 +62,7 @@ const windows = useWindows();
 const index = shallowRef<AssetLibraryIndex>(props.host.library.snapshot());
 const folderId = ref<string | null>(null);
 const query = ref('');
-const kind = ref<MediaKind | 'all'>(props.accept);
+const kind = ref<AcceptedMedia>(props.accept);
 const selectedKey = ref<string | null>(null);
 const uploading = ref(false);
 const dragOver = ref(false);
@@ -72,9 +86,19 @@ onUnmounted(() => unsub?.());
 const fileKey = (f: LibraryFile) => `${f.folderId ?? ''}:${f.hash}`;
 
 const kindOptions = computed(() =>
-  (['all', 'image', 'audio', 'video'] as const)
-    .filter((k) => props.accept === 'all' || k === props.accept)
-    .map((k) => ({ value: k, label: t(`files.kind.${k}`) })),
+  (['all', 'picture', 'image', 'audio', 'video'] as const)
+    .filter(
+      (k) =>
+        k === props.accept || (k !== 'picture' && k !== 'all' && acceptsMedia(props.accept, k)),
+    )
+    .map((k) => ({ value: k, label: t(`files.kind.${k === 'picture' ? 'all' : k}`) })),
+);
+
+const uploadTypes = computed(() =>
+  (['image', 'audio', 'video'] as const)
+    .filter((k) => acceptsMedia(props.accept, k))
+    .map((k) => `${k}/*`)
+    .join(),
 );
 
 const folders = computed<LibraryFolder[]>(() => {
@@ -143,32 +167,11 @@ function iconFor(f: LibraryFile): string {
   return k === 'audio' ? 'music' : k === 'video' ? 'film' : k === 'image' ? 'image' : 'file';
 }
 
-async function readImageSize(file: File): Promise<{ width: number; height: number } | null> {
-  if (!file.type.startsWith('image/') || typeof createImageBitmap !== 'function') return null;
-  try {
-    const bmp = await createImageBitmap(file);
-    const size = { width: bmp.width, height: bmp.height };
-    bmp.close();
-    return size;
-  } catch {
-    return null;
-  }
-}
-
 async function uploadFiles(list: FileList | readonly File[] | null): Promise<void> {
   if (!list || list.length === 0 || !props.host.isGm) return;
   uploading.value = true;
   try {
-    const uploads: LibraryUpload[] = [];
-    for (const file of Array.from(list)) {
-      const size = await readImageSize(file);
-      uploads.push({
-        name: file.name,
-        type: file.type || 'application/octet-stream',
-        bytes: new Uint8Array(await file.arrayBuffer()),
-        ...(size ?? {}),
-      });
-    }
+    const uploads = await Promise.all(Array.from(list, readUpload));
     const res = await props.host.library.addFiles(uploads, folderId.value);
     if (res.added.length > 0) {
       pushToast({ title: t('files.uploaded', { n: res.added.length }), tone: 'success' });
@@ -239,6 +242,13 @@ function pick(file: LibraryFile | null = selected.value): void {
 }
 
 function onFileDragStart(ev: DragEvent, f: LibraryFile): void {
+  writeDragPayload(ev, {
+    kind: 'File',
+    id: f.hash,
+    name: f.name,
+    ...(props.tiles ? { tileSize: props.tiles.tileSize } : {}),
+  });
+  // A text field takes the reference
   ev.dataTransfer?.setData('text/plain', assetRef(f.hash));
 }
 </script>
@@ -266,7 +276,7 @@ function onFileDragStart(ev: DragEvent, f: LibraryFile): void {
           type="file"
           class="fb-hidden-input"
           multiple
-          :accept="accept === 'all' ? 'image/*,audio/*,video/*' : `${accept}/*`"
+          :accept="uploadTypes"
           data-testid="file-browser-input"
           @change="uploadFiles(($event.target as HTMLInputElement).files)"
         />
@@ -318,6 +328,20 @@ function onFileDragStart(ev: DragEvent, f: LibraryFile): void {
       </template>
     </nav>
 
+    <div v-if="tiles" class="fb-tiles" data-testid="tile-browser">
+      <DuiNumberField
+        :model-value="tiles.tileSize"
+        :label="t('files.tileSize')"
+        :min="8"
+        :max="1024"
+        :step="1"
+        size="sm"
+        data-testid="tile-browser-size"
+        @update:model-value="$event !== null && tiles.setTileSize($event)"
+      />
+      <p class="fb-hint">{{ t('files.tileHint') }}</p>
+    </div>
+
     <div class="fb-body">
       <div class="fb-grid" role="listbox" :aria-label="t('files.listLabel')">
         <button
@@ -342,11 +366,16 @@ function onFileDragStart(ev: DragEvent, f: LibraryFile): void {
           :data-testid="`file-${f.hash.slice(0, 12)}`"
           draggable="true"
           @click="selectedKey = fileKey(f)"
-          @dblclick="onPick ? pick(f) : undefined"
+          @dblclick="tiles ? tiles.place(f) : onPick ? pick(f) : undefined"
           @dragstart="onFileDragStart($event, f)"
         >
           <span class="fb-thumb">
-            <img v-if="thumbs[f.hash]" :src="thumbs[f.hash]" alt="" loading="lazy" />
+            <img
+              v-if="mediaKindOf(f.mimeType) === 'image' && thumbs[f.hash]"
+              :src="thumbs[f.hash]"
+              alt=""
+              loading="lazy"
+            />
             <DuiIcon v-else :name="iconFor(f)" :size="30" />
           </span>
           <span class="fb-name">{{ f.name }}</span>
@@ -421,7 +450,17 @@ function onFileDragStart(ev: DragEvent, f: LibraryFile): void {
               {{ t('files.pick') }}
             </DuiButton>
             <DuiButton
-              v-if="host.isGm && mediaKindOf(selected.mimeType) === 'image'"
+              v-if="tiles"
+              size="sm"
+              variant="primary"
+              data-testid="tile-browser-place"
+              @click="tiles.place(selected)"
+            >
+              <DuiIcon name="plus" :size="14" />
+              {{ t('files.placeTile') }}
+            </DuiButton>
+            <DuiButton
+              v-if="host.isGm && !tiles && mediaKindOf(selected.mimeType) === 'image'"
               size="sm"
               variant="secondary"
               data-testid="file-browser-create-scene"
@@ -470,6 +509,15 @@ function onFileDragStart(ev: DragEvent, f: LibraryFile): void {
 }
 .fb-toolbar > :first-child {
   flex: 1 1 180px;
+}
+.fb-tiles {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  gap: 12px;
+  align-items: end;
+}
+.fb-tiles .fb-hint {
+  margin: 0;
 }
 .fb-hidden-input {
   display: none;

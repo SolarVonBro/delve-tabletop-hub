@@ -29,7 +29,9 @@ import type {
   HudActionProvider,
   ItemTypeDefinition,
   LifecycleHookEvents,
+  RegionBehaviorContext,
   RegionBehaviorHandler,
+  SceneFeatureField,
   SettingChange,
   SettingDefinition,
   SheetRegistration,
@@ -94,6 +96,7 @@ export class ExtensionRegistry {
   private readonly hudProviders: Array<ScopedEntry<HudActionProvider>> = [];
   private tokenHudProvider: ScopedEntry<TokenHudModelProvider> | null = null;
   private tokenSyncProvider: ScopedEntry<TokenSyncProvider> | null = null;
+  private sceneFields: ScopedEntry<readonly SceneFeatureField[]> | null = null;
   private readonly compendiumPacks = new Map<string, ScopedEntry<CompendiumPackRegistration>>();
   private compendiumBrowser: ScopedEntry<SystemCompendiumBrowserRegistration> | null = null;
   private characterBuilder: ScopedEntry<CharacterBuilderRegistration> | null = null;
@@ -279,14 +282,11 @@ export class ExtensionRegistry {
     };
   }
 
-  async invokeRegionBehavior(
-    type: string,
-    ctx: { event: string; regionId: string; tokenId: string; config: Record<string, unknown> },
-  ): Promise<boolean> {
+  async invokeRegionBehavior(type: string, ctx: RegionBehaviorContext): Promise<boolean> {
     const entry = this.regionBehaviors.get(type);
     if (!entry) return false;
     try {
-      await entry.item.onEvent(ctx);
+      await entry.item.onEvent?.(ctx);
       return true;
     } catch (err) {
       this.recordError(entry.pluginId, 'regionBehavior', err);
@@ -593,6 +593,21 @@ export class ExtensionRegistry {
       this.recordError(this.tokenHudProvider.pluginId, 'hud', err);
       return null;
     }
+  }
+
+  registerSceneFields(pluginId: string, fields: readonly SceneFeatureField[]): Disposable {
+    this.sceneFields = { pluginId, item: fields };
+    return () => {
+      if (this.sceneFields?.pluginId === pluginId) this.sceneFields = null;
+    };
+  }
+
+  /** What the system keeps about a whole scene, and under which name in its flags. */
+  getSceneFields(): {
+    readonly scope: string;
+    readonly fields: readonly SceneFeatureField[];
+  } | null {
+    return this.sceneFields && { scope: this.sceneFields.pluginId, fields: this.sceneFields.item };
   }
 
   registerTokenSyncProvider(pluginId: string, provider: TokenSyncProvider): Disposable {

@@ -1,8 +1,8 @@
 import type { TokenDocument } from '@delve/shared';
 import type { Point } from '../math/index.js';
-import type { WallBvh } from '../walls/bvh.js';
-import { getEffectiveWallRestriction, proximityWallBlocksAtDistance } from '../walls/presets.js';
-import { headingDegToMathRad } from './visibilityPolygon.js';
+import { segmentIntersectSegment, type WallBvh } from '../walls/bvh.js';
+import { getEffectiveWallRestriction, thresholdReach } from '../walls/presets.js';
+import { headingDegToMathRad, pointInVisibilityPolygon } from './visibilityPolygon.js';
 
 export type DetectionModeId = TokenDocument['detectionModes'][number]['id'];
 
@@ -13,6 +13,8 @@ export interface DarknessZoneInput {
   elevation: number;
   /** PF2e-compatible magical darkness rank (0 = non-magical darkness, 1..10 = magical darkness). */
   darknessRank: number;
+  /** Its edge: nobody sees past it who does not see in the darkness itself. */
+  outline?: Float32Array;
 }
 
 export interface IlluminatedPointState {
@@ -39,8 +41,8 @@ export interface DetectionEvaluationContext {
   bvh: WallBvh;
   gridSize: number;
   gridDistance: number;
-  globalDarkness: number;
-  globalLightEnabled: boolean;
+  /** Light everywhere in the scene (`ambientLightLevel`). */
+  ambientLevel: number;
   darknessZones: readonly DarknessZoneInput[];
   /** Optional light level evaluator at any world point. */
   evaluateIllumination?: (point: Point, elevation: number) => IlluminatedPointState;
@@ -57,9 +59,50 @@ export function hasTokenStatus(token: TokenDocument, statusName: string): boolea
   return token.statusEffects.some((s) => s.toLowerCase().split(':')[0] === lower);
 }
 
+/** Half of the longer side of a token, in pixels. */
+export function tokenRadius(
+  token: Pick<TokenDocument, 'width' | 'height'>,
+  gridSize: number,
+): number {
+  return Math.max(token.width, token.height) * gridSize * 0.5;
+}
+
 /** Blinded condition or the `blindness` vision mode: no sight beyond the token's own space. */
 export function isTokenBlinded(token: TokenDocument): boolean {
   return token.sight.visionMode === 'blindness' || hasTokenStatus(token, 'blinded');
+}
+
+/** Whether the token sees in and through a darkness of this rank. */
+export function piercesDarkness(token: TokenDocument, rank: number): boolean {
+  if (!token.sight.enabled || isTokenBlinded(token)) return false;
+  const has = (id: DetectionModeId): boolean =>
+    token.detectionModes.some((mode) => mode.enabled && mode.id === id);
+  if (has('greaterDarkvision')) return true;
+  const { visionMode } = token.sight;
+  return (
+    rank < 1 && (visionMode === 'darkvision' || visionMode === 'monochromatic' || has('darkvision'))
+  );
+}
+
+/** How far (units of the scene) the token sees where there is no light. */
+export function sightRangeOf(token: TokenDocument): number {
+  const ranges = token.detectionModes
+    .filter(({ id, enabled }) => enabled && (id === 'darkvision' || id === 'greaterDarkvision'))
+    .map(({ range }) => range ?? Infinity);
+  return Math.max(token.sight.range ?? Infinity, ...ranges);
+}
+
+/** Whether the darkness lies between the two points, neither counting as inside at `to`. */
+function crossesOutline(outline: Float32Array, from: Point, to: Point): boolean {
+  if (pointInVisibilityPolygon(to, outline)) return false;
+  for (let i = 0, j = outline.length - 2; i < outline.length; j = i, i += 2) {
+    if (
+      segmentIntersectSegment(from, to, outline[j]!, outline[j + 1]!, outline[i]!, outline[i + 1]!)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isWithinCone(
@@ -79,7 +122,7 @@ function isWithinCone(
 
 /**
  * Tests direct line-of-sight / line-of-effect between two points through the Wall BVH,
- * honoring normal, one-way, terrain (pass 1st, block 2nd), proximity/window walls, and elevation.
+ * honoring normal, one-way, terrain (pass 1st, block 2nd) and threshold walls (windows), and elevation.
  */
 export function hasLineOfSense(
   bvh: WallBvh,
@@ -87,6 +130,8 @@ export function hasLineOfSense(
   to: Point,
   channel: 'move' | 'sight' | 'light' | 'sound',
   elevation = 0,
+  /** Radius of the token at `from`: thresholds of walls count from its edge. */
+  externalRadius = 0,
 ): boolean {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
@@ -104,10 +149,9 @@ export function hasLineOfSense(
   for (const hit of hits) {
     const restriction = getEffectiveWallRestriction(hit.entry.wall, channel, from, elevation);
     if (restriction === 'normal') return false;
-    if (restriction === 'proximity') {
-      if (proximityWallBlocksAtDistance(hit.entry.wall, channel, hit.t)) {
-        return false;
-      }
+    if (restriction === 'proximity' || restriction === 'distance') {
+      const reach = thresholdReach(hit.entry.wall, channel, from, bvh.unitPx, externalRadius);
+      if (reach < dist) return false;
       continue;
     }
     if (restriction === 'limited') {
@@ -176,10 +220,7 @@ export function evaluateTokenDetection(
   // Build effective detection modes list (always include basicSight/lightPerception if sight.enabled & not blinded)
   const modes = new Map<DetectionModeId, number>();
   if (observer.sight.enabled && !isObserverBlinded) {
-    const basicRangePx =
-      observer.sight.range > 0
-        ? unitsToPixels(observer.sight.range, ctx.gridSize, ctx.gridDistance)
-        : Infinity;
+    const basicRangePx = unitsToPixels(observer.sight.range, ctx.gridSize, ctx.gridDistance);
     modes.set('basicSight', basicRangePx);
     modes.set('lightPerception', Infinity);
     if (
@@ -215,10 +256,25 @@ export function evaluateTokenDetection(
   let cachedSightLos: boolean | null = null;
   const checkSightLos = (): boolean => {
     if (cachedSightLos === null) {
-      cachedSightLos = hasLineOfSense(ctx.bvh, obsCenter, tgtCenter, 'sight', observer.elevation);
+      cachedSightLos = hasLineOfSense(
+        ctx.bvh,
+        obsCenter,
+        tgtCenter,
+        'sight',
+        observer.elevation,
+        tokenRadius(observer, ctx.gridSize),
+      );
     }
     return cachedSightLos;
   };
+
+  const isBehindDarkness = (): boolean =>
+    ctx.darknessZones.some(
+      ({ outline, darknessRank }) =>
+        outline !== undefined &&
+        !piercesDarkness(observer, darknessRank) &&
+        crossesOutline(outline, obsCenter, tgtCenter),
+    );
 
   // 0. Foundry Core seeAll / senseAll
   const seeAllRange = modes.get('seeAll');
@@ -271,7 +327,14 @@ export function evaluateTokenDetection(
     !isTargetInvisible ||
     (modes.get('seeInvisibility') !== undefined && distPx <= modes.get('seeInvisibility')!);
 
-  if (!isTargetUndetected && !isTargetHidden && canSeeInvisible && inCone && checkSightLos()) {
+  if (
+    !isTargetUndetected &&
+    !isTargetHidden &&
+    canSeeInvisible &&
+    inCone &&
+    checkSightLos() &&
+    !isBehindDarkness()
+  ) {
     // 3a. Greater Darkvision: sees through magical True Darkness AND ambient darkness!
     const greaterDvRange = modes.get('greaterDarkvision');
     if (greaterDvRange !== undefined && distPx <= greaterDvRange) {
@@ -319,22 +382,18 @@ export function evaluateTokenDetection(
         };
       }
 
-      // 3d. Basic Sight / Light Perception: requires lit area (bright or dim light, not darkness)
-      const basicRange = Math.max(
-        modes.get('basicSight') ?? -1,
-        modes.get('lightPerception') ?? -1,
-      );
-      if (
-        basicRange >= 0 &&
-        distPx <= basicRange &&
-        !illum.inDarknessSource &&
-        illum.lightLevel >= 0.45
-      ) {
+      // 3d. Light Perception needs light on the target, Basic Sight only that it is near enough
+      const isLit = illum.lightLevel >= 0.25 && distPx <= (modes.get('lightPerception') ?? -1);
+      if (!illum.inDarknessSource && (isLit || distPx <= (modes.get('basicSight') ?? -1))) {
         return {
           tokenId: target.id,
           visible: true,
           precision: 'precise',
-          detectedBy: isTargetInvisible ? 'seeInvisibility' : 'basicSight',
+          detectedBy: isTargetInvisible
+            ? 'seeInvisibility'
+            : isLit
+              ? 'lightPerception'
+              : 'basicSight',
           monochrome: false,
         };
       }
@@ -437,12 +496,34 @@ function computeDefaultPointIllumination(
     }
   }
 
-  const ambientLight = ctx.globalLightEnabled
-    ? 1 - ctx.globalDarkness
-    : Math.max(0, 1 - ctx.globalDarkness * 1.4);
   return {
-    lightLevel: inDarknessSource ? 0 : ambientLight,
+    lightLevel: inDarknessSource ? 0 : ctx.ambientLevel,
     darknessRank: highestDarknessRank,
     inDarknessSource,
   };
+}
+
+/** Senses that show the place itself, not only the creature in it. */
+const SIGHT_MODES: ReadonlySet<DetectionModeId> = new Set([
+  'basicSight',
+  'lightPerception',
+  'lowLightVision',
+  'darkvision',
+  'greaterDarkvision',
+  'truesight',
+  'seeAll',
+]);
+
+/** Whether a token sees a point of the scene (a door, a pin) at its own height. */
+export function seesPoint(
+  observer: TokenDocument,
+  point: Point,
+  ctx: DetectionEvaluationContext,
+): boolean {
+  const eyes = {
+    ...observer,
+    detectionModes: observer.detectionModes.filter(({ id }) => SIGHT_MODES.has(id)),
+  };
+  const target = { ...observer, id: '', ...point, width: 0, height: 0, hidden: false };
+  return evaluateTokenDetection(eyes, { ...target, statusEffects: [] }, ctx).visible;
 }

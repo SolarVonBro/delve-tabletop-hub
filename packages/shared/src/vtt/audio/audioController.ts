@@ -4,6 +4,8 @@ import {
   type AmbientSoundDocument,
   type PlaylistDocument,
   type PlaylistSoundDocument,
+  type SceneDocument,
+  type SoundEffect,
 } from '../../documents/index.js';
 import { cloneDefault } from '../../schema/index.js';
 
@@ -14,134 +16,132 @@ export interface AudioChannelState {
   muted: boolean;
 }
 
-export interface SpatialListener {
-  x: number;
-  y: number;
-  elevation: number;
+/** Somebody on the scene who hears: a token, or the pointer of the GM. */
+export interface SoundListener {
+  readonly x: number;
+  readonly y: number;
+  readonly elevation: number;
 }
 
-export interface SpatialAudioOptions {
-  /** Pixels per scene distance unit (e.g., 100 px / 5 ft = 20 px/ft). */
-  pixelsPerDistanceUnit: number;
-  sceneDarkness?: number;
-  /** Optional wall occlusion callback (integrated with `@delve/engine` WallBvh). */
-  checkWallOcclusion?: (
-    fromX: number,
-    fromY: number,
-    toX: number,
-    toY: number,
-    elevation: number,
-  ) => 'none' | 'muffled' | 'blocked';
-  environmentChannelVolume?: number;
+export interface SoundscapeOptions {
+  /** Pixels per unit of the scene (e.g. 100 px / 5 ft = 20 px/ft). */
+  readonly pixelsPerDistanceUnit: number;
+  readonly darkness: number;
+  /** Whether a wall stands between the sound and the listener. */
+  readonly isBlocked: (sound: AmbientSoundDocument, listener: SoundListener) => boolean;
 }
 
-export interface EvaluatedAmbientSound {
-  soundId: string;
-  path: string;
-  audible: boolean;
-  effectiveVolume: number;
-  distanceUnits: number;
-  occlusion: 'none' | 'muffled' | 'blocked';
+/** A file to play, and how. */
+export interface HeardSound {
+  readonly path: string;
+  /** The sound of the scene that is heard the loudest of those with this file. */
+  readonly soundId: string;
+  /** 0..1 */
+  readonly volume: number;
+  /** It is heard through a wall. */
+  readonly muffled: boolean;
+  readonly effect: SoundEffect;
 }
+
+/** Whether a sound plays at all: switched on, with a radius, and in its range of darkness. */
+export function isSoundOn(
+  sound: Pick<AmbientSoundDocument, 'hidden' | 'radius' | 'darkness'>,
+  darkness: number,
+): boolean {
+  return (
+    !sound.hidden &&
+    sound.radius > 0 &&
+    darkness >= sound.darkness.min &&
+    darkness <= sound.darkness.max
+  );
+}
+
+/** How loud a sound is (0..1) for the nearest of those who listen; it fades with the distance. */
+export function volumeAt(
+  source: { readonly x: number; readonly y: number },
+  listeners: ReadonlyArray<{ readonly x: number; readonly y: number }>,
+  radius: number,
+  pixelsPerDistanceUnit: number,
+): number {
+  const nearest = Math.min(...listeners.map(({ x, y }) => Math.hypot(x - source.x, y - source.y)));
+  return easedVolume(nearest / (radius * Math.max(0.01, pixelsPerDistanceUnit)));
+}
+
+/** What is left of a sound at this distance from it, as a share of its radius. */
+const easedVolume = (share: number): number =>
+  share >= 1 ? 0 : (Math.cos(Math.PI * share) + 1) / 2;
 
 /**
- * Evaluates spatial `AmbientSound` attenuation with 3D elevation distance, easing curves,
- * scene darkness window, and wall sound occlusion.
+ * What the listeners hear of the sounds of a scene (`SoundsLayer#_syncPositions` of Foundry): each sound as
+ * the one of them hears it best, and a file that several sounds share only once, the loudest. A sound that
+ * walls hold back does not go past them; another one does, but muffled.
  */
-export function evaluateAmbientSounds(
+export function hearSoundscape(
   sounds: readonly AmbientSoundDocument[],
-  listener: SpatialListener,
-  options: SpatialAudioOptions,
-): EvaluatedAmbientSound[] {
+  listeners: readonly SoundListener[],
+  options: SoundscapeOptions,
+): HeardSound[] {
   const pxPerUnit = Math.max(0.01, options.pixelsPerDistanceUnit);
-  const darkness = options.sceneDarkness ?? 0;
-  const envMultiplier = options.environmentChannelVolume ?? 1;
-  const results: EvaluatedAmbientSound[] = [];
-
+  const loudest = new Map<string, HeardSound>();
   for (const sound of sounds) {
-    if (sound.hidden || sound.radius <= 0 || sound.volume <= 0) {
-      results.push({
-        soundId: sound.id,
+    if (!sound.path || !isSoundOn(sound, options.darkness)) continue;
+    for (const listener of listeners) {
+      if (Math.abs(listener.elevation - sound.elevation) > sound.radius) continue;
+      const share =
+        Math.hypot(listener.x - sound.x, listener.y - sound.y) / (sound.radius * pxPerUnit);
+      if (share > 1) continue;
+      const volume = sound.volume * (sound.easing ? easedVolume(share) : 1);
+      if (volume <= (loudest.get(sound.path)?.volume ?? 0)) continue;
+      const blocked = share > 0 && options.isBlocked(sound, listener);
+      if (blocked && sound.walls) continue;
+      const { base, muffled } = sound.effects;
+      loudest.set(sound.path, {
         path: sound.path,
-        audible: false,
-        effectiveVolume: 0,
-        distanceUnits: Number.POSITIVE_INFINITY,
-        occlusion: 'none',
-      });
-      continue;
-    }
-
-    if (darkness < sound.darkness.min || darkness > sound.darkness.max) {
-      results.push({
         soundId: sound.id,
-        path: sound.path,
-        audible: false,
-        effectiveVolume: 0,
-        distanceUnits: Number.POSITIVE_INFINITY,
-        occlusion: 'none',
+        volume,
+        muffled: blocked,
+        effect: blocked && muffled.type !== 'none' ? muffled : base,
       });
-      continue;
     }
-
-    const dxUnits = (listener.x - sound.x) / pxPerUnit;
-    const dyUnits = (listener.y - sound.y) / pxPerUnit;
-    const dzUnits = listener.elevation - sound.elevation;
-    const distUnits = Math.hypot(dxUnits, dyUnits, dzUnits);
-
-    if (distUnits >= sound.radius) {
-      results.push({
-        soundId: sound.id,
-        path: sound.path,
-        audible: false,
-        effectiveVolume: 0,
-        distanceUnits: distUnits,
-        occlusion: 'none',
-      });
-      continue;
-    }
-
-    let occlusion: 'none' | 'muffled' | 'blocked' = 'none';
-    if (sound.walls && options.checkWallOcclusion) {
-      occlusion = options.checkWallOcclusion(
-        sound.x,
-        sound.y,
-        listener.x,
-        listener.y,
-        listener.elevation,
-      );
-    }
-
-    if (occlusion === 'blocked') {
-      results.push({
-        soundId: sound.id,
-        path: sound.path,
-        audible: false,
-        effectiveVolume: 0,
-        distanceUnits: distUnits,
-        occlusion,
-      });
-      continue;
-    }
-
-    const ratio = 1 - distUnits / sound.radius;
-    const falloff = sound.easing ? ratio * ratio : ratio;
-    const occlusionGain = occlusion === 'muffled' ? 0.35 : 1;
-    const effectiveVolume = Math.max(
-      0,
-      Math.min(1, sound.volume * falloff * occlusionGain * envMultiplier),
-    );
-
-    results.push({
-      soundId: sound.id,
-      path: sound.path,
-      audible: effectiveVolume > 0.005,
-      effectiveVolume,
-      distanceUnits: distUnits,
-      occlusion,
-    });
   }
+  return [...loudest.values()];
+}
 
-  return results;
+export type SceneMusic = Pick<SceneDocument, 'playlistId' | 'playlistSoundId'>;
+
+function start(sound: PlaylistSoundDocument): void {
+  sound.playing = true;
+  sound.startedAt = Date.now();
+}
+
+/** A track as everybody at the table hears it, whether they may see its playlist or not. */
+export interface PlayingTrack {
+  id: string;
+  playlistId: string;
+  path: string;
+  /** Before the mixer of the listener. */
+  volume: number;
+  channel: AudioChannel;
+  repeat: boolean;
+  fadeMs: number;
+  startedAt: number;
+}
+
+export function tracksPlaying(playlists: readonly PlaylistDocument[]): PlayingTrack[] {
+  return playlists.flatMap(({ id: playlistId, channel, fade, sounds }) =>
+    sounds
+      .filter(({ playing, path }) => playing && path !== '')
+      .map((sound) => ({
+        id: sound.id,
+        playlistId,
+        path: sound.path,
+        volume: sound.volume,
+        channel,
+        repeat: sound.repeat,
+        fadeMs: sound.fade ?? fade,
+        startedAt: sound.startedAt ?? 0,
+      })),
+  );
 }
 
 /**
@@ -279,11 +279,11 @@ export class AudioPlaylistController {
 
     pl.playing = true;
     if (pl.mode === 'simultaneous') {
-      for (const s of pl.sounds) s.playing = true;
+      for (const s of pl.sounds) start(s);
     } else {
       for (const s of pl.sounds) s.playing = false;
       const idx = pl.mode === 'shuffle' ? this.rng.nextInt(0, pl.sounds.length - 1) : 0;
-      pl.sounds[idx]!.playing = true;
+      start(pl.sounds[idx]!);
     }
     pl.updatedAt = Date.now();
     return cloneDefault(pl);
@@ -304,7 +304,7 @@ export class AudioPlaylistController {
     if (pl.mode !== 'simultaneous') {
       for (const s of pl.sounds) s.playing = false;
     }
-    target.playing = true;
+    start(target);
     pl.playing = true;
     pl.updatedAt = Date.now();
     return cloneDefault(pl);
@@ -336,10 +336,39 @@ export class AudioPlaylistController {
       nextIdx = (curIdx + 1) % pl.sounds.length;
     }
     const nextSound = pl.sounds[nextIdx]!;
-    nextSound.playing = true;
+    start(nextSound);
     pl.playing = true;
     pl.updatedAt = Date.now();
     return cloneDefault(nextSound);
+  }
+
+  /** A track has come to its end: the next one begins, or it falls silent, as the mode of the list says. */
+  trackEnded(playlistId: string, soundId: string): void {
+    const pl = this.playlists.get(playlistId);
+    if (!pl?.sounds.some((s) => s.id === soundId && s.playing)) return;
+    if (pl.mode === 'sequential' || pl.mode === 'shuffle') this.nextTrack(playlistId);
+    else this.stopSound(playlistId, soundId);
+  }
+
+  /**
+   * Another scene is active, or the active one has other music (`Playlists#_onChangeScene`): the old music
+   * stops and the new one begins. What both have in common plays on.
+   */
+  changeSceneMusic(before: SceneMusic | null, after: SceneMusic | null): boolean {
+    const [old, next] = [this.musicOf(before), this.musicOf(after)];
+    if (old.list === next.list && old.sound === next.sound) return false;
+    if (old.list && old.sound) this.stopSound(old.list, old.sound);
+    else if (old.list) this.stopPlaylist(old.list);
+    if (next.list && next.sound) this.playSound(next.list, next.sound);
+    else if (next.list) this.playPlaylist(next.list);
+    return true;
+  }
+
+  /** The playlist of a scene and its track, as far as they still exist. */
+  private musicOf(scene: SceneMusic | null): { list: string | null; sound: string | null } {
+    const list = this.playlists.get(scene?.playlistId ?? '');
+    const sound = list?.sounds.find(({ id }) => id === scene?.playlistSoundId);
+    return { list: list?.id ?? null, sound: sound?.id ?? null };
   }
 
   private requirePlaylist(id: string): PlaylistDocument {

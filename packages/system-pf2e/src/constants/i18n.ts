@@ -148,7 +148,12 @@ export const PF2E_I18N_RU: MessageDictionary = {
       reachEnforcement: {
         name: 'Проверка зоны досягаемости',
         hint: 'Ограничить взаимодействие игроков с объектами на карте их зоной досягаемости.',
-        choices: { corpses: 'Трупы', loot: 'Сокровища', merchants: 'Торговцы и обмен' },
+        choices: {
+          corpses: 'Трупы',
+          doors: 'Двери',
+          loot: 'Сокровища',
+          merchants: 'Торговцы и обмен',
+        },
       },
       statusEffectShowCombatMessage: {
         name: 'Показывать состояния в бою',
@@ -407,7 +412,7 @@ export const PF2E_I18N_EN: MessageDictionary = {
       reachEnforcement: {
         name: 'Reach Enforcement',
         hint: 'Enforce reach when players attempt to interact with certain objects on the canvas.',
-        choices: { corpses: 'Corpses', loot: 'Loot', merchants: 'Traders' },
+        choices: { corpses: 'Corpses', doors: 'Doors', loot: 'Loot', merchants: 'Traders' },
       },
       statusEffectShowCombatMessage: {
         name: 'Show Conditions during Encounters',

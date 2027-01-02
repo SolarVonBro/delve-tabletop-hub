@@ -50,6 +50,12 @@ describe('aura rules', () => {
     ]);
   });
 
+  it('are off while their condition does not hold: a blessing is not handed on', () => {
+    expect(auras({ radius: 15, predicate: [{ or: [] }] })).toEqual([]);
+    expect(auras({ radius: 15, predicate: ['self:signature:someone-else'] })).toEqual([]);
+    expect(auras({ radius: 15, predicate: [{ and: [] }] })).toHaveLength(1);
+  });
+
   it('without a slug are named after their items, so those of two items stay apart', () => {
     const batches = ['Banner', 'Lantern'].map((itemName) => ({
       source: `item:${itemName}`,

@@ -162,9 +162,8 @@ describe('Core & Embedded VTT Document Schemas', () => {
       sounds: [createDocument('AmbientSound', { x: 100, y: 100, radius: 25 })],
       tiles: [
         createDocument('Tile', {
-          overhead: true,
           elevation: 20,
-          occlusion: { mode: 'roof', alpha: 0 },
+          occlusion: { mode: 'fade', alpha: 0 },
         }),
       ],
       tokens: [
@@ -195,18 +194,20 @@ describe('Core & Embedded VTT Document Schemas', () => {
               targetElevation: 10,
               mode: 'set',
             }),
-            createDocument('RegionBehavior', { type: 'movementCost', multiplier: 2 }),
+            createDocument('RegionBehavior', {
+              type: 'movementCost',
+              difficulties: { walk: 2, fly: null },
+            }),
             createDocument('RegionBehavior', {
               type: 'teleport',
-              destinationX: 400,
-              destinationY: 400,
+              destinations: [{ sceneId: 'scene-2', regionId: 'region-2' }],
             }),
-            createDocument('RegionBehavior', { type: 'darkness', darknessRank: 3 }),
+            createDocument('RegionBehavior', { type: 'darkness', mode: 'darken', modifier: 0.5 }),
             createDocument('RegionBehavior', { type: 'suppressWeather' }),
             createDocument('RegionBehavior', { type: 'pauseGame' }),
             createDocument('RegionBehavior', { type: 'notify', message: 'Ловушка!', gmOnly: true }),
-            createDocument('RegionBehavior', { type: 'applyEffect', effectUuid: 'Item.123' }),
-            createDocument('RegionBehavior', { type: 'executeMacro', script: 'console.log(1)' }),
+            createDocument('RegionBehavior', { type: 'applyEffect', effects: ['Item.123'] }),
+            createDocument('RegionBehavior', { type: 'executeScript', source: 'console.log(1)' }),
             createDocument('RegionBehavior', { type: 'custom', handlerId: 'pf2e.hazardTrigger' }),
           ],
         }),

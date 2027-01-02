@@ -1,6 +1,7 @@
 export {
   boxBounds,
   boxPatch,
+  boxShare,
   inDrawOrder,
   objectBox,
   objectInRect,

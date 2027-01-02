@@ -311,7 +311,11 @@ describe('journals and map pins', () => {
       entryId: 'J1',
       delveMarkerId: 'm1',
       iconTint: '#ff0000',
+      icon: 'map-pin',
     });
+    expect(noteFromMarker(note, { ...marker, icon: 'beer' }, payload, geom, 'J1').icon).toBe(
+      'tankard',
+    );
     expect(projectNote(note, geom)).toEqual(payload);
   });
 });

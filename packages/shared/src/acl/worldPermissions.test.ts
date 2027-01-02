@@ -32,7 +32,9 @@ describe('role permission matrix (phase 20)', () => {
       Object.fromEntries(WORLD_PERMISSION_KEYS.map((k) => [k, []])),
     );
     for (const key of WORLD_PERMISSION_KEYS) {
-      expect(hasWorldPermission(assistant, key, none)).toBe(true);
+      // All but one: code on the machine of the GM runs only with the GM's leave
+      expect(hasWorldPermission(assistant, key, none)).toBe(key !== 'regionScript');
+      expect(hasWorldPermission({ id: 'gm', role: USER_ROLES.GM }, key, none)).toBe(true);
       expect(hasWorldPermission(player, key, none)).toBe(false);
       expect(hasWorldPermission(nobody, key, DEFAULT_WORLD_PERMISSIONS)).toBe(false);
     }
@@ -43,10 +45,12 @@ describe('role permission matrix (phase 20)', () => {
       drawingCreate: [USER_ROLES.TRUSTED, USER_ROLES.GM, 99, 'x'],
       tokenCreate: [USER_ROLES.PLAYER],
       hack: [USER_ROLES.PLAYER],
+      regionScript: [USER_ROLES.PLAYER, USER_ROLES.ASSISTANT],
       doorToggle: 'yes',
     });
     expect(matrix.drawingCreate).toEqual([USER_ROLES.TRUSTED]);
     expect(matrix.tokenCreate).toEqual([USER_ROLES.PLAYER]);
+    expect(matrix.regionScript).toEqual([USER_ROLES.ASSISTANT]);
     expect(matrix.doorToggle).toEqual(DEFAULT_WORLD_PERMISSIONS.doorToggle);
     expect(Object.keys(matrix).sort()).toEqual([...WORLD_PERMISSION_KEYS].sort());
     expect(normalizeWorldPermissions(null)).toEqual(normalizeWorldPermissions({}));

@@ -1,4 +1,4 @@
-import { sha256Hex, type StorageAdapter, type WorldSnapshot } from '@delve/shared';
+import { disarmRegions, sha256Hex, type StorageAdapter, type WorldSnapshot } from '@delve/shared';
 import {
   createZipArchive,
   decodeUtf8,
@@ -235,8 +235,16 @@ export async function importWorldBackupZip(
   }
 
   const targetWorldId = options.targetWorldId ?? snapshot.worldId;
+  const { Scene: scenes } = snapshot.collections;
   const normalizedSnapshot: WorldSnapshot = {
     ...snapshot,
+    collections: {
+      ...snapshot.collections,
+      // The archive may be somebody else's: the GM of this world has not read its scripts
+      ...(scenes
+        ? { Scene: scenes.map((sc) => ({ ...sc, regions: disarmRegions(sc.regions ?? []) })) }
+        : {}),
+    },
     worldId: targetWorldId,
   };
 

@@ -17,6 +17,7 @@ import {
   type ClientAuthConfig,
   type DelveIdentityVerifier,
   type PlayerRollResolver,
+  type DoorUseValidator,
   type TokenMoveValidator,
 } from '../sync/index.js';
 import {
@@ -62,6 +63,7 @@ export interface OpenHostSessionOptions {
   batchWindowMs?: number;
   maxPeers?: number;
   tokenMoveValidator?: TokenMoveValidator;
+  doorUseValidator?: DoorUseValidator;
   rollResolver?: PlayerRollResolver;
   /** What the game system shows of an actor to a player who does not own it. */
   actorView?: ActorViewFilter;
@@ -133,6 +135,7 @@ export class HostSessionController {
       batchWindowMs: options.batchWindowMs ?? 16,
       maxPeers: options.maxPeers,
       tokenMoveValidator: options.tokenMoveValidator,
+      doorUseValidator: options.doorUseValidator,
       rollResolver: options.rollResolver,
       actorView: options.actorView,
       tokenRemains: options.tokenRemains,

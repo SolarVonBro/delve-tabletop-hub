@@ -3,7 +3,7 @@ import type { Bounds, Point } from '../math/index.js';
 import { WallBvh, segmentIntersectSegment } from '../walls/bvh.js';
 import {
   getEffectiveWallRestriction,
-  proximityWallBlocksAtDistance,
+  thresholdReach,
   type SenseChannel,
 } from '../walls/presets.js';
 
@@ -21,8 +21,12 @@ export interface VisibilityPolygonRequest {
   sceneBounds?: Bounds;
   /** Number of circle approximation steps for 360° (default 36 = every 10°). */
   arcSteps?: number;
+  /** Radius of the token that looks or shines: thresholds of walls count from its edge. */
+  externalRadius?: number;
   /** Set false if walls should be ignored (e.g. AmbientLight with walls=false or tremorsense). */
   respectWalls?: boolean;
+  /** Outlines of the darkness that stops it like a wall. */
+  darkness?: readonly Float32Array[];
 }
 
 export interface VisibilityPolygonResult {
@@ -48,7 +52,8 @@ let scratchMinX = new Float64Array(256);
 let scratchMinY = new Float64Array(256);
 let scratchMaxX = new Float64Array(256);
 let scratchMaxY = new Float64Array(256);
-let scratchRestr = new Uint8Array(256); // 1 = normal, 2 = limited, 3 = proximity
+let scratchRestr = new Uint8Array(256); // 1 = normal, 2 = limited, 3 = lets through up to `scratchReach`
+let scratchReach = new Float64Array(256);
 let scratchAngles = new Float64Array(2048);
 
 function ensureWallScratch(count: number): void {
@@ -63,6 +68,7 @@ function ensureWallScratch(count: number): void {
   scratchMaxX = new Float64Array(next);
   scratchMaxY = new Float64Array(next);
   scratchRestr = new Uint8Array(next);
+  scratchReach = new Float64Array(next);
 }
 
 function ensureAngleScratch(count: number): void {
@@ -122,7 +128,7 @@ export function pointInVisibilityPolygon(point: Point, poly: Float32Array): bool
  * - Normal walls & closed/locked doors
  * - One-way directional walls (`left` / `right`)
  * - Terrain walls (`limited`: sees past 1st wall, blocks 2nd!)
- * - Window / proximity walls (`proximity`: blocks beyond threshold distance!)
+ * - Threshold walls (`proximity`: a window, seen through from near; `distance`: the other way round)
  * - Wall elevation heights (`bottom..top`)
  * - Directional vision / light cones (`angle < 360`)
  */
@@ -152,37 +158,50 @@ export function computeVisibilityPolygon(
 
   // Step 1: Gather ONLY walls intersecting the source radius via O(log N) BVH query into flat typed arrays
   let wallCount = 0;
-  let hasLimitedOrProximity = false;
-  let activeWallDocs: WallDocument[] | null = null;
+  let hasPassable = false;
+  const candidates = respectWalls && bvh.size > 0 ? bvh.queryBounds(queryBox) : [];
+  const outlines = req.darkness ?? [];
+  ensureWallScratch(
+    candidates.length + outlines.reduce((sum, outline) => sum + (outline.length >>> 1), 0),
+  );
+  const gather = (x1: number, y1: number, x2: number, y2: number): void => {
+    scratchX1[wallCount] = x1;
+    scratchY1[wallCount] = y1;
+    scratchSx[wallCount] = x2 - x1;
+    scratchSy[wallCount] = y2 - y1;
+    scratchMinX[wallCount] = Math.min(x1, x2);
+    scratchMinY[wallCount] = Math.min(y1, y2);
+    scratchMaxX[wallCount] = Math.max(x1, x2);
+    scratchMaxY[wallCount] = Math.max(y1, y2);
+    scratchReach[wallCount] = 0;
+    scratchRestr[wallCount] = 1;
+  };
 
-  if (respectWalls && bvh.size > 0) {
-    const candidates = bvh.queryBounds(queryBox);
-    ensureWallScratch(candidates.length);
-    for (let i = 0; i < candidates.length; i++) {
-      const entry = candidates[i]!;
-      const restriction = getEffectiveWallRestriction(entry.wall, channel, origin, elevation);
-      if (restriction === 'none') continue;
-      scratchX1[wallCount] = entry.x1;
-      scratchY1[wallCount] = entry.y1;
-      scratchSx[wallCount] = entry.x2 - entry.x1;
-      scratchSy[wallCount] = entry.y2 - entry.y1;
-      scratchMinX[wallCount] = entry.minX;
-      scratchMinY[wallCount] = entry.minY;
-      scratchMaxX[wallCount] = entry.maxX;
-      scratchMaxY[wallCount] = entry.maxY;
-      if (restriction === 'normal') {
-        scratchRestr[wallCount] = 1;
-      } else {
-        scratchRestr[wallCount] = restriction === 'limited' ? 2 : 3;
-        hasLimitedOrProximity = true;
+  for (const entry of candidates) {
+    const restriction = getEffectiveWallRestriction(entry.wall, channel, origin, elevation);
+    if (restriction === 'none') continue;
+    const reach =
+      restriction === 'proximity' || restriction === 'distance'
+        ? thresholdReach(entry.wall, channel, origin, bvh.unitPx, req.externalRadius)
+        : 0;
+    if (reach >= radius) continue;
+    gather(entry.x1, entry.y1, entry.x2, entry.y2);
+    scratchReach[wallCount] = reach;
+    scratchRestr[wallCount] = restriction === 'limited' ? 2 : reach > 0 ? 3 : 1;
+    if (scratchRestr[wallCount] !== 1) hasPassable = true;
+    wallCount += 1;
+  }
+  for (const outline of outlines) {
+    for (let i = 0, j = outline.length - 2; i < outline.length; j = i, i += 2) {
+      gather(outline[j]!, outline[j + 1]!, outline[i]!, outline[i + 1]!);
+      if (
+        scratchMaxX[wallCount]! >= queryBox.minX &&
+        scratchMinX[wallCount]! <= queryBox.maxX &&
+        scratchMaxY[wallCount]! >= queryBox.minY &&
+        scratchMinY[wallCount]! <= queryBox.maxY
+      ) {
+        wallCount += 1;
       }
-      if (hasLimitedOrProximity) {
-        if (!activeWallDocs) {
-          activeWallDocs = new Array<WallDocument>(candidates.length);
-        }
-        activeWallDocs[wallCount] = entry.wall;
-      }
-      wallCount += 1;
     }
   }
 
@@ -343,6 +362,8 @@ export function computeVisibilityPolygon(
     rawPoints[outLen++] = oy;
   }
 
+  const { starts, walls: inSector } = sortIntoSectors(wallCount, ox, oy);
+  const sectors = starts.length - 1;
   const rayHits: Array<{ t: number; restr: number; wallIdx: number }> = [];
   let prevTheta = -999;
 
@@ -354,10 +375,14 @@ export function computeVisibilityPolygon(
     const dx = Math.cos(theta);
     const dy = Math.sin(theta);
     let bestT = radius;
+    const sector = Math.min(sectors - 1, Math.floor((theta / TWO_PI) * sectors));
+    const from = starts[sector]!;
+    const to = starts[sector + 1]!;
 
-    if (!hasLimitedOrProximity) {
+    if (!hasPassable) {
       // Zero-allocation scalar inner loop
-      for (let j = 0; j < wallCount; j++) {
+      for (let k = from; k < to; k++) {
+        const j = inSector[k]!;
         const sx = scratchSx[j]!;
         const sy = scratchSy[j]!;
         const denom = dx * sy - dy * sx;
@@ -375,7 +400,8 @@ export function computeVisibilityPolygon(
       }
     } else {
       rayHits.length = 0;
-      for (let j = 0; j < wallCount; j++) {
+      for (let k = from; k < to; k++) {
+        const j = inSector[k]!;
         const sx = scratchSx[j]!;
         const sy = scratchSy[j]!;
         const denom = dx * sy - dy * sx;
@@ -398,16 +424,13 @@ export function computeVisibilityPolygon(
         let limitedSeen = 0;
         for (let h = 0; h < rayHits.length; h++) {
           const hit = rayHits[h]!;
+          if (hit.t >= bestT) break;
           if (hit.restr === 1) {
             bestT = hit.t;
             break;
           }
           if (hit.restr === 3) {
-            const wallDoc = activeWallDocs?.[hit.wallIdx];
-            if (!wallDoc || proximityWallBlocksAtDistance(wallDoc, channel, hit.t)) {
-              bestT = hit.t;
-              break;
-            }
+            bestT = Math.min(bestT, Math.max(hit.t, scratchReach[hit.wallIdx]!));
             continue;
           }
           if (hit.restr === 2) {
@@ -476,11 +499,24 @@ export interface LightSourceInput {
   rotation: number;
   walls: boolean;
   negative: boolean;
+  priority: number;
   darknessRank: number;
   hidden: boolean;
   /** True for scene AmbientLights; false for moving token-attached lights. */
   isStatic: boolean;
+  /** Radius of the token that carries the light. */
+  externalRadius?: number;
 }
+
+type SourceStrength = Pick<LightSourceInput, 'priority' | 'darknessRank'>;
+
+/** Between a light and a darkness the higher priority wins, then the higher rank of the magic. */
+export const compareStrength = (a: SourceStrength, b: SourceStrength): number =>
+  a.priority - b.priority || a.darknessRank - b.darknessRank;
+
+/** Whether the light shines inside this darkness: of equals darkness wins. */
+export const overpowers = (light: SourceStrength, darkness: SourceStrength): boolean =>
+  compareStrength(light, darkness) > 0;
 
 export interface ComputedLightPolygon {
   id: string;
@@ -499,6 +535,15 @@ interface CachedLightEntry {
   bounds: Bounds;
 }
 
+/** What is kept of a source that a stronger one has put out. */
+const unlit = ({ x, y, radius }: LightSourceInput, signature: string): CachedLightEntry => ({
+  signature,
+  origin: { x, y },
+  radius,
+  polygon: new Float32Array(0),
+  bounds: { minX: x, minY: y, maxX: x, maxY: y },
+});
+
 interface CachedVisionEntry {
   signature: string;
   origin: Point;
@@ -506,12 +551,16 @@ interface CachedVisionEntry {
   result: VisibilityPolygonResult;
 }
 
+/** Tells apart the outlines that stop a ray. */
+const outlinesKey = (outlines: readonly Float32Array[] = []): string =>
+  outlines.map((points) => points.reduce((sum, value) => sum + value, points.length)).join(',');
+
 function lightSignature(l: LightSourceInput): string {
   return `${l.x.toFixed(1)}:${l.y.toFixed(1)}:${l.elevation}:${l.radius.toFixed(1)}:${l.angle}:${l.rotation.toFixed(1)}:${l.walls ? 1 : 0}`;
 }
 
 function visionSignature(r: VisibilityPolygonRequest): string {
-  return `${r.origin.x.toFixed(1)}:${r.origin.y.toFixed(1)}:${r.elevation ?? 0}:${r.radius.toFixed(1)}:${r.angle ?? 360}:${(r.rotation ?? 0).toFixed(1)}:${r.channel}`;
+  return `${r.origin.x.toFixed(1)}:${r.origin.y.toFixed(1)}:${r.elevation ?? 0}:${r.radius.toFixed(1)}:${r.angle ?? 360}:${(r.rotation ?? 0).toFixed(1)}:${r.channel}:${r.externalRadius ?? 0}:${outlinesKey(r.darkness)}`;
 }
 
 function wallBounds(wall: WallDocument): Bounds {
@@ -528,6 +577,61 @@ function circleIntersectsBounds(center: Point, radius: number, b: Bounds): boole
   const cx = Math.max(b.minX, Math.min(center.x, b.maxX));
   const cy = Math.max(b.minY, Math.min(center.y, b.maxY));
   return Math.hypot(center.x - cx, center.y - cy) <= radius + 1;
+}
+
+const SECTORS = 512;
+/** With so few walls looking at all of them for each ray is faster than sorting them. */
+const FEW_WALLS = 24;
+
+/**
+ * The gathered walls by the directions they are seen in, so that a ray meets only those of its sector:
+ * those of sector `s` are `walls[starts[s]]` up to `walls[starts[s + 1]]`, in the order they were gathered.
+ */
+function sortIntoSectors(
+  wallCount: number,
+  ox: number,
+  oy: number,
+): { starts: Int32Array; walls: Int32Array } {
+  const sectors = wallCount > FEW_WALLS ? SECTORS : 1;
+  const first = new Int32Array(wallCount);
+  const spans = new Int32Array(wallCount).fill(1);
+  const starts = new Int32Array(sectors + 1);
+  const perRadian = sectors / TWO_PI;
+  for (let i = 0; i < wallCount; i++) {
+    if (sectors > 1) {
+      const x = scratchX1[i]! - ox;
+      const y = scratchY1[i]! - oy;
+      const endX = x + scratchSx[i]!;
+      const endY = y + scratchSy[i]!;
+      const a = Math.atan2(y, x);
+      const b = Math.atan2(endY, endX);
+      // A wall takes less than half a turn; one that touches the origin is met in every direction
+      const touches = Math.min(x * x + y * y, endX * endX + endY * endY) < 1e-4;
+      const turn = normalizeAngleRad(b - a);
+      const width = Math.min(turn, TWO_PI - turn);
+      if (touches || width > Math.PI - 0.01) {
+        spans[i] = sectors;
+      } else {
+        // One more sector on each side for rays that just touch the end of the wall
+        first[i] = Math.floor(normalizeAngleRad(turn <= Math.PI ? a : b) * perRadian) - 1;
+        spans[i] = Math.min(sectors, Math.ceil(width * perRadian) + 3);
+      }
+    }
+    for (let k = 0; k < spans[i]!; k++) {
+      starts[((first[i]! + k + sectors) % sectors) + 1]! += 1;
+    }
+  }
+  for (let s = 0; s < sectors; s++) starts[s + 1]! += starts[s]!;
+  const walls = new Int32Array(starts[sectors]!);
+  const next = starts.slice(0, sectors);
+  for (let i = 0; i < wallCount; i++) {
+    for (let k = 0; k < spans[i]!; k++) {
+      const sector = (first[i]! + k + sectors) % sectors;
+      walls[next[sector]!] = i;
+      next[sector]! += 1;
+    }
+  }
+  return { starts, walls };
 }
 
 /**
@@ -563,12 +667,12 @@ export class VisibilityEngine {
     };
   }
 
-  syncWalls(walls: readonly WallDocument[]): void {
+  syncWalls(walls: readonly WallDocument[], unitPx = 1): void {
     this.walls.clear();
     for (const w of walls) {
       this.walls.set(w.id, structuredClone(w));
     }
-    this.bvh.rebuild(Array.from(this.walls.values()));
+    this.bvh.rebuild(Array.from(this.walls.values()), unitPx);
     this.lightCache.clear();
     this.visionCache.clear();
   }
@@ -632,16 +736,28 @@ export class VisibilityEngine {
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const polygons: ComputedLightPolygon[] = [];
     const seenStaticIds = new Set<string>();
+    const shining = lights
+      .filter((light) => !light.hidden && light.radius > 0)
+      .sort((a, b) => compareStrength(b, a) || Number(b.negative) - Number(a.negative));
+    const done: Array<{ source: LightSourceInput; key: string; outline: Float32Array }> = [];
+    const hasBoth = new Set(shining.map((light) => light.negative)).size > 1;
 
-    for (const light of lights) {
-      if (light.hidden || light.radius <= 0) continue;
-
-      const sig = lightSignature(light);
+    // From the strongest on: a light ends at the edge of a stronger darkness, and a darkness at that of a light
+    for (const light of shining) {
+      const stopping = !hasBoth
+        ? []
+        : done.filter(
+            ({ source }) =>
+              source.negative !== light.negative &&
+              Math.hypot(source.x - light.x, source.y - light.y) < source.radius + light.radius,
+          );
+      const sig = `${lightSignature(light)}:${stopping.map(({ key }) => key).join(',')}`;
       if (light.isStatic) {
         seenStaticIds.add(light.id);
         const cached = this.lightCache.get(light.id);
         if (cached && cached.signature === sig) {
           this.cacheHits += 1;
+          if (cached.polygon.length === 0) continue;
           polygons.push({
             id: light.id,
             polygon: cached.polygon,
@@ -650,11 +766,18 @@ export class VisibilityEngine {
             radius: cached.radius,
             fromCache: true,
           });
+          done.push({ source: light, key: sig, outline: cached.polygon });
           continue;
         }
       }
 
       this.cacheMisses += 1;
+      const outlines = stopping.map(({ outline }) => outline);
+      // A light inside a stronger darkness does not shine at all; nor is there a darkness inside a stronger light
+      if (outlines.some((outline) => pointInVisibilityPolygon(light, outline))) {
+        if (light.isStatic) this.lightCache.set(light.id, unlit(light, sig));
+        continue;
+      }
       const result = computeVisibilityPolygon(this.bvh, {
         origin: { x: light.x, y: light.y },
         radius: light.radius,
@@ -663,7 +786,10 @@ export class VisibilityEngine {
         rotation: light.rotation,
         elevation: light.elevation,
         respectWalls: light.walls,
+        externalRadius: light.externalRadius,
+        darkness: outlines,
       });
+      done.push({ source: light, key: sig, outline: result.points });
 
       if (light.isStatic) {
         this.lightCache.set(light.id, {

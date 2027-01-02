@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import { MemoryStorageAdapter } from '@delve/shared';
 import { createDelveUi } from '@delve/ui';
 import { appMessagesEn, appMessagesRu } from '../i18n/appMessages';
 import { phase21MessagesEn, phase21MessagesRu } from '../i18n/phase21Messages';
 import { AssetLibrary } from '../state/assetLibrary';
+import { readDragPayload } from '../state/dragDrop';
 import { MENU_TOUR_STEPS } from '../state/tourSteps';
 import GuidedTour from '../components/tour/GuidedTour.vue';
 import FileBrowserWindow from '../components/windows/FileBrowserWindow.vue';
@@ -67,7 +68,20 @@ describe('guided tour', () => {
   });
 });
 
+/** The test browser loads no pictures. */
+class LoadedImage {
+  naturalWidth = 320;
+  naturalHeight = 200;
+  onload: (() => void) | null = null;
+  set src(_url: string) {
+    queueMicrotask(() => this.onload?.());
+  }
+}
+
 describe('file library window', () => {
+  beforeEach(() => void vi.stubGlobal('Image', LoadedImage));
+  afterEach(() => void vi.unstubAllGlobals());
+
   it('uploads files into the current folder and returns an asset reference in pick mode', async () => {
     const storage = new MemoryStorageAdapter();
     await storage.open();
@@ -97,7 +111,7 @@ describe('file library window', () => {
     await input.trigger('change');
     for (let i = 0; i < 5; i++) await flushPromises();
 
-    expect(library.snapshot().files).toHaveLength(1);
+    expect(library.snapshot().files).toMatchObject([{ width: 320, height: 200 }]);
     expect(wrapper.text()).toContain('карта.png');
     await wrapper.find('[data-testid="file-browser-create-scene"]').trigger('click');
     expect(onCreateScene).toHaveBeenCalledWith(expect.objectContaining({ name: 'карта.png' }));
@@ -106,6 +120,40 @@ describe('file library window', () => {
       `asset:${library.snapshot().files[0]!.hash}`,
       expect.objectContaining({ mimeType: 'image/png' }),
     );
+  });
+
+  it('gives the map pictures and videos with the size of their squares', async () => {
+    const storage = new MemoryStorageAdapter();
+    await storage.open();
+    const library = new AssetLibrary(storage, 'w1');
+    await library.addFiles(
+      [
+        { name: 'roof.png', type: 'image/png', bytes: PNG },
+        { name: 'rain.mp3', type: 'audio/mpeg', bytes: new Uint8Array([1, 2, 3]) },
+      ],
+      null,
+    );
+    const place = vi.fn();
+    const wrapper = mount(FileBrowserWindow, {
+      props: {
+        windowId: 'files:tiles',
+        accept: 'picture',
+        tiles: { tileSize: 50, setTileSize: vi.fn(), place },
+        host: { library, objectUrl: async () => null, isGm: true, onCreateScene: vi.fn() },
+      },
+      global: { plugins: [makeUi()], stubs: { Teleport: true } },
+    });
+    await flushPromises();
+    const files = wrapper.findAll('[draggable="true"]');
+    expect(files.map((file) => file.text())).toEqual(['roof.png']);
+
+    const event = new Event('dragstart') as DragEvent;
+    Object.defineProperty(event, 'dataTransfer', { value: new DataTransfer() });
+    files[0]!.element.dispatchEvent(event);
+    expect(readDragPayload(event)).toMatchObject({ kind: 'File', name: 'roof.png', tileSize: 50 });
+    await files[0]!.trigger('dblclick');
+    expect(place).toHaveBeenCalledWith(expect.objectContaining({ name: 'roof.png' }));
+    wrapper.unmount();
   });
 
   it('players browse without upload controls', async () => {

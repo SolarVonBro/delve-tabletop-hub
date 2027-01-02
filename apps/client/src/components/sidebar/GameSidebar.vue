@@ -133,6 +133,7 @@ const props = defineProps<{
   // Documents
   /** Further lines of the menu of an actor. */
   actorMenu?: (actorId: string) => readonly MenuEntry[];
+  journalMenu?: (entryId: string) => readonly MenuEntry[];
   scenes: readonly SceneDocument[];
   activeSceneId: string;
   activePartyId?: string | null;
@@ -493,6 +494,7 @@ const macroItems = computed<DirectoryItem[]>(() =>
         :folders="foldersByType('JournalEntry')"
         :is-gm="isGm"
         :create-label="t('docs.directory.sceneJournalCreate')"
+        :extra-menu="journalMenu"
         @open="emit('doc-action', { type: 'open', kind: 'JournalEntry', id: $event })"
         @create="emit('doc-action', { type: 'create', kind: 'JournalEntry', folderId: $event })"
         @duplicate="emit('doc-action', { type: 'duplicate', kind: 'JournalEntry', id: $event })"

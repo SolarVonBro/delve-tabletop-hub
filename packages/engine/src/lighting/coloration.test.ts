@@ -25,6 +25,7 @@ const GRID: GridConfig = {
   offsetX: 0,
   offsetY: 0,
   thickness: 1,
+  style: 'solidLines',
   diagonals: '5-10-5',
 };
 
@@ -42,7 +43,7 @@ function setup(lights: AmbientLightDocument[]) {
   const tokens = new Container();
   const render = vi.fn();
   const view = new LightingLayerRenderer();
-  const sources = collectActiveLightSources(lights, [], GRID, 0.8);
+  const sources = collectActiveLightSources(lights, [], GRID, () => 0.8);
   const polygonsById = new Map(
     sources.map((s) => [
       s.id,
@@ -64,7 +65,8 @@ function setup(lights: AmbientLightDocument[]) {
       grid: GRID,
       visibleBounds: { minX: 0, minY: 0, maxX: 1000, maxY: 600 },
       globalDarkness: 0.8,
-      globalLightEnabled: false,
+      globalLight: null,
+      environment: createDocument('Scene', { name: 'Зал' }).environment,
       sources,
       polygonsById,
       profile: 'balanced' as PerformanceProfile,
@@ -85,7 +87,8 @@ function setup(lights: AmbientLightDocument[]) {
     };
   const technique = (id: string) =>
     Array.from(colorMesh(id).shader.resources.lightUniforms.uniforms['uLightTechnique']!);
-  return { map, tokens, view, frame, colorMesh, technique };
+  const renders = () => render.mock.calls.map(([o]) => o as { target: RenderTexture });
+  return { map, tokens, view, frame, renders, colorMesh, technique };
 }
 
 describe('Coloration techniques', () => {
@@ -101,7 +104,7 @@ describe('Coloration techniques', () => {
       [light('a', { coloration: 4 })],
       [token],
       GRID,
-      0.5,
+      () => 0.5,
     );
     expect([ambient!.coloration, held!.coloration]).toEqual([4, 6]);
 
@@ -158,6 +161,39 @@ describe('Coloration techniques', () => {
     view.destroy();
   });
 
+  it('shows lights only where the viewer sees, and darkness everywhere', () => {
+    const { frame, view } = setup([
+      light('lamp', { priority: 1 }),
+      light('dark', { negative: true }),
+    ]);
+    const parentOf = (id: string) => view.view.getChildByLabel(`light-color-${id}`, true)!.parent!;
+    const sight = new Float32Array([0, 0, 200, 0, 200, 200]);
+    frame({ isGm: false, seen: { open: [], lit: [{ areas: [], sight: [sight] }] } });
+    expect(parentOf('lamp').mask).toBeTruthy();
+    expect(parentOf('dark').mask).toBeFalsy();
+    // Nothing is seen at all
+    frame({ isGm: false, seen: { open: [], lit: [] } });
+    expect([parentOf('lamp').visible, parentOf('dark').visible]).toEqual([false, true]);
+    frame({ seen: null });
+    expect([parentOf('lamp').visible, parentOf('lamp').mask ?? null]).toEqual([true, null]);
+    view.destroy();
+  });
+
+  it('draws the lightmap at its new size when the window or the profile changes', () => {
+    const { view, renders, frame } = setup([light('a', {})]);
+    const lightmap = () => {
+      const { frame: area, source } = renders().at(-1)!.target;
+      return [area.width, area.height, source.width, source.height];
+    };
+    frame();
+    expect(lightmap()).toEqual([650, 390, 650, 390]);
+    frame({ profile: 'eco' });
+    expect(lightmap()).toEqual([500, 300, 500, 300]);
+    frame({ profile: 'eco', viewportWidth: 1400 });
+    expect(lightmap()).toEqual([700, 300, 700, 300]);
+    view.destroy();
+  });
+
   it('Natural Light has no colour in daylight', () => {
     const { frame, colorMesh, view } = setup([light('a', { coloration: 10 })]);
     frame({ globalDarkness: 0 });
@@ -180,8 +216,10 @@ describe('Coloration techniques', () => {
     expect(shader.resources['uLightBackdropTexture']).toBe(rt.source);
     expect(shader.gpuProgram.layout[2]).toMatchObject({
       lightUniforms: 0,
-      uLightBackdropTexture: 1,
-      uLightBackdropSampler: 2,
+      uLightCoverTexture: 1,
+      uLightCoverSampler: 2,
+      uLightBackdropTexture: 3,
+      uLightBackdropSampler: 4,
     });
     expect(LIGHT_SHADER_SOURCES.backdropFragmentGlsl).toContain(
       'uniform sampler2D uLightBackdropTexture;',

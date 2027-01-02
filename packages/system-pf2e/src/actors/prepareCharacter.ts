@@ -1,4 +1,4 @@
-import type { EncounterView } from '@delve/sdk';
+import type { EncounterView, PlaceView } from '@delve/sdk';
 import type { ActorDocument, ItemDocument, StrikeUsage } from '@delve/shared';
 import {
   ATTRIBUTE_LABELS,
@@ -169,6 +169,8 @@ export interface Pf2ePrepareOptions {
   readonly extraRollOptions?: readonly string[];
   /** The running encounter: rules may count on the round or on the place in the order. */
   readonly encounter?: EncounterView | null;
+  /** Where a creature stands: rules may count on the environment and the terrain. */
+  readonly getPlace?: (actorId: string, tokenId?: string) => PlaceView | null;
   /** Token the actor belongs to, when it is not linked. */
   readonly tokenId?: string | null;
   /** Token a roll is made against (`TokenMark` rules). */

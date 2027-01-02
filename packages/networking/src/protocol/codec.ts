@@ -124,7 +124,7 @@ export function decodeStateMessage(frame: Uint8Array): StateWireMessage {
 }
 
 /**
- * Encodes high-frequency ephemeral packets (`cursor`, `token.drag`, `ruler.preview`, `ping.map`).
+ * Encodes high-frequency ephemeral packets (`cursor`, `token.drag`, `ruler.preview`, `ping.map`, `door.sound`).
  * Hot-path `cursor` and `token.drag` frames serialize into compact binary packets (~35 bytes).
  */
 export function encodeEphemeralMessage(msg: EphemeralWireMessage): Uint8Array {
