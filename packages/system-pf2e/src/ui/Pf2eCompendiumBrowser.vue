@@ -77,6 +77,11 @@ import {
   type BrowserTabId,
 } from './compendiumBrowserConfig.js';
 import { TRADITION_DISPLAY, getRarityLabel } from './pf2eSheetHelpers.js';
+import {
+  buildCompendiumCardStats,
+  formatCardRarity,
+  formatCardTradition,
+} from './compendiumCardStats.js';
 
 const DELVE_DRAG_MIME = 'application/x-delve-drag';
 const SPELL_RANK_NUMBERS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
@@ -1376,131 +1381,23 @@ function levelBadge(entry: Pf2eCompendiumEntry): string {
 }
 
 interface StatChip {
+  readonly id: string;
   readonly label: string;
   readonly value: string;
+  readonly title?: string;
 }
 
 const previewStats = computed<StatChip[]>(() => {
   const e = selectedEntry.value;
-  if (!e || e.partial) return [];
-  const sys = (e.system ?? {}) as Record<string, unknown>;
-  const out: StatChip[] = [];
-
-  if (e.category === 'spell') {
-    if (typeof sys.time === 'string' && sys.time) {
-      out.push({ label: t('pf2e.browser.castTime'), value: sys.time });
-    }
-    if (typeof sys.range === 'string' && sys.range) {
-      out.push({ label: t('pf2e.browser.range'), value: sys.range });
-    }
-    const area = sys.area as { type?: string; value?: number } | null | undefined;
-    if (area?.type) {
-      const aLbl = SPELL_AREA_LABELS[area.type as CompendiumSpellArea];
-      out.push({
-        label: t('pf2e.browser.area'),
-        value: `${area.value ?? ''} ${aLbl ? pickBi(aLbl) : area.type}`.trim(),
-      });
-    }
-    if (typeof sys.defenseSave === 'string' && sys.defenseSave) {
-      const dLbl = SPELL_DEFENSE_LABELS[sys.defenseSave as Exclude<CompendiumSpellDefense, 'none'>];
-      out.push({
-        label: t('pf2e.browser.defense'),
-        value: dLbl ? pickBi(dLbl) : sys.defenseSave,
-      });
-    }
-    if (typeof sys.duration === 'string' && sys.duration) {
-      out.push({ label: t('pf2e.browser.duration'), value: sys.duration });
-    }
-  } else if (e.category === 'npc') {
-    const attrs = (sys.attributes ?? {}) as Record<string, unknown>;
-    const hp = (attrs.hp ?? {}) as Record<string, unknown>;
-    const saves = (attrs.saves ?? {}) as Record<string, unknown>;
-    const speed = (attrs.speed ?? {}) as Record<string, unknown>;
-    if (typeof attrs.ac === 'number')
-      out.push({ label: t('pf2e.common.ac'), value: `${attrs.ac}` });
-    if (typeof hp.max === 'number') out.push({ label: t('pf2e.common.hp'), value: `${hp.max}` });
-    if (typeof attrs.perception === 'number') {
-      out.push({
-        label: t('pf2e.common.perceptionShort'),
-        value: attrs.perception >= 0 ? `+${attrs.perception}` : `${attrs.perception}`,
-      });
-    }
-    if (typeof saves.fortitude === 'number') {
-      const fmt = (n: unknown) => (typeof n === 'number' ? (n >= 0 ? `+${n}` : `${n}`) : '—');
-      out.push({
-        label: t('pf2e.browser.saves'),
-        value: `${fmt(saves.fortitude)} / ${fmt(saves.reflex)} / ${fmt(saves.will)}`,
-      });
-    }
-    if (typeof speed.land === 'number' && speed.land > 0) {
-      out.push({
-        label: t('pf2e.browser.speed'),
-        value: t('pf2e.common.feet', { n: speed.land }),
-      });
-    }
-    if (e.facets?.size && e.facets.size in CREATURE_SIZE_LABELS) {
-      out.push({
-        label: t('pf2e.browser.size'),
-        value: pickBi(CREATURE_SIZE_LABELS[e.facets.size as keyof typeof CREATURE_SIZE_LABELS]),
-      });
-    }
-  } else if (e.category === 'hazard') {
-    const attrs = (sys.attributes ?? {}) as Record<string, unknown>;
-    const stealth = (attrs.stealth ?? {}) as Record<string, unknown>;
-    const hp = (attrs.hp ?? {}) as Record<string, unknown>;
-    out.push({
-      label: t('pf2e.hazard.hazard'),
-      value: e.facets?.isComplex ? t('pf2e.hazard.complex') : t('pf2e.hazard.simple'),
-    });
-    if (typeof stealth.dc === 'number') {
-      out.push({ label: t('pf2e.browser.stealthDc'), value: `${stealth.dc}` });
-    }
-    if (typeof attrs.ac === 'number' && attrs.ac > 0) {
-      out.push({ label: t('pf2e.common.ac'), value: `${attrs.ac}` });
-    }
-    if (typeof attrs.hardness === 'number' && attrs.hardness > 0) {
-      out.push({ label: t('pf2e.common.hardness'), value: `${attrs.hardness}` });
-    }
-    if (typeof hp.max === 'number' && hp.max > 0) {
-      out.push({ label: t('pf2e.common.hp'), value: `${hp.max}` });
-    }
-  } else if (e.category === 'weapon') {
-    const dmg = (sys.damage ?? {}) as Record<string, unknown>;
-    if (dmg.dice) {
-      out.push({
-        label: t('pf2e.common.damage'),
-        value: `${dmg.dice}${dmg.die ?? ''} ${String(dmg.damageType ?? '')}`.trim(),
-      });
-    }
-    if (e.priceCp) {
-      out.push({ label: t('pf2e.browser.price'), value: formatPriceCompact(e.priceCp, loc.value) });
-    }
-    if (sys.bulk !== undefined) {
-      out.push({ label: t('pf2e.browser.bulk'), value: String(sys.bulk) });
-    }
-  } else if (e.category === 'armor' || e.category === 'shield') {
-    if (typeof sys.acBonus === 'number') {
-      out.push({ label: t('pf2e.common.ac'), value: `+${sys.acBonus}` });
-    }
-    if (typeof sys.hardness === 'number' && sys.hardness > 0) {
-      out.push({ label: t('pf2e.common.hardness'), value: `${sys.hardness}` });
-    }
-    if (e.priceCp) {
-      out.push({ label: t('pf2e.browser.price'), value: formatPriceCompact(e.priceCp, loc.value) });
-    }
-    if (sys.bulk !== undefined) {
-      out.push({ label: t('pf2e.browser.bulk'), value: String(sys.bulk) });
-    }
-  } else if (e.category === 'feat') {
-    const prereqs = Array.isArray(sys.prerequisites) ? sys.prerequisites : [];
-    if (prereqs.length > 0) {
-      out.push({ label: t('pf2e.browser.prerequisites'), value: prereqs.join('; ') });
-    }
-  } else if (e.priceCp) {
-    out.push({ label: t('pf2e.browser.price'), value: formatPriceCompact(e.priceCp, loc.value) });
-  }
-
-  return out;
+  if (!e) return [];
+  return buildCompendiumCardStats(e, { ui: loc.value, content: contentLocale.value }).map(
+    (chip) => ({
+      id: chip.id,
+      label: t(chip.labelKey),
+      value: chip.value,
+      ...(chip.title ? { title: chip.title } : {}),
+    }),
+  );
 });
 
 async function importEntry(entry: Pf2eCompendiumEntry, spawnOnMap = false): Promise<void> {
@@ -2590,11 +2487,14 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
                     secondaryName(entry)
                   }}</span>
                   <span v-else>{{ categoryLabel(entry.category) }}</span>
-                  <span v-if="formatActionBadge(entry.facets?.actionCost, loc)" class="pb-act-pill">
-                    {{ formatActionBadge(entry.facets?.actionCost, loc) }}
+                  <span
+                    v-if="formatActionBadge(entry.facets?.actionCost, contentLocale)"
+                    class="pb-act-pill"
+                  >
+                    {{ formatActionBadge(entry.facets?.actionCost, contentLocale) }}
                   </span>
                   <span v-if="entry.priceCp" class="pb-price-pill">
-                    {{ formatPriceCompact(entry.priceCp, loc) }}
+                    {{ formatPriceCompact(entry.priceCp, contentLocale) }}
                   </span>
                 </div>
               </div>
@@ -2700,7 +2600,7 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
 
           <div class="pf2e-traits">
             <span class="pf2e-trait" :data-rarity="selectedEntry.rarity">{{
-              getRarityLabel(selectedEntry.rarity, loc)
+              formatCardRarity(selectedEntry.rarity, contentLocale)
             }}</span>
             <span v-for="tr in selectedEntry.traits" :key="tr" class="pf2e-trait" :title="tr">
               {{ traitText(tr) }}
@@ -2710,12 +2610,18 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
               :key="trad"
               class="pf2e-trait pb-trad-badge"
             >
-              {{ pickBi(TRADITION_DISPLAY[trad]) }}
+              {{ formatCardTradition(trad, contentLocale) }}
             </span>
           </div>
 
           <div v-if="previewStats.length > 0" class="pb-stats-strip">
-            <div v-for="st in previewStats" :key="st.label" class="pb-stat-chip">
+            <div
+              v-for="st in previewStats"
+              :key="st.id"
+              class="pb-stat-chip"
+              :data-stat="st.id"
+              :title="st.title"
+            >
               <span class="pb-stat-k">{{ st.label }}</span>
               <span class="pb-stat-v">{{ st.value }}</span>
             </div>
@@ -3387,7 +3293,12 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
 .pb-preview-head {
   display: flex;
   align-items: flex-start;
+  flex-wrap: wrap;
   gap: 10px;
+}
+
+.pb-preview-head > .pf2e-level-pill {
+  margin-left: auto;
 }
 
 .pb-preview-icon {
@@ -3401,11 +3312,23 @@ function onRowDblClick(ev: MouseEvent, entry: Pf2eCompendiumEntry): void {
 }
 
 .pb-preview-titles {
-  flex: 1 1 auto;
+  flex: 1 1 180px;
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  overflow-wrap: anywhere;
+}
+
+.pb-preview-titles .pf2e-row {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pb-preview-titles .pf2e-name-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .pb-trad-badge {

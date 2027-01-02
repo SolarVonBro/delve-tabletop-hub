@@ -34,6 +34,25 @@ const PF2E_SKILL_SLUGS = [
 
 const SKILL_RE = new RegExp(`\\b(${PF2E_SKILL_SLUGS.join('|')})\\b`, 'gi');
 
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/**
+ * Resolves the Stealth DC of a hazard from all supported sources in one order:
+ * a confirmed facet DC, then the Stealth modifier + 10, then a finished raw DC.
+ */
+export function resolveHazardStealthDc(facetDc: unknown, stealth: unknown): number | undefined {
+  const fromFacet = finiteNumber(facetDc);
+  if (fromFacet !== undefined) return Math.trunc(fromFacet);
+  const source =
+    stealth !== null && typeof stealth === 'object' ? (stealth as Record<string, unknown>) : {};
+  const modifier = finiteNumber(source.value);
+  if (modifier !== undefined) return Math.trunc(modifier) + 10;
+  const fromRawDc = finiteNumber(source.dc);
+  return fromRawDc === undefined ? undefined : Math.trunc(fromRawDc);
+}
+
 function normalizeActionCost(
   actionType: unknown,
   actions: unknown,
@@ -93,8 +112,8 @@ export function extractEntryFacets(entry: Pf2eCompendiumEntry): CompendiumEntryF
   const sys = (entry.system ?? {}) as Record<string, unknown>;
   const hasRu = Boolean(
     entry.facets?.hasRu ||
-      (entry.nameRu && entry.nameRu !== entry.nameEn) ||
-      (entry.descRu && entry.descRu.trim().length > 0),
+    (entry.nameRu && entry.nameRu !== entry.nameEn) ||
+    (entry.descRu && entry.descRu.trim().length > 0),
   );
   const out: {
     actionCost?: CompendiumActionCost;
@@ -163,25 +182,16 @@ export function extractEntryFacets(entry: Pf2eCompendiumEntry): CompendiumEntryF
       const stealth = attrs?.stealth as Record<string, unknown> | undefined;
       const traitsObj = sys.traits as Record<string, unknown> | undefined;
       if (typeof traitsObj?.size === 'string' && traitsObj.size) out.size = traitsObj.size;
-      out.isComplex = Boolean(details?.isComplex);
-      if (typeof stealth?.value === 'number' && Number.isFinite(stealth.value)) {
-        out.stealthDc = Math.trunc(stealth.value) + 10;
-      } else if (typeof stealth?.dc === 'number' && Number.isFinite(stealth.dc)) {
-        out.stealthDc = Math.trunc(stealth.dc);
-      }
+      if (typeof details?.isComplex === 'boolean') out.isComplex = details.isComplex;
+      const stealthDc = resolveHazardStealthDc(entry.facets?.stealthDc, stealth);
+      if (stealthDc !== undefined) out.stealthDc = stealthDc;
       break;
     }
     case 'spell': {
       const isCantrip = Boolean(sys.isCantrip) || entry.traits.includes('cantrip');
       const isFocus = Boolean(sys.isFocus) || entry.traits.includes('focus');
       const isRitual = Boolean(sys.isRitual) || entry.traits.includes('ritual');
-      out.spellCategory = isRitual
-        ? 'ritual'
-        : isFocus
-          ? 'focus'
-          : isCantrip
-            ? 'cantrip'
-            : 'spell';
+      out.spellCategory = isRitual ? 'ritual' : isFocus ? 'focus' : isCantrip ? 'cantrip' : 'spell';
       const cost = normalizeActionCost(undefined, undefined, sys.time);
       if (cost) out.actionCost = cost;
       const castingTime = normalizeCastingTime(sys.time);

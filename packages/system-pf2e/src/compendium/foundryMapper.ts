@@ -1535,7 +1535,7 @@ export function hazardSystem(sys: Raw): Raw {
   return {
     details: {
       level: int(wrapped(details.level), 0, -1, 30),
-      isComplex: Boolean(details.isComplex),
+      ...(typeof details.isComplex === 'boolean' ? { isComplex: details.isComplex } : {}),
       disable: str(details.disable),
       routine: str(details.routine),
       reset: str(details.reset),

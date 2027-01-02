@@ -813,6 +813,44 @@ describe('Phase 27 — Afflictions, Babele overlay merge, icons, extras and 6-ta
     expect(haunt.facets.stealthDc).toBeUndefined();
   });
 
+  it('does not invent simple complexity or a stealth DC when the hazard source omits them', () => {
+    const doc = {
+      _id: 'hazUnknownCompAAA',
+      name: 'Unknown Hazard',
+      type: 'hazard',
+      system: {
+        details: { level: { value: 2 }, description: '<p>Unknown.</p>', publication: ORC },
+        attributes: {
+          ac: { value: 0 },
+          hardness: 0,
+          hp: { value: 0, max: 0 },
+          stealth: { value: null },
+        },
+        traits: { rarity: 'common', value: [] },
+      },
+      items: [],
+    };
+    const entry = mapFoundryDocument(doc, { pack: 'hazards' })!;
+    expect(entry).not.toBeNull();
+    expect((entry.system.details as Record<string, unknown>).isComplex).toBeUndefined();
+    expect(entry.facets?.isComplex).toBeUndefined();
+    expect(entry.facets?.stealthDc).toBeUndefined();
+
+    const compendium = new Pf2eBilingualCompendium([entry]);
+    expect(() => compendium.instantiateDocument(entry, 'en')).not.toThrow();
+    const actor = compendium.instantiateDocument(entry, 'en') as ActorDocument;
+    expect(actor.type).toBe('hazard');
+    expect(
+      compendium.search({ categories: ['hazard'], hazardComplexity: 'simple' }).entries,
+    ).toEqual([]);
+    expect(
+      compendium.search({ categories: ['hazard'], hazardComplexity: 'complex' }).entries,
+    ).toEqual([]);
+    expect(compendium.search({ categories: ['hazard'] }).entries.map((e) => e.id)).toEqual([
+      entry.id,
+    ]);
+  });
+
   it('supports schema-3 index encoding, traitMode AND/OR, onlyTranslated, sorting and Russian trait lookup', () => {
     const entries = mapAll();
     const imgs: string[] = [];

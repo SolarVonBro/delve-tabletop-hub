@@ -80,8 +80,7 @@ function normalizeSourceValue(value: string): string {
 export function normalizeSourceSelection(
   query: Pick<CompendiumSearchQuery, 'source' | 'sources'>,
 ): ReadonlySet<string> | null {
-  const values =
-    query.sources !== undefined ? query.sources : query.source ? [query.source] : [];
+  const values = query.sources !== undefined ? query.sources : query.source ? [query.source] : [];
 
   const normalized = values.map((value) => normalizeSourceValue(value)).filter(Boolean);
 
@@ -98,9 +97,7 @@ function normalizedCastingTimesCacheKey(query: Pick<CompendiumSearchQuery, 'cast
   return selection.length > 0 ? selection : null;
 }
 
-function normalizedStringSelectionCacheKey(
-  values: readonly string[] | undefined,
-): string[] | null {
+function normalizedStringSelectionCacheKey(values: readonly string[] | undefined): string[] | null {
   if (!values || values.length === 0) return null;
   const unique = [...new Set(values)].sort();
   return unique.length > 0 ? unique : null;
@@ -400,10 +397,7 @@ export function matchesCompendiumFacets(
     if (weaponGroups && (!facets.weaponGroup || !weaponGroups.has(facets.weaponGroup))) {
       return false;
     }
-    if (
-      armorCategories &&
-      (!facets.armorCategory || !armorCategories.has(facets.armorCategory))
-    ) {
+    if (armorCategories && (!facets.armorCategory || !armorCategories.has(facets.armorCategory))) {
       return false;
     }
     if (armorGroups && (!facets.armorGroup || !armorGroups.has(facets.armorGroup))) return false;
@@ -458,9 +452,8 @@ export function matchesCompendiumFacets(
 
   // Hazards
   if (query.hazardComplexity) {
-    const complex = Boolean(facets.isComplex);
-    if (query.hazardComplexity === 'complex' && !complex) return false;
-    if (query.hazardComplexity === 'simple' && complex) return false;
+    if (query.hazardComplexity === 'complex' && facets.isComplex !== true) return false;
+    if (query.hazardComplexity === 'simple' && facets.isComplex !== false) return false;
   }
   if (query.minStealthDc !== undefined) {
     if (facets.stealthDc === undefined || facets.stealthDc < query.minStealthDc) return false;
@@ -828,9 +821,7 @@ export class CompendiumSearchCore {
         consumableCategories: query.consumableCategories?.length
           ? new Set<string>(query.consumableCategories)
           : null,
-        featCategories: query.featCategories?.length
-          ? new Set<string>(query.featCategories)
-          : null,
+        featCategories: query.featCategories?.length ? new Set<string>(query.featCategories) : null,
         spellCategories: query.spellCategories?.length
           ? new Set<string>(query.spellCategories)
           : null,

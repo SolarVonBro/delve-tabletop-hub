@@ -210,14 +210,29 @@ const saveLabel = (save: SaveType, isBasic: boolean, locale: Locale): string => 
 
 /** Save or defense the spell is checked against (`SpellPF2e#defense`). */
 export function spellDefense(
-  { defensePassive, defenseSave, basicSave }: LoadedSpell,
+  {
+    defensePassive,
+    defenseSave,
+    basicSave,
+  }: Pick<LoadedSpell, 'defensePassive' | 'defenseSave' | 'basicSave'>,
   locale: Locale,
 ): string {
   if (defensePassive) return passiveLabel(defensePassive, locale);
   return defenseSave ? saveLabel(defenseSave, basicSave, locale) : '';
 }
 
-function durationLabel({ duration, sustained }: LoadedSpell, locale: Locale): string {
+/** What is written in the duration of a spell, with the sustained note. */
+export function spellDuration(
+  spell: Pick<LoadedSpell, 'duration' | 'sustained'>,
+  locale: Locale,
+): string {
+  return durationLabel(spell, locale);
+}
+
+function durationLabel(
+  { duration, sustained }: Pick<LoadedSpell, 'duration' | 'sustained'>,
+  locale: Locale,
+): string {
   const ru = locale === 'ru';
   const own = duration.trim();
   if (!sustained) return spellTerms(own, locale);
